@@ -180,6 +180,20 @@ export async function compareV3Import(options: {
   return parityReport(projection, options.target);
 }
 
+const errorCode = (error: unknown): string =>
+  error instanceof ForgeFailure ? error.error.code : "UNAVAILABLE";
+
+const errorReport = (error: unknown) => ({
+  ok: false as const,
+  error: {
+    code: errorCode(error),
+    message:
+      error instanceof ForgeFailure
+        ? error.error.message
+        : "v3 parity target could not be loaded",
+  },
+});
+
 export async function targetFromCloudFile(options: {
   path: string;
   project: string;
@@ -187,6 +201,15 @@ export async function targetFromCloudFile(options: {
 }): Promise<V3ParityTarget & { close: () => Promise<void> }> {
   const handles: OwnedHandle<SqlDatabase>[] = [];
   const db = await opened(options.path, true, handles);
+  const closeHandles = async (): Promise<void> => {
+    const settled = await Promise.allSettled(
+      handles.reverse().map(async (handle) => handle.close()),
+    );
+    const failed = settled.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (failed !== undefined) throw failed.reason;
+  };
   const refusing = () => {
     throw unavailable();
   };
@@ -215,14 +238,10 @@ export async function targetFromCloudFile(options: {
         evidence: image.entries.evidence.size,
         outcome: image.entries.outcome.size,
       },
-      close: async () => {
-        await Promise.all(
-          handles.reverse().map(async (handle) => handle.close()),
-        );
-      },
+      close: closeHandles,
     };
   } catch (error) {
-    await Promise.all(handles.reverse().map(async (handle) => handle.close()));
+    await closeHandles().catch(() => undefined);
     throw error;
   }
 }
@@ -231,6 +250,8 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
+  let line: string;
+  let exit = 1;
   try {
     const { values: flags } = parseArgs({
       options: Object.fromEntries(
@@ -251,24 +272,38 @@ if (
       project: one("project"),
       sealKey,
     });
+    let report: Awaited<ReturnType<typeof compareV3Import>> | undefined;
+    let loadError: unknown;
     try {
-      const report = await compareV3Import({
+      report = await compareV3Import({
         backup: one("backup"),
         manifest: one("manifest"),
         target,
       });
-      process.stdout.write(JSON.stringify(report) + "\n");
-      process.exitCode = report.ok ? 0 : 1;
-    } finally {
-      await target.close();
+    } catch (error) {
+      loadError = error;
     }
-  } catch {
-    process.stdout.write(
-      JSON.stringify({
-        ok: false,
-        diffs: [{ key: "input", reason: "different" }],
-      }) + "\n",
+    const closeError = await target.close().then(
+      () => undefined,
+      (error: unknown) => error,
     );
-    process.exitCode = 1;
+    if (loadError !== undefined) {
+      line = JSON.stringify(errorReport(loadError));
+    } else if (report !== undefined && closeError !== undefined) {
+      line = JSON.stringify({
+        ...report,
+        ok: false,
+        closeError: errorCode(closeError),
+      });
+    } else if (report !== undefined) {
+      line = JSON.stringify(report);
+      exit = report.ok ? 0 : 1;
+    } else {
+      line = JSON.stringify(errorReport(new Error("missing parity report")));
+    }
+  } catch (error) {
+    line = JSON.stringify(errorReport(error));
   }
+  process.stdout.write(line + "\n");
+  process.exitCode = exit;
 }

@@ -8,7 +8,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { AdmitLeaseRequest } from "../../cloud/src/lease-command.ts";
@@ -33,6 +32,16 @@ setDefaultTimeout(120_000);
 
 const refuseAdmit: AdmitLeaseRequest = () => {
   throw unavailable();
+};
+
+const refusalOf = async (run: Promise<unknown>): Promise<ForgeFailure> => {
+  try {
+    await run;
+  } catch (error) {
+    if (error instanceof ForgeFailure) return error;
+    throw error;
+  }
+  throw new Error("expected the operation to refuse");
 };
 
 const refusalCode = (run: () => unknown): string => {
@@ -142,12 +151,15 @@ function seed(edit: SeedEdit = {}) {
   });
   db.exec("PRAGMA journal_mode=DELETE");
   const manifestPath = join(directory, "source.json");
+  const eventHighWaterMark = Number(
+    db.get("SELECT COALESCE(MAX(sequence),0) AS n FROM state_events")!.n,
+  );
+  const records = Number(db.get("SELECT COUNT(*) AS n FROM state_records")!.n);
+  f.cleanup();
   const manifest = {
     sha256: createHash("sha256").update(readFileSync(path)).digest("hex"),
-    eventHighWaterMark: Number(
-      db.get("SELECT COALESCE(MAX(sequence),0) AS n FROM state_events")!.n,
-    ),
-    records: Number(db.get("SELECT COUNT(*) AS n FROM state_records")!.n),
+    eventHighWaterMark,
+    records,
     at: new Date(f.at).toISOString(),
   };
   writeFileSync(manifestPath, JSON.stringify(manifest));
@@ -155,7 +167,13 @@ function seed(edit: SeedEdit = {}) {
     directory,
     backup: path,
     manifest: manifestPath,
-    cleanup: () => rmSync(directory, { recursive: true, force: true }),
+    cleanup: () =>
+      rmSync(directory, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      }),
   };
 }
 
@@ -184,14 +202,13 @@ async function bundleFor(s: ReturnType<typeof seed>, label: string) {
   expect(sha).toMatch(/^[a-f0-9]{64}$/);
   expect(existsSync(join(refusedOut, "left-behind.json"))).toBe(true);
   expect(existsSync(join(refusedOut, "bundle.json"))).toBe(false);
-  const acceptedOut = outDir(`${label}-ack`);
   const { bundle, summary } = await convertV3({
     backup: s.backup,
     manifest: s.manifest,
-    out: acceptedOut,
+    out: refusedOut,
     acknowledgeLeftBehind: sha,
   });
-  return { bundle, summary, sha, acceptedOut };
+  return { bundle, summary, sha, acceptedOut: refusedOut };
 }
 
 function restoredTarget(imported: ReturnType<typeof importV3>, key: string) {
@@ -205,6 +222,7 @@ function restoredTarget(imported: ReturnType<typeof importV3>, key: string) {
     imported.r2Key,
     imported.portable,
   );
+  source.db.close();
   const target = guardFixture(
     { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
     { key },
@@ -215,6 +233,7 @@ function restoredTarget(imported: ReturnType<typeof importV3>, key: string) {
 
 test("a 300-issue local store round trips tool to library to stopped restore with zero parity diffs", async () => {
   const s = seed();
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
   const { bundle, summary } = await bundleFor(s, "main");
   expect(summary.counts.issues).toBe(299);
   expect(summary.counts.placeholders).toBe(1);
@@ -277,28 +296,50 @@ test("a 300-issue local store round trips tool to library to stopped restore wit
   expect(report.counts.lease).toBe(0);
   expect(report.counts.witness).toBe(0);
   expect(report.counts.evidence).toBe(0);
+  expect(report.counts.outcome).toBe(308);
 });
 
-test("a live lease refuses the local tool before any bundle is written", async () => {
+test("a live lease refuses the local tool with a lease-specific refusal before any output", async () => {
   const s = seed({ lease: true, count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
   const out = outDir("lease");
-  await expect(
-    convertV3({ backup: s.backup, manifest: s.manifest, out }),
-  ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+  const failure = await refusalOf(
+    convertV3({
+      backup: s.backup,
+      manifest: s.manifest,
+      out,
+      acknowledgeLeftBehind: "0".repeat(64),
+    }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(failure.error.message).toMatch(/live lease/i);
+  expect(failure.error.observed).toBeUndefined();
+  expect(existsSync(join(out, "left-behind.json"))).toBe(false);
   expect(existsSync(join(out, "bundle.json"))).toBe(false);
 });
 
-test("an unknown table refuses the local tool", async () => {
+test("an unknown table refuses the local tool through schema validation before any output", async () => {
   const s = seed({ unknownTable: true, count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
   const out = outDir("schema");
-  await expect(
-    convertV3({ backup: s.backup, manifest: s.manifest, out }),
-  ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+  const failure = await refusalOf(
+    convertV3({
+      backup: s.backup,
+      manifest: s.manifest,
+      out,
+      acknowledgeLeftBehind: "0".repeat(64),
+    }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(failure.error.message).toMatch(/current-state source/i);
+  expect(failure.error.observed).toBeUndefined();
+  expect(existsSync(join(out, "left-behind.json"))).toBe(false);
   expect(existsSync(join(out, "bundle.json"))).toBe(false);
 });
 
 test("a tampered bundle page or bundle digest is refused by the library", async () => {
   const s = seed({ count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
   const { bundle } = await bundleFor(s, "tamper");
   const key = newKey();
   const fold = guardFixture(
@@ -327,7 +368,9 @@ test("a tampered bundle page or bundle digest is refused by the library", async 
 
 test("restoring a second different import into a restored target refuses RESTORE_TARGET_NOT_EMPTY", async () => {
   const first = seed({ count: 3 });
+  using _first = { [Symbol.dispose]: () => first.cleanup() };
   const second = seed({ count: 3, titlePrefix: "Other" });
+  using _second = { [Symbol.dispose]: () => second.cleanup() };
   const key = newKey();
   const fold = guardFixture(
     { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
@@ -356,6 +399,7 @@ test("restoring a second different import into a restored target refuses RESTORE
 
 test("the seeded store file stays byte-identical after conversion", async () => {
   const s = seed({ count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
   const before = createHash("sha256")
     .update(readFileSync(s.backup))
     .digest("hex");
@@ -364,7 +408,4 @@ test("the seeded store file stays byte-identical after conversion", async () => 
     .update(readFileSync(s.backup))
     .digest("hex");
   expect(after).toBe(before);
-  expect(
-    new Database(s.backup, { readonly: true }).prepare("SELECT 1").get(),
-  ).toBeTruthy();
 });

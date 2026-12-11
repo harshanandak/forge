@@ -473,6 +473,7 @@ export async function loadProjection(options: {
     const links: V3LocalLink[] = [];
     const extraCounts = new Map<string, number>();
     let commentPayload = 0;
+    let linkPayload = 0;
     let closedReceipts = 0;
     const prefixes = new Set<string>();
     for (const record of workRecords(source)) {
@@ -530,6 +531,13 @@ export async function loadProjection(options: {
           typeof value.url !== "string"
         )
           invalid();
+        if (
+          value.id !== `work-${match[1]}` ||
+          Object.keys(value).some(
+            (key) => key !== "id" && key !== "relation" && key !== "url",
+          )
+        )
+          linkPayload++;
         links.push({
           number: Number(match[1]),
           ordinal: Number(match[2]),
@@ -586,6 +594,17 @@ export async function loadProjection(options: {
               count: commentPayload,
               reason:
                 "comment call or checkpoint payload beyond id and body has no v3 encoding",
+            },
+          ]
+        : []),
+      ...(linkPayload > 0
+        ? [
+            {
+              namespace: "forge/work",
+              shape: "link-payload:*",
+              count: linkPayload,
+              reason:
+                "link identity beyond the stored work id or payload beyond id, relation and url has no v3 encoding",
             },
           ]
         : []),
@@ -660,17 +679,23 @@ export async function convertV3(options: V3LocalOptions) {
   const bundle: V3ImportBundle = { ...bundleWithoutSha, bundleSha256 };
   if (options.out !== undefined) {
     const { out } = options;
-    fs.mkdirSync(out, { mode: 0o700 });
+    fs.mkdirSync(out, { mode: 0o700, recursive: true });
     const security =
       process.platform === "win32"
         ? privateFileGuard(windowsPrivateFiles())
         : undefined;
     security?.directory(out, true);
-    if (leftBehind.report.records.length > 0)
-      fs.writeFileSync(join(out, "left-behind.json"), leftBehind.bytes, {
-        flag: "wx",
-        mode: 0o600,
-      });
+    const leftFile = join(out, "left-behind.json");
+    if (leftBehind.report.records.length > 0) {
+      if (fs.existsSync(leftFile)) {
+        if (fs.readFileSync(leftFile, "utf8") !== leftBehind.bytes) invalid();
+      } else {
+        fs.writeFileSync(leftFile, leftBehind.bytes, {
+          flag: "wx",
+          mode: 0o600,
+        });
+      }
+    }
     if (
       leftBehind.report.records.length > 0 &&
       options.acknowledgeLeftBehind !== leftBehind.sha256
@@ -682,14 +707,23 @@ export async function convertV3(options: V3LocalOptions) {
       options.acknowledgeLeftBehind !== leftBehind.sha256
     )
       invalid();
-    const file = join(out, "bundle.json");
-    const bytes = JSON.stringify(bundle);
-    fs.writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
-    if (JSON.stringify(JSON.parse(fs.readFileSync(file, "utf8"))) !== bytes)
-      invalid();
     isolatedBackup(options.backup);
     if ((await digest(options.backup)) !== projection.manifest.sha256)
       invalid();
+    const file = join(out, "bundle.json");
+    const bytes = JSON.stringify(bundle);
+    if (fs.existsSync(file)) {
+      if (fs.readFileSync(file, "utf8") !== bytes) invalid();
+    } else {
+      try {
+        fs.writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+        if (JSON.stringify(JSON.parse(fs.readFileSync(file, "utf8"))) !== bytes)
+          invalid();
+      } catch (error) {
+        fs.rmSync(file, { force: true });
+        throw error;
+      }
+    }
   } else if (
     leftBehind.report.records.length > 0 &&
     options.acknowledgeLeftBehind !== leftBehind.sha256
