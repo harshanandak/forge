@@ -1,6 +1,7 @@
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { isVerifiedIdentity } from "../../../src/ports/identity.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
+import { writeAgentAudit } from "../agent-audit.ts";
 import { approverOf, same, sha256, type OwnedDevice } from "../tokens.ts";
 import { escapeHtml, page } from "../web/shell.ts";
 import type { DeviceBrowserOptions } from "./device-browser.ts";
@@ -260,6 +261,10 @@ export async function webLoginRoute(
       at < proof.identity.authenticatedAt
     )
       return refusal(401, "sign_in_failed");
+    if (proof.identity.agent !== undefined) {
+      await writeAgentAudit("web", "login", "denied", proof.identity.agent);
+      return refusal(403, "agent_session");
+    }
     const id = token();
     const hash = await sha256(id);
     const { issuer, subject } = proof.identity;

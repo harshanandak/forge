@@ -1,4 +1,6 @@
 import { createClerkClient } from "@clerk/backend";
+import { parseJsonWithUniqueNames } from "../../../../src/contract/json-unique-names.ts";
+import { agentClaimOf } from "../../../../src/ports/agent-identity.ts";
 import {
   clerkMcpConfig,
   type ClerkMcpEnv,
@@ -16,6 +18,7 @@ export type ClerkAuthenticate = (
   readonly isAuthenticated: boolean;
   readonly reason?: string | null;
   readonly message?: string | null;
+  readonly token?: string | null;
   readonly toAuth?: () => { readonly subject?: string | null };
 }>;
 
@@ -51,6 +54,29 @@ const UNAVAILABLE_MESSAGE_PREFIXES = [
 
 const unavailable: ClerkMcpVerification = { kind: "unavailable" };
 const invalidToken: ClerkMcpVerification = { kind: "invalid_token" };
+
+function verifiedJwtPayload(token: unknown): unknown {
+  if (typeof token !== "string") return undefined;
+  const parts = token.split(".");
+  if (parts.length !== 3) return undefined;
+  if (!/^[A-Za-z0-9_-]+$/.test(parts[1]!)) return null;
+  try {
+    const base64 = parts[1]!.replaceAll("-", "+").replaceAll("_", "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const payload = parseJsonWithUniqueNames(
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    );
+    return typeof payload === "object" &&
+      payload !== null &&
+      !Array.isArray(payload)
+      ? payload
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 function statusOf(error: unknown): number | undefined {
   if (typeof error !== "object" || error === null || !("status" in error))
@@ -115,10 +141,21 @@ export function createClerkMcpPort(
           audience: resourceUrl,
         });
         if (state.isAuthenticated) {
-          const subject = state.toAuth?.().subject;
-          return typeof subject === "string" && subject !== ""
-            ? { kind: "verified", subject }
-            : invalidToken;
+          const auth = state.toAuth?.();
+          const subject = auth?.subject;
+          if (typeof subject !== "string" || subject === "")
+            return invalidToken;
+          const payload = verifiedJwtPayload(state.token);
+          if (payload === null) return invalidToken;
+          const tokenMarker = agentClaimOf(payload);
+          if (tokenMarker.kind === "invalid") return invalidToken;
+          return {
+            kind: "verified",
+            subject,
+            ...(tokenMarker.kind === "agent"
+              ? { agent: tokenMarker.agent }
+              : {}),
+          };
         }
         return isUnavailableFailure(state.reason, state.message)
           ? unavailable

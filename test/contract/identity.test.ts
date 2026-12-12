@@ -153,6 +153,18 @@ test("verified identities stay frozen with their original subject", async () => 
   expect(isVerifiedIdentity(real)).toBe(true);
 }, 1_000);
 
+test("verified agent identity stays exact and frozen", async () => {
+  const agent = { id: "agt_one", taskId: "task_one" };
+  const verify = testIdentityVerifier(
+    new Map([["known", { ...identity, agent }]]),
+  );
+  const result = await verify.verify("known", "forge", clock.now());
+  if (!result.ok) throw new Error("Expected verified agent identity");
+  expect(result.identity.agent).toEqual(agent);
+  expect(Object.isFrozen(result.identity.agent)).toBe(true);
+  expect(Object.isFrozen(result.identity)).toBe(true);
+}, 1_000);
+
 test("unverified primitives and claims have no provenance", () => {
   for (const value of [null, undefined, true, 42, "known", [], {}, identity])
     expect(isVerifiedIdentity(value)).toBe(false);
@@ -169,6 +181,11 @@ for (const [name, record] of [
   ["missing expiry", { ...identity, expiresAt: undefined }],
   ["infinite expiry", { ...identity, expiresAt: Infinity }],
   ["invalid authentication time", { ...identity, authenticatedAt: NaN }],
+  ["empty agent id", { ...identity, agent: { id: "" } }],
+  [
+    "extra agent field",
+    { ...identity, agent: { id: "agt_one", role: "admin" } },
+  ],
   ["extra field", { ...identity, role: "admin" }],
 ] as const) {
   test(`malformed resolved record refuses ${name}`, async () => {

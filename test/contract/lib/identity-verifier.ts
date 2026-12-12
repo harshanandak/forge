@@ -1,3 +1,4 @@
+import { validAgentIdentity } from "../../../src/ports/agent-identity.ts";
 import { mintIdentity } from "../../../src/ports/identity-mint.ts";
 import {
   type IdentityClaims,
@@ -17,8 +18,9 @@ function validClaims(value: unknown): value is IdentityClaims {
     "expiresAt",
     "authenticatedAt",
   ];
+  const hasAgent = Object.hasOwn(claims, "agent");
   return (
-    Reflect.ownKeys(claims).length === fields.length &&
+    Reflect.ownKeys(claims).length === fields.length + (hasAgent ? 1 : 0) &&
     fields.every((field) => Object.hasOwn(claims, field)) &&
     typeof claims.issuer === "string" &&
     typeof claims.subject === "string" &&
@@ -26,7 +28,8 @@ function validClaims(value: unknown): value is IdentityClaims {
     typeof claims.expiresAt === "number" &&
     Number.isFinite(claims.expiresAt) &&
     typeof claims.authenticatedAt === "number" &&
-    Number.isFinite(claims.authenticatedAt)
+    Number.isFinite(claims.authenticatedAt) &&
+    (!hasAgent || validAgentIdentity(claims.agent))
   );
 }
 

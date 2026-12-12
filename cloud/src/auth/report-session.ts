@@ -1,5 +1,6 @@
 import type { DeviceBrowserOptions } from "./device-browser.ts";
 import { isProjectName } from "../project-name.ts";
+import { writeAgentAudit } from "../agent-audit.ts";
 import { appReply, SESSION_AGE } from "../report-http.ts";
 import { appAsset, appPage, validIssue } from "../report-app.ts";
 import { same, sha256 } from "../tokens.ts";
@@ -135,6 +136,10 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
     const at = now();
     if (at >= until || at >= expiresAt || at < authenticatedAt)
       return appReply(401);
+    if (identity.agent !== undefined) {
+      await writeAgentAudit("web", "report-login", "denied", identity.agent);
+      return appReply(403);
+    }
     const auth = ownerPolicy(issuer, owner).authorize({
       principal: { kind: "person", identity },
       project,

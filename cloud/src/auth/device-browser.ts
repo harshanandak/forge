@@ -181,6 +181,12 @@ const RESULTS: Readonly<
       "Approval needs the project owner or an active member, or the member list was unavailable.",
     next: "Sign in as the owner or a member, then run forge auth login again.",
   },
+  agent_session: {
+    title: "Agent sessions cannot approve devices",
+    message:
+      "This sign-in is an agent session. Forge does not mint a 30-day device token from it.",
+    next: "Ask the user to approve this device in their own browser session.",
+  },
   "Temporarily unavailable. Start a new login.": {
     title: "Temporarily unavailable",
     message: "The identity provider could not answer in time.",
@@ -401,6 +407,8 @@ export async function deviceRoute(
       at < proof.identity.authenticatedAt
     )
       return result(401, "AUTH_INVALID");
+    if (taken.action === "approve" && proof.identity.agent !== undefined)
+      return result(403, "agent_session");
     const decided = ownerPolicy(
       String(env.CLERK_ISSUER),
       String(env.FORGE_OWNER_SUBJECT),

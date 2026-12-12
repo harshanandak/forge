@@ -10,6 +10,7 @@ import {
 import { approverOf } from "../../../cloud/src/tokens.ts";
 import type { IdentityClaims } from "../../../src/ports/identity.ts";
 import { browserStorage } from "../browser-storage.fixture.ts";
+import { watchAgentAudit } from "./agent-audit.fixture.ts";
 import { testIdentityVerifier } from "../../contract/lib/identity-verifier.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -26,6 +27,8 @@ const ORIGIN = "https://w.example";
 const MEMBER = "user_Member1";
 const OWNER = "user_Owner1";
 const STRANGER = "user_Stranger";
+const LOGIN_AGENT = "agt_login_test";
+const LOGIN_TASK = "task_login_test";
 const ISSUER = "https://clerk.example";
 const vars: Record<string, string> = {
   FORGE_CLOUD_PROJECT: "p",
@@ -86,6 +89,9 @@ function fixture(env: Record<string, string> = vars) {
     authenticatedAt: t - 1_000,
     ...(name === "other-issuer" ? { issuer: "https://other.example" } : {}),
     ...(name === "wrong-audience" ? { audience: "elsewhere" } : {}),
+    ...(name === "agent"
+      ? { agent: { id: LOGIN_AGENT, taskId: LOGIN_TASK } }
+      : {}),
   });
   const upstream: InviteUpstream = {
     begin: (state, verifier) => {
@@ -417,6 +423,34 @@ test("a forged, other-issuer, wrong-audience or expired ID token is refused", as
     } finally {
       f.close();
     }
+  }
+}, 30_000);
+
+test("a verified agent session cannot create a web session", async () => {
+  const f = fixture();
+  const audit = watchAgentAudit();
+  try {
+    await f.provision();
+    const flow = await f.through("agent");
+    const done = await flow.done();
+    expect([done.status, outcome(done)]).toEqual([403, "agent_session"]);
+    expect(done.headers.get("set-cookie")).toBeNull();
+    expect(done.text).not.toContain(LOGIN_AGENT);
+    expect(done.text).not.toContain(LOGIN_TASK);
+    const rows = audit.rows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      source: "web",
+      action: "login",
+      decision: "denied",
+      agentHash: await hex(LOGIN_AGENT),
+      taskHash: await hex(LOGIN_TASK),
+    });
+    expect(JSON.stringify(rows[0])).not.toContain(LOGIN_AGENT);
+    expect(JSON.stringify(rows[0])).not.toContain(LOGIN_TASK);
+  } finally {
+    audit.restore();
+    f.close();
   }
 }, 30_000);
 

@@ -4,6 +4,7 @@ import {
   type IdentityResult,
 } from "../../../src/ports/identity.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
+import { writeAgentAudit } from "../agent-audit.ts";
 import { same, sha256 } from "../tokens.ts";
 import { pageHeaders } from "../web/shell.ts";
 import { inviteRefusal, inviteSuccess } from "../web/invite.ts";
@@ -191,6 +192,10 @@ export async function inviteRoute(
       at < proof.identity.authenticatedAt
     )
       return refusal(401, "sign_in_failed");
+    if (proof.identity.agent !== undefined) {
+      await writeAgentAudit("web", "invite", "denied", proof.identity.agent);
+      return refusal(403, "agent_session");
+    }
     const member = await directory!
       .redeemInvite(taken.secret, {
         issuer: proof.identity.issuer,

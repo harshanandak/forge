@@ -28,6 +28,7 @@ import {
 import type { IdentityClaims } from "../../src/ports/identity.ts";
 import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
 import { digestValue, canonicalJson } from "../../src/core/config/pointer.ts";
+import { watchAgentAudit } from "./auth/agent-audit.fixture.ts";
 import {
   guardFixture,
   noWrites,
@@ -59,6 +60,8 @@ const tokenBody = { device: "laptop", session: "run-1", ttlMs: HOUR };
 const promoteStatePrefix = "forge-promote.";
 const deviceStatePrefix = "forge-device.";
 const promoteCookie = "__Host-forge_promote";
+const PROMOTE_AGENT = "agt_promote_test";
+const PROMOTE_TASK = "task_promote_test";
 const note = { operation: "fixture.note", time: 1, events: [] };
 
 beforeEach(() => setSystemTime(base));
@@ -195,6 +198,9 @@ function ports(): Ports {
     ...(name === "other-subject" ? { subject: "user_Other" } : {}),
     ...(name === "other-issuer" ? { issuer: "https://other.example" } : {}),
     ...(name === "wrong-audience" ? { audience: "elsewhere" } : {}),
+    ...(name === "agent"
+      ? { agent: { id: PROMOTE_AGENT, taskId: PROMOTE_TASK } }
+      : {}),
   });
   const upstream: DeviceUpstream = {
     begin: (state, verifier) => {
@@ -433,6 +439,43 @@ for (const [proof, status, code] of [
     },
   );
 }
+
+decisionCase(
+  "RED D4 a verified owner agent session cannot decide a promotion",
+  async (f, client, browser, approval) => {
+    const audit = watchAgentAudit();
+    try {
+      const choice = await honestChoice(
+        client,
+        f,
+        approval,
+        browser,
+        "approve",
+      );
+      await expectRefused(
+        f,
+        () => client.fetch(callbackRequest(choice.state, choice.jar, "agent")),
+        403,
+        "AUTH_FORBIDDEN",
+      );
+      expect(approvalRows(f)[0]!.status).toBe("pending");
+      expect(browserRows(f)[0]!.used_at).toBeNull();
+      const rows = audit.rows();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        source: "web",
+        action: "promotion",
+        decision: "denied",
+        agentHash: sha(PROMOTE_AGENT),
+        taskHash: sha(PROMOTE_TASK),
+      });
+      expect(JSON.stringify(rows[0])).not.toContain(PROMOTE_AGENT);
+      expect(JSON.stringify(rows[0])).not.toContain(PROMOTE_TASK);
+    } finally {
+      audit.restore();
+    }
+  },
+);
 
 const bindingEdits: [string, object][] = [
   ["project", { project: "b" }],

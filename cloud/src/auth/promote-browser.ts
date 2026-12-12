@@ -2,6 +2,7 @@ import { digestValue } from "../../../src/core/config/pointer.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
 import { isVerifiedIdentity } from "../../../src/ports/identity.ts";
+import { writeAgentAudit } from "../agent-audit.ts";
 import { same, sha256 } from "../tokens.ts";
 import {
   type ApprovalContext,
@@ -249,6 +250,10 @@ async function promoteCallback(
         "AUTH_INVALID",
         "The promotion approval sign-in could not be verified",
       );
+    if (proof.identity.agent !== undefined) {
+      await writeAgentAudit("web", "promotion", "denied", proof.identity.agent);
+      throw fail("AUTH_FORBIDDEN", "Agent sessions cannot decide a promotion");
+    }
     if (
       proof.identity.issuer !== env.CLERK_ISSUER ||
       proof.identity.subject !== env.FORGE_OWNER_SUBJECT

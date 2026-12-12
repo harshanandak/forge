@@ -3,6 +3,7 @@
 // Every request needs a bearer token. The admin routes (devices, revoke, status, dump, restore) are checked here against the
 // ADMIN_TOKEN secret, before the project's object is touched; the others are checked by the object.
 export { Project } from "./project.ts";
+import { writeAgentAudit } from "./agent-audit.ts";
 import { STATUS, validateUpgrade } from "./project.ts";
 import { storageResponse } from "./storage-failure.ts";
 import { bearer, same, sha256, wellFormed } from "./tokens.ts";
@@ -132,6 +133,60 @@ async function isAdmin(presented: string, secret?: string): Promise<boolean> {
   return same(a, b);
 }
 
+const forgedAgentHeader = (name: string): boolean => {
+  const lower = name.toLowerCase();
+  return (
+    lower === "agt" ||
+    lower === "x-forge-agent" ||
+    lower.startsWith("x-forge-agent-") ||
+    lower === "x-forge-agt" ||
+    lower.startsWith("x-forge-agt-") ||
+    lower === "x-clerk-agent" ||
+    lower.startsWith("x-clerk-agent-") ||
+    lower === "x-clerk-agt" ||
+    lower.startsWith("x-clerk-agt-")
+  );
+};
+
+export function stripAgentHeaders(request: Request): Request {
+  const headers = new Headers(request.headers);
+  let stripped = false;
+  for (const name of Array.from(headers.keys()))
+    if (forgedAgentHeader(name)) {
+      headers.delete(name);
+      stripped = true;
+    }
+  return stripped ? new Request(request, { headers }) : request;
+}
+
+export function grantTokenShape(presented: string): boolean {
+  const parts = presented.split(":");
+  return parts.length === 3 && parts.every((part) => part !== "");
+}
+
+async function agentAdminAccess(
+  auth: AuthComposition | undefined,
+  request: Request,
+  project: string,
+  routeName: string,
+  presented: string,
+): Promise<Access | undefined> {
+  const jwtParts = presented.split(".");
+  const jwtShape =
+    jwtParts.length === 3 && jwtParts.every((part) => part !== "");
+  if (
+    auth === undefined ||
+    wellFormed(presented) ||
+    !(grantTokenShape(presented) || jwtShape)
+  )
+    return undefined;
+  try {
+    return await auth.authorize(request, project, routeName);
+  } catch {
+    return undefined;
+  }
+}
+
 const legacyWorker = {
   async fetch(
     request: Request,
@@ -143,6 +198,7 @@ const legacyWorker = {
       env: Readonly<Record<string, unknown>>,
     ) => ClerkMcpPort | undefined,
   ): Promise<Response> {
+    request = stripAgentHeaders(request);
     if (
       request.headers.has(MINT_HEADER) ||
       request.headers.has(PORTAL_HEADER)
@@ -321,6 +377,26 @@ const legacyWorker = {
       isAdminRoute(routeName) &&
       !(await isAdmin(presented, env.ADMIN_TOKEN))
     ) {
+      const agentAccess = await agentAdminAccess(
+        auth,
+        request,
+        project,
+        routeName,
+        presented,
+      );
+      const identity =
+        agentAccess?.principal.kind === "person"
+          ? agentAccess.principal.identity
+          : undefined;
+      if (identity?.agent !== undefined) {
+        await writeAgentAudit("admin", routeName, "denied", identity.agent);
+        return unauthorized(
+          request,
+          "AUTH_FORBIDDEN",
+          "Agent sessions cannot use admin routes",
+          403,
+        );
+      }
       if (
         wellFormed(presented) &&
         (await isForeignToken(env, presented, project))
