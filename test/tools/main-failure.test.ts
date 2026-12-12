@@ -393,3 +393,151 @@ test("reconciliation rejects incomplete run pagination", async () => {
   ).rejects.toThrow(/incomplete.*workflow_runs/i);
   expect(transport.store).toEqual([]);
 });
+
+test("a cancelled main run superseded by a newer run files no issue", async () => {
+  const cancelled = {
+    ...run,
+    conclusion: "cancelled",
+    run_number: 5,
+    created_at: "2026-12-02T09:00:00Z",
+  };
+  const newerRun = {
+    ...cancelled,
+    id: 102,
+    run_number: 6,
+    created_at: "2026-12-02T10:30:00Z",
+    updated_at: "2026-12-02T10:45:00Z",
+    conclusion: "success",
+    head_sha: "c".repeat(40),
+  };
+  const transport = fake((url) => {
+    if (url.pathname.endsWith("/workflows/ci.yml/runs"))
+      return page("workflow_runs", [cancelled, newerRun]);
+    return cancelled;
+  });
+  await report(
+    env,
+    { ...event, workflow_run: cancelled },
+    transport.fetch,
+    now,
+  );
+  expect(transport.store).toEqual([]);
+  expect(transport.calls).toEqual([]);
+});
+
+test("the latest cancelled main run still files an issue", async () => {
+  const cancelled = {
+    ...run,
+    conclusion: "cancelled",
+    run_number: 5,
+    created_at: "2026-12-02T09:00:00Z",
+  };
+  const older = {
+    ...cancelled,
+    id: 100,
+    run_number: 4,
+    created_at: "2026-12-02T08:00:00Z",
+    head_sha: "d".repeat(40),
+  };
+  const transport = fake((url) => {
+    if (url.pathname.endsWith("/workflows/ci.yml/runs"))
+      return page("workflow_runs", [older, cancelled]);
+    if (url.pathname.endsWith(jobsPath)) return page("jobs", []);
+    return cancelled;
+  });
+  await report(
+    env,
+    { ...event, workflow_run: cancelled },
+    transport.fetch,
+    now,
+  );
+  expect(transport.store).toHaveLength(1);
+  expect(transport.store[0]?.labels?.at(-1)).toBe(marker);
+  expect(transport.store[0]?.title).toContain(
+    "Main CI cancelled: run 101, attempt 1",
+  );
+});
+
+test("a failed main run still files an issue when a newer run exists", async () => {
+  const failed = {
+    ...run,
+    run_number: 5,
+    created_at: "2026-12-02T09:00:00Z",
+  };
+  const newerRun = {
+    ...failed,
+    id: 102,
+    run_number: 6,
+    created_at: "2026-12-02T10:30:00Z",
+    updated_at: "2026-12-02T10:45:00Z",
+    conclusion: "success",
+    head_sha: "c".repeat(40),
+  };
+  const transport = fake((url) => {
+    if (url.pathname.endsWith("/workflows/ci.yml/runs"))
+      return page("workflow_runs", [failed, newerRun]);
+    if (url.pathname.endsWith(jobsPath)) return page("jobs", []);
+    return failed;
+  });
+  await report(env, { ...event, workflow_run: failed }, transport.fetch, now);
+  expect(transport.store).toHaveLength(1);
+  expect(transport.store[0]?.title).toContain(
+    "Main CI failure: run 101, attempt 1",
+  );
+  expect(transport.paths.some((path) => path.includes("/workflows/"))).toBe(
+    false,
+  );
+});
+
+test("reconciliation skips a superseded cancelled run", async () => {
+  const cancelled = {
+    ...run,
+    conclusion: "cancelled",
+    run_number: 5,
+    created_at: "2026-12-02T09:00:00Z",
+  };
+  const newerRun = {
+    ...cancelled,
+    id: 102,
+    run_number: 6,
+    created_at: "2026-12-02T10:30:00Z",
+    updated_at: "2026-12-02T10:45:00Z",
+    conclusion: "success",
+    head_sha: "c".repeat(40),
+  };
+  const transport = fake((url) => {
+    const path = url.pathname;
+    if (path.endsWith("/ci.yml/runs"))
+      return page("workflow_runs", [cancelled, newerRun]);
+    if (path.endsWith("/ci-macos-nightly.yml/runs"))
+      return page("workflow_runs", []);
+    if (path.endsWith("/101/attempts/1")) return cancelled;
+    if (path.endsWith("/102/attempts/1")) return newerRun;
+    return run;
+  });
+  await report(scheduled, { repository: repo }, transport.fetch, now);
+  expect(transport.store).toEqual([]);
+  expect(transport.calls.filter(({ op }) => op === "issue.create")).toEqual([]);
+});
+
+test("reconciliation files the latest cancelled run", async () => {
+  const cancelled = {
+    ...run,
+    conclusion: "cancelled",
+    run_number: 5,
+    created_at: "2026-12-02T09:00:00Z",
+  };
+  const transport = fake((url) => {
+    const path = url.pathname;
+    if (path.endsWith("/ci.yml/runs"))
+      return page("workflow_runs", [cancelled]);
+    if (path.endsWith("/ci-macos-nightly.yml/runs"))
+      return page("workflow_runs", []);
+    if (path.endsWith("/jobs")) return page("jobs", []);
+    if (path.endsWith("/101/attempts/1")) return cancelled;
+    return run;
+  });
+  await report(scheduled, { repository: repo }, transport.fetch, now);
+  expect(transport.store).toHaveLength(1);
+  expect(transport.store[0]?.labels?.at(-1)).toBe(marker);
+});
