@@ -1,0 +1,26 @@
+---
+title: "Limitations and roadmap"
+description: "Honest limits of the 0.0.17 release: local projects only, an owner-only cloud pilot, no memory sync, and Hub approvals paused."
+---
+
+This page states the current limits plainly. When these pages and a linked reference disagree, the linked reference wins.
+
+## Local projects only in 0.0.17
+
+Forge 0.0.17 supports local projects only. The project store and device store live on your machine, and cloud projects are outside this release's support boundary. See the [release support statement](https://github.com/harshanandak/forge/blob/main/docs/product.md#release-and-support) and the [local release runbook](https://github.com/harshanandak/forge/blob/main/docs/release.md).
+
+## Cloud is an owner-only pilot
+
+The cloud work is an owner-only pilot with no team access. It runs on a single named project, is meant for fresh throwaway projects on owner-controlled machines, and has no v2-to-v3 migration. Start a fresh project for v3. See [Forge cloud](https://github.com/harshanandak/forge/blob/main/docs/reference/cloud.md).
+
+## Memory does not sync
+
+Memory does not sync through `forge serve`. Device notes are found by search on the machine that wrote them; a second machine does not see them, and project-level memory writes in a cloud-bound project are unavailable. See the [serve end-to-end record](https://github.com/harshanandak/forge/blob/main/docs/serve-e2e-2571.md).
+
+## Hub approvals are paused
+
+The Hub, including its Slack, Telegram, and T3 reply work, is paused until after the cloud launch. Do not plan a workflow around phone approvals from chat apps in 0.0.17. The [product record](https://github.com/harshanandak/forge/blob/main/docs/product.md) tracks this status.
+
+## Roadmap
+
+There is no dated roadmap on this site. The supported boundary above is the contract for 0.0.17; movement on cloud, sync, and Hub approvals lands in the [product record](https://github.com/harshanandak/forge/blob/main/docs/product.json) and the linked references first, and these pages follow.
