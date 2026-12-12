@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { directApproval } from "../../../src/assembly/approval.ts";
@@ -21,7 +22,20 @@ import { fingerprint, ok, summary } from "./probes.ts";
 setDefaultTimeout(30_000);
 
 const actor = { kind: "human", id: "fixture" } as const;
-const LOCKED_CREATE_BUDGET_MS = 2000;
+const LOCKED_CREATE_BUDGET_MS = 1000;
+const REPORT_WRITE_NO_WAIT_MS = 0;
+const LOCKED_CREATE_OUTCOME = {
+  exit: 1,
+  ok: false,
+  status: "FAIL",
+  result: null,
+  error: {
+    code: "BLOCK_EXECUTION_FAILED",
+    retry: "never",
+    message: "Could not file a device report.",
+  },
+  warnings: [],
+} as const;
 const built = "../../../dist/src/";
 const mcpConfig = { expose: ["report.create"] };
 const seed = (owner: StateOwner, space = LEGACY_SHARING_NAMESPACE) =>
@@ -41,6 +55,10 @@ const writeMcpConfig = (
 const distStateOwner = () =>
   import(built + "core/state/index.js") as Promise<
     typeof import("../../../src/core/state/index.ts")
+  >;
+const distAssemblyState = () =>
+  import(built + "assembly/state.js") as Promise<
+    typeof import("../../../src/assembly/state.ts")
   >;
 async function migrationSnapshot(device: string) {
   return withDeviceReportState(device, async (state) => {
@@ -256,22 +274,24 @@ test("reconfirm_only_when_legacy_was_enabled", async () => {
   });
 });
 
-async function holdLock(path: string) {
-  const source = `const { DatabaseSync } = require("node:sqlite");
-const db = new DatabaseSync(${JSON.stringify(path)});
-db.exec("PRAGMA busy_timeout=0"); db.exec("BEGIN IMMEDIATE");
-console.log("locked"); setInterval(() => {}, 1000);
-`;
-  const child = Bun.spawn([Bun.which("node")!, "-e", source], {
-    stdout: "pipe",
-    windowsHide: true,
-  });
-  for await (const chunk of child.stdout) {
-    if (new TextDecoder().decode(chunk).includes("locked")) break;
+function holdLock(path: string) {
+  const db = new Database(path);
+  try {
+    db.exec("PRAGMA busy_timeout=0");
+    db.exec("BEGIN IMMEDIATE");
+  } catch (error) {
+    db.close();
+    throw error;
   }
-  return async () => {
-    child.kill();
-    await child.exited;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    try {
+      db.exec("ROLLBACK");
+    } finally {
+      db.close();
+    }
   };
 }
 
@@ -287,6 +307,7 @@ async function createOnce(
     outcome = {
       exit: reply.exitCode,
       ok: reply.envelope.ok,
+      status: reply.envelope.status,
       result: reply.envelope.result ?? null,
       error: reply.envelope.ok ? null : reply.envelope.error,
       warnings: reply.envelope.warnings,
@@ -301,8 +322,10 @@ async function lockedCreate(disableMigration: boolean, legacyPresent = true) {
     const owner = (await state.open(true))!;
     if (legacyPresent) seed(owner);
   });
-  const release = await holdLock(join(f.device, "records.sqlite"));
+  const release = holdLock(join(f.device, "records.sqlite"));
   const { StateOwner } = await distStateOwner();
+  const { LocalState: DistLocalState } = await distAssemblyState();
+  const acquireProbe = spyOn(DistLocalState.prototype, "acquire");
   const retirementProbe = spyOn(StateOwner.prototype, "namespaceRetirement");
   const busyProbe = spyOn(StateOwner.prototype, "withoutBusyWait");
   const retireProbe = spyOn(StateOwner.prototype, "retireNamespace");
@@ -322,22 +345,29 @@ async function lockedCreate(disableMigration: boolean, legacyPresent = true) {
     ).length;
     initializeCalls = initializeProbe.mock.calls.length;
   } finally {
-    await release();
+    release();
   }
   expect(lockedMs).toBeLessThan(LOCKED_CREATE_BUDGET_MS);
   const lockedTotal = retirementProbe.mock.calls.length;
-  const unrelatedRelease = await holdLock(join(f.root, "unrelated.sqlite"));
+  const unrelatedRelease = holdLock(join(f.root, "unrelated.sqlite"));
   let unrelated: unknown;
   try {
     unrelated = await createOnce(f);
+    const writeBusyTimeouts = acquireProbe.mock.calls.flatMap(
+      ([write, , , busyTimeoutMs]) => (write ? [busyTimeoutMs] : []),
+    );
+    expect(writeBusyTimeouts.length).toBeGreaterThan(0);
+    for (const timeout of writeBusyTimeouts)
+      expect(timeout).toBe(REPORT_WRITE_NO_WAIT_MS);
     retireAttempts = retireProbe.mock.calls.length;
     healthyReads = retirementProbe.mock.calls.length - lockedTotal;
   } finally {
+    acquireProbe.mockRestore();
     retirementProbe.mockRestore();
     busyProbe.mockRestore();
     retireProbe.mockRestore();
     initializeProbe.mockRestore();
-    await unrelatedRelease();
+    unrelatedRelease();
   }
   return {
     locked,
@@ -353,8 +383,9 @@ test("migration_contention_adds_no_busy_wait", async () => {
   const control = await lockedCreate(true);
   const migrated = await lockedCreate(false);
   const absent = await lockedCreate(false, false);
+  expect(control.locked).toEqual(LOCKED_CREATE_OUTCOME);
   expect(migrated.locked).toEqual(control.locked);
-  expect(control.locked).toMatchObject({ exit: 1, ok: false });
+  expect(absent.locked).toEqual(control.locked);
   expect(migrated.reads).toBe(1);
   expect(absent.reads).toBe(1);
   expect(absent.initializeCalls).toBeLessThan(migrated.initializeCalls);
