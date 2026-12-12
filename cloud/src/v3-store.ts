@@ -463,7 +463,7 @@ type Slot = (
   | { readonly deleted: true }
 ) & { readonly revision?: number; readonly updatedAt?: string };
 export type Usage = { transcript: number; snapshot: number; directory: number };
-type BucketUsage = { snapshot: number; directory: number };
+export type BucketUsage = { snapshot: number; directory: number };
 type Measure = Usage & { rows: number; raw: number; leases: number };
 type LeaseBudget = { lease: LeaseRecord; cost: Measure };
 type SlotWrite = [collection: Collection, key: string, slot: Slot | undefined];
@@ -1045,10 +1045,7 @@ function activationWrites(
   return { writes, live };
 }
 
-export function activationSnapshotBytes(
-  db: SqlDatabase,
-  image: V3Image,
-): number {
+function activationWritePlan(db: SqlDatabase, image: V3Image) {
   const activation = activationBytes(
     crypto.randomUUID(),
     crypto.randomUUID(),
@@ -1059,23 +1056,71 @@ export function activationSnapshotBytes(
   if (!isObject(frame) || !isNat(frame.time)) throw unavailable();
   const counted = observedWork.get(image);
   if (counted) observedWork.delete(image);
-  let writes: ReturnType<typeof activationWrites>["writes"];
   try {
-    writes = activationWrites(
-      db,
-      image,
-      frame.control,
-      frame.time,
-      false,
-    ).writes;
+    return {
+      activation,
+      writes: activationWrites(db, image, frame.control, frame.time, false)
+        .writes,
+    };
   } finally {
     if (counted) observedWork.set(image, counted);
   }
-  const usage = { ...image.usage };
+}
+
+export function activationWriteBytes(
+  db: SqlDatabase,
+  image: V3Image,
+  transcriptBytes = image.usage.transcript,
+): Usage {
+  const { activation, writes } = activationWritePlan(db, image);
+  const usage = { ...image.usage, transcript: transcriptBytes };
+  const before = usage.transcript;
   countFrame(usage, activation, writes, (collection, key) =>
     image.entries[collection].get(key),
   );
-  return usage.snapshot - image.usage.snapshot;
+  return {
+    transcript: usage.transcript - before,
+    snapshot: usage.snapshot - image.usage.snapshot,
+    directory: usage.directory - image.usage.directory,
+  };
+}
+
+export function bucketUsageOf(image: V3Image, buckets: number): BucketUsage[] {
+  const usage: Usage = { transcript: 0, snapshot: 0, directory: 0 };
+  const bucketed = Array.from({ length: buckets }, () => ({
+    snapshot: 0,
+    directory: emptyBytes,
+  }));
+  for (const collection of COLLECTIONS)
+    for (const [key, slot] of image.entries[collection])
+      countSlot(
+        usage,
+        collection,
+        key,
+        slot,
+        1,
+        bucketOf(collection, key, buckets),
+        bucketed,
+      );
+  return bucketed;
+}
+
+export function activationBucketUsage(
+  db: SqlDatabase,
+  image: V3Image,
+  bucketUsage: readonly BucketUsage[],
+): BucketUsage[] {
+  const { activation, writes } = activationWritePlan(db, image);
+  const usage = { ...image.usage };
+  const buckets = bucketUsage.map((bucket) => ({ ...bucket }));
+  countFrame(
+    usage,
+    activation,
+    writes,
+    (collection, key) => image.entries[collection].get(key),
+    buckets,
+  );
+  return buckets;
 }
 
 function foldActivation(db: SqlDatabase, image: V3Image, body: string) {

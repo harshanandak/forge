@@ -11,9 +11,11 @@ import { digestProjection, inventory, pack } from "./v3-checkpoint.ts";
 import { encodePortable, readPortableObject } from "./v3-restore.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
-  activationSnapshotBytes,
+  activationBucketUsage,
+  activationWriteBytes,
   BUCKET_FILL_BYTES,
   bucketAdmissionBytes,
+  bucketUsageOf,
   DIRECTORY_PAGES,
   directoryAdmissionBytes,
   fail,
@@ -187,30 +189,48 @@ export function importV3(
     (total, page) => total + Buffer.byteLength(page),
     0,
   );
+  const activation = activationWriteBytes(db, image, transcriptBytes);
   if (
     bundle.pages.length > TRANSCRIPT_PAGES ||
-    transcriptBytes > transcriptAdmissionBytes() ||
-    image.usage.snapshot > bucketAdmissionBytes() ||
-    image.usage.directory > directoryAdmissionBytes(DIRECTORY_PAGES)
+    transcriptBytes + activation.transcript > transcriptAdmissionBytes() ||
+    image.usage.snapshot + activation.snapshot > bucketAdmissionBytes() ||
+    image.usage.directory + activation.directory >
+      directoryAdmissionBytes(DIRECTORY_PAGES)
   )
     throw fail(
       "STORAGE_LIMIT_EXCEEDED",
       "The imported history is too large to activate",
     );
-  const activationSnapshot = activationSnapshotBytes(db, image);
   let chosen: ReturnType<typeof pack> | undefined;
   let bucketCount = 0;
   for (let buckets = 1; buckets <= DIRECTORY_PAGES; buckets *= 2) {
     if (2 * buckets + bundle.pages.length > ROSTER_PAGES) invalid();
     const packed = pack(items, buckets);
     const admissionBuckets = Math.max(MINIMUM_SNAPSHOT_BUCKETS, buckets);
+    const activatedBuckets = activationBucketUsage(
+      db,
+      image,
+      bucketUsageOf(image, buckets),
+    );
+    const snapshotBytes = activatedBuckets.reduce(
+      (total, bucket) => total + bucket.snapshot,
+      0,
+    );
+    const directoryBytes = activatedBuckets.reduce(
+      (total, bucket) => total + bucket.directory,
+      0,
+    );
     if (
       [...packed.values()].every(
         (body) => Buffer.byteLength(body) <= PAGE_BYTES,
       ) &&
-      image.usage.snapshot + activationSnapshot <=
+      activatedBuckets.every(
+        (bucket) =>
+          bucket.snapshot <= PAGE_BYTES && bucket.directory <= PAGE_BYTES,
+      ) &&
+      snapshotBytes <=
         bucketAdmissionBytes(BUCKET_FILL_BYTES, admissionBuckets) &&
-      image.usage.directory <= directoryAdmissionBytes(admissionBuckets)
+      directoryBytes <= directoryAdmissionBytes(admissionBuckets)
     ) {
       chosen = packed;
       bucketCount = buckets;
