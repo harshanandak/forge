@@ -97,9 +97,8 @@ test("an outside block with a $ref config schema takes its defaults and can be c
       },
     });
     // an explicit empty object wins over the object default
-    const set = await call("config.set", {
-      path: "hello.style",
-      value: {},
+    const set = await call("config.apply", {
+      patch: [{ op: "set", path: "hello.style", value: {} }],
       expectRevision: shown.revision,
     });
     expect(set.ok).toBe(true);
@@ -111,9 +110,8 @@ test("an outside block with a $ref config schema takes its defaults and can be c
     ).toMatchObject({ value: "hi", source: "default" });
     // the captured schema, `$ref` and all, refuses a wrong value at its pointer
     expect(
-      await call("config.set", {
-        path: "hello.greeting",
-        value: 5,
+      await call("config.apply", {
+        patch: [{ op: "set", path: "hello.greeting", value: 5 }],
         expectRevision: set.result.revision,
       }),
     ).toMatchObject({
@@ -758,9 +756,14 @@ for (const reference of ["local", "cross-file", "true-target"]) {
       expect(
         (await call("config.explain", { path: "check.commands.lint" })).value,
       ).toBe("npm run lint");
-      const set = await call("config.set", {
-        path: "check.commands",
-        value: { manual: "declared-command" },
+      const set = await call("config.apply", {
+        patch: [
+          {
+            op: "set",
+            path: "check.commands",
+            value: { manual: "declared-command" },
+          },
+        ],
         expectRevision: shown.revision,
       });
       expect(
@@ -790,11 +793,36 @@ for (const reference of ["local", "cross-file", "true-target"]) {
           }),
         ]),
       );
-      const saved = await call("config.save", { expectRevision: set.revision });
+      const prefix = (await call("config.explain", { path: "work.idPrefix" }))
+        .value;
+      const applied = await call("config.apply", {
+        patch: [
+          { op: "set", path: "/blocks/work/config/idPrefix", value: prefix },
+        ],
+        expectRevision: set.revision,
+      });
       // The work prefix is still derived; the replaced commands must not be saved.
-      expect(saved.saved).toEqual(["/blocks/work/config/idPrefix"]);
+      expect(applied.changes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            pointer: "/blocks/work/config/idPrefix",
+            after: prefix,
+          }),
+        ]),
+      );
       expect(
-        (await call("config.save", { expectRevision: saved.revision })).saved,
+        (
+          await call("config.apply", {
+            patch: [
+              {
+                op: "set",
+                path: "/blocks/work/config/idPrefix",
+                value: prefix,
+              },
+            ],
+            expectRevision: applied.revision as string,
+          })
+        ).changes,
       ).toEqual([]);
       expect(
         readFileSync(join(root, ".forge/config.yaml"), "utf8"),

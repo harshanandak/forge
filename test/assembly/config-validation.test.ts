@@ -111,12 +111,11 @@ test("show refuses invocation removes at op while sets and patch removes still w
     });
     expect(readFileSync(file, "utf8")).toBe(text);
     const revision = (shown.result as { revision: string }).revision;
-    const set = await call("set", {
-      path: "/values/greeting",
-      value: "updated",
+    const applied = await call("apply", {
+      patch: [{ op: "set", path: "/values/greeting", value: "updated" }],
       expectRevision: revision,
     });
-    expect(set.ok).toBe(true);
+    expect(applied.ok).toBe(true);
     const patch = [{ op: "remove", path: "/values/greeting" }];
     expect(await call("preview", { patch })).toMatchObject({
       ok: true,
@@ -125,7 +124,7 @@ test("show refuses invocation removes at op while sets and patch removes still w
     expect(
       await call("apply", {
         patch,
-        expectRevision: (set.result as { revision: string }).revision,
+        expectRevision: (applied.result as { revision: string }).revision,
       }),
     ).toMatchObject({ ok: true, result: { fileRemoved: false } });
     const after = await call("show", {});

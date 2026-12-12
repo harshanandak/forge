@@ -169,7 +169,7 @@ async function observe(
   return unavailable;
 }
 
-test("both noun owners have identical diagnostics in either order and config.set disables one to repair", async () => {
+test("both noun owners have identical diagnostics in either order and config.apply disables one to repair", async () => {
   const names = ["alpha", "bravo"];
   const f = await fixture(names);
   try {
@@ -179,9 +179,8 @@ test("both noun owners have identical diagnostics in either order and config.set
     expect(await observe(f, names)).toEqual(first);
     const shown = await f.call("config.show");
     expect(
-      await f.call("config.set", {
-        path: "/blocks/bravo/enabled",
-        value: false,
+      await f.call("config.apply", {
+        patch: [{ op: "set", path: "/blocks/bravo/enabled", value: false }],
         expectRevision: record(shown.result)?.revision,
       }),
     ).toMatchObject({ ok: true });
@@ -270,9 +269,14 @@ test("local noun renames introduce and repair collisions without rewriting manif
     f.configure(names);
     const shown = await f.call("config.show");
     expect(
-      await f.call("config.set", {
-        path: "/blocks/bravo/rename",
-        value: { shared: "repaired" },
+      await f.call("config.apply", {
+        patch: [
+          {
+            op: "set",
+            path: "/blocks/bravo/rename",
+            value: { shared: "repaired" },
+          },
+        ],
         expectRevision: record(shown.result)?.revision,
       }),
     ).toMatchObject({ ok: true });
@@ -285,9 +289,14 @@ test("local noun renames introduce and repair collisions without rewriting manif
     }
     const repaired = await f.call("config.show");
     expect(
-      await f.call("config.set", {
-        path: "/blocks/alpha/rename",
-        value: { shared: "repaired" },
+      await f.call("config.apply", {
+        patch: [
+          {
+            op: "set",
+            path: "/blocks/alpha/rename",
+            value: { shared: "repaired" },
+          },
+        ],
         expectRevision: record(repaired.result)?.revision,
       }),
     ).toMatchObject({ ok: true });
@@ -319,9 +328,14 @@ test("each participant reports every colliding noun in sorted order", async () =
       for (const name of names) {
         const shown = await f.call("config.show");
         expect(
-          await f.call("config.set", {
-            path: `/blocks/${name}/rename`,
-            value: { [name]: "extra" },
+          await f.call("config.apply", {
+            patch: [
+              {
+                op: "set",
+                path: `/blocks/${name}/rename`,
+                value: { [name]: "extra" },
+              },
+            ],
             expectRevision: record(shown.result)?.revision,
           }),
         ).toMatchObject({ ok: true });
@@ -375,9 +389,14 @@ for (const renamed of [false, true]) {
           const shown = await f.call("config.show");
           expect(shown).toMatchObject({ ok: true, result: { valid: true } });
           expect(
-            await f.call("config.set", {
-              path: "/blocks/bravo/rename",
-              value: { other: "topic-extra" },
+            await f.call("config.apply", {
+              patch: [
+                {
+                  op: "set",
+                  path: "/blocks/bravo/rename",
+                  value: { other: "topic-extra" },
+                },
+              ],
               expectRevision: record(shown.result)?.revision,
             }),
           ).toMatchObject({ ok: true });

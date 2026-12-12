@@ -301,20 +301,25 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
       const repair = (pointer: string): string => {
         const source = /^\/blocks\/[^/]+\/source$/.test(pointer);
         const example = renderExample(
-          "config.set",
+          "config.apply",
           {
             title: "Set a missing value",
             summary: "Supply the required configuration value.",
             examples: [
               {
                 input: {
-                  path: pointer,
-                  value:
-                    pointer === "/blocks/check/config/commands"
-                      ? { test: "node --test" }
-                      : source
-                        ? { builtin: "<publisher>/<name>" }
-                        : "<required value>",
+                  patch: [
+                    {
+                      op: "set",
+                      path: pointer,
+                      value:
+                        pointer === "/blocks/check/config/commands"
+                          ? { test: "node --test" }
+                          : source
+                            ? { builtin: "<publisher>/<name>" }
+                            : "<required value>",
+                    },
+                  ],
                   expectRevision: current.revision,
                 },
               },
@@ -325,7 +330,7 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
         const sourceForms = source
           ? '\nOther source forms: {"path": "<dir>"} or {"package": "<name>"}.'
           : "";
-        return `Example (replace the value with your project's setting):\n    ${example}\nThen retry template ${op.slice("template.".length)} at the new revision returned by config set.${sourceForms}`;
+        return `Example (replace the value with your project's setting):\n    ${example}\nThen retry template ${op.slice("template.".length)} at the new revision returned by config apply.${sourceForms}`;
       };
       const planned = planBytes(
         env,
@@ -422,7 +427,7 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
               message: `${ref} sets keys ${CONFIG_FILE} already sets to a different value: ${conflicts.sort().join(", ")}`,
               retry: "never",
               repair:
-                "remove or change those keys with config set or config apply, then import again",
+                "remove or change those keys with config apply, then import again",
             });
           }
           const values = templateLeaves(template);

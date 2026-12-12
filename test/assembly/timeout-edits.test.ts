@@ -110,21 +110,16 @@ test("preview of an unrelated edit tolerates a missing timeout block source", as
   });
 });
 
-for (const verb of ["apply", "set"] as const)
-  test(`${verb} refuses undeclared timeout keys before writing`, async () => {
-    const expectRevision = await revision();
-    const input =
-      verb === "apply"
-        ? { patch, expectRevision }
-        : { path: patch[0]!.path, value: patch[0]!.value, expectRevision };
-    const result = await call("config", verb, input);
-    expect(result).toMatchObject({
-      ok: false,
-      error: { code: "INPUT_INVALID" },
-    });
-    expect(JSON.stringify(result)).toContain("check.rnu");
-    expect(readFileSync(file, "utf8")).toBe(initial);
+test("apply refuses undeclared timeout keys before writing", async () => {
+  const expectRevision = await revision();
+  const result = await call("config", "apply", { patch, expectRevision });
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_INVALID" },
   });
+  expect(JSON.stringify(result)).toContain("check.rnu");
+  expect(readFileSync(file, "utf8")).toBe(initial);
+});
 
 test("template import refuses undeclared timeout keys before writing", async () => {
   writeFileSync(

@@ -21,7 +21,7 @@ for (const edit of [
   () => ({ text: "blocks: [broken", formattingLost: false }),
   broken,
 ]) {
-  for (const writer of ["apply", "save", "template"] as const) {
+  for (const writer of ["apply", "sign", "template"] as const) {
     test(`${writer} validates fallback and emits one warning (${edit.name})`, () => {
       const p = makeProject({
         detections: () => [
@@ -43,9 +43,15 @@ for (const edit of [
       const config = createConfig(env),
         expectRevision = config.show().revision;
       if (writer === "apply")
-        config.set({ path: "git.base", value: "develop", expectRevision });
-      if (writer === "save")
-        config.save({ paths: ["git.sign"], expectRevision });
+        config.apply({
+          patch: [{ op: "set", path: "git.base", value: "develop" }],
+          expectRevision: expectRevision,
+        });
+      if (writer === "sign")
+        config.apply({
+          patch: [{ op: "set", path: "git.sign", value: true }],
+          expectRevision,
+        });
       if (writer === "template")
         createTemplates(env).importTemplate({
           template: "forge/starter",
@@ -81,9 +87,8 @@ for (const fallback of [false, true])
         codec: { ...yamlConfigCodec, ...(fallback ? { edit: broken } : {}) },
       });
       const write = () =>
-        config.set({
-          path: "git.base",
-          value: base,
+        config.apply({
+          patch: [{ op: "set", path: "git.base", value: base }],
           expectRevision: config.show().revision,
         });
       if (permissive) {
@@ -107,9 +112,8 @@ test("a wrong serializer is refused without writing", () => {
     codec: { ...yamlConfigCodec, edit: broken, encode: () => "blocks: {}\n" },
   });
   expect(() =>
-    config.set({
-      path: "git.base",
-      value: "develop",
+    config.apply({
+      patch: [{ op: "set", path: "git.base", value: "develop" }],
       expectRevision: config.show().revision,
     }),
   ).toThrow();

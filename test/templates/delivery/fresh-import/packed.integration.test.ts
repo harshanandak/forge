@@ -69,7 +69,7 @@ for (const shell of ["POSIX", ...(windows ? ["PowerShell 5.1"] : [])]) {
       expect(refused.error.pointer).toBe("/blocks/check/config/commands");
       expect(readFileSync(file, "utf8")).toBe(original);
       const repair = refused.error.repair;
-      expect(repair).toContain("forge config set");
+      expect(repair).toContain("forge config apply");
       expect(repair).not.toContain("in the same edit");
       if (typeof repair !== "string")
         throw new Error("expected a repair command");
@@ -82,15 +82,14 @@ for (const shell of ["POSIX", ...(windows ? ["PowerShell 5.1"] : [])]) {
       expect(commands).toHaveLength(1);
       const command = commands[0];
       if (!command) throw new Error("expected a rendered repair command");
-      expect(command).toContain("forge config set --input ");
-      const described = cli(["catalog", "describe", "config.set"]).result as {
+      expect(command).toContain("forge config apply --input ");
+      const described = cli(["catalog", "describe", "config.apply"]).result as {
         declaration: OperationDeclaration;
         inputSchema: Record<string, unknown>;
       };
-      expect(described.declaration.args).toEqual(["path", "value"]);
+      expect(described.declaration.args ?? []).toEqual([]);
       expect(described.inputSchema.required).toEqual([
-        "path",
-        "value",
+        "patch",
         "expectRevision",
       ]);
       // Use the help-example shell pattern: only bind the installed CLI, then execute the advice verbatim.

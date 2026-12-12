@@ -10,7 +10,7 @@ for (const [path, value] of [
   ["/owners", {}],
   ["/schemaVersion", "forge.config/1"],
 ] as const) {
-  test(`config show refuses managed metadata at ${path} just like config set`, () => {
+  test(`config show refuses managed metadata at ${path} just like config apply`, () => {
     const p = makeProject();
     try {
       p.templates.importTemplate({
@@ -21,7 +21,10 @@ for (const [path, value] of [
       const baseline = p.config.show();
       expect(baseline.templates).toHaveLength(1);
       const written = failureOf(() =>
-        p.config.set({ path, value, expectRevision: baseline.revision }),
+        p.config.apply({
+          patch: [{ op: "set", path: path, value: value }],
+          expectRevision: baseline.revision,
+        }),
       );
       expect(written).toMatchObject({
         code: "INPUT_INVALID",
@@ -95,9 +98,8 @@ for (const layer of ["default", "derived", "project"] as const) {
 test("config show clears a project object for one invocation without writing it", () => {
   const p = makeProject();
   try {
-    p.config.set({
-      path: "check.commands",
-      value: lower,
+    p.config.apply({
+      patch: [{ op: "set", path: "check.commands", value: lower }],
       expectRevision: p.config.show().revision,
     });
     const before = p.read();

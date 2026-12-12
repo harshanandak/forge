@@ -276,34 +276,6 @@ function sourceOf(entry: LayerEntry): ValueSource {
     : "project";
 }
 
-/**
- * Put a derived value into the project document without replacing anything the project sets: an
- * object is merged key by key, and a key the project already has (at any depth) stays as it is.
- * Returns true when anything was written.
- */
-function fillMissing(
-  document: JsonObject,
-  segments: readonly string[],
-  value: unknown,
-): boolean {
-  for (let depth = 1; depth < segments.length; depth += 1) {
-    const ancestor = segments.slice(0, depth);
-    if (hasIn(document, ancestor) && !isObject(getIn(document, ancestor)))
-      return false;
-  }
-  if (!hasIn(document, segments)) {
-    setIn(document, segments, clone(value));
-    return true;
-  }
-  const current = getIn(document, segments);
-  if (!isObject(current) || !isObject(value)) return false;
-  let wrote = false;
-  for (const [key, inner] of Object.entries(value)) {
-    if (fillMissing(document, [...segments, key], inner)) wrote = true;
-  }
-  return wrote;
-}
-
 export interface ExplainResult {
   readonly pointer: string;
   readonly set: boolean;
@@ -336,14 +308,6 @@ export interface PreviewResult {
   readonly changes: readonly Change[];
   /** The file text the edit would write; null when it would remove the file. */
   readonly text: string | null;
-}
-
-export interface SaveResult extends WriteResult {
-  readonly saved: readonly string[];
-  readonly skipped: readonly {
-    readonly pointer: string;
-    readonly reason: string;
-  }[];
 }
 
 function invalidPath(path: string): ForgeFailure {
@@ -507,15 +471,6 @@ export interface ConfigApi {
     readonly patch: readonly PatchStep[];
     readonly expectRevision: string;
   }): WriteResult;
-  set(input: {
-    readonly path: string;
-    readonly value: unknown;
-    readonly expectRevision: string;
-  }): WriteResult;
-  save(input: {
-    readonly expectRevision: string;
-    readonly paths?: readonly string[];
-  }): SaveResult;
 }
 
 export interface DetectResult {
@@ -672,80 +627,6 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
       return edit("config.apply", input.expectRevision, (document) =>
         applySteps(document, input.patch),
       );
-    },
-
-    set(input) {
-      return edit("config.set", input.expectRevision, (document) =>
-        applySteps(document, [
-          { op: "set", path: input.path, value: input.value },
-        ]),
-      );
-    },
-
-    save(input) {
-      const saved: string[] = [];
-      const skipped: Array<{ pointer: string; reason: string }> = [];
-      const only = input.paths?.map((p) => formatPointer(segmentsOf(p)));
-      const result = edit(
-        "config.save",
-        input.expectRevision,
-        (document, current) => {
-          // a key a template owned but the project no longer holds: what save writes there is the
-          // user's value, so that template's record goes
-          const owners = isObject(document.owners) ? document.owners : {};
-          const vacant = Object.keys(owners).filter(
-            (p) => !hasIn(document, parsePointer(p) ?? []),
-          );
-          const layers = resolveLayers(
-            derive(),
-            current.document,
-            [],
-            [],
-            mapKeys(
-              usable(current.document, env, current.format).document,
-              env,
-            ),
-          );
-          for (const entry of layers.entries) {
-            if (entry.layer !== "derived" || !entry.active) continue;
-            if (
-              only !== undefined &&
-              !only.some(
-                (p) => entry.pointer === p || entry.pointer.startsWith(`${p}/`),
-              )
-            )
-              continue;
-            const segments = toPointer(entry.pointer) ?? [];
-            const instance = segments[1] ?? "";
-            const blocks = isObject(document.blocks) ? document.blocks : {};
-            if (
-              !isObject(blocks[instance]) &&
-              env.builtinSource?.(instance) === undefined
-            ) {
-              skipped.push({
-                pointer: entry.pointer,
-                reason: `no block instance "${instance}" is configured and no installed block has that name; add the instance first`,
-              });
-              continue;
-            }
-            if (fillMissing(document, segments, entry.value))
-              saved.push(entry.pointer);
-            else
-              skipped.push({
-                pointer: entry.pointer,
-                reason: "the project already sets this value",
-              });
-          }
-          for (const pointer of vacant) {
-            if (hasIn(document, parsePointer(pointer) ?? []))
-              delete owners[pointer];
-          }
-          if (isObject(document.owners) && Object.keys(owners).length === 0)
-            delete document.owners;
-          return document;
-        },
-      );
-      return { ...result, saved, skipped };
     },
   };
 }

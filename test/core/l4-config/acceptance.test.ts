@@ -107,9 +107,10 @@ describe("configure as you go", () => {
   test("an explicit set overrides the derived value, which stays visible as overridden", () => {
     const p = project({ detections: npmDetections });
     const { revision } = p.config.show();
-    const written = p.config.set({
-      path: "check.commands.test",
-      value: "pnpm vitest run",
+    const written = p.config.apply({
+      patch: [
+        { op: "set", path: "check.commands.test", value: "pnpm vitest run" },
+      ],
       expectRevision: revision,
     });
     expect(written.changes).not.toEqual([]);
@@ -179,15 +180,13 @@ describe("configure as you go", () => {
     const p = project({ detections: npmDetections });
     const { revision } = p.config.show();
     // two agents read the same revision
-    p.config.set({
-      path: "check.commands.test",
-      value: "pnpm test",
+    p.config.apply({
+      patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
       expectRevision: revision,
     });
     const refused = failureOf(() =>
-      p.config.set({
-        path: "check.commands.test",
-        value: "yarn test",
+      p.config.apply({
+        patch: [{ op: "set", path: "check.commands.test", value: "yarn test" }],
         expectRevision: revision,
       }),
     );
@@ -215,16 +214,16 @@ describe("configure as you go", () => {
     let raced: ReturnType<typeof failureOf>;
     racer = () => {
       raced = failureOf(() =>
-        p.config.set({
-          path: "check.commands.lint",
-          value: "yarn lint",
+        p.config.apply({
+          patch: [
+            { op: "set", path: "check.commands.lint", value: "yarn lint" },
+          ],
           expectRevision: revision,
         }),
       );
     };
-    p.config.set({
-      path: "check.commands.test",
-      value: "pnpm test",
+    p.config.apply({
+      patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
       expectRevision: revision,
     });
     expect(raced?.code).toBe("REVISION_CONFLICT");
@@ -247,9 +246,8 @@ describe("configure as you go", () => {
       }),
     });
     const { revision } = p.config.show();
-    const result = p.config.set({
-      path: "check.commands.test",
-      value: "pnpm test",
+    const result = p.config.apply({
+      patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
       expectRevision: revision,
     });
     expect(result.changes.length).toBeGreaterThan(0);
@@ -274,9 +272,14 @@ describe("configure as you go", () => {
     });
     const { revision } = p.config.show();
     const typo = failureOf(() =>
-      p.config.set({
-        path: "/blocks/check/sorce",
-        value: { builtin: "forge/check" },
+      p.config.apply({
+        patch: [
+          {
+            op: "set",
+            path: "/blocks/check/sorce",
+            value: { builtin: "forge/check" },
+          },
+        ],
         expectRevision: revision,
       }),
     );
@@ -287,13 +290,15 @@ describe("configure as you go", () => {
     expect(typo?.message).toContain("sorce");
     expect(
       failureOf(() =>
-        p.config.set({ path: "/plugins", value: [], expectRevision: revision }),
+        p.config.apply({
+          patch: [{ op: "set", path: "/plugins", value: [] }],
+          expectRevision: revision,
+        }),
       )?.code,
     ).toBe("INPUT_INVALID");
     const inner = failureOf(() =>
-      p.config.set({
-        path: "check.comands.test",
-        value: "x",
+      p.config.apply({
+        patch: [{ op: "set", path: "check.comands.test", value: "x" }],
         expectRevision: revision,
       }),
     );
@@ -304,9 +309,8 @@ describe("configure as you go", () => {
     expect(inner?.message).toContain("comands");
     expect(
       failureOf(() =>
-        p.config.set({
-          path: "nosuchblock.key",
-          value: 1,
+        p.config.apply({
+          patch: [{ op: "set", path: "nosuchblock.key", value: 1 }],
           expectRevision: revision,
         }),
       )?.message,
@@ -335,14 +339,14 @@ describe("templates", () => {
       "/blocks/work/source",
     ]);
     // the person edits one imported value and adds one of their own
-    revision = p.config.set({
-      path: "pr.merge.settleMinutes",
-      value: 15,
+    revision = p.config.apply({
+      patch: [{ op: "set", path: "pr.merge.settleMinutes", value: 15 }],
       expectRevision: s.revision,
     }).revision;
-    revision = p.config.set({
-      path: "check.commands.test",
-      value: "pnpm vitest run",
+    revision = p.config.apply({
+      patch: [
+        { op: "set", path: "check.commands.test", value: "pnpm vitest run" },
+      ],
       expectRevision: revision,
     }).revision;
 

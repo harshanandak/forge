@@ -43,19 +43,6 @@ export function createConfigOperations(
         expectRevision: text(i, "expectRevision"),
       }),
     ),
-    "config.set": op((i) =>
-      config.set({
-        path: text(i, "path"),
-        value: i.value,
-        expectRevision: text(i, "expectRevision"),
-      }),
-    ),
-    "config.save": op((i) =>
-      config.save({
-        expectRevision: text(i, "expectRevision"),
-        ...(Array.isArray(i.paths) ? { paths: i.paths.map(String) } : {}),
-      }),
-    ),
     "laws.check": op(() => laws.check()),
     "template.list": op(() => templates.list()),
     "template.show": op((i) =>

@@ -41,10 +41,11 @@ test("config apply refuses an unknown bind key without changing valid binds", ()
     );
     expect(composed.ok).toBe(true);
     const problem = failureOf(() =>
-      config.set({
+      config.apply({
+        patch: [
+          { op: "set", path: "/blocks/context/bind/trackr", value: "work" },
+        ],
         expectRevision: shown.revision,
-        path: "/blocks/context/bind/trackr",
-        value: "work",
       }),
     );
     expect(problem).toMatchObject({

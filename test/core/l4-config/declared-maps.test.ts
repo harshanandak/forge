@@ -52,15 +52,13 @@ for (const layer of ["project", "invocation"] as const) {
       },
       () => [detected("auto", {})],
     );
-    p.config.set({
-      path: "/blocks/check/enabled",
-      value: true,
+    p.config.apply({
+      patch: [{ op: "set", path: "/blocks/check/enabled", value: true }],
       expectRevision: p.config.show().revision,
     });
     if (layer === "project") {
-      p.config.set({
-        path: "check.commands",
-        value: { manual: {} },
+      p.config.apply({
+        patch: [{ op: "set", path: "check.commands", value: { manual: {} } }],
         expectRevision: p.config.show().revision,
       });
     }
@@ -158,9 +156,14 @@ afterEach(() => {
 });
 
 function declare(p: Fixture): void {
-  p.config.set({
-    path: "check.commands",
-    value: { typecheck: "bun run check", test: "bun run test:unit" },
+  p.config.apply({
+    patch: [
+      {
+        op: "set",
+        path: "check.commands",
+        value: { typecheck: "bun run check", test: "bun run test:unit" },
+      },
+    ],
     expectRevision: p.config.show().revision,
   });
 }
@@ -207,20 +210,27 @@ test("declared commands are the commands: detection adds none, and explain shows
   ]);
 }, 5000);
 
-test("save does not write back detected commands the project's declaration replaced", () => {
+test("applying another edit does not write back detected commands the project's declaration replaced", () => {
   const p = project();
   declare(p);
-  const saved = p.config.save({ expectRevision: p.config.show().revision });
-  expect(saved.saved).toEqual([]);
+  p.config.apply({
+    patch: [{ op: "set", path: "check.timeoutMs", value: 1000 }],
+    expectRevision: p.config.show().revision,
+  });
   expect(p.read()).not.toContain("bun run lint");
 }, 5000);
 
 for (const layer of ["project", "invocation"] as const) {
   test(`an explicitly empty ${layer} command map suppresses detected commands`, () => {
     const p = project();
-    p.config.set({
-      path: layer === "project" ? "check.commands" : "check.timeoutMs",
-      value: layer === "project" ? {} : 1000,
+    p.config.apply({
+      patch: [
+        {
+          op: "set",
+          path: layer === "project" ? "check.commands" : "check.timeoutMs",
+          value: layer === "project" ? {} : 1000,
+        },
+      ],
       expectRevision: p.config.show().revision,
     });
     const shown = p.config.show(

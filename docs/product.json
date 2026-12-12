@@ -82,12 +82,6 @@
         },
         {
           "blockId": "forge/core",
-          "declaredOp": "config.set",
-          "cli": "forge config set",
-          "mcp": { "exposure": "conditional", "name": "config_set" }
-        },
-        {
-          "blockId": "forge/core",
           "declaredOp": "config.preview",
           "cli": "forge config preview",
           "mcp": { "exposure": "conditional", "name": "config_preview" }
@@ -97,12 +91,6 @@
           "declaredOp": "config.apply",
           "cli": "forge config apply",
           "mcp": { "exposure": "conditional", "name": "config_apply" }
-        },
-        {
-          "blockId": "forge/core",
-          "declaredOp": "config.save",
-          "cli": "forge config save",
-          "mcp": { "exposure": "conditional", "name": "config_save" }
         },
         {
           "blockId": "forge/core",

@@ -9,7 +9,6 @@ export {
   type Instance,
   type PatchStep,
   type PreviewResult,
-  type SaveResult,
   type ShowResult,
   type ValueSource,
   type WriteResult,

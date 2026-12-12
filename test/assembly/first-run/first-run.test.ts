@@ -51,7 +51,9 @@ test("an input the schema refuses names the failing path and key", async () => {
     );
     expect(failed).toContain('Unknown field \\"force\\"');
     const nested = JSON.stringify(
-      await call("config.set", { path: "/values/x", value: 1 }),
+      await call("config.apply", {
+        patch: [{ op: "set", path: "/values/x", value: 1 }],
+      }),
     );
     expect(nested).toContain("expectRevision is required");
   });

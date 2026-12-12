@@ -105,16 +105,26 @@ test("delivery skill contracts: shape, links, rules, budgets, lint and mirrors",
           readFileSync(join(target, "forge.block.json"), "utf8"),
         ) as { entry: string };
         writeFileSync(join(target, entry), "module.exports={};");
-        await call("config.set", {
-          path: `/blocks/${name}/source`,
-          value: { path: `./blocks/${name}` },
+        await call("config.apply", {
+          patch: [
+            {
+              op: "set",
+              path: `/blocks/${name}/source`,
+              value: { path: `./blocks/${name}` },
+            },
+          ],
         });
       }
-      await call("config.set", {
-        path: "/blocks/agent/config/adapters",
-        value: [
-          { id: "agents", detect: [], skills: ".agents/skills" },
-          { id: "claude", detect: [], skills: ".claude/skills" },
+      await call("config.apply", {
+        patch: [
+          {
+            op: "set",
+            path: "/blocks/agent/config/adapters",
+            value: [
+              { id: "agents", detect: [], skills: ".agents/skills" },
+              { id: "claude", detect: [], skills: ".claude/skills" },
+            ],
+          },
         ],
       });
     } finally {
