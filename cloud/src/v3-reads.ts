@@ -243,6 +243,8 @@ type Input = {
   status?: string;
   createdSince?: string;
   ready?: boolean;
+  blocked?: boolean;
+  stale?: boolean;
   limit?: number;
 };
 type Stored = {
@@ -355,9 +357,16 @@ function list(
   };
   const wanted = [...labels, ...label];
   const onlyReady = mode === undefined && (forceReady || by.ready === true);
-  const inMode = (id: string, v: Stored): boolean => {
+  const fromInput = mode === undefined && !forceReady;
+  const wantBlocked = mode === "blocked" || (fromInput && by.blocked === true);
+  const wantStale = mode === "stale" || (fromInput && by.stale === true);
+  const inMode = (
+    id: string,
+    v: Stored,
+    kind: "blocked" | "stale",
+  ): boolean => {
     if (v.status !== "open") return false;
-    if (mode === "blocked") return v.dependsOn.some((dep) => !closed(dep));
+    if (kind === "blocked") return v.dependsOn.some((dep) => !closed(dep));
     const held = lease(id);
     return (
       !holdsLease(held, now) &&
@@ -376,7 +385,8 @@ function list(
       wanted.every((name) => v.labels.includes(name)) &&
       (by.status === undefined || v.status === by.status) &&
       (by.createdSince === undefined || Date.parse(v.createdAt) >= since) &&
-      (mode === undefined || inMode(id, v)) &&
+      (!wantBlocked || inMode(id, v, "blocked")) &&
+      (!wantStale || inMode(id, v, "stale")) &&
       (!onlyReady ||
         (v.status === "open" &&
           v.dependsOn.every(closed) &&
