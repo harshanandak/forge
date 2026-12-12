@@ -6,7 +6,7 @@ import {
   laneRepository,
 } from "./lane-repository-fixture.ts";
 import { expect } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { childStdoutSync } from "./child-stdout-fixture.ts";
 import {
   chmodSync,
   mkdtempSync,
@@ -67,7 +67,7 @@ export function spawnedStart(id: string, extra = {}) {
   ]);
 }
 export function helper(args: string[]) {
-  const result = spawnSync(
+  const result = childStdoutSync(
     process.execPath,
     [resolve(import.meta.dirname, "../../../tools/lane.ts"), ...args],
     {
@@ -79,8 +79,6 @@ export function helper(args: string[]) {
         FORGE_DEVICE_ID: device,
         FORGE_SESSION: "lane-acceptance",
       },
-      encoding: "utf8",
-      windowsHide: true,
       timeout: 20000,
     },
   );

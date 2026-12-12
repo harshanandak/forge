@@ -1,6 +1,6 @@
 import { acceptanceTable } from "./lane-brief-fixture.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { childStdoutSync } from "./child-stdout-fixture.ts";
 import {
   chmodSync,
   mkdirSync,
@@ -34,17 +34,15 @@ let root: string, repo: string, origin: string, other: string;
 let sequence = 0;
 
 function git(args: string[], cwd = repo) {
-  const result = spawnSync("git", args, {
+  const result = childStdoutSync("git", args, {
     cwd,
-    encoding: "utf8",
-    windowsHide: true,
     timeout: 10000,
   });
   expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim();
 }
 function forge(args: string[]) {
-  const result = spawnSync("node", [bin, ...args], {
+  const result = childStdoutSync("node", [bin, ...args], {
     cwd: repo,
     env: {
       ...process.env,
@@ -52,8 +50,6 @@ function forge(args: string[]) {
       FORGE_DEVICE_ROOT: join(root, "device"),
       FORGE_SESSION: "lane-private-ref",
     },
-    encoding: "utf8",
-    windowsHide: true,
     timeout: 20000,
   });
   expect(result.error).toBeUndefined();

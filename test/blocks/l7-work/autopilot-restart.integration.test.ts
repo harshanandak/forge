@@ -1,7 +1,7 @@
 import { acceptanceTable } from "./lane-brief-fixture.ts";
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { spawnSync } from "node:child_process";
+import { childStdoutSync } from "./child-stdout-fixture.ts";
 import {
   chmodSync,
   mkdirSync,
@@ -24,10 +24,8 @@ let repo: string;
 let fake: string;
 
 function git(args: string[], cwd = repo) {
-  const result = spawnSync("git", args, {
+  const result = childStdoutSync("git", args, {
     cwd,
-    encoding: "utf8",
-    windowsHide: true,
     timeout: 20000,
   });
   expect(result.status, result.stderr).toBe(0);
@@ -46,14 +44,12 @@ function call(op: string, input: unknown, session: string): Envelope {
   env.PATH = `${fake}${delimiter}${process.env.PATH ?? ""}`;
   env.FORGE_DEVICE_ROOT = join(root, "device");
   env.FORGE_SESSION = session;
-  const result = spawnSync(
+  const result = childStdoutSync(
     "node",
     [bin, ...op.split("."), "--input", JSON.stringify(input)],
     {
       cwd: repo,
       env,
-      encoding: "utf8",
-      windowsHide: true,
       timeout: 90000,
     },
   );

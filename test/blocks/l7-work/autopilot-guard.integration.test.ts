@@ -1,7 +1,7 @@
 import { acceptanceTable } from "./lane-brief-fixture.ts";
 import { fakeBatch } from "./fake-batch.ts";
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { childStdoutSync } from "./child-stdout-fixture.ts";
 import {
   mkdirSync,
   mkdtempSync,
@@ -25,10 +25,8 @@ type Envelope = {
   error?: { code: string; message: string };
 };
 function git(args: string[], cwd = repo) {
-  const result = spawnSync("git", args, {
+  const result = childStdoutSync("git", args, {
     cwd,
-    encoding: "utf8",
-    windowsHide: true,
     timeout: 20000,
   });
   expect(result.status, result.stderr).toBe(0);
@@ -38,10 +36,10 @@ function call(op: string, input: unknown, session: string): Envelope {
   const env: NodeJS.ProcessEnv = { ...process.env };
   env.FORGE_DEVICE_ROOT = join(root, "device");
   env.FORGE_SESSION = session;
-  const result = spawnSync(
+  const result = childStdoutSync(
     "node",
     [bin, ...op.split("."), "--input", JSON.stringify(input)],
-    { cwd: repo, env, encoding: "utf8", windowsHide: true, timeout: 90000 },
+    { cwd: repo, env, timeout: 90000 },
   );
   expect(result.error).toBeUndefined();
   return JSON.parse(result.stdout) as Envelope;
