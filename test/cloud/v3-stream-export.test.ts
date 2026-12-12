@@ -17,7 +17,6 @@ import { commentEffect } from "../../cloud/src/v3-record-transitions.ts";
 import {
   encodePortable,
   PORTABLE_MAX_BYTES,
-  PORTABLE_OBJECT_BYTES,
   portableBytes,
   portablePieces,
   readPortableObject,
@@ -34,10 +33,10 @@ import {
 import {
   appendV3Frames,
   archive,
+  BUCKET_FILL_BYTES,
   bucketCountOf,
   bucketOf,
   COMMIT_FORMAT,
-  hasV3Root,
   observeV3Work,
   PAGE_BYTES,
   PAGES,
@@ -53,7 +52,6 @@ import {
   type Frame,
   type PortableBackingPages,
 } from "../../cloud/src/v3-store.ts";
-import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
   digestBytes,
@@ -151,14 +149,40 @@ function seedBatchedRecords(
   valueBytes: number,
   batchSize: number,
 ) {
-  const frames: Record<string, unknown>[] = [];
-  for (let start = 0; start < keys.length; start += batchSize) {
-    const slice = keys.slice(start, start + batchSize);
-    const events = slice.map((key, offset) => ({
+  const buildEvents = (slice: readonly string[], start: number) =>
+    slice.map((key, offset) => ({
       key,
       revision: 1,
       value: paddedValue(start + offset + 1, valueBytes),
     }));
+  const frameBytes = (
+    events: readonly { key: string; revision: number; value: string }[],
+  ) =>
+    Buffer.byteLength(
+      canonicalJson({
+        format: COMMIT_FORMAT,
+        sequence: 0,
+        operation: "fixture.put",
+        time: BASE_TIME,
+        events,
+        changes: events.map(({ key, revision, value }) => ({
+          key,
+          value: { revision, value },
+        })),
+      }),
+    );
+  const frames: Record<string, unknown>[] = [];
+  let start = 0;
+  while (start < keys.length) {
+    let end = Math.min(start + batchSize, keys.length);
+    while (
+      end > start + 1 &&
+      frameBytes(buildEvents(keys.slice(start, end), start)) > PAGE_BYTES - 1024
+    )
+      end -= 1;
+    const events = buildEvents(keys.slice(start, end), start);
+    if (frameBytes(events) > PAGE_BYTES - 1024)
+      throw new Error("seed value exceeds the page frame budget");
     frames.push({
       operation: "fixture.put",
       time: BASE_TIME,
@@ -168,10 +192,10 @@ function seedBatchedRecords(
         value: { revision, value },
       })),
     });
+    start = end;
   }
   return frames;
 }
-
 function writeSeedCheckpoint(
   target: Fixture,
   buckets: number,
@@ -295,7 +319,6 @@ test("export constants and portable limits are decoupled from roster page formul
   expect(EXPORT_BYTES).not.toBe(2 * ROSTER_PAGES * PAGE_BYTES);
   expect(PORTABLE_MAX_BYTES).toBe(256 * MiB);
   expect(PORTABLE_MAX_BYTES).not.toBe(2 * ROSTER_PAGES * PAGE_BYTES);
-  expect(PORTABLE_OBJECT_BYTES).toBe(8 * MiB);
 }, 30_000);
 
 test("exportV3Stream reads, hashes and yields one page at a time without materializing all page bodies", async () => {
@@ -347,12 +370,15 @@ test("exportV3Stream reads, hashes and yields one page at a time without materia
     return runSql(statement, ...bindings);
   };
 
+  const preExportBodyReads = whereIdBodyQueries.length;
   const streamed = exportV3Stream(
     db,
     f.seal(),
     "stream-source",
     Project.admitLeaseRequest,
   );
+  const setupBodyReads = whereIdBodyQueries.length - preExportBodyReads;
+  expect(setupBodyReads).toBeGreaterThan(0);
   expect(streamed.manifest).toEqual(expected.manifest);
   expect(streamed.pin).toBe(expected.pin);
   expect(streamed.rootHash).toBe(expected.rootHash);
@@ -402,9 +428,25 @@ test("exportV3Stream reads, hashes and yields one page at a time without materia
       ),
     ].join(""),
   ).toBe(new TextDecoder().decode(encoded));
+
+  const retainedCheck = exportV3Stream(
+    db,
+    f.seal(),
+    "stream-source",
+    Project.admitLeaseRequest,
+  );
+  const lastPage = expected.pages.at(-1)!;
+  const storedBody = db.get(`SELECT body FROM ${PAGES} WHERE id=?`, [
+    lastPage.id,
+  ])! as { body: string };
+  db.run(`UPDATE ${PAGES} SET body=? WHERE id=?`, [
+    `${storedBody.body.startsWith("0") ? "1" : "0"}${storedBody.body.slice(1)}`,
+    lastPage.id,
+  ]);
+  expect(() => [...retainedCheck.pages]).toThrow(/unavailable/i);
 }, 30_000);
 
-test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPortableObject scales to PORTABLE_MAX_BYTES", async () => {
+test("restoreV3Object activates objects above 8 MiB while readPortableObject scales to PORTABLE_MAX_BYTES", async () => {
   const sharedKey = newKey();
   const source = fixture(undefined, undefined, {
     key: sharedKey,
@@ -414,8 +456,8 @@ test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPort
   expect((await source.send(probe, {})).status).toBe(200);
   const keys = spreadKeys(128, 64);
   const frames = seedBatchedRecords(keys, 70_000, 1);
-  const seeded = writeSeedCheckpoint(source, 64, frames);
-  expect(seeded.snapshotBytes).toBeGreaterThan(PORTABLE_OBJECT_BYTES);
+  const seeded = writeSeedCheckpoint(source, 128, frames);
+  expect(seeded.snapshotBytes).toBeGreaterThan(8 * MiB);
 
   const exported = exportV3Stream(
     writableStore(source.storage),
@@ -428,7 +470,7 @@ test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPort
     exported.pages,
     exported.pin,
   );
-  expect(encoded.byteLength).toBeGreaterThan(PORTABLE_OBJECT_BYTES);
+  expect(encoded.byteLength).toBeGreaterThan(8 * MiB);
   expect(encoded.byteLength).toBeLessThanOrEqual(PORTABLE_MAX_BYTES);
   const r2Key = `portable/5/${digestBytes(encoded).slice("sha256:".length)}`;
   const portable = readPortableObject(source.seal(), r2Key, encoded);
@@ -440,22 +482,17 @@ test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPort
   });
   using _targetDb = target.db;
   const targetDb = writableStore(target.storage);
-  let caught: unknown;
-  try {
+  expect(
     restoreV3Object(
       targetDb,
       target.seal(),
       portable,
       Project.admitLeaseRequest,
-    );
-  } catch (error) {
-    caught = error;
-  }
-  expect(caught).toBeInstanceOf(ForgeFailure);
-  expect((caught as ForgeFailure).error.code).toBe(
-    "PORTABLE_OBJECT_UNAVAILABLE",
+    ),
+  ).toEqual({ page: 0, verified: true });
+  expect(readV3Root(targetDb, target.seal()).publicDigest).toBe(
+    readV3Root(writableStore(source.storage), source.seal()).publicDigest,
   );
-  expect(hasV3Root(targetDb)).toBe(false);
 
   const smallSource = fixture(undefined, undefined, {
     key: sharedKey,
@@ -479,7 +516,7 @@ test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPort
     smallExport.pages,
     smallExport.pin,
   );
-  expect(smallBytes.byteLength).toBeLessThan(PORTABLE_OBJECT_BYTES);
+  expect(smallBytes.byteLength).toBeLessThan(8 * MiB);
   const smallKey = `portable/5/${digestBytes(smallBytes).slice("sha256:".length)}`;
   const smallPortable = readPortableObject(
     smallSource.seal(),
@@ -517,6 +554,28 @@ test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPort
     readV3Root(writableStore(smallSource.storage), smallSource.seal())
       .publicDigest,
   );
+
+  expect(
+    readPortableObject(
+      smallSource.seal(),
+      smallKey,
+      smallBytes,
+      smallBytes.byteLength,
+    ).pin,
+  ).toBe(smallPortable.pin);
+  expect(() =>
+    readPortableObject(
+      smallSource.seal(),
+      smallKey,
+      smallBytes,
+      smallBytes.byteLength - 1,
+    ),
+  ).toThrow();
+  const aboveReaderCap = new Uint8Array(PORTABLE_MAX_BYTES + 1);
+  const aboveKey = `portable/5/${digestBytes(aboveReaderCap).slice("sha256:".length)}`;
+  expect(() =>
+    readPortableObject(smallSource.seal(), aboveKey, aboveReaderCap),
+  ).toThrow();
 }, 60_000);
 
 test("recoverV3 parses directory pages one at a time and caches backed snapshot buffers within a small bound", async () => {
@@ -792,6 +851,7 @@ test("restoreV3Page verifies a transcript exceeding VALUE_CACHE_BYTES_MAX by rel
     verified: true,
   });
   expect(reloadCounts["reads.buffer.record"] ?? 0).toBeGreaterThanOrEqual(2);
+  expect(reloadCounts["reads.memory.record"] ?? 0).toBe(0);
   expect(reloadCounts["reads.portable.buffer"] ?? 0).toBeGreaterThanOrEqual(1);
   expect(reloadCounts["reads.archived.buffer"] ?? 0).toBeGreaterThanOrEqual(1);
   const restored = recovered(targetDb, target.seal());
@@ -845,24 +905,12 @@ test(
     const growSlice = spreadKeys(84, 256, maxRecordNumber(skewBucketKeys) + 1);
     for (let start = 0; start < growSlice.length; start += 8) {
       const batch = growSlice.slice(start, start + 8);
-      const batchFrames: Frame[] = [];
-      for (let idx = 0; idx < batch.length; idx += 2) {
-        const chunk = batch.slice(idx, idx + 2);
-        const events = chunk.map((key, offset) => ({
-          key,
-          revision: 1,
-          value: paddedValue(20_000 + start + idx + offset, 55_000),
-        }));
-        batchFrames.push({
-          operation: "fixture.put",
-          time: BASE_TIME + 1000 + start + idx,
-          events,
-          changes: events.map(({ key, revision, value }) => ({
-            key,
-            value: { revision, value },
-          })),
-        });
-      }
+      const batchFrames = seedBatchedRecords(batch, 55_000, 2).map(
+        (frame, index) => ({
+          ...frame,
+          time: BASE_TIME + 1000 + start + index,
+        }),
+      ) as Frame[];
       appendV3Frames(sourceDb, source.seal(), batchFrames, () => sourceImage);
       publishV3(sourceImage);
       await drainCheckpoints(source);
@@ -969,19 +1017,40 @@ test(
       1,
       seedBatchedRecords(spreadKeys(2, 1), 512, 2),
     );
-    const legacy4Export = exportV3Stream(
-      writableStore(legacy4Source.storage),
-      legacy4Source.seal(),
-      "legacy-4",
-      Project.admitLeaseRequest,
+    const legacy4Db = writableStore(legacy4Source.storage);
+    const legacy4Image = recovered(legacy4Db, legacy4Source.seal());
+    const members4 = legacy4Image.root.pages.map(({ id, bytes, hash }) => ({
+      id,
+      bytes,
+      hash,
+    }));
+    expect(members4.map(({ id }) => id).join()).toBe(
+      "directory:0,snapshot:0,transcript:0",
+    );
+    const legacy4Bodies = new Map(
+      members4.map(({ id, bytes, hash }) => {
+        const row = legacy4Source.db
+          .query<{ body: string }, [string]>(
+            "SELECT body FROM cloud_v3_pages WHERE id=?",
+          )
+          .get(id);
+        expect(typeof row?.body).toBe("string");
+        const body = row!.body;
+        expect(Buffer.byteLength(body)).toBe(bytes);
+        expect(digestBytes(body)).toBe(hash);
+        return [id, body] as const;
+      }),
     );
     const signed4 = signManifest(legacy4Source.seal(), {
-      head: legacy4Export.manifest.head,
-      eventWatermark: legacy4Export.manifest.eventWatermark,
-      recordFloor: legacy4Export.manifest.recordFloor,
-      publicDigest: legacy4Export.manifest.publicDigest,
-      pages: legacy4Export.manifest.pages,
-      source: legacy4Export.manifest.source,
+      head: legacy4Image.head,
+      eventWatermark: legacy4Image.eventWatermark,
+      recordFloor: legacy4Image.recordFloor,
+      publicDigest:
+        typeof legacy4Image.root.publicDigest === "string"
+          ? legacy4Image.root.publicDigest
+          : "",
+      pages: members4,
+      source: "legacy-4",
       format: "forge-cloud-portable/4",
     });
     expect(signed4.pages).toHaveLength(3);
@@ -992,8 +1061,9 @@ test(
     using _legacy4TargetDb = legacy4Target.db;
     const legacy4Pin = digestBytes(canonicalJson(signed4));
     let p4 = 0;
-    for (const member of legacy4Export.pages) {
-      restoreV3Page(
+    for (const { id } of members4) {
+      const member = { id, body: legacy4Bodies.get(id)! };
+      const reply = restoreV3Page(
         writableStore(legacy4Target.storage),
         legacy4Target.seal(),
         pagePayload(p4, member, signed4),
@@ -1001,12 +1071,13 @@ test(
         false,
         Project.admitLeaseRequest,
       );
+      if (p4 < members4.length - 1) expect(reply.verified).toBe(false);
       p4 += 1;
     }
     expect(
       readV3Root(writableStore(legacy4Target.storage), legacy4Target.seal())
         .publicDigest,
-    ).toBe(legacy4Export.manifest.publicDigest);
+    ).toBe(signed4.publicDigest);
 
     const legacySource = fixture(undefined, undefined, {
       key: sharedKey,
@@ -1053,7 +1124,7 @@ test(
 );
 
 test(
-  "gates: 20 MiB and 64 MiB final-verify restore stay within 30s CPU and 128 MB heap",
+  "gates: 20 MiB and 64 MiB final-verify restore stay within 30s CPU and 128 MB of sampled heap growth",
   async () => {
     const build64MiBFrames = (
       buckets: number,
@@ -1133,14 +1204,18 @@ test(
         buckets: 256,
         expectedItems: 2560,
         minSnapshotBytes: 20 * MiB,
+        transcriptPages: TRANSCRIPT_PAGES,
+        bucketFillBytes: BUCKET_FILL_BYTES,
         buildFrames: () => seedBatchedRecords(spreadKeys(2560, 256), 8200, 12),
       },
       {
         label: "64 MiB",
         buckets: 512,
         expectedItems: 7680,
-        minSnapshotBytes: 64_000_000,
-        buildFrames: () => build64MiBFrames(512, 15, 7750).frames,
+        minSnapshotBytes: 64 * MiB,
+        transcriptPages: TRANSCRIPT_PAGES * 2,
+        bucketFillBytes: BUCKET_FILL_BYTES * 2,
+        buildFrames: () => build64MiBFrames(512, 15, 8300).frames,
       },
     ] as const;
 
@@ -1192,6 +1267,8 @@ test(
                 pageIndex === 0 ? exported.pin : null,
                 false,
                 Project.admitLeaseRequest,
+                gate.transcriptPages,
+                gate.bucketFillBytes,
               );
               expect(reply.verified).toBe(false);
             }
@@ -1225,6 +1302,8 @@ test(
           null,
           false,
           Project.admitLeaseRequest,
+          gate.transcriptPages,
+          gate.bucketFillBytes,
         );
         const wallMs = performance.now() - wallBefore;
         const cpuDiff = process.cpuUsage(cpuBefore);

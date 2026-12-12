@@ -54,7 +54,6 @@ import {
 
 const STAGE = "cloud_v3_restore";
 const MIN_MEMBERS = 3;
-export const PORTABLE_OBJECT_BYTES = 8 * 1024 * 1024;
 export const PORTABLE_MAX_BYTES = 256 * 1024 * 1024;
 
 function check(value: unknown, code = "RESTORE_INVALID_ROW"): asserts value {
@@ -454,11 +453,20 @@ export function encodePortable(
   pages: Iterable<PortablePage>,
   pin: string,
 ): Uint8Array {
-  const bytes = new Uint8Array(portableBytes(manifest, pages, pin));
   const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (const piece of portablePieces(manifest, pages, pin)) {
+    const chunk = encoder.encode(piece);
+    chunks.push(chunk);
+    total += chunk.length;
+  }
+  const bytes = new Uint8Array(total);
   let at = 0;
-  for (const piece of portablePieces(manifest, pages, pin))
-    at += encoder.encodeInto(piece, bytes.subarray(at)).written;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
   return bytes;
 }
 
@@ -537,14 +545,6 @@ export function restoreV3Object(
     existing.manifestHash === portable.manifestHash
   )
     return { page: 0, verified: true };
-  const objectBytes =
-    portable.bytes ??
-    portable.manifest.members.reduce((sum, member) => sum + member.bytes, 0);
-  if (objectBytes > PORTABLE_OBJECT_BYTES)
-    throw fail(
-      "PORTABLE_OBJECT_UNAVAILABLE",
-      "Portable object exceeds whole-object restore limit",
-    );
   return db.transaction(() => {
     rejectOldCommits(db);
     check(!hasV3Restore(db), "RESTORE_TARGET_NOT_EMPTY");

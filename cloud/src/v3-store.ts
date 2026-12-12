@@ -2057,6 +2057,7 @@ function foldRow(
                 slot,
                 nat(sequence),
                 transcriptPage,
+                done.operation,
               );
         if (!entry) return [collection, key, slot];
         if (entry.cache)
@@ -3101,6 +3102,7 @@ function digestPointerFor(
   slot: Exclude<Slot, undefined>,
   sequence: number,
   transcriptPage?: number,
+  operation?: string,
 ) {
   if (
     collection !== "record" &&
@@ -3110,6 +3112,14 @@ function digestPointerFor(
   )
     return undefined;
   if (!("value" in slot)) return undefined;
+  if (transcriptPage === undefined) return undefined;
+  if (
+    collection === "outcome" &&
+    operation !== "issue.comment" &&
+    operation !== "issue.link" &&
+    operation !== "issue.create"
+  )
+    return undefined;
   if (
     collection === "outcome" &&
     isObject(slot.value) &&
@@ -3177,6 +3187,8 @@ function apply(
       image.changed.add(key);
     const replaced = collection === "outcome" && image.entries.outcome.has(key);
     let stored = slot;
+    let writtenValue: unknown;
+    let hasWrittenValue = false;
     let prepared: readonly [string, DigestPointer, unknown] | undefined;
     if (preparedCache)
       for (const item of preparedCache)
@@ -3187,6 +3199,8 @@ function apply(
     if (prepared !== undefined) {
       cacheValue(image, cacheKey, prepared[1], prepared[2], prepared[1].length);
       stored = prepared[1];
+      writtenValue = prepared[2];
+      hasWrittenValue = true;
     } else if (discardValues && slot !== undefined) {
       const entry = digestPointerFor(
         collection,
@@ -3223,7 +3237,11 @@ function apply(
     const counts = image.aliases;
     const byKey = image.aliasByKey;
     if (!counts || !byKey) continue;
-    if (slot === undefined || (!("value" in slot) && !("deleted" in slot))) {
+    if (slot !== undefined && "value" in slot) {
+      writtenValue = slot.value;
+      hasWrittenValue = true;
+    }
+    if (slot === undefined || (!hasWrittenValue && !("deleted" in slot))) {
       delete image.aliases;
       delete image.aliasByKey;
       continue;
@@ -3234,7 +3252,7 @@ function apply(
       if (count) counts.set(old, count);
       else counts.delete(old);
     }
-    const alias = "value" in slot ? recordAlias(key, slot.value) : undefined;
+    const alias = hasWrittenValue ? recordAlias(key, writtenValue) : undefined;
     if (alias === undefined) byKey.delete(key);
     else {
       byKey.set(key, alias);

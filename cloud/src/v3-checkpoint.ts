@@ -113,8 +113,9 @@ export function inventory(
   collections: readonly (typeof COLLECTIONS)[number][] = COLLECTIONS,
 ): Item[] {
   countWork(image, "passes.inventory");
-  const items = collections.flatMap((collection) =>
-    [...image.entries[collection].keys()].sort().map((key): Item => {
+  const buckets = Math.max(1, image.bucketUsage.length);
+  const items = collections.flatMap((collection) => {
+    const produce = (key: string): Item => {
       countWork(image, "visits.inventory");
       const slot = image.entries[collection].get(key)!;
       const item = (body: string | null): Item =>
@@ -137,8 +138,16 @@ export function inventory(
       const body = data.toString("utf8");
       requireCheckpoint(digestBytes(body) === slot.digest);
       return item(body);
-    }),
-  );
+    };
+    const keys = [...image.entries[collection].keys()];
+    const byKey = new Map(
+      keys
+        .map((key) => [bucketOf(collection, key, buckets), key] as const)
+        .sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0))
+        .map((pair): [string, Item] => [pair[1], produce(pair[1])]),
+    );
+    return keys.sort().map((key) => byKey.get(key)!);
+  });
   inheritV3Work(items, image);
   return items;
 }
@@ -1100,9 +1109,11 @@ async function checkpoint(
       backing,
     });
     const publishPages = createBoundedBufferLookup((id) => {
-      const staged = readback.get(id);
-      if (staged !== undefined && id.startsWith("snapshot:"))
-        return Buffer.from(staged);
+      const row = db.get(
+        `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+        [id],
+      );
+      if (typeof row?.body === "string") return Buffer.from(row.body);
       return previous.get(id);
     });
     const next = db.transaction(() => {
