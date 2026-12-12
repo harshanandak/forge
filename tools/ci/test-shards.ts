@@ -13,12 +13,6 @@ const firstShardPackSmokeMs: Partial<Record<NodeJS.Platform, number>> = {
   linux: 204_000,
 };
 
-const windowsSeparateIntegrationFiles: ReadonlySet<string> = new Set([
-  "test/tools/lane-evidence-consumer-observe.integration.test.ts",
-  "test/tools/lane-evidence-gate.integration.test.ts",
-  "test/tools/lane-evidence-reserve-fix.integration.test.ts",
-]);
-
 // Timings are whole-file milliseconds; unmeasured files get one second.
 export function assignShards(
   files: string[],
@@ -172,7 +166,6 @@ if (import.meta.main) {
     count,
     serial,
     firstShardPackSmokeMs[process.platform],
-    process.platform === "win32" ? windowsSeparateIntegrationFiles : undefined,
   )[index - 1]!;
   if (!affected) requireShardFiles(assigned, shard!);
   console.log(

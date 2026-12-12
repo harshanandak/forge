@@ -253,20 +253,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for lane-run prompt and history coverage.",
   "test/tools/lane-run-detach.integration.test.ts":
     "Launches selected Node for lane-run detach and list coverage.",
-  "test/tools/lane-consumer.integration.test.ts":
-    "Prepares a recorded lane through the built Forge CLI on selected Node.",
   "test/tools/lane-evidence.integration.test.ts":
     "Reserves lane evidence through the built Forge CLI on selected Node.",
-  "test/tools/lane-evidence-consumer-observe.integration.test.ts":
-    "Exercises lane evidence observation against a store prepared on selected Node.",
-  "test/tools/lane-evidence-consumer-recovery.integration.test.ts":
-    "Exercises lane evidence recovery against a store prepared on selected Node.",
-  "test/tools/lane-evidence-gate.integration.test.ts":
-    "Exercises lane gate evidence against a store prepared on selected Node.",
-  "test/tools/lane-evidence-reserve-fix.integration.test.ts":
-    "Exercises fix reservations against a store prepared on selected Node.",
-  "test/tools/lane-step.integration.test.ts":
-    "Prepares a recorded lane through the built Forge CLI on selected Node.",
   "test/tools/lane.integration.test.ts":
     "Launches selected Node for lane coverage.",
   "test/tools/pack-smoke/bounded.integration.test.ts":

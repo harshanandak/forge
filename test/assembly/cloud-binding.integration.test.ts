@@ -20,7 +20,7 @@ import {
   evidenceInput,
   openEvidenceStore,
 } from "../blocks/work/lane-evidence-fixture.ts";
-import { cliFixture } from "../tools/lane-step-fixture.ts";
+import { cliFixture, seededDevice } from "../tools/lane-seeded-fixture.ts";
 import * as fx from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -167,7 +167,7 @@ test("an older linked checkout sees main's binding while its local lease is live
     }
     expect(cloudBinding(workspace, home)).toEqual({ kind: "unbound" });
     fs.mkdirSync(home);
-    const localDevice = "lane-step-fixture";
+    const localDevice = seededDevice;
     await credentialStore(openCloudFiles(home)).save(
       fx.entry(NOW, { localDevice, device: wireDeviceId(localDevice) }),
     );
