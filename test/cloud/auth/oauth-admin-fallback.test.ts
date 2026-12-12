@@ -95,7 +95,7 @@ test("a non-admin OAuth request keeps the protocol refusal", async () => {
   expect(f.projectCalls).toEqual([]);
 }, 30_000);
 
-test("a JWT-shaped bearer under OAuth protocol misconfiguration makes no project call", async () => {
+test("a JWT-shaped bearer under OAuth protocol misconfiguration is refused as unavailable and makes no project call", async () => {
   const f = fixture();
   const worker = createConfiguredWorker();
   const response = await worker.fetch(
@@ -107,10 +107,9 @@ test("a JWT-shaped bearer under OAuth protocol misconfiguration makes no project
     }),
     f.env,
   );
-  expect(response.status).toBe(401);
+  expect(response.status).toBe(503);
   expect(await response.json()).toMatchObject({
-    ok: false,
-    error: { code: "AUTH_INVALID" },
+    error: { code: "AUTH_CONFIG_UNAVAILABLE", variable: "OAUTH_PROTOCOL" },
   });
   expect(f.projectCalls).toEqual([]);
 }, 30_000);

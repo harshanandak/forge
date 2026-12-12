@@ -6,7 +6,6 @@ import {
 import type { ClockPort } from "../../../../src/ports/clock.ts";
 import type { OAuthVerificationPort } from "../../../../src/ports/authorization.ts";
 import { mintIdentity } from "../../../../src/ports/identity-mint.ts";
-import { writeAgentAudit } from "../../agent-audit.ts";
 import { codeExpiresAt, validateCodeBindings } from "./redemption.ts";
 import {
   isVerifiedIdentity,
@@ -85,6 +84,7 @@ export interface OAuthOptions {
     valid(props: unknown, user: string): boolean;
   };
   clock: ClockPort;
+  agentRefused?(agent: NonNullable<VerifiedIdentity["agent"]>): Promise<void>;
   upstream: {
     begin(state: string, verifier?: string): Promise<string>;
     verify(
@@ -288,13 +288,11 @@ export function createOAuthAdapter(options: OAuthOptions): OAuthAdapter {
         )
           throw refusal("access_denied");
         if (result.identity.agent !== undefined) {
-          await writeAgentAudit(
-            "web",
-            "oauth-grant",
-            "denied",
-            result.identity.agent,
-          );
-          return failure("agent_session", 403);
+          await options.agentRefused?.(result.identity.agent);
+          const refused = failure("agent_session", 403);
+          for (const cookie of original.headers.getSetCookie())
+            refused.headers.append("Set-Cookie", cookie);
+          return refused;
         }
         const { issuer, subject } = result.identity;
         const { redirectTo } = await oauth.completeAuthorization({

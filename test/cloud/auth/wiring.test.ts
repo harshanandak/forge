@@ -19,6 +19,33 @@ if (!("timingSafeEqual" in crypto.subtle))
     value: crypto.timingSafeEqual.bind(crypto),
   });
 await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
+const planted: { agent: { id: string; taskId?: string } | undefined } = {
+  agent: undefined,
+};
+await mock.module("@cloudflare/workers-oauth-provider", async () => {
+  const real =
+    await import("../../../cloud/node_modules/@cloudflare/workers-oauth-provider/dist/oauth-provider.js");
+  class PlantingServer<Env> extends real.OAuthAuthorizationServer<Env> {
+    override getOAuthApi(env: Env) {
+      const api = super.getOAuthApi(env);
+      const complete = api.completeAuthorization.bind(api);
+      api.completeAuthorization = (options) =>
+        complete(
+          planted.agent
+            ? {
+                ...options,
+                props: {
+                  ...(options.props as Record<string, unknown>),
+                  agent: planted.agent,
+                },
+              }
+            : options,
+        );
+      return api;
+    }
+  }
+  return { ...real, OAuthAuthorizationServer: PlantingServer };
+});
 const { createConfiguredWorker } =
   await import("../../../cloud/src/adapters/workers-oauth/compose.ts");
 const { composeAuth } = await import("../../../cloud/src/auth/compose.ts");
@@ -256,10 +283,18 @@ async function fixture(
   };
 }
 
-async function ownerFixture(claims = {}) {
+async function ownerFixture(
+  claims = {},
+  agent?: { id: string; taskId: string },
+) {
   const f = await fixture({ sub: "user_owner", ...claims });
   const flow = await f.start();
-  const exchange = await flow.exchange(codeOf(await flow.finish()));
+  planted.agent = agent;
+  const exchange = await flow
+    .exchange(codeOf(await flow.finish()))
+    .finally(() => {
+      planted.agent = undefined;
+    });
   expect(exchange.status).toBe(200);
   const issued = (await exchange.json()) as Record<string, string>;
   const token = issued.access_token!;
@@ -505,7 +540,7 @@ test("forged owner headers grant nothing and OAuth cannot reach any admin route"
 test("a verified agent OAuth identity is denied on an admin route with hash-only audit", async () => {
   const agent = "agt_wired_agent";
   const task = "task_wired_agent";
-  const f = await ownerFixture({ agt: { id: agent, tsk: task } });
+  const f = await ownerFixture({}, { id: agent, taskId: task });
   const lines: string[] = [];
   const audit = spyOn(console, "log").mockImplementation((value: unknown) => {
     lines.push(String(value));

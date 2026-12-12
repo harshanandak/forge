@@ -65,6 +65,11 @@ export function isAdminRoute(route: string): boolean {
   return ADMIN_ROUTES.has(route);
 }
 
+export function auditRouteOf(pathname: string): string {
+  const route = routeOf(pathname);
+  return LEASE_ROUTES.has(route) || ADMIN_ROUTES.has(route) ? route : "unknown";
+}
+
 export function routeOf(pathname: string): string {
   const match = PATH.exec(pathname);
   if (match === null) return "";

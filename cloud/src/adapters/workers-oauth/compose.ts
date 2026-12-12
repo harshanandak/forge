@@ -9,6 +9,7 @@ import { createOAuthAdapter, type OAuthOptions } from "./index.ts";
 import {
   createWorker,
   isAdminRoute,
+  auditRouteOf,
   routeOf,
   stripAgentHeaders,
   type ProjectForward,
@@ -65,6 +66,7 @@ import { directoryClient } from "../../auth/directory.ts";
 import { siteResponse } from "../../web/site.ts";
 import { clerkMcpRoute, type ClerkMcpPort } from "../../clerk-mcp.ts";
 import { writeAgentAudit } from "../../agent-audit.ts";
+import type { AgentIdentity } from "../../../../src/ports/agent-identity.ts";
 export { GrantState } from "./grant-state.ts";
 export { CodeRedemption } from "./redemption.ts";
 export { RegistrationLimiter } from "./registration.ts";
@@ -122,7 +124,7 @@ export function ownerForward(env: WorkerEnv): ProjectForward {
     if (identity.agent !== undefined) {
       await writeAgentAudit(
         "web",
-        routeOf(new URL(request.url).pathname),
+        auditRouteOf(new URL(request.url).pathname),
         "denied",
         identity.agent,
       );
@@ -157,7 +159,12 @@ export function composeOAuth(
   team?: AuthorizationPort,
   protocol?: (request: Request) => Promise<Response>,
 ) {
-  const configured = { ...options, refresh: refreshPolicy(options) };
+  const configured = {
+    ...options,
+    refresh: refreshPolicy(options),
+    agentRefused: (agent: AgentIdentity) =>
+      writeAgentAudit("web", "oauth-grant", "denied", agent),
+  };
   const adapter = createOAuthAdapter(configured);
   return composeAuth(
     adapter,
