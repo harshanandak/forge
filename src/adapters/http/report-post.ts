@@ -129,8 +129,8 @@ export function createReportPost(options: ReportPostOptions): HttpPost {
         return { kind: "protocol" };
       }
       const bytes = await readBounded(response, signal);
-      if (bytes === null) return { kind: "protocol" };
       if (status >= 500 && status < 600) return { kind: "retryable" };
+      if (bytes === null) return { kind: "protocol" };
       const parsed = parseBounded(bytes);
       if (status === 200) {
         if (
