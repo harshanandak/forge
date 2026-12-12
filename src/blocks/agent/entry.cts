@@ -152,7 +152,7 @@ printf '{"pr":%s,"kind":"rearm","next":"%s","fails":%s}\\n' "$n" "$since" "$fail
     if (guard && memory && guard.file !== memory.file)
       fail(
         "INPUT_INVALID",
-        `memory and guard hooks target different files (${memory.file} and ${guard.file}); use one file for both`,
+        "memory.file and guard.file differ; use one file for both",
       );
     if (guard) {
       if (guard.stop === guard.command)

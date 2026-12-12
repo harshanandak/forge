@@ -199,7 +199,7 @@ test("guard appends a memory hook whose event collides with the guard stop event
   });
 }, 30_000);
 
-test("guard rejects adapters whose memory and guard hooks target different files", () => {
+test("guard rejects adapters whose memory and guard hooks target different files without naming their paths", () => {
   const split = {
     ...bothAdapter,
     memory: {
@@ -208,9 +208,18 @@ test("guard rejects adapters whose memory and guard hooks target different files
       start: "SessionStart",
     },
   };
-  expect(() => entry["agent.guard"]!(call({ id: "custom" }, [split]))).toThrow(
-    "INPUT_INVALID: memory and guard hooks target different files",
-  );
+  let message = "";
+  try {
+    entry["agent.guard"]!(call({ id: "custom" }, [split]));
+  } catch (error) {
+    message = error instanceof Error ? error.message : String(error);
+  }
+  expect(message).toContain("INPUT_INVALID");
+  expect(message).toContain("memory.file");
+  expect(message).toContain("guard.file");
+  expect(message).not.toContain("~/custom/hooks.json");
+  expect(message).not.toContain("~/custom/other.json");
+  expect(message).not.toContain("other.json");
 }, 30_000);
 
 test("detected T3 inherits the memory hook from the first matched over adapter", () => {
