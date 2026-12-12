@@ -57,7 +57,8 @@ forge issue close demo-1 --without-receipt "Demo done; no pull request in this t
 
 Every command prints a JSON envelope such as
 `{"ok":true,"op":"issue.create","result":{...}}`. The new issue's ID is
-`result.id` — `demo-1` above, because it is the first issue in the demo. Use
+`result.id` — `demo-1` above, because it is the first issue in the demo folder
+`demo` (in this new-repository scaffold the id prefix is the folder name). Use
 the ID your own `issue create` returned in place of `demo-1`. Likewise, the
 ID in a `check run` result's `result.id` is the check receipt for that commit.
 
@@ -94,7 +95,7 @@ export FORGE_SESSION=second-session
 forge issue create --title "Second task" --kind task
 forge issue ready
 forge issue show demo-2
-forge issue orient demo-2
+forge issue orient demo-2 # unreleased on main
 ```
 
 `forge issue ready` lists open issues with no blockers and no live claim — here
