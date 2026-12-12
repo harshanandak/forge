@@ -1,6 +1,18 @@
 # Forge
 
-Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board backend: @vercel/board 0.64.0 core 30/30, paging 2/2, 33/94 rows overall; see [docs/reference/board.md](https://github.com/harshanandak/forge/blob/main/docs/reference/board.md)).
+Forge is a local-first toolkit for coding agents to coordinate tasks, save
+decisions and verify changes.
+
+Forge keeps a work ledger on your machine: agents and people create issues,
+claim them so work does not collide, comment with progress, save memory and
+decisions, and record check receipts before changes land. The same block
+definitions supply the CLI commands, generated agent skills and the tools an
+MCP client can call.
+
+> **Which version is this page about?** `npm i -g forge-workflow` installs
+> **v0.0.17 (npm latest)**, the local-project release. Anything marked
+> **unreleased on main** below exists only in this repository's `main` branch
+> and is not in v0.0.17.
 
 ## Install
 
@@ -12,7 +24,7 @@ npm i -g forge-workflow
 forge --help
 ```
 
-## Quickstart
+## First run
 
 In a Git repository that already has a commit and a test script, skip to
 `forge template import delivery`. To try Forge in a new folder, create a small
@@ -29,40 +41,96 @@ git add package.json package-lock.json
 git -c user.name=Example -c user.email=example@example.com commit -m "Initialize demo"
 ```
 
-Import the delivery template, generate agent skills, and create and claim an issue.
+Import the delivery template (this is the Forge setup step), then create,
+claim, comment on and close the first issue. `forge check run` runs the
+project test script and records a receipt.
 
 ```sh
 forge template import delivery
-forge skills sync
+export FORGE_SESSION=demo-session
 forge issue create --title "First task" --kind task
 forge issue claim demo-1
+forge issue comment --body "Implementation started." demo-1
 forge check run
+forge issue close demo-1 --without-receipt "Demo done; no pull request in this throwaway repository."
 ```
 
-`demo-1` is the first issue in the demo. In your own project, use the ID returned
-by `forge issue create`. In an interactive terminal, Forge supplies the default
-session for the claim. For scripted claims, set `FORGE_SESSION` to a stable session name.
+Every command prints a JSON envelope such as
+`{"ok":true,"op":"issue.create","result":{...}}`. The new issue's ID is
+`result.id` — `demo-1` above, because it is the first issue in the demo. Use
+the ID your own `issue create` returned in place of `demo-1`. Likewise, the
+ID in a `check run` result's `result.id` is the check receipt for that commit.
 
-Forge detects the demo's npm test script. Look for `PASS` and a receipt ID in the
-result from `forge check run`. The receipt records which commit Forge checked.
+The close above names an explicit `--without-receipt` reason because the demo
+has no pull request. In a real project, link the merged pull request with
+`forge issue link <id> --relation delivers --url <pr-url>`, then close with
+`--receipt <receipt-id>` using the `result.id` from `forge check run`. Forge
+refuses a receipt close with no linked pull request and tells you this.
+
+In an interactive terminal, Forge supplies the default session for the claim.
+For scripted calls, keep passing the same `FORGE_SESSION` name, as above.
+
+The same flow is scripted end to end in
+[examples/first-run](examples/first-run): after `bun run build` in a Forge
+checkout, `node examples/first-run/run.mjs` runs it in an isolated temporary
+directory (`HOME`, `FORGE_HOME` and `FORGE_DEVICE_ROOT` all point at the temp
+dir) and prints each result, including `issue id (result.id): demo-1` and the
+closing `PASS` check.
+
+Optional, after the first win: `forge skills sync` writes about 94 generated
+files — skills and generated command references in each enabled agent
+directory, such as `.agents/skills`. Run it when you want an agent harness to
+pick up skills such as `forge-loop`; it is not needed to create, claim or
+close issues. Re-running it overwrites edits to generated files, so treat
+those files as output, not source.
+
+## Second session
+
+Later, open a new terminal (and a new session name) in the same project and
+orient yourself before picking work:
+
+```sh
+export FORGE_SESSION=second-session
+forge issue create --title "Second task" --kind task
+forge issue ready
+forge issue show demo-2
+forge issue orient demo-2
+```
+
+`forge issue ready` lists open issues with no blockers and no live claim — here
+`demo-2`. `forge issue show demo-2` prints the issue fields, and its claim
+once someone claims it. `forge issue orient <id>` returns one local Markdown
+pack: title, status, kind, labels, dependencies, typed links, the live claim
+and linked Context Docs. It is read-only and makes no network calls.
+
+**Unreleased on main:** `forge issue orient` is in this repository's `main`
+branch only. It is not in v0.0.17 (npm latest), so that last command needs a
+Forge built from `main`; `issue ready` and `issue show` work in v0.0.17.
 
 ## What you can do
 
 - **Track work.** Use `forge issue ready` to find open issues with no blockers or
-  live claims. Use `forge issue show demo-1` to see the demo issue and its claim.
+  live claims. Use `forge issue show <id>` to see an issue and its claim.
 - **Set up a coding agent.** `forge template import delivery` adds the delivery
   blocks to project configuration. `forge skills sync` writes skills and their
-  command references. Start with the `forge-loop` skill to plan, build, check,
-  and review a change.
+  command references (see the optional step above). Start with the `forge-loop`
+  skill to plan, build, check, and review a change.
 - **Check changes before pushing.** `forge check run` runs project checks and
   records a receipt. In a repo with an approved GitHub account binding,
   `forge accounts check` checks the author and committer email on outgoing commits.
 - **Check a pull request before merging.** `forge check gate --pr <number>`
   checks GitHub requirements and verifies a passing receipt for the current
   head. See the [check block documentation][checks] for the gate's full rules.
+- **Board (optional).** Forge also includes a self-hostable Vercel
+  Board-compatible backend: @vercel/board 0.64.0 core 30/30, paging 2/2,
+  33/94 rows overall; see [docs/reference/board.md](https://github.com/harshanandak/forge/blob/main/docs/reference/board.md).
 
 Use `forge <noun> <verb> --help` for command examples and arguments. Add `--json`
-to help for the machine-readable contract.
+to help for the machine-readable contract. For the full command list, do not
+copy a catalog by hand: use `forge catalog list` and
+`forge catalog describe <noun.verb>`, the generated
+[product record](docs/product.md), or the per-noun `reference.md` files that
+`forge skills sync` writes under `.agents/skills/<noun>/`.
 
 ## How Forge works
 
@@ -71,9 +139,58 @@ supply CLI commands, generated agent skills and the tools an MCP client can call
 Checks run the commands declared or detected for your project. Gates can use
 those check results to decide whether a change can proceed.
 
-Forge 0.0.17 supports local projects only. The project store and device store
-live on your machine. If Forge reports a missing registered store, restore it
-from backup. See the [local release runbook][release] and [security policy][security].
+Forge v0.0.17 (npm latest) supports local projects only. The project store and
+device store live on your machine. If Forge reports a missing registered store,
+restore it from backup. See the [local release runbook][release] and
+[security policy][security].
+
+### Where settings live
+
+- **Project settings:** `.forge/config.yaml` in the repository. Template imports
+  and config commands edit it. Commit it.
+- **Project identity:** `.forge/project.json` in the repository, written by
+  `forge project init`. Commit it — every clone and worktree then shares one
+  project id. See [docs/reference/project-manifest.md](docs/reference/project-manifest.md).
+- **Machine-local state:** the project store at `.forge/state.sqlite` inside the
+  project folder, and the device store at `~/.forge` by default
+  (`%USERPROFILE%\.forge` on Windows; override with `FORGE_DEVICE_ROOT`). The
+  device store holds device identity, sessions, claims, device memory and
+  reports. Do not commit either store.
+
+### Generated files: what to commit and what to ignore
+
+Commit `.forge/config.yaml` and `.forge/project.json` (and `.forge/cloud.json`
+if the project is bound to a Forge cloud). Ignore everything else Forge
+writes, including the rest of `.forge/` and the skills generated by
+`forge skills sync`:
+
+```gitignore
+.forge/*
+!.forge/config.yaml
+!.forge/project.json
+!.forge/cloud.json
+.agents/skills/
+.claude/skills/
+```
+
+### Safe undo
+
+- **Undo a claim:** from the claiming session, `forge issue release <id>`
+  releases that session's lease without closing the issue.
+- **Undo generated skills:** delete the generated `.agents/skills` (and other
+  agent mirrors) or just re-run `forge skills sync`; it regenerates them and
+  overwrites edits.
+- **Undo a template import:** read the current revision with `forge config show`,
+  then run `forge template remove harsha/delivery --expect-revision <revision>`
+  and re-run `forge skills sync`. Removing the template removes its config
+  file when nothing else remains.
+- **Undo a throwaway demo:** delete the demo folder. Its project store is
+  inside the folder.
+- **Undo a store upgrade:** restore the pre-upgrade project and device store
+  backups, as described under Upgrade and rollback below. Issue and comment
+  history is a ledger; there is no generic undo command for it.
+
+### Windows private directory
 
 On Windows, device records default to `%USERPROFILE%\.forge`. An override
 through `FORGE_DEVICE_ROOT` needs a private directory with safe ancestor
@@ -108,7 +225,7 @@ anywhere. GitHub account setup, pull request checks and merges, and issue closes
 that verify a linked PR use `gh`. Some lane operations fetch from the configured
 Git remote. The project check commands you run can make their own requests.
 
-Outside the 0.0.17 support boundary, [experimental cloud sign-in][cloud] and
+Outside the v0.0.17 (npm latest) support boundary, [experimental cloud sign-in][cloud] and
 cloud-bound issue and lane operations can send requests to the configured Forge
 cloud origin.
 
@@ -171,7 +288,21 @@ use dynamic `import()`.
 
 ## Contributing
 
-See the [contributing guide][contributing] for repository setup and checks.
+New contributors: read [AGENTS.md](AGENTS.md) and the
+[coding standards](CODING_STANDARDS.md), then work in a git worktree based on
+the fetched `origin/main`. Install dependencies and build the CLI locally:
+
+```sh
+bun install --frozen-lockfile
+bun run gen
+bun run build
+```
+
+Before pushing, run the checks in the [contributing guide][contributing]
+(typecheck, `bun run check`, `bun run fmt --check`, and lint with the pinned
+Bun canary). CI is the test gate. Open a pull request to `main` with a plain
+conventional title such as `docs: ...` and fill in the pull request template.
+
 Report vulnerabilities through the [security policy][security].
 Forge uses the [MIT License][license].
 
