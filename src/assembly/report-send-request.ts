@@ -21,6 +21,7 @@ export type ReportSendable = (
 ) => boolean | Promise<boolean>;
 
 export interface ReportSenderHookOptions {
+  readonly disabled?: boolean;
   readonly launch?: ReportSenderLaunch;
   readonly sendable?: ReportSendable;
   readonly monotonic?: () => number;
@@ -177,6 +178,7 @@ export function createReportSendRequester(
   return {
     async request(input) {
       try {
+        if (deps.disabled) return;
         if (!input.ok || !input.committed || input.excluded) return;
         if (input.dryRun === true) return;
         if (input.signal?.aborted) return;
