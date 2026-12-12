@@ -7,7 +7,7 @@ import {
   expect,
   test,
 } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { childStdoutSync } from "./child-stdout-fixture.ts";
 import {
   existsSync,
   mkdirSync,
@@ -38,10 +38,8 @@ const brief = ".worktrees/briefs/lane.md";
 let root: string, repo: string, template: string, id: string;
 let commands: Awaited<ReturnType<typeof laneCommands>>;
 function git(args: string[], cwd = repo) {
-  const r = spawnSync("git", args, {
+  const r = childStdoutSync("git", args, {
     cwd,
-    encoding: "utf8",
-    windowsHide: true,
     timeout: 10000,
   });
   expect(r.status, r.stderr).toBe(0);
@@ -52,13 +50,11 @@ function call(
   input: object = {},
   session = "coordinator",
 ): Reply & { exit: number } {
-  const r = spawnSync(
+  const r = childStdoutSync(
     "node",
     [bin, ...op.split("."), "--input", JSON.stringify(input)],
     {
       cwd: repo,
-      encoding: "utf8",
-      windowsHide: true,
       timeout: 20000,
       env: {
         ...process.env,

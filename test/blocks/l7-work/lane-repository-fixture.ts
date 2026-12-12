@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { childStdoutSync } from "./child-stdout-fixture.ts";
 import {
   chmodSync,
   mkdirSync,
@@ -65,7 +65,7 @@ export function laneCli(
   nodeArgs: readonly string[] = [],
   input?: string,
 ) {
-  const result = spawnSync("node", [...nodeArgs, laneBin, ...args], {
+  const result = childStdoutSync("node", [...nodeArgs, laneBin, ...args], {
     cwd,
     input,
     env: {
@@ -74,19 +74,19 @@ export function laneCli(
       FORGE_DEVICE_ROOT: join(root, "device"),
       FORGE_SESSION: session,
     },
-    encoding: "utf8",
-    windowsHide: true,
     timeout: 20000,
   });
   expect(result.error).toBeUndefined();
+  expect(
+    result.stdout.length,
+    `lane CLI produced no stdout (exit ${result.status}): ${result.stderr}`,
+  ).toBeGreaterThan(0);
   return { ...JSON.parse(result.stdout), exit: result.status } as LaneReply;
 }
 
 export function laneGit(args: string[], cwd: string) {
-  const result = spawnSync("git", args, {
+  const result = childStdoutSync("git", args, {
     cwd,
-    encoding: "utf8",
-    windowsHide: true,
     timeout: 10000,
   });
   expect(result.status, result.stderr).toBe(0);

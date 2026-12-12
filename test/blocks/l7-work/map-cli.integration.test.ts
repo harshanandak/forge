@@ -1,5 +1,5 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { childStdoutSync } from "./child-stdout-fixture.ts";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -52,7 +52,7 @@ function project() {
     flags?: string[],
   ) {
     spawnCount++;
-    const result = spawnSync(
+    const result = childStdoutSync(
       Bun.which("node")!,
       [cli, "issue", op, ...(flags ?? ["--input", JSON.stringify(input)])],
       {
@@ -62,8 +62,6 @@ function project() {
           FORGE_DEVICE_ROOT: join(root, "device"),
           FORGE_SESSION: "map-test",
         },
-        encoding: "utf8",
-        windowsHide: true,
         timeout: 10000,
       },
     );
