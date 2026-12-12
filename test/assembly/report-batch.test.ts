@@ -74,6 +74,44 @@ test("frozen_batch_shape_is_exact_and_sized", async () => {
     ),
   ).toBeUndefined();
 });
+test("usage_counts_ride_the_frozen_candidate_exactly", async () => {
+  const day = sharingTimestamp(startDay).slice(0, 10);
+  const entry = {
+    day: startDay,
+    rows: [Object.assign({ kind: row.kind }, row)],
+    usage: { day, opCounts: { other: 1, "issue.list": 2 } },
+  };
+  const c = await buildFrozenCandidate(install, entry, start + dayMs);
+  expect(c).toBeDefined();
+  expect(await validateFrozenBatch(c, start + dayMs)).toEqual(c);
+  const decoded = await decodeFieldReportBatch(
+    new TextEncoder().encode(c!.body),
+    start + dayMs,
+  );
+  expect(decoded.batch.usage).toEqual({
+    day,
+    opCounts: { "issue.list": 2, other: 1 },
+  });
+  expect(c!.body).toContain(
+    `"usage":{"day":"${day}","opCounts":{"issue.list":2,"other":1}}`,
+  );
+  const badUsages = [
+    { day: "2026-12-02", opCounts: { other: 1 } },
+    { day, opCounts: { "Issue List": 1 } },
+    { day, opCounts: { "a/b": 1 } },
+    { day, opCounts: {} },
+    { day, opCounts: { other: 100_001 } },
+    { day, opCounts: { other: -1 } },
+    { day, opCounts: { other: 1.5 } },
+    { day, opCounts: { other: 1 }, secret: "synthetic input" },
+  ];
+  for (const usage of badUsages) {
+    const bad = { day: startDay, rows: entry.rows, usage };
+    expect(
+      await buildFrozenCandidate(install, bad, start + dayMs),
+    ).toBeUndefined();
+  }
+});
 test("sender_record_shape_carries_no_payload_fields", () => {
   const sender = {
     version: 1 as const,
