@@ -46,7 +46,7 @@ test("the guard rejects a hard-coded shorthand noun in the surface", () => {
   const planted = [
     {
       path: "src/surface/cli.ts",
-      text: 'if (first === "report") op = "report.create";\n',
+      text: 'if (first === "report") op = verb;\nif (op === "report.create") run();\n',
     },
   ];
   expect(findSurfaceLiterals(planted, ["report"])).toHaveLength(2);
