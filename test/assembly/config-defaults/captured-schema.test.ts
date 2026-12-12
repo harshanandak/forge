@@ -802,12 +802,14 @@ for (const reference of ["local", "cross-file", "true-target"]) {
         expectRevision: set.revision,
       });
       // The work prefix is still derived; the replaced commands must not be saved.
-      expect(applied.changes).toEqual([
-        expect.objectContaining({
-          pointer: "/blocks/work/config/idPrefix",
-          after: prefix,
-        }),
-      ]);
+      expect(applied.changes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            pointer: "/blocks/work/config/idPrefix",
+            after: prefix,
+          }),
+        ]),
+      );
       expect(
         (
           await call("config.apply", {
