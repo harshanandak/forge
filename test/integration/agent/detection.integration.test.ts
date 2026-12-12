@@ -253,18 +253,17 @@ test("explicit project adapters replace the derived list", () => {
     const show = JSON.parse(run(["config", "show"]).stdout) as {
       result: { revision: string };
     };
-    const set = run([
+    const applied = run([
       "config",
-      "set",
+      "apply",
       "--input",
       JSON.stringify({
-        path: "agent.adapters",
-        value: [],
+        patch: [{ op: "set", path: "agent.adapters", value: [] }],
         expectRevision: show.result.revision,
       }),
     ]);
-    expect(set.stdout).toContain('"ok":true');
-    expect(set.status).toBe(0);
+    expect(applied.stdout).toContain('"ok":true');
+    expect(applied.status).toBe(0);
     const result = run(["agent", "guard"], {
       CLAUDECODE: "1",
       CODEX_THREAD_ID: "test",
@@ -433,24 +432,29 @@ test("configured T3 capability renders native watch and cleanup steps", () => {
     const show = JSON.parse(run(["config", "show"]).stdout) as {
       result: { revision: string };
     };
-    const set = run([
+    const applied = run([
       "config",
-      "set",
+      "apply",
       "--input",
       JSON.stringify({
-        path: "agent.adapters",
-        value: [
+        patch: [
           {
-            id: "t3",
-            detect: ["T3_FIXTURE"],
-            prWatch: "t3-tool",
-            guard: { kind: "none" },
+            op: "set",
+            path: "agent.adapters",
+            value: [
+              {
+                id: "t3",
+                detect: ["T3_FIXTURE"],
+                prWatch: "t3-tool",
+                guard: { kind: "none" },
+              },
+            ],
           },
         ],
         expectRevision: show.result.revision,
       }),
     ]);
-    expect(set.status).toBe(0);
+    expect(applied.status).toBe(0);
     for (const [args, step] of [
       [["42"], "watch_pull_request"],
       [["42", "--done"], "unwatch_pull_request"],
