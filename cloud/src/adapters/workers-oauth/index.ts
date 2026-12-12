@@ -6,6 +6,7 @@ import {
 import type { ClockPort } from "../../../../src/ports/clock.ts";
 import type { OAuthVerificationPort } from "../../../../src/ports/authorization.ts";
 import { mintIdentity } from "../../../../src/ports/identity-mint.ts";
+import { writeAgentAudit } from "../../agent-audit.ts";
 import { codeExpiresAt, validateCodeBindings } from "./redemption.ts";
 import {
   isVerifiedIdentity,
@@ -286,6 +287,15 @@ export function createOAuthAdapter(options: OAuthOptions): OAuthAdapter {
           now < result.identity.authenticatedAt
         )
           throw refusal("access_denied");
+        if (result.identity.agent !== undefined) {
+          await writeAgentAudit(
+            "web",
+            "oauth-grant",
+            "denied",
+            result.identity.agent,
+          );
+          return failure("agent_session", 403);
+        }
         const { issuer, subject } = result.identity;
         const { redirectTo } = await oauth.completeAuthorization({
           request: original.request,

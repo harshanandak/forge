@@ -8,6 +8,9 @@ import {
 } from "../../../src/ports/identity.ts";
 import { testIdentityVerifier } from "../../contract/lib/identity-verifier.ts";
 import { createOAuthHarness } from "../../adapters/workers-oauth/harness.ts";
+import { mintIdentity } from "../../../src/ports/identity-mint.ts";
+import { sha256 } from "../../../cloud/src/tokens.ts";
+import { watchAgentAudit } from "./agent-audit.fixture.ts";
 
 // Bridge the Worker extension to the test runtime's native comparator.
 if (!("timingSafeEqual" in crypto.subtle))
@@ -20,7 +23,7 @@ const { createOAuthAdapter } =
   await import("../../../cloud/src/adapters/workers-oauth/index.ts");
 const { createWorker } = await import("../../../cloud/src/worker.ts");
 const { composeAuth } = await import("../../../cloud/src/auth/compose.ts");
-const { composeOAuth, createConfiguredWorker } =
+const { composeOAuth, createConfiguredWorker, ownerForward } =
   await import("../../../cloud/src/adapters/workers-oauth/compose.ts");
 const { readOAuthConfig } =
   await import("../../../cloud/src/adapters/workers-oauth/config.ts");
@@ -622,5 +625,95 @@ test("real provider registration and canonical resource metadata handle requests
         error: { code: "METHOD_NOT_ALLOWED" },
       });
     }
+  }
+}, 30_000);
+
+const AGENT = "agt_grant_test",
+  TASK = "task_grant_test";
+const agentClaims = { ...claims, agent: { id: AGENT, taskId: TASK } };
+
+async function expectAgentAudit(
+  rows: Record<string, unknown>[],
+  action: string,
+) {
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    source: "web",
+    action,
+    decision: "denied",
+    agentHash: await sha256(AGENT),
+    taskHash: await sha256(TASK),
+  });
+  expect(JSON.stringify(rows[0])).not.toContain(AGENT);
+  expect(JSON.stringify(rows[0])).not.toContain(TASK);
+}
+
+test("a verified agent upstream identity is refused at the callback and mints no grant", async () => {
+  const audit = watchAgentAudit();
+  try {
+    const normal = await fixture();
+    await normal.token();
+    expect(
+      (await normal.options.storage.list({ prefix: "grant:" })).keys,
+    ).toHaveLength(1);
+    const f = await fixture();
+    const verifier = testIdentityVerifier(new Map([["proof", agentClaims]]));
+    f.options.upstream.verify = (_request, now) =>
+      verifier.verify("proof", issuer, now);
+    const response = await f.callback();
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "agent_session" });
+    expect(response.headers.get("location")).toBeNull();
+    expect((await f.options.storage.list({ prefix: "grant:" })).keys).toEqual(
+      [],
+    );
+    await expectAgentAudit(audit.rows(), "oauth-grant");
+  } finally {
+    audit.restore();
+  }
+}, 30_000);
+
+test("an agent-marked grant is refused on owner routes and never reaches the project", async () => {
+  const audit = watchAgentAudit();
+  try {
+    const calls: string[] = [];
+    const forward = ownerForward({
+      PROJECTS: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          fetch: (request: Request) => {
+            calls.push(request.url);
+            return Promise.resolve(new Response(null, { status: 200 }));
+          },
+        }),
+      },
+    });
+    const access = (identity: VerifiedIdentity) => ({
+      principal: { kind: "person", identity } as const,
+      decision: { allowed: true } as const,
+    });
+    const url = `${issuer}/p/a/claim`;
+    const refused = await forward(
+      new Request(url, { method: "POST" }),
+      "a",
+      access(mintIdentity(agentClaims)),
+    );
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({
+      ok: false,
+      error: { code: "agent_session" },
+    });
+    expect(calls).toEqual([]);
+    await expectAgentAudit(audit.rows(), "claim");
+    const allowed = await forward(
+      new Request(url, { method: "POST" }),
+      "a",
+      access(mintIdentity(claims)),
+    );
+    expect(allowed.status).toBe(200);
+    expect(calls).toEqual([url]);
+    expect(audit.rows()).toHaveLength(1);
+  } finally {
+    audit.restore();
   }
 }, 30_000);
