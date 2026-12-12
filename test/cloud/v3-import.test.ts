@@ -452,6 +452,82 @@ function admissionFrames(
   return frames;
 }
 
+function bundleAtSnapshotBytes(
+  db: Parameters<typeof recoverPortableTranscript>[0],
+  targetBytes: number,
+) {
+  const measured = recoverPortableTranscript(
+    db,
+    bundleForFrames(admissionFrames(100, 1800), 100).pages,
+    refuseAdmit,
+  );
+  const adjustment = targetBytes - measured.usage.snapshot;
+  if (adjustment < 0)
+    throw new Error("the admission fixture exceeds its target");
+  const bundle = bundleForFrames(
+    admissionFrames(100, 1800, 1800 + adjustment),
+    100,
+  );
+  expect(
+    recoverPortableTranscript(db, bundle.pages, refuseAdmit).usage.snapshot,
+  ).toBe(targetBytes);
+  return bundle;
+}
+
+function expectImportedPortableActivation(
+  imported: ReturnType<typeof importV3>,
+  key: string,
+  sourceSha256: string,
+) {
+  const restored = restoredTarget(imported, key);
+  using _targetDb = restored.target.db;
+  const manifest = signedImportManifest(
+    restored.target.seal(),
+    restored.portable,
+    sourceSha256,
+  );
+  expect(
+    restoreImportByPage(
+      restored.targetDb,
+      restored.target.seal(),
+      restored.portable,
+      manifest,
+    ),
+  ).toEqual({
+    page: restored.portable.manifest.members.length - 1,
+    verified: true,
+  });
+}
+
+const activationPageWorkingBytes = 261_944;
+
+test("imports at the activation snapshot page boundary either refuse before export or restore and activate", () => {
+  const key = newKey();
+  const fold = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key },
+  );
+  using _foldDb = fold.db;
+  const db = writableStore(fold.storage);
+  for (const targetBytes of [261_944, 262_044, 262_144]) {
+    const bundle = bundleAtSnapshotBytes(db, targetBytes);
+    let imported: ReturnType<typeof importV3> | undefined;
+    try {
+      imported = importV3(db, fold.seal(), bundle, bundle.leftBehind.sha256);
+    } catch (error) {
+      if (!(error instanceof ForgeFailure)) throw error;
+      expect(error.error.code).toBe("STORAGE_LIMIT_EXCEEDED");
+      expect(targetBytes).not.toBe(activationPageWorkingBytes);
+    }
+    if (imported !== undefined) {
+      if (targetBytes === activationPageWorkingBytes)
+        expect(imported.bucketCount).toBe(1);
+      else expect(imported.bucketCount).toBeGreaterThan(1);
+      expectImportedPortableActivation(imported, key, bundle.source.sha256);
+    }
+  }
+});
+
 test("an import whose page-fit bucket count is refused at restore uses an admissible count and activates page by page", () => {
   const bundle = bundleForFrames(admissionFrames(3000, 5300), 3000);
   const key = newKey();
