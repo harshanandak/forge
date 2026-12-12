@@ -51,8 +51,8 @@ export const counterfactuals: readonly {
   },
   {
     file: "blocks/work/entry.cjs",
-    from: "return !blocked(graph, value) && !live(state, value.id);",
-    to: "return !live(state, value.id);",
+    from: "return !(wantReady && (isBlocked || live(state, value.id)));",
+    to: "return !(wantReady && live(state, value.id));",
     journey: "dependencies",
     evidence: "AssertionError",
   },
