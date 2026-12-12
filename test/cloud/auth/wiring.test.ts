@@ -19,33 +19,8 @@ if (!("timingSafeEqual" in crypto.subtle))
     value: crypto.timingSafeEqual.bind(crypto),
   });
 await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
-const planted: { agent: { id: string; taskId?: string } | undefined } = {
-  agent: undefined,
-};
-await mock.module("@cloudflare/workers-oauth-provider", async () => {
-  const real =
-    await import("../../../cloud/node_modules/@cloudflare/workers-oauth-provider/dist/oauth-provider.js");
-  class PlantingServer<Env> extends real.OAuthAuthorizationServer<Env> {
-    override getOAuthApi(env: Env) {
-      const api = super.getOAuthApi(env);
-      const complete = api.completeAuthorization.bind(api);
-      api.completeAuthorization = (options) =>
-        complete(
-          planted.agent
-            ? {
-                ...options,
-                props: {
-                  ...(options.props as Record<string, unknown>),
-                  agent: planted.agent,
-                },
-              }
-            : options,
-        );
-      return api;
-    }
-  }
-  return { ...real, OAuthAuthorizationServer: PlantingServer };
-});
+const { OAuthAuthorizationServer } =
+  await import("../../../cloud/node_modules/@cloudflare/workers-oauth-provider/dist/oauth-provider.js");
 const { createConfiguredWorker } =
   await import("../../../cloud/src/adapters/workers-oauth/compose.ts");
 const { composeAuth } = await import("../../../cloud/src/auth/compose.ts");
@@ -283,18 +258,56 @@ async function fixture(
   };
 }
 
+async function plantAgentGrant(
+  storage: Awaited<ReturnType<typeof fixture>>["env"]["OAUTH_KV"],
+  client: string,
+  agent: { id: string; taskId: string },
+) {
+  const now = Date.now();
+  const api = new OAuthAuthorizationServer({
+    issuer,
+    resources: [vars.FORGE_API_RESOURCE],
+  }).getOAuthApi({ OAUTH_KV: storage });
+  const { redirectTo } = await api.completeAuthorization({
+    request: {
+      responseType: "code",
+      clientId: client,
+      redirectUri: redirect,
+      scope: [],
+      state: "client-state",
+      codeChallenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      codeChallengeMethod: "S256",
+      resource: vars.FORGE_API_RESOURCE,
+      issuer,
+    },
+    userId: encodeURIComponent(
+      JSON.stringify([vars.CLERK_ISSUER, "user_owner"]),
+    ),
+    metadata: {},
+    scope: [],
+    props: {
+      issuer: vars.CLERK_ISSUER,
+      subject: "user_owner",
+      audience: vars.CLERK_CLIENT_ID,
+      verifiedAudience: vars.CLERK_CLIENT_ID,
+      authenticatedAt: now - 60_000,
+      expiresAt: now + 3_600_000,
+      agent,
+    },
+  });
+  return new URL(redirectTo).searchParams.get("code")!;
+}
+
 async function ownerFixture(
   claims = {},
   agent?: { id: string; taskId: string },
 ) {
   const f = await fixture({ sub: "user_owner", ...claims });
   const flow = await f.start();
-  planted.agent = agent;
-  const exchange = await flow
-    .exchange(codeOf(await flow.finish()))
-    .finally(() => {
-      planted.agent = undefined;
-    });
+  const code = agent
+    ? await plantAgentGrant(f.env.OAUTH_KV, flow.client, agent)
+    : codeOf(await flow.finish());
+  const exchange = await flow.exchange(code);
   expect(exchange.status).toBe(200);
   const issued = (await exchange.json()) as Record<string, string>;
   const token = issued.access_token!;
