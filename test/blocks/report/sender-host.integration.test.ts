@@ -4,10 +4,7 @@ import { join } from "node:path";
 import { AGENT_MARKERS } from "../../../src/assembly/identity.ts";
 import type { HttpPost } from "../../../src/ports/http-post.ts";
 import { runReportSender } from "../../../src/assembly/report-sender.ts";
-import { sharingSendable } from "../../../src/assembly/report-sharing-migration.ts";
-import { sharingSnapshot } from "../../../src/assembly/report-sharing-observations.ts";
-import { reportSuppressors } from "../../../src/assembly/report-suppressors.ts";
-import { LocalState } from "../../../src/assembly/state.ts";
+import { createReportSharingSendable } from "../../../src/assembly/report-send-request.ts";
 import { SHARING_NAMESPACE } from "../../../src/assembly/report-sharing.ts";
 import { dispatch } from "../../../src/surface/dispatch.ts";
 import {
@@ -60,22 +57,6 @@ async function withClock(run: () => Promise<void>, start = SENDER_NOW) {
   } finally {
     spy.mockRestore();
   }
-}
-function testSendable(device: string) {
-  return async (signal?: AbortSignal) => {
-    const suppressors = reportSuppressors({}, process.platform);
-    const state = LocalState.deviceRecords(device, true);
-    try {
-      const owner = await state.open(false, signal, true);
-      if (!owner || !sharingSendable(owner)) return false;
-      const snap = sharingSnapshot(owner, suppressors, Date.now());
-      return snap.clock !== undefined && snap.day >= snap.clock.value.day;
-    } catch {
-      return false;
-    } finally {
-      await state.close().catch(() => undefined);
-    }
-  };
 }
 async function toggleOff(device: string) {
   await withDeviceReportState(device, async (state) => {
@@ -354,7 +335,11 @@ test("hooks-consent-revoked-before-spawn", async () => {
   await seed(f, "ready");
   let calls = 0;
   await withClock(async () => {
-    const real = testSendable(f.device);
+    const real = createReportSharingSendable({
+      deviceRoot: f.device,
+      env: {},
+      supported: true,
+    });
     const { fake, options } = makeFake({
       sendable: async (signal?: AbortSignal) => {
         calls++;

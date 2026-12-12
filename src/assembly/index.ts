@@ -113,6 +113,10 @@ import {
   reportSharingOperation,
 } from "./reports.ts";
 import {
+  createReportSendRequester,
+  type ReportSenderHookOptions,
+} from "./report-send-request.ts";
+import {
   LEGACY_SHARING_NAMESPACE,
   retireLegacySharing,
 } from "./report-sharing-migration.ts";
@@ -334,6 +338,7 @@ export interface AssemblyOptions {
    */
   readonly project?: boolean;
   readonly providers?: ProviderOptions;
+  readonly reportSender?: ReportSenderHookOptions;
   /**
    * A host that runs one command and exits: the package's own blocks are read once and reused by
    * later calls, where a long-lived host re-reads them on every call. Blocks from a project or a
@@ -477,6 +482,25 @@ async function assemble(
   const deviceState = LocalState.deviceRecords(deviceRoot);
   const observations = reportObservations(deviceRoot, root);
   const env = options.providers?.env ?? process.env;
+  const senderHook = options.reportSender;
+  const reportSender = createReportSendRequester({
+    deviceRoot,
+    env: senderHook?.env ?? env,
+    ...(senderHook?.launch === undefined ? {} : { launch: senderHook.launch }),
+    ...(senderHook?.sendable === undefined
+      ? {}
+      : { sendable: senderHook.sendable }),
+    ...(senderHook?.monotonic === undefined
+      ? {}
+      : { monotonic: senderHook.monotonic }),
+    ...(senderHook?.now === undefined ? {} : { now: senderHook.now }),
+    ...(senderHook?.platform === undefined
+      ? {}
+      : { platform: senderHook.platform }),
+    ...(senderHook?.supported === undefined
+      ? {}
+      : { supported: senderHook.supported }),
+  });
   const suppressors = reportSuppressors(env, process.platform);
   const home = env.HOME ?? env.USERPROFILE;
   const reportCapture = createReportCapture({
@@ -630,6 +654,8 @@ async function assemble(
     warnings: Array<ResultEnvelope["warnings"][number]>;
     workMap?: Awaited<ReturnType<typeof readWorkWarnings>>;
     configWarningsCollected: boolean;
+    didCommit: boolean;
+    senderExcluded: boolean;
     warnUnknownConfig: (name: string, paths: readonly string[]) => void;
     captured(source: BlockSource): CapturedBlock;
     shipped: ReturnType<typeof shippedTemplates>;
@@ -798,6 +824,8 @@ async function assemble(
         options.project ?? existsSync(join(root, ".forge", "config.yaml")),
       warnings,
       configWarningsCollected: false,
+      didCommit: false,
+      senderExcluded: false,
       warnUnknownConfig: environment.warnUnknownConfig,
       captured,
       shipped,
@@ -1887,9 +1915,17 @@ async function assemble(
               signal,
               current,
             );
-            return filing
+            const final = filing
               ? privateReportResult(request.op, withCallWarnings(call, result))
               : result;
+            await reportSender.request({
+              ok: final.ok,
+              committed: call.didCommit,
+              excluded: call.senderExcluded,
+              dryRun: request.dryRun,
+              signal,
+            });
+            return final;
           }
         }
         const prefix = () =>
@@ -2022,7 +2058,15 @@ async function assemble(
             message: `${result.error.message}\nSame T3 chat after a harness switch? Rerun with FORGE_SESSION=t3:<threadId> from t3_thread_configuration. Separate workers: keep your own session and stop.`,
           },
         });
-      return withCallWarnings(call, result);
+      const final = withCallWarnings(call, result);
+      await reportSender.request({
+        ok: final.ok,
+        committed: call.didCommit,
+        excluded: call.senderExcluded,
+        dryRun: request.dryRun,
+        signal,
+      });
+      return final;
     },
   });
   const catalog = createCatalog(false);
@@ -2739,6 +2783,12 @@ async function assemble(
         const promoting = isReportPromote(target);
         if (showing || topping || promoting) call.warnings.length = 0;
         const sharing = reportSharingOperation(target);
+        call.senderExcluded =
+          configuring ||
+          showing ||
+          topping ||
+          promoting ||
+          sharing !== undefined;
         const sharingWrite = sharing === "report.share";
         if (mcp && !exposesReport(target, current.document.mcp))
           refuse("UNKNOWN_COMMAND", "Operation is not exposed");
@@ -3210,6 +3260,9 @@ async function assemble(
                       ? { checking: beforeProjectWrite }
                       : {}),
                     requestId: request.requestId,
+                    onCommitted: () => {
+                      call.didCommit = true;
+                    },
                     ...(tracker && { verifyOwner: tracker }),
                   });
                   leases.push({
@@ -3308,6 +3361,9 @@ async function assemble(
                   requestId: filing
                     ? providers.crypto(scope).randomUUID()
                     : request.requestId,
+                  onCommitted: () => {
+                    call.didCommit = true;
+                  },
                   ...(tracker && { allocated: tracker.allocated }),
                 });
                 if (filing) {
