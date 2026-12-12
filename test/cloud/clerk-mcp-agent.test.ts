@@ -175,6 +175,37 @@ test("an agent session is refused a non-allowlisted MCP tool with audit", async 
   }
 }, 30_000);
 
+test("an agent session audit hides unknown MCP tool names", async () => {
+  const f = await setupMcp();
+  const audit = watchAudit();
+  try {
+    const unknown = `not_a_tool_${AGENT}_${TASK}`;
+    const response = await f.call(
+      post(
+        "a",
+        await f.token({ agt: { id: AGENT, tsk: TASK } }),
+        rpc("tools/call", { name: unknown, arguments: {} }),
+      ),
+    );
+    expect(response.status).toBe(403);
+    expect(f.objectCalls).toHaveLength(0);
+    const rows = audit.rows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      source: "mcp",
+      action: "unknown",
+      decision: "denied",
+      agentHash: await sha256(AGENT),
+      taskHash: await sha256(TASK),
+    });
+    expect(JSON.stringify(rows[0])).not.toContain(unknown);
+    expect(JSON.stringify(rows[0])).not.toContain(AGENT);
+    expect(JSON.stringify(rows[0])).not.toContain(TASK);
+  } finally {
+    audit.restore();
+  }
+}, 30_000);
+
 test("forged agent headers are stripped and a normal user is unaffected", async () => {
   const f = await setupMcp();
   const audit = watchAudit();

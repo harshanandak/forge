@@ -2,7 +2,7 @@ import type { AgentIdentity } from "../../src/ports/agent-identity.ts";
 import { sha256 } from "./tokens.ts";
 
 export async function writeAgentAudit(
-  source: "mcp" | "admin",
+  source: "mcp" | "admin" | "web",
   action: string,
   decision: "allowed" | "denied",
   agent: AgentIdentity,

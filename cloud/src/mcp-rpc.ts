@@ -65,11 +65,11 @@ async function callTool(
 ): Promise<Response> {
   if (!isObject(params) || typeof params.name !== "string")
     return failure(id, -32602, "Invalid params");
+  const tool = TOOLS.find((entry) => entry.name === params.name);
   const allowed = policy?.allows(params.name) ?? true;
-  await policy?.called(params.name, allowed);
+  await policy?.called(tool === undefined ? "unknown" : params.name, allowed);
   if (!allowed)
     return failure(id, -32000, "Tool is forbidden for this identity", 403);
-  const tool = TOOLS.find((entry) => entry.name === params.name);
   const input = params.arguments ?? {};
   if (tool === undefined || !isObject(input))
     return failure(id, -32602, "Unknown tool or invalid arguments");

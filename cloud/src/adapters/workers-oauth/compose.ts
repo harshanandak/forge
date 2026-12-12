@@ -479,6 +479,7 @@ export function createConfiguredWorker(
             )
           : response;
       } catch {
+        if (opaqueAdmin) return worker.fetch(request, env);
         return configUnavailable("OAUTH_PROTOCOL");
       }
     },

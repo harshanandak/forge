@@ -9,6 +9,7 @@ import {
 import type { InviteUpstream } from "../../../cloud/src/auth/invite-browser.ts";
 import type { IdentityClaims } from "../../../src/ports/identity.ts";
 import { browserStorage } from "../browser-storage.fixture.ts";
+import { watchAgentAudit } from "./agent-audit.fixture.ts";
 import { testIdentityVerifier } from "../../contract/lib/identity-verifier.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -24,6 +25,8 @@ const day = 86_400_000;
 const ORIGIN = "https://w.example";
 const MEMBER = "user_Member1";
 const OTHER = "user_Other2";
+const INVITE_AGENT = "agt_invite_test";
+const INVITE_TASK = "task_invite_test";
 const vars: Record<string, string> = {
   FORGE_CLOUD_PROJECT: "p",
   DEVICE_LOGIN_HMAC_KEY: Buffer.alloc(32, 7).toString("base64url"),
@@ -81,6 +84,9 @@ function fixture(env: Record<string, string> = vars) {
     ...(name === "other" ? { subject: OTHER } : {}),
     ...(name === "other-issuer" ? { issuer: "https://other.example" } : {}),
     ...(name === "wrong-audience" ? { audience: "elsewhere" } : {}),
+    ...(name === "agent"
+      ? { agent: { id: INVITE_AGENT, taskId: INVITE_TASK } }
+      : {}),
   });
   const upstream: InviteUpstream = {
     begin: (state, verifier) => {
@@ -343,6 +349,37 @@ test("a forged, other-issuer, wrong-audience or expired ID token is refused and 
     } finally {
       f.close();
     }
+  }
+}, 30_000);
+
+test("a verified agent session cannot redeem an invite", async () => {
+  const f = fixture();
+  const audit = watchAgentAudit();
+  try {
+    await f.provision();
+    const flow = await f.through("agent");
+    const done = await flow.done();
+    expect([done.status, outcome(done)]).toEqual([403, "agent_session"]);
+    expect(done.text).not.toContain(INVITE_AGENT);
+    expect(done.text).not.toContain(INVITE_TASK);
+    expect(await f.directory.listMembers("p")).toEqual([]);
+    expect((await f.directory.listInvites("p"))[0]).toMatchObject({
+      usedAt: null,
+    });
+    const rows = audit.rows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      source: "web",
+      action: "invite",
+      decision: "denied",
+      agentHash: await hex(INVITE_AGENT),
+      taskHash: await hex(INVITE_TASK),
+    });
+    expect(JSON.stringify(rows[0])).not.toContain(INVITE_AGENT);
+    expect(JSON.stringify(rows[0])).not.toContain(INVITE_TASK);
+  } finally {
+    audit.restore();
+    f.close();
   }
 }, 30_000);
 
