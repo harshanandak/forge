@@ -152,8 +152,6 @@ function senderEntry(
     },
   };
 }
-const effectiveAttempts = (captured: Captured) =>
-  Math.max(1, captured.sender.attempts);
 function completionWrites(captured: Captured, day: number) {
   const days = (captured.pending ?? []).filter((entry) => entry.day !== day);
   return [
@@ -172,7 +170,12 @@ function applyAcknowledgement(
   return transact(owner, session, {
     validFrozen: true,
     entries: (captured) => [
-      senderEntry(captured, effectiveAttempts(captured), null, "acknowledged"),
+      senderEntry(
+        captured,
+        Math.max(1, captured.sender.attempts),
+        null,
+        "acknowledged",
+      ),
     ],
     privateWrites: (captured) => completionWrites(captured, session.frozen.day),
   });
@@ -182,14 +185,10 @@ export function acknowledge(
   session: SendSession,
   receipt: { readonly day: string; readonly digest: string },
 ): boolean {
-  try {
-    const day = sharingTimestamp(session.frozen.day).slice(0, 10);
-    return receipt.day === day && receipt.digest === session.frozen.digest
-      ? applyAcknowledgement(owner, session)
-      : false;
-  } catch {
-    return false;
-  }
+  const day = sharingTimestamp(session.frozen.day).slice(0, 10);
+  return receipt.day === day && receipt.digest === session.frozen.digest
+    ? applyAcknowledgement(owner, session)
+    : false;
 }
 export function reserveAttempt(
   owner: StateOwner,
@@ -199,21 +198,13 @@ export function reserveAttempt(
   if (!validNow(now)) return false;
   return transact(owner, session, {
     validFrozen: true,
-    entries: (captured) => {
-      const sender = captured.sender;
-      const due =
-        !sender.nextAttemptAt || Date.parse(sender.nextAttemptAt) <= now;
-      if (sender.code === "dispatched" && !due) return [];
-      if (!due || sender.code === "acknowledged")
+    entries: (c) => {
+      const s = c.sender;
+      const due = !s.nextAttemptAt || Date.parse(s.nextAttemptAt) <= now;
+      if (s.code === "dispatched" && !due) return [];
+      if (!due || s.code === "acknowledged")
         throw new Error("report attempt is not due");
-      return [
-        senderEntry(
-          captured,
-          sender.attempts + 1,
-          iso(now + HOUR_MS),
-          "dispatched",
-        ),
-      ];
+      return [senderEntry(c, s.attempts + 1, iso(now + HOUR_MS), "dispatched")];
     },
   });
 }
@@ -246,7 +237,6 @@ export function recordOutcome(
       return iso(now + (RETRY_DELAYS[index] ?? 24 * HOUR_MS) * factor);
     };
     const kind = outcome.kind;
-    const drop = kind === "invalid_batch" || kind === "payload_too_large";
     const code =
       kind === "retryable" || kind === "cancelled"
         ? "network_error"
@@ -261,6 +251,11 @@ export function recordOutcome(
               kind === "method_not_allowed"
             ? kind
             : "protocol";
+    const expired = (session.frozen.day + 8) * 86_400_000 <= now;
+    const drop =
+      kind === "invalid_batch" ||
+      kind === "payload_too_large" ||
+      (expired && code !== "network_error" && code !== "quota_exceeded");
     const next = (attempts: number) =>
       kind === "retryable" || kind === "cancelled"
         ? retryNext(attempts)
@@ -272,7 +267,7 @@ export function recordOutcome(
     return transact(owner, session, {
       validFrozen: !drop,
       entries: (captured) => {
-        const attempts = effectiveAttempts(captured);
+        const attempts = Math.max(1, captured.sender.attempts);
         return [senderEntry(captured, attempts, next(attempts), code)];
       },
       ...(drop

@@ -103,6 +103,7 @@ export async function reusableFrozen(
   now: number,
 ): Promise<FrozenBatch | null | undefined> {
   if (!slot || slot.epoch !== revision) return;
+  if (slot.value === null) return;
   const parsed = parseFrozenBatch(slot.value);
   if (parsed && parsed.day !== day) return;
   const frozen = parsed ? await validateFrozenBatch(parsed, now) : undefined;
@@ -119,14 +120,14 @@ function releaseLease(
 ): boolean {
   try {
     return owner.withoutBusyWait(() => {
-      const want = expected ?? {
-        policyRevision: owner.get(NS, "policy")?.revision ?? 0,
-        senderRevision: owner.get(NS, "sender")?.revision ?? 0,
-      };
+      const policyRevision =
+        expected?.policyRevision ?? owner.get(NS, "policy")?.revision ?? 0;
+      const senderRevision =
+        expected?.senderRevision ?? owner.get(NS, "sender")?.revision ?? 0;
       owner.release(NS, lease, {
         readSet: [
-          { key: "policy", expectRevision: want.policyRevision },
-          { key: "sender", expectRevision: want.senderRevision },
+          { key: "policy", expectRevision: policyRevision },
+          { key: "sender", expectRevision: senderRevision },
         ],
       });
       return true;

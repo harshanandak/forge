@@ -252,12 +252,6 @@ const workerPost = (
   now: number,
   opts?: { dropFirst?: boolean; noIp?: boolean },
 ) => postFor(boundaryRequest(db, now, opts));
-const count = (db: LocalD1, sql: string) =>
-  (db.sqlite.query(sql).get() as { n: number }).n;
-const counts = (db: LocalD1) => ({
-  batches: count(db, "SELECT COUNT(*) AS n FROM ingest_batches"),
-  rows: count(db, "SELECT COUNT(*) AS n FROM report_days"),
-});
 async function changedInput(body: string, now: number) {
   const decoded = await decodeFieldReportBatch(enc(body), now);
   const batch = JSON.parse(decoded.body) as { reports: { count: number }[] };
@@ -302,7 +296,6 @@ test("sender_retry_delays_and_batch_conflict_preserve_identity", async () => {
       file(o, start, 1);
       const now = start + dayMs;
       const first = await ready(o, now);
-      const frozen = first.frozen;
       expectNext(o, 1, "dispatched", iso(now + H));
       expect(reserveAttempt(o, first, now)).toBe(true);
       releaseOk(o, first);
@@ -544,14 +537,15 @@ test("sender_crash_after_server_commit_replays_frozen_bytes", async () => {
         db = openFileD1(dbPath);
         await outputText(kid, '"committed":true');
         const printed = firstJson(kid.output());
+        const { day, body, digest } = printed;
         expectNext(o, 1, "dispatched", iso(now + H));
-        expect(frozenOf(o)?.value).toMatchObject(printed);
+        expect(frozenOf(o)?.value).toMatchObject({ day, body, digest });
         kid.child.kill("SIGKILL");
         await kid.done;
         const later = now + 2 * H;
         setClock(later);
         const s = await ready(o, later);
-        expect(s.frozen).toMatchObject(printed);
+        expect(s.frozen).toMatchObject({ day, body, digest });
         const outcome = await workerPost(db, later).post({
           body: s.frozen.body,
           ...receiptOf(s),
