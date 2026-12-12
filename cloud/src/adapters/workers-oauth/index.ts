@@ -84,6 +84,7 @@ export interface OAuthOptions {
     valid(props: unknown, user: string): boolean;
   };
   clock: ClockPort;
+  agentRefused?(agent: NonNullable<VerifiedIdentity["agent"]>): Promise<void>;
   upstream: {
     begin(state: string, verifier?: string): Promise<string>;
     verify(
@@ -286,6 +287,15 @@ export function createOAuthAdapter(options: OAuthOptions): OAuthAdapter {
           now < result.identity.authenticatedAt
         )
           throw refusal("access_denied");
+        if (result.identity.agent !== undefined) {
+          await options.agentRefused?.(result.identity.agent);
+          original.headers.set("Cache-Control", "no-store");
+          original.headers.set("Content-Type", "application/json");
+          return new Response(JSON.stringify({ error: "agent_session" }), {
+            status: 403,
+            headers: original.headers,
+          });
+        }
         const { issuer, subject } = result.identity;
         const { redirectTo } = await oauth.completeAuthorization({
           request: original.request,

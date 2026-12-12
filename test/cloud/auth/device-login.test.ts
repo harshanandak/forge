@@ -201,7 +201,7 @@ test("another device code cannot redeem an approved challenge", async () => {
   });
   expect(f.calls).toHaveLength(1);
 }, 1_000);
-test("an agent identity cannot approve a device login at the engine", async () => {
+test("an agent identity cannot approve or deny a device login at the engine", async () => {
   const f = await fixture();
   const verified = await testIdentityVerifier(
     new Map([
@@ -224,6 +224,7 @@ test("an agent identity cannot approve a device login at the engine", async () =
     await f.login.approve(c.user_code, verified.identity),
     "access_denied",
   );
+  refused(await f.login.deny(c.user_code, verified.identity), "access_denied");
   refused(await f.login.poll(c.device_code), "authorization_pending");
   expect(f.calls).toHaveLength(0);
   expect(await f.login.approve(c.user_code, f.identity)).toEqual({ ok: true });

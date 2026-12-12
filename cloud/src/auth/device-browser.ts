@@ -11,6 +11,7 @@ import {
 } from "../../../src/ports/identity.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
 import { isProjectName, PROJECT_NAME } from "../project-name.ts";
+import { writeAgentAudit } from "../agent-audit.ts";
 import { same, sha256 } from "../tokens.ts";
 import { escapeHtml, page as shellPage, pageHeaders } from "../web/shell.ts";
 import { ownerPolicy } from "./compose.ts";
@@ -407,8 +408,15 @@ export async function deviceRoute(
       at < proof.identity.authenticatedAt
     )
       return result(401, "AUTH_INVALID");
-    if (taken.action === "approve" && proof.identity.agent !== undefined)
+    if (proof.identity.agent !== undefined) {
+      await writeAgentAudit(
+        "web",
+        `device.${taken.action}`,
+        "denied",
+        proof.identity.agent,
+      );
       return result(403, "agent_session");
+    }
     const decided = ownerPolicy(
       String(env.CLERK_ISSUER),
       String(env.FORGE_OWNER_SUBJECT),

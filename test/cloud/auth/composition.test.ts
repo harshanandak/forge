@@ -8,6 +8,8 @@ import {
 } from "../../../src/ports/identity.ts";
 import { testIdentityVerifier } from "../../contract/lib/identity-verifier.ts";
 import { createOAuthHarness } from "../../adapters/workers-oauth/harness.ts";
+import { sha256 } from "../../../cloud/src/tokens.ts";
+import { watchAgentAudit } from "./agent-audit.fixture.ts";
 
 // Bridge the Worker extension to the test runtime's native comparator.
 if (!("timingSafeEqual" in crypto.subtle))
@@ -20,7 +22,7 @@ const { createOAuthAdapter } =
   await import("../../../cloud/src/adapters/workers-oauth/index.ts");
 const { createWorker } = await import("../../../cloud/src/worker.ts");
 const { composeAuth } = await import("../../../cloud/src/auth/compose.ts");
-const { composeOAuth, createConfiguredWorker } =
+const { composeOAuth, createConfiguredWorker, ownerForward } =
   await import("../../../cloud/src/adapters/workers-oauth/compose.ts");
 const { readOAuthConfig } =
   await import("../../../cloud/src/adapters/workers-oauth/config.ts");
@@ -50,7 +52,10 @@ async function fixture(denied = false, expectedResource = resource) {
       cookies.set(cookie.split("=")[0]!, cookie.split(";")[0]!);
     return response;
   };
-  async function callback() {
+  async function callback(
+    handler: (request: Request) => Promise<Response> = (request) =>
+      api.callback(request),
+  ) {
     const consent = keep(
       await api.authorize(
         request(
@@ -73,7 +78,7 @@ async function fixture(denied = false, expectedResource = resource) {
     const state = new URL(upstream.headers.get("location")!).searchParams.get(
       "state",
     )!;
-    return api.callback(
+    return handler(
       request(
         `${issuer}/callback?${new URLSearchParams({ state, proof: "proof" })}`,
       ),
@@ -622,5 +627,128 @@ test("real provider registration and canonical resource metadata handle requests
         error: { code: "METHOD_NOT_ALLOWED" },
       });
     }
+  }
+}, 30_000);
+
+const AGENT = "agt_grant_test",
+  TASK = "task_grant_test";
+const agentClaims = { ...claims, agent: { id: AGENT, taskId: TASK } };
+const taskless = { ...claims, agent: { id: AGENT } };
+
+async function expectAgentAudit(
+  rows: Record<string, unknown>[],
+  action: string,
+  task: string | null = TASK,
+  index = 0,
+) {
+  expect(rows).toHaveLength(index + 1);
+  expect(rows[index]).toMatchObject({
+    source: "web",
+    action,
+    decision: "denied",
+    agentHash: await sha256(AGENT),
+    taskHash: task === null ? null : await sha256(task),
+  });
+  expect(JSON.stringify(rows[index])).not.toContain(AGENT);
+  expect(JSON.stringify(rows[index])).not.toContain(TASK);
+}
+
+test("a verified agent upstream identity is refused at the callback and mints no grant", async () => {
+  const audit = watchAgentAudit();
+  try {
+    const normal = await fixture();
+    await normal.token();
+    expect(
+      (await normal.options.storage.list({ prefix: "grant:" })).keys,
+    ).toHaveLength(1);
+    const f = await fixture();
+    const verifier = testIdentityVerifier(new Map([["proof", agentClaims]]));
+    f.options.upstream.verify = (_request, now) =>
+      verifier.verify("proof", issuer, now);
+    const response = await f.callback((request) => f.auth.route(request));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "agent_session" });
+    expect(response.headers.get("location")).toBeNull();
+    expect(
+      response.headers.getSetCookie().some((c) => c.includes("Max-Age=0")),
+    ).toBe(true);
+    expect((await f.options.storage.list({ prefix: "grant:" })).keys).toEqual(
+      [],
+    );
+    await expectAgentAudit(audit.rows(), "oauth-grant");
+  } finally {
+    audit.restore();
+  }
+}, 30_000);
+
+test("an agent-marked grant is refused on owner routes and never reaches the project", async () => {
+  const audit = watchAgentAudit();
+  try {
+    const calls: Request[] = [];
+    const forward = ownerForward({
+      PROJECTS: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          fetch: (request: Request) => {
+            calls.push(request);
+            return Promise.resolve(new Response(null, { status: 200 }));
+          },
+        }),
+      },
+    });
+    const identityOf = async (identity: typeof claims) => {
+      const verifier = testIdentityVerifier(new Map([["proof", identity]]));
+      const result = await verifier.verify(
+        "proof",
+        issuer,
+        claims.authenticatedAt,
+      );
+      if (!result.ok) throw new Error("Fixture identity refused");
+      return {
+        principal: { kind: "person", identity: result.identity } as const,
+        decision: { allowed: true } as const,
+      };
+    };
+    const url = `${issuer}/p/a/claim`;
+    const cases = [
+      [agentClaims, TASK, "claim"],
+      [taskless, null, "claim"],
+      [agentClaims, TASK, "unknown"],
+    ] as const;
+    for (const [index, [identity, task, route]] of cases.entries()) {
+      const refused = await forward(
+        new Request(
+          `${issuer}/p/a/${route === "unknown" ? "secretsegment" : route}`,
+          {
+            method: "POST",
+          },
+        ),
+        "a",
+        await identityOf(identity),
+      );
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({
+        ok: false,
+        error: { code: "agent_session" },
+      });
+      expect(calls).toEqual([]);
+      await expectAgentAudit(audit.rows(), route, task, index);
+    }
+    const allowed = await forward(
+      new Request(url, { method: "POST" }),
+      "a",
+      await identityOf(claims),
+    );
+    expect(allowed.status).toBe(200);
+    expect(audit.rows()).toHaveLength(3);
+    expect(calls.map((call) => call.url)).toEqual([url]);
+    expect(calls[0]!.headers.get("X-Forge-Owner")).toBe(
+      `oauth-owner:${await sha256(JSON.stringify([claims.issuer, claims.subject]))}`,
+    );
+    expect(calls[0]!.headers.get("X-Forge-Owner-Expires")).toBe(
+      String(claims.expiresAt),
+    );
+  } finally {
+    audit.restore();
   }
 }, 30_000);
