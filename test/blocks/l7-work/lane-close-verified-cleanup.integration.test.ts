@@ -1,0 +1,275 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  laneCommands,
+  laneGit,
+  laneRepository,
+  landFixtureMerge,
+} from "./lane-repository-fixture.ts";
+
+setDefaultTimeout(30_000);
+
+const brief = ".worktrees/briefs/lane.md";
+const advertised = "https://github.com/example/project.git";
+
+type Lane = {
+  issue: string;
+  worktree: string;
+  branch: string;
+};
+type Reply = {
+  ok: boolean;
+  result: Record<string, unknown>;
+  error?: {
+    code: string;
+    message: string;
+    observed?: { next?: string[][] };
+  };
+};
+
+async function fixture(pullUrl = "https://github.com/example/project/pull/42") {
+  const root = realpathSync(
+    mkdtempSync(join(tmpdir(), "forge-verified-close-")),
+  );
+  const { repo, origin } = laneRepository(root, brief, {
+    max: 4,
+    base: "main",
+    checkExit: 0,
+  });
+  laneGit(["config", `url.${origin}.insteadOf`, advertised], repo);
+  laneGit(["remote", "set-url", "origin", advertised], repo);
+  const ghLog = join(root, "gh-args.jsonl");
+  writeFileSync(
+    join(root, "bin/gh.cjs"),
+    `require('node:fs').appendFileSync(${JSON.stringify(ghLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write(require('node:fs').readFileSync(${JSON.stringify(join(root, "bin/pull.json"))}, 'utf8'));\n`,
+  );
+  writeFileSync(
+    join(root, "bin/gh"),
+    `#!/bin/sh\nexec node "${join(root, "bin/gh.cjs").replaceAll("\\", "/")}" "$@"\n`,
+  );
+  chmodSync(join(root, "bin/gh"), 0o755);
+  writeFileSync(
+    join(root, "bin/gh.cmd"),
+    `@echo off\r\nnode "${join(root, "bin/gh.cjs")}" %*\r\n`,
+  );
+  const commands = await laneCommands(root, repo);
+  const dispose = async () => {
+    try {
+      await commands.dispose();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const id = String(
+    (await commands.good("issue.create", { title: "Close" })).id,
+  );
+  const lane = (await commands.good("lane.start", {
+    id,
+    branch: `feat/${id}`,
+    brief,
+  })) as unknown as Lane;
+  await commands.good("issue.claim", { id });
+  const worktree = String(lane.worktree);
+  const head = laneGit(["rev-parse", "HEAD"], worktree);
+  const merge = landFixtureMerge(repo, head);
+  laneGit(["merge", "--ff-only", merge], repo);
+  const pull = {
+    state: "MERGED",
+    headRefName: lane.branch,
+    baseRefName: "main",
+    headRefOid: head,
+    mergeCommit: { oid: merge },
+    url: pullUrl,
+  };
+  writeFileSync(join(root, "bin/pull.json"), JSON.stringify(pull));
+  const receipt = String(
+    (await commands.good("check.run", { checks: ["acceptance"] })).id,
+  );
+  const input = { id, pr: 42, receipt };
+  const resume = [
+    "forge",
+    "lane",
+    "close",
+    id,
+    "--pr",
+    "42",
+    "--receipt",
+    receipt,
+  ];
+  const close = () => commands.call("lane.close", input) as Promise<Reply>;
+  const registry = () =>
+    JSON.parse(
+      readFileSync(join(repo, ".git/forge-lanes.json"), "utf8"),
+    ) as Lane[];
+  const journal = join(repo, `.git/forge-lane-close-${id}.json`);
+  const branchLock = join(
+    repo,
+    ".git/refs/heads",
+    `${String(lane.branch)}.lock`,
+  );
+  const refuseAfterRemoval = async () => {
+    writeFileSync(branchLock, "", { flag: "wx" });
+    try {
+      const failed = await close();
+      expect(failed.error?.code, JSON.stringify(failed)).toBe("INPUT_CONFLICT");
+    } finally {
+      rmSync(branchLock, { force: true });
+    }
+    expect(existsSync(worktree)).toBe(false);
+  };
+  const comments = async () =>
+    (await commands.good("issue.comments", { id })).records;
+  const events = async () =>
+    (await commands.good("issue.events", { id })).events;
+  const ghArgs = () =>
+    readFileSync(ghLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as string[]);
+  return {
+    commands,
+    dispose,
+    id,
+    lane,
+    worktree,
+    receipt,
+    resume,
+    close,
+    registry,
+    journal,
+    refuseAfterRemoval,
+    comments,
+    events,
+    ghArgs,
+    repo,
+  };
+}
+
+test("a nonempty lane directory left after unregistration refuses and resumes once", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    mkdirSync(f.worktree, { recursive: true });
+    writeFileSync(join(f.worktree, "held"), "keep this evidence\n");
+    const beforeComments = await f.comments();
+    const beforeEvents = await f.events();
+    const refused = await f.close();
+    expect(refused.error?.code, JSON.stringify(refused)).toBe("INPUT_CONFLICT");
+    expect(refused.error?.message).toContain(`Issue ${f.id} is closed`);
+    expect(refused.error?.message).toContain(f.worktree);
+    expect(refused.error?.message).toContain("not proven empty");
+    expect(refused.error?.observed?.next).toEqual([f.resume]);
+    expect(existsSync(f.journal)).toBe(true);
+    expect(f.registry().some((lane) => lane.issue === f.id)).toBe(true);
+    expect(laneGit(["branch", "--list", String(f.lane.branch)], f.repo)).toBe(
+      String(f.lane.branch),
+    );
+    unlinkSync(join(f.worktree, "held"));
+    const finished = await f.close();
+    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+    expect(finished.result).toMatchObject({
+      issue: f.id,
+      status: "closed",
+      removed: true,
+      leftover: {
+        path: f.worktree,
+        empty: true,
+        next: [["rmdir", f.worktree]],
+      },
+    });
+    expect(await f.comments()).toEqual(beforeComments);
+    expect(await f.events()).toEqual(beforeEvents);
+    expect(existsSync(f.journal)).toBe(false);
+    expect(f.registry().some((lane) => lane.issue === f.id)).toBe(false);
+    expect(laneGit(["branch", "--list", String(f.lane.branch)], f.repo)).toBe(
+      "",
+    );
+    expect(readdirSync(f.worktree)).toEqual([]);
+    rmdirSync(f.worktree);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a proven-empty lane directory left after unregistration keeps the rmdir result", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    mkdirSync(f.worktree, { recursive: true });
+    const beforeComments = await f.comments();
+    const beforeEvents = await f.events();
+    const finished = await f.close();
+    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+    expect(finished.result).toMatchObject({
+      issue: f.id,
+      status: "closed",
+      removed: true,
+      leftover: {
+        path: f.worktree,
+        empty: true,
+        next: [["rmdir", f.worktree]],
+      },
+    });
+    expect(await f.comments()).toEqual(beforeComments);
+    expect(await f.events()).toEqual(beforeEvents);
+    expect(existsSync(f.journal)).toBe(false);
+    expect(readdirSync(f.worktree)).toEqual([]);
+    rmdirSync(f.worktree);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("lane status reports a pending close until the same close resumes", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    const pending = (await f.commands.good("lane.status")).pendingCloses;
+    expect(pending).toContainEqual({
+      issue: f.id,
+      pr: 42,
+      worktree: f.worktree,
+      resume: f.resume,
+    });
+    const finished = await f.close();
+    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+    expect((await f.commands.good("lane.status")).pendingCloses).toEqual([]);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a non-hosted close pins the origin repository and refuses a wrong-repo PR", async () => {
+  const f = await fixture("https://github.com/example/other/pull/42");
+  try {
+    const refused = await f.close();
+    expect(refused.error?.code, JSON.stringify(refused)).toBe("INPUT_CONFLICT");
+    expect(refused.error?.message).toContain("PR repository");
+    expect((await f.commands.good("issue.show", { id: f.id })).status).toBe(
+      "open",
+    );
+    expect(existsSync(f.worktree)).toBe(true);
+    expect(existsSync(f.journal)).toBe(false);
+    const args = f.ghArgs().flat();
+    const pin = args.indexOf("--repo");
+    expect(pin).toBeGreaterThanOrEqual(0);
+    expect(args[pin + 1]).toBe("github.com/example/project");
+  } finally {
+    await f.dispose();
+  }
+});
