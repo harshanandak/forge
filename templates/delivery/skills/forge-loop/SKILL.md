@@ -11,10 +11,10 @@ Every wake: read, route, stop. Read the chosen skill before acting.
 ## Steps
 
 1. Read [session.md](session.md) on session start/restart or harness switch, before the first Forge command; [memory.md](memory.md) before a task.
-2. On restart read [resume.md](resume.md). Otherwise: `forge issue ready --input '{}'`, `forge issue stale --input '{}'`, then `forge issue show --input '{"id":"<id>"}'` for your slice.
-3. Read [watching.md](watching.md) on PR work, push or handback.
+2. On restart read [resume.md](resume.md). Otherwise: `forge issue ready --input '{}'`, `forge issue stale --input '{}'`, then `forge issue show --input '{"id":"<id>"}'`.
+3. Read [watching.md](watching.md) on PR work or push.
 4. 1 vague intent/decisions: `forge-intake`; 2-3 frame/slice: `forge-cut`; 4 claim/workspace, 5 build, 6 check, 7 open PR: `forge-build`; 8 review/red PR: `forge-review`; 9-11 merge/verify/learn/re-plan/red base: `forge-land`.
-5. Read [dispatch.md](dispatch.md) before dispatch. One agent may hold both on small work.
+5. Read [dispatch.md](dispatch.md). One agent may hold both on small work.
 6. Read [doors.md](doors.md) when needed.
 
 ## Hard rules
