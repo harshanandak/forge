@@ -340,13 +340,21 @@ test("sender_revalidates_epoch_and_policy_before_transmit", async () => {
         digest: session!.frozen.digest,
       } as const;
       const fake = new FakeReportPost([ack]);
-      expect((await deliverFrozenReport(owner, session!, fake)).kind).toBe(
-        "acknowledged",
-      );
+      expect(
+        (
+          await deliverFrozenReport(owner, session!, fake, {
+            now: start + dayMs,
+          })
+        ).kind,
+      ).toBe("acknowledged");
       await toggle(state, fixture.device, "off");
-      expect((await deliverFrozenReport(owner, session!, fake)).kind).toBe(
-        "stale",
-      );
+      expect(
+        (
+          await deliverFrozenReport(owner, session!, fake, {
+            now: start + dayMs,
+          })
+        ).kind,
+      ).toBe("stale");
       expect(fake.calls).toHaveLength(1);
       expect(owner.lease(NS, "send")?.releasedAt).toBeDefined();
     });
