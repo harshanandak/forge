@@ -3396,6 +3396,7 @@ async function assemble(
                               ),
                               observations,
                             );
+                            if (debug !== undefined) call.didCommit = true;
                             return debug !== undefined;
                           },
                         }

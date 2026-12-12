@@ -43,6 +43,7 @@ function makeFake(extra: Partial<SenderHook> = {}) {
   };
   const options: SenderHook = {
     supported: true,
+    platform: "linux",
     monotonic: () => fake.time,
     launch: (d: string) => {
       fake.launches++;
@@ -344,6 +345,7 @@ test("hooks-consent-revoked-before-spawn", async () => {
     const real = createReportSharingSendable({
       deviceRoot: f.device,
       env: {},
+      platform: "linux",
       supported: true,
     });
     const { fake, options } = makeFake({
