@@ -69,6 +69,13 @@ test("report filing bypasses the expose list only with built-in provenance", () 
     selectMcpTools([pinned], { expose: [], readOnly: true }).tools,
   ).toEqual([]);
   expect(selectMcpTools([filing], { expose: [] }).tools).toEqual([]);
+  const top = candidate("report.top", { effects: [] });
+  const tight = selectMcpTools([pinned, top], {
+    expose: ["report.top"],
+    budget: 1,
+  });
+  expect(tight.tools.map(({ name }) => name)).toEqual(["report_top"]);
+  expect(tight.overflow).toEqual(["report.create"]);
   for (const [op, effects] of [
     ["report.show", []],
     ["report.top", []],

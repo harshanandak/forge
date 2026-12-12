@@ -163,7 +163,15 @@ export function selectMcpTools(
         ? c.declaration.stability === "stable"
         : explicitlySelected(c.op, exposure.expose) || c.pinned === true,
     )
-    .sort((a, b) => (a.op < b.op ? -1 : a.op > b.op ? 1 : 0));
+    .sort((a, b) => {
+      const rank = (c: McpCandidate) =>
+        exposure.expose !== undefined &&
+        !explicitlySelected(c.op, exposure.expose) &&
+        c.pinned === true
+          ? 1
+          : 0;
+      return rank(a) - rank(b) || (a.op < b.op ? -1 : a.op > b.op ? 1 : 0);
+    });
   const tools: McpTool[] = [];
   const overflow: string[] = [];
   for (const candidate of exposable) {
