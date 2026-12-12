@@ -10,6 +10,7 @@ import {
   privateReportResult,
   reportHost,
 } from "../../../src/assembly/reports.ts";
+import { selectMcpTools } from "../../../src/contract/mcp.ts";
 import { candidate } from "../../surface/fixtures/catalog.ts";
 import { version } from "../../../src/version.ts";
 import { redactReport } from "../../../src/blocks/report/redact.ts";
@@ -60,6 +61,14 @@ test("report filing bypasses the expose list only with built-in provenance", () 
     { ...filing, blockId: "example.org/report" },
   ])
     expect(isReportFiling(fake)).toBe(false);
+  const pinned = { ...filing, pinned: true };
+  expect(
+    selectMcpTools([pinned], { expose: [] }).tools.map(({ name }) => name),
+  ).toEqual(["report_create"]);
+  expect(
+    selectMcpTools([pinned], { expose: [], readOnly: true }).tools,
+  ).toEqual([]);
+  expect(selectMcpTools([filing], { expose: [] }).tools).toEqual([]);
   for (const [op, effects] of [
     ["report.show", []],
     ["report.top", []],

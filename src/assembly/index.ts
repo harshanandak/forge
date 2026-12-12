@@ -1513,6 +1513,11 @@ async function assemble(
             return {
               ...described,
               builtin: block.shipped,
+              pinned: isReportFiling({
+                builtin: block.shipped,
+                blockId: described.blockId,
+                declaredOp: operation.declaredOp,
+              }),
               declaredOp: operation.declaredOp,
               admitted,
               docs: docs.operations[operation.declaredOp]!,

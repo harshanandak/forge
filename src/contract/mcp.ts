@@ -22,6 +22,7 @@ export interface McpCandidate {
   readonly declaration: OperationDeclaration;
   /** Only admitted operations are listed; others stay reachable as ADMISSION_REQUIRED refusals. */
   readonly admitted: boolean;
+  readonly pinned?: boolean;
   readonly docs: OperationDocs;
   readonly inputSchema: SchemaObject;
   /** Resolved top-level fields for CLI arguments and skill summaries; the full schema stays raw. */
@@ -160,7 +161,7 @@ export function selectMcpTools(
     .filter((c) =>
       exposure.expose === undefined
         ? c.declaration.stability === "stable"
-        : explicitlySelected(c.op, exposure.expose),
+        : explicitlySelected(c.op, exposure.expose) || c.pinned === true,
     )
     .sort((a, b) => (a.op < b.op ? -1 : a.op > b.op ? 1 : 0));
   const tools: McpTool[] = [];
