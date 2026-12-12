@@ -163,11 +163,12 @@ test("an agent session is refused a non-allowlisted MCP tool with audit", async 
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       source: "mcp",
-      action: "issue_close",
+      action: "unknown",
       decision: "denied",
       agentHash: await sha256(AGENT),
       taskHash: await sha256(TASK),
     });
+    expect(JSON.stringify(rows[0])).not.toContain("issue_close");
     expect(JSON.stringify(rows[0])).not.toContain(AGENT);
     expect(JSON.stringify(rows[0])).not.toContain(TASK);
   } finally {
