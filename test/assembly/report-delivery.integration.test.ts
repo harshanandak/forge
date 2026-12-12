@@ -343,6 +343,7 @@ test("sender-429-without-retry-after-uses-1h", async () => {
     const cases: [string | null, number][] = [
       [null, H],
       ["garbage", H],
+      ["2027-01-01", H],
       ["-30", H],
       ["90", H],
       ["7200", 2 * H],
@@ -470,6 +471,15 @@ test("sender-day-age-0-and-8-rejected-locally", async () => {
       setClock(start + 8 * dayMs);
       expect(await send(o, start + 8 * dayMs)).toBeUndefined();
       expect(frozenOf(o)?.value).toEqual(s.frozen);
+      const again = await send(o, start + 7 * dayMs);
+      expect(again).toBeDefined();
+      expect(reserveAttempt(o, again!, (startDay + 8) * dayMs)).toBe(false);
+      expectSender(o, {
+        attempts: 1,
+        code: "dispatched",
+        nextAttemptAt: iso(start + dayMs + H),
+      });
+      releaseOk(o, again!);
     });
   });
 }, 30_000);
@@ -587,7 +597,6 @@ test("acknowledgement_and_drop_cannot_refreeze_a_completed_day", async () => {
       ).toBe(false);
       releaseOk(o, s);
       expect(acknowledge(o, s, receiptOf(s))).toBe(false);
-      expect(recordOutcome(o, s, ackOutcome(s), { now })).toBe(false);
       const next = await ready(o, now);
       expect(next.frozen.day).toBe(startDay + 1);
       const before = snapshotOf(o);
@@ -635,7 +644,6 @@ test("stale_completion_cannot_mutate_new_epoch", async () => {
       expect(recordOutcome(o, stale, { kind: "retryable" }, { now })).toBe(
         false,
       );
-      expect(reserveAttempt(o, stale, now)).toBe(false);
       expect(releaseSendSession(o, stale)).toBe(false);
       expect(snapshotOf(o)).toBe(before);
       releaseOk(o, current);

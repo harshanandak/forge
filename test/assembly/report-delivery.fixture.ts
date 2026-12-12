@@ -28,10 +28,10 @@ function waitRelease() {
   const wait = new Int32Array(new SharedArrayBuffer(4));
   while (!existsSync(releaseFile!)) Atomics.wait(wait, 0, 0, 10);
 }
-if (mode !== "crash") {
+if (import.meta.main && mode !== "crash") {
   print({ error: "unknown fixture mode" });
   process.exitCode = 1;
-} else {
+} else if (import.meta.main) {
   try {
     const now = Number(nowText);
     Date.now = () => now;
@@ -92,6 +92,7 @@ if (mode !== "crash") {
               error: `batch not stored (worker ${workerStatus}, rows ${stored?.n ?? 0})`,
             }),
       });
+      if (!committed) process.exitCode = 1;
       waitRelease();
     } finally {
       await state.close();
