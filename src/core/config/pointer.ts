@@ -165,7 +165,6 @@ function writeCanonicalJson(
   write(JSON.stringify(value) ?? "null");
 }
 
-/** JSON with object keys sorted, so equal values have equal text. */
 export function canonicalJson(value: unknown): string {
   const pieces: string[] = [];
   writeCanonicalJson(value, (piece) => pieces.push(piece));

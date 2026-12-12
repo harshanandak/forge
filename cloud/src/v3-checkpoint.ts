@@ -20,6 +20,7 @@ import {
   COLLECTIONS,
   COMMITS,
   createBoundedBufferLookup,
+  directoryEntry,
   DIRECTORY_PAGES,
   directoryAdmissionBytes,
   countWork,
@@ -667,10 +668,14 @@ function transcriptActivationBoundary(
 }
 
 function adoptFoldedImage(image: V3Image, folded: V3Image) {
+  const buckets = bucketCountOf(image.root);
   for (const collection of COLLECTIONS) {
     image.entries[collection].clear();
-    for (const [key, slot] of folded.entries[collection])
-      image.entries[collection].set(key, slot);
+    const ordered = [...folded.entries[collection].keys()]
+      .map((key) => [bucketOf(collection, key, buckets), key] as const)
+      .sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    for (const [, key] of ordered)
+      image.entries[collection].set(key, folded.entries[collection].get(key)!);
   }
   recomputeV3ProjectionUsage(image);
   image.recordFloor = folded.recordFloor;
@@ -697,6 +702,10 @@ export function archivedCheck(
     verifiedPages?: VerifiedDirectories,
   ) => {
     const { root } = image;
+    const carriedRecordFloor = image.recordFloor;
+    const carriesEntries = COLLECTIONS.some(
+      (collection) => image.entries[collection].size > 0,
+    );
     try {
       const readPage = (id: string, entry?: (typeof root.pages)[number]) => {
         const staged = options.pages?.get(id);
@@ -790,6 +799,31 @@ export function archivedCheck(
       folded.valueCacheBytes = 0;
       let projectionRecordFloor = 0;
       if (root.generation === 0) {
+        const buckets = bucketCountOf(root);
+        for (const entry of directories) {
+          const body = readPage(entry.id, entry);
+          verifyBody(entry, body);
+          const list: unknown = JSON.parse(body);
+          requireCheckpoint(Array.isArray(list));
+          const entries = list.map((item) => directoryEntry(item, byId));
+          const ends = [entries[0], entries.at(-1)].map((item) =>
+            item === undefined ? null : [item.collection, item.key],
+          );
+          requireCheckpoint(
+            matchesCanonicalJson(entries, body) &&
+              entries.length === entry.count &&
+              canonicalJson(ends) === canonicalJson([entry.first, entry.last]),
+          );
+          let prior: readonly [string, string] = ["", ""];
+          for (const item of entries) {
+            requireCheckpoint(
+              item.collection >= prior[0] &&
+                (item.collection !== prior[0] || item.key > prior[1]) &&
+                bucketOf(item.collection, item.key, buckets) === entry.ordinal,
+            );
+            prior = [item.collection, item.key];
+          }
+        }
         countWork(folded, "passes.inventory");
         for (const collection of COLLECTIONS)
           for (const _key of folded.entries[collection].keys())
@@ -839,7 +873,8 @@ export function archivedCheck(
         digestImageProjection(folded) === root.publicDigest &&
           folded.head === root.coveredHead &&
           folded.eventWatermark === root.eventWatermark &&
-          folded.recordFloor === projectionRecordFloor,
+          folded.recordFloor === projectionRecordFloor &&
+          carriedRecordFloor === (carriesEntries ? projectionRecordFloor : 0),
       );
       adoptFoldedImage(image, folded);
       releaseV3ImageMemory(folded);

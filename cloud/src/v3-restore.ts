@@ -384,7 +384,7 @@ export function verifyV3Portable(
         const member = memberById.get(id);
         const body = reader.read(id);
         check(member !== undefined && matches(body, member));
-        check(matchesCanonicalJson(entries, body!));
+        check(matchesCanonicalJson(entries, body));
         verifiedMembers.add(id);
       },
     );
@@ -703,7 +703,7 @@ function readCanonicalString(
   const value = parse(raw);
   if (typeof value !== "string") check(false);
   if (JSON.stringify(value) !== raw) check(false);
-  return value as string;
+  return value;
 }
 
 interface PortablePageLocation {
@@ -788,7 +788,7 @@ function lazyPortablePages(
   ): MapIterator<T> =>
     Object.assign(iterator, {
       [Symbol.dispose]: () => undefined,
-    }) as MapIterator<T>;
+    });
   function* keys(): Generator<string, undefined, unknown> {
     yield* locations.keys();
     return undefined;

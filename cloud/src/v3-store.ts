@@ -746,7 +746,10 @@ export function readSealedRoot(
   };
 }
 
-function directoryEntry(entry: unknown, byId: ReadonlyMap<string, Page>) {
+export function directoryEntry(
+  entry: unknown,
+  byId: ReadonlyMap<string, Page>,
+) {
   const collection = isObject(entry)
     ? COLLECTIONS.find((name) => name === entry.collection)
     : undefined;
