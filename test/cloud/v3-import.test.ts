@@ -31,8 +31,12 @@ import {
 } from "../../cloud/src/v3-import.ts";
 import { signManifest, type Seal } from "../../cloud/src/v3-seal.ts";
 import {
+  bucketAdmissionBytes,
+  BUCKET_FILL_BYTES,
+  MINIMUM_SNAPSHOT_BUCKETS,
   PAGE_BYTES,
   readV3Value,
+  recoverPortableTranscript,
   recoverV3,
   unavailable,
 } from "../../cloud/src/v3-store.ts";
@@ -375,7 +379,11 @@ function bundleForFrames(
   return { ...unsigned, bundleSha256: v3ImportBundleSha256(unsigned) };
 }
 
-function admissionFrames(count: number, bodyBytes: number) {
+function admissionFrames(
+  count: number,
+  bodyBytes: number,
+  lastBodyBytes = bodyBytes,
+) {
   const at = new Date(f.at).toISOString();
   const source = {
     sha256: "1".repeat(64),
@@ -401,7 +409,7 @@ function admissionFrames(count: number, bodyBytes: number) {
           id: `work-${number}`,
           prefix: "forge",
           title: `Admission ${number}`,
-          body: "x".repeat(bodyBytes),
+          body: "x".repeat(number === count ? lastBodyBytes : bodyBytes),
           kind: "task",
           status: "open",
           labels: [],
@@ -470,6 +478,50 @@ test("an import whose page-fit bucket count is refused at restore uses an admiss
     restoreImportByPage(targetDb, target.seal(), portable, manifest),
   ).toEqual({
     page: portable.manifest.members.length - 1,
+    verified: true,
+  });
+});
+
+test("an import whose snapshot is within the activation write of the minimum bucket cap chooses the next bucket count and activates page by page", () => {
+  const key = newKey();
+  const fold = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key },
+  );
+  using _foldDb = fold.db;
+  const db = writableStore(fold.storage);
+  const cap = bucketAdmissionBytes(BUCKET_FILL_BYTES, MINIMUM_SNAPSHOT_BUCKETS);
+  const target = cap - 66;
+  const measured = recoverPortableTranscript(
+    db,
+    bundleForFrames(admissionFrames(698, 5300), 698).pages,
+    refuseAdmit,
+  );
+  const bundle = bundleForFrames(
+    admissionFrames(698, 5300, 5300 + (target - measured.usage.snapshot)),
+    698,
+  );
+  expect(
+    recoverPortableTranscript(db, bundle.pages, refuseAdmit).usage.snapshot,
+  ).toBe(target);
+  const imported = importV3(db, fold.seal(), bundle, bundle.leftBehind.sha256);
+  expect(imported.bucketCount).toBe(64);
+  const restored = restoredTarget(imported, key);
+  using _targetDb = restored.target.db;
+  const manifest = signedImportManifest(
+    restored.target.seal(),
+    restored.portable,
+    bundle.source.sha256,
+  );
+  expect(
+    restoreImportByPage(
+      restored.targetDb,
+      restored.target.seal(),
+      restored.portable,
+      manifest,
+    ),
+  ).toEqual({
+    page: restored.portable.manifest.members.length - 1,
     verified: true,
   });
 });

@@ -11,6 +11,7 @@ import { digestProjection, inventory, pack } from "./v3-checkpoint.ts";
 import { encodePortable, readPortableObject } from "./v3-restore.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
+  activationSnapshotBytes,
   BUCKET_FILL_BYTES,
   bucketAdmissionBytes,
   DIRECTORY_PAGES,
@@ -196,6 +197,7 @@ export function importV3(
       "STORAGE_LIMIT_EXCEEDED",
       "The imported history is too large to activate",
     );
+  const activationSnapshot = activationSnapshotBytes(db, image);
   let chosen: ReturnType<typeof pack> | undefined;
   let bucketCount = 0;
   for (let buckets = 1; buckets <= DIRECTORY_PAGES; buckets *= 2) {
@@ -206,7 +208,7 @@ export function importV3(
       [...packed.values()].every(
         (body) => Buffer.byteLength(body) <= PAGE_BYTES,
       ) &&
-      image.usage.snapshot <=
+      image.usage.snapshot + activationSnapshot <=
         bucketAdmissionBytes(BUCKET_FILL_BYTES, admissionBuckets) &&
       image.usage.directory <= directoryAdmissionBytes(admissionBuckets)
     ) {
