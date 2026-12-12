@@ -14,7 +14,7 @@ const hold = () => {
   print({ ready: true });
   waitRelease();
 };
-type OwnerRun = (owner: StateOwner) => Promise<void>;
+type OwnerRun = (owner: StateOwner) => void | Promise<void>;
 async function withOwner(run: OwnerRun, root = device!) {
   const state = LocalState.deviceRecords(root);
   const owner = (await state.open(true))!;
@@ -26,7 +26,7 @@ async function withOwner(run: OwnerRun, root = device!) {
 }
 try {
   if (mode === "hold-open") {
-    await withOwner(async (owner) => {
+    await withOwner((owner) => {
       if (sessionId === "lock")
         owner.putMany(SHARING_NAMESPACE, [], REPORT_ACTOR, { admit: hold });
       else hold();
@@ -34,7 +34,7 @@ try {
   } else if (mode === "alias") {
     const root = openPrivateDeviceRoot(device!);
     try {
-      await withOwner(async (owner) => {
+      await withOwner((owner) => {
         const holder = { actor: REPORT_ACTOR, session: { id: sessionId! } };
         let lease;
         try {
