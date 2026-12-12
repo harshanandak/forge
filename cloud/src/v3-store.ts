@@ -8,9 +8,12 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import {
   canonicalJson,
+  canonicalJsonBytes,
+  canonicalJsonStats,
   digestBytes,
   digestValue,
   isObject,
+  matchesCanonicalJson,
 } from "../../src/core/config/pointer.ts";
 import {
   checkLeaseRecord,
@@ -809,10 +812,34 @@ export function createBoundedBufferLookup(
   return { get: createLruCache(maxPages, load) };
 }
 
+export function recomputeV3ProjectionUsage(image: V3Image): void {
+  const buckets = image.bucketUsage.length;
+  image.usage.snapshot = 0;
+  image.usage.directory = emptyBytes * buckets;
+  for (const bucket of image.bucketUsage) {
+    bucket.snapshot = 0;
+    bucket.directory = emptyBytes;
+  }
+  for (const collection of COLLECTIONS)
+    for (const [key, slot] of image.entries[collection])
+      countSlot(
+        image.usage,
+        collection,
+        key,
+        slot,
+        1,
+        bucketOf(collection, key, buckets),
+        image.bucketUsage,
+      );
+}
+
 export function releaseV3ImageMemory(image: V3Image): void {
   image.values.clear();
   image.valueCacheBytes = 0;
   for (const collection of COLLECTIONS) image.entries[collection].clear();
+  digestLoaders.delete(image);
+  imageBuffers.delete(image);
+  transcriptModes.delete(image);
 }
 
 export type VerifiedDirectories =
@@ -820,6 +847,7 @@ export type VerifiedDirectories =
 
 interface Verification {
   admit: AdmitLeaseRequest;
+  hydrates?: boolean | undefined;
   transcriptPages?: number | undefined;
   bucketFillBytes?: number | undefined;
   pages?: PageBufferLookup;
@@ -1424,50 +1452,51 @@ export function recoverV3(
   };
   const buckets = bucketCountOf(root);
   const verifiedPages = new Set<string>();
-  for (const page of root.pages) {
-    if (page.kind !== "directory") continue;
-    let prior = ["", ""] as [string, string];
-    const body =
-      backing !== undefined && backed(page)
-        ? backing.pages.get(page.id)
-        : readDirectoryBody(page.id);
-    if (typeof body !== "string" || digestBytes(body) !== page.hash)
-      throw unavailable();
-    verifiedPages.add(page.id);
-    const list = parse(body);
-    if (!Array.isArray(list)) throw unavailable();
-    const entries = list.map((entry) => directoryEntry(entry, byId));
-    const ends = [entries[0], entries.at(-1)].map((entry) =>
-      entry === undefined ? null : [entry.collection, entry.key],
-    );
-    if (
-      storedCanonical(entries) !== body ||
-      entries.length !== page.count ||
-      storedCanonical(ends) !== storedCanonical([page.first, page.last])
-    )
-      throw unavailable();
-    for (const { collection, key, ...slot } of entries) {
+  if (!verification.hydrates)
+    for (const page of root.pages) {
+      if (page.kind !== "directory") continue;
+      let prior = ["", ""] as [string, string];
+      const body =
+        backing !== undefined && backed(page)
+          ? backing.pages.get(page.id)
+          : readDirectoryBody(page.id);
+      if (typeof body !== "string" || digestBytes(body) !== page.hash)
+        throw unavailable();
+      verifiedPages.add(page.id);
+      const list = parse(body);
+      if (!Array.isArray(list)) throw unavailable();
+      const entries = list.map((entry) => directoryEntry(entry, byId));
+      const ends = [entries[0], entries.at(-1)].map((entry) =>
+        entry === undefined ? null : [entry.collection, entry.key],
+      );
       if (
-        collection < prior[0] ||
-        (collection === prior[0] && key <= prior[1]) ||
-        bucketOf(collection, key, buckets) !== page.ordinal
+        !matchesCanonicalJson(entries, body) ||
+        entries.length !== page.count ||
+        storedCanonical(ends) !== storedCanonical([page.first, page.last])
       )
         throw unavailable();
-      prior = [collection, key];
-      image.entries[collection].set(key, slot);
-      countSlot(
-        image.usage,
-        collection,
-        key,
-        slot,
-        1,
-        page.ordinal,
-        image.bucketUsage,
-      );
-      if (collection === "record")
-        image.recordFloor = Math.max(image.recordFloor, recordNumber(key));
+      for (const { collection, key, ...slot } of entries) {
+        if (
+          collection < prior[0] ||
+          (collection === prior[0] && key <= prior[1]) ||
+          bucketOf(collection, key, buckets) !== page.ordinal
+        )
+          throw unavailable();
+        prior = [collection, key];
+        image.entries[collection].set(key, slot);
+        countSlot(
+          image.usage,
+          collection,
+          key,
+          slot,
+          1,
+          page.ordinal,
+          image.bucketUsage,
+        );
+        if (collection === "record")
+          image.recordFloor = Math.max(image.recordFloor, recordNumber(key));
+      }
     }
-  }
   if (root.activationDigest !== undefined) {
     if (through !== undefined) throw unavailable();
     verification.sealed(image, { current: true }, verifiedPages);
@@ -1809,7 +1838,7 @@ function createDigestLoader(
           ),
         );
         const value = parse(text);
-        if (storedCanonical(value) === text) return value;
+        if (matchesCanonicalJson(value, text)) return value;
       }
     }
     if (slot.transcriptPage !== undefined && slot.sequence !== undefined) {
@@ -1830,9 +1859,10 @@ function createDigestLoader(
   };
 }
 
-function canonicalArraySlices(body: string): string[] {
-  if (body.length <= 2) return [];
-  const slices: string[] = [];
+function* canonicalArraySlices(
+  body: string,
+): Generator<string, undefined, unknown> {
+  if (body.length <= 2) return undefined;
   let start = 1;
   let depth = 0;
   let inString = false;
@@ -1848,15 +1878,15 @@ function canonicalArraySlices(body: string): string[] {
     else if (ch === 0x7d || ch === 0x5d) {
       depth--;
       if (depth < 0) {
-        slices.push(body.slice(start, i));
+        yield body.slice(start, i);
         break;
       }
     } else if (ch === 0x2c && depth === 0) {
-      slices.push(body.slice(start, i));
+      yield body.slice(start, i);
       start = i + 1;
     }
   }
-  return slices;
+  return undefined;
 }
 
 function foldTranscriptIterable(
@@ -1953,7 +1983,7 @@ export function foldTranscript(
 export function transcriptPageFrames(body: string): unknown[] {
   if (Buffer.byteLength(body) > PAGE_BYTES) throw unavailable();
   const frames = parse(body, MAX_JSON_DEPTH + 1);
-  if (!Array.isArray(frames) || storedCanonical(frames) !== body)
+  if (!Array.isArray(frames) || !matchesCanonicalJson(frames, body))
     throw unavailable();
   return frames;
 }
@@ -2003,7 +2033,8 @@ export function foldTranscriptPages(
       cursor.page = ordinal;
       for (let i = 0; i < page.length; i++) {
         seq++;
-        preEncoded.text = slices.length === page.length ? slices[i] : undefined;
+        const slice = slices.next();
+        preEncoded.text = slice.done ? undefined : slice.value;
         yield page[i]!;
       }
       ordinal++;
@@ -2042,7 +2073,7 @@ function foldRow(
     sequence !== image.head + 1 ||
     typeof body !== "string" ||
     !isObject(frame) ||
-    (preParsed === undefined && storedCanonical(frame) !== body) ||
+    (preParsed === undefined && !matchesCanonicalJson(frame, body)) ||
     frame.format !== COMMIT_FORMAT ||
     frame.sequence !== sequence
   )
@@ -2211,6 +2242,7 @@ export function activateV3(
     readonly r2Key: string;
     readonly manifestHash: string;
     readonly pins: ReadonlyMap<string, string>;
+    readonly validatedPages?: boolean;
   },
 ) {
   const base = genesis(crypto.randomUUID(), crypto.randomUUID());
@@ -2302,10 +2334,11 @@ export function activateV3(
           .map(({ id, hash }) => [id, hash]),
       ),
     );
-    const entries = "stageTable" in published ? [] : [...published];
-    const overlay = entries.filter(
-      ([id, page]) => portable.pins.get(id) !== digestBytes(page),
-    );
+    const overlay: [string, string][] = [];
+    if (!("stageTable" in published) && portable.validatedPages !== true)
+      for (const [id, page] of published)
+        if (portable.pins.get(id) !== digestBytes(page))
+          overlay.push([id, page]);
     if (overlay.length > 0) db.exec(`CREATE TABLE ${PAGES} ${PAGE_SCHEMA}`);
     for (const [id, page] of overlay)
       db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
@@ -2470,7 +2503,7 @@ export function readV3Value<C extends Collection>(
   );
   const value = parse(text);
   if (
-    storedCanonical(value) !== text ||
+    !matchesCanonicalJson(value, text) ||
     (collection !== "record" && !sealedAuthorityValid(collection, key, value))
   )
     throw unavailable();
@@ -2741,13 +2774,13 @@ function countSlot(
           length: 999999,
           digest: "sha256:" + "0".repeat(64),
         };
-  const directory = Buffer.byteLength(canonicalJson(entry)) + 1;
+  const directory = canonicalJsonBytes(entry) + 1;
   usage.directory += sign * directory;
   const bucket = buckets?.[ordinal];
   if (bucket) bucket.directory += sign * directory;
   const snapshot =
     "value" in slot
-      ? Buffer.byteLength(canonicalJson(slot.value))
+      ? canonicalJsonBytes(slot.value)
       : "length" in slot
         ? slot.length
         : 0;
@@ -3205,8 +3238,7 @@ function digestPointerFor(
     slot.value.outcome.status !== "ok"
   )
     return undefined;
-  const text = storedCanonical(slot.value);
-  const length = Buffer.byteLength(text);
+  const { bytes: length, digest } = canonicalJsonStats(slot.value);
   const retryUntil =
     collection === "outcome" &&
     isObject(slot.value) &&
@@ -3217,7 +3249,7 @@ function digestPointerFor(
   const pointer: DigestPointer & { revision?: number; updatedAt?: string } = {
     ...(slot.revision === undefined ? {} : { revision: slot.revision }),
     ...(slot.updatedAt === undefined ? {} : { updatedAt: slot.updatedAt }),
-    digest: digestBytes(text),
+    digest,
     length,
     ...(transcriptPage === undefined ? {} : { transcriptPage }),
     sequence,

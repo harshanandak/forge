@@ -36,6 +36,7 @@ import {
   readSealedRoot,
   readV3Value,
   recoverV3,
+  releaseV3ImageMemory,
   ROOT,
   unavailable,
   type V3Image,
@@ -213,6 +214,8 @@ export function promoteV3(call: PromoteV3Call) {
     ]);
     advancePortableBacking(db, manifest);
     spendApproval(db, seal, row, now);
+    const expectedWatermark = image.eventWatermark + 1;
+    releaseV3ImageMemory(image);
     const verified = recoverV3(
       db,
       seal,
@@ -224,7 +227,7 @@ export function promoteV3(call: PromoteV3Call) {
     );
     if (
       verified.head !== sequence ||
-      verified.eventWatermark !== image.eventWatermark + 1 ||
+      verified.eventWatermark !== expectedWatermark ||
       readV3GlobalControl(db, verified).stopAll === null
     )
       throw unavailable();
@@ -346,6 +349,8 @@ export function resumeV3(call: ResumeV3Call) {
     )
       throw unavailable();
     spendApproval(db, seal, row, now);
+    const expectedWatermark = image.eventWatermark + 1;
+    releaseV3ImageMemory(image);
     const verified = recoverV3(
       db,
       seal,
@@ -357,7 +362,7 @@ export function resumeV3(call: ResumeV3Call) {
     );
     if (
       verified.head !== sequence ||
-      verified.eventWatermark !== image.eventWatermark + 1 ||
+      verified.eventWatermark !== expectedWatermark ||
       readV3GlobalControl(db, verified).stopAll !== null
     )
       throw unavailable();

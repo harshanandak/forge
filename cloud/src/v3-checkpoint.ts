@@ -1,12 +1,16 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
+  canonicalJsonStats,
   digestBytes,
   digestValue,
+  digestValues,
   isObject,
+  matchesCanonicalJson,
 } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
+import { recordNumber } from "./v3-record-transitions.ts";
 import { type DurableStorage, TABLE_PROBE } from "./store.ts";
 import {
   archive,
@@ -30,6 +34,7 @@ import {
   PAGE_SCHEMA,
   readSealedRoot,
   recoverV3,
+  recomputeV3ProjectionUsage,
   releaseV3ImageMemory,
   ROSTER_PAGES,
   TRANSCRIPT_PAGES,
@@ -429,49 +434,54 @@ export interface BucketRosterStats {
   readonly snapshotCounts: readonly number[];
   readonly totalItems: number;
   readonly totalLive: number;
+  readonly recordFloor: number;
 }
 
 export function digestProjection(items: readonly Item[]) {
-  return digestValue(
-    items.map(([collection, key, body, revision, updatedAt]) => [
-      collection,
-      key,
-      entryDigest(
-        body === null ? null : digestBytes(body),
-        revision,
-        updatedAt,
-      ),
-    ]),
-  );
+  const entries = function* () {
+    for (const [collection, key, body, revision, updatedAt] of items)
+      yield [
+        collection,
+        key,
+        entryDigest(
+          body === null ? null : digestBytes(body),
+          revision,
+          updatedAt,
+        ),
+      ];
+  };
+  return digestValues(entries());
 }
 
 export function digestImageProjection(image: V3Image) {
-  const entries: [string, string, string | null][] = [];
-  for (const collection of COLLECTIONS) {
-    for (const key of [...image.entries[collection].keys()].sort()) {
-      const slot = image.entries[collection].get(key)!;
-      const digest =
-        "deleted" in slot
-          ? null
-          : "value" in slot
-            ? digestBytes(canonicalJson(slot.value))
-            : slot.digest;
-      entries.push([
-        collection,
-        key,
-        entryDigest(digest, slot.revision, slot.updatedAt),
-      ]);
+  const entries = function* () {
+    for (const collection of COLLECTIONS) {
+      for (const key of [...image.entries[collection].keys()].sort()) {
+        const slot = image.entries[collection].get(key)!;
+        const digest =
+          "deleted" in slot
+            ? null
+            : "value" in slot
+              ? canonicalJsonStats(slot.value).digest
+              : slot.digest;
+        yield [
+          collection,
+          key,
+          entryDigest(digest, slot.revision, slot.updatedAt),
+        ];
+      }
     }
-  }
-  return digestValue(entries);
+  };
+  return digestValues(entries());
 }
 
 export function reconcileImage(
   image: V3Image,
   buckets: number,
   readSnapshot: (ordinal: number) => string | undefined,
-  checkDirectory: (ordinal: number, canonicalEntries: string) => void,
+  checkDirectory: (ordinal: number, entries: readonly unknown[]) => void,
   recordInventory = false,
+  storePages = false,
 ): BucketRosterStats {
   if (recordInventory) countWork(image, "passes.inventory");
   countWork(image, "passes.reconcile");
@@ -491,6 +501,7 @@ export function reconcileImage(
   const snapshotCounts: number[] = [];
   let totalItems = 0;
   let totalLive = 0;
+  let recordFloor = 0;
   for (let ordinal = 0; ordinal < buckets; ordinal++) {
     const group = groups[ordinal]!;
     const snapshot = readSnapshot(ordinal);
@@ -499,6 +510,8 @@ export function reconcileImage(
     let offset = 0;
     let live = 0;
     const entries = group.map(([collection, key]) => {
+      if (collection === "record")
+        recordFloor = Math.max(recordFloor, recordNumber(key));
       if (recordInventory) countWork(image, "visits.inventory");
       countWork(image, "visits.reconcile");
       const slot = image.entries[collection].get(key)!;
@@ -511,9 +524,9 @@ export function reconcileImage(
       let length: number;
       let digest: string;
       if ("value" in slot) {
-        const text = canonicalJson(slot.value);
-        length = Buffer.byteLength(text);
-        digest = digestBytes(text);
+        const actual = canonicalJsonStats(slot.value);
+        length = actual.bytes;
+        digest = actual.digest;
       } else {
         length = slot.length;
         digest = slot.digest;
@@ -532,10 +545,15 @@ export function reconcileImage(
       };
       offset += length;
       live++;
-      return { ...entry, ...metadata };
+      const stored = { ...entry, ...metadata };
+      if (storePages) {
+        const { collection: _collection, key: _key, ...slot } = stored;
+        image.entries[collection].set(key, slot);
+      }
+      return stored;
     });
     requireCheckpoint(offset === bytes.length);
-    checkDirectory(ordinal, canonicalJson(entries));
+    checkDirectory(ordinal, entries);
     directories.push({
       count: group.length,
       first: group[0] ?? null,
@@ -545,7 +563,7 @@ export function reconcileImage(
     totalItems += group.length;
     totalLive += live;
   }
-  return { directories, snapshotCounts, totalItems, totalLive };
+  return { directories, snapshotCounts, totalItems, totalLive, recordFloor };
 }
 
 export function streamingRoster(
@@ -624,6 +642,43 @@ export function streamingRoster(
   };
 }
 
+const RESTORE_ACTIVATION_TOKEN = '"operation":"restore.activate"';
+
+function transcriptActivationBoundary(
+  entries: readonly { id: string; count: number }[],
+  coveredHead: number,
+  read: (id: string) => string,
+): number {
+  let after = 0;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    const body = read(entry.id);
+    if (body.includes(RESTORE_ACTIVATION_TOKEN)) {
+      const frames = transcriptPageFrames(body);
+      for (let frame = frames.length - 1; frame >= 0; frame -= 1) {
+        const candidate = frames[frame];
+        if (isObject(candidate) && candidate.operation === "restore.activate")
+          return coveredHead - after - entry.count + frame + 1;
+      }
+    }
+    after += entry.count;
+  }
+  return 0;
+}
+
+function adoptFoldedImage(image: V3Image, folded: V3Image) {
+  for (const collection of COLLECTIONS) {
+    image.entries[collection].clear();
+    for (const [key, slot] of folded.entries[collection])
+      image.entries[collection].set(key, slot);
+  }
+  recomputeV3ProjectionUsage(image);
+  image.recordFloor = folded.recordFloor;
+  image.head = folded.head;
+  image.eventWatermark = folded.eventWatermark;
+  image.fold = folded.fold!;
+}
+
 export function archivedCheck(
   db: SqlDatabase,
   options: {
@@ -641,7 +696,7 @@ export function archivedCheck(
     { current }: Discovery,
     verifiedPages?: VerifiedDirectories,
   ) => {
-    const { root, recordFloor } = image;
+    const { root } = image;
     try {
       const readPage = (id: string, entry?: (typeof root.pages)[number]) => {
         const staged = options.pages?.get(id);
@@ -696,30 +751,21 @@ export function archivedCheck(
         );
       };
       let position = 0;
-      let boundary = current ? root.coveredHead + 1 : 0;
+      const boundary = current
+        ? root.coveredHead + 1
+        : transcriptActivationBoundary(
+            transcriptEntries,
+            root.coveredHead,
+            (id) => readPage(id, byId.get(id)),
+          );
       const hashes: string[] = [];
-      if (!current)
-        for (const entry of transcriptEntries) {
-          const body = readPage(entry.id, entry);
-          verifyBody(entry, body);
-          const frames = transcriptPageFrames(body);
-          requireCheckpoint(frames.length === entry.count);
-          for (const frame of frames) {
-            position++;
-            if (isObject(frame) && frame.operation === "restore.activate")
-              boundary = position;
-          }
-          hashes.push(entry.hash);
-        }
-      const inspect = current
-        ? (body: string, frames: readonly unknown[]) => {
-            const entry = transcriptEntries[hashes.length]!;
-            verifyBody(entry, body);
-            requireCheckpoint(frames.length === entry.count);
-            position += frames.length;
-            hashes.push(entry.hash);
-          }
-        : undefined;
+      const inspect = (body: string, frames: readonly unknown[]) => {
+        const entry = transcriptEntries[hashes.length]!;
+        verifyBody(entry, body);
+        requireCheckpoint(frames.length === entry.count);
+        position += frames.length;
+        hashes.push(entry.hash);
+      };
       const stream = function* () {
         for (const entry of transcriptEntries) yield readPage(entry.id, entry);
       };
@@ -740,13 +786,16 @@ export function archivedCheck(
       const transcriptDigest =
         hashes.length === 1 ? hashes[0] : digestValue(hashes);
       requireCheckpoint(transcriptDigest === root.transcriptDigest);
+      folded.values.clear();
+      folded.valueCacheBytes = 0;
+      let projectionRecordFloor = 0;
       if (root.generation === 0) {
         countWork(folded, "passes.inventory");
         for (const collection of COLLECTIONS)
           for (const _key of folded.entries[collection].keys())
             countWork(folded, "visits.inventory");
       } else {
-        reconcileImage(
+        projectionRecordFloor = reconcileImage(
           folded,
           directories.length,
           (ordinal) => {
@@ -756,31 +805,43 @@ export function archivedCheck(
             verifyBody(entry, body);
             return body;
           },
-          (ordinal, json) => {
+          (ordinal, entries) => {
             const entry = byId.get(`directory:${ordinal}`);
             requireCheckpoint(entry !== undefined);
+            const end = (value: unknown) =>
+              isObject(value) &&
+              typeof value.collection === "string" &&
+              typeof value.key === "string"
+                ? [value.collection, value.key]
+                : null;
+            requireCheckpoint(
+              entries.length === entry.count &&
+                canonicalJson([end(entries[0]), end(entries.at(-1))]) ===
+                  canonicalJson([entry.first, entry.last]),
+            );
             const alreadyVerified = hasVerifiedPage(verifiedPages, entry.id);
             if (alreadyVerified && options.pages?.get(entry.id) === undefined) {
+              const actual = canonicalJsonStats(entries);
               requireCheckpoint(
-                Buffer.byteLength(json) === entry.bytes &&
-                  digestBytes(json) === entry.hash,
+                actual.bytes === entry.bytes && actual.digest === entry.hash,
               );
               return;
             }
             const body = readPage(entry.id, entry);
             verifyBody(entry, body);
-            requireCheckpoint(json === body);
+            requireCheckpoint(matchesCanonicalJson(entries, body));
           },
           true,
-        );
+          true,
+        ).recordFloor;
       }
       requireCheckpoint(
         digestImageProjection(folded) === root.publicDigest &&
           folded.head === root.coveredHead &&
           folded.eventWatermark === root.eventWatermark &&
-          folded.recordFloor === recordFloor,
+          folded.recordFloor === projectionRecordFloor,
       );
-      image.fold = folded.fold!;
+      adoptFoldedImage(image, folded);
       releaseV3ImageMemory(folded);
     } catch {
       throw failure();
@@ -788,6 +849,7 @@ export function archivedCheck(
   };
   return {
     admit,
+    hydrates: true,
     sealed,
     transcriptPages: options.transcriptPages,
     bucketFillBytes: options.bucketFillBytes,
@@ -986,6 +1048,8 @@ async function checkpoint(
     }
   }
   reconcile(projectionPages, expected);
+  const eventWatermark = image.eventWatermark;
+  releaseV3ImageMemory(image);
   let ordinal = openEntry.ordinal;
   let currentFrames = [...openFrames];
   const planned = transcriptEntries.slice(0, -1).map((entry) => ({
@@ -1084,6 +1148,9 @@ async function checkpoint(
     );
     requireCheckpoint(canonicalJson(verified) === staged.proposal);
     const projectionDigest = digestProjection(expected);
+    expected.length = 0;
+    packed.clear();
+    projectionPages.clear();
     const transcriptDigest =
       planned.length === 1
         ? planned[0]!.hash
@@ -1094,7 +1161,7 @@ async function checkpoint(
       generation: root.generation + 1,
       parentDigest: seal,
       coveredHead: cut,
-      eventWatermark: image.eventWatermark,
+      eventWatermark,
       transcriptDigest,
       publicDigest: projectionDigest,
       privateDigest: digestValue([]),
