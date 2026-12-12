@@ -392,6 +392,7 @@ function admissionFrames(count: number, bodyBytes: number) {
   const projection: V3LocalProjection = {
     manifest: source,
     prefix: "forge",
+    repaired: { records: 0, historicalUpdates: 0 },
     issues: Array.from({ length: count }, (_value, index) => {
       const number = index + 1;
       return {
