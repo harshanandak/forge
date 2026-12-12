@@ -172,6 +172,7 @@ use dynamic `import()`.
 ## Contributing
 
 See the [contributing guide][contributing] for repository setup and checks.
+The Mintlify documentation site source is in [docs-site/](docs-site/).
 Report vulnerabilities through the [security policy][security].
 Forge uses the [MIT License][license].
 

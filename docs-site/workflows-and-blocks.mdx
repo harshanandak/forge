@@ -1,0 +1,25 @@
+---
+title: "Workflows and blocks"
+description: "Templates compose blocks into a project; the same definitions supply CLI commands, skills, and MCP tools."
+---
+
+## How a project is composed
+
+A template sets up blocks in `.forge/config.yaml`. The same block definitions supply CLI commands, generated agent skills, and the tools an MCP client can call.
+
+The delivery template is the usual starting point:
+
+```sh
+forge template import delivery
+forge skills sync
+```
+
+Importing adds the delivery blocks to the project configuration. Syncing writes the skills and their command references. Start with the `forge-loop` skill to plan, build, check, and review a change.
+
+## Checks and gates
+
+`forge check run` runs the project's declared or detected checks and records a receipt against the current commit. Before merging, `forge check gate --pr <number>` verifies GitHub requirements and requires a passing receipt for the current pull request head. The [check block documentation](https://github.com/harshanandak/forge/blob/main/src/blocks/check/README.md) states the gate's full rules.
+
+## Writing your own block
+
+Blocks are the extension point: declare operations once, and the CLI, skills, and MCP surfaces follow. Follow [Writing a block](https://github.com/harshanandak/forge/blob/main/docs/writing-a-block.md) and the [hello block example](https://github.com/harshanandak/forge/tree/main/examples/hello-block) to build a first block. Forge exports ESM JavaScript and TypeScript declarations for `node16` and `bundler` resolution; CommonJS consumers use dynamic `import()`.

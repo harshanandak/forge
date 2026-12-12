@@ -1,0 +1,39 @@
+---
+title: "Introduction"
+description: "Install Forge and get a first passing check receipt in a local project."
+---
+
+Forge is a local-first work ledger and deep memory layer for coding agents. It records claims, check receipts, and merge gates so an agent and its owner share one accountable record of what was claimed, what was checked, and what may merge.
+
+Forge builds its CLI commands, generated agent skills, and optional MCP tools from the same block definitions. Core knows no workflow: stages and pull-request flow belong in blocks and templates, not in the core.
+
+## Install
+
+You need Git and Node.js 24.15 or later in the 24.x series, or Node.js 26 or later. npm comes with Node.js.
+
+```sh
+npm i -g forge-workflow
+forge --help
+```
+
+## Your first win
+
+In a Git repository that already has a commit and a test script, import the delivery template. To try Forge in a new folder, create a small npm project with a test script first. The [README](https://github.com/harshanandak/forge/blob/main/README.md) has the full, copy-paste quickstart.
+
+The short version:
+
+```sh
+forge template import delivery
+forge skills sync
+forge issue create --title "First task" --kind task
+forge issue claim demo-1
+forge check run
+```
+
+Look for `PASS` and a receipt ID in the result from `forge check run`. The receipt records which commit Forge checked. In your own project, use the issue ID returned by `forge issue create` instead of `demo-1`.
+
+## Where to go next
+
+- [Tools and MCP](/tools-and-mcp) — the CLI surface and the optional MCP server.
+- [Workflows and blocks](/workflows-and-blocks) — how templates and blocks compose a project.
+- [Limitations and roadmap](/limitations-and-roadmap) — what 0.0.17 does not support yet, stated plainly.

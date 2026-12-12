@@ -1,0 +1,28 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Forge",
+  "description": "Forge is a local-first work ledger for coding agents: claims, check receipts, and merge gates from one block catalog.",
+  "colors": {
+    "primary": "#0F766E",
+    "light": "#0F766E",
+    "dark": "#2DD4BF"
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Guides",
+        "groups": [
+          {
+            "group": "Getting started",
+            "pages": ["introduction", "tools-and-mcp", "workflows-and-blocks"]
+          },
+          {
+            "group": "Project",
+            "pages": ["limitations-and-roadmap", "contributing", "feedback"]
+          }
+        ]
+      }
+    ]
+  }
+}
