@@ -1280,6 +1280,21 @@ test("a bare serve refusal maps STORAGE_LIMIT_EXCEEDED through a command", async
   expect(bodies).toHaveLength(1);
 }, 10_000);
 
+test("a bare server INTERNAL becomes the outage code", async () => {
+  const { client, bodies } = wired(
+    JSON.stringify({ ok: false, error: { code: "INTERNAL" } }),
+    500,
+  );
+  const failed = await failureOf(() => client.command(cmd, () => true));
+  expect(failed.error).toEqual({
+    code: "UNAVAILABLE",
+    message: "The Forge cloud gave no usable answer.",
+    retry: "never",
+  });
+  expect(exit(failed)).toBe(1);
+  expect(bodies).toHaveLength(1);
+}, 10_000);
+
 for (const [code, retry, message] of [
   [
     "QUOTA_EXHAUSTED",
