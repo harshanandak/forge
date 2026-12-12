@@ -101,6 +101,7 @@ import {
   exposesReport,
   isReportConfigure,
   isReportFiling,
+  isReportPromote,
   isReportShow,
   isReportTop,
   privateReportResult,
@@ -1868,6 +1869,7 @@ async function assemble(
           request.op.endsWith(".configure") ||
           request.op === "report.show" ||
           request.op === "report.top" ||
+          request.op === "report.promote" ||
           /\.(share|sharing|preview)$/.test(request.op)
         ) {
           const current = mcp
@@ -1877,11 +1879,13 @@ async function assemble(
           const filing = isReportFiling(target);
           const showing = isReportShow(target);
           const topping = isReportTop(target);
+          const promoting = isReportPromote(target);
           const sharing = reportSharingOperation(target);
           if (
             filing ||
             showing ||
             topping ||
+            promoting ||
             isReportConfigure(target) ||
             sharing
           ) {
@@ -2708,7 +2712,8 @@ async function assemble(
         const configuring = isReportConfigure(target);
         const showing = isReportShow(target);
         const topping = isReportTop(target);
-        if (showing || topping) call.warnings.length = 0;
+        const promoting = isReportPromote(target);
+        if (showing || topping || promoting) call.warnings.length = 0;
         const sharing = reportSharingOperation(target);
         const sharingWrite = sharing === "report.share";
         if (mcp && !exposesReport(target, current.document.mcp))
@@ -2816,8 +2821,11 @@ async function assemble(
           target?.blockId === "forge/work"
             ? cloudRoute(target.blockId, target.declaredOp ?? "")
             : "local";
-        if (tracker && workOperation !== "issue.comment")
-          refuse("UNKNOWN_COMMAND", "Built-in issue.comment is unavailable");
+        if (
+          tracker &&
+          !/^issue\.(comment|create|list)$/u.test(workOperation ?? "")
+        )
+          refuse("UNKNOWN_COMMAND", "Pinned tracker operation is unavailable");
         const routed = route === "cloud" || route === "coordinator";
         const validationTarget = current.candidates.find(
           ({ op }) => op === request.op,
@@ -2926,7 +2934,7 @@ async function assemble(
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
           observeFailure: (error) => observed?.capture(error),
-          redactInput: configuring || showing || topping,
+          redactInput: configuring || showing || topping || promoting,
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
             let namespace: string | undefined;
@@ -3153,7 +3161,7 @@ async function assemble(
                 );
                 leases.push(lease);
                 const owner = lease.value;
-                if (showing || topping) {
+                if (showing || topping || promoting) {
                   if (showing) {
                     const { showReport } =
                       await import("../blocks/report/show.ts");
@@ -3170,7 +3178,7 @@ async function assemble(
                         observations.validate,
                       );
                     clients[binding.slot] = { host: { show } };
-                  } else {
+                  } else if (topping) {
                     const { topReport } =
                       await import("../blocks/report/top.ts");
                     const input = request.input as Parameters<
@@ -3178,6 +3186,28 @@ async function assemble(
                     >[2];
                     const top = () => topReport(owner, namespace!, input);
                     clients[binding.slot] = { host: { top } };
+                  } else {
+                    const { promoteReport } =
+                      await import("./report-promote.ts");
+                    const promote = () =>
+                      promoteReport(
+                        owner,
+                        home,
+                        scope.signal,
+                        (root: string, guard: TrackerGuard) =>
+                          assemble(
+                            {
+                              root,
+                              deviceRoot,
+                              ...(options.providers && {
+                                providers: options.providers,
+                              }),
+                            },
+                            guard,
+                          ),
+                        (request.input as { fingerprint: string }).fingerprint,
+                      );
+                    clients[binding.slot] = { host: { promote } };
                   }
                   continue;
                 }
@@ -3462,6 +3492,7 @@ async function assemble(
           !configuring &&
           !showing &&
           !topping &&
+          !promoting &&
           !sharing
         ) {
           const cloud = await fromCloud(runtime);

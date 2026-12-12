@@ -161,6 +161,7 @@ for (const ecosystem of ["pnpm", "npm"]) {
     [
       "report.create",
       "report.preview",
+      "report.promote",
       "report.share",
       "report.sharing",
       "report.show",

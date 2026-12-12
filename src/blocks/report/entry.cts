@@ -1,6 +1,7 @@
 import type {
   ReportConfigureServices,
   ReportInput,
+  ReportPromoteServices,
   ReportServices,
   ReportSharingHost,
   ReportShowServices,
@@ -17,6 +18,8 @@ module.exports = {
     services.state.host.show(),
   "report.top": ({ services }: { services: ReportTopServices }) =>
     services.state.host.top(),
+  "report.promote": ({ services }: { services: ReportPromoteServices }) =>
+    services.state.host.promote(),
   "report.create": (call: { input: ReportInput; services: ReportServices }) => {
     if (!call.input.message.isWellFormed())
       fail("INPUT_INVALID", "Could not file a device report.");

@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "issue": { "type": "string", "maxLength": 200 },
+    "created": { "type": "boolean" },
+    "count": { "type": "integer", "minimum": 1 }
+  },
+  "required": ["issue", "created", "count"],
+  "additionalProperties": false
+}
