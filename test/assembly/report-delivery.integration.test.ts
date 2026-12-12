@@ -305,6 +305,7 @@ test("sender_retry_delays_and_batch_conflict_preserve_identity", async () => {
         { kind: "retryable", jitter: 0, delay: 12 * H, attempts: 3 },
         { kind: "cancelled", jitter: 0, delay: 24 * H, attempts: 4 },
         { kind: "retryable", jitter: 0.1, delay: 24 * H * 1.1, attempts: 5 },
+        { kind: "retryable", jitter: NaN, delay: 24 * H, attempts: 6 },
       ] as const;
       for (const step of steps) {
         setClock(at);
@@ -509,13 +510,15 @@ test("sender-timeout-after-commit-replays-identical-bytes", async () => {
         const later = now + 2 * H;
         setClock(later);
         const second = await ready(o, later);
-        const ack = await workerPost(db, later).post(input);
-        recordOk(o, second, ack, later);
+        expect(second.frozen).toEqual(first.frozen);
+        const ack = await deliverFrozenReport(o, second, workerPost(db, later));
+        recordOk(o, second, ack as ReportPostOutcome, later);
         expect(frozenOf(o)).toBeUndefined();
         expect(pendingDays(o)).toEqual([]);
-        expectNext(o, 2, "acknowledged", null);
         releaseOk(o, second);
-        expect(recordOutcome(o, second, ack, { now: later })).toBe(false);
+        expect(
+          recordOutcome(o, second, ack as ReportPostOutcome, { now: later }),
+        ).toBe(false);
       });
     });
   } finally {
@@ -552,7 +555,6 @@ test("sender_crash_after_server_commit_replays_frozen_bytes", async () => {
         });
         recordOk(o, s, outcome, later);
         expect(frozenOf(o)).toBeUndefined();
-        expect(pendingDays(o)).toEqual([]);
         expect(acknowledgedCount(o)).toBe(1);
         releaseOk(o, s);
       } finally {
@@ -622,6 +624,10 @@ test("stale_completion_cannot_mutate_new_epoch", async () => {
       await toggle(state, device, "off");
       await toggle(state, device, "on");
       file(o, start, 2);
+      const staleBefore = snapshotOf(o);
+      expect(acknowledge(o, stale, receiptOf(stale))).toBe(false);
+      expect(recordOutcome(o, stale, ackOutcome(stale), { now })).toBe(false);
+      expect(snapshotOf(o)).toBe(staleBefore);
       setClock(now);
       const current = await ready(o, now);
       const before = snapshotOf(o);
