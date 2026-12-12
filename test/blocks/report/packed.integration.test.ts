@@ -199,9 +199,13 @@ test("packed report access, exact namespace and private CLI and MCP outputs", as
   expect(tools(listed.results[0])).toContain("report_create");
   expect(records(f)).toBe(false);
   config(f, { ...exposed, readOnly: true });
-  const refused = await f.mcp([list, discovery]);
+  const refused = await f.mcp([list, discovery, operation]);
   expect(tools(refused.results[0])).not.toContain("report_create");
   expect(mcpEnvelope(refused.results[1])).toMatchObject({
+    error: { code: "UNKNOWN_COMMAND" },
+  });
+  expect(mcpEnvelope(refused.results[2])).toMatchObject({
+    ok: false,
     error: { code: "UNKNOWN_COMMAND" },
   });
   expect(records(f)).toBe(false);

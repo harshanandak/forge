@@ -4,11 +4,13 @@ import { userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { projectManifestRoot } from "../../../src/assembly/providers.ts";
 import {
+  exposesReport,
   isReportFiling,
   isReportTop,
   privateReportResult,
   reportHost,
 } from "../../../src/assembly/reports.ts";
+import { candidate } from "../../surface/fixtures/catalog.ts";
 import { version } from "../../../src/version.ts";
 import { redactReport } from "../../../src/blocks/report/redact.ts";
 import { reportFixture } from "./fixtures.ts";
@@ -35,6 +37,40 @@ test("report filing and top require built-in provenance, identity, and original 
       expect(isReportFiling(value)).toBe(false);
       expect(isReportTop(value)).toBe(false);
     }
+  }
+}, 5000);
+
+test("report filing bypasses the expose list only with built-in provenance", () => {
+  const filing = {
+    ...candidate("report.create", {
+      args: ["message"],
+      effects: ["report:write"],
+    }),
+    builtin: true,
+    blockId: "forge/report",
+    declaredOp: "report.create",
+  };
+  expect(exposesReport(filing, undefined)).toBe(true);
+  expect(exposesReport(filing, { expose: [] })).toBe(true);
+  expect(exposesReport(filing, { expose: ["report.show"] })).toBe(true);
+  expect(exposesReport(filing, { readOnly: true })).toBe(false);
+  expect(exposesReport(filing, { expose: [], readOnly: true })).toBe(false);
+  for (const fake of [
+    { ...filing, builtin: false },
+    { ...filing, blockId: "example.org/report" },
+  ])
+    expect(isReportFiling(fake)).toBe(false);
+  for (const [op, effects] of [
+    ["report.show", []],
+    ["report.top", []],
+  ] as const) {
+    const entry = {
+      ...candidate(op, { effects }),
+      builtin: true,
+      blockId: "forge/report",
+      declaredOp: op,
+    };
+    expect(exposesReport(entry, undefined)).toBe(false);
   }
 }, 5000);
 

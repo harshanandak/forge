@@ -41,6 +41,16 @@ test("agent-instructions-contain-report-habit-once", () => {
     for (const line of habitLines)
       expect(text.split(line).length - 1, `${file} habit line`).toBe(1);
   }
+  const skill = readFileSync(
+    join(repo, "templates/delivery/skills/forge-loop/SKILL.md"),
+    "utf8",
+  );
+  const fallbackLine = skill
+    .split("\n")
+    .find((line) => line.includes("report-fallback.jsonl"));
+  expect(fallbackLine).toContain(
+    "Leave out credentials, project names, paths, and file contents",
+  );
 });
 
 test("mcp-lists-report-create-by-default-not-in-readonly", async () => {
@@ -76,6 +86,23 @@ test("mcp-lists-report-create-by-default-not-in-readonly", async () => {
       await handlers.callTool("report_create", { message: summary }),
     ).toMatchObject({ ok: true, op: "report.create" });
   });
+  for (const mcp of [{ expose: ["report_show"] }, { expose: [] }]) {
+    writeConfig(mcp);
+    await f.withAssembly(async ({ assembly, options }) => {
+      const handlers = createMcpHandlers(
+        assembly.mcpCatalog,
+        assembly.exposure,
+        options,
+      );
+      expect(handlers.listTools().map(({ name }) => name)).toContain(
+        "report_create",
+      );
+      expect(
+        await handlers.callTool("report_create", { message: summary }),
+      ).toMatchObject({ ok: true, op: "report.create" });
+    });
+  }
+  const rowsBeforeReadOnly = (await reportRows(f.device)).length;
   writeConfig({ readOnly: true });
   await f.withAssembly(async ({ assembly, options }) => {
     const handlers = createMcpHandlers(
@@ -92,7 +119,11 @@ test("mcp-lists-report-create-by-default-not-in-readonly", async () => {
         input: { message: summary },
       }),
     ).toMatchObject({ ok: false, error: { code: "UNKNOWN_COMMAND" } });
+    expect(
+      await handlers.callTool("report_create", { message: summary }),
+    ).toMatchObject({ ok: false, error: { code: "UNKNOWN_COMMAND" } });
   });
+  expect((await reportRows(f.device)).length).toBe(rowsBeforeReadOnly);
 });
 
 test("bare-report-line-creates-report", async () => {
@@ -118,6 +149,42 @@ test("bare-report-line-creates-report", async () => {
     summary: message,
     count: 1,
   });
+});
+
+test("bare-report-shorthand-table", async () => {
+  using f = reportFixture();
+  f.configure({});
+  const message = "Build is red";
+  await f.withAssembly(async ({ cli }) => {
+    const bare = await cli(["report", message]);
+    expect(bare.envelope).toMatchObject({
+      ok: true,
+      op: "report.create",
+      result: { fingerprint: fingerprintFor(message, "bug"), count: 1 },
+    });
+    const declared = await cli(["report", "create", message]);
+    expect(declared.envelope).toMatchObject({
+      ok: true,
+      op: "report.create",
+      result: { fingerprint: fingerprintFor(message, "bug"), count: 2 },
+    });
+    const mixed = await cli([
+      "report",
+      message,
+      "--input",
+      JSON.stringify({ message: "other" }),
+    ]);
+    expect(mixed.envelope).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_INVALID",
+        message: "Do not mix --input with operation arguments.",
+      },
+    });
+  });
+  const rows = await reportRows(f.device);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.value).toMatchObject({ summary: message });
 });
 
 test("bare-report-verb-still-wins", async () => {
