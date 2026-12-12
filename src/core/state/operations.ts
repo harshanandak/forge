@@ -10,6 +10,16 @@ export const operations: Record<string, OperationDeclaration> = {
     stability: "stable",
     callers: ["human"],
   },
+  "store.export": {
+    input: "state/export.input.schema.json",
+    output: "state/export.output.schema.json",
+    context: "project",
+    timeoutMs: 120000,
+    effects: ["state:read", "files:write"],
+    idempotent: false,
+    stability: "experimental",
+    callers: ["human"],
+  },
   "project.init": {
     input: "state/project-init.input.schema.json",
     output: "state/project-init.output.schema.json",

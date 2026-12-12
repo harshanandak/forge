@@ -622,7 +622,6 @@ async function assemble(
   // time, so a long-lived server follows a changed origin; listings leave it to its default.
   type CallScope = {
     inProject: boolean;
-    operatorExport: boolean;
     warnings: Array<ResultEnvelope["warnings"][number]>;
     workMap?: Awaited<ReturnType<typeof readWorkWarnings>>;
     configWarningsCollected: boolean;
@@ -647,10 +646,7 @@ async function assemble(
       retry: failure?.retry ?? "never",
     });
   }
-  function callScope(
-    derived: readonly DetectionObservation[] = [],
-    operatorExport = false,
-  ): CallScope {
+  function callScope(derived: readonly DetectionObservation[] = []): CallScope {
     const warnings: Array<ResultEnvelope["warnings"][number]> = [];
     const ignoredConfig = new Map<
       string,
@@ -795,7 +791,6 @@ async function assemble(
     return {
       inProject:
         options.project ?? existsSync(join(root, ".forge", "config.yaml")),
-      operatorExport,
       warnings,
       configWarningsCollected: false,
       warnUnknownConfig: environment.warnUnknownConfig,
@@ -1399,25 +1394,6 @@ async function assemble(
         ...document,
         blocks: { ...document.blocks, report: { source: REPORT_SOURCE } },
       };
-    if (
-      call.operatorExport &&
-      call.inProject &&
-      show.valid &&
-      ![...nounOwners.keys()].some(
-        (noun) => noun === "store" || noun.startsWith("store-"),
-      )
-    ) {
-      let name = "store";
-      for (let n = 1; Object.hasOwn(document.blocks, name); n++)
-        name = `store-${n}`;
-      document = {
-        ...document,
-        blocks: {
-          ...document.blocks,
-          [name]: { source: { builtin: "forge/store" } },
-        },
-      };
-    }
     for (const [noun, reserved] of reportReservations) {
       const names = [...reserved].filter(
         (name) => document.blocks[name]?.enabled !== false,
@@ -1783,7 +1759,7 @@ async function assemble(
     ...(mcp
       ? {
           isForegroundOnly(op: string) {
-            const call = callScope([], true);
+            const call = callScope();
             return snapshot(
               call,
               false,
@@ -1796,7 +1772,7 @@ async function assemble(
         }
       : {}),
     list(requestedOp) {
-      const call = callScope([], true);
+      const call = callScope();
       if (mcp) {
         const current = snapshot(call, false, false, mcpConfig(call));
         return [
@@ -1814,7 +1790,7 @@ async function assemble(
         )
       ) {
         try {
-          const project = snapshot(callScope([], true));
+          const project = snapshot(callScope());
           candidates.unshift(
             ...project.candidates.filter(
               (entry) => !DEVICE_MEMORY_OPS.has(entry.op),
@@ -1840,7 +1816,7 @@ async function assemble(
       const derived: DetectionObservation[] = [];
       const deviceMemory =
         !mcp && deviceMemoryRequest(request.op, request.input);
-      const call = callScope(derived, request.op === "store.export");
+      const call = callScope(derived);
       try {
         checkCancellation(signal);
         const preview =
@@ -2058,6 +2034,18 @@ async function assemble(
         const approve = approveWithSignal.bind(undefined, signal);
         const checked = validateInvocationRequest(request);
         if (!checked.ok) refuse("INPUT_INVALID", "Invalid invocation");
+        const ownContext = (context: BoundContext) => {
+          if (
+            (context.variant === "project" || context.variant === "leased") &&
+            context.project.id !== root
+          )
+            refuse(
+              "INPUT_CONFLICT",
+              "State context belongs to another project",
+            );
+          if (context.variant === "device" && context.device.id !== deviceRoot)
+            refuse("INPUT_CONFLICT", "State context belongs to another device");
+        };
         const entry = [
           ...(configOperationNames.has(request.op) ? configCandidates() : []),
           grantCandidate,
@@ -2150,6 +2138,32 @@ async function assemble(
               }
             };
             return await recovery.create(initialize, signal);
+          }
+          if (request.op === "store.export") {
+            if (bound.context.variant !== "project")
+              refuse("CONTEXT_MISSING", "Store export requires a project");
+            ownContext(bound.context);
+            const lease = await projectState.acquire(false, signal);
+            try {
+              const { createStoreExport } = await import("./store-export.ts");
+              return success(
+                request.op,
+                createStoreExport(
+                  {
+                    op: request.op,
+                    effects: entry.declaration.effects,
+                    signal: signal ?? new AbortController().signal,
+                    deadline:
+                      Date.now() + (entry.declaration.timeoutMs ?? 120_000),
+                    processContainment:
+                      entry.declaration.processContainment ?? "supervised",
+                  },
+                  lease.value,
+                ).export(input),
+              );
+            } finally {
+              await lease.close();
+            }
           }
           if (request.op === "project.init") {
             if (bound.context.variant !== "project")
@@ -2740,18 +2754,6 @@ async function assemble(
             current.catalog.resolve(request.op).operation.declaration,
             request.op,
           );
-        const ownContext = (context: BoundContext) => {
-          if (
-            (context.variant === "project" || context.variant === "leased") &&
-            context.project.id !== root
-          )
-            refuse(
-              "INPUT_CONFLICT",
-              "State context belongs to another project",
-            );
-          if (context.variant === "device" && context.device.id !== deviceRoot)
-            refuse("INPUT_CONFLICT", "State context belongs to another device");
-        };
         const workOperation =
           target?.builtin === true && target.blockId === "forge/work"
             ? target.declaredOp
@@ -3008,23 +3010,6 @@ async function assemble(
                 );
                 if (provided) {
                   clients[binding.slot] = provided[1](scope);
-                  continue;
-                }
-                if (
-                  interfaceSatisfies(
-                    "forge.store-export@1.0.0",
-                    binding.interface,
-                  )
-                ) {
-                  requireProjectContext(
-                    context,
-                    "Store export requires project context",
-                  );
-                  const lease = await projectState.acquire(false, scope.signal);
-                  leases.push(lease);
-                  clients[binding.slot] = (
-                    await import("./store-export.ts")
-                  ).createStoreExport(scope, lease.value);
                   continue;
                 }
                 if (
@@ -3735,7 +3720,7 @@ async function assemble(
     mcpCatalog,
     mcpSkills: {
       async catalog() {
-        const call = callScope([], true);
+        const call = callScope();
         const { candidates, document, show } = snapshot(
           call,
           false,

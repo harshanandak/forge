@@ -9,7 +9,6 @@ const blocks = new Map<string, readonly string[]>([
   ["memory", ["test/blocks/memory"]],
   ["project", ["test/blocks/project", "test/project"]],
   ["report", ["test/blocks/report", "field-reports/test"]],
-  ["store", ["test/blocks/store"]],
   ["work", ["test/blocks/l7-work", "test/blocks/work"]],
 ]);
 

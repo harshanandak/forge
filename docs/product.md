@@ -226,8 +226,8 @@ Export an established local store for a verified backup.
 - ID `forge.store-export`
 - Support limitation: Outside the supported release.
 - Main witness `89a202f3735e05568e8cd78d9cdb1e91b406234b` · source `src/assembly/store-export.ts` · tests `test/assembly/store-export.test.ts`
-- Docs `src/blocks/store/README.md`
-- `forge/store` / `store.export` · CLI `forge store export` · MCP human-only
+- Docs `docs/reference/store-export.md`
+- `forge/core` / `store.export` · CLI `forge store export` · MCP human-only
 
 ### Work, claims and lanes
 

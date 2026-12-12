@@ -753,10 +753,10 @@
       "title": "Local store export",
       "summary": "Export an established local store for a verified backup.",
       "status": "beta",
-      "docs": ["src/blocks/store/README.md"],
+      "docs": ["docs/reference/store-export.md"],
       "operations": [
         {
-          "blockId": "forge/store",
+          "blockId": "forge/core",
           "declaredOp": "store.export",
           "cli": "forge store export",
           "mcp": { "exposure": "human-only" }

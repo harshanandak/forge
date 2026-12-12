@@ -84,7 +84,7 @@ const registry = parseProductRegistry(
   ) as unknown,
 );
 const operations = registry.features.flatMap(({ operations }) => operations);
-const baseOwners = ["forge/core", "forge/report", "forge/store"];
+const baseOwners = ["forge/core", "forge/report"];
 const deliveryOwners = [
   ...baseOwners,
   "forge/accounts",
