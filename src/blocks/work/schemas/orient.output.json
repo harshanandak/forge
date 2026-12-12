@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "required": ["id", "pack"],
+  "properties": {
+    "id": {
+      "$ref": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/tracker.json#/$defs/ItemId"
+    },
+    "pack": { "type": "string", "minLength": 1 }
+  },
+  "additionalProperties": false
+}

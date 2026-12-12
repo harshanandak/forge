@@ -241,6 +241,7 @@ import {
 
 // Only skills.sync writes skill files, so no other command loads the writer.
 const loadLaneCoordinator = lazy(() => import("./cloud-lane-coordinator.ts"));
+const loadIssueOrient = lazy(() => import("./issue-orient.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const advisoryMs = 5000;
@@ -2837,6 +2838,59 @@ async function assemble(
         )
           refuse("UNKNOWN_COMMAND", "Pinned tracker operation is unavailable");
         const routed = route === "cloud" || route === "coordinator";
+        if (target?.builtin === true && workOperation === "issue.orient") {
+          if (!target.declaration.callers.includes(request.caller))
+            refuse(
+              "ADMISSION_REQUIRED",
+              `${request.op} is not callable by ${request.caller}`,
+            );
+          const bound = bindContext(target.declaration, request.context);
+          if (!bound.ok) throw new ForgeFailure(bound.error);
+          ownContext(bound.context);
+          const { block, operation } = current.catalog.resolve(request.op);
+          if (!block.validate(operation.declaration.input, request.input))
+            refuse("INPUT_INVALID", `Invalid ${request.op} input`);
+          const id = record(request.input)?.id;
+          if (typeof id !== "string" || id === "")
+            refuse("INPUT_INVALID", `Invalid ${request.op} input`);
+          checkCancellation(signal);
+          const nested = async (declaredOp: string) => {
+            const entry = current.candidates.find(
+              (candidate) =>
+                candidate.builtin === true &&
+                candidate.blockId === "forge/work" &&
+                candidate.declaredOp === declaredOp,
+            );
+            if (!entry)
+              refuse("UNKNOWN_COMMAND", "Issue read is not assembled.");
+            const answer = await (mcp ? mcpCatalog : catalog).invoke(
+              { ...request, op: entry.op, input: { id } },
+              signal,
+            );
+            if (!answer.ok) throw new ForgeFailure(answer.error);
+            return answer.result;
+          };
+          const {
+            formatIssueOrientPack,
+            orientItemFromShow,
+            orientLinksFromRecords,
+            projectOrientPacket,
+          } = await loadIssueOrient();
+          const item = orientItemFromShow(await nested("issue.show"));
+          if (item === undefined)
+            refuse("INTERNAL", "issue.show returned an unreadable issue");
+          const links = orientLinksFromRecords(await nested("issue.links"));
+          checkCancellation(signal);
+          const pack = formatIssueOrientPack(
+            item,
+            links,
+            projectOrientPacket(root, item.id),
+          );
+          const result = { id: item.id, pack };
+          if (!block.validate(operation.declaration.output, result))
+            refuse("OUTPUT_INVALID", "Invalid issue.orient result.");
+          return success(request.op, result);
+        }
         const validationTarget = current.candidates.find(
           ({ op }) => op === request.op,
         );

@@ -391,6 +391,10 @@ type WorkOperations = TrackerOperations<"issue"> & {
     ItemRef,
     { events: readonly StateEvent[] },
   ];
+  readonly "issue.orient": readonly [
+    ItemRef,
+    { readonly id: string; readonly pack: string },
+  ];
   readonly "issue.dep": readonly [DepInput, TrackerItem];
   readonly "issue.link": readonly [LinkInput, StateRecord];
   readonly "issue.links": readonly [
@@ -6341,6 +6345,12 @@ const operations: Operations<WorkOperations> = {
       };
     return issueView(state, ids, id, input.id);
   },
+  "issue.orient": () =>
+    fail(
+      "UNAVAILABLE",
+      "issue.orient is served by the assembled Forge host, which pairs the issue with local Context Docs",
+      { repair: "Run forge issue orient through the forge CLI or MCP." },
+    ),
   "issue.list": listOperation(),
   "issue.tree": ({ input, services, config }) => {
     const { state, ids } = bind(services, config);

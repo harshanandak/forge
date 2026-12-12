@@ -76,6 +76,17 @@
       "stability": "experimental",
       "args": ["id"]
     },
+    "issue.orient": {
+      "input": "schemas/ItemRef.json",
+      "output": "schemas/orient.output.json",
+      "context": "project",
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental",
+      "args": ["id"]
+    },
     "issue.list": {
       "input": "schemas/ListItemsInput.json",
       "output": "schemas/ListItemsOutput.json",

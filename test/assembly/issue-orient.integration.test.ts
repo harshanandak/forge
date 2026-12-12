@@ -1,0 +1,198 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createAssembly,
+  localCall,
+  localContext,
+  type Assembly,
+} from "../../src/assembly/index.ts";
+import { localIdentityResolver } from "../../src/assembly/identity.ts";
+import { createProjectContextResources } from "../../src/assembly/context-resources.ts";
+import { runCli } from "../../src/surface/cli.ts";
+import { createMcpHandlers } from "../../src/surface/mcp.ts";
+
+let assembly: Assembly;
+let root: string;
+
+type Envelope = {
+  ok: boolean;
+  result?: {
+    id?: string;
+    pack?: string;
+    lease?: { expiresAt?: string };
+    status?: string;
+  };
+  error?: { code?: string };
+};
+
+function docText(id: string, kind: string, links: string, extra = ""): string {
+  return `---\nid: ${id}\nkind: ${kind}\ntitle: ${id} title\nstatus: active\n${extra}links: [${links}]\nupdated: 2026-12-11\n---\nBody of ${id}.\n`;
+}
+
+async function forge(
+  argv: readonly string[],
+  session = "orient-one",
+): Promise<Envelope> {
+  const previous = process.env.FORGE_SESSION;
+  process.env.FORGE_SESSION = session;
+  const options = localCall(assembly);
+  if (previous === undefined) delete process.env.FORGE_SESSION;
+  else process.env.FORGE_SESSION = previous;
+  const response = await runCli(assembly.catalog, argv, options);
+  return JSON.parse(response.stdout) as Envelope;
+}
+
+async function created(input: object): Promise<string> {
+  const issue = await forge([
+    "issue",
+    "create",
+    "--input",
+    JSON.stringify(input),
+  ]);
+  expect(issue.ok).toBe(true);
+  return issue.result?.id as string;
+}
+
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "forge-issue-orient-"));
+  mkdirSync(join(root, ".forge"), { recursive: true });
+  writeFileSync(
+    join(root, ".forge", "config.yaml"),
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: { work: { source: { builtin: "forge/work" } } },
+      mcp: { expose: ["issue.orient"] },
+    }),
+  );
+  assembly = await createAssembly({
+    root,
+    deviceRoot: join(root, "device"),
+    providers: { env: {} },
+  });
+}, 60_000);
+
+afterAll(async () => {
+  await assembly.close();
+  rmSync(root, { recursive: true, force: true });
+}, 30_000);
+
+test("issue orient returns title, status, kind, labels, dependsOn, links, claim and linked docs", async () => {
+  const depId = await created({ title: "Dependency" });
+  const id = await created({
+    title: "Orient me",
+    kind: "task",
+    labels: ["p1", "area:work"],
+    dependsOn: [depId],
+  });
+  expect((await forge(["issue", "claim", id])).ok).toBe(true);
+  const linked = await forge([
+    "issue",
+    "link",
+    "--input",
+    JSON.stringify({
+      id,
+      relation: "relates",
+      url: "https://example.test/1",
+    }),
+  ]);
+  expect(linked.ok).toBe(true);
+  const shown = await forge(["issue", "show", id]);
+  const expiresAt = shown.result?.lease?.expiresAt;
+  expect(expiresAt).toBeDefined();
+  mkdirSync(join(root, "docs", "context"), { recursive: true });
+  writeFileSync(
+    join(root, "docs", "context", "guide.md"),
+    docText("guide-a", "doc", id),
+  );
+  writeFileSync(
+    join(root, "docs", "context", "closed.md"),
+    docText("closed-a", "decision", id, "classification: secret-denied\n"),
+  );
+  const orient = await forge(["issue", "orient", id]);
+  expect(orient.ok).toBe(true);
+  expect(orient.result?.id).toBe(id);
+  const pack = orient.result?.pack as string;
+  expect(pack).toContain(`# ${id}: Orient me`);
+  expect(pack).toContain("- Status: open");
+  expect(pack).toContain("- Kind: task");
+  expect(pack).toContain("- Labels: p1, area:work");
+  expect(pack).toContain(`- Depends on: ${depId}`);
+  expect(pack).toContain("- Links:\n  - relates: https://example.test/1");
+  expect(pack).toContain(`expires ${expiresAt}`);
+  const resource = await createProjectContextResources(root).read(
+    `forge-context://orient/${id}`,
+  );
+  expect(resource).toBeDefined();
+  expect(pack).toContain(resource as string);
+  expect(pack).not.toContain("closed-a");
+  expect(pack).not.toContain("secret-denied");
+}, 60_000);
+
+test("issue orient omits the docs section and the claim line when none apply", async () => {
+  const id = await created({ title: "Bare orient" });
+  const orient = await forge(["issue", "orient", id]);
+  expect(orient.ok).toBe(true);
+  const pack = orient.result?.pack as string;
+  expect(pack).toContain(`# ${id}: Bare orient`);
+  expect(pack).toContain("- Status: open");
+  expect(pack).not.toContain("Claim:");
+  expect(pack).not.toContain("Orient packet for");
+  expect(pack).not.toContain("No linked context docs");
+}, 60_000);
+
+test("issue orient refuses an unknown issue with NOT_FOUND", async () => {
+  const id = await created({ title: "Prefix source" });
+  const prefix = id.slice(0, id.lastIndexOf("-") + 1);
+  const refused = await forge(["issue", "orient", `${prefix}9999`]);
+  expect(refused.ok).toBe(false);
+  expect(refused.error?.code).toBe("NOT_FOUND");
+}, 60_000);
+
+test("issue orient refuses a malformed id with INPUT_INVALID", async () => {
+  const refused = await forge([
+    "issue",
+    "orient",
+    "--input",
+    JSON.stringify({ id: 123 }),
+  ]);
+  expect(refused.ok).toBe(false);
+  expect(refused.error?.code).toBe("INPUT_INVALID");
+}, 60_000);
+
+test("issue orient is exposed as an MCP tool like other issue ops", async () => {
+  const id = await created({ title: "MCP orient" });
+  const handlers = (expose: readonly string[]) =>
+    createMcpHandlers(
+      assembly.catalog,
+      { expose: [...expose] },
+      {
+        context: localContext(
+          assembly,
+          { kind: "agent", id: "mcp" },
+          "orient-mcp",
+        ),
+        resolveContext: localIdentityResolver(
+          assembly.deviceRoot,
+          { FORGE_SESSION: "orient-mcp" },
+          false,
+        ),
+      },
+    );
+  const exposed = handlers(["issue.orient"]);
+  expect(exposed.listTools().map((tool) => tool.name)).toContain(
+    "issue_orient",
+  );
+  const called = await exposed.callTool("issue_orient", { id });
+  expect(called).toMatchObject({
+    ok: true,
+    result: { id },
+  });
+  const calledPack = (called?.result as { pack?: string } | undefined)?.pack;
+  expect(calledPack).toContain(`# ${id}: MCP orient`);
+  const hidden = handlers([]);
+  expect(hidden.listTools().map((tool) => tool.name)).not.toContain(
+    "issue_orient",
+  );
+}, 60_000);

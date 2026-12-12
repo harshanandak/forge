@@ -223,6 +223,17 @@
         }
       ]
     },
+    "issue.orient": {
+      "title": "Orient",
+      "summary": "One local Markdown pack: title, status, kind, labels, dependsOn, typed links, live claim, linked Context Docs. Read-only; no network; secret-denied docs excluded.",
+      "examples": [
+        {
+          "input": {
+            "id": "demo-1"
+          }
+        }
+      ]
+    },
     "issue.list": {
       "title": "List",
       "summary": "AND filters; ready=open+deps closed+unheld; blocked=open+missing/open dep; stale=open+expired unreleased lease. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches.",
