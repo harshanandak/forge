@@ -1,3 +1,4 @@
+import { senderRuntimeSupported } from "../adapters/process/index.ts";
 import { createReportSenderLauncher } from "./report-sender-launch.ts";
 import { sharingSendable } from "./report-sharing-migration.ts";
 import { sharingSnapshot } from "./report-sharing-observations.ts";
@@ -49,14 +50,6 @@ interface SendableDeps {
   readonly supported?: boolean | (() => boolean);
 }
 
-function supportedRuntime(): boolean {
-  if (process.versions.bun !== undefined) return false;
-  const match = /^(\d+)\.(\d+)\.\d+$/u.exec(process.versions.node);
-  const major = Number(match?.[1]);
-  const minor = Number(match?.[2]);
-  return major >= 26 || (major === 24 && minor >= 15);
-}
-
 function runtimeSupported(
   supported: boolean | (() => boolean) | undefined,
 ): boolean {
@@ -68,7 +61,7 @@ function runtimeSupported(
       return false;
     }
   }
-  return supportedRuntime();
+  return senderRuntimeSupported();
 }
 
 function suppressed(env: ReportSendEnv, platform: string): boolean {

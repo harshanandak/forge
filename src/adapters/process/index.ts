@@ -23,6 +23,7 @@ export { envValue } from "./env.ts";
 export { createProcessHandoff } from "./handoff.ts";
 export {
   prepareReportSenderCommand,
+  senderRuntimeSupported,
   type ReportSenderCommand,
 } from "./report-sender-launch.ts";
 export type { FileProbe } from "./resolve.ts";

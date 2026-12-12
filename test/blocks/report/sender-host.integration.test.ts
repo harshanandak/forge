@@ -7,10 +7,7 @@ import { runReportSender } from "../../../src/assembly/report-sender.ts";
 import { createReportSharingSendable } from "../../../src/assembly/report-send-request.ts";
 import { SHARING_NAMESPACE } from "../../../src/assembly/report-sharing.ts";
 import { dispatch } from "../../../src/surface/dispatch.ts";
-import {
-  approvalReply,
-  withOwnerApproval,
-} from "../../fixtures/owner-approval.mjs";
+import { approvalReply } from "../../fixtures/owner-approval.mjs";
 import { reportFixture, withDeviceReportState } from "./fixtures.ts";
 import { fingerprint, ok, summary } from "./probes.ts";
 import {
@@ -72,9 +69,13 @@ async function toggleOff(device: string) {
 }
 function ackPost(calls: PostInput[]): HttpPost {
   return {
-    post: async (input) => {
+    post: (input) => {
       calls.push(input);
-      return { kind: "acknowledged", day: input.day, digest: input.digest };
+      return Promise.resolve({
+        kind: "acknowledged",
+        day: input.day,
+        digest: input.digest,
+      });
     },
   };
 }
@@ -113,7 +114,7 @@ test("hooks-no-launch-report-share-configure", async () => {
     code: (_ask: string, code: string) => Promise.resolve(code),
   };
   using f = reportFixture(undefined, terminal);
-  seed(f, "off");
+  await seed(f, "off");
   const previous = [...AGENT_MARKERS, "FORGE_HARNESS"].map(
     (k) => [k, process.env[k]] as const,
   );
@@ -166,7 +167,7 @@ test("hooks-dry-run-no-launch", async () => {
   await withClock(async () => {
     const { fake, options } = makeFake();
     await f.withAssembly(
-      async ({ assembly, options, call }) => {
+      async ({ assembly, options }) => {
         const dry = await dispatch(
           assembly.catalog,
           "report.create",
@@ -306,7 +307,7 @@ test("hooks-spawn-failure-is-silent", async () => {
       if (mode === "reject")
         fake.handler = () => Promise.reject(new Error("async spawn failure"));
       await f.withAssembly(
-        async ({ cli, call }) => {
+        async ({ cli }) => {
           const reply = await cli(["report", "create", summary]);
           result = {
             stdout: reply.stdout,
@@ -374,9 +375,9 @@ test("optional_sender_preserves_invocation", async () => {
       if (mode === "throw") throw new Error("sync spawn failure");
       if (mode === "network")
         return simulateChild(d, {
-          post: async (input) => {
+          post: (input) => {
             posts.push(input);
-            throw new Error("network timeout");
+            return Promise.reject(new Error("network timeout"));
           },
         });
       return true;
@@ -395,7 +396,7 @@ test("optional_sender_preserves_invocation", async () => {
           mode = next;
           fake.time += 30_001;
           await create();
-          expect(seen.at(-1)).toBe(seen[0]!);
+          expect(seen.at(-1)).toBe(seen[0]);
         }
       },
       undefined,
