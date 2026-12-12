@@ -289,10 +289,12 @@ export function createOAuthAdapter(options: OAuthOptions): OAuthAdapter {
           throw refusal("access_denied");
         if (result.identity.agent !== undefined) {
           await options.agentRefused?.(result.identity.agent);
-          const refused = failure("agent_session", 403);
-          for (const cookie of original.headers.getSetCookie())
-            refused.headers.append("Set-Cookie", cookie);
-          return refused;
+          original.headers.set("Cache-Control", "no-store");
+          original.headers.set("Content-Type", "application/json");
+          return new Response(JSON.stringify({ error: "agent_session" }), {
+            status: 403,
+            headers: original.headers,
+          });
         }
         const { issuer, subject } = result.identity;
         const { redirectTo } = await oauth.completeAuthorization({
