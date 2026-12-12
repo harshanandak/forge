@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { guardFixture, newKey, noWrites, probe } from "./v3-project.fixture.ts";
 
@@ -326,6 +327,82 @@ test(
     const stale = await same(v2, v3, read("issue.stale"));
     for (const item of resultOf(stale).items)
       expect(Object.hasOwn(item, "lease")).toBe(false);
+  },
+  timeout,
+);
+
+test(
+  "issue.list ready, blocked and stale predicates match local issue.list on the same seeded graph",
+  async () => {
+    const b = await open("v3");
+    using _db = b.f.db;
+    await seed(b, graph);
+    const globals = globalThis as Record<string, unknown>;
+    const hadFail = "fail" in globals;
+    const previousFail = globals.fail;
+    globals.fail = (code: string) => {
+      throw new Error(code);
+    };
+    try {
+      const operations = require(
+        resolve(import.meta.dirname, "../../src/blocks/work/entry.cts"),
+      ) as Record<
+        string,
+        (call: { input: Record<string, unknown>; services: unknown }) => {
+          items: { id: string }[];
+        }
+      >;
+      let localNow = time;
+      const leases: Record<string, { expiresAt: string; releasedAt?: string }> =
+        {};
+      const records = graph.map((row) => {
+        const value = seedValue(row);
+        return {
+          key: `issue:${value.id}`,
+          revision: 1,
+          updatedAt: value.createdAt,
+          value,
+        };
+      });
+      const services = {
+        state: {
+          count: (prefix: string) =>
+            records.filter((row) => row.key.startsWith(prefix)).length,
+          maxNumber: (prefix: string) =>
+            records
+              .filter((row) => row.key.startsWith(prefix))
+              .reduce(
+                (max, row) =>
+                  Math.max(max, Number(/\d+$/.exec(row.key)?.[0] ?? 0)),
+                0,
+              ),
+          list: (prefix = "") =>
+            records.filter((row) => row.key.startsWith(prefix)),
+          get: (key: string) => records.find((record) => record.key === key),
+          lease: (key: string) => leases[key.slice("issue:".length)],
+          acquire: () => undefined,
+          now: () => localNow,
+        },
+      };
+      const localIds = (input: Record<string, unknown>) =>
+        operations["issue.list"]!({ input, services })
+          .items.map((item) => item.id.slice(item.id.lastIndexOf("-") + 1))
+          .join(",");
+      const v3Ids = async (input: Record<string, unknown>) =>
+        idsOf(resultOf(await b.run(read("issue.list", input))));
+      for (const input of [{ ready: true }, { blocked: true }, { stale: true }])
+        expect(await v3Ids(input)).toBe(localIds(input));
+      for (const n of [1, 5]) expect((await b.run(claim(n))).status).toBe(200);
+      for (const n of [1, 5])
+        leases[`work-${n}`] = { expiresAt: iso(time + 60_000) };
+      setSystemTime(time + 60_000);
+      localNow = time + 60_000;
+      for (const input of [{ ready: true }, { blocked: true }, { stale: true }])
+        expect(await v3Ids(input)).toBe(localIds(input));
+    } finally {
+      if (hadFail) globals.fail = previousFail;
+      else delete globals.fail;
+    }
   },
   timeout,
 );
