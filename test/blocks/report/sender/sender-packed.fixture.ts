@@ -109,7 +109,11 @@ https.request = (url, options, cb) => {
     if (logFile) appendFileSync(logFile, JSON.stringify({ url: String(url), method: options.method, day: parsed.day, digest }) + "\\n");
     const signal = options.signal;
     signal?.addEventListener("abort", () => req.emit("error", new Error("aborted")), { once: true });
-    if (mode === "stall") return;
+    if (mode === "stall") {
+      const hold = setInterval(() => undefined, 1_000);
+      signal?.addEventListener("abort", () => clearInterval(hold), { once: true });
+      return;
+    }
     while (!existsSync(releaseFile)) { if (signal?.aborted) return; await new Promise((r) => setTimeout(r, 10)); }
     if (signal?.aborted) return;
     const res = new Readable({ read() {} });
@@ -260,5 +264,6 @@ export function pidAlive(pid: number) {
 export function jsonLines(path: string): Record<string, unknown>[] {
   if (!fs.existsSync(path)) return [];
   const text = fs.readFileSync(path, "utf8").trim();
-  return text ? text.split("\n").map((line) => JSON.parse(line)) : [];
+  const lines = text ? text.split("\n") : [];
+  return lines.map((line) => JSON.parse(line) as Record<string, unknown>);
 }

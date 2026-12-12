@@ -36,13 +36,17 @@ function retryJitter(digest: string): number {
 }
 
 function releaseSession(owner: StateOwner, session: SendSession): boolean {
-  const policy = owner.get(SHARING_NAMESPACE, "policy");
-  const sender = owner.get(SHARING_NAMESPACE, "sender");
-  if (!policy || !sender) return releaseSendSession(owner, session);
-  return releaseSendSession(owner, session, {
-    policyRevision: policy.revision,
-    senderRevision: sender.revision,
-  });
+  try {
+    const policy = owner.get(SHARING_NAMESPACE, "policy");
+    const sender = owner.get(SHARING_NAMESPACE, "sender");
+    if (!policy || !sender) return releaseSendSession(owner, session);
+    return releaseSendSession(owner, session, {
+      policyRevision: policy.revision,
+      senderRevision: sender.revision,
+    });
+  } catch {
+    return false;
+  }
 }
 
 async function openSenderWriter(
@@ -151,20 +155,8 @@ export async function runReportSender(
     return false;
   } finally {
     clearTimeout(timer);
-    if (session && owner) {
-      try {
-        releaseSession(owner, session);
-      } catch {
-        session = undefined;
-      }
-    }
-    if (state) {
-      try {
-        await state.close();
-      } catch {
-        state = undefined;
-      }
-    }
+    if (session && owner) releaseSession(owner, session);
+    if (state) await state.close().catch(() => undefined);
     device?.close();
   }
 }
