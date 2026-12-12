@@ -22,6 +22,8 @@ type Run = Record<"id" | "run_attempt", number> &
     repository?: { full_name: string };
     head_repository?: { full_name: string };
     conclusion: string | null;
+    created_at?: string;
+    run_number?: number;
     updated_at: string;
   };
 interface Event {
@@ -50,6 +52,42 @@ function admitted(run: Run) {
 
 const red = ({ conclusion }: Job | Run) =>
   conclusion === "failure" || conclusion === "cancelled";
+
+const strippedPath = (run: Run) =>
+  run.path?.replace(/@(?:main|refs\/heads\/main)$/, "");
+
+function newer(a: Run, b: Run) {
+  const aNumber = a.run_number;
+  const bNumber = b.run_number;
+  if (
+    typeof aNumber === "number" &&
+    typeof bNumber === "number" &&
+    Number.isSafeInteger(aNumber) &&
+    Number.isSafeInteger(bNumber) &&
+    aNumber !== bNumber
+  )
+    return aNumber > bNumber;
+  const aCreated = Date.parse(a.created_at ?? "");
+  const bCreated = Date.parse(b.created_at ?? "");
+  if (
+    Number.isFinite(aCreated) &&
+    Number.isFinite(bCreated) &&
+    aCreated !== bCreated
+  )
+    return aCreated > bCreated;
+  return a.id > b.id;
+}
+
+function supersededCancel(run: Run, candidates: readonly Run[]) {
+  if (run.conclusion !== "cancelled") return false;
+  return candidates.some(
+    (other) =>
+      other.id !== run.id &&
+      admitted(other) &&
+      strippedPath(other) === strippedPath(run) &&
+      newer(other, run),
+  );
+}
 
 export function preflight(env: NodeJS.ProcessEnv, value: unknown) {
   const outside = new ReportError("Event is outside the admitted scope");
@@ -201,7 +239,23 @@ export async function report(
   }
 
   const cutoff = now - day;
-  async function reconcile(latest: Run) {
+  async function newerRuns(run: Run) {
+    const entry = Object.entries(workflows).find(
+      ([file]) => strippedPath(run) === `.github/workflows/${file}`,
+    );
+    if (!entry) throw new ReportError("Unexpected GitHub run identity");
+    const [file, workflowEvent] = entry;
+    const createdAt = Date.parse(run.created_at ?? "");
+    const since = Number.isFinite(createdAt) ? createdAt : completion(run);
+    const created = `>=${new Date(since).toISOString()}`;
+    const filters = new URLSearchParams({
+      branch: "main",
+      event: workflowEvent,
+      created,
+    });
+    return pages<Run>(`workflows/${file}/runs`, "workflow_runs", `&${filters}`);
+  }
+  async function reconcile(latest: Run, candidates?: readonly Run[]) {
     if (!positive(latest.run_attempt)) throw new ReportError("Invalid attempt");
     for (let n = latest.run_attempt; n > 0; n--) {
       const path = `runs/${latest.id}/attempts/${n}`;
@@ -214,8 +268,13 @@ export async function report(
       )
         throw new ReportError("Unexpected GitHub run identity");
       if (!triggered && completion(run) < cutoff) return;
-      if (run.status === "completed" && red(run)) await file(run, path);
-      else if (triggered) throw new ReportError("Expected a completed red run");
+      if (run.status === "completed" && red(run)) {
+        if (run.conclusion === "cancelled") {
+          candidates ??= await newerRuns(run);
+          if (!supersededCancel(run, candidates)) await file(run, path);
+        } else await file(run, path);
+      } else if (triggered)
+        throw new ReportError("Expected a completed red run");
       if (triggered) return;
     }
   }
@@ -226,9 +285,12 @@ export async function report(
     const filters = new URLSearchParams({ branch: "main", event, created });
     const path = `workflows/${file}/runs`;
     const runs = await pages<Run>(path, "workflow_runs", `&${filters}`);
-    for (const run of runs.filter(admitted))
+    const admittedRuns = runs.filter(admitted);
+    for (const run of admittedRuns)
       if (completion(run) >= cutoff)
-        await reconcile(run).catch((error) => failures.push(diagnostic(error)));
+        await reconcile(run, admittedRuns).catch((error) =>
+          failures.push(diagnostic(error)),
+        );
   }
   if (failures.length) throw new ReportError(failures.join("\n"));
 }
