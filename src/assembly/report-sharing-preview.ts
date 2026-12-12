@@ -126,17 +126,15 @@ export async function readSharing(
   const prior = currentSender(senderRecord?.value, revision, oldest.day);
   if (prior === null) return EMPTY_PREVIEW;
   const slot = owner?.getPrivate(SHARING_NAMESPACE, "frozen");
+  const revisionOf = (key: string) =>
+    owner?.get(SHARING_NAMESPACE, key)?.revision;
+  const unchanged = () =>
+    revisionOf("policy") === revision &&
+    revisionOf("sender") === senderRecord?.revision;
   if (slot) {
     const frozen = await reusableFrozen(slot, revision, oldest.day, prior, now);
     if (frozen !== undefined) {
-      const revisionOf = (key: string) =>
-        owner?.get(SHARING_NAMESPACE, key)?.revision;
-      if (
-        !frozen ||
-        revisionOf("policy") !== revision ||
-        revisionOf("sender") !== senderRecord?.revision
-      )
-        return EMPTY_PREVIEW;
+      if (!frozen || !unchanged()) return EMPTY_PREVIEW;
       return { body: frozen.body, byteCount: Buffer.byteLength(frozen.body) };
     }
   }
@@ -155,7 +153,7 @@ export async function readSharing(
       now,
     );
     if (rejectedRows.length > 0) refuse("UNAVAILABLE", PREVIEW_UNAVAILABLE);
-    return owner?.get(SHARING_NAMESPACE, "policy")?.revision === revision
+    return unchanged()
       ? { body, byteCount: Buffer.byteLength(body) }
       : EMPTY_PREVIEW;
   } catch {

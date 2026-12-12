@@ -444,6 +444,8 @@ test("frozen_preview_and_revoke_are_atomic", async () => {
       expect(await previewBody(owner)).not.toBeNull();
       const rebuilt = await send(owner, start + day);
       expect(rebuilt).toBeDefined();
+      expect(rebuilt!.frozen.body).not.toBe(session!.frozen.body);
+      expect(rebuilt!.frozen.digest).not.toBe(session!.frozen.digest);
       rebuilt!.release();
       expect(frozenOf(owner)?.epoch).toBe(owner.get(NS, "policy")!.revision);
     });
