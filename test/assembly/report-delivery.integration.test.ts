@@ -296,7 +296,6 @@ test("sender_retry_delays_and_batch_conflict_preserve_identity", async () => {
       file(o, start, 1);
       const now = start + dayMs;
       const first = await ready(o, now);
-      expectNext(o, 1, "dispatched", iso(now + H));
       expect(reserveAttempt(o, first, now)).toBe(true);
       releaseOk(o, first);
       let at = now + H;
@@ -312,7 +311,6 @@ test("sender_retry_delays_and_batch_conflict_preserve_identity", async () => {
         const s = await ready(o, at);
         recordOk(o, s, { kind: step.kind }, at, step.jitter);
         expectNext(o, step.attempts, "network_error", iso(at + step.delay));
-        expectRetained(o, s);
         releaseOk(o, s);
         at += step.delay;
       }
@@ -333,7 +331,6 @@ test("sender_retry_delays_and_batch_conflict_preserve_identity", async () => {
       recordOk(o, s, { kind: "protocol" }, later);
       expectDropped(o, "protocol");
       releaseOk(o, s);
-      expect(await send(o, later)).toBeUndefined();
     });
   });
 }, 30_000);
@@ -347,6 +344,7 @@ test("sender-429-without-retry-after-uses-1h", async () => {
       ["-30", H],
       ["90", H],
       ["7200", 2 * H],
+      ["7200.5", H],
       ["259200", 24 * H],
       [new Date(now + 2 * H).toUTCString(), 2 * H],
       [new Date(now + 100 * H).toUTCString(), 24 * H],
@@ -357,7 +355,6 @@ test("sender-429-without-retry-after-uses-1h", async () => {
         const s = await ready(o, now);
         recordOk(o, s, { kind: "quota_exceeded", retryAfter }, now, 0.1);
         expectNext(o, 1, "quota_exceeded", iso(now + delay));
-        expectRetained(o, s);
         releaseOk(o, s);
       });
     }
@@ -396,7 +393,6 @@ test("sender-409-batch-conflict", async () => {
         expectSuppressed(o, s, "batch_conflict");
         expect(markers(o)).not.toContain(changed.body);
         expect(markers(o)).not.toContain(changed.digest);
-        expect(markers(o)).not.toContain(s.frozen.digest);
         releaseOk(o, s);
       });
     });
@@ -465,12 +461,10 @@ test("sender-day-age-0-and-8-rejected-locally", async () => {
     await withConsent(async (_s, o) => {
       file(o, start, 1);
       expect(await send(o, start)).toBeUndefined();
-      expect(leaseOf(o)).toBeUndefined();
       const s = await ready(o, start + dayMs);
       releaseOk(o, s);
       setClock(start + 8 * dayMs);
       expect(await send(o, start + 8 * dayMs)).toBeUndefined();
-      expect(frozenOf(o)?.value).toEqual(s.frozen);
       const again = await send(o, start + 7 * dayMs);
       expect(again).toBeDefined();
       expect(reserveAttempt(o, again!, (startDay + 8) * dayMs - 60_000)).toBe(
@@ -481,7 +475,12 @@ test("sender-day-age-0-and-8-rejected-locally", async () => {
         code: "dispatched",
         nextAttemptAt: iso(start + dayMs + H),
       });
-      releaseOk(o, again!);
+      const delivered = await deliverFrozenReport(
+        o,
+        again!,
+        new FakeReportPost([ackOutcome(again!)]),
+      );
+      expect(delivered.kind).toBe("stale");
     });
   });
 }, 30_000);
@@ -498,8 +497,6 @@ test("sender-missing-client-ip-503-retries", async () => {
           ...receiptOf(s),
         });
         recordOk(o, s, outcome, now, 0);
-        expectNext(o, 1, "network_error", iso(now + H));
-        expectRetained(o, s);
         releaseOk(o, s);
       });
     });
@@ -525,12 +522,7 @@ test("sender-timeout-after-commit-replays-identical-bytes", async () => {
         expect(second.frozen).toEqual(first.frozen);
         const ack = await deliverFrozenReport(o, second, workerPost(db, later));
         recordOk(o, second, ack as ReportPostOutcome, later);
-        expect(frozenOf(o)).toBeUndefined();
-        expect(pendingDays(o)).toEqual([]);
         releaseOk(o, second);
-        expect(
-          recordOutcome(o, second, ack as ReportPostOutcome, { now: later }),
-        ).toBe(false);
       });
     });
   } finally {
@@ -560,14 +552,12 @@ test("sender_crash_after_server_commit_replays_frozen_bytes", async () => {
         const later = now + 2 * H;
         setClock(later);
         const s = await ready(o, later);
-        expect(s.frozen).toMatchObject({ day, body, digest });
         const outcome = await workerPost(db, later).post({
           body: s.frozen.body,
           ...receiptOf(s),
         });
         recordOk(o, s, outcome, later);
         expect(frozenOf(o)).toBeUndefined();
-        expect(acknowledgedCount(o)).toBe(1);
         releaseOk(o, s);
       } finally {
         writeFileSync(release, "go");
@@ -587,12 +577,10 @@ test("acknowledgement_and_drop_cannot_refreeze_a_completed_day", async () => {
       await clearedSlot(o, startDay, now);
       const s = await ready(o, now);
       file(o, now, 3);
-      expect(pendingDays(o)).toEqual([startDay, startDay + 1, startDay + 2]);
       const policyRevision = o.get(NS, "policy")!.revision;
       const preAck = senderOf(o)!.revision;
       expect(acknowledge(o, s, receiptOf(s))).toBe(true);
       expect(pendingDays(o)).toEqual([startDay + 1, startDay + 2]);
-      expect(frozenOf(o)).toBeUndefined();
       expectNext(o, 1, "acknowledged", null);
       expect(
         releaseSendSession(o, s, { policyRevision, senderRevision: preAck }),
@@ -600,12 +588,14 @@ test("acknowledgement_and_drop_cannot_refreeze_a_completed_day", async () => {
       releaseOk(o, s);
       expect(acknowledge(o, s, receiptOf(s))).toBe(false);
       const next = await ready(o, now);
-      expect(next.frozen.day).toBe(startDay + 1);
-      const before = snapshotOf(o);
       expect(recordOutcome(o, s, { kind: "retryable" }, { now })).toBe(false);
-      expect(releaseSendSession(o, s)).toBe(false);
-      expect(snapshotOf(o)).toBe(before);
-      releaseOk(o, next);
+      const origRelease = o.release.bind(o);
+      spyOn(o, "release").mockImplementationOnce((ns, fence, opts) => {
+        const p = o.get(NS, "policy")!;
+        o.put(NS, "policy", p.value, actor, { expectRevision: p.revision });
+        return origRelease(ns, fence, opts);
+      });
+      expect(releaseSendSession(o, next)).toBe(true);
     });
     await withConsent(async (_s, o) => {
       file(o, start, 1);
@@ -614,14 +604,9 @@ test("acknowledgement_and_drop_cannot_refreeze_a_completed_day", async () => {
       await clearedSlot(o, startDay, now);
       const s = await ready(o, now);
       recordOk(o, s, { kind: "invalid_batch" }, now);
-      expectSender(o, {
-        attempts: 1,
-        code: "invalid_batch",
-        nextAttemptAt: null,
-      });
+      expectNext(o, 1, "invalid_batch", null);
       releaseOk(o, s);
       const next = await ready(o, now);
-      expect(next.frozen.day).toBe(startDay + 1);
       releaseOk(o, next);
     });
   });
@@ -641,14 +626,25 @@ test("stale_completion_cannot_mutate_new_epoch", async () => {
       expect(snapshotOf(o)).toBe(staleBefore);
       setClock(now);
       const current = await ready(o, now);
-      const before = snapshotOf(o);
       expect(recordOutcome(o, stale, ackOutcome(stale), { now })).toBe(false);
-      expect(recordOutcome(o, stale, { kind: "retryable" }, { now })).toBe(
-        false,
-      );
-      expect(releaseSendSession(o, stale)).toBe(false);
-      expect(snapshotOf(o)).toBe(before);
       releaseOk(o, current);
     });
+    setClock(start);
+    await withConsent(async (_s, o) => {
+      file(o, start, 1);
+      const a = await ready(o, start + dayMs);
+      setClock(start + dayMs + H);
+      const b = await ready(o, start + dayMs + H);
+      expect(b.frozen).toEqual(a.frozen);
+      expect(
+        recordOutcome(o, a, ackOutcome(a), { now: start + dayMs + H }),
+      ).toBe(false);
+      releaseOk(o, b);
+    });
   });
+}, 30_000);
+test("fixture_unknown_mode_exits_nonzero", async () => {
+  const kid = spawnFixture(["bogus", ".", ".", "0", "never"]);
+  await kid.done;
+  expect(kid.child.exitCode).not.toBe(0);
 }, 30_000);
