@@ -9,8 +9,6 @@ import {
   publicContext,
   type FieldReportRow,
 } from "../../field-reports/src/contract.ts";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { redactReport } from "../blocks/report/redact.ts";
 import type { ReportHost } from "../blocks/report/types.ts";
 import type { StateOwner } from "../core/state/index.ts";
@@ -422,7 +420,6 @@ export async function countSharedOpUsage(
   allowlist: ReadonlySet<string>,
 ): Promise<void> {
   if (sharingSuppressed(dnt)) return;
-  if (!existsSync(join(deviceRoot, "records.sqlite"))) return;
   try {
     const reader = LocalState.deviceRecords(deviceRoot, true);
     try {

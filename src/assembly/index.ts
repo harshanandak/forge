@@ -3492,7 +3492,12 @@ async function assemble(
           target.blockId !== REPORT_SOURCE.builtin
             ? await observations.start(target.declaredOp ?? "", signal)
             : undefined;
-        if (!tracker && !request.dryRun && target) {
+        if (
+          !tracker &&
+          !request.dryRun &&
+          target &&
+          target.declaration.effects.some((effect) => effect.endsWith(":write"))
+        ) {
           const allowlist = new Set(
             current.candidates.flatMap((candidate) =>
               candidate.builtin === true && candidate.declaredOp
