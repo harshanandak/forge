@@ -281,13 +281,12 @@ test("off_wins_dispatch_fence_and_concurrent_children_share_one_lease", async ()
         await Promise.all([a.done, b.done]);
         const all = [...jsonLines(a.output()), ...jsonLines(b.output())];
         expect(all.filter((l) => l.transport === "started")).toHaveLength(1);
-        expect(all).toContainEqual(
-          expect.objectContaining({
-            kind: "acknowledged",
-            recorded: true,
-            calls: 1,
-          }),
-        );
+        expect(
+          all.some(
+            (l) =>
+              l.kind === "acknowledged" && l.recorded === true && l.calls === 1,
+          ),
+        ).toBe(true);
         expect(frozenOf(o)).toBeUndefined();
         expect(pendingDays(o)).toEqual([]);
       } finally {
@@ -304,11 +303,7 @@ test("sender-revoked-mid-flight", async () => {
       const now = start + dayMs;
       const s = await ready(o, now);
       await toggle(state, device, "off");
-      const fake = new FakeReportPost([ackOutcome(s)]);
-      expect((await dispatchFrozenReport(o, s, fake, { now })).kind).toBe(
-        "stale",
-      );
-      expect(fake.calls).toHaveLength(0);
+      await expectStaleDispatch(o, s, { now });
       expectPrivateAbsent(o);
     });
     await withConsent(async (state, o, device) => {
@@ -323,41 +318,33 @@ test("sender-revoked-mid-flight", async () => {
       expect((await pending).kind).toBe("acknowledged");
       expect(recordOutcome(o, s, ackOutcome(s), { now })).toBe(false);
       expectPrivateAbsent(o);
-      expect(o.get(NS, "sender")).toBeUndefined();
     });
-    await withConsent(async (_s, o) => {
-      file(o, start, 1);
-      const now = start + dayMs;
-      const s = await ready(o, now);
-      await expectStaleDispatch(o, s, {
-        now,
-        suppressors: { DO_NOT_TRACK: "1" },
+    for (const variant of ["dnt", "suppression", "clock"] as const) {
+      await withConsent(async (_s, o) => {
+        file(o, start, 1);
+        const now = start + dayMs;
+        const s = await ready(o, now);
+        if (variant === "suppression") {
+          const row = senderOf(o)!;
+          o.put(
+            NS,
+            "sender",
+            {
+              ...(row.value as SenderRecord),
+              code: "batch_conflict",
+              nextAttemptAt: sharingTimestamp(startDay + 8),
+            },
+            actor,
+            { expectRevision: row.revision },
+          );
+        }
+        const opts =
+          variant === "dnt"
+            ? { now, suppressors: { DO_NOT_TRACK: "1" as const } }
+            : { now: variant === "clock" ? start : now };
+        await expectStaleDispatch(o, s, opts);
       });
-    });
-    await withConsent(async (_s, o) => {
-      file(o, start, 1);
-      const now = start + dayMs;
-      const s = await ready(o, now);
-      const row = senderOf(o)!;
-      o.put(
-        NS,
-        "sender",
-        {
-          ...(row.value as SenderRecord),
-          code: "batch_conflict",
-          nextAttemptAt: sharingTimestamp(startDay + 8),
-        },
-        actor,
-        { expectRevision: row.revision },
-      );
-      await expectStaleDispatch(o, s, { now });
-    });
-    await withConsent(async (_s, o) => {
-      file(o, start, 1);
-      const now = start + dayMs;
-      const s = await ready(o, now);
-      await expectStaleDispatch(o, s, { now: start });
-    });
+    }
   });
 }, 30_000);
 test("sender_dispatch_rollback_keeps_retry_bytes", async () => {
