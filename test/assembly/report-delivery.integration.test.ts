@@ -410,10 +410,12 @@ test("sender-oversized-request-413", async () => {
       file(o, start, 1);
       const now = start + dayMs;
       const s = await ready(o, now);
-      const net: ReportPostRequest = async () =>
-        new Response(JSON.stringify({ error: "payload_too_large" }), {
-          status: 413,
-        });
+      const net: ReportPostRequest = () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: "payload_too_large" }), {
+            status: 413,
+          }),
+        );
       const outcome = await postFor(net).post({
         body: s.frozen.body,
         ...receiptOf(s),

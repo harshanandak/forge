@@ -108,6 +108,40 @@ export async function reusableFrozen(
   const frozen = parsed ? await validateFrozenBatch(parsed, now) : undefined;
   return frozen && sender?.day === day ? frozen : null;
 }
+export type ReleaseExpectation = {
+  policyRevision: number;
+  senderRevision: number;
+};
+function releaseLease(
+  owner: StateOwner,
+  lease: SendSession["lease"],
+  expected?: ReleaseExpectation,
+): boolean {
+  try {
+    return owner.withoutBusyWait(() => {
+      const want = expected ?? {
+        policyRevision: owner.get(NS, "policy")?.revision ?? 0,
+        senderRevision: owner.get(NS, "sender")?.revision ?? 0,
+      };
+      owner.release(NS, lease, {
+        readSet: [
+          { key: "policy", expectRevision: want.policyRevision },
+          { key: "sender", expectRevision: want.senderRevision },
+        ],
+      });
+      return true;
+    });
+  } catch {
+    return false;
+  }
+}
+export function releaseSendSession(
+  owner: StateOwner,
+  session: SendSession,
+  expected?: ReleaseExpectation,
+): boolean {
+  return releaseLease(owner, session.lease, expected);
+}
 export async function prepareSendSession(
   owner: StateOwner,
   options: PrepareSendOptions,
@@ -130,11 +164,7 @@ export async function prepareSendSession(
       owner.acquire(NS, SEND_SUBJECT, holder, 30_000, requestId, { readSet }),
     );
     const release = () => {
-      try {
-        noWait(() => owner.release(NS, lease));
-      } catch {
-        return;
-      }
+      releaseLease(owner, lease);
     };
     let done = false;
     try {
