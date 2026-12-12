@@ -2838,7 +2838,11 @@ async function assemble(
         )
           refuse("UNKNOWN_COMMAND", "Pinned tracker operation is unavailable");
         const routed = route === "cloud" || route === "coordinator";
-        if (target?.builtin === true && workOperation === "issue.orient") {
+        if (
+          target?.admitted === true &&
+          target.blockId === "forge/work" &&
+          target.declaredOp === "issue.orient"
+        ) {
           if (!target.declaration.callers.includes(request.caller))
             refuse(
               "ADMISSION_REQUIRED",
@@ -2857,7 +2861,6 @@ async function assemble(
           const nested = async (declaredOp: string) => {
             const entry = current.candidates.find(
               (candidate) =>
-                candidate.builtin === true &&
                 candidate.blockId === "forge/work" &&
                 candidate.declaredOp === declaredOp,
             );

@@ -295,8 +295,10 @@ const COORDINATED = [
   "close",
   "release",
 ].map((verb) => `lane.${verb}`);
+const LOCAL = ["issue.orient"];
 const DECLARED = MANIFEST_OPS.filter(
-  (op) => !SERVED.includes(op) && !COORDINATED.includes(op),
+  (op) =>
+    !SERVED.includes(op) && !COORDINATED.includes(op) && !LOCAL.includes(op),
 );
 const notServed = (op: string) =>
   `${op} is not served by the cloud authority of a cloud-bound project yet.`;
@@ -1027,7 +1029,7 @@ test("the routing decision serves show, list, ready, blocked, stale, comments, l
   // The refused set is exactly the manifest minus the served list: a served name the manifest does not declare would hide here.
   for (const op of SERVED) expect(MANIFEST_OPS).toContain(op);
   expect(DECLARED).toHaveLength(
-    MANIFEST_OPS.length - SERVED.length - COORDINATED.length,
+    MANIFEST_OPS.length - SERVED.length - COORDINATED.length - LOCAL.length,
   );
   for (const op of COORDINATED)
     expect(String(cloudRoute("forge/work", op))).toBe("coordinator");
@@ -1045,6 +1047,7 @@ test("the routing decision serves show, list, ready, blocked, stale, comments, l
   for (const op of SERVED) expect(cloudRoute("forge/work", op)).toBe("cloud");
   expect(cloudRoute("forge/work", "issue.link")).toBe("cloud");
   expect(cloudRoute("forge/memory", "memory.list")).toBe("local");
+  for (const op of LOCAL) expect(cloudRoute("forge/work", op)).toBe("local");
   for (const op of DECLARED) {
     const route = cloudRoute("forge/work", op);
     expect(route).toBeInstanceOf(ForgeFailure);

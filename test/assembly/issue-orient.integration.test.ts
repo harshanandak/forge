@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
 import {
   createAssembly,
   localCall,
@@ -11,7 +19,9 @@ import {
 import { localIdentityResolver } from "../../src/assembly/identity.ts";
 import { createProjectContextResources } from "../../src/assembly/context-resources.ts";
 import { runCli } from "../../src/surface/cli.ts";
+import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
+import { relay } from "../fixtures/owner-approval.ts";
 
 let assembly: Assembly;
 let root: string;
@@ -20,6 +30,7 @@ type Envelope = {
   ok: boolean;
   result?: {
     id?: string;
+    digest?: string;
     pack?: string;
     lease?: { expiresAt?: string };
     status?: string;
@@ -55,22 +66,61 @@ async function created(input: object): Promise<string> {
   return issue.result?.id as string;
 }
 
+const repo = resolve(import.meta.dirname, "../..");
+
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "forge-issue-orient-"));
+  const block = join(root, "blocks", "work");
+  cpSync(join(repo, "src/blocks/work"), block, {
+    recursive: true,
+    filter: (path) => !path.endsWith(".cts"),
+  });
+  const source = readFileSync(join(repo, "src/blocks/work/entry.cts"), "utf8");
+  writeFileSync(
+    join(block, "entry.cjs"),
+    await inlineWorkPrimitives(
+      new Bun.Transpiler({ loader: "ts" }).transformSync(source),
+      join(repo, "src/blocks/work/record-primitives.ts"),
+    ),
+  );
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge", "config.yaml"),
     JSON.stringify({
       schemaVersion: "forge.config/1",
-      blocks: { work: { source: { builtin: "forge/work" } } },
+      blocks: {
+        work: {
+          source: { path: "./blocks/work" },
+          bind: { state: "core" },
+        },
+      },
       mcp: { expose: ["issue.orient"] },
     }),
   );
   assembly = await createAssembly({
     root,
     deviceRoot: join(root, "device"),
-    providers: { env: {} },
   });
+  const digest = (await forge(["block", "check", "./blocks/work"])).result
+    ?.digest as string;
+  const approve = (op: string, input: Record<string, unknown>) =>
+    relay(
+      (nextOp, nextInput) =>
+        dispatch(assembly.catalog, nextOp, nextInput, localCall(assembly)),
+      op,
+      input,
+    );
+  expect((await approve("block.admit", { digest })).ok).toBe(true);
+  const granted = await approve("config.grant", {
+    digest,
+    effects: [
+      "issue:write",
+      "external:process",
+      "external:network",
+      "environment:read",
+    ],
+  });
+  expect(granted.ok).toBe(true);
 }, 60_000);
 
 afterAll(async () => {
