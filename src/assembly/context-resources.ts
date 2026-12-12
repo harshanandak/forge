@@ -1,5 +1,8 @@
 import { sep } from "node:path";
-import { nodeProjectPathProbe } from "../adapters/fs/project-files.ts";
+import {
+  nodeProjectFileNoFollow,
+  nodeProjectPathProbe,
+} from "../adapters/fs/project-files.ts";
 import { createFolderFiles } from "../blocks/project/index.ts";
 import {
   buildOrientPacket,
@@ -32,7 +35,10 @@ function insideRealRoot(realRoot: string, realTarget: string): boolean {
   return target === root || target.startsWith(prefix);
 }
 
-export function createContextDocReader(projectRoot: string): ContextDocReader {
+export function createContextDocReader(
+  projectRoot: string,
+  options: { beforeOpen?: () => void } = {},
+): ContextDocReader {
   const files = createFolderFiles(projectRoot);
   const probe = nodeProjectPathProbe(projectRoot);
   const realRoot = probe.realRoot();
@@ -44,7 +50,20 @@ export function createContextDocReader(projectRoot: string): ContextDocReader {
   return {
     list: (directory) =>
       insideProjectRoot(directory) ? files.list(directory) : [],
-    read: (path) => (insideProjectRoot(path) ? files.read(path) : undefined),
+    read: (path) => {
+      if (!insideProjectRoot(path)) return undefined;
+      const bytes = nodeProjectFileNoFollow(
+        projectRoot,
+        path,
+        MAX_CONTEXT_DOC_BYTES,
+        options,
+      );
+      if (bytes === undefined) return undefined;
+      if (bytes.subarray(0, 8000).includes(0)) return undefined;
+      return Buffer.from(bytes)
+        .toString("utf8")
+        .replace(/^\uFEFF/, "");
+    },
     isDirectory: (path) => insideProjectRoot(path) && files.isDirectory(path),
     isSymlink: (path) =>
       !insideProjectRoot(path) || probe.isSymlink(path) !== false,
@@ -74,20 +93,22 @@ export function createContextResources(
     }
     return { text, parsed: parsed.value };
   };
-  const liveDocText = (path: string): string | undefined => liveDoc(path)?.text;
   return {
     list() {
-      return Promise.resolve(
-        scan()
-          .docs.filter(
-            (doc) => liveDocText(`${root}/${doc.path}`) !== undefined,
-          )
-          .map((doc) => ({
-            uri: formatContextUri(doc.kind, doc.id),
-            name: doc.title,
-            mimeType: "text/markdown",
-          })),
-      );
+      const entries: { uri: string; name: string; mimeType: string }[] = [];
+      for (const doc of scan().docs) {
+        const live = liveDoc(`${root}/${doc.path}`);
+        if (live === undefined) continue;
+        if (live.parsed.id !== doc.id || live.parsed.kind !== doc.kind) {
+          continue;
+        }
+        entries.push({
+          uri: formatContextUri(live.parsed.kind, live.parsed.id),
+          name: live.parsed.title,
+          mimeType: "text/markdown",
+        });
+      }
+      return Promise.resolve(entries);
     },
     read(uri) {
       if (uri.startsWith(ORIENT_PREFIX)) {

@@ -310,86 +310,117 @@ test("MCP lists resources even when the project has no skill catalog", async () 
   });
 }, 30_000);
 
-test("MCP serves Context Docs resources and the orient template", async () => {
-  await withProject({ blocks: {} }, async (assembly) => {
-    const folder = join(assembly.root, "docs", "context");
-    mkdirSync(folder, { recursive: true });
-    const guide =
-      "---\nid: guide-a\nkind: doc\ntitle: Guide A\nstatus: active\nlinks: [forge-1]\nupdated: 2026-12-11\n---\nGuide body.\n";
-    writeFileSync(join(folder, "guide.md"), guide);
-    const decision =
-      "---\nid: choice-a\nkind: decision\ntitle: Choice A\nstatus: active\nlinks: [forge-1]\nupdated: 2026-12-11\n---\nChoice body.\n";
-    writeFileSync(join(folder, "decision.md"), decision);
-    writeFileSync(
-      join(folder, "closed.md"),
-      "---\nid: closed-a\nkind: decision\ntitle: Closed A\nstatus: active\nclassification: secret-denied\nlinks: [forge-1]\nupdated: 2026-12-11\n---\nClosed body.\n",
-    );
-    await withConnection(
-      assembly,
-      async (rpc) => {
-        const listing = await rpc("resources/list");
-        expect(listing.result?.resources?.map((entry) => entry.uri)).toEqual([
-          "forge-context://decision/choice-a",
-          "forge-context://doc/guide-a",
-        ]);
-        const templates = await rpc("resources/templates/list");
-        expect(
-          templates.result?.resourceTemplates?.map(
-            (entry) => entry.uriTemplate,
-          ),
-        ).toEqual(["forge-context://orient/{issue}"]);
-        expect(
-          await rpc("resources/templates/list", { cursor: "bad" }),
-        ).toMatchObject({ error: { code: -32602 } });
-        const read = await rpc("resources/read", {
-          uri: "forge-context://doc/guide-a",
-        });
-        expect(read.result?.contents?.[0]).toMatchObject({
-          uri: "forge-context://doc/guide-a",
-          mimeType: "text/markdown",
-          text: guide,
-        });
-        const decisionRead = await rpc("resources/read", {
-          uri: "forge-context://decision/choice-a",
-        });
-        expect(decisionRead.result?.contents?.[0]).toMatchObject({
-          uri: "forge-context://decision/choice-a",
-          mimeType: "text/markdown",
-          text: decision,
-        });
-        const orient = await rpc("resources/read", {
-          uri: "forge-context://orient/forge-1",
-        });
-        expect(orient.result?.contents?.[0]?.text).toContain(
-          "[Choice A](forge-context://decision/choice-a)",
-        );
-        expect(orient.result?.contents?.[0]?.text).toContain(
-          "[Guide A](forge-context://doc/guide-a)",
-        );
-        expect(orient.result?.contents?.[0]?.text).not.toContain("closed-a");
-        const empty = await rpc("resources/read", {
-          uri: "forge-context://orient/forge-404",
-        });
-        expect(empty.result?.contents?.[0]?.text).toContain(
-          "No linked context docs",
-        );
-        for (const uri of [
-          "forge-context://decision/closed-a",
-          "forge-context://doc/missing-a",
-          "forge-context://decision/guide-a",
-          "forge-context://doc/guide%2Da",
-          "forge-context://doc/guide-a?x=1",
-          "forge-context://orient/",
-        ]) {
-          expect(await rpc("resources/read", { uri }), uri).toMatchObject({
-            error: { code: -32602, data: { uri } },
+for (const era of ["2025-11-25", "2026-07-28"]) {
+  test(`MCP serves Context Docs resources and the orient template: ${era}`, async () => {
+    await withProject({ blocks: {} }, async (assembly) => {
+      const folder = join(assembly.root, "docs", "context");
+      mkdirSync(folder, { recursive: true });
+      const guide =
+        "---\nid: guide-a\nkind: doc\ntitle: Guide A\nstatus: active\nlinks: [forge-1]\nupdated: 2026-12-11\n---\nGuide body.\n";
+      writeFileSync(join(folder, "guide.md"), guide);
+      const decision =
+        "---\nid: choice-a\nkind: decision\ntitle: Choice A\nstatus: superseded\nlinks: [forge-1]\nupdated: 2026-12-11\n---\nChoice body.\n";
+      writeFileSync(join(folder, "decision.md"), decision);
+      const draft =
+        "---\nid: draft-a\nkind: doc\ntitle: Draft A\nstatus: draft\nlinks: [forge-1]\nupdated: 2026-12-11\n---\nDraft body.\n";
+      writeFileSync(join(folder, "draft.md"), draft);
+      const other =
+        "---\nid: other-a\nkind: doc\ntitle: Other A\nstatus: active\nlinks: [forge-10]\nupdated: 2026-12-11\n---\nOther body.\n";
+      writeFileSync(join(folder, "other.md"), other);
+      writeFileSync(
+        join(folder, "closed.md"),
+        "---\nid: closed-a\nkind: decision\ntitle: Closed A\nstatus: active\nclassification: secret-denied\nlinks: [forge-1]\nupdated: 2026-12-11\n---\nClosed body.\n",
+      );
+      await withConnection(
+        assembly,
+        async (rpc, discovery) => {
+          expect(discovery).toMatchObject({
+            result: { capabilities: { resources: {}, tools: {} } },
           });
-        }
-      },
-      modern,
-    );
-  });
-}, 30_000);
+          if (era === modern) {
+            expect(discovery).toMatchObject({
+              result: {
+                capabilities: {
+                  extensions: { "io.modelcontextprotocol/skills": {} },
+                },
+              },
+            });
+          }
+          const listing = await rpc("resources/list");
+          expect(listing.result?.resources?.map((entry) => entry.uri)).toEqual([
+            "forge-context://decision/choice-a",
+            "forge-context://doc/draft-a",
+            "forge-context://doc/guide-a",
+            "forge-context://doc/other-a",
+          ]);
+          const templates = await rpc("resources/templates/list");
+          expect(
+            templates.result?.resourceTemplates?.map(
+              (entry) => entry.uriTemplate,
+            ),
+          ).toEqual(["forge-context://orient/{issue}"]);
+          expect(
+            await rpc("resources/templates/list", { cursor: "bad" }),
+          ).toMatchObject({ error: { code: -32602 } });
+          const read = await rpc("resources/read", {
+            uri: "forge-context://doc/guide-a",
+          });
+          expect(read.result?.contents?.[0]).toMatchObject({
+            uri: "forge-context://doc/guide-a",
+            mimeType: "text/markdown",
+            text: guide,
+          });
+          const decisionRead = await rpc("resources/read", {
+            uri: "forge-context://decision/choice-a",
+          });
+          expect(decisionRead.result?.contents?.[0]).toMatchObject({
+            uri: "forge-context://decision/choice-a",
+            mimeType: "text/markdown",
+            text: decision,
+          });
+          const orient = await rpc("resources/read", {
+            uri: "forge-context://orient/forge-1",
+          });
+          expect(orient.result?.contents?.[0]?.text).toBe(
+            "# Orient packet for forge-1\n\n## Decisions\n\n- [Choice A](forge-context://decision/choice-a) — superseded, updated 2026-12-11: Choice body.\n\n## Docs\n\n- [Draft A](forge-context://doc/draft-a) — draft, updated 2026-12-11: Draft body.\n- [Guide A](forge-context://doc/guide-a) — active, updated 2026-12-11: Guide body.\n",
+          );
+          const otherOrient = await rpc("resources/read", {
+            uri: "forge-context://orient/forge-10",
+          });
+          expect(otherOrient.result?.contents?.[0]?.text).toBe(
+            "# Orient packet for forge-10\n\n## Docs\n\n- [Other A](forge-context://doc/other-a) — active, updated 2026-12-11: Other body.\n",
+          );
+          const empty = await rpc("resources/read", {
+            uri: "forge-context://orient/forge-404",
+          });
+          expect(empty.result?.contents?.[0]?.text).toBe(
+            "# Orient packet for forge-404\n\nNo linked context docs are indexed for this item.\n",
+          );
+          for (const uri of [
+            "forge-context://decision/closed-a",
+            "forge-context://doc/missing-a",
+            "forge-context://decision/guide-a",
+            "forge-context://doc/guide%2Da",
+            "forge-context://doc/guide-a?x=1",
+            "forge-context://doc/guide-a#part",
+            "forge-context://orient/",
+            "forge-context://orient/forge-1/extra",
+            "forge-context://orient/forge%2D1",
+            "forge-context://orient/forge%201",
+            "forge-context://orient/%2E%2E",
+            "forge-context://orient/forge-1?x=1",
+            "forge-context://orient/forge-1#part",
+          ]) {
+            expect(await rpc("resources/read", { uri }), uri).toMatchObject({
+              error: { code: -32602, data: { uri } },
+            });
+          }
+        },
+        era,
+      );
+    });
+  }, 30_000);
+}
 
 for (const failure of [
   "symlinked companion directory",
