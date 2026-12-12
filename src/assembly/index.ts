@@ -483,6 +483,7 @@ async function assemble(
   const observations = reportObservations(deviceRoot, root);
   const env = options.providers?.env ?? process.env;
   const senderHook = options.reportSender;
+  const internalSender = senderHook && { ...senderHook, disabled: true };
   const reportSender = createReportSendRequester({
     deviceRoot,
     env: senderHook?.env ?? env,
@@ -500,6 +501,7 @@ async function assemble(
     ...(senderHook?.supported === undefined
       ? {}
       : { supported: senderHook.supported }),
+    disabled: tracker !== undefined || senderHook?.disabled === true,
   });
   const suppressors = reportSuppressors(env, process.platform);
   const home = env.HOME ?? env.USERPROFILE;
@@ -3341,6 +3343,9 @@ async function assemble(
                               ...(options.providers && {
                                 providers: options.providers,
                               }),
+                              ...(internalSender && {
+                                reportSender: internalSender,
+                              }),
                             },
                             guard,
                           ),
@@ -3676,7 +3681,12 @@ async function assemble(
         const configured = options.providers;
         const open = (root: string, guard: TrackerGuard) =>
           assemble(
-            { root, deviceRoot, ...(configured && { providers: configured }) },
+            {
+              root,
+              deviceRoot,
+              ...(configured && { providers: configured }),
+              ...(internalSender && { reportSender: internalSender }),
+            },
             guard,
           );
         if (debug)

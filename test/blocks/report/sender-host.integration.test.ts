@@ -8,7 +8,12 @@ import { createReportSharingSendable } from "../../../src/assembly/report-send-r
 import { SHARING_NAMESPACE } from "../../../src/assembly/report-sharing.ts";
 import { dispatch } from "../../../src/surface/dispatch.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
-import { reportFixture, withDeviceReportState } from "./fixtures.ts";
+import { tracker } from "./debug-fixtures.ts";
+import {
+  readDeviceReport,
+  reportFixture,
+  withDeviceReportState,
+} from "./fixtures.ts";
 import { fingerprint, ok, summary } from "./probes.ts";
 import {
   SENDER_NOW,
@@ -427,6 +432,52 @@ test("optional_sender_preserves_invocation", async () => {
       { env: { HOME: f.home, USERPROFILE: f.home, DO_NOT_TRACK: "0" } },
       undefined,
       win.options,
+    );
+  });
+});
+
+test("hooks-internal-tracker-assembly-requests-no-launch", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await seed(f, "ready");
+  await withClock(async () => {
+    const { fake, options } = makeFake();
+    await f.withAssembly(
+      async ({ cli }) => {
+        const file = async (count: number) =>
+          expect(
+            ok((await cli(["report", "create", summary])).envelope),
+          ).toMatchObject({ count });
+        await file(1);
+        expect(fake.launches).toBe(1);
+        const input = {
+          level: "debug",
+          tracker: t.storeId,
+          fingerprint,
+          issue: t.issue,
+        };
+        const configure = (body: object) =>
+          cli(["report", "configure", "--input", JSON.stringify(body)]);
+        const first = await configure(input);
+        const done = await configure({
+          ...input,
+          approval: approvalReply(first.envelope),
+        });
+        expect(done.envelope).toMatchObject({ ok: true });
+        expect(fake.launches).toBe(1);
+        fake.time += 30_001;
+        await file(2);
+        expect(fake.launches).toBe(2);
+        const { row } = await readDeviceReport(
+          f.device,
+          "~builtin/forge-report-posting-v1",
+          fingerprint,
+        );
+        expect(row?.value).toMatchObject({ status: "posted" });
+      },
+      undefined,
+      undefined,
+      options,
     );
   });
 });
