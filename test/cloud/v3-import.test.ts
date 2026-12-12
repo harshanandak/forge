@@ -66,6 +66,7 @@ interface SeedEdit {
   unknownTable?: boolean;
   count?: number;
   titlePrefix?: string;
+  prefix?: (n: number) => string | undefined;
 }
 
 function seed(edit: SeedEdit = {}) {
@@ -80,12 +81,13 @@ function seed(edit: SeedEdit = {}) {
     for (let n = 1; n <= count; n++) {
       if (n === 150 && count >= 150) continue;
       const closed = n % 50 === 0;
+      const prefix = edit.prefix === undefined ? "forge" : edit.prefix(n);
       state.put(
         f.ns,
         `issue:work-${n}`,
         {
           id: `work-${n}`,
-          prefix: "forge",
+          ...(prefix === undefined ? {} : { prefix }),
           title: `${edit.titlePrefix ?? "Issue"} ${n}`,
           body: `Body ${n}`,
           kind: "task",
@@ -335,6 +337,45 @@ test("a 300-issue local store round trips tool to library to stopped restore wit
   expect(report.counts.witness).toBe(0);
   expect(report.counts.evidence).toBe(0);
   expect(report.counts.outcome).toBe(308);
+});
+
+test("mixed unprefixed and single-prefix issues build a bundle with that prefix", async () => {
+  const s = seed({
+    count: 51,
+    prefix: (n) => (n === 1 ? "forge" : undefined),
+  });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle, summary } = await bundleFor(s, "mixed-prefix");
+  expect(summary.prefix).toBe("forge");
+  expect(bundle.prefix).toBe("forge");
+  expect(summary.counts.issues).toBe(51);
+  expect(summary.counts.placeholders).toBe(0);
+  expect(summary.repaired).toEqual({ records: 1, historicalUpdates: 1 });
+});
+
+test("unprefixed issues keep the work prefix when no explicit prefix exists", async () => {
+  const s = seed({ count: 3, prefix: () => undefined });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle, summary } = await bundleFor(s, "unprefixed");
+  expect(summary.prefix).toBe("work");
+  expect(bundle.prefix).toBe("work");
+});
+
+test("two explicit issue prefixes still refuse", async () => {
+  const s = seed({
+    count: 3,
+    prefix: (n) => (n === 1 ? "forge" : "work"),
+  });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const failure = await refusalOf(
+    convertV3({
+      backup: s.backup,
+      manifest: s.manifest,
+      out: outDir("split-prefix"),
+    }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(failure.error.message).toMatch(/mixed issue prefixes/);
 });
 
 test("a live lease refuses the local tool with a lease-specific refusal before any output", async () => {
@@ -599,6 +640,7 @@ test("buildFrames refuses an issue floor beyond transcript capacity", () => {
   const projection: V3LocalProjection = {
     manifest: source,
     prefix: "forge",
+    repaired: { records: 0, historicalUpdates: 0 },
     issues: [],
     comments: [],
     links: [],
