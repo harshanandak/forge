@@ -327,6 +327,7 @@ Before pushing, run the checks in the [contributing guide][contributing]
 Bun canary). CI is the test gate. Open a pull request to `main` with a plain
 conventional title such as `docs: ...` and fill in the pull request template.
 
+The Mintlify documentation site source is in [docs-site/](docs-site/).
 Report vulnerabilities through the [security policy][security].
 Forge uses the [MIT License][license].
 

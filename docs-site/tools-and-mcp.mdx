@@ -1,0 +1,32 @@
+---
+title: "Tools and MCP"
+description: "Use the forge CLI directly, discover commands from the catalog, and optionally expose them over MCP."
+---
+
+## The CLI is the surface
+
+Every operation is available as `forge <noun> <verb>`. Run `forge <noun> <verb> --help` for examples and arguments, and add `--json` to help for the machine-readable contract.
+
+In an interactive terminal, Forge supplies the default session for a claim. For scripted calls, keep passing the same `FORGE_SESSION` value so the claim stays with one session on this device.
+
+## Discover commands from the catalog
+
+This site does not hand-copy the command catalog, because the installed build is the authority. Ask it instead:
+
+```sh
+forge catalog list
+forge catalog describe <noun.verb>
+```
+
+The generated [product record](https://github.com/harshanandak/forge/blob/main/docs/product.md) also lists each operation with its CLI words and MCP exposure, and the [README](https://github.com/harshanandak/forge/blob/main/README.md) covers the everyday commands for issues, checks, memory, and reports.
+
+## MCP is optional
+
+The CLI works on its own. If you want an MCP client to call Forge tools, import the delivery template first, then expose the blocks you want in `.forge/config.yaml`:
+
+```yaml
+mcp:
+  expose: [issue, check]
+```
+
+Configure your MCP client to start `forge --mcp` as a stdio server from the project folder. Only exposed blocks reach the client; protocol checks, tool listing, and `catalog_list` and `catalog_describe` stay available even while the server is busy. See the [MCP section of the README](https://github.com/harshanandak/forge/blob/main/README.md#mcp) for concurrency and cancellation behaviour.
