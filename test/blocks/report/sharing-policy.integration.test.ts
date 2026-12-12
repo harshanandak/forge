@@ -8,8 +8,10 @@ import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
 import { directApproval } from "../../../src/assembly/approval.ts";
 import {
+  observeOpUsage,
   observeSharing,
   sharingSnapshot,
+  usageKeyFor,
 } from "../../../src/assembly/report-sharing-observations.ts";
 import { createReportSenderLauncher } from "../../../src/assembly/report-sender-launch.ts";
 import { reportSuppressors } from "../../../src/assembly/report-suppressors.ts";
@@ -657,6 +659,79 @@ test("capture preserves a private queue update made before its transaction", asy
     } finally {
       intercept.mockRestore();
     }
+  });
+});
+
+test("op usage counts built-in ops and collapses everything else to other", async () => {
+  const allowlist = new Set(["issue.list", "report.create"]);
+  expect(usageKeyFor("issue.list", allowlist)).toBe("issue.list");
+  expect(usageKeyFor("acme.frobnicate", allowlist)).toBe("other");
+  expect(usageKeyFor(undefined, allowlist)).toBe("other");
+  expect(usageKeyFor("Issue List", allowlist)).toBe("other");
+  expect(usageKeyFor(`${"a".repeat(21)}.${"b".repeat(22)}`, allowlist)).toBe(
+    "other",
+  );
+  await atConsentStart((_state, owner) => {
+    const now = start;
+    observeOpUsage(owner, undefined, now, "issue.list", allowlist);
+    observeOpUsage(owner, undefined, now, "issue.list", allowlist);
+    observeOpUsage(owner, undefined, now, "report.create", allowlist);
+    observeOpUsage(owner, undefined, now, "acme.frobnicate", allowlist);
+    observeOpUsage(owner, undefined, now, undefined, allowlist);
+    expect(sharingSnapshot(owner, undefined, now).usageDays).toEqual([
+      {
+        day: Math.floor(start / day),
+        opCounts: { "issue.list": 2, "report.create": 1, other: 2 },
+      },
+    ]);
+    const before = JSON.stringify(owner.getPrivate(SHARING_NAMESPACE, "usage"));
+    observeOpUsage(owner, undefined, start - day, "issue.list", allowlist);
+    expect(JSON.stringify(owner.getPrivate(SHARING_NAMESPACE, "usage"))).toBe(
+      before,
+    );
+  });
+});
+
+test("op usage stays uncounted while off or suppressed and revocation purges it", async () => {
+  const allowlist = new Set(["issue.list"]);
+  await atConsentStart(async (state, owner, device) => {
+    observeOpUsage(
+      owner,
+      { FORGE_NO_TELEMETRY: "1" },
+      start,
+      "issue.list",
+      allowlist,
+    );
+    observeOpUsage(owner, "1", start, "issue.list", allowlist);
+    expect(owner.getPrivate(SHARING_NAMESPACE, "usage")).toBeUndefined();
+    observeOpUsage(owner, undefined, start, "issue.list", allowlist);
+    expect(sharingSnapshot(owner, undefined, start).usageDays).toHaveLength(1);
+    const disable = await prepare(state, device, "off");
+    await disable.apply(await evidence(state, device, disable));
+    expect(owner.getPrivate(SHARING_NAMESPACE, "usage")).toBeUndefined();
+    observeOpUsage(owner, undefined, start, "issue.list", allowlist);
+    expect(owner.getPrivate(SHARING_NAMESPACE, "usage")).toBeUndefined();
+  });
+});
+
+test("op usage distinct keys stay bounded and overflow folds to other", async () => {
+  const names = (count: number) =>
+    new Set(Array.from({ length: count }, (_, index) => `op${index}.run`));
+  await atConsentStart((_state, owner) => {
+    const allowlist = names(70);
+    observeOpUsage(owner, undefined, start, "custom.op", allowlist);
+    for (const op of allowlist)
+      observeOpUsage(owner, undefined, start, op, allowlist);
+    const [today] = sharingSnapshot(owner, undefined, start).usageDays;
+    const keys = Object.keys(today?.opCounts ?? {});
+    expect(keys.length).toBeLessThanOrEqual(64);
+    expect(today?.opCounts.other).toBeGreaterThanOrEqual(1);
+    observeOpUsage(owner, undefined, start, "op0.run", allowlist);
+    const after = sharingSnapshot(owner, undefined, start).usageDays[0];
+    expect(after?.opCounts["op0.run"]).toBe(
+      (today?.opCounts["op0.run"] ?? 0) + 1,
+    );
+    expect(Object.keys(after?.opCounts ?? {}).length).toBe(keys.length);
   });
 });
 

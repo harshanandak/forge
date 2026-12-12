@@ -118,7 +118,10 @@ import {
 } from "./report-sharing-migration.ts";
 import { prepareReportSharing, type ShareInput } from "./report-sharing.ts";
 import { createReportCapture, type ReportCapture } from "./report-capture.ts";
-import { sharingObserver } from "./report-sharing-observations.ts";
+import {
+  countSharedOpUsage,
+  sharingObserver,
+} from "./report-sharing-observations.ts";
 import { readSharing } from "./report-sharing-preview.ts";
 import { reportSuppressors } from "./report-suppressors.ts";
 import {
@@ -3494,6 +3497,27 @@ async function assemble(
           target.blockId !== REPORT_SOURCE.builtin
             ? await observations.start(target.declaredOp ?? "", signal)
             : undefined;
+        if (
+          !tracker &&
+          !request.dryRun &&
+          target &&
+          target.declaration.effects.some((effect) => effect.endsWith(":write"))
+        ) {
+          const allowlist = new Set(
+            current.candidates.flatMap((candidate) =>
+              candidate.builtin === true && candidate.declaredOp
+                ? [candidate.declaredOp]
+                : [],
+            ),
+          );
+          await countSharedOpUsage(
+            deviceRoot,
+            suppressors,
+            signal,
+            target.builtin === true ? target.declaredOp : undefined,
+            allowlist,
+          );
+        }
         const result = await runtime.invoke(
           request,
           signal === undefined ? undefined : { signal },

@@ -19,6 +19,7 @@ import {
 } from "../../src/assembly/report-delivery-state.ts";
 import { readSharing } from "../../src/assembly/report-sharing-preview.ts";
 import {
+  observeOpUsage,
   observeSharing,
   sharingSnapshot as snapshotOf,
 } from "../../src/assembly/report-sharing-observations.ts";
@@ -315,6 +316,31 @@ test("validated_pending_uses_one_canonical_bounded_batch", async () => {
       putPrivate(owner, revision, corrupt, "frozen");
       expect(await send(owner, now)).toBeUndefined();
       expect(leaseOf(owner)?.generation).toBe(generation);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+}, 30_000);
+test("frozen_session_carries_the_days_op_usage", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent(async (_s, owner) => {
+      file(owner, start, 1);
+      const allowlist = new Set(["issue.list"]);
+      observeOpUsage(owner, undefined, start, "issue.list", allowlist);
+      observeOpUsage(owner, undefined, start, "issue.list", allowlist);
+      observeOpUsage(owner, undefined, start, "custom.op", allowlist);
+      const session = await send(owner, start + day);
+      expect(session).toBeDefined();
+      const decoded = await decodeFieldReportBatch(
+        new TextEncoder().encode(session!.frozen.body),
+        start + day,
+      );
+      expect(decoded.batch.usage).toEqual({
+        day: sharingTimestamp(startDay).slice(0, 10),
+        opCounts: { "issue.list": 2, other: 1 },
+      });
+      session!.release();
     });
   } finally {
     clock.mockRestore();

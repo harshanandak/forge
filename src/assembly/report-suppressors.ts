@@ -1,4 +1,8 @@
-const names = ["DO_NOT_TRACK", "FORGE_REPORTS_DEBUG"] as const;
+const names = [
+  "DO_NOT_TRACK",
+  "FORGE_REPORTS_DEBUG",
+  "FORGE_NO_TELEMETRY",
+] as const;
 
 type Suppressors = Partial<Record<(typeof names)[number], "1" | "0" | "">>;
 

@@ -978,6 +978,85 @@ test("malformed or unsupported policy remains off", async () => {
   }
 });
 
+test("dispatched ops ride preview usage counts and revocation purges them", async () => {
+  using f = reportFixture();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  const usageSlot = async () =>
+    withDeviceReportState(
+      f.device,
+      async (state) =>
+        (await state.open(false))?.getPrivate(sharing, "usage")?.value,
+    );
+  try {
+    await f.withAssembly(async ({ call, cli }) => {
+      expect(ok(await call("report.create", { message })).count).toBe(1);
+      expect(await usageSlot()).toBeUndefined();
+      await consent(cli, "on");
+      expect(ok(await call("report.create", { message })).count).toBe(2);
+      expect(await usageSlot()).toEqual([
+        { day: start / dayMs, opCounts: { "report.create": 1 } },
+      ]);
+      clock.mockReturnValue(start + dayMs);
+      const batch = await payload(
+        ok(await call("report.preview", {})),
+        Date.now(),
+      );
+      expect(batch.usage).toEqual({
+        day: "2026-12-01",
+        opCounts: { "report.create": 1 },
+      });
+      await consent(cli, "off");
+      expect(await usageSlot()).toBeUndefined();
+      await consent(cli, "on");
+      expect(ok(await call("report.create", { message })).count).toBe(3);
+      clock.mockReturnValue(start + 2 * dayMs);
+      const rebuilt = await payload(
+        ok(await call("report.preview", {})),
+        Date.now(),
+      );
+      expect(rebuilt.usage).toEqual({
+        day: "2026-12-02",
+        opCounts: { "report.create": 1 },
+      });
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("read operations leave sharing state unchanged while sharing is on", async () => {
+  using f = reportFixture();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  const savedState = () =>
+    withDeviceReportState(f.device, async (state) => {
+      const owner = (await state.open(false))!;
+      return JSON.stringify([
+        owner.list(sharing),
+        owner.getPrivate(sharing, "pending"),
+        owner.getPrivate(sharing, "usage"),
+        owner.getPrivate(sharing, "frozen"),
+      ]);
+    });
+  try {
+    await f.withAssembly(async ({ call, cli }) => {
+      await consent(cli, "on");
+      const filed = ok(await call("report.create", { message }));
+      const saved = await savedState();
+      expect(
+        ok(await call("report.show", { fingerprint: filed.fingerprint }))
+          .report,
+      ).toMatchObject({ count: 1, fingerprint: filed.fingerprint });
+      expect(ok(await call("report.sharing", {}))).toMatchObject({
+        enabled: true,
+      });
+      expect(ok(await call("report.preview", {})).body).toBeNull();
+      expect(await savedState()).toBe(saved);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test("MCP exposes sharing reads and guards the consent write", async () => {
   using f = reportFixture();
   writeFileSync(

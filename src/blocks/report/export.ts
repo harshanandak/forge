@@ -69,19 +69,51 @@ function projectRow(
   return row;
 }
 
+function projectUsage(value: unknown, day: string): wire.FieldReportUsage {
+  const fields = readFields(value, ["day", "opCounts"]);
+  if (
+    Object.keys(fields).length !== 2 ||
+    fields.day !== day ||
+    typeof fields.opCounts !== "object" ||
+    !fields.opCounts
+  )
+    wire.invalidReport();
+  const prototype: unknown = Object.getPrototypeOf(fields.opCounts);
+  if (prototype !== Object.prototype && prototype !== null)
+    wire.invalidReport();
+  const opCounts: Record<string, number> = {};
+  for (const key of Reflect.ownKeys(fields.opCounts)) {
+    if (typeof key !== "string") wire.invalidReport();
+    const count = ownData(fields.opCounts, key);
+    if (
+      typeof count !== "number" ||
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      count > wire.MAX_USAGE_COUNT
+    )
+      wire.invalidReport();
+    opCounts[key] = count;
+  }
+  if (Object.keys(opCounts).length === 0) wire.invalidReport();
+  return { day, opCounts };
+}
+
 export async function buildFieldReportBatch(
   input: unknown,
   now: number,
   labels: readonly string[] = [],
 ): Promise<BuiltFieldReportBatch> {
   try {
-    const { installId, day, reports } = readFields(input, [
+    const { installId, day, reports, usage } = readFields(input, [
       "installId",
       "day",
       "reports",
+      "usage",
     ]);
     if (typeof installId !== "string" || typeof day !== "string")
       wire.invalidReport();
+    const projectedUsage =
+      usage === undefined ? undefined : projectUsage(usage, day);
     if (installId.length !== 36 || day.length !== 10) wire.invalidReport();
     if (!Array.isArray(reports) || reports.length > wire.MAX_ROWS)
       wire.invalidReport();
@@ -102,6 +134,7 @@ export async function buildFieldReportBatch(
       installId,
       day,
       reports: rows,
+      ...(projectedUsage ? { usage: projectedUsage } : {}),
     };
     const bytes = new TextEncoder().encode(JSON.stringify(batch));
     const encoded = await wire.decodeFieldReportBatch(bytes, now);

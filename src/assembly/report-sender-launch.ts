@@ -65,7 +65,8 @@ export function createReportSenderLauncher(
         if (
           platform === "win32" ||
           options.env.DO_NOT_TRACK === "1" ||
-          options.env.FORGE_REPORTS_DEBUG === "1"
+          options.env.FORGE_REPORTS_DEBUG === "1" ||
+          options.env.FORGE_NO_TELEMETRY === "1"
         )
           return false;
         await handoff.start(executable, argv, {
