@@ -266,6 +266,9 @@ for (const harness of ["claude", "codex"])
     expect(hooks.PreToolUse![0]!.hooks[0]!.command).toContain(
       "harness/guard.mjs",
     );
+    expect(hooks.SessionStart![0]!.hooks[0]!.command).toContain(
+      "harness/memory-start.mjs",
+    );
   });
 
 for (const platform of ["win32", "linux", "darwin"] as const) {

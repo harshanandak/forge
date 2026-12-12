@@ -122,16 +122,14 @@ Record and inspect device reports, preview shared content, and manage outbound s
 
 ### Harness guidance
 
-Supply agent routing, guarded hook advice, memory guidance, and wait operations.
+Supply guarded hook advice, memory guidance, and wait operations.
 
 - ID `forge.harness`
 - Support limitation: Outside the supported release.
 - Main witness `c3a3511ea1e39fb5c62f67de8b0dbc16799a1c65` · source `src/blocks/agent/entry.cts` · tests `test/blocks/agent/wait-guard.test.ts`
 - Docs `templates/delivery/harness/output-guard.md`
 - `forge/agent` / `agent.guard` · CLI `forge agent guard` · MCP conditional `agent_guard`
-- `forge/agent` / `agent.memory` · CLI `forge agent memory` · MCP conditional `agent_memory`
 - `forge/agent` / `agent.wait` · CLI `forge agent wait` · MCP conditional `agent_wait`
-- `forge/agent` / `route.get` · CLI `forge route get` · MCP conditional `route_get`
 
 ### Project identity and local storage
 

@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
 setDefaultTimeout(60_000);
-const root = mkdtempSync(join(tmpdir(), "forge-route-"));
+const root = mkdtempSync(join(tmpdir(), "forge-detection-"));
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 const node = Bun.which("node")!;
 // Copy only OS/process essentials: inherited harness variables must not choose the result.
@@ -108,7 +108,7 @@ async function runLocal(args: string[], extra: NodeJS.ProcessEnv = {}) {
 beforeAll(() => {
   writeFileSync(
     join(root, "package.json"),
-    '{"name":"route-fixture","scripts":{"test":"node --version"}}',
+    '{"name":"detection-fixture","scripts":{"test":"node --version"}}',
   );
   writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3}');
   mkdirSync(join(root, ".forge"));
@@ -132,96 +132,74 @@ beforeAll(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 test("imported delivery detects Claude without admission or persisted adapter config", () => {
-  const result = run(["route", "get", "build", "--text"], { CLAUDECODE: "1" });
-  expect(result.stdout).toContain(
-    "line: current high standard claude single-family",
-  );
+  const result = run(["agent", "guard"], { CLAUDECODE: "1" });
   expect(result.status).toBe(0);
+  expect(readResult<{ file: string }>(result.stdout).file).toBe(
+    "~/.claude/settings.json",
+  );
   expect(readFileSync(join(root, ".forge/config.yaml"), "utf8")).not.toContain(
     "adapters",
   );
 });
-test("no detect variable uses current", async () => {
-  const result = await runLocal(["route", "get", "build", "--text"]);
-  expect(result.stdout).toContain(
-    "line: current high standard current single-family",
-  );
-  expect(result.status).toBe(0);
+test("no detect variable refuses guard detection", async () => {
+  const result = await runLocal(["agent", "guard"]);
+  expect(result.status).toBe(6);
+  expect(result.stdout).toContain("INPUT_INVALID");
+  expect(result.stdout).toContain("no agent detected");
 });
 test("Codex wins over inherited CLAUDECODE", async () => {
-  const result = await runLocal(["route", "get", "build", "--text"], {
+  const result = await runLocal(["agent", "guard"], {
     CLAUDECODE: "1",
     CODEX_THREAD_ID: "test",
   });
-  expect(result.stdout).toContain(
-    "line: current high standard codex single-family",
-  );
   expect(result.status).toBe(0);
+  expect(readResult<{ file: string }>(result.stdout).file).toBe(
+    "~/.codex/hooks.json",
+  );
 });
 
-for (const [name, extra, harness, guard, kind] of [
+for (const [name, extra, guard, kind] of [
   [
     "T3 Claude with only the thread signal",
     { CLAUDECODE: "1", T3CODE_THREAD_ID: "fixture" },
-    "t3",
     "~/.claude/settings.json",
     "t3-tool",
   ],
   [
     "T3 Codex with only the thread signal",
     { CODEX_THREAD_ID: "1", T3CODE_THREAD_ID: "fixture" },
-    "t3",
     "~/.codex/hooks.json",
     "t3-tool",
   ],
   [
     "development Codex without a T3 signal ignores the overridable originator",
     { CODEX_THREAD_ID: "1", CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "T3 Code" },
-    "codex",
     "~/.codex/hooks.json",
     "gh-checks",
   ],
   [
     "T3 Claude",
     { CLAUDECODE: "1", T3CODE_CLI_PATH: "fixture" },
-    "t3",
     "~/.claude/settings.json",
     "t3-tool",
   ],
   [
     "T3 Codex",
     { CODEX_THREAD_ID: "1", T3CODE_CLI_PATH: "fixture" },
-    "t3",
     "~/.codex/hooks.json",
     "t3-tool",
   ],
   [
     "T3 Codex with inherited Claude",
     { CLAUDECODE: "1", CODEX_THREAD_ID: "1", T3CODE_CLI_PATH: "fixture" },
-    "t3",
     "~/.codex/hooks.json",
     "t3-tool",
   ],
-  [
-    "Claude alone",
-    { CLAUDECODE: "1" },
-    "claude",
-    "~/.claude/settings.json",
-    "monitor",
-  ],
-  [
-    "Codex alone",
-    { CODEX_THREAD_ID: "1" },
-    "codex",
-    "~/.codex/hooks.json",
-    "gh-checks",
-  ],
-  ["no harness", {}, "current", undefined, "gh-checks"],
+  ["Claude alone", { CLAUDECODE: "1" }, "~/.claude/settings.json", "monitor"],
+  ["Codex alone", { CODEX_THREAD_ID: "1" }, "~/.codex/hooks.json", "gh-checks"],
+  ["no harness", {}, undefined, "gh-checks"],
 ] as const) {
   test(`${name} selects the shipped watch and guard`, async () => {
-    const route = await runLocal(["route", "get", "build"], extra);
-    expect(route.status).toBe(0);
-    expect(readResult<{ harness: string }>(route.stdout).harness).toBe(harness);
     const wait = await runLocal(["agent", "wait", "7"], extra);
     expect(wait.status).toBe(0);
     expect(readResult<WaitResult>(wait.stdout).kind).toBe(kind);
@@ -229,6 +207,9 @@ for (const [name, extra, harness, guard, kind] of [
       const result = await runLocal(["agent", "guard"], extra);
       expect(result.status).toBe(0);
       expect(readResult<GuardResult>(result.stdout).file).toBe(guard);
+    } else {
+      const refused = await runLocal(["agent", "guard"], extra);
+      expect(refused.status).toBe(6);
     }
   });
 }
@@ -243,28 +224,27 @@ test("inherited T3 detection supports the explicit worker wait fallback", async 
   expect(readResult<WaitResult>(result.stdout).kind).toBe("gh-checks");
 });
 test("the shipped Codex adapter detects only its exact variable", async () => {
-  const result = await runLocal(["route", "get", "build", "--text"], {
+  const result = await runLocal(["agent", "guard"], {
     CODEX_THREAD_ID: "test",
   });
-  expect(result.stdout).toContain(
-    "line: current high standard codex single-family",
-  );
   expect(result.status).toBe(0);
-  const companion = await runLocal(["route", "get", "build", "--text"], {
+  expect(readResult<{ file: string }>(result.stdout).file).toBe(
+    "~/.codex/hooks.json",
+  );
+  const companion = await runLocal(["agent", "guard"], {
     CODEX_COMPANION_SESSION_ID: "test",
   });
-  expect(companion.stdout).toContain(
-    "line: current high standard current single-family",
-  );
-  expect(companion.status).toBe(0);
+  expect(companion.status).toBe(6);
+  expect(companion.stdout).toContain("INPUT_INVALID");
 });
 test("environment names follow the host platform's casing rules", () => {
-  const result = run(["route", "get", "build", "--text"], { claudecode: "1" });
-  const harness = process.platform === "win32" ? "claude" : "current";
-  expect(result.stdout).toContain(
-    `line: current high standard ${harness} single-family`,
-  );
-  expect(result.status).toBe(0);
+  const result = run(["agent", "guard"], { claudecode: "1" });
+  if (process.platform === "win32") {
+    expect(result.status).toBe(0);
+    expect(readResult<{ file: string }>(result.stdout).file).toBe(
+      "~/.claude/settings.json",
+    );
+  } else expect(result.status).toBe(6);
 });
 test("explicit project adapters replace the derived list", () => {
   const config = join(root, ".forge/config.yaml");
@@ -285,14 +265,12 @@ test("explicit project adapters replace the derived list", () => {
     ]);
     expect(set.stdout).toContain('"ok":true');
     expect(set.status).toBe(0);
-    const result = run(["route", "get", "build", "--text"], {
+    const result = run(["agent", "guard"], {
       CLAUDECODE: "1",
       CODEX_THREAD_ID: "test",
     });
-    expect(result.stdout).toContain(
-      "line: current high standard current single-family",
-    );
-    expect(result.status).toBe(0);
+    expect(result.status).toBe(6);
+    expect(result.stdout).toContain("INPUT_INVALID");
   } finally {
     writeFileSync(config, original);
   }
@@ -322,43 +300,17 @@ test("a renamed forge/agent instance still detects the harness", () => {
     ]);
     expect(changed.stdout).toContain('"ok":true');
     expect(changed.status).toBe(0);
-    const result = run(["route", "get", "build", "--text"], {
+    const result = run(["agent", "guard"], {
       CLAUDECODE: "1",
     });
-    expect(result.stdout).toContain(
-      "line: current high standard claude single-family",
-    );
     expect(result.status).toBe(0);
+    expect(readResult<{ file: string }>(result.stdout).file).toBe(
+      "~/.claude/settings.json",
+    );
   } finally {
     writeFileSync(config, original);
   }
 });
-test("unknown role lists all allowed roles with INPUT_INVALID", async () => {
-  const result = await runLocal(["route", "get", "deploy"]);
-  expect(result.stdout).toContain("INPUT_INVALID");
-  for (const role of [
-    "intake",
-    "plan",
-    "cut",
-    "build",
-    "review",
-    "land",
-    "learn",
-    "rate",
-    "merge",
-    "judge",
-    "verify",
-  ])
-    expect(result.stdout).toContain(role);
-  expect(result.status).toBe(6);
-});
-test("max names the routing file with INPUT_INVALID", async () => {
-  const result = await runLocal(["route", "get", "build", "--max"]);
-  expect(result.stdout).toContain("~/.forge/routing.yaml");
-  expect(result.stdout).toContain("INPUT_INVALID");
-  expect(result.status).toBe(6);
-});
-
 test("agent wait and cleanup render guidance without contacting GitHub", async () => {
   for (const harness of [{}, { CODEX_THREAD_ID: "1" }]) {
     const result = await runLocal(["agent", "wait", "42"], harness);

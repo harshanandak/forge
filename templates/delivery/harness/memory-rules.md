@@ -51,7 +51,7 @@ project without the memory block; it reports `UNKNOWN_COMMAND` instead.
 
 ## Claude Code and Codex with SessionStart hooks
 
-`forge agent memory <id>` requires the agent block, which the delivery template
+`forge agent guard <id>` requires the agent block, which the delivery template
 enables. In a memory-only project, enable the agent block or render the entry
 once from a project with that block enabled. The target hook file is user-level,
 so the rendered entry can serve other projects.
@@ -59,12 +59,13 @@ so the rendered entry can serve other projects.
 Print the mergeable hook for the harness you use:
 
 ```sh
-forge agent memory claude
-forge agent memory codex
+forge agent guard claude
+forge agent guard codex
 ```
 
 Merge the returned `config` into its target `file`: Claude's
-`~/.claude/settings.json` or Codex's `~/.codex/hooks.json`.
+`~/.claude/settings.json` or Codex's `~/.codex/hooks.json`. The render also
+includes the adapter's guard hooks when it declares them for the same file.
 For existing Claude Code and Codex installations, replace the old inline
 `forge memory rules | node -e ...` SessionStart entry or any earlier memory-start
 hook with the printed entry. Preserve unrelated settings and hooks, and keep

@@ -1,13 +1,5 @@
 {
   "operations": {
-    "agent.memory": {
-      "title": "Render memory startup hook configuration",
-      "summary": "Print SessionStart hook JSON for a named or detected adapter using the installed companion. Replace earlier Forge memory entries and preserve unrelated settings and hooks; Forge never edits them. Adapters without a startup hook point to the underlying harness.",
-      "examples": [
-        { "command": "forge agent memory claude" },
-        { "command": "forge agent memory codex" }
-      ]
-    },
     "agent.wait": {
       "title": "Render PR wait or cleanup steps",
       "summary": "Run `forge agent wait <n>` after the PR opens and after each push; do each step, then follow `then`. `--sweep` on session resume; `--done` at land, abandon or handback.",
@@ -18,14 +10,12 @@
       ]
     },
     "agent.guard": {
-      "title": "Render done-claim and command guard hooks",
-      "summary": "Print mergeable Stop and PreToolUse hooks using the installed package companions. Name an adapter or detect exactly one harness. Install the printed entries yourself, preserving existing settings and hooks.",
-      "examples": [{ "command": "forge agent guard codex --text" }]
-    },
-    "route.get": {
-      "title": "Get a role's agent route",
-      "summary": "Use the current model at high effort and standard speed. A matched adapter loses to any matched adapter whose over list names it. Detect the sole remaining adapter, inheriting omitted fields from the first matched adapter in its over list; otherwise use current. Max requires ~/.forge/routing.yaml.",
-      "examples": [{ "command": "forge route get build --text" }]
+      "title": "Render guard and memory startup hooks",
+      "summary": "Print mergeable Stop, PreToolUse and SessionStart memory hooks using the installed package companions, for the hooks the named or detected adapter declares. Name an adapter or detect exactly one harness. Install the printed entries yourself, preserving existing settings and hooks.",
+      "examples": [
+        { "command": "forge agent guard claude" },
+        { "command": "forge agent guard codex" }
+      ]
     }
   }
 }

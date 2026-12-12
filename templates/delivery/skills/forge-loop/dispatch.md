@@ -1,6 +1,6 @@
 # Dispatch a worker
 
-Before dispatch, run `forge route get <role> --text` and use its line to select the route; run `forge issue call <slice> --role <role>`. Retry REVISION_CONFLICT. Pass returned timeboxMinutes and stopBy. Then dispatch the subagent.
+Before dispatch, run `forge issue call <slice> --role <role>`. Retry REVISION_CONFLICT. Pass returned timeboxMinutes and stopBy. Then dispatch the subagent.
 
 ## Worker brief
 

@@ -642,7 +642,7 @@
     {
       "id": "forge.harness",
       "title": "Harness guidance",
-      "summary": "Supply agent routing, guarded hook advice, memory guidance, and wait operations.",
+      "summary": "Supply guarded hook advice, memory guidance, and wait operations.",
       "status": "beta",
       "docs": ["templates/delivery/harness/output-guard.md"],
       "operations": [
@@ -654,21 +654,9 @@
         },
         {
           "blockId": "forge/agent",
-          "declaredOp": "agent.memory",
-          "cli": "forge agent memory",
-          "mcp": { "exposure": "conditional", "name": "agent_memory" }
-        },
-        {
-          "blockId": "forge/agent",
           "declaredOp": "agent.guard",
           "cli": "forge agent guard",
           "mcp": { "exposure": "conditional", "name": "agent_guard" }
-        },
-        {
-          "blockId": "forge/agent",
-          "declaredOp": "route.get",
-          "cli": "forge route get",
-          "mcp": { "exposure": "conditional", "name": "route_get" }
         }
       ],
       "evidence": {

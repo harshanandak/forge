@@ -30,7 +30,10 @@ const entry = module.exports as Record<
     config?: {
       hooks: Record<
         string,
-        { hooks: { type: string; command: string; timeout: number }[] }[]
+        {
+          matcher?: string;
+          hooks: { type: string; command: string; timeout?: number }[];
+        }[]
       >;
     };
   }
@@ -39,6 +42,17 @@ const adapter = {
   id: "custom",
   detect: ["CUSTOM"],
   memory: { kind: "hook", file: "~/custom/hooks.json", start: "CustomStart" },
+};
+const bothAdapter = {
+  id: "custom",
+  detect: ["CUSTOM"],
+  memory: { kind: "hook", file: "~/custom/hooks.json", start: "SessionStart" },
+  guard: {
+    kind: "hook",
+    file: "~/custom/hooks.json",
+    stop: "Stop",
+    command: "PreToolUse",
+  },
 };
 const call = (
   input = {},
@@ -61,10 +75,10 @@ const call = (
   },
 });
 
-test("memory operation exists and renders a data-driven SessionStart hook without a matcher", () => {
-  expect(typeof entry["agent.memory"]).toBe("function");
+test("guard operation exists and renders a data-driven SessionStart hook without a matcher", () => {
+  expect(typeof entry["agent.guard"]).toBe("function");
   for (const input of [{}, { id: "custom" }]) {
-    const result = entry["agent.memory"]!(call(input));
+    const result = entry["agent.guard"]!(call(input));
     expect(result.file).toBe("~/custom/hooks.json");
     expect(result.instruction).toMatch(/merge.*preserv/i);
     expect(result.config).toEqual({
@@ -105,37 +119,125 @@ test("memory capability is schema-declared and rejects incomplete hooks and extr
     expect(validateWithSchema(schema, { ...adapter, memory })).not.toEqual([]);
 }, 30_000);
 
-test("memory operation gives nonhook adapters an underlying-harness pointer", () => {
-  expect(typeof entry["agent.memory"]).toBe("function");
+test("guard gives nonhook adapters an underlying-harness pointer and a no-guard warning", () => {
+  expect(typeof entry["agent.guard"]).toBe("function");
   const plain = { id: "plain", detect: [] };
-  const result = entry["agent.memory"]!({
+  const result = entry["agent.guard"]!({
     ...call({ id: "plain" }),
     config: { adapters: [plain] },
   });
   expect(result.config).toBeUndefined();
   expect(result.instruction).toMatch(/underlying harness/i);
+  expect(result.instruction).toMatch(/no done-claim guard/i);
+  expect(result.instruction).toContain("no command guard");
   expect(result.instruction).not.toContain("\n");
 }, 30_000);
 
-test("T3 delegates memory setup to the underlying harness despite inherited capabilities", () => {
-  expect(typeof entry["agent.memory"]).toBe("function");
+test("guard renders guard and memory hooks together when one adapter declares both in one file", () => {
+  const result = entry["agent.guard"]!(call({ id: "custom" }, [bothAdapter]));
+  expect(result.file).toBe("~/custom/hooks.json");
+  expect(result.instruction).toMatch(/merge.*preserv/i);
+  expect(result.config).toEqual({
+    hooks: {
+      Stop: [
+        {
+          hooks: [
+            {
+              type: "command",
+              command:
+                'node "C:/Forge install/templates/delivery/skills/forge-build/done-claim.mjs"',
+            },
+          ],
+        },
+      ],
+      PreToolUse: [
+        {
+          matcher: "Bash",
+          hooks: [
+            {
+              type: "command",
+              command:
+                'node "C:/Forge install/templates/delivery/harness/guard.mjs"',
+            },
+          ],
+        },
+      ],
+      SessionStart: [
+        {
+          hooks: [
+            {
+              type: "command",
+              command:
+                'node "C:/Forge install/templates/delivery/harness/memory-start.mjs"',
+              timeout: 20,
+            },
+          ],
+        },
+      ],
+    },
+  });
+}, 30_000);
+
+test("guard appends a memory hook whose event collides with the guard stop event", () => {
+  const colliding = {
+    ...bothAdapter,
+    memory: {
+      kind: "hook",
+      file: "~/custom/hooks.json",
+      start: "Stop",
+    },
+  };
+  const result = entry["agent.guard"]!(call({ id: "custom" }, [colliding]));
+  const stop = result.config!.hooks.Stop!;
+  expect(stop).toHaveLength(2);
+  expect(stop[0]!.hooks[0]!.command).toContain("done-claim.mjs");
+  expect(stop[1]!.hooks[0]).toEqual({
+    type: "command",
+    command:
+      'node "C:/Forge install/templates/delivery/harness/memory-start.mjs"',
+    timeout: 20,
+  });
+}, 30_000);
+
+test("guard rejects adapters whose memory and guard hooks target different files", () => {
+  const split = {
+    ...bothAdapter,
+    memory: {
+      kind: "hook",
+      file: "~/custom/other.json",
+      start: "SessionStart",
+    },
+  };
+  expect(() => entry["agent.guard"]!(call({ id: "custom" }, [split]))).toThrow(
+    "INPUT_INVALID: memory and guard hooks target different files",
+  );
+}, 30_000);
+
+test("detected T3 inherits the memory hook from the first matched over adapter", () => {
+  expect(typeof entry["agent.guard"]).toBe("function");
   const t3 = { id: "t3", detect: ["T3"], over: ["custom"] };
-  const result = entry["agent.memory"]!({
+  const detectedResult = entry["agent.guard"]!({
     ...call({}, [adapter], { CUSTOM: "1", T3: "1" }),
     config: { adapters: [t3, adapter] },
   });
-  expect(result.config).toBeUndefined();
-  expect(result.instruction).toMatch(/underlying harness/i);
+  expect(detectedResult.file).toBe("~/custom/hooks.json");
+  expect(detectedResult.config?.hooks.CustomStart).toHaveLength(1);
+  const namedResult = entry["agent.guard"]!({
+    ...call({ id: "t3" }, [adapter], { CUSTOM: "1", T3: "1" }),
+    config: { adapters: [t3, adapter] },
+  });
+  expect(namedResult.config).toBeUndefined();
+  expect(namedResult.instruction).toMatch(/underlying harness/i);
 }, 30_000);
 
-test("memory rejects unknown adapters and unsafe installed companion paths", () => {
-  expect(typeof entry["agent.memory"]).toBe("function");
-  expect(() => entry["agent.memory"]!(call({ id: "unknown" }))).toThrow(
+test("guard rejects unknown adapters and unsafe installed companion paths", () => {
+  expect(typeof entry["agent.guard"]).toBe("function");
+  expect(() => entry["agent.guard"]!(call({ id: "unknown" }))).toThrow(
     "INPUT_INVALID: Unknown agent unknown",
   );
   for (const character of ["$", "`", '"', "'", "%", "!", "\n", "\r", "\0"]) {
     const fixture = call();
     fixture.services.environment.packageRoot = `C:/Forge ${character} install`;
-    expect(() => entry["agent.memory"]!(fixture)).toThrow("INPUT_INVALID");
+    expect(() => entry["agent.guard"]!(fixture)).toThrow("INPUT_INVALID");
   }
 }, 30_000);

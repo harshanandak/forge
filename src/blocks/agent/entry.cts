@@ -20,8 +20,7 @@ interface Adapter {
       };
 }
 
-interface RouteCall {
-  readonly input: { readonly role: string; readonly max?: boolean };
+interface DetectCall {
   readonly config: { readonly adapters: readonly Adapter[] };
   readonly services: {
     readonly environment: {
@@ -32,10 +31,7 @@ interface RouteCall {
   };
 }
 
-function detected({
-  config,
-  services,
-}: Pick<RouteCall, "config" | "services">): Adapter | undefined {
+function detected({ config, services }: DetectCall): Adapter | undefined {
   const matches = config.adapters.filter((adapter) =>
     Object.values(services.environment.select(adapter.detect)).some(
       (value) => value.length > 0,
@@ -54,7 +50,7 @@ function detected({
     .find((adapter) => adapter !== undefined);
   return { ...fallback, ...winner };
 }
-type AgentCall = Omit<RouteCall, "input"> & {
+type AgentCall = DetectCall & {
   readonly input: {
     readonly pr?: number;
     readonly done?: boolean;
@@ -65,19 +61,6 @@ type AgentCall = Omit<RouteCall, "input"> & {
 };
 
 module.exports = {
-  "route.get"({ input, config, services }: RouteCall) {
-    if (input.max)
-      fail("INPUT_INVALID", "no model allows max; add ~/.forge/routing.yaml");
-    const harness = detected({ config, services })?.id ?? "current";
-    return {
-      model: "current",
-      effort: "high",
-      speed: "standard",
-      harness,
-      singleFamily: true,
-      line: `current high standard ${harness} single-family`,
-    };
-  },
   "agent.wait"(call: AgentCall) {
     const { input } = call;
     const watch = !input.fallback && detected(call)?.prWatch;
@@ -149,45 +132,6 @@ printf '{"pr":%s,"kind":"rearm","next":"%s","fails":%s}\\n' "$n" "$since" "$fail
               : `Run the command in the foreground; then run forge pr state ${input.pr} for fresh state and act. Run forge agent wait ${input.pr} again after each push; a new head needs a new wait.`;
     return { kind, steps, then };
   },
-  "agent.memory"(call: AgentCall) {
-    const id = call.input.id ?? detected(call)?.id;
-    const adapter = call.config.adapters.find((adapter) => adapter.id === id);
-    if (!adapter)
-      fail(
-        "INPUT_INVALID",
-        id
-          ? `Unknown agent ${id}; name one: ${call.config.adapters.map(({ id }) => id).join(", ")}`
-          : `no agent detected; name one: ${call.config.adapters.map(({ id }) => id).join(", ")}`,
-      );
-    const memory = adapter.memory;
-    if (memory?.kind !== "hook")
-      return {
-        instruction: `${adapter.id}: configure memory startup in the underlying harness with forge agent memory <harness>; otherwise run forge memory rules at session start.`,
-      };
-    const root = call.services.environment.packageRoot;
-    if (!root)
-      fail("PROVIDER_MISSING", "Installed package root is unavailable");
-    const windows = call.services.environment.platform === "win32";
-    const path = `${(windows ? root.replaceAll("\\", "/") : root).replace(/\/$/, "")}/templates/delivery/harness/memory-start.mjs`;
-    const unsupported = path.match(/[\\$`"'%!\r\n\0]/)?.[0];
-    if (unsupported)
-      fail("INPUT_INVALID", `Unsupported path character ${unsupported}`);
-    return {
-      file: memory.file,
-      instruction: `Merge this hooks entry into ${memory.file}, preserving existing settings and hooks.`,
-      config: {
-        hooks: {
-          [memory.start]: [
-            {
-              hooks: [
-                { type: "command", command: `node "${path}"`, timeout: 20 },
-              ],
-            },
-          ],
-        },
-      },
-    };
-  },
   "agent.guard"(call: AgentCall) {
     const adapter = call.input.id
       ? call.config.adapters.find(({ id }) => id === call.input.id)
@@ -199,69 +143,102 @@ printf '{"pr":%s,"kind":"rearm","next":"%s","fails":%s}\\n' "$n" "$since" "$fail
           ? `Unknown agent ${call.input.id}; name one: ${call.config.adapters.map(({ id }) => id).join(", ")}`
           : `no agent detected; name one: ${call.config.adapters.map(({ id }) => id).join(", ")}`,
       );
-    const guard = adapter.guard;
-    if (guard?.kind !== "hook")
+    const guard = adapter.guard?.kind === "hook" ? adapter.guard : undefined;
+    const memory = adapter.memory?.kind === "hook" ? adapter.memory : undefined;
+    if (!guard && !memory)
       return {
-        instruction: `Warning: no done-claim guard for ${adapter.id}, and no command guard.`,
+        instruction: `Warning: no done-claim guard for ${adapter.id}, and no command guard; configure memory startup in the underlying harness with forge agent guard <harness>; otherwise run forge memory rules at session start.`,
       };
-    if (guard.stop === guard.command)
-      fail("INPUT_INVALID", "Stop and command hook events must differ");
-    if (guard.output)
-      for (const field of ["stop", "command"] as const) {
-        const event = guard[field];
-        if (
-          event === "PostToolUse" ||
-          (guard.output === "claude" && event === "PostToolUseFailure")
-        )
-          fail(
-            "INPUT_INVALID",
-            `Output hook event ${event} conflicts with guard.${field}; move guard.${field} to another event or drop guard.output`,
-          );
-      }
+    if (guard && memory && guard.file !== memory.file)
+      fail(
+        "INPUT_INVALID",
+        `memory and guard hooks target different files (${memory.file} and ${guard.file}); use one file for both`,
+      );
+    if (guard) {
+      if (guard.stop === guard.command)
+        fail("INPUT_INVALID", "Stop and command hook events must differ");
+      if (guard.output)
+        for (const field of ["stop", "command"] as const) {
+          const event = guard[field];
+          if (
+            event === "PostToolUse" ||
+            (guard.output === "claude" && event === "PostToolUseFailure")
+          )
+            fail(
+              "INPUT_INVALID",
+              `Output hook event ${event} conflicts with guard.${field}; move guard.${field} to another event or drop guard.output`,
+            );
+        }
+    }
     const root = call.services.environment.packageRoot;
     if (!root)
       fail("PROVIDER_MISSING", "Installed package root is unavailable");
     const windows = call.services.environment.platform === "win32";
+    const rootPath = (windows ? root.replaceAll("\\", "/") : root).replace(
+      /\/$/,
+      "",
+    );
     const companion = (rel: string) => {
-      const path = `${(windows ? root.replaceAll("\\", "/") : root).replace(/\/$/, "")}/templates/delivery/${rel}`;
+      const path = `${rootPath}/templates/delivery/${rel}`;
       const unsupported = path.match(/[$`"'%!]/)?.[0];
       if (unsupported)
         fail("INPUT_INVALID", `Unsupported path character ${unsupported}`);
       return `node "${path}"`;
     };
-    const outputHook = {
-      type: "command",
-      command: `${companion("harness/output-guard.mjs")} ${guard.output}`,
-    };
-    return {
-      file: guard.file,
-      instruction: `Merge these hooks entries into ${guard.file}, preserving existing settings and hooks.`,
-      config: {
-        hooks: {
-          [guard.stop]: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: companion("skills/forge-build/done-claim.mjs"),
-                },
-              ],
-            },
-          ],
-          [guard.command]: [
-            {
-              matcher: "Bash",
-              hooks: [
-                { type: "command", command: companion("harness/guard.mjs") },
-              ],
-            },
-          ],
-          ...(guard.output ? { PostToolUse: [{ hooks: [outputHook] }] } : {}),
-          ...(guard.output === "claude"
-            ? { PostToolUseFailure: [{ hooks: [outputHook] }] }
-            : {}),
-        },
+    const hooks: Record<
+      string,
+      {
+        matcher?: string;
+        hooks: { type: string; command: string; timeout?: number }[];
+      }[]
+    > = {};
+    const add = (
+      event: string,
+      group: {
+        matcher?: string;
+        hooks: { type: string; command: string; timeout?: number }[];
       },
+    ) => {
+      (hooks[event] ??= []).push(group);
+    };
+    if (guard) {
+      add(guard.stop, {
+        hooks: [
+          {
+            type: "command",
+            command: companion("skills/forge-build/done-claim.mjs"),
+          },
+        ],
+      });
+      add(guard.command, {
+        matcher: "Bash",
+        hooks: [{ type: "command", command: companion("harness/guard.mjs") }],
+      });
+      if (guard.output) {
+        const outputHook = {
+          type: "command",
+          command: `${companion("harness/output-guard.mjs")} ${guard.output}`,
+        };
+        add("PostToolUse", { hooks: [outputHook] });
+        if (guard.output === "claude")
+          add("PostToolUseFailure", { hooks: [outputHook] });
+      }
+    }
+    if (memory) {
+      const path = `${rootPath}/templates/delivery/harness/memory-start.mjs`;
+      const unsupported = path.match(/[\\$`"'%!\r\n\0]/)?.[0];
+      if (unsupported)
+        fail("INPUT_INVALID", `Unsupported path character ${unsupported}`);
+      add(memory.start, {
+        hooks: [{ type: "command", command: `node "${path}"`, timeout: 20 }],
+      });
+    }
+    return {
+      file: guard?.file ?? memory?.file,
+      instruction: guard
+        ? `Merge these hooks entries into ${guard.file}, preserving existing settings and hooks.`
+        : `Merge this hooks entry into ${memory?.file}, preserving existing settings and hooks.`,
+      config: { hooks },
     };
   },
 };
