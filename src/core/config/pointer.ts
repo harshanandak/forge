@@ -137,22 +137,93 @@ export function leaves(
   return found;
 }
 
-/** JSON with object keys sorted, so equal values have equal text. */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (isObject(value)) {
-    const keys = Object.keys(value).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+function writeCanonicalJson(
+  value: unknown,
+  write: (piece: string) => void,
+): void {
+  if (Array.isArray(value)) {
+    write("[");
+    for (const [index, child] of value.entries()) {
+      if (index > 0) write(",");
+      writeCanonicalJson(child, write);
+    }
+    write("]");
+    return;
   }
-  return JSON.stringify(value) ?? "null";
+  if (isObject(value)) {
+    write("{");
+    const keys = Object.keys(value).sort();
+    for (const [index, key] of keys.entries()) {
+      if (index > 0) write(",");
+      write(JSON.stringify(key));
+      write(":");
+      writeCanonicalJson(value[key], write);
+    }
+    write("}");
+    return;
+  }
+  write(JSON.stringify(value) ?? "null");
+}
+
+export function canonicalJson(value: unknown): string {
+  const pieces: string[] = [];
+  writeCanonicalJson(value, (piece) => pieces.push(piece));
+  return pieces.join("");
+}
+
+export function matchesCanonicalJson(value: unknown, text: string): boolean {
+  let at = 0;
+  let matches = true;
+  writeCanonicalJson(value, (piece) => {
+    if (!matches) return;
+    if (!text.startsWith(piece, at)) matches = false;
+    else at += piece.length;
+  });
+  return matches && at === text.length;
 }
 
 export function digestBytes(bytes: Uint8Array | string): string {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
+export function canonicalJsonBytes(value: unknown): number {
+  let bytes = 0;
+  writeCanonicalJson(value, (piece) => {
+    bytes += Buffer.byteLength(piece);
+  });
+  return bytes;
+}
+
+export function canonicalJsonStats(value: unknown): {
+  bytes: number;
+  digest: string;
+} {
+  const hash = createHash("sha256");
+  let bytes = 0;
+  writeCanonicalJson(value, (piece) => {
+    bytes += Buffer.byteLength(piece);
+    hash.update(piece);
+  });
+  return { bytes, digest: `sha256:${hash.digest("hex")}` };
+}
+
+export function digestValues(values: Iterable<unknown>): string {
+  const hash = createHash("sha256");
+  hash.update("[");
+  let index = 0;
+  for (const value of values) {
+    if (index > 0) hash.update(",");
+    writeCanonicalJson(value, (piece) => hash.update(piece));
+    index += 1;
+  }
+  hash.update("]");
+  return `sha256:${hash.digest("hex")}`;
+}
+
 export function digestValue(value: unknown): string {
-  return digestBytes(canonicalJson(value));
+  const hash = createHash("sha256");
+  writeCanonicalJson(value, (piece) => hash.update(piece));
+  return `sha256:${hash.digest("hex")}`;
 }
 
 export function isPrefix(

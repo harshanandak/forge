@@ -167,6 +167,7 @@ export function exportV3Stream(
     pages: members,
     source,
   };
+  releaseV3ImageMemory(image);
   const verified = verifyV3Portable(
     db,
     seal,

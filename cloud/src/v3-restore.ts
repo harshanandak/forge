@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
   digestBytes,
   isObject,
+  matchesCanonicalJson,
 } from "../../src/core/config/pointer.ts";
 import {
   parseRestoreJson,
@@ -380,8 +382,9 @@ export function verifyV3Portable(
       (ordinal, entries) => {
         const id = `directory:${ordinal}`;
         const member = memberById.get(id);
-        check(member !== undefined && matches(entries, member));
-        check(reader.read(id) === entries);
+        const body = reader.read(id);
+        check(member !== undefined && matches(body, member));
+        check(matchesCanonicalJson(entries, body));
         verifiedMembers.add(id);
       },
     );
@@ -437,15 +440,54 @@ export function* portablePieces(
   yield `],"pin":${JSON.stringify(pin)}}`;
 }
 
+function jsonStringBytes(value: string): number {
+  let bytes = 2;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0x22 || code === 0x5c) bytes += 2;
+    else if (code < 0x20)
+      bytes +=
+        code === 0x08 ||
+        code === 0x09 ||
+        code === 0x0a ||
+        code === 0x0c ||
+        code === 0x0d
+          ? 2
+          : 6;
+    else if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const low = value.charCodeAt(index + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else bytes += 6;
+    } else if (code >= 0xdc00 && code <= 0xdfff) bytes += 6;
+    else bytes += 3;
+  }
+  return bytes;
+}
+
 export function portableBytes(
   manifest: unknown,
   pages: Iterable<PortablePage>,
   pin: string,
 ): number {
-  let total = 0;
-  for (const piece of portablePieces(manifest, pages, pin))
-    total += Buffer.byteLength(piece);
-  return total;
+  let total = Buffer.byteLength(
+    `{"manifest":${canonicalJson(manifest)},"pages":[`,
+  );
+  let index = 0;
+  for (const { id, body } of pages) {
+    total +=
+      (index === 0 ? 0 : 1) +
+      '{"body":'.length +
+      jsonStringBytes(body) +
+      ',"id":'.length +
+      jsonStringBytes(id) +
+      "}".length;
+    index += 1;
+  }
+  return total + Buffer.byteLength(`],"pin":${JSON.stringify(pin)}}`);
 }
 
 export function encodePortable(
@@ -454,6 +496,13 @@ export function encodePortable(
   pin: string,
 ): Uint8Array {
   const encoder = new TextEncoder();
+  if (Array.isArray(pages)) {
+    const bytes = new Uint8Array(portableBytes(manifest, pages, pin));
+    let at = 0;
+    for (const piece of portablePieces(manifest, pages, pin))
+      at += encoder.encodeInto(piece, bytes.subarray(at)).written;
+    return bytes;
+  }
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (const piece of portablePieces(manifest, pages, pin)) {
@@ -472,6 +521,309 @@ export function encodePortable(
 
 export const OBJECT_KEY = /^portable\/5\/[0-9a-f]{64}$/;
 
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+const scanCanonicalScratch = new Uint8Array(PAGE_BYTES);
+
+function jsonStringEnd(bytes: Uint8Array, at: number): number | undefined {
+  if (bytes[at] !== QUOTE) return undefined;
+  for (let index = at + 1; index < bytes.length; index += 1) {
+    const code = bytes[index]!;
+    if (code === BACKSLASH) {
+      index += 1;
+      if (index >= bytes.length) return undefined;
+    } else if (code === QUOTE) return index + 1;
+  }
+  return undefined;
+}
+
+function jsonValueEnd(bytes: Uint8Array, at: number): number | undefined {
+  const first = bytes[at];
+  if (first === QUOTE) return jsonStringEnd(bytes, at);
+  if (first !== 0x7b && first !== 0x5b) return undefined;
+  let depth = 0;
+  let literal = false;
+  let escaped = false;
+  for (let index = at; index < bytes.length; index += 1) {
+    const code = bytes[index]!;
+    if (literal) {
+      if (escaped) escaped = false;
+      else if (code === BACKSLASH) escaped = true;
+      else if (code === QUOTE) literal = false;
+      continue;
+    }
+    if (code === QUOTE) literal = true;
+    else if (code === 0x7b || code === 0x5b) depth += 1;
+    else if (code === 0x7d || code === 0x5d) {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+      if (depth < 0) return undefined;
+    }
+  }
+  return undefined;
+}
+
+function canonicalBytesText(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      bytes.subarray(start, end),
+    );
+  } catch {
+    check(false);
+  }
+}
+
+function utf8Width(bytes: Uint8Array, at: number, end: number) {
+  const first = bytes[at]!;
+  const continuation = (index: number) =>
+    index < end && bytes[index]! >= 0x80 && bytes[index]! <= 0xbf;
+  if (first >= 0xc2 && first <= 0xdf)
+    return continuation(at + 1) ? 2 : undefined;
+  if (first >= 0xe0 && first <= 0xef) {
+    if (!continuation(at + 1) || !continuation(at + 2)) return undefined;
+    if (first === 0xe0 && bytes[at + 1]! < 0xa0) return undefined;
+    if (first === 0xed && bytes[at + 1]! > 0x9f) return undefined;
+    return 3;
+  }
+  if (first >= 0xf0 && first <= 0xf4) {
+    if (!continuation(at + 1) || !continuation(at + 2) || !continuation(at + 3))
+      return undefined;
+    if (first === 0xf0 && bytes[at + 1]! < 0x90) return undefined;
+    if (first === 0xf4 && bytes[at + 1]! > 0x8f) return undefined;
+    return 4;
+  }
+  return undefined;
+}
+
+function canonicalHex(bytes: Uint8Array, at: number) {
+  let value = 0;
+  for (let index = at; index < at + 4; index += 1) {
+    const code = bytes[index];
+    if (code === undefined) return undefined;
+    const digit =
+      code >= 0x30 && code <= 0x39
+        ? code - 0x30
+        : code >= 0x61 && code <= 0x66
+          ? code - 0x61 + 10
+          : undefined;
+    if (digit === undefined) return undefined;
+    value = value * 16 + digit;
+  }
+  return value;
+}
+
+function scanCanonicalJsonString(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+): { bytes: number; digest: string } | undefined {
+  if (bytes[start] !== QUOTE || bytes[end - 1] !== QUOTE) return undefined;
+  const scratch = scanCanonicalScratch;
+  const replacement = Uint8Array.of(0xef, 0xbf, 0xbd);
+  let size = 0;
+  let at = start + 1;
+  let run = at;
+  const flush = (until: number) => {
+    const length = until - run;
+    if (size + length > scratch.length) return false;
+    if (length > 0) {
+      scratch.set(bytes.subarray(run, until), size);
+      size += length;
+    }
+    return true;
+  };
+  const simple = (code: number) =>
+    code === 0x08 ||
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0c ||
+    code === 0x0d;
+  while (at < end - 1) {
+    const code = bytes[at]!;
+    if (code === BACKSLASH) {
+      if (!flush(at)) return undefined;
+      const escaped = bytes[at + 1];
+      let unit: number | undefined;
+      let width = 2;
+      if (escaped === QUOTE || escaped === BACKSLASH) unit = escaped;
+      else if (escaped === 0x62) unit = 0x08;
+      else if (escaped === 0x66) unit = 0x0c;
+      else if (escaped === 0x6e) unit = 0x0a;
+      else if (escaped === 0x72) unit = 0x0d;
+      else if (escaped === 0x74) unit = 0x09;
+      else if (escaped === 0x75) {
+        unit = canonicalHex(bytes, at + 2);
+        width = 6;
+        if (unit === undefined) return undefined;
+        if (unit < 0x20) {
+          if (simple(unit)) return undefined;
+        } else if (unit >= 0xd800 && unit <= 0xdbff) {
+          const low =
+            bytes[at + 6] === BACKSLASH && bytes[at + 7] === 0x75
+              ? canonicalHex(bytes, at + 8)
+              : undefined;
+          if (low !== undefined && low >= 0xdc00 && low <= 0xdfff)
+            return undefined;
+        } else if (!(unit >= 0xdc00 && unit <= 0xdfff)) return undefined;
+      } else return undefined;
+      if (unit === undefined || at + width > end - 1) return undefined;
+      if (unit < 0x20 || unit === QUOTE || unit === BACKSLASH) {
+        if (size + 1 > scratch.length) return undefined;
+        scratch[size] = unit;
+        size += 1;
+      } else {
+        if (size + replacement.length > scratch.length) return undefined;
+        scratch.set(replacement, size);
+        size += replacement.length;
+      }
+      at += width;
+      run = at;
+      continue;
+    }
+    if (code === QUOTE || code < 0x20) return undefined;
+    const width = code < 0x80 ? 1 : utf8Width(bytes, at, end - 1);
+    if (width === undefined) return undefined;
+    at += width;
+  }
+  if (!flush(end - 1)) return undefined;
+  const hash = createHash("sha256").update(scratch.subarray(0, size));
+  return { bytes: size, digest: `sha256:${hash.digest("hex")}` };
+}
+
+function readCanonicalString(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+): string {
+  const raw = canonicalBytesText(bytes, start, end);
+  const value = parse(raw);
+  if (typeof value !== "string") check(false);
+  if (JSON.stringify(value) !== raw) check(false);
+  return value;
+}
+
+interface PortablePageLocation {
+  readonly idStart: number;
+  readonly idEnd: number;
+  readonly bodyStart: number;
+  readonly bodyEnd: number;
+}
+
+function expectLiteral(bytes: Uint8Array, literal: string, at: number): number {
+  for (let index = 0; index < literal.length; index += 1)
+    if (bytes[at + index] !== literal.charCodeAt(index)) check(false);
+  return at + literal.length;
+}
+
+function portableLayout(bytes: Uint8Array) {
+  let at = expectLiteral(bytes, '{"manifest":', 0);
+  const manifestStart = at;
+  const manifestEnd = jsonValueEnd(bytes, manifestStart);
+  if (manifestEnd === undefined) check(false);
+  at = expectLiteral(bytes, ',"pages":[', manifestEnd);
+  const pageLocations: PortablePageLocation[] = [];
+  if (bytes[at] === 0x5d) at += 1;
+  else
+    for (;;) {
+      at = expectLiteral(bytes, '{"body":', at);
+      const bodyStart = at;
+      const bodyEnd = jsonStringEnd(bytes, bodyStart);
+      if (bodyEnd === undefined) check(false);
+      at = expectLiteral(bytes, ',"id":', bodyEnd);
+      const idStart = at;
+      const idEnd = jsonStringEnd(bytes, idStart);
+      if (idEnd === undefined) check(false);
+      at = expectLiteral(bytes, "}", idEnd);
+      pageLocations.push({ idStart, idEnd, bodyStart, bodyEnd });
+      if (bytes[at] === 0x2c) {
+        at += 1;
+        continue;
+      }
+      if (bytes[at] !== 0x5d) check(false);
+      at += 1;
+      break;
+    }
+  at = expectLiteral(bytes, ',"pin":', at);
+  const pinStart = at;
+  const pinEnd = jsonStringEnd(bytes, pinStart);
+  if (pinEnd === undefined) check(false);
+  at = expectLiteral(bytes, "}", pinEnd);
+  if (at !== bytes.length) check(false);
+  return {
+    manifestStart,
+    manifestEnd,
+    pageLocations,
+    pinStart,
+    pinEnd,
+  };
+}
+
+function lazyPortablePages(
+  bytes: Uint8Array,
+  entries: readonly (PortablePageLocation & { readonly id: string })[],
+): ReadonlyMap<string, string> {
+  const locations = new Map(
+    entries.map(({ id, idStart: _idStart, idEnd: _idEnd, ...location }) => [
+      id,
+      location,
+    ]),
+  );
+  let cached: { id: string; body: string } | undefined;
+  const read = (id: string) => {
+    const location = locations.get(id);
+    if (location === undefined) return undefined;
+    if (cached?.id === id) return cached.body;
+    cached = {
+      id,
+      body: readCanonicalString(bytes, location.bodyStart, location.bodyEnd),
+    };
+    return cached.body;
+  };
+  const disposable = <T>(
+    iterator: Generator<T, undefined, unknown>,
+  ): MapIterator<T> =>
+    Object.assign(iterator, {
+      [Symbol.dispose]: () => undefined,
+    });
+  function* keys(): Generator<string, undefined, unknown> {
+    yield* locations.keys();
+    return undefined;
+  }
+  function* values(): Generator<string, undefined, unknown> {
+    for (const id of locations.keys()) yield read(id)!;
+    return undefined;
+  }
+  function* iterateEntries(): Generator<[string, string], undefined, unknown> {
+    for (const id of locations.keys()) yield [id, read(id)!];
+    return undefined;
+  }
+  const map: ReadonlyMap<string, string> = {
+    size: locations.size,
+    get: read,
+    has: (id) => locations.has(id),
+    keys: () => disposable(keys()),
+    values: () => disposable(values()),
+    entries: () => disposable(iterateEntries()),
+    forEach: (
+      callback: (
+        value: string,
+        key: string,
+        map: ReadonlyMap<string, string>,
+      ) => void,
+      thisArg?: unknown,
+    ) => {
+      for (const [key, value] of iterateEntries())
+        callback.call(thisArg, value, key, map);
+    },
+    [Symbol.iterator]: () => disposable(iterateEntries()),
+  };
+  return map;
+}
+
 export function readPortableObject(
   seal: Seal,
   r2Key: string,
@@ -485,39 +837,38 @@ export function readPortableObject(
   check(OBJECT_KEY.test(r2Key));
   check(bytes.length <= maxBytes);
   check(digestBytes(bytes) === `sha256:${r2Key.slice("portable/5/".length)}`);
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    check(false);
-  }
-  const input = parse(text!);
-  check(isObject(input) && Object.keys(input).length === 3);
-  const { manifest: manifestValue, pin, pages: pageValues } = input;
-  check(typeof pin === "string" && Array.isArray(pageValues));
+  const layout = portableLayout(bytes);
+  const manifestText = canonicalBytesText(
+    bytes,
+    layout.manifestStart,
+    layout.manifestEnd,
+  );
+  const manifestValue = parse(manifestText);
+  check(matchesCanonicalJson(manifestValue, manifestText));
+  const pin = readCanonicalString(bytes, layout.pinStart, layout.pinEnd);
   const manifest = manifestOf(seal, manifestValue, pin);
-  check(pageValues.length === manifest.members.length);
-  const pages = new Map<string, string>();
-  const entries: PortablePage[] = [];
-  for (const [index, value] of pageValues.entries()) {
-    check(
-      isObject(value) &&
-        Object.keys(value).length === 2 &&
-        typeof value.id === "string" &&
-        typeof value.body === "string",
+  check(layout.pageLocations.length === manifest.members.length);
+  const located: (PortablePageLocation & { readonly id: string })[] = [];
+  const seen = new Set<string>();
+  for (const [index, location] of layout.pageLocations.entries()) {
+    const id = readCanonicalString(bytes, location.idStart, location.idEnd);
+    const body = scanCanonicalJsonString(
+      bytes,
+      location.bodyStart,
+      location.bodyEnd,
     );
     const member = manifest.members[index]!;
-    check(value.id === member.id && matches(value.body, member));
-    entries.push({ id: value.id, body: value.body });
-    pages.set(value.id, value.body);
+    check(
+      id === member.id &&
+        body !== undefined &&
+        body.bytes === member.bytes &&
+        body.digest === member.hash,
+    );
+    check(!seen.has(id));
+    seen.add(id);
+    located.push({ ...location, id });
   }
-  let offset = 0;
-  for (const piece of portablePieces(manifestValue, entries, pin)) {
-    check(text!.startsWith(piece, offset));
-    offset += piece.length;
-  }
-  check(offset === text!.length);
-  check(pages.size === manifest.members.length);
+  const pages = lazyPortablePages(bytes, located);
   return {
     r2Key,
     manifestHash: pin,
@@ -582,6 +933,7 @@ export function restoreV3Object(
           r2Key: portable.r2Key,
           manifestHash: portable.manifestHash,
           pins: portable.pins,
+          validatedPages: true,
         },
       );
     } catch (error) {

@@ -74,6 +74,9 @@ const ACTOR = { kind: "agent", id: "v3-stream-test" } as const;
 const PREFIX = "work";
 const BASE_TIME = 1_700_000_000_000;
 const PRINCIPAL = `sha256:${"0".repeat(64)}`;
+const collectGarbage = () => {
+  (globalThis as { Bun?: { gc?: (force?: boolean) => void } }).Bun?.gc?.(true);
+};
 
 const refuseAdmit: typeof Project.admitLeaseRequest = () => {
   throw new Error("unexpected lease frame in stream seed");
@@ -473,8 +476,26 @@ test("restoreV3Object activates objects above 8 MiB while readPortableObject sca
   expect(encoded.byteLength).toBeGreaterThan(8 * MiB);
   expect(encoded.byteLength).toBeLessThanOrEqual(PORTABLE_MAX_BYTES);
   const r2Key = `portable/5/${digestBytes(encoded).slice("sha256:".length)}`;
+  collectGarbage();
+  const beforeRead = process.memoryUsage().heapUsed;
   const portable = readPortableObject(source.seal(), r2Key, encoded);
+  collectGarbage();
+  const readDelta = process.memoryUsage().heapUsed - beforeRead;
+  expect(readDelta).toBeLessThan(encoded.byteLength / 4);
   expect(portable.pin).toBe(exported.pin);
+  const large = portable.manifest.members
+    .filter((member) => member.bytes > PAGE_BYTES / 2)
+    .slice(0, 2);
+  expect(large.length).toBe(2);
+  portable.pages.get(large[0]!.id);
+  collectGarbage();
+  const oneServed = process.memoryUsage().heapUsed;
+  portable.pages.get(large[1]!.id);
+  collectGarbage();
+  const nextServed = process.memoryUsage().heapUsed;
+  expect(nextServed - oneServed).toBeLessThan(
+    Math.min(large[0]!.bytes, large[1]!.bytes) / 2,
+  );
 
   const target = fixture(undefined, undefined, {
     key: sharedKey,

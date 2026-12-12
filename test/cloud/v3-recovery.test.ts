@@ -1283,6 +1283,40 @@ for (const [label, corrupt] of corruptions) {
   );
 }
 
+test(
+  "v3 recovery on a genesis root refuses a same-length corrupt directory page and serves nothing from it",
+  async () => {
+    const f = fixture();
+    try {
+      expect((await f.send(probe, {})).status).toBe(200);
+      expect(JSON.parse(rootOf(f.db).body)).toMatchObject({ generation: 0 });
+      f.restart();
+      expect((await f.send(probe)).status).toBe(200);
+      const current = f.db
+        .query<{ body: string }, []>(
+          "SELECT body FROM cloud_v3_pages WHERE id='directory:0'",
+        )
+        .get()!.body;
+      const corrupt = "{}".padEnd(bytesOf(current), " ");
+      expect(bytesOf(corrupt)).toBe(bytesOf(current));
+      f.db.run("UPDATE cloud_v3_pages SET body=? WHERE id='directory:0'", [
+        corrupt,
+      ]);
+      f.restart();
+      const before = f.snapshot();
+      const read = await f.send(probe);
+      expect(read).toMatchObject(unavailable);
+      expect(read.body).not.toHaveProperty("value");
+      expect(await claim(f, "owner-a")).toMatchObject(unavailable);
+      expect(await commit(f, note)).toMatchObject(unavailable);
+      expect(f.snapshot()).toEqual(before);
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
 function resealRoot(db: Database, edit: (root: Json) => Json) {
   const body = canonicalJson(edit(JSON.parse(rootOf(db).body) as Json));
   db.run("UPDATE cloud_v3_root SET body=?, seal=?", [
