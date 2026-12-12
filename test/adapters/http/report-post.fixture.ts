@@ -13,11 +13,11 @@ export class FakeReportPost implements HttpPost {
   }
   post(input: ReportPostInput): Promise<ReportPostOutcome> {
     this.calls.push(input);
-    const outcome = this.outcomes.shift() ?? { kind: "protocol" as const };
+    const outcome = this.outcomes.shift();
+    if (outcome === undefined) throw new Error("unscripted report post");
     return Promise.resolve(outcome);
   }
 }
-
 export interface RecordedReportRequest {
   readonly url: string;
   readonly init: Parameters<ReportPostRequest>[1];
@@ -37,7 +37,6 @@ export function scriptedRequest(
   };
   return { calls, request };
 }
-
 export function chunkStream(
   chunks: readonly Uint8Array[],
   onCancel?: () => void,

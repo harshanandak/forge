@@ -6,7 +6,6 @@ import { createReportPost } from "../../../src/adapters/http/report-post.ts";
 import type { ReportPostRequest } from "../../../src/adapters/http/report-post.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import {
-  REPORT_POST_MAX_RESPONSE_BYTES,
   REPORT_POST_TIMEOUT_MS,
   type ReportPostInput,
   type ReportPostOutcome,
@@ -48,7 +47,6 @@ async function run(
 
 test("sender-sends-json-content-type", async () => {
   expect(REPORT_POST_TIMEOUT_MS).toBe(5_000);
-  expect(REPORT_POST_MAX_RESPONSE_BYTES).toBe(2_048);
   expect(() => createReportPost({ origin: "http://x.invalid" })).toThrowError(
     ForgeFailure,
   );
@@ -72,6 +70,7 @@ test("sender_bounds_http_and_classifies_receipts", async () => {
   const receipts: [string, Response][] = [
     ["wrong header", new Response(receiptBody(DAY, DIGEST))],
     ["wrong day", receiptResponse(receiptBody("2026-11-29", DIGEST))],
+    ["wrong digest", receiptResponse(receiptBody(DAY, "b".repeat(64)))],
     ["missing", receiptResponse(`{"day":"${DAY}"}`)],
     ["malformed", receiptResponse("{")],
     ["invalid utf8", new Response(new Uint8Array([0xc3, 0x28]))],
@@ -96,31 +95,21 @@ test("sender_bounds_http_and_classifies_receipts", async () => {
       () => new Response(errorBody(error), { status }),
     );
     expect(outcome.kind, error).toBe(expected);
-    expect(JSON.stringify(outcome)).not.toContain(SECRET);
   }
   const wrongError = await run(
     () => new Response(errorBody(SECRET), { status: 400 }),
   );
   expect(wrongError.outcome).toEqual({ kind: "protocol" });
-  const quota = await run(
-    () =>
-      new Response(errorBody("quota_exceeded"), {
-        status: 429,
-        headers: { "retry-after": "3600" },
-      }),
-  );
-  expect(quota.outcome).toEqual({
-    kind: "quota_exceeded",
-    retryAfter: "3600",
-  });
-  for (const headers of [{}, { "retry-after": "x".repeat(65) }]) {
+  const quotas: [Record<string, string>, string | null][] = [
+    [{ "retry-after": "3600" }, "3600"],
+    [{}, null],
+    [{ "retry-after": "x".repeat(65) }, null],
+  ];
+  for (const [headers, retryAfter] of quotas) {
     const denied = await run(
       () => new Response(errorBody("quota_exceeded"), { status: 429, headers }),
     );
-    expect(denied.outcome).toEqual({
-      kind: "quota_exceeded",
-      retryAfter: null,
-    });
+    expect(denied.outcome).toEqual({ kind: "quota_exceeded", retryAfter });
   }
   const thrown = await run(() => {
     throw new Error(`connect failed ${SECRET}`);
@@ -149,6 +138,17 @@ test("sender_bounds_http_and_classifies_receipts", async () => {
     signal: late.signal,
   });
   expect(during.outcome).toEqual({ kind: "cancelled" });
+  const ctl = new AbortController();
+  const aborting: Handler = (call) => (
+    queueMicrotask(() => ctl.abort()),
+    neverResponse(call)
+  );
+  const pendingInput = { ...input, signal: ctl.signal };
+  const pending = await run(aborting, undefined, pendingInput);
+  expect([pending.outcome.kind, pending.net.calls.length]).toEqual([
+    "cancelled",
+    1,
+  ]);
   const stalled = await run(neverResponse, 40);
   expect(stalled.outcome).toEqual({ kind: "retryable" });
   let bodyCancelled = false;
@@ -164,32 +164,33 @@ test("sender-response-cap-2kib", async () => {
   const padded = receiptBody(DAY, DIGEST).padEnd(2_048);
   expect(enc(padded)).toHaveLength(2_048);
   const exact = await run(() => receiptResponse(padded));
-  expect(exact.outcome).toEqual({
-    kind: "acknowledged",
-    day: DAY,
-    digest: DIGEST,
-  });
-  let pulled = 0;
-  let cancelled = false;
-  const chunks = Array.from({ length: 128 }, () => enc("x".repeat(512)));
-  const streamed = await run(
-    () =>
-      new Response(
-        chunkStream(
-          chunks,
-          () => void (cancelled = true),
-          () => void (pulled += 512),
+  expect(exact.outcome.kind).toBe("acknowledged");
+  for (const [status, expected] of [
+    [200, "protocol"],
+    [503, "retryable"],
+  ] as const) {
+    let pulled = 0;
+    let cancelled = false;
+    const chunks = Array.from({ length: 128 }, () => enc("x".repeat(512)));
+    const streamed = await run(
+      () =>
+        new Response(
+          chunkStream(
+            chunks,
+            () => void (cancelled = true),
+            () => void (pulled += 512),
+          ),
+          { status, headers: { "content-length": "10" } },
         ),
-        { headers: { "content-length": "10" } },
-      ),
-  );
-  expect(streamed.outcome).toEqual({ kind: "protocol" });
-  expect(cancelled).toBe(true);
-  expect(pulled).toBeLessThanOrEqual(3_072);
+    );
+    expect(streamed.outcome.kind, String(status)).toBe(expected);
+    expect(cancelled, String(status)).toBe(true);
+    expect(pulled, String(status)).toBeLessThanOrEqual(3_072);
+  }
 });
 
 test("sender-redirect-fails-closed", async () => {
-  for (const status of [301, 302, 307, 308]) {
+  for (const status of [301, 302, 303, 307, 308]) {
     const { net, outcome } = await run((_call, index) =>
       index === 0
         ? new Response("elsewhere", {

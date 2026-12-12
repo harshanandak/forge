@@ -264,7 +264,6 @@ test("admission_and_rank_boundaries", async () => {
         "invalid_batch",
       );
     }
-    expect(db.calls).toBe(0);
     const worker = createWorker(() => NOW);
     const env = makeEnv(db);
     const gz = await worker.fetch(
@@ -272,13 +271,15 @@ test("admission_and_rank_boundaries", async () => {
       env,
     );
     expect(gz.status).toBe(415);
-    const valid = await frozenFor(p());
-    const over = {
-      body: p().padEnd(48 * 1024 + 1),
-      day: DAY,
-      digest: valid.digest,
-    };
-    expect(await post.post(over)).toEqual({ kind: "payload_too_large" });
+    expect(
+      (
+        await post.post({
+          body: p().padEnd(48 * 1024 + 1),
+          day: DAY,
+          digest: dig,
+        })
+      ).kind,
+    ).toBe("payload_too_large");
     expect(db.calls).toBe(0);
     const seven = await frozenFor(p(2, [1], "2026-11-24"));
     expect((await post.post(seven)).kind).toBe("acknowledged");
