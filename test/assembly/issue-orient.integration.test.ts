@@ -104,13 +104,21 @@ beforeAll(async () => {
         alpha: {
           source: { path: "./blocks/work-alpha" },
           bind: { state: "core" },
-          rename: { issue: "alpha" },
+          rename: {
+            issue: "alpha",
+            lane: "road",
+            attempt: "try",
+          },
           config: { idPrefix: "alpha" },
         },
         beta: {
           source: { path: "./blocks/work-beta" },
           bind: { state: "core" },
-          rename: { issue: "beta" },
+          rename: {
+            issue: "beta",
+            lane: "path",
+            attempt: "shot",
+          },
           config: { idPrefix: "beta" },
         },
       },
