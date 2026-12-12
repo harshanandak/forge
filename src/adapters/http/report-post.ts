@@ -42,6 +42,10 @@ const ERROR_KIND: Readonly<Record<number, string>> = {
   429: "quota_exceeded",
 };
 
+type ReadResult =
+  | { readonly done: true; readonly value?: undefined }
+  | { readonly done: false; readonly value: Uint8Array };
+
 async function readBounded(
   response: Response,
   signal: AbortSignal,
@@ -55,7 +59,7 @@ async function readBounded(
   try {
     for (;;) {
       if (signal.aborted) throw new Error("aborted");
-      const chunk = await reader.read();
+      const chunk: ReadResult = await reader.read();
       if (chunk.done) break;
       total += chunk.value.byteLength;
       if (total > REPORT_POST_MAX_RESPONSE_BYTES) return null;

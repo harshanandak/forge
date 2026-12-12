@@ -1,11 +1,11 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { decodeFieldReportBatch } from "../../../../field-reports/src/contract.ts";
-import { createWorker } from "../../../../field-reports/src/worker.ts";
+import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
+import { createWorker } from "../../../field-reports/src/worker.ts";
 import {
   ingestMigration,
   LocalD1,
   usageMigration,
-} from "../../../../field-reports/test/d1.ts";
+} from "../../../field-reports/test/d1.ts";
 import {
   DAY,
   IP,
@@ -13,7 +13,7 @@ import {
   NOW,
   payload,
   request,
-} from "../../../../field-reports/test/fixtures.ts";
+} from "../../../field-reports/test/fixtures.ts";
 import { directApproval } from "../../../src/assembly/approval.ts";
 import type { LocalState } from "../../../src/assembly/state.ts";
 import { deliverFrozenReport } from "../../../src/assembly/report-delivery-http.ts";
@@ -26,7 +26,10 @@ import {
 } from "../../../src/assembly/report-sharing.ts";
 import { createReportPost } from "../../../src/adapters/http/report-post.ts";
 import type { ReportPostRequest } from "../../../src/adapters/http/report-post.ts";
-import type { ReportPostInput } from "../../../src/ports/http-post.ts";
+import type {
+  ReportPostInput,
+  ReportPostOutcome,
+} from "../../../src/ports/http-post.ts";
 import {
   reportFixture,
   withDeviceReportState,
@@ -136,7 +139,11 @@ test("admission_status_matrix", async () => {
   try {
     const post = postFor(boundary(db).request);
     const input = await frozenFor(p());
-    const ack = { kind: "acknowledged", day: DAY, digest: input.digest };
+    const ack: ReportPostOutcome = {
+      kind: "acknowledged",
+      day: DAY,
+      digest: input.digest,
+    };
     const [first, second] = await Promise.all([
       post.post(input),
       post.post(input),
@@ -287,14 +294,14 @@ test("receipt_and_conflict_matrix", async () => {
   const call = { body: "{}", day: DAY, digest: dig };
   const raw = (body: string, status = 200, headers = {}) =>
     new Response(body, { status, headers });
-  const cases: [string, Response, string][] = [
+  const cases: [string, Response, ReportPostOutcome["kind"]][] = [
     ["duplicate", rr(dup), "protocol"],
     ["extra", rr(extra), "protocol"],
     ["wrong digest", rr(receiptBody(DAY, "b".repeat(64))), "protocol"],
     ["conflict", raw('{"error":"batch_conflict"}', 409), "batch_conflict"],
   ];
   for (const [name, response, expected] of cases) {
-    const net = scriptedRequest(() => response.clone());
+    const net = scriptedRequest(() => response);
     const outcome = await postFor(net.request).post(call);
     expect(outcome.kind, name).toBe(expected);
     expect(net.calls, name).toHaveLength(1);

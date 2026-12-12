@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { payload } from "../../../../field-reports/test/fixtures.ts";
+import { payload } from "../../../field-reports/test/fixtures.ts";
 import { buildFieldReportBatch } from "../../../src/blocks/report/export.ts";
 import { createReportPost } from "../../../src/adapters/http/report-post.ts";
 import type { ReportPostRequest } from "../../../src/adapters/http/report-post.ts";
@@ -9,12 +9,13 @@ import {
   REPORT_POST_MAX_RESPONSE_BYTES,
   REPORT_POST_TIMEOUT_MS,
   type ReportPostInput,
+  type ReportPostOutcome,
 } from "../../../src/ports/http-post.ts";
 import {
   chunkStream,
   enc,
   errorBody,
-  neverRequest,
+  neverResponse,
   receiptBody,
   receiptResponse,
   scriptedRequest,
@@ -76,11 +77,11 @@ test("sender_bounds_http_and_classifies_receipts", async () => {
     ["invalid utf8", new Response(new Uint8Array([0xc3, 0x28]))],
   ];
   for (const [name, response] of receipts) {
-    const { net, outcome } = await run(() => response.clone());
+    const { net, outcome } = await run(() => response);
     expect(outcome, name).toEqual({ kind: "protocol" });
     expect(net.calls, name).toHaveLength(1);
   }
-  const errors: [number, string, string][] = [
+  const errors: [number, string, ReportPostOutcome["kind"]][] = [
     [400, "invalid_batch", "invalid_batch"],
     [413, "payload_too_large", "payload_too_large"],
     [409, "batch_conflict", "batch_conflict"],
@@ -149,7 +150,7 @@ test("sender_bounds_http_and_classifies_receipts", async () => {
   });
   expect(during.outcome).toEqual({ kind: "cancelled" });
   expect(during.net.calls).toHaveLength(1);
-  const stalled = await run(neverRequest, 40);
+  const stalled = await run(neverResponse, 40);
   expect(stalled.outcome).toEqual({ kind: "retryable" });
   expect(stalled.net.calls).toHaveLength(1);
   let bodyCancelled = false;
@@ -208,7 +209,7 @@ test("sender-redirect-fails-closed", async () => {
     throw new Error("offline");
   });
   expect(offline.outcome).toEqual({ kind: "retryable" });
-  const timeout = await run(neverRequest, 40);
+  const timeout = await run(neverResponse, 40);
   expect(timeout.outcome).toEqual({ kind: "retryable" });
 });
 
