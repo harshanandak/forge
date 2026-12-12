@@ -196,28 +196,27 @@ export function reserveAttempt(
   now: number,
 ): boolean {
   if (!validNow(now)) return false;
+  const at = Math.max(now, Date.now());
   return transact(owner, session, {
     validFrozen: true,
     entries: (c) => {
       const s = c.sender;
-      if ((s.day + 8) * 86_400_000 <= now)
-        throw new Error("report day expired");
-      const due = !s.nextAttemptAt || Date.parse(s.nextAttemptAt) <= now;
+      if ((s.day + 8) * 86_400_000 <= at) throw new Error("report day expired");
+      const due = !s.nextAttemptAt || Date.parse(s.nextAttemptAt) <= at;
       if (s.code === "dispatched" && !due) return [];
       if (!due || s.code === "acknowledged")
         throw new Error("report attempt is not due");
-      return [senderEntry(c, s.attempts + 1, iso(now + HOUR_MS), "dispatched")];
+      return [senderEntry(c, s.attempts + 1, iso(at + HOUR_MS), "dispatched")];
     },
   });
 }
-const HTTP_DATE =
-  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/u;
 function quotaDelay(raw: string | null, now: number): number {
   const clamp = (ms: number) => Math.min(24 * HOUR_MS, Math.max(HOUR_MS, ms));
   if (raw === null) return HOUR_MS;
   if (/^\d+(\.\d+)?$/u.test(raw)) return clamp(Number(raw) * 1000);
   const parsed = Date.parse(raw);
-  return HTTP_DATE.test(raw) && Number.isFinite(parsed)
+  return /^\w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/u.test(raw) &&
+    Number.isFinite(parsed)
     ? clamp(parsed - now)
     : HOUR_MS;
 }

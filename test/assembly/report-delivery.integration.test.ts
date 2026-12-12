@@ -473,7 +473,9 @@ test("sender-day-age-0-and-8-rejected-locally", async () => {
       expect(frozenOf(o)?.value).toEqual(s.frozen);
       const again = await send(o, start + 7 * dayMs);
       expect(again).toBeDefined();
-      expect(reserveAttempt(o, again!, (startDay + 8) * dayMs)).toBe(false);
+      expect(reserveAttempt(o, again!, (startDay + 8) * dayMs - 60_000)).toBe(
+        false,
+      );
       expectSender(o, {
         attempts: 1,
         code: "dispatched",
