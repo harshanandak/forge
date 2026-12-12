@@ -8,7 +8,7 @@ import type {
 export class FakeReportPost implements HttpPost {
   readonly calls: ReportPostInput[] = [];
   readonly outcomes: ReportPostOutcome[];
-  constructor(outcomes: readonly ReportPostOutcome[]) {
+  constructor(outcomes: ReportPostOutcome[]) {
     this.outcomes = [...outcomes];
   }
   post(input: ReportPostInput): Promise<ReportPostOutcome> {
