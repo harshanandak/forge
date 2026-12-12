@@ -127,13 +127,6 @@ const ackOutcome = (s: SendSession): ReportPostOutcome => ({
   kind: "acknowledged",
   ...receiptOf(s),
 });
-const acknowledgedCount = (o: StateOwner) =>
-  o
-    .events(NS)
-    .filter(
-      ({ key, data }) =>
-        key === "sender" && (data as Fields).code === "acknowledged",
-    ).length;
 const expectRetained = (o: StateOwner, s: SendSession) => {
   expect(frozenOf(o)?.value).toEqual(s.frozen);
   expect(pendingDays(o)).toEqual([s.frozen.day]);

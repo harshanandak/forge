@@ -116,20 +116,19 @@ export type ReleaseExpectation = {
 function releaseLease(
   owner: StateOwner,
   lease: SendSession["lease"],
-  expected?: ReleaseExpectation,
+  want?: ReleaseExpectation,
 ): boolean {
   try {
     return owner.withoutBusyWait(() => {
-      const policyRevision =
-        expected?.policyRevision ?? owner.get(NS, "policy")?.revision ?? 0;
-      const senderRevision =
-        expected?.senderRevision ?? owner.get(NS, "sender")?.revision ?? 0;
-      owner.release(NS, lease, {
-        readSet: [
-          { key: "policy", expectRevision: policyRevision },
-          { key: "sender", expectRevision: senderRevision },
-        ],
-      });
+      const options = want
+        ? {
+            readSet: [
+              { key: "policy", expectRevision: want.policyRevision },
+              { key: "sender", expectRevision: want.senderRevision },
+            ],
+          }
+        : {};
+      owner.release(NS, lease, options);
       return true;
     });
   } catch {
