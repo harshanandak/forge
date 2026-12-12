@@ -28,7 +28,10 @@ function waitRelease() {
   const wait = new Int32Array(new SharedArrayBuffer(4));
   while (!existsSync(releaseFile!)) Atomics.wait(wait, 0, 0, 10);
 }
-if (mode === "crash") {
+if (mode !== "crash") {
+  print({ error: "unknown fixture mode" });
+  process.exitCode = 1;
+} else {
   try {
     const now = Number(nowText);
     Date.now = () => now;
@@ -45,33 +48,49 @@ if (mode === "crash") {
         throw new Error("attempt reservation refused");
       const db = openFileD1(dbFile!);
       const worker = createWorker(() => now);
+      let workerStatus = 0;
       const request: ReportPostRequest = async (_url, init) => {
         const incoming = new Request("https://example.invalid/v1/batches", {
           method: "POST",
           headers: { ...init.headers, "CF-Connecting-IP": IP },
           body: init.body,
         });
-        await worker.fetch(incoming, {
+        const response = await worker.fetch(incoming, {
           DB: db,
           HMAC_KEYS: KEYRING,
           RATE_LIMIT: { limit: () => Promise.resolve({ success: true }) },
         });
+        workerStatus = response.status;
         return Response.json({ error: "unavailable" }, { status: 503 });
       };
       const post = createReportPost({
         origin: "https://field-reports.invalid",
         request,
       });
+      const dayText = sharingTimestamp(session.frozen.day).slice(0, 10);
       const outcome = await post.post({
         body: session.frozen.body,
-        day: sharingTimestamp(session.frozen.day).slice(0, 10),
+        day: dayText,
         digest: session.frozen.digest,
       });
+      const stored = db.sqlite
+        .query(
+          "SELECT COUNT(*) AS n FROM ingest_batches WHERE day=? AND digest=?",
+        )
+        .get(dayText, session.frozen.digest) as { n: number } | null;
+      const committed =
+        outcome.kind === "retryable" && workerStatus === 200 && stored?.n === 1;
       print({
-        committed: outcome.kind === "retryable",
-        day: session.frozen.day,
-        body: session.frozen.body,
-        digest: session.frozen.digest,
+        committed,
+        ...(committed
+          ? {
+              day: session.frozen.day,
+              body: session.frozen.body,
+              digest: session.frozen.digest,
+            }
+          : {
+              error: `batch not stored (worker ${workerStatus}, rows ${stored?.n ?? 0})`,
+            }),
       });
       waitRelease();
     } finally {
