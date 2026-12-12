@@ -29,7 +29,6 @@ const linuxOnlyDirectories = [
   "docs",
   "schemas",
   "src/blocks/memory",
-  "src/blocks/store",
   "src/contract",
   "src/core/catalog",
   "src/core/config",
