@@ -70,19 +70,27 @@ const repo = resolve(import.meta.dirname, "../..");
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "forge-issue-orient-"));
-  const block = join(root, "blocks", "work");
-  cpSync(join(repo, "src/blocks/work"), block, {
-    recursive: true,
-    filter: (path) => !path.endsWith(".cts"),
-  });
-  const source = readFileSync(join(repo, "src/blocks/work/entry.cts"), "utf8");
-  writeFileSync(
-    join(block, "entry.cjs"),
-    await inlineWorkPrimitives(
-      new Bun.Transpiler({ loader: "ts" }).transformSync(source),
-      join(repo, "src/blocks/work/record-primitives.ts"),
-    ),
-  );
+  const stageWork = async (folder: string) => {
+    const block = join(root, "blocks", folder);
+    cpSync(join(repo, "src/blocks/work"), block, {
+      recursive: true,
+      filter: (path) => !path.endsWith(".cts"),
+    });
+    const source = readFileSync(
+      join(repo, "src/blocks/work/entry.cts"),
+      "utf8",
+    );
+    writeFileSync(
+      join(block, "entry.cjs"),
+      await inlineWorkPrimitives(
+        new Bun.Transpiler({ loader: "ts" }).transformSync(source),
+        join(repo, "src/blocks/work/record-primitives.ts"),
+      ),
+    );
+  };
+  await stageWork("work");
+  await stageWork("work-alpha");
+  await stageWork("work-beta");
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge", "config.yaml"),
@@ -92,6 +100,18 @@ beforeAll(async () => {
         work: {
           source: { path: "./blocks/work" },
           bind: { state: "core" },
+        },
+        alpha: {
+          source: { path: "./blocks/work-alpha" },
+          bind: { state: "core" },
+          rename: { issue: "alpha" },
+          config: { idPrefix: "alpha" },
+        },
+        beta: {
+          source: { path: "./blocks/work-beta" },
+          bind: { state: "core" },
+          rename: { issue: "beta" },
+          config: { idPrefix: "beta" },
         },
       },
       mcp: { expose: ["issue.orient"] },
@@ -245,4 +265,67 @@ test("issue orient is exposed as an MCP tool like other issue ops", async () => 
   expect(hidden.listTools().map((tool) => tool.name)).not.toContain(
     "issue_orient",
   );
+}, 60_000);
+
+test("issue orient reads from the same work instance it was invoked on", async () => {
+  const createdBeta = await forge(["beta", "create", "--title", "Beta only"]);
+  expect(createdBeta.ok).toBe(true);
+  const id = createdBeta.result?.id as string;
+  expect(id).toMatch(/^beta-\d+$/);
+  mkdirSync(join(root, "docs", "context"), { recursive: true });
+  writeFileSync(
+    join(root, "docs", "context", "beta-guide.md"),
+    docText("beta-guide", "doc", id),
+  );
+  const orient = await forge(["beta", "orient", id]);
+  expect(orient.ok).toBe(true);
+  expect(orient.result?.id).toBe(id);
+  expect(orient.result?.pack).toContain(`# ${id}: Beta only`);
+  expect(orient.result?.pack).toContain("beta-guide");
+}, 60_000);
+
+test("issue orient looks docs up by the requested id and returns the current id", async () => {
+  const id = await created({ title: "Alias orient" });
+  mkdirSync(join(root, "docs", "context"), { recursive: true });
+  writeFileSync(
+    join(root, "docs", "context", "alias-guide.md"),
+    docText("alias-guide", "doc", id),
+  );
+  const configPath = join(root, ".forge", "config.yaml");
+  const original = readFileSync(configPath, "utf8");
+  try {
+    const config = JSON.parse(original) as {
+      blocks: { work: { config?: object } };
+    };
+    config.blocks.work.config = { idPrefix: "renamed" };
+    writeFileSync(configPath, JSON.stringify(config));
+    const orient = await forge(["issue", "orient", id]);
+    expect(orient.ok).toBe(true);
+    expect(orient.result?.id).not.toBe(id);
+    expect(orient.result?.id).toMatch(/^renamed-\d+$/);
+    expect(orient.result?.pack).toContain(
+      `# ${orient.result?.id}: Alias orient`,
+    );
+    expect(orient.result?.pack).toContain("alias-guide");
+  } finally {
+    writeFileSync(configPath, original);
+  }
+}, 60_000);
+
+test("issue orient enforces its configured timeout across both reads", async () => {
+  const id = await created({ title: "Slow orient" });
+  const configPath = join(root, ".forge", "config.yaml");
+  const original = readFileSync(configPath, "utf8");
+  try {
+    const config = JSON.parse(original) as {
+      blocks: { work: { operationTimeouts?: object } };
+    };
+    config.blocks.work.operationTimeouts = { "issue.orient": 1 };
+    writeFileSync(configPath, JSON.stringify(config));
+    const orient = await forge(["issue", "orient", id]);
+    expect(orient.ok).toBe(false);
+    expect(orient.error?.code).toBe("INVOCATION_TIMEOUT");
+  } finally {
+    writeFileSync(configPath, original);
+  }
 }, 60_000);

@@ -172,6 +172,7 @@ import {
   refuseUnsupportedProjectWrite,
   selectCloud,
 } from "./cloud-authority.ts";
+import { cloudBinding } from "./cloud-binding.ts";
 import { LocalState, StateUnavailable } from "./state.ts";
 import {
   ApprovalRequired,
@@ -2857,19 +2858,52 @@ async function assemble(
           const id = record(request.input)?.id;
           if (typeof id !== "string" || id === "")
             refuse("INPUT_INVALID", `Invalid ${request.op} input`);
+          if (cloudBinding(root, home, undefined, stateRoot).kind === "bound")
+            refuse(
+              "UNSUPPORTED",
+              "issue.orient is a local-only read and is not served on cloud-bound projects",
+              {
+                repair:
+                  "Use issue.show and issue.links for the cloud issue, and read its linked Context Docs from the local docs/context folder.",
+              },
+            );
+          const deadline = invocationDeadline(
+            {
+              declared: target.declaration.timeoutMs,
+              configured:
+                current.document.blocks[operation.instance]
+                  ?.operationTimeouts?.[operation.declaredOp],
+              host: current.document.runtime?.timeoutMs,
+              embedding: undefined,
+            },
+            { now: Date.now },
+          );
+          deadline.remaining();
           checkCancellation(signal);
           const nested = async (declaredOp: string) => {
-            const entry = current.candidates.find(
-              (candidate) =>
-                candidate.blockId === "forge/work" &&
-                candidate.declaredOp === declaredOp,
-            );
-            if (!entry)
+            const opName = current.catalog.list().find((name) => {
+              const resolved = current.catalog.resolve(name);
+              return (
+                resolved.operation.instance === operation.instance &&
+                resolved.operation.declaredOp === declaredOp
+              );
+            });
+            if (!opName)
               refuse("UNKNOWN_COMMAND", "Issue read is not assembled.");
-            const answer = await (mcp ? mcpCatalog : catalog).invoke(
-              { ...request, op: entry.op, input: { id } },
-              signal,
-            );
+            const timeout = AbortSignal.timeout(deadline.remaining());
+            let answer: Awaited<ReturnType<(typeof catalog)["invoke"]>>;
+            try {
+              answer = await (mcp ? mcpCatalog : catalog).invoke(
+                { ...request, op: opName, input: { id } },
+                signal === undefined
+                  ? timeout
+                  : AbortSignal.any([signal, timeout]),
+              );
+            } catch (error) {
+              deadline.remaining();
+              throw error;
+            }
+            deadline.remaining();
             if (!answer.ok) throw new ForgeFailure(answer.error);
             return answer.result;
           };
@@ -2884,11 +2918,13 @@ async function assemble(
             refuse("INTERNAL", "issue.show returned an unreadable issue");
           const links = orientLinksFromRecords(await nested("issue.links"));
           checkCancellation(signal);
+          deadline.remaining();
           const pack = formatIssueOrientPack(
             item,
             links,
-            projectOrientPacket(root, item.id),
+            projectOrientPacket(root, id),
           );
+          deadline.remaining();
           const result = { id: item.id, pack };
           if (!block.validate(operation.declaration.output, result))
             refuse("OUTPUT_INVALID", "Invalid issue.orient result.");

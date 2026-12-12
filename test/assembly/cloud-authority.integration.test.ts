@@ -1057,6 +1057,15 @@ test("the routing decision serves show, list, ready, blocked, stale, comments, l
   }
 });
 
+test("issue orient refuses a cloud-bound project with UNSUPPORTED and makes no network call", () =>
+  using({}, async (r) => {
+    const result = await r.assembly.catalog.invoke(
+      r.request("issue.orient", { id: "forge-1" }),
+    );
+    expect(result).toMatchObject({ ok: false, error: { code: "UNSUPPORTED" } });
+    expect(r.net.calls).toHaveLength(0);
+  }));
+
 const RENAMED = yaml({ rename: { issue: "ticket" } });
 const CREATE = { title: "x", kind: "task" };
 const COMMENT = { id: "forge-1", body: "hi" };
