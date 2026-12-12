@@ -86,7 +86,7 @@ test("mcp-lists-report-create-by-default-not-in-readonly", async () => {
       await handlers.callTool("report_create", { message: summary }),
     ).toMatchObject({ ok: true, op: "report.create" });
   });
-  for (const mcp of [{ expose: ["report_show"] }, { expose: [] }]) {
+  for (const mcp of [{ expose: ["report.show"] }, { expose: [] }]) {
     writeConfig(mcp);
     await f.withAssembly(async ({ assembly, options }) => {
       const handlers = createMcpHandlers(
