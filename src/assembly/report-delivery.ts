@@ -215,10 +215,9 @@ const HTTP_DATE =
 function quotaDelay(raw: string | null, now: number): number {
   const clamp = (ms: number) => Math.min(24 * HOUR_MS, Math.max(HOUR_MS, ms));
   if (raw === null) return HOUR_MS;
-  const text = raw.trim();
-  if (/^\d+(\.\d+)?$/u.test(text)) return clamp(Number(text) * 1000);
-  const parsed = Date.parse(text);
-  return HTTP_DATE.test(text) && Number.isFinite(parsed)
+  if (/^\d+(\.\d+)?$/u.test(raw)) return clamp(Number(raw) * 1000);
+  const parsed = Date.parse(raw);
+  return HTTP_DATE.test(raw) && Number.isFinite(parsed)
     ? clamp(parsed - now)
     : HOUR_MS;
 }
