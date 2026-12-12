@@ -95,8 +95,6 @@ Inspect and edit block settings, check configured laws, and import templates.
 - `forge/core` / `config.detect` · CLI `forge config detect` · MCP conditional `config_detect`
 - `forge/core` / `config.explain` · CLI `forge config explain` · MCP conditional `config_explain`
 - `forge/core` / `config.preview` · CLI `forge config preview` · MCP conditional `config_preview`
-- `forge/core` / `config.save` · CLI `forge config save` · MCP conditional `config_save`
-- `forge/core` / `config.set` · CLI `forge config set` · MCP conditional `config_set`
 - `forge/core` / `config.show` · CLI `forge config show` · MCP conditional `config_show`
 - `forge/core` / `laws.check` · CLI `forge laws check` · MCP conditional `laws_check`
 - `forge/core` / `template.import` · CLI `forge template import` · MCP conditional `template_import`

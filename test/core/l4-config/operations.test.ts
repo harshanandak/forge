@@ -45,8 +45,6 @@ test("every operation is a valid declaration under a core noun, and read-only on
     "config.detect",
     "config.explain",
     "config.preview",
-    "config.save",
-    "config.set",
     "config.show",
     "laws.check",
     "template.import",
@@ -108,17 +106,18 @@ test("each handler's real input and output match its declared schemas", () => {
     patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
   });
   call("config.preview", { patch: [{ op: "set", path: "/nope", value: 1 }] });
-  revision = call("config.set", {
-    path: "check.commands.test",
-    value: "pnpm test",
+  revision = call("config.apply", {
+    patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
     expectRevision: revision,
   }).revision as string;
   revision = call("config.apply", {
     patch: [{ op: "set", path: "check.commands.lint", value: "pnpm lint" }],
     expectRevision: revision,
   }).revision as string;
-  revision = call("config.save", { expectRevision: revision })
-    .revision as string;
+  revision = call("config.apply", {
+    patch: [{ op: "set", path: "check.commands.lint", value: "pnpm lint" }],
+    expectRevision: revision,
+  }).revision as string;
   call("template.list", {});
   call("template.show", { template: "forge/delivery" });
   revision = call("template.import", {

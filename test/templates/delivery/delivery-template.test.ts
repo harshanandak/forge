@@ -76,11 +76,16 @@ test("verification recipe scenarios reference exactly its declared checks", () =
 
 test("S5 sync retires four stage skills, preserves notes and ships proof and thread companions", async () => {
   await withDelivery(async (root, call, lint) => {
-    await call("config.set", {
-      path: "/blocks/agent/config/adapters",
-      value: [
-        { id: "agents", detect: [], skills: ".agents/skills" },
-        { id: "claude", detect: [], skills: ".claude/skills" },
+    await call("config.apply", {
+      patch: [
+        {
+          op: "set",
+          path: "/blocks/agent/config/adapters",
+          value: [
+            { id: "agents", detect: [], skills: ".agents/skills" },
+            { id: "claude", detect: [], skills: ".claude/skills" },
+          ],
+        },
       ],
       expectRevision: "",
     });
@@ -334,9 +339,14 @@ async function buildSeed(built: string): Promise<void> {
       ) as { entry: string };
       writeFileSync(join(target, entry), "module.exports={};");
       expect(
-        await call("config.set", {
-          path: `/blocks/${name}/source`,
-          value: { path: `./blocks/${name}` },
+        await call("config.apply", {
+          patch: [
+            {
+              op: "set",
+              path: `/blocks/${name}/source`,
+              value: { path: `./blocks/${name}` },
+            },
+          ],
           expectRevision: "",
         }),
       ).toMatchObject({ ok: true });
@@ -403,11 +413,16 @@ test("delivery sync replaces loop with forge-loop and forge-intake", async () =>
 test("forge-cut replaces marked slice copies while keeping user notes in both adapters", async () => {
   await withDelivery(async (root, call, lint) => {
     expect(
-      await call("config.set", {
-        path: "/blocks/agent/config/adapters",
-        value: [
-          { id: "agents", detect: [], skills: ".agents/skills" },
-          { id: "claude", detect: [], skills: ".claude/skills" },
+      await call("config.apply", {
+        patch: [
+          {
+            op: "set",
+            path: "/blocks/agent/config/adapters",
+            value: [
+              { id: "agents", detect: [], skills: ".agents/skills" },
+              { id: "claude", detect: [], skills: ".claude/skills" },
+            ],
+          },
         ],
         expectRevision: "",
       }),
@@ -672,7 +687,10 @@ test("stale guidance values do not change the rendered delivery instructions", a
       ["/values/slice/targetLines", 999],
     ] as const)
       expect(
-        await call("config.set", { path, value, expectRevision: "" }),
+        await call("config.apply", {
+          patch: [{ op: "set", path: path, value: value }],
+          expectRevision: "",
+        }),
       ).toMatchObject({
         ok: true,
       });
@@ -711,9 +729,14 @@ test("skills sync warns about the legacy claim default until it is explicitly mo
     });
     expect(readFileSync(file, "utf8")).toBe(before);
     expect(
-      await call("config.set", {
-        path: "/blocks/work/config/claimTtlSeconds",
-        value: 123,
+      await call("config.apply", {
+        patch: [
+          {
+            op: "set",
+            path: "/blocks/work/config/claimTtlSeconds",
+            value: 123,
+          },
+        ],
         expectRevision: "",
       }),
     ).toMatchObject({ ok: true });

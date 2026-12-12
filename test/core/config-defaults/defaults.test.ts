@@ -101,9 +101,8 @@ test("an explicit empty object wins over an object default", () => {
 
 test("with check on and its commands detected, an unrelated edit succeeds", () => {
   const p = project("blocks:\n  check: {}\n", [npmTest]);
-  const edit = p.config.set({
-    path: "check.stopOnFailure",
-    value: false,
+  const edit = p.config.apply({
+    patch: [{ op: "set", path: "check.stopOnFailure", value: false }],
     expectRevision: p.config.show().revision,
   });
   expect(edit.changes).not.toEqual([]);

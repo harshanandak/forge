@@ -56,23 +56,22 @@ try {
   };
 
   const adaptive = config.show();
-  const first = config.set({
-    path: "check.commands.test",
-    value: "pnpm vitest run",
+  const first = config.apply({
+    patch: [
+      { op: "set", path: "check.commands.test", value: "pnpm vitest run" },
+    ],
     expectRevision: adaptive.revision,
   });
   const stale = outcome(() =>
-    config.set({
-      path: "check.commands.test",
-      value: "x",
+    config.apply({
+      patch: [{ op: "set", path: "check.commands.test", value: "x" }],
       expectRevision: adaptive.revision,
     }),
   );
   const overridden = config.explain({ path: "check.commands.test" });
   const unknown = outcome(() =>
-    config.set({
-      path: "/blocks/check/sorce",
-      value: 1,
+    config.apply({
+      patch: [{ op: "set", path: "/blocks/check/sorce", value: 1 }],
       expectRevision: first.revision,
     }),
   );
@@ -89,9 +88,8 @@ try {
     template: "forge/starter",
     expectRevision: d.revision,
   });
-  const edit = config.set({
-    path: "pr.merge.settleMinutes",
-    value: 15,
+  const edit = config.apply({
+    patch: [{ op: "set", path: "pr.merge.settleMinutes", value: 15 }],
     expectRevision: s.revision,
   });
   const r1 = lifecycle.remove({

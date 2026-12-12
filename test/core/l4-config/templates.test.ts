@@ -113,7 +113,7 @@ describe("template lifecycle", () => {
     expect(p.read()).toBe(invalid);
   });
 
-  test("import gives a separate config set repair for a block without a source", () => {
+  test("import gives a separate config apply repair for a block without a source", () => {
     const p = project();
     const invalid = "schemaVersion: forge.config/1\nblocks:\n  custom: {}\n";
     mkdirSync(join(p.root, ".forge"), { recursive: true });
@@ -130,7 +130,7 @@ describe("template lifecycle", () => {
     });
     expect(failure).toHaveProperty(
       "repair",
-      expect.stringContaining("forge config set"),
+      expect.stringContaining("forge config apply"),
     );
     expect(failure).toHaveProperty(
       "repair",
@@ -147,15 +147,16 @@ describe("template lifecycle", () => {
     expect(p.read()).toBe(invalid);
   });
 
-  test("config set keeps the same-edit repair for a block without a source", () => {
+  test("config apply keeps the same-edit repair for a block without a source", () => {
     const p = project();
     const invalid = "schemaVersion: forge.config/1\nblocks:\n  custom: {}\n";
     mkdirSync(join(p.root, ".forge"), { recursive: true });
     writeFileSync(join(p.root, ".forge/config.yaml"), invalid);
     const failure = failureOf(() =>
-      p.config.set({
-        path: "/blocks/custom/config/enabled",
-        value: true,
+      p.config.apply({
+        patch: [
+          { op: "set", path: "/blocks/custom/config/enabled", value: true },
+        ],
         expectRevision: p.config.show().revision,
       }),
     );
@@ -171,9 +172,8 @@ describe("template lifecycle", () => {
   test("template metadata cannot claim a user key or replace provenance", () => {
     const p = project();
     const userValue = { path: "blocks/my-custom" };
-    const mine = p.config.set({
-      path: "/blocks/custom/source",
-      value: userValue,
+    const mine = p.config.apply({
+      patch: [{ op: "set", path: "/blocks/custom/source", value: userValue }],
       expectRevision: p.config.show().revision,
     });
     const existing = p.templates.importTemplate({
@@ -292,9 +292,14 @@ describe("template lifecycle", () => {
 
   test("import refuses a key the project sets to a different value, naming it, and writes nothing", () => {
     const p = project();
-    const mine = p.config.set({
-      path: "/blocks/work/source",
-      value: { path: "blocks/my-work" },
+    const mine = p.config.apply({
+      patch: [
+        {
+          op: "set",
+          path: "/blocks/work/source",
+          value: { path: "blocks/my-work" },
+        },
+      ],
       expectRevision: p.config.show().revision,
     });
     const before = p.read();
@@ -317,9 +322,10 @@ describe("template lifecycle", () => {
       template: "forge/starter",
       expectRevision: p.config.show().revision,
     });
-    const edited = p.config.set({
-      path: "/blocks/check/config/timeoutSeconds",
-      value: 900,
+    const edited = p.config.apply({
+      patch: [
+        { op: "set", path: "/blocks/check/config/timeoutSeconds", value: 900 },
+      ],
       expectRevision: imported.revision,
     });
     const removed = p.templates.remove({
@@ -377,9 +383,14 @@ describe("template lifecycle", () => {
       template: "forge/starter",
       expectRevision: p.config.show().revision,
     });
-    const edited = p.config.set({
-      path: "/blocks/check/source",
-      value: { path: "blocks/my-check" },
+    const edited = p.config.apply({
+      patch: [
+        {
+          op: "set",
+          path: "/blocks/check/source",
+          value: { path: "blocks/my-check" },
+        },
+      ],
       expectRevision: imported.revision,
     });
     const removed = p.templates.remove({

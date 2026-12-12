@@ -13,9 +13,14 @@ function delivery(): Fixture {
   const p = makeProject();
   projects.push(p);
   p.installed.set("delivery", shippedTemplates().get("delivery")!);
-  p.config.set({
-    path: "/blocks/check/config/commands",
-    value: { test: "node --version" },
+  p.config.apply({
+    patch: [
+      {
+        op: "set",
+        path: "/blocks/check/config/commands",
+        value: { test: "node --version" },
+      },
+    ],
     expectRevision: p.config.show().revision,
   });
   return {

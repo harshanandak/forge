@@ -73,18 +73,6 @@
       "title": "Detect project settings",
       "summary": "Detect project settings without saving them."
     },
-    "config.set": {
-      "title": "Set a value",
-      "summary": "Set one value at the revision read from config show.",
-      "examples": [
-        {
-          "command": "POSIX: forge config set memory.levels.human nearest --expect-revision \"$(forge config show | node -pe 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).result.revision')\""
-        },
-        {
-          "command": "PowerShell 5.1: forge config set memory.levels.human nearest --expect-revision ((forge config show | ConvertFrom-Json).result.revision)"
-        }
-      ]
-    },
     "config.preview": {
       "title": "Preview edits",
       "summary": "Preview configuration edits without saving them.",
@@ -105,18 +93,6 @@
         },
         {
           "command": "PowerShell 5.1: forge config apply --patch '[{\\\"op\\\":\\\"set\\\",\\\"path\\\":\\\"/values/example\\\",\\\"value\\\":true}]' --expect-revision ((forge config show | ConvertFrom-Json).result.revision)"
-        }
-      ]
-    },
-    "config.save": {
-      "title": "Save detected settings",
-      "summary": "Save detected settings at the revision read from config show.",
-      "examples": [
-        {
-          "command": "POSIX: forge config save --expect-revision \"$(forge config show | node -pe 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).result.revision')\""
-        },
-        {
-          "command": "PowerShell 5.1: forge config save --expect-revision ((forge config show | ConvertFrom-Json).result.revision)"
         }
       ]
     },

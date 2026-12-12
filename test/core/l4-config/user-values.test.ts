@@ -87,8 +87,8 @@ function template(
   } as unknown as TemplateDocument;
 }
 
-describe("saving derived values", () => {
-  test("saving a derived object fills only what the project does not set, at any depth", () => {
+describe("applying a derived value", () => {
+  test("applying a derived object leaf fills only what the project does not set, at any depth", () => {
     const { call, revision, file } = project({
       detections: () => [
         {
@@ -98,13 +98,20 @@ describe("saving derived values", () => {
         },
       ],
     });
-    call("config.set", {
-      path: "check.commands.test",
-      value: "pnpm test",
+    call("config.apply", {
+      patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
       expectRevision: revision(),
     });
-    const saved = call("config.save", { expectRevision: revision() });
-    expect(saved.saved).toEqual(["/blocks/check/config/commands/lint"]);
+    call("config.apply", {
+      patch: [
+        {
+          op: "set",
+          path: "/blocks/check/config/commands/lint",
+          value: "npm run lint",
+        },
+      ],
+      expectRevision: revision(),
+    });
     expect(file()).toContain("test: pnpm test");
     expect(file()).toContain("lint: npm run lint");
     expect(file()).not.toContain("test: npm test");
@@ -116,14 +123,22 @@ describe("saving derived values", () => {
         },
       },
     });
-    // nothing left to fill: a second save writes nothing and says why
-    const again = call("config.save", { expectRevision: revision() });
+    const again = call("config.apply", {
+      patch: [
+        {
+          op: "set",
+          path: "/blocks/check/config/commands/lint",
+          value: "npm run lint",
+        },
+      ],
+      expectRevision: revision(),
+    });
     expect(again.changes).toEqual([]);
   });
 });
 
-describe("templates and saved values", () => {
-  test("a saved derived value is the user's, even where a template's removed key was", () => {
+describe("templates and applied values", () => {
+  test("a value the user applies after removing a template key is the user's, even where the template's key was", () => {
     const { call, revision, file, install } = project({
       detections: () => [
         {
@@ -139,11 +154,14 @@ describe("templates and saved values", () => {
       patch: [{ op: "remove", path: "check.timeout" }],
       expectRevision: revision(),
     });
-    call("config.save", { expectRevision: revision() });
-    expect(file()).toContain("timeout: 300");
+    call("config.apply", {
+      patch: [{ op: "set", path: "check.timeout", value: 301 }],
+      expectRevision: revision(),
+    });
+    expect(file()).toContain("timeout: 301");
     // removing the template takes its unchanged keys, not the value the user saved
     call("template.remove", { template: "acme/a", expectRevision: revision() });
-    expect(file()).toContain("timeout: 300");
+    expect(file()).toContain("timeout: 301");
     expect(file()).not.toContain("retries");
   });
 });

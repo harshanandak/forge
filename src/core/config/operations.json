@@ -28,16 +28,6 @@
       "callers": ["agent", "human"],
       "stability": "experimental"
     },
-    "config.set": {
-      "input": "schemas/set.input.json",
-      "output": "schemas/write.output.json",
-      "args": ["path", "value"],
-      "context": "project",
-      "effects": ["config:write"],
-      "idempotent": false,
-      "callers": ["agent", "human"],
-      "stability": "experimental"
-    },
     "config.preview": {
       "input": "schemas/preview.input.json",
       "output": "schemas/preview.output.json",
@@ -50,15 +40,6 @@
     "config.apply": {
       "input": "schemas/apply.input.json",
       "output": "schemas/write.output.json",
-      "context": "project",
-      "effects": ["config:write"],
-      "idempotent": false,
-      "callers": ["agent", "human"],
-      "stability": "experimental"
-    },
-    "config.save": {
-      "input": "schemas/save.input.json",
-      "output": "schemas/save.output.json",
       "context": "project",
       "effects": ["config:write"],
       "idempotent": false,

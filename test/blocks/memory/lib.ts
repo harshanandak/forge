@@ -341,9 +341,8 @@ export async function openHarness(
     for (const [path, value] of Object.entries(settings)) {
       const shown = done(await call("config.show", {})) as { revision: string };
       done(
-        await call("config.set", {
-          path,
-          value,
+        await call("config.apply", {
+          patch: [{ op: "set", path: path, value: value }],
           expectRevision: shown.revision,
         }),
       );

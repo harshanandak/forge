@@ -24,40 +24,36 @@ afterEach(() => {
 
 describe("sparse edits (behaviours kept from the old config writer)", () => {
   for (const value of ["invalid", [], null]) {
-    for (const operation of ["set", "apply"] as const) {
-      test(`${operation} rejects ${JSON.stringify(value)} at /blocks without changing the file`, () => {
-        const p = project();
-        const initial = p.config.set({
-          path: "check.commands.test",
-          value: "make test",
-          expectRevision: p.config.show().revision,
-        });
-        const before = p.read();
-        const failure = failureOf(() =>
-          operation === "set"
-            ? p.config.set({
-                path: "/blocks",
-                value,
-                expectRevision: initial.revision,
-              })
-            : p.config.apply({
-                patch: [{ op: "set", path: "/blocks", value }],
-                expectRevision: initial.revision,
-              }),
-        );
-        expect(failure?.code).toBe("INPUT_INVALID");
-        expect(failure?.pointer).toBe("/blocks");
-        expect(p.read()).toBe(before);
-        expect(p.config.show().revision).toBe(initial.revision);
+    test(`apply rejects ${JSON.stringify(value)} at /blocks without changing the file`, () => {
+      const p = project();
+      const initial = p.config.apply({
+        patch: [{ op: "set", path: "check.commands.test", value: "make test" }],
+        expectRevision: p.config.show().revision,
       });
-    }
+      const before = p.read();
+      const failure = failureOf(() =>
+        p.config.apply({
+          patch: [{ op: "set", path: "/blocks", value }],
+          expectRevision: initial.revision,
+        }),
+      );
+      expect(failure?.code).toBe("INPUT_INVALID");
+      expect(failure?.pointer).toBe("/blocks");
+      expect(p.read()).toBe(before);
+      expect(p.config.show().revision).toBe(initial.revision);
+    });
   }
 
   test("a key containing dots stays one key when addressed by pointer", () => {
     const p = project();
-    p.config.set({
-      path: "/blocks/check/config/commands/test.unit",
-      value: "make unit",
+    p.config.apply({
+      patch: [
+        {
+          op: "set",
+          path: "/blocks/check/config/commands/test.unit",
+          value: "make unit",
+        },
+      ],
       expectRevision: p.config.show().revision,
     });
     expect(p.config.show().effective).toMatchObject({
@@ -67,17 +63,18 @@ describe("sparse edits (behaviours kept from the old config writer)", () => {
 
   test("an edit keeps every sibling key", () => {
     const p = project();
-    let revision = p.config.set({
-      path: "check.commands.test",
-      value: "a",
+    let revision = p.config.apply({
+      patch: [{ op: "set", path: "check.commands.test", value: "a" }],
       expectRevision: p.config.show().revision,
     }).revision;
-    revision = p.config.set({
-      path: "check.commands.lint",
-      value: "b",
+    revision = p.config.apply({
+      patch: [{ op: "set", path: "check.commands.lint", value: "b" }],
       expectRevision: revision,
     }).revision;
-    p.config.set({ path: "git.base", value: "main", expectRevision: revision });
+    p.config.apply({
+      patch: [{ op: "set", path: "git.base", value: "main" }],
+      expectRevision: revision,
+    });
     expect(p.config.show().effective).toMatchObject({
       blocks: {
         check: { config: { commands: { test: "a", lint: "b" } } },
@@ -88,9 +85,8 @@ describe("sparse edits (behaviours kept from the old config writer)", () => {
 
   test("removing a key prunes the objects it leaves empty, and nothing configured removes the file", () => {
     const p = project();
-    const set = p.config.set({
-      path: "check.commands.test",
-      value: "a",
+    const set = p.config.apply({
+      patch: [{ op: "set", path: "check.commands.test", value: "a" }],
       expectRevision: p.config.show().revision,
     });
     const pruned = p.config.apply({
@@ -113,12 +109,18 @@ describe("sparse edits (behaviours kept from the old config writer)", () => {
     const { revision } = p.config.show();
     expect(
       failureOf(() =>
-        p.config.set({ path: "check", value: 1, expectRevision: revision }),
+        p.config.apply({
+          patch: [{ op: "set", path: "check", value: 1 }],
+          expectRevision: revision,
+        }),
       )?.code,
     ).toBe("INPUT_INVALID");
     expect(
       failureOf(() =>
-        p.config.set({ path: "a..b", value: 1, expectRevision: revision }),
+        p.config.apply({
+          patch: [{ op: "set", path: "a..b", value: 1 }],
+          expectRevision: revision,
+        }),
       )?.code,
     ).toBe("INPUT_INVALID");
     expect(
@@ -127,12 +129,18 @@ describe("sparse edits (behaviours kept from the old config writer)", () => {
     ).toBe("INPUT_INVALID");
     expect(
       failureOf(() =>
-        p.config.set({ path: "/owners", value: {}, expectRevision: revision }),
+        p.config.apply({
+          patch: [{ op: "set", path: "/owners", value: {} }],
+          expectRevision: revision,
+        }),
       )?.message,
     ).toContain("managed by Forge");
     expect(
       failureOf(() =>
-        p.config.set({ path: "", value: {}, expectRevision: revision }),
+        p.config.apply({
+          patch: [{ op: "set", path: "", value: {} }],
+          expectRevision: revision,
+        }),
       )?.code,
     ).toBe("INPUT_INVALID");
   });
@@ -143,9 +151,8 @@ describe("sparse edits (behaviours kept from the old config writer)", () => {
     const results = ["first", "second"].map(
       (value) =>
         failureOf(() =>
-          p.config.set({
-            path: "check.commands.test",
-            value,
+          p.config.apply({
+            patch: [{ op: "set", path: "check.commands.test", value: value }],
             expectRevision: revision,
           }),
         )?.code ?? "OK",
@@ -178,7 +185,7 @@ describe("sparse edits (behaviours kept from the old config writer)", () => {
   });
 });
 
-describe("preview, save and a broken file", () => {
+describe("preview and a broken file", () => {
   test("preview shows the exact text and changes without writing; an invalid patch is reported, not thrown", () => {
     const p = project();
     const preview = p.config.preview({
@@ -204,21 +211,21 @@ describe("preview, save and a broken file", () => {
     expect(p.read()).toBe(preview.text ?? "");
   });
 
-  test("save writes the active derived values into the project so they stop depending on detection", () => {
+  test("applying the derived values writes them into the project so they stop depending on detection", () => {
     let detections = npmDetections();
     const p = project({ detections: () => detections });
-    const mine = p.config.set({
-      path: "check.commands.test",
-      value: "pnpm test",
+    const mine = p.config.apply({
+      patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
       expectRevision: p.config.show().revision,
     });
-    const saved = p.config.save({ expectRevision: mine.revision });
-    expect(saved.saved).toEqual([
-      "/blocks/check/config/commands/lint",
-      "/blocks/check/config/packageManager",
-      "/blocks/git/config/hookManager",
-    ]);
-    expect(saved.skipped).toEqual([]);
+    p.config.apply({
+      patch: [
+        { op: "set", path: "check.commands.lint", value: "npm run lint" },
+        { op: "set", path: "check.packageManager", value: "npm" },
+        { op: "set", path: "git.hookManager", value: "pre-commit" },
+      ],
+      expectRevision: mine.revision,
+    });
     detections = [];
     const shown = p.config.show();
     expect(shown.values.every((v) => v.layer === "project")).toBe(true);
@@ -232,29 +239,22 @@ describe("preview, save and a broken file", () => {
     });
   });
 
-  test("save skips values for an instance nobody can name a source for", () => {
-    const p = project({
-      detections: () => [
-        {
-          key: "/blocks/thirdparty/config/x",
-          value: 1,
-          origin: { detector: "project.detect" },
-        },
-      ],
-    });
-    const saved = p.config.save({ expectRevision: p.config.show().revision });
-    expect(saved.saved).toEqual([]);
-    expect(saved.skipped).toEqual([
-      expect.objectContaining({ pointer: "/blocks/thirdparty/config/x" }),
-    ]);
-    expect(saved.changes).toEqual([]);
+  test("apply refuses a value for an instance nobody can name a source for", () => {
+    const p = project();
+    const failure = failureOf(() =>
+      p.config.apply({
+        patch: [{ op: "set", path: "/blocks/thirdparty/config/x", value: 1 }],
+        expectRevision: p.config.show().revision,
+      }),
+    );
+    expect(failure?.code).toBe("INPUT_INVALID");
+    expect(p.read()).toBeUndefined();
   });
 
   test("a hand-broken file is reported by show and refuses edits with a repair", () => {
     const p = project();
-    p.config.set({
-      path: "check.commands.test",
-      value: "a",
+    p.config.apply({
+      patch: [{ op: "set", path: "check.commands.test", value: "a" }],
       expectRevision: p.config.show().revision,
     });
     writeFileSync(join(p.root, ".forge/config.yaml"), BROKEN);
@@ -262,9 +262,8 @@ describe("preview, save and a broken file", () => {
     expect(shown.configured).toBe(true);
     expect(shown.problems[0]).toContain("not valid strict YAML");
     const refused = failureOf(() =>
-      p.config.set({
-        path: "check.commands.test",
-        value: "b",
+      p.config.apply({
+        patch: [{ op: "set", path: "check.commands.test", value: "b" }],
         expectRevision: shown.revision,
       }),
     );

@@ -33,9 +33,8 @@ test("removing a template that supplied required commands keeps main's advice", 
     const imported = project.templates.importTemplate({
       template: "forge/required",
     });
-    const edited = project.config.set({
-      path: "check.timeoutMs",
-      value: 1000,
+    const edited = project.config.apply({
+      patch: [{ op: "set", path: "check.timeoutMs", value: 1000 }],
       expectRevision: imported.revision,
     });
     const original = project.read();

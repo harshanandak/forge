@@ -236,9 +236,8 @@ test("skills sync renders a template skill from the project's values, and re-ren
     expect(first).toContain("Stop after 2 rounds; fix P0, P1.");
     expect(first).toContain(`---\n${GENERATED_MARKER}\n\n# review`);
     expect(
-      await call("config.set", {
-        path: "/values/review/rounds",
-        value: 3,
+      await call("config.apply", {
+        patch: [{ op: "set", path: "/values/review/rounds", value: 3 }],
         expectRevision: "",
       }),
     ).toMatchObject({ ok: true });
@@ -268,9 +267,8 @@ test("plain files in a template skills folder do not prevent rendering or updati
       "Stop after 2 rounds;",
     );
     expect(
-      await call("config.set", {
-        path: "/values/review/rounds",
-        value: 3,
+      await call("config.apply", {
+        patch: [{ op: "set", path: "/values/review/rounds", value: 3 }],
         expectRevision: "",
       }),
     ).toMatchObject({ ok: true });
@@ -1075,9 +1073,8 @@ test("a generated skill converted to CRLF is still recognized: updated when valu
       );
     toCrlf();
     expect(
-      await call("config.set", {
-        path: "/values/review/rounds",
-        value: 5,
+      await call("config.apply", {
+        patch: [{ op: "set", path: "/values/review/rounds", value: 5 }],
         expectRevision: "",
       }),
     ).toMatchObject({ ok: true });

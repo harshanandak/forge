@@ -17,9 +17,8 @@ test("replacing the first of equal list values keeps the second item's comment",
   const text =
     "blocks:\n  check:\n    config:\n      reviewers:\n        - old\n        - kept # retained\n";
   const p = open(text);
-  p.config.set({
-    path: "check.reviewers",
-    value: ["kept", "kept"],
+  p.config.apply({
+    patch: [{ op: "set", path: "check.reviewers", value: ["kept", "kept"] }],
     expectRevision: p.config.show().revision,
   });
   expect(p.read()).toBe(text.replace("- old", "- kept"));
@@ -44,9 +43,8 @@ for (const nl of ["\n", "\r\n"]) {
     const p = open(text);
     const warnings: string[] = [];
     const config = createConfig({ ...p.env, warn: (m) => warnings.push(m) });
-    config.set({
-      path: "git.base",
-      value: "develop",
+    config.apply({
+      patch: [{ op: "set", path: "git.base", value: "develop" }],
       expectRevision: config.show().revision,
     });
     expect(p.read()).toBe(
@@ -81,9 +79,8 @@ for (const nl of ["\n", "\r\n"]) {
 test("a package source edit keeps the version and becomes explicit", () => {
   const p = open('# header\nblocks:\n  demo:\n    use: "@team/demo"\n');
   const source = { package: "@team/demo", version: "1.2.3" };
-  p.config.set({
-    path: "/blocks/demo/source",
-    value: source,
+  p.config.apply({
+    patch: [{ op: "set", path: "/blocks/demo/source", value: source }],
     expectRevision: p.config.show().revision,
   });
   expect(p.config.show().instances[0]?.source).toEqual(source);
@@ -125,21 +122,17 @@ for (const [text, name, source] of [
     expect(p.config.show().instances).toEqual([]);
   });
 }
-for (const text of ["# only a comment\n", "# hand-written\nblocks: {}\n"]) {
-  test("saving an empty handwritten file is a byte-exact no-op", () => {
-    const p = open(text);
-    p.config.save({ expectRevision: p.config.show().revision });
-    expect(p.read()).toBe(text);
-  });
-}
-for (const writer of ["set", "apply", "remove", "save", "template"] as const) {
+for (const writer of ["base", "apply", "remove", "template"] as const) {
   test(`${writer} keeps untouched short nodes and writes changed paths explicitly`, () => {
     const p = open(
       "# header\nblocks:\n  git:\n    base: 'main' # choice\n  check:\n    commands:\n      lint: 'make lint' # lint\n      test: 'make test' # test\n",
     );
     const expectRevision = p.config.show().revision;
-    if (writer === "set")
-      p.config.set({ path: "git.base", value: "develop", expectRevision });
+    if (writer === "base")
+      p.config.apply({
+        patch: [{ op: "set", path: "git.base", value: "develop" }],
+        expectRevision: expectRevision,
+      });
     if (writer === "apply")
       p.config.apply({
         patch: [{ op: "set", path: "check.commands.lint", value: "new lint" }],
@@ -150,14 +143,13 @@ for (const writer of ["set", "apply", "remove", "save", "template"] as const) {
         patch: [{ op: "remove", path: "check.commands.lint" }],
         expectRevision,
       });
-    if (writer === "save") p.config.save({ expectRevision });
     if (writer === "template")
       p.templates.importTemplate({ template: "forge/starter", expectRevision });
     expect(p.config.show().valid).toBe(true);
     expect(p.read()).toContain("# header\n");
     expect(p.read()).toContain("test: 'make test' # test");
     expect(p.read()).toContain(
-      "base: '" + (writer === "set" ? "develop" : "main") + "' # choice",
+      "base: '" + (writer === "base" ? "develop" : "main") + "' # choice",
     );
   });
 }

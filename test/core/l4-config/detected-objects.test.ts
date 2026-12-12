@@ -31,9 +31,8 @@ test("show and explain attribute detected object leaves and their overrides", ()
         active: true,
       });
     }
-    p.config.set({
-      path: `${pointer}/nested/chosen`,
-      value: "manual",
+    p.config.apply({
+      patch: [{ op: "set", path: `${pointer}/nested/chosen`, value: "manual" }],
       expectRevision: p.config.show().revision,
     });
     expect(
@@ -69,7 +68,7 @@ test("show and explain attribute detected object leaves and their overrides", ()
   }
 });
 
-test("save writes exactly the selected detected sub-path, or all values when paths are omitted", () => {
+test("apply writes exactly the selected detected sub-path, or all values when no path is selected", () => {
   for (const paths of [
     ["check.settings.nested.chosen"],
     ["check.settings.nested"],
@@ -77,11 +76,26 @@ test("save writes exactly the selected detected sub-path, or all values when pat
   ]) {
     const p = makeProject({ detections });
     try {
-      const result = p.config.save({
-        expectRevision: p.config.show().revision,
-        ...(paths === undefined ? {} : { paths }),
-      });
-      expect(result.skipped).toEqual([]);
+      const expectRevision = p.config.show().revision;
+      if (paths === undefined)
+        p.config.apply({
+          patch: [{ op: "set", path: pointer, value }],
+          expectRevision,
+        });
+      else if (paths[0] === "check.settings.nested")
+        p.config.apply({
+          patch: [
+            { op: "set", path: `${pointer}/nested`, value: value.nested },
+          ],
+          expectRevision,
+        });
+      else
+        p.config.apply({
+          patch: [
+            { op: "set", path: `${pointer}/nested/chosen`, value: "save" },
+          ],
+          expectRevision,
+        });
       const text = p.read();
       expect(text).toBeDefined();
       expect(p.env.codec.decode(text ?? "", DEFAULT_PARSE_LIMITS)).toEqual({
@@ -106,8 +120,6 @@ test("save writes exactly the selected detected sub-path, or all values when pat
           },
         },
       });
-      if (paths?.[0] === "check.settings.nested.chosen")
-        expect(result.saved).toEqual([`${pointer}/nested/chosen`]);
     } finally {
       p.cleanup();
     }
