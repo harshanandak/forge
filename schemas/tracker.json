@@ -205,6 +205,14 @@
           "description": "Only open items whose dependencies are closed and that no live lease holds.",
           "type": "boolean"
         },
+        "blocked": {
+          "description": "Only open items with a dependency that is missing or not closed.",
+          "type": "boolean"
+        },
+        "stale": {
+          "description": "Only open items whose lease is unreleased and expired at or before the read time.",
+          "type": "boolean"
+        },
         "limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
         "createdSince": {
           "description": "Include items created at or after this full RFC 3339 timestamp, before limiting.",
