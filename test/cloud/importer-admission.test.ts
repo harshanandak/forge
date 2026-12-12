@@ -19,6 +19,14 @@ import * as f from "./local-import.fixture.ts";
 setDefaultTimeout(120_000);
 const limits = limitsFrom({});
 const repair = "Imported: closed before Forge required close evidence";
+const patternedAsciiHead = (label: string, length: number) => {
+  const alphabet =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  let head = label;
+  for (let index = 0; head.length < length; index++)
+    head += alphabet.charAt((index * 17) % alphabet.length);
+  return head.slice(0, length);
+};
 const selectionValue = (reason: string) => ({
   mode: "single",
   chosen: [{ attempt: "attempt-1", sha: "a".repeat(40) }],
@@ -89,7 +97,8 @@ test.each(cases)(
 );
 
 test("over-cap legacy selection and attempt superseded reasons are repaired and counted", () => {
-  const overCap = "x".repeat(301);
+  const head = patternedAsciiHead("selection-head-", 297);
+  const overCap = `${head}TAIL`;
   const source = f.source(4, false, false, (_db, state) => {
     state.put(f.ns, "selection:work-1", selectionValue(overCap), f.actor, {
       expectRevision: 0,
@@ -105,7 +114,7 @@ test("over-cap legacy selection and attempt superseded reasons are repaired and 
   const scratch = f.database();
   f.owner(scratch).initialize();
   const projected = currentState(source.db, scratch, source.manifest, limits);
-  const truncated = `${"x".repeat(297)}...`;
+  const truncated = `${head}...`;
   expect(projected.repaired).toEqual({ records: 2, historicalUpdates: 2 });
   const owner = f.owner(scratch);
   const selection = owner.get(f.ns, "selection:work-1")!.value as {
@@ -133,7 +142,8 @@ test("over-cap legacy selection and attempt superseded reasons are repaired and 
 });
 
 test("over-cap reopen reason text is repaired at its schema cap", () => {
-  const overCap = "x".repeat(65537);
+  const head = patternedAsciiHead("reopen-head-", 65533);
+  const overCap = `${head}TAIL`;
   const source = f.source(4, false, false, (_db, state) => {
     state.put(
       f.ns,
@@ -146,7 +156,7 @@ test("over-cap reopen reason text is repaired at its schema cap", () => {
   const scratch = f.database();
   f.owner(scratch).initialize();
   const projected = currentState(source.db, scratch, source.manifest, limits);
-  const truncated = `${"x".repeat(65533)}...`;
+  const truncated = `${head}...`;
   expect(projected.repaired).toEqual({ records: 1, historicalUpdates: 1 });
   const owner = f.owner(scratch);
   const reopen = owner.get(f.ns, "reopen:work-1:1")!.value as {
@@ -163,7 +173,8 @@ test("over-cap reopen reason text is repaired at its schema cap", () => {
 });
 
 test("astral reopen reason text repairs within both length limits", () => {
-  const overCap = "😀".repeat(32769);
+  const overCap = `start-${"😀".repeat(32766)}end`;
+  const truncated = `start-${"😀".repeat(32763)}...`;
   const source = f.source(4, false, false, (_db, state) => {
     state.put(
       f.ns,
@@ -179,10 +190,15 @@ test("astral reopen reason text repairs within both length limits", () => {
   const reopen = f.owner(scratch).get(f.ns, "reopen:work-1:1")!.value as {
     reason: string;
   };
+  const loneSurrogate = [...reopen.reason].some((point) => {
+    const unit = point.charCodeAt(0);
+    return point.length === 1 && unit >= 0xd800 && unit <= 0xdfff;
+  });
   expect(projected.repaired).toEqual({ records: 1, historicalUpdates: 1 });
-  expect(reopen.reason.endsWith("...")).toBe(true);
-  expect(reopen.reason.length).toBeLessThanOrEqual(65536);
-  expect([...reopen.reason].length).toBeLessThanOrEqual(65536);
+  expect(reopen.reason).toBe(truncated);
+  expect(reopen.reason.length).toBe(65535);
+  expect([...reopen.reason]).toHaveLength(32772);
+  expect(loneSurrogate).toBe(false);
   expect(
     validateDeclaredWorkRecord(
       "reopen:work-1:1",

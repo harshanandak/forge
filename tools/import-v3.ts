@@ -419,6 +419,10 @@ export function buildFrames(projection: V3LocalProjection) {
       outcome: archived(`import-close-${issue.number}`, effect.result, time),
     });
   }
+  if (frames.length > MAX_TRANSCRIPT_FRAMES)
+    invalid(
+      `Import transcript exceeds the transcript capacity (${MAX_TRANSCRIPT_FRAMES} frames)`,
+    );
   return { frames, closes };
 }
 
@@ -743,6 +747,10 @@ async function convertV3Inner(
   const { leftBehind } = projection;
   const { frames, closes } = buildFrames(projection);
   const pages = chunk(frames);
+  if (pages.length > TRANSCRIPT_PAGES)
+    invalid(
+      `Import transcript exceeds the transcript capacity (${TRANSCRIPT_PAGES} pages)`,
+    );
   const bundleWithoutSha: Omit<V3ImportBundle, "bundleSha256"> = {
     format: "forge-v3-import/1",
     source: projection.manifest,
