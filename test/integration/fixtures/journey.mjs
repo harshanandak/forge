@@ -432,11 +432,10 @@ try {
         const current = cli(["config", "show"]);
         cli([
           "config",
-          "set",
+          "apply",
           "--input",
           JSON.stringify({
-            path: "semver.label",
-            value: "keep",
+            patch: [{ op: "set", path: "semver.label", value: "keep" }],
             expectRevision: current.result.revision,
           }),
         ]);

@@ -146,11 +146,16 @@ for (const shell of ["POSIX", ...(windows ? ["PowerShell 5.1"] : [])]) {
       const replacement = cli(
         [
           "config",
-          "set",
+          "apply",
           "--input",
           JSON.stringify({
-            path: "/blocks/check/config",
-            value: { timeoutMs: 1000 },
+            patch: [
+              {
+                op: "set",
+                path: "/blocks/check/config",
+                value: { timeoutMs: 1000 },
+              },
+            ],
             expectRevision: shown.revision,
           }),
         ],
