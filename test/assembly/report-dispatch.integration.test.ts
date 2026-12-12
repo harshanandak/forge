@@ -22,6 +22,7 @@ import {
   SHARING_NAMESPACE as NS,
   sharingTimestamp,
 } from "../../src/assembly/report-sharing.ts";
+import { REPORT_ACTOR } from "../../src/assembly/reports.ts";
 import type { HttpPost, ReportPostOutcome } from "../../src/ports/http-post.ts";
 import type { LocalState } from "../../src/assembly/state.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
@@ -265,21 +266,16 @@ test("off_wins_dispatch_fence_and_concurrent_children_share_one_lease", async ()
       const now = start + dayMs;
       const rel = join(device, "..", "f1-race-release");
       const gate = join(device, "..", "f1-race-gate");
-      const aStart = join(device, "..", "f1-race-a-start");
-      const bStart = join(device, "..", "f1-race-b-start");
-      const a = spawnFixture(["race", device, String(now), rel, gate, aStart]);
-      const b = spawnFixture(["race", device, String(now), rel, gate, bStart]);
+      const a = spawnFixture(["race", device, String(now), rel, gate]);
+      const b = spawnFixture(["race", device, String(now), rel, gate]);
       try {
-        writeFileSync(aStart, "go");
-        await outputText(a, '"session":true');
-        writeFileSync(bStart, "go");
-        await outputText(b, '"session":false');
+        await outputText(a, '"session":');
+        await outputText(b, '"session":');
         const sessions = [a, b].map(
           (k) => jsonLines(k.output()).find((l) => "session" in l)?.session,
         );
         expect(sessions.filter((v) => v === true)).toHaveLength(1);
         expect(sessions.filter((v) => v === false)).toHaveLength(1);
-        await b.done;
         writeFileSync(rel, "go");
         await waitForOutput([a, b], '"transport":"started"');
         writeFileSync(gate, "go");
@@ -460,6 +456,65 @@ test("stale_completion_cannot_mutate_new_epoch", async () => {
       expect(leaseOf(o)?.generation).toBe(b.lease.generation);
       await expectAckDispatch(o, b, later);
       releaseOk(o, b);
+    });
+  });
+}, 30_000);
+test("lease_holder_retries_busy_step_after_loser_lease_held", async () => {
+  await clocked(async () => {
+    await withConsent(async (_s, o) => {
+      file(o, start, 1);
+      const now = start + dayMs;
+      const originalAcquire = o.acquire.bind(o);
+      const originalRetirement = o.namespaceRetirement.bind(o);
+      let loserHeld = false;
+      let busyArmed = false;
+      let busyInjected = false;
+      const acquireSpy = spyOn(o, "acquire").mockImplementation(
+        (...args: Parameters<typeof originalAcquire>) => {
+          const lease = originalAcquire(...args);
+          if (!loserHeld && !busyArmed) {
+            try {
+              originalAcquire(
+                NS,
+                SEND_SUBJECT,
+                { actor: REPORT_ACTOR, session: { id: "loser-session" } },
+                30_000,
+                "send-loser-session",
+              );
+            } catch (error) {
+              loserHeld =
+                error instanceof Error &&
+                error.message.startsWith("LEASE_HELD:");
+            }
+            busyArmed = loserHeld;
+          }
+          return lease;
+        },
+      );
+      const retirementSpy = spyOn(o, "namespaceRetirement").mockImplementation(
+        (...args: Parameters<typeof originalRetirement>) => {
+          if (busyArmed) {
+            busyArmed = false;
+            busyInjected = true;
+            throw Object.assign(new Error("database is locked"), {
+              code: "SQLITE_BUSY",
+            });
+          }
+          return originalRetirement(...args);
+        },
+      );
+      try {
+        const session = await send(o, now);
+        expect(loserHeld).toBe(true);
+        expect(busyInjected).toBe(true);
+        expect(session).toBeDefined();
+        expect(leaseOf(o)?.generation).toBe(session!.lease.generation);
+        expect(reserveAttempt(o, session!, now)).toBe(true);
+        releaseOk(o, session!);
+      } finally {
+        acquireSpy.mockRestore();
+        retirementSpy.mockRestore();
+      }
     });
   });
 }, 30_000);
