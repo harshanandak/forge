@@ -2034,6 +2034,18 @@ async function assemble(
         const approve = approveWithSignal.bind(undefined, signal);
         const checked = validateInvocationRequest(request);
         if (!checked.ok) refuse("INPUT_INVALID", "Invalid invocation");
+        const ownContext = (context: BoundContext) => {
+          if (
+            (context.variant === "project" || context.variant === "leased") &&
+            context.project.id !== root
+          )
+            refuse(
+              "INPUT_CONFLICT",
+              "State context belongs to another project",
+            );
+          if (context.variant === "device" && context.device.id !== deviceRoot)
+            refuse("INPUT_CONFLICT", "State context belongs to another device");
+        };
         const entry = [
           ...(configOperationNames.has(request.op) ? configCandidates() : []),
           grantCandidate,
@@ -2130,6 +2142,7 @@ async function assemble(
           if (request.op === "store.export") {
             if (bound.context.variant !== "project")
               refuse("CONTEXT_MISSING", "Store export requires a project");
+            ownContext(bound.context);
             const lease = await projectState.acquire(false, signal);
             try {
               const { createStoreExport } = await import("./store-export.ts");
@@ -2741,18 +2754,6 @@ async function assemble(
             current.catalog.resolve(request.op).operation.declaration,
             request.op,
           );
-        const ownContext = (context: BoundContext) => {
-          if (
-            (context.variant === "project" || context.variant === "leased") &&
-            context.project.id !== root
-          )
-            refuse(
-              "INPUT_CONFLICT",
-              "State context belongs to another project",
-            );
-          if (context.variant === "device" && context.device.id !== deviceRoot)
-            refuse("INPUT_CONFLICT", "State context belongs to another device");
-        };
         const workOperation =
           target?.builtin === true && target.blockId === "forge/work"
             ? target.declaredOp

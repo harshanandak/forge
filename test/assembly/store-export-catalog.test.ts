@@ -158,6 +158,28 @@ test("store export runs through the CLI with no store block configured", async (
   expect(readSource(out).records).toBe(1);
 }, 60_000);
 
+test("an export for another project is refused and writes nothing", async () => {
+  open = await openStore();
+  const out = join(open.root, "foreign-backup");
+  const foreign = join(open.root, "other-project");
+  const envelope = await open.assembly.catalog.invoke({
+    schemaVersion: "forge.invocation/1",
+    requestId: "store-foreign",
+    op: "store.export",
+    input: { out },
+    caller: "human",
+    context: {
+      ...open.ambient,
+      project: { id: foreign, root: foreign },
+    },
+  });
+  expect(envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(existsSync(out)).toBe(false);
+}, 60_000);
+
 test("an agent caller is refused and writes nothing", async () => {
   open = await openStore();
   const out = join(open.root, "agent-backup");
