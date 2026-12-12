@@ -759,7 +759,7 @@ test("this repository's copied config syncs the current delivery skills", () => 
     expect(missing.status).toBe(1);
     for (const text of [
       "OUTPUT_INVALID",
-      "route.get",
+      "agent.wait",
       "forge/agent",
       ".forge/config.yaml",
       "remove and re-import the template",

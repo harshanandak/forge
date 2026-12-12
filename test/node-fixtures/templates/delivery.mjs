@@ -116,29 +116,33 @@ function project(files) {
   if (Object.keys(files).length === 0)
     return { root, device, cli, refused: importDelivery(6) };
   assert.equal(importDelivery().result.template, "harsha/delivery@0.1.2");
-  for (const [detect, harness] of [
-    [{ CLAUDECODE: "1" }, "claude"],
-    [{ CODEX_THREAD_ID: "test" }, "codex"],
-    [{ CLAUDECODE: "1", CODEX_THREAD_ID: "test" }, "codex"],
-    [{ CLAUDECODE: "1", T3CODE_CLI_PATH: "fixture" }, "t3"],
-    [{ CODEX_THREAD_ID: "test", T3CODE_CLI_PATH: "fixture" }, "t3"],
-    [{ CLAUDECODE: "1", T3CODE_THREAD_ID: "fixture" }, "t3"],
-    [{ CODEX_THREAD_ID: "test", T3CODE_THREAD_ID: "fixture" }, "t3"],
+  for (const [detect, file] of [
+    [{ CLAUDECODE: "1" }, "~/.claude/settings.json"],
+    [{ CODEX_THREAD_ID: "test" }, "~/.codex/hooks.json"],
+    [{ CLAUDECODE: "1", CODEX_THREAD_ID: "test" }, "~/.codex/hooks.json"],
+    [
+      { CLAUDECODE: "1", T3CODE_CLI_PATH: "fixture" },
+      "~/.claude/settings.json",
+    ],
+    [
+      { CODEX_THREAD_ID: "test", T3CODE_CLI_PATH: "fixture" },
+      "~/.codex/hooks.json",
+    ],
+    [
+      { CLAUDECODE: "1", T3CODE_THREAD_ID: "fixture" },
+      "~/.claude/settings.json",
+    ],
+    [
+      { CODEX_THREAD_ID: "test", T3CODE_THREAD_ID: "fixture" },
+      "~/.codex/hooks.json",
+    ],
     [
       { CLAUDECODE: "1", CODEX_THREAD_ID: "test", T3CODE_CLI_PATH: "fixture" },
-      "t3",
+      "~/.codex/hooks.json",
     ],
-    [{}, "current"],
   ])
-    assert.equal(
-      cli(["route", "get", "build"], 0, detect).result.line,
-      `current high standard ${harness} single-family`,
-    );
-  assert.equal(cli(["route", "get", "deploy"], 6).error.code, "INPUT_INVALID");
-  assert.match(
-    cli(["route", "get", "build", "--max"], 6).error.message,
-    /~\/.forge\/routing.yaml/,
-  );
+    assert.equal(cli(["agent", "guard"], 0, detect).result.file, file);
+  assert.equal(cli(["agent", "guard"], 6, {}).error.code, "INPUT_INVALID");
   // Built-in blocks run only once admitted by digest and granted their effects.
   cpSync(join(installed, "dist/src/blocks/check"), join(root, "check-bytes"), {
     recursive: true,

@@ -171,10 +171,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Conservatively retains Node command/configuration literals.",
   "test/fixture-children.integration.test.ts":
     "Launches selected Node and an inherited-pipe descendant for cleanup ordering.",
+  "test/integration/agent/detection.integration.test.ts":
+    "Launches selected Node for detection coverage.",
   "test/integration/agent/memory.integration.test.ts":
     "Launches selected Node for memory coverage.",
-  "test/integration/agent/route.integration.test.ts":
-    "Launches selected Node for route coverage.",
   "test/integration/fixtures/run.test.ts":
     "Runs fixture commands through the selected Node leader on Windows.",
   "test/integration/pr-state/pr-state.integration.test.ts":

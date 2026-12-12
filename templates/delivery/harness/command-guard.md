@@ -1,6 +1,6 @@
 # Command guard
 
-Run `forge agent guard` or `forge agent guard <id>`. Merge both printed entries into the named file, preserving every existing setting and hook. Stop checks completion claims; PreToolUse with matcher `Bash` checks command text. Forge never edits your hook file.
+Run `forge agent guard` or `forge agent guard <id>`. Merge the printed entries into the named file, preserving every existing setting and hook. Stop checks completion claims; PreToolUse with matcher `Bash` checks command text. Forge never edits your hook file.
 
 The command guard applies in every repository. It refuses environment dumps, printing secret-named variables, reading credential files, provider secret listings, and recursive removal of a root or home directory. Each refusal exits 2 with one fixed reason on stderr. Reasons never include command contents, variable names or paths. Allowed commands produce no output and exit 0.
 

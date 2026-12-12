@@ -9,7 +9,7 @@ If a worker brief says stop after push or PR open, link an open PR to the issue,
 
 ## Heavy proof
 
-Heavy or critical PRs: use `forge route get review --text`. Count with `forge issue call <slice> --role review`. Stop on LIMIT_REACHED. Retry REVISION_CONFLICT. Pass returned timeboxMinutes and stopBy. Tell the subagent to stop and report the checkpoint when timeboxMinutes expire, never later than stopBy. Via the route, review the diff, saved trunk/head output and each acceptance item in fresh context. Save findings and evidence on the slice. Use `single-family` if returned. Never claim another family.
+Heavy or critical PRs: dispatch the reviewer in fresh context, from a different model family than the author. Count with `forge issue call <slice> --role review`. Stop on LIMIT_REACHED. Retry REVISION_CONFLICT. Pass returned timeboxMinutes and stopBy. Tell the subagent to stop and report the checkpoint when timeboxMinutes expire, never later than stopBy. Review the diff, saved trunk/head output and each acceptance item in fresh context. Save findings and evidence on the slice. Never claim another family.
 
 Each push: [checkpoint](../forge-build/pull-request.md#checkpoints) `review` SHA/time, round in `next`, before replies.
 

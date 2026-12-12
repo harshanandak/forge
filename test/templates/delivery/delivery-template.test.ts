@@ -142,9 +142,7 @@ test("S5 sync retires four stage skills, preserves notes and ships proof and thr
             "Only known flakes qualify for a rerun. Rerun a failed CI run at most once, only to classify the failure.",
           );
           for (const phrase of [
-            "forge route get review",
             "forge issue call",
-            "single-family",
             "conflicts, then threads, then CI",
             "Fixed in <sha>",
             "harness wake",

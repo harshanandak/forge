@@ -123,7 +123,6 @@
     null,
     ["forge-review/SKILL.md"]
   ],
-  ["sh.route-get", "forge-loop/dispatch.md", "forge route get <role> --text"],
   [
     "guidance.slice.targetLines",
     "forge-cut/SKILL.md",

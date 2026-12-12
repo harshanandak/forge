@@ -135,7 +135,7 @@ test("integration: rendered memory command reads fresh rules from the installed 
       "--expect-revision",
       config.revision,
     ]);
-    const rendered = spawned<Hook>(["agent", "memory", "claude"]);
+    const rendered = spawned<Hook>(["agent", "guard", "claude"]);
     expect(rendered.file).toBe("~/.claude/settings.json");
     expect(rendered.config.hooks.SessionStart).toHaveLength(1);
     expect(rendered.config.hooks.SessionStart[0]!.matcher).toBeUndefined();
@@ -176,10 +176,10 @@ test("integration: rendered memory command reads fresh rules from the installed 
     ]);
     expect(packet.endsWith(`${pointer.text.text}\n`)).toBe(true);
     expect(pointer.text.text).not.toContain("fresh general rule");
-    const codex = spawned<Hook>(["agent", "memory", "codex"]);
+    const codex = spawned<Hook>(["agent", "guard", "codex"]);
     expect(codex.file).toBe("~/.codex/hooks.json");
     expect(codex.config.hooks.SessionStart[0]!.hooks[0]!.command).toBe(command);
-    const t3 = spawned<{ instruction: string }>(["agent", "memory", "t3"]);
+    const t3 = spawned<{ instruction: string }>(["agent", "guard", "t3"]);
     expect(t3.instruction).toMatch(/underlying harness/i);
     expect(t3.instruction.split("\n")).toHaveLength(1);
     const firstSession = localSession;
@@ -209,17 +209,17 @@ test("integration: rendered memory command reads fresh rules from the installed 
         "utf8",
       ),
     ) as {
-      operations: { "agent.memory": { examples: { command: string }[] } };
+      operations: { "agent.guard": { examples: { command: string }[] } };
     };
     const firstRender = { claude: rendered, codex };
     for (const id of ["codex", "claude"] as const) {
-      const example = docs.operations["agent.memory"].examples.find(
-        ({ command }) => command.startsWith(`forge agent memory ${id}`),
+      const example = docs.operations["agent.guard"].examples.find(
+        ({ command }) => command.startsWith(`forge agent guard ${id}`),
       );
       expect(example).toBeDefined();
       const [executable, ...args] = example!.command.split(/\s+/);
       expect(executable).toBe("forge");
-      expect(args).toEqual(["agent", "memory", id]);
+      expect(args).toEqual(["agent", "guard", id]);
       const reused = firstRender[id];
       expect(reused.file).toBe(
         id === "claude" ? "~/.claude/settings.json" : "~/.codex/hooks.json",

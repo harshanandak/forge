@@ -198,8 +198,8 @@ test("integration: companion fails open for a missing CLI, process failure and b
 }, 40_000);
 
 test("startup recipe uses the installer operation and documents every SessionStart source including forks", () => {
-  expect(recipe).toContain("forge agent memory claude");
-  expect(recipe).toContain("forge agent memory codex");
+  expect(recipe).toContain("forge agent guard claude");
+  expect(recipe).toContain("forge agent guard codex");
   expect(recipe).toContain("including forks");
   expect(recipe).toContain("/hooks");
   for (const block of recipe.matchAll(/```sh\n([\s\S]*?)\n```/g))
@@ -220,7 +220,7 @@ test("startup upgrade replaces earlier memory hooks while preserving unrelated h
 
 test("startup renderer explains the agent-block prerequisite and user-level alternative", () => {
   const prose = recipe.replace(/\s+/gu, " ");
-  expect(prose).toContain("`forge agent memory <id>` requires the agent block");
+  expect(prose).toContain("`forge agent guard <id>` requires the agent block");
   expect(prose).toContain("the delivery template enables");
   expect(prose).toContain("In a memory-only project, enable the agent block");
   expect(prose).toContain(
