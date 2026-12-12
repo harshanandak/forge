@@ -164,7 +164,16 @@ test("issue orient returns title, status, kind, labels, dependsOn, links, claim 
     labels: ["p1", "area:work"],
     dependsOn: [depId],
   });
-  expect((await forge(["issue", "claim", id])).ok).toBe(true);
+  expect(
+    (
+      await forge([
+        "issue",
+        "claim",
+        "--input",
+        JSON.stringify({ id, reason: "Orient while its dependency is open" }),
+      ])
+    ).ok,
+  ).toBe(true);
   const linked = await forge([
     "issue",
     "link",
