@@ -71,7 +71,7 @@ test("an opaque admin bearer survives OAuth protocol misconfiguration", async ()
     new Request(`${issuer}/p/a/status`, {
       headers: { authorization: "Bearer fixture-admin" },
     }),
-    f.env as never,
+    f.env,
   );
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({
@@ -86,7 +86,7 @@ test("a non-admin OAuth request keeps the protocol refusal", async () => {
   const worker = createConfiguredWorker();
   const response = await worker.fetch(
     new Request(`${issuer}/oauth/token`, { method: "POST" }),
-    f.env as never,
+    f.env,
   );
   expect(response.status).toBe(503);
   expect(await response.json()).toMatchObject({
