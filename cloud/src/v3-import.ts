@@ -11,12 +11,17 @@ import { digestProjection, inventory, pack } from "./v3-checkpoint.ts";
 import { encodePortable, readPortableObject } from "./v3-restore.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
+  activationSnapshotBytes,
+  BUCKET_FILL_BYTES,
   bucketAdmissionBytes,
   DIRECTORY_PAGES,
+  directoryAdmissionBytes,
   fail,
+  MINIMUM_SNAPSHOT_BUCKETS,
   PAGE_BYTES,
   recoverPortableTranscript,
   ROSTER_PAGES,
+  TRANSCRIPT_PAGES,
   transcriptAdmissionBytes,
   unavailable,
 } from "./v3-store.ts";
@@ -178,32 +183,34 @@ export function importV3(
   const image = recoverPortableTranscript(db, bundle.pages, refuseAdmit);
   if (image.entries.lease.size > 0 || image.entries.witness.size > 0) invalid();
   const items = inventory(image, new Map());
-  const snapshotBytes = items.reduce(
-    (total, item) =>
-      total + (item[2] === null ? 0 : Buffer.byteLength(item[2])),
-    0,
-  );
   const transcriptBytes = bundle.pages.reduce(
     (total, page) => total + Buffer.byteLength(page),
     0,
   );
   if (
-    snapshotBytes > bucketAdmissionBytes() ||
-    transcriptBytes > transcriptAdmissionBytes()
+    bundle.pages.length > TRANSCRIPT_PAGES ||
+    transcriptBytes > transcriptAdmissionBytes() ||
+    image.usage.snapshot > bucketAdmissionBytes() ||
+    image.usage.directory > directoryAdmissionBytes(DIRECTORY_PAGES)
   )
     throw fail(
       "STORAGE_LIMIT_EXCEEDED",
       "The imported history is too large to activate",
     );
+  const activationSnapshot = activationSnapshotBytes(db, image);
   let chosen: ReturnType<typeof pack> | undefined;
   let bucketCount = 0;
   for (let buckets = 1; buckets <= DIRECTORY_PAGES; buckets *= 2) {
     if (2 * buckets + bundle.pages.length > ROSTER_PAGES) invalid();
     const packed = pack(items, buckets);
+    const admissionBuckets = Math.max(MINIMUM_SNAPSHOT_BUCKETS, buckets);
     if (
       [...packed.values()].every(
         (body) => Buffer.byteLength(body) <= PAGE_BYTES,
-      )
+      ) &&
+      image.usage.snapshot + activationSnapshot <=
+        bucketAdmissionBytes(BUCKET_FILL_BYTES, admissionBuckets) &&
+      image.usage.directory <= directoryAdmissionBytes(admissionBuckets)
     ) {
       chosen = packed;
       bucketCount = buckets;

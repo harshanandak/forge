@@ -1045,6 +1045,39 @@ function activationWrites(
   return { writes, live };
 }
 
+export function activationSnapshotBytes(
+  db: SqlDatabase,
+  image: V3Image,
+): number {
+  const activation = activationBytes(
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+    image.head,
+    Date.now(),
+  );
+  const frame = parse(activation);
+  if (!isObject(frame) || !isNat(frame.time)) throw unavailable();
+  const counted = observedWork.get(image);
+  if (counted) observedWork.delete(image);
+  let writes: ReturnType<typeof activationWrites>["writes"];
+  try {
+    writes = activationWrites(
+      db,
+      image,
+      frame.control,
+      frame.time,
+      false,
+    ).writes;
+  } finally {
+    if (counted) observedWork.set(image, counted);
+  }
+  const usage = { ...image.usage };
+  countFrame(usage, activation, writes, (collection, key) =>
+    image.entries[collection].get(key),
+  );
+  return usage.snapshot - image.usage.snapshot;
+}
+
 function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
   countWork(image, "frames.activation");
   if (Buffer.byteLength(body) > ACTIVATION_BYTES) throw unavailable();
