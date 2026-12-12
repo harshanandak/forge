@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   pickFreePort,
   readTunnelState,
@@ -11,12 +11,24 @@ import { sandbox } from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
 
+function outsideDirectory(root: string, candidate: string): boolean {
+  const relation = relative(root, candidate);
+  return (
+    relation !== "" &&
+    (relation === ".." ||
+      relation.startsWith(`..${sep}`) ||
+      isAbsolute(relation))
+  );
+}
+
 test("the built remote-tunnel entrypoint runs under real node and writes its supervisor state", async () => {
   const bin = resolve(import.meta.dirname, "../../dist/bin/remote-tunnel.js");
   expect(existsSync(bin)).toBe(true);
   const sb = sandbox();
+  const childCwd = resolve(import.meta.dirname);
+  expect(outsideDirectory(sb.dir, childCwd)).toBe(true);
   const child = spawn(process.execPath, [bin], {
-    cwd: sb.root,
+    cwd: childCwd,
     env: {
       ...process.env,
       [REMOTE_TUNNEL_ENV]: JSON.stringify({
@@ -27,7 +39,7 @@ test("the built remote-tunnel entrypoint runs under real node and writes its sup
         localPort: await pickFreePort(),
         servePort: 8787,
         home: sb.home,
-        cwd: sb.root,
+        cwd: childCwd,
       }),
     },
     stdio: "ignore",
@@ -67,6 +79,8 @@ test.skipIf(process.platform === "win32")(
     const bin = resolve(import.meta.dirname, "../../dist/bin/remote-tunnel.js");
     expect(existsSync(bin)).toBe(true);
     const sb = sandbox();
+    const childCwd = resolve(import.meta.dirname);
+    expect(outsideDirectory(sb.dir, childCwd)).toBe(true);
     const fakeBin = join(sb.dir, "fake-bin");
     mkdirSync(fakeBin);
     const fakeScript = join(fakeBin, "fake-ssh.mjs");
@@ -92,7 +106,7 @@ test.skipIf(process.platform === "win32")(
     );
     chmodSync(fakeSsh, 0o755);
     const child = spawn(process.execPath, [bin], {
-      cwd: sb.root,
+      cwd: childCwd,
       env: {
         ...process.env,
         PATH: `${fakeBin}:${process.env["PATH"] ?? ""}`,
@@ -104,7 +118,7 @@ test.skipIf(process.platform === "win32")(
           localPort: await pickFreePort(),
           servePort: 8787,
           home: sb.home,
-          cwd: sb.root,
+          cwd: childCwd,
         }),
       },
       stdio: "ignore",
