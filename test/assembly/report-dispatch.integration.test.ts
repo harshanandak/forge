@@ -48,25 +48,18 @@ const senderOf = (o: StateOwner) => o.get(NS, "sender");
 const senderValue = (o: StateOwner) => senderOf(o)?.value as SenderRecord;
 const pendingDays = (o: StateOwner) => {
   const v = o.getPrivate(NS, "pending")?.value;
-  return Array.isArray(v)
-    ? (v as { day: number }[]).map((d) => d.day)
-    : [];
+  return Array.isArray(v) ? (v as { day: number }[]).map((d) => d.day) : [];
 };
-const snapshotOf = (o: StateOwner) =>
-  JSON.stringify([
-    o.list(NS),
-    o.getPrivate(NS, "pending"),
-    o.getPrivate(NS, "frozen"),
-    o.getPrivate(NS, "identity"),
-    o.get(NS, "clock"),
-    o.get(NS, "sender"),
-    leaseOf(o),
-    o.events(NS).length,
-  ]);
+const snapshotOf = (o: StateOwner) => {
+  const parts: unknown[] = [o.list(NS), leaseOf(o), o.events(NS).length];
+  for (const k of ["clock", "sender"]) parts.push(o.get(NS, k));
+  for (const k of ["pending", "frozen", "identity"])
+    parts.push(o.getPrivate(NS, k));
+  return JSON.stringify(parts);
+};
 const expectPrivateAbsent = (o: StateOwner) => {
-  expect(o.getPrivate(NS, "identity")).toBeUndefined();
-  expect(o.getPrivate(NS, "pending")).toBeUndefined();
-  expect(o.getPrivate(NS, "frozen")).toBeUndefined();
+  for (const k of ["identity", "pending", "frozen"] as const)
+    expect(o.getPrivate(NS, k)).toBeUndefined();
   expect(o.get(NS, "sender")).toBeUndefined();
   expect(o.get(NS, "clock")).toBeUndefined();
 };
@@ -95,6 +88,26 @@ const ackOutcome = (s: SendSession): ReportPostOutcome => ({
   kind: "acknowledged",
   ...receiptOf(s),
 });
+const expectStaleDispatch = async (
+  o: StateOwner,
+  s: SendSession,
+  opts: Parameters<typeof dispatchFrozenReport>[3],
+) => {
+  const fake = new FakeReportPost([ackOutcome(s)]);
+  const outcome = await dispatchFrozenReport(o, s, fake, opts);
+  expect(outcome.kind).toBe("stale");
+  expect(fake.calls).toHaveLength(0);
+};
+const expectAckDispatch = async (
+  o: StateOwner,
+  s: SendSession,
+  now: number,
+) => {
+  const fake = new FakeReportPost([ackOutcome(s)]);
+  const outcome = await dispatchFrozenReport(o, s, fake, { now });
+  expect(outcome.kind).toBe("acknowledged");
+  expect(recordOutcome(o, s, ackOutcome(s), { now })).toBe(true);
+};
 async function toggle(state: LocalState, device: string, mode: "on" | "off") {
   const prepared = await prepareReportSharing(
     state,
@@ -292,9 +305,9 @@ test("sender-revoked-mid-flight", async () => {
       const s = await ready(o, now);
       await toggle(state, device, "off");
       const fake = new FakeReportPost([ackOutcome(s)]);
-      expect(
-        (await dispatchFrozenReport(o, s, fake, { now })).kind,
-      ).toBe("stale");
+      expect((await dispatchFrozenReport(o, s, fake, { now })).kind).toBe(
+        "stale",
+      );
       expect(fake.calls).toHaveLength(0);
       expectPrivateAbsent(o);
     });
@@ -316,16 +329,10 @@ test("sender-revoked-mid-flight", async () => {
       file(o, start, 1);
       const now = start + dayMs;
       const s = await ready(o, now);
-      const fake = new FakeReportPost([ackOutcome(s)]);
-      expect(
-        (
-          await dispatchFrozenReport(o, s, fake, {
-            now,
-            suppressors: { DO_NOT_TRACK: "1" },
-          })
-        ).kind,
-      ).toBe("stale");
-      expect(fake.calls).toHaveLength(0);
+      await expectStaleDispatch(o, s, {
+        now,
+        suppressors: { DO_NOT_TRACK: "1" },
+      });
     });
     await withConsent(async (_s, o) => {
       file(o, start, 1);
@@ -343,21 +350,13 @@ test("sender-revoked-mid-flight", async () => {
         actor,
         { expectRevision: row.revision },
       );
-      const fake = new FakeReportPost([ackOutcome(s)]);
-      expect(
-        (await dispatchFrozenReport(o, s, fake, { now })).kind,
-      ).toBe("stale");
-      expect(fake.calls).toHaveLength(0);
+      await expectStaleDispatch(o, s, { now });
     });
     await withConsent(async (_s, o) => {
       file(o, start, 1);
       const now = start + dayMs;
       const s = await ready(o, now);
-      const fake = new FakeReportPost([ackOutcome(s)]);
-      expect(
-        (await dispatchFrozenReport(o, s, fake, { now: start })).kind,
-      ).toBe("stale");
-      expect(fake.calls).toHaveLength(0);
+      await expectStaleDispatch(o, s, { now: start });
     });
   });
 }, 30_000);
@@ -380,9 +379,9 @@ test("sender_dispatch_rollback_keeps_retry_bytes", async () => {
           }),
       );
       try {
-        expect(
-          (await dispatchFrozenReport(o, s, fake, { now })).kind,
-        ).toBe("acknowledged");
+        expect((await dispatchFrozenReport(o, s, fake, { now })).kind).toBe(
+          "acknowledged",
+        );
       } finally {
         intercept.mockRestore();
       }
@@ -398,19 +397,7 @@ test("sender_dispatch_rollback_keeps_retry_bytes", async () => {
       setClock(later);
       const retry = await ready(o, later);
       expect(retry.frozen).toEqual(s.frozen);
-      expect(
-        (
-          await dispatchFrozenReport(
-            o,
-            retry,
-            new FakeReportPost([ackOutcome(retry)]),
-            { now: later },
-          )
-        ).kind,
-      ).toBe("acknowledged");
-      expect(recordOutcome(o, retry, ackOutcome(retry), { now: later })).toBe(
-        true,
-      );
+      await expectAckDispatch(o, retry, later);
       releaseOk(o, retry);
     });
   });
@@ -451,17 +438,7 @@ test("stale_completion_cannot_mutate_new_epoch", async () => {
       expect(releaseSendSession(o, a)).toBe(false);
       expect(snapshotOf(o)).toBe(before);
       expect(leaseOf(o)?.generation).toBe(b.lease.generation);
-      expect(
-        (
-          await dispatchFrozenReport(
-            o,
-            b,
-            new FakeReportPost([ackOutcome(b)]),
-            { now },
-          )
-        ).kind,
-      ).toBe("acknowledged");
-      expect(recordOutcome(o, b, ackOutcome(b), { now })).toBe(true);
+      await expectAckDispatch(o, b, now);
       releaseOk(o, b);
     });
     setClock(start);
@@ -489,17 +466,7 @@ test("stale_completion_cannot_mutate_new_epoch", async () => {
       expect(releaseSendSession(o, a)).toBe(false);
       expect(snapshotOf(o)).toBe(before);
       expect(leaseOf(o)?.generation).toBe(b.lease.generation);
-      expect(
-        (
-          await dispatchFrozenReport(
-            o,
-            b,
-            new FakeReportPost([ackOutcome(b)]),
-            { now: later },
-          )
-        ).kind,
-      ).toBe("acknowledged");
-      expect(recordOutcome(o, b, ackOutcome(b), { now: later })).toBe(true);
+      await expectAckDispatch(o, b, later);
       releaseOk(o, b);
     });
   });
