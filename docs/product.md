@@ -257,6 +257,7 @@ Track issues, acquire and renew leases, and record delivery lane progress and at
 - `forge/work` / `issue.links` · CLI `forge issue links` · MCP conditional `issue_links`
 - `forge/work` / `issue.lint` · CLI `forge issue lint` · MCP conditional `issue_lint`
 - `forge/work` / `issue.list` · CLI `forge issue list` · MCP conditional `issue_list`
+- `forge/work` / `issue.orient` · CLI `forge issue orient` · MCP conditional `issue_orient`
 - `forge/work` / `issue.ready` · CLI `forge issue ready` · MCP conditional `issue_ready`
 - `forge/work` / `issue.release` · CLI `forge issue release` · MCP conditional `issue_release`
 - `forge/work` / `issue.renew` · CLI `forge issue renew` · MCP conditional `issue_renew`

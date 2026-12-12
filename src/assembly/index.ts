@@ -172,6 +172,7 @@ import {
   refuseUnsupportedProjectWrite,
   selectCloud,
 } from "./cloud-authority.ts";
+import { cloudBinding } from "./cloud-binding.ts";
 import { LocalState, StateUnavailable } from "./state.ts";
 import {
   ApprovalRequired,
@@ -241,6 +242,7 @@ import {
 
 // Only skills.sync writes skill files, so no other command loads the writer.
 const loadLaneCoordinator = lazy(() => import("./cloud-lane-coordinator.ts"));
+const loadIssueOrient = lazy(() => import("./issue-orient.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const advisoryMs = 5000;
@@ -2837,6 +2839,97 @@ async function assemble(
         )
           refuse("UNKNOWN_COMMAND", "Pinned tracker operation is unavailable");
         const routed = route === "cloud" || route === "coordinator";
+        if (
+          target?.admitted === true &&
+          target.blockId === "forge/work" &&
+          target.declaredOp === "issue.orient"
+        ) {
+          if (!target.declaration.callers.includes(request.caller))
+            refuse(
+              "ADMISSION_REQUIRED",
+              `${request.op} is not callable by ${request.caller}`,
+            );
+          const bound = bindContext(target.declaration, request.context);
+          if (!bound.ok) throw new ForgeFailure(bound.error);
+          ownContext(bound.context);
+          const { block, operation } = current.catalog.resolve(request.op);
+          if (!block.validate(operation.declaration.input, request.input))
+            refuse("INPUT_INVALID", `Invalid ${request.op} input`);
+          const id = record(request.input)?.id;
+          if (typeof id !== "string" || id === "")
+            refuse("INPUT_INVALID", `Invalid ${request.op} input`);
+          if (cloudBinding(root, home, undefined, stateRoot).kind === "bound")
+            refuse(
+              "UNSUPPORTED",
+              "issue.orient is a local-only read and is not served on cloud-bound projects",
+              {
+                repair:
+                  "Use issue.show and issue.links for the cloud issue, and read its linked Context Docs from the local docs/context folder.",
+              },
+            );
+          const deadline = invocationDeadline(
+            {
+              declared: target.declaration.timeoutMs,
+              configured:
+                current.document.blocks[operation.instance]
+                  ?.operationTimeouts?.[operation.declaredOp],
+              host: current.document.runtime?.timeoutMs,
+              embedding: undefined,
+            },
+            { now: Date.now },
+          );
+          deadline.remaining();
+          checkCancellation(signal);
+          const nested = async (declaredOp: string) => {
+            const opName = current.catalog.list().find((name) => {
+              const resolved = current.catalog.resolve(name);
+              return (
+                resolved.operation.instance === operation.instance &&
+                resolved.operation.declaredOp === declaredOp
+              );
+            });
+            if (!opName)
+              refuse("UNKNOWN_COMMAND", "Issue read is not assembled.");
+            const timeout = AbortSignal.timeout(deadline.remaining());
+            let answer: Awaited<ReturnType<(typeof catalog)["invoke"]>>;
+            try {
+              answer = await (mcp ? mcpCatalog : catalog).invoke(
+                { ...request, op: opName, input: { id } },
+                signal === undefined
+                  ? timeout
+                  : AbortSignal.any([signal, timeout]),
+              );
+            } catch (error) {
+              deadline.remaining();
+              throw error;
+            }
+            deadline.remaining();
+            if (!answer.ok) throw new ForgeFailure(answer.error);
+            return answer.result;
+          };
+          const {
+            formatIssueOrientPack,
+            orientItemFromShow,
+            orientLinksFromRecords,
+            projectOrientPacket,
+          } = await loadIssueOrient();
+          const item = orientItemFromShow(await nested("issue.show"));
+          if (item === undefined)
+            refuse("INTERNAL", "issue.show returned an unreadable issue");
+          const links = orientLinksFromRecords(await nested("issue.links"));
+          checkCancellation(signal);
+          deadline.remaining();
+          const pack = formatIssueOrientPack(
+            item,
+            links,
+            projectOrientPacket(root, id),
+          );
+          deadline.remaining();
+          const result = { id: item.id, pack };
+          if (!block.validate(operation.declaration.output, result))
+            refuse("OUTPUT_INVALID", "Invalid issue.orient result.");
+          return success(request.op, result);
+        }
         const validationTarget = current.candidates.find(
           ({ op }) => op === request.op,
         );

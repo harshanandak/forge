@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  buildProjectOrientPacket,
   createContextDocReader,
   createContextResources,
   createProjectContextResources,
@@ -495,5 +496,24 @@ test("context resource list revalidates frontmatter after the scan and drops or 
     const provider = createContextResources(reader);
     expect(await provider.list(), label).toEqual(expected);
     expect(reads, label).toBeGreaterThan(1);
+  }
+});
+
+test("buildProjectOrientPacket formats to the same text as the orient resource", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-orient-packet-"));
+  try {
+    const folder = join(root, "docs", "context");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "guide.md"), guideText);
+    writeFileSync(join(folder, "closed.md"), closedText);
+    const packet = buildProjectOrientPacket(root, "forge-1");
+    expect(packet.entries.map((entry) => entry.id)).toEqual(["guide-a"]);
+    const resource = await createProjectContextResources(root).read(
+      "forge-context://orient/forge-1",
+    );
+    expect(resource).toBe(formatOrientPacket(packet));
+    expect(buildProjectOrientPacket(root, "forge-404").entries).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

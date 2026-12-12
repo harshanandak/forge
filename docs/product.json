@@ -312,6 +312,12 @@
         },
         {
           "blockId": "forge/work",
+          "declaredOp": "issue.orient",
+          "cli": "forge issue orient",
+          "mcp": { "exposure": "conditional", "name": "issue_orient" }
+        },
+        {
+          "blockId": "forge/work",
           "declaredOp": "issue.list",
           "cli": "forge issue list",
           "mcp": { "exposure": "conditional", "name": "issue_list" }

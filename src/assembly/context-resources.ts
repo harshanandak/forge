@@ -13,6 +13,7 @@ import {
   scanContextDocs,
   type ContextDocReader,
   type ContextIndex,
+  type OrientPacket,
 } from "../blocks/work/context-docs/index.ts";
 import type { ContextResourceProvider } from "../ports/context-resources.ts";
 
@@ -70,29 +71,67 @@ export function createContextDocReader(
   };
 }
 
+function liveContextDoc(reader: ContextDocReader, path: string) {
+  try {
+    if (reader.isSymlink(path)) return undefined;
+  } catch {
+    return undefined;
+  }
+  const text = reader.read(path);
+  if (text === undefined) return undefined;
+  if (new TextEncoder().encode(text).byteLength > MAX_CONTEXT_DOC_BYTES) {
+    return undefined;
+  }
+  const parsed = parseContextFrontmatter(text);
+  if (!parsed.ok || parsed.value.classification === "secret-denied") {
+    return undefined;
+  }
+  return { text, parsed: parsed.value };
+}
+
+function liveOrientPacket(
+  reader: ContextDocReader,
+  root: string,
+  target: string,
+): OrientPacket {
+  const index = scanContextDocs(reader, root, {
+    maxFileBytes: MAX_CONTEXT_DOC_BYTES,
+  });
+  const liveLinked = (index.byLink.get(target) ?? []).filter((doc) => {
+    const live = liveContextDoc(reader, `${root}/${doc.path}`);
+    return (
+      live !== undefined &&
+      live.parsed.id === doc.id &&
+      live.parsed.kind === doc.kind
+    );
+  });
+  const liveIndex: ContextIndex = {
+    docs: index.docs,
+    byId: index.byId,
+    byLink: new Map([[target, liveLinked]]),
+    diagnostics: index.diagnostics,
+  };
+  return buildOrientPacket(liveIndex, target);
+}
+
+export function buildProjectOrientPacket(
+  projectRoot: string,
+  target: string,
+): OrientPacket {
+  return liveOrientPacket(
+    createContextDocReader(projectRoot),
+    CONTEXT_DOCS_ROOT,
+    target,
+  );
+}
+
 export function createContextResources(
   reader: ContextDocReader,
   root: string = CONTEXT_DOCS_ROOT,
 ): ContextResourceProvider {
   const scan = () =>
     scanContextDocs(reader, root, { maxFileBytes: MAX_CONTEXT_DOC_BYTES });
-  const liveDoc = (path: string) => {
-    try {
-      if (reader.isSymlink(path)) return undefined;
-    } catch {
-      return undefined;
-    }
-    const text = reader.read(path);
-    if (text === undefined) return undefined;
-    if (new TextEncoder().encode(text).byteLength > MAX_CONTEXT_DOC_BYTES) {
-      return undefined;
-    }
-    const parsed = parseContextFrontmatter(text);
-    if (!parsed.ok || parsed.value.classification === "secret-denied") {
-      return undefined;
-    }
-    return { text, parsed: parsed.value };
-  };
+  const liveDoc = (path: string) => liveContextDoc(reader, path);
   return {
     list() {
       const entries: { uri: string; name: string; mimeType: string }[] = [];
@@ -116,23 +155,8 @@ export function createContextResources(
         if (!ORIENT_TARGET_PATTERN.test(target)) {
           return Promise.resolve(undefined);
         }
-        const index = scan();
-        const liveLinked = (index.byLink.get(target) ?? []).filter((doc) => {
-          const live = liveDoc(`${root}/${doc.path}`);
-          return (
-            live !== undefined &&
-            live.parsed.id === doc.id &&
-            live.parsed.kind === doc.kind
-          );
-        });
-        const liveIndex: ContextIndex = {
-          docs: index.docs,
-          byId: index.byId,
-          byLink: new Map([[target, liveLinked]]),
-          diagnostics: index.diagnostics,
-        };
         return Promise.resolve(
-          formatOrientPacket(buildOrientPacket(liveIndex, target)),
+          formatOrientPacket(liveOrientPacket(reader, root, target)),
         );
       }
       const ref = parseContextUri(uri);
