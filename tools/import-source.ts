@@ -1,4 +1,5 @@
 import { ForgeFailure } from "../src/contract/failure.ts";
+import tracker from "../schemas/tracker.json" with { type: "json" };
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { createSqliteStore } from "../src/adapters/store-sqlite/index.ts";
@@ -215,7 +216,60 @@ export const ordinaryKey = (ns: string, key: string): boolean =>
   ns === namespace && disposition(key)?.convert === true;
 const legacyCloseReason =
   "Imported: closed before Forge required close evidence";
-function admitSource(key: string, value: unknown, checkValue = true) {
+const selectionReasonCap =
+  tracker.$defs.TrackerItem.properties.selection.properties.reason.maxLength;
+const reopenReasonCap = tracker.$defs.CommentInput.properties.body.maxLength;
+const codePoints = (value: string) => Array.from(value);
+const overCap = (
+  value: unknown,
+  cap: number,
+  unitCap = Number.POSITIVE_INFINITY,
+): value is string =>
+  typeof value === "string" &&
+  (codePoints(value).length > cap || value.length > unitCap);
+const truncateReason = (value: string, cap: number, unitCap: number) => {
+  const kept: string[] = [];
+  let units = 0;
+  for (const point of codePoints(value)) {
+    if (kept.length >= cap - 3 || units + point.length > unitCap - 3) break;
+    kept.push(point);
+    units += point.length;
+  }
+  return `${kept.join("")}...`;
+};
+function repairFields(
+  value: Record<string, unknown>,
+  fields: readonly string[],
+  cap: number,
+  unitCap = Number.POSITIVE_INFINITY,
+) {
+  let repaired: Record<string, unknown> | undefined;
+  for (const field of fields) {
+    const text = value[field];
+    if (overCap(text, cap, unitCap)) {
+      repaired ??= { ...value };
+      repaired[field] = truncateReason(text, cap, unitCap);
+    }
+  }
+  return repaired ?? value;
+}
+function repairCappedReasons(key: string, value: unknown) {
+  if (!isObject(value)) return value;
+  if (key.startsWith("selection:"))
+    return repairFields(value, ["reason"], selectionReasonCap);
+  if (key.startsWith("attempt:") && isObject(value.superseded)) {
+    const superseded = repairFields(
+      value.superseded,
+      ["reason"],
+      selectionReasonCap,
+    );
+    return superseded === value.superseded ? value : { ...value, superseded };
+  }
+  if (key.startsWith("reopen:"))
+    return repairFields(value, ["reason"], reopenReasonCap, reopenReasonCap);
+  return value;
+}
+export function admitSource(key: string, value: unknown, checkValue = true) {
   const declared = disposition(key);
   if (!declared)
     invalid({
@@ -233,6 +287,11 @@ function admitSource(key: string, value: unknown, checkValue = true) {
       value.withoutReceipt === undefined
     ) {
       value = { ...value, withoutReceipt: legacyCloseReason };
+      repaired = true;
+    }
+    const repairedReasons = repairCappedReasons(key, value);
+    if (repairedReasons !== value) {
+      value = repairedReasons;
       repaired = true;
     }
     const reason = validateDeclaredWorkRecord(key, value);

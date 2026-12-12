@@ -231,6 +231,7 @@ export async function prepareReportSharing(
           },
         };
         const clock = owner.get(SHARING_NAMESPACE, SHARING_CLOCK_KEY);
+        const sender = owner.get(SHARING_NAMESPACE, "sender");
         const entries: BatchEntry[] = [policy];
         if (enabled)
           entries.push({
@@ -255,16 +256,21 @@ export async function prepareReportSharing(
                 key: SHARING_CLOCK_KEY,
                 expectRevision: clock?.revision ?? 0,
               },
+              ...(sender ? [] : [{ key: "sender", expectRevision: 0 }]),
             ],
-            removals:
-              enabled || !clock
+            removals: [
+              ...(enabled || !clock
                 ? []
                 : [
                     {
                       key: SHARING_CLOCK_KEY,
                       expectRevision: clock.revision,
                     },
-                  ],
+                  ]),
+              ...(sender
+                ? [{ key: "sender", expectRevision: sender.revision }]
+                : []),
+            ],
             private: [
               {
                 key: "identity",
@@ -274,6 +280,7 @@ export async function prepareReportSharing(
                   : null,
               },
               { key: "pending", epoch, value: null },
+              { key: "frozen", epoch, value: null },
             ],
           },
         );

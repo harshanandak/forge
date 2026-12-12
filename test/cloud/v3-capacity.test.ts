@@ -345,7 +345,7 @@ async function drainStable(
   return recovered(db, f.seal(), undefined, fillBytes);
 }
 
-test("checkpoint growth cap env accepts powers of two between 32 and 256 and refuses other values", () => {
+test("checkpoint growth cap env accepts powers of two between 32 and 512 and refuses other values", () => {
   const key = "FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX";
   expect(checkpointBucketsMaxFrom({})).toBe(32);
   expect(checkpointBucketsMaxFrom({ [key]: undefined })).toBe(32);
@@ -354,18 +354,20 @@ test("checkpoint growth cap env accepts powers of two between 32 and 256 and ref
     ["64", 64],
     ["128", 128],
     ["256", 256],
+    ["512", 512],
     [64, 64],
     [256, 256],
+    [512, 512],
   ] as const)
     expect(checkpointBucketsMaxFrom({ [key]: raw })).toBe(expected);
   const refusal = {
     code: "UNAVAILABLE",
     message:
-      "FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX must be a power of two between 32 and 256",
+      "FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX must be a power of two between 32 and 512",
     retry: "never",
   } as const;
   for (const raw of [
-    "512",
+    "1024",
     "48",
     "16",
     "0",
@@ -374,7 +376,7 @@ test("checkpoint growth cap env accepts powers of two between 32 and 256 and ref
     "64.5",
     "",
     48,
-    512,
+    1024,
     16,
     0,
     64.5,
@@ -540,6 +542,53 @@ test("a skewed image converges at the 256-bucket cap without roster failure", as
     expect(readV3Value(db, image, "record", key)).toEqual(pad);
   for (const page of image.root.pages)
     expect(page.bytes).toBeLessThanOrEqual(PAGE_BYTES);
+});
+
+test("a checkpoint grows from 256 to 512 buckets under the raised cap and the grown image recovers", async () => {
+  const fillBytes = 8192;
+  const f = guardFixture({
+    FORGE_CLOUD_PROJECT: "a",
+    FORGE_CLOUD_ID_PREFIX: "forge",
+    FORGE_CLOUD_V3_BUCKET_FILL_BYTES: String(fillBytes),
+    FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX: "512",
+  });
+  using _db = f.db;
+  expect((await f.send(probe, {})).status).toBe(200);
+  const db = writableStore(f.storage);
+  const pad = "x".repeat(8000);
+  let lowerKey = "";
+  let upperKey = "";
+  for (let index = 1; lowerKey === "" || upperKey === ""; index++) {
+    const key = `r${index}`;
+    if (bucketOf("record", key, 256) !== 0) continue;
+    if (bucketOf("record", key, 512) === 0 && lowerKey === "") lowerKey = key;
+    if (bucketOf("record", key, 512) === 256 && upperKey === "") upperKey = key;
+  }
+  const keys = [lowerKey, upperKey].sort(
+    (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
+  );
+  let image = recovered(db, f.seal(), undefined, fillBytes);
+  appendV3Frames(
+    db,
+    f.seal(),
+    keys.map((key) => putRecord(key, pad)),
+    () => image,
+  );
+  publishV3(image);
+  const counts: number[] = [];
+  for (let turn = 0; turn < 10 && counts.at(-1) !== 512; turn++) {
+    expect((await f.send(`${probe}/checkpoint`, {})).status).toBe(200);
+    image = recovered(db, f.seal(), undefined, fillBytes);
+    counts.push(bucketCountOf(image.root));
+  }
+  const at256 = counts.indexOf(256);
+  expect(at256).toBeGreaterThanOrEqual(0);
+  expect(counts[at256 + 1]).toBe(512);
+  f.restart();
+  const reloaded = recovered(db, f.seal(), undefined, fillBytes);
+  expect(bucketCountOf(reloaded.root)).toBe(512);
+  expect(readV3Value(db, reloaded, "record", lowerKey)).toEqual(pad);
+  expect(readV3Value(db, reloaded, "record", upperKey)).toEqual(pad);
 });
 
 test("a checkpoint grows to the smallest sufficient buckets under the opt-in cap and the grown image restores at the same count", async () => {

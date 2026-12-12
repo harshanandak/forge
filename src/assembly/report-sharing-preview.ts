@@ -6,6 +6,7 @@ import { buildFieldReportBatch } from "../blocks/report/export.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import { record } from "../surface/dispatch.ts";
+import { currentSender, reusableFrozen } from "./report-delivery-state.ts";
 import {
   LEGACY_SHARING_NAMESPACE,
   MIGRATION_STATUS_KEY,
@@ -121,6 +122,23 @@ export async function readSharing(
   if (reason !== "ready" || !install) return EMPTY_PREVIEW;
   const oldest = days.find((entry) => eligibleClosedDay(entry.day, day));
   if (!oldest) return EMPTY_PREVIEW;
+  const senderRecord = owner?.get(SHARING_NAMESPACE, "sender");
+  const prior = currentSender(senderRecord?.value, revision, oldest.day);
+  if (prior === null) return EMPTY_PREVIEW;
+  const slot = owner?.getPrivate(SHARING_NAMESPACE, "frozen");
+  const revisionOf = (key: string) =>
+    owner?.get(SHARING_NAMESPACE, key)?.revision;
+  const unchanged = () =>
+    revisionOf("policy") === revision &&
+    revisionOf("sender") === senderRecord?.revision;
+  if (slot) {
+    const frozen = await reusableFrozen(slot, revision, oldest.day, prior, now);
+    if (frozen !== undefined) {
+      if (!frozen || !unchanged()) return EMPTY_PREVIEW;
+      return { body: frozen.body, byteCount: Buffer.byteLength(frozen.body) };
+    }
+  }
+  if (prior?.day === oldest.day && prior.attempts > 0) return EMPTY_PREVIEW;
   try {
     const fingerprintFor = wireFingerprinter(install, oldest.day);
     const { body, rejectedRows } = await buildFieldReportBatch(
@@ -135,7 +153,7 @@ export async function readSharing(
       now,
     );
     if (rejectedRows.length > 0) refuse("UNAVAILABLE", PREVIEW_UNAVAILABLE);
-    return owner?.get(SHARING_NAMESPACE, "policy")?.revision === revision
+    return unchanged()
       ? { body, byteCount: Buffer.byteLength(body) }
       : EMPTY_PREVIEW;
   } catch {
