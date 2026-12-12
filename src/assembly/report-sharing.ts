@@ -197,8 +197,8 @@ export async function prepareReportSharing(
     origin: SHARING_ORIGIN,
   };
   const ask = enabled
-    ? `Enable device field report sharing at revision ${revision}? Forge records daily counts grouped by report fingerprint and keeps fixed fields about the report type, operation, error code, Forge version, harness and OS. Sharing sends these counts and fields, fixed public report lines and an install ID to ${SHARING_ORIGIN}. The ID is derived for this consent and rotates every 30 UTC days.`
-    : `Disable device field report sharing for ${SHARING_ORIGIN} at revision ${revision} and discard its pending observations?`;
+    ? `Enable device field report sharing at revision ${revision}? Forge records daily counts grouped by report fingerprint, daily counts of built-in operations, and keeps fixed fields about the report type, operation, error code, Forge version, harness and OS. Sharing sends these counts and fields, fixed public report lines and an install ID to ${SHARING_ORIGIN}. The ID is derived for this consent and rotates every 30 UTC days.`
+    : `Disable device field report sharing for ${SHARING_ORIGIN} at revision ${revision} and discard its pending observations and operation counts?`;
   return {
     binding,
     ask,
@@ -280,6 +280,7 @@ export async function prepareReportSharing(
                   : null,
               },
               { key: "pending", epoch, value: null },
+              { key: "usage", epoch, value: null },
               { key: "frozen", epoch, value: null },
             ],
           },

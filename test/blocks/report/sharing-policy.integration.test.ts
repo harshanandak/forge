@@ -671,7 +671,7 @@ test("op usage counts built-in ops and collapses everything else to other", asyn
   expect(usageKeyFor(`${"a".repeat(21)}.${"b".repeat(22)}`, allowlist)).toBe(
     "other",
   );
-  await withConsent((_state, owner) => {
+  await atConsentStart((_state, owner) => {
     const now = start;
     observeOpUsage(owner, undefined, now, "issue.list", allowlist);
     observeOpUsage(owner, undefined, now, "issue.list", allowlist);
@@ -694,7 +694,7 @@ test("op usage counts built-in ops and collapses everything else to other", asyn
 
 test("op usage stays uncounted while off or suppressed and revocation purges it", async () => {
   const allowlist = new Set(["issue.list"]);
-  await withConsent(async (state, owner, device) => {
+  await atConsentStart(async (state, owner, device) => {
     observeOpUsage(
       owner,
       { FORGE_NO_TELEMETRY: "1" },
@@ -717,7 +717,7 @@ test("op usage stays uncounted while off or suppressed and revocation purges it"
 test("op usage distinct keys stay bounded and overflow folds to other", async () => {
   const names = (count: number) =>
     new Set(Array.from({ length: count }, (_, index) => `op${index}.run`));
-  await withConsent((_state, owner) => {
+  await atConsentStart((_state, owner) => {
     const allowlist = names(70);
     observeOpUsage(owner, undefined, start, "custom.op", allowlist);
     for (const op of allowlist)

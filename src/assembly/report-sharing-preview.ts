@@ -94,6 +94,7 @@ export async function readSharing(
     confirmation,
     consentAt,
     days,
+    usageDays,
     day,
     install,
   } = snapshot;
@@ -141,6 +142,7 @@ export async function readSharing(
   if (prior?.day === oldest.day && prior.attempts > 0) return EMPTY_PREVIEW;
   try {
     const fingerprintFor = wireFingerprinter(install, oldest.day);
+    const usageDay = usageDays.find((entry) => entry.day === oldest.day);
     const { body, rejectedRows } = await buildFieldReportBatch(
       {
         installId: wireInstallId(install, oldest.day),
@@ -149,6 +151,14 @@ export async function readSharing(
           ...row,
           fingerprint: fingerprintFor(row.fingerprint),
         })),
+        ...(usageDay && Object.keys(usageDay.opCounts).length
+          ? {
+              usage: {
+                day: sharingTimestamp(oldest.day).slice(0, 10),
+                opCounts: usageDay.opCounts,
+              },
+            }
+          : {}),
       },
       now,
     );

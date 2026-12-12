@@ -16,7 +16,11 @@ import {
 import { sharingSendable } from "./report-sharing-migration.ts";
 import { sharingSnapshot } from "./report-sharing-observations.ts";
 import type { SharingSuppression } from "./report-sharing-observations.ts";
-import { SHARING_NAMESPACE as NS, validSharingDay } from "./report-sharing.ts";
+import {
+  SHARING_NAMESPACE as NS,
+  sharingTimestamp,
+  validSharingDay,
+} from "./report-sharing.ts";
 import { REPORT_ACTOR } from "./reports.ts";
 export const SEND_SUBJECT = "send";
 export interface SenderRecord {
@@ -89,7 +93,19 @@ function candidate(owner: StateOwner, dnt: SharingSuppression, now: number) {
   const row = owner.get(NS, "sender");
   const sender = currentSender(row?.value, snapshot.revision, found.day);
   if (sender === null || !retryDue(sender, now)) return;
-  const entry = { day: found.day, rows: found.rows };
+  const usageDay = snapshot.usageDays.find((entry) => entry.day === found.day);
+  const entry = {
+    day: found.day,
+    rows: found.rows,
+    ...(usageDay && Object.keys(usageDay.opCounts).length
+      ? {
+          usage: {
+            day: sharingTimestamp(found.day).slice(0, 10),
+            opCounts: usageDay.opCounts,
+          },
+        }
+      : {}),
+  };
   const slot = owner.getPrivate(NS, "frozen");
   return { snapshot, entry, row, sender, slot };
 }
@@ -174,7 +190,12 @@ export async function prepareSendSession(
       if (reuse === null || (!reuse && dispatched(gate))) return;
       let frozen = reuse;
       const inputOf = (current: typeof gate.snapshot) =>
-        JSON.stringify([current.revision, current.pending, current.install]);
+        JSON.stringify([
+          current.revision,
+          current.pending,
+          current.usage,
+          current.install,
+        ]);
       const input = inputOf(gate.snapshot);
       const admit = () => {
         const current = candidate(owner, dnt, now);

@@ -2,6 +2,7 @@ import {
   decodeFieldReportBatch as decodeBatch,
   MAX_BATCH_BYTES,
   type FieldReportRow,
+  type FieldReportUsage,
 } from "../../field-reports/src/contract.ts";
 import { buildFieldReportBatch as buildBatch } from "../blocks/report/export.ts";
 import { record } from "../surface/dispatch.ts";
@@ -17,7 +18,11 @@ export interface FrozenBatch {
   readonly body: string;
   readonly digest: string;
 }
-export type FrozenDay = { day: number; rows: Omit<FieldReportRow, "line">[] };
+export type FrozenDay = {
+  day: number;
+  rows: Omit<FieldReportRow, "line">[];
+  usage?: FieldReportUsage;
+};
 const encoder = new TextEncoder();
 export function parseFrozenBatch(value: unknown): FrozenBatch | undefined {
   const fields = record(value);
@@ -65,7 +70,12 @@ export async function buildFrozenCandidate(
       fingerprint: fingerprintFor(row.fingerprint),
     }));
     const built = await buildBatch(
-      { installId: wireInstallId(install, entry.day), day, reports },
+      {
+        installId: wireInstallId(install, entry.day),
+        day,
+        reports,
+        ...(entry.usage ? { usage: entry.usage } : {}),
+      },
       now,
     );
     if (built.rejectedRows.length) return undefined;

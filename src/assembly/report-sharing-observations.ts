@@ -4,9 +4,13 @@ import {
   MAX_CLOSED_DAYS,
   MAX_COUNT,
   MAX_ROWS,
+  MAX_USAGE_COUNT,
+  MAX_USAGE_KEYS,
   publicContext,
   type FieldReportRow,
 } from "../../field-reports/src/contract.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { redactReport } from "../blocks/report/redact.ts";
 import type { ReportHost } from "../blocks/report/types.ts";
 import type { StateOwner } from "../core/state/index.ts";
@@ -27,6 +31,7 @@ import {
   validSharingDay,
 } from "./report-sharing.ts";
 import { REPORT_ACTOR } from "./reports.ts";
+import { LocalState } from "./state.ts";
 
 type Observation = Omit<FieldReportRow, "line">;
 const MAX_PENDING_BYTES = 250 * 1024;
@@ -41,18 +46,71 @@ export type SharingSuppression =
   | {
       readonly DO_NOT_TRACK?: string;
       readonly FORGE_REPORTS_DEBUG?: string;
+      readonly FORGE_NO_TELEMETRY?: string;
     };
 
 function sharingSuppressed(input: SharingSuppression): boolean {
   const suppressors = typeof input === "object" ? input : {};
   const dnt = typeof input === "string" ? input : suppressors.DO_NOT_TRACK;
   const debug = suppressors.FORGE_REPORTS_DEBUG;
-  return Boolean((dnt && dnt !== "0") || (debug && debug !== "0"));
+  const noTelemetry = suppressors.FORGE_NO_TELEMETRY;
+  return Boolean(
+    (dnt && dnt !== "0") ||
+    (debug && debug !== "0") ||
+    (noTelemetry && noTelemetry !== "0"),
+  );
+}
+
+export interface UsageDay {
+  day: number;
+  opCounts: Record<string, number>;
+}
+const USAGE_OP_KEY =
+  /^(other|[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)$/u;
+export function usageKeyFor(
+  op: string | undefined,
+  allowlist: ReadonlySet<string>,
+): string {
+  return op !== undefined &&
+    op.length <= 43 &&
+    USAGE_OP_KEY.test(op) &&
+    allowlist.has(op)
+    ? op
+    : "other";
+}
+function validUsage(value: unknown, startDay: number): value is UsageDay[] {
+  if (!Array.isArray(value) || value.length > MAX_CLOSED_DAYS + 1) return false;
+  let previous = startDay - 1;
+  for (const item of value as unknown[]) {
+    const block = record(item);
+    if (!block || Object.keys(block).length !== 2) return false;
+    const { day, opCounts } = block;
+    const counts = record(opCounts);
+    if (!validSharingDay(day) || day <= previous || !counts) return false;
+    previous = day;
+    const entries = Object.entries(counts);
+    if (entries.length < 1 || entries.length > MAX_USAGE_KEYS) return false;
+    for (const [op, count] of entries) {
+      if (
+        op.length > 43 ||
+        !USAGE_OP_KEY.test(op) ||
+        typeof count !== "number" ||
+        !Number.isSafeInteger(count) ||
+        count < 1 ||
+        count > MAX_USAGE_COUNT
+      )
+        return false;
+    }
+  }
+  return Buffer.byteLength(JSON.stringify(value)) <= MAX_PENDING_BYTES;
 }
 
 interface SharingSnapshot extends ReturnType<typeof currentSharing> {
   pending: ReturnType<StateOwner["getPrivate"]>;
   days: Day[];
+  usage: ReturnType<StateOwner["getPrivate"]>;
+  usageDays: UsageDay[];
+  usageInvalid: boolean;
   day: number;
   clock: ReadSharingClock | undefined;
   reason: "off" | "do-not-track" | "clock" | "invalid-pending" | "ready";
@@ -108,6 +166,14 @@ export function sharingSnapshot(
     : undefined;
   const stored = pending?.epoch === current.revision ? pending.value : [];
   const days = validPending(stored, startDay) ? stored : undefined;
+  const usage = reading
+    ? owner?.getPrivate(SHARING_NAMESPACE, "usage")
+    : undefined;
+  const storedUsage = usage?.epoch === current.revision ? usage.value : [];
+  const usageValid = validUsage(storedUsage, startDay);
+  const usageDays = usageValid ? storedUsage : [];
+  const usageInvalid =
+    !usageValid && usage?.epoch === current.revision && usage.value != null;
   const storedClock =
     reading && owner
       ? readSharingClock(
@@ -134,7 +200,17 @@ export function sharingSnapshot(
         : days === undefined
           ? "invalid-pending"
           : "ready";
-  return { ...current, pending, days: days ?? [], day, clock, reason };
+  return {
+    ...current,
+    pending,
+    days: days ?? [],
+    usage,
+    usageDays,
+    usageInvalid,
+    day,
+    clock,
+    reason,
+  };
 }
 
 export function sharingObserver(
@@ -256,6 +332,117 @@ export function observeSharing(
         },
       });
     });
+  } catch {
+    return;
+  }
+}
+
+export function observeOpUsage(
+  owner: StateOwner,
+  dnt: SharingSuppression,
+  now: number,
+  op: string | undefined,
+  allowlist: ReadonlySet<string>,
+): void {
+  if (sharingSuppressed(dnt)) return;
+  try {
+    owner.withoutBusyWait(() => {
+      const snapshot = sharingSnapshot(owner, dnt, now);
+      const { reason, revision, day, clock, usageDays, usageInvalid } =
+        snapshot;
+      if (
+        !snapshot.enabled ||
+        usageInvalid ||
+        clock === undefined ||
+        !validClockDay(day) ||
+        day < clock.value.day ||
+        (reason !== "ready" && !(clock.bootstrapped && reason === "clock"))
+      )
+        return;
+      if (usageDays.some((entry) => entry.day > day)) return;
+      const kept = usageDays.filter(
+        (entry) => entry.day === day || eligibleClosedDay(entry.day, day),
+      );
+      const today = kept.find((entry) => entry.day === day);
+      const counts = { ...(today?.opCounts ?? {}) };
+      let key = usageKeyFor(op, allowlist);
+      if (
+        !Object.hasOwn(counts, key) &&
+        Object.keys(counts).length >= MAX_USAGE_KEYS
+      ) {
+        if (key !== "other" && Object.hasOwn(counts, "other")) key = "other";
+        else return;
+      }
+      const currentCount = counts[key] ?? 0;
+      const pruned = kept.length !== usageDays.length;
+      if (currentCount >= MAX_USAGE_COUNT && !pruned) return;
+      counts[key] = Math.min(currentCount + 1, MAX_USAGE_COUNT);
+      const candidate: UsageDay[] = [
+        ...kept.filter((entry) => entry.day !== day),
+        { day, opCounts: counts },
+      ];
+      if (Buffer.byteLength(JSON.stringify(candidate)) > MAX_PENDING_BYTES)
+        return;
+      const advanceClock = clock.bootstrapped || day > clock.value.day;
+      const entries = advanceClock
+        ? [
+            {
+              key: SHARING_CLOCK_KEY,
+              expectRevision: clock.revision,
+              value: sharingClockValue(revision, day),
+            },
+          ]
+        : [];
+      owner.putMany(SHARING_NAMESPACE, entries, REPORT_ACTOR, {
+        readSet: [
+          { key: "policy", expectRevision: revision },
+          ...(advanceClock
+            ? []
+            : [{ key: SHARING_CLOCK_KEY, expectRevision: clock.revision }]),
+        ],
+        private: [{ key: "usage", epoch: revision, value: candidate }],
+        appendEntries: () => {
+          const latest = owner.getPrivate(SHARING_NAMESPACE, "usage");
+          if (JSON.stringify(latest) !== JSON.stringify(snapshot.usage))
+            refuse("REVISION_CONFLICT", "Pending sharing usage changed.");
+          return [];
+        },
+      });
+    });
+  } catch {
+    return;
+  }
+}
+
+export async function countSharedOpUsage(
+  deviceRoot: string,
+  dnt: SharingSuppression,
+  signal: AbortSignal | undefined,
+  op: string | undefined,
+  allowlist: ReadonlySet<string>,
+): Promise<void> {
+  if (sharingSuppressed(dnt)) return;
+  if (!existsSync(join(deviceRoot, "records.sqlite"))) return;
+  try {
+    const reader = LocalState.deviceRecords(deviceRoot, true);
+    try {
+      const owner = await reader.open(false, signal);
+      if (!owner || !currentSharing(owner).enabled) return;
+    } finally {
+      await reader.close();
+    }
+    const writer = LocalState.deviceRecords(deviceRoot);
+    try {
+      const lease = await writer.acquire(true, signal);
+      try {
+        if (lease.value)
+          observeOpUsage(lease.value, dnt, Date.now(), op, allowlist);
+      } finally {
+        await lease.close();
+      }
+    } finally {
+      await writer.close();
+    }
   } catch {
     return;
   }

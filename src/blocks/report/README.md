@@ -89,7 +89,13 @@ that approval.
 `forge report preview` shows the exact JSON bytes for the oldest eligible
 UTC day and their byte count. Without an eligible payload it shows a labeled
 example. A nonempty `DO_NOT_TRACK` other than `0` suppresses capture and
-preview until cleared. Sharing captures only future filings and uses fixed
+preview until cleared; `FORGE_NO_TELEMETRY` suppresses the same way. While
+sharing is on, each dispatched block operation adds one count for its UTC day:
+built-in operation names are recorded as declared, and every other operation
+counts only as `other`. Counts carry no arguments, ids, paths, or timing, are
+bounded per day, ride that day's batch as its `usage` object in preview and
+in the frozen sender bytes, and are discarded with the pending observations
+when sharing is turned off. Sharing captures only future filings and uses fixed
 public lines. Capture keeps every still-sendable closed day; when seven occupy
 the day capacity, today's optional count is skipped instead of evicting the
 oldest. An epoch-bound clock floor survives a drained queue, so backward time
