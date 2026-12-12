@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spyOn } from "bun:test";
 import {
+  admitSource,
   currentState,
   imageDigests,
   importDispositions,
@@ -41,6 +42,24 @@ const attemptValue = (reason: string) => ({
   createdAt: new Date(f.at).toISOString(),
   superseded: { supersededBy: "selection", reason },
 });
+const eventReasons = (db: ReturnType<typeof f.database>, key: string) =>
+  f
+    .owner(db)
+    .events(f.ns, key)
+    .map((event) => {
+      return (event.data as { reason: string }).reason;
+    });
+const admittedReasons = (key: string, db: ReturnType<typeof f.database>) =>
+  f
+    .owner(db)
+    .events(f.ns, key)
+    .map((event) => {
+      const admitted = admitSource(key, event.data);
+      return {
+        reason: (admitted.value as { reason: string }).reason,
+        repaired: admitted.repaired,
+      };
+    });
 const cases = [
   ["issue:work-2", null],
   ["issue:work-2", { ...f.issueValue("work-2"), id: "bogus" }],
@@ -170,6 +189,7 @@ test("over-cap reopen reason text is repaired at its schema cap", () => {
       owner.get(f.ns, "reopen:work-1:1")!.value,
     ),
   ).toBeUndefined();
+  expect(source.bytes()).toBe(source.manifest.sha256);
 });
 
 test("astral reopen reason text repairs within both length limits", () => {
@@ -205,6 +225,7 @@ test("astral reopen reason text repairs within both length limits", () => {
       f.owner(scratch).get(f.ns, "reopen:work-1:1")!.value,
     ),
   ).toBeUndefined();
+  expect(source.bytes()).toBe(source.manifest.sha256);
 });
 
 test("at-cap selection and attempt superseded reasons are unchanged", () => {
@@ -230,6 +251,217 @@ test("at-cap selection and attempt superseded reasons are unchanged", () => {
   expect(projected.repaired).toEqual({ records: 0, historicalUpdates: 0 });
   expect(selection.reason).toBe(atCap);
   expect(attempt.superseded.reason).toBe(atCap);
+  expect(source.bytes()).toBe(source.manifest.sha256);
+});
+
+test("over-cap selection reason at rev1 and at-cap reason at rev2 repairs only the historical payload", () => {
+  const head = patternedAsciiHead("selection-divergent-", 297);
+  const overCap = `${head}TAIL`;
+  const atCap = "x".repeat(300);
+  const source = f.source(4, false, false, (_db, state) => {
+    state.put(f.ns, "selection:work-1", selectionValue(overCap), f.actor, {
+      expectRevision: 0,
+    });
+    state.put(f.ns, "selection:work-1", selectionValue(atCap), f.actor, {
+      expectRevision: 1,
+    });
+  });
+  expect(eventReasons(source.db, "selection:work-1")).toEqual([overCap, atCap]);
+  expect(admittedReasons("selection:work-1", source.db)).toEqual([
+    { reason: `${head}...`, repaired: true },
+    { reason: atCap, repaired: false },
+  ]);
+  const scratch = f.database();
+  f.owner(scratch).initialize();
+  const projected = currentState(source.db, scratch, source.manifest, limits);
+  expect(projected.repaired).toEqual({ records: 0, historicalUpdates: 1 });
+  const owner = f.owner(scratch);
+  const current = owner.get(f.ns, "selection:work-1")!.value as {
+    reason: string;
+  };
+  expect(current.reason).toBe(atCap);
+  expect([...current.reason]).toHaveLength(300);
+  expect(eventReasons(scratch, "selection:work-1")).toEqual([atCap]);
+  expect(
+    validateDeclaredWorkRecord(
+      "selection:work-1",
+      owner.get(f.ns, "selection:work-1")!.value,
+    ),
+  ).toBeUndefined();
+  expect(source.bytes()).toBe(source.manifest.sha256);
+});
+
+test("at-cap selection reason at rev1 and over-cap reason at rev2 repairs only the current payload", () => {
+  const head = patternedAsciiHead("selection-divergent-", 297);
+  const truncated = `${head}...`;
+  const overCap = `${head}TAIL`;
+  const atCap = "x".repeat(300);
+  const source = f.source(4, false, false, (_db, state) => {
+    state.put(f.ns, "selection:work-1", selectionValue(atCap), f.actor, {
+      expectRevision: 0,
+    });
+    state.put(f.ns, "selection:work-1", selectionValue(overCap), f.actor, {
+      expectRevision: 1,
+    });
+  });
+  expect(eventReasons(source.db, "selection:work-1")).toEqual([atCap, overCap]);
+  expect(admittedReasons("selection:work-1", source.db)).toEqual([
+    { reason: atCap, repaired: false },
+    { reason: truncated, repaired: true },
+  ]);
+  const scratch = f.database();
+  f.owner(scratch).initialize();
+  const projected = currentState(source.db, scratch, source.manifest, limits);
+  expect(projected.repaired).toEqual({ records: 1, historicalUpdates: 1 });
+  const owner = f.owner(scratch);
+  const current = owner.get(f.ns, "selection:work-1")!.value as {
+    reason: string;
+  };
+  expect(current.reason).toBe(truncated);
+  expect([...current.reason]).toHaveLength(300);
+  expect(eventReasons(scratch, "selection:work-1")).toEqual([truncated]);
+  expect(
+    validateDeclaredWorkRecord(
+      "selection:work-1",
+      owner.get(f.ns, "selection:work-1")!.value,
+    ),
+  ).toBeUndefined();
+  expect(source.bytes()).toBe(source.manifest.sha256);
+});
+
+test("over-cap reopen reason at rev1 and at-cap reason at rev2 repairs only the historical payload", () => {
+  const head = patternedAsciiHead("reopen-divergent-", 65533);
+  const overCap = `${head}TAIL`;
+  const atCap = patternedAsciiHead("reopen-at-cap-", 65536);
+  const source = f.source(4, false, false, (_db, state) => {
+    state.put(
+      f.ns,
+      "reopen:work-1:1",
+      { reason: overCap, holder: f.holder },
+      f.actor,
+      {
+        expectRevision: 0,
+      },
+    );
+    state.put(
+      f.ns,
+      "reopen:work-1:1",
+      { reason: atCap, holder: f.holder },
+      f.actor,
+      {
+        expectRevision: 1,
+      },
+    );
+  });
+  expect(eventReasons(source.db, "reopen:work-1:1")).toEqual([overCap, atCap]);
+  expect(admittedReasons("reopen:work-1:1", source.db)).toEqual([
+    { reason: `${head}...`, repaired: true },
+    { reason: atCap, repaired: false },
+  ]);
+  const scratch = f.database();
+  f.owner(scratch).initialize();
+  const projected = currentState(source.db, scratch, source.manifest, limits);
+  expect(projected.repaired).toEqual({ records: 0, historicalUpdates: 1 });
+  const owner = f.owner(scratch);
+  const current = owner.get(f.ns, "reopen:work-1:1")!.value as {
+    reason: string;
+  };
+  expect(current.reason).toBe(atCap);
+  expect([...current.reason]).toHaveLength(65536);
+  expect(eventReasons(scratch, "reopen:work-1:1")).toEqual([atCap]);
+  expect(
+    validateDeclaredWorkRecord(
+      "reopen:work-1:1",
+      owner.get(f.ns, "reopen:work-1:1")!.value,
+    ),
+  ).toBeUndefined();
+  expect(source.bytes()).toBe(source.manifest.sha256);
+});
+
+test("at-cap reopen reason at rev1 and over-cap reason at rev2 repairs only the current payload", () => {
+  const head = patternedAsciiHead("reopen-divergent-", 65533);
+  const truncated = `${head}...`;
+  const overCap = `${head}TAIL`;
+  const atCap = patternedAsciiHead("reopen-at-cap-", 65536);
+  const source = f.source(4, false, false, (_db, state) => {
+    state.put(
+      f.ns,
+      "reopen:work-1:1",
+      { reason: atCap, holder: f.holder },
+      f.actor,
+      {
+        expectRevision: 0,
+      },
+    );
+    state.put(
+      f.ns,
+      "reopen:work-1:1",
+      { reason: overCap, holder: f.holder },
+      f.actor,
+      {
+        expectRevision: 1,
+      },
+    );
+  });
+  expect(eventReasons(source.db, "reopen:work-1:1")).toEqual([atCap, overCap]);
+  expect(admittedReasons("reopen:work-1:1", source.db)).toEqual([
+    { reason: atCap, repaired: false },
+    { reason: truncated, repaired: true },
+  ]);
+  const scratch = f.database();
+  f.owner(scratch).initialize();
+  const projected = currentState(source.db, scratch, source.manifest, limits);
+  expect(projected.repaired).toEqual({ records: 1, historicalUpdates: 1 });
+  const owner = f.owner(scratch);
+  const current = owner.get(f.ns, "reopen:work-1:1")!.value as {
+    reason: string;
+  };
+  expect(current.reason).toBe(truncated);
+  expect(current.reason.length).toBe(65536);
+  expect([...current.reason]).toHaveLength(65536);
+  expect(eventReasons(scratch, "reopen:work-1:1")).toEqual([truncated]);
+  expect(
+    validateDeclaredWorkRecord(
+      "reopen:work-1:1",
+      owner.get(f.ns, "reopen:work-1:1")!.value,
+    ),
+  ).toBeUndefined();
+  expect(source.bytes()).toBe(source.manifest.sha256);
+});
+
+test("exactly 65536-character reopen reason is unchanged and uncounted", () => {
+  const atCap = patternedAsciiHead("reopen-exact-cap-", 65536);
+  const source = f.source(4, false, false, (_db, state) => {
+    state.put(
+      f.ns,
+      "reopen:work-1:1",
+      { reason: atCap, holder: f.holder },
+      f.actor,
+      {
+        expectRevision: 0,
+      },
+    );
+  });
+  const scratch = f.database();
+  f.owner(scratch).initialize();
+  const projected = currentState(source.db, scratch, source.manifest, limits);
+  expect(projected.repaired).toEqual({ records: 0, historicalUpdates: 0 });
+  const owner = f.owner(scratch);
+  const current = owner.get(f.ns, "reopen:work-1:1")!.value as {
+    reason: string;
+  };
+  expect(current.reason).toBe(atCap);
+  expect(current.reason.length).toBe(65536);
+  expect(eventReasons(scratch, "reopen:work-1:1")).toEqual([atCap]);
+  expect(admittedReasons("reopen:work-1:1", source.db)).toEqual([
+    { reason: atCap, repaired: false },
+  ]);
+  expect(
+    validateDeclaredWorkRecord(
+      "reopen:work-1:1",
+      owner.get(f.ns, "reopen:work-1:1")!.value,
+    ),
+  ).toBeUndefined();
   expect(source.bytes()).toBe(source.manifest.sha256);
 });
 

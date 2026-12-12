@@ -269,7 +269,7 @@ function repairCappedReasons(key: string, value: unknown) {
     return repairFields(value, ["reason"], reopenReasonCap, reopenReasonCap);
   return value;
 }
-function admitSource(key: string, value: unknown, checkValue = true) {
+export function admitSource(key: string, value: unknown, checkValue = true) {
   const declared = disposition(key);
   if (!declared)
     invalid({
