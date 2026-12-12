@@ -1024,6 +1024,39 @@ test("dispatched ops ride preview usage counts and revocation purges them", asyn
   }
 });
 
+test("read operations leave sharing state unchanged while sharing is on", async () => {
+  using f = reportFixture();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  const savedState = () =>
+    withDeviceReportState(f.device, async (state) => {
+      const owner = (await state.open(false))!;
+      return JSON.stringify([
+        owner.list(sharing),
+        owner.getPrivate(sharing, "pending"),
+        owner.getPrivate(sharing, "usage"),
+        owner.getPrivate(sharing, "frozen"),
+      ]);
+    });
+  try {
+    await f.withAssembly(async ({ call, cli }) => {
+      await consent(cli, "on");
+      const filed = ok(await call("report.create", { message }));
+      const saved = await savedState();
+      expect(
+        ok(await call("report.show", { fingerprint: filed.fingerprint }))
+          .report,
+      ).toMatchObject({ count: 1, fingerprint: filed.fingerprint });
+      expect(ok(await call("report.sharing", {}))).toMatchObject({
+        enabled: true,
+      });
+      expect(ok(await call("report.preview", {})).body).toBeNull();
+      expect(await savedState()).toBe(saved);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test("MCP exposes sharing reads and guards the consent write", async () => {
   using f = reportFixture();
   writeFileSync(
