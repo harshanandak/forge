@@ -295,6 +295,7 @@ test("sender_retry_delays_and_batch_conflict_preserve_identity", async () => {
         at += step.delay;
       }
     });
+    setClock(start);
     await withConsent(async (_s, o) => {
       await suppressedCase(o, { kind: "batch_conflict" }, "batch_conflict");
       const frozen = frozenOf(o)?.value as { body: string; digest: string };
@@ -622,6 +623,7 @@ test("stale_completion_cannot_mutate_new_epoch", async () => {
       await toggle(state, device, "off");
       await toggle(state, device, "on");
       file(o, start, 2);
+      setClock(now);
       const current = await ready(o, now);
       expect(current.frozen.digest).not.toBe(stale.frozen.digest);
       const before = snapshotOf(o);
