@@ -43,6 +43,7 @@ export async function deliverFrozenReport(
       parsed.body !== session.frozen.body ||
       parsed.digest !== session.frozen.digest ||
       !sharingSendable(owner) ||
+      (session.frozen.day + 8) * 86_400_000 <= Date.now() ||
       lease?.generation !== session.lease.generation
     )
       throw new Error("stale report delivery");
