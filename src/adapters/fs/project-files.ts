@@ -102,6 +102,97 @@ export function nodeProjectFiles(
   };
 }
 
+export function nodeProjectFileNoFollow(
+  root: string,
+  path: string,
+  maxBytes: number,
+  options: { beforeOpen?: () => void } = {},
+): Uint8Array | undefined {
+  if (isAbsolute(path) || win32.isAbsolute(path)) return undefined;
+  const segments = path.split("/").filter((s) => s !== "" && s !== ".");
+  if (
+    segments.length === 0 ||
+    segments.some((s) => s === ".." || s.includes("\\") || s.includes("\0"))
+  )
+    return undefined;
+  let realRoot: string;
+  try {
+    realRoot = realpathSync.native(root);
+  } catch {
+    return undefined;
+  }
+  const walked = new Map<string, BigIntStats>();
+  const remember = (entry: string): BigIntStats | undefined => {
+    try {
+      const info = lstatSync(entry, { bigint: true });
+      walked.set(entry, info);
+      return info;
+    } catch {
+      return undefined;
+    }
+  };
+  let current = realRoot;
+  if (remember(current) === undefined) return undefined;
+  for (const [index, segment] of segments.entries()) {
+    current = join(current, segment);
+    const info = remember(current);
+    if (info === undefined) return undefined;
+    if (!info.isSymbolicLink()) continue;
+    if (index === segments.length - 1) return undefined;
+    let target: string;
+    try {
+      target = realpathSync.native(current);
+    } catch {
+      return undefined;
+    }
+    const rel = relative(realRoot, target);
+    if (/^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel)) return undefined;
+    current = realRoot;
+    for (const part of rel.split(sep).filter(Boolean)) {
+      current = join(current, part);
+      if (remember(current) === undefined) return undefined;
+    }
+  }
+  const leaf = walked.get(current);
+  if (leaf === undefined || !leaf.isFile()) return undefined;
+  options.beforeOpen?.();
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
+  let fd: number;
+  try {
+    fd = openSync(current, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch {
+    return undefined;
+  }
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || !sameFile(opened, leaf)) return undefined;
+    for (const [entry, info] of walked) {
+      let now: BigIntStats;
+      try {
+        now = lstatSync(entry, { bigint: true });
+      } catch {
+        return undefined;
+      }
+      if (entry === current && now.isSymbolicLink()) return undefined;
+      if (!sameFile(info, now)) return undefined;
+    }
+    if (opened.size > BigInt(maxBytes)) return undefined;
+    const buffer = Buffer.allocUnsafe(Number(opened.size) + 1);
+    let count = 0;
+    while (count < buffer.length) {
+      const read = readSync(fd, buffer, count, buffer.length - count, null);
+      if (read === 0) break;
+      count += read;
+    }
+    if (count !== Number(opened.size)) return undefined;
+    return buffer.subarray(0, count);
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export interface ProjectPathProbe {
   realRoot(): string | undefined;
   realPath(path: string): string | undefined;

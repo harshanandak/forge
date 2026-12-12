@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
+  linkSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -239,6 +240,88 @@ test("context resources recheck symlink status on the read path before reading",
   expect(inspections).toBeGreaterThan(1);
 });
 
+function fileLinkProbe():
+  { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  const probe = mkdtempSync(join(tmpdir(), "forge-context-file-link-probe-"));
+  try {
+    writeFileSync(join(probe, "target.md"), guideText);
+    symlinkSync(join(probe, "target.md"), join(probe, "link.md"), "file");
+    return { ok: true };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM") throw error;
+    return { ok: false, reason: "file symlink creation denied with EPERM" };
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+}
+
+const fileLinkProbeResult = fileLinkProbe();
+const fileLinkTest = fileLinkProbeResult.ok ? test : test.skip;
+
+fileLinkTest(
+  fileLinkProbeResult.ok
+    ? "context doc reader refuses a file swapped for a symlink between validation and open"
+    : `context doc reader refuses a file swapped for a symlink between validation and open (skipped: ${fileLinkProbeResult.reason})`,
+  () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "forge-context-swap-link-"));
+    try {
+      const projectRoot = join(sandbox, "project");
+      const folder = join(projectRoot, "docs", "context");
+      mkdirSync(folder, { recursive: true });
+      const guidePath = join(folder, "guide.md");
+      writeFileSync(guidePath, guideText);
+      const secretPath = join(sandbox, "secret.md");
+      writeFileSync(secretPath, docText("secret-a", "doc", "forge-1"));
+      let swapped = false;
+      const reader = createContextDocReader(projectRoot, {
+        beforeOpen() {
+          if (swapped) return;
+          swapped = true;
+          rmSync(guidePath);
+          symlinkSync(secretPath, guidePath, "file");
+        },
+      });
+      expect(reader.isSymlink("docs/context/guide.md")).toBe(false);
+      expect(reader.read("docs/context/guide.md")).toBeUndefined();
+      expect(swapped).toBe(true);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+test("context doc reader refuses a file swapped for a hard link to another file between validation and open", () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-context-swap-hardlink-"));
+  try {
+    const projectRoot = join(sandbox, "project");
+    const folder = join(projectRoot, "docs", "context");
+    mkdirSync(folder, { recursive: true });
+    const guidePath = join(folder, "guide.md");
+    writeFileSync(guidePath, guideText);
+    const secretPath = join(sandbox, "secret.md");
+    writeFileSync(
+      secretPath,
+      docText("secret-a", "doc", "forge-1", "classification: secret-denied\n"),
+    );
+    let swapped = false;
+    const reader = createContextDocReader(projectRoot, {
+      beforeOpen() {
+        if (swapped) return;
+        swapped = true;
+        rmSync(guidePath);
+        linkSync(secretPath, guidePath);
+      },
+    });
+    expect(reader.isSymlink("docs/context/guide.md")).toBe(false);
+    expect(reader.read("docs/context/guide.md")).toBeUndefined();
+    expect(swapped).toBe(true);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
 test("context doc reader fails closed when lstat errors", () => {
   const reader = createContextDocReader("/nonexistent-forge-context-root");
   expect(reader.isSymlink("docs/context/missing.md")).toBe(true);
@@ -359,4 +442,58 @@ test("context resources exclude docs whose symlink inspection throws", async () 
     "forge-context://doc/guide-a",
   ]);
   expect(await provider.read("forge-context://doc/linked-a")).toBeUndefined();
+});
+
+test("context resource list revalidates frontmatter after the scan and drops or updates rewritten docs", async () => {
+  const cases = [
+    {
+      label: "secret-denied",
+      after: docText(
+        "guide-a",
+        "doc",
+        "forge-1",
+        "classification: secret-denied\n",
+      ),
+      expected: [] as { uri: string; name: string; mimeType: string }[],
+    },
+    {
+      label: "id change",
+      after: docText("renamed-a", "doc", "forge-1"),
+      expected: [] as { uri: string; name: string; mimeType: string }[],
+    },
+    {
+      label: "kind change",
+      after: docText("guide-a", "decision", "forge-1"),
+      expected: [] as { uri: string; name: string; mimeType: string }[],
+    },
+    {
+      label: "title change",
+      after: docText("guide-a", "doc", "forge-1").replace(
+        "guide-a title",
+        "Renamed Guide",
+      ),
+      expected: [
+        {
+          uri: "forge-context://doc/guide-a",
+          name: "Renamed Guide",
+          mimeType: "text/markdown",
+        },
+      ],
+    },
+  ];
+  for (const { label, after, expected } of cases) {
+    let reads = 0;
+    const base = memoryReader({ "docs/context/guide.md": guideText });
+    const reader: ContextDocReader = {
+      ...base,
+      read(path) {
+        if (path !== "docs/context/guide.md") return base.read(path);
+        reads += 1;
+        return reads === 1 ? guideText : after;
+      },
+    };
+    const provider = createContextResources(reader);
+    expect(await provider.list(), label).toEqual(expected);
+    expect(reads, label).toBeGreaterThan(1);
+  }
 });
