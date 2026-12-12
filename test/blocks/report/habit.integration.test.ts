@@ -121,7 +121,7 @@ test("mcp-lists-report-create-by-default-not-in-readonly", async () => {
     ).toMatchObject({ ok: false, error: { code: "UNKNOWN_COMMAND" } });
     expect(
       await handlers.callTool("report_create", { message: summary }),
-    ).toMatchObject({ ok: false, error: { code: "UNKNOWN_COMMAND" } });
+    ).toBeUndefined();
   });
   expect((await reportRows(f.device)).length).toBe(rowsBeforeReadOnly);
 });
