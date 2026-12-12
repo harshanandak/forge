@@ -66,6 +66,7 @@ interface SeedEdit {
   unknownTable?: boolean;
   count?: number;
   titlePrefix?: string;
+  prefix?: (n: number) => string | undefined;
 }
 
 function seed(edit: SeedEdit = {}) {
@@ -80,12 +81,13 @@ function seed(edit: SeedEdit = {}) {
     for (let n = 1; n <= count; n++) {
       if (n === 150 && count >= 150) continue;
       const closed = n % 50 === 0;
+      const prefix = edit.prefix === undefined ? "forge" : edit.prefix(n);
       state.put(
         f.ns,
         `issue:work-${n}`,
         {
           id: `work-${n}`,
-          prefix: "forge",
+          ...(prefix === undefined ? {} : { prefix }),
           title: `${edit.titlePrefix ?? "Issue"} ${n}`,
           body: `Body ${n}`,
           kind: "task",
@@ -236,9 +238,13 @@ async function bundleFor(s: ReturnType<typeof seed>, label: string) {
   return { bundle, summary, sha, acceptedOut: refusedOut };
 }
 
-function restoredTarget(imported: ReturnType<typeof importV3>, key: string) {
+function restoredTarget(
+  imported: ReturnType<typeof importV3>,
+  key: string,
+  prefix = "forge",
+) {
   const source = guardFixture(
-    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: prefix },
     { key },
   );
   const sourceDb = writableStore(source.storage);
@@ -249,25 +255,27 @@ function restoredTarget(imported: ReturnType<typeof importV3>, key: string) {
   );
   source.db.close();
   const target = guardFixture(
-    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: prefix },
     { key },
   );
   const targetDb = writableStore(target.storage);
   return { source, sourceDb, target, targetDb, portable };
 }
 
-test("a 300-issue local store round trips tool to library to stopped restore with zero parity diffs", async () => {
-  const s = seed();
-  using _s = { [Symbol.dispose]: () => s.cleanup() };
-  const { bundle, summary } = await bundleFor(s, "main");
-  expect(summary.counts.issues).toBe(299);
-  expect(summary.counts.placeholders).toBe(1);
-  expect(summary.counts.comments).toBe(2);
-  expect(summary.counts.links).toBe(1);
-  expect(summary.counts.closes).toBe(5);
+type RestoreRead = (
+  collection: "record" | "comment" | "link",
+  key: string,
+) => unknown;
+
+async function expectRoundTripParity(
+  s: ReturnType<typeof seed>,
+  bundle: V3ImportBundle,
+  prefix: string,
+  inspect?: (read: RestoreRead) => void,
+) {
   const key = newKey();
   const fold = guardFixture(
-    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: prefix },
     { key },
   );
   using _foldDb = fold.db;
@@ -277,9 +285,11 @@ test("a 300-issue local store round trips tool to library to stopped restore wit
     bundle,
     bundle.leftBehind.sha256,
   );
-  expect(imported.recordFloor).toBe(300);
+  expect(imported.recordFloor).toBe(
+    bundle.counts.issues + bundle.counts.placeholders,
+  );
   expect(imported.bucketCount).toBeGreaterThanOrEqual(1);
-  const { target, targetDb, portable } = restoredTarget(imported, key);
+  const { target, targetDb, portable } = restoredTarget(imported, key, prefix);
   using _targetDb = target.db;
   expect(
     restoreV3Object(targetDb, target.seal(), portable, refuseAdmit),
@@ -301,7 +311,9 @@ test("a 300-issue local store round trips tool to library to stopped restore wit
   };
   expect(typeof control.stopAll).toBe("string");
   expect(Number.isNaN(Date.parse(String(control.stopAll)))).toBe(false);
-  const record50 = readV3Value(targetDb, restored, "record", "r50");
+  const read: RestoreRead = (collection, entry) =>
+    readV3Value(targetDb, restored, collection, entry);
+  const record50 = read("record", "r50");
   expect(isObject(record50)).toBe(true);
   if (isObject(record50)) {
     expect(record50.body).toBe("Body 50");
@@ -309,8 +321,7 @@ test("a 300-issue local store round trips tool to library to stopped restore wit
     expect(record50.dependsOn).toEqual(["work-49"]);
     expect(record50.parent).toBe("work-1");
   }
-  const read = (collection: "record" | "comment" | "link", key: string) =>
-    readV3Value(targetDb, restored, collection, key);
+  inspect?.(read);
   const report = await compareV3Import({
     backup: s.backup,
     manifest: s.manifest,
@@ -334,7 +345,103 @@ test("a 300-issue local store round trips tool to library to stopped restore wit
   expect(report.counts.lease).toBe(0);
   expect(report.counts.witness).toBe(0);
   expect(report.counts.evidence).toBe(0);
+  expect(report.counts.outcome).toBe(
+    bundle.counts.issues +
+      bundle.counts.placeholders +
+      bundle.counts.comments +
+      bundle.counts.links +
+      bundle.counts.closes,
+  );
+  return report;
+}
+
+const expectRepairedClose = (read: RestoreRead) => {
+  const closed = read("record", "r50");
+  expect(isObject(closed)).toBe(true);
+  if (isObject(closed))
+    expect(closed.withoutReceipt).toBe(
+      "Imported: closed before Forge required close evidence",
+    );
+};
+
+test("a 300-issue local store round trips tool to library to stopped restore with zero parity diffs", async () => {
+  const s = seed();
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle, summary } = await bundleFor(s, "main");
+  expect(summary.counts.issues).toBe(299);
+  expect(summary.counts.placeholders).toBe(1);
+  expect(summary.counts.comments).toBe(2);
+  expect(summary.counts.links).toBe(1);
+  expect(summary.counts.closes).toBe(5);
+  const report = await expectRoundTripParity(s, bundle, "forge");
   expect(report.counts.outcome).toBe(308);
+});
+
+async function expectMixedPrefixRoundTrip(explicit: number, label: string) {
+  const s = seed({
+    count: 51,
+    prefix: (n) => (n === explicit ? "forge" : undefined),
+  });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle, summary } = await bundleFor(s, label);
+  expect(summary.prefix).toBe("forge");
+  expect(bundle.prefix).toBe("forge");
+  expect(summary.counts.issues).toBe(51);
+  expect(summary.counts.placeholders).toBe(0);
+  expect(summary.repaired).toEqual({ records: 1, historicalUpdates: 1 });
+  const report = await expectRoundTripParity(
+    s,
+    bundle,
+    "forge",
+    expectRepairedClose,
+  );
+  expect(report.counts.records).toBe(51);
+}
+
+test("mixed unprefixed and single-prefix issues round trip when the explicit prefix is first", async () => {
+  await expectMixedPrefixRoundTrip(1, "mixed-prefix-first");
+});
+
+test("mixed unprefixed and single-prefix issues round trip when the explicit prefix is later", async () => {
+  await expectMixedPrefixRoundTrip(2, "mixed-prefix-later");
+});
+
+test("unprefixed issues round trip with the work prefix when no explicit prefix exists", async () => {
+  const s = seed({ count: 51, prefix: () => undefined });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle, summary } = await bundleFor(s, "unprefixed");
+  expect(summary.prefix).toBe("work");
+  expect(bundle.prefix).toBe("work");
+  expect(summary.counts.issues).toBe(51);
+  expect(summary.counts.placeholders).toBe(0);
+  expect(summary.repaired).toEqual({ records: 1, historicalUpdates: 1 });
+  const report = await expectRoundTripParity(
+    s,
+    bundle,
+    "work",
+    expectRepairedClose,
+  );
+  expect(report.counts.records).toBe(51);
+});
+
+test("two explicit issue prefixes still refuse before any output", async () => {
+  const s = seed({
+    count: 3,
+    prefix: (n) => (n === 1 ? "forge" : "work"),
+  });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const out = outDir("split-prefix");
+  const failure = await refusalOf(
+    convertV3({
+      backup: s.backup,
+      manifest: s.manifest,
+      out,
+    }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(failure.error.message).toMatch(/mixed issue prefixes/);
+  expect(existsSync(join(out, "left-behind.json"))).toBe(false);
+  expect(existsSync(join(out, "bundle.json"))).toBe(false);
 });
 
 test("a live lease refuses the local tool with a lease-specific refusal before any output", async () => {
@@ -589,20 +696,21 @@ test("an issue number beyond the safe integer range refuses instead of looping",
   expect(failure.error.message).toMatch(/100000000000000000000/);
 });
 
-test("buildFrames refuses an issue floor beyond transcript capacity", () => {
+const localProjection = (issueFloor: number): V3LocalProjection => {
   const source = {
     sha256: "0".repeat(64),
     eventHighWaterMark: 0,
     records: 0,
     at: "2026-01-01T00:00:00.000Z",
   };
-  const projection: V3LocalProjection = {
+  return {
     manifest: source,
     prefix: "forge",
+    repaired: { records: 0, historicalUpdates: 0 },
     issues: [],
     comments: [],
     links: [],
-    issueFloor: 10_000_000,
+    issueFloor,
     commentFloors: new Map(),
     linkFloors: new Map(),
     leftBehind: {
@@ -616,9 +724,49 @@ test("buildFrames refuses an issue floor beyond transcript capacity", () => {
       sha256: "0".repeat(64),
     },
   };
+};
+
+test("buildFrames refuses total frames beyond transcript capacity", async () => {
+  const mutated = (await import(
+    await f.moduleUrl("../../tools/import-v3.ts", [
+      "TRANSCRIPT_PAGES * Math.floor(PAGE_BYTES / MIN_FRAME_BYTES)",
+      "2",
+    ])
+  )) as typeof import("../../tools/import-v3.ts");
+  let failure: ForgeFailure | undefined;
+  try {
+    mutated.buildFrames(localProjection(2));
+  } catch (error) {
+    if (!(error instanceof ForgeFailure)) throw error;
+    failure = error;
+  }
+  expect(failure?.error.code).toBe("INPUT_INVALID");
+  expect(failure?.error.message).toMatch(/transcript capacity/);
+});
+
+test("conversion refuses transcript pages beyond capacity before writing output", async () => {
+  const s = seed();
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const mutated = (await import(
+    await f.moduleUrl("../../tools/import-v3.ts", [
+      'import { PAGE_BYTES, TRANSCRIPT_PAGES } from "../cloud/src/v3-store.ts";',
+      'import { PAGE_BYTES } from "../cloud/src/v3-store.ts"; const TRANSCRIPT_PAGES = 1;',
+    ])
+  )) as typeof import("../../tools/import-v3.ts");
+  const out = outDir("page-capacity");
+  const failure = await refusalOf(
+    mutated.convertV3({ backup: s.backup, manifest: s.manifest, out }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(failure.error.message).toMatch(/transcript capacity/);
+  expect(existsSync(join(out, "left-behind.json"))).toBe(false);
+  expect(existsSync(join(out, "bundle.json"))).toBe(false);
+});
+
+test("buildFrames refuses an issue floor beyond transcript capacity", () => {
   let message = "";
   try {
-    buildFrames(projection);
+    buildFrames(localProjection(10_000_000));
   } catch (error) {
     if (!(error instanceof ForgeFailure)) throw error;
     message = error.error.message;

@@ -118,6 +118,10 @@ export interface V3LocalLink {
 export interface V3LocalProjection {
   readonly manifest: SourceManifest;
   readonly prefix: string;
+  readonly repaired: {
+    readonly records: number;
+    readonly historicalUpdates: number;
+  };
   readonly issues: readonly V3LocalIssue[];
   readonly comments: readonly V3LocalComment[];
   readonly links: readonly V3LocalLink[];
@@ -415,6 +419,10 @@ export function buildFrames(projection: V3LocalProjection) {
       outcome: archived(`import-close-${issue.number}`, effect.result, time),
     });
   }
+  if (frames.length > MAX_TRANSCRIPT_FRAMES)
+    invalid(
+      `Import transcript exceeds the transcript capacity (${MAX_TRANSCRIPT_FRAMES} frames)`,
+    );
   return { frames, closes };
 }
 
@@ -503,7 +511,7 @@ export async function loadProjection(options: {
     let commentPayload = 0;
     let linkPayload = 0;
     let closedReceipts = 0;
-    const prefixes = new Set<string>();
+    const explicitPrefixes = new Set<string>();
     for (const record of workRecords(source)) {
       const family = record.key.split(":")[0]!;
       if (family === "issue") {
@@ -513,9 +521,11 @@ export async function loadProjection(options: {
         const prefix =
           typeof value.prefix === "string" && value.prefix !== ""
             ? value.prefix
-            : "work";
-        if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(prefix)) invalid();
-        prefixes.add(prefix);
+            : undefined;
+        if (prefix !== undefined) {
+          if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(prefix)) invalid();
+          explicitPrefixes.add(prefix);
+        }
         if (
           value.status === "closed" &&
           typeof value.receipt === "string" &&
@@ -583,7 +593,8 @@ export async function loadProjection(options: {
         invalid();
       }
     }
-    if (prefixes.size > 1) invalid("mixed issue prefixes cannot be imported");
+    if (explicitPrefixes.size > 1)
+      invalid("mixed issue prefixes cannot be imported");
     const floors = [
       ...importFloorBaseline(source, manifest.eventHighWaterMark),
     ];
@@ -696,7 +707,8 @@ export async function loadProjection(options: {
     const bytes = canonicalJson(report);
     return {
       manifest,
-      prefix: prefixes.size === 1 ? [...prefixes][0]! : "work",
+      prefix: explicitPrefixes.size === 1 ? [...explicitPrefixes][0]! : "work",
+      repaired: projected.repaired,
       issues: issues.sort((a, b) => a.number - b.number),
       comments,
       links,
@@ -735,6 +747,10 @@ async function convertV3Inner(
   const { leftBehind } = projection;
   const { frames, closes } = buildFrames(projection);
   const pages = chunk(frames);
+  if (pages.length > TRANSCRIPT_PAGES)
+    invalid(
+      `Import transcript exceeds the transcript capacity (${TRANSCRIPT_PAGES} pages)`,
+    );
   const bundleWithoutSha: Omit<V3ImportBundle, "bundleSha256"> = {
     format: "forge-v3-import/1",
     source: projection.manifest,
@@ -830,6 +846,7 @@ async function convertV3Inner(
     summary: {
       format: bundle.format,
       prefix: bundle.prefix,
+      repaired: projection.repaired,
       counts: bundle.counts,
       pages: pages.length,
       bundleSha256,
