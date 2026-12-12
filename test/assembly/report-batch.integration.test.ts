@@ -2,7 +2,6 @@ import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -41,6 +40,7 @@ import {
 } from "../blocks/report/fixtures.ts";
 setDefaultTimeout(30_000);
 const actor = { kind: "human", id: "fixture" } as const;
+const context = { forgeVersion: "0.0.12", harness: "cli", os: "linux" };
 const op = "report.share";
 const start = Date.UTC(2026, 11, 1) + 12 * 3_600_000;
 const day = 86_400_000;
@@ -59,14 +59,9 @@ const putPrivate = (
   value: unknown,
   key = "pending",
 ) => owner.putMany(NS, [], actor, { private: [{ key, epoch, value }] });
+const signal = () => new AbortController().signal;
 function prepare(state: LocalState, device: string, mode: "on" | "off") {
-  return prepareReportSharing(
-    state,
-    device,
-    op,
-    { mode },
-    new AbortController().signal,
-  );
+  return prepareReportSharing(state, device, op, { mode }, signal());
 }
 async function evidence(
   state: LocalState,
@@ -107,11 +102,7 @@ function file(owner: StateOwner, now: number, index = 1) {
   observeSharing(
     owner,
     undefined,
-    {
-      labels: [],
-      context: { forgeVersion: "0.0.12", harness: "cli", os: "linux" },
-      now: () => now,
-    },
+    { labels: [], context, now: () => now },
     fp(index),
     "bug",
   );
@@ -128,12 +119,8 @@ function spawnFixture(args: readonly string[]): Kid {
   });
   let text = "";
   let err = "";
-  child.stdout?.on("data", (chunk: Buffer) => {
-    text += chunk.toString();
-  });
-  child.stderr?.on("data", (chunk: Buffer) => {
-    err += chunk.toString();
-  });
+  child.stdout?.on("data", (chunk: Buffer) => void (text += chunk.toString()));
+  child.stderr?.on("data", (chunk: Buffer) => void (err += chunk.toString()));
   const done = new Promise<string>((resolve) =>
     child.once("close", () => resolve(err ? `${text}\n[stderr]${err}` : text)),
   );
@@ -294,9 +281,18 @@ test("validated_pending_uses_one_canonical_bounded_batch", async () => {
   const clock = spyOn(Date, "now").mockReturnValue(start);
   try {
     await withConsent(async (_s, owner) => {
-      for (let offset = 0; offset < 7; offset++)
-        for (let index = 1; index <= 50; index++)
-          file(owner, start + offset * day, offset === 0 ? 51 - index : index);
+      file(owner, start, 1);
+      const t = snapshotOf(owner, undefined, start).days[0]!.rows[0]!;
+      const days = Array.from({ length: 7 }, (_, o) => ({
+        day: startDay + o,
+        rows: Array.from({ length: 50 }, (_, p) => {
+          const m = sharingTimestamp(startDay + o);
+          const r = { ...t, firstSeen: m, lastSeen: m };
+          r.fingerprint = fp(o * 50 + (p % 2 ? p + 1 : 51 - p));
+          return p % 2 ? r : Object.assign({ count: r.count }, r);
+        }),
+      }));
+      putPrivate(owner, owner.get(NS, "policy")!.revision, days);
       const now = start + 7 * day;
       const session = await send(owner, now);
       expect(session).toBeDefined();
@@ -341,17 +337,17 @@ test("empty_pending_takes_no_lease_and_lock_contention_skips", async () => {
       expect(frozenOf(owner)).toBeUndefined();
       expect(owner.events(NS)).toHaveLength(events);
       file(owner, start, 1);
-      const holder = new DatabaseSync(join(device, "records.sqlite"));
-      holder.exec("PRAGMA busy_timeout=0");
+      const lr = join(device, "..", "release-lock");
       const beforeLock = pendingState(owner);
-      holder.exec("BEGIN IMMEDIATE");
+      const holder = spawnFixture(["hold-open", device, "lock", "1", lr]);
       try {
+        await outputText(holder, '"ready":true');
         const startedAt = performance.now();
         expect(await send(owner, start + day)).toBeUndefined();
         expect(performance.now() - startedAt).toBeLessThan(2_000);
       } finally {
-        holder.exec("ROLLBACK");
-        holder.close();
+        writeFileSync(lr, "go");
+        await holder.done;
       }
       expect(pendingState(owner)).toBe(beforeLock);
       expect(leaseOf(owner)).toBeUndefined();
@@ -463,14 +459,8 @@ test.skipIf(process.platform !== "win32")(
         const junction = join(device, "..", "junction-device");
         symlinkSync(device, junction, "junction");
         expect(() => openPrivateDeviceRoot(junction)).toThrow();
-        const holderRelease = join(device, "..", "release-holder");
-        const holder = spawnFixture([
-          "hold-open",
-          device,
-          "holder",
-          "0",
-          holderRelease,
-        ]);
+        const hr = join(device, "..", "release-holder");
+        const holder = spawnFixture(["hold-open", device, "holder", "0", hr]);
         try {
           await outputText(holder, '"ready":true');
           const release = join(device, "..", "release-alias");
@@ -496,7 +486,7 @@ test.skipIf(process.platform !== "win32")(
             for (const kid of kids) kid.child.kill();
           }
         } finally {
-          writeFileSync(holderRelease, "go");
+          writeFileSync(hr, "go");
           holder.child.kill();
           await holder.done;
         }

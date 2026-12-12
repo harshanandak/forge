@@ -1,15 +1,19 @@
-import { existsSync } from "node:fs";
+import { existsSync, writeSync } from "node:fs";
 import { prepareSendSession } from "../../src/assembly/report-delivery-state.ts";
 import { REPORT_ACTOR } from "../../src/assembly/reports.ts";
 import { SHARING_NAMESPACE } from "../../src/assembly/report-sharing.ts";
 import { LocalState, openPrivateDeviceRoot } from "../../src/assembly/state.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
 const [mode, device, sessionId, nowText, releaseFile] = process.argv.slice(2);
-const print = (value: unknown) =>
-  process.stdout.write(`${JSON.stringify(value)}\n`);
-async function waitRelease() {
-  while (!existsSync(releaseFile!)) await new Promise((r) => setTimeout(r, 10));
+const print = (value: unknown) => writeSync(1, `${JSON.stringify(value)}\n`);
+function waitRelease() {
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  while (!existsSync(releaseFile!)) Atomics.wait(wait, 0, 0, 10);
 }
+const hold = () => {
+  print({ ready: true });
+  waitRelease();
+};
 type OwnerRun = (owner: StateOwner) => Promise<void>;
 async function withOwner(run: OwnerRun, root = device!) {
   const state = LocalState.deviceRecords(root);
@@ -22,9 +26,10 @@ async function withOwner(run: OwnerRun, root = device!) {
 }
 try {
   if (mode === "hold-open") {
-    await withOwner(async () => {
-      print({ ready: true });
-      await waitRelease();
+    await withOwner(async (owner) => {
+      if (sessionId === "lock")
+        owner.putMany(SHARING_NAMESPACE, [], REPORT_ACTOR, { admit: hold });
+      else hold();
     });
   } else if (mode === "alias") {
     const root = openPrivateDeviceRoot(device!);
@@ -47,7 +52,7 @@ try {
           return;
         }
         print({ acquired: lease.generation });
-        await waitRelease();
+        waitRelease();
         owner.withoutBusyWait(() =>
           owner.release(SHARING_NAMESPACE, {
             subject: "send",
@@ -76,7 +81,7 @@ try {
           : null,
       });
       if (session) {
-        await waitRelease();
+        waitRelease();
         session.release();
       }
     });
