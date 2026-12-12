@@ -443,7 +443,8 @@ function decodeCommand(
         !Array.isArray(body.warnings))) ||
     typeof code !== "string" ||
     !Object.hasOwn(COMMAND_STATUS, code) ||
-    COMMAND_STATUS[code] !== status
+    COMMAND_STATUS[code] !== status ||
+    (bare && code === "INTERNAL")
   )
     throw bad();
   if (linked) {
