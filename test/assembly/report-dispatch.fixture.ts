@@ -9,7 +9,8 @@ import { prepareSendSession } from "../../src/assembly/report-delivery-state.ts"
 import { sharingTimestamp } from "../../src/assembly/report-sharing.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 
-const [mode, device, nowText, releaseFile, gateFile] = process.argv.slice(2);
+const [mode, device, nowText, releaseFile, gateFile, startFile] =
+  process.argv.slice(2);
 const print = (value: unknown) => writeSync(1, `${JSON.stringify(value)}\n`);
 async function waitFor(file: string): Promise<void> {
   while (!existsSync(file))
@@ -21,6 +22,7 @@ if (import.meta.main && mode !== "hold" && mode !== "race") {
 } else if (import.meta.main) {
   const now = Number(nowText);
   Date.now = () => now;
+  if (startFile) await waitFor(startFile);
   const state = LocalState.deviceRecords(device!);
   const owner = (await state.open(true))!;
   try {

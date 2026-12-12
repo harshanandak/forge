@@ -265,16 +265,21 @@ test("off_wins_dispatch_fence_and_concurrent_children_share_one_lease", async ()
       const now = start + dayMs;
       const rel = join(device, "..", "f1-race-release");
       const gate = join(device, "..", "f1-race-gate");
-      const a = spawnFixture(["race", device, String(now), rel, gate]);
-      const b = spawnFixture(["race", device, String(now), rel, gate]);
+      const aStart = join(device, "..", "f1-race-a-start");
+      const bStart = join(device, "..", "f1-race-b-start");
+      const a = spawnFixture(["race", device, String(now), rel, gate, aStart]);
+      const b = spawnFixture(["race", device, String(now), rel, gate, bStart]);
       try {
-        await outputText(a, '"session":');
-        await outputText(b, '"session":');
+        writeFileSync(aStart, "go");
+        await outputText(a, '"session":true');
+        writeFileSync(bStart, "go");
+        await outputText(b, '"session":false');
         const sessions = [a, b].map(
           (k) => jsonLines(k.output()).find((l) => "session" in l)?.session,
         );
         expect(sessions.filter((v) => v === true)).toHaveLength(1);
         expect(sessions.filter((v) => v === false)).toHaveLength(1);
+        await b.done;
         writeFileSync(rel, "go");
         await waitForOutput([a, b], '"transport":"started"');
         writeFileSync(gate, "go");
