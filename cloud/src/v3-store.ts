@@ -1565,7 +1565,7 @@ function extractFrameValue(
     isNat(frame.time)
   ) {
     const rawOutcome = frame.outcome;
-    if ("result" in rawOutcome)
+    if ("result" in rawOutcome || !("resultDigest" in rawOutcome))
       return {
         ...(frame.lease ? { lease: frame.lease } : {}),
         outcome: rawOutcome,
@@ -1741,11 +1741,10 @@ function createDigestLoader(
         const raw = frames[slot.sequence - start];
         if (isObject(raw)) {
           const value = extractFrameValue(raw, collection, key);
-          if (
-            value !== undefined &&
-            digestBytes(storedCanonical(value)) === slot.digest
-          )
-            return value;
+          if (value !== undefined) {
+            const canonical = storedCanonical(value);
+            if (digestBytes(canonical) === slot.digest) return parse(canonical);
+          }
         }
       }
     }
@@ -2019,17 +2018,25 @@ function foldRow(
     );
     if (error === undefined) throw unavailable();
     const { resultDigest: _digest, ...receipt } = frame.outcome!;
-    done = { ...done, outcome: { ...receipt, result: error } };
+    done = {
+      ...done,
+      outcome: parse(
+        storedCanonical({ ...receipt, result: error }),
+      ) as NonNullable<Frame["outcome"]>,
+    };
   }
   if (
     records.result !== undefined &&
     done.outcome?.resultDigest !== undefined
   ) {
     const { resultDigest: _digest, ...receipt } = done.outcome;
-    done = { ...done, outcome: { ...receipt, result: records.result } };
+    done = {
+      ...done,
+      outcome: parse(
+        storedCanonical({ ...receipt, result: records.result }),
+      ) as NonNullable<Frame["outcome"]>,
+    };
   }
-  if (done !== frame && done.outcome && "result" in done.outcome)
-    storedCanonical(done.outcome.result);
   const rawWrites = ordinaryWrites(
     done,
     records.changes,
@@ -3095,7 +3102,21 @@ function digestPointerFor(
   sequence: number,
   transcriptPage?: number,
 ) {
-  if (collection === "control" || !("value" in slot)) return undefined;
+  if (
+    collection !== "record" &&
+    collection !== "outcome" &&
+    collection !== "comment" &&
+    collection !== "link"
+  )
+    return undefined;
+  if (!("value" in slot)) return undefined;
+  if (
+    collection === "outcome" &&
+    isObject(slot.value) &&
+    isObject(slot.value.outcome) &&
+    slot.value.outcome.status !== "ok"
+  )
+    return undefined;
   const text = storedCanonical(slot.value);
   const length = Buffer.byteLength(text);
   const retryUntil =
@@ -3114,11 +3135,14 @@ function digestPointerFor(
     sequence,
     ...(retryUntil === undefined ? {} : { retryUntil }),
   };
-  const cache =
-    collection !== "witness" &&
-    collection !== "evidence" &&
-    !((collection === "comment" || collection === "link") && key.includes("."));
-  return { pointer, value: slot.value, cache };
+  return {
+    pointer,
+    value: slot.value,
+    cache: !(
+      (collection === "comment" || collection === "link") &&
+      key.includes(".")
+    ),
+  };
 }
 
 function apply(
@@ -3495,7 +3519,12 @@ function verifyClaimFrame(image: V3Image, frame: Frame): Frame {
       !validators.validateLeaseGrant(result).ok
     )
       throw unavailable();
-    return { ...frame, outcome: { ...receipt, result } };
+    return {
+      ...frame,
+      outcome: parse(storedCanonical({ ...receipt, result })) as NonNullable<
+        Frame["outcome"]
+      >,
+    };
   } catch {
     throw unavailable();
   }
@@ -3523,7 +3552,12 @@ function verifyRenewFrame(image: V3Image, frame: Frame): Frame {
       !validators.validateLeaseGrant(result).ok
     )
       throw unavailable();
-    return { ...frame, outcome: { ...receipt, result } };
+    return {
+      ...frame,
+      outcome: parse(storedCanonical({ ...receipt, result })) as NonNullable<
+        Frame["outcome"]
+      >,
+    };
   } catch {
     throw unavailable();
   }
@@ -3546,7 +3580,12 @@ function verifyReleaseFrame(image: V3Image, frame: Frame): Frame {
       !validators.validateItemRef(result).ok
     )
       throw unavailable();
-    return { ...frame, outcome: { ...receipt, result } };
+    return {
+      ...frame,
+      outcome: parse(storedCanonical({ ...receipt, result })) as NonNullable<
+        Frame["outcome"]
+      >,
+    };
   } catch {
     throw unavailable();
   }
@@ -3677,14 +3716,19 @@ function verifyLeaseFrame(
         : resultDigest !== digestValue(error.error))
     )
       throw unavailable();
-    return { ...frame, outcome: { ...receipt, result: error.error } };
+    return {
+      ...frame,
+      outcome: parse(
+        storedCanonical({ ...receipt, result: error.error }),
+      ) as NonNullable<Frame["outcome"]>,
+    };
   }
   if (
     outcome.status !== "ok" ||
     storedCanonical(frame.lease) !== storedCanonical(lease)
   )
     throw unavailable();
-  return { ...frame, lease };
+  return frame;
 }
 
 const settled = <T>(value: T): T => JSON.parse(canonicalJson(value)) as T;

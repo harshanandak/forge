@@ -276,15 +276,34 @@ export function verifyV3Portable(
   note?: (error: unknown) => void,
 ) {
   let sql: ReturnType<typeof watch> | undefined;
+  let readerFailed = false;
   try {
     const loaded = load();
-    const reader: PortablePageReader =
+    const source: PortablePageReader =
       "read" in loaded
         ? loaded
         : {
             count: () => loaded.size,
             read: (id: string) => loaded.get(id),
           };
+    const reader: PortablePageReader = {
+      count: () => {
+        try {
+          return source.count();
+        } catch (error) {
+          readerFailed = true;
+          throw error;
+        }
+      },
+      read: (id: string) => {
+        try {
+          return source.read(id);
+        } catch (error) {
+          readerFailed = true;
+          throw error;
+        }
+      },
+    };
     sql = watch(db);
     const memberById = new Map<
       string,
@@ -383,7 +402,8 @@ export function verifyV3Portable(
         !storageFailure(error))
     )
       out = refused();
-    if (sql?.called === false && error instanceof ForgeFailure) note?.(out);
+    if (!readerFailed && sql?.called === false && error instanceof ForgeFailure)
+      note?.(out);
     throw out;
   }
 }

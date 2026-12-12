@@ -23,16 +23,17 @@ import {
   readPortableObject,
   restoreV3Object,
   restoreV3Page,
+  type PortablePage,
 } from "../../cloud/src/v3-restore.ts";
 import {
   signManifest,
   signRoot,
   verifyManifest,
+  type Manifest,
 } from "../../cloud/src/v3-seal.ts";
 import {
   appendV3Frames,
   archive,
-  BUCKET_FILL_BYTES,
   bucketCountOf,
   bucketOf,
   COMMIT_FORMAT,
@@ -57,6 +58,7 @@ import {
   canonicalJson,
   digestBytes,
   digestValue,
+  isObject,
 } from "../../src/core/config/pointer.ts";
 import {
   fixture,
@@ -250,6 +252,43 @@ function pagePayload(
       : { page, id: member.id, body: member.body },
   );
 }
+
+const isManifest = (value: unknown): value is Manifest =>
+  isObject(value) &&
+  typeof value.format === "string" &&
+  typeof value.head === "number" &&
+  typeof value.eventWatermark === "number" &&
+  typeof value.recordFloor === "number" &&
+  typeof value.publicDigest === "string" &&
+  Array.isArray(value.pages) &&
+  value.pages.every(
+    (member) =>
+      isObject(member) &&
+      typeof member.id === "string" &&
+      typeof member.bytes === "number" &&
+      typeof member.hash === "string",
+  ) &&
+  typeof value.source === "string" &&
+  typeof value.mac === "string";
+
+const parseManifest = (text: string): Manifest => {
+  const value: unknown = JSON.parse(text);
+  if (!isManifest(value)) throw new Error("staged manifest is malformed");
+  return value;
+};
+
+const isPortablePage = (value: unknown): value is PortablePage =>
+  isObject(value) &&
+  typeof value.id === "string" &&
+  typeof value.body === "string";
+
+const nextPortablePage = (iterator: Iterator<PortablePage>): PortablePage => {
+  const result = iterator.next();
+  if (result.done) throw new Error("portable page stream ended early");
+  const value: unknown = result.value;
+  if (!isPortablePage(value)) throw new Error("portable page is malformed");
+  return value;
+};
 
 test("export constants and portable limits are decoupled from roster page formulas", () => {
   expect(EXPORT_BYTES).toBe(256 * MiB);
@@ -866,10 +905,10 @@ test(
       .get()!;
     expect(stagedManifestRow.pin).toBe(exported.pin);
     expect(
-      verifyManifest(target.seal(), JSON.parse(stagedManifestRow.manifest)),
+      verifyManifest(target.seal(), parseManifest(stagedManifestRow.manifest)),
     ).toBe(true);
     expect(
-      verifyManifest(source.seal(), JSON.parse(stagedManifestRow.manifest)),
+      verifyManifest(source.seal(), parseManifest(stagedManifestRow.manifest)),
     ).toBe(true);
 
     const restored = recovered(targetDb, target.seal());
@@ -894,8 +933,8 @@ test(
       Project.admitLeaseRequest,
     );
     const iter = tamperedExport.pages[Symbol.iterator]();
-    const firstPage = iter.next().value!;
-    const secondPage = iter.next().value!;
+    const firstPage = nextPortablePage(iter);
+    const secondPage = nextPortablePage(iter);
     restoreV3Page(
       writableStore(tamperedTarget.storage),
       tamperedTarget.seal(),

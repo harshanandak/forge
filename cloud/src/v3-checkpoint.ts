@@ -67,6 +67,27 @@ function requireCheckpoint(condition: unknown): asserts condition {
   if (!condition) throw unverified();
 }
 
+const isVerifiedPageMap = (
+  pages: VerifiedDirectories | undefined,
+): pages is ReadonlyMap<string, string> => pages instanceof Map;
+
+const isVerifiedPageSet = (
+  pages: VerifiedDirectories | undefined,
+): pages is ReadonlySet<string> => pages instanceof Set;
+
+const verifiedPageBody = (
+  pages: VerifiedDirectories | undefined,
+  id: string,
+): string | undefined => (isVerifiedPageMap(pages) ? pages.get(id) : undefined);
+
+const hasVerifiedPage = (
+  pages: VerifiedDirectories | undefined,
+  id: string,
+): boolean =>
+  isVerifiedPageSet(pages)
+    ? pages.has(id)
+    : isVerifiedPageMap(pages) && pages.get(id) !== undefined;
+
 export function checkpointPrefixLength(lengths: readonly number[]): number {
   let count = 0;
   let remaining = TURN_TAIL_BYTES;
@@ -616,8 +637,7 @@ export function archivedCheck(
       const readPage = (id: string, entry?: (typeof root.pages)[number]) => {
         const staged = options.pages?.get(id);
         if (staged !== undefined) return staged;
-        const verified =
-          verifiedPages instanceof Map ? verifiedPages.get(id) : undefined;
+        const verified = verifiedPageBody(verifiedPages, id);
         if (verified !== undefined) return verified;
         const backing = options.backing;
         if (
@@ -642,8 +662,9 @@ export function archivedCheck(
           )
             throw error;
         }
-        requireCheckpoint(typeof row?.body === "string");
-        return row.body;
+        const body = row?.body;
+        requireCheckpoint(typeof body === "string");
+        return body;
       };
       const byId = new Map(root.pages.map((entry) => [entry.id, entry]));
       const directories = root.pages.filter(({ kind }) => kind === "directory");
@@ -729,11 +750,7 @@ export function archivedCheck(
           (ordinal, json) => {
             const entry = byId.get(`directory:${ordinal}`);
             requireCheckpoint(entry !== undefined);
-            const alreadyVerified =
-              verifiedPages instanceof Set
-                ? verifiedPages.has(entry.id)
-                : verifiedPages instanceof Map &&
-                  verifiedPages.get(entry.id) !== undefined;
+            const alreadyVerified = hasVerifiedPage(verifiedPages, entry.id);
             if (alreadyVerified && options.pages?.get(entry.id) === undefined) {
               requireCheckpoint(
                 Buffer.byteLength(json) === entry.bytes &&
