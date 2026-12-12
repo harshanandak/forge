@@ -57,7 +57,6 @@ export async function deliverFrozenReport(
   } catch {
     return stale();
   }
-  let started: Promise<ReportPostOutcome> | undefined;
   try {
     owner.withoutBusyWait(() =>
       owner.putMany(NS, [], REPORT_ACTOR, {
@@ -73,20 +72,16 @@ export async function deliverFrozenReport(
             current.senderRevision !== expected.senderRevision
           )
             throw new Error("stale report delivery");
-          started = post.post({
-            body: session.frozen.body,
-            day: sharingTimestamp(session.frozen.day).slice(0, 10),
-            digest: session.frozen.digest,
-            ...(options?.signal === undefined
-              ? {}
-              : { signal: options.signal }),
-          });
         },
       }),
     );
   } catch {
-    if (started !== undefined) return started;
     return stale();
   }
-  return started ?? stale();
+  return post.post({
+    body: session.frozen.body,
+    day: sharingTimestamp(session.frozen.day).slice(0, 10),
+    digest: session.frozen.digest,
+    ...(options?.signal === undefined ? {} : { signal: options.signal }),
+  });
 }

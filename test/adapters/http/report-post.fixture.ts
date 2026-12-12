@@ -55,14 +55,12 @@ export function chunkStream(
     },
   });
 }
-
 export const neverResponse = (call: RecordedReportRequest) =>
   new Promise<Response>((_resolve, reject) => {
     call.init.signal.addEventListener("abort", () =>
       reject(new Error("aborted")),
     );
   });
-
 export function stalledBody(onCancel: () => void, onStart?: () => void) {
   return new ReadableStream<Uint8Array>({
     start(controller) {

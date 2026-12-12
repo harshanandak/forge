@@ -15,6 +15,7 @@ export interface ReportPostRequestInit {
   readonly method: "POST";
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
+  readonly redirect: "manual";
   readonly signal: AbortSignal;
 }
 
@@ -121,6 +122,7 @@ export function createReportPost(options: ReportPostOptions): HttpPost {
           accept: "application/json",
         },
         body: input.body,
+        redirect: "manual",
         signal,
       });
       const status = response.status;

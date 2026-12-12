@@ -244,7 +244,6 @@ test("disconnect_on_both_sides_of_commit", async () => {
     failDb.sqlite.close();
   }
 });
-
 test("admission_and_rank_boundaries", async () => {
   const db = fresh();
   try {
@@ -298,6 +297,7 @@ test("receipt_and_conflict_matrix", async () => {
     ["duplicate", rr(dup), "protocol"],
     ["extra", rr(extra), "protocol"],
     ["wrong digest", rr(receiptBody(DAY, "b".repeat(64))), "protocol"],
+    ["wrong day", rr(receiptBody("2026-11-29", dig)), "protocol"],
     ["conflict", raw('{"error":"batch_conflict"}', 409), "batch_conflict"],
   ];
   for (const [name, response, expected] of cases) {
@@ -310,10 +310,8 @@ test("receipt_and_conflict_matrix", async () => {
   const body = chunkStream(chunks, () => void (cancelled = true));
   const net = scriptedRequest(() => new Response(body));
   expect((await postFor(net.request).post(call)).kind).toBe("protocol");
-  expect(cancelled).toBe(true);
-  expect(net.calls).toHaveLength(1);
+  expect([cancelled, net.calls.length]).toEqual([true, 1]);
 });
-
 test("sender_revalidates_epoch_and_policy_before_transmit", async () => {
   const dayMs = 86_400_000;
   const start = Date.UTC(2026, 11, 1) + 12 * 3_600_000;

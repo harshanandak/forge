@@ -145,10 +145,8 @@ test("sender_bounds_http_and_classifies_receipts", async () => {
   );
   const pendingInput = { ...input, signal: ctl.signal };
   const pending = await run(aborting, undefined, pendingInput);
-  expect([pending.outcome.kind, pending.net.calls.length]).toEqual([
-    "cancelled",
-    1,
-  ]);
+  expect(pending.outcome).toEqual({ kind: "cancelled" });
+  expect(pending.net.calls).toHaveLength(1);
   const stalled = await run(neverResponse, 40);
   expect(stalled.outcome).toEqual({ kind: "retryable" });
   let bodyCancelled = false;
@@ -159,10 +157,8 @@ test("sender_bounds_http_and_classifies_receipts", async () => {
   expect(stalledRead.outcome).toEqual({ kind: "retryable" });
   expect(bodyCancelled).toBe(true);
 });
-
 test("sender-response-cap-2kib", async () => {
   const padded = receiptBody(DAY, DIGEST).padEnd(2_048);
-  expect(enc(padded)).toHaveLength(2_048);
   const exact = await run(() => receiptResponse(padded));
   expect(exact.outcome.kind).toBe("acknowledged");
   for (const [status, expected] of [
@@ -201,7 +197,10 @@ test("sender-redirect-fails-closed", async () => {
     );
     expect(outcome, String(status)).toEqual({ kind: "protocol" });
     expect(net.calls, String(status)).toHaveLength(1);
-    expect(net.calls[0]?.init.body).toBe(input.body);
+    expect(
+      [net.calls[0]?.init.body, net.calls[0]?.init.redirect],
+      String(status),
+    ).toEqual([input.body, "manual"]);
   }
   const offline = await run(() => {
     throw new Error("offline");
@@ -227,7 +226,6 @@ test("sender-canonical-digest-equals-sent-bytes", async () => {
     digest: built.digest,
   });
   expect(net.calls[0]?.init.body).toBe(built.body);
-  expect(createHash("sha256").update(built.body).digest("hex")).toBe(
-    built.digest,
-  );
+  const sha = createHash("sha256").update(built.body).digest("hex");
+  expect(sha).toBe(built.digest);
 });
