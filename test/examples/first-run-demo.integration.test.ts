@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -23,6 +24,37 @@ test("the first-run demo runs the built CLI in an isolated checkout", () => {
   expect(result.stdout).toContain(
     "first-run demo complete: demo-1 closed after a PASS check",
   );
+}, 180_000);
+
+test("an unbuilt copy reports the relative build path without leaking checkout or temp paths", () => {
+  const node = Bun.which("node");
+  if (!node) throw new Error("Node runtime required");
+  const copyRoot = mkdtempSync(join(tmpdir(), "forge-first-run-unbuilt-"));
+  try {
+    const exampleDir = join(copyRoot, "examples", "first-run");
+    mkdirSync(exampleDir, { recursive: true });
+    cpSync(
+      join(root, "examples/first-run/run.mjs"),
+      join(exampleDir, "run.mjs"),
+    );
+    const result = spawnSync(node, [join(exampleDir, "run.mjs")], {
+      cwd: copyRoot,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 120_000,
+    });
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toContain("dist/bin/forge.js");
+    expect(`${result.stdout}\n${result.stderr}`).toContain("bun run build");
+    expect(result.stdout).not.toContain(root);
+    expect(result.stderr).not.toContain(root);
+    expect(result.stdout).not.toContain(copyRoot);
+    expect(result.stderr).not.toContain(copyRoot);
+    expect(result.stdout).not.toContain("    at ");
+    expect(result.stderr).not.toContain("    at ");
+  } finally {
+    rmSync(copyRoot, { recursive: true, force: true });
+  }
 }, 180_000);
 
 test("the README, package and product record carry the same onboarding facts", () => {

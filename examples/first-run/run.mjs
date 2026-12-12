@@ -1,16 +1,36 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
 const forgeBin = join(repoRoot, "dist", "bin", "forge.js");
-if (!existsSync(forgeBin))
-  throw new Error(
-    `built CLI not found at ${forgeBin}; run bun run build in the Forge checkout first`,
+if (!existsSync(forgeBin)) {
+  console.error(
+    "built CLI not found at dist/bin/forge.js; run `bun run build` in the Forge checkout first",
   );
+  process.exit(1);
+}
+
+const sensitiveRoots = [repoRoot, tmpdir()];
+function redact(text) {
+  let out = String(text);
+  const variants = sensitiveRoots
+    .flatMap((rootPath) => [
+      rootPath,
+      rootPath.split("\\").join("/"),
+      rootPath.split("/").join("\\"),
+    ])
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  for (const variant of variants) out = out.split(variant).join("<path>");
+  return out
+    .split("\n")
+    .filter((line) => !/^\s+at\s+\S/.test(line))
+    .join("\n");
+}
 
 const npmCli = join(
   dirname(process.execPath),
@@ -21,29 +41,12 @@ const npmCli = join(
 );
 const npmCommand = existsSync(npmCli) ? [process.execPath, npmCli] : ["npm"];
 
-const work = mkdtempSync(join(tmpdir(), "forge-first-run-demo-"));
-const home = join(work, "home");
-mkdirSync(home, { recursive: true, mode: 0o700 });
-if (process.platform !== "win32") chmodSync(home, 0o700);
-const deviceRoot = join(home, ".forge");
-const demo = join(work, "demo");
-mkdirSync(demo, { recursive: true });
-const env = {
-  ...process.env,
-  HOME: home,
-  USERPROFILE: home,
-  XDG_CONFIG_HOME: join(home, ".config"),
-  FORGE_HOME: deviceRoot,
-  FORGE_DEVICE_ROOT: deviceRoot,
-  FORGE_SESSION: "first-run-demo",
-  GIT_CONFIG_NOSYSTEM: "1",
-  npm_config_audit: "false",
-  npm_config_fund: "false",
-  npm_config_cache: join(home, ".npm"),
-};
+let work = "";
+let demo = "";
+let env = {};
 
 function run(label, command, args, cwd) {
-  console.log(`$ ${label}`);
+  console.log(`$ ${redact(label)}`);
   const result = spawnSync(command, args, {
     cwd,
     env,
@@ -51,11 +54,11 @@ function run(label, command, args, cwd) {
     windowsHide: true,
     timeout: 120_000,
   });
-  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+  const output = redact(`${result.stdout ?? ""}${result.stderr ?? ""}`).trim();
   if (output) console.log(output);
   if (result.error || result.status !== 0)
     throw new Error(
-      `${label} failed (${result.error?.message ?? `exit ${result.status}`})`,
+      `${label} failed (${redact(result.error?.message ?? `exit ${result.status}`)})`,
     );
   return output;
 }
@@ -70,7 +73,7 @@ function forge(args) {
   const envelope = JSON.parse(output);
   if (!envelope.ok)
     throw new Error(
-      `forge ${args.join(" ")} refused: ${envelope.error?.message ?? "FAIL"}`,
+      `forge ${args.join(" ")} refused: ${redact(envelope.error?.message ?? "FAIL")}`,
     );
   return envelope;
 }
@@ -85,7 +88,28 @@ function npm(args) {
 }
 
 try {
-  console.log(`forge first-run demo in ${work}`);
+  work = mkdtempSync(join(tmpdir(), "forge-first-run-demo-"));
+  sensitiveRoots.push(work);
+  const home = join(work, "home");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") chmodSync(home, 0o700);
+  const deviceRoot = join(home, ".forge");
+  demo = join(work, "demo");
+  mkdirSync(demo, { recursive: true });
+  env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    FORGE_HOME: deviceRoot,
+    FORGE_DEVICE_ROOT: deviceRoot,
+    FORGE_SESSION: "first-run-demo",
+    GIT_CONFIG_NOSYSTEM: "1",
+    npm_config_audit: "false",
+    npm_config_fund: "false",
+    npm_config_cache: join(home, ".npm"),
+  };
+  console.log(`forge first-run demo in ${redact(work)}`);
   run("git init", "git", ["init", "--quiet"], demo);
   npm(["init", "-y"]);
   npm(["pkg", "set", "scripts.test=node --version"]);
@@ -142,10 +166,16 @@ try {
   if (shown.result.status !== "closed")
     throw new Error(`expected closed issue, got ${shown.result.status}`);
   console.log(`first-run demo complete: ${issueId} closed after a PASS check`);
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`error: ${redact(message)}`);
+  process.exitCode = 1;
 } finally {
-  if (process.env.FORGE_FIRST_RUN_DEMO_KEEP === "1") {
-    console.log(`kept demo work directory: ${work}`);
-  } else {
-    rmSync(work, { recursive: true, force: true });
+  if (work) {
+    if (process.env.FORGE_FIRST_RUN_DEMO_KEEP === "1") {
+      console.log(`kept demo work directory: ${basename(work)}`);
+    } else {
+      rmSync(work, { recursive: true, force: true });
+    }
   }
 }
