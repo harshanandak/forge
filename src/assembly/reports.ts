@@ -84,7 +84,7 @@ export function exposesReport(
     return true;
   const effectsAllowed =
     entry.declaration.effects.length === 0 || exposure?.readOnly !== true;
-  if (filing && exposure?.expose === undefined) return effectsAllowed;
+  if (filing) return effectsAllowed;
   return effectsAllowed && explicitlySelected(entry.op, exposure?.expose ?? []);
 }
 

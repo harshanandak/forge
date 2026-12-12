@@ -296,7 +296,8 @@ export async function runCli(
     ) {
       const create = commands.find(
         (command) =>
-          command.op === `${first}.create` &&
+          first === "report" &&
+          command.op === "report.create" &&
           command.declaration.args?.length === 1 &&
           command.declaration.args[0] === "message",
       );

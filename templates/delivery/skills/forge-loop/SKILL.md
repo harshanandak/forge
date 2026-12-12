@@ -25,7 +25,7 @@ Every wake: read, route, stop. Read the chosen skill before acting.
 - On LIMIT_REACHED stop and report. Workers stop and report the checkpoint when timeboxMinutes expire, never later than stopBy. Never start a second worker on the same slice.
 - Act only on what changed since your last push, then stop. Forge never watches: the harness wakes you.
 - If Forge fails, is wrong or confusing, or lacks a capability, file `report.create` once per distinct problem, then continue.
-- If Forge cannot run, append one v1 JSONL line to `<deviceRoot>/report-fallback.jsonl`.
+- If Forge cannot run, append one v1 JSONL line to `<deviceRoot>/report-fallback.jsonl`. Leave out credentials, project names, paths, and file contents.
 
 ## Read on demand
 
