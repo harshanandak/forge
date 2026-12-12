@@ -43,8 +43,7 @@ export async function deliverFrozenReport(
       parsed.body !== session.frozen.body ||
       parsed.digest !== session.frozen.digest ||
       !sharingSendable(owner) ||
-      lease?.generation !== session.lease.generation ||
-      JSON.stringify(lease?.holder) !== JSON.stringify(session.lease.holder)
+      lease?.generation !== session.lease.generation
     )
       throw new Error("stale report delivery");
     return {

@@ -259,7 +259,7 @@ test("admission_and_rank_boundaries", async () => {
       p(1, [1], "2026-11-23"),
     ];
     for (const body of bodies) {
-      const day = JSON.parse(body).day as string;
+      const day = (JSON.parse(body) as { day: string }).day;
       expect((await post.post({ body, day, digest: dig })).kind).toBe(
         "invalid_batch",
       );

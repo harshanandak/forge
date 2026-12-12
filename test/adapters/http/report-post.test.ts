@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { payload } from "../../../field-reports/test/fixtures.ts";
-import { buildFieldReportBatch } from "../../../src/blocks/report/export.ts";
+import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
 import { createReportPost } from "../../../src/adapters/http/report-post.ts";
 import type { ReportPostRequest } from "../../../src/adapters/http/report-post.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
@@ -173,14 +173,14 @@ test("sender-response-cap-2kib", async () => {
   });
   let pulled = 0;
   let cancelled = false;
-  const chunks = Array.from({ length: 64 }, () => enc("x".repeat(1_024)));
+  const chunks = Array.from({ length: 128 }, () => enc("x".repeat(512)));
   const streamed = await run(
     () =>
       new Response(
         chunkStream(
           chunks,
           () => void (cancelled = true),
-          () => void (pulled += 1_024),
+          () => void (pulled += 512),
         ),
         { headers: { "content-length": "10" } },
       ),
@@ -214,7 +214,10 @@ test("sender-redirect-fails-closed", async () => {
 });
 
 test("sender-canonical-digest-equals-sent-bytes", async () => {
-  const built = await buildFieldReportBatch(payload(), NOW);
+  const built = await decodeFieldReportBatch(
+    enc(JSON.stringify(payload())),
+    NOW,
+  );
   const { net, outcome } = await run(
     () => receiptResponse(receiptBody(DAY, built.digest)),
     undefined,
