@@ -27,6 +27,7 @@ export interface CallOptions {
   readonly foreground?: boolean;
   readonly signal?: AbortSignal;
   readonly onReportFailure?: (failure: ReportFailure) => void;
+  readonly captureSilentNouns?: readonly string[];
   /** Host-owned interactive fallback when an operation requires conversation approval. */
   readonly confirmHuman?: (op: string, input: unknown) => Promise<boolean>;
   readonly readOnly?: boolean;
@@ -52,6 +53,7 @@ export function notifyReportFailure(
   failure: ReportFailure,
 ): void {
   if (options.dryRun === true) return;
+  if (options.captureSilentNouns?.includes(failure.op.split(".")[0]!)) return;
   try {
     options.onReportFailure?.(failure);
   } catch {
@@ -200,6 +202,9 @@ async function dispatchRaw(
       ...(options.onReportFailure === undefined
         ? {}
         : { onReportFailure: options.onReportFailure }),
+      ...(options.captureSilentNouns === undefined
+        ? {}
+        : { captureSilentNouns: options.captureSilentNouns }),
       ...(options.confirmHuman === undefined
         ? {}
         : { confirmHuman: options.confirmHuman }),
@@ -246,7 +251,11 @@ async function dispatchRaw(
       message,
       suggestions(op, catalog, options.caller),
     );
-    if (entry === undefined && options.readOnly !== true) {
+    if (
+      entry === undefined &&
+      options.readOnly !== true &&
+      !options.captureSilentNouns?.includes(op.split(".")[0]!)
+    ) {
       const knownNoun = [...discoveryOperations, ...catalog.list()].some((c) =>
         c.op.startsWith(`${op.split(".")[0]}.`),
       );
