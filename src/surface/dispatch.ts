@@ -51,7 +51,7 @@ export function notifyReportFailure(
   options: CallOptions,
   failure: ReportFailure,
 ): void {
-  if (options.dryRun === true || failure.op.startsWith("report.")) return;
+  if (options.dryRun === true) return;
   try {
     options.onReportFailure?.(failure);
   } catch {
@@ -246,11 +246,7 @@ async function dispatchRaw(
       message,
       suggestions(op, catalog, options.caller),
     );
-    if (
-      entry === undefined &&
-      !op.startsWith("report.") &&
-      options.readOnly !== true
-    ) {
+    if (entry === undefined && options.readOnly !== true) {
       const knownNoun = [...discoveryOperations, ...catalog.list()].some((c) =>
         c.op.startsWith(`${op.split(".")[0]}.`),
       );

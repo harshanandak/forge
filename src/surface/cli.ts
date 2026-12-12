@@ -296,8 +296,8 @@ export async function runCli(
     ) {
       const create = commands.find(
         (command) =>
-          first === "report" &&
-          command.op === "report.create" &&
+          command.declaration.shorthand === true &&
+          command.op.split(".")[0] === first &&
           command.declaration.args?.length === 1 &&
           command.declaration.args[0] === "message",
       );
