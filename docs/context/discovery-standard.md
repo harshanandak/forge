@@ -4,7 +4,7 @@ kind: runbook
 title: Discovery standard
 status: active
 classification: public
-links: [start-here, knowledge-workflow, idea-backlog]
+links: [start-here, knowledge-workflow, idea-backlog, roadmap]
 updated: 2026-12-13
 ---
 
@@ -64,7 +64,8 @@ Must-haves: <3 to 5 checks the tool has to pass for that scenario>
 GitHub-native search: <query on GitHub code, topics or Marketplace, date, top finds>
 Closest substitute tested: <name, version, what you ran, date>
 What failed: <each must-have it missed, with the output or doc line>
-Verdict: buy | adapt | build | undecided, and why
+Fit, maintenance burden, license: <for each option tested>
+Verdict: use as-is | configure | integrate | adopt library | adapt code | build the missing part | undecided, and why (see the reuse order in the roadmap)
 ```
 
 Testing the closest substitute means running it against the scenario, not

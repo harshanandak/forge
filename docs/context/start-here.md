@@ -4,7 +4,7 @@ kind: doc
 title: Start here
 status: active
 classification: public
-links: [doc-manifest, knowledge-workflow, discovery-standard]
+links: [doc-manifest, knowledge-workflow, discovery-standard, roadmap]
 updated: 2026-12-13
 ---
 
@@ -18,6 +18,8 @@ Every tracked doc is classified in the [doc manifest](doc-manifest.md).
 
 1. [README](../../README.md): install, quickstart, what ships.
 2. [AGENTS.md](../../AGENTS.md): repository rules and gotchas for agents.
+3. [Roadmap](roadmap.md): what Forge continues, stops starting, does next
+   and later, and the reuse order for new capabilities.
 
 ## Pick your task
 

@@ -34,12 +34,13 @@ links or need redirect stubs. This page is the archive index instead.
 
 ## Required
 
-| Path                           | Note                                                     |
-| ------------------------------ | -------------------------------------------------------- |
-| `README.md`                    | Install, quickstart, feature summary                     |
-| `AGENTS.md`                    | Agent rules; byte budget in `test/structure/budget.json` |
-| `docs/context/start-here.md`   | Task routing (this change)                               |
-| `docs/context/doc-manifest.md` | This page                                                |
+| Path                           | Note                                                      |
+| ------------------------------ | --------------------------------------------------------- |
+| `README.md`                    | Install, quickstart, feature summary                      |
+| `AGENTS.md`                    | Agent rules; byte budget in `test/structure/budget.json`  |
+| `docs/context/start-here.md`   | Task routing (this change)                                |
+| `docs/context/doc-manifest.md` | This page                                                 |
+| `docs/context/roadmap.md`      | Continue, stop starting, next, later, and the reuse order |
 
 ## Reference
 
