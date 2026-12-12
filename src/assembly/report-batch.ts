@@ -1,9 +1,9 @@
 import {
-  decodeFieldReportBatch,
+  decodeFieldReportBatch as decodeBatch,
   MAX_BATCH_BYTES,
   type FieldReportRow,
 } from "../../field-reports/src/contract.ts";
-import { buildFieldReportBatch } from "../blocks/report/export.ts";
+import { buildFieldReportBatch as buildBatch } from "../blocks/report/export.ts";
 import { record } from "../surface/dispatch.ts";
 import {
   sharingTimestamp,
@@ -42,10 +42,7 @@ export async function validateFrozenBatch(
   const frozen = parseFrozenBatch(value);
   if (!frozen) return undefined;
   try {
-    const decoded = await decodeFieldReportBatch(
-      encoder.encode(frozen.body),
-      now,
-    );
+    const decoded = await decodeBatch(encoder.encode(frozen.body), now);
     const exact =
       decoded.body === frozen.body &&
       decoded.digest === frozen.digest &&
@@ -62,15 +59,13 @@ export async function buildFrozenCandidate(
 ): Promise<FrozenBatch | undefined> {
   try {
     const fingerprintFor = wireFingerprinter(install, entry.day);
-    const built = await buildFieldReportBatch(
-      {
-        installId: wireInstallId(install, entry.day),
-        day: sharingTimestamp(entry.day).slice(0, 10),
-        reports: entry.rows.map((row) => ({
-          ...row,
-          fingerprint: fingerprintFor(row.fingerprint),
-        })),
-      },
+    const day = sharingTimestamp(entry.day).slice(0, 10);
+    const reports = entry.rows.map((row) => ({
+      ...row,
+      fingerprint: fingerprintFor(row.fingerprint),
+    }));
+    const built = await buildBatch(
+      { installId: wireInstallId(install, entry.day), day, reports },
       now,
     );
     if (built.rejectedRows.length) return undefined;

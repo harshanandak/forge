@@ -6,8 +6,7 @@ import { buildFieldReportBatch } from "../blocks/report/export.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import { record } from "../surface/dispatch.ts";
-import { validateFrozenBatch } from "./report-batch.ts";
-import { parseSenderRecord } from "./report-delivery-state.ts";
+import { currentSender, reusableFrozen } from "./report-delivery-state.ts";
 import {
   LEGACY_SHARING_NAMESPACE,
   MIGRATION_STATUS_KEY,
@@ -124,21 +123,24 @@ export async function readSharing(
   const oldest = days.find((entry) => eligibleClosedDay(entry.day, day));
   if (!oldest) return EMPTY_PREVIEW;
   const senderRecord = owner?.get(SHARING_NAMESPACE, "sender");
-  const sender = parseSenderRecord(senderRecord?.value, revision);
-  if (senderRecord && !sender) return EMPTY_PREVIEW;
-  const frozenSlot = owner?.getPrivate(SHARING_NAMESPACE, "frozen");
-  if (frozenSlot) {
-    try {
-      if (frozenSlot.epoch !== revision) return EMPTY_PREVIEW;
-      const frozen = await validateFrozenBatch(frozenSlot.value, now);
-      return frozen && sender?.day === frozen.day && frozen.day === oldest.day
-        ? { body: frozen.body, byteCount: Buffer.byteLength(frozen.body) }
-        : EMPTY_PREVIEW;
-    } catch {
-      return EMPTY_PREVIEW;
+  const prior = currentSender(senderRecord?.value, revision, oldest.day);
+  if (prior === null) return EMPTY_PREVIEW;
+  const slot = owner?.getPrivate(SHARING_NAMESPACE, "frozen");
+  if (slot) {
+    const frozen = await reusableFrozen(slot, revision, oldest.day, prior, now);
+    if (frozen !== undefined) {
+      const revisionOf = (key: string) =>
+        owner?.get(SHARING_NAMESPACE, key)?.revision;
+      if (
+        !frozen ||
+        revisionOf("policy") !== revision ||
+        revisionOf("sender") !== senderRecord?.revision
+      )
+        return EMPTY_PREVIEW;
+      return { body: frozen.body, byteCount: Buffer.byteLength(frozen.body) };
     }
   }
-  if (sender?.day === oldest.day && sender.attempts > 0) return EMPTY_PREVIEW;
+  if (prior?.day === oldest.day && prior.attempts > 0) return EMPTY_PREVIEW;
   try {
     const fingerprintFor = wireFingerprinter(install, oldest.day);
     const { body, rejectedRows } = await buildFieldReportBatch(

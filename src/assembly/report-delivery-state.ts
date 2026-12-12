@@ -1,16 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { eligibleClosedDay } from "../../field-reports/src/contract.ts";
 import type { StateOwner } from "../core/state/index.ts";
+import type { BatchEntry } from "../ports/state.ts";
 import { record } from "../surface/dispatch.ts";
-import { buildFrozenCandidate, validateFrozenBatch } from "./report-batch.ts";
 import {
-  SHARING_CLOCK_KEY,
+  buildFrozenCandidate,
+  parseFrozenBatch,
+  validateFrozenBatch,
+  type FrozenBatch,
+} from "./report-batch.ts";
+import {
+  SHARING_CLOCK_KEY as CLOCK_KEY,
   sharingClockValue,
 } from "./report-sharing-clock.ts";
 import { sharingSendable } from "./report-sharing-migration.ts";
 import { sharingSnapshot } from "./report-sharing-observations.ts";
 import type { SharingSuppression } from "./report-sharing-observations.ts";
-import { SHARING_NAMESPACE, validSharingDay } from "./report-sharing.ts";
+import { SHARING_NAMESPACE as NS, validSharingDay } from "./report-sharing.ts";
 import { REPORT_ACTOR } from "./reports.ts";
 export const SEND_SUBJECT = "send";
 export interface SenderRecord {
@@ -29,60 +35,78 @@ export interface PrepareSendOptions {
   readonly build?: typeof buildFrozenCandidate;
 }
 export interface SendSession {
-  readonly frozen: NonNullable<Awaited<ReturnType<typeof validateFrozenBatch>>>;
+  readonly frozen: FrozenBatch;
   readonly lease: ReturnType<StateOwner["acquire"]>;
   release(): void;
 }
 export function parseSenderRecord(
   value: unknown,
-  epoch: number,
+  epoch?: number,
 ): SenderRecord | undefined {
   const fields = record(value);
   const { version, day, attempts, nextAttemptAt, code } = fields ?? {};
+  const senderEpoch = typeof fields?.epoch === "number" ? fields.epoch : NaN;
   if (
     !fields ||
     Object.keys(fields).length !== 6 ||
     version !== 1 ||
-    fields.epoch !== epoch ||
+    !Number.isSafeInteger(senderEpoch) ||
+    (epoch !== undefined && senderEpoch !== epoch) ||
     !validSharingDay(day) ||
     typeof attempts !== "number" ||
     !Number.isSafeInteger(attempts) ||
     attempts < 0 ||
-    (nextAttemptAt !== null && typeof nextAttemptAt !== "string") ||
+    (nextAttemptAt !== null &&
+      (typeof nextAttemptAt !== "string" ||
+        !Number.isFinite(Date.parse(nextAttemptAt)))) ||
     (code !== null && typeof code !== "string")
   )
     return undefined;
-  return { version: 1, epoch, day, attempts, nextAttemptAt, code };
+  return { version: 1, epoch: senderEpoch, day, attempts, nextAttemptAt, code };
 }
-const retryDue = (sender: SenderRecord | undefined, day: number, now: number) =>
-  !sender ||
-  sender.day !== day ||
-  sender.nextAttemptAt === null ||
-  Date.parse(sender.nextAttemptAt) <= now;
+export function currentSender(
+  value: unknown,
+  revision: number,
+  day: number,
+): SenderRecord | null | undefined {
+  if (value === undefined) return;
+  const fields = record(value);
+  const sender = parseSenderRecord(value);
+  const superseded =
+    (Number.isSafeInteger(fields?.epoch) && fields?.epoch !== revision) ||
+    (validSharingDay(fields?.day) && fields?.day !== day);
+  if (sender?.epoch === revision && sender.day === day) return sender;
+  return superseded ? undefined : null;
+}
+const retryDue = (sender: SenderRecord | undefined, now: number) =>
+  !sender?.nextAttemptAt || Date.parse(sender.nextAttemptAt) <= now;
 function candidate(owner: StateOwner, dnt: SharingSuppression, now: number) {
   if (!sharingSendable(owner)) return undefined;
   const snapshot = sharingSnapshot(owner, dnt, now);
-  const found = snapshot.days.find((day) =>
-    eligibleClosedDay(day.day, snapshot.day),
-  );
+  const days = snapshot.days;
+  const found = days.find((day) => eligibleClosedDay(day.day, snapshot.day));
   if (snapshot.reason !== "ready" || !snapshot.install || !found) return;
-  const row = owner.get(SHARING_NAMESPACE, "sender");
-  const sender = parseSenderRecord(row?.value, snapshot.revision);
-  if ((row && !sender) || !retryDue(sender, found.day, now)) return;
+  const row = owner.get(NS, "sender");
+  const sender = currentSender(row?.value, snapshot.revision, found.day);
+  if (sender === null || !retryDue(sender, now)) return;
   const entry = { day: found.day, rows: found.rows };
-  const slot = owner.getPrivate(SHARING_NAMESPACE, "frozen");
+  const slot = owner.getPrivate(NS, "frozen");
   return { snapshot, entry, row, sender, slot };
 }
 type Gate = NonNullable<ReturnType<typeof candidate>>;
-const dispatched = ({ sender, entry }: Gate) =>
-  sender?.day === entry.day && sender.attempts > 0;
-async function validFrozen(gate: Gate, now: number) {
-  if (!gate.slot) return;
-  if (gate.slot.epoch !== gate.snapshot.revision) return null;
-  const frozen = await validateFrozenBatch(gate.slot.value, now);
-  const match =
-    frozen?.day === gate.entry.day && gate.sender?.day === frozen.day;
-  return match ? frozen : null;
+const dispatched = ({ sender }: Gate) => (sender?.attempts ?? 0) > 0;
+export async function reusableFrozen(
+  slot: { epoch: number; value: unknown } | undefined,
+  revision: number,
+  day: number,
+  sender: SenderRecord | undefined,
+  now: number,
+): Promise<FrozenBatch | null | undefined> {
+  if (!slot || slot.epoch !== revision) return;
+  const parsed = parseFrozenBatch(slot.value);
+  if (parsed && parsed.day !== day) return;
+  const frozen = parsed ? await validateFrozenBatch(parsed, now) : undefined;
+  return frozen && sender?.day === day ? frozen : null;
 }
 export async function prepareSendSession(
   owner: StateOwner,
@@ -92,89 +116,68 @@ export async function prepareSendSession(
   const sessionId = options.sessionId ?? randomUUID();
   const requestId = options.requestId ?? `send-${sessionId}`;
   const holder = { actor: REPORT_ACTOR, session: { id: sessionId } };
+  const noWait = <T>(run: () => T) => owner.withoutBusyWait(run);
+  const frozenFor = ({ slot, snapshot, entry, sender }: Gate) =>
+    reusableFrozen(slot, snapshot.revision, entry.day, sender, now);
   try {
-    const first = owner.withoutBusyWait(() => candidate(owner, dnt, now));
+    const first = noWait(() => candidate(owner, dnt, now));
     if (!first) return undefined;
-    const existing = await owner.withoutBusyWait(() => validFrozen(first, now));
+    const existing = await noWait(() => frozenFor(first));
     if (existing === null || (!existing && dispatched(first))) return;
-    const firstRevision = first.snapshot.revision;
-    const lease = owner.withoutBusyWait(() =>
-      owner.acquire(
-        SHARING_NAMESPACE,
-        SEND_SUBJECT,
-        holder,
-        30_000,
-        requestId,
-        { readSet: [{ key: "policy", expectRevision: firstRevision }] },
-      ),
+    const revision = first.snapshot.revision;
+    const readSet = [{ key: "policy", expectRevision: revision }];
+    const lease = noWait(() =>
+      owner.acquire(NS, SEND_SUBJECT, holder, 30_000, requestId, { readSet }),
     );
-    const generation = lease.generation;
-    const fence = { subject: SEND_SUBJECT, holder, generation };
     const release = () => {
       try {
-        owner.withoutBusyWait(() => owner.release(SHARING_NAMESPACE, fence));
+        noWait(() => owner.release(NS, lease));
       } catch {
         return;
       }
     };
     let done = false;
     try {
-      const gate = owner.withoutBusyWait(() => candidate(owner, dnt, now));
+      const gate = noWait(() => candidate(owner, dnt, now));
       if (!gate) return undefined;
-      const reuse = await owner.withoutBusyWait(() => validFrozen(gate, now));
+      const reuse = await noWait(() => frozenFor(gate));
       if (reuse === null || (!reuse && dispatched(gate))) return;
-      const revision = gate.snapshot.revision;
-      const readSet = [{ key: "policy", expectRevision: revision }];
       let frozen = reuse;
+      const inputOf = (current: typeof gate.snapshot) =>
+        JSON.stringify([current.revision, current.pending, current.install]);
+      const input = inputOf(gate.snapshot);
+      const admit = () => {
+        const current = candidate(owner, dnt, now);
+        if (!current || inputOf(current.snapshot) !== input)
+          throw new Error("report sender input changed");
+      };
+      const checked = { fence: lease, readSet, admit };
+      const entries: BatchEntry[] = [];
       if (!frozen) {
-        frozen = await (options.build ?? buildFrozenCandidate)(
-          gate.snapshot.install!,
-          gate.entry,
-          now,
-        );
+        const build = options.build ?? buildFrozenCandidate;
+        frozen = await build(gate.snapshot.install!, gate.entry, now);
         if (!frozen) return undefined;
-        const { snapshot, sender, row } = gate;
-        const prior = sender?.day === frozen.day ? sender : undefined;
-        const value: SenderRecord = {
-          version: 1,
-          epoch: revision,
-          day: frozen.day,
-          attempts: prior?.attempts ?? 0,
-          nextAttemptAt: prior?.nextAttemptAt ?? null,
-          code: prior?.code ?? null,
-        };
-        const inputOf = (current: typeof snapshot) =>
-          JSON.stringify([current.revision, current.pending, current.install]);
-        const input = inputOf(snapshot);
-        owner.withoutBusyWait(() =>
-          owner.putMany(
-            SHARING_NAMESPACE,
-            [{ key: "sender", expectRevision: row?.revision ?? 0, value }],
-            REPORT_ACTOR,
-            {
-              fence,
-              readSet,
-              private: [{ key: "frozen", epoch: revision, value: frozen }],
-              admit: () => {
-                const current = candidate(owner, dnt, now);
-                if (!current || inputOf(current.snapshot) !== input)
-                  throw new Error("report sender input changed");
-              },
-            },
-          ),
+        const prior = gate.sender?.day === frozen.day ? gate.sender : undefined;
+        const value: SenderRecord = Object.assign(
+          { attempts: 0, nextAttemptAt: null, code: null },
+          prior,
+          { version: 1, epoch: revision, day: frozen.day },
         );
+        const senderRevision = gate.row?.revision ?? 0;
+        entries.push({ key: "sender", expectRevision: senderRevision, value });
       }
       const clock = gate.snapshot.clock;
-      if (clock && gate.snapshot.day > clock.value.day)
-        owner.withoutBusyWait(() =>
-          owner.put(
-            SHARING_NAMESPACE,
-            SHARING_CLOCK_KEY,
-            sharingClockValue(revision, gate.snapshot.day),
-            REPORT_ACTOR,
-            { expectRevision: clock.revision, fence, readSet },
-          ),
-        );
+      if (clock && gate.snapshot.day > clock.value.day) {
+        const value = sharingClockValue(revision, gate.snapshot.day);
+        entries.push({ key: CLOCK_KEY, expectRevision: clock.revision, value });
+      }
+      const privateWrite = { key: "frozen", epoch: revision, value: frozen };
+      noWait(() =>
+        owner.putMany(NS, entries, REPORT_ACTOR, {
+          ...checked,
+          ...(reuse ? {} : { private: [privateWrite] }),
+        }),
+      );
       done = true;
       return { frozen, lease, release };
     } finally {
