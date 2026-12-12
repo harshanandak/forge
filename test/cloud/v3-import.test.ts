@@ -10,16 +10,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import { isObject } from "../../src/core/config/pointer.ts";
+import {
+  canonicalJson,
+  digestBytes,
+  isObject,
+} from "../../src/core/config/pointer.ts";
 import type { AdmitLeaseRequest } from "../../cloud/src/lease-command.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { archivedCheck } from "../../cloud/src/v3-checkpoint.ts";
 import {
   readPortableObject,
   restoreV3Object,
+  restoreV3Page,
 } from "../../cloud/src/v3-restore.ts";
-import { importV3, type V3ImportBundle } from "../../cloud/src/v3-import.ts";
 import {
+  importV3,
+  V3_IMPORT_FORMAT,
+  v3ImportBundleSha256,
+  type V3ImportBundle,
+} from "../../cloud/src/v3-import.ts";
+import { signManifest, type Seal } from "../../cloud/src/v3-seal.ts";
+import {
+  PAGE_BYTES,
   readV3Value,
   recoverV3,
   unavailable,
@@ -255,6 +267,254 @@ function restoredTarget(imported: ReturnType<typeof importV3>, key: string) {
   const targetDb = writableStore(target.storage);
   return { source, sourceDb, target, targetDb, portable };
 }
+
+function signedImportManifest(
+  seal: Seal,
+  portable: ReturnType<typeof readPortableObject>,
+  sourceSha256: string,
+) {
+  const unsigned = {
+    format: "forge-cloud-portable/5" as const,
+    head: portable.manifest.head,
+    eventWatermark: portable.manifest.eventWatermark,
+    recordFloor: portable.manifest.recordFloor,
+    publicDigest: portable.manifest.publicDigest,
+    pages: portable.manifest.members,
+    source: `local-import:${sourceSha256}`,
+  };
+  const manifest = signManifest(seal, unsigned);
+  expect(digestBytes(canonicalJson(manifest))).toBe(portable.pin);
+  return manifest;
+}
+
+function restoreImportByPage(
+  db: Parameters<typeof restoreV3Page>[0],
+  seal: Seal,
+  portable: ReturnType<typeof readPortableObject>,
+  manifest: ReturnType<typeof signManifest>,
+) {
+  let last: { page: number; verified: boolean } | undefined;
+  for (const [page, member] of portable.manifest.members.entries()) {
+    const body = portable.pages.get(member.id);
+    if (body === undefined) throw new Error(`missing page ${member.id}`);
+    last = restoreV3Page(
+      db,
+      seal,
+      JSON.stringify(
+        page === 0
+          ? { page, id: member.id, body, manifest }
+          : { page, id: member.id, body },
+      ),
+      page === 0 ? portable.pin : null,
+      false,
+      refuseAdmit,
+    );
+  }
+  return last;
+}
+
+function chunkImportFrames(frames: readonly Record<string, unknown>[]) {
+  const pages: string[] = [];
+  let current: Record<string, unknown>[] = [];
+  for (const frame of frames) {
+    const trial = [...current, frame];
+    if (Buffer.byteLength(canonicalJson(trial)) > PAGE_BYTES) {
+      if (current.length === 0) throw new Error("a frame exceeds the page cap");
+      pages.push(canonicalJson(current));
+      current = [frame];
+    } else {
+      current = trial;
+    }
+  }
+  if (current.length > 0) pages.push(canonicalJson(current));
+  return pages;
+}
+
+function bundleForFrames(
+  frames: readonly Record<string, unknown>[],
+  issues: number,
+): V3ImportBundle {
+  const source = {
+    sha256: "1".repeat(64),
+    eventHighWaterMark: frames.length,
+    records: issues,
+    at: "2026-01-01T00:00:00.000Z",
+  };
+  const report = {
+    format: "forge-current-left-behind/1",
+    source,
+    records: [],
+    liveLeases: 0,
+  };
+  const pages = chunkImportFrames(frames);
+  const unsigned: Omit<V3ImportBundle, "bundleSha256"> = {
+    format: V3_IMPORT_FORMAT,
+    source,
+    prefix: "forge",
+    pages,
+    pageSha256: pages.map((page) => digestBytes(page).slice("sha256:".length)),
+    counts: {
+      issues,
+      placeholders: 0,
+      comments: 0,
+      links: 0,
+      closes: 0,
+      frames: frames.length,
+    },
+    leftBehind: {
+      report,
+      sha256: createHash("sha256").update(canonicalJson(report)).digest("hex"),
+    },
+  };
+  return { ...unsigned, bundleSha256: v3ImportBundleSha256(unsigned) };
+}
+
+function admissionFrames(count: number, bodyBytes: number) {
+  const at = new Date(f.at).toISOString();
+  const source = {
+    sha256: "1".repeat(64),
+    eventHighWaterMark: 0,
+    records: count,
+    at,
+  };
+  const report = {
+    format: "forge-current-left-behind/1",
+    source,
+    records: [],
+    liveLeases: 0,
+  };
+  const projection: V3LocalProjection = {
+    manifest: source,
+    prefix: "forge",
+    issues: Array.from({ length: count }, (_value, index) => {
+      const number = index + 1;
+      return {
+        number,
+        value: {
+          id: `work-${number}`,
+          prefix: "forge",
+          title: `Admission ${number}`,
+          body: "x".repeat(bodyBytes),
+          kind: "task",
+          status: "open",
+          labels: [],
+          dependsOn: [],
+          createdAt: at,
+        },
+        updatedAt: at,
+        updatedBy: f.actor,
+      };
+    }),
+    comments: [],
+    links: [],
+    issueFloor: count,
+    commentFloors: new Map(),
+    linkFloors: new Map(),
+    leftBehind: {
+      report,
+      bytes: canonicalJson(report),
+      sha256: createHash("sha256").update(canonicalJson(report)).digest("hex"),
+    },
+  };
+  const { frames } = buildFrames(projection);
+  for (let start = 0; start < count; start += 1000) {
+    const events = Array.from(
+      { length: Math.min(1000, count - start) },
+      (_value, index) => ({ key: `r${start + index + 1}`, revision: 2 }),
+    );
+    frames.push({
+      format: "forge-cloud-commit/3",
+      operation: "fixture.delete",
+      sequence: frames.length + 1,
+      time: f.at + 1,
+      events,
+      changes: events.map(({ key, revision }) => ({
+        key,
+        value: { revision, deleted: true },
+      })),
+    });
+  }
+  return frames;
+}
+
+test("an import whose page-fit bucket count is refused at restore uses an admissible count and activates page by page", () => {
+  const bundle = bundleForFrames(admissionFrames(3000, 5300), 3000);
+  const key = newKey();
+  const fold = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key },
+  );
+  using _foldDb = fold.db;
+  const imported = importV3(
+    writableStore(fold.storage),
+    fold.seal(),
+    bundle,
+    bundle.leftBehind.sha256,
+  );
+  expect(imported.bucketCount).toBe(256);
+  const { target, targetDb, portable } = restoredTarget(imported, key);
+  using _targetDb = target.db;
+  const manifest = signedImportManifest(
+    target.seal(),
+    portable,
+    bundle.source.sha256,
+  );
+  expect(
+    restoreImportByPage(targetDb, target.seal(), portable, manifest),
+  ).toEqual({
+    page: portable.manifest.members.length - 1,
+    verified: true,
+  });
+});
+
+test("an import with more transcript pages than restore admits is refused by importV3", () => {
+  const source = {
+    sha256: "0".repeat(64),
+    eventHighWaterMark: 0,
+    records: 0,
+    at: "2026-01-01T00:00:00.000Z",
+  };
+  const report = {
+    format: "forge-current-left-behind/1",
+    source,
+    records: [],
+    liveLeases: 0,
+  };
+  const pages = Array.from({ length: 577 }, () => "[]");
+  const unsigned: Omit<V3ImportBundle, "bundleSha256"> = {
+    format: V3_IMPORT_FORMAT,
+    source,
+    prefix: "forge",
+    pages,
+    pageSha256: pages.map((page) => digestBytes(page).slice("sha256:".length)),
+    counts: {
+      issues: 0,
+      placeholders: 0,
+      comments: 0,
+      links: 0,
+      closes: 0,
+      frames: 0,
+    },
+    leftBehind: {
+      report,
+      sha256: createHash("sha256").update(canonicalJson(report)).digest("hex"),
+    },
+  };
+  const bundle: V3ImportBundle = {
+    ...unsigned,
+    bundleSha256: v3ImportBundleSha256(unsigned),
+  };
+  const fold = guardFixture({
+    FORGE_CLOUD_PROJECT: "a",
+    FORGE_CLOUD_ID_PREFIX: "forge",
+  });
+  using _foldDb = fold.db;
+  expect(
+    refusalCode(() =>
+      importV3(writableStore(fold.storage), fold.seal(), bundle),
+    ),
+  ).toBe("STORAGE_LIMIT_EXCEEDED");
+});
 
 test("a 300-issue local store round trips tool to library to stopped restore with zero parity diffs", async () => {
   const s = seed();
