@@ -54,6 +54,48 @@ Post it on the intent issue, or as a Research doc under `docs/work/`:
   market is fast-moving (agent tooling usually is), whichever comes first.
   Put the trigger in the [idea backlog](knowledge/ideas.md) entry.
 
+## Build-or-buy evidence template
+
+For a build-or-buy decision, add this to the write-up:
+
+```markdown
+Scenario: <one real use from an issue or a user, not a hypothetical>
+Must-haves: <3 to 5 checks the tool has to pass for that scenario>
+GitHub-native search: <query on GitHub code, topics or Marketplace, date, top finds>
+Closest substitute tested: <name, version, what you ran, date>
+What failed: <each must-have it missed, with the output or doc line>
+Verdict: buy | adapt | build | undecided, and why
+```
+
+Testing the closest substitute means running it against the scenario, not
+reading its README.
+
+## Escalation
+
+Start with the smallest durable step and escalate only when real misses
+keep happening. The steps:
+
+1. **This checklist and the template above** (current step). Trial it on
+   the next few real build-or-buy decisions.
+2. **Existing tools or an optional thin block**, only if agents keep
+   skipping mechanical steps even with this checklist (for example a
+   `forge check` that confirms the template fields are filled in).
+3. **One enforceable evidence check at the expensive commitment point**,
+   only if costly wrong build decisions still get through after step 2.
+   Put it where a build is approved, not on every issue.
+
+No integration, scheduler or new runtime belongs to any step. Existing
+hard checks stay as they are; escalation never removes or weakens them.
+
+Escalation log (one row per miss; escalate when the trigger fires):
+
+| Date | Decision | Miss and cost | Step in use | Escalation trigger met? |
+| ---- | -------- | ------------- | ----------- | ----------------------- |
+
+Default trigger: the same kind of miss on two decisions while a step is in
+use moves to the next step; one costly wrong build (a week or more of
+work thrown away) moves to step 3.
+
 ## Rules for conclusions
 
 - "No match found" means "none found within this boundary on this date".
