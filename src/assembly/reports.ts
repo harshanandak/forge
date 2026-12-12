@@ -72,19 +72,20 @@ export function exposesReport(
   const showing = isReportShow(entry);
   const topping = isReportTop(entry);
   const promoting = isReportPromote(entry);
+  const filing = isReportFiling(entry);
   if (
     !showing &&
     !topping &&
     !promoting &&
-    !isReportFiling(entry) &&
+    !filing &&
     !isReportConfigure(entry) &&
     !reportSharingOperation(entry)
   )
     return true;
-  return (
-    (entry.declaration.effects.length === 0 || exposure?.readOnly !== true) &&
-    explicitlySelected(entry.op, exposure?.expose ?? [])
-  );
+  const effectsAllowed =
+    entry.declaration.effects.length === 0 || exposure?.readOnly !== true;
+  if (filing) return effectsAllowed;
+  return effectsAllowed && explicitlySelected(entry.op, exposure?.expose ?? []);
 }
 
 export function reportHost(

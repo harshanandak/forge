@@ -127,7 +127,14 @@ test("ordinary token prose files distinct summaries and fingerprints", async () 
 
 test("MCP skill lint knows report CLI commands that MCP does not expose", async () => {
   using f = reportFixture();
-  f.configure({});
+  writeFileSync(
+    f.config,
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: {},
+      mcp: { readOnly: true },
+    }),
+  );
   const template = "tpl/forge.template.json";
   const skillDir = join(f.root, "tpl/skills/reporting");
   mkdirSync(skillDir, { recursive: true });
@@ -180,7 +187,7 @@ test("disk report skill retains CLI guidance and states the MCP prerequisite", a
 test("MCP report guidance follows exposure even when the operation overflows", async () => {
   using f = reportFixture();
   for (const [mcp, listed, reachable] of [
-    [{}, false, false],
+    [{}, true, true],
     [{ expose: ["report.create"], readOnly: true }, false, false],
     [{ expose: ["report.create"], budget: 0 }, false, true],
     [{ expose: ["report.create"] }, true, true],

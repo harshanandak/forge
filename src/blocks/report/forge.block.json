@@ -18,10 +18,11 @@
       "timeoutMs": 15000,
       "effects": ["report:write"],
       "args": ["message"],
+      "shorthand": true,
       "idempotent": false,
       "destructive": false,
       "callers": ["agent", "human"],
-      "stability": "experimental"
+      "stability": "stable"
     },
     "report.show": {
       "input": "schemas/show.input.json",

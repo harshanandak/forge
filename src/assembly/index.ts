@@ -1513,6 +1513,11 @@ async function assemble(
             return {
               ...described,
               builtin: block.shipped,
+              pinned: isReportFiling({
+                builtin: block.shipped,
+                blockId: described.blockId,
+                declaredOp: operation.declaredOp,
+              }),
               declaredOp: operation.declaredOp,
               admitted,
               docs: docs.operations[operation.declaredOp]!,
@@ -3977,6 +3982,7 @@ export function localCall(
     },
     onReportFailure: (failure) =>
       assembly.reportCapture.capture(failure, "cli"),
+    captureSilentNouns: [REPORT_OP.split(".")[0]!],
     context: localContext(
       assembly,
       { kind: "human", id: "local-cli" },

@@ -32,6 +32,10 @@
       "description": "Only a direct invocation in the foreground CLI can run this operation.",
       "type": "boolean"
     },
+    "shorthand": {
+      "description": "The CLI also accepts the bare noun form (forge <noun> <message>) for this operation, with its single message argument and no verb.",
+      "type": "boolean"
+    },
     "args": {
       "description": "Ordered required scalar input properties that the CLI also accepts positionally.",
       "type": "array",

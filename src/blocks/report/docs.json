@@ -21,7 +21,7 @@
     "report.create": {
       "title": "File a field report",
       "summary": "Record a Forge bug, wrong result, suggestion, or missing capability in one line. Leave out credentials, project names, paths, and file contents.",
-      "description": "Debug can post a sanitized bundle to an owner-approved local issue. Filing succeeds independently of delivery. Add report.create to mcp.expose to list this experimental MCP tool.",
+      "description": "Debug can post a sanitized bundle to an owner-approved local issue. Filing succeeds independently of delivery. MCP lists report.create by default when mcp.expose is omitted, except in read-only mode.",
       "examples": [
         {
           "command": "forge report create \"Show the next action\""

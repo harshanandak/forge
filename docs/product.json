@@ -879,7 +879,7 @@
           "blockId": "forge/report",
           "declaredOp": "report.create",
           "cli": "forge report create",
-          "mcp": { "exposure": "conditional", "name": "report_create" }
+          "mcp": { "exposure": "tool", "name": "report_create" }
         },
         {
           "blockId": "forge/report",
