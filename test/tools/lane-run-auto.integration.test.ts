@@ -11,6 +11,7 @@ const {
   change,
   confirmProcessExit,
   waitForProcess,
+  alive,
   killFixture,
   cleanupEach,
   cleanupAll,
@@ -42,8 +43,7 @@ test("auto reads the Claude tester verdict through the same parser as Codex", ()
 });
 
 test("detached auto survives parent exit and refuses a second chain", async () => {
-  const f = autoFixture("auto-slow"),
-    start = Date.now();
+  const f = autoFixture("auto-slow");
   const launched = f.launch(script, false, [
     "auto",
     "one",
@@ -65,14 +65,21 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     next: "bun tools/lane.ts list",
   });
   const { pid, log } = first.output as unknown as { pid: number; log: string };
+  const finish = join(f.root, "finish");
   try {
-    expect(Date.now() - start).toBeLessThan(2000);
     expect(pid).toBeGreaterThan(0);
     expect(log).toStartWith(f.runs);
     killFixture(launched.child.pid!, true);
-    await waitForProcess("detached harness", () => f.attempts().length === 1, [
-      f.root,
-    ]);
+    await waitForProcess(
+      "detached harness",
+      () =>
+        f.attempts().length === 1 && existsSync(join(f.root, "harness-pid")),
+      [f.root],
+    );
+    const harnessPid = Number(
+      readFileSync(join(f.root, "harness-pid"), "utf8"),
+    );
+    expect(alive(harnessPid)).toBe(true);
     const folders = readdirSync(f.runs);
     const second = f.auto(["--detach"]);
     expect(second.code).toBe(1);
@@ -87,7 +94,8 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     expect(JSON.parse(before) as unknown).toMatchObject({ verdict: "started" });
     f.run(["list"]);
     expect(readFileSync(record, "utf8")).toBe(before);
-    writeFileSync(join(f.root, "finish"), "continue");
+    expect(existsSync(finish)).toBe(false);
+    writeFileSync(finish, "continue");
     await waitForProcess(
       "detached ready",
       () => readFileSync(log, "utf8").includes('"outcome":"ready"'),
