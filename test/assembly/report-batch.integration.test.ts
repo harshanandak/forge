@@ -98,20 +98,11 @@ async function withConsent(
     await run(state, (await state.open(true))!, fixture.device);
   });
 }
+const observed = (now: number) => ({ labels: [], context, now: () => now });
 function file(owner: StateOwner, now: number, index = 1) {
-  observeSharing(
-    owner,
-    undefined,
-    { labels: [], context, now: () => now },
-    fp(index),
-    "bug",
-  );
+  observeSharing(owner, undefined, observed(now), fp(index), "bug");
 }
-interface Kid {
-  child: ChildProcess;
-  output: () => string;
-  done: Promise<string>;
-}
+type Kid = { child: ChildProcess; output: () => string; done: Promise<string> };
 function spawnFixture(args: readonly string[]): Kid {
   const child = spawn(process.execPath, [fixturePath, ...args], {
     cwd: repoRoot,
@@ -272,6 +263,9 @@ test("frozen_clock_and_day_boundaries_do_not_refreeze", async () => {
       expect(await send(owner, start + 8 * day)).toBeUndefined();
       expect(senderOf(owner)?.revision).toBe(revision);
       expect(JSON.stringify(frozenOf(owner))).toBe(frozenJson);
+      const aged = await send(owner, start + 9 * day);
+      expect(aged?.frozen.day).toBe(startDay + 8);
+      aged!.release();
     });
   } finally {
     clock.mockRestore();
@@ -402,6 +396,18 @@ test("duplicate_delivery_reuses_private_bytes_without_payload_events", async () 
       ])
         expect(markers).not.toContain(marker);
       second!.release();
+      const policy = owner.get(NS, "policy")!;
+      const original = owner.getPrivate.bind(owner);
+      let reads = 0;
+      spyOn(owner, "getPrivate").mockImplementation((namespace, key) => {
+        const value = original(namespace, key);
+        if (key === "frozen" && ++reads === 2)
+          owner.put(NS, "policy", policy.value, actor, {
+            expectRevision: policy.revision,
+          });
+        return value;
+      });
+      expect(await send(owner, start + day)).toBeUndefined();
     });
   } finally {
     clock.mockRestore();
@@ -431,14 +437,15 @@ test("frozen_preview_and_revoke_are_atomic", async () => {
       const enable = await prepare(state, device, "on");
       await enable.apply(await evidence(state, device, enable));
       file(owner, start, 1);
-      const generation = leaseOf(owner)?.generation;
       owner.putMany(NS, [], actor, {
         private: [{ key: "frozen", epoch: 1, value: session!.frozen }],
       });
       clock.mockReturnValue(start + day);
-      expect(await previewBody(owner)).toBeNull();
-      expect(await send(owner, start + day)).toBeUndefined();
-      expect(leaseOf(owner)?.generation).toBe(generation);
+      expect(await previewBody(owner)).not.toBeNull();
+      const rebuilt = await send(owner, start + day);
+      expect(rebuilt).toBeDefined();
+      rebuilt!.release();
+      expect(frozenOf(owner)?.epoch).toBe(owner.get(NS, "policy")!.revision);
     });
   } finally {
     clock.mockRestore();

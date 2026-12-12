@@ -14,6 +14,7 @@ const start = Date.UTC(2026, 11, 1) + 12 * 3_600_000;
 const startDay = Math.floor(start / dayMs);
 const install = { secret: "A".repeat(43), epoch: 1, startDay };
 const midnight = sharingTimestamp(startDay);
+const sha = (body: string) => createHash("sha256").update(body).digest("hex");
 const row = {
   fingerprint: "fp1:" + "0".repeat(63) + "1",
   kind: "bug" as const,
@@ -36,15 +37,18 @@ test("frozen_batch_shape_is_exact_and_sized", async () => {
   expect(parseFrozenBatch(c)).toEqual(c);
   const badShapes = [
     { ...c, secret: "x" },
+    { ...c, unexpected: null },
     { ...c, version: 2 },
     { ...c, body: "x".repeat(48 * 1024 + 1) },
     { ...c, day: startDay + 0.5 },
   ];
   for (const bad of badShapes) expect(parseFrozenBatch(bad)).toBeUndefined();
   expect(await validateFrozenBatch(c, start + dayMs)).toEqual(c);
+  const changed = c!.body.replace("{", "{ ");
   const badBodies = [
     { ...c, digest: "0".repeat(64) },
-    { ...c, body: c!.body.replace("{", "{ ") },
+    { ...c, body: changed },
+    { ...c, body: changed, digest: sha(changed) },
   ];
   for (const bad of badBodies)
     expect(await validateFrozenBatch(bad, start + dayMs)).toBeUndefined();
@@ -54,9 +58,7 @@ test("frozen_batch_shape_is_exact_and_sized", async () => {
     start + dayMs,
   );
   expect(decoded.body).toBe(c!.body);
-  expect(decoded.digest).toBe(
-    createHash("sha256").update(c!.body).digest("hex"),
-  );
+  expect(decoded.digest).toBe(sha(c!.body));
   expect(
     await buildFrozenCandidate(
       install,
@@ -86,6 +88,7 @@ test("sender_record_shape_carries_no_payload_fields", () => {
     { ...sender, body: "x" },
     { ...sender, digest: "0".repeat(64) },
     { ...sender, attempts: 0.5 },
+    { ...sender, nextAttemptAt: "not-a-date" },
     { ...sender, epoch: 2 },
     null,
   ];

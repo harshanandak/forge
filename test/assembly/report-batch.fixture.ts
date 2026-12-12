@@ -1,7 +1,7 @@
 import { existsSync, writeSync } from "node:fs";
 import { prepareSendSession } from "../../src/assembly/report-delivery-state.ts";
 import { REPORT_ACTOR } from "../../src/assembly/reports.ts";
-import { SHARING_NAMESPACE } from "../../src/assembly/report-sharing.ts";
+import { SHARING_NAMESPACE as NS } from "../../src/assembly/report-sharing.ts";
 import { LocalState, openPrivateDeviceRoot } from "../../src/assembly/state.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
 const [mode, device, sessionId, nowText, releaseFile] = process.argv.slice(2);
@@ -28,7 +28,7 @@ try {
   if (mode === "hold-open") {
     await withOwner((owner) => {
       if (sessionId === "lock")
-        owner.putMany(SHARING_NAMESPACE, [], REPORT_ACTOR, { admit: hold });
+        owner.putMany(NS, [], REPORT_ACTOR, { admit: hold });
       else hold();
     });
   } else if (mode === "alias") {
@@ -39,13 +39,7 @@ try {
         let lease;
         try {
           lease = owner.withoutBusyWait(() =>
-            owner.acquire(
-              SHARING_NAMESPACE,
-              "send",
-              holder,
-              30_000,
-              `send-${sessionId!}`,
-            ),
+            owner.acquire(NS, "send", holder, 30_000, `send-${sessionId!}`),
           );
         } catch {
           print({ held: true });
@@ -53,13 +47,7 @@ try {
         }
         print({ acquired: lease.generation });
         waitRelease();
-        owner.withoutBusyWait(() =>
-          owner.release(SHARING_NAMESPACE, {
-            subject: "send",
-            holder: lease.holder,
-            generation: lease.generation,
-          }),
-        );
+        owner.withoutBusyWait(() => owner.release(NS, lease));
       }, root.root);
     } finally {
       root.close();
