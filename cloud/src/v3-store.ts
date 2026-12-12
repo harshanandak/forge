@@ -91,7 +91,7 @@ export const TRANSCRIPT_PAGES = 576;
 export const BUCKET_FILL_BYTES = PAGE_BYTES / 2;
 export const SNAPSHOT_BUCKETS = 512;
 export const MINIMUM_SNAPSHOT_BUCKETS = 32;
-export const MAX_CHECKPOINT_BUCKETS = 256;
+export const MAX_CHECKPOINT_BUCKETS = 512;
 export const VALUE_CACHE_BYTES_MAX = 8 * MiB;
 export const RELEASE_BUCKET_HEADROOM = 16 * 1024;
 
