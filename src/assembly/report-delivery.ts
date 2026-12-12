@@ -200,6 +200,8 @@ export function reserveAttempt(
     validFrozen: true,
     entries: (c) => {
       const s = c.sender;
+      if ((s.day + 8) * 86_400_000 <= now)
+        throw new Error("report day expired");
       const due = !s.nextAttemptAt || Date.parse(s.nextAttemptAt) <= now;
       if (s.code === "dispatched" && !due) return [];
       if (!due || s.code === "acknowledged")
@@ -208,13 +210,17 @@ export function reserveAttempt(
     },
   });
 }
+const HTTP_DATE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/u;
 function quotaDelay(raw: string | null, now: number): number {
   const clamp = (ms: number) => Math.min(24 * HOUR_MS, Math.max(HOUR_MS, ms));
   if (raw === null) return HOUR_MS;
   const text = raw.trim();
   if (/^\d+(\.\d+)?$/u.test(text)) return clamp(Number(text) * 1000);
   const parsed = Date.parse(text);
-  return Number.isFinite(parsed) ? clamp(parsed - now) : HOUR_MS;
+  return HTTP_DATE.test(text) && Number.isFinite(parsed)
+    ? clamp(parsed - now)
+    : HOUR_MS;
 }
 export function recordOutcome(
   owner: StateOwner,
@@ -231,7 +237,8 @@ export function recordOutcome(
       outcome.digest === session.frozen.digest
     )
       return applyAcknowledgement(owner, session);
-    const factor = 1 + Math.min(0.1, Math.max(0, options.jitter ?? 0));
+    const jitter = Number.isFinite(options.jitter) ? (options.jitter ?? 0) : 0;
+    const factor = 1 + Math.min(0.1, Math.max(0, jitter));
     const retryNext = (attempts: number) => {
       const index = Math.min(RETRY_DELAYS.length, Math.max(1, attempts)) - 1;
       return iso(now + (RETRY_DELAYS[index] ?? 24 * HOUR_MS) * factor);
