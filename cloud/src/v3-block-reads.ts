@@ -17,7 +17,7 @@ function registry(db: SqlDatabase, image: store.V3Image): BlockValue[] {
     const value = store.readV3Value(db, image, "block", key);
     if (value === undefined || !isObject(value) || !blockSlotValid(key, value))
       throw store.unavailable();
-    out.push(value as unknown as BlockValue);
+    out.push(value);
   }
   if (out.length > MAX_SCAN_ROWS)
     throw fail("UNAVAILABLE", "Block registry is over its read budget");
@@ -122,6 +122,6 @@ export function invokeV3Block(
     throw fail("NOT_FOUND", `Block operation ${input.operation} was not found`);
   throw fail(
     "CUSTOM_BLOCK_LOCAL_ONLY",
-    `Block ${block.id}@${block.version} operation ${input.operation as string} runs locally with the block installed; the cloud registry holds its manifest (digest ${block.digest}) but does not execute it`,
+    `Block ${block.id}@${block.version} operation ${input.operation} runs locally with the block installed; the cloud registry holds its manifest (digest ${block.digest}) but does not execute it`,
   );
 }

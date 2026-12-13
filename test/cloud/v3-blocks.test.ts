@@ -231,8 +231,8 @@ test("registered blocks survive a checkpoint and restart", async () => {
   f.restart(true);
   const listed = await run(list("list-after-restart"));
   expect(listed.status).toBe(200);
-  expect(((listed.body.result as Json).blocks as Json[])[0]).toMatchObject({
-    id: "example.org/hello",
-    digest: expect.stringMatching(/^sha256:/),
-  });
+  const block0 = ((listed.body.result as Json).blocks as Json[])[0]!;
+  expect(block0).toMatchObject({ id: "example.org/hello" });
+  expect(typeof block0.digest).toBe("string");
+  expect(block0.digest).toMatch(/^sha256:/);
 }, 30_000);

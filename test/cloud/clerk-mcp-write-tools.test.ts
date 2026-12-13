@@ -133,9 +133,11 @@ test("tools/list shows the four write tools with input schemas", async () => {
     Object.keys(byName.get("issue_release")!.inputSchema.properties),
   ).toEqual(["id"]);
   expect(byName.get("block_register")!.annotations.readOnlyHint).toBe(false);
-  expect(
-    Object.keys(byName.get("block_register")!.inputSchema.properties),
-  ).toEqual(expect.arrayContaining(["id", "version", "operations"]));
+  const blockRegisterProps = Object.keys(
+    byName.get("block_register")!.inputSchema.properties,
+  );
+  for (const field of ["id", "version", "operations"])
+    expect(blockRegisterProps).toContain(field);
   expect(
     body.result.tools
       .filter((tool) => tool.annotations.readOnlyHint)

@@ -420,12 +420,17 @@ export async function clerkMcpRoute(
         let over = false;
         if (reader !== undefined) {
           for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
+            const chunk = (await reader.read()) as {
+              readonly done: boolean;
+              readonly value?: Uint8Array;
+            };
+            if (chunk.done) break;
+            const { value } = chunk;
+            if (value === undefined) break;
             size += value.byteLength;
             if (size > 65_536) {
               over = true;
-              await reader.cancel().catch(() => undefined);
+              void reader.cancel().catch(() => undefined);
               break;
             }
             chunks.push(value);
