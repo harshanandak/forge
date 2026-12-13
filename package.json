@@ -1,7 +1,14 @@
 {
   "name": "forge-workflow",
   "version": "0.0.17",
-  "description": "An open building-block platform for AI coding agents.",
+  "description": "local-first toolkit for coding agents to coordinate tasks, save decisions and verify changes",
+  "keywords": [
+    "local-first",
+    "coding-agents",
+    "coordinate tasks",
+    "save decisions",
+    "verify changes"
+  ],
   "license": "MIT",
   "type": "module",
   "repository": {

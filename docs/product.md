@@ -20,7 +20,7 @@ Forge is a vendor-agnostic authority layer for coding agents and their owners. I
 
 Version `0.0.17`.
 
-The 0.0.17 release candidate supports local project storage only. Cloud projects and the paused Hub are outside this support boundary.
+v0.0.17 (npm latest) supports local project storage only. Cloud projects and the paused Hub are outside this support boundary; commands marked unreleased on main are not in v0.0.17.
 
 ## Beta
 
@@ -78,10 +78,13 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 
 - ID `forge.cloud-sign-in`
 - Support limitation: Cloud projects are outside the local release support boundary. Sign-in and sign-out require a human caller.
-- Main witness `0f96618aecff033b590fb2b108405e589d1a430f` · source `src/blocks/cloud/entry.cts` · tests `test/assembly/cloud-logout.test.ts`
+- Main witness `0f96618aecff033b590fb2b108405e589d1a430f` · source `src/blocks/cloud/entry.cts` · tests `test/assembly/cloud-logout.test.ts`, `test/assembly/remote-connect.test.ts`, `test/blocks/cloud/catalog.test.ts`
 - Docs `docs/reference/cloud.md`
 - `forge/cloud` / `cloud.login` · CLI `forge auth login` · MCP human-only
 - `forge/cloud` / `cloud.logout` · CLI `forge auth logout` · MCP human-only
+- `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
+- `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
+- `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
 ### Project configuration
 
@@ -113,6 +116,7 @@ Record and inspect device reports, preview shared content, and manage outbound s
 - `forge/report` / `report.configure` · CLI `forge report configure` · MCP conditional `report_configure`
 - `forge/report` / `report.create` · CLI `forge report create` · MCP tool `report_create`
 - `forge/report` / `report.preview` · CLI `forge report preview` · MCP conditional `report_preview`
+- `forge/report` / `report.promote` · CLI `forge report promote` · MCP conditional `report_promote`
 - `forge/report` / `report.share` · CLI `forge report share` · MCP conditional `report_share`
 - `forge/report` / `report.sharing` · CLI `forge report sharing` · MCP conditional `report_sharing`
 - `forge/report` / `report.show` · CLI `forge report show` · MCP conditional `report_show`
@@ -214,6 +218,22 @@ Deploy a Forge Worker using the documented pilot configuration.
 - Support limitation: Pilot Worker deployment with its documented identity configuration. The supported release covers local project storage only.
 - Main witness `e53aa1d3c92200e39a08468e91a24ef647e94509` · source `cloud/src/worker.ts` · tests `test/cloud/auth/wiring.test.ts`
 - Docs `docs/reference/cloud.md`
+
+### Serve foreground commands
+
+Run the foreground Forge serve commands when the serve block is enabled.
+
+- ID `forge.serve`
+- Support limitation: Opt-in block. The command requires a human caller and is outside the supported release.
+- Main witness `2ff4bda11da3e301ef53d16358b14b3ea0a3f103` · source `src/blocks/serve/forge.block.json` · tests `test/serve/server.test.ts`
+- Docs `src/blocks/serve/README.md`
+- `forge/serve` / `serve.backup` · CLI `forge serve backup` · MCP human-only
+- `forge/serve` / `serve.device-mint` · CLI `forge serve device mint` · MCP human-only
+- `forge/serve` / `serve.device-revoke` · CLI `forge serve device revoke` · MCP human-only
+- `forge/serve` / `serve.init` · CLI `forge serve init` · MCP human-only
+- `forge/serve` / `serve.register` · CLI `forge serve register` · MCP human-only
+- `forge/serve` / `serve.restore` · CLI `forge serve restore` · MCP human-only
+- `forge/serve` / `serve.start` · CLI `forge serve start` · MCP human-only
 
 ### Local store export
 
