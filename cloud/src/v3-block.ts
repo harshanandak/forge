@@ -3,6 +3,10 @@ import {
   digestValue,
   isObject,
 } from "../../src/core/config/pointer.ts";
+import { MAX_SCAN_ROWS } from "./issue-list.ts";
+
+export const registryAccepts = (slotCount: number, exists: boolean): boolean =>
+  exists || slotCount < MAX_SCAN_ROWS;
 
 export interface BlockOperation {
   readonly name: string;
@@ -76,6 +80,17 @@ function operationsOf(value: unknown): BlockOperation[] | undefined {
       return undefined;
     if (!text(item.description, 1, 500)) return undefined;
     if (!isObject(item.inputSchema) || item.inputSchema.type !== "object")
+      return undefined;
+    if (
+      item.inputSchema.required !== undefined &&
+      (!Array.isArray(item.inputSchema.required) ||
+        !item.inputSchema.required.every((key) => typeof key === "string"))
+    )
+      return undefined;
+    if (
+      item.inputSchema.properties !== undefined &&
+      !isObject(item.inputSchema.properties)
+    )
       return undefined;
     if (Buffer.byteLength(canonicalJson(item.inputSchema)) > 8192)
       return undefined;
@@ -265,15 +280,16 @@ export function compareVersions(a: string, b: string): number {
     const core = cut === -1 ? version : version.slice(0, cut);
     const prerelease = cut === -1 ? undefined : version.slice(cut + 1);
     return {
-      core: core.split(".").map((part) => Number(part)),
+      core: core.split(".").map((part) => BigInt(part)),
       prerelease: prerelease === undefined ? undefined : prerelease.split("."),
     };
   };
   const left = parts(a);
   const right = parts(b);
   for (let i = 0; i < 3; i++) {
-    const diff = (left.core[i] ?? 0) - (right.core[i] ?? 0);
-    if (diff !== 0) return diff;
+    const x = left.core[i] ?? 0n;
+    const y = right.core[i] ?? 0n;
+    if (x !== y) return x < y ? -1 : 1;
   }
   if (left.prerelease === undefined && right.prerelease === undefined) return 0;
   if (left.prerelease === undefined) return 1;
@@ -287,7 +303,7 @@ export function compareVersions(a: string, b: string): number {
     if (x === y) continue;
     const xn = /^\d+$/.test(x);
     const yn = /^\d+$/.test(y);
-    if (xn && yn) return Number(x) - Number(y);
+    if (xn && yn) return BigInt(x) < BigInt(y) ? -1 : 1;
     if (xn) return -1;
     if (yn) return 1;
     return x < y ? -1 : 1;

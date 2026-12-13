@@ -61,37 +61,56 @@
     },
     "cloud.block-register": {
       "title": "Sync a custom block manifest to Forge Cloud",
-      "summary": "Register a declarative block manifest in the project cloud registry. The server validates it, digests it, and stores that version; a changed manifest needs a version bump. Execution stays local.",
+      "summary": "Register a declarative block manifest in the project cloud registry via the MCP block_register tool; the local handler is unavailable by design. The server validates it, digests it, and stores that version; a changed manifest needs a version bump. Execution stays local.",
       "examples": [
         {
-          "command": "forge cloud block-register --id example.org/hello --version 1.0.0"
+          "input": {
+            "id": "example.org/hello",
+            "version": "1.0.0",
+            "operations": [
+              {
+                "name": "hello.say",
+                "description": "Say hello",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": { "name": { "type": "string" } },
+                  "required": ["name"],
+                  "additionalProperties": false
+                }
+              }
+            ]
+          }
         }
       ]
     },
     "cloud.block-list": {
       "title": "List synced custom blocks",
-      "summary": "List the custom block manifests synced to the project registry, with digests and the latest version per block first-class.",
+      "summary": "List the custom block manifests synced to the project registry via the MCP block_list tool, with digests and the latest version per block first-class. The local handler is unavailable by design.",
       "examples": [
         {
-          "command": "forge cloud block-list"
+          "input": {}
         }
       ]
     },
     "cloud.block-show": {
       "title": "Show a synced custom block",
-      "summary": "Show one synced block manifest by id, or by id and version when a version is given. Without a version the latest version is shown.",
+      "summary": "Show one synced block manifest via the MCP block_show tool, by id or id and version; without a version the latest is shown. The local handler is unavailable by design.",
       "examples": [
         {
-          "command": "forge cloud block-show --id example.org/hello"
+          "input": { "id": "example.org/hello" }
         }
       ]
     },
     "cloud.block-invoke": {
       "title": "Invoke a custom block operation",
-      "summary": "Custom block operations run locally with the block installed. The cloud invoke path verifies the block and operation are registered, then names that boundary instead of executing the block.",
+      "summary": "Custom block operations run locally with the block installed (forge <op> locally). On the pinned MCP endpoint the cloud verifies the block and operation are registered, then returns a local-only refusal naming the block and digest instead of executing it.",
       "examples": [
         {
-          "command": "forge cloud block-invoke --id example.org/hello --operation hello.say"
+          "input": {
+            "id": "example.org/hello",
+            "operation": "hello.say",
+            "args": { "name": "Ada" }
+          }
         }
       ]
     }

@@ -19,7 +19,7 @@ import {
   type CustomBlockTarget,
 } from "./mcp-blocks.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
-import type { BlockValue } from "./v3-block.ts";
+import { compareVersions, type BlockValue } from "./v3-block.ts";
 import { mcpRpc, type McpRun, type McpToolPolicy } from "./mcp-rpc.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { approverOf } from "./tokens.ts";
@@ -508,7 +508,26 @@ export async function clerkMcpRoute(
             }
             after = envelope.result.next;
           }
-          const built = customBlockTools(complete ? blocks : [], staticNames);
+          const latestById = new Map<string, string>();
+          if (complete) {
+            for (const block of blocks) {
+              const current = latestById.get(block.id);
+              if (
+                current === undefined ||
+                compareVersions(block.version, current) > 0
+              )
+                latestById.set(block.id, block.version);
+            }
+          }
+          const built = customBlockTools(
+            complete
+              ? blocks.map((block) => ({
+                  ...block,
+                  latest: latestById.get(block.id) === block.version,
+                }))
+              : [],
+            staticNames,
+          );
           customTools = built.tools;
           customTargets = built.targets;
         } catch {

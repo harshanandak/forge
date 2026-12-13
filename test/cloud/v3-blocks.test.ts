@@ -10,6 +10,7 @@ import {
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import {
   blockEffect,
+  registryAccepts,
   validateBlockManifest,
 } from "../../cloud/src/v3-block.ts";
 import { listV3Blocks } from "../../cloud/src/v3-block-reads.ts";
@@ -225,6 +226,12 @@ test("block.invoke names the local execution boundary", async () => {
   expect((unknownOp.body.error as Json).code).toBe("NOT_FOUND");
 }, 30_000);
 
+test("registryAccepts refuses new slots at the read budget but allows existing ones", () => {
+  expect(registryAccepts(9_999, false)).toBe(true);
+  expect(registryAccepts(10_000, false)).toBe(false);
+  expect(registryAccepts(10_000, true)).toBe(true);
+}, 30_000);
+
 test("versions longer than 64 characters are refused at registration", () => {
   expect(
     validateBlockManifest({
@@ -288,6 +295,28 @@ test("block.list pages by response bytes and continues with next", () => {
   expect(seen).toEqual(Array.from({ length: 24 }, (_v, i) => `1.0.${i}`));
   expect(latestFlags.at(-1)).toBe(true);
   expect(latestFlags.slice(0, -1).every((flag) => flag === false)).toBe(true);
+}, 30_000);
+
+test("an exists re-registration checkpoints and restarts cleanly", async () => {
+  const { f, run } = await open();
+  using _db = f.db;
+  expect((await run(register("reg-1", manifest))).status).toBe(200);
+  const again = await run(register("reg-2", manifest));
+  expect(again.status).toBe(200);
+  expect(again.body.result).toMatchObject({ status: "exists" });
+  let more = true;
+  while (more) {
+    const reply = await f.send(`${probe}/checkpoint`, {});
+    expect(reply.status).toBe(200);
+    more = (reply.body as { value: { more: boolean } }).value.more;
+  }
+  f.restart(true);
+  const listed = await run(list("list-after-exists"));
+  expect(listed.status).toBe(200);
+  expect(((listed.body.result as Json).blocks as Json[])[0]).toMatchObject({
+    id: "example.org/hello",
+    version: "1.0.0",
+  });
 }, 30_000);
 
 test("registered blocks survive a checkpoint and restart", async () => {

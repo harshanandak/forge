@@ -61,6 +61,7 @@ import {
   blockResult,
   blockSlotKey,
   blockSlotValid,
+  registryAccepts,
   validateBlockManifest,
   type BlockValue,
 } from "./v3-block.ts";
@@ -107,6 +108,7 @@ import {
   CLAIM_INVALID,
   COMMENT_INVALID,
   BLOCK_REGISTER_INVALID,
+  BLOCK_REGISTRY_FULL,
   DECISION_PROPOSE_INVALID,
   MEMORY_ADD_INVALID,
   LINK_INVALID,
@@ -215,10 +217,12 @@ const commands: Readonly<Record<string, Command>> = {
             `Block ${manifest.id}@${manifest.version} is already registered with a different digest; bump the version to sync a changed manifest`,
           );
         return {
-          events: [],
+          events: [{ key }],
           result: blockResult(existing as unknown as BlockValue, "exists"),
         };
       }
+      if (!registryAccepts(state.image.entries.block.size, false))
+        throw store.fail("INPUT_INVALID", BLOCK_REGISTRY_FULL);
       const effect = blockEffect(manifest, state.now);
       return { events: effect.events, result: effect.result };
     },

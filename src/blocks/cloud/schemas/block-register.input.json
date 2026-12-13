@@ -16,7 +16,7 @@
     },
     "digest": {
       "type": "string",
-      "description": "Optional sha256 digest of the manifest without this field; when sent it must match the server-computed digest."
+      "description": "Optional sha256 digest of the normalized manifest without this field. The server normalizes by inserting readOnly: false where absent, sorting operations by name, and hashing the result as canonical JSON; when sent, the digest must match that value. Omitting digest avoids the mismatch failure."
     },
     "operations": {
       "type": "array",

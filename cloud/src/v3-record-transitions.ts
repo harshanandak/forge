@@ -26,9 +26,10 @@ import {
 import {
   blockEffect,
   blockEvent,
-  blockOutcomeValid,
+  blockResult,
   blockSlotKey,
   blockSlotValid,
+  type BlockValue,
   type BlockWrite,
 } from "./v3-block.ts";
 import type { Frame, V3Image } from "./v3-store.ts";
@@ -544,33 +545,27 @@ export function verifyRecordFrame(
       return { floor, changes, comments, result: undefined };
     }
     if (!frame.outcome || frame.changes !== undefined) throw refuse();
-    if (frame.events.length === 0) {
-      const existing = frame.outcome.result as {
-        readonly id: string;
-        readonly version: string;
-        readonly digest: string;
-        readonly status: string;
-        readonly registeredAt: string;
-        readonly updatedAt: string;
-      };
-      if (!blockOutcomeValid(existing) || existing.status !== "exists")
-        throw refuse();
-      const slotKey = blockSlotKey(existing.id, existing.version);
-      const slot = load("block", slotKey);
-      if (
-        slot === undefined ||
-        !isObject(slot) ||
-        !blockSlotValid(slotKey, slot) ||
-        slot.digest !== existing.digest ||
-        slot.registeredAt !== existing.registeredAt ||
-        slot.updatedAt !== existing.updatedAt
-      )
-        throw refuse();
-      return { floor, changes, comments, result: existing };
-    }
     if (frame.events.length !== 1) throw refuse();
     const [written] = frame.events;
     if (!isObject(written)) throw refuse();
+    if (Object.keys(written).sort().join() === "key") {
+      if (typeof written.key !== "string") throw refuse();
+      const slot = load("block", written.key);
+      if (
+        slot === undefined ||
+        !isObject(slot) ||
+        !blockSlotValid(written.key, slot)
+      )
+        throw refuse();
+      const expected = blockResult(slot as unknown as BlockValue, "exists");
+      if (!resultMatches(frame.outcome, expected)) throw refuse();
+      if (
+        frame.outcome.result !== undefined &&
+        canonicalJson(frame.outcome.result) !== canonicalJson(expected)
+      )
+        throw refuse();
+      return { floor, changes, comments, result: expected };
+    }
     const parsed = blockEvent(written);
     if (parsed === undefined) throw refuse();
     if (
