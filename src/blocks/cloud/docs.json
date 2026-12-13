@@ -58,6 +58,42 @@
           "command": "forge remote disconnect"
         }
       ]
+    },
+    "cloud.block-register": {
+      "title": "Sync a custom block manifest to Forge Cloud",
+      "summary": "Register a declarative block manifest in the project cloud registry. The server validates it, digests it, and stores that version; a changed manifest needs a version bump. Execution stays local.",
+      "examples": [
+        {
+          "command": "forge cloud block-register --id example.org/hello --version 1.0.0"
+        }
+      ]
+    },
+    "cloud.block-list": {
+      "title": "List synced custom blocks",
+      "summary": "List the custom block manifests synced to the project registry, with digests and the latest version per block first-class.",
+      "examples": [
+        {
+          "command": "forge cloud block-list"
+        }
+      ]
+    },
+    "cloud.block-show": {
+      "title": "Show a synced custom block",
+      "summary": "Show one synced block manifest by id, or by id and version when a version is given. Without a version the latest version is shown.",
+      "examples": [
+        {
+          "command": "forge cloud block-show --id example.org/hello"
+        }
+      ]
+    },
+    "cloud.block-invoke": {
+      "title": "Invoke a custom block operation",
+      "summary": "Custom block operations run locally with the block installed. The cloud invoke path verifies the block and operation are registered, then names that boundary instead of executing the block.",
+      "examples": [
+        {
+          "command": "forge cloud block-invoke --id example.org/hello --operation hello.say"
+        }
+      ]
     }
   }
 }

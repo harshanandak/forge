@@ -537,7 +537,7 @@ export function verifyRecordFrame(
     };
   }
 
-  if (frame.operation === "block.register") {
+  if (frame.operation === "cloud.block-register") {
     if (frame.outcome?.status !== "ok") {
       if (frame.changes !== undefined || frame.events.length !== 0)
         throw refuse();

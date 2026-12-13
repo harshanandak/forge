@@ -219,7 +219,7 @@ export const isMcpOp = (op: unknown): boolean =>
   MCP_TOOLS.some((tool) => tool.op === op) ||
   MEMORY_TOOLS.some((tool) => tool.op === op) ||
   BLOCK_TOOLS.some((tool) => tool.op === op) ||
-  op === "block.invoke";
+  op === "cloud.block-invoke";
 
 export function mcpCommandBody(
   op: string,

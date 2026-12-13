@@ -112,7 +112,7 @@ function fingerprintTied(
       String(operation).startsWith("issue.") ||
       String(operation).startsWith("memory.") ||
       String(operation).startsWith("decision.") ||
-      String(operation).startsWith("block.")
+      String(operation).startsWith("cloud.block-")
     ) {
       if (!isObject(input) || !isObject(outcome.scope)) return false;
       const { family: _family, ...scope } = outcome.scope;
@@ -163,7 +163,7 @@ function outcomeFault(
               ? CLOSE_REFUSALS
               : op === "memory.add" || op === "decision.propose"
                 ? MEMORY_REFUSALS
-                : op === "block.register"
+                : op === "cloud.block-register"
                   ? BLOCK_REFUSALS
                   : grant
                     ? CLAIM_REFUSALS
@@ -226,7 +226,7 @@ function outcomeFault(
       return noteOutcomeValid(result) ? undefined : "command result";
     if (op === "decision.propose")
       return decisionOutcomeValid(result) ? undefined : "command result";
-    if (op === "block.register")
+    if (op === "cloud.block-register")
       return blockOutcomeValid(result) ? undefined : "command result";
     return validators.validateTrackerItem(result).ok ||
       validators.validateCommentOutput(result).ok
@@ -496,7 +496,7 @@ export function sealedAuthorityValid(
         : outcome.status === "ok" && decisionOutcomeValid(outcome.result)
           ? "decision.propose"
           : outcome.status === "ok" && blockOutcomeValid(outcome.result)
-            ? "block.register"
+            ? "cloud.block-register"
             : undefined;
   const grant =
     (lease !== undefined && !released) ||
@@ -548,7 +548,7 @@ export function authorityFault(
     operation === "issue.close" ||
     operation === "memory.add" ||
     operation === "decision.propose" ||
-    operation === "block.register" ||
+    operation === "cloud.block-register" ||
     claim ||
     renew ||
     release;

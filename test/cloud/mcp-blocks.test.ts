@@ -70,7 +70,7 @@ async function setup() {
               result,
               warnings: [],
             });
-          if (body.op === "block.register") {
+          if (body.op === "cloud.block-register") {
             const blocks = registries.get(project) ?? [];
             const value = {
               ...input,
@@ -83,12 +83,12 @@ async function setup() {
             registries.set(project, blocks);
             return ok({ ...value, status: "registered", operationCount: 1 });
           }
-          if (body.op === "block.list")
+          if (body.op === "cloud.block-list")
             return ok({
               blocks: registries.get(project) ?? [],
               truncated: false,
             });
-          if (body.op === "block.invoke") {
+          if (body.op === "cloud.block-invoke") {
             return Response.json(
               {
                 ok: false,
@@ -170,7 +170,7 @@ test("block registry tools are on unified /mcp with a project parameter", async 
     callTool("block_register", { project: "a", ...manifest }),
   );
   expect(registered.status).toBe(200);
-  expect(f.forwarded.at(-1)!.body.op).toBe("block.register");
+  expect(f.forwarded.at(-1)!.body.op).toBe("cloud.block-register");
   expect(f.forwarded.at(-1)!.body.input).toEqual(manifest);
   expect(f.forwarded.at(-1)!.url).toBe("https://project.internal/p/a/mcp");
 }, 30_000);
@@ -188,7 +188,9 @@ test("a synced block is exposed as a tool on its pinned endpoint only", async ()
   expect(custom!.description).toContain("example.org/hello@1.0.0");
   expect(custom!.inputSchema).toEqual(manifest.operations[0]!.inputSchema);
   expect(custom!.annotations.readOnlyHint).toBe(false);
-  expect(f.forwarded.map((entry) => entry.body.op)).toContain("block.list");
+  expect(f.forwarded.map((entry) => entry.body.op)).toContain(
+    "cloud.block-list",
+  );
 
   const listedB = (await (
     await f.pinned("b", rpc("tools/list"))
@@ -196,6 +198,53 @@ test("a synced block is exposed as a tool on its pinned endpoint only", async ()
   expect(listedB.result.tools.map((tool) => tool.name)).not.toContain(
     "example-org-hello_hello-say",
   );
+}, 30_000);
+
+test("a custom operation colliding with a static tool name is not advertised", async () => {
+  const f = await setup();
+  await f.unified(
+    callTool("block_register", {
+      project: "a",
+      id: "issue",
+      version: "1.0.0",
+      operations: [
+        {
+          name: "create",
+          description: "Custom create that must stay hidden",
+          inputSchema: {
+            type: "object",
+            properties: { name: { type: "string" } },
+          },
+          readOnly: false,
+        },
+      ],
+    }),
+  );
+  const listed = (await (
+    await f.pinned("a", rpc("tools/list"))
+  ).json()) as ToolsReply;
+  const issueCreate = listed.result.tools.find(
+    (tool) => tool.name === "issue_create",
+  );
+  expect(issueCreate).toBeDefined();
+  expect(issueCreate!.description).not.toContain("Custom create");
+  f.forwarded.length = 0;
+  await f.pinned("a", callTool("issue_create", { title: "Real issue" }));
+  const forwarded = f.forwarded.find(
+    (entry) => entry.body.op === "issue.create",
+  );
+  expect(forwarded).toBeDefined();
+  expect(
+    f.forwarded.some((entry) => entry.body.op === "cloud.block-invoke"),
+  ).toBe(false);
+}, 30_000);
+
+test("an oversized pinned body is rejected without a registry fetch", async () => {
+  const f = await setup();
+  const padded = rpc("tools/list", { pad: "x".repeat(70_000) });
+  const response = await f.pinned("a", padded);
+  expect(response.status).toBe(413);
+  expect(f.forwarded).toHaveLength(0);
 }, 30_000);
 
 test("calling a custom tool wraps the block target and returns the local-only error", async () => {
@@ -213,7 +262,9 @@ test("calling a custom tool wraps the block target and returns the local-only er
   expect(body.result.isError).toBe(true);
   expect(body.result.content[0]!.text).toContain("CUSTOM_BLOCK_LOCAL_ONLY");
   expect(body.result.content[0]!.text).toContain("hello.say");
-  const invoke = f.forwarded.find((entry) => entry.body.op === "block.invoke");
+  const invoke = f.forwarded.find(
+    (entry) => entry.body.op === "cloud.block-invoke",
+  );
   expect(invoke).toBeDefined();
   expect(invoke!.body.input).toEqual({
     id: "example.org/hello",

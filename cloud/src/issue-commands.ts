@@ -3,6 +3,7 @@
 // project from the server, and no caller value becomes an SQL identifier, a namespace or a key.
 import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import memoryManifest from "../../src/blocks/memory/forge.block.json" with { type: "json" };
+import cloudManifest from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { isCloudRefusalReasonId } from "../../src/blocks/work/cloud-refusal.ts";
 import { bindContext } from "../../src/contract/context.ts";
@@ -92,10 +93,10 @@ const EXPOSED: readonly string[] = [
   "memory.show",
   "decision.propose",
   "decision.list",
-  "block.register",
-  "block.list",
-  "block.show",
-  "block.invoke",
+  "cloud.block-register",
+  "cloud.block-list",
+  "cloud.block-show",
+  "cloud.block-invoke",
 ];
 const operations = manifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>
@@ -103,22 +104,9 @@ const operations = manifest.operations as unknown as Readonly<
 const memoryOperations = memoryManifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>
 >;
-const cloudDeclaration = (input: string): OperationDeclaration =>
-  ({
-    input,
-    output: input,
-    context: "project",
-    effects: [],
-    idempotent: true,
-    callers: ["agent", "human"],
-    stability: "experimental",
-  }) as OperationDeclaration;
-const cloudOperations: Readonly<Record<string, OperationDeclaration>> = {
-  "block.register": cloudDeclaration("schemas/block-register.input.json"),
-  "block.list": cloudDeclaration("schemas/block-list.input.json"),
-  "block.show": cloudDeclaration("schemas/block-show.input.json"),
-  "block.invoke": cloudDeclaration("schemas/block-invoke.input.json"),
-};
+const cloudOperations = cloudManifest.operations as unknown as Readonly<
+  Record<string, OperationDeclaration>
+>;
 const declarationOf = (op: string): OperationDeclaration | undefined =>
   operations[op] ?? memoryOperations[op] ?? cloudOperations[op];
 

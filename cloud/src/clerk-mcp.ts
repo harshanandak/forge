@@ -411,11 +411,30 @@ export async function clerkMcpRoute(
   let customTools: readonly McpTool[] = [];
   let customTargets: ReadonlyMap<string, CustomBlockTarget> = new Map();
   if (!isUnified) {
-    const length = Number(request.headers.get("content-length"));
-    if (!(Number.isSafeInteger(length) && length > 65_536)) {
+    {
       let peeked: { method?: string; name?: string } = {};
       try {
-        const parsed = JSON.parse(await request.clone().text()) as unknown;
+        const reader = request.clone().body?.getReader();
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        let over = false;
+        if (reader !== undefined) {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > 65_536) {
+              over = true;
+              await reader.cancel().catch(() => undefined);
+              break;
+            }
+            chunks.push(value);
+          }
+        }
+        const text = over
+          ? ""
+          : new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
+        const parsed = over ? undefined : (JSON.parse(text) as unknown);
         if (isObject(parsed)) {
           peeked = {
             ...(typeof parsed.method === "string"
@@ -442,7 +461,7 @@ export async function clerkMcpRoute(
           !staticNames.has(peeked.name))
       ) {
         try {
-          const registry = await forward(project!, "block.list", {});
+          const registry = await forward(project!, "cloud.block-list", {});
           const envelope = (await registry.json().catch(() => undefined)) as
             | {
                 ok?: boolean;
@@ -463,7 +482,7 @@ export async function clerkMcpRoute(
                     Array.isArray(block.operations),
                 )
               : [];
-          const built = customBlockTools(blocks);
+          const built = customBlockTools(blocks, staticNames);
           customTools = built.tools;
           customTargets = built.targets;
         } catch {
@@ -510,7 +529,7 @@ export async function clerkMcpRoute(
   }
   const pinnedProject = project!;
   const run: McpRun = (op, input, toolName) => {
-    if (op === "block.invoke") {
+    if (op === "cloud.block-invoke") {
       const target =
         toolName === undefined ? undefined : customTargets.get(toolName);
       if (target !== undefined)

@@ -150,7 +150,9 @@ test("tools/list shows the four write tools with input schemas", async () => {
     "block_show",
   ]);
   expect(f.objectCalls).toHaveLength(1);
-  expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({ op: "block.list" });
+  expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({
+    op: "cloud.block-list",
+  });
 }, 30_000);
 
 test("a token minted for project A cannot call a write tool on project B", async () => {

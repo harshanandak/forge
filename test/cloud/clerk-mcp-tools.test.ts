@@ -301,7 +301,9 @@ test("the tool list is the six MCP issue tools, the memory and block tools plus 
     "issue.release",
   ]);
   expect(f.objectCalls).toHaveLength(1);
-  expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({ op: "block.list" });
+  expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({
+    op: "cloud.block-list",
+  });
 }, 30_000);
 
 test("a tool outside the MCP tools is unknown and only the registry lookup is called", async () => {
@@ -324,7 +326,7 @@ test("a tool outside the MCP tools is unknown and only the registry lookup is ca
   }
   expect(f.objectCalls).toHaveLength(4);
   for (const body of f.objectBodies)
-    expect(JSON.parse(body)).toMatchObject({ op: "block.list" });
+    expect(JSON.parse(body)).toMatchObject({ op: "cloud.block-list" });
 }, 30_000);
 
 test("a tool result carries the command result, and a refusal is a tool error", async () => {

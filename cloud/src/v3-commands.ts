@@ -197,7 +197,7 @@ function memoryFloor(state: Call, key: "notes" | "decisions"): number {
 }
 
 const commands: Readonly<Record<string, Command>> = {
-  "block.register": {
+  "cloud.block-register": {
     refusalCodes: BLOCK_REFUSALS,
     write(state) {
       store.countWork(state.image, "decisions.typed");
@@ -744,9 +744,9 @@ const reads: Readonly<
   "memory.search": searchV3Notes,
   "memory.show": showV3Note,
   "decision.list": listV3Decisions,
-  "block.list": listV3Blocks,
-  "block.show": showV3Block,
-  "block.invoke": invokeV3Block,
+  "cloud.block-list": listV3Blocks,
+  "cloud.block-show": showV3Block,
+  "cloud.block-invoke": invokeV3Block,
 };
 
 function filledHeldLease(

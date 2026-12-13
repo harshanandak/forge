@@ -300,7 +300,7 @@ test(
       "decision.propose": list(
         "input must be { title, text, consequences?, premises?, assumptions?, evidence?, rejectedAlternatives?, revisitTrigger?, rawTrail? } with a valid decision",
       ),
-      "block.register": list(
+      "cloud.block-register": list(
         "input must be { id, version, operations, digest? } with a valid block manifest",
       ),
     });

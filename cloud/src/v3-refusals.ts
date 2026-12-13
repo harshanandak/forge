@@ -93,7 +93,7 @@ export const INPUT_REFUSALS = {
   ].map(refused),
   "memory.add": [MEMORY_ADD_INVALID].map(refused),
   "decision.propose": [DECISION_PROPOSE_INVALID].map(refused),
-  "block.register": [BLOCK_REGISTER_INVALID].map(refused),
+  "cloud.block-register": [BLOCK_REGISTER_INVALID].map(refused),
 };
 
 interface State {

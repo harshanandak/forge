@@ -64,25 +64,25 @@ const manifest = {
   ],
 };
 const register = (requestId: string, input: object) => ({
-  op: "block.register",
+  op: "cloud.block-register",
   requestId,
   input,
   context: { actor },
 });
 const list = (requestId: string) => ({
-  op: "block.list",
+  op: "cloud.block-list",
   requestId,
   input: {},
   context: { actor },
 });
 const show = (requestId: string, input: object) => ({
-  op: "block.show",
+  op: "cloud.block-show",
   requestId,
   input,
   context: { actor },
 });
 const invoke = (requestId: string, input: object) => ({
-  op: "block.invoke",
+  op: "cloud.block-invoke",
   requestId,
   input,
   context: { actor },
@@ -155,6 +155,27 @@ test("a newer version becomes latest and older versions stay listed", async () =
     show("show-old", { id: "example.org/hello", version: "1.0.0" }),
   );
   expect((shown.body.result as Json).version).toBe("1.0.0");
+}, 30_000);
+
+test("prerelease suffixes order versions past the first hyphen", async () => {
+  const { f, run } = await open();
+  using _db = f.db;
+  expect(
+    (await run(register("reg-a1", { ...manifest, version: "1.0.0-alpha-1" })))
+      .status,
+  ).toBe(200);
+  expect(
+    (await run(register("reg-a2", { ...manifest, version: "1.0.0-alpha-2" })))
+      .status,
+  ).toBe(200);
+  const listed = await run(list("list-prerelease"));
+  const blocks = (listed.body.result as Json).blocks as Json[];
+  expect(blocks.map((block) => [block.version, block.latest])).toEqual([
+    ["1.0.0-alpha-1", false],
+    ["1.0.0-alpha-2", true],
+  ]);
+  const shown = await run(show("show-prerelease", { id: "example.org/hello" }));
+  expect((shown.body.result as Json).version).toBe("1.0.0-alpha-2");
 }, 30_000);
 
 test("invalid manifests are refused and unknown blocks are not found", async () => {

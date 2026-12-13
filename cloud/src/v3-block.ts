@@ -261,7 +261,9 @@ export function blockOutcomeValid(result: unknown): boolean {
 
 export function compareVersions(a: string, b: string): number {
   const parts = (version: string) => {
-    const [core, prerelease] = version.split("-", 2);
+    const cut = version.indexOf("-");
+    const core = cut === -1 ? version : version.slice(0, cut);
+    const prerelease = cut === -1 ? undefined : version.slice(cut + 1);
     return {
       core: core!.split(".").map((part) => Number(part)),
       prerelease: prerelease === undefined ? undefined : prerelease.split("."),
