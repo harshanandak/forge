@@ -329,6 +329,7 @@ test("landing reopen attempt cleanup selection and slots have no v3 collection a
       "evidence",
       "lease",
       "link",
+      "memory",
       "outcome",
       "record",
       "witness",

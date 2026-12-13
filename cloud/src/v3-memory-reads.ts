@@ -78,8 +78,8 @@ export function searchV3Notes(
   )
     throw fail("INPUT_INVALID", "Invalid memory search input");
   const wanted = terms(query);
-  const scope = input.scope as string | undefined;
-  const tag = input.tag as string | undefined;
+  const scope = input.scope;
+  const tag = input.tag;
   const hits = notes(db, image)
     .filter(
       (note) =>
@@ -152,7 +152,16 @@ export function listV3Decisions(
     .filter((decision) => decision.number > after)
     .filter((decision) => status === undefined || decision.status === status)
     .sort((a, b) => a.number - b.number);
-  const page = all.slice(0, 200);
+  const page: DecisionValue[] = [];
+  let bytes = 64;
+  for (const decision of all.slice(0, 200)) {
+    const size =
+      new TextEncoder().encode(JSON.stringify({ ...decision, revision: 1 }))
+        .length + 1;
+    if (page.length > 0 && bytes + size > MAX_SHOW_RESPONSE_BYTES - 4096) break;
+    page.push(decision);
+    bytes += size;
+  }
   const result = {
     truncated: all.length > page.length,
     ...(all.length > page.length && page.at(-1)

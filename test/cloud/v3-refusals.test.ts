@@ -294,6 +294,12 @@ test(
         "input must be { id, relation, url } with a valid issue id, relation and URL",
         "Invalid issue id",
       ),
+      "memory.add": list(
+        "input must be { text, kind?, date?, scope?, tags?, links?, rawTrail? } with a valid note",
+      ),
+      "decision.propose": list(
+        "input must be { title, text, consequences?, premises?, assumptions?, evidence?, rejectedAlternatives?, revisitTrigger?, rawTrail? } with a valid decision",
+      ),
     });
     expect(JSON.stringify(m.INPUT_REFUSALS)).not.toContain("Unknown issue id");
   },

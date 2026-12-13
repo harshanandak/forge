@@ -112,7 +112,8 @@ test("memory.add, memory.search and memory.show round-trip a note", async () => 
   expect(found.status).toBe(200);
   const hits = (result(found).hits ?? []) as Json[];
   expect(hits).toHaveLength(1);
-  expect(hits[0]).toMatchObject({ id: "note-1", score: expect.any(Number) });
+  expect(hits[0]).toMatchObject({ id: "note-1" });
+  expect(typeof hits[0]?.score).toBe("number");
   const shown = await run(showNote("show-1", "note-1"));
   expect(shown.status).toBe(200);
   expect(result(shown)).toMatchObject({
@@ -255,7 +256,7 @@ test("a tampered memory frame is refused after restart", async () => {
   const events = frame.events as Json[];
   events[0] = { ...events[0], text: "Forged text" };
   const body = canonicalJson(frame);
-  const sequence = Number((frame as Json).sequence);
+  const sequence = Number(frame.sequence);
   f.db.run("UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?", [
     body,
     f.sign(sequence, body),
@@ -267,4 +268,58 @@ test("a tampered memory frame is refused after restart", async () => {
     reply.status,
     (reply.body as { error?: { code?: string } }).error?.code,
   ]).toEqual([503, "UNAVAILABLE"]);
+}, 30_000);
+
+test("decision.list pages by response bytes and continues with next", async () => {
+  const { f, run } = await open();
+  using _db = f.db;
+  const big = (title: string) => ({
+    title,
+    text: "x".repeat(8000),
+    consequences: "y".repeat(4000),
+    premises: Array.from({ length: 8 }, (_v, i) => `${i}-${"p".repeat(990)}`),
+    assumptions: Array.from(
+      { length: 8 },
+      (_v, i) => `${i}-${"a".repeat(990)}`,
+    ),
+    evidence: Array.from({ length: 8 }, (_v, i) => `${i}-${"e".repeat(990)}`),
+    rejectedAlternatives: Array.from({ length: 4 }, (_v, i) => ({
+      alternative: `${i}-${"r".repeat(990)}`,
+      reason: `${i}-${"s".repeat(990)}`,
+    })),
+    rawTrail: Array.from({ length: 32 }, (_v, i) => `${i}-${"t".repeat(95)}`),
+  });
+  const drain = async () => {
+    let more = true;
+    while (more) {
+      const reply = await f.send(`${probe}/checkpoint`, {});
+      expect(reply.status).toBe(200);
+      more = (reply.body as { value: { more: boolean } }).value.more;
+    }
+  };
+  for (let n = 1; n <= 30; n++) {
+    expect(
+      (await run(propose(`propose-big-${n}`, big(`Big decision ${n}`)))).status,
+    ).toBe(200);
+    await drain();
+  }
+  const first = await run(listDecisions("list-big-1"));
+  expect(first.status).toBe(200);
+  const firstResult = result(first);
+  const firstPage = firstResult.decisions as Json[];
+  expect(firstResult.truncated).toBe(true);
+  expect(typeof firstResult.next).toBe("number");
+  expect(firstPage.length).toBeGreaterThan(0);
+  expect(firstPage.length).toBeLessThan(30);
+  const second = await run(
+    listDecisions("list-big-2", { after: firstResult.next }),
+  );
+  expect(second.status).toBe(200);
+  const secondResult = result(second);
+  const secondPage = secondResult.decisions as Json[];
+  expect(secondResult.truncated).toBe(false);
+  const numbers = [...firstPage, ...secondPage].map(
+    (decision) => decision.number,
+  );
+  expect(numbers).toEqual(Array.from({ length: 30 }, (_v, i) => i + 1));
 }, 30_000);

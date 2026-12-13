@@ -141,7 +141,7 @@ export function validateNoteInput(
     kind,
     text: input.text,
     ...(date === undefined ? {} : { date }),
-    ...(input.scope === undefined ? {} : { scope: input.scope as string }),
+    ...(input.scope === undefined ? {} : { scope: input.scope }),
     tags,
     links,
     ...(rawTrail.length === 0 ? {} : { rawTrail }),
