@@ -1,6 +1,6 @@
 {
   "type": "object",
-  "required": ["enabled", "stopped", "stoppedLanes", "lanes"],
+  "required": ["enabled", "stopped", "stoppedLanes", "pendingCloses", "lanes"],
   "properties": {
     "enabled": {
       "type": "boolean"
@@ -29,6 +29,38 @@
         }
       },
       "additionalProperties": false
+    },
+    "pendingCloses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["issue", "worktree", "resume"],
+        "properties": {
+          "issue": {
+            "type": "string"
+          },
+          "attempt": { "type": "string", "pattern": "^attempt-[1-9][0-9]*$" },
+          "pr": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "worktree": {
+            "type": "string",
+            "pattern": "^\\.worktrees/[^/\\\\]+$"
+          },
+          "resume": {
+            "type": "array",
+            "description": "Lane close command using only validated issue, attempt and PR values; a receipt or dropped placeholder must be replaced with the exact value saved in the lane's close journal.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resumeNote": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
     },
     "lanes": {
       "type": "array",

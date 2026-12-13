@@ -569,7 +569,7 @@ for (const end of ["release", "expire"] as const) {
   });
 }
 
-test("a worktree remove that git still lists refuses before the branch delete, and the retry names the files left", async () => {
+test("a worktree remove that git still lists refuses before the branch delete, and a nonempty leftover stays pending until emptied", async () => {
   const f = await fixture();
   try {
     f.flags.partialRemove = true;
@@ -589,11 +589,25 @@ test("a worktree remove that git still lists refuses before the branch delete, a
     f.flags.partialRemove = false;
     f.flags.listed = false;
     f.flags.held = "!! .worktrees/lane/held.txt\0";
+    const retry = await refusal(() => f.close());
+    expect(retry.code).toBe("INPUT_CONFLICT");
+    expect(retry.message).toContain("not proven empty");
+    expect(retry.observed?.next).toEqual([resume]);
+    expect(f.flags.branch).toBe(true);
+    expect(f.files.get("forge-lanes.json")).toContain('"/lane"');
+    expect(
+      [...f.files.keys()].some((path) => path.startsWith("forge-lane-close-")),
+    ).toBe(true);
+    f.flags.held = "";
     expect(await f.close()).toMatchObject({
       issue: id,
       status: "closed",
       removed: true,
-      leftover: { path: "/lane", empty: false, next: [] },
+      leftover: {
+        path: "[lane path]",
+        empty: true,
+        next: [["rmdir", "[lane path]"]],
+      },
     });
     expect(f.flags.branch).toBe(false);
     expect(f.files.get("forge-lanes.json")).not.toContain('"/lane"');
@@ -688,29 +702,37 @@ const resume = [
   "--pr",
   "1",
   "--receipt",
-  "proof",
+  "<receipt>",
 ];
 
-test("a leftover whose emptiness read fails still finishes, and only a proven empty one gets rmdir", async () => {
-  for (const fails of [true, false]) {
-    const f = await fixture();
-    try {
-      f.flags.partialRemove = true;
-      f.flags.emptyFails = fails;
-      expect(await f.close()).toMatchObject({
-        status: "closed",
-        removed: true,
-        leftover: {
-          path: "/lane",
-          empty: !fails,
-          next: fails ? [] : [["rmdir", "/lane"]],
-        },
-      });
-      expect(f.flags.branch).toBe(false);
-      expect(f.files.get("forge-lanes.json")).not.toContain('"/lane"');
-    } finally {
-      await f.dispose();
-    }
+test("a leftover whose emptiness read fails stays pending, and only a proven empty one gets rmdir", async () => {
+  const f = await fixture();
+  try {
+    f.flags.partialRemove = true;
+    f.flags.emptyFails = true;
+    const error = await refusal(() => f.close());
+    expect(error.code).toBe("INPUT_CONFLICT");
+    expect(error.message).toContain("not proven empty");
+    expect(error.observed?.next).toEqual([resume]);
+    expect(f.flags.branch).toBe(true);
+    expect(f.files.get("forge-lanes.json")).toContain('"/lane"');
+    expect(
+      [...f.files.keys()].some((path) => path.startsWith("forge-lane-close-")),
+    ).toBe(true);
+    f.flags.emptyFails = false;
+    expect(await f.close()).toMatchObject({
+      status: "closed",
+      removed: true,
+      leftover: {
+        path: "[lane path]",
+        empty: true,
+        next: [["rmdir", "[lane path]"]],
+      },
+    });
+    expect(f.flags.branch).toBe(false);
+    expect(f.files.get("forge-lanes.json")).not.toContain('"/lane"');
+  } finally {
+    await f.dispose();
   }
 }, 30000);
 
@@ -725,7 +747,7 @@ test("a lane git still lists gets worktree remove when its directory is gone, an
       expect(error.code).toBe("INPUT_CONFLICT");
       expect(error.observed?.next).toEqual([
         vanished
-          ? ["git", "worktree", "remove", "/lane"]
+          ? ["git", "worktree", "remove", "[lane path]"]
           : ["git", "worktree", "prune"],
         resume,
       ]);
@@ -748,7 +770,8 @@ test("a lane branch another worktree has checked out is kept with the registry r
     f.flags.holder = true;
     const error = await refusal(() => f.close());
     expect(error.code).toBe("INPUT_CONFLICT");
-    expect(error.message).toContain("/elsewhere");
+    expect(error.message).toContain("[worktree path]");
+    expect(error.message).not.toContain("/elsewhere");
     expect(error.message).toContain(
       "branch, registry row and journal were kept",
     );
@@ -1115,8 +1138,8 @@ for (const [name, code, setup] of hostedRefusals) {
       );
       if (code === "HOSTED_EVIDENCE_HEAD_MISMATCH") {
         expect(error.observed?.next).toEqual([
-          ["git", "-C", "/lane", "fetch", "origin", "pull/1/head"],
-          ["git", "-C", "/lane", "merge", "--ff-only", head],
+          ["git", "-C", "[lane path]", "fetch", "origin", "pull/1/head"],
+          ["git", "-C", "[lane path]", "merge", "--ff-only", head],
           ["forge", "lane", "close", id, "--pr", "1", "--hosted-evidence"],
         ]);
       }

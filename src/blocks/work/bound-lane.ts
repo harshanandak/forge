@@ -100,6 +100,7 @@ export async function boundLaneRead(
     enabled: false,
     stopped: false,
     stoppedLanes: [],
+    pendingCloses: [],
     hold: "Device-local attachments only; dispatch is not enabled.",
     lanes,
   };

@@ -115,6 +115,7 @@ async function fixture(lanes: readonly number[]) {
       write: (path: string, text: string) => {
         registry.set(path, text);
       },
+      list: () => [...registry.keys()],
       lock: () => ({ release() {} }),
     },
     environment: {
