@@ -337,7 +337,7 @@ test("pending close outputs never copy seeded paths or credentials from journal 
         project: "project",
       },
       undefined,
-      async () => {
+      () => {
         throw new Error("no bound lanes");
       },
     );
