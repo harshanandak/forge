@@ -81,7 +81,7 @@ async function openSharingSnapshot(
 ) {
   const state = LocalState.deviceRecords(deps.deviceRoot, true);
   try {
-    const owner = await state.open(false, signal, true);
+    const owner = await state.open(false, signal, true, 0);
     if (!owner || !sharingSendable(owner)) return undefined;
     const suppressors = reportSuppressors(deps.env, platform);
     const now = deps.now ?? Date.now;

@@ -5,6 +5,7 @@ import { AGENT_MARKERS } from "../../../src/assembly/identity.ts";
 import type { HttpPost } from "../../../src/ports/http-post.ts";
 import { runReportSender } from "../../../src/assembly/report-sender.ts";
 import { createReportSharingSendable } from "../../../src/assembly/report-send-request.ts";
+import type { LocalState as DeviceState } from "../../../src/assembly/state.ts";
 import { SHARING_NAMESPACE } from "../../../src/assembly/report-sharing.ts";
 import { dispatch } from "../../../src/surface/dispatch.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
@@ -434,6 +435,57 @@ test("optional_sender_preserves_invocation", async () => {
       { env: { HOME: f.home, USERPROFILE: f.home, DO_NOT_TRACK: "0" } },
       undefined,
       win.options,
+    );
+  });
+});
+
+test("hooks-device-read-lock-fails-fast-and-preserves-result", async () => {
+  using f = reportFixture();
+  await seed(f, "ready");
+  await withClock(async () => {
+    const { LocalState } =
+      (await import("../../../dist/src/assembly/state.js")) as unknown as typeof import("../../../src/assembly/state.ts");
+    const { fake, options } = makeFake();
+    await f.withAssembly(
+      async ({ cli }) => {
+        const busy = Object.assign(new Error("database is locked"), {
+          code: "SQLITE_BUSY",
+        });
+        const original = LocalState.prototype.open;
+        const timeouts: Array<number | undefined> = [];
+        let injected = 0;
+        const open = spyOn(LocalState.prototype, "open").mockImplementation(
+          function (
+            this: DeviceState,
+            ...args: Parameters<DeviceState["open"]>
+          ) {
+            const [write, , existingOnly, busyTimeoutMs] = args;
+            if (!write && existingOnly === true) {
+              injected += 1;
+              timeouts.push(busyTimeoutMs);
+              return Promise.reject(busy);
+            }
+            return original.apply(this, args);
+          },
+        );
+        try {
+          const started = performance.now();
+          const reply = await cli(["report", "create", summary]);
+          expect(reply.envelope).toMatchObject({
+            ok: true,
+            result: { fingerprint, count: 1 },
+          });
+          expect(performance.now() - started).toBeLessThan(3_000);
+          expect(fake.launches).toBe(0);
+          expect(injected).toBe(1);
+          expect(timeouts).toEqual([0]);
+        } finally {
+          open.mockRestore();
+        }
+      },
+      undefined,
+      undefined,
+      options,
     );
   });
 });
