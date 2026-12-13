@@ -6,7 +6,8 @@
       "type": "array",
       "items": { "type": "object" }
     },
-    "truncated": { "type": "boolean" }
+    "truncated": { "type": "boolean" },
+    "next": { "type": "string" }
   },
   "required": ["blocks", "truncated"],
   "additionalProperties": false

@@ -57,15 +57,63 @@ export function listV3Blocks(
   image: store.V3Image,
   input: unknown,
 ) {
-  if (!isObject(input) || Object.keys(input).length !== 0)
+  if (
+    !isObject(input) ||
+    Object.keys(input).some((key) => !["after", "limit"].includes(key))
+  )
     throw fail("INPUT_INVALID", "Invalid block list input");
-  const blocks = registry(db, image);
-  const result = {
-    blocks: blocks.map((block) => ({
+  const limit = input.limit === undefined ? 100 : input.limit;
+  if (
+    typeof limit !== "number" ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 100
+  )
+    throw fail("INPUT_INVALID", "Invalid block list input");
+  let after: { readonly id: string; readonly version: string } | undefined;
+  if (input.after !== undefined) {
+    if (typeof input.after !== "string" || input.after.length > 200)
+      throw fail("INPUT_INVALID", "Invalid block list input");
+    const cut = input.after.lastIndexOf("@");
+    const id = cut < 0 ? "" : input.after.slice(0, cut);
+    const version = cut < 0 ? "" : input.after.slice(cut + 1);
+    if (!blockIdValid(id) || !blockVersionValid(version))
+      throw fail("INPUT_INVALID", "Invalid block list input");
+    after = { id, version };
+  }
+  const all = registry(db, image);
+  const blocks = all.filter(
+    (block) =>
+      after === undefined ||
+      block.id > after.id ||
+      (block.id === after.id &&
+        compareVersions(block.version, after.version) > 0),
+  );
+  const page: (BlockValue & { readonly latest: boolean })[] = [];
+  let bytes = 64;
+  let truncated = false;
+  for (const block of blocks) {
+    if (page.length >= limit) {
+      truncated = true;
+      break;
+    }
+    const entry = {
       ...block,
-      latest: latestOf(blocks, block.id)?.version === block.version,
-    })),
-    truncated: false,
+      latest: latestOf(all, block.id)?.version === block.version,
+    };
+    const size = new TextEncoder().encode(JSON.stringify(entry)).length + 1;
+    if (page.length > 0 && bytes + size > MAX_SHOW_RESPONSE_BYTES - 4096) {
+      truncated = true;
+      break;
+    }
+    page.push(entry);
+    bytes += size;
+  }
+  const last = page.at(-1);
+  const result = {
+    blocks: page,
+    truncated,
+    ...(truncated && last ? { next: `${last.id}@${last.version}` } : {}),
   };
   if (
     new TextEncoder().encode(JSON.stringify(result)).length >

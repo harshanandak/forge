@@ -7,6 +7,13 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
+import type { SqlDatabase } from "../../src/ports/store.ts";
+import {
+  blockEffect,
+  validateBlockManifest,
+} from "../../cloud/src/v3-block.ts";
+import { listV3Blocks } from "../../cloud/src/v3-block-reads.ts";
+import type { V3Image } from "../../cloud/src/v3-store.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -216,6 +223,56 @@ test("block.invoke names the local execution boundary", async () => {
     }),
   );
   expect((unknownOp.body.error as Json).code).toBe("NOT_FOUND");
+}, 30_000);
+
+test("block.list pages by response bytes and continues with next", () => {
+  const entries = new Map<string, { readonly value: unknown }>();
+  const operations = Array.from({ length: 8 }, (_v, i) => ({
+    name: `op${i}`,
+    description: `Op ${i}`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        pad: { type: "string", description: "x".repeat(7000) },
+      },
+    },
+  }));
+  for (let n = 0; n < 24; n++) {
+    const validated = validateBlockManifest({
+      id: "example.org/big",
+      version: `1.0.${n}`,
+      operations,
+    });
+    expect(validated).toBeDefined();
+    const slot = blockEffect(validated!, time).writes[0]!;
+    entries.set(slot.key, { value: slot.value });
+  }
+  const image = {
+    entries: { block: entries },
+    values: new Map(),
+  } as unknown as V3Image;
+  const db = {} as unknown as SqlDatabase;
+  const seen: string[] = [];
+  let after: string | undefined;
+  let latestFlags: boolean[] = [];
+  for (let page = 0; page < 10; page++) {
+    const result = listV3Blocks(db, image, {
+      ...(after === undefined ? {} : { after }),
+    }) as {
+      blocks: { version: string; latest: boolean }[];
+      truncated: boolean;
+      next?: string;
+    };
+    seen.push(...result.blocks.map((block) => block.version));
+    latestFlags = result.blocks.map((block) => block.latest);
+    if (!result.truncated) break;
+    expect(result.next).toBeDefined();
+    after = result.next;
+    expect(page).toBeLessThan(9);
+  }
+  expect(seen).toEqual(Array.from({ length: 24 }, (_v, i) => `1.0.${i}`));
+  expect(latestFlags.at(-1)).toBe(true);
+  expect(latestFlags.slice(0, -1).every((flag) => flag === false)).toBe(true);
 }, 30_000);
 
 test("registered blocks survive a checkpoint and restart", async () => {

@@ -466,27 +466,45 @@ export async function clerkMcpRoute(
           !staticNames.has(peeked.name))
       ) {
         try {
-          const registry = await forward(project!, "cloud.block-list", {});
-          const envelope = (await registry.json().catch(() => undefined)) as
-            | {
-                ok?: boolean;
-                result?: { blocks?: unknown };
-              }
-            | undefined;
-          const blocks =
-            envelope?.ok === true &&
-            isObject(envelope.result) &&
-            Array.isArray(envelope.result.blocks)
-              ? envelope.result.blocks.filter(
-                  (
-                    block,
-                  ): block is BlockValue & { readonly latest?: boolean } =>
-                    isObject(block) &&
-                    typeof block.id === "string" &&
-                    typeof block.version === "string" &&
-                    Array.isArray(block.operations),
-                )
-              : [];
+          const blocks: (BlockValue & { readonly latest?: boolean })[] = [];
+          let after: string | undefined;
+          for (let page = 0; page < 50; page++) {
+            const registry = await forward(project!, "cloud.block-list", {
+              ...(after === undefined ? {} : { after }),
+              limit: 100,
+            });
+            const envelope = (await registry.json().catch(() => undefined)) as
+              | {
+                  ok?: boolean;
+                  result?: {
+                    blocks?: unknown;
+                    truncated?: unknown;
+                    next?: unknown;
+                  };
+                }
+              | undefined;
+            if (
+              envelope?.ok !== true ||
+              !isObject(envelope.result) ||
+              !Array.isArray(envelope.result.blocks)
+            )
+              break;
+            blocks.push(
+              ...envelope.result.blocks.filter(
+                (block): block is BlockValue & { readonly latest?: boolean } =>
+                  isObject(block) &&
+                  typeof block.id === "string" &&
+                  typeof block.version === "string" &&
+                  Array.isArray(block.operations),
+              ),
+            );
+            if (
+              envelope.result.truncated !== true ||
+              typeof envelope.result.next !== "string"
+            )
+              break;
+            after = envelope.result.next;
+          }
           const built = customBlockTools(blocks, staticNames);
           customTools = built.tools;
           customTargets = built.targets;
