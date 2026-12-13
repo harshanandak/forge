@@ -467,6 +467,7 @@ export async function clerkMcpRoute(
       ) {
         try {
           const blocks: (BlockValue & { readonly latest?: boolean })[] = [];
+          let complete = false;
           let after: string | undefined;
           for (let page = 0; page < 50; page++) {
             const registry = await forward(project!, "cloud.block-list", {
@@ -501,11 +502,13 @@ export async function clerkMcpRoute(
             if (
               envelope.result.truncated !== true ||
               typeof envelope.result.next !== "string"
-            )
+            ) {
+              complete = envelope.result.truncated !== true;
               break;
+            }
             after = envelope.result.next;
           }
-          const built = customBlockTools(blocks, staticNames);
+          const built = customBlockTools(complete ? blocks : [], staticNames);
           customTools = built.tools;
           customTargets = built.targets;
         } catch {

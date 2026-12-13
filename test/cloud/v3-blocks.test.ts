@@ -225,6 +225,21 @@ test("block.invoke names the local execution boundary", async () => {
   expect((unknownOp.body.error as Json).code).toBe("NOT_FOUND");
 }, 30_000);
 
+test("versions longer than 64 characters are refused at registration", () => {
+  expect(
+    validateBlockManifest({
+      ...manifest,
+      version: `1.0.0-${"a".repeat(70)}`,
+    }),
+  ).toBeUndefined();
+  expect(
+    validateBlockManifest({
+      ...manifest,
+      version: `1.0.0-${"a".repeat(58)}`,
+    }),
+  ).toBeDefined();
+}, 30_000);
+
 test("block.list pages by response bytes and continues with next", () => {
   const entries = new Map<string, { readonly value: unknown }>();
   const operations = Array.from({ length: 8 }, (_v, i) => ({

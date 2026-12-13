@@ -72,7 +72,7 @@ export function listV3Blocks(
     throw fail("INPUT_INVALID", "Invalid block list input");
   let after: { readonly id: string; readonly version: string } | undefined;
   if (input.after !== undefined) {
-    if (typeof input.after !== "string" || input.after.length > 200)
+    if (typeof input.after !== "string" || input.after.length > 256)
       throw fail("INPUT_INVALID", "Invalid block list input");
     const cut = input.after.lastIndexOf("@");
     const id = cut < 0 ? "" : input.after.slice(0, cut);

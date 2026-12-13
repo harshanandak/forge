@@ -40,7 +40,7 @@ export const blockIdValid = (value: unknown): value is string =>
   BLOCK_ID.test(value);
 
 export const blockVersionValid = (value: unknown): value is string =>
-  typeof value === "string" && VERSION.test(value);
+  typeof value === "string" && [...value].length <= 64 && VERSION.test(value);
 
 export const blockSlotKey = (id: string, version: string): string =>
   `block:${id}@${version}`;

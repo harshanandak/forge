@@ -43,7 +43,7 @@ const manifest = {
   ],
 };
 
-async function setup() {
+async function setup(options: { truncateDiscovery?: boolean } = {}) {
   const { pem, sign } = await rsaFixture();
   const registries = new Map<string, Json[]>();
   const forwarded: { url: string; body: Json }[] = [];
@@ -84,10 +84,16 @@ async function setup() {
             return ok({ ...value, status: "registered", operationCount: 1 });
           }
           if (body.op === "cloud.block-list")
-            return ok({
-              blocks: registries.get(project) ?? [],
-              truncated: false,
-            });
+            return options.truncateDiscovery
+              ? ok({
+                  blocks: registries.get(project) ?? [],
+                  truncated: true,
+                  next: `example.org/hello@1.0.${forwarded.length}`,
+                })
+              : ok({
+                  blocks: registries.get(project) ?? [],
+                  truncated: false,
+                });
           if (body.op === "cloud.block-invoke") {
             return Response.json(
               {
@@ -245,6 +251,20 @@ test("an oversized pinned body is rejected without a registry fetch", async () =
   const response = await f.pinned("a", padded);
   expect(response.status).toBe(413);
   expect(f.forwarded).toHaveLength(0);
+}, 30_000);
+
+test("an incomplete registry discovery exposes no custom tools", async () => {
+  const f = await setup({ truncateDiscovery: true });
+  await f.unified(callTool("block_register", { project: "a", ...manifest }));
+  const listed = (await (
+    await f.pinned("a", rpc("tools/list"))
+  ).json()) as ToolsReply;
+  expect(listed.result.tools.map((tool) => tool.name)).not.toContain(
+    "example-org-hello_hello-say",
+  );
+  expect(
+    f.forwarded.filter((entry) => entry.body.op === "cloud.block-list"),
+  ).toHaveLength(50);
 }, 30_000);
 
 test("calling a custom tool wraps the block target and returns the local-only error", async () => {
