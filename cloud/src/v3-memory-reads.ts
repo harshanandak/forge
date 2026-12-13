@@ -10,12 +10,11 @@ import {
 import * as store from "./v3-store.ts";
 
 const noteNumber = (id: string): number | undefined => {
-  const match = /^(?:(?:device|project\/[0-9a-f]{16})\/)?note-([1-9]\d*)$/.exec(
-    id,
-  );
+  const match =
+    /^(?:(?:device|project\/[0-9a-f]{16})\/)?note-([0-9]{1,9})$/.exec(id);
   if (match === null) return undefined;
   const number = Number(match[1]);
-  return Number.isSafeInteger(number) ? number : undefined;
+  return Number.isSafeInteger(number) && number >= 1 ? number : undefined;
 };
 
 function notes(db: SqlDatabase, image: store.V3Image): NoteValue[] {

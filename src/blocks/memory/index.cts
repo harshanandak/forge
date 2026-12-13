@@ -1145,6 +1145,26 @@ function snippet(text: string, query: readonly string[]): string {
   return `${start > 0 ? "…" : ""}${cut}${start + SNIPPET_LENGTH < text.length ? "…" : ""}`;
 }
 
+function serializedBytes(value: string): number {
+  const text = JSON.stringify(value);
+  let bytes = 0;
+  for (const character of text) {
+    const point = character.codePointAt(0)!;
+    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+function validDay(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= days[month - 1]!;
+}
 function slug(title: string): string {
   const words = title
     .toLowerCase()
@@ -1859,6 +1879,11 @@ module.exports = {
     config?: MemoryConfig;
     services: Services;
   }) => {
+    if (input.date !== undefined && !validDay(input.date))
+      fail(
+        "INPUT_INVALID",
+        "date must be a real calendar date in YYYY-MM-DD form",
+      );
     if (input.id !== undefined && input.replaces !== undefined)
       fail("INPUT_INVALID", "Only a new note can replace other notes");
     if (
@@ -3027,18 +3052,23 @@ module.exports = {
         (input.scope === undefined || note.value.scope === input.scope);
       if (live) {
         // A note weighs its text and every proposal it carries, so a long history cannot push a page over.
-        const trailChars = (trail: readonly string[] | undefined) =>
-          (trail ?? []).reduce((sum, entry) => sum + entry.length, 0);
+        const trailBytes = (trail: readonly string[] | undefined) =>
+          (trail ?? []).reduce((sum, entry) => sum + serializedBytes(entry), 0);
         const weight =
-          note.value.text.length +
-          trailChars(note.value.rawTrail) +
+          serializedBytes(note.value.text) +
+          trailBytes(note.value.rawTrail) +
           [
             ...(note.value.proposal ? [note.value.proposal] : []),
             ...(note.value.rejectedProposals ?? []),
           ].reduce(
             (sum, entry) =>
-              sum + entry.text.length + trailChars(entry.rawTrail),
+              sum + serializedBytes(entry.text) + trailBytes(entry.rawTrail),
             0,
+          );
+        if (chosen.length === 0 && weight > 900_000)
+          fail(
+            "INPUT_INVALID",
+            `Note ${note.id} alone exceeds the export page budget; shorten its text or raw trail and retry`,
           );
         if (
           chosen.length >= CHUNK_NOTES ||
@@ -3188,6 +3218,11 @@ module.exports = {
         ? "device"
         : (input.level ?? "device");
     const notes = input.notes.map((note) => {
+      if (note.date !== undefined && !validDay(note.date))
+        fail(
+          "INPUT_INVALID",
+          `Note ${note.id} carries an invalid date: ${note.date}`,
+        );
       const ref = parseRef(note.id);
       const replacements = new Set<number>();
       if ((note.replaces?.length ?? 0) > 8)
@@ -3700,6 +3735,14 @@ module.exports = {
         status: "proposed",
         proposedAt: new Date().toISOString(),
       };
+      if (format.path !== undefined && format.layout !== undefined) {
+        const prefix = format.layout === "single-file" ? "\n## " : "# ";
+        if (prefix.length + decisionText(value, "proposed").length > 262_144)
+          fail(
+            "INPUT_INVALID",
+            "The rendered decision file exceeds the 262144-character runtime limit; shorten the reasoning fields and retry",
+          );
+      }
       const [, record] = state.putMany([
         {
           key: DECISION_COUNTER,

@@ -89,7 +89,11 @@ const NOTE_REF = /^(?:(?:device|project\/[0-9a-f]{16})\/)?note-([0-9]{1,9})$/;
 export const cloudNoteId = (value: unknown): string | undefined => {
   if (typeof value !== "string") return undefined;
   const match = NOTE_REF.exec(value);
-  return match === null ? undefined : `note-${match[1]}`;
+  if (match === null) return undefined;
+  const number = Number(match[1]);
+  return Number.isSafeInteger(number) && number >= 1
+    ? `note-${number}`
+    : undefined;
 };
 
 function day(value: unknown): value is string {
@@ -138,9 +142,11 @@ export function validateNoteInput(
     return undefined;
   const tags = stringList(input.tags, 16, 40, TAG);
   const linkRefs = stringList(input.links, 16, 40, NOTE_REF);
-  const links = linkRefs
-    ?.map((link) => cloudNoteId(link) ?? link)
-    .filter((link, index, all) => all.indexOf(link) === index);
+  const normalized = linkRefs?.map((link) => cloudNoteId(link));
+  if (normalized?.some((link) => link === undefined)) return undefined;
+  const links = normalized?.filter(
+    (link, index, all): link is string => all.indexOf(link) === index,
+  );
   const rawTrail = stringList(input.rawTrail, 32, 2000);
   if (tags === undefined || links === undefined || rawTrail === undefined)
     return undefined;

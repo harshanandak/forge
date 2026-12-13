@@ -330,6 +330,91 @@ test("decision.list bounds pages by serialized size and continues with next", as
   expect(numbers).toEqual(Array.from({ length: 17 }, (_v, i) => i + 1));
 });
 
+test("memory.add rejects impossible calendar dates", async () => {
+  const { call } = setup();
+  await expect(
+    call("memory.add", {
+      text: "bad date note",
+      level: "device",
+      kind: "brainstorm",
+      date: "2026-02-30",
+      tags: [],
+    }),
+  ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+  const added = (await call("memory.add", {
+    text: "leap day note",
+    level: "device",
+    kind: "brainstorm",
+    date: "2028-02-29",
+    tags: [],
+  })) as { status?: string };
+  expect(added.status).toBe("added");
+});
+
+test("an oversized rendered decision file is refused before commit", async () => {
+  const entry = loadEntry("memory");
+  const state = memoryState(undefined, { defaultScope: "resolved" });
+  const services = { state, levels: state };
+  const config = {
+    decisions: {
+      idPattern: "ADR-NNN",
+      layout: "file-per-record",
+      path: "decisions",
+    },
+  };
+  const emoji = "😀".repeat(1000);
+  await expect(
+    Promise.resolve().then(() =>
+      entry["decision.propose"]!({
+        input: {
+          title: "Oversized render",
+          text: emoji.repeat(8),
+          premises: Array.from({ length: 32 }, () => emoji),
+          assumptions: Array.from({ length: 32 }, () => emoji),
+          evidence: Array.from({ length: 32 }, () => emoji),
+          rawTrail: Array.from({ length: 32 }, () => "😀".repeat(2000)),
+        },
+        config,
+        services,
+      }),
+    ),
+  ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+  const listed = (await entry["decision.list"]!({
+    input: {},
+    config,
+    services,
+  })) as { decisions: unknown[] };
+  expect(listed.decisions).toEqual([]);
+});
+
+test("export pages budget by serialized bytes including escaping", async () => {
+  const { state, call } = setup();
+  const trail = Array.from({ length: 32 }, () => "\u0001".repeat(2000));
+  for (let n = 1; n <= 3; n++) {
+    state.put(
+      `note/${String(n).padStart(9, "0")}`,
+      {
+        text: `escaped trail note ${n}`,
+        kind: "brainstorm",
+        date: "2026-10-01",
+        rawTrail: trail,
+        tags: [],
+        links: [],
+        previous: [],
+      },
+      { expectRevision: 0 },
+    );
+  }
+  const bundle = (await call("memory.export", { level: "device" })) as {
+    notes: unknown[];
+    truncated: boolean;
+    next?: number;
+  };
+  expect(bundle.notes).toHaveLength(1);
+  expect(bundle.truncated).toBe(true);
+  expect(typeof bundle.next).toBe("number");
+});
+
 test("memory.add docs require conversational owner approval without promising a terminal prompt", () => {
   const docs = JSON.parse(
     readFileSync(

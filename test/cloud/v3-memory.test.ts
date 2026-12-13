@@ -144,6 +144,7 @@ test("qualified note ids map to the project note and links normalize", async () 
     "note-1",
     "device/note-1",
     "project/0123456789abcdef/note-1",
+    "device/note-0001",
   ].entries()) {
     const shown = await run(showNote(`show-qualified-${index}`, id));
     expect(shown.status).toBe(200);
