@@ -61,6 +61,7 @@ import {
 } from "./v3-record-transitions.ts";
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
 import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
+import type { BlockSlot, BlockWrite } from "./v3-block.ts";
 import { TABLE_PROBE } from "./store.ts";
 import {
   BOUNDED_MAC,
@@ -213,6 +214,7 @@ const ACTIVATION_BYTES = 2048;
 const ROOT_FORMAT = "forge-cloud-root/4";
 const KINDS = ["directory", "snapshot", "transcript"];
 export const COLLECTIONS = [
+  "block",
   "comment",
   "control",
   "evidence",
@@ -502,6 +504,7 @@ interface Values {
   };
   readonly record: unknown;
   readonly memory: MemorySlot;
+  readonly block: BlockSlot;
 }
 export interface V3Image {
   readonly root: Readonly<Record<string, unknown>> & {
@@ -927,6 +930,7 @@ function recoveryImage(
   const image: V3Image = {
     root,
     entries: {
+      block: new Map(),
       control: new Map(),
       comment: new Map(),
       evidence: new Map(),
@@ -2126,6 +2130,7 @@ function foldRow(
     records.links,
     records.evidence,
     records.memory,
+    records.blocks,
   );
   const discardValues = digestLoaders.has(image);
   const cachedEntries: [string, DigestPointer, unknown][] = [];
@@ -2567,6 +2572,7 @@ function append(
     const pendingLinks = new Map<string, Slot>();
     const pendingEvidence = new Map<string, Slot>();
     const pendingMemory = new Map<string, Slot>();
+    const pendingBlocks = new Map<string, Slot>();
     let floor = image.recordFloor;
     const read = (key: string) =>
       pending.get(key) ?? image.entries.record.get(key);
@@ -2601,7 +2607,9 @@ function append(
                 ? pendingEvidence.get(key)
                 : collection === "memory"
                   ? pendingMemory.get(key)
-                  : undefined;
+                  : collection === "block"
+                    ? pendingBlocks.get(key)
+                    : undefined;
         return slot !== undefined && "value" in slot
           ? slot.value
           : image.load(collection, key);
@@ -2617,6 +2625,8 @@ function append(
         pendingEvidence.set(key, { value });
       for (const { key, value } of records.memory ?? [])
         pendingMemory.set(key, { value });
+      for (const { key, value } of records.blocks ?? [])
+        pendingBlocks.set(key, { value });
       return {
         body,
         frame,
@@ -2627,6 +2637,7 @@ function append(
           records.links,
           records.evidence,
           records.memory,
+          records.blocks,
         ),
       };
     });
@@ -2797,6 +2808,7 @@ function ordinaryWrites(
   links: NonNullable<ReturnType<typeof verifyRecordFrame>["links"]> = [],
   evidence: NonNullable<ReturnType<typeof verifyRecordFrame>["evidence"]> = [],
   memory: readonly MemoryWrite[] = [],
+  blocks: readonly BlockWrite[] = [],
 ) {
   const { time, lease, outcome, witness } = frame;
   const writes: SlotWrite[] = [];
@@ -2818,6 +2830,7 @@ function ordinaryWrites(
   for (const { key, value } of evidence)
     writes.push(["evidence", key, { value }]);
   for (const { key, value } of memory) writes.push(["memory", key, { value }]);
+  for (const { key, value } of blocks) writes.push(["block", key, { value }]);
   return writes;
 }
 

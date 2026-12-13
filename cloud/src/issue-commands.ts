@@ -92,6 +92,10 @@ const EXPOSED: readonly string[] = [
   "memory.show",
   "decision.propose",
   "decision.list",
+  "block.register",
+  "block.list",
+  "block.show",
+  "block.invoke",
 ];
 const operations = manifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>
@@ -99,8 +103,24 @@ const operations = manifest.operations as unknown as Readonly<
 const memoryOperations = memoryManifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>
 >;
+const cloudDeclaration = (input: string): OperationDeclaration =>
+  ({
+    input,
+    output: input,
+    context: "project",
+    effects: [],
+    idempotent: true,
+    callers: ["agent", "human"],
+    stability: "experimental",
+  }) as OperationDeclaration;
+const cloudOperations: Readonly<Record<string, OperationDeclaration>> = {
+  "block.register": cloudDeclaration("schemas/block-register.input.json"),
+  "block.list": cloudDeclaration("schemas/block-list.input.json"),
+  "block.show": cloudDeclaration("schemas/block-show.input.json"),
+  "block.invoke": cloudDeclaration("schemas/block-invoke.input.json"),
+};
 const declarationOf = (op: string): OperationDeclaration | undefined =>
-  operations[op] ?? memoryOperations[op];
+  operations[op] ?? memoryOperations[op] ?? cloudOperations[op];
 
 /** The project a command route names, or undefined when the path is not the command route. */
 export const commandProject = (request: Request): string | undefined =>

@@ -13,7 +13,13 @@ import {
   withProjectParameter,
   type McpTool,
 } from "./mcp-read.ts";
+import {
+  BLOCK_TOOLS,
+  customBlockTools,
+  type CustomBlockTarget,
+} from "./mcp-blocks.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
+import type { BlockValue } from "./v3-block.ts";
 import { mcpRpc, type McpRun, type McpToolPolicy } from "./mcp-rpc.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { approverOf } from "./tokens.ts";
@@ -108,6 +114,7 @@ const UNIFIED_TOOLS: readonly McpTool[] = [
   LIST_PROJECTS_TOOL,
   ...MCP_TOOLS.map(withProjectParameter),
   ...MEMORY_TOOLS.map(withProjectParameter),
+  ...BLOCK_TOOLS.map(withProjectParameter),
   withProjectParameter(FEEDBACK_TOOL),
 ];
 
@@ -133,6 +140,9 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "memory_show",
   "decision_propose",
   "decision_list",
+  "block_register",
+  "block_list",
+  "block_show",
   "submit_feedback",
 ]);
 
@@ -398,11 +408,77 @@ export async function clerkMcpRoute(
       takeBucket: () => takeBucket(targetProject),
     }).then(feedbackResponse);
   const agent = result.agent;
+  let customTools: readonly McpTool[] = [];
+  let customTargets: ReadonlyMap<string, CustomBlockTarget> = new Map();
+  if (!isUnified) {
+    const length = Number(request.headers.get("content-length"));
+    if (!(Number.isSafeInteger(length) && length > 65_536)) {
+      let peeked: { method?: string; name?: string } = {};
+      try {
+        const parsed = JSON.parse(await request.clone().text()) as unknown;
+        if (isObject(parsed)) {
+          peeked = {
+            ...(typeof parsed.method === "string"
+              ? { method: parsed.method }
+              : {}),
+            ...(isObject(parsed.params) &&
+            typeof parsed.params.name === "string"
+              ? { name: parsed.params.name }
+              : {}),
+          };
+        }
+      } catch {
+        peeked = {};
+      }
+      const staticNames = new Set(
+        [...MCP_TOOLS, ...MEMORY_TOOLS, ...BLOCK_TOOLS, FEEDBACK_TOOL].map(
+          (tool) => tool.name,
+        ),
+      );
+      if (
+        peeked.method === "tools/list" ||
+        (peeked.method === "tools/call" &&
+          peeked.name !== undefined &&
+          !staticNames.has(peeked.name))
+      ) {
+        try {
+          const registry = await forward(project!, "block.list", {});
+          const envelope = (await registry.json().catch(() => undefined)) as
+            | {
+                ok?: boolean;
+                result?: { blocks?: unknown };
+              }
+            | undefined;
+          const blocks =
+            envelope?.ok === true &&
+            isObject(envelope.result) &&
+            Array.isArray(envelope.result.blocks)
+              ? envelope.result.blocks.filter(
+                  (
+                    block,
+                  ): block is BlockValue & { readonly latest?: boolean } =>
+                    isObject(block) &&
+                    typeof block.id === "string" &&
+                    typeof block.version === "string" &&
+                    Array.isArray(block.operations),
+                )
+              : [];
+          const built = customBlockTools(blocks);
+          customTools = built.tools;
+          customTargets = built.targets;
+        } catch {
+          customTools = [];
+          customTargets = new Map();
+        }
+      }
+    }
+  }
   const policy: McpToolPolicy | undefined =
     agent === undefined
       ? undefined
       : {
-          allows: (name) => AGENT_MCP_TOOLS.has(name),
+          allows: (name) =>
+            AGENT_MCP_TOOLS.has(name) || customTargets.has(name),
           called: (name, allowed) =>
             writeAgentAudit("mcp", name, allowed ? "allowed" : "denied", agent),
         };
@@ -433,9 +509,31 @@ export async function clerkMcpRoute(
     return mcpRpc(request, run, policy, { tools: UNIFIED_TOOLS });
   }
   const pinnedProject = project!;
-  const run: McpRun = (op, input) =>
-    op === FEEDBACK_TOOL.op
+  const run: McpRun = (op, input, toolName) => {
+    if (op === "block.invoke") {
+      const target =
+        toolName === undefined ? undefined : customTargets.get(toolName);
+      if (target !== undefined)
+        return forward(pinnedProject, op, { ...target, args: input });
+    }
+    return op === FEEDBACK_TOOL.op
       ? submit(pinnedProject, input)
       : forward(pinnedProject, op, input);
-  return mcpRpc(request, run, policy);
+  };
+  return mcpRpc(
+    request,
+    run,
+    policy,
+    customTools.length > 0
+      ? {
+          tools: [
+            ...MCP_TOOLS,
+            ...MEMORY_TOOLS,
+            ...BLOCK_TOOLS,
+            FEEDBACK_TOOL,
+            ...customTools,
+          ],
+        }
+      : undefined,
+  );
 }

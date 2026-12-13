@@ -1,10 +1,12 @@
 import { FEEDBACK_TOOL } from "./mcp-feedback.ts";
+import { BLOCK_TOOLS } from "./mcp-blocks.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { MCP_TOOLS, type McpTool } from "./mcp-read.ts";
 
 const TOOLS: readonly McpTool[] = [
   ...MCP_TOOLS,
   ...MEMORY_TOOLS,
+  ...BLOCK_TOOLS,
   FEEDBACK_TOOL,
 ];
 
@@ -14,7 +16,11 @@ const SUPPORTED: readonly string[] = [LATEST, "2025-06-18", "2025-03-26"];
 
 type Id = string | number | null;
 
-export type McpRun = (op: string, input: unknown) => Promise<Response>;
+export type McpRun = (
+  op: string,
+  input: unknown,
+  toolName?: string,
+) => Promise<Response>;
 
 export interface McpToolPolicy {
   allows(name: string): boolean;
@@ -81,7 +87,7 @@ async function callTool(
     return failure(id, -32602, "Unknown tool or invalid arguments");
   let answer: Response;
   try {
-    answer = await run(tool.op, input);
+    answer = await run(tool.op, input, params.name);
   } catch {
     return failure(id, -32603, "Internal error", 500);
   }

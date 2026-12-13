@@ -132,6 +132,10 @@ test("tools/list shows the four write tools with input schemas", async () => {
   expect(
     Object.keys(byName.get("issue_release")!.inputSchema.properties),
   ).toEqual(["id"]);
+  expect(byName.get("block_register")!.annotations.readOnlyHint).toBe(false);
+  expect(
+    Object.keys(byName.get("block_register")!.inputSchema.properties),
+  ).toEqual(expect.arrayContaining(["id", "version", "operations"]));
   expect(
     body.result.tools
       .filter((tool) => tool.annotations.readOnlyHint)
@@ -142,8 +146,11 @@ test("tools/list shows the four write tools with input schemas", async () => {
     "memory_search",
     "memory_show",
     "decision_list",
+    "block_list",
+    "block_show",
   ]);
-  expect(f.objectCalls).toHaveLength(0);
+  expect(f.objectCalls).toHaveLength(1);
+  expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({ op: "block.list" });
 }, 30_000);
 
 test("a token minted for project A cannot call a write tool on project B", async () => {
