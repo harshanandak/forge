@@ -15,13 +15,12 @@ import {
   sharingClockValue,
 } from "./report-sharing-clock.ts";
 import {
-  LEGACY_SHARING_NAMESPACE,
   sharingSendable,
+  sharingSendableStrict,
 } from "./report-sharing-migration.ts";
 import { sharingSnapshot } from "./report-sharing-observations.ts";
 import type { SharingSuppression } from "./report-sharing-observations.ts";
 import {
-  currentSharing,
   SHARING_NAMESPACE as NS,
   sharingTimestamp,
   validSharingDay,
@@ -96,10 +95,7 @@ function candidate(
   strict = false,
 ) {
   if (strict) {
-    const retirement = owner.namespaceRetirement(LEGACY_SHARING_NAMESPACE);
-    if (retirement.status === "live" || retirement.status === "invalid")
-      return undefined;
-    if (!currentSharing(owner).enabled) return undefined;
+    if (!sharingSendableStrict(owner)) return undefined;
   } else if (!sharingSendable(owner)) return undefined;
   const snapshot = sharingSnapshot(owner, dnt, now);
   const days = snapshot.days;
@@ -173,9 +169,9 @@ export function releaseSendSession(
 ): boolean {
   return releaseLease(owner, session.lease, expected);
 }
-const LEASE_STEP_ATTEMPTS = 50;
-const LEASE_STEP_RETRY_MS = 10;
-function isBusyStep(error: unknown): boolean {
+const BUSY_STEP_ATTEMPTS = 50;
+const BUSY_STEP_RETRY_MS = 10;
+export function isBusyStep(error: unknown): boolean {
   if (error instanceof ForgeFailure)
     return (
       error.error.code === "UNAVAILABLE" &&
@@ -208,8 +204,8 @@ async function retryLeaseStep<T>(
     try {
       return await step();
     } catch (error) {
-      if (!isBusyStep(error) || attempt + 1 >= LEASE_STEP_ATTEMPTS) throw error;
-      await new Promise((resolve) => setTimeout(resolve, LEASE_STEP_RETRY_MS));
+      if (!isBusyStep(error) || attempt + 1 >= BUSY_STEP_ATTEMPTS) throw error;
+      await new Promise((resolve) => setTimeout(resolve, BUSY_STEP_RETRY_MS));
       let current: ReturnType<StateOwner["lease"]>;
       try {
         current = owner.withoutBusyWait(() => owner.lease(NS, lease.subject));
@@ -222,6 +218,31 @@ async function retryLeaseStep<T>(
         current.releasedAt !== undefined
       )
         throw error;
+    }
+  }
+}
+export async function retryBusyStep<T>(step: () => T | Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await step();
+    } catch (error) {
+      if (!isBusyStep(error) || attempt + 1 >= BUSY_STEP_ATTEMPTS) throw error;
+      await new Promise((resolve) => setTimeout(resolve, BUSY_STEP_RETRY_MS));
+    }
+  }
+}
+export function retryBusySync<T>(step: () => T): T {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return step();
+    } catch (error) {
+      if (!isBusyStep(error) || attempt + 1 >= BUSY_STEP_ATTEMPTS) throw error;
+      Atomics.wait(
+        new Int32Array(new SharedArrayBuffer(4)),
+        0,
+        0,
+        BUSY_STEP_RETRY_MS,
+      );
     }
   }
 }

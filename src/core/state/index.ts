@@ -1436,6 +1436,31 @@ function retirementSequence(value: SqlValue | undefined): number | undefined {
   return Number.isSafeInteger(sequence) && sequence >= 0 ? sequence : undefined;
 }
 
+function busyRetirementError(error: unknown): boolean {
+  if (error instanceof ForgeFailure)
+    return (
+      error.error.code === "UNAVAILABLE" &&
+      error.error.retry === "safe" &&
+      /Another Forge process is.*try again/u.test(error.error.message)
+    );
+  if (typeof error !== "object" || error === null) return false;
+  const shaped = error as {
+    code?: unknown;
+    errcode?: unknown;
+    errno?: unknown;
+    message?: unknown;
+  };
+  return (
+    shaped.code === "SQLITE_BUSY" ||
+    shaped.errcode === 5 ||
+    shaped.errno === 5 ||
+    (typeof shaped.message === "string" &&
+      /database is locked|database table is locked|SQLITE_BUSY/iu.test(
+        shaped.message,
+      ))
+  );
+}
+
 export type NamespaceRetirement =
   | { status: "absent" }
   | { status: "live"; watermark: number }
@@ -1735,7 +1760,8 @@ export class StateOwner {
         json(retirementTombstone),
         namespace,
       ]);
-    } catch {
+    } catch (error) {
+      if (busyRetirementError(error)) throw error;
       return { status: "invalid" };
     }
     if (!row?.supported) return { status: "invalid" };

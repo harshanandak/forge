@@ -518,3 +518,40 @@ test("lease_holder_retries_busy_step_after_loser_lease_held", async () => {
     });
   });
 }, 30_000);
+test("delivery_transitions_retry_busy_reads", async () => {
+  await clocked(async () => {
+    await withConsent(async (_s, o) => {
+      file(o, start, 1);
+      const now = start + dayMs;
+      const session = await send(o, now);
+      expect(session).toBeDefined();
+      const originalGet = o.get.bind(o);
+      let injected = false;
+      const getSpy = spyOn(o, "get").mockImplementation((ns, key) => {
+        if (!injected) {
+          injected = true;
+          throw Object.assign(new Error("database is locked"), {
+            code: "SQLITE_BUSY",
+          });
+        }
+        return originalGet(ns, key);
+      });
+      try {
+        expect(reserveAttempt(o, session!, now)).toBe(true);
+        expect(injected).toBe(true);
+        injected = false;
+        const fake = new FakeReportPost([ackOutcome(session!)]);
+        const outcome = await dispatchFrozenReport(o, session!, fake, { now });
+        expect(outcome.kind).toBe("acknowledged");
+        expect(injected).toBe(true);
+        injected = false;
+        expect(recordOutcome(o, session!, ackOutcome(session!), { now })).toBe(
+          true,
+        );
+        expect(injected).toBe(true);
+      } finally {
+        getSpy.mockRestore();
+      }
+    });
+  });
+}, 30_000);

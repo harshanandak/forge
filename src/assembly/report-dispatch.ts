@@ -3,11 +3,13 @@ import type { StateOwner } from "../core/state/index.ts";
 import type { HttpPost, ReportPostOutcome } from "../ports/http-post.ts";
 import { parseFrozenBatch } from "./report-batch.ts";
 import {
+  isBusyStep,
   parseSenderRecord,
+  retryBusyStep,
   SEND_SUBJECT,
   type SendSession,
 } from "./report-delivery-state.ts";
-import { sharingSendable } from "./report-sharing-migration.ts";
+import { sharingSendableStrict } from "./report-sharing-migration.ts";
 import {
   sharingSnapshot,
   type SharingSuppression,
@@ -31,7 +33,7 @@ function check(
   suppressors: SharingSuppression,
 ) {
   const policy = owner.get(NS, "policy");
-  if (!policy || !sharingSendable(owner))
+  if (!policy || !sharingSendableStrict(owner))
     throw new Error("stale report delivery");
   const snapshot = sharingSnapshot(owner, suppressors, now);
   if (
@@ -84,12 +86,17 @@ export async function dispatchFrozenReport(
     return { kind: "stale" };
   };
   let expected: ReturnType<typeof check>;
+  const attemptCheck = () =>
+    owner.withoutBusyWait(() => check(owner, session, now, suppressors));
   try {
-    expected = owner.withoutBusyWait(() =>
-      check(owner, session, now, suppressors),
-    );
-  } catch {
-    return stale();
+    expected = attemptCheck();
+  } catch (error) {
+    if (!isBusyStep(error)) return stale();
+    try {
+      expected = await retryBusyStep(attemptCheck);
+    } catch {
+      return stale();
+    }
   }
   let started: Promise<ReportPostOutcome> | undefined;
   const start = () => {
@@ -108,7 +115,7 @@ export async function dispatchFrozenReport(
     }
     started.catch(() => undefined);
   };
-  try {
+  const attemptPutMany = () =>
     owner.withoutBusyWait(() =>
       owner.putMany(NS, [], REPORT_ACTOR, {
         fence: session.lease,
@@ -127,8 +134,16 @@ export async function dispatchFrozenReport(
         },
       }),
     );
-  } catch {
-    if (!started) return stale();
+  try {
+    attemptPutMany();
+  } catch (error) {
+    if (!started && isBusyStep(error)) {
+      try {
+        await retryBusyStep(attemptPutMany);
+      } catch {
+        if (!started) return stale();
+      }
+    } else if (!started) return stale();
   }
   try {
     return await started!;
