@@ -130,13 +130,10 @@ export function validateNoteInput(
   } else if (kind === "brainstorm") {
     date = new Date(now).toISOString().slice(0, 10);
   }
+  const scope = input.scope === null ? undefined : input.scope;
   if (
-    input.scope !== undefined &&
-    !(
-      typeof input.scope === "string" &&
-      text(input.scope, 1, 64) &&
-      SCOPE.test(input.scope)
-    )
+    scope !== undefined &&
+    !(typeof scope === "string" && text(scope, 1, 64) && SCOPE.test(scope))
   )
     return undefined;
   const tags = stringList(input.tags, 16, 40, TAG);
@@ -151,7 +148,7 @@ export function validateNoteInput(
     kind,
     text: input.text,
     ...(date === undefined ? {} : { date }),
-    ...(input.scope === undefined ? {} : { scope: input.scope }),
+    ...(scope === undefined ? {} : { scope }),
     tags,
     links,
     ...(rawTrail.length === 0 ? {} : { rawTrail }),

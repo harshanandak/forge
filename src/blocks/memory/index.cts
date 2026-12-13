@@ -84,6 +84,9 @@ interface NoteValue {
 interface RestoredProposal {
   readonly text: { readonly text: string };
   readonly scope?: string;
+  readonly kind?: "note" | "brainstorm";
+  readonly date?: string;
+  readonly rawTrail?: readonly string[];
   readonly tags: readonly string[];
   readonly links: readonly string[];
   readonly at: string;
@@ -96,6 +99,9 @@ interface RestoredProposal {
 interface Proposal {
   readonly text: string;
   readonly scope?: string;
+  readonly kind?: "note" | "brainstorm";
+  readonly date?: string;
+  readonly rawTrail?: readonly string[];
   readonly tags: readonly string[];
   readonly links: readonly string[];
   readonly at: string;
@@ -919,6 +925,11 @@ function shownProposal(proposal: Proposal, id: string) {
   return {
     text: fence(proposal.text, `memory:${id}:proposal`, proposal.at),
     ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
+    ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
+    ...(proposal.date === undefined ? {} : { date: proposal.date }),
+    ...(proposal.rawTrail === undefined
+      ? {}
+      : { rawTrail: [...proposal.rawTrail] }),
     tags: [...proposal.tags],
     links: qualifiedLinks(proposal.links),
     at: proposal.at,
@@ -1328,6 +1339,11 @@ async function decide(
         ...rest,
         text: proposal.text,
         ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
+        ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
+        ...(proposal.date === undefined ? {} : { date: proposal.date }),
+        ...(proposal.rawTrail === undefined
+          ? {}
+          : { rawTrail: proposal.rawTrail }),
         tags: proposal.tags,
         links: proposal.links,
         changedAt: at,
@@ -1954,6 +1970,15 @@ module.exports = {
           proposal: {
             text: input.text,
             ...(scope === undefined ? {} : { scope }),
+            ...((input.kind ?? old.kind) === undefined
+              ? {}
+              : { kind: input.kind ?? old.kind }),
+            ...((input.date ?? old.date) === undefined
+              ? {}
+              : { date: input.date ?? old.date }),
+            ...((input.rawTrail ?? old.rawTrail) === undefined
+              ? {}
+              : { rawTrail: input.rawTrail ?? old.rawTrail }),
             tags: newTags,
             links: qualifiedLinks(input.links ?? old.links),
             at,
@@ -3051,6 +3076,11 @@ module.exports = {
         text: proposal.text,
       },
       ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
+      ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
+      ...(proposal.date === undefined ? {} : { date: proposal.date }),
+      ...(proposal.rawTrail === undefined
+        ? {}
+        : { rawTrail: [...proposal.rawTrail] }),
       tags: [...proposal.tags],
       links: qualifiedLinks(proposal.links),
       at: proposal.at,
@@ -3287,6 +3317,9 @@ module.exports = {
       const restoredProposal = (entry: RestoredProposal): Proposal => ({
         text: entry.text.text,
         ...(entry.scope === undefined ? {} : { scope: entry.scope }),
+        ...(entry.kind === undefined ? {} : { kind: entry.kind }),
+        ...(entry.date === undefined ? {} : { date: entry.date }),
+        ...(entry.rawTrail === undefined ? {} : { rawTrail: entry.rawTrail }),
         tags: entry.tags,
         links: relinked(entry.links, restored),
         at: entry.at,

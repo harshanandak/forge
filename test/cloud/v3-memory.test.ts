@@ -150,6 +150,17 @@ test("qualified note ids map to the project note and links normalize", async () 
   }
 }, 30_000);
 
+test("memory.add accepts a null scope as unscoped", async () => {
+  const { f, run } = await open();
+  using _db = f.db;
+  const added = await run(
+    addNote("add-null-scope", { text: "Unscoped note", scope: null }),
+  );
+  expect(added.status).toBe(200);
+  expect(result(added)).toMatchObject({ id: "note-1" });
+  expect(result(added).scope).toBeUndefined();
+}, 30_000);
+
 test("a brainstorm note keeps its date and raw trail", async () => {
   const { f, run } = await open();
   using _db = f.db;

@@ -214,6 +214,56 @@ test("brainstorm metadata survives an export and restore round trip", async () =
   });
 });
 
+test("a pending owner revision carries brainstorm metadata through acceptance", async () => {
+  const { state, call } = setup();
+  state.put(
+    key,
+    {
+      text: "accepted owner rule",
+      scope: "general",
+      tags: ["rule"],
+      links: [],
+      previous: [],
+    },
+    { expectRevision: 0 },
+  );
+  const edited = (await call("memory.add", {
+    id: "device/note-1",
+    text: "accepted owner rule revised",
+    kind: "brainstorm",
+    date: "2026-10-02",
+    rawTrail: ["forge-9"],
+    expectRevision: 1,
+  })) as {
+    status?: string;
+    note?: { proposal?: Record<string, unknown>; revision?: number };
+  };
+  expect(edited.status).toBe("updated");
+  expect(edited.note?.proposal).toMatchObject({
+    kind: "brainstorm",
+    date: "2026-10-02",
+    rawTrail: ["forge-9"],
+  });
+  await call("memory.accept", {
+    items: [
+      {
+        id: "device/note-1",
+        revision: edited.note?.revision,
+        text: "accepted owner rule revised",
+      },
+    ],
+    approval: { by: "owner", quote: "yes, that revision" },
+  });
+  const shownResult = (await call("memory.show", {
+    id: "device/note-1",
+  })) as { note?: Record<string, unknown> };
+  expect(shownResult.note).toMatchObject({
+    kind: "brainstorm",
+    date: "2026-10-02",
+    rawTrail: ["forge-9"],
+  });
+});
+
 test("memory.add docs require conversational owner approval without promising a terminal prompt", () => {
   const docs = JSON.parse(
     readFileSync(
