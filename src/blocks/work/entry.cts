@@ -203,7 +203,10 @@ type PendingClose = {
   pr?: number;
   worktree: string;
   resume: string[];
+  resumeNote?: string;
 };
+const CLOSE_JOURNAL_VALUE_NOTE =
+  "The receipt or dropped value must match the value saved in the lane's close journal.";
 type LaneStatus = {
   enabled: boolean;
   stopped: boolean;
@@ -1994,7 +1997,12 @@ function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
       receipt = typeof journal.receipt === "string" ? journal.receipt : "";
     if (!noPr && !hosted && dropped === "" && receipt === "") continue;
     seen.add(identity);
-    const issue = ids.shown(stored);
+    const issue = ids.shown(stored),
+      evidence = hosted
+        ? ["--hosted-evidence"]
+        : dropped || noPr
+          ? ["--dropped", "<dropped>"]
+          : ["--receipt", "<receipt>"];
     rows.push({
       issue,
       ...(attempt === undefined ? {} : { attempt }),
@@ -2005,9 +2013,13 @@ function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
         "lane",
         "close",
         issue,
-        "--resume",
+        ...(attempt === undefined ? [] : ["--attempt", attempt]),
+        ...(noPr ? ["--no-pr"] : ["--pr", String(pr)]),
+        ...evidence,
+        ...(journal.keepOpen === true ? ["--keep-open"] : []),
         ...(journal.discardIgnored === true ? ["--discard-ignored"] : []),
       ],
+      ...(hosted ? {} : { resumeNote: CLOSE_JOURNAL_VALUE_NOTE }),
     });
   }
   return rows;
@@ -5723,20 +5735,28 @@ const operations: Operations<WorkOperations> = {
         command[0] === "forge" &&
         command[1] === "lane" &&
         command[2] === "close"
-          ? [
-              "forge",
-              "lane",
-              "close",
-              current.id,
-              "--resume",
-              ...(command.includes("--discard-ignored") || input.discardIgnored
-                ? ["--discard-ignored"]
-                : []),
-            ]
+          ? command.map((argument, index) =>
+              command[index - 1] === "--receipt"
+                ? "<receipt>"
+                : command[index - 1] === "--dropped"
+                  ? "<dropped>"
+                  : argument,
+            )
           : command.map((argument) => redactDiagnostic(argument)),
       );
     const refuse = (code: string, message: string): never => {
-      const observed = { next: observedNext() };
+      const commands = observedNext(),
+        observed = {
+          next: commands,
+          ...(commands.some((command) =>
+            command.some(
+              (argument) =>
+                argument === "<receipt>" || argument === "<dropped>",
+            ),
+          )
+            ? { note: CLOSE_JOURNAL_VALUE_NOTE }
+            : {}),
+        };
       try {
         fail(code, message, { observed });
       } catch (error) {

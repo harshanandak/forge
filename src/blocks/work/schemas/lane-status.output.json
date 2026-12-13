@@ -50,9 +50,13 @@
           },
           "resume": {
             "type": "array",
+            "description": "Lane close command using only validated issue, attempt and PR values; a receipt or dropped placeholder must be replaced with the exact value saved in the lane's close journal.",
             "items": {
               "type": "string"
             }
+          },
+          "resumeNote": {
+            "type": "string"
           }
         },
         "additionalProperties": false

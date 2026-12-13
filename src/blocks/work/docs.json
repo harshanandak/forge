@@ -182,7 +182,7 @@
     },
     "lane.status": {
       "title": "Lane status",
-      "summary": "Show every lane's step, PR, stop flag and call, active-time and round budgets, pending closes with lane-relative worktree and fixed resume hint, stop flag, autopilot switch and load. hold names why a new lane would not start now: lane cap, low free memory or high CPU.",
+      "summary": "Show every lane's step, PR, stop flag and budgets, pending closes with lane-relative worktree and journal-matching resume hint, autopilot switch and load. hold names why a new lane would not start now: lane cap, low free memory or high CPU.",
       "examples": [
         {
           "input": {}

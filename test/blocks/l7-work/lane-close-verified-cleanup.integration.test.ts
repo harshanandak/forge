@@ -38,7 +38,7 @@ type Reply = {
   error?: {
     code: string;
     message: string;
-    observed?: { next?: string[][] };
+    observed?: { next?: string[][]; note?: string };
   };
 };
 
@@ -101,7 +101,18 @@ async function fixture(pullUrl = "https://github.com/example/project/pull/42") {
     (await commands.good("check.run", { checks: ["acceptance"] })).id,
   );
   const input = { id, pr: 42, receipt };
-  const resume = ["forge", "lane", "close", id, "--resume"];
+  const resume = [
+    "forge",
+    "lane",
+    "close",
+    id,
+    "--pr",
+    "42",
+    "--receipt",
+    "<receipt>",
+  ];
+  const resumeNote =
+    "The receipt or dropped value must match the value saved in the lane's close journal.";
   const close = (extra = {}) =>
     commands.call("lane.close", { ...input, ...extra }) as Promise<Reply>;
   const registry = () =>
@@ -144,6 +155,7 @@ async function fixture(pullUrl = "https://github.com/example/project/pull/42") {
     root,
     receipt,
     resume,
+    resumeNote,
     close,
     registry,
     journal,
@@ -245,6 +257,7 @@ test("lane status reports a pending close until the same close resumes", async (
       pr: 42,
       worktree: f.lanePath,
       resume: f.resume,
+      resumeNote: f.resumeNote,
     });
     const serialized = JSON.stringify(pending);
     expect(serialized).not.toContain(f.repo);
@@ -267,6 +280,7 @@ test("lane status carries discard-ignored through a pending close resume", async
       pr: 42,
       worktree: f.lanePath,
       resume: [...f.resume, "--discard-ignored"],
+      resumeNote: f.resumeNote,
     });
     const finished = await f.close({ discardIgnored: true });
     expect(finished.ok, JSON.stringify(finished)).toBe(true);
@@ -322,11 +336,23 @@ test("pending close outputs never copy seeded paths or credentials from journal 
       issue: string;
       worktree: string;
       resume: string[];
+      resumeNote?: string;
     }[];
     const row = pending.find((close) => close.issue === f.id);
     expect(row, JSON.stringify(pending)).toBeDefined();
     expect(row!.worktree).toBe(f.lanePath);
-    expect(row!.resume).toEqual([...f.resume, "--discard-ignored"]);
+    expect(row!.resume).toEqual([
+      "forge",
+      "lane",
+      "close",
+      f.id,
+      "--pr",
+      "42",
+      "--dropped",
+      "<dropped>",
+      "--discard-ignored",
+    ]);
+    expect(row!.resumeNote).toBe(f.resumeNote);
     assertClean(status);
     const bound = await boundLaneRead(
       "lane.status",
@@ -351,8 +377,19 @@ test("pending close outputs never copy seeded paths or credentials from journal 
     })) as Reply;
     expect(refused.error?.code, JSON.stringify(refused)).toBe("INPUT_CONFLICT");
     expect(refused.error?.observed?.next).toEqual([
-      [...f.resume, "--discard-ignored"],
+      [
+        "forge",
+        "lane",
+        "close",
+        f.id,
+        "--pr",
+        "42",
+        "--dropped",
+        "<dropped>",
+        "--discard-ignored",
+      ],
     ]);
+    expect(refused.error?.observed?.note).toBe(f.resumeNote);
     assertClean(refused);
     const journalAfter = JSON.parse(readFileSync(f.journal, "utf8")) as {
       dropped?: string;
@@ -360,6 +397,53 @@ test("pending close outputs never copy seeded paths or credentials from journal 
     };
     expect(journalAfter.dropped).toBe(dropped);
     expect(journalAfter.reason).toBe(reason);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("pending close hints map through the CLI mapper and complete with journal values", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    const pending = (await f.commands.good("lane.status")).pendingCloses as {
+      issue: string;
+      resume: string[];
+      resumeNote?: string;
+    }[];
+    const row = pending.find((close) => close.issue === f.id);
+    expect(row, JSON.stringify(pending)).toBeDefined();
+    expect(row!.resume).toEqual(f.resume);
+    expect(row!.resumeNote).toBe(f.resumeNote);
+    const mappedStatus = (await f.commands.cli(
+      row!.resume.slice(1),
+    )) as unknown as Reply;
+    expect(JSON.stringify(mappedStatus)).not.toContain("Unknown argument");
+    expect(mappedStatus.error?.code, JSON.stringify(mappedStatus)).toBe(
+      "INPUT_CONFLICT",
+    );
+    mkdirSync(f.worktree, { recursive: true });
+    writeFileSync(join(f.worktree, "held"), "keep this evidence\n");
+    const refused = await f.close();
+    const observedHint = refused.error?.observed?.next?.[0];
+    expect(observedHint).toEqual(f.resume);
+    expect(refused.error?.observed?.note).toBe(f.resumeNote);
+    const mappedObserved = (await f.commands.cli(
+      observedHint!.slice(1),
+    )) as unknown as Reply;
+    expect(JSON.stringify(mappedObserved)).not.toContain("Unknown argument");
+    expect(mappedObserved.error?.code, JSON.stringify(mappedObserved)).toBe(
+      "INPUT_CONFLICT",
+    );
+    unlinkSync(join(f.worktree, "held"));
+    const completed = (await f.commands.cli(
+      row!.resume
+        .map((token) => (token === "<receipt>" ? f.receipt : token))
+        .slice(1),
+    )) as unknown as Reply;
+    expect(completed.ok, JSON.stringify(completed)).toBe(true);
+    expect((await f.commands.good("lane.status")).pendingCloses).toEqual([]);
+    expect(existsSync(f.journal)).toBe(false);
   } finally {
     await f.dispose();
   }
@@ -398,6 +482,7 @@ test("a failed removal that leaves a nonempty lane directory keeps the pending c
         pr: 42,
         worktree: f.lanePath,
         resume: f.resume,
+        resumeNote: f.resumeNote,
       },
     );
     unlinkSync(join(f.worktree, "held"));
