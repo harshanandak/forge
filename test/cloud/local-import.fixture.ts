@@ -13,7 +13,7 @@ import { failure, respond } from "../../src/surface/result.ts";
 import * as projection from "../../tools/import-source.ts";
 import { durableStore } from "../../cloud/src/store.ts";
 import { browserStorage } from "./browser-storage.fixture.ts";
-import { domain, type Project } from "../../cloud/src/project.ts";
+import { domain, Project } from "../../cloud/src/project.ts";
 import { LaneControlStore } from "../../cloud/src/lane-control-store.ts";
 import type { DeviceBrowserOptions } from "../../cloud/src/auth/device-browser.ts";
 import { LANE_APPROVALS, LANE_BROWSER } from "../../cloud/src/lane-approval.ts";
@@ -330,13 +330,18 @@ export async function project(
             "  finalize?.();\n  assertRetentionAuthority(db);",
           ])
         : undefined;
-  const { Project: Impl } = (await import(
-    await moduleUrl(
-      "../../cloud/src/project.ts",
-      edits[mutant ?? ""],
-      dump ? ["./dump.ts", dump] : undefined,
-    )
-  )) as typeof import("../../cloud/src/project.ts");
+  const Impl =
+    mutant === undefined && dump === undefined
+      ? Project
+      : (
+          (await import(
+            await moduleUrl(
+              "../../cloud/src/project.ts",
+              edits[mutant ?? ""],
+              dump ? ["./dump.ts", dump] : undefined,
+            )
+          )) as typeof import("../../cloud/src/project.ts")
+        ).Project;
   const db = new Database(":memory:");
   let closed = false;
   const close = () => {

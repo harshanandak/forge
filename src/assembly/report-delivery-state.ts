@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { eligibleClosedDay } from "../../field-reports/src/contract.ts";
+import { ForgeFailure } from "../contract/failure.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import type { BatchEntry } from "../ports/state.ts";
 import { record } from "../surface/dispatch.ts";
@@ -13,7 +14,10 @@ import {
   SHARING_CLOCK_KEY as CLOCK_KEY,
   sharingClockValue,
 } from "./report-sharing-clock.ts";
-import { sharingSendable } from "./report-sharing-migration.ts";
+import {
+  sharingSendable,
+  sharingSendableStrict,
+} from "./report-sharing-migration.ts";
 import { sharingSnapshot } from "./report-sharing-observations.ts";
 import type { SharingSuppression } from "./report-sharing-observations.ts";
 import {
@@ -84,8 +88,15 @@ export function currentSender(
 }
 const retryDue = (sender: SenderRecord | undefined, now: number) =>
   !sender?.nextAttemptAt || Date.parse(sender.nextAttemptAt) <= now;
-function candidate(owner: StateOwner, dnt: SharingSuppression, now: number) {
-  if (!sharingSendable(owner)) return undefined;
+function candidate(
+  owner: StateOwner,
+  dnt: SharingSuppression,
+  now: number,
+  strict = false,
+) {
+  if (strict) {
+    if (!sharingSendableStrict(owner)) return undefined;
+  } else if (!sharingSendable(owner)) return undefined;
   const snapshot = sharingSnapshot(owner, dnt, now);
   const days = snapshot.days;
   const found = days.find((day) => eligibleClosedDay(day.day, snapshot.day));
@@ -158,6 +169,96 @@ export function releaseSendSession(
 ): boolean {
   return releaseLease(owner, session.lease, expected);
 }
+const BUSY_STEP_ATTEMPTS = 50;
+const BUSY_STEP_RETRY_MS = 10;
+export function isBusyStep(error: unknown): boolean {
+  if (error instanceof ForgeFailure)
+    return (
+      error.error.code === "UNAVAILABLE" &&
+      error.error.retry === "safe" &&
+      /Another Forge process is.*try again/u.test(error.error.message)
+    );
+  if (typeof error !== "object" || error === null) return false;
+  const shaped = error as {
+    code?: unknown;
+    errcode?: unknown;
+    errno?: unknown;
+    message?: unknown;
+  };
+  return (
+    shaped.code === "SQLITE_BUSY" ||
+    shaped.errcode === 5 ||
+    shaped.errno === 5 ||
+    (typeof shaped.message === "string" &&
+      /database is locked|database table is locked|SQLITE_BUSY/iu.test(
+        shaped.message,
+      ))
+  );
+}
+async function retryLeaseStep<T>(
+  owner: StateOwner,
+  lease: SendSession["lease"],
+  step: () => T | Promise<T>,
+): Promise<T> {
+  let busyAttempts = 0;
+  let unconfirmed: { error: unknown } | undefined;
+  for (;;) {
+    if (unconfirmed === undefined) {
+      try {
+        return await step();
+      } catch (error) {
+        if (!isBusyStep(error) || busyAttempts + 1 >= BUSY_STEP_ATTEMPTS)
+          throw error;
+        busyAttempts += 1;
+        unconfirmed = { error };
+      }
+    } else {
+      let current: ReturnType<StateOwner["lease"]>;
+      try {
+        current = owner.withoutBusyWait(() => owner.lease(NS, lease.subject));
+      } catch (checkError) {
+        if (!isBusyStep(checkError) || busyAttempts + 1 >= BUSY_STEP_ATTEMPTS)
+          throw checkError;
+        busyAttempts += 1;
+        await new Promise((resolve) => setTimeout(resolve, BUSY_STEP_RETRY_MS));
+        continue;
+      }
+      if (
+        current?.generation !== lease.generation ||
+        current.releasedAt !== undefined
+      )
+        throw unconfirmed.error;
+      unconfirmed = undefined;
+      continue;
+    }
+    await new Promise((resolve) => setTimeout(resolve, BUSY_STEP_RETRY_MS));
+  }
+}
+export async function retryBusyStep<T>(step: () => T | Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await step();
+    } catch (error) {
+      if (!isBusyStep(error) || attempt + 1 >= BUSY_STEP_ATTEMPTS) throw error;
+      await new Promise((resolve) => setTimeout(resolve, BUSY_STEP_RETRY_MS));
+    }
+  }
+}
+export function retryBusySync<T>(step: () => T): T {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return step();
+    } catch (error) {
+      if (!isBusyStep(error) || attempt + 1 >= BUSY_STEP_ATTEMPTS) throw error;
+      Atomics.wait(
+        new Int32Array(new SharedArrayBuffer(4)),
+        0,
+        0,
+        BUSY_STEP_RETRY_MS,
+      );
+    }
+  }
+}
 export async function prepareSendSession(
   owner: StateOwner,
   options: PrepareSendOptions,
@@ -184,9 +285,13 @@ export async function prepareSendSession(
     };
     let done = false;
     try {
-      const gate = noWait(() => candidate(owner, dnt, now));
+      const gate = await retryLeaseStep(owner, lease, () =>
+        noWait(() => candidate(owner, dnt, now, true)),
+      );
       if (!gate) return undefined;
-      const reuse = await noWait(() => frozenFor(gate));
+      const reuse = await retryLeaseStep(owner, lease, () =>
+        noWait(() => frozenFor(gate)),
+      );
       if (reuse === null || (!reuse && dispatched(gate))) return;
       let frozen = reuse;
       const inputOf = (current: typeof gate.snapshot) =>
@@ -223,11 +328,13 @@ export async function prepareSendSession(
         entries.push({ key: CLOCK_KEY, expectRevision: clock.revision, value });
       }
       const privateWrite = { key: "frozen", epoch: revision, value: frozen };
-      noWait(() =>
-        owner.putMany(NS, entries, REPORT_ACTOR, {
-          ...checked,
-          ...(reuse ? {} : { private: [privateWrite] }),
-        }),
+      await retryLeaseStep(owner, lease, () =>
+        noWait(() =>
+          owner.putMany(NS, entries, REPORT_ACTOR, {
+            ...checked,
+            ...(reuse ? {} : { private: [privateWrite] }),
+          }),
+        ),
       );
       done = true;
       return { frozen, lease, release };

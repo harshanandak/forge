@@ -276,3 +276,11 @@ export function sharingSendable(owner: StateOwner | undefined): boolean {
     return false;
   }
 }
+
+export function sharingSendableStrict(owner: StateOwner | undefined): boolean {
+  if (!owner) return false;
+  const retirement = owner.namespaceRetirement(LEGACY_SHARING_NAMESPACE);
+  if (retirement.status === "live" || retirement.status === "invalid")
+    return false;
+  return currentSharing(owner).enabled;
+}

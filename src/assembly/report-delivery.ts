@@ -6,10 +6,11 @@ import { record } from "../surface/dispatch.ts";
 import {
   parseSenderRecord,
   releaseSendSession,
+  retryBusySync,
   type SenderRecord,
   type SendSession,
 } from "./report-delivery-state.ts";
-import { sharingSendable } from "./report-sharing-migration.ts";
+import { sharingSendableStrict } from "./report-sharing-migration.ts";
 import {
   SHARING_NAMESPACE as NS,
   sharingDay,
@@ -60,7 +61,7 @@ function capture(
   validFrozen: boolean,
 ): Captured | undefined {
   const policy = owner.get(NS, "policy");
-  if (!policy || !sharingSendable(owner)) return undefined;
+  if (!policy || !sharingSendableStrict(owner)) return undefined;
   const row = owner.get(NS, "sender");
   const sender = row
     ? parseSenderRecord(row.value, policy.revision)
@@ -101,30 +102,33 @@ function transact(
   transition: Transition,
 ): boolean {
   try {
-    return owner.withoutBusyWait(() => {
-      const captured = capture(owner, session, transition.validFrozen);
-      if (!captured || !containsDay(session.frozen.day)(captured)) return false;
-      owner.putMany(NS, transition.entries(captured), REPORT_ACTOR, {
-        fence: session.lease,
-        readSet: [
-          { key: "policy", expectRevision: captured.policyRevision },
-          { key: "sender", expectRevision: captured.senderRevision },
-        ],
-        ...(transition.privateWrites
-          ? { private: transition.privateWrites(captured) }
-          : {}),
-        admit: () => {
-          const current = capture(owner, session, transition.validFrozen);
-          if (
-            !current ||
-            !containsDay(session.frozen.day)(current) ||
-            current.pendingJson !== captured.pendingJson
-          )
-            throw new Error("stale report delivery");
-        },
-      });
-      return true;
-    });
+    return retryBusySync(() =>
+      owner.withoutBusyWait(() => {
+        const captured = capture(owner, session, transition.validFrozen);
+        if (!captured || !containsDay(session.frozen.day)(captured))
+          return false;
+        owner.putMany(NS, transition.entries(captured), REPORT_ACTOR, {
+          fence: session.lease,
+          readSet: [
+            { key: "policy", expectRevision: captured.policyRevision },
+            { key: "sender", expectRevision: captured.senderRevision },
+          ],
+          ...(transition.privateWrites
+            ? { private: transition.privateWrites(captured) }
+            : {}),
+          admit: () => {
+            const current = capture(owner, session, transition.validFrozen);
+            if (
+              !current ||
+              !containsDay(session.frozen.day)(current) ||
+              current.pendingJson !== captured.pendingJson
+            )
+              throw new Error("stale report delivery");
+          },
+        });
+        return true;
+      }),
+    );
   } catch {
     return false;
   }

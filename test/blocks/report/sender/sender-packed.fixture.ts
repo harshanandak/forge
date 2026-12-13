@@ -93,13 +93,13 @@ export const preloadSource = `
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync } from "node:fs";
 import { EventEmitter } from "node:events";
-import * as https from "node:https";
+import { registerHooks } from "node:module";
 import { Readable } from "node:stream";
 const { FORGE_SENDER_TEST_REQUESTS: logFile, FORGE_SENDER_TEST_INFO: infoFile, FORGE_SENDER_TEST_RELEASE: releaseFile, FORGE_SENDER_TEST_MODE: mode } = process.env;
 const now = Number(process.env.FORGE_SENDER_TEST_NOW);
 if (now > 0) Date.now = () => now;
 if (infoFile) appendFileSync(infoFile, JSON.stringify({ argv: process.argv.slice(2), pid: process.pid, ipc: typeof process.send === "function", stdinTTY: process.stdin.isTTY ?? null, stdoutTTY: process.stdout.isTTY ?? null }) + "\\n");
-https.request = (url, options, cb) => {
+globalThis.senderTestHttpsRequest = (url, options, cb) => {
   const req = new EventEmitter();
   let body = "";
   req.end = (chunk) => { if (chunk) body += String(chunk); void serve(); };
@@ -122,6 +122,14 @@ https.request = (url, options, cb) => {
   }
   return req;
 };
+registerHooks({ load(url, context, next) {
+  const loaded = next(url, context);
+  if (!url.endsWith("/adapters/http/index.js")) return loaded;
+  const source = Buffer.from(loaded.source).toString();
+  const needle = 'import { request as httpsRequest } from "node:https";';
+  if (!source.includes(needle)) throw new Error("sender test hook missing https seam");
+  return { ...loaded, source: source.replace(needle, "const httpsRequest = globalThis.senderTestHttpsRequest;") };
+} });
 `;
 
 export const parentSource = `
