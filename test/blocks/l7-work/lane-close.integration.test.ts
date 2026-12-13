@@ -38,7 +38,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, relative } from "node:path";
 
 beforeAll(setup, 30000);
 afterAll(teardown, 30000);
@@ -406,9 +406,10 @@ test("lane close finishes and names a lane directory another process still uses"
   const leftover = result.result.leftover as
     { path: string; reason: string; next: string[][] } | undefined;
   if (held) {
+    const lanePath = relative(repo, laneDirectory).replaceAll("\\", "/");
     expect(leftover).toMatchObject({
-      path: laneDirectory,
-      next: [["rmdir", laneDirectory]],
+      path: lanePath,
+      next: [["rmdir", lanePath]],
     });
     expect(leftover?.reason).toContain("failed to delete");
     expect(leftover).toMatchObject({ empty: true });
@@ -436,8 +437,11 @@ test("lane close names the closed issue and the worktree git kept, and the retry
   const failed = close(id, { receipt: proof });
   expect(failed.ok, JSON.stringify(failed)).toBe(false);
   expect(failed.error?.code).toBe("INPUT_CONFLICT");
+  const lanePath = relative(repo, laneDirectory).replaceAll("\\", "/");
   expect(failed.error?.message).toContain(`Issue ${id} is closed`);
-  expect(failed.error?.message).toContain(laneDirectory);
+  expect(failed.error?.message).toContain(lanePath);
+  expect(failed.error?.message).not.toContain(laneDirectory);
+  expect(failed.error?.message).not.toContain(repo.replaceAll("\\", "/"));
   expect(failed.error?.message).toContain("locked");
   expect((await call("issue.show", { id })).result.status).toBe("closed");
   expect(existsSync(laneDirectory)).toBe(true);
@@ -460,7 +464,8 @@ test("a close retried after git left an empty lane directory finishes without re
   const { id, lane } = await closeFixture(),
     proof = await receipt(),
     laneDirectory = String(lane.worktree),
-    branchLock = join(repo, ".git/refs/heads", `${String(lane.branch)}.lock`);
+    branchLock = join(repo, ".git/refs/heads", `${String(lane.branch)}.lock`),
+    lanePath = relative(repo, laneDirectory).replaceAll("\\", "/");
   writeFileSync(branchLock, "", { flag: "wx" });
   try {
     const failed = close(id, { receipt: proof });
@@ -479,7 +484,7 @@ test("a close retried after git left an empty lane directory finishes without re
     issue: id,
     status: "closed",
     removed: true,
-    leftover: { path: laneDirectory, next: [["rmdir", laneDirectory]] },
+    leftover: { path: lanePath, next: [["rmdir", lanePath]] },
   });
   expect(result.result.leftover).toMatchObject({ empty: true });
   expect((await call("issue.events", { id })).result.events).toEqual(events);
@@ -548,10 +553,11 @@ test("a close retried through a .worktrees linked outside the checkout finishes 
     mkdirSync(laneDirectory);
     const result = close(id, { receipt: proof });
     expect(result.ok, JSON.stringify(result)).toBe(true);
+    const lanePath = relative(repo, laneDirectory).replaceAll("\\", "/");
     expect(result.result.leftover).toMatchObject({
-      path: laneDirectory,
+      path: lanePath,
       empty: true,
-      next: [["rmdir", laneDirectory]],
+      next: [["rmdir", lanePath]],
     });
     expect(readdirSync(laneDirectory)).toEqual([]);
   } finally {

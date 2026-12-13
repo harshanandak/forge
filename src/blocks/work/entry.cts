@@ -1945,10 +1945,28 @@ function closeJournal(
     value: value as Record<string, unknown> | undefined,
   };
 }
-function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
+function pendingCloseList(
+  files: FilesService,
+  ids: Ids,
+  windows: boolean,
+): PendingClose[] {
   const rows: PendingClose[] = [],
     seen = new Set<string>();
-  for (const name of [...files.list(".", 1024, "common")].sort()) {
+  const list = (files as { list?: FilesService["list"] }).list;
+  if (list === undefined) return rows;
+  let names: readonly string[];
+  try {
+    names = list(".", 1024, "common");
+  } catch (error) {
+    const failure = error as {
+      code?: unknown;
+      error?: { code?: unknown };
+    };
+    if (failure.error?.code === "INPUT_INVALID" || failure.code === "ENOENT")
+      return rows;
+    throw error;
+  }
+  for (const name of [...names].sort()) {
     const attemptMatch =
         /^forge-attempt-close-.+-(\d+)-(attempt-[1-9]\d*)\.json$/.exec(name),
       laneMatch = /^forge-lane-close-.+-(\d+)\.json$/.exec(name),
@@ -1985,7 +2003,7 @@ function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
       issue,
       ...(attempt === undefined ? {} : { attempt }),
       ...(noPr || pr === undefined ? {} : { pr }),
-      worktree,
+      worktree: redactLanePathText(worktree, worktree, files.root, windows),
       resume: [
         "forge",
         "lane",
@@ -1999,6 +2017,7 @@ function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
             ? ["--dropped", dropped]
             : ["--receipt", receipt]),
         ...(journal.keepOpen === true ? ["--keep-open"] : []),
+        ...(journal.discardIgnored === true ? ["--discard-ignored"] : []),
       ],
     });
   }
@@ -2028,6 +2047,35 @@ function repositoryPin(url: string): string | undefined {
 }
 function slash(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/$/, "");
+}
+function laneWorktreePath(worktree: string, missing = "[lane path]"): string {
+  const normalized = slash(worktree),
+    marker = normalized.lastIndexOf("/.worktrees/");
+  return marker === -1 ? missing : normalized.slice(marker + 1);
+}
+function redactLanePathText(
+  text: string,
+  worktree: string,
+  checkout: string,
+  windows: boolean,
+): string {
+  const normalizedWorktree = slash(worktree),
+    lanePath = laneWorktreePath(worktree),
+    escapeRegExp = (value: string) =>
+      value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let redacted = text;
+  for (const [path, replacement] of [
+    [worktree, lanePath],
+    [normalizedWorktree, lanePath],
+    [checkout, "[checkout path]"],
+    [slash(checkout).replace(/\/+$/, ""), "[checkout path]"],
+  ] as const)
+    if (path)
+      redacted = redacted.replace(
+        new RegExp(escapeRegExp(path), windows ? "gi" : "g"),
+        () => replacement,
+      );
+  return redacted;
 }
 function briefPath(
   files: FilesService,
@@ -4555,7 +4603,10 @@ async function laneStatus(
   const { state, ids } = bind(services, config),
     limits = limitsOf(config),
     files = laneFiles(services),
-    pendingCloses = pendingCloseList(files, ids),
+    windows =
+      (services as { environment?: Partial<EnvironmentService> }).environment
+        ?.platform === "win32",
+    pendingCloses = pendingCloseList(files, ids, windows),
     lanes = await activeAttemptLanes(
       services,
       laneRegistry(files).lanes,
@@ -5680,12 +5731,18 @@ const operations: Operations<WorkOperations> = {
         return windows ? normalized.toLowerCase() : normalized;
       };
     let next: string[][] = [];
+    let redactDiagnostic = (text: string) => text;
+    const observedNext = () =>
+      next.map((command) =>
+        command.map((argument) => redactDiagnostic(argument)),
+      );
     const refuse = (code: string, message: string): never => {
+      const observed = { next: observedNext() };
       try {
-        fail(code, message, { observed: { next } });
+        fail(code, message, { observed });
       } catch (error) {
         const failure = error as { error?: Record<string, unknown> };
-        if (failure.error) failure.error.observed = { next };
+        if (failure.error) failure.error.observed = observed;
         throw error;
       }
     };
@@ -5697,7 +5754,6 @@ const operations: Operations<WorkOperations> = {
       github = false,
       removing?: string,
       capture = false,
-      sensitive = false,
     ) => {
       const remaining = deadline - clock();
       if (remaining <= 0)
@@ -5715,7 +5771,7 @@ const operations: Operations<WorkOperations> = {
           ? { capture: { headBytes: MERGE_FILE_OUTPUT_LIMIT, tailBytes: 0 } }
           : {}),
         ...(removing ? { leaveDirectory: removing } : {}),
-        ...(sensitive ? { sensitive: true } : {}),
+        sensitive: true,
       });
       if (!capture && (result.truncated || (result.timedOut && !removing)))
         refuse(
@@ -5729,16 +5785,8 @@ const operations: Operations<WorkOperations> = {
       cwd = checkout,
       github = false,
       optional = false,
-      sensitive = false,
     ) => {
-      const result = await execute(
-        args,
-        cwd,
-        github,
-        undefined,
-        false,
-        sensitive,
-      );
+      const result = await execute(args, cwd, github);
       if (result.exitCode !== 0) {
         if (optional) return "";
         refuse(
@@ -5768,27 +5816,9 @@ const operations: Operations<WorkOperations> = {
         fail("NOT_FOUND", `No recorded lane for ${current.id}`);
       const normalizedWorktree = slash(worktree),
         laneMarker = normalizedWorktree.lastIndexOf("/.worktrees/"),
-        lanePath =
-          laneMarker === -1
-            ? "[lane path]"
-            : normalizedWorktree.slice(laneMarker + 1);
-      const escapeRegExp = (value: string) =>
-        value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const redactLanePaths = (text: string) => {
-        let redacted = text;
-        for (const [path, replacement] of [
-          [worktree, lanePath],
-          [normalizedWorktree, lanePath],
-          [checkout, "[checkout path]"],
-          [slash(checkout).replace(/\/+$/, ""), "[checkout path]"],
-        ] as const)
-          if (path)
-            redacted = redacted.replace(
-              new RegExp(escapeRegExp(path), windows ? "gi" : "g"),
-              () => replacement,
-            );
-        return redacted;
-      };
+        lanePath = laneWorktreePath(worktree);
+      redactDiagnostic = (text) =>
+        redactLanePathText(text, worktree, checkout, windows);
       let branch: string = recorded;
       let receipt = input.receipt ?? "";
       const dropped = input.dropped ?? "",
@@ -5831,6 +5861,7 @@ const operations: Operations<WorkOperations> = {
           !!progress.hostedEvidence !== hosted ||
           (!hosted && progress.receipt !== receipt) ||
           progress.keepOpen !== keepOpen ||
+          !!progress.discardIgnored !== !!input.discardIgnored ||
           (progress.dropped ?? "") !== dropped ||
           progress.worktree !== worktree ||
           typeof progress.head !== "string")
@@ -5870,7 +5901,6 @@ const operations: Operations<WorkOperations> = {
               ["config", "--get", "remote.origin.url"],
               checkout,
               false,
-              true,
               true,
             ),
         pinnedRepo = hosted ? hostedRepo : repositoryPin(origin);
@@ -6252,6 +6282,7 @@ const operations: Operations<WorkOperations> = {
         ...(hosted ? { hostedEvidence: true } : {}),
         receipt,
         keepOpen,
+        ...(input.discardIgnored ? { discardIgnored: true } : {}),
         dropped,
         branch,
         worktree,
@@ -6385,7 +6416,7 @@ const operations: Operations<WorkOperations> = {
       if (found === "unknown")
         refuse(
           "INPUT_CONFLICT",
-          `Issue ${current.id} is ${current.status}, but Forge cannot read the lane directory ${lanePath}: ${redactLanePaths(unreadable)}`,
+          `Issue ${current.id} is ${current.status}, but Forge cannot read the lane directory ${lanePath}: ${redactLanePathText(unreadable, worktree, checkout, windows)}`,
         );
       const trees = (await run(["worktree", "list", "--porcelain", "-z"]))
         .split("\0\0")
@@ -6410,21 +6441,19 @@ const operations: Operations<WorkOperations> = {
           found === "leftover" && !empty
             ? `${reason}; the directory is not proven empty`
             : reason;
-        const keptPath = found === "leftover" ? lanePath : worktree,
-          cleanupDetail =
-            found === "leftover"
-              ? redactLanePaths(cleanupReason)
-              : cleanupReason;
+        const keptPath = lanePath,
+          cleanupDetail = redactLanePathText(
+            cleanupReason,
+            worktree,
+            checkout,
+            windows,
+          );
         refuse(
           "INPUT_CONFLICT",
           `Issue ${current.id} is ${current.status}, but git kept the worktree ${keptPath}: ${cleanupDetail}${found === "leftover" ? "; git worktree prune acts on the whole repository" : ""}`,
         );
       }
-      if (
-        found === "leftover" &&
-        !empty &&
-        progressState.cleanup !== "remove-attempted"
-      ) {
+      if (found === "leftover" && !empty) {
         next = [resume];
         refuse(
           "INPUT_CONFLICT",
@@ -6438,11 +6467,16 @@ const operations: Operations<WorkOperations> = {
       const holder = trees
         .find((fields) => fields.includes(`branch ${ref}`))?.[0]
         ?.slice(9);
-      if (deleting && holder !== undefined)
+      if (deleting && holder !== undefined) {
+        const holderPath =
+          pathKey(holder) === pathKey(checkout)
+            ? "[checkout path]"
+            : laneWorktreePath(holder, "[worktree path]");
         refuse(
           "INPUT_CONFLICT",
-          `Lane close stopped: the worktree ${holder} has ${branch} checked out. Issue ${current.id} is ${current.status}; the branch, registry row and journal were kept. Free the branch in that worktree, then resume`,
+          `Lane close stopped: the worktree ${holderPath} has ${branch} checked out. Issue ${current.id} is ${current.status}; the branch, registry row and journal were kept. Free the branch in that worktree, then resume`,
         );
+      }
       if (deleting) await run(["update-ref", "-d", ref, head]);
       if (dropped)
         files.write(
@@ -6460,12 +6494,17 @@ const operations: Operations<WorkOperations> = {
         ...(found === "leftover"
           ? {
               leftover: {
-                path: worktree,
-                reason: empty
-                  ? reason
-                  : `${reason}; the directory is not proven empty`,
+                path: lanePath,
+                reason: redactLanePathText(
+                  empty
+                    ? reason
+                    : `${reason}; the directory is not proven empty`,
+                  worktree,
+                  checkout,
+                  windows,
+                ),
                 empty,
-                next: empty ? [["rmdir", worktree]] : [],
+                next: empty ? [["rmdir", lanePath]] : [],
               },
             }
           : {}),

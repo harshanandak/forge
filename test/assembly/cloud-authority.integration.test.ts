@@ -888,6 +888,7 @@ for (const [name, value, identity, id, code] of [
                 expect(result).toMatchObject({
                   result: {
                     enabled: false,
+                    pendingCloses: [],
                     lanes: [
                       {
                         id,

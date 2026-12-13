@@ -110,7 +110,8 @@ async function fixture(pullUrl = "https://github.com/example/project/pull/42") {
     "--receipt",
     receipt,
   ];
-  const close = () => commands.call("lane.close", input) as Promise<Reply>;
+  const close = (extra = {}) =>
+    commands.call("lane.close", { ...input, ...extra }) as Promise<Reply>;
   const registry = () =>
     JSON.parse(
       readFileSync(join(repo, ".git/forge-lanes.json"), "utf8"),
@@ -121,10 +122,10 @@ async function fixture(pullUrl = "https://github.com/example/project/pull/42") {
     ".git/refs/heads",
     `${String(lane.branch)}.lock`,
   );
-  const refuseAfterRemoval = async () => {
+  const refuseAfterRemoval = async (extra = {}) => {
     writeFileSync(branchLock, "", { flag: "wx" });
     try {
-      const failed = await close();
+      const failed = await close(extra);
       expect(failed.error?.code, JSON.stringify(failed)).toBe("INPUT_CONFLICT");
     } finally {
       rmSync(branchLock, { force: true });
@@ -147,6 +148,8 @@ async function fixture(pullUrl = "https://github.com/example/project/pull/42") {
     id,
     lane,
     worktree,
+    lanePath: relative(repo, worktree).replaceAll("\\", "/"),
+    root,
     receipt,
     resume,
     close,
@@ -192,9 +195,9 @@ test("a nonempty lane directory left after unregistration refuses and resumes on
       status: "closed",
       removed: true,
       leftover: {
-        path: f.worktree,
+        path: f.lanePath,
         empty: true,
-        next: [["rmdir", f.worktree]],
+        next: [["rmdir", f.lanePath]],
       },
     });
     expect(await f.comments()).toEqual(beforeComments);
@@ -225,9 +228,9 @@ test("a proven-empty lane directory left after unregistration keeps the rmdir re
       status: "closed",
       removed: true,
       leftover: {
-        path: f.worktree,
+        path: f.lanePath,
         empty: true,
-        next: [["rmdir", f.worktree]],
+        next: [["rmdir", f.lanePath]],
       },
     });
     expect(await f.comments()).toEqual(beforeComments);
@@ -248,12 +251,88 @@ test("lane status reports a pending close until the same close resumes", async (
     expect(pending).toContainEqual({
       issue: f.id,
       pr: 42,
-      worktree: f.worktree,
+      worktree: f.lanePath,
       resume: f.resume,
     });
+    const serialized = JSON.stringify(pending);
+    expect(serialized).not.toContain(f.repo);
+    expect(serialized).not.toContain(f.repo.replaceAll("\\", "/"));
     const finished = await f.close();
     expect(finished.ok, JSON.stringify(finished)).toBe(true);
     expect((await f.commands.good("lane.status")).pendingCloses).toEqual([]);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("lane status carries discard-ignored through a pending close resume", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval({ discardIgnored: true });
+    const pending = (await f.commands.good("lane.status")).pendingCloses;
+    expect(pending).toContainEqual({
+      issue: f.id,
+      pr: 42,
+      worktree: f.lanePath,
+      resume: [...f.resume, "--discard-ignored"],
+    });
+    const finished = await f.close({ discardIgnored: true });
+    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a failed removal that leaves a nonempty lane directory keeps the pending close", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    const progress = JSON.parse(readFileSync(f.journal, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    progress.cleanup = "remove-attempted";
+    writeFileSync(f.journal, JSON.stringify(progress));
+    mkdirSync(f.worktree, { recursive: true });
+    writeFileSync(join(f.worktree, "held"), "keep this evidence\n");
+    const refused = await f.close();
+    const message = refused.error?.message ?? "";
+    expect(refused.error?.code, JSON.stringify(refused)).toBe("INPUT_CONFLICT");
+    expect(message).toContain(f.lanePath);
+    expect(message).toContain("not proven empty");
+    expect(message).not.toContain(f.worktree);
+    expect(message).not.toContain(f.repo);
+    expect(message).not.toContain(f.repo.replaceAll("\\", "/"));
+    const serialized = JSON.stringify(refused);
+    expect(serialized).not.toContain(f.worktree);
+    expect(serialized).not.toContain(f.repo);
+    expect(serialized).not.toContain(f.repo.replaceAll("\\", "/"));
+    expect(existsSync(f.worktree)).toBe(true);
+    expect(existsSync(f.journal)).toBe(true);
+    expect(f.registry().some((lane) => lane.issue === f.id)).toBe(true);
+    expect((await f.commands.good("lane.status")).pendingCloses).toContainEqual(
+      {
+        issue: f.id,
+        pr: 42,
+        worktree: f.lanePath,
+        resume: f.resume,
+      },
+    );
+    unlinkSync(join(f.worktree, "held"));
+    const finished = await f.close();
+    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+    expect(finished.result).toMatchObject({
+      removed: true,
+      leftover: {
+        path: f.lanePath,
+        empty: true,
+        next: [["rmdir", f.lanePath]],
+      },
+    });
+    expect(existsSync(f.journal)).toBe(false);
+    expect(f.registry().some((lane) => lane.issue === f.id)).toBe(false);
+    expect(readdirSync(f.worktree)).toEqual([]);
+    rmdirSync(f.worktree);
   } finally {
     await f.dispose();
   }
