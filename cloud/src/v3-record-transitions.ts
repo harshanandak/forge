@@ -553,10 +553,7 @@ export function verifyRecordFrame(
         readonly registeredAt: string;
         readonly updatedAt: string;
       };
-      if (
-        !blockOutcomeValid(existing) ||
-        existing.status !== "exists"
-      )
+      if (!blockOutcomeValid(existing) || existing.status !== "exists")
         throw refuse();
       const slotKey = blockSlotKey(existing.id, existing.version);
       const slot = load("block", slotKey);

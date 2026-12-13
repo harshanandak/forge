@@ -324,6 +324,7 @@ test("fixture.put genesis carries revision 7 because verifyRecordFrame only requ
 test("landing reopen attempt cleanup selection and slots have no v3 collection and cannot be encoded as record keys because recordNumber requires rN", () => {
   expect([...COLLECTIONS].sort() as string[]).toEqual(
     [
+      "block",
       "comment",
       "control",
       "evidence",

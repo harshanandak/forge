@@ -90,11 +90,7 @@ export function showV3Block(
       "INPUT_INVALID",
       "input must be { id, version? } with a valid block id",
     );
-  const block = findBlock(
-    registry(db, image),
-    input.id,
-    input.version as string | undefined,
-  );
+  const block = findBlock(registry(db, image), input.id, input.version);
   if (block === undefined) throw fail("NOT_FOUND", "Block was not found");
   return block;
 }
@@ -120,11 +116,7 @@ export function invokeV3Block(
       "INPUT_INVALID",
       "input must be { id, version?, operation, args? }",
     );
-  const block = findBlock(
-    registry(db, image),
-    input.id,
-    input.version as string | undefined,
-  );
+  const block = findBlock(registry(db, image), input.id, input.version);
   if (block === undefined) throw fail("NOT_FOUND", "Block was not found");
   if (!block.operations.some((operation) => operation.name === input.operation))
     throw fail("NOT_FOUND", `Block operation ${input.operation} was not found`);
