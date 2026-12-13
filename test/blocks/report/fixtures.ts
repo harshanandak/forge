@@ -22,6 +22,7 @@ export async function open(
   home: string,
   overrides: Assembly.AssemblyOptions["providers"],
   terminal?: Assembly.AssemblyOptions["terminal"],
+  sender?: Assembly.AssemblyOptions["reportSender"],
 ) {
   const url = pathToFileURL(
     resolve(import.meta.dirname, "../../../dist/src/assembly/index.js"),
@@ -34,6 +35,7 @@ export async function open(
     deviceRoot,
     providers: { env: { HOME: home, USERPROFILE: home }, ...overrides },
     ...(terminal && { terminal }),
+    ...(sender && { reportSender: sender }),
   });
   const options = localCall(assembly);
   return {
@@ -76,8 +78,9 @@ export function reportFixture(
       run: (opened: Awaited<ReturnType<typeof open>>) => void | Promise<void>,
       providers?: Assembly.AssemblyOptions["providers"],
       cwd = root,
+      sender?: Assembly.AssemblyOptions["reportSender"],
     ) {
-      const opened = await open(cwd, device, home, providers, terminal);
+      const opened = await open(cwd, device, home, providers, terminal, sender);
       try {
         await run(opened);
       } finally {

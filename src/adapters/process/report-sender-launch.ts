@@ -20,19 +20,23 @@ export interface ReportSenderCommand {
   readonly senderModule: string;
 }
 
+export function senderRuntimeSupported(
+  runtime: SenderRuntime = process,
+): boolean {
+  const version = /^(\d+)\.(\d+)\.\d+$/.exec(runtime.versions.node);
+  const major = Number(version?.[1]);
+  const minor = Number(version?.[2]);
+  return (
+    runtime.versions.bun === undefined &&
+    (major >= 26 || (major === 24 && minor >= 15))
+  );
+}
+
 export function prepareReportSenderCommand(
   runtime: SenderRuntime = process,
   moduleUrl: URL = new URL(import.meta.url),
 ): ReportSenderCommand | undefined {
-  const version = /^(\d+)\.(\d+)\.\d+$/.exec(runtime.versions.node);
-  const major = Number(version?.[1]);
-  const minor = Number(version?.[2]);
-  if (
-    runtime.versions.bun !== undefined ||
-    !isAbsolute(runtime.execPath) ||
-    !(major >= 26 || (major === 24 && minor >= 15))
-  )
-    return;
+  if (!senderRuntimeSupported(runtime) || !isAbsolute(runtime.execPath)) return;
 
   try {
     const adapter = fileURLToPath(moduleUrl);
