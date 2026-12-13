@@ -201,7 +201,7 @@ async function retryLeaseStep<T>(
   step: () => T | Promise<T>,
 ): Promise<T> {
   let busyAttempts = 0;
-  let unconfirmed: unknown;
+  let unconfirmed: { error: unknown } | undefined;
   for (;;) {
     if (unconfirmed === undefined) {
       try {
@@ -210,7 +210,7 @@ async function retryLeaseStep<T>(
         if (!isBusyStep(error) || busyAttempts + 1 >= BUSY_STEP_ATTEMPTS)
           throw error;
         busyAttempts += 1;
-        unconfirmed = error;
+        unconfirmed = { error };
       }
     } else {
       let current: ReturnType<StateOwner["lease"]>;
@@ -227,7 +227,7 @@ async function retryLeaseStep<T>(
         current?.generation !== lease.generation ||
         current.releasedAt !== undefined
       )
-        throw unconfirmed;
+        throw unconfirmed.error;
       unconfirmed = undefined;
       continue;
     }
