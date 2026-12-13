@@ -226,7 +226,7 @@ test("tools/list shows submit_feedback with the Clerk feedback schema", async ()
     "worked_around",
     "friction",
   ]);
-  expect(f.objectCalls).toHaveLength(0);
+  expect(f.objectCalls).toHaveLength(1);
 }, 30_000);
 
 test("submit_feedback redacts planted secrets, paths and names before one Clerk call", async () => {

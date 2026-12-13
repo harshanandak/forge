@@ -158,7 +158,10 @@ test("an agent session is refused a non-allowlisted MCP tool with audit", async 
     expect(await response.json()).toMatchObject({
       error: { code: -32000 },
     });
-    expect(f.objectCalls).toHaveLength(0);
+    expect(f.objectCalls).toHaveLength(1);
+    expect(JSON.parse(f.objectCalls[0]!.body)).toMatchObject({
+      op: "cloud.block-list",
+    });
     const rows = audit.rows();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
@@ -189,7 +192,10 @@ test("an agent session audit hides unknown MCP tool names", async () => {
       ),
     );
     expect(response.status).toBe(403);
-    expect(f.objectCalls).toHaveLength(0);
+    expect(f.objectCalls).toHaveLength(1);
+    expect(JSON.parse(f.objectCalls[0]!.body)).toMatchObject({
+      op: "cloud.block-list",
+    });
     const rows = audit.rows();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
