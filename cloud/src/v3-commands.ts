@@ -53,7 +53,19 @@ import {
   COMMENT_REFUSALS,
   LINK_REFUSALS,
   CLOSE_REFUSALS,
+  MEMORY_REFUSALS,
 } from "./v3-authority.ts";
+import {
+  decisionEffect,
+  noteEffect,
+  validateDecisionInput,
+  validateNoteInput,
+} from "./v3-memory.ts";
+import {
+  listV3Decisions,
+  searchV3Notes,
+  showV3Note,
+} from "./v3-memory-reads.ts";
 import {
   assertProofCurrent,
   buildEvidenceReceipt,
@@ -84,6 +96,8 @@ import {
 import {
   CLAIM_INVALID,
   COMMENT_INVALID,
+  DECISION_PROPOSE_INVALID,
+  MEMORY_ADD_INVALID,
   LINK_INVALID,
   LINK_URL_INVALID,
   claimDecision,
@@ -157,7 +171,51 @@ function updateLease(state: Call, id: string, normalize = false) {
   });
 }
 
+function memoryFloor(state: Call, key: "notes" | "decisions"): number {
+  const stored = state.image.load("memory", key);
+  if (stored === undefined) return 0;
+  if (
+    !isObject(stored) ||
+    Object.keys(stored).sort().join() !== "floor" ||
+    typeof stored.floor !== "number" ||
+    !Number.isSafeInteger(stored.floor) ||
+    stored.floor < 0
+  )
+    throw store.unavailable();
+  return stored.floor;
+}
+
 const commands: Readonly<Record<string, Command>> = {
+  "memory.add": {
+    refusalCodes: MEMORY_REFUSALS,
+    write(state) {
+      store.countWork(state.image, "decisions.typed");
+      const fields = validateNoteInput(state.call.input, state.now);
+      if (fields === undefined)
+        throw store.fail("INPUT_INVALID", MEMORY_ADD_INVALID);
+      const effect = noteEffect({
+        ...fields,
+        number: memoryFloor(state, "notes") + 1,
+        time: state.now,
+      });
+      return { events: effect.events, result: effect.result };
+    },
+  },
+  "decision.propose": {
+    refusalCodes: MEMORY_REFUSALS,
+    write(state) {
+      store.countWork(state.image, "decisions.typed");
+      const fields = validateDecisionInput(state.call.input);
+      if (fields === undefined)
+        throw store.fail("INPUT_INVALID", DECISION_PROPOSE_INVALID);
+      const effect = decisionEffect({
+        ...fields,
+        number: memoryFloor(state, "decisions") + 1,
+        time: state.now,
+      });
+      return { events: effect.events, result: effect.result };
+    },
+  },
   "issue.comment": {
     refusalCodes: COMMENT_REFUSALS,
     write({ image, call, prefix, now }) {
@@ -646,6 +704,9 @@ const reads: Readonly<
   "issue.ready": readyV3Issues,
   "issue.blocked": blockedV3Issues,
   "issue.stale": staleV3Issues,
+  "memory.search": searchV3Notes,
+  "memory.show": showV3Note,
+  "decision.list": listV3Decisions,
 };
 
 function filledHeldLease(

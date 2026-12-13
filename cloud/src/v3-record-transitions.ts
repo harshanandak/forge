@@ -16,6 +16,13 @@ import {
 } from "./v3-evidence.ts";
 import { checkedUpdateInput } from "./issue-update.ts";
 import { isNat, trackerValid } from "./v3-authority.ts";
+import {
+  decisionEffect,
+  decisionEvent,
+  noteEffect,
+  noteEvent,
+  type MemoryWrite,
+} from "./v3-memory.ts";
 import type { Frame, V3Image } from "./v3-store.ts";
 
 type RecordValue = { revision: number } & (
@@ -286,6 +293,7 @@ export function verifyRecordFrame(
   comments: CommentWrite[];
   links?: LinkWrite[];
   evidence?: { key: string; value: EvidenceReceipt }[];
+  memory?: MemoryWrite[];
   result?: unknown;
 } {
   const changes: { key: string; value: RecordValue }[] = [];
@@ -451,6 +459,71 @@ export function verifyRecordFrame(
       changes,
       comments,
       links: effect.writes,
+      result: effect.result,
+    };
+  }
+
+  if (
+    frame.operation === "memory.add" ||
+    frame.operation === "decision.propose"
+  ) {
+    if (frame.outcome?.status !== "ok") {
+      if (frame.changes !== undefined || frame.events.length !== 0)
+        throw refuse();
+      return { floor, changes, comments, result: undefined };
+    }
+    if (
+      !frame.outcome ||
+      frame.changes !== undefined ||
+      frame.events.length !== 1
+    )
+      throw refuse();
+    const [written] = frame.events;
+    if (!isObject(written)) throw refuse();
+    const isNote = frame.operation === "memory.add";
+    const parsed = isNote
+      ? noteEvent(written, frame.time)
+      : decisionEvent(written);
+    if (parsed === undefined) throw refuse();
+    const floorKey = isNote ? "notes" : "decisions";
+    const storedFloor = load("memory", floorKey);
+    let current = 0;
+    if (storedFloor !== undefined) {
+      if (
+        !isObject(storedFloor) ||
+        Object.keys(storedFloor).sort().join() !== "floor" ||
+        !isNat(storedFloor.floor)
+      )
+        throw refuse();
+      current = storedFloor.floor;
+    }
+    if (
+      parsed.number !== current + 1 ||
+      load("memory", parsed.slotKey) !== undefined
+    )
+      throw refuse();
+    const effect =
+      parsed.kind === "note"
+        ? noteEffect({
+            ...parsed.fields,
+            number: parsed.number,
+            time: frame.time,
+          })
+        : decisionEffect({
+            ...parsed.fields,
+            number: parsed.number,
+            time: frame.time,
+          });
+    if (
+      canonicalJson(frame.events) !== canonicalJson(effect.events) ||
+      !resultMatches(frame.outcome, effect.result)
+    )
+      throw refuse();
+    return {
+      floor,
+      changes,
+      comments,
+      memory: effect.writes,
       result: effect.result,
     };
   }

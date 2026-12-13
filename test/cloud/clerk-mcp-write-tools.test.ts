@@ -136,7 +136,13 @@ test("tools/list shows the four write tools with input schemas", async () => {
     body.result.tools
       .filter((tool) => tool.annotations.readOnlyHint)
       .map((tool) => tool.name),
-  ).toEqual(["issue_list", "issue_show"]);
+  ).toEqual([
+    "issue_list",
+    "issue_show",
+    "memory_search",
+    "memory_show",
+    "decision_list",
+  ]);
   expect(f.objectCalls).toHaveLength(0);
 }, 30_000);
 

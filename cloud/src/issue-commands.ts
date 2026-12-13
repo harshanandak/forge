@@ -2,6 +2,7 @@
 // The envelope and context are closed shapes, the device comes from the token and the
 // project from the server, and no caller value becomes an SQL identifier, a namespace or a key.
 import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
+import memoryManifest from "../../src/blocks/memory/forge.block.json" with { type: "json" };
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { isCloudRefusalReasonId } from "../../src/blocks/work/cloud-refusal.ts";
 import { bindContext } from "../../src/contract/context.ts";
@@ -86,10 +87,20 @@ const EXPOSED: readonly string[] = [
   "lane.stop",
   "lane.resume",
   "lane.dispatch",
+  "memory.add",
+  "memory.search",
+  "memory.show",
+  "decision.propose",
+  "decision.list",
 ];
 const operations = manifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>
 >;
+const memoryOperations = memoryManifest.operations as unknown as Readonly<
+  Record<string, OperationDeclaration>
+>;
+const declarationOf = (op: string): OperationDeclaration | undefined =>
+  operations[op] ?? memoryOperations[op];
 
 /** The project a command route names, or undefined when the path is not the command route. */
 export const commandProject = (request: Request): string | undefined =>
@@ -162,7 +173,7 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
   const op = call.op as string;
   if (
     (!Object.hasOwn(issueWriters, op) && !EXPOSED.includes(op)) ||
-    !Object.hasOwn(operations, op)
+    declarationOf(op) === undefined
   )
     throw fail("UNKNOWN_COMMAND", "No such command");
   const { closeRevision, includeDeliveryPolicy, input } = call;
@@ -223,8 +234,9 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     );
   if (call.dryRun === true && op !== "lane.stop")
     throw fail("UNAVAILABLE", "this profile has no dry-run execution contract");
-  const bound = bindContext(operations[op]!, {
+  const bound = bindContext(declarationOf(op)!, {
     ...rest,
+    device: { id: host.device },
     project: { id: host.project },
     ...(session === undefined
       ? {}
