@@ -264,6 +264,35 @@ test("a pending owner revision carries brainstorm metadata through acceptance", 
   });
 });
 
+test("export pages stop when raw trails would exceed the page budget", async () => {
+  const { state, call } = setup();
+  const trail = Array.from({ length: 32 }, () => "t".repeat(2000));
+  for (let n = 1; n <= 17; n++) {
+    state.put(
+      `note/${String(n).padStart(9, "0")}`,
+      {
+        text: `trail note ${n}`,
+        kind: "brainstorm",
+        date: "2026-10-01",
+        rawTrail: trail,
+        tags: [],
+        links: [],
+        previous: [],
+      },
+      { expectRevision: 0 },
+    );
+  }
+  const bundle = (await call("memory.export", { level: "device" })) as {
+    notes: unknown[];
+    truncated: boolean;
+    next?: number;
+  };
+  expect(bundle.truncated).toBe(true);
+  expect(bundle.notes.length).toBeGreaterThan(0);
+  expect(bundle.notes.length).toBeLessThan(17);
+  expect(typeof bundle.next).toBe("number");
+});
+
 test("memory.add docs require conversational owner approval without promising a terminal prompt", () => {
   const docs = JSON.parse(
     readFileSync(

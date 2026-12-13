@@ -3027,12 +3027,19 @@ module.exports = {
         (input.scope === undefined || note.value.scope === input.scope);
       if (live) {
         // A note weighs its text and every proposal it carries, so a long history cannot push a page over.
+        const trailChars = (trail: readonly string[] | undefined) =>
+          (trail ?? []).reduce((sum, entry) => sum + entry.length, 0);
         const weight =
           note.value.text.length +
+          trailChars(note.value.rawTrail) +
           [
             ...(note.value.proposal ? [note.value.proposal] : []),
             ...(note.value.rejectedProposals ?? []),
-          ].reduce((sum, entry) => sum + entry.text.length, 0);
+          ].reduce(
+            (sum, entry) =>
+              sum + entry.text.length + trailChars(entry.rawTrail),
+            0,
+          );
         if (
           chosen.length >= CHUNK_NOTES ||
           (chosen.length > 0 && chars + weight > CHUNK_CHARS)
