@@ -6,7 +6,13 @@ import {
   feedbackResponse,
   submitFeedback,
 } from "./mcp-feedback.ts";
-import { mcpCommandBody } from "./mcp-read.ts";
+import {
+  LIST_PROJECTS_TOOL,
+  MCP_TOOLS,
+  mcpCommandBody,
+  withProjectParameter,
+  type McpTool,
+} from "./mcp-read.ts";
 import { mcpRpc, type McpRun, type McpToolPolicy } from "./mcp-rpc.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { approverOf } from "./tokens.ts";
@@ -84,11 +90,24 @@ const METADATA_ROUTE = new RegExp(
   `^/\\.well-known/oauth-protected-resource/p/(${PROJECT_NAME})/mcp$`,
 );
 const MCP_ROUTE = new RegExp(`^/p/(${PROJECT_NAME})/mcp$`);
+const UNIFIED_METADATA_PATH = "/.well-known/oauth-protected-resource/mcp";
+const UNIFIED_PATH = "/mcp";
 
 export function isClerkMcpRoute(request: Request): boolean {
   const path = new URL(request.url).pathname;
-  return METADATA_ROUTE.test(path) || MCP_ROUTE.test(path);
+  return (
+    path === UNIFIED_METADATA_PATH ||
+    path === UNIFIED_PATH ||
+    METADATA_ROUTE.test(path) ||
+    MCP_ROUTE.test(path)
+  );
 }
+
+const UNIFIED_TOOLS: readonly McpTool[] = [
+  LIST_PROJECTS_TOOL,
+  ...MCP_TOOLS.map(withProjectParameter),
+  withProjectParameter(FEEDBACK_TOOL),
+];
 
 const json = (
   body: unknown,
@@ -100,6 +119,7 @@ const notFound = (): Response => json({ error: "not_found" }, 404);
 const serverError = (): Response => json({ error: "server_error" }, 500);
 const OWNER_TTL_MS = 60_000;
 export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
+  "list_projects",
   "issue_list",
   "issue_show",
   "issue_create",
@@ -147,6 +167,72 @@ async function standing(
   }
 }
 
+const toolError = (status: number, code: string, message: string): Response =>
+  Response.json(
+    { ok: false, status, error: { code, message, retry: "never" } },
+    { status },
+  );
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function withoutProject(
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  const rest = { ...input };
+  delete rest.project;
+  return rest;
+}
+
+async function authorizedProjects(
+  env: ClerkMcpEnv,
+  config: ClerkMcpConfig,
+  subject: string,
+): Promise<readonly string[] | "unavailable"> {
+  const authorized: string[] = [];
+  for (const project of admittedProjects(env)) {
+    const access = await standing(env, config, project, subject);
+    if (access === "unavailable") return "unavailable";
+    if (access === "member") authorized.push(project);
+  }
+  return authorized;
+}
+
+type ProjectResolution =
+  { readonly project: string } | { readonly error: Response };
+
+function resolveProject(
+  input: Record<string, unknown>,
+  admitted: readonly string[],
+  authorized: readonly string[],
+): ProjectResolution {
+  const fail = (status: number, code: string, message: string) => ({
+    error: toolError(status, code, message),
+  });
+  const raw = input.project;
+  if (raw !== undefined) {
+    if (typeof raw !== "string" || raw === "")
+      return fail(
+        400,
+        "INPUT_INVALID",
+        "project must be a non-empty string naming an authorized project",
+      );
+    if (!admitted.includes(raw))
+      return fail(404, "PROJECT_NOT_FOUND", `Project ${raw} is not admitted`);
+    if (!authorized.includes(raw))
+      return fail(403, "PROJECT_FORBIDDEN", `Project ${raw} is not authorized`);
+    return { project: raw };
+  }
+  if (authorized.length === 1) return { project: authorized[0]! };
+  if (authorized.length === 0)
+    return fail(403, "FORBIDDEN", "No authorized projects for this caller");
+  return fail(
+    404,
+    "PROJECT_REQUIRED",
+    `project is required; authorized projects are ${authorized.join(", ")}`,
+  );
+}
+
 export async function clerkMcpRoute(
   request: Request,
   env: ClerkMcpEnv,
@@ -155,12 +241,18 @@ export async function clerkMcpRoute(
   const url = new URL(request.url);
   const metadata = METADATA_ROUTE.exec(url.pathname);
   const mcp = MCP_ROUTE.exec(url.pathname);
+  const unifiedMetadata = url.pathname === UNIFIED_METADATA_PATH;
+  const unified = url.pathname === UNIFIED_PATH;
+  const isUnified = unified || unifiedMetadata;
   const match = metadata ?? mcp;
-  if (match === null) return undefined;
+  if (match === null && !isUnified) return undefined;
   const drop = (): void => void request.body?.cancel().catch(() => undefined);
-  if (metadata !== null || request.method !== "POST") drop();
-  const project = match[1]!;
-  if (!isAdmitted(env, project)) {
+  if (metadata !== null || unifiedMetadata || request.method !== "POST") drop();
+  const project = match?.[1];
+  const admitted = isUnified
+    ? admittedProjects(env).length > 0
+    : isAdmitted(env, project);
+  if (!admitted) {
     drop();
     return notFound();
   }
@@ -169,8 +261,10 @@ export async function clerkMcpRoute(
     drop();
     return notFound();
   }
-  const resource = `${url.origin}/p/${project}/mcp`;
-  if (metadata !== null) {
+  const resource = isUnified
+    ? `${url.origin}${UNIFIED_PATH}`
+    : `${url.origin}/p/${project}/mcp`;
+  if (metadata !== null || unifiedMetadata) {
     if (request.method !== "GET" && request.method !== "OPTIONS")
       return json({ error: "method_not_allowed" }, 405, {
         Allow: "GET, OPTIONS",
@@ -192,7 +286,9 @@ export async function clerkMcpRoute(
   }
   if (request.method !== "POST")
     return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });
-  const metadataUrl = `${url.origin}/.well-known/oauth-protected-resource/p/${project}/mcp`;
+  const metadataUrl = isUnified
+    ? `${url.origin}${UNIFIED_METADATA_PATH}`
+    : `${url.origin}/.well-known/oauth-protected-resource/p/${project}/mcp`;
   const challenge = (error?: string): Response => {
     drop();
     return json(
@@ -217,55 +313,67 @@ export async function clerkMcpRoute(
     return serverError();
   }
   if (result.kind !== "verified") return challenge("invalid_token");
-  const access = await standing(env, config, project, result.subject);
-  if (access !== "member") {
-    drop();
-    return access === "forbidden"
-      ? json({ error: "forbidden" }, 403)
-      : serverError();
+  let authorized: readonly string[] | undefined;
+  if (isUnified) {
+    const found = await authorizedProjects(env, config, result.subject);
+    if (found === "unavailable") {
+      drop();
+      return serverError();
+    }
+    if (found.length === 0) {
+      drop();
+      return json({ error: "forbidden" }, 403);
+    }
+    authorized = found;
+  } else {
+    const access = await standing(env, config, project!, result.subject);
+    if (access !== "member") {
+      drop();
+      return access === "forbidden"
+        ? json({ error: "forbidden" }, 403)
+        : serverError();
+    }
   }
   const owner = `oauth-owner:${await approverOf({
     issuer: config.frontendApiUrl,
     subject: result.subject,
   })}`;
-  const run: McpRun = (op, input) => {
-    if (op === FEEDBACK_TOOL.op)
-      return submitFeedback(input, {
-        secretKey: config.secretKey,
-        labels: [...admittedProjects(env), project, "forge"],
-        takeBucket: async () => {
-          const projects = projectsOf(env);
-          if (projects === undefined)
-            throw new Error("Projects binding unavailable");
-          const response = await projects
-            .get(projects.idFromName(project))
-            .fetch(
-              new Request(
-                `https://project.internal/p/${project}/feedback-bucket`,
-                {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "X-Forge-Owner": owner,
-                    "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
-                  },
-                  body: JSON.stringify({ subject: result.subject }),
-                },
-              ),
-            );
-          if (!response.ok) throw new Error("Feedback bucket unavailable");
-          const body = (await response.json().catch(() => undefined)) as
-            { ok?: boolean; value?: { allowed?: unknown } } | undefined;
-          if (body?.ok !== true || typeof body.value?.allowed !== "boolean")
-            throw new Error("Feedback bucket unavailable");
-          return body.value.allowed;
-        },
-      }).then(feedbackResponse);
+  const takeBucket = async (bucketProject: string): Promise<boolean> => {
+    const projects = projectsOf(env);
+    if (projects === undefined) throw new Error("Projects binding unavailable");
+    const response = await projects
+      .get(projects.idFromName(bucketProject))
+      .fetch(
+        new Request(
+          `https://project.internal/p/${bucketProject}/feedback-bucket`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Forge-Owner": owner,
+              "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
+            },
+            body: JSON.stringify({ subject: result.subject }),
+          },
+        ),
+      );
+    if (!response.ok) throw new Error("Feedback bucket unavailable");
+    const body = (await response.json().catch(() => undefined)) as
+      { ok?: boolean; value?: { allowed?: unknown } } | undefined;
+    if (body?.ok !== true || typeof body.value?.allowed !== "boolean")
+      throw new Error("Feedback bucket unavailable");
+    return body.value.allowed;
+  };
+  const forward = (
+    targetProject: string,
+    op: string,
+    input: unknown,
+  ): Promise<Response> => {
     const projects = projectsOf(env);
     if (projects === undefined)
       return Promise.reject(new Error("Projects binding unavailable"));
-    return projects.get(projects.idFromName(project)).fetch(
-      new Request(`https://project.internal/p/${project}/mcp`, {
+    return projects.get(projects.idFromName(targetProject)).fetch(
+      new Request(`https://project.internal/p/${targetProject}/mcp`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -276,6 +384,12 @@ export async function clerkMcpRoute(
       }),
     );
   };
+  const submit = (targetProject: string, input: unknown): Promise<Response> =>
+    submitFeedback(input, {
+      secretKey: config.secretKey,
+      labels: [...admittedProjects(env), targetProject, "forge"],
+      takeBucket: () => takeBucket(targetProject),
+    }).then(feedbackResponse);
   const agent = result.agent;
   const policy: McpToolPolicy | undefined =
     agent === undefined
@@ -285,5 +399,36 @@ export async function clerkMcpRoute(
           called: (name, allowed) =>
             writeAgentAudit("mcp", name, allowed ? "allowed" : "denied", agent),
         };
+  if (isUnified) {
+    const allowedProjects = authorized!;
+    const admittedList = admittedProjects(env);
+    const run: McpRun = (op, input) => {
+      if (!isObject(input))
+        return Promise.resolve(
+          toolError(400, "INPUT_INVALID", "Tool arguments must be an object"),
+        );
+      if (op === LIST_PROJECTS_TOOL.op)
+        return Promise.resolve(
+          Response.json({
+            ok: true,
+            result: { projects: [...allowedProjects] },
+          }),
+        );
+      const resolved: ProjectResolution =
+        op === FEEDBACK_TOOL.op && input.project === undefined
+          ? { project: allowedProjects[0]! }
+          : resolveProject(input, admittedList, allowedProjects);
+      if ("error" in resolved) return Promise.resolve(resolved.error);
+      return op === FEEDBACK_TOOL.op
+        ? submit(resolved.project, withoutProject(input))
+        : forward(resolved.project, op, withoutProject(input));
+    };
+    return mcpRpc(request, run, policy, { tools: UNIFIED_TOOLS });
+  }
+  const pinnedProject = project!;
+  const run: McpRun = (op, input) =>
+    op === FEEDBACK_TOOL.op
+      ? submit(pinnedProject, input)
+      : forward(pinnedProject, op, input);
   return mcpRpc(request, run, policy);
 }

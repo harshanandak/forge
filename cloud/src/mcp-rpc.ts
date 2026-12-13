@@ -61,11 +61,12 @@ async function callTool(
   id: Id,
   params: unknown,
   run: McpRun,
+  tools: readonly McpTool[],
   policy?: McpToolPolicy,
 ): Promise<Response> {
   if (!isObject(params) || typeof params.name !== "string")
     return failure(id, -32602, "Invalid params");
-  const tool = TOOLS.find((entry) => entry.name === params.name);
+  const tool = tools.find((entry) => entry.name === params.name);
   const allowed = policy?.allows(params.name) ?? true;
   await policy?.called(tool === undefined ? "unknown" : params.name, allowed);
   if (!allowed)
@@ -82,6 +83,7 @@ async function callTool(
   const envelope = (await answer.json().catch(() => undefined)) as
     | {
         ok?: boolean;
+        status?: unknown;
         result?: unknown;
         error?: { code?: unknown; message?: unknown };
       }
@@ -105,24 +107,36 @@ async function callTool(
         isError: true,
       },
     });
-  return reply(id, {
-    result: {
-      content: [
-        {
-          type: "text",
-          text: `${textOr(envelope.error?.code, "ERROR")}: ${textOr(envelope.error?.message, "The command failed")}`,
-        },
-      ],
-      isError: true,
+  const status =
+    typeof envelope.status === "number" &&
+    envelope.status >= 400 &&
+    envelope.status < 600
+      ? envelope.status
+      : 200;
+  return reply(
+    id,
+    {
+      result: {
+        content: [
+          {
+            type: "text",
+            text: `${textOr(envelope.error?.code, "ERROR")}: ${textOr(envelope.error?.message, "The command failed")}`,
+          },
+        ],
+        isError: true,
+      },
     },
-  });
+    status,
+  );
 }
 
 export async function mcpRpc(
   request: Request,
   run: McpRun,
   policy?: McpToolPolicy,
+  options?: { readonly tools?: readonly McpTool[] },
 ): Promise<Response> {
+  const tools = options?.tools ?? TOOLS;
   const text = await readBounded(request);
   if (text === undefined)
     return failure(null, -32600, "Request too large", 413);
@@ -162,16 +176,17 @@ export async function mcpRpc(
   if (method === "tools/list")
     return reply(answerId, {
       result: {
-        tools: TOOLS.filter((tool) => policy?.allows(tool.name) ?? true).map(
-          (tool) => ({
+        tools: tools
+          .filter((tool) => policy?.allows(tool.name) ?? true)
+          .map((tool) => ({
             name: tool.name,
             description: tool.description,
             inputSchema: tool.inputSchema,
             annotations: { readOnlyHint: tool.readOnly },
-          }),
-        ),
+          })),
       },
     });
-  if (method === "tools/call") return callTool(answerId, params, run, policy);
+  if (method === "tools/call")
+    return callTool(answerId, params, run, tools, policy);
   return failure(answerId, -32601, "Method not found");
 }
