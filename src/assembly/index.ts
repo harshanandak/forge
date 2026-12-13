@@ -99,6 +99,7 @@ import { createStateClient } from "./state-client.ts";
 import { selectStateNamespace } from "./state-namespace.ts";
 import {
   exposesReport,
+  exposesReportSkill,
   isReportConfigure,
   isReportFiling,
   isReportPromote,
@@ -1788,8 +1789,10 @@ async function assemble(
         return [
           ...configCandidates(),
           grantCandidate,
-          ...current.candidates.filter((entry) =>
-            exposesReport(entry, current.document.mcp),
+          ...current.candidates.filter(
+            (entry) =>
+              exposesReport(entry, current.document.mcp) ||
+              isReportFiling(entry),
           ),
         ];
       }
@@ -3854,7 +3857,7 @@ async function assemble(
           candidates,
           document.mcp?.toolPrefix,
           templateSkillsFor(call, show),
-          candidates.filter((entry) => exposesReport(entry, document.mcp)),
+          candidates.filter((entry) => exposesReportSkill(entry, document.mcp)),
         );
         return new Map(
           files.map((file) => {

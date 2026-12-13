@@ -88,6 +88,16 @@ export function exposesReport(
   return effectsAllowed && explicitlySelected(entry.op, exposure?.expose ?? []);
 }
 
+export function exposesReportSkill(
+  entry: McpCandidate | undefined,
+  exposure: McpExposure | undefined,
+): boolean {
+  return (
+    exposesReport(entry, exposure) &&
+    (!isReportFiling(entry) || exposure !== undefined)
+  );
+}
+
 export function reportHost(
   manifestRoot: string,
   scopeRoot: string | undefined,
