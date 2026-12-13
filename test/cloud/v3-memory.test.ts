@@ -30,8 +30,8 @@ afterEach(() => setSystemTime());
 
 type Json = Record<string, unknown>;
 
-async function open() {
-  const f = guardFixture({ ...env });
+async function open(overrides: Record<string, string> = {}) {
+  const f = guardFixture({ ...env, ...overrides });
   expect((await f.send(probe, {})).status).toBe(200);
   const issued = await f.send("devices", {
     device: "laptop",
@@ -271,36 +271,42 @@ test("a tampered memory frame is refused after restart", async () => {
 }, 30_000);
 
 test("decision.list pages by response bytes and continues with next", async () => {
-  const { f, run } = await open();
+  const { f, run } = await open({
+    FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX: "512",
+  });
   using _db = f.db;
   const big = (title: string) => ({
     title,
     text: "x".repeat(8000),
     consequences: "y".repeat(4000),
-    premises: Array.from({ length: 8 }, (_v, i) => `${i}-${"p".repeat(990)}`),
+    premises: Array.from({ length: 16 }, (_v, i) => `${i}-${"p".repeat(990)}`),
     assumptions: Array.from(
-      { length: 8 },
+      { length: 16 },
       (_v, i) => `${i}-${"a".repeat(990)}`,
     ),
-    evidence: Array.from({ length: 8 }, (_v, i) => `${i}-${"e".repeat(990)}`),
-    rejectedAlternatives: Array.from({ length: 4 }, (_v, i) => ({
+    evidence: Array.from({ length: 16 }, (_v, i) => `${i}-${"e".repeat(990)}`),
+    rejectedAlternatives: Array.from({ length: 8 }, (_v, i) => ({
       alternative: `${i}-${"r".repeat(990)}`,
       reason: `${i}-${"s".repeat(990)}`,
     })),
     rawTrail: Array.from({ length: 32 }, (_v, i) => `${i}-${"t".repeat(95)}`),
   });
   const drain = async () => {
-    let more = true;
-    while (more) {
-      const reply = await f.send(`${probe}/checkpoint`, {});
-      expect(reply.status).toBe(200);
-      more = (reply.body as { value: { more: boolean } }).value.more;
+    for (let pass = 0; pass < 2; pass++) {
+      let more = true;
+      while (more) {
+        const reply = await f.send(`${probe}/checkpoint`, {});
+        expect(reply.status).toBe(200);
+        more = (reply.body as { value: { more: boolean } }).value.more;
+      }
     }
   };
-  for (let n = 1; n <= 30; n++) {
-    expect(
-      (await run(propose(`propose-big-${n}`, big(`Big decision ${n}`)))).status,
-    ).toBe(200);
+  for (let n = 1; n <= 14; n++) {
+    const reply = await run(
+      propose(`propose-big-${n}`, big(`Big decision ${n}`)),
+    );
+    if (reply.status !== 200)
+      throw new Error(`propose ${n}: ${JSON.stringify(reply.body)}`);
     await drain();
   }
   const first = await run(listDecisions("list-big-1"));
@@ -310,7 +316,7 @@ test("decision.list pages by response bytes and continues with next", async () =
   expect(firstResult.truncated).toBe(true);
   expect(typeof firstResult.next).toBe("number");
   expect(firstPage.length).toBeGreaterThan(0);
-  expect(firstPage.length).toBeLessThan(30);
+  expect(firstPage.length).toBeLessThan(14);
   const second = await run(
     listDecisions("list-big-2", { after: firstResult.next }),
   );
@@ -321,5 +327,5 @@ test("decision.list pages by response bytes and continues with next", async () =
   const numbers = [...firstPage, ...secondPage].map(
     (decision) => decision.number,
   );
-  expect(numbers).toEqual(Array.from({ length: 30 }, (_v, i) => i + 1));
+  expect(numbers).toEqual(Array.from({ length: 14 }, (_v, i) => i + 1));
 }, 30_000);
