@@ -126,6 +126,42 @@ export const MCP_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
     : [];
 });
 
+export const LIST_PROJECTS_TOOL: McpTool = {
+  op: "project.list",
+  name: "list_projects",
+  description:
+    "List the projects this caller is authorized to use on the unified /mcp endpoint.",
+  inputSchema: {
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+  },
+  readOnly: true,
+};
+
+const PROJECT_PROPERTY = {
+  type: "string",
+  description:
+    "Project name from list_projects. Required when the caller is authorized for more than one project; omit only when exactly one project is authorized.",
+} as const;
+
+export function withProjectParameter(tool: McpTool): McpTool {
+  const properties = tool.inputSchema.properties;
+  const base =
+    typeof properties === "object" &&
+    properties !== null &&
+    !Array.isArray(properties)
+      ? (properties as Readonly<Record<string, unknown>>)
+      : {};
+  return {
+    ...tool,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: { ...base, project: PROJECT_PROPERTY },
+    },
+  };
+}
+
 export const isMcpOp = (op: unknown): boolean =>
   MCP_TOOLS.some((tool) => tool.op === op);
 
