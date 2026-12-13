@@ -1945,11 +1945,7 @@ function closeJournal(
     value: value as Record<string, unknown> | undefined,
   };
 }
-function pendingCloseList(
-  files: FilesService,
-  ids: Ids,
-  windows: boolean,
-): PendingClose[] {
+function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
   const rows: PendingClose[] = [],
     seen = new Set<string>();
   const list = (files as { list?: FilesService["list"] }).list;
@@ -1998,27 +1994,18 @@ function pendingCloseList(
       receipt = typeof journal.receipt === "string" ? journal.receipt : "";
     if (!noPr && !hosted && dropped === "" && receipt === "") continue;
     seen.add(identity);
-    const issue = ids.shown(stored),
-      redacted = (text: string) =>
-        redactLanePathText(text, worktree, files.root, windows);
+    const issue = ids.shown(stored);
     rows.push({
       issue,
       ...(attempt === undefined ? {} : { attempt }),
       ...(noPr || pr === undefined ? {} : { pr }),
-      worktree: redacted(worktree),
+      worktree: `.worktrees/${issue}${attempt === undefined ? "" : `-${attempt}`}`,
       resume: [
         "forge",
         "lane",
         "close",
         issue,
-        ...(attempt === undefined ? [] : ["--attempt", attempt]),
-        ...(noPr ? ["--no-pr"] : ["--pr", String(pr)]),
-        ...(hosted
-          ? ["--hosted-evidence"]
-          : dropped
-            ? ["--dropped", redacted(dropped)]
-            : ["--receipt", redacted(receipt)]),
-        ...(journal.keepOpen === true ? ["--keep-open"] : []),
+        "--resume",
         ...(journal.discardIgnored === true ? ["--discard-ignored"] : []),
       ],
     });
@@ -4605,10 +4592,7 @@ async function laneStatus(
   const { state, ids } = bind(services, config),
     limits = limitsOf(config),
     files = laneFiles(services),
-    windows =
-      (services as { environment?: Partial<EnvironmentService> }).environment
-        ?.platform === "win32",
-    pendingCloses = pendingCloseList(files, ids, windows),
+    pendingCloses = pendingCloseList(files, ids),
     lanes = await activeAttemptLanes(
       services,
       laneRegistry(files).lanes,
@@ -5736,7 +5720,20 @@ const operations: Operations<WorkOperations> = {
     let redactDiagnostic = (text: string) => text;
     const observedNext = () =>
       next.map((command) =>
-        command.map((argument) => redactDiagnostic(argument)),
+        command[0] === "forge" &&
+        command[1] === "lane" &&
+        command[2] === "close"
+          ? [
+              "forge",
+              "lane",
+              "close",
+              current.id,
+              "--resume",
+              ...(command.includes("--discard-ignored") || input.discardIgnored
+                ? ["--discard-ignored"]
+                : []),
+            ]
+          : command.map((argument) => redactDiagnostic(argument)),
       );
     const refuse = (code: string, message: string): never => {
       const observed = { next: observedNext() };

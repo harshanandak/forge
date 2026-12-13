@@ -45,7 +45,8 @@
             "minimum": 1
           },
           "worktree": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^\\.worktrees/[^/\\\\]+$"
           },
           "resume": {
             "type": "array",

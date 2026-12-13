@@ -694,16 +694,7 @@ async function refusal(close: () => Promise<unknown>) {
   }
   throw new Error("expected a refusal");
 }
-const resume = [
-  "forge",
-  "lane",
-  "close",
-  id,
-  "--pr",
-  "1",
-  "--receipt",
-  "proof",
-];
+const resume = ["forge", "lane", "close", id, "--resume"];
 
 test("a leftover whose emptiness read fails stays pending, and only a proven empty one gets rmdir", async () => {
   const f = await fixture();
@@ -1140,7 +1131,7 @@ for (const [name, code, setup] of hostedRefusals) {
         expect(error.observed?.next).toEqual([
           ["git", "-C", "[lane path]", "fetch", "origin", "pull/1/head"],
           ["git", "-C", "[lane path]", "merge", "--ff-only", head],
-          ["forge", "lane", "close", id, "--pr", "1", "--hosted-evidence"],
+          ["forge", "lane", "close", id, "--resume"],
         ]);
       }
     } finally {

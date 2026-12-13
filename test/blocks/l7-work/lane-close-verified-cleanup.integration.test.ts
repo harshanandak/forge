@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { boundLaneRead } from "../../../src/blocks/work/bound-lane.ts";
 import {
   laneCommands,
   laneGit,
@@ -100,16 +101,7 @@ async function fixture(pullUrl = "https://github.com/example/project/pull/42") {
     (await commands.good("check.run", { checks: ["acceptance"] })).id,
   );
   const input = { id, pr: 42, receipt };
-  const resume = [
-    "forge",
-    "lane",
-    "close",
-    id,
-    "--pr",
-    "42",
-    "--receipt",
-    receipt,
-  ];
+  const resume = ["forge", "lane", "close", id, "--resume"];
   const close = (extra = {}) =>
     commands.call("lane.close", { ...input, ...extra }) as Promise<Reply>;
   const registry = () =>
@@ -265,44 +257,6 @@ test("lane status reports a pending close until the same close resumes", async (
   }
 });
 
-test("lane status redacts checkout paths inside pending close recovery evidence", async () => {
-  const f = await fixture();
-  try {
-    await f.refuseAfterRemoval();
-    const reason = `Preserved evidence in ${join(f.worktree, "evidence")} under ${f.repo}`;
-    const progress = JSON.parse(readFileSync(f.journal, "utf8")) as Record<
-      string,
-      unknown
-    >;
-    progress.dropped = reason;
-    progress.receipt = "";
-    progress.keepOpen = true;
-    writeFileSync(f.journal, JSON.stringify(progress));
-    const pending = (await f.commands.good("lane.status")).pendingCloses as {
-      issue: string;
-      resume: string[];
-    }[];
-    const row = pending.find((close) => close.issue === f.id);
-    expect(row, JSON.stringify(pending)).toBeDefined();
-    const evidence = row!.resume.indexOf("--dropped");
-    expect(evidence).toBeGreaterThanOrEqual(0);
-    expect(row!.resume[evidence + 1]).toBe(
-      `Preserved evidence in ${f.lanePath}/evidence under [checkout path]`,
-    );
-    const serialized = JSON.stringify(pending);
-    expect(serialized).not.toContain(f.worktree);
-    expect(serialized).not.toContain(f.worktree.replaceAll("\\", "/"));
-    expect(serialized).not.toContain(f.repo);
-    expect(serialized).not.toContain(f.repo.replaceAll("\\", "/"));
-    expect(
-      (JSON.parse(readFileSync(f.journal, "utf8")) as { dropped?: string })
-        .dropped,
-    ).toBe(reason);
-  } finally {
-    await f.dispose();
-  }
-});
-
 test("lane status carries discard-ignored through a pending close resume", async () => {
   const f = await fixture();
   try {
@@ -316,6 +270,96 @@ test("lane status carries discard-ignored through a pending close resume", async
     });
     const finished = await f.close({ discardIgnored: true });
     expect(finished.ok, JSON.stringify(finished)).toBe(true);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("pending close outputs never copy seeded paths or credentials from journal evidence", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    const posixSecret = "/evil-posix-secret/checkout/.worktrees/lane/evidence";
+    const windowsBackslashSecret =
+      "C:\\evil-win-secret\\checkout\\.worktrees\\lane\\evidence";
+    const windowsForwardSecret =
+      "C:/evil-win-forward-secret/checkout/.worktrees/lane/evidence";
+    const credentialSecret = "https://user:token-secret@example.com/repo";
+    const reason = `Preserved ${posixSecret} ${windowsBackslashSecret} ${windowsForwardSecret} ${credentialSecret}`;
+    const dropped = `dropped ${reason}`;
+    const receipt = `receipt ${reason}`;
+    const worktreeSecret = "/evil-posix-secret/.worktrees/evil-lane-secret";
+    const progress = JSON.parse(readFileSync(f.journal, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    progress.dropped = dropped;
+    progress.reason = reason;
+    progress.receipt = receipt;
+    progress.worktree = worktreeSecret;
+    progress.discardIgnored = true;
+    writeFileSync(f.journal, JSON.stringify(progress));
+    const secrets = [
+      "evil-posix-secret",
+      "evil-win-secret",
+      "evil-win-forward-secret",
+      "evil-lane-secret",
+      "user:token-secret",
+      "token-secret",
+      posixSecret,
+      windowsBackslashSecret,
+      windowsForwardSecret,
+      credentialSecret,
+      worktreeSecret,
+    ];
+    const assertClean = (value: unknown) => {
+      const serialized = JSON.stringify(value);
+      for (const secret of secrets)
+        expect(serialized, secret).not.toContain(secret);
+    };
+    const status = await f.commands.good("lane.status");
+    const pending = status.pendingCloses as {
+      issue: string;
+      worktree: string;
+      resume: string[];
+    }[];
+    const row = pending.find((close) => close.issue === f.id);
+    expect(row, JSON.stringify(pending)).toBeDefined();
+    expect(row!.worktree).toBe(f.lanePath);
+    expect(row!.resume).toEqual([...f.resume, "--discard-ignored"]);
+    assertClean(status);
+    const bound = await boundLaneRead(
+      "lane.status",
+      {},
+      {
+        origin: "https://example.com/repo",
+        identity: "device",
+        project: "project",
+      },
+      undefined,
+      async () => {
+        throw new Error("no bound lanes");
+      },
+    );
+    expect(bound).toMatchObject({ pendingCloses: [] });
+    assertClean(bound);
+    const refused = (await f.commands.call("lane.close", {
+      id: f.id,
+      pr: 42,
+      dropped,
+      discardIgnored: true,
+    })) as Reply;
+    expect(refused.error?.code, JSON.stringify(refused)).toBe("INPUT_CONFLICT");
+    expect(refused.error?.observed?.next).toEqual([
+      [...f.resume, "--discard-ignored"],
+    ]);
+    assertClean(refused);
+    const journalAfter = JSON.parse(readFileSync(f.journal, "utf8")) as {
+      dropped?: string;
+      reason?: string;
+    };
+    expect(journalAfter.dropped).toBe(dropped);
+    expect(journalAfter.reason).toBe(reason);
   } finally {
     await f.dispose();
   }
