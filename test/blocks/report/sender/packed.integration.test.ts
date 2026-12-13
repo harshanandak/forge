@@ -4,6 +4,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openWindowsJob } from "../../../../src/adapters/process/windows-job.ts";
+import { session } from "../../../adapters/process/report-handoff.fixture.ts";
 import { packedReportFixture } from "../packed-fixtures.ts";
 import {
   CLOSED_DAY,
@@ -52,11 +53,8 @@ test("packed_sender_outlives_parent_without_console_or_inherited_handles", async
   expect(info.argv).toEqual([run.device]);
   expect(info.ipc).toBe(false);
   if (!windows) {
-    const ps = spawnSync("ps", ["-o", "pid=,pgid=,sess=", "-p", String(pid)], {
-      encoding: "utf8",
-      windowsHide: true,
-    });
-    expect(ps.stdout.trim().split(/\s+/u).map(Number), ps.stderr).toEqual([
+    const observed = await session(pid);
+    expect([observed.pid, observed.group, Number(observed.session)]).toEqual([
       pid,
       pid,
       pid,

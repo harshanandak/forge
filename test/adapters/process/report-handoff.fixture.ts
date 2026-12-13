@@ -45,25 +45,25 @@ export async function recordAndLaunch(
   await launch();
 }
 
-export async function session() {
+export async function session(pid = process.pid) {
   if (process.platform === "darwin") {
     const { default: native } = await import("koffi");
     const libc = native.load("/usr/lib/libSystem.B.dylib");
-    const group = libc.func("int getpgid(int pid)")(0) as number;
-    const id = libc.func("int getsid(int pid)")(0) as number;
+    const group = libc.func("int getpgid(int pid)")(pid) as number;
+    const id = libc.func("int getsid(int pid)")(pid) as number;
     if (group <= 0 || id <= 0) {
-      throw new Error("Could not read the fixture's process group and session");
+      throw new Error("Could not read the process group and session");
     }
-    return { pid: process.pid, group, session: String(id) };
+    return { pid, group, session: String(id) };
   }
   const [group, session] = execFileSync(
     "/bin/ps",
-    ["-o", "pgid=", "-o", "sid=", "-p", String(process.pid)],
+    ["-o", "pgid=", "-o", "sid=", "-p", String(pid)],
     { encoding: "utf8", timeout: 2_000 },
   )
     .trim()
     .split(/\s+/);
-  return { pid: process.pid, group: Number(group), session };
+  return { pid, group: Number(group), session };
 }
 
 async function reportReply(root: string, mode: string) {

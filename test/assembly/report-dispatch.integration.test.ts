@@ -518,6 +518,49 @@ test("lease_holder_retries_busy_step_after_loser_lease_held", async () => {
     });
   });
 }, 30_000);
+test("lease_holder_aborts_busy_step_when_ownership_stays_busy", async () => {
+  await clocked(async () => {
+    await withConsent(async (_s, o) => {
+      file(o, start, 1);
+      const now = start + dayMs;
+      const originalWithoutBusyWait = o.withoutBusyWait.bind(o);
+      const originalLease = o.lease.bind(o);
+      let stepBusyInjected = false;
+      let ownershipReads = 0;
+      const busy = () =>
+        Object.assign(new Error("database is locked"), {
+          code: "SQLITE_BUSY",
+        });
+      const waitSpy = spyOn(o, "withoutBusyWait").mockImplementation(
+        <T>(run: () => T): T => {
+          if (!stepBusyInjected && originalLease(NS, SEND_SUBJECT)) {
+            stepBusyInjected = true;
+            throw busy();
+          }
+          return originalWithoutBusyWait(run);
+        },
+      );
+      const leaseSpy = spyOn(o, "lease").mockImplementation(
+        (...args: Parameters<typeof originalLease>) => {
+          if (stepBusyInjected && !new Error().stack?.includes("#held")) {
+            ownershipReads += 1;
+            throw busy();
+          }
+          return originalLease(...args);
+        },
+      );
+      try {
+        expect(await send(o, now)).toBeUndefined();
+        expect(stepBusyInjected).toBe(true);
+        expect(ownershipReads).toBeGreaterThan(1);
+      } finally {
+        waitSpy.mockRestore();
+        leaseSpy.mockRestore();
+      }
+      expect(leaseOf(o)?.releasedAt).toBeDefined();
+    });
+  });
+}, 30_000);
 test("delivery_transitions_retry_busy_reads", async () => {
   await clocked(async () => {
     await withConsent(async (_s, o) => {

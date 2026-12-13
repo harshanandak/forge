@@ -200,25 +200,38 @@ async function retryLeaseStep<T>(
   lease: SendSession["lease"],
   step: () => T | Promise<T>,
 ): Promise<T> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await step();
-    } catch (error) {
-      if (!isBusyStep(error) || attempt + 1 >= BUSY_STEP_ATTEMPTS) throw error;
-      await new Promise((resolve) => setTimeout(resolve, BUSY_STEP_RETRY_MS));
+  let busyAttempts = 0;
+  let unconfirmed: unknown;
+  for (;;) {
+    if (unconfirmed === undefined) {
+      try {
+        return await step();
+      } catch (error) {
+        if (!isBusyStep(error) || busyAttempts + 1 >= BUSY_STEP_ATTEMPTS)
+          throw error;
+        busyAttempts += 1;
+        unconfirmed = error;
+      }
+    } else {
       let current: ReturnType<StateOwner["lease"]>;
       try {
         current = owner.withoutBusyWait(() => owner.lease(NS, lease.subject));
       } catch (checkError) {
-        if (!isBusyStep(checkError)) throw checkError;
+        if (!isBusyStep(checkError) || busyAttempts + 1 >= BUSY_STEP_ATTEMPTS)
+          throw checkError;
+        busyAttempts += 1;
+        await new Promise((resolve) => setTimeout(resolve, BUSY_STEP_RETRY_MS));
         continue;
       }
       if (
         current?.generation !== lease.generation ||
         current.releasedAt !== undefined
       )
-        throw error;
+        throw unconfirmed;
+      unconfirmed = undefined;
+      continue;
     }
+    await new Promise((resolve) => setTimeout(resolve, BUSY_STEP_RETRY_MS));
   }
 }
 export async function retryBusyStep<T>(step: () => T | Promise<T>): Promise<T> {
