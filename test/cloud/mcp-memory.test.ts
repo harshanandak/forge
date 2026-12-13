@@ -143,7 +143,7 @@ async function setup() {
   return { call, forwarded };
 }
 
-test("memory tools are listed with typed inline schemas", async () => {
+test("memory tools are derived from the memory block catalog", async () => {
   const f = await setup();
   const response = await f.call(rpc("tools/list"));
   expect(response.status).toBe(200);
@@ -168,14 +168,37 @@ test("memory tools are listed with typed inline schemas", async () => {
     const tool = byName.get(name);
     expect(tool).toBeDefined();
     expect(tool!.inputSchema.type).toBe("object");
-    expect(JSON.stringify(tool!.inputSchema)).not.toContain("$ref");
     expect(tool!.inputSchema.properties.project).toBeDefined();
-    for (const property of Object.values(tool!.inputSchema.properties))
-      expect(typeof property.type).toBe("string");
+    const defs = (tool!.inputSchema.$defs ?? {}) as Record<string, Json>;
+    const resolve = (property: Json): Json => {
+      const ref = property.$ref;
+      return typeof ref === "string" && ref.startsWith("#/$defs/")
+        ? (defs[ref.slice("#/$defs/".length)] ?? property)
+        : property;
+    };
+    for (const property of Object.values(tool!.inputSchema.properties)) {
+      const resolved = resolve(property);
+      expect(resolved.type ?? resolved.enum ?? resolved.anyOf).toBeDefined();
+    }
   }
   expect(byName.get("memory_add")!.inputSchema.properties.kind).toMatchObject({
     type: "string",
     enum: ["note", "brainstorm"],
+  });
+  const addSchema = byName.get("memory_add")!.inputSchema;
+  const addDefs = (addSchema.$defs ?? {}) as Record<string, Json>;
+  const tagsRef = addSchema.properties.tags as Json;
+  const tags =
+    typeof tagsRef.$ref === "string" && tagsRef.$ref.startsWith("#/$defs/")
+      ? (addDefs[tagsRef.$ref.slice("#/$defs/".length)] ?? tagsRef)
+      : tagsRef;
+  const tagItems = tags.items as Json;
+  const resolvedTagItems =
+    typeof tagItems.$ref === "string" && tagItems.$ref.startsWith("#/$defs/")
+      ? (addDefs[tagItems.$ref.slice("#/$defs/".length)] ?? tagItems)
+      : tagItems;
+  expect(resolvedTagItems).toMatchObject({
+    pattern: "^[a-z0-9][a-z0-9._:-]*$",
   });
   expect(
     byName.get("decision_list")!.inputSchema.properties.status,
@@ -183,6 +206,15 @@ test("memory tools are listed with typed inline schemas", async () => {
     type: "string",
     enum: ["proposed", "adopted"],
   });
+  expect(
+    byName.get("decision_list")!.inputSchema.properties.after,
+  ).toMatchObject({ type: "integer", minimum: 0 });
+  expect(
+    Object.keys(byName.get("memory_add")!.inputSchema.properties),
+  ).not.toContain("level");
+  expect(
+    Object.keys(byName.get("memory_show")!.inputSchema.properties),
+  ).not.toContain("revision");
 }, 30_000);
 
 test("memory and decision tools stay inside their project on /mcp", async () => {

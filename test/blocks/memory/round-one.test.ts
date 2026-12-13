@@ -116,6 +116,69 @@ test("a new-format rule marker retains creation without a spurious updated date"
   );
 });
 
+test("brainstorm fields and the decision chain round-trip through the local block", async () => {
+  const { call } = setup();
+  const added = (await call("memory.add", {
+    text: "Compressed brainstorm outcome",
+    level: "device",
+    kind: "brainstorm",
+    date: "2026-10-01",
+    rawTrail: ["forge-7"],
+    tags: ["brainstorm"],
+  })) as { id?: string; status?: string };
+  expect(added.status).toBe("added");
+  expect(added.id).toBeDefined();
+  const shownResult = (await call("memory.show", { id: added.id })) as {
+    note?: { kind?: string; date?: string; rawTrail?: string[] };
+    kind?: string;
+    date?: string;
+    rawTrail?: string[];
+  };
+  const shown = shownResult.note ?? shownResult;
+  expect(shown).toMatchObject({
+    kind: "brainstorm",
+    date: "2026-10-01",
+    rawTrail: ["forge-7"],
+  });
+  const entry = loadEntry("memory");
+  const state = memoryState(undefined, { defaultScope: "resolved" });
+  const services = { state, levels: state };
+  const config = { decisions: { idPattern: "ADR-NNN" } };
+  const proposed = (await entry["decision.propose"]!({
+    input: {
+      title: "Typed collection",
+      text: "Notes are a typed collection",
+      premises: ["Outcome slots expire"],
+      evidence: ["forge-42"],
+      rejectedAlternatives: [
+        { alternative: "Outcome slots", reason: "They expire" },
+      ],
+      revisitTrigger: "Retention keeps results durably",
+      rawTrail: ["forge-42"],
+    },
+    config,
+    services,
+  })) as { id?: string };
+  expect(proposed.id).toBe("ADR-001");
+  const listed = (await entry["decision.list"]!({
+    input: {},
+    config,
+    services,
+  })) as {
+    decisions: Record<string, unknown>[];
+  };
+  expect(listed.decisions[0]).toMatchObject({
+    id: "ADR-001",
+    premises: ["Outcome slots expire"],
+    evidence: ["forge-42"],
+    rejectedAlternatives: [
+      { alternative: "Outcome slots", reason: "They expire" },
+    ],
+    revisitTrigger: "Retention keeps results durably",
+    rawTrail: ["forge-42"],
+  });
+});
+
 test("memory.add docs require conversational owner approval without promising a terminal prompt", () => {
   const docs = JSON.parse(
     readFileSync(

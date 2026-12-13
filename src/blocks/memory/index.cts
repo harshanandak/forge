@@ -48,6 +48,9 @@ interface NoteValue {
   readonly textAt?: string;
   readonly versionApproval?: Approval & { readonly at: string };
   readonly scope?: string;
+  readonly kind?: "note" | "brainstorm";
+  readonly date?: string;
+  readonly rawTrail?: readonly string[];
   readonly tags: readonly string[];
   readonly links: readonly string[];
   readonly previous: readonly Version[];
@@ -110,8 +113,15 @@ interface NoteFields {
   readonly text: string;
   /** On an edit, null clears the scope and absent keeps it. */
   readonly scope?: string | null;
+  readonly kind?: "note" | "brainstorm";
+  readonly date?: string;
+  readonly rawTrail?: readonly string[];
   readonly tags?: readonly string[];
   readonly links?: readonly string[];
+}
+interface RejectedAlternative {
+  readonly alternative: string;
+  readonly reason: string;
 }
 interface DecisionValue {
   readonly id: string;
@@ -119,6 +129,12 @@ interface DecisionValue {
   readonly title: string;
   readonly text: string;
   readonly consequences?: string;
+  readonly premises?: readonly string[];
+  readonly assumptions?: readonly string[];
+  readonly evidence?: readonly string[];
+  readonly rejectedAlternatives?: readonly RejectedAlternative[];
+  readonly revisitTrigger?: string;
+  readonly rawTrail?: readonly string[];
   readonly status: "proposed" | "adopted";
   readonly proposedAt?: string;
   readonly approval?: Approval & { readonly at: string };
@@ -449,6 +465,9 @@ function moveCopy(
       ? { versionApproval: value.versionApproval }
       : {}),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
+    ...(value.kind === undefined ? {} : { kind: value.kind }),
+    ...(value.date === undefined ? {} : { date: value.date }),
+    ...(value.rawTrail === undefined ? {} : { rawTrail: value.rawTrail }),
     tags: value.tags,
     links: qualifiedLinks(value.links),
     previous: value.previous.map((version, i) => ({
@@ -869,6 +888,9 @@ function present(
     ...label(source),
     revision: record.revision,
     ...(value.scope === undefined ? {} : { scope: value.scope }),
+    ...(value.kind === undefined ? {} : { kind: value.kind }),
+    ...(value.date === undefined ? {} : { date: value.date }),
+    ...(value.rawTrail === undefined ? {} : { rawTrail: [...value.rawTrail] }),
     tags: [...value.tags],
     ...replaceRefs(value),
     links: qualifiedLinks(value.links),
@@ -1128,6 +1150,10 @@ function decisionOf(record: StateRecord): DecisionValue {
   return record.value as DecisionValue;
 }
 function decisionText(value: DecisionValue, status: string): string {
+  const list = (heading: string, items: readonly string[] | undefined) =>
+    items === undefined || items.length === 0
+      ? []
+      : ["", heading, "", ...items.map((item) => `- ${item}`)];
   return [
     `${value.id}: ${value.title}`,
     "",
@@ -1137,6 +1163,24 @@ function decisionText(value: DecisionValue, status: string): string {
     ...(value.consequences === undefined
       ? []
       : ["", "Consequences", "", value.consequences]),
+    ...list("Premises", value.premises),
+    ...list("Assumptions", value.assumptions),
+    ...list("Evidence", value.evidence),
+    ...(value.rejectedAlternatives === undefined ||
+    value.rejectedAlternatives.length === 0
+      ? []
+      : [
+          "",
+          "Rejected alternatives",
+          "",
+          ...value.rejectedAlternatives.map(
+            ({ alternative, reason }) => `- ${alternative}: ${reason}`,
+          ),
+        ]),
+    ...(value.revisitTrigger === undefined
+      ? []
+      : ["", "Revisit trigger", "", value.revisitTrigger]),
+    ...list("Raw trail", value.rawTrail),
     "",
   ].join("\n");
 }
@@ -1824,10 +1868,16 @@ module.exports = {
             : kept.scope
           : (input.scope ?? undefined);
       const tags = input.tags ?? kept?.tags ?? [];
+      const kind = input.kind ?? kept?.kind;
+      const date = input.date ?? kept?.date;
+      const rawTrail = input.rawTrail ?? kept?.rawTrail;
       const changed =
         !kept ||
         input.text !== kept.text ||
         scope !== kept.scope ||
+        kind !== kept.kind ||
+        date !== kept.date ||
+        canonical(rawTrail ?? []) !== canonical(kept.rawTrail ?? []) ||
         canonical(tags) !== canonical(kept.tags);
       return {
         text: input.text,
@@ -1836,6 +1886,9 @@ module.exports = {
         changedAt: changed ? at : (kept?.changedAt ?? kept?.createdAt ?? at),
         textAt: at,
         ...(scope === undefined ? {} : { scope }),
+        ...(kind === undefined ? {} : { kind }),
+        ...(date === undefined ? {} : { date }),
+        ...(rawTrail === undefined ? {} : { rawTrail }),
         tags,
         links: qualifiedLinks(input.links ?? kept?.links ?? []),
         ...(kept?.replaces ? { replaces: kept.replaces } : {}),
@@ -3546,7 +3599,17 @@ module.exports = {
     config,
     services,
   }: {
-    input: { title: string; text: string; consequences?: string };
+    input: {
+      title: string;
+      text: string;
+      consequences?: string;
+      premises?: readonly string[];
+      assumptions?: readonly string[];
+      evidence?: readonly string[];
+      rejectedAlternatives?: readonly RejectedAlternative[];
+      revisitTrigger?: string;
+      rawTrail?: readonly string[];
+    };
     config: MemoryConfig;
     services: Services;
   }) => {
@@ -3571,6 +3634,18 @@ module.exports = {
         ...(input.consequences === undefined
           ? {}
           : { consequences: input.consequences }),
+        ...(input.premises === undefined ? {} : { premises: input.premises }),
+        ...(input.assumptions === undefined
+          ? {}
+          : { assumptions: input.assumptions }),
+        ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
+        ...(input.rejectedAlternatives === undefined
+          ? {}
+          : { rejectedAlternatives: input.rejectedAlternatives }),
+        ...(input.revisitTrigger === undefined
+          ? {}
+          : { revisitTrigger: input.revisitTrigger }),
+        ...(input.rawTrail === undefined ? {} : { rawTrail: input.rawTrail }),
         status: "proposed",
         proposedAt: new Date().toISOString(),
       };
@@ -3697,6 +3772,28 @@ module.exports = {
             ...(value.status === "adopted"
               ? { adoptedAt: value.approval?.at ?? record.updatedAt }
               : {}),
+            ...(value.premises === undefined
+              ? {}
+              : { premises: [...value.premises] }),
+            ...(value.assumptions === undefined
+              ? {}
+              : { assumptions: [...value.assumptions] }),
+            ...(value.evidence === undefined
+              ? {}
+              : { evidence: [...value.evidence] }),
+            ...(value.rejectedAlternatives === undefined
+              ? {}
+              : {
+                  rejectedAlternatives: value.rejectedAlternatives.map(
+                    (entry) => ({ ...entry }),
+                  ),
+                }),
+            ...(value.revisitTrigger === undefined
+              ? {}
+              : { revisitTrigger: value.revisitTrigger }),
+            ...(value.rawTrail === undefined
+              ? {}
+              : { rawTrail: [...value.rawTrail] }),
             ...audit(value.approval, `decision:${value.id}`),
           };
         }),
