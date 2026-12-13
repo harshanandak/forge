@@ -30,20 +30,6 @@ function notes(db: SqlDatabase, image: store.V3Image): NoteValue[] {
   return out;
 }
 
-function decisions(db: SqlDatabase, image: store.V3Image): DecisionValue[] {
-  const out: DecisionValue[] = [];
-  for (const key of image.entries.memory.keys()) {
-    if (!key.startsWith("decision-")) continue;
-    const value = store.readV3Value(db, image, "memory", key);
-    if (value === undefined || !isObject(value) || !memorySlotValid(key, value))
-      throw store.unavailable();
-    out.push(value as unknown as DecisionValue);
-  }
-  if (out.length > MAX_SCAN_ROWS)
-    throw fail("UNAVAILABLE", "Decision list is over its read budget");
-  return out;
-}
-
 const terms = (query: string): string[] => [
   ...new Set(
     query
@@ -148,25 +134,45 @@ export function listV3Decisions(
     Object.keys(input).some((key) => !["status", "after"].includes(key))
   )
     throw fail("INPUT_INVALID", "Invalid decision list input");
-  const all = decisions(db, image)
-    .filter((decision) => decision.number > after)
-    .filter((decision) => status === undefined || decision.status === status)
-    .sort((a, b) => a.number - b.number);
+  const keys: { readonly number: number; readonly key: string }[] = [];
+  for (const key of image.entries.memory.keys()) {
+    if (!key.startsWith("decision-")) continue;
+    const number = Number(key.slice("decision-".length));
+    if (
+      !Number.isSafeInteger(number) ||
+      number < 1 ||
+      key !== `decision-${number}`
+    )
+      throw store.unavailable();
+    if (number > after) keys.push({ number, key });
+  }
+  keys.sort((a, b) => a.number - b.number);
   const page: DecisionValue[] = [];
   let bytes = 64;
-  for (const decision of all.slice(0, 200)) {
+  let truncated = false;
+  for (const { key } of keys) {
+    if (page.length >= 200) {
+      truncated = true;
+      break;
+    }
+    const value = store.readV3Value(db, image, "memory", key);
+    if (value === undefined || !isObject(value) || !memorySlotValid(key, value))
+      throw store.unavailable();
+    const decision = value as unknown as DecisionValue;
+    if (status !== undefined && decision.status !== status) continue;
     const size =
       new TextEncoder().encode(JSON.stringify({ ...decision, revision: 1 }))
         .length + 1;
-    if (page.length > 0 && bytes + size > MAX_SHOW_RESPONSE_BYTES - 4096) break;
+    if (page.length > 0 && bytes + size > MAX_SHOW_RESPONSE_BYTES - 4096) {
+      truncated = true;
+      break;
+    }
     page.push(decision);
     bytes += size;
   }
   const result = {
-    truncated: all.length > page.length,
-    ...(all.length > page.length && page.at(-1)
-      ? { next: page.at(-1)!.number }
-      : {}),
+    truncated,
+    ...(truncated && page.at(-1) ? { next: page.at(-1)!.number } : {}),
     decisions: page.map((decision) => ({ ...decision, revision: 1 })),
   };
   if (

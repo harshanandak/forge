@@ -1,8 +1,12 @@
 import type { McpTool } from "./mcp-read.ts";
 
-const stringList = (description: string, maxItems: number) => ({
+const stringList = (
+  description: string,
+  maxItems: number,
+  maxLength: number,
+) => ({
   type: "array",
-  items: { type: "string" },
+  items: { type: "string", minLength: 1, maxLength },
   maxItems,
   description,
 });
@@ -42,19 +46,30 @@ export const MEMORY_TOOLS: readonly McpTool[] = [
         },
         tags: {
           type: "array",
-          items: { type: "string", maxLength: 40 },
+          items: {
+            type: "string",
+            minLength: 1,
+            maxLength: 40,
+            pattern: "^[a-z0-9][a-z0-9._:-]*$",
+          },
           maxItems: 16,
           description: "Short labels for this note.",
         },
         links: {
           type: "array",
-          items: { type: "string", pattern: "^note-[0-9]{1,9}$" },
+          items: {
+            type: "string",
+            minLength: 1,
+            maxLength: 40,
+            pattern: "^note-[0-9]{1,9}$",
+          },
           maxItems: 16,
           description: "Ids of other cloud notes this note relates to.",
         },
         rawTrail: stringList(
           "References the note rests on: issue ids, URLs or note ids from the raw trail.",
           32,
+          2000,
         ),
       },
       required: ["text"],
@@ -140,14 +155,20 @@ export const MEMORY_TOOLS: readonly McpTool[] = [
           maxLength: 4000,
           description: "Expected consequences of this decision.",
         },
-        premises: stringList("Facts the decision rests on, one per item.", 32),
+        premises: stringList(
+          "Facts the decision rests on, one per item.",
+          32,
+          1000,
+        ),
         assumptions: stringList(
           "Assumptions the decision rests on, one per item.",
           32,
+          1000,
         ),
         evidence: stringList(
           "Evidence for the decision: issue ids, URLs or observations.",
           32,
+          1000,
         ),
         rejectedAlternatives: {
           type: "array",
@@ -183,6 +204,7 @@ export const MEMORY_TOOLS: readonly McpTool[] = [
         rawTrail: stringList(
           "References to the raw trail behind the decision: issue ids, URLs or note ids.",
           32,
+          2000,
         ),
       },
       required: ["title", "text"],
