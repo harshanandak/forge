@@ -293,6 +293,43 @@ test("export pages stop when raw trails would exceed the page budget", async () 
   expect(typeof bundle.next).toBe("number");
 });
 
+test("decision.list bounds pages by serialized size and continues with next", async () => {
+  const { state, call } = setup();
+  const trail = Array.from({ length: 32 }, () => "t".repeat(2000));
+  for (let n = 1; n <= 17; n++) {
+    state.put(
+      `decision/${String(n).padStart(9, "0")}`,
+      {
+        id: `ADR-${n}`,
+        number: n,
+        title: `Decision ${n}`,
+        text: `decision ${n}`,
+        status: "proposed",
+        rawTrail: trail,
+      },
+      { expectRevision: 0 },
+    );
+  }
+  const first = (await call("decision.list", {})) as {
+    truncated: boolean;
+    next?: number;
+    decisions: { number: number }[];
+  };
+  expect(first.truncated).toBe(true);
+  expect(typeof first.next).toBe("number");
+  expect(first.decisions.length).toBeGreaterThan(0);
+  expect(first.decisions.length).toBeLessThan(17);
+  const second = (await call("decision.list", { after: first.next })) as {
+    truncated: boolean;
+    decisions: { number: number }[];
+  };
+  expect(second.truncated).toBe(false);
+  const numbers = [...first.decisions, ...second.decisions].map(
+    (decision) => decision.number,
+  );
+  expect(numbers).toEqual(Array.from({ length: 17 }, (_v, i) => i + 1));
+});
+
 test("memory.add docs require conversational owner approval without promising a terminal prompt", () => {
   const docs = JSON.parse(
     readFileSync(

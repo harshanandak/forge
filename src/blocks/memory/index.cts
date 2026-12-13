@@ -3791,63 +3791,94 @@ module.exports = {
       to: DECISION_END,
       limit: LIST_LIMIT + 1,
     });
-    const page = records.slice(0, LIST_LIMIT);
-    const last = page[page.length - 1];
-    const more = records.length > LIST_LIMIT;
+    const utf8Bytes = (value: string) => {
+      let bytes = 0;
+      for (const character of value) {
+        const point = character.codePointAt(0)!;
+        bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+      }
+      return bytes;
+    };
+    const decisions: Record<string, unknown>[] = [];
+    let bytes = 64;
+    let truncated = records.length > LIST_LIMIT;
+    let examined: number | undefined;
+    for (const record of records) {
+      examined = decisionOf(record).number;
+      if (
+        input.status !== undefined &&
+        decisionOf(record).status !== input.status
+      )
+        continue;
+      if (decisions.length >= LIST_LIMIT) {
+        truncated = true;
+        break;
+      }
+      const entry = (() => {
+        const value = decisionOf(record);
+        return {
+          id: value.id,
+          number: value.number,
+          status: value.status,
+          revision: record.revision,
+          title: fence(value.title, `decision:${value.id}`, record.updatedAt),
+          updatedAt: record.updatedAt,
+          proposedAt:
+            value.proposedAt ??
+            services.state.history({
+              key: record.key,
+              before: 2,
+              limit: 1,
+            })[0]?.at ??
+            record.updatedAt,
+          ...(value.status === "adopted"
+            ? { adoptedAt: value.approval?.at ?? record.updatedAt }
+            : {}),
+          ...(value.premises === undefined
+            ? {}
+            : { premises: [...value.premises] }),
+          ...(value.assumptions === undefined
+            ? {}
+            : { assumptions: [...value.assumptions] }),
+          ...(value.evidence === undefined
+            ? {}
+            : { evidence: [...value.evidence] }),
+          ...(value.rejectedAlternatives === undefined
+            ? {}
+            : {
+                rejectedAlternatives: value.rejectedAlternatives.map(
+                  (entry) => ({ ...entry }),
+                ),
+              }),
+          ...(value.revisitTrigger === undefined
+            ? {}
+            : { revisitTrigger: value.revisitTrigger }),
+          ...(value.rawTrail === undefined
+            ? {}
+            : { rawTrail: [...value.rawTrail] }),
+          ...audit(value.approval, `decision:${value.id}`),
+        };
+      })();
+      const size = utf8Bytes(JSON.stringify(entry)) + 1;
+      if (decisions.length > 0 && bytes + size > 1_000_000) {
+        truncated = true;
+        break;
+      }
+      decisions.push(entry);
+      bytes += size;
+    }
+    const lastIncluded = decisions.at(-1);
     return {
-      truncated: more,
-      ...(more && last ? { next: decisionOf(last).number } : {}),
-      decisions: page
-        .filter(
-          (record) =>
-            input.status === undefined ||
-            decisionOf(record).status === input.status,
-        )
-        .map((record) => {
-          const value = decisionOf(record);
-          return {
-            id: value.id,
-            number: value.number,
-            status: value.status,
-            revision: record.revision,
-            title: fence(value.title, `decision:${value.id}`, record.updatedAt),
-            updatedAt: record.updatedAt,
-            proposedAt:
-              value.proposedAt ??
-              services.state.history({
-                key: record.key,
-                before: 2,
-                limit: 1,
-              })[0]?.at ??
-              record.updatedAt,
-            ...(value.status === "adopted"
-              ? { adoptedAt: value.approval?.at ?? record.updatedAt }
-              : {}),
-            ...(value.premises === undefined
-              ? {}
-              : { premises: [...value.premises] }),
-            ...(value.assumptions === undefined
-              ? {}
-              : { assumptions: [...value.assumptions] }),
-            ...(value.evidence === undefined
-              ? {}
-              : { evidence: [...value.evidence] }),
-            ...(value.rejectedAlternatives === undefined
-              ? {}
-              : {
-                  rejectedAlternatives: value.rejectedAlternatives.map(
-                    (entry) => ({ ...entry }),
-                  ),
-                }),
-            ...(value.revisitTrigger === undefined
-              ? {}
-              : { revisitTrigger: value.revisitTrigger }),
-            ...(value.rawTrail === undefined
-              ? {}
-              : { rawTrail: [...value.rawTrail] }),
-            ...audit(value.approval, `decision:${value.id}`),
-          };
-        }),
+      truncated,
+      ...(truncated
+        ? {
+            next:
+              lastIncluded === undefined
+                ? examined
+                : (lastIncluded.number as number),
+          }
+        : {}),
+      decisions,
     };
   },
 };
