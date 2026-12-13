@@ -33,26 +33,53 @@ const registry = new SchemaRegistry([
   })),
 ]);
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function inlineRefs(
+  value: unknown,
+  defs: Readonly<Record<string, unknown>>,
+  seen: ReadonlySet<string>,
+): unknown {
+  if (Array.isArray(value))
+    return value.map((entry) => inlineRefs(entry, defs, seen));
+  if (!isRecord(value)) return value;
+  const ref = value.$ref;
+  if (typeof ref === "string" && ref.startsWith("#/$defs/")) {
+    const name = ref.slice("#/$defs/".length);
+    const def = defs[name];
+    if (def !== undefined && !seen.has(name)) {
+      const resolved = inlineRefs(def, defs, new Set([...seen, name]));
+      const siblings: Record<string, unknown> = {};
+      for (const [key, entry] of Object.entries(value))
+        if (key !== "$ref") siblings[key] = inlineRefs(entry, defs, seen);
+      return isRecord(resolved) ? { ...resolved, ...siblings } : resolved;
+    }
+    return value;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === "$defs") continue;
+    out[key] = inlineRefs(entry, defs, seen);
+  }
+  return out;
+}
+
 function publishedSchema(path: string): SchemaObject {
   if (INPUTS[path] === undefined)
     throw new Error(`MCP input schema ${path} is not captured`);
   const bundled = bundleSchema(registry, schemaId(path));
   const ref = bundled.$ref;
   const defs = bundled.$defs;
-  if (
-    typeof ref !== "string" ||
-    !ref.startsWith("#/$defs/") ||
-    typeof defs !== "object" ||
-    defs === null ||
-    Array.isArray(defs)
-  )
-    return bundled;
-  const def = (defs as Readonly<Record<string, unknown>>)[
-    ref.slice("#/$defs/".length)
-  ];
-  if (typeof def !== "object" || def === null || Array.isArray(def))
-    return bundled;
-  return { ...(def as SchemaObject), $defs: defs };
+  const defsRecord: Readonly<Record<string, unknown>> = isRecord(defs)
+    ? defs
+    : {};
+  const def =
+    typeof ref === "string" && ref.startsWith("#/$defs/")
+      ? defsRecord[ref.slice("#/$defs/".length)]
+      : undefined;
+  const base: SchemaObject = isRecord(def) ? { ...def, $defs: defs } : bundled;
+  return inlineRefs(base, defsRecord, new Set()) as SchemaObject;
 }
 
 const operations = manifest.operations as unknown as Readonly<
