@@ -5666,6 +5666,30 @@ const operations: Operations<WorkOperations> = {
         worktree = lane?.worktree ?? progress?.worktree;
       if (typeof recorded !== "string" || typeof worktree !== "string")
         fail("NOT_FOUND", `No recorded lane for ${current.id}`);
+      const normalizedWorktree = slash(worktree),
+        normalizedCheckout = slash(checkout).replace(/\/+$/, ""),
+        lanePath = normalizedWorktree.startsWith(
+          `${normalizedCheckout}/.worktrees/`,
+        )
+          ? normalizedWorktree.slice(normalizedCheckout.length + 1)
+          : "[lane path]";
+      const escapeRegExp = (value: string) =>
+        value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const redactLanePaths = (text: string) => {
+        let redacted = text;
+        for (const [path, replacement] of [
+          [worktree, lanePath],
+          [normalizedWorktree, lanePath],
+          [checkout, "[checkout path]"],
+          [normalizedCheckout, "[checkout path]"],
+        ] as const)
+          if (path)
+            redacted = redacted.replace(
+              new RegExp(escapeRegExp(path), windows ? "gi" : "g"),
+              () => replacement,
+            );
+        return redacted;
+      };
       let branch: string = recorded;
       let receipt = input.receipt ?? "";
       const dropped = input.dropped ?? "",
@@ -6214,7 +6238,7 @@ const operations: Operations<WorkOperations> = {
       if (found === "unknown")
         refuse(
           "INPUT_CONFLICT",
-          `Issue ${current.id} is ${current.status}, but Forge cannot read the lane directory ${worktree}: ${unreadable}`,
+          `Issue ${current.id} is ${current.status}, but Forge cannot read the lane directory ${lanePath}: ${redactLanePaths(unreadable)}`,
         );
       const trees = (await run(["worktree", "list", "--porcelain", "-z"]))
         .split("\0\0")
@@ -6236,9 +6260,18 @@ const operations: Operations<WorkOperations> = {
             : found === "missing"
               ? [["git", "worktree", "remove", worktree], resume]
               : [["git", "worktree", "prune"], resume];
+        const cleanupReason =
+          found === "leftover" && !empty
+            ? `${reason}; the directory is not proven empty`
+            : reason;
+        const keptPath = found === "leftover" ? lanePath : worktree,
+          cleanupDetail =
+            found === "leftover"
+              ? redactLanePaths(cleanupReason)
+              : cleanupReason;
         refuse(
           "INPUT_CONFLICT",
-          `Issue ${current.id} is ${current.status}, but git kept the worktree ${worktree}: ${reason}${found === "leftover" ? "; git worktree prune acts on the whole repository" : ""}`,
+          `Issue ${current.id} is ${current.status}, but git kept the worktree ${keptPath}: ${cleanupDetail}${found === "leftover" ? "; git worktree prune acts on the whole repository" : ""}`,
         );
       }
       const deleting =

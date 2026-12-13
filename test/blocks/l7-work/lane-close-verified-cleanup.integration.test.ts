@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   laneCommands,
   laneGit,
@@ -169,10 +169,15 @@ test("a nonempty lane directory left after unregistration refuses and resumes on
     const beforeComments = await f.comments();
     const beforeEvents = await f.events();
     const refused = await f.close();
+    const lanePath = relative(f.repo, f.worktree).replaceAll("\\", "/");
+    const message = refused.error?.message ?? "";
     expect(refused.error?.code, JSON.stringify(refused)).toBe("INPUT_CONFLICT");
-    expect(refused.error?.message).toContain(`Issue ${f.id} is closed`);
-    expect(refused.error?.message).toContain(f.worktree);
-    expect(refused.error?.message).toContain("not proven empty");
+    expect(message).toContain(`Issue ${f.id} is closed`);
+    expect(message).toContain(lanePath);
+    expect(message).not.toContain(f.worktree);
+    expect(message).not.toContain(f.repo);
+    expect(message).not.toContain(f.repo.replaceAll("\\", "/"));
+    expect(message).toContain("not proven empty");
     expect(refused.error?.observed?.next).toEqual([f.resume]);
     expect(existsSync(f.journal)).toBe(true);
     expect(f.registry().some((lane) => lane.issue === f.id)).toBe(true);
