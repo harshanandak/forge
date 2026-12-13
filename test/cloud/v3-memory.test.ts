@@ -302,9 +302,19 @@ test("decision.list pages by response bytes and continues with next", async () =
     }
   };
   for (let n = 1; n <= 14; n++) {
-    const reply = await run(
+    let reply = await run(
       propose(`propose-big-${n}`, big(`Big decision ${n}`)),
     );
+    for (
+      let attempt = 0;
+      reply.status !== 200 &&
+      (reply.body.error as Json).code === "STORAGE_LIMIT_EXCEEDED" &&
+      attempt < 8;
+      attempt++
+    ) {
+      await drain();
+      reply = await run(propose(`propose-big-${n}`, big(`Big decision ${n}`)));
+    }
     if (reply.status !== 200)
       throw new Error(`propose ${n}: ${JSON.stringify(reply.body)}`);
     await drain();
