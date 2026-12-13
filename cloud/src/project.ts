@@ -3212,10 +3212,15 @@ export class Project {
         !isAdmitted(this.#env, project)
       )
         throw fail("AUTH_FORBIDDEN", "Not available on this route");
-      if (!this.#selection.selected || !this.#hasV3Root())
+      if (!this.#selection.selected)
         throw fail(
           "INPUT_CONFLICT",
           "MCP commands require a selected v3 project",
+        );
+      if (!this.#hasV3Root())
+        throw fail(
+          "INPUT_CONFLICT",
+          "MCP commands require a provisioned v3 project",
         );
       tokenLive(expiresAt);
       const approver = owner.startsWith("oauth-owner:")

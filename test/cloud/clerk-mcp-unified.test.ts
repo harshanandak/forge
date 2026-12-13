@@ -216,6 +216,27 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
   }
   const issueList = body.result.tools[1]!;
   expect(Object.keys(issueList.inputSchema.properties)).toContain("parent");
+  expect(Object.keys(issueList.inputSchema.properties)).not.toContain("label");
+  const byName = new Map(
+    body.result.tools.map((tool) => [tool.name, tool] as const),
+  );
+  const typed = (name: string, field: string) =>
+    byName.get(name)!.inputSchema.properties[field] as
+      | { type?: string; enum?: readonly string[]; description?: string }
+      | undefined;
+  expect(typed("issue_show", "id")?.type).toBe("string");
+  expect(typed("issue_show", "id")?.description).toBeDefined();
+  expect(typed("issue_list", "status")?.enum).toEqual(["open", "closed"]);
+  expect(typed("issue_list", "kind")?.type).toBe("string");
+  expect(
+    (
+      byName.get("issue_create")!.inputSchema.properties.dependsOn as {
+        items?: { type?: string };
+      }
+    ).items?.type,
+  ).toBe("string");
+  expect(typed("issue_claim", "ttlSeconds")?.type).toBe("integer");
+  expect(JSON.stringify(body.result.tools)).not.toContain("$ref");
   expect(f.objectCalls).toHaveLength(0);
 }, 30_000);
 
@@ -280,7 +301,7 @@ test("omitting project defaults only when exactly one project is authorized", as
   const ambiguous = await both.call(
     post(await both.token(), callTool("issue_list", {})),
   );
-  expect(ambiguous.status).toBe(404);
+  expect(ambiguous.status).toBe(200);
   const ambiguousBody = (await ambiguous.json()) as Reply;
   expect(ambiguousBody.result.isError).toBe(true);
   expect(ambiguousBody.result.content[0]!.text).toContain("PROJECT_REQUIRED");
@@ -301,7 +322,7 @@ test("unadmitted, unauthorized and malformed projects are refused with no object
   const unadmitted = await f.call(
     post(token, callTool("issue_list", { project: "c" })),
   );
-  expect(unadmitted.status).toBe(404);
+  expect(unadmitted.status).toBe(200);
   expect(
     ((await unadmitted.json()) as Reply).result.content[0]!.text,
   ).toContain("PROJECT_NOT_FOUND");
@@ -309,7 +330,7 @@ test("unadmitted, unauthorized and malformed projects are refused with no object
   const unauthorized = await f.call(
     post(token, callTool("issue_list", { project: "b" })),
   );
-  expect(unauthorized.status).toBe(403);
+  expect(unauthorized.status).toBe(200);
   expect(
     ((await unauthorized.json()) as Reply).result.content[0]!.text,
   ).toContain("PROJECT_FORBIDDEN");
@@ -317,7 +338,7 @@ test("unadmitted, unauthorized and malformed projects are refused with no object
   const malformed = await f.call(
     post(token, callTool("issue_list", { project: 123 })),
   );
-  expect(malformed.status).toBe(400);
+  expect(malformed.status).toBe(200);
   expect(((await malformed.json()) as Reply).result.content[0]!.text).toContain(
     "INPUT_INVALID",
   );
@@ -409,7 +430,10 @@ test("submit_feedback on /mcp buckets against the explicit project only", async 
       callTool("submit_feedback", { ...feedback, project: "b" }),
     ),
   );
-  expect(refused.status).toBe(403);
+  expect(refused.status).toBe(200);
+  expect(
+    ((await refused.clone().json()) as Reply).result.content[0]!.text,
+  ).toContain("PROJECT_FORBIDDEN");
   expect(clerkCalls).toBe(0);
   expect(f.bucketCalls).toHaveLength(0);
 

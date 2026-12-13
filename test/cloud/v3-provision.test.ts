@@ -461,3 +461,72 @@ test(
   },
   timeout,
 );
+
+test(
+  "the second selected project refuses MCP commands until provisioned, then lists",
+  async () => {
+    const secondId = "second-project";
+    const f = guardFixture(
+      {
+        ...env,
+        FORGE_V3_PROJECTS: "a,b",
+        PROJECTS: {
+          idFromName: (name: string) =>
+            name === "b" ? { toString: () => secondId } : `other:${name}`,
+        },
+      },
+      { id: secondId },
+    );
+    using _db = f.db;
+    const project = selectedProject(f);
+    const mcpList = async () => {
+      const response = await project.fetch(
+        new Request("https://fixture.example/p/b/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Forge-Owner": "oauth-owner:fixture",
+            "X-Forge-Owner-Expires": String(Date.now() + 60_000),
+          },
+          body: JSON.stringify({
+            requestId: "mcp-list",
+            op: "issue.list",
+            input: {},
+            context: {
+              actor: { kind: "agent", id: "oauth-owner:fixture" },
+              session: { id: "oauth-owner:fixture" },
+            },
+          }),
+        }),
+      );
+      return { status: response.status, body: (await response.json()) as Json };
+    };
+    const refused = await mcpList();
+    expect(refused).toMatchObject({
+      status: 409,
+      body: {
+        ok: false,
+        error: {
+          code: "INPUT_CONFLICT",
+          message: "MCP commands require a provisioned v3 project",
+          retry: "never",
+        },
+      },
+    });
+    const provisioned = await project.fetch(
+      new Request("https://fixture.example/p/b/provision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      }),
+    );
+    expect(provisioned.status).toBe(200);
+    const listed = await mcpList();
+    expect(listed.status).toBe(200);
+    expect(listed.body).toMatchObject({
+      ok: true,
+      result: { items: [], truncated: false },
+    });
+  },
+  timeout,
+);

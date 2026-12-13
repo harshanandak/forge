@@ -250,7 +250,7 @@ test("the tool list is the six MCP issue tools plus submit_feedback", async () =
     body.result.tools.map((tool) => tool.annotations.readOnlyHint),
   ).toEqual([true, true, false, false, false, false, false]);
   expect(Object.keys(body.result.tools[0]!.inputSchema.properties)).toEqual(
-    Object.keys(manifestSchema.properties),
+    Object.keys(manifestSchema.properties).filter((name) => name !== "label"),
   );
   expect(
     body.result.tools.every(

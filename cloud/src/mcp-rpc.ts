@@ -83,7 +83,6 @@ async function callTool(
   const envelope = (await answer.json().catch(() => undefined)) as
     | {
         ok?: boolean;
-        status?: unknown;
         result?: unknown;
         error?: { code?: unknown; message?: unknown };
       }
@@ -107,27 +106,17 @@ async function callTool(
         isError: true,
       },
     });
-  const status =
-    typeof envelope.status === "number" &&
-    envelope.status >= 400 &&
-    envelope.status < 600
-      ? envelope.status
-      : 200;
-  return reply(
-    id,
-    {
-      result: {
-        content: [
-          {
-            type: "text",
-            text: `${textOr(envelope.error?.code, "ERROR")}: ${textOr(envelope.error?.message, "The command failed")}`,
-          },
-        ],
-        isError: true,
-      },
+  return reply(id, {
+    result: {
+      content: [
+        {
+          type: "text",
+          text: `${textOr(envelope.error?.code, "ERROR")}: ${textOr(envelope.error?.message, "The command failed")}`,
+        },
+      ],
+      isError: true,
     },
-    status,
-  );
+  });
 }
 
 export async function mcpRpc(

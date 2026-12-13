@@ -169,7 +169,7 @@ async function standing(
 
 const toolError = (status: number, code: string, message: string): Response =>
   Response.json(
-    { ok: false, status, error: { code, message, retry: "never" } },
+    { ok: false, error: { code, message, retry: "never" } },
     { status },
   );
 
