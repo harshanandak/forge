@@ -939,8 +939,8 @@ export class Project {
   }
 
   async #armV3WriteMaintenance(): Promise<void> {
-    if (!this.#selection.selected || !this.#hasV3Root()) return;
     try {
+      if (!this.#selection.selected || !this.#hasV3Root()) return;
       const at = await checkpointArmAt({
         db: writableStore(this.#storage),
         seal: this.#seal(),
@@ -956,7 +956,11 @@ export class Project {
   }
 
   async #armV3Refusal(error: ForgeFailure): Promise<void> {
-    if (!this.#selection.selected || !this.#hasV3Root()) return;
+    try {
+      if (!this.#selection.selected || !this.#hasV3Root()) return;
+    } catch {
+      return;
+    }
     if (error.error.code !== "STORAGE_LIMIT_EXCEEDED") return;
     const observed = error.error.observed;
     if (!isObject(observed)) return;
@@ -983,8 +987,8 @@ export class Project {
   }
 
   async #armV3Retention(): Promise<void> {
-    if (!this.#selection.selected || !this.#hasV3Root()) return;
     try {
+      if (!this.#selection.selected || !this.#hasV3Root()) return;
       const next = retentionNextAt(
         writableStore(this.#storage),
         this.#seal(),
