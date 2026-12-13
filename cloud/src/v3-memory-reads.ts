@@ -10,7 +10,9 @@ import {
 import * as store from "./v3-store.ts";
 
 const noteNumber = (id: string): number | undefined => {
-  const match = /^note-([1-9]\d*)$/.exec(id);
+  const match = /^(?:(?:device|project\/[0-9a-f]{16})\/)?note-([1-9]\d*)$/.exec(
+    id,
+  );
   if (match === null) return undefined;
   const number = Number(match[1]);
   return Number.isSafeInteger(number) ? number : undefined;
@@ -110,9 +112,10 @@ export function showV3Note(
     noteNumber(input.id) === undefined
   )
     throw fail("INPUT_INVALID", "input must be { id } with a valid note id");
-  const value = store.readV3Value(db, image, "memory", input.id);
+  const key = `note-${noteNumber(input.id)}`;
+  const value = store.readV3Value(db, image, "memory", key);
   if (value === undefined) throw fail("NOT_FOUND", "Note was not found");
-  if (!isObject(value) || !memorySlotValid(input.id, value))
+  if (!isObject(value) || !memorySlotValid(key, value))
     throw store.unavailable();
   return value as unknown as NoteValue;
 }

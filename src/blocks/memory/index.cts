@@ -3081,6 +3081,11 @@ module.exports = {
         id: note.id,
         revision: note.record.revision,
         ...(note.value.scope === undefined ? {} : { scope: note.value.scope }),
+        ...(note.value.kind === undefined ? {} : { kind: note.value.kind }),
+        ...(note.value.date === undefined ? {} : { date: note.value.date }),
+        ...(note.value.rawTrail === undefined
+          ? {}
+          : { rawTrail: [...note.value.rawTrail] }),
         tags: [...note.value.tags],
         ...exportRelations(note),
         links: qualifiedLinks(note.value.links),
@@ -3124,6 +3129,9 @@ module.exports = {
       notes: readonly {
         id: string;
         scope?: string;
+        kind?: "note" | "brainstorm";
+        date?: string;
+        rawTrail?: readonly string[];
         tags: readonly string[];
         links: readonly string[];
         replaces?: readonly string[];
@@ -3360,6 +3368,9 @@ module.exports = {
               ? { versionApproval: approval, approval }
               : { status }),
             ...(note.scope === undefined ? {} : { scope: note.scope }),
+            ...(note.kind === undefined ? {} : { kind: note.kind }),
+            ...(note.date === undefined ? {} : { date: note.date }),
+            ...(note.rawTrail === undefined ? {} : { rawTrail: note.rawTrail }),
             tags: note.tags,
             links: relinked(note.links, restored),
             ...(replaces.length ? { replaces } : {}),

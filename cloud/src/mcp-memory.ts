@@ -84,7 +84,8 @@ const DECLARED: readonly {
   },
   {
     op: "memory.show",
-    description: "Show one cloud memory note by id, for example note-3.",
+    description:
+      "Show one cloud memory note by id, for example note-3. Qualified device/note-3 and project/<id>/note-3 ids map to this project's note-3.",
     readOnly: true,
     fields: ["id"],
   },

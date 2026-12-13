@@ -84,6 +84,13 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const SCOPE = /^[a-z0-9][a-z0-9._:/-]*$/;
 const TAG = /^[a-z0-9][a-z0-9._:-]*$/;
 const NOTE_LINK = /^note-[0-9]{1,9}$/;
+const NOTE_REF = /^(?:(?:device|project\/[0-9a-f]{16})\/)?note-([0-9]{1,9})$/;
+
+export const cloudNoteId = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const match = NOTE_REF.exec(value);
+  return match === null ? undefined : `note-${match[1]}`;
+};
 
 function day(value: unknown): value is string {
   return (
@@ -133,7 +140,10 @@ export function validateNoteInput(
   )
     return undefined;
   const tags = stringList(input.tags, 16, 40, TAG);
-  const links = stringList(input.links, 16, 40, NOTE_LINK);
+  const linkRefs = stringList(input.links, 16, 40, NOTE_REF);
+  const links = linkRefs
+    ?.map((link) => cloudNoteId(link) ?? link)
+    .filter((link, index, all) => all.indexOf(link) === index);
   const rawTrail = stringList(input.rawTrail, 32, 2000);
   if (tags === undefined || links === undefined || rawTrail === undefined)
     return undefined;

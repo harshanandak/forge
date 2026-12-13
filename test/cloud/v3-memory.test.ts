@@ -125,6 +125,31 @@ test("memory.add, memory.search and memory.show round-trip a note", async () => 
   expect((missing.body.error as Json).code).toBe("NOT_FOUND");
 }, 30_000);
 
+test("qualified note ids map to the project note and links normalize", async () => {
+  const { f, run } = await open();
+  using _db = f.db;
+  const added = await run(
+    addNote("add-qualified", {
+      text: "Linked note",
+      links: ["device/note-1", "note-1", "project/0123456789abcdef/note-2"],
+    }),
+  );
+  expect(added.status).toBe(200);
+  expect(result(added).links).toEqual(["note-1", "note-2"]);
+  for (const [index, id] of [
+    "note-1",
+    "device/note-1",
+    "project/0123456789abcdef/note-1",
+  ].entries()) {
+    const shown = await run(showNote(`show-qualified-${index}`, id));
+    expect(shown.status).toBe(200);
+    expect(result(shown)).toMatchObject({
+      id: "note-1",
+      links: ["note-1", "note-2"],
+    });
+  }
+}, 30_000);
+
 test("a brainstorm note keeps its date and raw trail", async () => {
   const { f, run } = await open();
   using _db = f.db;

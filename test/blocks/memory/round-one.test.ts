@@ -179,6 +179,41 @@ test("brainstorm fields and the decision chain round-trip through the local bloc
   });
 });
 
+test("brainstorm metadata survives an export and restore round trip", async () => {
+  const first = setup();
+  await first.call("memory.add", {
+    text: "Compressed brainstorm outcome",
+    level: "device",
+    kind: "brainstorm",
+    date: "2026-10-01",
+    rawTrail: ["forge-7"],
+    tags: ["brainstorm"],
+  });
+  const bundle = (await first.call("memory.export", { level: "device" })) as {
+    format: string;
+    level: string;
+    notes: Record<string, unknown>[];
+  };
+  expect(bundle.notes[0]).toMatchObject({
+    kind: "brainstorm",
+    date: "2026-10-01",
+    rawTrail: ["forge-7"],
+  });
+  const second = setup();
+  await second.call("memory.restore", {
+    ...bundle,
+    approval: { by: "agent", reason: "test restore" },
+  });
+  const shownResult = (await second.call("memory.show", {
+    id: "device/note-1",
+  })) as { note?: Record<string, unknown> };
+  expect(shownResult.note).toMatchObject({
+    kind: "brainstorm",
+    date: "2026-10-01",
+    rawTrail: ["forge-7"],
+  });
+});
+
 test("memory.add docs require conversational owner approval without promising a terminal prompt", () => {
   const docs = JSON.parse(
     readFileSync(
