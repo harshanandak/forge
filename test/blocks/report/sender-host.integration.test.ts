@@ -443,15 +443,16 @@ test("hooks-device-read-lock-fails-fast-and-preserves-result", async () => {
   using f = reportFixture();
   await seed(f, "ready");
   await withClock(async () => {
-    const { LocalState } =
-      (await import("../../../dist/src/assembly/state.js")) as unknown as typeof import("../../../src/assembly/state.ts");
+    const { LocalState } = (await import(
+      new URL("../../../dist/src/assembly/state.js", import.meta.url).href
+    )) as typeof import("../../../src/assembly/state.ts");
     const { fake, options } = makeFake();
     await f.withAssembly(
       async ({ cli }) => {
         const busy = Object.assign(new Error("database is locked"), {
           code: "SQLITE_BUSY",
         });
-        const original = LocalState.prototype.open;
+        const original = Reflect.get(LocalState.prototype, "open");
         const timeouts: Array<number | undefined> = [];
         let injected = 0;
         const open = spyOn(LocalState.prototype, "open").mockImplementation(
