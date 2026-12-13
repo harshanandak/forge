@@ -278,3 +278,31 @@ test("a non-hosted close pins the origin repository and refuses a wrong-repo PR"
     await f.dispose();
   }
 });
+
+test("a non-hosted close strips origin credentials from the repository pin", async () => {
+  const f = await fixture("https://github.com/example/other/pull/42");
+  try {
+    laneGit(
+      [
+        "remote",
+        "set-url",
+        "origin",
+        "https://user:token@github.com/example/project.git",
+      ],
+      f.repo,
+    );
+    const refused = await f.close();
+    const message = refused.error?.message ?? "";
+    expect(refused.error?.code, JSON.stringify(refused)).toBe("INPUT_CONFLICT");
+    expect(message).toContain("github.com/example/project");
+    expect(message).not.toContain("user:token");
+    expect(message).not.toContain("token");
+    const args = f.ghArgs().flat();
+    const pin = args.indexOf("--repo");
+    expect(pin).toBeGreaterThanOrEqual(0);
+    expect(args[pin + 1]).toBe("github.com/example/project");
+    expect(JSON.stringify(refused)).not.toContain("token");
+  } finally {
+    await f.dispose();
+  }
+});

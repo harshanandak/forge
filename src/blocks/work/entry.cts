@@ -2009,11 +2009,12 @@ function repositoryPin(url: string): string | undefined {
       .trim()
       .replace(/\/+$/, "")
       .replace(/\.git$/i, ""),
-    https = /^https:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+?)(?:\/pull\/\d+)?$/.exec(
-      text,
-    ),
+    https =
+      /^https:\/\/(?:[^/@\s]+@)?([^/\s]+)\/([^/\s]+)\/([^/\s]+?)(?:\/pull\/\d+)?$/.exec(
+        text,
+      ),
     ssh =
-      /^(?:git@([^:\s]+):|ssh:\/\/git@([^/\s]+)\/)([^/\s]+)\/([^/\s]+)$/.exec(
+      /^(?:git@([^:\s]+):|ssh:\/\/(?:[^/@\s]+@)?([^/\s]+)\/)([^/\s]+)\/([^/\s]+)$/.exec(
         text,
       ),
     parts = https
@@ -5696,6 +5697,7 @@ const operations: Operations<WorkOperations> = {
       github = false,
       removing?: string,
       capture = false,
+      sensitive = false,
     ) => {
       const remaining = deadline - clock();
       if (remaining <= 0)
@@ -5713,6 +5715,7 @@ const operations: Operations<WorkOperations> = {
           ? { capture: { headBytes: MERGE_FILE_OUTPUT_LIMIT, tailBytes: 0 } }
           : {}),
         ...(removing ? { leaveDirectory: removing } : {}),
+        ...(sensitive ? { sensitive: true } : {}),
       });
       if (!capture && (result.truncated || (result.timedOut && !removing)))
         refuse(
@@ -5726,8 +5729,16 @@ const operations: Operations<WorkOperations> = {
       cwd = checkout,
       github = false,
       optional = false,
+      sensitive = false,
     ) => {
-      const result = await execute(args, cwd, github);
+      const result = await execute(
+        args,
+        cwd,
+        github,
+        undefined,
+        false,
+        sensitive,
+      );
       if (result.exitCode !== 0) {
         if (optional) return "";
         refuse(
@@ -5859,6 +5870,7 @@ const operations: Operations<WorkOperations> = {
               ["config", "--get", "remote.origin.url"],
               checkout,
               false,
+              true,
               true,
             ),
         pinnedRepo = hosted ? hostedRepo : repositoryPin(origin);
