@@ -8,6 +8,10 @@ import {
   test,
 } from "bun:test";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
+import type { SqlDatabase } from "../../src/ports/store.ts";
+import { decisionEffect } from "../../cloud/src/v3-memory.ts";
+import { listV3Decisions } from "../../cloud/src/v3-memory-reads.ts";
+import type { V3Image } from "../../cloud/src/v3-store.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -306,71 +310,49 @@ test("a tampered memory frame is refused after restart", async () => {
   ]).toEqual([503, "UNAVAILABLE"]);
 }, 30_000);
 
-test("decision.list pages by response bytes and continues with next", async () => {
-  const { f, run } = await open({
-    FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX: "512",
-  });
-  using _db = f.db;
-  const big = (title: string) => ({
-    title,
-    text: "x".repeat(8000),
-    consequences: "y".repeat(4000),
-    premises: Array.from({ length: 16 }, (_v, i) => `${i}-${"p".repeat(990)}`),
-    assumptions: Array.from(
-      { length: 16 },
-      (_v, i) => `${i}-${"a".repeat(990)}`,
-    ),
-    evidence: Array.from({ length: 16 }, (_v, i) => `${i}-${"e".repeat(990)}`),
-    rejectedAlternatives: Array.from({ length: 8 }, (_v, i) => ({
-      alternative: `${i}-${"r".repeat(990)}`,
-      reason: `${i}-${"s".repeat(990)}`,
-    })),
-    rawTrail: Array.from({ length: 32 }, (_v, i) => `${i}-${"t".repeat(95)}`),
-  });
-  const drain = async () => {
-    for (let pass = 0; pass < 2; pass++) {
-      let more = true;
-      while (more) {
-        const reply = await f.send(`${probe}/checkpoint`, {});
-        expect(reply.status).toBe(200);
-        more = (reply.body as { value: { more: boolean } }).value.more;
-      }
-    }
-  };
+test("decision.list pages by response bytes and continues with next", () => {
+  const entries = new Map<string, { readonly value: unknown }>();
   for (let n = 1; n <= 14; n++) {
-    let reply = await run(
-      propose(`propose-big-${n}`, big(`Big decision ${n}`)),
-    );
-    for (
-      let attempt = 0;
-      reply.status !== 200 &&
-      (reply.body.error as Json).code === "STORAGE_LIMIT_EXCEEDED" &&
-      attempt < 8;
-      attempt++
-    ) {
-      await drain();
-      reply = await run(propose(`propose-big-${n}`, big(`Big decision ${n}`)));
-    }
-    if (reply.status !== 200)
-      throw new Error(`propose ${n}: ${JSON.stringify(reply.body)}`);
-    await drain();
+    const effect = decisionEffect({
+      title: `Big decision ${n}`,
+      text: "x".repeat(8000),
+      consequences: "y".repeat(4000),
+      premises: Array.from(
+        { length: 16 },
+        (_v, i) => `${i}-${"p".repeat(990)}`,
+      ),
+      assumptions: Array.from(
+        { length: 16 },
+        (_v, i) => `${i}-${"a".repeat(990)}`,
+      ),
+      evidence: Array.from(
+        { length: 16 },
+        (_v, i) => `${i}-${"e".repeat(990)}`,
+      ),
+      rejectedAlternatives: Array.from({ length: 8 }, (_v, i) => ({
+        alternative: `${i}-${"r".repeat(990)}`,
+        reason: `${i}-${"s".repeat(990)}`,
+      })),
+      rawTrail: Array.from({ length: 32 }, (_v, i) => `${i}-${"t".repeat(95)}`),
+      number: n,
+      time,
+    });
+    const slot = effect.writes[1]!;
+    entries.set(slot.key, { value: slot.value });
   }
-  const first = await run(listDecisions("list-big-1"));
-  expect(first.status).toBe(200);
-  const firstResult = result(first);
-  const firstPage = firstResult.decisions as Json[];
-  expect(firstResult.truncated).toBe(true);
-  expect(typeof firstResult.next).toBe("number");
-  expect(firstPage.length).toBeGreaterThan(0);
-  expect(firstPage.length).toBeLessThan(14);
-  const second = await run(
-    listDecisions("list-big-2", { after: firstResult.next }),
-  );
-  expect(second.status).toBe(200);
-  const secondResult = result(second);
-  const secondPage = secondResult.decisions as Json[];
-  expect(secondResult.truncated).toBe(false);
-  const numbers = [...firstPage, ...secondPage].map(
+  const image = {
+    entries: { memory: entries },
+    values: new Map(),
+  } as unknown as V3Image;
+  const db = {} as unknown as SqlDatabase;
+  const first = listV3Decisions(db, image, {});
+  expect(first.truncated).toBe(true);
+  expect(typeof first.next).toBe("number");
+  expect(first.decisions.length).toBeGreaterThan(0);
+  expect(first.decisions.length).toBeLessThan(14);
+  const second = listV3Decisions(db, image, { after: first.next });
+  expect(second.truncated).toBe(false);
+  const numbers = [...first.decisions, ...second.decisions].map(
     (decision) => decision.number,
   );
   expect(numbers).toEqual(Array.from({ length: 14 }, (_v, i) => i + 1));
