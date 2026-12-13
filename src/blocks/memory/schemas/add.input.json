@@ -8,6 +8,22 @@
       "maxLength": 8000,
       "description": "What to remember."
     },
+    "kind": {
+      "type": "string",
+      "enum": ["note", "brainstorm"],
+      "description": "note for a memory, brainstorm for a dated compression of earlier exploration."
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "description": "The date a brainstorm compression covers (YYYY-MM-DD)."
+    },
+    "rawTrail": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 2000 },
+      "maxItems": 32,
+      "description": "References the note rests on: issue ids, URLs or note ids from the raw trail."
+    },
     "level": {
       "$ref": "defs.json#/$defs/Level",
       "description": "Where a new note goes. Agents always say; a person on the CLI may leave it out to get the configured default."

@@ -1214,6 +1214,7 @@ test(
       "head",
       "lease",
       "link",
+      "memory",
       "outcome",
       "record",
       "witness",

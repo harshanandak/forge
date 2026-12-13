@@ -1,7 +1,12 @@
 import { FEEDBACK_TOOL } from "./mcp-feedback.ts";
+import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { MCP_TOOLS, type McpTool } from "./mcp-read.ts";
 
-const TOOLS: readonly McpTool[] = [...MCP_TOOLS, FEEDBACK_TOOL];
+const TOOLS: readonly McpTool[] = [
+  ...MCP_TOOLS,
+  ...MEMORY_TOOLS,
+  FEEDBACK_TOOL,
+];
 
 const MAX_BODY = 65_536;
 const LATEST = "2025-11-25";

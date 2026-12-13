@@ -11,6 +11,7 @@ import {
   type SchemaObject,
 } from "../../src/contract/schema.ts";
 import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
+import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 
 const ROUTE = new RegExp(`^/p/(${PROJECT_NAME})/mcp$`);
@@ -214,7 +215,8 @@ export function withProjectParameter(tool: McpTool): McpTool {
 }
 
 export const isMcpOp = (op: unknown): boolean =>
-  MCP_TOOLS.some((tool) => tool.op === op);
+  MCP_TOOLS.some((tool) => tool.op === op) ||
+  MEMORY_TOOLS.some((tool) => tool.op === op);
 
 export function mcpCommandBody(
   op: string,

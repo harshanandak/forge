@@ -3,6 +3,7 @@
   "type": "object",
   "properties": {
     "status": {
+      "type": "string",
       "enum": ["proposed", "adopted"]
     },
     "after": {

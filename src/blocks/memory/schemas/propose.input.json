@@ -16,6 +16,60 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 4000
+    },
+    "premises": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 1000 },
+      "maxItems": 32,
+      "description": "Facts the decision rests on, one per item."
+    },
+    "assumptions": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 1000 },
+      "maxItems": 32,
+      "description": "Assumptions the decision rests on, one per item."
+    },
+    "evidence": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 1000 },
+      "maxItems": 32,
+      "description": "Evidence for the decision: issue ids, URLs or observations."
+    },
+    "rejectedAlternatives": {
+      "type": "array",
+      "maxItems": 16,
+      "description": "Alternatives considered and why each was rejected.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "alternative": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "The alternative that was considered."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "Why it was rejected."
+          }
+        },
+        "required": ["alternative", "reason"],
+        "additionalProperties": false
+      }
+    },
+    "revisitTrigger": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "description": "What should reopen this decision: a changed fact, assumption or threshold."
+    },
+    "rawTrail": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 2000 },
+      "maxItems": 32,
+      "description": "References to the raw trail behind the decision: issue ids, URLs or note ids."
     }
   },
   "additionalProperties": false,

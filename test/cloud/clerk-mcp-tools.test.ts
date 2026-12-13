@@ -214,7 +214,7 @@ test("the object sees no client credentials and a server-built owner identity", 
   });
 }, 30_000);
 
-test("the tool list is the six MCP issue tools plus submit_feedback", async () => {
+test("the tool list is the six MCP issue tools, the memory tools plus submit_feedback", async () => {
   const f = await setup();
   const response = await f.call(
     post("a", await f.token("a"), rpc("tools/list")),
@@ -235,6 +235,11 @@ test("the tool list is the six MCP issue tools plus submit_feedback", async () =
     mcpToolName("issue.comment")!,
     mcpToolName("issue.claim")!,
     mcpToolName("issue.release")!,
+    "memory_add",
+    "memory_search",
+    "memory_show",
+    "decision_propose",
+    "decision_list",
     "submit_feedback",
   ]);
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
@@ -244,11 +249,29 @@ test("the tool list is the six MCP issue tools plus submit_feedback", async () =
     "issue_comment",
     "issue_claim",
     "issue_release",
+    "memory_add",
+    "memory_search",
+    "memory_show",
+    "decision_propose",
+    "decision_list",
     "submit_feedback",
   ]);
   expect(
     body.result.tools.map((tool) => tool.annotations.readOnlyHint),
-  ).toEqual([true, true, false, false, false, false, false]);
+  ).toEqual([
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    true,
+    false,
+  ]);
   expect(Object.keys(body.result.tools[0]!.inputSchema.properties)).toEqual(
     Object.keys(manifestSchema.properties).filter((name) => name !== "label"),
   );

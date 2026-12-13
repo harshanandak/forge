@@ -60,6 +60,7 @@ import {
   verifyRecordFrame,
 } from "./v3-record-transitions.ts";
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
+import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
 import { TABLE_PROBE } from "./store.ts";
 import {
   BOUNDED_MAC,
@@ -217,6 +218,7 @@ export const COLLECTIONS = [
   "evidence",
   "lease",
   "link",
+  "memory",
   "outcome",
   "record",
   "witness",
@@ -499,6 +501,7 @@ interface Values {
     readonly lease: LeaseRecord;
   };
   readonly record: unknown;
+  readonly memory: MemorySlot;
 }
 export interface V3Image {
   readonly root: Readonly<Record<string, unknown>> & {
@@ -929,6 +932,7 @@ function recoveryImage(
       evidence: new Map(),
       lease: new Map(),
       link: new Map(),
+      memory: new Map(),
       outcome: new Map(),
       record: new Map(),
       witness: new Map(),
@@ -2121,6 +2125,7 @@ function foldRow(
     records.comments,
     records.links,
     records.evidence,
+    records.memory,
   );
   const discardValues = digestLoaders.has(image);
   const cachedEntries: [string, DigestPointer, unknown][] = [];
@@ -2561,6 +2566,7 @@ function append(
     const pendingComments = new Map<string, Slot>();
     const pendingLinks = new Map<string, Slot>();
     const pendingEvidence = new Map<string, Slot>();
+    const pendingMemory = new Map<string, Slot>();
     let floor = image.recordFloor;
     const read = (key: string) =>
       pending.get(key) ?? image.entries.record.get(key);
@@ -2593,7 +2599,9 @@ function append(
               ? pendingLinks.get(key)
               : collection === "evidence"
                 ? pendingEvidence.get(key)
-                : undefined;
+                : collection === "memory"
+                  ? pendingMemory.get(key)
+                  : undefined;
         return slot !== undefined && "value" in slot
           ? slot.value
           : image.load(collection, key);
@@ -2607,6 +2615,8 @@ function append(
         pendingLinks.set(key, { value });
       for (const { key, value } of records.evidence ?? [])
         pendingEvidence.set(key, { value });
+      for (const { key, value } of records.memory ?? [])
+        pendingMemory.set(key, { value });
       return {
         body,
         frame,
@@ -2616,6 +2626,7 @@ function append(
           records.comments,
           records.links,
           records.evidence,
+          records.memory,
         ),
       };
     });
@@ -2785,6 +2796,7 @@ function ordinaryWrites(
   comments: ReturnType<typeof verifyRecordFrame>["comments"] = [],
   links: NonNullable<ReturnType<typeof verifyRecordFrame>["links"]> = [],
   evidence: NonNullable<ReturnType<typeof verifyRecordFrame>["evidence"]> = [],
+  memory: readonly MemoryWrite[] = [],
 ) {
   const { time, lease, outcome, witness } = frame;
   const writes: SlotWrite[] = [];
@@ -2805,6 +2817,7 @@ function ordinaryWrites(
   for (const { key, value } of links) writes.push(["link", key, { value }]);
   for (const { key, value } of evidence)
     writes.push(["evidence", key, { value }]);
+  for (const { key, value } of memory) writes.push(["memory", key, { value }]);
   return writes;
 }
 

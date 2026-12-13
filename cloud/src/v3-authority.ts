@@ -10,6 +10,11 @@ import type { ForgeError, LeaseRecord } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import { NAMESPACE, REFUSALS } from "./lease-command.ts";
 import { decodeEvidence, evidenceEligible } from "./v3-evidence.ts";
+import {
+  decisionOutcomeValid,
+  memorySlotValid,
+  noteOutcomeValid,
+} from "./v3-memory.ts";
 
 export const isDigest = (value: unknown): value is string =>
   typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value);
@@ -38,6 +43,7 @@ export const UPDATE_REFUSALS = REFUSALS.filter(
 export const COMMENT_REFUSALS = ["INPUT_INVALID", "NOT_FOUND"];
 export const LINK_REFUSALS = ["INPUT_INVALID", "NOT_FOUND"];
 export const CLOSE_REFUSALS = ["INPUT_INVALID", "NOT_FOUND"];
+export const MEMORY_REFUSALS = ["INPUT_INVALID"];
 export const RENEW_REFUSALS = REFUSALS.filter(
   (code) => code !== "LEASE_HELD",
 ).concat("NOT_FOUND");
@@ -101,7 +107,9 @@ function fingerprintTied(
     if (
       operation === "restore.promote" ||
       operation === "lane.resume" ||
-      String(operation).startsWith("issue.")
+      String(operation).startsWith("issue.") ||
+      String(operation).startsWith("memory.") ||
+      String(operation).startsWith("decision.")
     ) {
       if (!isObject(input) || !isObject(outcome.scope)) return false;
       const { family: _family, ...scope } = outcome.scope;
@@ -150,9 +158,11 @@ function outcomeFault(
             ? LINK_REFUSALS
             : op === "issue.close"
               ? CLOSE_REFUSALS
-              : grant
-                ? CLAIM_REFUSALS
-                : UPDATE_REFUSALS;
+              : op === "memory.add" || op === "decision.propose"
+                ? MEMORY_REFUSALS
+                : grant
+                  ? CLAIM_REFUSALS
+                  : UPDATE_REFUSALS;
   const archived = replay && (command || outcome.status !== "ok");
   const liveKeys = result === undefined ? OUTCOME_KEYS : REFUSAL_KEYS;
   if (
@@ -207,6 +217,10 @@ function outcomeFault(
       return validators.validateStateRecord(result).ok
         ? undefined
         : "command result";
+    if (op === "memory.add")
+      return noteOutcomeValid(result) ? undefined : "command result";
+    if (op === "decision.propose")
+      return decisionOutcomeValid(result) ? undefined : "command result";
     return validators.validateTrackerItem(result).ok ||
       validators.validateCommentOutput(result).ok
       ? undefined
@@ -431,6 +445,7 @@ export function sealedAuthorityValid(
     | "evidence"
     | "lease"
     | "link"
+    | "memory"
     | "outcome"
     | "witness",
   key: string,
@@ -441,6 +456,7 @@ export function sealedAuthorityValid(
   if (collection === "comment") return commentSlotValid(key, value);
   if (collection === "evidence") return evidenceSlotValid(key, value);
   if (collection === "link") return linkSlotValid(key, value);
+  if (collection === "memory") return memorySlotValid(key, value);
   if (collection === "lease") return value.subject === key && validLease(value);
   const { lease, outcome, time, witness } = value;
   if (collection === "witness")
@@ -466,7 +482,11 @@ export function sealedAuthorityValid(
     ? "issue.release"
     : outcome.status === "ok" && linkOutcomeValid(outcome.result)
       ? "issue.link"
-      : undefined;
+      : outcome.status === "ok" && noteOutcomeValid(outcome.result)
+        ? "memory.add"
+        : outcome.status === "ok" && decisionOutcomeValid(outcome.result)
+          ? "decision.propose"
+          : undefined;
   const grant =
     (lease !== undefined && !released) ||
     (typeof outcome.status === "string" &&
@@ -515,6 +535,8 @@ export function authorityFault(
     operation === "issue.comment" ||
     operation === "issue.link" ||
     operation === "issue.close" ||
+    operation === "memory.add" ||
+    operation === "decision.propose" ||
     claim ||
     renew ||
     release;

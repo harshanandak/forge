@@ -55,6 +55,10 @@ export const CLOSE_DELIVERY_INVALID =
   "Newest delivery must name the admitted repository and PR";
 export const CLOSE_RECEIPT_REQUIRED =
   "Supply a PASS receipt or an explicit withoutReceipt reason";
+export const MEMORY_ADD_INVALID =
+  "input must be { text, kind?, date?, scope?, tags?, links?, rawTrail? } with a valid note";
+export const DECISION_PROPOSE_INVALID =
+  "input must be { title, text, consequences?, premises?, assumptions?, evidence?, rejectedAlternatives?, revisitTrigger?, rawTrail? } with a valid decision";
 const refused = (message: string): ForgeError => ({
   code: "INPUT_INVALID",
   message,
@@ -85,6 +89,8 @@ export const INPUT_REFUSALS = {
     CLOSE_RECEIPT_INVALID,
     INVALID_ID,
   ].map(refused),
+  "memory.add": [MEMORY_ADD_INVALID].map(refused),
+  "decision.propose": [DECISION_PROPOSE_INVALID].map(refused),
 };
 
 interface State {

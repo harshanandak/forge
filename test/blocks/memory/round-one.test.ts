@@ -116,6 +116,305 @@ test("a new-format rule marker retains creation without a spurious updated date"
   );
 });
 
+test("brainstorm fields and the decision chain round-trip through the local block", async () => {
+  const { call } = setup();
+  const added = (await call("memory.add", {
+    text: "Compressed brainstorm outcome",
+    level: "device",
+    kind: "brainstorm",
+    date: "2026-10-01",
+    rawTrail: ["forge-7"],
+    tags: ["brainstorm"],
+  })) as { id?: string; status?: string };
+  expect(added.status).toBe("added");
+  expect(added.id).toBeDefined();
+  const shownResult = (await call("memory.show", { id: added.id })) as {
+    note?: { kind?: string; date?: string; rawTrail?: string[] };
+    kind?: string;
+    date?: string;
+    rawTrail?: string[];
+  };
+  const shown = shownResult.note ?? shownResult;
+  expect(shown).toMatchObject({
+    kind: "brainstorm",
+    date: "2026-10-01",
+    rawTrail: ["forge-7"],
+  });
+  const entry = loadEntry("memory");
+  const state = memoryState(undefined, { defaultScope: "resolved" });
+  const services = { state, levels: state };
+  const config = { decisions: { idPattern: "ADR-NNN" } };
+  const proposed = (await entry["decision.propose"]!({
+    input: {
+      title: "Typed collection",
+      text: "Notes are a typed collection",
+      premises: ["Outcome slots expire"],
+      evidence: ["forge-42"],
+      rejectedAlternatives: [
+        { alternative: "Outcome slots", reason: "They expire" },
+      ],
+      revisitTrigger: "Retention keeps results durably",
+      rawTrail: ["forge-42"],
+    },
+    config,
+    services,
+  })) as { id?: string };
+  expect(proposed.id).toBe("ADR-001");
+  const listed = (await entry["decision.list"]!({
+    input: {},
+    config,
+    services,
+  })) as {
+    decisions: Record<string, unknown>[];
+  };
+  expect(listed.decisions[0]).toMatchObject({
+    id: "ADR-001",
+    premises: ["Outcome slots expire"],
+    evidence: ["forge-42"],
+    rejectedAlternatives: [
+      { alternative: "Outcome slots", reason: "They expire" },
+    ],
+    revisitTrigger: "Retention keeps results durably",
+    rawTrail: ["forge-42"],
+  });
+});
+
+test("brainstorm metadata survives an export and restore round trip", async () => {
+  const first = setup();
+  await first.call("memory.add", {
+    text: "Compressed brainstorm outcome",
+    level: "device",
+    kind: "brainstorm",
+    date: "2026-10-01",
+    rawTrail: ["forge-7"],
+    tags: ["brainstorm"],
+  });
+  const bundle = (await first.call("memory.export", { level: "device" })) as {
+    format: string;
+    level: string;
+    notes: Record<string, unknown>[];
+  };
+  expect(bundle.notes[0]).toMatchObject({
+    kind: "brainstorm",
+    date: "2026-10-01",
+    rawTrail: ["forge-7"],
+  });
+  const second = setup();
+  await second.call("memory.restore", {
+    ...bundle,
+    approval: { by: "agent", reason: "test restore" },
+  });
+  const shownResult = (await second.call("memory.show", {
+    id: "device/note-1",
+  })) as { note?: Record<string, unknown> };
+  expect(shownResult.note).toMatchObject({
+    kind: "brainstorm",
+    date: "2026-10-01",
+    rawTrail: ["forge-7"],
+  });
+});
+
+test("a pending owner revision carries brainstorm metadata through acceptance", async () => {
+  const { state, call } = setup();
+  state.put(
+    key,
+    {
+      text: "accepted owner rule",
+      scope: "general",
+      tags: ["rule"],
+      links: [],
+      previous: [],
+    },
+    { expectRevision: 0 },
+  );
+  const edited = (await call("memory.add", {
+    id: "device/note-1",
+    text: "accepted owner rule revised",
+    kind: "brainstorm",
+    date: "2026-10-02",
+    rawTrail: ["forge-9"],
+    expectRevision: 1,
+  })) as {
+    status?: string;
+    note?: { proposal?: Record<string, unknown>; revision?: number };
+  };
+  expect(edited.status).toBe("updated");
+  expect(edited.note?.proposal).toMatchObject({
+    kind: "brainstorm",
+    date: "2026-10-02",
+    rawTrail: ["forge-9"],
+  });
+  await call("memory.accept", {
+    items: [
+      {
+        id: "device/note-1",
+        revision: edited.note?.revision,
+        text: "accepted owner rule revised",
+      },
+    ],
+    approval: { by: "owner", quote: "yes, that revision" },
+  });
+  const shownResult = (await call("memory.show", {
+    id: "device/note-1",
+  })) as { note?: Record<string, unknown> };
+  expect(shownResult.note).toMatchObject({
+    kind: "brainstorm",
+    date: "2026-10-02",
+    rawTrail: ["forge-9"],
+  });
+});
+
+test("export pages stop when raw trails would exceed the page budget", async () => {
+  const { state, call } = setup();
+  const trail = Array.from({ length: 32 }, () => "t".repeat(2000));
+  for (let n = 1; n <= 17; n++) {
+    state.put(
+      `note/${String(n).padStart(9, "0")}`,
+      {
+        text: `trail note ${n}`,
+        kind: "brainstorm",
+        date: "2026-10-01",
+        rawTrail: trail,
+        tags: [],
+        links: [],
+        previous: [],
+      },
+      { expectRevision: 0 },
+    );
+  }
+  const bundle = (await call("memory.export", { level: "device" })) as {
+    notes: unknown[];
+    truncated: boolean;
+    next?: number;
+  };
+  expect(bundle.truncated).toBe(true);
+  expect(bundle.notes.length).toBeGreaterThan(0);
+  expect(bundle.notes.length).toBeLessThan(17);
+  expect(typeof bundle.next).toBe("number");
+});
+
+test("decision.list bounds pages by serialized size and continues with next", async () => {
+  const { state, call } = setup();
+  const trail = Array.from({ length: 32 }, () => "t".repeat(2000));
+  for (let n = 1; n <= 17; n++) {
+    state.put(
+      `decision/${String(n).padStart(9, "0")}`,
+      {
+        id: `ADR-${n}`,
+        number: n,
+        title: `Decision ${n}`,
+        text: `decision ${n}`,
+        status: "proposed",
+        rawTrail: trail,
+      },
+      { expectRevision: 0 },
+    );
+  }
+  const first = (await call("decision.list", {})) as {
+    truncated: boolean;
+    next?: number;
+    decisions: { number: number }[];
+  };
+  expect(first.truncated).toBe(true);
+  expect(typeof first.next).toBe("number");
+  expect(first.decisions.length).toBeGreaterThan(0);
+  expect(first.decisions.length).toBeLessThan(17);
+  const second = (await call("decision.list", { after: first.next })) as {
+    truncated: boolean;
+    decisions: { number: number }[];
+  };
+  expect(second.truncated).toBe(false);
+  const numbers = [...first.decisions, ...second.decisions].map(
+    (decision) => decision.number,
+  );
+  expect(numbers).toEqual(Array.from({ length: 17 }, (_v, i) => i + 1));
+});
+
+test("memory.add rejects impossible calendar dates", async () => {
+  const { call } = setup();
+  await expect(
+    call("memory.add", {
+      text: "bad date note",
+      level: "device",
+      kind: "brainstorm",
+      date: "2026-02-30",
+      tags: [],
+    }),
+  ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+  const added = (await call("memory.add", {
+    text: "leap day note",
+    level: "device",
+    kind: "brainstorm",
+    date: "2028-02-29",
+    tags: [],
+  })) as { status?: string };
+  expect(added.status).toBe("added");
+});
+
+test("an oversized rendered decision file is refused before commit", async () => {
+  const entry = loadEntry("memory");
+  const state = memoryState(undefined, { defaultScope: "resolved" });
+  const services = { state, levels: state };
+  const config = {
+    decisions: {
+      idPattern: "ADR-NNN",
+      layout: "file-per-record",
+      path: "decisions",
+    },
+  };
+  const emoji = "😀".repeat(1000);
+  await expect(
+    Promise.resolve().then(() =>
+      entry["decision.propose"]!({
+        input: {
+          title: "Oversized render",
+          text: emoji.repeat(8),
+          premises: Array.from({ length: 32 }, () => emoji),
+          assumptions: Array.from({ length: 32 }, () => emoji),
+          evidence: Array.from({ length: 32 }, () => emoji),
+          rawTrail: Array.from({ length: 32 }, () => "😀".repeat(2000)),
+        },
+        config,
+        services,
+      }),
+    ),
+  ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+  const listed = (await entry["decision.list"]!({
+    input: {},
+    config,
+    services,
+  })) as { decisions: unknown[] };
+  expect(listed.decisions).toEqual([]);
+});
+
+test("export pages budget by serialized bytes including escaping", async () => {
+  const { state, call } = setup();
+  const trail = Array.from({ length: 32 }, () => "\u0001".repeat(2000));
+  for (let n = 1; n <= 3; n++) {
+    state.put(
+      `note/${String(n).padStart(9, "0")}`,
+      {
+        text: `escaped trail note ${n}`,
+        kind: "brainstorm",
+        date: "2026-10-01",
+        rawTrail: trail,
+        tags: [],
+        links: [],
+        previous: [],
+      },
+      { expectRevision: 0 },
+    );
+  }
+  const bundle = (await call("memory.export", { level: "device" })) as {
+    notes: unknown[];
+    truncated: boolean;
+    next?: number;
+  };
+  expect(bundle.notes).toHaveLength(1);
+  expect(bundle.truncated).toBe(true);
+  expect(typeof bundle.next).toBe("number");
+});
+
 test("memory.add docs require conversational owner approval without promising a terminal prompt", () => {
   const docs = JSON.parse(
     readFileSync(

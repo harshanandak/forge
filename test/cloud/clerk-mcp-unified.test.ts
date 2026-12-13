@@ -206,6 +206,11 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "issue_comment",
     "issue_claim",
     "issue_release",
+    "memory_add",
+    "memory_search",
+    "memory_show",
+    "decision_propose",
+    "decision_list",
     "submit_feedback",
   ]);
   expect(body.result.tools[0]!.annotations.readOnlyHint).toBe(true);
@@ -431,9 +436,9 @@ test("submit_feedback on /mcp buckets against the explicit project only", async 
     ),
   );
   expect(refused.status).toBe(200);
-  expect(
-    ((await refused.clone().json()) as Reply).result.content[0]!.text,
-  ).toContain("PROJECT_FORBIDDEN");
+  const refusedBody = (await refused.clone().json()) as Reply;
+  expect(refusedBody.result.isError).toBe(true);
+  expect(refusedBody.result.content[0]!.text).toContain("PROJECT_FORBIDDEN");
   expect(clerkCalls).toBe(0);
   expect(f.bucketCalls).toHaveLength(0);
 

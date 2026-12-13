@@ -13,6 +13,7 @@ import {
   withProjectParameter,
   type McpTool,
 } from "./mcp-read.ts";
+import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { mcpRpc, type McpRun, type McpToolPolicy } from "./mcp-rpc.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { approverOf } from "./tokens.ts";
@@ -106,6 +107,7 @@ export function isClerkMcpRoute(request: Request): boolean {
 const UNIFIED_TOOLS: readonly McpTool[] = [
   LIST_PROJECTS_TOOL,
   ...MCP_TOOLS.map(withProjectParameter),
+  ...MEMORY_TOOLS.map(withProjectParameter),
   withProjectParameter(FEEDBACK_TOOL),
 ];
 
@@ -126,6 +128,11 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "issue_comment",
   "issue_claim",
   "issue_release",
+  "memory_add",
+  "memory_search",
+  "memory_show",
+  "decision_propose",
+  "decision_list",
   "submit_feedback",
 ]);
 
@@ -206,8 +213,8 @@ function resolveProject(
   admitted: readonly string[],
   authorized: readonly string[],
 ): ProjectResolution {
-  const fail = (status: number, code: string, message: string) => ({
-    error: toolError(status, code, message),
+  const fail = (_status: number, code: string, message: string) => ({
+    error: toolError(200, code, message),
   });
   const raw = input.project;
   if (raw !== undefined) {

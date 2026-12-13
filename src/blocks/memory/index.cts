@@ -48,6 +48,9 @@ interface NoteValue {
   readonly textAt?: string;
   readonly versionApproval?: Approval & { readonly at: string };
   readonly scope?: string;
+  readonly kind?: "note" | "brainstorm";
+  readonly date?: string;
+  readonly rawTrail?: readonly string[];
   readonly tags: readonly string[];
   readonly links: readonly string[];
   readonly previous: readonly Version[];
@@ -81,6 +84,9 @@ interface NoteValue {
 interface RestoredProposal {
   readonly text: { readonly text: string };
   readonly scope?: string;
+  readonly kind?: "note" | "brainstorm";
+  readonly date?: string;
+  readonly rawTrail?: readonly string[];
   readonly tags: readonly string[];
   readonly links: readonly string[];
   readonly at: string;
@@ -93,6 +99,9 @@ interface RestoredProposal {
 interface Proposal {
   readonly text: string;
   readonly scope?: string;
+  readonly kind?: "note" | "brainstorm";
+  readonly date?: string;
+  readonly rawTrail?: readonly string[];
   readonly tags: readonly string[];
   readonly links: readonly string[];
   readonly at: string;
@@ -110,8 +119,15 @@ interface NoteFields {
   readonly text: string;
   /** On an edit, null clears the scope and absent keeps it. */
   readonly scope?: string | null;
+  readonly kind?: "note" | "brainstorm";
+  readonly date?: string;
+  readonly rawTrail?: readonly string[];
   readonly tags?: readonly string[];
   readonly links?: readonly string[];
+}
+interface RejectedAlternative {
+  readonly alternative: string;
+  readonly reason: string;
 }
 interface DecisionValue {
   readonly id: string;
@@ -119,6 +135,12 @@ interface DecisionValue {
   readonly title: string;
   readonly text: string;
   readonly consequences?: string;
+  readonly premises?: readonly string[];
+  readonly assumptions?: readonly string[];
+  readonly evidence?: readonly string[];
+  readonly rejectedAlternatives?: readonly RejectedAlternative[];
+  readonly revisitTrigger?: string;
+  readonly rawTrail?: readonly string[];
   readonly status: "proposed" | "adopted";
   readonly proposedAt?: string;
   readonly approval?: Approval & { readonly at: string };
@@ -449,6 +471,9 @@ function moveCopy(
       ? { versionApproval: value.versionApproval }
       : {}),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
+    ...(value.kind === undefined ? {} : { kind: value.kind }),
+    ...(value.date === undefined ? {} : { date: value.date }),
+    ...(value.rawTrail === undefined ? {} : { rawTrail: value.rawTrail }),
     tags: value.tags,
     links: qualifiedLinks(value.links),
     previous: value.previous.map((version, i) => ({
@@ -869,6 +894,9 @@ function present(
     ...label(source),
     revision: record.revision,
     ...(value.scope === undefined ? {} : { scope: value.scope }),
+    ...(value.kind === undefined ? {} : { kind: value.kind }),
+    ...(value.date === undefined ? {} : { date: value.date }),
+    ...(value.rawTrail === undefined ? {} : { rawTrail: [...value.rawTrail] }),
     tags: [...value.tags],
     ...replaceRefs(value),
     links: qualifiedLinks(value.links),
@@ -897,6 +925,11 @@ function shownProposal(proposal: Proposal, id: string) {
   return {
     text: fence(proposal.text, `memory:${id}:proposal`, proposal.at),
     ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
+    ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
+    ...(proposal.date === undefined ? {} : { date: proposal.date }),
+    ...(proposal.rawTrail === undefined
+      ? {}
+      : { rawTrail: [...proposal.rawTrail] }),
     tags: [...proposal.tags],
     links: qualifiedLinks(proposal.links),
     at: proposal.at,
@@ -1112,6 +1145,26 @@ function snippet(text: string, query: readonly string[]): string {
   return `${start > 0 ? "…" : ""}${cut}${start + SNIPPET_LENGTH < text.length ? "…" : ""}`;
 }
 
+function serializedBytes(value: string): number {
+  const text = JSON.stringify(value);
+  let bytes = 0;
+  for (const character of text) {
+    const point = character.codePointAt(0)!;
+    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+function validDay(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= days[month - 1]!;
+}
 function slug(title: string): string {
   const words = title
     .toLowerCase()
@@ -1128,6 +1181,10 @@ function decisionOf(record: StateRecord): DecisionValue {
   return record.value as DecisionValue;
 }
 function decisionText(value: DecisionValue, status: string): string {
+  const list = (heading: string, items: readonly string[] | undefined) =>
+    items === undefined || items.length === 0
+      ? []
+      : ["", heading, "", ...items.map((item) => `- ${item}`)];
   return [
     `${value.id}: ${value.title}`,
     "",
@@ -1137,6 +1194,24 @@ function decisionText(value: DecisionValue, status: string): string {
     ...(value.consequences === undefined
       ? []
       : ["", "Consequences", "", value.consequences]),
+    ...list("Premises", value.premises),
+    ...list("Assumptions", value.assumptions),
+    ...list("Evidence", value.evidence),
+    ...(value.rejectedAlternatives === undefined ||
+    value.rejectedAlternatives.length === 0
+      ? []
+      : [
+          "",
+          "Rejected alternatives",
+          "",
+          ...value.rejectedAlternatives.map(
+            ({ alternative, reason }) => `- ${alternative}: ${reason}`,
+          ),
+        ]),
+    ...(value.revisitTrigger === undefined
+      ? []
+      : ["", "Revisit trigger", "", value.revisitTrigger]),
+    ...list("Raw trail", value.rawTrail),
     "",
   ].join("\n");
 }
@@ -1284,6 +1359,11 @@ async function decide(
         ...rest,
         text: proposal.text,
         ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
+        ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
+        ...(proposal.date === undefined ? {} : { date: proposal.date }),
+        ...(proposal.rawTrail === undefined
+          ? {}
+          : { rawTrail: proposal.rawTrail }),
         tags: proposal.tags,
         links: proposal.links,
         changedAt: at,
@@ -1799,6 +1879,11 @@ module.exports = {
     config?: MemoryConfig;
     services: Services;
   }) => {
+    if (input.date !== undefined && !validDay(input.date))
+      fail(
+        "INPUT_INVALID",
+        "date must be a real calendar date in YYYY-MM-DD form",
+      );
     if (input.id !== undefined && input.replaces !== undefined)
       fail("INPUT_INVALID", "Only a new note can replace other notes");
     if (
@@ -1824,10 +1909,16 @@ module.exports = {
             : kept.scope
           : (input.scope ?? undefined);
       const tags = input.tags ?? kept?.tags ?? [];
+      const kind = input.kind ?? kept?.kind;
+      const date = input.date ?? kept?.date;
+      const rawTrail = input.rawTrail ?? kept?.rawTrail;
       const changed =
         !kept ||
         input.text !== kept.text ||
         scope !== kept.scope ||
+        kind !== kept.kind ||
+        date !== kept.date ||
+        canonical(rawTrail ?? []) !== canonical(kept.rawTrail ?? []) ||
         canonical(tags) !== canonical(kept.tags);
       return {
         text: input.text,
@@ -1836,6 +1927,9 @@ module.exports = {
         changedAt: changed ? at : (kept?.changedAt ?? kept?.createdAt ?? at),
         textAt: at,
         ...(scope === undefined ? {} : { scope }),
+        ...(kind === undefined ? {} : { kind }),
+        ...(date === undefined ? {} : { date }),
+        ...(rawTrail === undefined ? {} : { rawTrail }),
         tags,
         links: qualifiedLinks(input.links ?? kept?.links ?? []),
         ...(kept?.replaces ? { replaces: kept.replaces } : {}),
@@ -1901,6 +1995,15 @@ module.exports = {
           proposal: {
             text: input.text,
             ...(scope === undefined ? {} : { scope }),
+            ...((input.kind ?? old.kind) === undefined
+              ? {}
+              : { kind: input.kind ?? old.kind }),
+            ...((input.date ?? old.date) === undefined
+              ? {}
+              : { date: input.date ?? old.date }),
+            ...((input.rawTrail ?? old.rawTrail) === undefined
+              ? {}
+              : { rawTrail: input.rawTrail ?? old.rawTrail }),
             tags: newTags,
             links: qualifiedLinks(input.links ?? old.links),
             at,
@@ -2949,12 +3052,24 @@ module.exports = {
         (input.scope === undefined || note.value.scope === input.scope);
       if (live) {
         // A note weighs its text and every proposal it carries, so a long history cannot push a page over.
+        const trailBytes = (trail: readonly string[] | undefined) =>
+          (trail ?? []).reduce((sum, entry) => sum + serializedBytes(entry), 0);
         const weight =
-          note.value.text.length +
+          serializedBytes(note.value.text) +
+          trailBytes(note.value.rawTrail) +
           [
             ...(note.value.proposal ? [note.value.proposal] : []),
             ...(note.value.rejectedProposals ?? []),
-          ].reduce((sum, entry) => sum + entry.text.length, 0);
+          ].reduce(
+            (sum, entry) =>
+              sum + serializedBytes(entry.text) + trailBytes(entry.rawTrail),
+            0,
+          );
+        if (chosen.length === 0 && weight > 900_000)
+          fail(
+            "INPUT_INVALID",
+            `Note ${note.id} alone exceeds the export page budget; shorten its text or raw trail and retry`,
+          );
         if (
           chosen.length >= CHUNK_NOTES ||
           (chosen.length > 0 && chars + weight > CHUNK_CHARS)
@@ -2998,6 +3113,11 @@ module.exports = {
         text: proposal.text,
       },
       ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
+      ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
+      ...(proposal.date === undefined ? {} : { date: proposal.date }),
+      ...(proposal.rawTrail === undefined
+        ? {}
+        : { rawTrail: [...proposal.rawTrail] }),
       tags: [...proposal.tags],
       links: qualifiedLinks(proposal.links),
       at: proposal.at,
@@ -3028,6 +3148,11 @@ module.exports = {
         id: note.id,
         revision: note.record.revision,
         ...(note.value.scope === undefined ? {} : { scope: note.value.scope }),
+        ...(note.value.kind === undefined ? {} : { kind: note.value.kind }),
+        ...(note.value.date === undefined ? {} : { date: note.value.date }),
+        ...(note.value.rawTrail === undefined
+          ? {}
+          : { rawTrail: [...note.value.rawTrail] }),
         tags: [...note.value.tags],
         ...exportRelations(note),
         links: qualifiedLinks(note.value.links),
@@ -3071,6 +3196,9 @@ module.exports = {
       notes: readonly {
         id: string;
         scope?: string;
+        kind?: "note" | "brainstorm";
+        date?: string;
+        rawTrail?: readonly string[];
         tags: readonly string[];
         links: readonly string[];
         replaces?: readonly string[];
@@ -3090,6 +3218,11 @@ module.exports = {
         ? "device"
         : (input.level ?? "device");
     const notes = input.notes.map((note) => {
+      if (note.date !== undefined && !validDay(note.date))
+        fail(
+          "INPUT_INVALID",
+          `Note ${note.id} carries an invalid date: ${note.date}`,
+        );
       const ref = parseRef(note.id);
       const replacements = new Set<number>();
       if ((note.replaces?.length ?? 0) > 8)
@@ -3226,6 +3359,9 @@ module.exports = {
       const restoredProposal = (entry: RestoredProposal): Proposal => ({
         text: entry.text.text,
         ...(entry.scope === undefined ? {} : { scope: entry.scope }),
+        ...(entry.kind === undefined ? {} : { kind: entry.kind }),
+        ...(entry.date === undefined ? {} : { date: entry.date }),
+        ...(entry.rawTrail === undefined ? {} : { rawTrail: entry.rawTrail }),
         tags: entry.tags,
         links: relinked(entry.links, restored),
         at: entry.at,
@@ -3307,6 +3443,9 @@ module.exports = {
               ? { versionApproval: approval, approval }
               : { status }),
             ...(note.scope === undefined ? {} : { scope: note.scope }),
+            ...(note.kind === undefined ? {} : { kind: note.kind }),
+            ...(note.date === undefined ? {} : { date: note.date }),
+            ...(note.rawTrail === undefined ? {} : { rawTrail: note.rawTrail }),
             tags: note.tags,
             links: relinked(note.links, restored),
             ...(replaces.length ? { replaces } : {}),
@@ -3546,7 +3685,17 @@ module.exports = {
     config,
     services,
   }: {
-    input: { title: string; text: string; consequences?: string };
+    input: {
+      title: string;
+      text: string;
+      consequences?: string;
+      premises?: readonly string[];
+      assumptions?: readonly string[];
+      evidence?: readonly string[];
+      rejectedAlternatives?: readonly RejectedAlternative[];
+      revisitTrigger?: string;
+      rawTrail?: readonly string[];
+    };
     config: MemoryConfig;
     services: Services;
   }) => {
@@ -3571,9 +3720,29 @@ module.exports = {
         ...(input.consequences === undefined
           ? {}
           : { consequences: input.consequences }),
+        ...(input.premises === undefined ? {} : { premises: input.premises }),
+        ...(input.assumptions === undefined
+          ? {}
+          : { assumptions: input.assumptions }),
+        ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
+        ...(input.rejectedAlternatives === undefined
+          ? {}
+          : { rejectedAlternatives: input.rejectedAlternatives }),
+        ...(input.revisitTrigger === undefined
+          ? {}
+          : { revisitTrigger: input.revisitTrigger }),
+        ...(input.rawTrail === undefined ? {} : { rawTrail: input.rawTrail }),
         status: "proposed",
         proposedAt: new Date().toISOString(),
       };
+      if (format.path !== undefined && format.layout !== undefined) {
+        const prefix = format.layout === "single-file" ? "\n## " : "# ";
+        if (prefix.length + decisionText(value, "proposed").length > 262_144)
+          fail(
+            "INPUT_INVALID",
+            "The rendered decision file exceeds the 262144-character runtime limit; shorten the reasoning fields and retry",
+          );
+      }
       const [, record] = state.putMany([
         {
           key: DECISION_COUNTER,
@@ -3665,41 +3834,94 @@ module.exports = {
       to: DECISION_END,
       limit: LIST_LIMIT + 1,
     });
-    const page = records.slice(0, LIST_LIMIT);
-    const last = page[page.length - 1];
-    const more = records.length > LIST_LIMIT;
+    const utf8Bytes = (value: string) => {
+      let bytes = 0;
+      for (const character of value) {
+        const point = character.codePointAt(0)!;
+        bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+      }
+      return bytes;
+    };
+    const decisions: Record<string, unknown>[] = [];
+    let bytes = 64;
+    let truncated = records.length > LIST_LIMIT;
+    let examined: number | undefined;
+    for (const record of records) {
+      examined = decisionOf(record).number;
+      if (
+        input.status !== undefined &&
+        decisionOf(record).status !== input.status
+      )
+        continue;
+      if (decisions.length >= LIST_LIMIT) {
+        truncated = true;
+        break;
+      }
+      const entry = (() => {
+        const value = decisionOf(record);
+        return {
+          id: value.id,
+          number: value.number,
+          status: value.status,
+          revision: record.revision,
+          title: fence(value.title, `decision:${value.id}`, record.updatedAt),
+          updatedAt: record.updatedAt,
+          proposedAt:
+            value.proposedAt ??
+            services.state.history({
+              key: record.key,
+              before: 2,
+              limit: 1,
+            })[0]?.at ??
+            record.updatedAt,
+          ...(value.status === "adopted"
+            ? { adoptedAt: value.approval?.at ?? record.updatedAt }
+            : {}),
+          ...(value.premises === undefined
+            ? {}
+            : { premises: [...value.premises] }),
+          ...(value.assumptions === undefined
+            ? {}
+            : { assumptions: [...value.assumptions] }),
+          ...(value.evidence === undefined
+            ? {}
+            : { evidence: [...value.evidence] }),
+          ...(value.rejectedAlternatives === undefined
+            ? {}
+            : {
+                rejectedAlternatives: value.rejectedAlternatives.map(
+                  (entry) => ({ ...entry }),
+                ),
+              }),
+          ...(value.revisitTrigger === undefined
+            ? {}
+            : { revisitTrigger: value.revisitTrigger }),
+          ...(value.rawTrail === undefined
+            ? {}
+            : { rawTrail: [...value.rawTrail] }),
+          ...audit(value.approval, `decision:${value.id}`),
+        };
+      })();
+      const size = utf8Bytes(JSON.stringify(entry)) + 1;
+      if (decisions.length > 0 && bytes + size > 1_000_000) {
+        truncated = true;
+        break;
+      }
+      decisions.push(entry);
+      bytes += size;
+    }
+    const lastIncluded = decisions.at(-1);
     return {
-      truncated: more,
-      ...(more && last ? { next: decisionOf(last).number } : {}),
-      decisions: page
-        .filter(
-          (record) =>
-            input.status === undefined ||
-            decisionOf(record).status === input.status,
-        )
-        .map((record) => {
-          const value = decisionOf(record);
-          return {
-            id: value.id,
-            number: value.number,
-            status: value.status,
-            revision: record.revision,
-            title: fence(value.title, `decision:${value.id}`, record.updatedAt),
-            updatedAt: record.updatedAt,
-            proposedAt:
-              value.proposedAt ??
-              services.state.history({
-                key: record.key,
-                before: 2,
-                limit: 1,
-              })[0]?.at ??
-              record.updatedAt,
-            ...(value.status === "adopted"
-              ? { adoptedAt: value.approval?.at ?? record.updatedAt }
-              : {}),
-            ...audit(value.approval, `decision:${value.id}`),
-          };
-        }),
+      truncated,
+      ...(truncated
+        ? {
+            next:
+              lastIncluded === undefined
+                ? examined
+                : (lastIncluded.number as number),
+          }
+        : {}),
+      decisions,
     };
   },
 };
