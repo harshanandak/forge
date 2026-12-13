@@ -1998,12 +1998,14 @@ function pendingCloseList(
       receipt = typeof journal.receipt === "string" ? journal.receipt : "";
     if (!noPr && !hosted && dropped === "" && receipt === "") continue;
     seen.add(identity);
-    const issue = ids.shown(stored);
+    const issue = ids.shown(stored),
+      redacted = (text: string) =>
+        redactLanePathText(text, worktree, files.root, windows);
     rows.push({
       issue,
       ...(attempt === undefined ? {} : { attempt }),
       ...(noPr || pr === undefined ? {} : { pr }),
-      worktree: redactLanePathText(worktree, worktree, files.root, windows),
+      worktree: redacted(worktree),
       resume: [
         "forge",
         "lane",
@@ -2014,8 +2016,8 @@ function pendingCloseList(
         ...(hosted
           ? ["--hosted-evidence"]
           : dropped
-            ? ["--dropped", dropped]
-            : ["--receipt", receipt]),
+            ? ["--dropped", redacted(dropped)]
+            : ["--receipt", redacted(receipt)]),
         ...(journal.keepOpen === true ? ["--keep-open"] : []),
         ...(journal.discardIgnored === true ? ["--discard-ignored"] : []),
       ],

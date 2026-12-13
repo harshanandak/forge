@@ -265,6 +265,44 @@ test("lane status reports a pending close until the same close resumes", async (
   }
 });
 
+test("lane status redacts checkout paths inside pending close recovery evidence", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    const reason = `Preserved evidence in ${join(f.worktree, "evidence")} under ${f.repo}`;
+    const progress = JSON.parse(readFileSync(f.journal, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    progress.dropped = reason;
+    progress.receipt = "";
+    progress.keepOpen = true;
+    writeFileSync(f.journal, JSON.stringify(progress));
+    const pending = (await f.commands.good("lane.status")).pendingCloses as {
+      issue: string;
+      resume: string[];
+    }[];
+    const row = pending.find((close) => close.issue === f.id);
+    expect(row, JSON.stringify(pending)).toBeDefined();
+    const evidence = row!.resume.indexOf("--dropped");
+    expect(evidence).toBeGreaterThanOrEqual(0);
+    expect(row!.resume[evidence + 1]).toBe(
+      `Preserved evidence in ${f.lanePath}/evidence under [checkout path]`,
+    );
+    const serialized = JSON.stringify(pending);
+    expect(serialized).not.toContain(f.worktree);
+    expect(serialized).not.toContain(f.worktree.replaceAll("\\", "/"));
+    expect(serialized).not.toContain(f.repo);
+    expect(serialized).not.toContain(f.repo.replaceAll("\\", "/"));
+    expect(
+      (JSON.parse(readFileSync(f.journal, "utf8")) as { dropped?: string })
+        .dropped,
+    ).toBe(reason);
+  } finally {
+    await f.dispose();
+  }
+});
+
 test("lane status carries discard-ignored through a pending close resume", async () => {
   const f = await fixture();
   try {
