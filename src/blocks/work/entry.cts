@@ -197,12 +197,20 @@ type LaneRow = {
   rounds: { review: Usage; ci: Usage };
 };
 type Load = { freeMemoryMb: number; cpuBusyPercent: number };
+type PendingClose = {
+  issue: string;
+  attempt?: string;
+  pr?: number;
+  worktree: string;
+  resume: string[];
+};
 type LaneStatus = {
   enabled: boolean;
   stopped: boolean;
   stoppedLanes: string[];
   hold?: string;
   load?: Load;
+  pendingCloses: PendingClose[];
   lanes: LaneRow[];
 };
 type MergeGateInput = {
@@ -1936,6 +1944,86 @@ function closeJournal(
     name: name ?? `forge-lane-close-${id}.json`,
     value: value as Record<string, unknown> | undefined,
   };
+}
+function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
+  const rows: PendingClose[] = [],
+    seen = new Set<string>();
+  for (const name of [...files.list(".", 1024, "common")].sort()) {
+    const attemptMatch =
+        /^forge-attempt-close-.+-(\d+)-(attempt-[1-9]\d*)\.json$/.exec(name),
+      laneMatch = /^forge-lane-close-.+-(\d+)\.json$/.exec(name),
+      match = attemptMatch ?? laneMatch;
+    if (!match) continue;
+    const attempt = attemptMatch?.[2],
+      stored = `${STORED}${match[1]}`,
+      identity = `${stored}:${attempt ?? ""}`;
+    if (seen.has(identity)) continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(files.read(name, 262144, "common") ?? "");
+    } catch {
+      continue;
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const journal = value as Record<string, unknown>,
+      worktree = journal.worktree,
+      noPr = journal.noPr === true,
+      pr =
+        typeof journal.pr === "number" &&
+        Number.isInteger(journal.pr) &&
+        journal.pr > 0
+          ? journal.pr
+          : undefined;
+    if (typeof worktree !== "string" || (!noPr && pr === undefined)) continue;
+    const hosted = journal.hostedEvidence === true,
+      dropped = typeof journal.dropped === "string" ? journal.dropped : "",
+      receipt = typeof journal.receipt === "string" ? journal.receipt : "";
+    if (!noPr && !hosted && dropped === "" && receipt === "") continue;
+    seen.add(identity);
+    const issue = ids.shown(stored);
+    rows.push({
+      issue,
+      ...(attempt === undefined ? {} : { attempt }),
+      ...(noPr || pr === undefined ? {} : { pr }),
+      worktree,
+      resume: [
+        "forge",
+        "lane",
+        "close",
+        issue,
+        ...(attempt === undefined ? [] : ["--attempt", attempt]),
+        ...(noPr ? ["--no-pr"] : ["--pr", String(pr)]),
+        ...(hosted
+          ? ["--hosted-evidence"]
+          : dropped
+            ? ["--dropped", dropped]
+            : ["--receipt", receipt]),
+        ...(journal.keepOpen === true ? ["--keep-open"] : []),
+      ],
+    });
+  }
+  return rows;
+}
+function repositoryPin(url: string): string | undefined {
+  const text = url
+      .trim()
+      .replace(/\/+$/, "")
+      .replace(/\.git$/i, ""),
+    https = /^https:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+?)(?:\/pull\/\d+)?$/.exec(
+      text,
+    ),
+    ssh =
+      /^(?:git@([^:\s]+):|ssh:\/\/git@([^/\s]+)\/)([^/\s]+)\/([^/\s]+)$/.exec(
+        text,
+      ),
+    parts = https
+      ? [https[1], https[2], https[3]]
+      : ssh
+        ? [ssh[1] ?? ssh[2], ssh[3], ssh[4]]
+        : undefined;
+  return parts?.every((part) => part !== undefined && part !== "")
+    ? parts.join("/").toLowerCase()
+    : undefined;
 }
 function slash(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/$/, "");
@@ -4465,13 +4553,15 @@ async function laneStatus(
   const { services, config } = call;
   const { state, ids } = bind(services, config),
     limits = limitsOf(config),
+    files = laneFiles(services),
+    pendingCloses = pendingCloseList(files, ids),
     lanes = await activeAttemptLanes(
       services,
-      laneRegistry(laneFiles(services)).lanes,
+      laneRegistry(files).lanes,
       call.signal,
       call.deadline,
     ),
-    listed = activeLanes(state, laneFiles(services));
+    listed = activeLanes(state, files);
   let flags: GlobalState;
   let holding: number;
   let rows: LaneRow[];
@@ -4511,6 +4601,7 @@ async function laneStatus(
       stopped: error.global,
       stoppedLanes: [],
       hold: `hold: ${error.message}`,
+      pendingCloses,
       lanes: [],
     };
   }
@@ -4530,6 +4621,7 @@ async function laneStatus(
     stoppedLanes: Object.keys(flags.stopped).map(ids.shown),
     ...(decision.start ? {} : { hold: `hold: ${decision.reason}` }),
     ...(load ? { load } : {}),
+    pendingCloses,
     lanes: rows,
   };
 }
@@ -5589,7 +5681,7 @@ const operations: Operations<WorkOperations> = {
     let next: string[][] = [];
     const refuse = (code: string, message: string): never => {
       try {
-        fail(code, message);
+        fail(code, message, { observed: { next } });
       } catch (error) {
         const failure = error as { error?: Record<string, unknown> };
         if (failure.error) failure.error.observed = { next };
@@ -5645,9 +5737,6 @@ const operations: Operations<WorkOperations> = {
       }
       return result.stdout.trim();
     };
-    checkout = (await run(["worktree", "list", "--porcelain", "-z"]))
-      .split("\0")[0]!
-      .slice(9);
     let lock: LaneLock, runLock: LaneLock | undefined;
     try {
       lock = files.lock([registryLock], { recoverDeadOwner: true });
@@ -5667,12 +5756,11 @@ const operations: Operations<WorkOperations> = {
       if (typeof recorded !== "string" || typeof worktree !== "string")
         fail("NOT_FOUND", `No recorded lane for ${current.id}`);
       const normalizedWorktree = slash(worktree),
-        normalizedCheckout = slash(checkout).replace(/\/+$/, ""),
-        lanePath = normalizedWorktree.startsWith(
-          `${normalizedCheckout}/.worktrees/`,
-        )
-          ? normalizedWorktree.slice(normalizedCheckout.length + 1)
-          : "[lane path]";
+        laneMarker = normalizedWorktree.lastIndexOf("/.worktrees/"),
+        lanePath =
+          laneMarker === -1
+            ? "[lane path]"
+            : normalizedWorktree.slice(laneMarker + 1);
       const escapeRegExp = (value: string) =>
         value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const redactLanePaths = (text: string) => {
@@ -5681,7 +5769,7 @@ const operations: Operations<WorkOperations> = {
           [worktree, lanePath],
           [normalizedWorktree, lanePath],
           [checkout, "[checkout path]"],
-          [normalizedCheckout, "[checkout path]"],
+          [slash(checkout).replace(/\/+$/, ""), "[checkout path]"],
         ] as const)
           if (path)
             redacted = redacted.replace(
@@ -5745,6 +5833,35 @@ const operations: Operations<WorkOperations> = {
       runLock = files.lock([`forge-lane-${lockId}.lock`], {
         recoverDeadOwner: true,
       });
+      if (laneMarker !== -1 && progress?.cleanup !== "remove-attempted") {
+        const lanesRoot = normalizedWorktree.slice(
+          0,
+          laneMarker + "/.worktrees".length,
+        );
+        let obstructed = false;
+        try {
+          obstructed = files.lane(worktree, lanesRoot) === "leftover";
+        } catch {
+          obstructed = false;
+        }
+        if (obstructed)
+          refuse(
+            "INPUT_CONFLICT",
+            `Issue ${current.id} is ${current.status}, but the lane directory ${lanePath} is not proven empty; remove its contents yourself, then resume`,
+          );
+      }
+      checkout = (await run(["worktree", "list", "--porcelain", "-z"]))
+        .split("\0")[0]!
+        .slice(9);
+      const origin = noPr
+          ? ""
+          : await run(
+              ["config", "--get", "remote.origin.url"],
+              checkout,
+              false,
+              true,
+            ),
+        pinnedRepo = hosted ? hostedRepo : repositoryPin(origin);
       const pull = noPr
         ? {
             state: "CLOSED",
@@ -5762,7 +5879,7 @@ const operations: Operations<WorkOperations> = {
                 "pr",
                 "view",
                 String(input.pr),
-                ...(hosted ? ["--repo", hostedRepo] : []),
+                ...(pinnedRepo === undefined ? [] : ["--repo", pinnedRepo]),
                 "--json",
                 "state,headRefName,baseRefName,headRefOid,mergeCommit,url",
               ],
@@ -5818,6 +5935,18 @@ const operations: Operations<WorkOperations> = {
         refuse("INPUT_CONFLICT", "PR data or branch mismatch");
       if (hosted && pull.url !== `https://${hostedRepo}/pull/${input.pr}`)
         refuse("HOSTED_EVIDENCE_UNVERIFIED", "Unexpected PR repository");
+      const pullRepository =
+        typeof pull.url === "string" ? repositoryPin(pull.url) : undefined;
+      if (
+        !hosted &&
+        !noPr &&
+        pinnedRepo !== undefined &&
+        pullRepository !== pinnedRepo
+      )
+        refuse(
+          "INPUT_CONFLICT",
+          `PR repository ${pullRepository ?? "unreadable"} does not match origin repository ${pinnedRepo}`,
+        );
       if (
         dropped
           ? pull.state !== "CLOSED" || pull.mergeCommit !== null
@@ -6104,7 +6233,7 @@ const operations: Operations<WorkOperations> = {
         accepted !== undefined &&
         canonical(accepted.value) === canonical(landing);
       if (!recovering) assertHeld(state, id);
-      const progressState = {
+      const progressState: Record<string, unknown> = {
         ...progress,
         pr: input.pr,
         ...(noPr ? { noPr: true, base: pull.headRefOid } : {}),
@@ -6224,7 +6353,12 @@ const operations: Operations<WorkOperations> = {
           worktree,
         );
         removed = removal.exitCode === 0 && !removal.timedOut;
-        if (!removed) {
+        Object.assign(progressState, {
+          cleanup: removed ? "removed" : "remove-attempted",
+        });
+        save();
+        found = place();
+        if (!removed)
           reason = removal.timedOut
             ? "git worktree remove timed out"
             : (removal.stderr
@@ -6232,8 +6366,9 @@ const operations: Operations<WorkOperations> = {
                 .map((line) => line.trim())
                 .find(Boolean) ??
               `git worktree remove exited ${removal.exitCode}`);
-          found = place();
-        }
+        else if (found !== "missing")
+          reason =
+            "git worktree remove reported success, but the lane directory remains";
       }
       if (found === "unknown")
         refuse(
@@ -6244,15 +6379,14 @@ const operations: Operations<WorkOperations> = {
         .split("\0\0")
         .map((record) => record.split("\0"));
       if (
-        !removed &&
-        (found === "worktree" ||
-          trees.some((fields) =>
-            fields.some(
-              (field) =>
-                field.startsWith("worktree ") &&
-                pathKey(field.slice(9)) === pathKey(worktree),
-            ),
-          ))
+        found === "worktree" ||
+        trees.some((fields) =>
+          fields.some(
+            (field) =>
+              field.startsWith("worktree ") &&
+              pathKey(field.slice(9)) === pathKey(worktree),
+          ),
+        )
       ) {
         next =
           found === "worktree"
@@ -6272,6 +6406,17 @@ const operations: Operations<WorkOperations> = {
         refuse(
           "INPUT_CONFLICT",
           `Issue ${current.id} is ${current.status}, but git kept the worktree ${keptPath}: ${cleanupDetail}${found === "leftover" ? "; git worktree prune acts on the whole repository" : ""}`,
+        );
+      }
+      if (
+        found === "leftover" &&
+        !empty &&
+        progressState.cleanup !== "remove-attempted"
+      ) {
+        next = [resume];
+        refuse(
+          "INPUT_CONFLICT",
+          `Issue ${current.id} is ${current.status}, but the lane directory ${lanePath} is not proven empty; remove its contents yourself, then resume`,
         );
       }
       const deleting =

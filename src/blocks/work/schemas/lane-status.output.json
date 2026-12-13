@@ -1,6 +1,6 @@
 {
   "type": "object",
-  "required": ["enabled", "stopped", "stoppedLanes", "lanes"],
+  "required": ["enabled", "stopped", "stoppedLanes", "pendingCloses", "lanes"],
   "properties": {
     "enabled": {
       "type": "boolean"
@@ -29,6 +29,33 @@
         }
       },
       "additionalProperties": false
+    },
+    "pendingCloses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["issue", "worktree", "resume"],
+        "properties": {
+          "issue": {
+            "type": "string"
+          },
+          "attempt": { "type": "string", "pattern": "^attempt-[1-9][0-9]*$" },
+          "pr": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "worktree": {
+            "type": "string"
+          },
+          "resume": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
     },
     "lanes": {
       "type": "array",
