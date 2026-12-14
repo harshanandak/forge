@@ -143,6 +143,7 @@ export interface VerifiedManifest {
   readonly members: readonly Member[];
   readonly transcript: Member;
   readonly transcripts: readonly Member[];
+  readonly tombstoneDigest?: string;
 }
 const issued = new WeakSet<object>();
 
@@ -178,10 +179,17 @@ export function authenticateManifest(
   if (
     digestBytes(text) !== pin ||
     !isObject(snapshot) ||
-    !Array.isArray(snapshot.pages) ||
-    !snapshot.pages.every(isObject) ||
     !verifyManifest(seal, snapshot as unknown as Manifest)
   )
+    return undefined;
+  return issueManifest(snapshot);
+}
+
+export function issueManifest(
+  snapshot: Record<string, unknown>,
+  tombstoneDigest?: string,
+): VerifiedManifest | undefined {
+  if (!Array.isArray(snapshot.pages) || !snapshot.pages.every(isObject))
     return undefined;
   const members = snapshot.pages.map((member) => {
     const { id, bytes, hash } = member as {
@@ -225,7 +233,8 @@ export function authenticateManifest(
   const format =
     snapshot.format === "forge-cloud-portable/4"
       ? rows.join() === "directory:0,snapshot:0,transcript:0"
-      : snapshot.format === "forge-cloud-portable/5" &&
+      : (snapshot.format === "forge-cloud-portable/5" ||
+          snapshot.format === "forge-portable/6") &&
         transcripts.length > 0 &&
         contiguous(transcriptOrdinals) &&
         buckets;
@@ -245,6 +254,7 @@ export function authenticateManifest(
     members: Object.freeze(members),
     transcript: transcripts[0]!,
     transcripts: Object.freeze(transcripts),
+    ...(tombstoneDigest === undefined ? {} : { tombstoneDigest }),
   }) as unknown as VerifiedManifest;
   issued.add(value);
   return value;
