@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": { "type": "string", "maxLength": 128 },
+    "version": { "type": "string" },
+    "operation": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "args": { "type": "object" }
+  },
+  "required": ["id", "operation"],
+  "additionalProperties": false
+}

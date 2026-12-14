@@ -53,8 +53,19 @@ import {
   COMMENT_REFUSALS,
   LINK_REFUSALS,
   CLOSE_REFUSALS,
+  BLOCK_REFUSALS,
   MEMORY_REFUSALS,
 } from "./v3-authority.ts";
+import {
+  blockEffect,
+  blockResult,
+  blockSlotKey,
+  blockSlotValid,
+  registryAccepts,
+  validateBlockManifest,
+  type BlockValue,
+} from "./v3-block.ts";
+import { invokeV3Block, listV3Blocks, showV3Block } from "./v3-block-reads.ts";
 import {
   decisionEffect,
   noteEffect,
@@ -96,6 +107,8 @@ import {
 import {
   CLAIM_INVALID,
   COMMENT_INVALID,
+  BLOCK_REGISTER_INVALID,
+  BLOCK_REGISTRY_FULL,
   DECISION_PROPOSE_INVALID,
   MEMORY_ADD_INVALID,
   LINK_INVALID,
@@ -186,6 +199,34 @@ function memoryFloor(state: Call, key: "notes" | "decisions"): number {
 }
 
 const commands: Readonly<Record<string, Command>> = {
+  "cloud.block-register": {
+    refusalCodes: BLOCK_REFUSALS,
+    write(state) {
+      store.countWork(state.image, "decisions.typed");
+      const manifest = validateBlockManifest(state.call.input);
+      if (manifest === undefined)
+        throw store.fail("INPUT_INVALID", BLOCK_REGISTER_INVALID);
+      const key = blockSlotKey(manifest.id, manifest.version);
+      const existing = state.image.load("block", key);
+      if (existing !== undefined) {
+        if (!isObject(existing) || !blockSlotValid(key, existing))
+          throw store.unavailable();
+        if (existing.digest !== manifest.digest)
+          throw store.fail(
+            "INPUT_CONFLICT",
+            `Block ${manifest.id}@${manifest.version} is already registered with a different digest; bump the version to sync a changed manifest`,
+          );
+        return {
+          events: [{ key }],
+          result: blockResult(existing as unknown as BlockValue, "exists"),
+        };
+      }
+      if (!registryAccepts(state.image.entries.block.size, false))
+        throw store.fail("INPUT_INVALID", BLOCK_REGISTRY_FULL);
+      const effect = blockEffect(manifest, state.now);
+      return { events: effect.events, result: effect.result };
+    },
+  },
   "memory.add": {
     refusalCodes: MEMORY_REFUSALS,
     write(state) {
@@ -707,6 +748,9 @@ const reads: Readonly<
   "memory.search": searchV3Notes,
   "memory.show": showV3Note,
   "decision.list": listV3Decisions,
+  "cloud.block-list": listV3Blocks,
+  "cloud.block-show": showV3Block,
+  "cloud.block-invoke": invokeV3Block,
 };
 
 function filledHeldLease(

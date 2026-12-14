@@ -214,7 +214,7 @@ test("the object sees no client credentials and a server-built owner identity", 
   });
 }, 30_000);
 
-test("the tool list is the six MCP issue tools, the memory tools plus submit_feedback", async () => {
+test("the tool list is the six MCP issue tools, the memory and block tools plus submit_feedback", async () => {
   const f = await setup();
   const response = await f.call(
     post("a", await f.token("a"), rpc("tools/list")),
@@ -240,6 +240,9 @@ test("the tool list is the six MCP issue tools, the memory tools plus submit_fee
     "memory_show",
     "decision_propose",
     "decision_list",
+    "block_register",
+    "block_list",
+    "block_show",
     "submit_feedback",
   ]);
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
@@ -254,6 +257,9 @@ test("the tool list is the six MCP issue tools, the memory tools plus submit_fee
     "memory_show",
     "decision_propose",
     "decision_list",
+    "block_register",
+    "block_list",
+    "block_show",
     "submit_feedback",
   ]);
   expect(
@@ -269,6 +275,9 @@ test("the tool list is the six MCP issue tools, the memory tools plus submit_fee
     true,
     true,
     false,
+    true,
+    false,
+    true,
     true,
     false,
   ]);
@@ -291,10 +300,13 @@ test("the tool list is the six MCP issue tools, the memory tools plus submit_fee
     "issue.claim",
     "issue.release",
   ]);
-  expect(f.objectCalls).toHaveLength(0);
+  expect(f.objectCalls).toHaveLength(1);
+  expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({
+    op: "cloud.block-list",
+  });
 }, 30_000);
 
-test("a tool outside the MCP tools is unknown and no object is called", async () => {
+test("a tool outside the MCP tools is unknown and only the registry lookup is called", async () => {
   const f = await setup();
   for (const name of [
     "issue_close",
@@ -312,7 +324,9 @@ test("a tool outside the MCP tools is unknown and no object is called", async ()
     const body = (await response.json()) as { error: { code: number } };
     expect(body.error.code).toBe(-32602);
   }
-  expect(f.objectCalls).toHaveLength(0);
+  expect(f.objectCalls).toHaveLength(4);
+  for (const body of f.objectBodies)
+    expect(JSON.parse(body)).toMatchObject({ op: "cloud.block-list" });
 }, 30_000);
 
 test("a tool result carries the command result, and a refusal is a tool error", async () => {

@@ -13,7 +13,13 @@ import {
   withProjectParameter,
   type McpTool,
 } from "./mcp-read.ts";
+import {
+  BLOCK_TOOLS,
+  customBlockTools,
+  type CustomBlockTarget,
+} from "./mcp-blocks.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
+import { compareVersions, type BlockValue } from "./v3-block.ts";
 import { mcpRpc, type McpRun, type McpToolPolicy } from "./mcp-rpc.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { approverOf } from "./tokens.ts";
@@ -108,6 +114,7 @@ const UNIFIED_TOOLS: readonly McpTool[] = [
   LIST_PROJECTS_TOOL,
   ...MCP_TOOLS.map(withProjectParameter),
   ...MEMORY_TOOLS.map(withProjectParameter),
+  ...BLOCK_TOOLS.map(withProjectParameter),
   withProjectParameter(FEEDBACK_TOOL),
 ];
 
@@ -133,6 +140,9 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "memory_show",
   "decision_propose",
   "decision_list",
+  "block_register",
+  "block_list",
+  "block_show",
   "submit_feedback",
 ]);
 
@@ -398,11 +408,141 @@ export async function clerkMcpRoute(
       takeBucket: () => takeBucket(targetProject),
     }).then(feedbackResponse);
   const agent = result.agent;
+  let customTools: readonly McpTool[] = [];
+  let customTargets: ReadonlyMap<string, CustomBlockTarget> = new Map();
+  if (!isUnified) {
+    {
+      let peeked: { method?: string; name?: string } = {};
+      try {
+        const reader = request.clone().body?.getReader();
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        let over = false;
+        if (reader !== undefined) {
+          for (;;) {
+            const chunk = (await reader.read()) as {
+              readonly done: boolean;
+              readonly value?: Uint8Array;
+            };
+            if (chunk.done) break;
+            const { value } = chunk;
+            if (value === undefined) break;
+            size += value.byteLength;
+            if (size > 65_536) {
+              over = true;
+              void reader.cancel().catch(() => undefined);
+              break;
+            }
+            chunks.push(value);
+          }
+        }
+        const text = over
+          ? ""
+          : new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
+        const parsed = over ? undefined : (JSON.parse(text) as unknown);
+        if (isObject(parsed)) {
+          peeked = {
+            ...(typeof parsed.method === "string"
+              ? { method: parsed.method }
+              : {}),
+            ...(isObject(parsed.params) &&
+            typeof parsed.params.name === "string"
+              ? { name: parsed.params.name }
+              : {}),
+          };
+        }
+      } catch {
+        peeked = {};
+      }
+      const staticNames = new Set(
+        [...MCP_TOOLS, ...MEMORY_TOOLS, ...BLOCK_TOOLS, FEEDBACK_TOOL].map(
+          (tool) => tool.name,
+        ),
+      );
+      if (
+        peeked.method === "tools/list" ||
+        (peeked.method === "tools/call" &&
+          peeked.name !== undefined &&
+          !staticNames.has(peeked.name))
+      ) {
+        try {
+          const blocks: (BlockValue & { readonly latest?: boolean })[] = [];
+          let complete = false;
+          let after: string | undefined;
+          for (let page = 0; page < 50; page++) {
+            const registry = await forward(project!, "cloud.block-list", {
+              ...(after === undefined ? {} : { after }),
+              limit: 100,
+            });
+            const envelope = (await registry.json().catch(() => undefined)) as
+              | {
+                  ok?: boolean;
+                  result?: {
+                    blocks?: unknown;
+                    truncated?: unknown;
+                    next?: unknown;
+                  };
+                }
+              | undefined;
+            if (
+              envelope?.ok !== true ||
+              !isObject(envelope.result) ||
+              !Array.isArray(envelope.result.blocks)
+            )
+              break;
+            blocks.push(
+              ...envelope.result.blocks.filter(
+                (block): block is BlockValue & { readonly latest?: boolean } =>
+                  isObject(block) &&
+                  typeof block.id === "string" &&
+                  typeof block.version === "string" &&
+                  Array.isArray(block.operations),
+              ),
+            );
+            if (
+              envelope.result.truncated !== true ||
+              typeof envelope.result.next !== "string"
+            ) {
+              complete = envelope.result.truncated !== true;
+              break;
+            }
+            after = envelope.result.next;
+          }
+          const latestById = new Map<string, string>();
+          if (complete) {
+            for (const block of blocks) {
+              const current = latestById.get(block.id);
+              if (
+                current === undefined ||
+                compareVersions(block.version, current) > 0
+              )
+                latestById.set(block.id, block.version);
+            }
+          }
+          const built = customBlockTools(
+            complete
+              ? blocks.map((block) => ({
+                  ...block,
+                  latest: latestById.get(block.id) === block.version,
+                }))
+              : [],
+            staticNames,
+          );
+          customTools = built.tools;
+          customTargets = built.targets;
+        } catch {
+          customTools = [];
+          customTargets = new Map();
+        }
+      }
+    }
+  }
   const policy: McpToolPolicy | undefined =
     agent === undefined
       ? undefined
       : {
-          allows: (name) => AGENT_MCP_TOOLS.has(name),
+          allows: (name) =>
+            AGENT_MCP_TOOLS.has(name) || customTargets.has(name),
           called: (name, allowed) =>
             writeAgentAudit("mcp", name, allowed ? "allowed" : "denied", agent),
         };
@@ -433,9 +573,31 @@ export async function clerkMcpRoute(
     return mcpRpc(request, run, policy, { tools: UNIFIED_TOOLS });
   }
   const pinnedProject = project!;
-  const run: McpRun = (op, input) =>
-    op === FEEDBACK_TOOL.op
+  const run: McpRun = (op, input, toolName) => {
+    if (op === "cloud.block-invoke") {
+      const target =
+        toolName === undefined ? undefined : customTargets.get(toolName);
+      if (target !== undefined)
+        return forward(pinnedProject, op, { ...target, args: input });
+    }
+    return op === FEEDBACK_TOOL.op
       ? submit(pinnedProject, input)
       : forward(pinnedProject, op, input);
-  return mcpRpc(request, run, policy);
+  };
+  return mcpRpc(
+    request,
+    run,
+    policy,
+    customTools.length > 0
+      ? {
+          tools: [
+            ...MCP_TOOLS,
+            ...MEMORY_TOOLS,
+            ...BLOCK_TOOLS,
+            FEEDBACK_TOOL,
+            ...customTools,
+          ],
+        }
+      : undefined,
+  );
 }

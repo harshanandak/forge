@@ -1,3 +1,5 @@
+declare const fail: (code: string, message: string) => never;
+
 interface CloudCall {
   readonly input: unknown;
   readonly services: {
@@ -20,4 +22,24 @@ module.exports = {
     call.services.cloud.remoteStatus(call.input),
   "cloud.remote-disconnect": (call: CloudCall) =>
     call.services.cloud.remoteDisconnect(call.input),
+  "cloud.block-register": () =>
+    fail(
+      "UNAVAILABLE",
+      "Block registration runs on Forge Cloud; sync the manifest with block_register on the unified /mcp endpoint",
+    ),
+  "cloud.block-list": () =>
+    fail(
+      "UNAVAILABLE",
+      "The cloud block registry is read on Forge Cloud; call block_list on the unified /mcp endpoint",
+    ),
+  "cloud.block-show": () =>
+    fail(
+      "UNAVAILABLE",
+      "The cloud block registry is read on Forge Cloud; call block_show on the unified /mcp endpoint",
+    ),
+  "cloud.block-invoke": () =>
+    fail(
+      "UNAVAILABLE",
+      "Custom blocks run locally with the block installed; the cloud invoke path only names that boundary",
+    ),
 };

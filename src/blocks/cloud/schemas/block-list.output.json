@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "blocks": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "truncated": { "type": "boolean" },
+    "next": { "type": "string" }
+  },
+  "required": ["blocks", "truncated"],
+  "additionalProperties": false
+}

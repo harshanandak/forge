@@ -68,6 +68,50 @@
       "idempotent": true,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "cloud.block-register": {
+      "cli": "cloud.block-register",
+      "input": "schemas/block-register.input.json",
+      "output": "schemas/block-register.output.json",
+      "context": "project",
+      "timeoutMs": 15000,
+      "effects": ["block:write"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "cloud.block-list": {
+      "cli": "cloud.block-list",
+      "input": "schemas/block-list.input.json",
+      "output": "schemas/block-list.output.json",
+      "context": "project",
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "cloud.block-show": {
+      "cli": "cloud.block-show",
+      "input": "schemas/block-show.input.json",
+      "output": "schemas/block-show.output.json",
+      "context": "project",
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "cloud.block-invoke": {
+      "cli": "cloud.block-invoke",
+      "input": "schemas/block-invoke.input.json",
+      "output": "schemas/block-invoke.output.json",
+      "context": "project",
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
     }
   },
   "docs": "docs.json"

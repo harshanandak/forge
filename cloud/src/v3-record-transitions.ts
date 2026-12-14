@@ -23,6 +23,15 @@ import {
   noteEvent,
   type MemoryWrite,
 } from "./v3-memory.ts";
+import {
+  blockEffect,
+  blockEvent,
+  blockResult,
+  blockSlotKey,
+  blockSlotValid,
+  type BlockValue,
+  type BlockWrite,
+} from "./v3-block.ts";
 import type { Frame, V3Image } from "./v3-store.ts";
 
 type RecordValue = { revision: number } & (
@@ -294,6 +303,7 @@ export function verifyRecordFrame(
   links?: LinkWrite[];
   evidence?: { key: string; value: EvidenceReceipt }[];
   memory?: MemoryWrite[];
+  blocks?: BlockWrite[];
   result?: unknown;
 } {
   const changes: { key: string; value: RecordValue }[] = [];
@@ -524,6 +534,58 @@ export function verifyRecordFrame(
       changes,
       comments,
       memory: effect.writes,
+      result: effect.result,
+    };
+  }
+
+  if (frame.operation === "cloud.block-register") {
+    if (frame.outcome?.status !== "ok") {
+      if (frame.changes !== undefined || frame.events.length !== 0)
+        throw refuse();
+      return { floor, changes, comments, result: undefined };
+    }
+    if (!frame.outcome || frame.changes !== undefined) throw refuse();
+    if (frame.events.length !== 1) throw refuse();
+    const [written] = frame.events;
+    if (!isObject(written)) throw refuse();
+    if (Object.keys(written).sort().join() === "key") {
+      if (typeof written.key !== "string") throw refuse();
+      const slot = load("block", written.key);
+      if (
+        slot === undefined ||
+        !isObject(slot) ||
+        !blockSlotValid(written.key, slot)
+      )
+        throw refuse();
+      const expected = blockResult(slot as unknown as BlockValue, "exists");
+      if (!resultMatches(frame.outcome, expected)) throw refuse();
+      if (
+        frame.outcome.result !== undefined &&
+        canonicalJson(frame.outcome.result) !== canonicalJson(expected)
+      )
+        throw refuse();
+      return { floor, changes, comments, result: expected };
+    }
+    const parsed = blockEvent(written);
+    if (parsed === undefined) throw refuse();
+    if (
+      load(
+        "block",
+        blockSlotKey(parsed.manifest.id, parsed.manifest.version),
+      ) !== undefined
+    )
+      throw refuse();
+    const effect = blockEffect(parsed.manifest, frame.time);
+    if (
+      canonicalJson(frame.events) !== canonicalJson(effect.events) ||
+      !resultMatches(frame.outcome, effect.result)
+    )
+      throw refuse();
+    return {
+      floor,
+      changes,
+      comments,
+      blocks: effect.writes,
       result: effect.result,
     };
   }

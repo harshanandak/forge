@@ -696,6 +696,30 @@
           "declaredOp": "cloud.remote-disconnect",
           "cli": "forge remote disconnect",
           "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.block-register",
+          "cli": "forge cloud block-register",
+          "mcp": { "exposure": "conditional", "name": "cloud_block-register" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.block-list",
+          "cli": "forge cloud block-list",
+          "mcp": { "exposure": "conditional", "name": "cloud_block-list" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.block-show",
+          "cli": "forge cloud block-show",
+          "mcp": { "exposure": "conditional", "name": "cloud_block-show" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.block-invoke",
+          "cli": "forge cloud block-invoke",
+          "mcp": { "exposure": "conditional", "name": "cloud_block-invoke" }
         }
       ],
       "evidence": {

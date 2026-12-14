@@ -57,6 +57,10 @@ export const CLOSE_RECEIPT_REQUIRED =
   "Supply a PASS receipt or an explicit withoutReceipt reason";
 export const MEMORY_ADD_INVALID =
   "input must be { text, kind?, date?, scope?, tags?, links?, rawTrail? } with a valid note";
+export const BLOCK_REGISTER_INVALID =
+  "input must be { id, version, operations, digest? } with a valid block manifest";
+export const BLOCK_REGISTRY_FULL =
+  "block registry is full; register no more block versions in this project";
 export const DECISION_PROPOSE_INVALID =
   "input must be { title, text, consequences?, premises?, assumptions?, evidence?, rejectedAlternatives?, revisitTrigger?, rawTrail? } with a valid decision";
 const refused = (message: string): ForgeError => ({
@@ -91,6 +95,9 @@ export const INPUT_REFUSALS = {
   ].map(refused),
   "memory.add": [MEMORY_ADD_INVALID].map(refused),
   "decision.propose": [DECISION_PROPOSE_INVALID].map(refused),
+  "cloud.block-register": [BLOCK_REGISTER_INVALID, BLOCK_REGISTRY_FULL].map(
+    refused,
+  ),
 };
 
 interface State {

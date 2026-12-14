@@ -1251,6 +1251,7 @@ test(
       [...Object.keys(warm.root), "image"].sort(),
     );
     expect(Object.keys(expected.image).sort()).toEqual([
+      "block",
       "comment",
       "control",
       "eventWatermark",

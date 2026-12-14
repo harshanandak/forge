@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": { "type": "string" },
+    "version": { "type": "string" },
+    "digest": { "type": "string" },
+    "operations": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "registeredAt": { "type": "string" },
+    "updatedAt": { "type": "string" }
+  },
+  "required": ["id", "version", "digest", "operations"],
+  "additionalProperties": false
+}

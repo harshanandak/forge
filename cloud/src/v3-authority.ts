@@ -15,6 +15,7 @@ import {
   memorySlotValid,
   noteOutcomeValid,
 } from "./v3-memory.ts";
+import { blockOutcomeValid, blockSlotValid } from "./v3-block.ts";
 
 export const isDigest = (value: unknown): value is string =>
   typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value);
@@ -44,6 +45,7 @@ export const COMMENT_REFUSALS = ["INPUT_INVALID", "NOT_FOUND"];
 export const LINK_REFUSALS = ["INPUT_INVALID", "NOT_FOUND"];
 export const CLOSE_REFUSALS = ["INPUT_INVALID", "NOT_FOUND"];
 export const MEMORY_REFUSALS = ["INPUT_INVALID"];
+export const BLOCK_REFUSALS = ["INPUT_INVALID"];
 export const RENEW_REFUSALS = REFUSALS.filter(
   (code) => code !== "LEASE_HELD",
 ).concat("NOT_FOUND");
@@ -109,7 +111,8 @@ function fingerprintTied(
       operation === "lane.resume" ||
       String(operation).startsWith("issue.") ||
       String(operation).startsWith("memory.") ||
-      String(operation).startsWith("decision.")
+      String(operation).startsWith("decision.") ||
+      String(operation).startsWith("cloud.block-")
     ) {
       if (!isObject(input) || !isObject(outcome.scope)) return false;
       const { family: _family, ...scope } = outcome.scope;
@@ -160,9 +163,11 @@ function outcomeFault(
               ? CLOSE_REFUSALS
               : op === "memory.add" || op === "decision.propose"
                 ? MEMORY_REFUSALS
-                : grant
-                  ? CLAIM_REFUSALS
-                  : UPDATE_REFUSALS;
+                : op === "cloud.block-register"
+                  ? BLOCK_REFUSALS
+                  : grant
+                    ? CLAIM_REFUSALS
+                    : UPDATE_REFUSALS;
   const archived = replay && (command || outcome.status !== "ok");
   const liveKeys = result === undefined ? OUTCOME_KEYS : REFUSAL_KEYS;
   if (
@@ -221,6 +226,8 @@ function outcomeFault(
       return noteOutcomeValid(result) ? undefined : "command result";
     if (op === "decision.propose")
       return decisionOutcomeValid(result) ? undefined : "command result";
+    if (op === "cloud.block-register")
+      return blockOutcomeValid(result) ? undefined : "command result";
     return validators.validateTrackerItem(result).ok ||
       validators.validateCommentOutput(result).ok
       ? undefined
@@ -440,6 +447,7 @@ export function evidenceSlotValid(key: string, value: Record<string, unknown>) {
 
 export function sealedAuthorityValid(
   collection:
+    | "block"
     | "control"
     | "comment"
     | "evidence"
@@ -457,6 +465,7 @@ export function sealedAuthorityValid(
   if (collection === "evidence") return evidenceSlotValid(key, value);
   if (collection === "link") return linkSlotValid(key, value);
   if (collection === "memory") return memorySlotValid(key, value);
+  if (collection === "block") return blockSlotValid(key, value);
   if (collection === "lease") return value.subject === key && validLease(value);
   const { lease, outcome, time, witness } = value;
   if (collection === "witness")
@@ -486,7 +495,9 @@ export function sealedAuthorityValid(
         ? "memory.add"
         : outcome.status === "ok" && decisionOutcomeValid(outcome.result)
           ? "decision.propose"
-          : undefined;
+          : outcome.status === "ok" && blockOutcomeValid(outcome.result)
+            ? "cloud.block-register"
+            : undefined;
   const grant =
     (lease !== undefined && !released) ||
     (typeof outcome.status === "string" &&
@@ -537,6 +548,7 @@ export function authorityFault(
     operation === "issue.close" ||
     operation === "memory.add" ||
     operation === "decision.propose" ||
+    operation === "cloud.block-register" ||
     claim ||
     renew ||
     release;

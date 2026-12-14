@@ -300,6 +300,10 @@ test(
       "decision.propose": list(
         "input must be { title, text, consequences?, premises?, assumptions?, evidence?, rejectedAlternatives?, revisitTrigger?, rawTrail? } with a valid decision",
       ),
+      "cloud.block-register": list(
+        "input must be { id, version, operations, digest? } with a valid block manifest",
+        "block registry is full; register no more block versions in this project",
+      ),
     });
     expect(JSON.stringify(m.INPUT_REFUSALS)).not.toContain("Unknown issue id");
   },

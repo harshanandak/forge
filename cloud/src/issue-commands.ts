@@ -3,6 +3,7 @@
 // project from the server, and no caller value becomes an SQL identifier, a namespace or a key.
 import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import memoryManifest from "../../src/blocks/memory/forge.block.json" with { type: "json" };
+import cloudManifest from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { isCloudRefusalReasonId } from "../../src/blocks/work/cloud-refusal.ts";
 import { bindContext } from "../../src/contract/context.ts";
@@ -92,6 +93,10 @@ const EXPOSED: readonly string[] = [
   "memory.show",
   "decision.propose",
   "decision.list",
+  "cloud.block-register",
+  "cloud.block-list",
+  "cloud.block-show",
+  "cloud.block-invoke",
 ];
 const operations = manifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>
@@ -99,8 +104,11 @@ const operations = manifest.operations as unknown as Readonly<
 const memoryOperations = memoryManifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>
 >;
+const cloudOperations = cloudManifest.operations as unknown as Readonly<
+  Record<string, OperationDeclaration>
+>;
 const declarationOf = (op: string): OperationDeclaration | undefined =>
-  operations[op] ?? memoryOperations[op];
+  operations[op] ?? memoryOperations[op] ?? cloudOperations[op];
 
 /** The project a command route names, or undefined when the path is not the command route. */
 export const commandProject = (request: Request): string | undefined =>

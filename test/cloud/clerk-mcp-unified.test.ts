@@ -211,6 +211,9 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "memory_show",
     "decision_propose",
     "decision_list",
+    "block_register",
+    "block_list",
+    "block_show",
     "submit_feedback",
   ]);
   expect(body.result.tools[0]!.annotations.readOnlyHint).toBe(true);

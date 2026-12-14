@@ -80,6 +80,10 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - Support limitation: Cloud projects are outside the local release support boundary. Sign-in and sign-out require a human caller.
 - Main witness `0f96618aecff033b590fb2b108405e589d1a430f` · source `src/blocks/cloud/entry.cts` · tests `test/assembly/cloud-logout.test.ts`, `test/assembly/remote-connect.test.ts`, `test/blocks/cloud/catalog.test.ts`
 - Docs `docs/reference/cloud.md`
+- `forge/cloud` / `cloud.block-invoke` · CLI `forge cloud block-invoke` · MCP conditional `cloud_block-invoke`
+- `forge/cloud` / `cloud.block-list` · CLI `forge cloud block-list` · MCP conditional `cloud_block-list`
+- `forge/cloud` / `cloud.block-register` · CLI `forge cloud block-register` · MCP conditional `cloud_block-register`
+- `forge/cloud` / `cloud.block-show` · CLI `forge cloud block-show` · MCP conditional `cloud_block-show`
 - `forge/cloud` / `cloud.login` · CLI `forge auth login` · MCP human-only
 - `forge/cloud` / `cloud.logout` · CLI `forge auth logout` · MCP human-only
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only

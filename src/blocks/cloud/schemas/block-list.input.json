@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "after": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Continue after this block key (id@version) from a previous page's next value."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "description": "At most this many blocks per page; 100 when absent. Pages are also bounded by response size."
+    }
+  },
+  "additionalProperties": false
+}
