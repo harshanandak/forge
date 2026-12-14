@@ -214,7 +214,7 @@ test("the object sees no client credentials and a server-built owner identity", 
   });
 }, 30_000);
 
-test("the tool list is the six MCP issue tools, the memory and block tools plus submit_feedback", async () => {
+test("the tool list is the eight MCP issue tools, the memory and block tools plus submit_feedback", async () => {
   const f = await setup();
   const response = await f.call(
     post("a", await f.token("a"), rpc("tools/list")),
@@ -239,6 +239,8 @@ test("the tool list is the six MCP issue tools, the memory and block tools plus 
     mcpToolName("issue.comment")!,
     mcpToolName("issue.claim")!,
     mcpToolName("issue.release")!,
+    mcpToolName("issue.close")!,
+    mcpToolName("issue.update")!,
     "memory_add",
     "memory_search",
     "memory_show",
@@ -256,6 +258,8 @@ test("the tool list is the six MCP issue tools, the memory and block tools plus 
     "issue_comment",
     "issue_claim",
     "issue_release",
+    "issue_close",
+    "issue_update",
     "memory_add",
     "memory_search",
     "memory_show",
@@ -282,6 +286,8 @@ test("the tool list is the six MCP issue tools, the memory and block tools plus 
     read,
     write,
     write,
+    write,
+    idempotentWrite,
     write,
     idempotentWrite,
     write,
@@ -316,6 +322,8 @@ test("the tool list is the six MCP issue tools, the memory and block tools plus 
     "issue.comment",
     "issue.claim",
     "issue.release",
+    "issue.close",
+    "issue.update",
   ]);
   expect(f.objectCalls).toHaveLength(1);
   expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({
@@ -325,12 +333,7 @@ test("the tool list is the six MCP issue tools, the memory and block tools plus 
 
 test("a tool outside the MCP tools is unknown and only the registry lookup is called", async () => {
   const f = await setup();
-  for (const name of [
-    "issue_close",
-    "issue_update",
-    "issue_renew",
-    "issue_link",
-  ]) {
+  for (const name of ["issue_renew", "issue_link"]) {
     const response = await f.call(
       post(
         "a",
@@ -341,7 +344,7 @@ test("a tool outside the MCP tools is unknown and only the registry lookup is ca
     const body = (await response.json()) as { error: { code: number } };
     expect(body.error.code).toBe(-32602);
   }
-  expect(f.objectCalls).toHaveLength(4);
+  expect(f.objectCalls).toHaveLength(2);
   for (const body of f.objectBodies)
     expect(JSON.parse(body)).toMatchObject({ op: "cloud.block-list" });
 }, 30_000);

@@ -1,9 +1,11 @@
 import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import ClaimInput from "../../src/blocks/work/schemas/claim.input.json" with { type: "json" };
+import CloseInput from "../../src/blocks/work/schemas/CloseInput.json" with { type: "json" };
 import CommentInput from "../../src/blocks/work/schemas/CommentInput.json" with { type: "json" };
 import CreateItemInput from "../../src/blocks/work/schemas/CreateItemInput.json" with { type: "json" };
 import ItemRef from "../../src/blocks/work/schemas/ItemRef.json" with { type: "json" };
 import ListItemsInput from "../../src/blocks/work/schemas/ListItemsInput.json" with { type: "json" };
+import UpdateItemInput from "../../src/blocks/work/schemas/UpdateItemInput.json" with { type: "json" };
 import { mcpToolName } from "../../src/contract/naming.ts";
 import { bundleSchema } from "../../src/contract/schema-bundle.ts";
 import {
@@ -47,6 +49,8 @@ const INPUTS: Readonly<Record<string, SchemaObject>> = {
   "schemas/CreateItemInput.json": CreateItemInput,
   "schemas/CommentInput.json": CommentInput,
   "schemas/claim.input.json": ClaimInput,
+  "schemas/CloseInput.json": CloseInput,
+  "schemas/UpdateItemInput.json": UpdateItemInput,
 };
 
 const schemaId = (path: string): string => `urn:forge:cloud-mcp:${path}`;
@@ -69,14 +73,28 @@ const FIELD_DESCRIPTIONS: Readonly<Record<string, string>> = {
   labels: "Labels to attach to the issue.",
   expectedFiles:
     "Repository-relative paths this issue is expected to change, used to spot overlapping work.",
+  actualFiles: "Repository-relative paths learned as changed by the issue.",
+  filesAt: "Merge commit SHA whose changed paths were learned.",
+  expectRevision:
+    "Expected current issue revision; the update is refused when the issue has changed.",
+  reason: "Close note stored on the issue.",
+  withoutReceipt:
+    "Reason for closing without a PASS receipt; required for a cloud close.",
 };
 
 const BODY_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "schemas/CreateItemInput.json": "Issue body in Markdown.",
   "schemas/CommentInput.json": "Comment text in Markdown.",
+  "schemas/UpdateItemInput.json": "Issue body in Markdown.",
 };
 
 const CLOUD_UNSUPPORTED_CLAIM_FIELDS: readonly string[] = ["reason", "reopen"];
+const CLOUD_UNSUPPORTED_CLOSE_FIELDS: readonly string[] = ["pr", "receipt"];
+const CLOUD_UNSUPPORTED_UPDATE_FIELDS: readonly string[] = [
+  "kind",
+  "parent",
+  "dependsOn",
+];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -133,6 +151,12 @@ function publishedSchema(path: string): SchemaObject {
     const next = { ...properties };
     if (path === "schemas/claim.input.json")
       for (const field of CLOUD_UNSUPPORTED_CLAIM_FIELDS) delete next[field];
+    if (path === "schemas/CloseInput.json") {
+      for (const field of CLOUD_UNSUPPORTED_CLOSE_FIELDS) delete next[field];
+      delete inlined.not;
+    }
+    if (path === "schemas/UpdateItemInput.json")
+      for (const field of CLOUD_UNSUPPORTED_UPDATE_FIELDS) delete next[field];
     if (path === "schemas/ListItemsInput.json") {
       delete next.label;
       next.order = {
@@ -206,6 +230,17 @@ const DECLARED: readonly Omit<McpTool, "name" | "inputSchema">[] = [
   {
     op: "issue.release",
     description: "Release a held issue lease in the project.",
+    annotations: IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
+  },
+  {
+    op: "issue.close",
+    description:
+      "Close a held issue in the project; cloud requires withoutReceipt with a reason.",
+    annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
+  },
+  {
+    op: "issue.update",
+    description: "Update a held issue in the project.",
     annotations: IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   },
 ];

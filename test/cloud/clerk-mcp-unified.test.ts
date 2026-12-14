@@ -4,6 +4,7 @@ import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts"
 import { isClerkMcpRoute } from "../../cloud/src/clerk-mcp.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";
+import { guardFixture, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
@@ -50,10 +51,13 @@ interface Reply {
   readonly error?: { readonly code: number; readonly message: string };
 }
 
+const replyText = (reply: Reply): string => reply.result.content[0]?.text ?? "";
+
 async function setup(
   options: {
     membership?: Readonly<Record<string, readonly string[]>>;
     directoryDown?: boolean;
+    realProject?: boolean;
     env?: Record<string, unknown>;
   } = {},
 ) {
@@ -67,6 +71,16 @@ async function setup(
       options.membership ?? { a: ["user_member"], b: ["user_member"] },
     ).map(([project, subjects]) => [project, new Set(subjects)] as const),
   );
+  const backend =
+    options.realProject === true
+      ? guardFixture({
+          FORGE_CLOUD_PROJECT: "a",
+          FORGE_V3_PROJECTS: "a,b",
+          FORGE_CLOUD_ID_PREFIX: "forge",
+        })
+      : undefined;
+  if (backend !== undefined)
+    expect((await backend.send(probe, {})).status).toBe(200);
   const env = {
     FORGE_CLOUD_PROJECT: "a",
     FORGE_V3_PROJECTS: "a,b",
@@ -85,6 +99,7 @@ async function setup(
           }
           objectCalls.push(url.pathname);
           objectBodies.push(await request.clone().text());
+          if (backend !== undefined) return backend.fetch(request);
           return Response.json({
             ok: true,
             op: "x",
@@ -210,6 +225,8 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "issue_comment",
     "issue_claim",
     "issue_release",
+    "issue_close",
+    "issue_update",
     "memory_add",
     "memory_search",
     "memory_show",
@@ -237,6 +254,8 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     read,
     write,
     write,
+    write,
+    idempotentWrite,
     write,
     idempotentWrite,
     write,
@@ -278,6 +297,22 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     ).items?.type,
   ).toBe("string");
   expect(typed("issue_claim", "ttlSeconds")?.type).toBe("integer");
+  expect(
+    Object.keys(byName.get("issue_close")!.inputSchema.properties),
+  ).toEqual(["id", "reason", "withoutReceipt", "project"]);
+  expect(
+    Object.keys(byName.get("issue_update")!.inputSchema.properties),
+  ).toEqual([
+    "id",
+    "expectRevision",
+    "title",
+    "body",
+    "labels",
+    "expectedFiles",
+    "actualFiles",
+    "filesAt",
+    "project",
+  ]);
   expect(JSON.stringify(body.result.tools)).not.toContain("$ref");
   expect(f.objectCalls).toHaveLength(0);
 }, 30_000);
@@ -356,6 +391,95 @@ test("omitting project defaults only when exactly one project is authorized", as
   );
   expect(defaulted.status).toBe(200);
   expect(onlyA.objectCalls).toEqual(["/p/a/mcp"]);
+}, 30_000);
+
+test("an agent updates and closes a held issue through unified /mcp", async () => {
+  const f = await setup({ realProject: true });
+  const token = await f.token("user_member", {
+    agt: { id: AGENT, tsk: TASK },
+  });
+  const value = async <T>(
+    name: string,
+    input: Record<string, unknown>,
+  ): Promise<T> => {
+    const response = await f.call(post(token, callTool(name, input)));
+    expect(response.status).toBe(200);
+    const reply = (await response.json()) as Reply;
+    expect(reply.result.isError).toBe(false);
+    return reply.result.structuredContent as T;
+  };
+  const created = await value<{ id: string; revision: number }>(
+    "issue_create",
+    { project: "a", title: "Before", body: "Original" },
+  );
+  expect(created).toMatchObject({ id: "forge-1", revision: 1 });
+  const claimed = await value<{ generation: number }>("issue_claim", {
+    project: "a",
+    id: created.id,
+    ttlSeconds: 60,
+  });
+  expect(claimed.generation).toBe(1);
+  const updated = await value<{ title: string; revision: number }>(
+    "issue_update",
+    {
+      project: "a",
+      id: created.id,
+      expectRevision: created.revision,
+      title: "After",
+    },
+  );
+  expect(updated).toMatchObject({ title: "After", revision: 2 });
+  expect(
+    await value<{ title: string; status: string }>("issue_show", {
+      project: "a",
+      id: created.id,
+    }),
+  ).toMatchObject({ title: "After", status: "open" });
+  const missingResponse = await f.call(
+    post(token, callTool("issue_close", { project: "a", id: created.id })),
+  );
+  expect(missingResponse.status).toBe(200);
+  const missing = (await missingResponse.json()) as Reply;
+  expect(missing.result.isError).toBe(true);
+  expect(replyText(missing)).toContain("RECEIPT_REQUIRED");
+  expect(replyText(missing)).toContain(
+    "Supply a PASS receipt or an explicit withoutReceipt reason",
+  );
+  const closed = await value<{ status: string; withoutReceipt: string }>(
+    "issue_close",
+    {
+      project: "a",
+      id: created.id,
+      withoutReceipt: "manual close",
+    },
+  );
+  expect(closed).toMatchObject({
+    status: "closed",
+    withoutReceipt: "manual close",
+  });
+  expect(
+    await value<{ status: string; withoutReceipt: string }>("issue_show", {
+      project: "a",
+      id: created.id,
+    }),
+  ).toMatchObject({ status: "closed", withoutReceipt: "manual close" });
+}, 30_000);
+
+test("a multi-project caller without project is refused before issue_close or issue_update reaches a project", async () => {
+  const f = await setup();
+  const token = await f.token();
+  for (const [name, input] of [
+    ["issue_close", { id: "forge-1", withoutReceipt: "manual close" }],
+    ["issue_update", { id: "forge-1", expectRevision: 1, title: "After" }],
+  ] as const) {
+    const response = await f.call(post(token, callTool(name, input)));
+    expect(response.status).toBe(200);
+    const reply = (await response.json()) as Reply;
+    expect(reply.result.isError).toBe(true);
+    expect(replyText(reply)).toContain("PROJECT_REQUIRED");
+    expect(replyText(reply)).toContain("a, b");
+  }
+  expect(f.objectCalls).toHaveLength(0);
 }, 30_000);
 
 test("unadmitted, unauthorized and malformed projects are refused with no object call", async () => {
@@ -439,10 +563,12 @@ test("agent sessions on /mcp keep the tool allowlist and may discover projects",
     }
   ).result.tools;
   expect(tools.map((tool) => tool.name)).toContain("list_projects");
+  expect(tools.map((tool) => tool.name)).toContain("issue_close");
+  expect(tools.map((tool) => tool.name)).toContain("issue_update");
   const refused = await f.call(
     post(
       await f.token("user_member", agent),
-      callTool("issue_close", { project: "a" }),
+      callTool("issue_renew", { project: "a" }),
     ),
   );
   expect(refused.status).toBe(403);

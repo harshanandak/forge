@@ -151,7 +151,7 @@ test("an agent session is refused a non-allowlisted MCP tool with audit", async 
       post(
         "a",
         await f.token({ agt: { id: AGENT, tsk: TASK } }),
-        rpc("tools/call", { name: "issue_close", arguments: {} }),
+        rpc("tools/call", { name: "issue_renew", arguments: {} }),
       ),
     );
     expect(response.status).toBe(403);
@@ -171,7 +171,7 @@ test("an agent session is refused a non-allowlisted MCP tool with audit", async 
       agentHash: await sha256(AGENT),
       taskHash: await sha256(TASK),
     });
-    expect(JSON.stringify(rows[0])).not.toContain("issue_close");
+    expect(JSON.stringify(rows[0])).not.toContain("issue_renew");
     expect(JSON.stringify(rows[0])).not.toContain(AGENT);
     expect(JSON.stringify(rows[0])).not.toContain(TASK);
   } finally {
@@ -236,7 +236,7 @@ test("forged agent headers are stripped and a normal user is unaffected", async 
       post(
         "a",
         await f.token(),
-        rpc("tools/call", { name: "issue_close", arguments: {} }),
+        rpc("tools/call", { name: "issue_renew", arguments: {} }),
         forged,
       ),
     );
