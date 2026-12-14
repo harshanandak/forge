@@ -49,7 +49,7 @@ function settledSync<T>(run: () => T): T | undefined {
   }
 }
 
-const parsed = (text: string): unknown => settledSync(() => JSON.parse(text));
+const parsed = (text: string) => settledSync((): unknown => JSON.parse(text));
 
 const settle = <T>(run: () => T | Promise<T>): Promise<T> =>
   Promise.resolve().then(run);
