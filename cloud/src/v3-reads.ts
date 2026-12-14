@@ -247,6 +247,14 @@ type Input = {
   stale?: boolean;
   limit?: number;
 };
+type ListOrder = "updated" | "id";
+type Cursor =
+  | {
+      readonly order: "updated";
+      readonly updatedAt: number;
+      readonly id: number;
+    }
+  | { readonly order: "id"; readonly id: number };
 type Stored = {
   status: string;
   kind?: string;
@@ -258,10 +266,12 @@ type Stored = {
 type Row = {
   id: string;
   key: string;
+  numericId: number;
   revision: number;
   value: Record<string, unknown>;
   stored: Stored;
   size: number;
+  updatedAt: string | undefined;
 };
 const CLOUD_LABEL_ORDER: readonly string[] = [];
 const strings = (value: unknown): value is string[] =>
@@ -301,6 +311,7 @@ function scanV3Records(db: SqlDatabase, image: store.V3Image): Row[] {
     rows.push({
       id,
       key,
+      numericId: Number(key.slice(1)),
       revision: slot.revision,
       value,
       stored: storedOf(id, value),
@@ -308,6 +319,7 @@ function scanV3Records(db: SqlDatabase, image: store.V3Image): Row[] {
         "length" in slot
           ? slot.length
           : new TextEncoder().encode(canonicalJson(value)).length,
+      updatedAt: undefined,
     });
   }
   return rows;
@@ -329,6 +341,36 @@ const rank = (order: readonly string[], issue: Stored): number => {
   return at === -1 ? order.length : at;
 };
 
+const encodeCursor = (row: Row, order: ListOrder, updatedAt: number): string =>
+  order === "updated"
+    ? `u:${updatedAt}:${row.numericId}`
+    : `i:${row.numericId}`;
+
+function decodeCursor(after: string, order: ListOrder): Cursor | undefined {
+  if (after.length > 256) return undefined;
+  const parts = after.split(":");
+  const [tag, first, second] = parts;
+  const updatedAt = order === "updated" ? Number(first) : 0;
+  const id = Number(order === "updated" ? second : first);
+  return parts.length === (order === "updated" ? 3 : 2) &&
+    tag === (order === "updated" ? "u" : "i") &&
+    Number.isSafeInteger(updatedAt) &&
+    Number.isSafeInteger(id) &&
+    id >= 1
+    ? order === "updated"
+      ? { order, updatedAt, id }
+      : { order, id }
+    : undefined;
+}
+
+function rowUpdatedAt(db: SqlDatabase, image: store.V3Image, row: Row): string {
+  if (row.updatedAt !== undefined) return row.updatedAt;
+  const updatedAt = updatedAtOf(db, image, row.key, row.revision, row.value);
+  if (typeof updatedAt !== "string") throw invalid();
+  row.updatedAt = updatedAt;
+  return updatedAt;
+}
+
 function list(
   db: SqlDatabase,
   image: store.V3Image,
@@ -337,11 +379,26 @@ function list(
   prefix: string,
   mode?: "blocked" | "stale",
   forceReady = false,
-): { items: TrackerItem[]; truncated: boolean } {
+): { items: TrackerItem[]; truncated: boolean; next?: string } {
   configured(prefix);
-  if (schemas().validate("#", input).length > 0)
+  if (!isObject(input)) throw fail("INPUT_INVALID", "Invalid issue list input");
+  const { order, after, ...coreInput } = input;
+  if (
+    (order !== undefined && order !== "updated" && order !== "id") ||
+    (after !== undefined &&
+      (typeof after !== "string" || (order !== "updated" && order !== "id")))
+  )
     throw fail("INPUT_INVALID", "Invalid issue list input");
-  const { limit = 1000, label = [], labels = [], ...by } = input as Input;
+  if (schemas().validate("#", coreInput).length > 0)
+    throw fail("INPUT_INVALID", "Invalid issue list input");
+  const listOrder = order as ListOrder | undefined;
+  const cursor =
+    after !== undefined && listOrder !== undefined
+      ? decodeCursor(after, listOrder)
+      : undefined;
+  if (after !== undefined && cursor === undefined)
+    throw fail("INPUT_INVALID", "Invalid issue list input");
+  const { limit = 1000, label = [], labels = [], ...by } = coreInput as Input;
   const parent =
     by.parent === undefined || by.parent === "none"
       ? undefined
@@ -375,7 +432,7 @@ function list(
       Date.parse(String(held.expiresAt)) <= now
     );
   };
-  const order = CLOUD_LABEL_ORDER;
+  const labelOrder = CLOUD_LABEL_ORDER;
   const picked: Row[] = [];
   for (const row of rows) {
     const { id, stored: v } = row;
@@ -393,17 +450,58 @@ function list(
           !holdsLease(lease(id), now)));
     if (!ok) continue;
     picked.push(row);
-    if (order.length === 0 && picked.length > limit) break;
+    if (
+      listOrder === undefined &&
+      labelOrder.length === 0 &&
+      picked.length > limit
+    )
+      break;
   }
-  const ranked =
-    order.length === 0
+  const ranked = (() => {
+    if (listOrder === "updated") {
+      const stamped = picked.map((row) => {
+        const at = Date.parse(rowUpdatedAt(db, image, row));
+        if (!Number.isFinite(at)) throw invalid();
+        return { row, at };
+      });
+      stamped.sort((a, b) => b.at - a.at || b.row.numericId - a.row.numericId);
+      const positioned =
+        cursor?.order === "updated"
+          ? stamped.filter(
+              ({ row, at }) =>
+                at < cursor.updatedAt ||
+                (at === cursor.updatedAt && row.numericId < cursor.id),
+            )
+          : stamped;
+      return positioned.map(({ row }) => row);
+    }
+    if (listOrder === "id") {
+      const sorted = picked.toSorted((a, b) => a.numericId - b.numericId);
+      return cursor?.order === "id"
+        ? sorted.filter((row) => row.numericId > cursor.id)
+        : sorted;
+    }
+    return labelOrder.length === 0
       ? picked
       : picked.toSorted(
-          (a, b) => rank(order, a.stored) - rank(order, b.stored),
+          (a, b) => rank(labelOrder, a.stored) - rank(labelOrder, b.stored),
         );
+  })();
   const page = ranked.slice(0, limit);
   if (page.reduce((sum, row) => sum + row.size, 0) > MAX_SCAN_BYTES)
     throw fail("UNAVAILABLE", "Issue list is over its read budget");
+  const truncated = ranked.length > limit;
+  const last = page.at(-1);
+  const next =
+    truncated && listOrder !== undefined && last !== undefined
+      ? encodeCursor(
+          last,
+          listOrder,
+          listOrder === "updated"
+            ? Date.parse(rowUpdatedAt(db, image, last))
+            : 0,
+        )
+      : undefined;
   return {
     items: page.map((row) => {
       const record = {
@@ -411,11 +509,12 @@ function list(
         key: `issue:${row.id}`,
         value: row.value,
         revision: row.revision,
-        updatedAt: updatedAtOf(db, image, row.key, row.revision, row.value),
+        updatedAt: rowUpdatedAt(db, image, row),
       };
       return shownItem(record, row.id, lease(row.id), now, prefix);
     }),
-    truncated: ranked.length > limit,
+    truncated,
+    ...(next === undefined ? {} : { next }),
   };
 }
 

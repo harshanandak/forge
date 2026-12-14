@@ -3253,6 +3253,7 @@ export class Project {
           now,
           approvalConfig: this.#env,
           fillHeldLease: true,
+          mcp: true,
         });
       } finally {
         if (image.head !== head) await this.#afterCommit(image, head);
