@@ -20,11 +20,9 @@ const calls = Number(flag("--calls") ?? 30);
 const maxBusy = Number(flag("--max-busy") ?? 25);
 const shimExe = flag("--shim");
 const jsonOut = flag("--json");
-const dist = resolve(
-  flag("--dist") ?? resolve(import.meta.dirname, "../../dist"),
-);
+const dist = resolve(import.meta.dirname, "../../dist");
 const forgeBin = join(dist, "bin/forge.js");
-const phasesScript = resolve(import.meta.dirname, "hot-phases.ts");
+const phasesScript = resolve(import.meta.dirname, "hot-phases.mjs");
 const windows = process.platform === "win32";
 const git = gitExecutable();
 const pipePath = windows
@@ -365,7 +363,7 @@ for (const [name, args] of Object.entries(phaseCommands)) {
   const list: Phases[] = [];
   const walls: number[] = [];
   for (let n = 0; n <= Math.min(runs, 11); n += 1) {
-    const sample = node([phasesScript, dist, "cold", "--", ...args]);
+    const sample = node([phasesScript, "cold", "--", ...args]);
     if (n === 0) continue;
     const phase = JSON.parse(sample.stdout) as Phases;
     if (phase.exitCode !== 0)
@@ -388,7 +386,6 @@ for (const [name, args] of Object.entries(phaseCommands)) {
     const report = JSON.parse(
       node([
         phasesScript,
-        dist,
         mode,
         "--calls",
         String(calls),
