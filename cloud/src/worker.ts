@@ -29,10 +29,12 @@ import {
   type LoginEnv,
 } from "./auth/project-login.ts";
 import { clerkMcpRoute, type ClerkMcpPort } from "./clerk-mcp.ts";
+import { ingressFormatRefusal } from "./format-guard.ts";
 import { poppyRoute } from "./poppy.ts";
 
 interface Env extends LoginEnv {
   readonly ADMIN_TOKEN?: string;
+  readonly FORGE_CLOUD_MIN_FORMAT_VERSION?: unknown;
   readonly PROJECTS: {
     idFromName(name: string): unknown;
     get(id: unknown): { fetch(request: Request): Promise<Response> };
@@ -213,6 +215,8 @@ const legacyWorker = {
       headers.delete(PORTAL_HEADER);
       request = new Request(request, { headers });
     }
+    const formatRefusal = ingressFormatRefusal(request, env);
+    if (formatRefusal !== undefined) return formatRefusal;
     const poppy = poppyRoute(request, env);
     if (poppy) return poppy;
     const mcp = await clerkMcpRoute(request, env, clerkMcp?.(env));
