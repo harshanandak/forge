@@ -5,6 +5,8 @@ import { MAX_SCAN_ROWS } from "./issue-list.ts";
 import {
   decisionId,
   memorySlotValid,
+  SCOPE as MEMORY_SCOPE,
+  TAG as MEMORY_TAG,
   type DecisionValue,
   type NoteValue,
 } from "./v3-memory.ts";
@@ -121,8 +123,6 @@ export function showV3Note(
 }
 
 const MEMORY_LIST_PAGE = 1000;
-const MEMORY_SCOPE = /^[a-z0-9][a-z0-9._:/-]*$/;
-const MEMORY_TAG = /^[a-z0-9][a-z0-9._:-]*$/;
 
 const memoryListCursor = (number: number): string => `n:${number}`;
 
