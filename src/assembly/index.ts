@@ -676,6 +676,7 @@ async function assemble(
     config: ReturnType<typeof createConfig>;
     configOperations: ReturnType<typeof createConfigOperations>;
   };
+  const checkedDocs = new WeakMap<CapturedBlock, DocsRecords>();
   const sharedBuiltins = options.oneShot
     ? new Map<string, CapturedBlock>()
     : undefined;
@@ -1226,11 +1227,15 @@ async function assemble(
     call: CallScope,
   ): { docs: DocsRecords; instance: BlockInstance } {
     let configured = instance;
-    const docs = checkBlockDocs(
-      block.text(block.manifest.docs),
-      Object.keys(block.manifest.operations),
-      block.manifest.docs,
-    );
+    let docs = checkedDocs.get(block);
+    if (docs === undefined) {
+      docs = checkBlockDocs(
+        block.text(block.manifest.docs),
+        Object.keys(block.manifest.operations),
+        block.manifest.docs,
+      );
+      checkedDocs.set(block, docs);
+    }
     if (block.manifest.configSchema) {
       const config = instance.config ?? {};
       const checked = compatibleConfig(
