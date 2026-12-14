@@ -88,4 +88,7 @@ test("a Unix socket path past the platform limit is not used", () => {
   expect(daemonAddressUsable(long, "linux")).toBe(false);
   expect(daemonAddressUsable(long, "win32")).toBe(true);
   expect(daemonAddressUsable("/tmp/d/daemon-x.sock", "linux")).toBe(true);
+  const wide = `/${"é".repeat(50)}/daemon-x.sock`;
+  expect(wide.length).toBeLessThanOrEqual(100);
+  expect(daemonAddressUsable(wide, "linux")).toBe(false);
 }, 5_000);

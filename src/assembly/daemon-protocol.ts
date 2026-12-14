@@ -79,7 +79,10 @@ export function daemonAddressUsable(
   address: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  return platform === "win32" || address.length <= DAEMON_UNIX_PATH_LIMIT;
+  return (
+    platform === "win32" ||
+    Buffer.byteLength(address, "utf8") <= DAEMON_UNIX_PATH_LIMIT
+  );
 }
 
 export function daemonProof(
