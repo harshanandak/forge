@@ -177,7 +177,7 @@ test("Worker ingress holds every route unavailable before any Durable Object, MC
             headers: { Authorization: "Bearer fixture-admin" },
             ...(method === "POST" ? { body: "{}" } : {}),
           }),
-          env as never,
+          env,
         );
         expect(response.status).toBe(503);
         expect(response.headers.get("Cache-Control")).toBe("no-store");
