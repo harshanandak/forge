@@ -2,13 +2,18 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import {
   checkIngressFormat,
   MIN_FORMAT_VAR,
   WORKER_FORMAT_VERSION,
 } from "../../cloud/src/format-guard.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
+
+await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
+const { default: deployedEntry } = await import("../../cloud/entry.ts");
+const { createConfiguredWorker } =
+  await import("../../cloud/src/adapters/workers-oauth/compose.ts");
 
 const ORIGIN = "https://worker.example";
 const ROOT = join(import.meta.dir, "../..");
@@ -29,8 +34,22 @@ test("checkIngressFormat accepts omitted, empty and supported versions and rejec
     requiredVersion: WORKER_FORMAT_VERSION,
   });
   expect(
+    checkIngressFormat({ [MIN_FORMAT_VAR]: WORKER_FORMAT_VERSION }),
+  ).toEqual({
+    ok: true,
+    requiredVersion: WORKER_FORMAT_VERSION,
+  });
+  expect(
     checkIngressFormat({
       [MIN_FORMAT_VAR]: String(WORKER_FORMAT_VERSION + 1),
+    }),
+  ).toMatchObject({
+    ok: false,
+    reason: "binary_too_old",
+  });
+  expect(
+    checkIngressFormat({
+      [MIN_FORMAT_VAR]: WORKER_FORMAT_VERSION + 1,
     }),
   ).toMatchObject({
     ok: false,
@@ -45,7 +64,11 @@ test("checkIngressFormat accepts omitted, empty and supported versions and rejec
     "1 ",
     "abc",
     "9999999999",
-    1,
+    0,
+    -1,
+    1.5,
+    1_000_000_000,
+    Number.NaN,
     true,
     null,
     {},
@@ -108,39 +131,67 @@ test("Worker ingress holds every route unavailable before any Durable Object, MC
     ["POST", "/p/a/export", false],
     ["POST", "/p/a/loginstart", false],
     ["GET", "/device", false],
+    ["GET", "/login", false],
+    ["POST", "/login", false],
+    ["GET", "/login/callback", false],
+    ["GET", "/invite", false],
+    ["POST", "/invite", false],
+    ["GET", "/invite/callback", false],
+    ["GET", "/authorize", false],
     ["POST", "/mcp", false],
     ["POST", "/p/a/mcp", false],
     ["GET", "/.well-known/poppy.json", false],
   ];
+  const configured = createConfiguredWorker(
+    () => {
+      authCalls += 1;
+      return Promise.resolve(new Response("unexpected"));
+    },
+    {
+      clerkMcp: () => ({
+        verify: () => {
+          mcpCalls += 1;
+          return Promise.resolve({ kind: "invalid_token" as const });
+        },
+      }),
+    },
+  );
+  const entrypoints = [worker, deployedEntry, configured] as const;
   for (const [minFormat, expectedMessage] of [
     [
       String(WORKER_FORMAT_VERSION + 1),
       "Cloud Worker binary is older than the required format version",
     ],
+    [
+      WORKER_FORMAT_VERSION + 1,
+      "Cloud Worker binary is older than the required format version",
+    ],
     ["not-a-number", "Cloud Worker format guard configuration is invalid"],
   ] as const) {
     const env = { ...baseEnv, [MIN_FORMAT_VAR]: minFormat };
-    for (const [method, path, isState] of routes) {
-      const response = await worker.fetch(
-        new Request(`${ORIGIN}${path}`, {
-          method,
-          headers: { Authorization: "Bearer fixture-admin" },
-          ...(method === "POST" ? { body: "{}" } : {}),
-        }),
-        env as never,
-      );
-      expect(response.status).toBe(503);
-      expect(response.headers.get("Cache-Control")).toBe("no-store");
-      const body = (await response.json()) as Record<string, unknown>;
-      expect(body).toMatchObject({
-        ok: false,
-        ...(isState ? { status: "FAIL" } : {}),
-        error: {
-          code: "UNAVAILABLE",
-          message: expectedMessage,
-          retry: "never",
-        },
-      });
+    for (const target of entrypoints) {
+      for (const [method, path, isState] of routes) {
+        const response = await target.fetch(
+          new Request(`${ORIGIN}${path}`, {
+            method,
+            headers: { Authorization: "Bearer fixture-admin" },
+            ...(method === "POST" ? { body: "{}" } : {}),
+          }),
+          env as never,
+        );
+        expect(response.status).toBe(503);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        const body = (await response.json()) as Record<string, unknown>;
+        expect(body).toMatchObject({
+          ok: false,
+          ...(isState ? { status: "FAIL" } : {}),
+          error: {
+            code: "UNAVAILABLE",
+            message: expectedMessage,
+            retry: "safe",
+          },
+        });
+      }
     }
   }
   expect(objectCalls).toBe(0);
