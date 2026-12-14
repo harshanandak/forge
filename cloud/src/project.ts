@@ -8,6 +8,7 @@
 // claim race is decided in arrival order and exactly one caller wins.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import { safeErrorLog } from "./safe-log.ts";
 import { storageFailure } from "./storage-failure.ts";
 import {
   canonicalJson,
@@ -2943,7 +2944,7 @@ export class Project {
       const error = storageFailure(caught, reconcile) ?? caught;
       await discard(request);
       if (!(error instanceof ForgeFailure)) {
-        console.error(error);
+        safeErrorLog("project.internal_error", error);
         return Response.json(
           {
             ok: false,
@@ -3383,7 +3384,7 @@ export class Project {
               Math.min(Date.now() + RETENTION_MS, token.expiresAt),
             );
           } catch (error) {
-            console.error("Maintenance alarm could not be armed", error);
+            safeErrorLog("project.maintenance_alarm_failed", error);
           }
       }
     } catch (caught) {
