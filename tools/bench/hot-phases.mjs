@@ -2,7 +2,10 @@ const [mode = "cold", ...rest] = process.argv.slice(2);
 const split = rest.indexOf("--");
 const options = split === -1 ? rest : rest.slice(0, split);
 const forgeArgs = split === -1 ? [] : rest.slice(split + 1);
-const calls = Number(options[options.indexOf("--calls") + 1] ?? 10);
+const callsAt = options.indexOf("--calls");
+const calls = callsAt === -1 ? 10 : Number(options[callsAt + 1]);
+if (!Number.isInteger(calls) || calls < 1)
+  throw new Error("--calls needs a positive integer");
 const oneShot = options.includes("--one-shot");
 const bootMs = performance.now();
 

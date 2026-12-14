@@ -6,7 +6,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { cpus, tmpdir } from "node:os";
+import { cpus, homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gitExecutable } from "../git-executable.ts";
 
@@ -92,6 +92,18 @@ for (const name of [
 ])
   if (process.env[name] !== undefined) env[name] = process.env[name];
 
+const knownPaths = [
+  [folder, "<bench>"],
+  [resolve(import.meta.dirname, "../.."), "<repo>"],
+  [homedir(), "<home>"],
+] as const;
+function redactPaths(text: string): string {
+  let redacted = text;
+  for (const [path, label] of knownPaths)
+    for (const form of new Set([path, path.replaceAll("\\", "/")]))
+      redacted = redacted.replaceAll(form, label);
+  return redacted;
+}
 interface Sample {
   readonly ms: number;
   readonly stdout: string;
@@ -108,7 +120,9 @@ function exec(program: string, args: readonly string[]): Sample {
   const ms = performance.now() - started;
   if (result.error || result.status !== 0)
     throw new Error(
-      `${program} ${args.join(" ")} failed (${result.status}): ${result.error?.message ?? result.stderr}\n${result.stdout}`,
+      redactPaths(
+        `${program} ${args.join(" ")} failed (${result.status}): ${result.error?.message ?? result.stderr}\n${result.stdout}`,
+      ),
     );
   return { ms, stdout: result.stdout };
 }
