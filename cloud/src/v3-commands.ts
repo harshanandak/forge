@@ -150,6 +150,7 @@ type Host = api.CommandHost &
       Readonly<{ repository: Repository; verifierVersion?: string }>;
     closeProof?: CloseProof;
     fillHeldLease?: true;
+    mcp?: true;
   };
 type Call = Host & {
   db: SqlDatabase;
@@ -820,7 +821,11 @@ export function commandV3(
   };
   const read = Object.hasOwn(reads, op) ? reads[op] : undefined;
   if (read) {
-    const value = read(db, image, input, now, prefix);
+    const readInput =
+      host.mcp === true && op === "issue.list" && isObject(input)
+        ? { order: "updated", limit: 50, ...input }
+        : input;
+    const value = read(db, image, readInput, now, prefix);
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
     const base = settled(value) as Record<string, unknown>;

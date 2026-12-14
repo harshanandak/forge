@@ -120,7 +120,27 @@ function publishedSchema(path: string): SchemaObject {
   const properties = inlined.properties;
   if (isRecord(properties)) {
     const next = { ...properties };
-    if (path === "schemas/ListItemsInput.json") delete next.label;
+    if (path === "schemas/ListItemsInput.json") {
+      delete next.label;
+      next.order = {
+        type: "string",
+        enum: ["updated", "id"],
+        description:
+          "Result order: updated is newest updatedAt first with higher numeric issue ids first on ties; id is ascending numeric issue id.",
+      };
+      next.after = {
+        type: "string",
+        maxLength: 256,
+        description:
+          "Continue after this opaque cursor from a previous page's next value, using the same order.",
+      };
+      if (isRecord(next.limit))
+        next.limit = {
+          ...next.limit,
+          description:
+            "Maximum number of items to return; 50 when omitted on MCP, at most 1000.",
+        };
+    }
     for (const [field, description] of Object.entries(FIELD_DESCRIPTIONS)) {
       const property = next[field];
       if (isRecord(property) && property.description === undefined)
