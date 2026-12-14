@@ -17,6 +17,7 @@ export const FILESYSTEM_OWNERS: ReadonlySet<string> = new Set([
   "src/adapters/store-sqlite/recovery.ts", // State store: recovery fencing.
   "src/adapters/vcs-git/index.ts", // Git: canonical worktree paths and metadata.
   "src/assembly/capture.ts", // Project/package files: resolve block sources.
+  "src/assembly/daemon-files.ts", // Daemon: private key, stale socket, build stamp.
   "src/assembly/declarations.ts", // Package files: declarations and schemas.
   "src/assembly/index.ts", // Project files: detect project configuration.
   "src/assembly/levels.ts", // State store: canonical scope roots.

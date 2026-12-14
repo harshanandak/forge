@@ -1,11 +1,10 @@
-import { join } from "node:path";
 import { Writable } from "node:stream";
 import { checkoutLayout } from "../adapters/vcs-git/index.ts";
 import type { OperationDeclaration } from "../generated/types.ts";
 import { runCommand } from "../surface/command.ts";
 import type { SurfaceCatalog } from "../surface/catalog.ts";
-import { homedir } from "node:os";
 import { localCommandOptions } from "./command.ts";
+import { daemonDeviceRoot } from "./daemon-protocol.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
   assemblyEnvironment,
@@ -28,12 +27,6 @@ export type EngineReply =
       readonly stdout: string;
     }
   | { readonly v: 1; readonly kind: "decline"; readonly reason: string };
-
-export function engineDeviceRoot(
-  env: Readonly<Record<string, string | undefined>>,
-): string {
-  return env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge");
-}
 
 export const ENGINE_WORKSPACE_LIMIT = 4;
 const DECLINED_MESSAGE = "Not served by the warm engine.";
@@ -167,7 +160,7 @@ export function createForgeEngine(
     return await asClient(call.env, call.cwd, async () => {
       const assembly = await workspace(
         call.cwd,
-        engineDeviceRoot(call.env),
+        daemonDeviceRoot(call.env),
         call.env,
       );
       let declined: string | undefined;
