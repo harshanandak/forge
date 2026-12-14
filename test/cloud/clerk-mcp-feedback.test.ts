@@ -49,7 +49,8 @@ function installClerkMock(): void {
       signal: init?.signal,
       redirect: init?.redirect,
     });
-    if (clerkMode === "timeout") return Promise.reject(new Error("timed out"));
+    if (clerkMode === "timeout")
+      return Promise.reject(new DOMException("timed out", "TimeoutError"));
     if (clerkMode === "unauthorized")
       return Promise.resolve(Response.json({ error: "no" }, { status: 401 }));
     if (clerkMode === "forbidden")
@@ -193,7 +194,10 @@ test("tools/list shows submit_feedback with the Clerk feedback schema", async ()
       tools: {
         name: string;
         inputSchema: {
-          properties: Record<string, { enum?: readonly string[] }>;
+          properties: Record<
+            string,
+            { enum?: readonly string[]; description?: string }
+          >;
           required?: readonly string[];
         };
         annotations: { readOnlyHint: boolean };
@@ -226,6 +230,8 @@ test("tools/list shows submit_feedback with the Clerk feedback schema", async ()
     "worked_around",
     "friction",
   ]);
+  for (const property of Object.values(tool!.inputSchema.properties))
+    expect(property.description?.trim().length).toBeGreaterThan(0);
   expect(f.objectCalls).toHaveLength(1);
 }, 30_000);
 
@@ -262,7 +268,7 @@ test("submit_feedback redacts planted secrets, paths and names before one Clerk 
   expect(clerkCalls[0]!.authorization).toBe("Bearer fixture-secret");
   expect(clerkCalls[0]!.contentType).toBe("application/json");
   expect(clerkCalls[0]!.signal).toBeInstanceOf(AbortSignal);
-  expect(clerkCalls[0]!.redirect).toBe("error");
+  expect(clerkCalls[0]!.redirect).toBe("manual");
   const payloadText = clerkCalls[0]!.body;
   for (const planted of [
     "PlantSecret12345",
@@ -299,7 +305,11 @@ test("submit_feedback redacts planted secrets, paths and names before one Clerk 
     operation: string;
     error: string;
     suggestion: string;
+    source: unknown;
+    reporter: unknown;
   };
+  expect(payload.source).toEqual({ type: "mcp" });
+  expect(payload.reporter).toEqual({ type: "agent" });
   expect(payload.kind).toBe("broken");
   expect(payload.task).toBe("Using the hosted MCP server");
   expect(payload.impact).toBe("blocked");
@@ -343,6 +353,7 @@ test("buckets are separate per subject and per project and the 21st call makes n
   expect(limited.result.isError).toBe(true);
   expect(limited.result.structuredContent).toEqual({
     status: "rate_limited",
+    reason: "local_rate_limit",
   });
   expect(clerkCalls).toHaveLength(20);
   const beta = (await (
@@ -444,24 +455,49 @@ test("Clerk 401 and 403 are unconfirmed, other 4xx rejected, 5xx and timeout unc
   ).json()) as McpReply;
   expect(invalidReply.result.structuredContent).toEqual({
     status: "rejected",
+    reason: "invalid_input",
+    invalidField: "kind",
   });
   expect(clerkCalls).toHaveLength(0);
   const segments = [
-    ["badRequest", "rejected"],
-    ["unauthorized", "unconfirmed"],
-    ["forbidden", "unconfirmed"],
-    ["serverError", "unconfirmed"],
-    ["timeout", "unconfirmed"],
-    ["limited", "rate_limited"],
+    [
+      "badRequest",
+      { status: "rejected", reason: "upstream_status", upstreamStatus: 422 },
+    ],
+    [
+      "unauthorized",
+      { status: "unconfirmed", reason: "upstream_auth", upstreamStatus: 401 },
+    ],
+    [
+      "forbidden",
+      { status: "unconfirmed", reason: "upstream_auth", upstreamStatus: 403 },
+    ],
+    [
+      "serverError",
+      {
+        status: "unconfirmed",
+        reason: "upstream_status",
+        upstreamStatus: 503,
+      },
+    ],
+    ["timeout", { status: "unconfirmed", reason: "upstream_timeout" }],
+    [
+      "limited",
+      {
+        status: "rate_limited",
+        reason: "upstream_rate_limit",
+        upstreamStatus: 429,
+      },
+    ],
   ] as const;
-  for (const [mode, status] of segments) {
+  for (const [mode, outcome] of segments) {
     clerkMode = mode;
     const before = clerkCalls.length;
     const reply = (await (
       await callFeedback(f, token, valid)
     ).json()) as McpReply;
     expect(reply.result.isError).toBe(true);
-    expect(reply.result.structuredContent).toEqual({ status });
+    expect(reply.result.structuredContent).toEqual(outcome);
     expect(clerkCalls).toHaveLength(before + 1);
   }
   expect(f.objectCalls).toHaveLength(0);

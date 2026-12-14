@@ -11,6 +11,12 @@ import {
   type SchemaObject,
 } from "../../src/contract/schema.ts";
 import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
+import {
+  READ_ONLY_TOOL_ANNOTATIONS,
+  ADDITIVE_WRITE_TOOL_ANNOTATIONS,
+  IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
+  type McpToolAnnotations,
+} from "./mcp-annotations.ts";
 import { BLOCK_TOOLS } from "./mcp-blocks.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { PROJECT_NAME } from "./project-name.ts";
@@ -32,7 +38,7 @@ export interface McpTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
-  readonly readOnly: boolean;
+  readonly annotations: McpToolAnnotations;
 }
 
 const INPUTS: Readonly<Record<string, SchemaObject>> = {
@@ -136,32 +142,32 @@ const DECLARED: readonly Omit<McpTool, "name" | "inputSchema">[] = [
   {
     op: "issue.list",
     description: "List the project's issues.",
-    readOnly: true,
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
   },
   {
     op: "issue.show",
     description: "Show one issue by id.",
-    readOnly: true,
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
   },
   {
     op: "issue.create",
     description: "Create an issue in the project.",
-    readOnly: false,
+    annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   },
   {
     op: "issue.comment",
     description: "Comment on an issue in the project.",
-    readOnly: false,
+    annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   },
   {
     op: "issue.claim",
     description: "Claim an issue in the project.",
-    readOnly: false,
+    annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   },
   {
     op: "issue.release",
     description: "Release a held issue lease in the project.",
-    readOnly: false,
+    annotations: IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   },
 ];
 
@@ -189,7 +195,7 @@ export const LIST_PROJECTS_TOOL: McpTool = {
     properties: {},
     additionalProperties: false,
   },
-  readOnly: true,
+  annotations: READ_ONLY_TOOL_ANNOTATIONS,
 };
 
 const PROJECT_PROPERTY = {

@@ -40,6 +40,12 @@ const manifest = {
       },
       readOnly: false,
     },
+    {
+      name: "hello.inspect",
+      description: "Inspect hello",
+      inputSchema: { type: "object", properties: {} },
+      readOnly: true,
+    },
   ],
 };
 
@@ -154,7 +160,11 @@ interface ToolsReply {
       readonly name: string;
       readonly description: string;
       readonly inputSchema: Json;
-      readonly annotations: { readonly readOnlyHint: boolean };
+      readonly annotations: {
+        readonly readOnlyHint: boolean;
+        readonly destructiveHint: boolean;
+        readonly idempotentHint: boolean;
+      };
     }[];
   };
 }
@@ -193,7 +203,19 @@ test("a synced block is exposed as a tool on its pinned endpoint only", async ()
   expect(custom).toBeDefined();
   expect(custom!.description).toContain("example.org/hello@1.0.0");
   expect(custom!.inputSchema).toEqual(manifest.operations[0]!.inputSchema);
-  expect(custom!.annotations.readOnlyHint).toBe(false);
+  expect(custom!.annotations).toEqual({
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+  });
+  const readOnlyCustom = listed.result.tools.find(
+    (tool) => tool.name === "example-org-hello_hello-inspect",
+  );
+  expect(readOnlyCustom!.annotations).toEqual({
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+  });
   expect(f.forwarded.map((entry) => entry.body.op)).toContain(
     "cloud.block-list",
   );

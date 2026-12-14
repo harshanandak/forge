@@ -12,6 +12,10 @@ import {
   type SchemaObject,
 } from "../../src/contract/schema.ts";
 import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
+import {
+  ADDITIVE_WRITE_TOOL_ANNOTATIONS,
+  READ_ONLY_TOOL_ANNOTATIONS,
+} from "./mcp-annotations.ts";
 import type { McpTool } from "./mcp-read.ts";
 
 const INPUTS: Readonly<Record<string, SchemaObject>> = {
@@ -178,7 +182,9 @@ export const MEMORY_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
           op: tool.op,
           name,
           description: tool.description,
-          readOnly: tool.readOnly,
+          annotations: tool.readOnly
+            ? READ_ONLY_TOOL_ANNOTATIONS
+            : ADDITIVE_WRITE_TOOL_ANNOTATIONS,
           inputSchema: narrowed(
             publishedSchema(declaration.input),
             tool.fields,

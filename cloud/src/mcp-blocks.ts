@@ -2,6 +2,11 @@ import BlockListInput from "../../src/blocks/cloud/schemas/block-list.input.json
 import BlockRegisterInput from "../../src/blocks/cloud/schemas/block-register.input.json" with { type: "json" };
 import BlockShowInput from "../../src/blocks/cloud/schemas/block-show.input.json" with { type: "json" };
 import type { BlockValue } from "./v3-block.ts";
+import {
+  IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
+  READ_ONLY_TOOL_ANNOTATIONS,
+  UNKNOWN_WRITE_TOOL_ANNOTATIONS,
+} from "./mcp-annotations.ts";
 import type { McpTool } from "./mcp-read.ts";
 
 export const BLOCK_TOOLS: readonly McpTool[] = [
@@ -11,7 +16,7 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
     description:
       "Sync a custom block manifest into the project's cloud registry. The server validates the manifest, computes its digest, and stores that version; registering the same id and version with the same digest returns exists, and a changed manifest needs a version bump. Execution stays local: the cloud holds the manifest, local Forge runs the block.",
     inputSchema: BlockRegisterInput,
-    readOnly: false,
+    annotations: IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   },
   {
     op: "cloud.block-list",
@@ -19,7 +24,7 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
     description:
       "List the custom block manifests synced to the project registry, with digests and the latest version per block first-class.",
     inputSchema: BlockListInput,
-    readOnly: true,
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
   },
   {
     op: "cloud.block-show",
@@ -27,7 +32,7 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
     description:
       "Show one synced block manifest by id, or by id and version when a version is given. Without a version the latest version is shown.",
     inputSchema: BlockShowInput,
-    readOnly: true,
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
   },
 ];
 
@@ -88,7 +93,9 @@ export function customBlockTools(
         name,
         description: `${operation.description} (custom block ${block.id}@${block.version}; runs locally, the cloud holds its manifest)`,
         inputSchema: operation.inputSchema,
-        readOnly: operation.readOnly,
+        annotations: operation.readOnly
+          ? READ_ONLY_TOOL_ANNOTATIONS
+          : UNKNOWN_WRITE_TOOL_ANNOTATIONS,
       });
     }
   }

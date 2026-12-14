@@ -182,7 +182,7 @@ export async function mcpRpc(
             name: tool.name,
             description: tool.description,
             inputSchema: tool.inputSchema,
-            annotations: { readOnlyHint: tool.readOnly },
+            annotations: tool.annotations,
           })),
       },
     });
