@@ -1,7 +1,7 @@
 import { version } from "../version.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
-import { runCommand } from "../surface/command.ts";
+import { runCommand, type CommandOptions } from "../surface/command.ts";
 import { failure, respond } from "../surface/result.ts";
 import { localCall, withLocalCommandAssembly } from "./index.ts";
 import type { Assembly } from "./index.ts";
@@ -25,13 +25,11 @@ export async function runLocalCommand(
   );
 }
 
-export function dispatchLocalCommand(
-  argv: readonly string[],
+export function localCommandOptions(
   assembly: Assembly,
   catalog: SurfaceCatalog = assembly.catalog,
-  onMcpOutputFailure?: (exitCode: number) => void,
-): Promise<number> {
-  return runCommand(argv, {
+): CommandOptions {
+  return {
     catalog,
     version,
     call: localCall(assembly),
@@ -39,6 +37,17 @@ export function dispatchLocalCommand(
     rootHelpDescription:
       "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).",
     mcp: assemblyMcp(assembly),
+  };
+}
+
+export function dispatchLocalCommand(
+  argv: readonly string[],
+  assembly: Assembly,
+  catalog: SurfaceCatalog = assembly.catalog,
+  onMcpOutputFailure?: (exitCode: number) => void,
+): Promise<number> {
+  return runCommand(argv, {
+    ...localCommandOptions(assembly, catalog),
     ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
   });
 }

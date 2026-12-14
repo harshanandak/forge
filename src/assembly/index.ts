@@ -465,6 +465,18 @@ async function retireLegacySharingForReportWrite(
 export const createAssembly = (options: AssemblyOptions): Promise<Assembly> =>
   assemble(options);
 
+export function assemblyEnvironment(
+  env: Readonly<Record<string, string | undefined>>,
+): {
+  readonly suppressors: ReturnType<typeof reportSuppressors>;
+  readonly home: string | undefined;
+} {
+  return {
+    suppressors: reportSuppressors(env, process.platform),
+    home: env.HOME ?? env.USERPROFILE,
+  };
+}
+
 async function assemble(
   options: AssemblyOptions,
   tracker?: TrackerGuard,
@@ -504,8 +516,7 @@ async function assemble(
       : { supported: senderHook.supported }),
     disabled: tracker !== undefined || senderHook?.disabled === true,
   });
-  const suppressors = reportSuppressors(env, process.platform);
-  const home = env.HOME ?? env.USERPROFILE;
+  const { suppressors, home } = assemblyEnvironment(env);
   const reportCapture = createReportCapture({
     deviceRoot,
     manifestRoot,
