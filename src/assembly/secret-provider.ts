@@ -3,6 +3,8 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
 import type { Unavailable } from "../generated/types.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
+import { envValue } from "../adapters/process/env.ts";
+import type { Platform } from "../adapters/process/platform.ts";
 import { resolveOutside } from "./providers.ts";
 import type { ProcessPort, ResolvedExecutable } from "../ports/process.ts";
 import type {
@@ -197,16 +199,23 @@ export function pluginProvider(
     redact: readonly string[],
   ): Promise<Reply | Unavailable> => {
     const op = String(request.op);
-    const result = await processes.run(executable, args, {
-      cwd,
-      env: childEnv,
-      timeoutMs: PLUGIN_TIMEOUT_MS,
-      maxOutputBytes: 65_536,
-      stdin: JSON.stringify({ protocol: PROTOCOL, ...request }),
-      sensitive: true,
-      redact,
-    });
-    if (result.exitCode !== 0 || result.timedOut || result.truncated)
+    const result = await processes
+      .run(executable, args, {
+        cwd,
+        env: childEnv,
+        timeoutMs: PLUGIN_TIMEOUT_MS,
+        maxOutputBytes: 65_536,
+        stdin: JSON.stringify({ protocol: PROTOCOL, ...request }),
+        sensitive: true,
+        redact,
+      })
+      .catch(() => undefined);
+    if (
+      result === undefined ||
+      result.exitCode !== 0 ||
+      result.timedOut ||
+      result.truncated
+    )
       return failed(op);
     let reply: unknown;
     try {
@@ -214,7 +223,9 @@ export function pluginProvider(
     } catch {
       return failed(op);
     }
-    return isObject(reply) && reply.protocol === PROTOCOL ? reply : failed(op);
+    return isObject(reply) && reply.protocol === PROTOCOL && !("kind" in reply)
+      ? reply
+      : failed(op);
   };
   const valueOf = (reply: Reply, op: string) =>
     typeof reply.value === "string" &&
@@ -258,10 +269,16 @@ export function pluginProvider(
 
 export function pluginEnvironment(
   environment: Readonly<Record<string, string | undefined>>,
+  platform: Platform = process.platform,
 ): Record<string, string> {
+  const defined = Object.fromEntries(
+    Object.entries(environment).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ),
+  );
   return Object.fromEntries(
     PLUGIN_ENV.flatMap((name) => {
-      const value = environment[name];
+      const value = envValue(defined, name, platform);
       return value === undefined ? [] : [[name, value]];
     }),
   );

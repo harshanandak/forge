@@ -263,6 +263,15 @@ test.each([
   ["a reply outside the protocol", () => ({ value: CANARY })],
   ["a non-string value", () => ({ protocol: "forge.secret/1", value: 7 })],
   ["an unacknowledged write", () => ({ protocol: "forge.secret/1" })],
+  [
+    "a plugin-authored failure",
+    () => ({
+      protocol: "forge.secret/1",
+      kind: "unavailable",
+      reason: "/home/alice/My Secrets/vault is locked",
+      remedy: "unlock /home/alice/My Secrets",
+    }),
+  ],
 ])(
   "the plugin store reports %s as Unavailable",
   async (_label, reply) => {
@@ -273,8 +282,47 @@ test.each([
       {},
       outside.home,
     );
-    expect(isUnavailable(await store.get("cloud/token"))).toBe(true);
+    const got = await store.get("cloud/token");
+    expect(isUnavailable(got)).toBe(true);
+    expect(JSON.stringify(got)).not.toContain("/home/alice");
     expect(isUnavailable(await store.set("cloud/token", CANARY))).toBe(true);
+  },
+  timeout,
+);
+
+test(
+  "a plugin that fails to launch reports Unavailable instead of throwing",
+  async () => {
+    const { port } = pluginProcess();
+    const store = pluginProvider(
+      {
+        ...port,
+        run: () =>
+          Promise.reject(new Error("spawn /home/alice/My Secrets/plugin")),
+      },
+      vault,
+      [],
+      {},
+      outside.home,
+    );
+    const got = await store.get("cloud/token");
+    expect(isUnavailable(got)).toBe(true);
+    expect(JSON.stringify(got)).not.toContain("/home/alice");
+    expect(isUnavailable(await store.delete("cloud/token"))).toBe(true);
+    expect(isUnavailable(await store.resolve("op://vault/x"))).toBe(true);
+  },
+  timeout,
+);
+
+test(
+  "the plugin environment keeps differently cased names on Windows only",
+  () => {
+    const source = { Path: "C:\\bin", systemroot: "C:\\Windows" };
+    expect(pluginEnvironment(source, "win32")).toEqual({
+      PATH: "C:\\bin",
+      SystemRoot: "C:\\Windows",
+    });
+    expect(pluginEnvironment(source, "linux")).toEqual({});
   },
   timeout,
 );
