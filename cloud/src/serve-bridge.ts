@@ -27,6 +27,7 @@ import {
   PRESENCE_TTL_MS,
 } from "./v3-presence.ts";
 import { exportV3 } from "./v3-export.ts";
+import { exportIdentityOf } from "./v3-portable.ts";
 import { restoreV3Page } from "./v3-restore.ts";
 import { sealOf, type Seal } from "./v3-seal.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
@@ -1191,13 +1192,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       }
     }
     if (route === "export" && call.method === "POST") {
-      const input = body.trim() === "" ? {} : object(body);
-      const { projectIdentity, ...rest } = input;
-      if (
-        Object.keys(rest).length !== 0 ||
-        (projectIdentity !== undefined && typeof projectIdentity !== "string")
-      )
-        throw fail("INPUT_INVALID", "Expected an optional projectIdentity");
+      const projectIdentity = exportIdentityOf(body);
       const { rootHash: _rootHash, ...value } = exportV3(
         db,
         seal,

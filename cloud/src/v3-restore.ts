@@ -2,6 +2,7 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
   digestBytes,
+  digestValue,
   isObject,
 } from "../../src/core/config/pointer.ts";
 import {
@@ -481,7 +482,12 @@ export function encodePortable(
   return bytes;
 }
 
-export const OBJECT_KEY = /^portable\/5\/[0-9a-f]{64}$/;
+export const OBJECT_KEY = /^portable\/(?:5|6\/[0-9a-f]{64})\/[0-9a-f]{64}$/;
+const hexOf = (digest: string) => digest.slice("sha256:".length);
+export const objectKeyOf = (seal: Seal, format: unknown, bytes: Uint8Array) =>
+  format === PORTABLE_6
+    ? `portable/6/${hexOf(digestValue(["forge/portable/6/r2", seal.scope]))}/${hexOf(digestBytes(bytes))}`
+    : `portable/5/${hexOf(digestBytes(bytes))}`;
 
 export function readPortableObject(
   seal: Seal,
@@ -495,7 +501,7 @@ export function readPortableObject(
 } {
   check(OBJECT_KEY.test(r2Key));
   check(bytes.length <= maxBytes);
-  check(digestBytes(bytes) === `sha256:${r2Key.slice("portable/5/".length)}`);
+  check(digestBytes(bytes) === `sha256:${r2Key.slice(-64)}`);
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -507,6 +513,10 @@ export function readPortableObject(
   const { manifest: manifestValue, pin, pages: pageValues } = input;
   check(typeof pin === "string" && Array.isArray(pageValues));
   const manifest = manifestOf(seal, manifestValue, pin);
+  check(
+    isObject(manifestValue) &&
+      r2Key === objectKeyOf(seal, manifestValue.format, bytes),
+  );
   check(pageValues.length === manifest.members.length);
   const pages = new Map<string, string>();
   const entries: PortablePage[] = [];
