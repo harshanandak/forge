@@ -154,10 +154,10 @@ Existing restore (`cloud/src/v3-restore.ts:127-143`) accepts `forge-cloud-portab
   ],
   "envelopeDigest": "sha256:<canonical-json-digest-excluding-envelopeDigest-clientAuth-hostSeal>",
   "clientAuth": {
-    "kind": "ed25519 | hmac-pmk",
+    "kind": "ed25519",
     "signerDeviceId": "<device-id>",
     "keyEpoch": 3,
-    "sig": "<signature-or-mac-over-envelopeDigest-and-format>"
+    "sig": "<ed25519-signature-over-envelopeDigest-and-format>"
   },
   "hostSeal": "<optional deployment-local V3_SEAL_KEY HMAC over envelopeDigest; stripped & re-sealed on cross-host ingest>"
 }
@@ -167,17 +167,18 @@ Key integrity & anti-forgery properties (resolving P0-1 & P0-2):
 
 - **Non-circular canonical digest:** `envelopeDigest` is `SHA-256(canonicalJson(manifestWithout("envelopeDigest", "clientAuth", "hostSeal")))`. It covers the complete ordered `pages[]` inventory, `projectIdentity`, `securityTier`, `head`, `eventWatermark`, `recordFloor`, `tombstoneDigest`, `publicDigest`, `keyEpoch`, `rosterVersion`, `rosterDigest`, and `keyEpochHistory`.
 - **Authenticated manifest (anti-tamper & anti-omission):**
-  - **Tier 2 (`e2ee`):** A compromised source host cannot drop records, drop tombstones, substitute an older valid snapshot, or alter tier/epoch metadata because `clientAuth` signs/authenticates `envelopeDigest` under a client-held key (owner/device Ed25519 signing key from the authenticated device roster, or `HKDF(PMK[keyEpoch], "forge/portable/auth/v6")`). The receiving client verifies `clientAuth` AND checks against its local monotonic checkpoint pin `(projectIdentity, lastSeenHead, lastSeenPublicDigest)` to detect whole-snapshot rollback.
+  - **Tier 2 (`e2ee`):** A compromised source host cannot drop records, drop tombstones, substitute an older valid snapshot, or alter tier/epoch metadata because `clientAuth` carries an **Ed25519 signature** (`kind: "ed25519"`) over `envelopeDigest` and `format` made by an authorized owner/device signing key from the signed Device Roster. Because Ed25519 verification uses only the public roster key, **both** receiving hosts (without ever receiving `PMK`) **and** receiving clients verify `clientAuth` directly; clients additionally check their local monotonic checkpoint pin `(projectIdentity, lastSeenHead, lastSeenPublicDigest)` to detect whole-snapshot rollback.
   - **Tier 1 (`hosted-mcp`):** `forge remote migrate` independently pins the exported `envelopeDigest` on the client CLI and compares it byte-for-byte against the target's stopped-state verification readback before promotion, preserving `cloud/src/v3-restore.ts:127-163` manifest/pin verification.
 - **Re-sealing on ingest & distinct DR boundary:**
-  - Any receiving host (Local SQLite, `forge serve`, or Forge Cloud) validates `envelopeDigest`, every page SHA-256, structural bounds, and (in Tier 2) `clientAuth` + `keyEpoch`, strips any prior `hostSeal`, activates into a fresh `incarnation` + `restoreEpoch` in **stopped** state (`v3-restore.ts` + `v3-promote.ts`), and applies its own local `V3_SEAL_KEY` / `serve_seals` MAC.
+  - Any receiving host (Local SQLite, `forge serve`, or Forge Cloud) validates `envelopeDigest`, every page SHA-256, structural bounds, and (in Tier 2) the Ed25519 `clientAuth` signature against the archive's owner-signed Device Roster + `keyEpoch` (never requiring or receiving `PMK`), strips any prior `hostSeal`, activates into a fresh `incarnation` + `restoreEpoch` in **stopped** state (`v3-restore.ts` + `v3-promote.ts`), and applies its own local `V3_SEAL_KEY` / `serve_seals` MAC.
   - **Distinct from `forge serve backup/restore`:** Native `forge serve backup` / `forge serve restore` (`docs/serve.md:46-66`) remains the offline same-host disaster-recovery tool that deliberately preserves `serve_seals` and already-minted device tokens. `forge remote migrate` (`forge-portable/6`) is the cross-host portability tool that intentionally drops all host tokens/seals and starts a clean incarnation.
 - **Zero-key & excluded-table guarantee:** Tokens (`cloud_v3_tokens`), OAuth grants, approvals (`cloud_v3_approvals`), login state, `serve_seals`, raw `PMK` bytes, and any third-party block/user API keys are **never** included in `forge-portable/6`.
 - **Migration lifecycle (`forge remote migrate`):**
-  1. **Source freeze & checkpoint:** Stop writers on source (`lane.control.stop(all)`), drain any active leases (noting normal stop still permits lease releases at `v3-store.ts:2557-2564`), and run a final checkpoint so `coveredHead === head`.
-  2. **Target-empty guard & resumable upload:** Verify target `status.initialized === false` (or matching in-progress `pin` for interrupted-migration resume); upload `forge-portable/6` pages into stopped activation (`activationDigest` set, imported leases released per `contract.md §H:406-421`).
-  3. **Stopped-state verification reader:** Because `v3-export.ts:109-134` refuses activated roots, add a dedicated read-only **stopped-state verification endpoint** (`POST /p/<p>/verify-restore` or stopped-manifest readback) that returns exact page hashes, counts, `envelopeDigest`, and `publicDigest` so the client verifies 100% readback **before** calling `restore.promote` and `lane.resume` (preserving separate promotion and resume per `contract.md §H`).
-  4. **Exclusive cutover & rollback:** Update `.forge/cloud.json` only after target promotion succeeds; keep the frozen source project intact as a cold rollback snapshot until explicitly retired by the owner.
+  1. **Identity enrollment prerequisite:** Existing local projects without `.forge/project.json` (which use a non-UUID local store ID per `docs/reference/project-manifest.md:30` and `src/assembly/levels.ts:32`) must complete owner-approved `forge project init` to mint their immutable UUID `projectIdentity` before exporting `forge-portable/6`.
+  2. **Source freeze & checkpoint:** Stop writers on source (`lane.control.stop(all)`), drain any active leases (noting normal stop still permits lease releases at `v3-store.ts:2557-2564`), and run a final checkpoint so `coveredHead === head`.
+  3. **Target-empty guard & resumable upload:** Verify target `status.initialized === false` (or matching in-progress `pin` for interrupted-migration resume); upload `forge-portable/6` pages into stopped activation (`activationDigest` set, imported leases released per `contract.md §H:406-421`).
+  4. **Stopped-state verification reader:** Because `v3-export.ts:109-134` refuses activated roots, add a dedicated read-only **stopped-state verification endpoint** (`POST /p/<p>/verify-restore` or stopped-manifest readback) that returns exact page hashes, counts, `envelopeDigest`, and `publicDigest` so the client verifies 100% readback **before** calling `restore.promote` and `lane.resume` (preserving separate promotion and resume per `contract.md §H`).
+  5. **Exclusive cutover & rollback:** Update `.forge/cloud.json` only after target promotion succeeds; keep the frozen source project intact as a cold rollback snapshot until explicitly retired by the owner. If rollback occurs **after** post-cutover writes landed on the target, either run `forge remote migrate` in reverse from target back to a fresh source copy to preserve those writes, or require explicit owner confirmation (`--discard-post-cutover-writes`) warning that re-binding directly to the frozen snapshot discards all post-cutover target writes.
 
 ---
 
