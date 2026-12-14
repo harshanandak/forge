@@ -654,6 +654,7 @@ export function readPrivateText(
   directory: string,
   path: string,
   limit: number,
+  held?: BigIntStats,
 ): string {
   const posix = process.platform !== "win32";
   const uid = process.geteuid?.();
@@ -674,7 +675,8 @@ export function readPrivateText(
       !info.isFile() ||
       info.nlink !== 1 ||
       info.size > limit ||
-      (posix && (info.uid !== uid || (info.mode & 0o7777) !== 0o600))
+      (posix && (info.uid !== uid || (info.mode & 0o7777) !== 0o600)) ||
+      (held !== undefined && !sameEntry(fstatSync(fd, { bigint: true }), held))
     )
       throw privateFileRefused();
     const buffer = Buffer.alloc(info.size);

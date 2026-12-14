@@ -1,6 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
-import { errorCode, readPrivateText } from "../adapters/fs/durable-io.ts";
+import {
+  entryIdentity,
+  errorCode,
+  readPrivateText,
+} from "../adapters/fs/durable-io.ts";
 import {
   createFrameReader,
   daemonAddressUsable,
@@ -23,10 +27,10 @@ export type DaemonOutcome =
 
 const KEY_TEXT = /^[0-9a-f]{64}$/;
 
-async function verifyWindowsKey(
+async function verifiedWindowsKey(
   deviceRoot: string,
   keyPath: string,
-): Promise<void> {
+): Promise<NonNullable<ReturnType<typeof entryIdentity>>> {
   const [{ windowsPrivateFiles }, { privateFileGuard }] = await Promise.all([
     import("../adapters/process/windows-acl.ts"),
     import("../adapters/store-sqlite/private-files.ts"),
@@ -36,7 +40,10 @@ async function verifyWindowsKey(
     verifyOnly: true,
   });
   guard.directory(deviceRoot);
+  const held = entryIdentity(keyPath);
   guard.file(keyPath);
+  if (held === undefined) throw new Error("Daemon key changed while verified");
+  return held;
 }
 
 export async function readDaemonKey(
@@ -44,9 +51,11 @@ export async function readDaemonKey(
   keyPath: string,
 ): Promise<Buffer | "absent" | "untrusted"> {
   try {
-    const text = readPrivateText(deviceRoot, keyPath, 64);
-    if (process.platform === "win32")
-      await verifyWindowsKey(deviceRoot, keyPath);
+    const held =
+      process.platform === "win32"
+        ? await verifiedWindowsKey(deviceRoot, keyPath)
+        : undefined;
+    const text = readPrivateText(deviceRoot, keyPath, 64, held);
     return KEY_TEXT.test(text) ? Buffer.from(text, "hex") : "untrusted";
   } catch (error) {
     return errorCode(error) === "ENOENT" ? "absent" : "untrusted";

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   entryIdentity,
+  readPrivateText,
   removePrivateTextIf,
   removeSameEntry,
   writePrivateTextAtomic,
@@ -93,6 +94,26 @@ test("an entry replaced after it was observed is not removed", () => {
     const current = entryIdentity(target);
     if (current === undefined) throw new Error("entry missing");
     expect(removeSameEntry(target, current)).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a private read bound to an observed entry refuses a replacement", () => {
+  const root = dir();
+  try {
+    const target = join(root, "daemon.key");
+    writePrivateTextAtomic(target, "verified");
+    const observed = entryIdentity(target);
+    if (observed === undefined) throw new Error("entry missing");
+    renameSync(target, join(root, "held.key"));
+    writePrivateTextAtomic(target, "swapped");
+    expect(() => readPrivateText(root, target, 64, observed)).toThrow(
+      "Private file refused",
+    );
+    const current = entryIdentity(target);
+    if (current === undefined) throw new Error("entry missing");
+    expect(readPrivateText(root, target, 64, current)).toBe("swapped");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
