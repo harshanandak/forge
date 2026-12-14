@@ -119,6 +119,8 @@ export function showV3Note(
   return value as unknown as NoteValue;
 }
 
+const DECISION_PAGE = 200;
+
 export function listV3Decisions(
   db: SqlDatabase,
   image: store.V3Image,
@@ -128,12 +130,21 @@ export function listV3Decisions(
     throw fail("INPUT_INVALID", "Invalid decision list input");
   const status = input.status;
   const after = input.after === undefined ? 0 : input.after;
+  const limit = input.limit === undefined ? DECISION_PAGE : input.limit;
+  const newest = input.order === "newest";
   if (
     (status !== undefined && status !== "proposed" && status !== "adopted") ||
     typeof after !== "number" ||
     !Number.isSafeInteger(after) ||
     after < 0 ||
-    Object.keys(input).some((key) => !["status", "after"].includes(key))
+    typeof limit !== "number" ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > DECISION_PAGE ||
+    (input.order !== undefined && input.order !== "oldest" && !newest) ||
+    Object.keys(input).some(
+      (key) => !["status", "after", "limit", "order"].includes(key),
+    )
   )
     throw fail("INPUT_INVALID", "Invalid decision list input");
   const keys: { readonly number: number; readonly key: string }[] = [];
@@ -146,14 +157,15 @@ export function listV3Decisions(
       key !== `decision-${number}`
     )
       throw store.unavailable();
-    if (number > after) keys.push({ number, key });
+    if (newest ? after === 0 || number < after : number > after)
+      keys.push({ number, key });
   }
-  keys.sort((a, b) => a.number - b.number);
+  keys.sort((a, b) => (newest ? b.number - a.number : a.number - b.number));
   const page: DecisionValue[] = [];
   let bytes = 64;
   let truncated = false;
   for (const { key } of keys) {
-    if (page.length >= 200) {
+    if (page.length >= limit) {
       truncated = true;
       break;
     }
