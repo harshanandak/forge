@@ -8,7 +8,7 @@ const SALT_BYTES = 32;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const ENVELOPE_FIELDS = ["alg", "ct", "iv", "kid", "originSeq", "salt", "v"];
-const RECOVERY_FIELDS = ["alg", "ct", "iv", "salt", "v"];
+const WRAPPED_FIELDS = ["alg", "ct", "iv", "salt", "v"];
 
 export type SlotBinding = {
   readonly projectIdentity: string;
@@ -28,7 +28,7 @@ export type SlotEnvelope = {
   readonly ct: string;
 };
 
-export type RecoveryBlob = Omit<SlotEnvelope, "kid" | "originSeq">;
+export type WrappedKey = Omit<SlotEnvelope, "kid" | "originSeq">;
 
 type Sealed = Pick<SlotEnvelope, "salt" | "iv" | "ct">;
 
@@ -205,27 +205,39 @@ export async function openSlot(
   return open(pmk, info, aad, value);
 }
 
-const recoveryContext = (projectIdentity: string) => {
-  if (!isText(projectIdentity))
-    throw failure("INPUT_INVALID", "Recovery wraps need a project identity");
-  return canonicalJson(["forge/e2ee/v1/recovery", projectIdentity]);
-};
-
-export async function wrapWithRecovery(
-  recoveryKey: Uint8Array,
-  projectIdentity: string,
+export async function wrapKey(
+  key: Uint8Array,
+  context: readonly (string | number)[],
   secret: Uint8Array,
-): Promise<RecoveryBlob> {
-  const context = recoveryContext(projectIdentity);
-  const sealed = await seal(recoveryKey, context, context, secret);
+): Promise<WrappedKey> {
+  const text = canonicalJson(context);
+  const sealed = await seal(key, text, text, secret);
   return { v: 1, alg: E2EE_ALG, ...sealed };
 }
 
-export async function unwrapWithRecovery(
+export function unwrapKey(
+  key: Uint8Array,
+  context: readonly (string | number)[],
+  blob: unknown,
+): Promise<Uint8Array> {
+  const text = canonicalJson(context);
+  return open(key, text, text, shaped(blob, WRAPPED_FIELDS));
+}
+
+const recoveryContext = (projectIdentity: string) => {
+  if (!isText(projectIdentity))
+    throw failure("INPUT_INVALID", "Recovery wraps need a project identity");
+  return ["forge/e2ee/v1/recovery", projectIdentity];
+};
+
+export const wrapWithRecovery = async (
+  recoveryKey: Uint8Array,
+  projectIdentity: string,
+  secret: Uint8Array,
+) => wrapKey(recoveryKey, recoveryContext(projectIdentity), secret);
+
+export const unwrapWithRecovery = async (
   recoveryKey: Uint8Array,
   projectIdentity: string,
   blob: unknown,
-): Promise<Uint8Array> {
-  const context = recoveryContext(projectIdentity);
-  return open(recoveryKey, context, context, shaped(blob, RECOVERY_FIELDS));
-}
+) => unwrapKey(recoveryKey, recoveryContext(projectIdentity), blob);
