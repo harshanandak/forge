@@ -112,6 +112,9 @@ const contextOf = (scope: DekScope, version: number, kekId: string) => [
   kekId,
 ];
 
+export const dekCacheId = (scope: DekScope, version: number, kekId: string) =>
+  JSON.stringify([scope.project, scope.scope, version, kekId]);
+
 type DekRow = { version: number; kek_id: string; wrapped: string };
 
 const hasTable = (db: SqlDatabase) =>
@@ -140,7 +143,7 @@ export async function activeDek(
     );
     row = activeRow(db)!;
   }
-  const id = `${row.version}:${row.kek_id}`;
+  const id = dekCacheId(scope, row.version, row.kek_id);
   const cached = cache.get(id);
   if (cached !== undefined) return { version: row.version, key: cached };
   const key = await wrap.unwrap(

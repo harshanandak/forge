@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import {
   activeDek,
   DekCache,
+  dekCacheId,
   type KeyWrapPort,
   platformKeyWrap,
   rewrapDeks,
@@ -96,7 +97,7 @@ test(
     cache.set("x", new Uint8Array(1));
     cache.set("y", new Uint8Array(1));
     expect(cache.get("x")).toBeDefined();
-    expect(cache.get(`1:${port.kekId}`)).toBeUndefined();
+    expect(cache.get(dekCacheId(scope, 1, port.kekId))).toBeUndefined();
   },
   timeout,
 );
@@ -115,9 +116,9 @@ test(
       CLOUD_KEK_PREVIOUS: oldKek,
     })!;
     await activeDek(db, rotating, cache, scope, 1);
-    expect(cache.get(`1:${before.kekId}`)).toBeDefined();
+    expect(cache.get(dekCacheId(scope, 1, before.kekId))).toBeDefined();
     expect(await rewrapDeks(db, rotating, cache, scope)).toBe(1);
-    expect(cache.get(`1:${before.kekId}`)).toBeUndefined();
+    expect(cache.get(dekCacheId(scope, 1, before.kekId))).toBeUndefined();
     expect(await rewrapDeks(db, rotating, cache, scope)).toBe(0);
     const row = db.get(`SELECT kek_id FROM ${V3_DEK}`) as { kek_id: string };
     expect(row.kek_id).toBe(rotating.kekId);
@@ -135,7 +136,13 @@ test(
     const db = database();
     const kek = newKek();
     const wrap = platformKeyWrap({ CLOUD_KEK_CURRENT: kek })!;
-    await activeDek(db, wrap, new DekCache(), scope, 1);
+    const shared = new DekCache();
+    await activeDek(db, wrap, shared, scope, 1);
+    expect(
+      await codeOf(() =>
+        activeDek(db, wrap, shared, { ...scope, scope: "do-2" }, 1),
+      ),
+    ).toBe("KMS_UNAVAILABLE");
     const stranger = platformKeyWrap({ CLOUD_KEK_CURRENT: newKek() })!;
     expect(
       await codeOf(() => activeDek(db, stranger, new DekCache(), scope, 1)),
