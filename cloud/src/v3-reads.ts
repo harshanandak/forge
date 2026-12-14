@@ -110,18 +110,9 @@ export function commentsV3(
   const number = id.slice(5);
   if (image.load("record", `r${number}`) === undefined)
     throw fail("NOT_FOUND", `Issue ${given} was not found`);
-  const slotPrefix = `c${number}.`;
   const records: Record<string, unknown>[] = [];
-  for (const key of image.entries.comment.keys()) {
-    if (!key.startsWith(slotPrefix)) continue;
-    const suffix = key.slice(slotPrefix.length);
-    const commentNumber = Number(suffix);
-    if (!/^[1-9]\d*$/.test(suffix) || !Number.isSafeInteger(commentNumber))
-      throw store.unavailable();
-    const stored = commentSlot(
-      key,
-      store.readV3Value(db, image, "comment", key),
-    );
+  for (const commentNumber of commentNumbers(image, number)) {
+    const stored = loadComment(db, image, number, commentNumber);
     const record: Record<string, unknown> = {
       namespace: "forge/work",
       key: `comment:${id}:${commentNumber}`,
@@ -135,12 +126,31 @@ export function commentsV3(
     if (!validators.validateStateRecord(record).ok) throw store.unavailable();
     records.push(record);
   }
-  records.sort(
-    (a, b) =>
-      Number(String(a.key).split(":").at(-1)) -
-      Number(String(b.key).split(":").at(-1)),
-  );
   return { records };
+}
+
+function commentNumbers(image: store.V3Image, number: string): number[] {
+  const slotPrefix = `c${number}.`;
+  const numbers: number[] = [];
+  for (const key of image.entries.comment.keys()) {
+    if (!key.startsWith(slotPrefix)) continue;
+    const suffix = key.slice(slotPrefix.length);
+    const commentNumber = Number(suffix);
+    if (!/^[1-9]\d*$/.test(suffix) || !Number.isSafeInteger(commentNumber))
+      throw store.unavailable();
+    numbers.push(commentNumber);
+  }
+  return numbers.sort((a, b) => a - b);
+}
+
+function loadComment(
+  db: SqlDatabase,
+  image: store.V3Image,
+  number: string,
+  commentNumber: number,
+): CommentSlot {
+  const key = `c${number}.${commentNumber}`;
+  return commentSlot(key, store.readV3Value(db, image, "comment", key));
 }
 
 type LinkSlot = {
@@ -592,22 +602,24 @@ export function showMcpV3Issue(
 ) {
   const item = showV3Issue(db, image, input, now, prefix);
   const id = storedId(String(item.id), prefix, minted(image));
-  const all = commentsV3(db, image, input, now, prefix).records;
+  const number = id.slice(5);
+  const all = commentNumbers(image, number);
   const newest: Record<string, unknown>[] = [];
   let bytes = 0;
-  for (const record of all.toReversed()) {
+  for (const commentNumber of all.toReversed()) {
     if (newest.length === MCP_SHOW_COMMENTS) break;
-    const value = record.value as { id: string; body: string };
-    bytes += new TextEncoder().encode(value.body).length;
-    if (bytes > MCP_SHOW_COMMENT_BYTES) break;
-    newest.push({
-      commentId: record.key,
-      body: value.body,
-      updatedAt: record.updatedAt,
-      ...(record.updatedBy === undefined
+    const stored = loadComment(db, image, number, commentNumber);
+    const entry = {
+      commentId: `comment:${id}:${commentNumber}`,
+      body: stored.body,
+      updatedAt: stored.updatedAt,
+      ...(stored.updatedBy === undefined
         ? {}
-        : { updatedBy: record.updatedBy }),
-    });
+        : { updatedBy: stored.updatedBy }),
+    };
+    bytes += new TextEncoder().encode(JSON.stringify(entry)).length;
+    if (bytes > MCP_SHOW_COMMENT_BYTES) break;
+    newest.push(entry);
   }
   const lease = leaseView(db, image, id, now);
   return {

@@ -43,7 +43,7 @@ async function openProject() {
     input: object,
   ): Promise<Reply> => {
     sequence += 1;
-    return (await f.send(
+    return f.send(
       "mcp",
       {
         op,
@@ -58,7 +58,7 @@ async function openProject() {
         "X-Forge-Owner": owner,
         "X-Forge-Owner-Expires": String(Date.now() + 60_000),
       },
-    )) as Reply;
+    );
   };
   return mcp;
 }
@@ -110,6 +110,22 @@ test("MCP issue_show returns body, comments and an expired unreleased lease", as
   );
   expect(stale.lease).toBeUndefined();
   expect(stale.leaseState).toMatchObject({ released: false, expired: true });
+});
+
+test("MCP issue_show keeps the newest 20 comments in order", async () => {
+  const mcp = await openProject();
+  resultOf(await mcp(holder, "issue.create", { title: "Chatty" }));
+  for (let index = 1; index <= 21; index += 1)
+    resultOf(
+      await mcp(holder, "issue.comment", { id: "forge-1", body: `c${index}` }),
+    );
+  const shown = resultOf<Shown>(
+    await mcp(other, "issue.show", { id: "forge-1" }),
+  );
+  expect(shown.comments.items.map((comment) => comment.body)).toEqual(
+    Array.from({ length: 20 }, (_, index) => `c${index + 2}`),
+  );
+  expect(shown.comments).toMatchObject({ total: 21, truncated: true });
 });
 
 test("MCP issue_list rows carry compact lease state until release", async () => {
