@@ -212,6 +212,7 @@ import {
   readPortableObject,
   restoreV3Object,
 } from "./v3-restore.ts";
+import { verifyRestoreV3 } from "./v3-verify-restore.ts";
 import { isDigest } from "./v3-authority.ts";
 import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
 import {
@@ -720,7 +721,7 @@ const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
 const MEMBER_RECHECK_MS = 60_000;
 const ADMIN_ROUTE =
-  /^(devices|revoke|status|dump|export|restore|upgrade|provision|invites(?:\/revoke)?|members(?:\/revoke)?)$/;
+  /^(devices|revoke|status|dump|export|restore(?:\/verify)?|upgrade|provision|invites(?:\/revoke)?|members(?:\/revoke)?)$/;
 
 type RuntimeSocketState = DurableState & {
   acceptWebSocket?: (socket: DurableSocket, tags: readonly string[]) => void;
@@ -2043,6 +2044,20 @@ export class Project {
           throw portableUnavailable();
         return Response.json({ ok: true, value: { ...backup, r2Key: key } });
       }
+      if (
+        subroute === "restore/verify" &&
+        request.method === "GET" &&
+        this.#selection.selected &&
+        this.#hasV3Root()
+      )
+        return Response.json({
+          ok: true,
+          value: verifyRestoreV3(
+            writableStore(this.#storage),
+            this.#seal(),
+            portableContext.getStore(),
+          ),
+        });
       if (
         route === "provision" &&
         request.method === "POST" &&
