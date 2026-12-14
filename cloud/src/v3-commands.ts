@@ -767,6 +767,12 @@ const mcpReads: typeof reads = {
     ),
 };
 
+const HELD_LEASE_MCP_OPS: ReadonlySet<string> = new Set([
+  "issue.close",
+  "issue.release",
+  "issue.update",
+]);
+
 function filledHeldLease(
   db: SqlDatabase,
   image: store.V3Image,
@@ -778,14 +784,21 @@ function filledHeldLease(
   if (
     !parsed.ok ||
     !isObject(parsed.value) ||
-    parsed.value.op !== "issue.release"
+    typeof parsed.value.op !== "string" ||
+    !HELD_LEASE_MCP_OPS.has(parsed.value.op)
   )
     return text;
   const context = parsed.value.context;
-  if (!isObject(context) || context.leaseGeneration !== undefined) return text;
+  const input = parsed.value.input;
+  if (
+    !isObject(context) ||
+    context.leaseGeneration !== undefined ||
+    !isObject(input)
+  )
+    return text;
   let generation: number | undefined;
   try {
-    generation = showV3Issue(db, image, parsed.value.input, now, prefix).lease
+    generation = showV3Issue(db, image, { id: input.id }, now, prefix).lease
       ?.generation;
   } catch {
     return text;

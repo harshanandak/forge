@@ -135,6 +135,8 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "issue_comment",
   "issue_claim",
   "issue_release",
+  "issue_close",
+  "issue_update",
   "memory_add",
   "memory_search",
   "memory_show",

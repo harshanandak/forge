@@ -19,6 +19,8 @@ const WRITE_TOOLS = [
   "issue_comment",
   "issue_claim",
   "issue_release",
+  "issue_close",
+  "issue_update",
 ] as const;
 
 const rpc = (method: string, params?: unknown, id: number | null = 1) =>
@@ -96,7 +98,7 @@ async function setupWorker() {
   return { call, token, objectCalls, objectBodies, directoryCalls };
 }
 
-test("tools/list shows the four write tools with input schemas", async () => {
+test("tools/list shows the six write tools with input schemas", async () => {
   const f = await setupWorker();
   const response = await f.call(
     post("a", await f.token("a"), rpc("tools/list")),
@@ -132,6 +134,21 @@ test("tools/list shows the four write tools with input schemas", async () => {
   expect(
     Object.keys(byName.get("issue_release")!.inputSchema.properties),
   ).toEqual(["id"]);
+  expect(
+    Object.keys(byName.get("issue_close")!.inputSchema.properties),
+  ).toEqual(["id", "reason", "withoutReceipt"]);
+  expect(
+    Object.keys(byName.get("issue_update")!.inputSchema.properties),
+  ).toEqual([
+    "id",
+    "expectRevision",
+    "title",
+    "body",
+    "labels",
+    "expectedFiles",
+    "actualFiles",
+    "filesAt",
+  ]);
   expect(byName.get("block_register")!.annotations.readOnlyHint).toBe(false);
   const blockRegisterProps = Object.keys(
     byName.get("block_register")!.inputSchema.properties,

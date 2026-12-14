@@ -72,15 +72,10 @@ test("the object serves issue list and issue show to the injected owner", async 
   );
 }, 30_000);
 
-test("no operation beyond the six MCP tools is served on the MCP route", async () => {
+test("no operation beyond the MCP tools is served on the MCP route", async () => {
   const f = await open();
   const before = f.snapshot();
-  for (const op of [
-    "issue.close",
-    "issue.update",
-    "issue.renew",
-    "issue.link",
-  ]) {
+  for (const op of ["issue.renew", "issue.link"]) {
     const reply = await f.send(
       "mcp",
       command(op, { title: "x" }),
