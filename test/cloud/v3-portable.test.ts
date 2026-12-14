@@ -11,6 +11,7 @@ import {
   tombstoneDigestOf,
   verifyPortable6,
 } from "../../cloud/src/v3-portable.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import { guardFixture, probe } from "./v3-project.fixture.ts";
 
@@ -54,6 +55,16 @@ beforeEach(() => setSystemTime(time));
 afterEach(() => setSystemTime());
 
 type Fixture = ReturnType<typeof guardFixture>;
+
+function codeOf(run: () => unknown): string | undefined {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof ForgeFailure) return error.error.code;
+    throw error;
+  }
+  return undefined;
+}
 type Page = { id: string; body: string };
 
 async function populated() {
@@ -219,28 +230,22 @@ test(
       publicDigest: digestBytes("p"),
       pages: [],
     };
-    expect(() => buildPortable6({ ...fields, securityTier: "e2ee" })).toThrow(
-      expect.objectContaining({
-        error: expect.objectContaining({ code: "PORTABLE_TIER_UNSUPPORTED" }),
-      }),
-    );
+    expect(
+      codeOf(() => buildPortable6({ ...fields, securityTier: "e2ee" })),
+    ).toBe("PORTABLE_TIER_UNSUPPORTED");
     const built = buildPortable6(fields);
     for (const forged of [
       { ...built, securityTier: "e2ee" },
       { ...built, clientAuth: { kind: "ed25519" } },
     ])
-      expect(() => verifyPortable6(forged, built.envelopeDigest)).toThrow(
-        expect.objectContaining({
-          error: expect.objectContaining({ code: "PORTABLE_TIER_UNSUPPORTED" }),
-        }),
+      expect(codeOf(() => verifyPortable6(forged, built.envelopeDigest))).toBe(
+        "PORTABLE_TIER_UNSUPPORTED",
       );
-    expect(() =>
-      buildPortable6({ ...fields, projectIdentity: "local-store-id" }),
-    ).toThrow(
-      expect.objectContaining({
-        error: expect.objectContaining({ code: "INPUT_INVALID" }),
-      }),
-    );
+    expect(
+      codeOf(() =>
+        buildPortable6({ ...fields, projectIdentity: "local-store-id" }),
+      ),
+    ).toBe("INPUT_INVALID");
   },
   timeout,
 );
