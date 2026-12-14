@@ -1,21 +1,76 @@
 import type { AgentIdentity } from "../../src/ports/agent-identity.ts";
 import { sha256 } from "./tokens.ts";
 
+const ALLOWLISTED_ACTIONS: Readonly<
+  Record<"mcp" | "admin" | "web", ReadonlySet<string>>
+> = {
+  mcp: new Set([
+    "unknown",
+    "list_projects",
+    "issue_list",
+    "issue_show",
+    "issue_create",
+    "issue_update",
+    "issue_close",
+    "issue_comment",
+    "issue_claim",
+    "issue_release",
+    "memory_add",
+    "memory_list",
+    "memory_search",
+    "memory_show",
+    "decision_propose",
+    "decision_list",
+    "decision_show",
+    "block_register",
+    "block_list",
+    "block_show",
+    "submit_feedback",
+  ]),
+  admin: new Set([
+    "unknown",
+    "devices",
+    "revoke",
+    "status",
+    "dump",
+    "export",
+    "restore",
+    "upgrade",
+    "invites",
+    "members",
+    "invites/revoke",
+    "members/revoke",
+    "provision",
+  ]),
+  web: new Set([
+    "unknown",
+    "oauth-grant",
+    "device-login",
+    "invite",
+    "login",
+    "promotion",
+    "report-login",
+  ]),
+};
+
 export async function writeAgentAudit(
   source: "mcp" | "admin" | "web",
   action: string,
   decision: "allowed" | "denied",
   agent: AgentIdentity,
 ): Promise<void> {
-  const [agentHash, taskHash] = await Promise.all([
+  const known = ALLOWLISTED_ACTIONS[source].has(action);
+  const [agentHash, taskHash, actionHash] = await Promise.all([
     sha256(agent.id),
     agent.taskId === undefined ? Promise.resolve(null) : sha256(agent.taskId),
+    known ? Promise.resolve(undefined) : sha256(action),
   ]);
   console.log(
     JSON.stringify({
       audit: "agent-session",
       source,
-      action,
+      action: known ? action : "custom",
+      ...(actionHash === undefined ? {} : { actionHash }),
       decision,
       agentHash,
       taskHash,

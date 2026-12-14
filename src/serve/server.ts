@@ -18,7 +18,7 @@ import {
 } from "./errors.ts";
 import type { ProjectHandle, ProjectStore } from "./project-store.ts";
 import { ProjectQueue } from "./queue.ts";
-import type { Registry } from "./registry.ts";
+import { sha256Hex, type Registry } from "./registry.ts";
 import { parseRoute, type Route } from "./router.ts";
 import {
   changedFrames,
@@ -34,6 +34,25 @@ import {
 
 export type ServeAuth =
   { readonly kind: "admin" } | ({ readonly kind: "device" } & DeviceIdentity);
+
+export function scrubServeSweepError(
+  projectId: string,
+  error: unknown,
+): {
+  readonly event: "serve.sync_sweep_failed";
+  readonly projectHash: string;
+  readonly errorName: string;
+} {
+  const errorName =
+    error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)
+      ? error.name
+      : "UnknownError";
+  return {
+    event: "serve.sync_sweep_failed",
+    projectHash: sha256Hex(projectId),
+    errorName,
+  };
+}
 
 export interface ServeCall {
   readonly project: string;
@@ -254,13 +273,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         try {
           syncService.sweep(handle.db, handle.seal, now);
         } catch (error) {
-          console.error(
-            JSON.stringify({
-              event: "sync sweep failed",
-              project: projectId,
-              error: error instanceof Error ? error.message : "unknown error",
-            }),
-          );
+          console.error(JSON.stringify(scrubServeSweepError(projectId, error)));
           knownHandles.delete(projectId);
           const records = syncRecords.get(projectId);
           if (records !== undefined)

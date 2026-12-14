@@ -1,6 +1,7 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
 import { TABLE_PROBE } from "./store.ts";
+import { pseudonymizeTokenAudit } from "./safe-log.ts";
 import { type DeviceInput, holderOf, mint, same, sha256 } from "./tokens.ts";
 import * as store from "./v3-store.ts";
 import {
@@ -248,13 +249,13 @@ export function liveV3Token(
     throw invalid();
   }
   const refuse = (code: string, message: string) => {
-    audit({ auth: "refused", code, ...holder(token) });
+    audit({ auth: "refused", code, ...pseudonymizeTokenAudit(holder(token)) });
     return fail(code, message);
   };
   if (token.revokedAt !== null)
     throw refuse("AUTH_REVOKED", "Token was revoked");
   if (token.expiresAt <= now) throw refuse("AUTH_EXPIRED", "Token expired");
-  audit({ auth: "granted", ...holder(token) });
+  audit({ auth: "granted", ...pseudonymizeTokenAudit(holder(token)) });
   return token;
 }
 

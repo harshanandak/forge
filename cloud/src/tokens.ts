@@ -3,6 +3,7 @@
 // time. Admin calls (issue, revoke) use a separate admin token held as a Worker secret.
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
+import { pseudonymizeTokenAudit } from "./safe-log.ts";
 import { TABLE_PROBE } from "./store.ts";
 
 export const TOKENS = "domain_cloud_tokens";
@@ -214,7 +215,13 @@ export async function tokenParts(presented: string) {
 
 // Every refusal and grant leaves one audit line that names the holder.
 function refuse(code: string, what: string, row: SqlRow): ForgeFailure {
-  console.log(JSON.stringify({ auth: "refused", code, ...holderOf(row) }));
+  console.log(
+    JSON.stringify({
+      auth: "refused",
+      code,
+      ...pseudonymizeTokenAudit(holderOf(row)),
+    }),
+  );
   return denied(code, `Token ${what}: ${naming(row)}`);
 }
 
@@ -243,7 +250,12 @@ export function authorizeToken(
   if (revoked(row)) throw refuse("AUTH_REVOKED", "was revoked", row);
   if (Number(row.expires_at) <= now)
     throw refuse("AUTH_EXPIRED", "expired", row);
-  console.log(JSON.stringify({ auth: "granted", ...holderOf(row) }));
+  console.log(
+    JSON.stringify({
+      auth: "granted",
+      ...pseudonymizeTokenAudit(holderOf(row)),
+    }),
+  );
   return {
     id: String(row.id),
     device: String(row.device),
