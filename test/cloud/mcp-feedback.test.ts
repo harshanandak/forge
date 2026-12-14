@@ -97,6 +97,10 @@ test("upstream HTTP outcomes carry their stage and numeric status", async () => 
       { status: "unconfirmed", reason: "upstream_status", upstreamStatus: 503 },
     ],
     [
+      307,
+      { status: "unconfirmed", reason: "upstream_status", upstreamStatus: 307 },
+    ],
+    [
       429,
       {
         status: "rate_limited",
@@ -114,6 +118,18 @@ test("upstream HTTP outcomes carry their stage and numeric status", async () => 
     expect(result.outcome).toEqual(expected);
     expect(result.calls).toEqual(["fetch"]);
   }
+});
+
+test("the Clerk request uses a redirect mode Cloudflare Workers accepts and never follows", async () => {
+  const modes: unknown[] = [];
+  const result = await submit(valid, {
+    fetchFn: ((_input: unknown, init?: RequestInit) => {
+      modes.push(init?.redirect);
+      return Promise.resolve(Response.json({ id: "fbk_unit" }));
+    }) as typeof fetch,
+  });
+  expect(result.outcome).toEqual({ feedback_id: "fbk_unit" });
+  expect(modes).toEqual(["manual"]);
 });
 
 test("timeout, network failure and unreadable success bodies are distinct", async () => {

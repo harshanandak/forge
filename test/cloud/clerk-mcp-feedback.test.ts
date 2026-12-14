@@ -268,7 +268,7 @@ test("submit_feedback redacts planted secrets, paths and names before one Clerk 
   expect(clerkCalls[0]!.authorization).toBe("Bearer fixture-secret");
   expect(clerkCalls[0]!.contentType).toBe("application/json");
   expect(clerkCalls[0]!.signal).toBeInstanceOf(AbortSignal);
-  expect(clerkCalls[0]!.redirect).toBe("error");
+  expect(clerkCalls[0]!.redirect).toBe("manual");
   const payloadText = clerkCalls[0]!.body;
   for (const planted of [
     "PlantSecret12345",
@@ -305,7 +305,11 @@ test("submit_feedback redacts planted secrets, paths and names before one Clerk 
     operation: string;
     error: string;
     suggestion: string;
+    source: unknown;
+    reporter: unknown;
   };
+  expect(payload.source).toEqual({ type: "mcp" });
+  expect(payload.reporter).toEqual({ type: "agent" });
   expect(payload.kind).toBe("broken");
   expect(payload.task).toBe("Using the hosted MCP server");
   expect(payload.impact).toBe("blocked");
