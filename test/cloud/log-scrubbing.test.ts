@@ -46,7 +46,7 @@ const CANARY_CUSTOM_TOOL = "canary_internal_deploy_prod_6642";
 function memoryDb(): { readonly db: SqlDatabase; readonly close: () => void } {
   const raw = new Database(":memory:");
   const db: SqlDatabase = {
-    exec(sql: string) {
+    exec: (sql: string) => {
       raw.exec(sql);
     },
     get(sql: string, params: readonly unknown[] = []) {

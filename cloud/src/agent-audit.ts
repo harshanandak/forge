@@ -1,6 +1,24 @@
 import type { AgentIdentity } from "../../src/ports/agent-identity.ts";
 import { sha256 } from "./tokens.ts";
 
+const ADMIN_ACTIONS = [
+  "unknown",
+  "devices",
+  "revoke",
+  "status",
+  "dump",
+  "export",
+  "restore",
+  "upgrade",
+  "invites",
+  "members",
+  "invites/revoke",
+  "members/revoke",
+  "provision",
+] as const;
+
+const LEASE_ACTIONS = ["claim", "renew", "release", "holder", "sync"] as const;
+
 const ALLOWLISTED_ACTIONS: Readonly<
   Record<"mcp" | "admin" | "web", ReadonlySet<string>>
 > = {
@@ -27,24 +45,13 @@ const ALLOWLISTED_ACTIONS: Readonly<
     "block_show",
     "submit_feedback",
   ]),
-  admin: new Set([
-    "unknown",
-    "devices",
-    "revoke",
-    "status",
-    "dump",
-    "export",
-    "restore",
-    "upgrade",
-    "invites",
-    "members",
-    "invites/revoke",
-    "members/revoke",
-    "provision",
-  ]),
+  admin: new Set(ADMIN_ACTIONS),
   web: new Set([
-    "unknown",
+    ...ADMIN_ACTIONS,
+    ...LEASE_ACTIONS,
     "oauth-grant",
+    "device.approve",
+    "device.deny",
     "device-login",
     "invite",
     "login",
