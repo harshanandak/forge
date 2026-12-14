@@ -42,7 +42,7 @@ const modulesDone = performance.now();
 
 const realWrite = process.stdout.write.bind(process.stdout);
 async function quiet<T>(run: () => Promise<T>): Promise<T> {
-  process.stdout.write = (() => true) as typeof process.stdout.write;
+  process.stdout.write = () => true;
   try {
     return await run();
   } finally {
