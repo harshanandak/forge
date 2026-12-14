@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createProcessHandoff } from "../adapters/process/handoff.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
+import { daemonDeviceRoot } from "./daemon-protocol.ts";
 
 export function daemonEntrypoint(): string {
   const extension = import.meta.url.endsWith(".ts") ? "ts" : "js";
@@ -17,6 +18,7 @@ export async function launchDaemon(
   const childEnv: Record<string, string> = {};
   for (const [name, value] of Object.entries(env))
     if (value !== undefined) childEnv[name] = value;
+  childEnv.FORGE_DEVICE_ROOT = daemonDeviceRoot(env);
   try {
     await handoff.start(
       { kind: "resolved", path: process.execPath },

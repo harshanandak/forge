@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
-import { join, posix } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { buildIdentity, buildModified } from "../version.ts";
 import type { EngineReply } from "./engine.ts";
 
@@ -46,7 +46,7 @@ type DaemonMessage =
 export function daemonDeviceRoot(
   env: Readonly<Record<string, string | undefined>>,
 ): string {
-  return env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge");
+  return resolve(env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"));
 }
 
 const PROOF_TEXT = /^[0-9a-f]{64}$/;
