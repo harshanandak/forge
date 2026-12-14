@@ -140,11 +140,73 @@ const DECLARED: readonly {
   {
     op: "decision.list",
     description:
-      "List the project's decisions with their reasoning chains, oldest first.",
+      "List the project's decisions with their reasoning chains, oldest first unless order is newest.",
     readOnly: true,
-    fields: ["status", "after"],
+    fields: ["status", "after", "limit", "order"],
   },
 ];
+
+const NOTE_ID_DESCRIPTION =
+  "A note id in this project, for example note-3. Qualified device/note-3 and project/<id>/note-3 ids map to this project's note-3; output ids are bare.";
+
+const CLOUD_FIELDS: Readonly<
+  Record<string, Readonly<Record<string, Readonly<Record<string, unknown>>>>>
+> = {
+  "memory.add": {
+    scope: {
+      description:
+        "A label that groups notes, for example repo:forge. Leave it out or send null for an unscoped note.",
+    },
+    tags: { description: "Tags for filtering this note." },
+    links: { description: "Ids of related notes in this project." },
+  },
+  "memory.show": { id: { description: NOTE_ID_DESCRIPTION } },
+  "memory.search": {
+    query: { description: "Keywords to match against note text." },
+    tag: { description: "Only notes that carry this tag." },
+  },
+  "decision.propose": {
+    title: { description: "Short title of the decision." },
+    text: { description: "The decision itself, stated plainly." },
+    consequences: { description: "What follows from adopting the decision." },
+  },
+  "decision.list": {
+    status: { description: "Only decisions with this status." },
+    after: {
+      description:
+        "Continue from this decision number: the next value of the previous page, read in the same order.",
+    },
+    limit: {
+      type: "integer",
+      minimum: 1,
+      maximum: 200,
+      description: "At most this many decisions; 50 when absent on MCP.",
+    },
+    order: {
+      type: "string",
+      enum: ["oldest", "newest"],
+      description: "oldest (default) or newest decision number first.",
+    },
+  },
+};
+
+function withCloudFields(op: string, schema: SchemaObject): SchemaObject {
+  const fields = CLOUD_FIELDS[op];
+  const properties = schema.properties;
+  if (fields === undefined || !isRecord(properties)) return schema;
+  const next: Record<string, unknown> = { ...properties };
+  for (const [field, patch] of Object.entries(fields)) {
+    const current = next[field];
+    next[field] = isRecord(current) ? { ...current, ...patch } : patch;
+    const items = isRecord(current) ? current.items : undefined;
+    if (field === "links" && isRecord(items))
+      (next[field] as Record<string, unknown>).items = {
+        ...items,
+        description: NOTE_ID_DESCRIPTION,
+      };
+  }
+  return { ...schema, properties: next };
+}
 
 function narrowed(
   schema: SchemaObject,
@@ -185,9 +247,9 @@ export const MEMORY_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
           annotations: tool.readOnly
             ? READ_ONLY_TOOL_ANNOTATIONS
             : ADDITIVE_WRITE_TOOL_ANNOTATIONS,
-          inputSchema: narrowed(
-            publishedSchema(declaration.input),
-            tool.fields,
+          inputSchema: withCloudFields(
+            tool.op,
+            narrowed(publishedSchema(declaration.input), tool.fields),
           ),
         },
       ]

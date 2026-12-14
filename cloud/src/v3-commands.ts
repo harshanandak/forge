@@ -92,9 +92,11 @@ import {
   blockedV3Issues,
   commentsV3,
   linksV3,
+  listMcpV3Issues,
   listV3Issues,
   newestDelivery,
   readyV3Issues,
+  showMcpV3Issue,
   showV3Issue,
   staleV3Issues,
 } from "./v3-reads.ts";
@@ -754,6 +756,17 @@ const reads: Readonly<
   "cloud.block-invoke": invokeV3Block,
 };
 
+const mcpReads: typeof reads = {
+  "issue.show": showMcpV3Issue,
+  "issue.list": listMcpV3Issues,
+  "decision.list": (db, image, input) =>
+    listV3Decisions(
+      db,
+      image,
+      isObject(input) ? { limit: 50, ...input } : input,
+    ),
+};
+
 function filledHeldLease(
   db: SqlDatabase,
   image: store.V3Image,
@@ -819,13 +832,14 @@ export function commandV3(
       throw store.fail("UNAVAILABLE", "response too large");
     return Response.json(envelope);
   };
-  const read = Object.hasOwn(reads, op) ? reads[op] : undefined;
+  const read =
+    host.mcp === true && Object.hasOwn(mcpReads, op)
+      ? mcpReads[op]
+      : Object.hasOwn(reads, op)
+        ? reads[op]
+        : undefined;
   if (read) {
-    const readInput =
-      host.mcp === true && op === "issue.list" && isObject(input)
-        ? { order: "updated", limit: 50, ...input }
-        : input;
-    const value = read(db, image, readInput, now, prefix);
+    const value = read(db, image, input, now, prefix);
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
     const base = settled(value) as Record<string, unknown>;

@@ -557,3 +557,104 @@ export function staleV3Issues(
 ) {
   return list(db, image, input, now, prefix, "stale");
 }
+
+const MCP_SHOW_COMMENTS = 20;
+const MCP_SHOW_COMMENT_BYTES = 262_144;
+
+function leaseView(
+  db: SqlDatabase,
+  image: store.V3Image,
+  id: string,
+  now: number,
+): Record<string, unknown> | undefined {
+  const subject = `issue:${id}`;
+  const lease = store.readV3Value(db, image, "lease", subject);
+  if (lease === undefined) return undefined;
+  if (!isObject(lease) || lease.subject !== subject) throw invalid();
+  holdsLease(lease, now);
+  const released = lease.releasedAt !== undefined;
+  return {
+    holder: lease.holder,
+    generation: lease.generation,
+    expiresAt: lease.expiresAt,
+    ...(released ? { releasedAt: lease.releasedAt } : {}),
+    released,
+    expired: !released && Date.parse(String(lease.expiresAt)) <= now,
+  };
+}
+
+export function showMcpV3Issue(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  now: number,
+  prefix: string,
+) {
+  const item = showV3Issue(db, image, input, now, prefix);
+  const id = storedId(String(item.id), prefix, minted(image));
+  const all = commentsV3(db, image, input, now, prefix).records;
+  const newest: Record<string, unknown>[] = [];
+  let bytes = 0;
+  for (const record of all.toReversed()) {
+    if (newest.length === MCP_SHOW_COMMENTS) break;
+    const value = record.value as { id: string; body: string };
+    bytes += new TextEncoder().encode(value.body).length;
+    if (bytes > MCP_SHOW_COMMENT_BYTES) break;
+    newest.push({
+      commentId: record.key,
+      body: value.body,
+      updatedAt: record.updatedAt,
+      ...(record.updatedBy === undefined
+        ? {}
+        : { updatedBy: record.updatedBy }),
+    });
+  }
+  const lease = leaseView(db, image, id, now);
+  return {
+    ...item,
+    body: typeof item.body === "string" ? item.body : "",
+    comments: {
+      items: newest.toReversed(),
+      total: all.length,
+      truncated: newest.length < all.length,
+    },
+    ...(lease === undefined ? {} : { leaseState: lease }),
+  };
+}
+
+export function listMcpV3Issues(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  now: number,
+  prefix: string,
+) {
+  const listed = listV3Issues(
+    db,
+    image,
+    isObject(input) ? { order: "updated", limit: 50, ...input } : input,
+    now,
+    prefix,
+  );
+  return {
+    ...listed,
+    items: listed.items.map((item) => {
+      const lease = leaseView(
+        db,
+        image,
+        storedId(String(item.id), prefix, minted(image)),
+        now,
+      );
+      return lease === undefined || lease.released === true
+        ? item
+        : {
+            ...item,
+            leaseState: {
+              holder: lease.holder,
+              expiresAt: lease.expiresAt,
+              expired: lease.expired,
+            },
+          };
+    }),
+  };
+}

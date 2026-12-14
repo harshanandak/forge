@@ -128,7 +128,7 @@ test("tools/list shows the four write tools with input schemas", async () => {
   ).toEqual(["id", "body"]);
   expect(
     Object.keys(byName.get("issue_claim")!.inputSchema.properties),
-  ).toEqual(["id", "ttlSeconds", "reason", "reopen"]);
+  ).toEqual(["id", "ttlSeconds"]);
   expect(
     Object.keys(byName.get("issue_release")!.inputSchema.properties),
   ).toEqual(["id"]);
