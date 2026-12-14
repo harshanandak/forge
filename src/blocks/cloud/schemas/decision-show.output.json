@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "$defs": {
+    "StringList": { "type": "array", "items": { "type": "string" } }
+  },
+  "properties": {
+    "id": { "type": "string" },
+    "number": { "type": "integer" },
+    "status": { "type": "string", "enum": ["proposed", "adopted"] },
+    "revision": { "type": "integer", "minimum": 1 },
+    "title": { "type": "string" },
+    "text": { "type": "string" },
+    "consequences": { "type": "string" },
+    "premises": { "$ref": "#/$defs/StringList" },
+    "assumptions": { "$ref": "#/$defs/StringList" },
+    "evidence": { "$ref": "#/$defs/StringList" },
+    "rejectedAlternatives": { "type": "array", "items": { "type": "object" } },
+    "revisitTrigger": { "type": "string" },
+    "rawTrail": { "$ref": "#/$defs/StringList" },
+    "proposedAt": { "type": "string" },
+    "updatedAt": { "type": "string" }
+  },
+  "required": [
+    "id",
+    "number",
+    "status",
+    "revision",
+    "title",
+    "text",
+    "proposedAt",
+    "updatedAt"
+  ],
+  "additionalProperties": false
+}

@@ -102,6 +102,28 @@
       "callers": ["agent", "human"],
       "stability": "experimental"
     },
+    "cloud.memory-list": {
+      "cli": "cloud.memory-list",
+      "input": "schemas/memory-list.input.json",
+      "output": "schemas/memory-list.output.json",
+      "context": "project",
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "cloud.decision-show": {
+      "cli": "cloud.decision-show",
+      "input": "schemas/decision-show.input.json",
+      "output": "schemas/decision-show.output.json",
+      "context": "project",
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
     "cloud.block-invoke": {
       "cli": "cloud.block-invoke",
       "input": "schemas/block-invoke.input.json",

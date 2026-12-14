@@ -221,7 +221,11 @@ test("MCP memory_list pages newest first with an opaque cursor", async () => {
   let pages = 0;
   for (let page = 0; page < 4; page += 1) {
     const listed = resultOf<Notes>(
-      await mcp(holder, "memory.list", after === undefined ? {} : { after }),
+      await mcp(
+        holder,
+        "cloud.memory-list",
+        after === undefined ? {} : { after },
+      ),
     );
     pages += 1;
     ids.push(...listed.notes.map((note) => note.id));
@@ -266,18 +270,22 @@ test("MCP memory_list filters by kind, scope and tag", async () => {
   type Notes = { notes: { id: string }[] };
   const ids = (listed: Notes) => listed.notes.map((note) => note.id);
   expect(
-    ids(resultOf<Notes>(await mcp(holder, "memory.list", { tag: "alpha" }))),
+    ids(
+      resultOf<Notes>(await mcp(holder, "cloud.memory-list", { tag: "alpha" })),
+    ),
   ).toEqual(["note-3", "note-1"]);
   expect(
     ids(
       resultOf<Notes>(
-        await mcp(holder, "memory.list", { scope: "repo:forge" }),
+        await mcp(holder, "cloud.memory-list", { scope: "repo:forge" }),
       ),
     ),
   ).toEqual(["note-3", "note-1"]);
   expect(
     ids(
-      resultOf<Notes>(await mcp(holder, "memory.list", { kind: "brainstorm" })),
+      resultOf<Notes>(
+        await mcp(holder, "cloud.memory-list", { kind: "brainstorm" }),
+      ),
     ),
   ).toEqual(["note-3"]);
 });
@@ -299,7 +307,7 @@ test("MCP decision_show returns a full decision and refuses an unknown id", asyn
   );
   const item = listed.decisions[0]!;
   const shown = resultOf<Record<string, unknown>>(
-    await mcp(holder, "decision.show", { id: "ADR-001" }),
+    await mcp(holder, "cloud.decision-show", { id: "ADR-001" }),
   );
   for (const [key, value] of Object.entries(item))
     expect(shown[key]).toEqual(value);
@@ -313,7 +321,7 @@ test("MCP decision_show returns a full decision and refuses an unknown id", asyn
     evidence: ["forge-2796"],
     revisitTrigger: "Memory records gain a richer lifecycle",
   });
-  const missing = await mcp(holder, "decision.show", { id: "ADR-999" });
+  const missing = await mcp(holder, "cloud.decision-show", { id: "ADR-999" });
   expect(missing.status).toBe(404);
   expect((missing.body as { error: { code: string } }).error.code).toBe(
     "NOT_FOUND",

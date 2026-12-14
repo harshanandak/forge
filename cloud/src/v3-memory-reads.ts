@@ -176,17 +176,9 @@ export function listV3Notes(
     )
   )
     throw fail("INPUT_INVALID", "Invalid memory list input");
-  const keys: { readonly number: number; readonly key: string }[] = [];
-  for (const key of image.entries.memory.keys()) {
-    if (!key.startsWith("note-")) continue;
-    const number = Number(key.slice("note-".length));
-    if (!Number.isSafeInteger(number) || number < 1 || key !== `note-${number}`)
-      throw store.unavailable();
-    keys.push({ number, key });
-  }
-  if (keys.length > MAX_SCAN_ROWS)
-    throw fail("UNAVAILABLE", "Memory list is over its read budget");
-  keys.sort((a, b) => b.number - a.number);
+  const keys = notes(db, image)
+    .map((note) => ({ number: noteNumber(note.id)!, key: note.id, note }))
+    .sort((a, b) => b.number - a.number);
   const page: { readonly number: number; readonly note: NoteValue }[] = [];
   let bytes = 64;
   let truncated = false;

@@ -101,6 +101,14 @@
         }
       ]
     },
+    "cloud.memory-list": {
+      "title": "List cloud memory notes",
+      "summary": "List the project's cloud memory notes newest first through the MCP memory_list tool, with optional kind, scope and tag filters. The local handler is unavailable by design."
+    },
+    "cloud.decision-show": {
+      "title": "Show a cloud decision",
+      "summary": "Show one decision in the project by id through the MCP decision_show tool, including its full text and reasoning chain. The local handler is unavailable by design."
+    },
     "cloud.block-invoke": {
       "title": "Invoke a custom block operation",
       "summary": "Custom block operations run locally with the block installed (forge <op> locally). On the pinned MCP endpoint the cloud verifies the block and operation are registered, then returns a local-only refusal naming the block and digest instead of executing it.",
