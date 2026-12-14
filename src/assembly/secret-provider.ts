@@ -29,7 +29,7 @@ const PLUGIN_ENV = PLUGIN_ENV_NAMES.split(" ");
 type Sealed = Readonly<Record<"iv" | "data" | "tag", string>>;
 type Reply = Readonly<Record<string, unknown>>;
 
-const unavailable = (reason: string, remedy: string): Unavailable => ({
+export const unavailable = (reason: string, remedy: string): Unavailable => ({
   kind: "unavailable",
   reason,
   remedy,
@@ -41,7 +41,7 @@ export const isUnavailable = (value: unknown): value is Unavailable =>
 const invalid = (message: string) =>
   new ForgeFailure({ code: "INPUT_INVALID", message, retry: "never" });
 
-function settledSync<T>(run: () => T): T | undefined {
+export function settledSync<T>(run: () => T): T | undefined {
   try {
     return run();
   } catch {
@@ -51,10 +51,10 @@ function settledSync<T>(run: () => T): T | undefined {
 
 const parsed = (text: string) => settledSync((): unknown => JSON.parse(text));
 
-const settle = <T>(run: () => T | Promise<T>): Promise<T> =>
+export const settle = <T>(run: () => T | Promise<T>): Promise<T> =>
   Promise.resolve().then(run);
 
-function checked(name: string, value?: string) {
+export function checkHandle(name: string, value?: string): void {
   if (!HANDLE_NAME.test(name))
     throw invalid("Handle names are lowercase paths");
   if (value !== undefined && (value === "" || value.length > MAX_VALUE))
@@ -119,7 +119,7 @@ export function encryptionKeyStore(
     backend: "encryption-key",
     get: (name) =>
       settle(() => {
-        checked(name);
+        checkHandle(name);
         const handles = read();
         if (isUnavailable(handles)) return handles;
         const sealed = Object.hasOwn(handles, name) ? handles[name] : undefined;
@@ -145,7 +145,7 @@ export function encryptionKeyStore(
       }),
     set: (name, value) =>
       settle(() => {
-        checked(name, value);
+        checkHandle(name, value);
         const iv = randomBytes(12);
         const cipher = createCipheriv("aes-256-gcm", key, iv);
         cipher.setAAD(aad(name));
@@ -164,7 +164,7 @@ export function encryptionKeyStore(
       }),
     delete: (name) =>
       settle(() => {
-        checked(name);
+        checkHandle(name);
         return mutate((handles) => {
           delete handles[name];
         });
@@ -226,19 +226,19 @@ export function pluginProvider(
   return {
     backend: "plugin",
     async get(name) {
-      checked(name);
+      checkHandle(name);
       const reply = await call({ op: "get", name }, []);
       if (isUnavailable(reply)) return reply;
       return reply.missing === true ? undefined : valueOf(reply, "get");
     },
     set: (name, value) =>
       settle(() => {
-        checked(name, value);
+        checkHandle(name, value);
         return acknowledged({ op: "set", name, value }, [value]);
       }),
     delete: (name) =>
       settle(() => {
-        checked(name);
+        checkHandle(name);
         return acknowledged({ op: "delete", name }, []);
       }),
     async resolve(reference) {
