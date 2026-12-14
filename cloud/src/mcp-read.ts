@@ -65,7 +65,18 @@ const FIELD_DESCRIPTIONS: Readonly<Record<string, string>> = {
   kind: "Issue kind segment.",
   ttlSeconds: "Lease duration in seconds.",
   dependsOn: "Ids of issues this issue depends on.",
+  title: "Issue title.",
+  labels: "Labels to attach to the issue.",
+  expectedFiles:
+    "Repository-relative paths this issue is expected to change, used to spot overlapping work.",
 };
+
+const BODY_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  "schemas/CreateItemInput.json": "Issue body in Markdown.",
+  "schemas/CommentInput.json": "Comment text in Markdown.",
+};
+
+const CLOUD_UNSUPPORTED_CLAIM_FIELDS: readonly string[] = ["reason", "reopen"];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -120,6 +131,8 @@ function publishedSchema(path: string): SchemaObject {
   const properties = inlined.properties;
   if (isRecord(properties)) {
     const next = { ...properties };
+    if (path === "schemas/claim.input.json")
+      for (const field of CLOUD_UNSUPPORTED_CLAIM_FIELDS) delete next[field];
     if (path === "schemas/ListItemsInput.json") {
       delete next.label;
       next.order = {
@@ -141,7 +154,13 @@ function publishedSchema(path: string): SchemaObject {
             "Maximum number of items to return; 50 when omitted on MCP, at most 1000.",
         };
     }
-    for (const [field, description] of Object.entries(FIELD_DESCRIPTIONS)) {
+    const descriptions: Readonly<Record<string, string>> = {
+      ...FIELD_DESCRIPTIONS,
+      ...(BODY_DESCRIPTIONS[path] === undefined
+        ? {}
+        : { body: BODY_DESCRIPTIONS[path] }),
+    };
+    for (const [field, description] of Object.entries(descriptions)) {
       const property = next[field];
       if (isRecord(property) && property.description === undefined)
         next[field] = { ...property, description };
