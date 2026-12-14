@@ -194,7 +194,11 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
           properties: Record<string, unknown>;
           required?: readonly string[];
         };
-        annotations: { readOnlyHint: boolean };
+        annotations: {
+          readOnlyHint: boolean;
+          destructiveHint: boolean;
+          idempotentHint: boolean;
+        };
       }[];
     };
   };
@@ -216,7 +220,35 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "block_show",
     "submit_feedback",
   ]);
-  expect(body.result.tools[0]!.annotations.readOnlyHint).toBe(true);
+  const read = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+  };
+  const write = {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+  };
+  const idempotentWrite = { ...write, idempotentHint: true };
+  expect(body.result.tools.map((tool) => tool.annotations)).toEqual([
+    read,
+    read,
+    read,
+    write,
+    write,
+    write,
+    idempotentWrite,
+    write,
+    read,
+    read,
+    write,
+    read,
+    idempotentWrite,
+    read,
+    read,
+    write,
+  ]);
   expect(body.result.tools[0]!.inputSchema.properties).toEqual({});
   for (const tool of body.result.tools.slice(1)) {
     expect(tool.inputSchema.properties.project).toBeDefined();

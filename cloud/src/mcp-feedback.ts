@@ -1,4 +1,5 @@
 import { redactReport } from "../../src/blocks/report/redact.ts";
+import { ADDITIVE_WRITE_TOOL_ANNOTATIONS } from "./mcp-annotations.ts";
 import type { McpTool } from "./mcp-read.ts";
 
 const FIXED_TASK = "Using the hosted MCP server";
@@ -44,7 +45,7 @@ export const FEEDBACK_TOOL: McpTool = {
     required: ["kind", "task", "description"],
     additionalProperties: false,
   },
-  readOnly: false,
+  annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
