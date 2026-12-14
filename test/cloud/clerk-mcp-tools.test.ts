@@ -224,7 +224,11 @@ test("the tool list is the six MCP issue tools, the memory and block tools plus 
       tools: {
         name: string;
         inputSchema: { properties: Record<string, unknown> };
-        annotations: { readOnlyHint: boolean };
+        annotations: {
+          readOnlyHint: boolean;
+          destructiveHint: boolean;
+          idempotentHint: boolean;
+        };
       }[];
     };
   };
@@ -262,24 +266,33 @@ test("the tool list is the six MCP issue tools, the memory and block tools plus 
     "block_show",
     "submit_feedback",
   ]);
-  expect(
-    body.result.tools.map((tool) => tool.annotations.readOnlyHint),
-  ).toEqual([
-    true,
-    true,
-    false,
-    false,
-    false,
-    false,
-    false,
-    true,
-    true,
-    false,
-    true,
-    false,
-    true,
-    true,
-    false,
+  const read = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+  };
+  const write = {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+  };
+  const idempotentWrite = { ...write, idempotentHint: true };
+  expect(body.result.tools.map((tool) => tool.annotations)).toEqual([
+    read,
+    read,
+    write,
+    write,
+    write,
+    idempotentWrite,
+    write,
+    read,
+    read,
+    write,
+    read,
+    idempotentWrite,
+    read,
+    read,
+    write,
   ]);
   expect(Object.keys(body.result.tools[0]!.inputSchema.properties)).toEqual(
     Object.keys(manifestSchema.properties).filter((name) => name !== "label"),
