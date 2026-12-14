@@ -11,6 +11,11 @@ import {
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { storageFailure } from "./storage-failure.ts";
+import {
+  PORTABLE_6,
+  tombstoneDigestOf,
+  verifyPortable6,
+} from "./v3-portable.ts";
 import { TABLE_PROBE } from "./store.ts";
 import { isDigest, isNat } from "./v3-authority.ts";
 import {
@@ -126,6 +131,7 @@ function parse(text: string): unknown {
 
 function manifestOf(seal: Seal, value: unknown, pin: unknown) {
   check(isObject(value));
+  if (value.format === PORTABLE_6) return verifyPortable6(value, pin);
   const { format, head, eventWatermark, recordFloor, publicDigest, pages } =
     value;
   check(
@@ -234,6 +240,7 @@ export interface PortableVerification {
   readonly members: readonly { id: string; bytes: number; hash: string }[];
   readonly transcript: { id: string; bytes: number; hash: string };
   readonly transcripts?: readonly { id: string; bytes: number; hash: string }[];
+  readonly tombstoneDigest?: string;
 }
 
 export interface PortablePageReader {
@@ -392,6 +399,10 @@ export function verifyV3Portable(
     check(image.eventWatermark === manifest.eventWatermark);
     check(image.recordFloor === manifest.recordFloor);
     check(digestImageProjection(image) === manifest.publicDigest);
+    check(
+      manifest.tombstoneDigest === undefined ||
+        tombstoneDigestOf(image) === manifest.tombstoneDigest,
+    );
     return { stats, image, transcripts };
   } catch (error) {
     let out = error;

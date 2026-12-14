@@ -11,6 +11,7 @@ import {
   type PortablePage,
   type PortablePageReader,
 } from "./v3-restore.ts";
+import { buildPortable6, tombstoneDigestOf } from "./v3-portable.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
   BUCKET_FILL_BYTES,
@@ -105,6 +106,7 @@ export function exportV3Stream(
   transcriptPages = TRANSCRIPT_PAGES,
   bucketFillBytes = BUCKET_FILL_BYTES,
   backing?: PortableBackingPages,
+  projectIdentity?: string,
 ) {
   const { root } = readSealedRoot(db, seal);
   if (root.activationDigest !== undefined)
@@ -182,9 +184,25 @@ export function exportV3Stream(
     admit,
     () => reader,
   );
+  const tombstoneDigest = tombstoneDigestOf(verified.image);
   releaseV3ImageMemory(verified.image);
-  const manifest = signManifest(seal, unsigned);
-  const pin = digestBytes(canonicalJson(manifest));
+  const manifest =
+    projectIdentity === undefined
+      ? signManifest(seal, unsigned)
+      : buildPortable6({
+          projectIdentity,
+          securityTier: "hosted-mcp",
+          head: unsigned.head,
+          eventWatermark: unsigned.eventWatermark,
+          recordFloor: unsigned.recordFloor,
+          tombstoneDigest,
+          publicDigest: unsigned.publicDigest,
+          pages: members,
+        });
+  const pin =
+    "envelopeDigest" in manifest
+      ? manifest.envelopeDigest
+      : digestBytes(canonicalJson(manifest));
   if (portableBytes(manifest, [], pin) + pagesJsonBytes >= EXPORT_BYTES)
     throw unavailable();
   const rootHash = digestBytes(canonicalJson(root));
@@ -213,6 +231,7 @@ export function exportV3(
   transcriptPages = TRANSCRIPT_PAGES,
   bucketFillBytes = BUCKET_FILL_BYTES,
   backing?: PortableBackingPages,
+  projectIdentity?: string,
 ) {
   const { manifest, pin, pages, rootHash } = exportV3Stream(
     db,
@@ -222,6 +241,7 @@ export function exportV3(
     transcriptPages,
     bucketFillBytes,
     backing,
+    projectIdentity,
   );
   return { manifest, pin, pages: [...pages], rootHash };
 }
