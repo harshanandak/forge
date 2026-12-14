@@ -3,7 +3,10 @@ import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail, MAX_SHOW_RESPONSE_BYTES } from "./issue-read.ts";
 import { MAX_SCAN_ROWS } from "./issue-list.ts";
 import {
+  decisionId,
   memorySlotValid,
+  SCOPE as MEMORY_SCOPE,
+  TAG as MEMORY_TAG,
   type DecisionValue,
   type NoteValue,
 } from "./v3-memory.ts";
@@ -119,6 +122,114 @@ export function showV3Note(
   return value as unknown as NoteValue;
 }
 
+const MEMORY_LIST_PAGE = 1000;
+
+function decodeMemoryListCursor(after: string): number | undefined {
+  if (after.length > 256) return undefined;
+  const parts = after.split(":");
+  const number = Number(parts[1]);
+  return parts.length === 2 &&
+    parts[0] === "n" &&
+    parts[1] === String(number) &&
+    Number.isSafeInteger(number) &&
+    number >= 1
+    ? number
+    : undefined;
+}
+
+export function listV3Notes(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+) {
+  if (!isObject(input))
+    throw fail("INPUT_INVALID", "Invalid memory list input");
+  const kind = input.kind;
+  const scope = input.scope;
+  const tag = input.tag;
+  const after = input.after;
+  const limit = input.limit === undefined ? MEMORY_LIST_PAGE : input.limit;
+  const cursor =
+    typeof after === "string" ? decodeMemoryListCursor(after) : undefined;
+  if (
+    (kind !== undefined && kind !== "note" && kind !== "brainstorm") ||
+    (scope !== undefined &&
+      (typeof scope !== "string" ||
+        [...scope].length < 1 ||
+        [...scope].length > 64 ||
+        !MEMORY_SCOPE.test(scope))) ||
+    (tag !== undefined &&
+      (typeof tag !== "string" ||
+        [...tag].length < 1 ||
+        [...tag].length > 40 ||
+        !MEMORY_TAG.test(tag))) ||
+    (after !== undefined &&
+      (typeof after !== "string" || cursor === undefined)) ||
+    typeof limit !== "number" ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > MEMORY_LIST_PAGE ||
+    Object.keys(input).some(
+      (key) => !["kind", "scope", "tag", "after", "limit"].includes(key),
+    )
+  )
+    throw fail("INPUT_INVALID", "Invalid memory list input");
+  const keys: { readonly number: number; readonly key: string }[] = [];
+  for (const key of image.entries.memory.keys()) {
+    if (!key.startsWith("note-")) continue;
+    const number = noteNumber(key);
+    if (number === undefined) throw store.unavailable();
+    if (cursor === undefined || number < cursor) keys.push({ number, key });
+  }
+  keys.sort((a, b) => b.number - a.number);
+  const page: NoteValue[] = [];
+  let bytes = 64;
+  let resume: number | undefined;
+  let truncated = false;
+  for (const row of keys.slice(0, MAX_SCAN_ROWS)) {
+    const value = store.readV3Value(db, image, "memory", row.key);
+    if (
+      value === undefined ||
+      !isObject(value) ||
+      !memorySlotValid(row.key, value)
+    )
+      throw store.unavailable();
+    const note = value as unknown as NoteValue;
+    if (
+      (kind !== undefined && note.kind !== kind) ||
+      (scope !== undefined && note.scope !== scope) ||
+      (tag !== undefined && !note.tags.includes(tag))
+    ) {
+      resume = row.number;
+      continue;
+    }
+    if (page.length >= limit) {
+      truncated = true;
+      break;
+    }
+    const size = new TextEncoder().encode(JSON.stringify(note)).length + 1;
+    if (page.length > 0 && bytes + size > MAX_SHOW_RESPONSE_BYTES - 4096) {
+      truncated = true;
+      break;
+    }
+    page.push(note);
+    bytes += size;
+    resume = row.number;
+  }
+  if (keys.length > MAX_SCAN_ROWS) truncated = true;
+  const result = {
+    truncated,
+    ...(truncated && resume !== undefined ? { next: `n:${resume}` } : {}),
+    notes: page,
+  };
+  if (
+    new TextEncoder().encode(JSON.stringify(result)).length >
+    MAX_SHOW_RESPONSE_BYTES
+  )
+    throw fail("UNAVAILABLE", "Memory list is over its read budget");
+  return result;
+}
+
 const DECISION_PAGE = 200;
 
 export function listV3Decisions(
@@ -195,4 +306,38 @@ export function listV3Decisions(
   )
     throw fail("UNAVAILABLE", "Decision list is over its read budget");
   return result;
+}
+
+const decisionNumber = (id: string): number | undefined => {
+  if (!/^ADR-[0-9]{3,16}$/.test(id)) return undefined;
+  const number = Number(id.slice("ADR-".length));
+  return Number.isSafeInteger(number) &&
+    number >= 1 &&
+    decisionId(number) === id
+    ? number
+    : undefined;
+};
+
+export function showV3Decision(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+) {
+  const id = isObject(input) ? input.id : undefined;
+  const number = typeof id === "string" ? decisionNumber(id) : undefined;
+  if (
+    !isObject(input) ||
+    Object.keys(input).length !== 1 ||
+    number === undefined
+  )
+    throw fail(
+      "INPUT_INVALID",
+      "input must be { id } with a valid decision id",
+    );
+  const key = `decision-${number}`;
+  const value = store.readV3Value(db, image, "memory", key);
+  if (value === undefined) throw fail("NOT_FOUND", "Decision was not found");
+  if (!isObject(value) || !memorySlotValid(key, value))
+    throw store.unavailable();
+  return { ...(value as unknown as DecisionValue), revision: 1 };
 }

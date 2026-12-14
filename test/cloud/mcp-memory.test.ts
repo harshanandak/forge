@@ -143,7 +143,7 @@ async function setup() {
   return { call, forwarded };
 }
 
-test("memory tools are derived from the memory block catalog", async () => {
+test("memory tools combine the memory block catalog with cloud reads", async () => {
   const f = await setup();
   const response = await f.call(rpc("tools/list"));
   expect(response.status).toBe(200);
@@ -161,9 +161,11 @@ test("memory tools are derived from the memory block catalog", async () => {
   for (const name of [
     "memory_add",
     "memory_search",
+    "memory_list",
     "memory_show",
     "decision_propose",
     "decision_list",
+    "decision_show",
   ]) {
     const tool = byName.get(name);
     expect(tool).toBeDefined();
@@ -209,6 +211,16 @@ test("memory tools are derived from the memory block catalog", async () => {
   expect(
     byName.get("decision_list")!.inputSchema.properties.after,
   ).toMatchObject({ type: "integer", minimum: 0 });
+  expect(byName.get("memory_list")!.inputSchema.properties.after).toMatchObject(
+    { type: "string", maxLength: 256 },
+  );
+  expect(byName.get("memory_list")!.inputSchema.properties.limit).toMatchObject(
+    { type: "integer", minimum: 1, maximum: 1000 },
+  );
+  expect(
+    Object.keys(byName.get("memory_list")!.inputSchema.properties),
+  ).not.toContain("status");
+  expect(byName.get("decision_show")!.inputSchema.required).toEqual(["id"]);
   expect(
     Object.keys(byName.get("memory_add")!.inputSchema.properties),
   ).not.toContain("level");
@@ -299,13 +311,17 @@ test("memory and decision tools stay inside their project on /mcp", async () => 
 
 test("bad and missing projects are 200 tool errors with no object call", async () => {
   const f = await setup();
-  const missing = await f.call(
-    callTool("memory_search", { query: "workspaces" }),
-  );
-  expect(missing.status).toBe(200);
-  const missingBody = (await missing.json()) as Reply;
-  expect(missingBody.result.isError).toBe(true);
-  expect(missingBody.result.content[0]!.text).toContain("PROJECT_REQUIRED");
+  for (const [name, args] of [
+    ["memory_search", { query: "workspaces" }],
+    ["memory_list", {}],
+    ["decision_show", { id: "ADR-001" }],
+  ] as const) {
+    const missing = await f.call(callTool(name, args));
+    expect(missing.status).toBe(200);
+    const missingBody = (await missing.json()) as Reply;
+    expect(missingBody.result.isError).toBe(true);
+    expect(missingBody.result.content[0]!.text).toContain("PROJECT_REQUIRED");
+  }
   const unknown = await f.call(
     callTool("memory_search", { project: "nope", query: "workspaces" }),
   );

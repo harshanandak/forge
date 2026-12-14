@@ -249,6 +249,8 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
     "block_register",
     "block_list",
     "block_show",
+    "memory_list",
+    "decision_show",
     "submit_feedback",
   ]);
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
@@ -268,6 +270,8 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
     "block_register",
     "block_list",
     "block_show",
+    "memory_list",
+    "decision_show",
     "submit_feedback",
   ]);
   const read = {
@@ -296,6 +300,8 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
     write,
     read,
     idempotentWrite,
+    read,
+    read,
     read,
     read,
     write,

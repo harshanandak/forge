@@ -235,6 +235,8 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "block_register",
     "block_list",
     "block_show",
+    "memory_list",
+    "decision_show",
     "submit_feedback",
   ]);
   const read = {
@@ -264,6 +266,8 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     write,
     read,
     idempotentWrite,
+    read,
+    read,
     read,
     read,
     write,
@@ -569,6 +573,8 @@ test("agent sessions on /mcp keep the tool allowlist and may discover projects",
   expect(tools.map((tool) => tool.name)).toContain("list_projects");
   expect(tools.map((tool) => tool.name)).toContain("issue_close");
   expect(tools.map((tool) => tool.name)).toContain("issue_update");
+  expect(tools.map((tool) => tool.name)).toContain("memory_list");
+  expect(tools.map((tool) => tool.name)).toContain("decision_show");
   const refused = await f.call(
     post(
       await f.token("user_member", agent),

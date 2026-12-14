@@ -720,6 +720,18 @@
           "declaredOp": "cloud.block-invoke",
           "cli": "forge cloud block-invoke",
           "mcp": { "exposure": "conditional", "name": "cloud_block-invoke" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.memory-list",
+          "cli": "forge cloud memory-list",
+          "mcp": { "exposure": "conditional", "name": "cloud_memory-list" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.decision-show",
+          "cli": "forge cloud decision-show",
+          "mcp": { "exposure": "conditional", "name": "cloud_decision-show" }
         }
       ],
       "evidence": {

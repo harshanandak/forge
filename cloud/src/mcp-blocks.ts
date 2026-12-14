@@ -1,6 +1,8 @@
 import BlockListInput from "../../src/blocks/cloud/schemas/block-list.input.json" with { type: "json" };
 import BlockRegisterInput from "../../src/blocks/cloud/schemas/block-register.input.json" with { type: "json" };
 import BlockShowInput from "../../src/blocks/cloud/schemas/block-show.input.json" with { type: "json" };
+import DecisionShowInput from "../../src/blocks/cloud/schemas/decision-show.input.json" with { type: "json" };
+import MemoryListInput from "../../src/blocks/cloud/schemas/memory-list.input.json" with { type: "json" };
 import type { BlockValue } from "./v3-block.ts";
 import {
   IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
@@ -32,6 +34,22 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
     description:
       "Show one synced block manifest by id, or by id and version when a version is given. Without a version the latest version is shown.",
     inputSchema: BlockShowInput,
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+  },
+  {
+    op: "cloud.memory-list",
+    name: "memory_list",
+    description:
+      "List the project's cloud memory notes newest first, with optional kind, scope and tag filters.",
+    inputSchema: MemoryListInput,
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+  },
+  {
+    op: "cloud.decision-show",
+    name: "decision_show",
+    description:
+      "Show one decision in the project by id, including its full text and reasoning chain.",
+    inputSchema: DecisionShowInput,
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
   },
 ];

@@ -37,6 +37,16 @@ module.exports = {
       "UNAVAILABLE",
       "The cloud block registry is read on Forge Cloud; call block_show on the unified /mcp endpoint",
     ),
+  "cloud.memory-list": () =>
+    fail(
+      "UNAVAILABLE",
+      "Cloud memory is read on Forge Cloud; call memory_list on the unified /mcp endpoint",
+    ),
+  "cloud.decision-show": () =>
+    fail(
+      "UNAVAILABLE",
+      "Cloud decisions are read on Forge Cloud; call decision_show on the unified /mcp endpoint",
+    ),
   "cloud.block-invoke": () =>
     fail(
       "UNAVAILABLE",

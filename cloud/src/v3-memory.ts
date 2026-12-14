@@ -81,8 +81,8 @@ function stringList(
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const SCOPE = /^[a-z0-9][a-z0-9._:/-]*$/;
-const TAG = /^[a-z0-9][a-z0-9._:-]*$/;
+export const SCOPE = /^[a-z0-9][a-z0-9._:/-]*$/;
+export const TAG = /^[a-z0-9][a-z0-9._:-]*$/;
 const NOTE_LINK = /^note-[0-9]{1,9}$/;
 const NOTE_REF = /^(?:(?:device|project\/[0-9a-f]{16})\/)?note-([0-9]{1,9})$/;
 
