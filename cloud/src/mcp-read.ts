@@ -90,6 +90,7 @@ const BODY_DESCRIPTIONS: Readonly<Record<string, string>> = {
 
 const CLOUD_UNSUPPORTED_CLAIM_FIELDS: readonly string[] = ["reason", "reopen"];
 const CLOUD_UNSUPPORTED_CLOSE_FIELDS: readonly string[] = ["pr", "receipt"];
+const CLOUD_CLOSE_REQUIRED: readonly string[] = ["id", "withoutReceipt"];
 const CLOUD_UNSUPPORTED_UPDATE_FIELDS: readonly string[] = [
   "kind",
   "parent",
@@ -154,6 +155,7 @@ function publishedSchema(path: string): SchemaObject {
     if (path === "schemas/CloseInput.json") {
       for (const field of CLOUD_UNSUPPORTED_CLOSE_FIELDS) delete next[field];
       delete inlined.not;
+      inlined.required = CLOUD_CLOSE_REQUIRED;
     }
     if (path === "schemas/UpdateItemInput.json")
       for (const field of CLOUD_UNSUPPORTED_UPDATE_FIELDS) delete next[field];

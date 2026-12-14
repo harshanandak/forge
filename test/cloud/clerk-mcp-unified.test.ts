@@ -300,6 +300,10 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
   expect(
     Object.keys(byName.get("issue_close")!.inputSchema.properties),
   ).toEqual(["id", "reason", "withoutReceipt", "project"]);
+  expect(byName.get("issue_close")!.inputSchema.required).toEqual([
+    "id",
+    "withoutReceipt",
+  ]);
   expect(
     Object.keys(byName.get("issue_update")!.inputSchema.properties),
   ).toEqual([
