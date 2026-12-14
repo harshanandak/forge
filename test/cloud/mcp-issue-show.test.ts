@@ -43,7 +43,7 @@ async function openProject() {
     input: object,
   ): Promise<Reply> => {
     sequence += 1;
-    return (await f.send(
+    return f.send(
       "mcp",
       {
         op,
@@ -58,7 +58,7 @@ async function openProject() {
         "X-Forge-Owner": owner,
         "X-Forge-Owner-Expires": String(Date.now() + 60_000),
       },
-    )) as Reply;
+    );
   };
   return mcp;
 }

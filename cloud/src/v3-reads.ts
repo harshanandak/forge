@@ -391,7 +391,7 @@ function list(
     throw fail("INPUT_INVALID", "Invalid issue list input");
   if (schemas().validate("#", coreInput).length > 0)
     throw fail("INPUT_INVALID", "Invalid issue list input");
-  const listOrder = order as ListOrder | undefined;
+  const listOrder = order;
   const cursor =
     after !== undefined && listOrder !== undefined
       ? decodeCursor(after, listOrder)
