@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import {
   basename,
   dirname,
@@ -127,6 +127,22 @@ export function nearestCheckoutRoot(dir: string): string | undefined {
 
 const metadataEntry = (path: string) =>
   lstatSync(path, { throwIfNoEntry: false });
+
+const GIT_POINTER_LIMIT_BYTES = 4096;
+
+export function checkoutLayout(dir: string): string {
+  const entry = nearestGitEntry(dir);
+  if (entry === undefined) return "";
+  const pointer = join(entry.root, ".git");
+  const marker = metadataEntry(pointer);
+  if (!marker?.isFile() || marker.size > GIT_POINTER_LIMIT_BYTES)
+    return `${entry.root}\0${entry.kind}`;
+  try {
+    return `${entry.root}\0${readFileSync(pointer, "utf8")}`;
+  } catch {
+    return entry.root;
+  }
+}
 
 function metadataPath(base: string, text: string | undefined): string {
   const path = text?.replace(/\r?\n$/, "");

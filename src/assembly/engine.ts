@@ -1,0 +1,232 @@
+import { join } from "node:path";
+import { Writable } from "node:stream";
+import { checkoutLayout } from "../adapters/vcs-git/index.ts";
+import type { OperationDeclaration } from "../generated/types.ts";
+import { runCommand } from "../surface/command.ts";
+import type { SurfaceCatalog } from "../surface/catalog.ts";
+import { homedir } from "node:os";
+import { localCommandOptions } from "./command.ts";
+import { ForgeFailure } from "../contract/failure.ts";
+import {
+  assemblyEnvironment,
+  createAssembly,
+  localCall,
+  type Assembly,
+} from "./index.ts";
+
+export interface EngineCall {
+  readonly argv: readonly string[];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+}
+
+export type EngineReply =
+  | {
+      readonly v: 1;
+      readonly kind: "done";
+      readonly exitCode: number;
+      readonly stdout: string;
+    }
+  | { readonly v: 1; readonly kind: "decline"; readonly reason: string };
+
+export function engineDeviceRoot(
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  return env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge");
+}
+
+export const ENGINE_WORKSPACE_LIMIT = 4;
+const DECLINED_MESSAGE = "Not served by the warm engine.";
+
+export interface ForgeEngine {
+  run(call: EngineCall): Promise<EngineReply>;
+  close(): Promise<void>;
+}
+
+export function servesWarm(declaration: OperationDeclaration): boolean {
+  return (
+    declaration.effects.length === 0 &&
+    declaration.context !== "leased" &&
+    declaration.foregroundOnly !== true
+  );
+}
+
+function replaceEnvironment(next: Readonly<Record<string, string>>): void {
+  for (const name of Object.keys(process.env))
+    if (!Object.hasOwn(next, name)) Reflect.deleteProperty(process.env, name);
+  Object.assign(process.env, next);
+}
+
+async function asClient<T>(
+  env: Readonly<Record<string, string>>,
+  cwd: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const ownEnv: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env))
+    if (value !== undefined) ownEnv[name] = value;
+  const ownCwd = process.cwd();
+  replaceEnvironment(env);
+  try {
+    process.chdir(cwd);
+    return await run();
+  } finally {
+    replaceEnvironment(ownEnv);
+    process.chdir(ownCwd);
+  }
+}
+
+function capture(): { readonly stream: Writable; text(): string } {
+  const chunks: Buffer[] = [];
+  return {
+    stream: new Writable({
+      write(chunk: Buffer | string, _encoding, done) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        done();
+      },
+    }),
+    text: () => Buffer.concat(chunks).toString("utf8"),
+  };
+}
+
+function readsOnly(
+  assembly: Assembly,
+  declined: (op: string) => void,
+): SurfaceCatalog {
+  return {
+    ...assembly.catalog,
+    invoke(request, signal, options) {
+      const candidate = assembly.catalog
+        .list(request.op)
+        .find((entry) => entry.op === request.op);
+      if (candidate === undefined || !servesWarm(candidate.declaration)) {
+        declined(`writes:${request.op}`);
+        return Promise.resolve({
+          ok: false,
+          op: request.op,
+          status: "FAIL",
+          error: {
+            code: "UNAVAILABLE",
+            message: DECLINED_MESSAGE,
+            retry: "never",
+          },
+          warnings: [],
+        });
+      }
+      return assembly.catalog.invoke(request, signal, options);
+    },
+  };
+}
+
+export function engineWorkspaceKey(
+  root: string,
+  deviceRoot: string,
+  env: Readonly<Record<string, string>>,
+): string {
+  return JSON.stringify([
+    root,
+    deviceRoot,
+    checkoutLayout(root),
+    assemblyEnvironment(env),
+  ]);
+}
+
+export function createForgeEngine(
+  limit: number = ENGINE_WORKSPACE_LIMIT,
+): ForgeEngine {
+  const workspaces = new Map<string, Promise<Assembly>>();
+  let queue: Promise<unknown> = Promise.resolve();
+
+  async function workspace(
+    root: string,
+    deviceRoot: string,
+    env: Readonly<Record<string, string>>,
+  ) {
+    const key = engineWorkspaceKey(root, deviceRoot, env);
+    let opened = workspaces.get(key);
+    workspaces.delete(key);
+    if (opened === undefined) {
+      const created = createAssembly({ root, deviceRoot, oneShot: true });
+      created.catch(() => {
+        if (workspaces.get(key) === created) workspaces.delete(key);
+      });
+      opened = created;
+    }
+    workspaces.set(key, opened);
+    for (const [stale, evicted] of workspaces) {
+      if (workspaces.size <= limit) break;
+      workspaces.delete(stale);
+      void evicted.then((assembly) => assembly.close()).catch(() => undefined);
+    }
+    return await opened;
+  }
+
+  async function serve(call: EngineCall): Promise<EngineReply> {
+    if (call.argv[0] === "--mcp" || call.argv[0] === "--hook")
+      return { v: 1, kind: "decline", reason: "stdio" };
+    return await asClient(call.env, call.cwd, async () => {
+      const assembly = await workspace(
+        call.cwd,
+        engineDeviceRoot(call.env),
+        call.env,
+      );
+      let declined: string | undefined;
+      const decline = (reason: string): void => {
+        declined = reason;
+      };
+      const options = localCommandOptions(
+        assembly,
+        readsOnly(assembly, decline),
+      );
+      const local = localCall(assembly);
+      const resolve = local.resolveContext;
+      const output = capture();
+      const exitCode = await runCommand(call.argv, {
+        ...options,
+        call: {
+          ...local,
+          resolveContext(declaration, context, explicit) {
+            if (declaration.context === "leased") {
+              decline("leased");
+              throw new ForgeFailure({
+                code: "UNAVAILABLE",
+                message: DECLINED_MESSAGE,
+                retry: "never",
+              });
+            }
+            return resolve === undefined
+              ? context
+              : resolve(declaration, context, explicit);
+          },
+        },
+        output: output.stream,
+      });
+      if (declined !== undefined)
+        return { v: 1, kind: "decline", reason: declined };
+      return { v: 1, kind: "done", exitCode, stdout: output.text() };
+    });
+  }
+
+  return {
+    run(call) {
+      const next = queue.then(
+        () => serve(call),
+        () => serve(call),
+      );
+      queue = next.catch(() => undefined);
+      return next.catch((): EngineReply => ({
+        v: 1,
+        kind: "decline",
+        reason: "error",
+      }));
+    },
+    async close() {
+      await queue;
+      const open = [...workspaces.values()];
+      workspaces.clear();
+      await Promise.allSettled(
+        open.map(async (assembly) => (await assembly).close()),
+      );
+    },
+  };
+}
