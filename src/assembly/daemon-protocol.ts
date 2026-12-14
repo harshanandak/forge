@@ -179,7 +179,7 @@ export function parseCliRequest(
   return {
     v: 1,
     kind: "cli",
-    argv: value.argv as string[],
+    argv: value.argv,
     cwd: value.cwd,
     env: value.env,
     proof: value.proof,
