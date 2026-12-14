@@ -1,0 +1,342 @@
+import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { createServer, connect } from "node:net";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runLocalCli } from "../local-cli.ts";
+
+type Protocol = typeof import("../../src/assembly/daemon-protocol.ts");
+type Server = typeof import("../../src/assembly/daemon-server.ts");
+type Engine = typeof import("../../src/assembly/engine.ts");
+type Client = typeof import("../../src/assembly/daemon-client.ts");
+type Reply = import("../../src/assembly/daemon-protocol.ts").DaemonReply;
+
+const built = (path: string) =>
+  new URL(`../../dist/src/assembly/${path}`, import.meta.url).href;
+const protocol = (await import(built("daemon-protocol.js"))) as Protocol;
+const { publishDaemonKey, startDaemonServer } = (await import(
+  built("daemon-server.js")
+)) as Server;
+const { createForgeEngine } = (await import(built("engine.js"))) as Engine;
+const { daemonCliCall, readDaemonKey, requestDaemon } = (await import(
+  built("daemon-client.js")
+)) as Client;
+
+const found = Bun.which("node");
+if (!found) throw new Error("Node runtime required");
+const node: string = found;
+const shortRoot = process.platform === "win32" ? tmpdir() : "/tmp";
+const workConfig = (enabled: boolean) =>
+  `schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\n    enabled: ${enabled}\n`;
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+function fixture() {
+  const root = mkdtempSync(join(shortRoot, "fd-"));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const device = join(root, "d");
+  const project = async (name: string, titles: readonly string[]) => {
+    const path = join(root, name);
+    mkdirSync(join(path, ".forge"), { recursive: true });
+    writeFileSync(join(path, ".forge/config.yaml"), workConfig(true));
+    for (const title of titles) {
+      const created = await runLocalCli(path, device, [
+        "issue",
+        "create",
+        "--input",
+        JSON.stringify({ title }),
+        "--json",
+      ]);
+      expect(created.status, created.stdout).toBe(0);
+    }
+    return path;
+  };
+  return { root, device, project };
+}
+
+const key = randomBytes(32);
+const testAddress = (device: string) =>
+  protocol.daemonEndpoint(device, randomUUID()).address;
+
+async function serve(device: string) {
+  const address = testAddress(device);
+  const engine = createForgeEngine();
+  const server = await startDaemonServer({
+    address,
+    key,
+    engine,
+    onIdle: () => undefined,
+  });
+  cleanups.push(async () => {
+    await server.close();
+    await engine.close();
+  });
+  const env = { ...process.env, FORGE_DEVICE_ROOT: device } as Record<
+    string,
+    string
+  >;
+  const call = (cwd: string, argv: readonly string[]) =>
+    requestDaemon(address, key, { v: 1, kind: "cli", argv, cwd, env });
+  return { call };
+}
+
+const titles = (stdout: string): string[] =>
+  (
+    JSON.parse(stdout) as { result: { items: { title: string }[] } }
+  ).result.items
+    .map((item) => item.title)
+    .sort();
+
+test("integration: the daemon answers reads per caller cwd and matches the in-process result", async () => {
+  const { device, project } = fixture();
+  const alpha = await project("alpha", ["a1", "a2"]);
+  const beta = await project("beta", ["b1"]);
+  const daemon = await serve(device);
+  const ownCwd = process.cwd();
+  const listed = await daemon.call(alpha, ["issue", "list", "--json"]);
+  const other = await daemon.call(beta, ["issue", "list", "--json"]);
+  const local = await runLocalCli(alpha, device, ["issue", "list", "--json"]);
+  if (listed.kind !== "done" || other.kind !== "done")
+    throw new Error(`daemon did not answer: ${JSON.stringify(listed)}`);
+  expect(listed.exitCode).toBe(0);
+  expect(titles(listed.stdout)).toEqual(["a1", "a2"]);
+  expect(titles(other.stdout)).toEqual(["b1"]);
+  expect(titles(listed.stdout)).toEqual(titles(local.stdout));
+  expect(process.cwd()).toBe(ownCwd);
+}, 120_000);
+
+const request = (device: string, argv: readonly string[]) =>
+  ({
+    v: 1,
+    kind: "cli",
+    argv,
+    cwd: device,
+    env: { FORGE_DEVICE_ROOT: device, SECRET_PROBE: "not-for-squatters" },
+  }) as const;
+
+test("integration: a client never sends its request to a server that cannot prove the key", async () => {
+  const { device } = fixture();
+  mkdirSync(device, { recursive: true });
+  const address = testAddress(device);
+  const received: string[] = [];
+  const squatter = createServer((socket) => {
+    socket.on("data", (chunk: Buffer) => {
+      received.push(chunk.toString("utf8"));
+      socket.write(
+        protocol.encodeFrame({
+          v: 1,
+          kind: "challenge",
+          nonce: "n",
+          proof: protocol.daemonProof(randomBytes(32), "server", "n"),
+        }),
+      );
+    });
+  });
+  await new Promise<void>((done) => squatter.listen(address, done));
+  cleanups.push(
+    () => new Promise<void>((done) => squatter.close(() => done())),
+  );
+  const outcome = await requestDaemon(
+    address,
+    key,
+    request(device, ["issue", "list"]),
+  );
+  expect(outcome).toEqual({ kind: "failed" });
+  expect(received.join("")).not.toContain("not-for-squatters");
+  expect(received.join("")).toContain('"kind":"hello"');
+}, 30_000);
+
+test("integration: the daemon runs nothing for a client that cannot prove the key", async () => {
+  const { device } = fixture();
+  mkdirSync(device, { recursive: true });
+  const address = testAddress(device);
+  const runs: string[][] = [];
+  const server = await startDaemonServer({
+    address,
+    key,
+    engine: {
+      run(call) {
+        runs.push([...call.argv]);
+        return Promise.resolve({ v: 1, kind: "done", exitCode: 0, stdout: "" });
+      },
+    },
+    onIdle: () => undefined,
+  });
+  cleanups.push(() => server.close());
+  const outcome = await requestDaemon(
+    address,
+    randomBytes(32),
+    request(device, ["issue", "list"]),
+  );
+  expect(outcome).toEqual({ kind: "failed" });
+  for (const proof of ["forged", "é".repeat(64)]) {
+    const forged = await new Promise<string>((done) => {
+      const socket = connect(address);
+      let text = "";
+      socket.once("connect", () => {
+        socket.write(protocol.encodeFrame({ v: 1, kind: "hello", nonce: "x" }));
+        socket.write(
+          protocol.encodeFrame({
+            ...request(device, ["issue", "list"]),
+            proof,
+          }),
+        );
+      });
+      socket.on("data", (chunk: Buffer) => {
+        text += chunk.toString("utf8");
+      });
+      socket.once("close", () => done(text));
+      socket.once("error", () => done(text));
+    });
+    expect(forged).not.toContain('"kind":"done"');
+  }
+  expect(runs).toEqual([]);
+  expect(
+    await requestDaemon(address, key, request(device, ["issue", "list"])),
+  ).toMatchObject({ kind: "done" });
+  expect(runs).toEqual([["issue", "list"]]);
+}, 30_000);
+
+test("integration: the daemon goes idle only after its last reply", async () => {
+  const { device } = fixture();
+  mkdirSync(device, { recursive: true });
+  const address = testAddress(device);
+  const pending = Promise.withResolvers<Reply>();
+  const events: string[] = [];
+  let idled = Promise.withResolvers<void>();
+  const server = await startDaemonServer({
+    address,
+    key,
+    idleMs: 100,
+    engine: {
+      run() {
+        events.push("run");
+        return pending.promise;
+      },
+    },
+    onIdle: () => {
+      events.push("idle");
+      idled.resolve();
+    },
+  });
+  cleanups.push(() => server.close());
+  const reply = requestDaemon(address, key, request(device, ["issue", "list"]));
+  while (!events.includes("run")) await Bun.sleep(5);
+  idled = Promise.withResolvers<void>();
+  await Bun.sleep(400);
+  expect(events.slice(events.indexOf("run"))).toEqual(["run"]);
+  pending.resolve({ v: 1, kind: "done", exitCode: 0, stdout: "" });
+  expect(await reply).toMatchObject({ kind: "done" });
+  await idled.promise;
+  expect(events.slice(events.indexOf("run"))).toEqual(["run", "idle"]);
+}, 30_000);
+
+test("integration: a reply finishing after close does not rearm the idle timer", async () => {
+  const { device } = fixture();
+  mkdirSync(device, { recursive: true });
+  const address = testAddress(device);
+  const pending = Promise.withResolvers<Reply>();
+  const events: string[] = [];
+  const server = await startDaemonServer({
+    address,
+    key,
+    idleMs: 50,
+    engine: {
+      run() {
+        events.push("run");
+        return pending.promise;
+      },
+    },
+    onIdle: () => {
+      events.push("idle");
+    },
+  });
+  const reply = requestDaemon(address, key, request(device, ["issue", "list"]));
+  while (!events.includes("run")) await Bun.sleep(5);
+  const closed = server.close();
+  pending.resolve({ v: 1, kind: "done", exitCode: 0, stdout: "" });
+  expect(await reply).toMatchObject({ kind: "done" });
+  await closed;
+  await Bun.sleep(300);
+  expect(events.slice(events.indexOf("run"))).toEqual(["run"]);
+}, 30_000);
+
+const IDLE_CLOSE_PROBE = `
+import { connect } from "node:net";
+const [serverUrl, address] = process.argv.slice(1);
+const { startDaemonServer } = await import(serverUrl);
+const server = await startDaemonServer({
+  address,
+  key: Buffer.alloc(32, 1),
+  engine: { run: () => Promise.resolve({ v: 1, kind: "done", exitCode: 0, stdout: "" }) },
+  onIdle: () => undefined,
+});
+const idle = connect(address);
+idle.on("error", () => undefined);
+await new Promise((done) => idle.once("connect", done));
+const result = await Promise.race([
+  server.close().then(() => "closed"),
+  new Promise((done) => setTimeout(() => done("pending"), 5000)),
+]);
+process.stdout.write(result);
+process.exit(0);
+`;
+
+test("integration: closing the daemon under Node drops connections that never finished a request", () => {
+  const { device } = fixture();
+  mkdirSync(device, { recursive: true });
+  const probe = spawnSync(
+    node,
+    [
+      "--input-type=module",
+      "-e",
+      IDLE_CLOSE_PROBE,
+      built("daemon-server.js"),
+      testAddress(device),
+    ],
+    { encoding: "utf8", windowsHide: true, timeout: 20_000 },
+  );
+  expect(probe.stdout, probe.stderr).toBe("closed");
+}, 30_000);
+
+test("integration: a client sends nothing when the daemon key file is not private", async () => {
+  const { device, project } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const { address, keyPath } = protocol.daemonEndpoint(device);
+  const runs: string[][] = [];
+  const server = await startDaemonServer({
+    address,
+    key,
+    engine: {
+      run(call) {
+        runs.push([...call.argv]);
+        return Promise.resolve({ v: 1, kind: "done", exitCode: 0, stdout: "" });
+      },
+    },
+    onIdle: () => undefined,
+  });
+  cleanups.push(() => server.close());
+  expect(await readDaemonKey(device, keyPath)).toBe("absent");
+  publishDaemonKey(keyPath, key);
+  expect(await readDaemonKey(device, keyPath)).toEqual(key);
+  linkSync(keyPath, `${keyPath}.shared`);
+  expect(await readDaemonKey(device, keyPath)).toBe("untrusted");
+  const outcome = await daemonCliCall(
+    ["issue", "list"],
+    { FORGE_DEVICE_ROOT: device },
+    alpha,
+  );
+  expect(outcome).toEqual({ kind: "failed" });
+  expect(runs).toEqual([]);
+}, 60_000);
