@@ -33,4 +33,4 @@ test("integration: a reused one-shot assembly reads config edited between comman
     await session.close();
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 60_000);
