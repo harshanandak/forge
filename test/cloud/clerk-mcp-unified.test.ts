@@ -256,6 +256,8 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
   }
   const issueList = body.result.tools[1]!;
   expect(Object.keys(issueList.inputSchema.properties)).toContain("parent");
+  expect(Object.keys(issueList.inputSchema.properties)).toContain("order");
+  expect(Object.keys(issueList.inputSchema.properties)).toContain("after");
   expect(Object.keys(issueList.inputSchema.properties)).not.toContain("label");
   const byName = new Map(
     body.result.tools.map((tool) => [tool.name, tool] as const),
