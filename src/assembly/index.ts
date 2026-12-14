@@ -668,6 +668,27 @@ async function assemble(
   const sharedBuiltins = options.oneShot
     ? new Map<string, CapturedBlock>()
     : undefined;
+  let beforeExecution:
+    | {
+        detected?: ReturnType<typeof detectProject>["observations"];
+        readonly shows: Map<string, ShowResult>;
+      }
+    | undefined;
+  let invoking = 0;
+  function countedCommands(catalog: Assembly["catalog"]): Assembly["catalog"] {
+    return {
+      ...catalog,
+      async invoke(request, signal, invoked) {
+        invoking += 1;
+        try {
+          return await catalog.invoke(request, signal, invoked);
+        } finally {
+          invoking -= 1;
+          if (invoking === 0) beforeExecution = undefined;
+        }
+      },
+    };
+  }
   function builtinCaptureFailure(
     source: BuiltinSource,
     error: unknown,
@@ -762,10 +783,7 @@ async function assemble(
       projectRoot: root,
       codec: yamlConfigCodec,
       clock: { now: () => Date.now() },
-      detect: () => [
-        ...detectProject(createFolderFiles(root)).observations,
-        ...derived,
-      ],
+      detect: () => [...projectObservations(), ...derived],
       templates: shipped,
       commandsFor: (declaredOp: string): readonly string[] =>
         snapshot(callScope())
@@ -832,8 +850,33 @@ async function assemble(
       warnUnknownConfig: environment.warnUnknownConfig,
       captured,
       shipped,
-      config: createConfig(environment),
+      config: rememberingShow(createConfig(environment), derived),
       configOperations: createConfigOperations(environment),
+    };
+  }
+  function projectObservations() {
+    if (beforeExecution === undefined)
+      return detectProject(createFolderFiles(root)).observations;
+    return (beforeExecution.detected ??= detectProject(
+      createFolderFiles(root),
+    ).observations);
+  }
+  function rememberingShow(
+    config: ReturnType<typeof createConfig>,
+    derived: readonly DetectionObservation[],
+  ): ReturnType<typeof createConfig> {
+    return {
+      ...config,
+      show(input) {
+        const shows = beforeExecution?.shows;
+        if (shows === undefined) return config.show(input);
+        const key = JSON.stringify([derived, input ?? null]);
+        const found = shows.get(key);
+        if (found !== undefined) return structuredClone(found);
+        const shown = config.show(input);
+        shows.set(key, structuredClone(shown));
+        return shown;
+      },
     };
   }
   function composition(show: ShowResult) {
@@ -1813,6 +1856,8 @@ async function assemble(
         }
       : {}),
     list(requestedOp) {
+      if (options.oneShot && invoking === 0)
+        beforeExecution = { shows: new Map() };
       const call = callScope();
       if (mcp) {
         const current = snapshot(call, false, false, mcpConfig(call));
@@ -2074,8 +2119,8 @@ async function assemble(
       return final;
     },
   });
-  const catalog = createCatalog(false);
-  const mcpCatalog = createCatalog(true);
+  const catalog = countedCommands(createCatalog(false));
+  const mcpCatalog = countedCommands(createCatalog(true));
   const direct = {
     async invoke(
       call: CallScope,
@@ -2111,6 +2156,7 @@ async function assemble(
           ...discoveryOperations,
         ].find((candidate) => candidate.op === request.op);
         if (entry) {
+          beforeExecution = undefined;
           if (mcp)
             requireMcpEffects(
               composition(mcpConfig(call)).mcp,
@@ -2662,6 +2708,7 @@ async function assemble(
             ? snapshot(call, false, false, mcpConfig(call))
             : snapshot(call, deviceMemory));
         let current = load();
+        beforeExecution = undefined;
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );
