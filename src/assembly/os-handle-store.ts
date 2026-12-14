@@ -6,6 +6,7 @@ import {
 } from "../adapters/process/windows-credentials.ts";
 import type { ProcessPort, ResolvedExecutable } from "../ports/process.ts";
 import type { ForgeHandleStore } from "../ports/secret-provider.ts";
+import { resolveOutside } from "./providers.ts";
 import {
   checkHandle,
   pluginEnvironment,
@@ -67,17 +68,19 @@ const encode = (value: string) =>
   Buffer.from(value, "utf8").toString("base64url");
 
 function decode(text: string): string | Unavailable {
-  const encoded = text.trim();
-  return encoded !== "" &&
-    Buffer.from(encoded, "base64url").toString("base64url") === encoded
-    ? Buffer.from(encoded, "base64url").toString("utf8")
+  const bytes = Buffer.from(text.trim(), "base64url");
+  return bytes.length > 0 && bytes.toString("base64url") === text.trim()
+    ? bytes.toString("utf8")
     : refused;
 }
 
 function windowsStore(native: () => WindowsCredentials): ForgeHandleStore {
   const target = (name: string) => `${SERVICE}:${name}`;
-  const run = <T>(action: (store: WindowsCredentials) => T) =>
-    settledSync(() => action(native())) ?? refused;
+  const run = (action: (store: WindowsCredentials) => void) =>
+    settledSync(() => {
+      action(native());
+      return true as const;
+    }) ?? refused;
   return {
     backend: "os",
     get: (name) =>
@@ -90,18 +93,14 @@ function windowsStore(native: () => WindowsCredentials): ForgeHandleStore {
     set: (name, value) =>
       settle(() => {
         checkHandle(name, value);
-        return run((store) => {
-          store.write(target(name), Buffer.from(value, "utf8"));
-          return true as const;
-        });
+        return run((store) =>
+          store.write(target(name), Buffer.from(value, "utf8")),
+        );
       }),
     delete: (name) =>
       settle(() => {
         checkHandle(name);
-        return run((store) => {
-          store.remove(target(name));
-          return true as const;
-        });
+        return run((store) => store.remove(target(name)));
       }),
   };
 }
@@ -168,6 +167,7 @@ type OsInput = {
   readonly processes: ProcessPort;
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly home: string;
+  readonly projectRoot: string;
   readonly windows?: () => WindowsCredentials;
 };
 
@@ -196,11 +196,15 @@ export function osHandleStore(input: OsInput): ForgeHandleStore | Unavailable {
       env,
       home,
     );
-  const secretTool = settledSync(() => processes.resolve("secret-tool", env));
+  const secretTool = settledSync(() =>
+    resolveOutside(processes, "secret-tool", env, input.projectRoot, {
+      rejectRepositories: true,
+    }),
+  );
   if (secretTool?.kind !== "resolved")
     return unavailable(
-      "No OS credential store is available: secret-tool is not installed",
-      "Install libsecret-tools with a running Secret Service, or set FORGE_SECRET_PLUGIN or FORGE_ENCRYPTION_KEY",
+      "No OS credential store is available: secret-tool is not installed outside the project, repositories and temporary folders",
+      "Install libsecret-tools in a system directory with a running Secret Service, or set FORGE_SECRET_PLUGIN or FORGE_ENCRYPTION_KEY",
     );
   return cliStore(processes, secretTool, LINUX, env, home);
 }

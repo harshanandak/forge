@@ -1,8 +1,7 @@
 import { windowsNativeFoundation } from "./windows-job.ts";
 
-type NativeFunction = (...args: unknown[]) => unknown;
 interface Library {
-  func(...declaration: unknown[]): NativeFunction;
+  func(...declaration: unknown[]): (...args: unknown[]) => unknown;
 }
 interface Native {
   load(name: string): unknown;
@@ -23,10 +22,9 @@ const CRED_PERSIST_LOCAL_MACHINE = 2;
 const ERROR_NOT_FOUND = 1168;
 
 export function windowsCredentials(): WindowsCredentials {
-  const foundation = windowsNativeFoundation();
-  const koffi = foundation.koffi as unknown as Native;
+  const { koffi: loaded, lastError } = windowsNativeFoundation();
+  const koffi = loaded as unknown as Native;
   const advapi = koffi.load("advapi32.dll") as Library;
-  const lastError = foundation.lastError;
   const credential = koffi.struct({
     Flags: "uint32_t",
     Type: "uint32_t",

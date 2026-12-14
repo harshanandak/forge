@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
 import { expect, test } from "bun:test";
 import {
   forgeHandleStore,
@@ -15,6 +17,7 @@ import type { ForgeHandleStore } from "../../../src/ports/secret-provider.ts";
 const timeout = 10_000;
 const CANARY = "canary-value-7f3a9c é";
 const HOME = "/home/alice";
+const OUTSIDE_PATH = dirname(process.execPath);
 
 type Run = { path: string; args: readonly string[]; options: SpawnOptions };
 
@@ -37,7 +40,7 @@ function keychain(behaviour: { dropWrites?: boolean; locked?: boolean } = {}) {
     capability: "forge.process/v1",
     resolve: (executable) =>
       executable === "secret-tool"
-        ? { kind: "resolved", path: "/usr/bin/secret-tool" }
+        ? { kind: "resolved", path: process.execPath }
         : { kind: "unavailable", reason: "missing", remedy: "install" },
     run: (executable, args, options) => {
       runs.push({ path: executable.path, args, options });
@@ -77,12 +80,17 @@ function keychain(behaviour: { dropWrites?: boolean; locked?: boolean } = {}) {
   return { port, runs, items };
 }
 
-const storeFor = (platform: "darwin" | "linux", port: ProcessPort) =>
+const storeFor = (
+  platform: "darwin" | "linux",
+  port: ProcessPort,
+  projectRoot = tmpdir(),
+) =>
   osHandleStore({
     platform,
     processes: port,
-    environment: { HOME, PATH: "/usr/bin", GITHUB_TOKEN: "ghp-unrelated" },
+    environment: { HOME, PATH: OUTSIDE_PATH, GITHUB_TOKEN: "ghp-unrelated" },
     home: HOME,
+    projectRoot,
   }) as ForgeHandleStore;
 
 test.each(["darwin", "linux"] as const)(
@@ -136,7 +144,7 @@ test(
 );
 
 test(
-  "Linux without secret-tool is Unavailable, and a configured store is never replaced by the OS store",
+  "Linux without secret-tool, or with one only inside the project, is Unavailable, and a configured store is never replaced by the OS store",
   () => {
     const { port } = keychain();
     const missing = {
@@ -144,16 +152,21 @@ test(
       resolve: () => ({ kind: "unavailable", reason: "x", remedy: "y" }),
     } as ProcessPort;
     expect(isUnavailable(storeFor("linux", missing))).toBe(true);
+    expect(isUnavailable(storeFor("linux", port, OUTSIDE_PATH))).toBe(true);
     const base = {
       platform: "linux" as const,
       processes: port,
       home: HOME,
-      projectRoot: "/work/project",
+      projectRoot: tmpdir(),
       files: undefined as never,
     };
     expect(
-      (forgeHandleStore({ ...base, environment: {} }) as ForgeHandleStore)
-        .backend,
+      (
+        forgeHandleStore({
+          ...base,
+          environment: { PATH: OUTSIDE_PATH },
+        }) as ForgeHandleStore
+      ).backend,
     ).toBe("os");
     expect(
       isUnavailable(
@@ -186,6 +199,7 @@ test(
       processes: keychain().port,
       environment: {},
       home: HOME,
+      projectRoot: tmpdir(),
       windows: native,
     }) as ForgeHandleStore;
     expect(await store.set("cloud/token", CANARY)).toBe(true);
