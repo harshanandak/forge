@@ -549,3 +549,25 @@ test("shutdown waits for a request still opening its project before closing data
   await closing;
   expect(events).toEqual(["handler:end", "db:close"]);
 }, 30_000);
+
+test("restore forwards the client manifest digest header and omits it when absent", async () => {
+  const h = await harness();
+  try {
+    const pinned = await post(h.url, "/p/proj/restore", {
+      token: h.adminToken,
+      headers: { "x-forge-manifest-digest": "f".repeat(64) },
+    });
+    expect(pinned.status).toBe(200);
+    const unpinned = await post(h.url, "/p/proj/restore", {
+      token: h.adminToken,
+    });
+    expect(unpinned.status).toBe(200);
+    expect(h.calls.map((call) => call.manifestDigest)).toEqual([
+      "f".repeat(64),
+      undefined,
+    ]);
+    expect("manifestDigest" in h.calls[1]!).toBe(false);
+  } finally {
+    await h.close();
+  }
+}, 30_000);

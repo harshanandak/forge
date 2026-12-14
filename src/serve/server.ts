@@ -66,6 +66,7 @@ export interface ServeCall {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly manifestDigest?: string;
 }
 
 export type ServeHandler = (call: ServeCall) => Promise<ServeReply>;
@@ -185,6 +186,11 @@ function refuseUpgrade(
   } catch {
     socket.destroy();
   }
+}
+
+function manifestDigestOf(request: IncomingMessage) {
+  const value = request.headers["x-forge-manifest-digest"];
+  return typeof value === "string" ? { manifestDigest: value } : {};
 }
 
 export function createServeServer(options: ServeOptions): ServeServer {
@@ -727,6 +733,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
           method: request.method ?? "",
           search,
           presented: presented ?? undefined,
+          ...manifestDigestOf(request),
         });
       });
       send(response, reply);

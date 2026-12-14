@@ -26,7 +26,10 @@ import {
   PRESENCE_MAX_ENTRIES,
   PRESENCE_TTL_MS,
 } from "./v3-presence.ts";
+import { exportV3 } from "./v3-export.ts";
+import { restoreV3Page } from "./v3-restore.ts";
 import { sealOf, type Seal } from "./v3-seal.ts";
+import { verifyRestoreV3 } from "./v3-verify-restore.ts";
 import {
   COMMITS,
   hasV3Root,
@@ -81,6 +84,7 @@ export interface V3Call {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly manifestDigest?: string;
 }
 
 export interface V3HostOptions {
@@ -1186,6 +1190,49 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         );
       }
     }
+    if (route === "export" && call.method === "POST") {
+      const input = body.trim() === "" ? {} : object(body);
+      const { projectIdentity, ...rest } = input;
+      if (
+        Object.keys(rest).length !== 0 ||
+        (projectIdentity !== undefined && typeof projectIdentity !== "string")
+      )
+        throw fail("INPUT_INVALID", "Expected an optional projectIdentity");
+      const { rootHash: _rootHash, ...value } = exportV3(
+        db,
+        seal,
+        call.project,
+        Project.admitLeaseRequest,
+        undefined,
+        undefined,
+        undefined,
+        projectIdentity,
+      );
+      return { status: 200, body: { ok: true, value } };
+    }
+    if (route === "restore" && call.method === "POST") {
+      state.image = undefined;
+      state.presence.clear();
+      const value = restoreV3Page(
+        db,
+        seal,
+        body,
+        call.manifestDigest ?? null,
+        false,
+        Project.admitLeaseRequest,
+      );
+      if (value.verified) {
+        state.history.length = 0;
+        state.historyFloor = undefined;
+        sync.rotateEpoch(call.db);
+      }
+      return { status: 200, body: { ok: true, value } };
+    }
+    if (route === "restore/verify" && call.method === "GET")
+      return {
+        status: 200,
+        body: { ok: true, value: verifyRestoreV3(db, seal) },
+      };
     if (route === "test-v3") {
       if (call.method === "GET")
         return {
