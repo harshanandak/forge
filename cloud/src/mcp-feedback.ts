@@ -24,7 +24,21 @@ const TOKEN_SHAPES: readonly RegExp[] = [
 
 export type SubmitFeedbackOutcome =
   | { readonly feedback_id: string }
-  | { readonly status: "rate_limited" | "rejected" | "unconfirmed" };
+  | {
+      readonly status: "rate_limited" | "rejected" | "unconfirmed";
+      readonly reason:
+        | "invalid_input"
+        | "local_rate_limit"
+        | "rate_limit_store_unavailable"
+        | "upstream_rate_limit"
+        | "upstream_auth"
+        | "upstream_status"
+        | "upstream_timeout"
+        | "upstream_unreachable"
+        | "upstream_unreadable";
+      readonly invalidField?: string;
+      readonly upstreamStatus?: number;
+    };
 
 export const FEEDBACK_TOOL: McpTool = {
   op: "feedback.submit",
@@ -34,13 +48,38 @@ export const FEEDBACK_TOOL: McpTool = {
   inputSchema: {
     type: "object",
     properties: {
-      kind: { type: "string", enum: [...KINDS] },
-      task: { type: "string" },
-      description: { type: "string" },
-      impact: { type: "string", enum: [...IMPACTS] },
-      operation: { type: "string" },
-      error: { type: "string" },
-      suggestion: { type: "string" },
+      kind: {
+        type: "string",
+        enum: [...KINDS],
+        description: "What kind of feedback this is.",
+      },
+      task: {
+        type: "string",
+        description:
+          "What you were trying to do. The server replaces it with a fixed hosted-MCP task before sending.",
+      },
+      description: {
+        type: "string",
+        description:
+          "What happened or what you need, capped at 300 characters after server redaction.",
+      },
+      impact: {
+        type: "string",
+        enum: [...IMPACTS],
+        description: "How much this feedback affected your work.",
+      },
+      operation: {
+        type: "string",
+        description: "The MCP tool or operation involved, when there is one.",
+      },
+      error: {
+        type: "string",
+        description: "The error text or behavior you observed.",
+      },
+      suggestion: {
+        type: "string",
+        description: "The change you suggest.",
+      },
     },
     required: ["kind", "task", "description"],
     additionalProperties: false,
@@ -128,17 +167,22 @@ function redactParsed(
   };
 }
 
-function validateFeedback(input: unknown): ParsedFeedback | undefined {
-  if (!isObject(input)) return undefined;
+type FeedbackValidation =
+  | { readonly ok: true; readonly value: ParsedFeedback }
+  | { readonly ok: false; readonly field: string };
+
+function validateFeedback(input: unknown): FeedbackValidation {
+  if (!isObject(input)) return { ok: false, field: "input" };
   const kind = input.kind;
-  if (typeof kind !== "string" || !KINDS.includes(kind)) return undefined;
+  if (typeof kind !== "string" || !KINDS.includes(kind))
+    return { ok: false, field: "kind" };
   const description = input.description;
   if (typeof description !== "string" || description.trim() === "")
-    return undefined;
+    return { ok: false, field: "description" };
   let impact: string | undefined;
   if (input.impact !== undefined) {
     if (typeof input.impact !== "string" || !IMPACTS.includes(input.impact))
-      return undefined;
+      return { ok: false, field: "impact" };
     impact = input.impact;
   }
   const optional = (
@@ -153,15 +197,19 @@ function validateFeedback(input: unknown): ParsedFeedback | undefined {
   const operation = optional("operation");
   const error = optional("error");
   const suggestion = optional("suggestion");
-  if (operation === null || error === null || suggestion === null)
-    return undefined;
+  if (operation === null) return { ok: false, field: "operation" };
+  if (error === null) return { ok: false, field: "error" };
+  if (suggestion === null) return { ok: false, field: "suggestion" };
   return {
-    kind,
-    description,
-    ...(impact === undefined ? {} : { impact }),
-    ...(operation === undefined ? {} : { operation }),
-    ...(error === undefined ? {} : { error }),
-    ...(suggestion === undefined ? {} : { suggestion }),
+    ok: true,
+    value: {
+      kind,
+      description,
+      ...(impact === undefined ? {} : { impact }),
+      ...(operation === undefined ? {} : { operation }),
+      ...(error === undefined ? {} : { error }),
+      ...(suggestion === undefined ? {} : { suggestion }),
+    },
   };
 }
 
@@ -177,20 +225,25 @@ export async function submitFeedback(
   input: unknown,
   request: SubmitFeedbackRequest,
 ): Promise<SubmitFeedbackOutcome> {
-  const validated = validateFeedback(input);
-  if (validated === undefined) return { status: "rejected" };
+  const validation = validateFeedback(input);
+  if (!validation.ok)
+    return {
+      status: "rejected",
+      reason: "invalid_input",
+      invalidField: validation.field,
+    };
   const now = request.now ?? Date.now();
   let allowed: boolean;
   try {
     allowed = await request.takeBucket(now);
   } catch {
-    return { status: "unconfirmed" };
+    return { status: "unconfirmed", reason: "rate_limit_store_unavailable" };
   }
-  if (!allowed) return { status: "rate_limited" };
+  if (!allowed) return { status: "rate_limited", reason: "local_rate_limit" };
   const labels = request.labels.filter(
     (label) => label.trim().length >= MIN_LABEL_LENGTH,
   );
-  const parsed = redactParsed(validated, labels);
+  const parsed = redactParsed(validation.value, labels);
   const payload = { ...parsed, task: FIXED_TASK };
   const doFetch = request.fetchFn ?? fetch;
   let response: Response;
@@ -205,35 +258,59 @@ export async function submitFeedback(
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(10_000),
     });
-  } catch {
-    return { status: "unconfirmed" };
+  } catch (caught) {
+    const name =
+      isObject(caught) && typeof caught.name === "string" ? caught.name : "";
+    return {
+      status: "unconfirmed",
+      reason:
+        name === "TimeoutError" || name === "AbortError"
+          ? "upstream_timeout"
+          : "upstream_unreachable",
+    };
   }
   if (response.status === 429) {
     void response.body?.cancel().catch(() => undefined);
-    return { status: "rate_limited" };
+    return {
+      status: "rate_limited",
+      reason: "upstream_rate_limit",
+      upstreamStatus: response.status,
+    };
   }
   if (response.status === 401 || response.status === 403) {
     void response.body?.cancel().catch(() => undefined);
-    return { status: "unconfirmed" };
+    return {
+      status: "unconfirmed",
+      reason: "upstream_auth",
+      upstreamStatus: response.status,
+    };
   }
   if (response.status >= 400 && response.status < 500) {
     void response.body?.cancel().catch(() => undefined);
-    return { status: "rejected" };
+    return {
+      status: "rejected",
+      reason: "upstream_status",
+      upstreamStatus: response.status,
+    };
   }
   if (response.status < 200 || response.status >= 300) {
     void response.body?.cancel().catch(() => undefined);
-    return { status: "unconfirmed" };
+    return {
+      status: "unconfirmed",
+      reason: "upstream_status",
+      upstreamStatus: response.status,
+    };
   }
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    return { status: "unconfirmed" };
+    return { status: "unconfirmed", reason: "upstream_unreadable" };
   }
   const id = isObject(body) ? body.id : undefined;
   return typeof id === "string" && id !== ""
     ? { feedback_id: id }
-    : { status: "unconfirmed" };
+    : { status: "unconfirmed", reason: "upstream_unreadable" };
 }
 
 export function feedbackResponse(outcome: SubmitFeedbackOutcome): Response {
