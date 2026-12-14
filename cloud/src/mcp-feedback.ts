@@ -93,6 +93,10 @@ export const FEEDBACK_TOOL: McpTool = {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const isDeadline = (caught: unknown): boolean =>
+  isObject(caught) &&
+  (caught.name === "TimeoutError" || caught.name === "AbortError");
+
 const clip = (value: string, limit: number): string =>
   Array.from(value).slice(0, limit).join("");
 
@@ -267,14 +271,9 @@ export async function submitFeedback(
       signal: AbortSignal.timeout(10_000),
     });
   } catch (caught) {
-    const name =
-      isObject(caught) && typeof caught.name === "string" ? caught.name : "";
     return {
       status: "unconfirmed",
-      reason:
-        name === "TimeoutError" || name === "AbortError"
-          ? "upstream_timeout"
-          : "upstream_unreachable",
+      reason: isDeadline(caught) ? "upstream_timeout" : "upstream_unreachable",
     };
   }
   if (response.status === 429) {
@@ -312,8 +311,11 @@ export async function submitFeedback(
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
-    return { status: "unconfirmed", reason: "upstream_unreadable" };
+  } catch (caught) {
+    return {
+      status: "unconfirmed",
+      reason: isDeadline(caught) ? "upstream_timeout" : "upstream_unreadable",
+    };
   }
   const id = isObject(body) ? body.id : undefined;
   return typeof id === "string" && id !== ""

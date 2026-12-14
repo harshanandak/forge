@@ -158,6 +158,24 @@ test("timeout, network failure and unreadable success bodies are distinct", asyn
     status: "unconfirmed",
     reason: "upstream_unreadable",
   });
+  const bodyDeadline = await submit(valid, {
+    fetchFn: fetchReply(() =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new DOMException("timed out", "TimeoutError"));
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    ),
+  });
+  expect(bodyDeadline.outcome).toEqual({
+    status: "unconfirmed",
+    reason: "upstream_timeout",
+  });
   const missingId = await submit(valid, {
     fetchFn: fetchReply(() => Promise.resolve(Response.json({}))),
   });
