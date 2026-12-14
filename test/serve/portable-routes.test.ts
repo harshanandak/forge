@@ -146,7 +146,7 @@ test(
 );
 
 test(
-  "forge serve export without an identity stays forge-cloud-portable/5 and refuses unknown fields",
+  "forge serve export without an identity stays forge-cloud-portable/5 and refuses an empty object or unknown fields",
   async () => {
     const host = createV3Host();
     const source = makeDatabase();
@@ -154,12 +154,12 @@ test(
       await populatedSource(host, source);
       const legacy = await exported(host, source, "");
       expect(legacy.manifest.format as string).toBe("forge-cloud-portable/5");
-      const refused = await host
-        .handler(
-          admin(source, sourceSeal, "export", "POST", '{"source":"other"}'),
-        )
-        .catch((error: unknown) => error);
-      expect(refused).toMatchObject({ error: { code: "INPUT_INVALID" } });
+      for (const body of ["{}", '{"source":"other"}']) {
+        const refused = await host
+          .handler(admin(source, sourceSeal, "export", "POST", body))
+          .catch((error: unknown) => error);
+        expect(refused).toMatchObject({ error: { code: "INPUT_INVALID" } });
+      }
     } finally {
       await host.close();
       source.close();

@@ -166,3 +166,24 @@ export function verifyPortable6(
   if (verified === undefined) throw refused();
   return verified as VerifiedManifest & { readonly tombstoneDigest: string };
 }
+
+export function exportIdentityOf(text: string): string | undefined {
+  if (text.trim() === "") return undefined;
+  let input: unknown;
+  try {
+    input = JSON.parse(text);
+  } catch {
+    input = undefined;
+  }
+  if (
+    !isObject(input) ||
+    Object.keys(input).length !== 1 ||
+    typeof input.projectIdentity !== "string"
+  )
+    throw new ForgeFailure({
+      code: "INPUT_INVALID",
+      message: "Expected an empty body or only a projectIdentity",
+      retry: "never",
+    });
+  return input.projectIdentity;
+}

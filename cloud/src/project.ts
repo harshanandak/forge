@@ -207,11 +207,13 @@ import {
   hasRetainedV3Restore,
   hasV3Restore,
   OBJECT_KEY,
+  objectKeyOf,
   restoreV3Page,
   encodePortable,
   readPortableObject,
   restoreV3Object,
 } from "./v3-restore.ts";
+import { exportIdentityOf } from "./v3-portable.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
 import { isDigest } from "./v3-authority.ts";
 import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
@@ -276,6 +278,7 @@ const portableUnavailable = () =>
 
 const REQUESTS = "domain_cloud_requests";
 const MAX_BODY = 8192;
+const EXPORT_BODY_MAX = 256;
 // A restore carries a whole project, so its own bound is 8 MiB: far above a device request, and
 // about a third of the 128 MB a Worker has to hold the text, parse it and write it. It is enforced
 // while the body streams, and over it the request is refused as RESTORE_TOO_LARGE (413).
@@ -2005,7 +2008,9 @@ export class Project {
         this.#selection.selected &&
         this.#hasV3Root()
       ) {
-        await bounded(request, 0, "INPUT_INVALID", true);
+        const projectIdentity = exportIdentityOf(
+          await bounded(request, EXPORT_BODY_MAX, "INPUT_INVALID", true),
+        );
         const exported = exportV3(
           writableStore(this.#storage),
           this.#seal(),
@@ -2014,12 +2019,13 @@ export class Project {
           this.#transcriptPages,
           this.#bucketFillBytes,
           portableContext.getStore(),
+          projectIdentity,
         );
         const { rootHash: _rootHash, ...backup } = exported;
         if (this.#objects === undefined)
           return Response.json({ ok: true, value: backup });
         const bytes = encodePortable(backup.manifest, backup.pages, backup.pin);
-        const key = `portable/5/${digestBytes(bytes).slice("sha256:".length)}`;
+        const key = objectKeyOf(this.#seal(), backup.manifest.format, bytes);
         let stored = await this.#objects.get(key);
         if (stored === null) {
           await this.#objects.put(key, bytes);
