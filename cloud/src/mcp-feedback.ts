@@ -11,6 +11,9 @@ const PRECLIP_FACTOR = 4;
 const MIN_LABEL_LENGTH = 3;
 const MASK = "[redacted]";
 const CLERK_FEEDBACK_URL = "https://api.clerk.com/v1/feedback";
+const WORKERS_NO_FOLLOW = "manual";
+const CLERK_SOURCE = { type: "mcp" } as const;
+const CLERK_REPORTER = { type: "agent" } as const;
 
 const KINDS: readonly string[] = ["missing", "broken", "confusing", "idea"];
 const IMPACTS: readonly string[] = ["blocked", "worked_around", "friction"];
@@ -244,13 +247,18 @@ export async function submitFeedback(
     (label) => label.trim().length >= MIN_LABEL_LENGTH,
   );
   const parsed = redactParsed(validation.value, labels);
-  const payload = { ...parsed, task: FIXED_TASK };
+  const payload = {
+    ...parsed,
+    task: FIXED_TASK,
+    source: CLERK_SOURCE,
+    reporter: CLERK_REPORTER,
+  };
   const doFetch = request.fetchFn ?? fetch;
   let response: Response;
   try {
     response = await doFetch(CLERK_FEEDBACK_URL, {
       method: "POST",
-      redirect: "error",
+      redirect: WORKERS_NO_FOLLOW,
       headers: {
         authorization: `Bearer ${request.secretKey}`,
         "content-type": "application/json",
