@@ -55,6 +55,7 @@ const ADMIN_ROUTES = new Set([
   "dump",
   "export",
   "restore",
+  "restore/verify",
   "upgrade",
   "invites",
   "members",

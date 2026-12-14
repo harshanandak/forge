@@ -38,7 +38,7 @@ function conflict(reason: string): never {
   });
 }
 
-function createExportPageReader(
+export function createExportPageReader(
   db: SqlDatabase,
   root: V3Image["root"],
   backing?: PortableBackingPages,
