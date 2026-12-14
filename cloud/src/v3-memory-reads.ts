@@ -124,8 +124,6 @@ export function showV3Note(
 
 const MEMORY_LIST_PAGE = 1000;
 
-const memoryListCursor = (number: number): string => `n:${number}`;
-
 function decodeMemoryListCursor(after: string): number | undefined {
   if (after.length > 256) return undefined;
   const parts = after.split(":");
@@ -176,14 +174,19 @@ export function listV3Notes(
     )
   )
     throw fail("INPUT_INVALID", "Invalid memory list input");
-  const keys = notes(db, image)
-    .map((note) => ({ number: noteNumber(note.id)!, key: note.id, note }))
-    .sort((a, b) => b.number - a.number);
-  const page: { readonly number: number; readonly note: NoteValue }[] = [];
+  const keys: { readonly number: number; readonly key: string }[] = [];
+  for (const key of image.entries.memory.keys()) {
+    if (!key.startsWith("note-")) continue;
+    const number = noteNumber(key);
+    if (number === undefined) throw store.unavailable();
+    if (cursor === undefined || number < cursor) keys.push({ number, key });
+  }
+  keys.sort((a, b) => b.number - a.number);
+  const page: NoteValue[] = [];
   let bytes = 64;
+  let resume: number | undefined;
   let truncated = false;
-  for (const row of keys) {
-    if (cursor !== undefined && row.number >= cursor) continue;
+  for (const row of keys.slice(0, MAX_SCAN_ROWS)) {
     const value = store.readV3Value(db, image, "memory", row.key);
     if (
       value === undefined ||
@@ -196,8 +199,10 @@ export function listV3Notes(
       (kind !== undefined && note.kind !== kind) ||
       (scope !== undefined && note.scope !== scope) ||
       (tag !== undefined && !note.tags.includes(tag))
-    )
+    ) {
+      resume = row.number;
       continue;
+    }
     if (page.length >= limit) {
       truncated = true;
       break;
@@ -207,16 +212,15 @@ export function listV3Notes(
       truncated = true;
       break;
     }
-    page.push({ number: row.number, note });
+    page.push(note);
     bytes += size;
+    resume = row.number;
   }
-  const last = page.at(-1);
+  if (keys.length > MAX_SCAN_ROWS) truncated = true;
   const result = {
     truncated,
-    ...(truncated && last !== undefined
-      ? { next: memoryListCursor(last.number) }
-      : {}),
-    notes: page.map(({ note }) => note),
+    ...(truncated && resume !== undefined ? { next: `n:${resume}` } : {}),
+    notes: page,
   };
   if (
     new TextEncoder().encode(JSON.stringify(result)).length >
