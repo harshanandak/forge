@@ -179,7 +179,9 @@ test("v2 authorizeToken pseudonymizes device, session, agent and harness in gran
       harness: CANARY_HARNESS,
       expiresAt: new Date(now + 60_000).toISOString(),
     });
-    expect(lines.map((line) => JSON.parse(line))).toEqual([
+    expect(
+      lines.map((line) => JSON.parse(line) as Record<string, unknown>),
+    ).toEqual([
       { auth: "granted", ...expectedHolder },
       { auth: "refused", code: "AUTH_REVOKED", ...expectedHolder },
     ]);
@@ -247,7 +249,9 @@ test("v3 authorizeV3Token pseudonymizes device, session, agent and harness in gr
       harness: CANARY_HARNESS,
       expiresAt: new Date(now + 60_000).toISOString(),
     });
-    expect(lines.map((line) => JSON.parse(line))).toEqual([
+    expect(
+      lines.map((line) => JSON.parse(line) as Record<string, unknown>),
+    ).toEqual([
       { auth: "granted", ...expectedHolder },
       { auth: "refused", code: "AUTH_REVOKED", ...expectedHolder },
     ]);
