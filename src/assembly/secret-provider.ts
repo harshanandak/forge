@@ -21,23 +21,11 @@ const PROTOCOL = "forge.secret/1";
 const HANDLE_FILE = "handles.json";
 const MAX_VALUE = 16_384;
 const PLUGIN_TIMEOUT_MS = 10_000;
-const PLUGIN_ENV = [
-  "PATH",
-  "PATHEXT",
-  "SystemRoot",
-  "HOME",
-  "USERPROFILE",
-  "APPDATA",
-  "LOCALAPPDATA",
-  "XDG_RUNTIME_DIR",
-  "DBUS_SESSION_BUS_ADDRESS",
-];
+const PLUGIN_ENV_NAMES =
+  "PATH PATHEXT SystemRoot HOME USERPROFILE APPDATA LOCALAPPDATA XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS";
+const PLUGIN_ENV = PLUGIN_ENV_NAMES.split(" ");
 
-type Sealed = {
-  readonly iv: string;
-  readonly data: string;
-  readonly tag: string;
-};
+type Sealed = Readonly<Record<"iv" | "data" | "tag", string>>;
 type Reply = Readonly<Record<string, unknown>>;
 
 const unavailable = (reason: string, remedy: string): Unavailable => ({
@@ -51,6 +39,16 @@ export const isUnavailable = (value: unknown): value is Unavailable =>
 
 const invalid = (message: string) =>
   new ForgeFailure({ code: "INPUT_INVALID", message, retry: "never" });
+
+function settledSync<T>(run: () => T): T | undefined {
+  try {
+    return run();
+  } catch {
+    return undefined;
+  }
+}
+
+const parsed = (text: string): unknown => settledSync(() => JSON.parse(text));
 
 function settle<T>(run: () => T | Promise<T>): Promise<T> {
   try {
@@ -100,12 +98,7 @@ export function encryptionKeyStore(
   const read = (): Record<string, Sealed> | Unavailable => {
     const text = files.read(HANDLE_FILE);
     if (text === undefined) return {};
-    let doc: unknown;
-    try {
-      doc = JSON.parse(text);
-    } catch {
-      return damaged;
-    }
+    const doc = parsed(text);
     return isObject(doc) && doc.schema === 1 && isObject(doc.handles)
       ? (doc.handles as Record<string, Sealed>)
       : damaged;
@@ -116,10 +109,7 @@ export function encryptionKeyStore(
       const handles = read();
       if (isUnavailable(handles)) return handles;
       change(handles);
-      const sorted = Object.fromEntries(
-        Object.entries(handles).sort(([a], [b]) => a.localeCompare(b)),
-      );
-      files.write(HANDLE_FILE, JSON.stringify({ schema: 1, handles: sorted }));
+      files.write(HANDLE_FILE, JSON.stringify({ schema: 1, handles }));
       return true as const;
     } finally {
       lock.release();
@@ -217,12 +207,7 @@ export function pluginProvider(
       result.truncated
     )
       return failed(op);
-    let reply: unknown;
-    try {
-      reply = JSON.parse(result.stdout);
-    } catch {
-      return failed(op);
-    }
+    const reply = parsed(result.stdout);
     return isObject(reply) && reply.protocol === PROTOCOL && !("kind" in reply)
       ? reply
       : failed(op);
@@ -271,14 +256,13 @@ export function pluginEnvironment(
   environment: Readonly<Record<string, string | undefined>>,
   platform: Platform = process.platform,
 ): Record<string, string> {
-  const defined = Object.fromEntries(
-    Object.entries(environment).filter(
-      (entry): entry is [string, string] => entry[1] !== undefined,
-    ),
-  );
   return Object.fromEntries(
     PLUGIN_ENV.flatMap((name) => {
-      const value = envValue(defined, name, platform);
+      const value = envValue(
+        environment as Record<string, string>,
+        name,
+        platform,
+      );
       return value === undefined ? [] : [[name, value]];
     }),
   );
@@ -291,14 +275,10 @@ export function selectHandleStore(input: {
   readonly projectRoot: string;
   readonly home: string;
 }): ForgeHandleStore | Unavailable {
+  const { processes, projectRoot, home } = input;
   const plugin = input.environment.FORGE_SECRET_PLUGIN;
   if (plugin !== undefined) {
-    let argv: unknown;
-    try {
-      argv = JSON.parse(plugin);
-    } catch {
-      argv = undefined;
-    }
+    const argv = parsed(plugin);
     if (
       !Array.isArray(argv) ||
       argv.length === 0 ||
@@ -310,30 +290,17 @@ export function selectHandleStore(input: {
       );
     const [command, ...args] = argv as string[];
     const childEnv = pluginEnvironment(input.environment);
-    let executable: ReturnType<ProcessPort["resolve"]>;
-    try {
-      executable = resolveOutside(
-        input.processes,
-        command!,
-        childEnv,
-        input.projectRoot,
-        { rejectRepositories: true },
-      );
-    } catch {
-      executable = unavailable("", "");
-    }
-    if (executable.kind === "unavailable")
+    const executable = settledSync(() =>
+      resolveOutside(processes, command!, childEnv, projectRoot, {
+        rejectRepositories: true,
+      }),
+    );
+    if (executable?.kind !== "resolved")
       return unavailable(
         "FORGE_SECRET_PLUGIN does not resolve outside the project, repositories, temporary folders and node_modules/.bin",
         "Install the secret plugin in a system or home directory on an absolute PATH entry",
       );
-    return pluginProvider(
-      input.processes,
-      executable,
-      args,
-      childEnv,
-      input.home,
-    );
+    return pluginProvider(processes, executable, args, childEnv, home);
   }
   const key = input.environment.FORGE_ENCRYPTION_KEY;
   if (key !== undefined) return encryptionKeyStore(input.files, key);
