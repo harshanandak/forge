@@ -65,10 +65,18 @@ export interface ParsedOperation {
   readonly verb: string;
 }
 
+const PARSED_NAME_LIMIT = 4096;
+const parsedNames = new Map<string, ParsedOperation | undefined>();
+
 export function parseOperationName(op: string): ParsedOperation | undefined {
-  if (!validateOperationName(op).ok) return undefined;
-  const [noun = "", verb = ""] = op.split(".");
-  return { noun, verb };
+  if (parsedNames.has(op)) return parsedNames.get(op);
+  let parsed: ParsedOperation | undefined;
+  if (validateOperationName(op).ok) {
+    const [noun = "", verb = ""] = op.split(".");
+    parsed = Object.freeze({ noun, verb });
+  }
+  if (parsedNames.size < PARSED_NAME_LIMIT) parsedNames.set(op, parsed);
+  return parsed;
 }
 
 export interface ParsedBlockId {

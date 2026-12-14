@@ -14,7 +14,18 @@ export interface ParsedVersion {
   readonly prerelease: readonly (string | number)[];
 }
 
+const PARSED_VERSION_LIMIT = 4096;
+const parsedVersions = new Map<string, ParsedVersion | undefined>();
+
 export function parseVersion(version: string): ParsedVersion | undefined {
+  if (parsedVersions.has(version)) return parsedVersions.get(version);
+  const parsed = readVersion(version);
+  if (parsedVersions.size < PARSED_VERSION_LIMIT)
+    parsedVersions.set(version, parsed);
+  return parsed;
+}
+
+function readVersion(version: string): ParsedVersion | undefined {
   if (!validateSemVer(version).ok) return undefined;
   const [core = "", ...rest] = version.split("+")[0]?.split("-") ?? [];
   const [major = 0, minor = 0, patch = 0] = core.split(".").map(Number);
@@ -23,7 +34,12 @@ export function parseVersion(version: string): ParsedVersion | undefined {
     pre === ""
       ? []
       : pre.split(".").map((id) => (/^[0-9]+$/.test(id) ? Number(id) : id));
-  return { major, minor, patch, prerelease };
+  return Object.freeze({
+    major,
+    minor,
+    patch,
+    prerelease: Object.freeze(prerelease),
+  });
 }
 
 function compareIdentifiers(a: string | number, b: string | number): number {
