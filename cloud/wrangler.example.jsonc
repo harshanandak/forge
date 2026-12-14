@@ -33,6 +33,8 @@
     "FORGE_CLOUD_ID_PREFIX": "<id-prefix>",
     // Optional v3 checkpoint growth past 32 buckets (one-way: export a backup pin first; older code cannot read a grown image):
     // "FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX": "512",
+    // Optional in-binary ingress format floor (defense in depth; preflight and every Worker entry point refuse when the binary's WORKER_FORMAT_VERSION is older):
+    // "FORGE_CLOUD_MIN_FORMAT_VERSION": "1",
     // Server-owned GitHub scope for the one admitted project. Never omit repository_ids when minting.
     "GITHUB_APP_ID": "<github-app-id>",
     "GITHUB_APP_INSTALLATION_ID": "<github-installation-id>",

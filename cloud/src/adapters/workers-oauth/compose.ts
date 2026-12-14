@@ -66,6 +66,7 @@ import { directoryClient } from "../../auth/directory.ts";
 import { siteResponse } from "../../web/site.ts";
 import { clerkMcpRoute, type ClerkMcpPort } from "../../clerk-mcp.ts";
 import { writeAgentAudit } from "../../agent-audit.ts";
+import { ingressFormatRefusal } from "../../format-guard.ts";
 import type { AgentIdentity } from "../../../../src/ports/agent-identity.ts";
 export { GrantState } from "./grant-state.ts";
 export { CodeRedemption } from "./redemption.ts";
@@ -311,6 +312,8 @@ export function createConfiguredWorker(
         Readonly<Record<string, unknown>>,
     ) {
       request = stripAgentHeaders(request);
+      const held = ingressFormatRefusal(request, env);
+      if (held) return held;
       const url = new URL(request.url);
       const mcp = await clerkMcpRoute(
         request,
@@ -525,6 +528,8 @@ export function createDefaultWorker(
       env: Parameters<typeof pilotWorker.fetch>[1],
     ): Promise<Response> {
       request = stripAgentHeaders(request);
+      const held = ingressFormatRefusal(request, env);
+      if (held) return held;
       const web = await webPages(request, env);
       if (web) return web;
       return pilotWorker.fetch(request, env);

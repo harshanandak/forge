@@ -66,19 +66,29 @@ const problems = [];
 const bad = (message) => problems.push(message);
 let rules;
 try {
-  const [oauth, name, selector, schema, work, clerkMcp, poppy, mergePolicy] =
-    await Promise.all([
-      import("../src/adapters/workers-oauth/config.ts"),
-      import("../src/project-name.ts"),
-      import("../src/v3-selector.ts"),
-      import("../../src/contract/schema.ts"),
-      import("../../src/blocks/work/schemas/config.json", {
-        with: { type: "json" },
-      }),
-      import("../src/clerk-mcp.ts"),
-      import("../src/poppy.ts"),
-      import("../src/merge-policy.ts"),
-    ]);
+  const [
+    oauth,
+    name,
+    selector,
+    schema,
+    work,
+    clerkMcp,
+    poppy,
+    mergePolicy,
+    formatGuard,
+  ] = await Promise.all([
+    import("../src/adapters/workers-oauth/config.ts"),
+    import("../src/project-name.ts"),
+    import("../src/v3-selector.ts"),
+    import("../../src/contract/schema.ts"),
+    import("../../src/blocks/work/schemas/config.json", {
+      with: { type: "json" },
+    }),
+    import("../src/clerk-mcp.ts"),
+    import("../src/poppy.ts"),
+    import("../src/merge-policy.ts"),
+    import("../src/format-guard.ts"),
+  ]);
   rules = {
     ...oauth,
     ...name,
@@ -87,6 +97,7 @@ try {
     ...clerkMcp,
     ...poppy,
     ...mergePolicy,
+    ...formatGuard,
     idPrefix: work.default.properties.idPrefix,
   };
 } catch {
@@ -193,6 +204,15 @@ if (config) {
     !rules.validateMergePolicies(vars)
   )
     bad("var FORGE_MERGE_POLICIES is invalid");
+  if (rules && vars.FORGE_CLOUD_MIN_FORMAT_VERSION !== undefined) {
+    const guard = rules.checkIngressFormat(vars);
+    if (!guard.ok)
+      bad(
+        guard.reason === "binary_too_old"
+          ? "var FORGE_CLOUD_MIN_FORMAT_VERSION exceeds this Worker binary format version"
+          : "var FORGE_CLOUD_MIN_FORMAT_VERSION is invalid",
+      );
+  }
   for (const name of flawed)
     bad(`var ${name} is missing, a placeholder or invalid`);
   for (const name of Object.keys(config.vars ?? {}))
