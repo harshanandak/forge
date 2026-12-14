@@ -207,6 +207,119 @@ test("MCP decision_list pages newest first with a limit", async () => {
   expect(numbers(oldest)).toEqual([1, 2, 3]);
 });
 
+test("MCP memory_list pages newest first with an opaque cursor", async () => {
+  const mcp = await openProject();
+  for (const n of Array.from({ length: 51 }, (_value, index) => index + 1))
+    resultOf(await mcp(holder, "memory.add", { text: `Memory ${n}` }));
+  type Notes = {
+    notes: { id: string }[];
+    truncated: boolean;
+    next?: string;
+  };
+  const ids: string[] = [];
+  let after: string | undefined;
+  let pages = 0;
+  for (let page = 0; page < 4; page += 1) {
+    const listed = resultOf<Notes>(
+      await mcp(holder, "memory.list", after === undefined ? {} : { after }),
+    );
+    pages += 1;
+    ids.push(...listed.notes.map((note) => note.id));
+    if (!listed.truncated) {
+      expect(listed.next).toBeUndefined();
+      break;
+    }
+    expect(typeof listed.next).toBe("string");
+    after = listed.next;
+  }
+  expect(pages).toBe(2);
+  expect(ids).toEqual(
+    Array.from({ length: 51 }, (_value, index) => `note-${51 - index}`),
+  );
+  expect(new Set(ids).size).toBe(51);
+});
+
+test("MCP memory_list filters by kind, scope and tag", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "memory.add", {
+      text: "Alpha note",
+      scope: "repo:forge",
+      tags: ["alpha"],
+    }),
+  );
+  resultOf(
+    await mcp(holder, "memory.add", {
+      text: "Beta note",
+      scope: "repo:other",
+      tags: ["beta"],
+    }),
+  );
+  resultOf(
+    await mcp(holder, "memory.add", {
+      kind: "brainstorm",
+      text: "Alpha brainstorm",
+      scope: "repo:forge",
+      tags: ["alpha"],
+    }),
+  );
+  type Notes = { notes: { id: string }[] };
+  const ids = (listed: Notes) => listed.notes.map((note) => note.id);
+  expect(
+    ids(resultOf<Notes>(await mcp(holder, "memory.list", { tag: "alpha" }))),
+  ).toEqual(["note-3", "note-1"]);
+  expect(
+    ids(
+      resultOf<Notes>(
+        await mcp(holder, "memory.list", { scope: "repo:forge" }),
+      ),
+    ),
+  ).toEqual(["note-3", "note-1"]);
+  expect(
+    ids(
+      resultOf<Notes>(await mcp(holder, "memory.list", { kind: "brainstorm" })),
+    ),
+  ).toEqual(["note-3"]);
+});
+
+test("MCP decision_show returns a full decision and refuses an unknown id", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "decision.propose", {
+      title: "Keep cloud memory typed",
+      text: "Cloud memory records keep their typed fields",
+      premises: ["Memory reads are project scoped"],
+      evidence: ["forge-2796"],
+      revisitTrigger: "Memory records gain a richer lifecycle",
+    }),
+  );
+  type Decisions = { decisions: Record<string, unknown>[] };
+  const listed = resultOf<Decisions>(
+    await mcp(holder, "decision.list", { limit: 1 }),
+  );
+  const item = listed.decisions[0]!;
+  const shown = resultOf<Record<string, unknown>>(
+    await mcp(holder, "decision.show", { id: "ADR-001" }),
+  );
+  for (const [key, value] of Object.entries(item))
+    expect(shown[key]).toEqual(value);
+  expect(shown).toMatchObject({
+    id: "ADR-001",
+    number: 1,
+    status: "proposed",
+    revision: 1,
+    text: "Cloud memory records keep their typed fields",
+    premises: ["Memory reads are project scoped"],
+    evidence: ["forge-2796"],
+    revisitTrigger: "Memory records gain a richer lifecycle",
+  });
+  const missing = await mcp(holder, "decision.show", { id: "ADR-999" });
+  expect(missing.status).toBe(404);
+  expect((missing.body as { error: { code: string } }).error.code).toBe(
+    "NOT_FOUND",
+  );
+});
+
 test("every property of every static MCP tool is described", () => {
   for (const tool of [
     LIST_PROJECTS_TOOL,

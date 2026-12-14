@@ -93,11 +93,66 @@ const operations = manifest.operations as unknown as Readonly<
   >
 >;
 
+const MEMORY_LIST_INPUT_SCHEMA: SchemaObject = {
+  type: "object",
+  properties: {
+    kind: {
+      type: "string",
+      enum: ["note", "brainstorm"],
+      description: "Only memory notes of this kind.",
+    },
+    scope: {
+      type: "string",
+      minLength: 1,
+      maxLength: 64,
+      pattern: "^[a-z0-9][a-z0-9._:/-]*$",
+      description: "Only memory notes in exactly this scope.",
+    },
+    tag: {
+      type: "string",
+      minLength: 1,
+      maxLength: 40,
+      pattern: "^[a-z0-9][a-z0-9._:-]*$",
+      description: "Only memory notes that carry this tag.",
+    },
+    after: {
+      type: "string",
+      maxLength: 256,
+      description:
+        "Continue after this opaque cursor from a previous page's next value.",
+    },
+    limit: {
+      type: "integer",
+      minimum: 1,
+      maximum: 1000,
+      description:
+        "Maximum number of memory notes to return; 50 when omitted on MCP, at most 1000.",
+    },
+  },
+  additionalProperties: false,
+};
+
+const DECISION_SHOW_INPUT_SCHEMA: SchemaObject = {
+  type: "object",
+  properties: {
+    id: {
+      type: "string",
+      minLength: 7,
+      maxLength: 20,
+      pattern: "^ADR-[0-9]{3,16}$",
+      description: "The decision id, for example ADR-001.",
+    },
+  },
+  required: ["id"],
+  additionalProperties: false,
+};
+
 const DECLARED: readonly {
   readonly op: string;
   readonly description: string;
   readonly readOnly: boolean;
   readonly fields: readonly string[];
+  readonly inputSchema?: SchemaObject;
 }[] = [
   {
     op: "memory.add",
@@ -112,6 +167,14 @@ const DECLARED: readonly {
       "Search the project's cloud memory notes by keywords. Returns matching notes with scores, newest first among equal scores.",
     readOnly: true,
     fields: ["query", "scope", "tag", "limit"],
+  },
+  {
+    op: "memory.list",
+    description:
+      "List the project's cloud memory notes newest first, with optional kind, scope and tag filters.",
+    readOnly: true,
+    fields: [],
+    inputSchema: MEMORY_LIST_INPUT_SCHEMA,
   },
   {
     op: "memory.show",
@@ -143,6 +206,14 @@ const DECLARED: readonly {
       "List the project's decisions with their reasoning chains, oldest first unless order is newest.",
     readOnly: true,
     fields: ["status", "after", "limit", "order"],
+  },
+  {
+    op: "decision.show",
+    description:
+      "Show one decision in the project by id, including its full text and reasoning chain.",
+    readOnly: true,
+    fields: [],
+    inputSchema: DECISION_SHOW_INPUT_SCHEMA,
   },
 ];
 
@@ -236,17 +307,29 @@ function narrowed(
 }
 
 export const MEMORY_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
-  const declaration = operations[tool.op];
   const name = mcpToolName(tool.op);
-  return declaration?.callers.includes("agent") === true && name !== undefined
+  if (name === undefined) return [];
+  const annotations = tool.readOnly
+    ? READ_ONLY_TOOL_ANNOTATIONS
+    : ADDITIVE_WRITE_TOOL_ANNOTATIONS;
+  if (tool.inputSchema !== undefined)
+    return [
+      {
+        op: tool.op,
+        name,
+        description: tool.description,
+        annotations,
+        inputSchema: tool.inputSchema,
+      },
+    ];
+  const declaration = operations[tool.op];
+  return declaration?.callers.includes("agent") === true
     ? [
         {
           op: tool.op,
           name,
           description: tool.description,
-          annotations: tool.readOnly
-            ? READ_ONLY_TOOL_ANNOTATIONS
-            : ADDITIVE_WRITE_TOOL_ANNOTATIONS,
+          annotations,
           inputSchema: withCloudFields(
             tool.op,
             narrowed(publishedSchema(declaration.input), tool.fields),

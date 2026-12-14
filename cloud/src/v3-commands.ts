@@ -74,7 +74,9 @@ import {
 } from "./v3-memory.ts";
 import {
   listV3Decisions,
+  listV3Notes,
   searchV3Notes,
+  showV3Decision,
   showV3Note,
 } from "./v3-memory-reads.ts";
 import {
@@ -749,8 +751,10 @@ const reads: Readonly<
   "issue.blocked": blockedV3Issues,
   "issue.stale": staleV3Issues,
   "memory.search": searchV3Notes,
+  "memory.list": listV3Notes,
   "memory.show": showV3Note,
   "decision.list": listV3Decisions,
+  "decision.show": showV3Decision,
   "cloud.block-list": listV3Blocks,
   "cloud.block-show": showV3Block,
   "cloud.block-invoke": invokeV3Block,
@@ -759,6 +763,8 @@ const reads: Readonly<
 const mcpReads: typeof reads = {
   "issue.show": showMcpV3Issue,
   "issue.list": listMcpV3Issues,
+  "memory.list": (db, image, input) =>
+    listV3Notes(db, image, isObject(input) ? { limit: 50, ...input } : input),
   "decision.list": (db, image, input) =>
     listV3Decisions(
       db,

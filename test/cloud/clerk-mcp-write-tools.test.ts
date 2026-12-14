@@ -163,8 +163,10 @@ test("tools/list shows the six write tools with input schemas", async () => {
     "issue_list",
     "issue_show",
     "memory_search",
+    "memory_list",
     "memory_show",
     "decision_list",
+    "decision_show",
     "block_list",
     "block_show",
   ]);

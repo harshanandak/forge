@@ -6,7 +6,10 @@ import memoryManifest from "../../src/blocks/memory/forge.block.json" with { typ
 import cloudManifest from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { isCloudRefusalReasonId } from "../../src/blocks/work/cloud-refusal.ts";
-import { bindContext } from "../../src/contract/context.ts";
+import {
+  bindContext,
+  type ContextDeclaration,
+} from "../../src/contract/context.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
 import type {
@@ -90,9 +93,11 @@ const EXPOSED: readonly string[] = [
   "lane.dispatch",
   "memory.add",
   "memory.search",
+  "memory.list",
   "memory.show",
   "decision.propose",
   "decision.list",
+  "decision.show",
   "cloud.block-register",
   "cloud.block-list",
   "cloud.block-show",
@@ -107,8 +112,15 @@ const memoryOperations = memoryManifest.operations as unknown as Readonly<
 const cloudOperations = cloudManifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>
 >;
-const declarationOf = (op: string): OperationDeclaration | undefined =>
-  operations[op] ?? memoryOperations[op] ?? cloudOperations[op];
+const CLOUD_ONLY_READ_CONTEXTS: Readonly<Record<string, ContextDeclaration>> = {
+  "memory.list": { context: "project" },
+  "decision.show": { context: "project" },
+};
+const declarationOf = (op: string): ContextDeclaration | undefined =>
+  operations[op] ??
+  memoryOperations[op] ??
+  cloudOperations[op] ??
+  CLOUD_ONLY_READ_CONTEXTS[op];
 
 /** The project a command route names, or undefined when the path is not the command route. */
 export const commandProject = (request: Request): string | undefined =>
