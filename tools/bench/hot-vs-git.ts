@@ -367,7 +367,10 @@ for (const [name, args] of Object.entries(phaseCommands)) {
   for (let n = 0; n <= Math.min(runs, 11); n += 1) {
     const sample = node([phasesScript, dist, "cold", "--", ...args]);
     if (n === 0) continue;
-    list.push(JSON.parse(sample.stdout) as Phases);
+    const phase = JSON.parse(sample.stdout) as Phases;
+    if (phase.exitCode !== 0)
+      throw new Error(`forge ${args.join(" ")} exited ${phase.exitCode}`);
+    list.push(phase);
     walls.push(sample.ms);
   }
   phases.set(name, list);
@@ -402,6 +405,12 @@ for (const [name, args] of Object.entries(phaseCommands)) {
 const busyAfter = busyPercent();
 server.kill();
 rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+if (busyAfter > maxBusy) {
+  console.error(
+    `CPU busy ${busyAfter.toFixed(0)}% > ${maxBusy}% after measuring; refusing to record. Pass --max-busy to override.`,
+  );
+  process.exit(2);
+}
 
 const fmt = (n: number) => n.toFixed(0);
 const lines: string[] = [];
