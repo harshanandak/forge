@@ -82,17 +82,24 @@ function capture(): { readonly stream: Writable; text(): string } {
   };
 }
 
-function readsOnly(
-  assembly: Assembly,
+export function readOnlyCatalog(
+  catalog: SurfaceCatalog,
   declined: (op: string) => void,
 ): SurfaceCatalog {
+  const listed = new Map<string, OperationDeclaration>();
   return {
-    ...assembly.catalog,
+    ...catalog,
+    list(requestedOp) {
+      const entries = catalog.list(requestedOp);
+      for (const entry of entries) listed.set(entry.op, entry.declaration);
+      return entries;
+    },
     invoke(request, signal, options) {
-      const candidate = assembly.catalog
-        .list(request.op)
-        .find((entry) => entry.op === request.op);
-      if (candidate === undefined || !servesWarm(candidate.declaration)) {
+      const declaration =
+        listed.get(request.op) ??
+        catalog.list(request.op).find((entry) => entry.op === request.op)
+          ?.declaration;
+      if (declaration === undefined || !servesWarm(declaration)) {
         declined(`writes:${request.op}`);
         return Promise.resolve({
           ok: false,
@@ -106,7 +113,7 @@ function readsOnly(
           warnings: [],
         });
       }
-      return assembly.catalog.invoke(request, signal, options);
+      return catalog.invoke(request, signal, options);
     },
   };
 }
@@ -169,7 +176,7 @@ export function createForgeEngine(
       };
       const options = localCommandOptions(
         assembly,
-        readsOnly(assembly, decline),
+        readOnlyCatalog(assembly.catalog, decline),
       );
       const local = localCall(assembly);
       const resolve = local.resolveContext;
