@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
 import { inspect } from "node:util";
 import { describe, expect, test } from "bun:test";
 import {
@@ -76,7 +78,7 @@ function pluginProcess(reply?: (request: Record<string, unknown>) => unknown) {
     resolve: (executable) =>
       executable === "missing-plugin"
         ? { kind: "unavailable", reason: "not found", remedy: "install it" }
-        : { kind: "resolved", path: `/bin/${executable}` },
+        : { kind: "resolved", path: process.execPath },
     run: (_executable, args, options) => {
       runs.push({ args, options });
       const request = JSON.parse(options.stdin ?? "{}") as Record<
@@ -124,10 +126,15 @@ async function rejectedCode(pending: Promise<unknown>) {
 
 const key = () => randomBytes(32).toString("base64url");
 
+const vault = { kind: "resolved", path: "/opt/vault" } as const;
+const outside = {
+  projectRoot: tmpdir(),
+  home: dirname(process.execPath),
+  pathEntry: dirname(process.execPath),
+};
+
 function plugin() {
-  const store = pluginProvider(pluginProcess().port, ["vault"], {}, "/");
-  if (isUnavailable(store)) throw new Error(store.reason);
-  return store;
+  return pluginProvider(pluginProcess().port, vault, [], {}, outside.home);
 }
 
 function keyed() {
@@ -222,16 +229,18 @@ test(
       environment: {
         FORGE_SECRET_PLUGIN: JSON.stringify(["vault", "--profile", "forge"]),
         FORGE_ENCRYPTION_KEY: key(),
-        PATH: "/usr/bin",
+        PATH: outside.pathEntry,
         GITHUB_TOKEN: "ghp-unrelated",
       },
       processes: port,
       files: memoryFiles().files,
-      cwd: "/",
+      projectRoot: outside.projectRoot,
+      home: outside.home,
     }) as ForgeHandleStore;
     expect(store.backend).toBe("plugin");
     await store.set("cloud/token", CANARY);
     const run = runs[0]!;
+    expect(run.options.cwd).toBe(outside.home);
     expect(run.args).toEqual(["--profile", "forge"]);
     expect(run.args.join(" ")).not.toContain(CANARY);
     expect(JSON.parse(run.options.stdin!)).toEqual({
@@ -242,7 +251,7 @@ test(
     });
     expect(run.options.sensitive).toBe(true);
     expect(run.options.redact).toEqual([CANARY]);
-    expect(run.options.env).toEqual({ PATH: "/usr/bin" });
+    expect(run.options.env).toEqual({ PATH: outside.pathEntry });
     expect(
       pluginEnvironment({ FORGE_ENCRYPTION_KEY: "k", HOME: "/h" }),
     ).toEqual({ HOME: "/h" });
@@ -259,10 +268,11 @@ test.each([
   async (_label, reply) => {
     const store = pluginProvider(
       pluginProcess(reply).port,
-      ["vault"],
+      vault,
+      [],
       {},
-      "/",
-    ) as ForgeHandleStore;
+      outside.home,
+    );
     expect(isUnavailable(await store.get("cloud/token"))).toBe(true);
     expect(isUnavailable(await store.set("cloud/token", CANARY))).toBe(true);
   },
@@ -272,10 +282,9 @@ test.each([
 test(
   "block secrets resolve through the plugin and never serialize their value",
   async () => {
-    const { port, vault } = pluginProcess();
-    vault.set("op://vault/stripe", CANARY);
-    const resolver = pluginProvider(port, ["vault"], {}, "/");
-    if (isUnavailable(resolver)) throw new Error(resolver.reason);
+    const { port, vault: stored } = pluginProcess();
+    stored.set("op://vault/stripe", CANARY);
+    const resolver = pluginProvider(port, vault, [], {}, outside.home);
     const secret = await resolver.resolve("op://vault/stripe");
     if (isUnavailable(secret)) throw new Error(secret.reason);
     expect(JSON.stringify(secret)).not.toContain(CANARY);
@@ -301,13 +310,17 @@ test(
     const base = {
       processes: pluginProcess().port,
       files: memoryFiles().files,
-      cwd: "/",
+      projectRoot: outside.projectRoot,
+      home: outside.home,
     };
     for (const environment of [
       {},
       { FORGE_SECRET_PLUGIN: "vault" },
       { FORGE_SECRET_PLUGIN: "[]" },
-      { FORGE_SECRET_PLUGIN: '["missing-plugin"]' },
+      { FORGE_SECRET_PLUGIN: '[""]' },
+      { FORGE_SECRET_PLUGIN: '["missing-plugin"]', PATH: outside.pathEntry },
+      { FORGE_SECRET_PLUGIN: '["vault"]', PATH: "relative/bin" },
+      { FORGE_SECRET_PLUGIN: '["vault"]', PATH: outside.projectRoot },
       { FORGE_ENCRYPTION_KEY: "short" },
     ])
       expect(isUnavailable(selectHandleStore({ ...base, environment }))).toBe(

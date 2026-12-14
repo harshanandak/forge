@@ -3,7 +3,8 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
 import type { Unavailable } from "../generated/types.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
-import type { ProcessPort } from "../ports/process.ts";
+import { resolveOutside } from "./providers.ts";
+import type { ProcessPort, ResolvedExecutable } from "../ports/process.ts";
 import type {
   BlockSecret,
   BlockSecretResolver,
@@ -181,18 +182,11 @@ export function encryptionKeyStore(
 
 export function pluginProvider(
   processes: ProcessPort,
-  argv: readonly string[],
+  executable: ResolvedExecutable,
+  args: readonly string[],
   childEnv: Readonly<Record<string, string>>,
   cwd: string,
-): (ForgeHandleStore & BlockSecretResolver) | Unavailable {
-  const [command, ...args] = argv;
-  if (command === undefined)
-    return unavailable(
-      "FORGE_SECRET_PLUGIN names no command",
-      'Set FORGE_SECRET_PLUGIN to a JSON argument array such as ["my-plugin"]',
-    );
-  const executable = processes.resolve(command, childEnv);
-  if (executable.kind === "unavailable") return executable;
+): ForgeHandleStore & BlockSecretResolver {
   const failed = (op: string) =>
     unavailable(
       `The secret plugin did not answer ${op} under ${PROTOCOL}`,
@@ -277,7 +271,8 @@ export function selectHandleStore(input: {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly processes: ProcessPort;
   readonly files: DeviceFiles;
-  readonly cwd: string;
+  readonly projectRoot: string;
+  readonly home: string;
 }): ForgeHandleStore | Unavailable {
   const plugin = input.environment.FORGE_SECRET_PLUGIN;
   if (plugin !== undefined) {
@@ -287,16 +282,40 @@ export function selectHandleStore(input: {
     } catch {
       argv = undefined;
     }
-    if (!Array.isArray(argv) || !argv.every((part) => typeof part === "string"))
+    if (
+      !Array.isArray(argv) ||
+      argv.length === 0 ||
+      !argv.every((part) => typeof part === "string" && part !== "")
+    )
       return unavailable(
         "FORGE_SECRET_PLUGIN is not a JSON array of strings",
         'Set FORGE_SECRET_PLUGIN to a JSON argument array such as ["my-plugin"]',
       );
+    const [command, ...args] = argv as string[];
+    const childEnv = pluginEnvironment(input.environment);
+    let executable: ReturnType<ProcessPort["resolve"]>;
+    try {
+      executable = resolveOutside(
+        input.processes,
+        command!,
+        childEnv,
+        input.projectRoot,
+        { rejectRepositories: true },
+      );
+    } catch {
+      executable = unavailable("", "");
+    }
+    if (executable.kind === "unavailable")
+      return unavailable(
+        "FORGE_SECRET_PLUGIN does not resolve outside the project, repositories, temporary folders and node_modules/.bin",
+        "Install the secret plugin in a system or home directory on an absolute PATH entry",
+      );
     return pluginProvider(
       input.processes,
-      argv as string[],
-      pluginEnvironment(input.environment),
-      input.cwd,
+      executable,
+      args,
+      childEnv,
+      input.home,
     );
   }
   const key = input.environment.FORGE_ENCRYPTION_KEY;
