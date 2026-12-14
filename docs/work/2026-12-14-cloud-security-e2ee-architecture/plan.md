@@ -225,22 +225,24 @@ Key integrity & anti-forgery properties (resolving P0-1 & P0-2):
   - `recordKey = HKDF-SHA256(ikm = PMK[kid], salt = salt, info = canonicalJson(["forge/e2ee/v1/key", projectIdentity, collection, slotKey, revision, kid, originSeq]))`
   - Single-use invocation bound: each derived `recordKey` encrypts **exactly one** `(iv, plaintext)` message (1 invocation per derived key; zero nonce-reuse birthday risk even across `2^48` writes).
 - **Restore-invariant Additional Authenticated Data (AAD):**
-  - `AAD = canonicalJson(["forge/e2ee/v1/aad", projectIdentity, collection, slotKey, revision, kid, originSeq])`
-  - **Crucial fix (P0-1):** Neither HKDF `info` nor `AAD` includes mutable host `incarnation` or `restoreEpoch` (which `activateV3` at `cloud/src/v3-store.ts:2226` regenerates on every restore). Instead, `projectIdentity` (immutable UUID from `.forge/project.json`) + `originSeq` (preserved in the envelope) authenticate every ciphertext permanently across unlimited `Local ↔ Serve ↔ Cloud` migrations, while still preventing cross-project, cross-collection, cross-slot, and cross-revision substitution!
+  - `AAD = canonicalJson(["forge/e2ee/v1/aad", projectIdentity, collection, slotKey, op, revision, kid, originSeq])`
+  - **Crucial fix (P0-1):** Neither HKDF `info` nor `AAD` includes mutable host `incarnation` or `restoreEpoch` (which `activateV3` at `cloud/src/v3-store.ts:2226` regenerates on every restore). Instead, `projectIdentity` (immutable UUID from `.forge/project.json`) + `originSeq` (preserved in the envelope) authenticate every ciphertext permanently across unlimited `Local ↔ Serve ↔ Cloud` migrations, while binding `op` prevents cross-project, cross-collection, cross-slot, cross-operation, and cross-revision substitution!
 
 #### Deterministic Encrypted Frame Grammar, Batch Packing & Idempotent Replay (P0-3, P1-5)
 
 To preserve `contract.md §G` cold recovery, deterministic checkpointing, replay idempotency, AND the `1–3` DO row-writes/mutation cost budget (`rfc.md`):
 
 - **Packed encrypted batch commit (`forge-cloud-e2ee-frame/1`):** Instead of inserting 1 DO SQLite row per individual frame (`cloud/src/v3-store.ts:2644-2655`, where 4 frames would exceed the 1–3 row budget), the client machine daemon micro-batches mutations into **one bounded encrypted batch request** committed as **1 row in `cloud_v3_commits`** (up to `MAX_BATCH_OPS = 32`, `<= 256 KiB` total).
-- **Deterministic structural fold on Cloud:** Every `e2ee.batch` frame carries a closed structural header readable by Cloud:
-  `{ format: "forge-cloud-e2ee-frame/1", keyEpoch, requestId, batchFingerprint, leaseFence?, ops: [{ collection, slotKey, op: "put" | "delete" | "alloc", expectedRev, nextRev, envelopeHeader: { v, alg, kid, originSeq, bytes }, envelope }] }`.
-  Cloud's append, cold recovery (`recoverV3`), checkpoint (`v3-checkpoint.ts`), and restore (`v3-restore.ts`) deterministically verify and replay every structural transition:
+- **Deterministic structural fold & authenticated live mutations:** Every `e2ee.batch` frame carries a closed structural header readable by Cloud plus a mandatory client Ed25519 batch signature (`batchAuth`):
+  `{ format: "forge-cloud-e2ee-frame/1", keyEpoch, rosterVersion, requestId, batchFingerprint, leaseFence?, ops: [{ collection, slotKey, op: "put" | "delete" | "alloc", expectedRev, nextRev, envelopeHeader?: { v, alg, kid, originSeq, bytes }, envelope?: ..., envelopeDigest: sha256 | null }], batchAuth: { alg: "Ed25519", deviceId, rosterVersion, signature } }`.
+  - **`batchAuth` prevents host-forged deletions and tombstone flips in live sync:** The writing device signs `canonicalJson(["forge/e2ee/v1/batch", projectIdentity, keyEpoch, rosterVersion, requestId, opsSummary])` (covering every op's `(collection, slotKey, op, expectedRev, nextRev, envelopeDigest)`) with its roster-authorized Ed25519 key. Cloud verifies `batchAuth` against the owner-signed Device Roster on admission, and every syncing client re-verifies `batchAuth` against the owner-signed roster **before** applying any incoming delta (puts, allocations, or deletions/tombstones) to its local WAL replica; an unauthenticated or host-altered op/tombstone fails closed with `E2EE_BATCH_AUTH_INVALID`.
+    Cloud's append, cold recovery (`recoverV3`), checkpoint (`v3-checkpoint.ts`), and restore (`v3-restore.ts`) deterministically verify and replay every structural transition:
   1. `keyEpoch === root.keyEpoch` (reject stale-epoch writes with `409 KEY_EPOCH_STALE`),
-  2. Lease fencing (`generation` + `holderDeviceId` + `holderSessionId` + `expiresAt`) if `leaseFence` is present,
-  3. Per-slot CAS (`expectedRev === currentRev`) and monotonic floor advancement (`alloc`),
-  4. Envelope structural shape (`v === 1`, `alg === "A256GCM"`, `kid === keyEpoch`, exact salt/iv byte lengths, byte budget),
-  5. Idempotent replay (`requestId` + `batchFingerprint` + refusal replay + receipt expiry).
+  2. `batchAuth` Ed25519 signature verifies against an authorized `deviceId` in the active owner-signed Device Roster at `rosterVersion`,
+  3. Lease fencing (`generation` + `holderDeviceId` + `holderSessionId` + `expiresAt`) if `leaseFence` is present,
+  4. Per-slot CAS (`expectedRev === currentRev`) and monotonic floor advancement (`alloc`),
+  5. Envelope structural shape (`v === 1`, `alg === "A256GCM"`, `kid === keyEpoch`, exact salt/iv byte lengths, byte budget),
+  6. Idempotent replay (`requestId` + `batchFingerprint` + refusal replay + receipt expiry).
 - **Byte-identical retry outbox (P0-3):** Before transmitting any Tier 2 write, the client persists the **exact serialized encrypted request bytes** (fixed `salt`, `iv`, `ct`, `requestId`) into its local WAL SQLite outbox. Retries resend the **exact same bytes** — never re-encrypting with a fresh salt/IV — so Cloud's `batchFingerprint` matches cleanly and replay returns the stored outcome without `INPUT_CONFLICT`.
 - **Client semantic verification on sync & restore:** Because Cloud cannot read plaintext domain fields, every trusted client runs Forge's deterministic domain validators (`validateIssue`, `validateNoteInput`, `validateDecisionInput`, `validateBlockManifest`) on both **write (before encrypt)** and **read/restore (after decrypt)**; malformed peer payloads fail closed locally with `E2EE_SCHEMA_FAULT` rather than corrupting the local WAL replica.
 
