@@ -234,10 +234,12 @@ export const wrapWithRecovery = async (
   recoveryKey: Uint8Array,
   projectIdentity: string,
   secret: Uint8Array,
-) => wrapKey(recoveryKey, recoveryContext(projectIdentity), secret);
+): Promise<WrappedKey> =>
+  wrapKey(recoveryKey, recoveryContext(projectIdentity), secret);
 
 export const unwrapWithRecovery = async (
   recoveryKey: Uint8Array,
   projectIdentity: string,
   blob: unknown,
-) => unwrapKey(recoveryKey, recoveryContext(projectIdentity), blob);
+): Promise<Uint8Array> =>
+  unwrapKey(recoveryKey, recoveryContext(projectIdentity), blob);
