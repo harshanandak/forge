@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, connect } from "node:net";
 import {
@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { runLocalCli } from "../local-cli.ts";
 
 type Protocol = typeof import("../../src/assembly/daemon-protocol.ts");
@@ -33,6 +33,7 @@ const { daemonCliCall, readDaemonKey, requestDaemon } = (await import(
 const found = Bun.which("node");
 if (!found) throw new Error("Node runtime required");
 const node: string = found;
+const bin = resolve("dist/bin/forge.js");
 const shortRoot = process.platform === "win32" ? tmpdir() : "/tmp";
 const workConfig = (enabled: boolean) =>
   `schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\n    enabled: ${enabled}\n`;
@@ -309,6 +310,61 @@ test("integration: closing the daemon under Node drops connections that never fi
   );
   expect(probe.stdout, probe.stderr).toBe("closed");
 }, 30_000);
+
+test("integration: the forge bin prints the daemon reply and falls back in-process on a decline", async () => {
+  const { device, project } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const { address, keyPath } = protocol.daemonEndpoint(device);
+  publishDaemonKey(keyPath, key);
+  let decline = false;
+  const seen: string[][] = [];
+  const server = await startDaemonServer({
+    address,
+    key,
+    engine: {
+      run(call) {
+        seen.push([...call.argv]);
+        return Promise.resolve(
+          decline
+            ? { v: 1, kind: "decline", reason: "test" }
+            : { v: 1, kind: "done", exitCode: 3, stdout: "from-daemon\n" },
+        );
+      },
+    },
+    onIdle: () => undefined,
+  });
+  cleanups.push(() => server.close());
+  const run = () =>
+    new Promise<{ stdout: string; stderr: string; status: number | null }>(
+      (done, failed) => {
+        const child = spawn(node, [bin, "issue", "list", "--json"], {
+          cwd: alpha,
+          env: { ...process.env, FORGE_DAEMON: "1", FORGE_DEVICE_ROOT: device },
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8").on("data", (text: string) => {
+          stdout += text;
+        });
+        child.stderr.setEncoding("utf8").on("data", (text: string) => {
+          stderr += text;
+        });
+        child.once("error", failed);
+        child.once("close", (status) => done({ stdout, stderr, status }));
+      },
+    );
+  const served = await run();
+  expect(served.stdout).toBe("from-daemon\n");
+  expect(served.status).toBe(3);
+  decline = true;
+  const fallback = await run();
+  expect(fallback.status, fallback.stdout + fallback.stderr).toBe(0);
+  expect(titles(fallback.stdout)).toEqual(["a1"]);
+  expect(seen).toEqual([
+    ["issue", "list", "--json"],
+    ["issue", "list", "--json"],
+  ]);
+}, 120_000);
 
 test("integration: a client sends nothing when the daemon key file is not private", async () => {
   const { device, project } = fixture();

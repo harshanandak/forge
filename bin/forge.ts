@@ -18,10 +18,25 @@ async function main(): Promise<void> {
     process.exitCode = 0;
     return;
   }
+  let launch = false;
+  if (process.env.FORGE_DAEMON === "1") {
+    const { daemonCliCall } = await import("../src/assembly/daemon-client.ts");
+    const outcome = await daemonCliCall(argv, process.env, process.cwd());
+    if (outcome.kind === "done") {
+      process.stdout.write(outcome.stdout);
+      process.exitCode = outcome.exitCode;
+      return;
+    }
+    launch = outcome.kind === "absent";
+  }
   // A command is a short, allocation-heavy start-up. Letting V8 grow its young generation to 16 MB
   // costs about 6 MB of resident memory for no speed a one-shot process can use; growth stays at
   // the initial size. The flag is read when the heap would grow, so setting it here takes effect.
   (await import("node:v8")).setFlagsFromString("--semi-space-growth-factor=1");
+  if (launch)
+    void (await import("../src/assembly/daemon-launch.ts")).launchDaemon(
+      process.env,
+    );
   const { runLocalCommand, dispatchLocalCommand, localCommandResult } =
     await import("../src/assembly/command.ts");
   if (argv[0] === "--mcp") {
