@@ -221,6 +221,46 @@ test(
   timeout,
 );
 
+test.each(["read", "write", "lock"] as const)(
+  "a failing device %s is a path-free Unavailable, not a rejection",
+  async (method) => {
+    const { files } = memoryFiles();
+    const failing: DeviceFiles = {
+      ...files,
+      [method]: () => {
+        throw new Error("EACCES: /home/alice/.forge/handles.json");
+      },
+    };
+    const store = encryptionKeyStore(failing, key()) as ForgeHandleStore;
+    for (const result of [
+      await store.set("cloud/a", "x"),
+      await store.delete("cloud/a"),
+      ...(method === "read" ? [await store.get("cloud/a")] : []),
+    ]) {
+      expect(isUnavailable(result)).toBe(true);
+      expect(JSON.stringify(result)).not.toContain("/home/alice");
+    }
+    expect(await rejectedCode(store.set("Bad", "x"))).toBe("INPUT_INVALID");
+  },
+  timeout,
+);
+
+test(
+  "a write that would outgrow the device file limit leaves the saved handles readable",
+  async () => {
+    const { files, store: disk } = memoryFiles();
+    const store = encryptionKeyStore(files, key()) as ForgeHandleStore;
+    const big = "v".repeat(16_384);
+    let saved = 0;
+    while ((await store.set(`cloud/h${saved}`, big)) === true) saved += 1;
+    expect(saved).toBeGreaterThan(30);
+    expect(disk.get("handles.json")!.length).toBeLessThanOrEqual(1_048_576);
+    expect(await store.get("cloud/h0")).toBe(big);
+    expect(await store.get(`cloud/h${saved}`)).toBeUndefined();
+  },
+  timeout,
+);
+
 test(
   "the plugin gets secrets only on stdin, marked sensitive and redacted, with a scrubbed environment",
   async () => {

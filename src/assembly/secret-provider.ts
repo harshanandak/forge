@@ -20,6 +20,7 @@ const VARIABLE = /^[A-Z_][A-Z0-9_]{0,127}$/;
 const PROTOCOL = "forge.secret/1";
 const HANDLE_FILE = "handles.json";
 const MAX_VALUE = 16_384;
+const DEVICE_FILE_MAX = 1_048_576;
 const PLUGIN_TIMEOUT_MS = 10_000;
 const PLUGIN_ENV_NAMES =
   "PATH PATHEXT SystemRoot HOME USERPROFILE APPDATA LOCALAPPDATA XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS";
@@ -50,13 +51,8 @@ function settledSync<T>(run: () => T): T | undefined {
 
 const parsed = (text: string): unknown => settledSync(() => JSON.parse(text));
 
-function settle<T>(run: () => T | Promise<T>): Promise<T> {
-  try {
-    return Promise.resolve(run());
-  } catch (error) {
-    return Promise.reject(error as Error);
-  }
-}
+const settle = <T>(run: () => T | Promise<T>): Promise<T> =>
+  Promise.resolve().then(run);
 
 function checked(name: string, value?: string) {
   if (!HANDLE_NAME.test(name))
@@ -91,30 +87,34 @@ export function encryptionKeyStore(
     );
   const aad = (name: string) =>
     Buffer.from(canonicalJson(["forge/handle/v1", name]));
-  const damaged = unavailable(
-    "The encrypted handle file is damaged",
-    "Restore handles.json from a backup or remove it and sign in again",
+  const unreachable = unavailable(
+    "The encrypted handle file is damaged, unreadable, unwritable or full",
+    "Check the Forge device directory is writable and unlocked, delete unused handles, or restore handles.json from a backup",
   );
   const read = (): Record<string, Sealed> | Unavailable => {
-    const text = files.read(HANDLE_FILE);
-    if (text === undefined) return {};
+    const text = settledSync(() => files.read(HANDLE_FILE) ?? null);
+    if (text === undefined) return unreachable;
+    if (text === null) return {};
     const doc = parsed(text);
     return isObject(doc) && doc.schema === 1 && isObject(doc.handles)
       ? (doc.handles as Record<string, Sealed>)
-      : damaged;
+      : unreachable;
   };
-  const mutate = (change: (handles: Record<string, Sealed>) => void) => {
-    const lock = files.lock();
-    try {
-      const handles = read();
-      if (isUnavailable(handles)) return handles;
-      change(handles);
-      files.write(HANDLE_FILE, JSON.stringify({ schema: 1, handles }));
-      return true as const;
-    } finally {
-      lock.release();
-    }
-  };
+  const mutate = (change: (handles: Record<string, Sealed>) => void) =>
+    settledSync(() => {
+      const lock = files.lock();
+      try {
+        const handles = read();
+        if (isUnavailable(handles)) return handles;
+        change(handles);
+        const text = JSON.stringify({ schema: 1, handles });
+        if (text.length > DEVICE_FILE_MAX) return unreachable;
+        files.write(HANDLE_FILE, text);
+        return true as const;
+      } finally {
+        lock.release();
+      }
+    }) ?? unreachable;
   return {
     backend: "encryption-key",
     get: (name) =>
