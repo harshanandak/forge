@@ -3,6 +3,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
   writeSync,
@@ -10,6 +11,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  entryIdentity,
+  removePrivateTextIf,
+  removeSameEntry,
   writePrivateTextAtomic,
   type DurableWriteFn,
 } from "../../../src/adapters/fs/durable-io.ts";
@@ -55,6 +59,40 @@ test("a write that makes no progress throws and leaves the target alone", () => 
     expect(message).not.toContain(root);
     expect(readFileSync(target, "utf8")).toBe("old content\n");
     expect(readdirSync(root)).toEqual(["private.txt"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a private file is removed only while it still holds the expected text", () => {
+  const root = dir();
+  try {
+    const target = join(root, "daemon.key");
+    writePrivateTextAtomic(target, "theirs");
+    expect(removePrivateTextIf(target, "mine")).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe("theirs");
+    expect(removePrivateTextIf(target, "theirs")).toBe(true);
+    expect(readdirSync(root)).toEqual([]);
+    expect(removePrivateTextIf(target, "theirs")).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an entry replaced after it was observed is not removed", () => {
+  const root = dir();
+  try {
+    const target = join(root, "daemon.sock");
+    writeFileSync(target, "old");
+    const observed = entryIdentity(target);
+    if (observed === undefined) throw new Error("entry missing");
+    renameSync(target, join(root, "held.sock"));
+    writeFileSync(target, "new");
+    expect(removeSameEntry(target, observed)).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe("new");
+    const current = entryIdentity(target);
+    if (current === undefined) throw new Error("entry missing");
+    expect(removeSameEntry(target, current)).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
-import { readDaemonKey } from "./daemon-files.ts";
+import { errorCode, readPrivateText } from "../adapters/fs/durable-io.ts";
 import {
   createFrameReader,
   daemonAddressUsable,
@@ -20,6 +20,38 @@ const ABSENT_CODES = new Set(["ENOENT", "ECONNREFUSED"]);
 
 export type DaemonOutcome =
   DaemonReply | { readonly kind: "absent" } | { readonly kind: "failed" };
+
+const KEY_TEXT = /^[0-9a-f]{64}$/;
+
+async function verifyWindowsKey(
+  deviceRoot: string,
+  keyPath: string,
+): Promise<void> {
+  const [{ windowsPrivateFiles }, { privateFileGuard }] = await Promise.all([
+    import("../adapters/process/windows-acl.ts"),
+    import("../adapters/store-sqlite/private-files.ts"),
+  ]);
+  const guard = privateFileGuard(windowsPrivateFiles(), {
+    requireOwner: "device",
+    verifyOnly: true,
+  });
+  guard.directory(deviceRoot);
+  guard.file(keyPath);
+}
+
+export async function readDaemonKey(
+  deviceRoot: string,
+  keyPath: string,
+): Promise<Buffer | "absent" | "untrusted"> {
+  try {
+    const text = readPrivateText(deviceRoot, keyPath, 64);
+    if (process.platform === "win32")
+      await verifyWindowsKey(deviceRoot, keyPath);
+    return KEY_TEXT.test(text) ? Buffer.from(text, "hex") : "untrusted";
+  } catch (error) {
+    return errorCode(error) === "ENOENT" ? "absent" : "untrusted";
+  }
+}
 
 export function requestDaemon(
   address: string,

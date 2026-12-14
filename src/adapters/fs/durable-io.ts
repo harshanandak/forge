@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   linkSync,
   openSync,
+  readFileSync,
   readSync,
   readdirSync,
   renameSync,
@@ -646,3 +647,73 @@ export const nodeFallbackFiles = {
   },
 };
 export type FallbackFiles = typeof nodeFallbackFiles;
+
+const privateFileRefused = (): Error => new Error("Private file refused");
+
+export function readPrivateText(
+  directory: string,
+  path: string,
+  limit: number,
+): string {
+  const posix = process.platform !== "win32";
+  const uid = process.geteuid?.();
+  if (posix) {
+    const parent = lstatSync(directory);
+    if (
+      uid === undefined ||
+      !parent.isDirectory() ||
+      parent.uid !== uid ||
+      (parent.mode & 0o7777) !== 0o700
+    )
+      throw privateFileRefused();
+  }
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const info = fstatSync(fd);
+    if (
+      !info.isFile() ||
+      info.nlink !== 1 ||
+      info.size > limit ||
+      (posix && (info.uid !== uid || (info.mode & 0o7777) !== 0o600))
+    )
+      throw privateFileRefused();
+    const buffer = Buffer.alloc(info.size);
+    let filled = 0;
+    while (filled < buffer.length) {
+      const count = readSync(
+        fd,
+        buffer,
+        filled,
+        buffer.length - filled,
+        filled,
+      );
+      if (count <= 0) break;
+      filled += count;
+    }
+    return buffer.toString("utf8", 0, filled);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function removePrivateTextIf(path: string, expected: string): boolean {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return false;
+  }
+  if (text !== expected) return false;
+  unlinkSync(path);
+  return true;
+}
+
+export function entryIdentity(path: string): BigIntStats | undefined {
+  return inspect(path);
+}
+
+export function removeSameEntry(path: string, held: BigIntStats): boolean {
+  if (!sameEntry(inspect(path), held)) return false;
+  unlinkSync(path);
+  return true;
+}

@@ -67,6 +67,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for installed cloud login coverage.",
   "test/assembly/cloud-reply-cache-hit-modules.integration.test.ts":
     "Launches selected Node to prove a reply-cache hit skips the http and cloud lease modules.",
+  "test/assembly/daemon.integration.test.ts":
+    "Launches selected Node to prove daemon shutdown drops connections that never finished a request.",
   "test/assembly/command-graph.integration.test.ts":
     "Launches selected Node for command graph module and catalog coverage.",
   "test/assembly/config-defaults/captured-schema.test.ts":

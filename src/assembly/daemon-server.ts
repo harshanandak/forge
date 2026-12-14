@@ -15,10 +15,11 @@ import {
   type DaemonReply,
 } from "./daemon-protocol.ts";
 import {
-  publishDaemonKey,
-  removeDaemonKey,
-  removeStaleSocket,
-} from "./daemon-files.ts";
+  entryIdentity,
+  removePrivateTextIf,
+  removeSameEntry,
+  writePrivateTextAtomic,
+} from "../adapters/fs/durable-io.ts";
 import { createForgeEngine, type ForgeEngine } from "./engine.ts";
 import { openPrivateDeviceRoot } from "./state.ts";
 
@@ -61,11 +62,16 @@ async function bind(server: Server, address: string): Promise<void> {
   } catch (error) {
     if (
       process.platform === "win32" ||
-      (error as NodeJS.ErrnoException).code !== "EADDRINUSE" ||
-      (await answers(address))
+      (error as NodeJS.ErrnoException).code !== "EADDRINUSE"
     )
       throw error;
-    removeStaleSocket(address);
+    const stale = entryIdentity(address);
+    if (
+      stale === undefined ||
+      (await answers(address)) ||
+      !removeSameEntry(address, stale)
+    )
+      throw error;
     await listen(server, address);
   }
 }
@@ -129,16 +135,25 @@ export async function startDaemonServer(
     clearTimeout(idle);
     if (active === 0) idle = setTimeout(options.onIdle, idleMs);
   };
-  const server = createServer((socket) =>
+  const sockets = new Set<Socket>();
+  const busy = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", () => {
+      sockets.delete(socket);
+      busy.delete(socket);
+    });
     converse(socket, options.key, ({ argv, cwd, env }) => {
       active += 1;
+      busy.add(socket);
       clearTimeout(idle);
       return options.engine.run({ argv, cwd, env }).finally(() => {
         active -= 1;
+        busy.delete(socket);
         rearm();
       });
-    }),
-  );
+    });
+  });
   await bind(server, options.address);
   rearm();
   return {
@@ -146,8 +161,21 @@ export async function startDaemonServer(
       new Promise<void>((resolve) => {
         clearTimeout(idle);
         server.close(() => resolve());
+        for (const socket of sockets) if (!busy.has(socket)) socket.destroy();
       }),
   };
+}
+
+export function publishDaemonKey(path: string, key: Buffer): void {
+  writePrivateTextAtomic(path, key.toString("hex"));
+}
+
+function removeDaemonKey(path: string, key: Buffer): void {
+  try {
+    removePrivateTextIf(path, key.toString("hex"));
+  } catch {
+    return;
+  }
 }
 
 export async function runDaemon(
@@ -164,7 +192,7 @@ export async function runDaemon(
   const stop = (): void => {
     if (stopping) return;
     stopping = true;
-    if (server !== undefined) removeDaemonKey(keyPath);
+    if (server !== undefined) removeDaemonKey(keyPath, key);
     void Promise.allSettled([server?.close(), engine.close()]).finally(() => {
       device.close();
       process.exit(0);

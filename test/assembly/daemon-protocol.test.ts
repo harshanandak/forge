@@ -62,6 +62,8 @@ test("a proof binds the key, the role and the nonce", () => {
   expect(provenBy(key, "server", "n2", proof)).toBe(false);
   expect(provenBy(Buffer.alloc(32, 2), "server", "n1", proof)).toBe(false);
   expect(provenBy(key, "server", "n1", undefined)).toBe(false);
+  expect(provenBy(key, "server", "n1", "é".repeat(64))).toBe(false);
+  expect(provenBy(key, "server", "n1", proof.toUpperCase())).toBe(false);
 }, 5_000);
 
 test("each device root and build gets its own daemon address and key file", () => {

@@ -1,7 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
 import { join, posix } from "node:path";
-import { daemonBuild } from "./daemon-files.ts";
+import { buildIdentity, buildModified } from "../version.ts";
 import type { EngineReply } from "./engine.ts";
 
 export const DAEMON_IDLE_MS: number = 10 * 60_000;
@@ -49,6 +49,13 @@ export function daemonDeviceRoot(
   return env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge");
 }
 
+const PROOF_TEXT = /^[0-9a-f]{64}$/;
+
+export function daemonBuild(): string {
+  const { version, commit, dirty } = buildIdentity;
+  return `${version}\0${commit ?? ""}\0${String(dirty)}\0${String(buildModified())}`;
+}
+
 export function daemonEndpoint(
   deviceRoot: string,
   build: string = daemonBuild(),
@@ -92,7 +99,7 @@ export function provenBy(
   const expected = Buffer.from(daemonProof(key, role, nonce));
   return (
     typeof proof === "string" &&
-    proof.length === expected.length &&
+    PROOF_TEXT.test(proof) &&
     timingSafeEqual(Buffer.from(proof), expected)
   );
 }

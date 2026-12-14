@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const PACKAGE_NAME = "forge-workflow";
 export interface BuildIdentity {
@@ -67,3 +68,11 @@ function readBuild(): BuildIdentity {
   return { version, commit: null, dirty: false };
 }
 export const buildIdentity: BuildIdentity = readBuild();
+
+export function buildModified(): number {
+  try {
+    return statSync(fileURLToPath(import.meta.url)).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
