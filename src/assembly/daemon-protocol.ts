@@ -115,22 +115,30 @@ export function encodeFrame(message: DaemonMessage): Buffer {
 }
 
 export function createFrameReader(): (chunk: Buffer) => unknown[] {
-  let buffered = Buffer.alloc(0);
+  let chunks: Buffer[] = [];
+  let total = 0;
   return (chunk) => {
-    buffered = Buffer.concat([buffered, chunk]);
+    chunks.push(chunk);
+    total += chunk.length;
     const frames: unknown[] = [];
-    while (buffered.length >= FRAME_HEADER_BYTES) {
-      const length = buffered.readUInt32LE(0);
+    while (total >= FRAME_HEADER_BYTES) {
+      if (chunks[0]!.length < FRAME_HEADER_BYTES)
+        chunks = [Buffer.concat(chunks, total)];
+      const length = chunks[0]!.readUInt32LE(0);
       if (length > DAEMON_MAX_FRAME_BYTES)
         throw new RangeError("Daemon frame exceeds the size limit.");
       const end = FRAME_HEADER_BYTES + length;
-      if (buffered.length < end) break;
+      if (total < end) break;
+      const buffered =
+        chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
       frames.push(
         JSON.parse(
           buffered.subarray(FRAME_HEADER_BYTES, end).toString("utf8"),
         ) as unknown,
       );
-      buffered = buffered.subarray(end);
+      const rest = buffered.subarray(end);
+      chunks = rest.length === 0 ? [] : [rest];
+      total = rest.length;
     }
     return frames;
   };

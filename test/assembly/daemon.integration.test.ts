@@ -242,6 +242,36 @@ test("integration: the daemon goes idle only after its last reply", async () => 
   expect(events.slice(events.indexOf("run"))).toEqual(["run", "idle"]);
 }, 30_000);
 
+test("integration: a reply finishing after close does not rearm the idle timer", async () => {
+  const { device } = fixture();
+  mkdirSync(device, { recursive: true });
+  const address = testAddress(device);
+  const pending = Promise.withResolvers<Reply>();
+  const events: string[] = [];
+  const server = await startDaemonServer({
+    address,
+    key,
+    idleMs: 50,
+    engine: {
+      run() {
+        events.push("run");
+        return pending.promise;
+      },
+    },
+    onIdle: () => {
+      events.push("idle");
+    },
+  });
+  const reply = requestDaemon(address, key, request(device, ["issue", "list"]));
+  while (!events.includes("run")) await Bun.sleep(5);
+  const closed = server.close();
+  pending.resolve({ v: 1, kind: "done", exitCode: 0, stdout: "" });
+  expect(await reply).toMatchObject({ kind: "done" });
+  await closed;
+  await Bun.sleep(300);
+  expect(events.slice(events.indexOf("run"))).toEqual(["run"]);
+}, 30_000);
+
 const IDLE_CLOSE_PROBE = `
 import { connect } from "node:net";
 const [serverUrl, address] = process.argv.slice(1);

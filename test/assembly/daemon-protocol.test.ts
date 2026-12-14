@@ -22,6 +22,27 @@ test("frames split across chunks or sharing one chunk are each read once whole",
   expect(read(bytes.subarray(first + 6)).map(parseReply)).toEqual([reply]);
 }, 5_000);
 
+test("a frame fed in many chunks is joined once, not copied per chunk", () => {
+  const message = { v: 1, kind: "hello", nonce: "x".repeat(1 << 20) } as const;
+  const bytes = encodeFrame(message);
+  const read = createFrameReader();
+  const join = Buffer.concat;
+  let joins = 0;
+  Buffer.concat = ((list: readonly Uint8Array[], length?: number) => {
+    joins += 1;
+    return join(list, length);
+  }) as typeof Buffer.concat;
+  try {
+    const frames: unknown[] = [];
+    for (let at = 0; at < bytes.length; at += 64 * 1024)
+      frames.push(...read(bytes.subarray(at, at + 64 * 1024)));
+    expect(frames).toEqual([message]);
+  } finally {
+    Buffer.concat = join;
+  }
+  expect(joins).toBe(1);
+}, 5_000);
+
 test("a frame header above the size limit is refused before buffering the body", () => {
   const header = Buffer.alloc(4);
   header.writeUInt32LE(DAEMON_MAX_FRAME_BYTES + 1, 0);

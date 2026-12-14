@@ -649,6 +649,10 @@ export const nodeFallbackFiles = {
 export type FallbackFiles = typeof nodeFallbackFiles;
 
 const privateFileRefused = (): Error => new Error("Private file refused");
+const privateReadFlags =
+  constants.O_RDONLY |
+  (constants.O_NOFOLLOW ?? 0) |
+  (constants.O_NONBLOCK ?? 0);
 
 export function readPrivateText(
   directory: string,
@@ -668,7 +672,7 @@ export function readPrivateText(
     )
       throw privateFileRefused();
   }
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const fd = openSync(path, privateReadFlags);
   try {
     const info = fstatSync(fd);
     if (
@@ -701,7 +705,13 @@ export function readPrivateText(
 export function removePrivateTextIf(path: string, expected: string): boolean {
   let text: string;
   try {
-    text = readFileSync(path, "utf8");
+    const fd = openSync(path, privateReadFlags);
+    try {
+      if (!fstatSync(fd).isFile()) return false;
+      text = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return false;
   }

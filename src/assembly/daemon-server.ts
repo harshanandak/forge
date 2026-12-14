@@ -131,9 +131,10 @@ export async function startDaemonServer(
   const idleMs = options.idleMs ?? DAEMON_IDLE_MS;
   let active = 0;
   let idle: NodeJS.Timeout | undefined;
+  let closing = false;
   const rearm = (): void => {
     clearTimeout(idle);
-    if (active === 0) idle = setTimeout(options.onIdle, idleMs);
+    if (active === 0 && !closing) idle = setTimeout(options.onIdle, idleMs);
   };
   const sockets = new Set<Socket>();
   const busy = new Set<Socket>();
@@ -159,6 +160,7 @@ export async function startDaemonServer(
   return {
     close: () =>
       new Promise<void>((resolve) => {
+        closing = true;
         clearTimeout(idle);
         server.close(() => resolve());
         for (const socket of sockets) if (!busy.has(socket)) socket.destroy();
