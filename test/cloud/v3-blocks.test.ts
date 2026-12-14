@@ -245,6 +245,15 @@ test("versions longer than 64 characters are refused at registration", () => {
       version: `1.0.0-${"a".repeat(58)}`,
     }),
   ).toBeDefined();
+  expect(
+    validateBlockManifest({ ...manifest, version: "1.0.0-01" }),
+  ).toBeUndefined();
+  expect(
+    validateBlockManifest({ ...manifest, version: "1.0.0-0" }),
+  ).toBeDefined();
+  expect(
+    validateBlockManifest({ ...manifest, version: "1.0.0-alpha-01" }),
+  ).toBeDefined();
 }, 30_000);
 
 test("block.list pages by response bytes and continues with next", () => {
