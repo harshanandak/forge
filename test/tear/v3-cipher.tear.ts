@@ -49,6 +49,8 @@ interface Snap {
   heldRow: boolean | null;
   plaintextTitles: string[];
   firstSealedSequence: number | null;
+  activationSeen: boolean;
+  unseenCommits: number[];
 }
 
 type Out = Reply & {
@@ -75,6 +77,7 @@ interface CipherApp extends App {
   activationBoundary: number | null;
   maxCommitSequenceSeen: number;
   commitWrites: CommitWrite[];
+  activationSeen: () => boolean;
 }
 
 async function openCipherApp(ctx: {
@@ -84,7 +87,7 @@ async function openCipherApp(ctx: {
   const base = storageOf(db);
   let dekActive = false;
   const commitWrites: CommitWrite[] = [];
-  const exec = base.storage.sql.exec;
+  const sql = base.storage.sql;
   const storage: DurableStorage = {
     ...base.storage,
     sql: {
@@ -100,7 +103,7 @@ async function openCipherApp(ctx: {
             text: typeof body === "string" ? body : undefined,
           });
         }
-        return exec(statement, ...bindings);
+        return sql.exec(statement, ...bindings);
       },
     },
   };
@@ -133,6 +136,7 @@ async function openCipherApp(ctx: {
     activationBoundary: null,
     maxCommitSequenceSeen: 0,
     commitWrites,
+    activationSeen: () => dekActive,
   };
   const provisioned = await send(app, {
     route: "test-v3",
@@ -313,6 +317,8 @@ const cipher = host<CipherApp, Act, Out, Snap>({
       heldRow = row?.held === 1;
     }
     const bodies: string[] = [];
+    const seen = new Set(app.commitWrites.map((write) => write.sequence));
+    const unseenCommits: number[] = [];
     const firstSealedSequence =
       app.commitWrites.find((write) => !write.plaintext)?.sequence ?? null;
     if (hasTable("cloud_v3_commits")) {
@@ -325,6 +331,7 @@ const cipher = host<CipherApp, Act, Out, Snap>({
           app.maxCommitSequenceSeen,
           row.sequence,
         );
+        if (!seen.has(row.sequence)) unseenCommits.push(row.sequence);
         if (typeof row.body === "string") bodies.push(row.body);
         else if (row.body instanceof Uint8Array)
           bodies.push(Buffer.from(row.body).toString("latin1"));
@@ -338,6 +345,8 @@ const cipher = host<CipherApp, Act, Out, Snap>({
         .filter((i) => bodies.some((b) => b.includes(i.title)))
         .map((i) => i.title),
       firstSealedSequence,
+      activationSeen: app.activationSeen(),
+      unseenCommits,
     };
   },
 });
@@ -473,6 +482,9 @@ export default test<Act, State, { cipher: typeof cipher }>({
     assert(s.dekActive <= 1, "one-active-data-key", `dekActive=${s.dekActive}`);
     if (w.state.cipherActive)
       expect(s.dekActive, "cipher-active-has-data-key").toEqual(1);
+    expect(s.unseenCommits, "every-commit-write-observed").toEqual([]);
+    if (s.dekActive > 0)
+      expect(s.activationSeen, "key-activation-observed").toEqual(true);
     for (const committed of w.state.plaintextCommits) {
       const committedAfterFirstSealedCommit =
         s.firstSealedSequence !== null &&
