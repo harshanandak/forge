@@ -58,6 +58,7 @@ test("a relative device root reaches the daemon resolved against the caller's fo
   cleanups.push(() =>
     rmSync(resolve("relative"), { recursive: true, force: true }),
   );
+  mkdirSync(resolve("relative", "device"), { recursive: true });
   const launched: { cwd: unknown; root: string | undefined }[] = [];
   const started = await launchDaemon(
     { FORGE_DEVICE_ROOT: join("relative", "device") },
@@ -92,41 +93,14 @@ test("a daemon that never reaches listening lets two later calls launch at most 
   expect(f.starts).toHaveLength(1);
 }, 30_000);
 
-test("a first call with no device root yet launches once and the next call inside the window does not launch", async () => {
-  const root = mkdtempSync(join(tmpdir(), "forge-daemon-launch-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const device = join(root, "device");
-  const starts: number[] = [];
-  const handoff: ProcessHandoffPort = {
-    start: () => {
-      starts.push(starts.length);
-      return Promise.resolve();
-    },
-  };
-  const env = { FORGE_DEVICE_ROOT: device };
-  expect(existsSync(device)).toBe(false);
-  expect(await launchDaemon(env, handoff)).toBe(true);
-  expect(lstatSync(device).isDirectory()).toBe(true);
-  expect(await launchDaemon(env, handoff)).toBe(false);
-  expect(starts).toHaveLength(1);
-}, 30_000);
-
-test("a first call with a deeply missing device root launches once and the next call inside the window does not launch", async () => {
-  const root = mkdtempSync(join(tmpdir(), "forge-daemon-launch-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const device = join(root, "a", "b", "device");
-  const starts: number[] = [];
-  const handoff: ProcessHandoffPort = {
-    start: () => {
-      starts.push(starts.length);
-      return Promise.resolve();
-    },
-  };
-  const env = { FORGE_DEVICE_ROOT: device };
-  expect(await launchDaemon(env, handoff)).toBe(true);
-  expect(lstatSync(device).isDirectory()).toBe(true);
-  expect(await launchDaemon(env, handoff)).toBe(false);
-  expect(starts).toHaveLength(1);
+test("a missing device root is neither created nor given a daemon", async () => {
+  const f = fixture();
+  const device = join(f.root, "missing", "device");
+  expect(await launchDaemon({ FORGE_DEVICE_ROOT: device }, f.handoff)).toBe(
+    false,
+  );
+  expect(existsSync(join(f.root, "missing"))).toBe(false);
+  expect(f.starts).toHaveLength(0);
 }, 30_000);
 
 test("simultaneous callers share one launch while the daemon never reaches listening", async () => {

@@ -1,11 +1,9 @@
-import { dirname } from "node:path";
 import {
   createPrivateEmptyFile,
   entryIdentity,
   errorCode,
   removeSameEntry,
 } from "../adapters/fs/durable-io.ts";
-import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 
 export const DAEMON_LAUNCH_WINDOW_MS = 10_000;
 const LAUNCH_CLAIM_ATTEMPTS = 3;
@@ -50,16 +48,7 @@ export function claimDaemonLaunch(keyPath: string): boolean {
       createPrivateEmptyFile(markerPath);
       return true;
     } catch (error) {
-      const code = errorCode(error);
-      if (code === "ENOENT") {
-        try {
-          ensurePrivateDirectory(dirname(markerPath));
-        } catch {
-          return false;
-        }
-        continue;
-      }
-      if (code !== "EEXIST") return false;
+      if (errorCode(error) !== "EEXIST") return false;
     }
     const held = observeMarker(markerPath);
     if (held === undefined) continue;
