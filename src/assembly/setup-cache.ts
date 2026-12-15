@@ -4,6 +4,18 @@ const RECENT_WRITE_WINDOW_NS = 2_000_000_000n;
 
 export type RecordedPaths = ReadonlyMap<string, PathRecord>;
 
+export type ReadPathRecord = typeof pathRecord;
+
+export function rememberedPathRecords(): ReadPathRecord {
+  const records = new Map<string, PathRecord>();
+  return (path, parent = false) => {
+    const key = `${parent}\0${path}`;
+    const found = records.get(key) ?? pathRecord(path, parent);
+    records.set(key, found);
+    return found;
+  };
+}
+
 export interface RecordedSetup {
   readonly paths: RecordedPaths;
   readonly capturedAtNs: bigint;
@@ -21,12 +33,17 @@ function parentRecord(record: PathRecord): boolean {
 
 export class SetupFileRecorder {
   readonly #paths = new Map<string, PathRecord>();
+  readonly #read: ReadPathRecord;
   #incomplete = false;
+
+  constructor(read: ReadPathRecord = pathRecord) {
+    this.#read = read;
+  }
 
   record(path: string, parent = false): void {
     const found = this.#paths.get(path);
     if (found === undefined || (!parent && parentRecord(found)))
-      this.#paths.set(path, pathRecord(path, parent));
+      this.#paths.set(path, this.#read(path, parent));
   }
 
   unrecorded(): void {
@@ -55,9 +72,10 @@ export class SetupFileRecorder {
 export function recordedPathsUnchanged(
   paths: RecordedPaths,
   capturedAtNs: bigint,
+  read: ReadPathRecord = pathRecord,
 ): boolean {
   for (const [path, recorded] of paths) {
-    if (!samePathRecord(recorded, pathRecord(path, parentRecord(recorded))))
+    if (!samePathRecord(recorded, read(path, parentRecord(recorded))))
       return false;
     if (
       typeof recorded !== "string" &&

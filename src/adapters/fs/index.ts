@@ -406,7 +406,8 @@ export type PathRecord =
 
 export function pathRecord(path: string, parent = false): PathRecord {
   try {
-    const stat = lstatSync(path, { bigint: true });
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (stat === undefined) return "missing";
     if (stat.isSymbolicLink()) return "refused";
     return parent
       ? [stat.dev, stat.ino, stat.mode]

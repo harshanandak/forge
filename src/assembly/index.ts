@@ -229,7 +229,9 @@ import {
 } from "./project-manifest.ts";
 import {
   recordedPathsUnchanged,
+  rememberedPathRecords,
   SetupFileRecorder,
+  type ReadPathRecord,
   type RecordedSetup,
 } from "./setup-cache.ts";
 import {
@@ -377,6 +379,7 @@ export interface Assembly {
   readonly exposure: McpExposure;
   /** Stateful discovery consumers load admission; plain help stays store-free. */
   prepareTrust(): Promise<void>;
+  warmCall<T>(run: () => Promise<T>): Promise<T>;
   close(): Promise<void>;
 }
 function trustRecord(value: unknown): TrustRecord | undefined {
@@ -699,10 +702,13 @@ async function assemble(
     readonly show: ShowResult;
     snapshot?: ReturnType<typeof buildSnapshot>;
     snapshotWarnings: readonly SetupWarning[];
+    deviceSnapshot?: ReturnType<typeof buildSnapshot>;
+    deviceSnapshotWarnings: readonly SetupWarning[];
   };
   const setupEntries = options.oneShot
     ? new Map<string, SetupEntry>()
     : undefined;
+  let callPathRecord: ReadPathRecord | undefined;
   let activeSetupRecorder: SetupFileRecorder | undefined;
   const setupKey = (
     derived: readonly DetectionObservation[],
@@ -712,10 +718,20 @@ async function assemble(
     const found = setupEntries?.get(key);
     if (setupEntries === undefined || found === undefined) return undefined;
     setupEntries.delete(key);
-    if (!recordedPathsUnchanged(found.paths, found.capturedAtNs))
+    if (
+      !recordedPathsUnchanged(found.paths, found.capturedAtNs, callPathRecord)
+    )
       return undefined;
     setupEntries.set(key, found);
     return found;
+  }
+  async function warmCall<T>(run: () => Promise<T>): Promise<T> {
+    callPathRecord = rememberedPathRecords();
+    try {
+      return await run();
+    } finally {
+      callPathRecord = undefined;
+    }
   }
   function storeSetup(key: string, setup: SetupEntry): void {
     if (setupEntries === undefined) return;
@@ -794,7 +810,7 @@ async function assemble(
     const key = setupKey(derived, inProject);
     const cached = validSetup(key);
     if (cached !== undefined) return structuredClone(cached.show);
-    const recorder = new SetupFileRecorder();
+    const recorder = new SetupFileRecorder(callPathRecord);
     recorder.record(root);
     recordProjectPath(join(root, ".forge", "config.yaml"), recorder);
     activeSetupRecorder = recorder;
@@ -806,6 +822,7 @@ async function assemble(
           ...recorded,
           show: structuredClone(show),
           snapshotWarnings: [],
+          deviceSnapshotWarnings: [],
         });
       return show;
     } finally {
@@ -1006,7 +1023,7 @@ async function assemble(
       activeSetupRecorder?.merge(beforeExecution.detectedRecorder);
       return beforeExecution.detected;
     }
-    const recorder = new SetupFileRecorder();
+    const recorder = new SetupFileRecorder(callPathRecord);
     const observations = detectProject(detectionFiles(recorder)).observations;
     if (beforeExecution !== undefined) {
       beforeExecution.detected = observations;
@@ -1842,16 +1859,21 @@ async function assemble(
   ): ReturnType<typeof buildSnapshot> {
     const cacheable =
       setupEntries !== undefined &&
-      !deviceMemory &&
       !invalidMemoryConfig &&
       configuredShow === undefined &&
       reportMode === "default";
     const key = cacheable ? setupKey(call.derived, call.inProject) : undefined;
     const cached = key === undefined ? undefined : validSetup(key);
-    if (cached?.snapshot !== undefined) {
-      for (const warning of cached.snapshotWarnings)
-        call.warnUnknownConfig(warning.name, warning.paths);
-      return snapshotCopy(cached.snapshot);
+    if (cached !== undefined) {
+      const hit = deviceMemory ? cached.deviceSnapshot : cached.snapshot;
+      const hitWarnings = deviceMemory
+        ? cached.deviceSnapshotWarnings
+        : cached.snapshotWarnings;
+      if (hit !== undefined) {
+        for (const warning of hitWarnings)
+          call.warnUnknownConfig(warning.name, warning.paths);
+        return snapshotCopy(hit);
+      }
     }
     const warnings: SetupWarning[] = [];
     if (key !== undefined)
@@ -1877,8 +1899,14 @@ async function assemble(
         (instance) => instance.enabled && !("builtin" in instance.source),
       )
     ) {
-      setup.snapshot = snapshotCopy(result);
-      setup.snapshotWarnings = warnings;
+      const stored = snapshotCopy(result);
+      if (deviceMemory) {
+        setup.deviceSnapshot = stored;
+        setup.deviceSnapshotWarnings = warnings;
+      } else {
+        setup.snapshot = stored;
+        setup.snapshotWarnings = warnings;
+      }
     }
     return result;
   }
@@ -4229,6 +4257,7 @@ async function assemble(
     async prepareTrust() {
       await trustState.open(false);
     },
+    warmCall,
     async close() {
       await reportCapture.close().catch(() => undefined);
       try {
