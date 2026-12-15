@@ -279,14 +279,10 @@ test(
         }),
     ] as const;
     for (const respond of cases) {
-      const wrap = projectKeyWrap(
-        customerEnv(),
-        project,
-        async (input, init) => {
-          expect(init?.signal).toBeInstanceOf(AbortSignal);
-          return respond();
-        },
-      )!;
+      const wrap = projectKeyWrap(customerEnv(), project, (input, init) => {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        return Promise.resolve().then(respond);
+      })!;
       const failure = await failureOf(() =>
         wrap.wrap(dek, contextOf(scope, 1, wrap.kekId)),
       );
