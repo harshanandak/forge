@@ -23,6 +23,7 @@ import {
   readBinding,
   resolveTarget,
   writeBinding,
+  writeTunnelBinding,
   BACKUP_FILE,
   BINDING_PATH,
   CREDENTIAL_FILE,
@@ -691,6 +692,21 @@ const key = (origin = ORIGIN, project = PROJECT) => ({
   identity: PROJECT_ID,
   project,
 });
+
+test("a replacing tunnel binding accepts another project name for the same identity", () => {
+  const s = sandbox();
+  try {
+    expect(writeBinding(s.root, bindingFor())).toBe("created");
+    const replacement = bindingFor({ origin: OTHER_ORIGIN, project: "other" });
+    expect(codeOf(() => writeTunnelBinding(s.root, replacement))).toBe(
+      "INPUT_CONFLICT",
+    );
+    expect(writeTunnelBinding(s.root, replacement, true)).toBe("created");
+    expect(readBinding(s.root)).toEqual(replacement);
+  } finally {
+    s.close();
+  }
+}, 20_000);
 
 test("a failed binding write rolls the credential back to the previous bytes", async () => {
   const s = sandbox();

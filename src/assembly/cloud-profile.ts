@@ -1166,7 +1166,7 @@ export function writeTunnelBinding(
     if (
       existing === undefined ||
       existing.identity !== binding.identity ||
-      existing.project !== binding.project ||
+      (!replacing && existing.project !== binding.project) ||
       (!replacing && !isEphemeralTunnelOrigin(existing.origin)) ||
       (!replacing && !isEphemeralTunnelOrigin(binding.origin))
     )
