@@ -9,18 +9,30 @@ export interface RecordedSetup {
   readonly capturedAtNs: bigint;
 }
 
-function samePathRecord(a: PathRecord, b: PathRecord): boolean {
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === "error" || b === "error") return false;
   return Array.isArray(a) && Array.isArray(b)
-    ? a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]
-    : a === b && a !== "error";
+    ? a.length === b.length &&
+        a.every((value, index) => sameValue(value, b[index]))
+    : a === b;
+}
+
+function samePathRecord(a: PathRecord, b: PathRecord): boolean {
+  return sameValue(a, b);
+}
+
+function parentRecord(record: PathRecord): boolean {
+  return Array.isArray(record) && record.length === 3;
 }
 
 export class SetupFileRecorder {
   readonly #paths = new Map<string, PathRecord>();
   #incomplete = false;
 
-  record(path: string): void {
-    if (!this.#paths.has(path)) this.#paths.set(path, pathRecord(path));
+  record(path: string, parent = false): void {
+    const found = this.#paths.get(path);
+    if (found === undefined || (!parent && parentRecord(found)))
+      this.#paths.set(path, pathRecord(path, parent));
   }
 
   unrecorded(): void {
@@ -29,8 +41,11 @@ export class SetupFileRecorder {
 
   merge(other: SetupFileRecorder | undefined): void {
     if (other === undefined) return;
-    for (const [path, record] of other.#paths)
-      if (!this.#paths.has(path)) this.#paths.set(path, record);
+    for (const [path, record] of other.#paths) {
+      const found = this.#paths.get(path);
+      if (found === undefined || (parentRecord(found) && !parentRecord(record)))
+        this.#paths.set(path, record);
+    }
   }
 
   finish(): RecordedSetup | undefined {
@@ -46,12 +61,14 @@ export function recordedPathsUnchanged(
   paths: RecordedPaths,
   capturedAtNs: bigint,
 ): boolean {
+  const recent = (value: unknown): boolean =>
+    Array.isArray(value) &&
+    typeof value[3] === "bigint" &&
+    value[3] + RECENT_WRITE_WINDOW_NS >= capturedAtNs;
   for (const [path, recorded] of paths) {
-    if (!samePathRecord(recorded, pathRecord(path))) return false;
-    if (
-      Array.isArray(recorded) &&
-      recorded[3] + RECENT_WRITE_WINDOW_NS >= capturedAtNs
-    )
+    if (!samePathRecord(recorded, pathRecord(path, parentRecord(recorded))))
+      return false;
+    if (recent(recorded) || (Array.isArray(recorded) && recent(recorded[4])))
       return false;
   }
   return true;

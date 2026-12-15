@@ -1,5 +1,5 @@
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -729,7 +729,15 @@ async function assemble(
     recorder: SetupFileRecorder | undefined = activeSetupRecorder,
   ): void {
     if (recorder === undefined) return;
-    recorder.record(isAbsolute(path) ? path : join(root, path));
+    const full = isAbsolute(path) ? path : join(root, path);
+    recorder.record(full);
+    const rel = relative(root, full);
+    if (rel === "" || /^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel)) return;
+    let parent = root;
+    for (const part of rel.split(sep).slice(0, -1)) {
+      parent = join(parent, part);
+      recorder.record(parent, true);
+    }
   }
   function recordingConfigFiles(
     files: ReturnType<typeof nodeConfigFiles>,
@@ -788,7 +796,7 @@ async function assemble(
     if (cached !== undefined) return structuredClone(cached.show);
     const recorder = new SetupFileRecorder();
     recorder.record(root);
-    recorder.record(join(root, ".forge", "config.yaml"));
+    recordProjectPath(join(root, ".forge", "config.yaml"), recorder);
     activeSetupRecorder = recorder;
     try {
       const show = read();

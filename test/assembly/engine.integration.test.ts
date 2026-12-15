@@ -2,12 +2,16 @@ import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
+  lstatSync,
+  lutimesSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -33,11 +37,29 @@ const checkConfig = () =>
 function ageTree(path: string): void {
   const old = new Date(Date.now() - 10_000);
   const visit = (entry: string): void => {
-    if (statSync(entry).isDirectory())
+    const info = lstatSync(entry);
+    if (info.isDirectory())
       for (const name of readdirSync(entry)) visit(join(entry, name));
-    utimesSync(entry, old, old);
+    if (info.isSymbolicLink()) lutimesSync(entry, old, old);
+    else utimesSync(entry, old, old);
   };
   visit(path);
+}
+
+function tryLink(target: string, link: string, type: "file" | "dir"): boolean {
+  try {
+    symlinkSync(
+      target,
+      link,
+      type === "dir" && process.platform === "win32" ? "junction" : type,
+    );
+    return true;
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    if (code !== "EPERM" && code !== "EACCES") throw error;
+    console.warn(`skipped: this OS cannot create ${type} symlinks (${link})`);
+    return false;
+  }
 }
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -218,6 +240,40 @@ test("integration: a warm engine matches a fresh CLI after a config edit, delete
   await matches(alpha, list);
 }, 120_000);
 
+test("integration: a warm engine matches a fresh CLI when the config becomes a link after reuse", async () => {
+  const { root, project, call, answered, matches } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const list = ["issue", "list", "--json"];
+  ageTree(alpha);
+  expect(answered(await call(alpha, list)).exitCode).toBe(0);
+  expect(answered(await call(alpha, list)).exitCode).toBe(0);
+  const config = join(alpha, ".forge/config.yaml");
+  const moved = join(root, "moved-config.yaml");
+  renameSync(config, moved);
+  if (!tryLink(moved, config, "file")) return;
+  await matches(alpha, list);
+}, 120_000);
+
+test("integration: a warm engine matches a fresh CLI when the config folder becomes a link after reuse", async () => {
+  const { root, configured, call, answered, matches } = fixture();
+  const alpha = configured("alpha", checkConfig());
+  const list = ["check", "list", "--json"];
+  writeFileSync(
+    join(alpha, "package.json"),
+    `{"packageManager":"bun@1.4.4","scripts":{"test":"echo ok"}}`,
+  );
+  ageTree(alpha);
+  expect(answered(await call(alpha, list)).exitCode).toBe(0);
+  expect(answered(await call(alpha, list)).exitCode).toBe(0);
+  const forge = join(alpha, ".forge");
+  const moved = join(root, "moved-forge");
+  const stamp = statSync(alpha).mtime;
+  renameSync(forge, moved);
+  if (!tryLink(moved, forge, "dir")) return;
+  utimesSync(alpha, stamp, stamp);
+  await matches(alpha, list);
+}, 120_000);
+
 test("integration: a warm engine matches a fresh CLI after a template edit", async () => {
   const { project, matches } = fixture();
   const alpha = await project("alpha", []);
@@ -309,6 +365,35 @@ test("integration: a warm engine sees a package.json script edit after reuse", a
   expect(await commands()).toEqual(["test"]);
   expect(await commands()).toEqual(["test"]);
   write("lint");
+  expect(await commands()).toEqual(["lint"]);
+}, 120_000);
+
+test("integration: a linked package.json stays cacheable and target edits are noticed", async () => {
+  const { configured, call, answered } = fixture();
+  const alpha = configured("alpha", checkConfig());
+  const target = join(alpha, "package-target.json");
+  const manifest = join(alpha, "package.json");
+  const write = (script: string) =>
+    writeFileSync(
+      target,
+      `{"packageManager":"bun@1.4.4","scripts":{${JSON.stringify(script)}:"echo ok"}}`,
+    );
+  write("test");
+  if (!tryLink(target, manifest, "file")) return;
+  ageTree(alpha);
+  const stamp = statSync(target).mtime;
+  const commands = async () => {
+    const reply = answered(await call(alpha, ["check", "list", "--json"]));
+    expect(reply.exitCode, reply.stdout).toBe(0);
+    return (JSON.parse(reply.stdout) as { result: { commands: string[] } })
+      .result.commands;
+  };
+  expect(await commands()).toEqual(["test"]);
+  expect(await commands()).toEqual(["test"]);
+  write("lint");
+  utimesSync(target, stamp, stamp);
+  expect(await commands()).toEqual(["test"]);
+  utimesSync(target, new Date(), new Date());
   expect(await commands()).toEqual(["lint"]);
 }, 120_000);
 
