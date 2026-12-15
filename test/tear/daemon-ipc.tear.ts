@@ -185,18 +185,28 @@ function markerStateOf(app: App): string {
   }
 }
 
+interface CallAuthentication {
+  authenticated: boolean;
+  keyState: string;
+}
+
+function authenticatedFor(app: App, proofKey: Buffer | undefined): boolean {
+  return (
+    app.liveKey !== undefined &&
+    proofKey !== undefined &&
+    proofKey.equals(app.liveKey)
+  );
+}
+
 async function beginCall(
   app: App,
   marker: string,
-  proofKey: Buffer | undefined,
   liveAtCall: boolean,
-  keyState: string,
+  resolveAuthentication: (
+    engineStarted: boolean,
+  ) => Promise<CallAuthentication>,
   makeCall: () => Promise<DaemonOutcome>,
 ): Promise<Reply> {
-  const authenticatedNow = () =>
-    app.liveKey !== undefined &&
-    proofKey !== undefined &&
-    proofKey.equals(app.liveKey);
   let signal = () => {};
   const started = new Promise<void>((done) => {
     signal = done;
@@ -206,7 +216,7 @@ async function beginCall(
     marker,
     authenticated: false,
     liveAtCall,
-    keyState,
+    keyState: "",
     promise: makeCall(),
   };
   app.clients.set(marker, entry);
@@ -216,24 +226,29 @@ async function beginCall(
   ]);
   app.engineWaiters.delete(marker);
   if (raced === "started") {
-    entry.authenticated = authenticatedNow();
+    const resolved = await resolveAuthentication(true);
+    entry.authenticated = resolved.authenticated;
+    entry.keyState = resolved.keyState;
     return {
       kind: "pending",
       marker,
       authenticated: entry.authenticated,
       liveAtCall,
-      keyState,
+      keyState: resolved.keyState,
     };
   }
   const outcome = await entry.promise;
   app.clients.delete(marker);
+  const resolved = await resolveAuthentication(false);
+  entry.authenticated = resolved.authenticated;
+  entry.keyState = resolved.keyState;
   return {
     kind: "callNow",
     marker,
-    authenticated: authenticatedNow(),
+    authenticated: entry.authenticated,
     liveAtCall,
     ran: app.engineRuns.includes(marker),
-    keyState,
+    keyState: resolved.keyState,
     outcome: outcomeOf(outcome),
   };
 }
@@ -308,10 +323,11 @@ const daemon = host<
   }
 >({
   async open() {
-    const dir = mkdtempSync(join(tmpdir(), "tear-daemon-ipc-"));
+    const shortRoot = process.platform === "win32" ? tmpdir() : "/tmp";
+    const dir = mkdtempSync(join(shortRoot, "fd-"));
     try {
-      const deviceRoot = join(dir, "device");
-      mkdirSync(deviceRoot, { recursive: true });
+      const deviceRoot = join(dir, "d");
+      mkdirSync(deviceRoot, { recursive: true, mode: 0o700 });
       const { address, keyPath } = daemonEndpoint(deviceRoot);
       const app: App = {
         dir,
@@ -405,12 +421,7 @@ const daemon = host<
           };
         } catch (error) {
           app.starting = false;
-          return {
-            kind: "started",
-            started: false,
-            liveCount: app.liveCount,
-            code: String((error as NodeJS.ErrnoException).code ?? error),
-          };
+          throw error;
         }
       }
       case "stop": {
@@ -437,19 +448,28 @@ const daemon = host<
             : a.key === "stale"
               ? app.prevKey
               : Buffer.alloc(32, 99);
-        return await beginCall(app, marker, chosen, app.live, "direct", () =>
-          requestDaemon(
-            app.address,
-            chosen,
-            {
-              v: 1,
-              kind: "cli",
-              argv: [marker],
-              cwd: app.deviceRoot,
-              env: { ...app.env },
-            },
-            8_000,
-          ),
+        return await beginCall(
+          app,
+          marker,
+          app.live,
+          () =>
+            Promise.resolve({
+              authenticated: authenticatedFor(app, chosen),
+              keyState: "direct",
+            }),
+          () =>
+            requestDaemon(
+              app.address,
+              chosen,
+              {
+                v: 1,
+                kind: "cli",
+                argv: [marker],
+                cwd: app.deviceRoot,
+                env: { ...app.env },
+              },
+              8_000,
+            ),
         );
       }
       case "rawCall": {
@@ -459,28 +479,45 @@ const daemon = host<
           a.key === "live"
             ? (app.liveKey ?? app.serverKey)
             : Buffer.alloc(32, 99);
-        return await beginCall(app, marker, proofKey, app.live, "raw", () =>
-          rawDaemonCall(app.address, proofKey, marker, app.deviceRoot, {
-            ...app.env,
-          }),
+        return await beginCall(
+          app,
+          marker,
+          app.live,
+          () =>
+            Promise.resolve({
+              authenticated: authenticatedFor(app, proofKey),
+              keyState: "raw",
+            }),
+          () =>
+            rawDaemonCall(app.address, proofKey, marker, app.deviceRoot, {
+              ...app.env,
+            }),
         );
       }
       case "cliCall": {
         app.seq += 1;
         const marker = `m${app.seq}`;
-        const held = await readDaemonKey(app.deviceRoot, app.keyPath);
-        const keyState =
-          held === "absent"
-            ? "absent"
-            : held === "untrusted"
-              ? "untrusted"
-              : "present";
         return await beginCall(
           app,
           marker,
-          Buffer.isBuffer(held) ? held : undefined,
           app.live,
-          keyState,
+          async (engineStarted) => {
+            if (engineStarted)
+              return { authenticated: true, keyState: "present" };
+            const held = await readDaemonKey(app.deviceRoot, app.keyPath);
+            return {
+              authenticated: authenticatedFor(
+                app,
+                Buffer.isBuffer(held) ? held : undefined,
+              ),
+              keyState:
+                held === "absent"
+                  ? "absent"
+                  : held === "untrusted"
+                    ? "untrusted"
+                    : "present",
+            };
+          },
           () => daemonCliCall([marker], { ...app.env }, app.deviceRoot),
         );
       }
@@ -640,6 +677,8 @@ const daemon = host<
 interface State {
   authenticatedMarkers: string[];
   sawCall: boolean;
+  cliKeyPublished: boolean;
+  successfulCliCalls: number;
 }
 
 export default test<Act, State, { daemon: typeof daemon }>({
@@ -648,9 +687,23 @@ export default test<Act, State, { daemon: typeof daemon }>({
   concurrency: 2,
   allowPending: true,
   hosts: { daemon },
-  state: () => ({ authenticatedMarkers: [], sawCall: false }),
+  state: () => ({
+    authenticatedMarkers: [],
+    sawCall: false,
+    cliKeyPublished: false,
+    successfulCliCalls: 0,
+  }),
   choices(w): Choice<Act>[] {
     const snap = w.snapshots.daemon;
+    if (w.state.successfulCliCalls === 0) {
+      if (!w.state.cliKeyPublished) return [choice<Act>({ op: "publish" }, 3)];
+      if (!snap?.live && !snap?.closing)
+        return [choice<Act>({ op: "start" }, 3)];
+      if (snap !== undefined && snap.live && snap.pending > 0)
+        return [choice<Act>({ op: "deliver", which: "oldest" }, 3)];
+      if (snap?.live) return [choice<Act>({ op: "cliCall" }, 3)];
+      return [choice<Act>({ op: "publish" }, 3)];
+    }
     const out: Choice<Act>[] = [];
     if (snap !== undefined && !snap.live && !snap.closing)
       out.push(choice<Act>({ op: "start" }, 3));
@@ -686,6 +739,7 @@ export default test<Act, State, { daemon: typeof daemon }>({
   reply(w, sent, raw) {
     const r = raw as Reply;
     void sent;
+    if (r.kind === "published") w.state.cliKeyPublished = true;
     if (r.kind === "started")
       assert(
         !r.started || r.liveCount <= 1,
@@ -731,6 +785,25 @@ export default test<Act, State, { daemon: typeof daemon }>({
           "released-call-reached-engine",
           `delivered call ${r.marker} never reached the engine`,
         );
+      if (
+        r.kind !== "pending" &&
+        r.keyState === "present" &&
+        r.authenticated &&
+        r.ran &&
+        r.outcome.kind === "done"
+      )
+        w.state.successfulCliCalls += 1;
+      if (
+        r.kind === "delivered" &&
+        r.keyState === "present" &&
+        r.authenticated &&
+        r.liveAtCall
+      )
+        assert(
+          r.outcome.kind === "done" && r.ran,
+          "cli-call-through-published-key-reaches-daemon",
+          `cli call ${r.marker} got ${r.outcome.kind} ran=${r.ran}`,
+        );
     }
     if (r.kind === "launch") {
       if (r.markerState === "fresh")
@@ -767,6 +840,11 @@ export default test<Act, State, { daemon: typeof daemon }>({
     }
   },
   check(w) {
+    assert(
+      w.step < 8 || w.state.successfulCliCalls > 0,
+      "cli-call-succeeded-in-guided-opening",
+      `no successful cli call by step ${w.step}`,
+    );
     const snap = w.snapshots.daemon;
     if (snap === undefined) return;
     assert(
