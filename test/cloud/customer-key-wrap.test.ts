@@ -131,6 +131,8 @@ function rendered(error: ForgeFailure) {
   return `${String(error)} ${JSON.stringify(error.error)}`;
 }
 
+const noNetwork = () => Promise.reject(new Error("network must not be called"));
+
 test(
   "a customer key wraps and unwraps through KMS with the DEK context and configured key id",
   async () => {
@@ -182,9 +184,7 @@ test(
       CLOUD_KEK_CURRENT: platformKek,
       CLOUD_CUSTOMER_KEYS: JSON.stringify({ other: arn }),
     };
-    const wrap = projectKeyWrap(env, project, async () => {
-      throw new Error("network must not be called");
-    });
+    const wrap = projectKeyWrap(env, project, noNetwork);
     expect(wrap?.kekId).toBe(platformKeyWrap(env)?.kekId);
     expect(wrap?.kekId).toMatch(/^kek-/);
   },
@@ -204,9 +204,7 @@ test(
         [missing]: undefined,
       };
       const failure = syncFailureOf(() =>
-        projectKeyWrap(env, project, async () => {
-          throw new Error("network must not be called");
-        }),
+        projectKeyWrap(env, project, noNetwork),
       );
       expect(failure.error.code).toBe("UNAVAILABLE");
       expect(failure.error.message).toContain(missing);
@@ -239,9 +237,7 @@ test(
             CLOUD_CUSTOMER_KEYS: configured,
           },
           project,
-          async () => {
-            throw new Error("network must not be called");
-          },
+          noNetwork,
         ),
       );
       expect(failure.error.code).toBe("UNAVAILABLE");
@@ -262,20 +258,20 @@ test(
     const ciphertextText = "CIPHERTEXT_THAT_MUST_NOT_LEAK";
     const bodyText = "AWS_BODY_THAT_MUST_NOT_LEAK";
     const cases = [
-      async () =>
+      () =>
         Response.json(
           { message: bodyText, ciphertext: ciphertextText },
           { status: 403 },
         ),
-      async () =>
+      () =>
         Response.json(
           { message: bodyText, plaintext: dekText },
           { status: 500 },
         ),
-      async () => {
+      () => {
         throw new DOMException("The operation timed out", "TimeoutError");
       },
-      async () =>
+      () =>
         Response.json({
           KeyId: arn.replace("123e4567", "999e4567"),
           CiphertextBlob: ciphertextText,
