@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { classifyChange, scopeOf } from "../../tools/ci/change-scope.ts";
+import {
+  classifyChange,
+  nativeScope,
+  scopeOf,
+} from "../../tools/ci/change-scope.ts";
 
 test.each([
   "docs/architecture.md",
@@ -108,6 +112,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
       scope,
       ...noRisks,
       ...noSubsystems,
+      native: false,
     });
   }
   expect(
@@ -119,6 +124,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
     windows: true,
     comment_guard: true,
     ...allSubsystems,
+    native: false,
   });
   expect(
     classifyChange({ ...diff, EVENT: "merge_group" }, () => [
@@ -132,13 +138,57 @@ test("PR and merge group classify their own diff while merge groups keep full sc
   ).toMatchObject(teamOnly);
 }, 1_000);
 
+test.each([
+  "native/client/src/main.rs",
+  "src/assembly/daemon-client.ts",
+  "src/version.ts",
+  "bin/forge.ts",
+  ".github/workflows/ci.yml",
+])(
+  "native input %s selects the native job",
+  (path) => {
+    expect(nativeScope([path])).toBe(true);
+    expect(
+      classifyChange({ ...diff, EVENT: "pull_request" }, () => [path]),
+    ).toMatchObject({ native: true });
+  },
+  1_000,
+);
+
+test.each([
+  "src/assembly/daemon.ts",
+  "src/assembly/daemon/nested.ts",
+  ".github/workflows/ci-macos-nightly.yml",
+  "src/index.ts",
+])(
+  "non-native input %s does not select the native job",
+  (path) => {
+    expect(nativeScope([path])).toBe(false);
+    expect(
+      classifyChange({ ...diff, EVENT: "pull_request" }, () => [path]),
+    ).toMatchObject({ native: false });
+  },
+  1_000,
+);
+
+test("native selection is empty for an empty diff and conservative for an unavailable diff", () => {
+  expect(nativeScope([])).toBe(false);
+  expect(nativeScope(null)).toBe(true);
+  expect(
+    classifyChange({ ...diff, EVENT: "pull_request" }, () => []),
+  ).toMatchObject({ native: false });
+  expect(
+    classifyChange({ ...diff, EVENT: "pull_request" }, () => null),
+  ).toMatchObject({ native: true });
+}, 1_000);
+
 test("push and schedule select all jobs without reading a diff", () => {
   for (const event of ["push", "schedule"]) {
     expect(
       classifyChange({ EVENT: event }, () => {
         throw new Error("unexpected diff");
       }),
-    ).toEqual({ scope: "full", ...allRisks, ...allSubsystems });
+    ).toEqual({ scope: "full", ...allRisks, ...allSubsystems, native: true });
   }
 }, 1_000);
 
@@ -206,5 +256,5 @@ test("unavailable, empty or mixed diffs keep subsystem checks selected", () => {
 test("non-Markdown documentation selects subsystems without changing the legacy tier", () => {
   expect(
     classifyChange({ ...diff, EVENT: "pull_request" }, () => ["docs/moved.ts"]),
-  ).toEqual({ scope: "docs", ...noRisks, ...allSubsystems });
+  ).toEqual({ scope: "docs", ...noRisks, ...allSubsystems, native: false });
 }, 1_000);

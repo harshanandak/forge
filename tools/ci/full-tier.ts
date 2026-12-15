@@ -24,4 +24,6 @@ export const fullTierJobNames = [
   "Speed (ubuntu-latest, Node 24)",
   "Speed main (windows-latest, Node 24)",
   "Comment guard (windows-latest, Node 24)",
+  "Native client (ubuntu-latest)",
+  "Native client (macos-latest)",
 ] as const;

@@ -259,6 +259,7 @@ for (const [name, latest] of [
 const node26Name =
   "Verify Node 26 (${{ matrix.os }}, ${{ matrix.suite }}) ${{ matrix.shard }}";
 const speedMainName = "Speed main (${{ matrix.os }}, Node 24)";
+const nativeName = "Native client (${{ matrix.os }})";
 const mainOnlyNames = [
   speedMainName,
   "Verify main (${{ matrix.os }}, Node ${{ matrix.node }}${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",
@@ -274,6 +275,7 @@ const needed = [
   "Speed (${{ matrix.os }}, Node 24)",
   "Verify (${{ matrix.os }}, Node ${{ matrix.node }})",
   node26Name,
+  nativeName,
 ];
 const named = (name: string): CiJob => ({ ...success, name });
 const created = [
@@ -393,7 +395,10 @@ const complete = [
   ].map((leg) => named(`Verify (${leg})`)),
   ...verifyPrNames.map(named),
   ...verifyMainNames.map(named),
-  ...[node26Name, speedMainName].map((name) => ({ ...skipped, name })),
+  ...[node26Name, speedMainName, nativeName].map((name) => ({
+    ...skipped,
+    name,
+  })),
 ];
 
 test("does not rerun when every needed job exists and only the gate failed", () => {
@@ -442,6 +447,7 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
     "Verify affected (",
     "Verify main (",
     "Verify Node 26 (",
+    "Native client (",
   ]) {
     const withoutJob = jobs.filter((job) => !job.name.startsWith(prefix));
     const decision = decideRerun(
@@ -548,6 +554,7 @@ test("does not rerun a red draft with GitHub's rewritten Verify name", () => {
       "Verify (ubuntu-latest, Node 24${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",
       ciJobs["verify-windows"].name,
       ciJobs["verify-pr"].name,
+      nativeName,
       ...mainOnlyNames,
     ].map((name) => ({ ...skipped, name })),
     gate,

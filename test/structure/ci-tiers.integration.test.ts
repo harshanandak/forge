@@ -20,6 +20,7 @@ type Step = {
   run?: string;
   env?: Record<string, string>;
   id?: string;
+  "working-directory"?: string;
   uses?: string;
   with?: {
     ref?: string;
@@ -192,6 +193,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
     cloud: "${{ steps.diff.outputs.cloud }}",
     team: "${{ steps.diff.outputs.team }}",
+    native: "${{ steps.diff.outputs.native }}",
     main_jobs:
       "${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
@@ -468,6 +470,7 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
     comment_guard: "GUARD_CHANGED",
     cloud: "CLOUD_CHANGED",
     team: "TEAM_CHANGED",
+    native: "NATIVE_CHANGED",
   })) {
     assert.equal(
       jobs.changes?.outputs?.[output],
@@ -553,6 +556,7 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
     verify: `github.event_name != 'pull_request' && ${fullScope}`,
     "verify-pr": `github.event_name == 'pull_request' && ${fullScope}`,
     "verify-windows": `${fullScope} && needs.changes.outputs.windows == 'true'`,
+    native: "needs.changes.outputs.native == 'true'",
   })) {
     assert.deepEqual(
       jobs[id]?.needs,
@@ -582,6 +586,31 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
         `\${{ needs.${id}.result }}`,
       ]),
     ),
+  );
+}, 1_000);
+
+test("Native client CI covers Linux and macOS with the Rust checks", () => {
+  const native = jobs.native!;
+  assert.equal(native.needs, "changes");
+  assert.equal(
+    native.if,
+    `needs.changes.outputs.native == 'true' && ${outsideQuick}`,
+  );
+  assert.deepEqual(native.strategy?.matrix, {
+    os: ["ubuntu-latest", "macos-latest"],
+  });
+  assert.equal(native.steps[0]?.uses?.split("@")[0], "actions/checkout");
+  assert.equal(native.steps[0]?.with?.ref, "${{ env.CI_HEAD }}");
+  assert.deepEqual(
+    native.steps
+      .slice(1)
+      .map((step) => [step.name, step["working-directory"], step.run]),
+    [
+      ["Format", "native/client", "cargo fmt --check"],
+      ["Clippy", "native/client", "cargo clippy --all-targets -- -D warnings"],
+      ["Release build", "native/client", "cargo build --release"],
+      ["Tests", "native/client", "cargo test --release"],
+    ],
   );
 }, 1_000);
 
@@ -690,7 +719,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
-  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD";
+  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE COMMENT_GUARD";
 const subsystemFlags = ["CLOUD_CHANGED", "TEAM_CHANGED"] as const;
 const skippedSubsystems = {
   CLOUD_CHANGED: "false",
@@ -706,6 +735,7 @@ const fixture = {
   GUARD_CHANGED: "false",
   CLOUD_CHANGED: "true",
   TEAM_CHANGED: "true",
+  NATIVE_CHANGED: "false",
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
@@ -714,10 +744,16 @@ const draft = { DRAFT: "true", TIER: "quick" };
 const windows = { WINDOWS_CHANGED: "true" };
 const comment = { ...windows, GUARD_CHANGED: "true" };
 const allRisks = { ...windows, GUARD_CHANGED: "true" };
-const full = { ...allRisks, DRAFT: "", TIER: "full", MAIN_JOBS: "true" };
+const full = {
+  ...allRisks,
+  DRAFT: "",
+  TIER: "full",
+  MAIN_JOBS: "true",
+  NATIVE_CHANGED: "true",
+};
 const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
 const fullJobs =
-  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD";
+  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE COMMENT_GUARD";
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
 const mergeJobs =
   "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED VERIFY";
@@ -774,9 +810,15 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     `${ready} ${mainJobs}`,
     { MAIN_JOBS: "true" },
   ],
+  ["native-change PR", `${ready} NATIVE`, { NATIVE_CHANGED: "true" }],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
   ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
   ["merge group", mergeJobs, mergeGroup],
+  [
+    "native merge group",
+    `${mergeJobs} NATIVE`,
+    { ...mergeGroup, NATIVE_CHANGED: "true" },
+  ],
   [
     "Windows-risk merge group",
     `${mergeJobs} VERIFY_WINDOWS`,
@@ -839,6 +881,7 @@ const failures: [Record<string, string>, string][] = [
     { ...full, EVENT: "schedule", WINDOWS_CHANGED: "false" },
     "full tier selections",
   ],
+  [{ ...full, EVENT: "push", NATIVE_CHANGED: "false" }, "full tier selections"],
 ];
 for (const [overrides, diagnostic] of failures) {
   test(`CI Gate rejects ${JSON.stringify(overrides)}`, () => {
@@ -869,7 +912,7 @@ test("CI Gate accepts skipped subsystems for a packaged documentation PR", () =>
   assert.equal(result.exit, 0, result.log);
 }, 10_000);
 
-for (const flag of ["WINDOWS_CHANGED", "GUARD_CHANGED"]) {
+for (const flag of ["WINDOWS_CHANGED", "GUARD_CHANGED", "NATIVE_CHANGED"]) {
   test(`CI Gate rejects a malformed ${flag}`, () => {
     for (const [, passed, env] of expectedJobs) {
       for (const value of ["", "False", "0"]) {
