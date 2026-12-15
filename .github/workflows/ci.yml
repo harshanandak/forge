@@ -740,13 +740,13 @@ jobs:
         run: cargo fmt --check
       - name: Clippy
         working-directory: native/client
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Release build
         working-directory: native/client
-        run: cargo build --release
+        run: cargo build --locked --release
       - name: Tests
         working-directory: native/client
-        run: cargo test --release
+        run: cargo test --locked --release
 
   ci-gate:
     name: CI Gate

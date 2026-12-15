@@ -607,9 +607,13 @@ test("Native client CI covers Linux and macOS with the Rust checks", () => {
       .map((step) => [step.name, step["working-directory"], step.run]),
     [
       ["Format", "native/client", "cargo fmt --check"],
-      ["Clippy", "native/client", "cargo clippy --all-targets -- -D warnings"],
-      ["Release build", "native/client", "cargo build --release"],
-      ["Tests", "native/client", "cargo test --release"],
+      [
+        "Clippy",
+        "native/client",
+        "cargo clippy --locked --all-targets -- -D warnings",
+      ],
+      ["Release build", "native/client", "cargo build --locked --release"],
+      ["Tests", "native/client", "cargo test --locked --release"],
     ],
   );
 }, 1_000);
