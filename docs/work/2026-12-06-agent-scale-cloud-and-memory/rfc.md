@@ -2,7 +2,7 @@
 
 Date: 2026-12-06  
 Status: Draft RFC (owner-aligned; Bitter-Lesson pruned; incremental release train). 0.0.15 shipped to npm `latest` at `230f3d2`.  
-Related memory: `device/note-1323`, `device/note-1324`, `device/note-1325`  
+Related memory: prior design notes  
 Prior cost analysis: [docs/work/2026-11-17-cloud-cost/comparison.md](../2026-11-17-cloud-cost/comparison.md)  
 Prior Owner-Layer shape & mobile prototype: forge-1662 (local reports, not tracked)
 
@@ -41,7 +41,7 @@ Close the active Board + reliability wave and cut a clean npm `latest` release b
 
 ### Release 0.0.16 — High-Agent-Density Cloud Sync (Multi-Machine Live Sync First)
 
-Ship right after `0.0.15` so all active developer machines (`laptop`, `instabox-forge`, `freestyle-sol`, `litel081`, and future team boxes) share live issues, leases, receipts, and memory immediately — letting us dogfood multi-machine sync while building `0.0.17`+.
+Ship right after `0.0.15` so all active developer machines (`laptop`, `vm-a`, `freestyle-sol`, `laptop-a`, and future team boxes) share live issues, leases, receipts, and memory immediately — letting us dogfood multi-machine sync while building `0.0.17`+.
 
 - **Slice 1 (`forge-2474` -> closes `forge-2478` P1):** Switch SQLite store to `WAL` (`synchronous=FULL`) with WAL-safe inspection and restore paths. Simultaneously cuts Windows Board conformance from `9.2–13.1s` (flaking at `15s`) to `5.8s` and lays the lock-free local WAL replica foundation needed for multi-agent Cloud Sync.
 

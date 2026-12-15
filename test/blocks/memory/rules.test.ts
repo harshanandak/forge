@@ -236,7 +236,7 @@ test("outside a project default search keeps existing scoped device notes in bas
 
 for (const [first, second, scope] of [
   ["forge-new", "forge", "forge"],
-  ["litemed-workspace", "curapod", "curapod"],
+  ["acme-workspace", "acme-app", "acme-app"],
 ] as const) {
   test(`aliases share rules, default adds and searches between ${first} and ${second}`, async () => {
     harness = await openHarness(["memory"], {}, { project: first });

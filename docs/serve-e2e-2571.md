@@ -1,7 +1,7 @@
 # forge serve two-machine self-host E2E evidence (forge-2571)
 
 Live acceptance proof for `forge serve` (forge-2568/2569/2570) on
-`origin/main` at `e1514dc1`, run 2026-12-10 on boxes-forge-new with the
+`origin/main` at `e1514dc1`, run 2026-12-10 on vm-a with the
 packed artifact CI builds (`bun run build`, then
 `npm pack --ignore-scripts`): `forge-workflow-0.0.17.tgz`,
 SHA-256 `bc5ab7db1e1443c19bb1f8d69839b1ac0d129d503149e9b553deb1437dfb8f69`,
@@ -16,10 +16,10 @@ on every connect), and the token files were deleted after the run.
 
 ## Machine B: degraded proof, clearly labelled
 
-The second VM (instabox-forge-lanes, `100.64.80.114`) is on the same
+The second VM (vm-b, `100.x.y.z`) is on the same
 tailnet and online (`tailscale ping` 14–24 ms, `Online: true`), but could
 not be executed on: `t3_environment_links` returned no linked
-environments, and `ssh boxes@100.64.80.114` answered
+environments, and `ssh dev-user@100.x.y.z` answered
 `Permission denied (publickey)` (exit 255); `tailscale ssh` failed host
 key verification. Per the task fallback, machine B was therefore the
 separate OS user `user` on this box, with its own HOME
@@ -27,10 +27,10 @@ separate OS user `user` on this box, with its own HOME
 installed packed forge. Users, homes and credential stores are genuinely
 separate; the host itself and the loopback/tailnet-IP network paths are this
 host's. SSH transport was exercised client-side as user `user` →
-`boxes@127.0.0.1` (key auth, `BatchMode=yes` supervisor args), and the
+`dev-user@127.0.0.1` (key auth, `BatchMode=yes` supervisor args), and the
 tailscale transport over this host's tailnet address
-`100.92.170.78`. Treat network-traversal results as path proofs on one
-host, not as measurements across the 14 ms tailnet link to instabox.
+`100.x.y.z`. Treat network-traversal results as path proofs on one
+host, not as measurements across the 14 ms tailnet link to vm-b.
 
 ## Commands (secrets omitted)
 
@@ -48,11 +48,11 @@ forge serve start --data-dir <data-dir> --bind 127.0.0.1 --port 18787
 # carries the same .forge/project.json identity, FORGE_DEVICE_ID and
 # FORGE_SESSION pinned to the minted device/session
 forge remote connect http://127.0.0.1:18787 --token-stdin --project e2e2571
-forge remote connect ssh://boxes@127.0.0.1 --token-stdin --project e2e2571 \
+forge remote connect ssh://dev-user@127.0.0.1 --token-stdin --project e2e2571 \
   --serve-port 18787 --local-port 18888
-forge remote connect tailscale://boxes-forge-new --token-stdin \
+forge remote connect tailscale://vm-a --token-stdin \
   --project e2e2571 --serve-port 18787
-forge remote connect http://100.92.170.78:18787 --token-stdin --project e2e2571
+forge remote connect http://100.x.y.z:18787 --token-stdin --project e2e2571
 
 forge issue create --title "..."
 forge issue show --id <id>
@@ -182,7 +182,7 @@ Transport-independent scenarios, run once on the same server data:
 check`. Diagnosis: this box runs with Tailscale DNS disabled
    (`tailscale dns status`: "Use Tailscale DNS: disabled";
    `/etc/resolv.conf` is only `8.8.8.8`; `getent hosts
-boxes-forge-new.tail02ec01.ts.net` fails for both users), so the
+example-host.tailnet.ts.net` fails for both users), so the
    DNS-name origin the transport builds cannot resolve here. The
    tailscale-IP form works fully (column above). On a client with
    MagicDNS/`accept-dns` enabled the name form should resolve; either
