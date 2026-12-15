@@ -347,12 +347,7 @@ export interface AssemblyOptions {
   readonly project?: boolean;
   readonly providers?: ProviderOptions;
   readonly reportSender?: ReportSenderHookOptions;
-  /**
-   * A host that runs one command and exits: the package's own blocks are read once and reused by
-   * later calls, where a long-lived host re-reads them on every call. Blocks from a project or a
-   * package are always re-read.
-   */
-  readonly oneShot?: boolean;
+  readonly singleFlight?: boolean;
   /** The terminal a person types on; left out, the process's own stdin and stderr. */
   readonly terminal?: {
     readonly tty: () => { readonly stdin: boolean; readonly stderr: boolean };
@@ -674,6 +669,7 @@ async function assemble(
   type CallScope = {
     inProject: boolean;
     readonly derived: readonly DetectionObservation[];
+    readonly setupGeneration: number;
     warnings: Array<ResultEnvelope["warnings"][number]>;
     warningTap: ((name: string, paths: readonly string[]) => void) | undefined;
     workMap?: Awaited<ReturnType<typeof readWorkWarnings>>;
@@ -687,9 +683,7 @@ async function assemble(
     configOperations: ReturnType<typeof createConfigOperations>;
   };
   const checkedDocs = new WeakMap<CapturedBlock, DocsRecords>();
-  const sharedBuiltins = options.oneShot
-    ? new Map<string, CapturedBlock>()
-    : undefined;
+  const sharedBuiltins = new Map<string, CapturedBlock>();
   let beforeExecution:
     | {
         detected?: ReturnType<typeof detectProject>["observations"];
@@ -699,15 +693,15 @@ async function assemble(
     | undefined;
   type SetupWarning = { name: string; paths: readonly string[] };
   type SetupEntry = RecordedSetup & {
+    readonly generation: number;
     readonly show: ShowResult;
     snapshot?: ReturnType<typeof buildSnapshot>;
     snapshotWarnings: readonly SetupWarning[];
     deviceSnapshot?: ReturnType<typeof buildSnapshot>;
     deviceSnapshotWarnings: readonly SetupWarning[];
   };
-  const setupEntries = options.oneShot
-    ? new Map<string, SetupEntry>()
-    : undefined;
+  const setupEntries = new Map<string, SetupEntry>();
+  let setupGeneration = 0;
   let callPathRecord: ReadPathRecord | undefined;
   let activeSetupRecorder: SetupFileRecorder | undefined;
   const setupKey = (
@@ -715,10 +709,11 @@ async function assemble(
     inProject: boolean,
   ) => JSON.stringify([inProject, derived]);
   function validSetup(key: string) {
-    const found = setupEntries?.get(key);
-    if (setupEntries === undefined || found === undefined) return undefined;
+    const found = setupEntries.get(key);
+    if (found === undefined) return undefined;
     setupEntries.delete(key);
     if (
+      found.generation !== setupGeneration ||
       !recordedPathsUnchanged(found.paths, found.capturedAtNs, callPathRecord)
     )
       return undefined;
@@ -734,7 +729,7 @@ async function assemble(
     }
   }
   function storeSetup(key: string, setup: SetupEntry): void {
-    if (setupEntries === undefined) return;
+    if (setup.generation !== setupGeneration) return;
     setupEntries.delete(key);
     setupEntries.set(key, setup);
     while (setupEntries.size > 4)
@@ -803,10 +798,10 @@ async function assemble(
   function cachedSetupShow(
     derived: readonly DetectionObservation[],
     inProject: boolean,
+    generation: number,
     read: () => ShowResult,
   ): ShowResult {
-    if (setupEntries === undefined || activeSetupRecorder !== undefined)
-      return read();
+    if (activeSetupRecorder !== undefined) return read();
     const key = setupKey(derived, inProject);
     const cached = validSetup(key);
     if (cached !== undefined) return structuredClone(cached.show);
@@ -820,6 +815,7 @@ async function assemble(
       if (recorded !== undefined)
         storeSetup(key, {
           ...recorded,
+          generation,
           show: structuredClone(show),
           snapshotWarnings: [],
           deviceSnapshotWarnings: [],
@@ -830,7 +826,8 @@ async function assemble(
     }
   }
   function clearSetupCache(): void {
-    setupEntries?.clear();
+    setupGeneration += 1;
+    setupEntries.clear();
   }
   let invoking = 0;
   function countedCommands(catalog: Assembly["catalog"]): Assembly["catalog"] {
@@ -1005,6 +1002,7 @@ async function assemble(
     const scope: CallScope = {
       inProject,
       derived,
+      setupGeneration,
       warnings,
       warningTap: undefined,
       configWarningsCollected: false,
@@ -1013,7 +1011,12 @@ async function assemble(
       warnUnknownConfig: environment.warnUnknownConfig,
       captured,
       shipped,
-      config: rememberingShow(createConfig(environment), derived, inProject),
+      config: rememberingShow(
+        createConfig(environment),
+        derived,
+        inProject,
+        setupGeneration,
+      ),
       configOperations: createConfigOperations(environment),
     };
     return scope;
@@ -1036,13 +1039,16 @@ async function assemble(
     config: ReturnType<typeof createConfig>,
     derived: readonly DetectionObservation[],
     inProject: boolean,
+    generation: number,
   ): ReturnType<typeof createConfig> {
     return {
       ...config,
       show(input) {
         const read = () =>
           input === undefined || (input.invocation?.length ?? 0) === 0
-            ? cachedSetupShow(derived, inProject, () => config.show(input))
+            ? cachedSetupShow(derived, inProject, generation, () =>
+                config.show(input),
+              )
             : config.show(input);
         const shows = beforeExecution?.shows;
         if (shows === undefined) return read();
@@ -1120,6 +1126,10 @@ async function assemble(
         repair,
       );
     return show;
+  }
+  function mcpSnapshot(call: CallScope): ReturnType<typeof snapshot> {
+    mcpConfig(call);
+    return snapshot(call);
   }
   function requireMcpEffects(
     exposure: McpExposure | undefined,
@@ -1858,7 +1868,6 @@ async function assemble(
     reportMode: "default" | "configured" = "default",
   ): ReturnType<typeof buildSnapshot> {
     const cacheable =
-      setupEntries !== undefined &&
       !invalidMemoryConfig &&
       configuredShow === undefined &&
       reportMode === "default";
@@ -1891,9 +1900,11 @@ async function assemble(
     } finally {
       if (key !== undefined) call.warningTap = undefined;
     }
-    const setup = key === undefined ? undefined : setupEntries?.get(key);
+    const setup = key === undefined ? undefined : setupEntries.get(key);
     if (
       setup !== undefined &&
+      setup.generation === call.setupGeneration &&
+      call.setupGeneration === setupGeneration &&
       !result.fallback &&
       !result.show.instances.some(
         (instance) => instance.enabled && !("builtin" in instance.source),
@@ -1998,8 +2009,7 @@ async function assemble(
       if (parsed === undefined) return undefined;
       const call = diagnostic?.call ?? callScope();
       const current =
-        diagnostic?.current ??
-        snapshot(call, false, false, mcp ? mcpConfig(call) : undefined);
+        diagnostic?.current ?? (mcp ? mcpSnapshot(call) : snapshot(call));
       if (
         !mcp &&
         op === "board.serve" &&
@@ -2102,23 +2112,18 @@ async function assemble(
       ? {
           isForegroundOnly(op: string) {
             const call = callScope();
-            return snapshot(
-              call,
-              false,
-              false,
-              mcpConfig(call),
-            ).candidates.some(
+            return mcpSnapshot(call).candidates.some(
               (entry) => entry.op === op && entry.declaration.foregroundOnly,
             );
           },
         }
       : {}),
     list(requestedOp) {
-      if (options.oneShot && invoking === 0)
+      if (options.singleFlight && invoking === 0)
         beforeExecution = { shows: new Map() };
       const call = callScope();
       if (mcp) {
-        const current = snapshot(call, false, false, mcpConfig(call));
+        const current = mcpSnapshot(call);
         return [
           ...configCandidates(),
           grantCandidate,
@@ -2194,9 +2199,7 @@ async function assemble(
           request.op === "report.promote" ||
           /\.(share|sharing|preview)$/.test(request.op)
         ) {
-          const current = mcp
-            ? snapshot(call, false, false, mcpConfig(call))
-            : snapshot(call);
+          const current = mcp ? mcpSnapshot(call) : snapshot(call);
           const target = current.candidates.find(({ op }) => op === request.op);
           const filing = isReportFiling(target);
           const showing = isReportShow(target);
@@ -2962,10 +2965,7 @@ async function assemble(
           refuse("UNKNOWN_COMMAND", "Operation is not assembled");
         }
         const load = () =>
-          selected ??
-          (mcp
-            ? snapshot(call, false, false, mcpConfig(call))
-            : snapshot(call, deviceMemory));
+          selected ?? (mcp ? mcpSnapshot(call) : snapshot(call, deviceMemory));
         let current = load();
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
@@ -4223,12 +4223,7 @@ async function assemble(
     mcpSkills: {
       async catalog() {
         const call = callScope();
-        const { candidates, document, show } = snapshot(
-          call,
-          false,
-          false,
-          mcpConfig(call),
-        );
+        const { candidates, document, show } = mcpSnapshot(call);
         const { renderSkillCatalog } = await loadSkills();
         const files = renderSkillCatalog(
           candidates,
@@ -4252,7 +4247,7 @@ async function assemble(
     deviceRoot,
     reportCapture,
     get exposure() {
-      return composition(mcpConfig(callScope())).mcp ?? {};
+      return mcpSnapshot(callScope()).document.mcp ?? {};
     },
     async prepareTrust() {
       await trustState.open(false);
@@ -4445,14 +4440,14 @@ function localHarness(): string {
   return harnessIdentity(process.env);
 }
 export async function withLocalCommandAssembly<T>(
-  oneShot: boolean,
+  singleFlight: boolean,
   run: (assembly: Assembly) => Promise<T>,
 ): Promise<T> {
   const root = process.cwd();
   const assembly = await createAssembly({
     root,
     deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),
-    oneShot,
+    singleFlight,
   });
   try {
     return await run(assembly);

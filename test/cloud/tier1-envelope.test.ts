@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { expect, setSystemTime, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   bindStorageRowCipher,
@@ -9,9 +9,12 @@ import {
   ROW_ENCRYPTION_OVERHEAD,
   type RowCipher,
   sealBody,
+  storageRowCipher,
 } from "../../cloud/src/v3-rows.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { checkpointV3 } from "../../cloud/src/v3-checkpoint.ts";
+import { platformKeyWrap, V3_DEK } from "../../cloud/src/v3-dek.ts";
+import { maintainV3 } from "../../cloud/src/v3-maintenance.ts";
 import { Project } from "../../cloud/src/project.ts";
 import { PAGE_BYTES, readV3Value } from "../../cloud/src/v3-store.ts";
 import { browserStorage } from "./browser-storage.fixture.ts";
@@ -232,6 +235,97 @@ function cloneFixtureState(from: Fixture, to: Fixture): void {
     to.db.run(object.sql!);
   to.values.clear();
   for (const [key, value] of from.values) to.values.set(key, value);
+}
+
+type CoveredCommit = {
+  readonly sequence: number;
+  readonly body: string;
+  readonly mac: string;
+};
+
+const plaintextCount = (
+  f: Fixture,
+  table: "cloud_v3_pages" | "cloud_v3_commits",
+) =>
+  Number(
+    f.db
+      .query<{ n: number }, []>(
+        `SELECT count(*) AS n FROM ${table} WHERE typeof(body)='text'`,
+      )
+      .get()!.n,
+  );
+
+const plaintextTotal = (f: Fixture) =>
+  plaintextCount(f, "cloud_v3_pages") + plaintextCount(f, "cloud_v3_commits");
+
+async function appendFixtureFrames(f: Fixture, count: number): Promise<void> {
+  const frames = Array.from({ length: count }, (_, offset) => {
+    const time = Date.now() + offset + 1;
+    const key = `r${1000 + offset}`;
+    return {
+      operation: "fixture.put",
+      time,
+      events: [{ key, revision: 1, value: offset }],
+      changes: [{ key, value: { revision: 1, value: offset } }],
+    };
+  });
+  const reply = await f.send(`${probe}/commits`, { frames });
+  if (reply.status !== 200) throw new Error(JSON.stringify(reply.body));
+}
+
+const coveredCommits = (f: Fixture): readonly CoveredCommit[] =>
+  f.db
+    .query<CoveredCommit, []>(
+      "SELECT sequence, body, mac FROM cloud_v3_commits ORDER BY sequence",
+    )
+    .all();
+
+function restoreCoveredCommits(
+  f: Fixture,
+  rows: readonly CoveredCommit[],
+): void {
+  for (const row of rows)
+    f.db.run("INSERT OR REPLACE INTO cloud_v3_commits VALUES (?, ?, ?)", [
+      row.sequence,
+      row.body,
+      row.mac,
+    ]);
+}
+
+async function exportProof(f: Fixture) {
+  const exported = await f.send("export", {
+    projectIdentity: "00000000-0000-4000-8000-000000000000",
+  });
+  if (exported.status !== 200) throw new Error(JSON.stringify(exported.body));
+  return (
+    exported.body as {
+      value: { manifest: { envelopeDigest: string }; pin: string };
+    }
+  ).value;
+}
+
+function recoveryProof(f: Fixture) {
+  const image = recovered(writableStore(f.storage), f.seal());
+  return {
+    eventWatermark: image.eventWatermark,
+    head: image.head,
+    publicDigest: image.root.publicDigest,
+    recordFloor: image.recordFloor,
+  };
+}
+
+async function plaintextProjectWithCoveredRows() {
+  const opened = await openCloud();
+  const c = canaries();
+  await writeCanaries(opened.run, c);
+  await appendFixtureFrames(opened.f, 24);
+  const rows = coveredCommits(opened.f);
+  expect(rows.length).toBeGreaterThan(16);
+  await checkpointAll(opened.f);
+  restoreCoveredCommits(opened.f, rows);
+  expect(plaintextCount(opened.f, "cloud_v3_pages")).toBeGreaterThan(0);
+  expect(plaintextCount(opened.f, "cloud_v3_commits")).toBe(rows.length);
+  return { opened, c, rows };
 }
 
 test(
@@ -565,52 +659,245 @@ test(
 );
 
 test(
-  "reads never mint a key, maintenance does, and a mixed project reads checkpoints and exports",
+  "maintenance reseals plaintext rows in bounded steps without changing reads recovery or export",
+  async () => {
+    const { opened, c, rows } = await plaintextProjectWithCoveredRows();
+    try {
+      const beforeExport = await exportProof(opened.f);
+      const beforeRecovery = recoveryProof(opened.f);
+      await readCanaries(opened.run, c);
+      opened.f.env.CLOUD_KEK_CURRENT = newKey();
+      opened.f.restart();
+      const runSql = opened.f.storage.sql.exec.bind(opened.f.storage.sql);
+      let updates = 0;
+      let plaintextScans = 0;
+      opened.f.storage.sql.exec = (statement, ...bindings) => {
+        if (
+          statement ===
+            "UPDATE cloud_v3_pages SET body=? WHERE id=? AND typeof(body)='text'" ||
+          statement ===
+            "UPDATE cloud_v3_commits SET body=? WHERE sequence=? AND typeof(body)='text'"
+        )
+          updates += 1;
+        if (
+          statement ===
+            "SELECT 1 FROM cloud_v3_pages WHERE typeof(body)='text' LIMIT 1" ||
+          statement ===
+            "SELECT 1 FROM cloud_v3_commits WHERE typeof(body)='text' LIMIT 1"
+        )
+          plaintextScans += 1;
+        return runSql(statement, ...bindings);
+      };
+      const steps: number[] = [];
+      for (let turn = 0; turn < 8 && plaintextTotal(opened.f) > 0; turn++) {
+        updates = 0;
+        await opened.f.alarm();
+        steps.push(updates);
+      }
+      expect(plaintextTotal(opened.f)).toBe(0);
+      expect(steps.length).toBeGreaterThanOrEqual(2);
+      expect(steps.some((count) => count === 16)).toBe(true);
+      for (const count of steps) {
+        expect(count).toBeGreaterThan(0);
+        expect(count).toBeLessThanOrEqual(16);
+      }
+      expect((await exportProof(opened.f)).pin).toBe(beforeExport.pin);
+      expect((await exportProof(opened.f)).manifest.envelopeDigest).toBe(
+        beforeExport.manifest.envelopeDigest,
+      );
+      expect(recoveryProof(opened.f)).toEqual(beforeRecovery);
+      await readCanaries(opened.run, c);
+      const scansBefore = plaintextScans;
+      await opened.f.alarm();
+      expect(plaintextScans).toBe(scansBefore);
+
+      const cipher = storageRowCipher(opened.f.storage);
+      if (cipher === undefined || cipher === null)
+        throw new Error("expected a bound cipher");
+      bindStorageRowCipher(opened.f.storage, null);
+      bindStorageRowCipher(opened.f.storage, cipher);
+      opened.f.db.run("UPDATE cloud_v3_commits SET body=? WHERE sequence=?", [
+        rows[0]!.body,
+        rows[0]!.sequence,
+      ]);
+      expect(plaintextTotal(opened.f)).toBe(1);
+      await opened.f.alarm();
+      expect(plaintextTotal(opened.f)).toBe(0);
+    } finally {
+      opened.f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a half-resealed project reads mixed rows checkpoints and exports before the next step",
+  async () => {
+    const { opened, c } = await plaintextProjectWithCoveredRows();
+    try {
+      opened.f.env.CLOUD_KEK_CURRENT = newKey();
+      opened.f.restart();
+      await opened.f.alarm();
+      expect(plaintextTotal(opened.f)).toBeGreaterThan(0);
+      expect(
+        opened.f.db
+          .query<{ n: number }, []>(
+            "SELECT count(*) AS n FROM cloud_v3_commits WHERE typeof(body)='blob'",
+          )
+          .get()!.n,
+      ).toBeGreaterThan(0);
+      await readCanaries(opened.run, c);
+      expect(plaintextTotal(opened.f)).toBeGreaterThan(0);
+      expect((await exportProof(opened.f)).pin).toMatch(/^sha256:/);
+      const checkpoint = await opened.f.send(`${probe}/checkpoint`, {});
+      expect(checkpoint.status).toBe(200);
+    } finally {
+      opened.f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a read with a platform key never mints the project key before maintenance",
   async () => {
     const opened = await openCloud();
     try {
-      const before = canaries();
-      await writeCanaries(opened.run, before);
-      await checkpointAll(opened.f);
-      expect(
-        tableBodies(opened.f, "cloud_v3_pages").some(
-          (body) => typeof body === "string",
-        ),
-      ).toBe(true);
-
+      const c = canaries();
+      await writeCanaries(opened.run, c);
       opened.f.env.CLOUD_KEK_CURRENT = newKey();
       opened.f.restart();
       const observed = opened.f.observeEffects();
-      await readCanaries(opened.run, before);
+      await readCanaries(opened.run, c);
       expect(observed()).toEqual(noWrites);
       expect(hasKeyTable(opened.f)).toBe(false);
       await opened.f.alarm();
       expect(hasKeyTable(opened.f)).toBe(true);
-      const after = canaries();
-      await writeCanaries(opened.run, after, "forge-2", "note-2");
-      expect(
-        tableBodies(opened.f, "cloud_v3_pages").some(
-          (body) => typeof body === "string",
-        ),
-      ).toBe(true);
-      expect(
-        tableBodies(opened.f, "cloud_v3_commits").some(
-          (body) => body instanceof Uint8Array,
-        ),
-      ).toBe(true);
-      await readCanaries(opened.run, before);
-      await readCanaries(opened.run, after, "forge-2", "note-2");
-      await checkpointAll(opened.f);
-      await readCanaries(opened.run, before);
-      await readCanaries(opened.run, after, "forge-2", "note-2");
-      const exported = await opened.f.send("export", {
-        projectIdentity: "00000000-0000-4000-8000-000000000000",
+    } finally {
+      opened.f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "without a platform key or a bound cipher the reseal duty never scans or changes rows",
+  async () => {
+    const opened = await openCloud();
+    try {
+      const plaintextPages = plaintextCount(opened.f, "cloud_v3_pages");
+      expect(plaintextPages).toBeGreaterThan(0);
+      const runSql = opened.f.storage.sql.exec.bind(opened.f.storage.sql);
+      let plaintextScans = 0;
+      opened.f.storage.sql.exec = (statement, ...bindings) => {
+        if (
+          statement ===
+            "SELECT 1 FROM cloud_v3_pages WHERE typeof(body)='text' LIMIT 1" ||
+          statement ===
+            "SELECT 1 FROM cloud_v3_commits WHERE typeof(body)='text' LIMIT 1"
+        )
+          plaintextScans += 1;
+        return runSql(statement, ...bindings);
+      };
+      await opened.f.alarm();
+      expect(plaintextScans).toBe(0);
+      expect(plaintextCount(opened.f, "cloud_v3_pages")).toBe(plaintextPages);
+
+      bindStorageRowCipher(opened.f.storage, undefined);
+      const result = await maintainV3({
+        db: writableStore(opened.f.storage),
+        seal: opened.f.seal(),
+        storage: opened.f.storage,
+        checkpoint: () => Promise.resolve({ more: false }),
+        now: Date.now(),
       });
-      expect(exported.status).toBe(200);
-      const exportedPin = (exported.body as { value: { pin: unknown } }).value
-        .pin;
-      expect(exportedPin).toBeTypeOf("string");
-      expect(exportedPin).toMatch(/^sha256:/);
+      expect(result.report.duties.reseal).toEqual({ ran: false });
+      expect(plaintextScans).toBe(0);
+      expect(plaintextCount(opened.f, "cloud_v3_pages")).toBe(plaintextPages);
+    } finally {
+      opened.f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "only an alarm rewraps a rotated project key and the previous key becomes unnecessary",
+  async () => {
+    const oldKek = newKey();
+    const opened = await openCloud(oldKek);
+    try {
+      const c = canaries();
+      await writeCanaries(opened.run, c);
+      const oldWrap = platformKeyWrap({ CLOUD_KEK_CURRENT: oldKek })!;
+      const nextKek = newKey();
+      const rotating = platformKeyWrap({
+        CLOUD_KEK_CURRENT: nextKek,
+        CLOUD_KEK_PREVIOUS: oldKek,
+      })!;
+      const keyId = () =>
+        opened.f.db
+          .query<{ kek_id: string }, []>(`SELECT kek_id FROM ${V3_DEK}`)
+          .get()!.kek_id;
+      expect(keyId()).toBe(oldWrap.kekId);
+      opened.f.env.CLOUD_KEK_CURRENT = nextKek;
+      opened.f.env.CLOUD_KEK_PREVIOUS = oldKek;
+      opened.f.restart();
+      await readCanaries(opened.run, c);
+      expect(keyId()).toBe(oldWrap.kekId);
+      await opened.f.alarm();
+      expect(keyId()).toBe(rotating.kekId);
+      delete opened.f.env.CLOUD_KEK_PREVIOUS;
+      opened.f.restart();
+      await readCanaries(opened.run, c);
+    } finally {
+      opened.f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a failed rewrap is logged without key material and the project still opens",
+  async () => {
+    const oldKek = newKey();
+    const opened = await openCloud(oldKek);
+    const errors: string[] = [];
+    try {
+      const c = canaries();
+      await writeCanaries(opened.run, c);
+      const nextKek = newKey();
+      opened.f.env.CLOUD_KEK_CURRENT = nextKek;
+      opened.f.env.CLOUD_KEK_PREVIOUS = oldKek;
+      opened.f.restart();
+      const wrapFailure = new TypeError(`wrap failed ${nextKek}`);
+      const encrypt = spyOn(crypto.subtle, "encrypt").mockImplementationOnce(
+        () => Promise.reject(wrapFailure),
+      );
+      const errorLog = spyOn(console, "error").mockImplementation(
+        (...args: unknown[]) => {
+          errors.push(args.map(String).join(" "));
+        },
+      );
+      try {
+        await opened.f.alarm();
+      } finally {
+        encrypt.mockRestore();
+        errorLog.mockRestore();
+      }
+      const line = errors.find((entry) =>
+        entry.includes("project.dek_rewrap_failed"),
+      );
+      expect(line).toBeDefined();
+      expect(line).not.toContain(oldKek);
+      expect(line).not.toContain(nextKek);
+      const row = opened.f.db
+        .query<{ kek_id: string }, []>(`SELECT kek_id FROM ${V3_DEK}`)
+        .get()!;
+      expect(row.kek_id).toBe(
+        platformKeyWrap({ CLOUD_KEK_CURRENT: oldKek })!.kekId,
+      );
+      await readCanaries(opened.run, c);
     } finally {
       opened.f.db.close();
     }

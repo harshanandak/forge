@@ -1,5 +1,6 @@
 import {
   createPrivateDirectory,
+  syncParentDirectory,
   writePrivateTextAtomic,
   type DurableWriteFn,
 } from "../adapters/fs/durable-io.ts";
@@ -17,7 +18,12 @@ function journalFile(root: string): string {
   try {
     createPrivateDirectory(directory);
   } catch (error) {
-    if (entryKind(root, ".forge") !== "directory") throw error;
+    if (
+      (error as NodeJS.ErrnoException).code !== "EEXIST" ||
+      entryKind(root, ".forge") !== "directory"
+    )
+      throw error;
+    syncParentDirectory(directory);
   }
   return resolveIn(root, MIGRATION_JOURNAL_PATH, "refuse");
 }

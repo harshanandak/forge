@@ -132,7 +132,7 @@ for (const mode of [
         const options = {
           root: repo,
           deviceRoot: join(root, "device"),
-          oneShot: true,
+          singleFlight: true,
         };
         const host = await createAssembly(options);
         const other =
@@ -563,7 +563,7 @@ for (const entry of ["createAssembly", "wrapper", "runLocalCommand"] as const)
           await import(${modulePath("assembly/index")});
         const { runLocalCommand } = await import(${modulePath("assembly/command")});
         const { runCli } = await import(${modulePath("surface/cli")});
-        const options = { root: process.cwd(), deviceRoot: process.env.FORGE_DEVICE_ROOT, oneShot: true };
+        const options = { root: process.cwd(), deviceRoot: process.env.FORGE_DEVICE_ROOT, singleFlight: true };
         const left = await createAssembly(options);
         const right = await createAssembly(options);
         const claim = ["issue", "claim", ${JSON.stringify(first)}];

@@ -147,7 +147,7 @@ export function createForgeEngine(
     let opened = workspaces.get(key);
     workspaces.delete(key);
     if (opened === undefined) {
-      const created = createAssembly({ root, deviceRoot, oneShot: true });
+      const created = createAssembly({ root, deviceRoot, singleFlight: true });
       created.catch(() => {
         if (workspaces.get(key) === created) workspaces.delete(key);
       });

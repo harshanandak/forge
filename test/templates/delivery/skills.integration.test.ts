@@ -300,7 +300,7 @@ async function runLocal(
   const assembly = await createAssembly({
     root,
     deviceRoot,
-    oneShot: true,
+    singleFlight: true,
     providers: { env: baseEnv },
   });
   try {

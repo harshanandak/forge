@@ -277,6 +277,7 @@ test(
         expect(line.duties).toEqual({
           checkpoint: { ran: true, more: true },
           retention: idleRetention,
+          reseal: { ran: false },
         });
         expect(line.nextIn).toBe("1s");
       }
@@ -289,6 +290,7 @@ test(
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
         retention: idleRetention,
+        reseal: { ran: false },
       });
     } finally {
       f.db.close();
@@ -318,6 +320,7 @@ test(
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: true, more: false },
         retention: idleRetention,
+        reseal: { ran: false },
       });
       const exported = await exportBackup(f);
       expect(exported.status).toBe(200);
@@ -353,6 +356,7 @@ test(
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
         retention: idleRetention,
+        reseal: { ran: false },
       });
     } finally {
       f.db.close();
@@ -389,6 +393,7 @@ test(
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
         retention: idleRetention,
+        reseal: { ran: false },
       });
     } finally {
       f.db.close();
@@ -422,6 +427,7 @@ test(
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
         retention: idleRetention,
+        reseal: { ran: false },
       });
     } finally {
       f.db.close();
@@ -464,6 +470,7 @@ test(
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
         retention: idleRetention,
+        reseal: { ran: false },
       });
       release();
       expect((await pending).status).toBe(200);
@@ -510,6 +517,7 @@ test(
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
         retention: idleRetention,
+        reseal: { ran: false },
       });
       release();
       expect((await pending).status).toBe(200);
@@ -602,6 +610,7 @@ test(
       expect(telemetry(line).duties).toEqual({
         checkpoint: { ran: true, code: "ERROR", attempts: 1 },
         retention: idleRetention,
+        reseal: { ran: false },
       });
     } finally {
       f.db.close();
@@ -879,6 +888,7 @@ test(
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: true, more: false },
         retention: idleRetention,
+        reseal: { ran: false },
       });
       expect(telemetry(logLines.at(-1)!).nextIn).toBe("none");
       const alarmCount = f.alarms.length;
@@ -1031,6 +1041,7 @@ test(
       expect(Object.keys(parsed.duties as object)).toEqual([
         "checkpoint",
         "retention",
+        "reseal",
       ]);
       expect(
         Object.keys(

@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
 import { bindProjectIdentity } from "../../cloud/src/v3-project-identity.ts";
 import { SERVE_ADMIN_APPROVER } from "../../cloud/src/v3-promote.ts";
@@ -210,6 +210,76 @@ async function verifiedActivation(host: Host, db: TestDatabase, seal: string) {
       .activationDigest,
   );
 }
+
+test(
+  "serve maintenance never scans or seals plaintext rows with a platform key configured",
+  async () => {
+    const host = createV3Host({
+      env: { CLOUD_KEK_CURRENT: randomBytes(32).toString("base64url") },
+    });
+    const db = makeDatabase();
+    const get = db.get.bind(db);
+    let plaintextScans = 0;
+    db.get = (sql, params) => {
+      if (
+        sql ===
+          "SELECT 1 FROM cloud_v3_pages WHERE typeof(body)='text' LIMIT 1" ||
+        sql ===
+          "SELECT 1 FROM cloud_v3_commits WHERE typeof(body)='text' LIMIT 1"
+      )
+        plaintextScans += 1;
+      return get(sql, params);
+    };
+    try {
+      const issued = await host.tokens.issue(
+        db,
+        sourceSeal,
+        { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+        Date.now(),
+      );
+      const logs: string[] = [];
+      const log = spyOn(console, "log").mockImplementation(
+        (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        },
+      );
+      let reply: Awaited<ReturnType<typeof deviceCommand>>;
+      try {
+        reply = await deviceCommand(
+          host,
+          db,
+          issued.token,
+          {
+            requestId: "serve-reseal-write",
+            op: "issue.create",
+            input: { title: "Serve reseal" },
+            context: { actor: { kind: "agent", id: "agent-1" } },
+          },
+          sourceSeal,
+        );
+      } finally {
+        log.mockRestore();
+      }
+      expect(reply.status).toBe(200);
+      const maintenance = logs.find((entry) =>
+        entry.includes('"event":"forge.v3.maintenance"'),
+      );
+      expect(maintenance).toBeDefined();
+      expect(
+        (JSON.parse(maintenance!) as { duties: { reseal?: unknown } }).duties
+          .reseal,
+      ).toEqual({ ran: false });
+      expect(plaintextScans).toBe(0);
+      const rows = db.all("SELECT typeof(body) AS type FROM cloud_v3_commits");
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.every((row) => row.type === "text")).toBe(true);
+    } finally {
+      await host.close();
+      db.close();
+    }
+  },
+  timeout,
+);
 
 test(
   "forge serve exports forge-portable/6 and restores it on another serve project with its own seal",

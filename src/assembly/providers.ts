@@ -554,9 +554,11 @@ function hostEnv(options: ProviderOptions): Readonly<Record<string, string>> {
 // Discovery calls share the host's single supervisor; each lookup is launched once in order.
 let gitDiscovery = Promise.resolve();
 function gitOptions(options: ProviderOptions) {
-  const port = createProcessPort({
-    supervision: options.supervision ?? CLEANUP,
-  });
+  const port =
+    options.processPort ??
+    createProcessPort({
+      supervision: options.supervision ?? CLEANUP,
+    });
   return {
     process: {
       ...port,

@@ -91,7 +91,7 @@ async function runLocal(args: string[], extra: NodeJS.ProcessEnv = {}) {
   const assembly = await createAssembly({
     root,
     deviceRoot: join(root, "device"),
-    oneShot: true,
+    singleFlight: true,
     providers: { env: { ...env, ...extra } },
   });
   try {

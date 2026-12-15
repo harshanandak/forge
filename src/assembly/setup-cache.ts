@@ -79,7 +79,7 @@ export function recordedPathsUnchanged(
       return false;
     if (
       typeof recorded !== "string" &&
-      recorded.length === 5 &&
+      recorded.length === 6 &&
       recorded[3] + RECENT_WRITE_WINDOW_NS >= capturedAtNs
     )
       return false;

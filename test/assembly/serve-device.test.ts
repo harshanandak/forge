@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as durableIO from "../../src/adapters/fs/durable-io.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { mintServeDevice } from "../../src/assembly/serve-device.ts";
 import {
@@ -123,9 +124,49 @@ test("the migration journal uses a private durable replace", () => {
     expect(readdirSync(join(root, ".forge"))).toEqual([]);
     migrationJournal(root).write(entry);
     const file = join(root, ".forge", "remote-migrate.json");
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32")
+      expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(migrationJournal(root).read()).toEqual(entry);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("a failed sync of the new journal directory stops the journal write", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-migration-journal-"));
+  const create = spyOn(durableIO, "createPrivateDirectory").mockImplementation(
+    (path) => {
+      mkdirSync(path);
+      throw Object.assign(new Error("injected sync failure"), { code: "EIO" });
+    },
+  );
+  const entry = {
+    sourceOrigin: "https://cloud.test",
+    sourceProject: "proj",
+    targetOrigin: "https://serve.test",
+    targetProject: "proj",
+    projectIdentity: "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+    envelopeDigest: "a".repeat(64),
+    activationDigest: "b".repeat(64),
+  };
+  try {
+    expect(() => migrationJournal(root).write(entry)).toThrow(
+      "injected sync failure",
+    );
+    expect(readdirSync(join(root, ".forge"))).toEqual([]);
+    create.mockRestore();
+    const sync = spyOn(durableIO, "syncParentDirectory");
+    try {
+      migrationJournal(root).write(entry);
+      expect(sync.mock.calls.some(([path]) => path.endsWith(".forge"))).toBe(
+        true,
+      );
+    } finally {
+      sync.mockRestore();
+    }
+    expect(migrationJournal(root).read()).toEqual(entry);
+  } finally {
+    create.mockRestore();
     rmSync(root, { recursive: true, force: true });
   }
 }, 20_000);
