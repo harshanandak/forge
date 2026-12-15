@@ -90,8 +90,13 @@ async function openPipe(nonce: Buffer): Promise<PipeServer> {
   const name = `\\\\.\\pipe\\forge-${process.pid}-${randomBytes(16).toString("hex")}`;
   const server = createServer();
   const clients = new Set<Socket>();
+  let abandoned = false;
   const connection = new Promise<Accepted>((resolve, reject) => {
     server.on("connection", (socket) => {
+      if (abandoned) {
+        socket.destroy();
+        return;
+      }
       clients.add(socket);
       socket.once("close", () => clients.delete(socket));
       socket.on("error", () => undefined);
@@ -127,6 +132,7 @@ async function openPipe(nonce: Buffer): Promise<PipeServer> {
     name,
     connection,
     abandon: () => {
+      abandoned = true;
       server.close();
       for (const socket of clients) socket.destroy();
     },
