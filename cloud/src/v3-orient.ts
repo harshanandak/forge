@@ -166,8 +166,9 @@ interface Orient {
 function packet(
   id: string,
   facts: string,
-  texts: Readonly<Record<Section, string>>,
+  given: Readonly<Record<Section, string>>,
 ): Orient {
+  const texts = { ...given };
   const included: Section[] = [];
   let omitted: Section[] = [];
   for (const name of SECTIONS) if (texts[name] !== "") included.push(name);
@@ -203,6 +204,14 @@ function packet(
       (name) => texts[name] !== "" && !included.includes(name),
     );
   }
+  while (
+    size(build()) > ORIENT_MAX_BYTES &&
+    encoder.encode(texts.head).length > 3
+  )
+    texts.head = clip(
+      texts.head,
+      Math.floor(encoder.encode(texts.head).length * 0.9),
+    );
   return build();
 }
 

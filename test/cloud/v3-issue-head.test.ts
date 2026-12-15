@@ -278,6 +278,27 @@ test("a maximum head keeps issue_orient inside 4 KB and the head is never the om
   expect(orient.omitted?.map((entry) => entry.section)).toContain("body");
 });
 
+test("a head full of characters that JSON escapes still fits 4 KB", async () => {
+  const { mcp } = await openProject();
+  resultOf(await mcp(owner, "issue.create", { title: "Quotes" }));
+  const quoted = (text: string) => text.repeat(300);
+  resultOf(
+    await mcp(owner, "cloud.head-write", {
+      id: "forge-1",
+      expectRevision: 0,
+      current: quoted('"').slice(0, 1000),
+      why: quoted("\\").slice(0, 1000),
+      next: quoted('"').slice(0, 500),
+      unclear: ["a", "b", "c"].map((x) => quoted('"' + x).slice(0, 300)),
+    }),
+  );
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  expect(bytes(orient)).toBeLessThanOrEqual(4096);
+  expect(orient.pack).toContain("## Issue HEAD");
+});
+
 test("invalid input, an unknown issue and a caller-supplied revision type are refused", async () => {
   const { mcp } = await openProject();
   resultOf(await mcp(owner, "issue.create", { title: "Handoff" }));
