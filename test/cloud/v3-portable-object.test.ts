@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { digestBytes, digestValue } from "../../src/core/config/pointer.ts";
@@ -8,6 +8,7 @@ import {
   readPortableObject,
 } from "../../cloud/src/v3-restore.ts";
 import { sealOf } from "../../cloud/src/v3-seal.ts";
+import { portableObjectStore } from "../../cloud/src/portable-object-store.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -33,6 +34,7 @@ type Exported = {
   manifest: { format: string; envelopeDigest?: string };
   pin: string;
   pages: { id: string; body: string }[];
+  r2Key?: string;
 };
 
 async function populated() {
@@ -184,6 +186,326 @@ test(
     expect(
       readPortableObject(f.seal(), `portable/5/${legacyHash}`, legacyBytes).pin,
     ).toBe(legacy.pin);
+  },
+  timeout,
+);
+
+const fakeR2 = () => {
+  const objects = new Map<string, Uint8Array>();
+  return {
+    objects,
+    put(key: string, bytes: Uint8Array) {
+      objects.set(key, bytes.slice());
+      return Promise.resolve({});
+    },
+    get(key: string) {
+      const stored = objects.get(key);
+      if (stored === undefined) return Promise.resolve(null);
+      const copy = stored.slice();
+      return Promise.resolve({
+        size: stored.length,
+        arrayBuffer: () => Promise.resolve(copy.buffer),
+      });
+    },
+  };
+};
+
+type R2 = ReturnType<typeof fakeR2>;
+
+const r2Env = (r2: R2, kek?: string) => ({
+  ...env,
+  FORGE_V3_PORTABLE_R2: r2,
+  ...(kek === undefined ? {} : { CLOUD_KEK_CURRENT: kek }),
+});
+
+async function populatedR2(
+  r2: R2,
+  title: string,
+  kek?: string,
+  extra?: { comment: string; memory: string },
+) {
+  const f = guardFixture(r2Env(r2, kek));
+  expect((await f.send(probe, {})).status).toBe(200);
+  const command = (op: string, input: unknown, requestId: string) =>
+    f.send(
+      `${probe}/command`,
+      { op, requestId, input, context: { actor } },
+      owner,
+    );
+  expect((await command("issue.create", { title }, "create")).status).toBe(200);
+  if (extra !== undefined) {
+    expect(
+      (
+        await command(
+          "issue.comment",
+          { id: "forge-1", body: extra.comment },
+          "comment",
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await command(
+          "memory.add",
+          { text: extra.memory, scope: "forge" },
+          "memory",
+        )
+      ).status,
+    ).toBe(200);
+  }
+  for (let i = 0; i < 8; i++) {
+    const reply = await f.send(`${probe}/checkpoint`, {});
+    expect(reply.status).toBe(200);
+    if (!(reply.body as { value: { more: boolean } }).value.more) break;
+  }
+  return f;
+}
+
+async function exportedObject(f: Fixture) {
+  const reply = await exportOver(
+    f,
+    JSON.stringify({ projectIdentity: identity }),
+  );
+  expect(reply.status).toBe(200);
+  const value = reply.body.value!;
+  expect(value.r2Key).toBeTypeOf("string");
+  return value as Exported & { r2Key: string };
+}
+
+const sealedName = (f: Fixture, name: string) =>
+  `sealed/${String(f.context.id)}/${name}`;
+
+const readerStore = (r2: R2, f: Fixture, kek: Record<string, unknown>) =>
+  portableObjectStore({ FORGE_V3_PORTABLE_R2: r2, ...kek }, undefined, () => ({
+    project: "a",
+    scope: String(f.context.id),
+  }))!;
+
+async function asyncCodeOf(run: () => Promise<unknown>) {
+  try {
+    await run();
+  } catch (error) {
+    if (error instanceof ForgeFailure) return error.error.code;
+    throw error;
+  }
+  return undefined;
+}
+
+test(
+  "canary text from an issue, comment and memory is absent from the raw stored R2 bytes with a key and present without one",
+  async () => {
+    const suffix = randomBytes(6).toString("hex");
+    const canaries = {
+      comment: `comment-r2-${suffix}`,
+      memory: `memory-r2-${suffix}`,
+    };
+    const issue = `issue-r2-${suffix}`;
+    const encryptedR2 = fakeR2();
+    const controlR2 = fakeR2();
+    const encrypted = await populatedR2(encryptedR2, issue, newKey(), canaries);
+    const control = await populatedR2(controlR2, issue, undefined, canaries);
+    try {
+      const sealedExport = await exportedObject(encrypted);
+      const plainExport = await exportedObject(control);
+      const sealedRaw = encryptedR2.objects.get(
+        sealedName(encrypted, sealedExport.r2Key),
+      )!;
+      const plainRaw = controlR2.objects.get(plainExport.r2Key)!;
+      expect(Buffer.from(sealedRaw.subarray(0, 8)).toString()).toBe("FORGER2E");
+      expect(Buffer.from(plainRaw.subarray(0, 8)).toString()).not.toBe(
+        "FORGER2E",
+      );
+      for (const canary of [issue, canaries.comment, canaries.memory]) {
+        expect(Buffer.from(sealedRaw).includes(canary)).toBe(false);
+        expect(Buffer.from(plainRaw).includes(canary)).toBe(true);
+      }
+    } finally {
+      encrypted.db.close();
+      control.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an export read back through the object store wrapper gives the identical pin",
+  async () => {
+    const kek = newKey();
+    const r2 = fakeR2();
+    const f = await populatedR2(
+      r2,
+      `pin-canary-${randomBytes(6).toString("hex")}`,
+      kek,
+    );
+    try {
+      const exported = await exportedObject(f);
+      const reader = readerStore(r2, f, { CLOUD_KEK_CURRENT: kek });
+      const bytes = await reader.get(exported.r2Key);
+      expect(bytes).not.toBeNull();
+      const read = readPortableObject(f.seal(), exported.r2Key, bytes!);
+      expect(read.pin).toBe(exported.pin);
+      expect(read.manifest.members.map(({ id }) => id)).toEqual(
+        exported.pages.map(({ id }) => id),
+      );
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a sealed object opens with the platform key alone after the DEK row is gone",
+  async () => {
+    const kek = newKey();
+    const r2 = fakeR2();
+    const f = await populatedR2(
+      r2,
+      `dek-canary-${randomBytes(6).toString("hex")}`,
+      kek,
+    );
+    try {
+      const exported = await exportedObject(f);
+      const reader = readerStore(r2, f, { CLOUD_KEK_CURRENT: kek });
+      const bytes = await reader.get(exported.r2Key);
+      expect(bytes).not.toBeNull();
+      expect(readPortableObject(f.seal(), exported.r2Key, bytes!).pin).toBe(
+        exported.pin,
+      );
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a sealed object opens after rotation to a new KEK while the previous key stays",
+  async () => {
+    const kek = newKey();
+    const rotated = newKey();
+    const r2 = fakeR2();
+    const f = await populatedR2(
+      r2,
+      `rotate-canary-${randomBytes(6).toString("hex")}`,
+      kek,
+    );
+    try {
+      const exported = await exportedObject(f);
+      const reader = readerStore(r2, f, {
+        CLOUD_KEK_CURRENT: rotated,
+        CLOUD_KEK_PREVIOUS: kek,
+      });
+      const bytes = await reader.get(exported.r2Key);
+      expect(bytes).not.toBeNull();
+      expect(readPortableObject(f.seal(), exported.r2Key, bytes!).pin).toBe(
+        exported.pin,
+      );
+      const withoutPrevious = readerStore(r2, f, {
+        CLOUD_KEK_CURRENT: rotated,
+      });
+      expect(await asyncCodeOf(() => withoutPrevious.get(exported.r2Key))).toBe(
+        "KMS_UNAVAILABLE",
+      );
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a wrong key, tampered bytes, a renamed object and a missing key each fail closed",
+  async () => {
+    const kek = newKey();
+    const r2 = fakeR2();
+    const f = await populatedR2(
+      r2,
+      `sealed-canary-${randomBytes(6).toString("hex")}`,
+      kek,
+    );
+    try {
+      const exported = await exportedObject(f);
+      const wrongKey = readerStore(r2, f, { CLOUD_KEK_CURRENT: newKey() });
+      expect(await asyncCodeOf(() => wrongKey.get(exported.r2Key))).toBe(
+        "KMS_UNAVAILABLE",
+      );
+      const noKey = readerStore(r2, f, {});
+      expect(await asyncCodeOf(() => noKey.get(exported.r2Key))).toBe(
+        "KMS_UNAVAILABLE",
+      );
+      const tamperedR2 = fakeR2();
+      const stored = sealedName(f, exported.r2Key);
+      const raw = r2.objects.get(stored)!.slice();
+      raw[raw.length - 1] = raw[raw.length - 1]! ^ 1;
+      tamperedR2.objects.set(stored, raw);
+      const tampered = readerStore(tamperedR2, f, { CLOUD_KEK_CURRENT: kek });
+      expect(await asyncCodeOf(() => tampered.get(exported.r2Key))).toBe(
+        "UNAVAILABLE",
+      );
+      const renamedR2 = fakeR2();
+      const renamed = `renamed/${exported.r2Key}`;
+      renamedR2.objects.set(sealedName(f, renamed), r2.objects.get(stored)!);
+      const renamedReader = readerStore(renamedR2, f, {
+        CLOUD_KEK_CURRENT: kek,
+      });
+      expect(await asyncCodeOf(() => renamedReader.get(renamed))).toBe(
+        "UNAVAILABLE",
+      );
+      const unboundR2 = fakeR2();
+      const unbound = portableObjectStore(
+        { FORGE_V3_PORTABLE_R2: unboundR2, CLOUD_KEK_CURRENT: kek },
+        {},
+      )!;
+      expect(
+        await asyncCodeOf(() => unbound.put("name", new Uint8Array([1]))),
+      ).toBe("KMS_UNAVAILABLE");
+      expect(unboundR2.objects.size).toBe(0);
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an earlier plaintext object still reads and a keyed export adds a sealed one without changing it",
+  async () => {
+    const canary = `legacy-canary-${randomBytes(6).toString("hex")}`;
+    const r2 = fakeR2();
+    const f = await populatedR2(r2, canary);
+    try {
+      const plaintext = await exportedObject(f);
+      const raw = r2.objects.get(plaintext.r2Key)!;
+      expect(Buffer.from(raw.subarray(0, 8)).toString()).not.toBe("FORGER2E");
+      expect(Buffer.from(raw).includes(canary)).toBe(true);
+      const kek = newKey();
+      const keyedReader = readerStore(r2, f, { CLOUD_KEK_CURRENT: kek });
+      const legacyBytes = await keyedReader.get(plaintext.r2Key);
+      expect(legacyBytes).not.toBeNull();
+      expect(
+        readPortableObject(f.seal(), plaintext.r2Key, legacyBytes!).pin,
+      ).toBe(plaintext.pin);
+
+      f.env.CLOUD_KEK_CURRENT = kek;
+      f.restart();
+      const keyed = await exportedObject(f);
+      expect(keyed.r2Key).toBe(plaintext.r2Key);
+      expect(keyed.pin).toBe(plaintext.pin);
+      expect(r2.objects.get(plaintext.r2Key)).toEqual(raw);
+      const stored = sealedName(f, plaintext.r2Key);
+      const sealedRaw = r2.objects.get(stored)!;
+      expect(Buffer.from(sealedRaw.subarray(0, 8)).toString()).toBe("FORGER2E");
+      expect(Buffer.from(sealedRaw).includes(canary)).toBe(false);
+      r2.objects.set(stored, sealedRaw.slice(0, -1));
+      expect((await exportedObject(f)).r2Key).toBe(plaintext.r2Key);
+      const readBack = await keyedReader.get(plaintext.r2Key);
+      expect(readPortableObject(f.seal(), plaintext.r2Key, readBack!).pin).toBe(
+        plaintext.pin,
+      );
+    } finally {
+      f.db.close();
+    }
   },
   timeout,
 );

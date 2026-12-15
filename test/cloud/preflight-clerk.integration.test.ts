@@ -187,7 +187,7 @@ test("preflight passes with per-project merge policies for admitted projects", (
         ),
       }),
     },
-    `${BASE_SECRETS},V3_SEAL_KEY`,
+    `${BASE_SECRETS},V3_SEAL_KEY,CLOUD_KEK_CURRENT`,
   );
   expect(run.output).not.toContain("Refused");
   expect(run.status).toBe(0);
@@ -336,4 +336,26 @@ test("preflight refuses the secret key as a plaintext var", () => {
     "CLERK_SECRET_KEY is a secret and must not be a var",
   );
   expect(run.calls).toBe("");
+}, 30_000);
+
+test("preflight refuses a missing data key secret and passes when it is present", () => {
+  const vars = { FORGE_V3_PROJECTS: "ci-project" };
+  const missing = runPreflight(vars, `${BASE_SECRETS},V3_SEAL_KEY`);
+  expect(missing.status).not.toBe(0);
+  expect(missing.output).toContain(
+    "secret CLOUD_KEK_CURRENT is not set on the Worker",
+  );
+  expect(missing.output).not.toContain("secret V3_SEAL_KEY is not set");
+  const present = runPreflight(
+    vars,
+    `${BASE_SECRETS},V3_SEAL_KEY,CLOUD_KEK_CURRENT`,
+  );
+  expect(present.output).not.toContain("Refused");
+  expect(present.status).toBe(0);
+}, 30_000);
+
+test("preflight adds no data key requirement without a v3 selector", () => {
+  const run = runPreflight({}, BASE_SECRETS);
+  expect(run.output).not.toContain("Refused");
+  expect(run.status).toBe(0);
 }, 30_000);

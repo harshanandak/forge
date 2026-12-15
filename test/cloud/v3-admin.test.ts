@@ -10,7 +10,7 @@ import {
 import { createWorker } from "../../cloud/src/worker.ts";
 import { signToken, type TokenFields } from "../../cloud/src/v3-seal.ts";
 import { digestBytes } from "../../src/core/config/pointer.ts";
-import { guardFixture, noWrites, probe } from "./v3-project.fixture.ts";
+import { guardFixture, newKey, noWrites, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
@@ -604,6 +604,63 @@ test(
     setSystemTime(time + 120_000);
     expect(await typed(target, show)).toEqual(await typed(source, show));
     expect(await typed(target, list)).toEqual(await typed(source, list));
+  },
+  timeout,
+);
+
+test(
+  "a project restored from a shared plaintext export survives the source sealing its own, and a sealed one restores by page upload",
+  async () => {
+    const { exportBackup, uploadBackup } = await tool();
+    const objects = new Map<string, Uint8Array>();
+    const kek = { CLOUD_KEK_CURRENT: newKey() };
+    const shared = {
+      ...env,
+      FORGE_V3_PORTABLE_R2: {
+        put: (name: string, bytes: Uint8Array) => {
+          objects.set(name, bytes.slice());
+          return Promise.resolve();
+        },
+        get: (name: string) => {
+          const bytes = objects.get(name)?.slice();
+          return Promise.resolve(
+            bytes === undefined
+              ? null
+              : { arrayBuffer: () => Promise.resolve(bytes.buffer) },
+          );
+        },
+      },
+    };
+    const source = await populated();
+    using _source = source.db;
+    Object.assign(source.env, shared);
+    source.restart();
+    const plaintext = await exportBackup(projectSend(source).send);
+    const key = source.env.V3_SEAL_KEY as string;
+    const earlier = guardFixture(shared, { key });
+    using _earlier = earlier.db;
+    const reference = projectSend(earlier);
+    await uploadBackup(reference.send, plaintext);
+    expect(restoreBodies(reference.calls)).toHaveLength(1);
+    Object.assign(source.env, kek);
+    source.restart();
+    const exported = await exportBackup(projectSend(source).send);
+    expect(objects.size).toBe(2);
+    earlier.restart();
+    setSystemTime(time + 120_000);
+    const shown = await typed(source, show);
+    expect(shown.status).toBe(200);
+    expect(await typed(earlier, show)).toEqual(shown);
+    objects.delete((plaintext as { r2Key?: string }).r2Key!);
+    expect(objects.size).toBe(1);
+    const target = guardFixture({ ...shared, ...kek }, { key });
+    using _target = target.db;
+    const upload = projectSend(target);
+    await expect(uploadBackup(upload.send, exported)).resolves.toEqual({
+      done: true,
+    });
+    expect(restoreBodies(upload.calls)).toHaveLength(exported.pages.length + 1);
+    expect(await typed(target, show)).toEqual(shown);
   },
   timeout,
 );

@@ -104,7 +104,7 @@ export class DekCache {
   }
 }
 
-const contextOf = (scope: DekScope, version: number, kekId: string) => [
+export const contextOf = (scope: DekScope, version: number, kekId: string) => [
   "forge/tier1/dek/v1",
   scope.project,
   scope.scope,

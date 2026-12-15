@@ -12,6 +12,7 @@ const SECRETS = [
   "DEVICE_LOGIN_HMAC_KEY",
   "ADMIN_TOKEN",
   "V3_SEAL_KEY",
+  "CLOUD_KEK_CURRENT",
   "CLERK_SECRET_KEY",
 ];
 const FAKE =
@@ -247,7 +248,8 @@ if (config) {
     const required = SECRETS.filter(
       (name) =>
         name !== "CLERK_SECRET_KEY" &&
-        (v3.names.length > 0 || name !== "V3_SEAL_KEY"),
+        (v3.names.length > 0 ||
+          (name !== "V3_SEAL_KEY" && name !== "CLOUD_KEK_CURRENT")),
     );
     for (const name of required)
       if (!names.includes(name)) bad(`secret ${name} is not set on the Worker`);

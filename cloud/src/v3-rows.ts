@@ -41,8 +41,14 @@ export function bindStorageRowCipher(
   else storageCiphers.set(storage, cipher);
 }
 
+export function storageRowCipher(
+  storage: object,
+): RowCipher | null | undefined {
+  return storageCiphers.get(storage);
+}
+
 export function hasStorageRowCipher(storage: object): boolean {
-  const cipher = storageCiphers.get(storage);
+  const cipher = storageRowCipher(storage);
   return cipher !== undefined && cipher !== null;
 }
 
@@ -51,7 +57,7 @@ function cipherOf(db: SqlDatabase): RowCipher | null | undefined {
   return storage === undefined ? undefined : storageCiphers.get(storage);
 }
 
-const kmsUnavailable = () =>
+export const kmsUnavailable = () =>
   new ForgeFailure({
     code: "KMS_UNAVAILABLE",
     message: "The project data key cannot be unwrapped by the configured key",
