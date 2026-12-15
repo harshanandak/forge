@@ -1,5 +1,6 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { isObject } from "../../src/core/config/pointer.ts";
+import { shownId } from "./issue-read.ts";
 
 export interface RevisionPointer {
   readonly kind: string;
@@ -131,12 +132,14 @@ export function validateHeadInput(input: unknown): HeadInput | undefined {
 
 export function headEffect({
   number,
+  prefix,
   expectRevision,
   fields,
   time,
   existing,
 }: {
   readonly number: string;
+  readonly prefix: string;
   readonly expectRevision: number;
   readonly fields: HeadFields;
   readonly time: number;
@@ -153,15 +156,16 @@ export function headEffect({
     updatedAt: at,
   };
   return {
-    events: [{ key: `head:${number}`, id, expectRevision, ...fields }],
+    events: [{ key: `head:${number}`, id, prefix, expectRevision, ...fields }],
     writes: [{ key, value }] satisfies HeadWrite[],
-    result: value,
+    result: { ...value, id: shownId(id, prefix) },
   };
 }
 
 export function headEvent(event: Record<string, unknown>):
   | {
       readonly number: string;
+      readonly prefix: string;
       readonly expectRevision: number;
       readonly fields: HeadFields;
     }
@@ -170,13 +174,22 @@ export function headEvent(event: Record<string, unknown>):
     typeof event.key === "string" ? /^head:([1-9]\d*)$/.exec(event.key) : null;
   if (match === null) return undefined;
   const number = match[1]!;
-  if (event.id !== `work-${number}` || !nat(event.expectRevision))
+  if (
+    event.id !== `work-${number}` ||
+    typeof event.prefix !== "string" ||
+    !nat(event.expectRevision)
+  )
     return undefined;
-  const { key: _key, id: _id, expectRevision, ...rest } = event;
+  const { key: _key, id: _id, prefix, expectRevision, ...rest } = event;
   const fields = validateHeadFields(rest);
   return fields === undefined
     ? undefined
-    : { number, expectRevision: Number(expectRevision), fields };
+    : {
+        number,
+        prefix: String(prefix),
+        expectRevision: Number(expectRevision),
+        fields,
+      };
 }
 
 export function headSlotValid(key: string, value: unknown): boolean {
@@ -193,6 +206,9 @@ export function headSlotValid(key: string, value: unknown): boolean {
 
 export function headOutcomeValid(result: unknown): boolean {
   if (!isObject(result)) return false;
-  const match = /^work-([1-9]\d*)$/.exec(String(result.id));
-  return match !== null && headSlotValid(headSlotKey(match[1]!), result);
+  const match = /^(.+)-([1-9]\d*)$/.exec(String(result.id));
+  return (
+    match !== null &&
+    headSlotValid(headSlotKey(match[2]!), { ...result, id: `work-${match[2]}` })
+  );
 }

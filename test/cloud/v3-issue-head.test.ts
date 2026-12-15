@@ -104,6 +104,7 @@ test("the first head_write creates revision 1 and issue_orient shows it", async 
     }),
   );
   expect(head.revision).toBe(1);
+  expect(head.id).toBe("forge-1");
   expect(head.createdAt).toBe(head.updatedAt);
   const orient = resultOf<Orient>(
     await mcp(other, "issue.orient", { id: "forge-1" }),

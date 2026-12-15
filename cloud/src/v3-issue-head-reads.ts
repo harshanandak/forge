@@ -1,6 +1,6 @@
 import { isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import { fail, storedId } from "./issue-read.ts";
+import { fail, shownId, storedId } from "./issue-read.ts";
 import {
   NO_REVISION,
   headSlotKey,
@@ -39,5 +39,9 @@ export function showV3IssueHead(
   const number = id.slice(5);
   if (image.load("record", `r${number}`) === undefined)
     throw fail("NOT_FOUND", "Issue was not found");
-  return readIssueHead(db, image, number) ?? { id, revision: NO_REVISION };
+  const head = readIssueHead(db, image, number);
+  const shown = shownId(id, prefix);
+  return head === undefined
+    ? { id: shown, revision: NO_REVISION }
+    : { ...head, id: shown };
 }

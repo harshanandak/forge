@@ -659,6 +659,11 @@ export function verifyRecordFrame(
     const parsed = headEvent(written);
     if (parsed === undefined || read(`r${parsed.number}`) === undefined)
       throw refuse();
+    try {
+      configured(parsed.prefix);
+    } catch {
+      throw refuse();
+    }
     const key = headSlotKey(parsed.number);
     const existing = load("issuehead", key);
     if (existing !== undefined && !headSlotValid(key, existing)) throw refuse();

@@ -280,12 +280,17 @@ const commands: Readonly<Record<string, Command>> = {
         throw store.unavailable();
       const existing = stored as HeadValue | undefined;
       assertExpectedRevision(
-        { kind: HEAD_KIND, key: id, revision: revisionOf(existing) },
+        {
+          kind: HEAD_KIND,
+          key: shownId(id, prefix),
+          revision: revisionOf(existing),
+        },
         input.expectRevision,
-        existing,
+        existing && { ...existing, id: shownId(existing.id, prefix) },
       );
       const effect = headEffect({
         number,
+        prefix,
         expectRevision: input.expectRevision,
         fields: input.fields,
         time: now,
