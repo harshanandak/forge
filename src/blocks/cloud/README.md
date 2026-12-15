@@ -39,8 +39,8 @@ moves the bound Forge Cloud project to an empty forge serve project. It holds th
 restores the project, verifies the bytes, promotes and resumes the target, then mints this device a
 seven-day serve credential and replaces the local credential and binding. The minted token is never
 printed. The source stays held as the rollback snapshot; a failure that can leave it held names the
-release call. A rerun uses `.forge/remote-migrate.json`, a nonsecret journal in the checkout's ignored
-local state, to finish an interrupted promotion instead of starting over.
+release call. A rerun uses `.forge/remote-migrate.json`, a local file without secrets, to finish an
+interrupted promotion instead of starting over. The journal is removed when migration succeeds.
 
 The block calls the `forge.cloud-login@1` service, which owns the HTTPS client, the private
 credential file and the binding file. It also opens the code link through the process adapter

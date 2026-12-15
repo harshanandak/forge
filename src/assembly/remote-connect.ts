@@ -44,6 +44,7 @@ import {
 } from "./cloud-profile.ts";
 import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
 import { migrateCloudToServe } from "./remote-migrate.ts";
+import { migrationLocalSwitchFailure } from "./remote-migrate-local.ts";
 import {
   migrationJournal,
   removeMigrationJournal,
@@ -1629,12 +1630,13 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         "CONTEXT_MISSING",
         "This checkout has no project identity (.forge/project.json); remote migrate never creates one.",
       );
-    const source = readBinding(deps.root);
-    if (source === undefined)
+    const sourceSnapshot = readBindingSnapshot(deps.root);
+    if (sourceSnapshot === undefined)
       throw failed(
         "CONTEXT_MISSING",
         "This checkout is not bound to a Forge Cloud project; run forge auth login first.",
       );
+    const source = sourceSnapshot.binding;
     if (source.identity !== manifest.id)
       throw failed(
         "INPUT_CONFLICT",
@@ -1692,26 +1694,19 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     });
     const local = localDeviceId(deps);
     const device = wireDeviceId(local);
-    const releaseRepair = `The source project is held for migration. Release it only when migration will not be rerun: POST ${source.origin}/p/${source.project}/hold with body {"action":"release"} using the source admin token.`;
-    const withReleaseRepair = (error: unknown): never => {
-      if (!(error instanceof ForgeFailure)) throw error;
-      throw new ForgeFailure({
-        ...error.error,
-        repair:
-          error.error.repair === undefined
-            ? releaseRepair
-            : `${error.error.repair} ${releaseRepair}`,
-      });
+    const targetOrigin = resolved.origin;
+    const localFailure = (error: unknown): never => {
+      throw migrationLocalSwitchFailure(error, migrated, targetOrigin, project);
     };
     const credential = await mintServeDevice(
-      { origin: resolved.origin, project, adminToken: targetAdminToken },
+      { origin: targetOrigin, project, adminToken: targetAdminToken },
       device,
       fetcher,
       deps.signal,
-    ).catch((error: unknown) => withReleaseRepair(error));
+    ).catch(localFailure);
     const target = {
       identity: manifest.id,
-      origin: resolved.origin,
+      origin: targetOrigin,
       project,
     };
     const store = cloudCredentialStoreFor(
@@ -1741,9 +1736,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
                   "INPUT_CONFLICT",
                   "The project identity changed during remote migrate.",
                 );
+              checkBindingBytes(deps.root, sourceSnapshot.bytes);
             }),
         )
-        .catch((error: unknown) => withReleaseRepair(error));
+        .catch(localFailure);
     } finally {
       authority.close();
     }

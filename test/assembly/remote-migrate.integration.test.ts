@@ -1539,14 +1539,18 @@ test(
       });
       expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
       expect(JSON.stringify(failure)).not.toContain(targetAdmin);
-      expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toMatchObject({
+      expect(
+        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+      ).toMatchObject({
         origin: cliOrigins.source,
       });
       const result = await cliService(checkout, rig, handles).remoteMigrate(
         input,
       );
       expect(result.status).toBe("migrated");
-      expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toMatchObject({
+      expect(
+        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+      ).toMatchObject({
         origin: cliOrigins.target,
       });
       expect(existsSync(checkout.journalPath)).toBe(false);
@@ -1563,16 +1567,18 @@ test(
   async () => {
     const rig = await createRig(undefined, cliOrigins);
     const checkout = cliCheckout();
-    const handles = memoryHandles();
+    const backing = memoryHandles();
     let sabotaged = false;
-    const remove = handles.delete;
-    handles.delete = (name) => {
-      if (!sabotaged && existsSync(checkout.journalPath)) {
-        sabotaged = true;
-        rmSync(checkout.journalPath);
-        mkdirSync(checkout.journalPath);
-      }
-      return remove(name);
+    const handles: ForgeHandleStore = {
+      ...backing,
+      delete: (name) => {
+        if (!sabotaged && existsSync(checkout.journalPath)) {
+          sabotaged = true;
+          rmSync(checkout.journalPath);
+          mkdirSync(checkout.journalPath);
+        }
+        return backing.delete(name);
+      },
     };
     try {
       await populate(rig.host, rig.source, rig.sourceToken);
@@ -1587,7 +1593,9 @@ test(
       );
       expect(result.status).toBe("migrated");
       expect(sabotaged).toBe(true);
-      expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toMatchObject({
+      expect(
+        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+      ).toMatchObject({
         origin: cliOrigins.target,
       });
     } finally {
