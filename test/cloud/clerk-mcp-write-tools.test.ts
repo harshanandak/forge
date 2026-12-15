@@ -162,6 +162,7 @@ test("tools/list shows the six write tools with input schemas", async () => {
   ).toEqual([
     "issue_list",
     "issue_show",
+    "issue_orient",
     "memory_search",
     "memory_show",
     "decision_list",

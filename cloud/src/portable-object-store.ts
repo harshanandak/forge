@@ -7,9 +7,15 @@ import {
 } from "node:crypto";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
-import { contextOf, platformKeyWrap, type DekScope } from "./v3-dek.ts";
+import { projectKeyWrap, type KmsFetcher } from "./customer-key-wrap.ts";
+import { contextOf, type DekScope, type KeyWrapPort } from "./v3-dek.ts";
 import { PORTABLE_MAX_BYTES } from "./v3-restore.ts";
-import { kmsUnavailable, storageRowCipher, type RowCipher } from "./v3-rows.ts";
+import {
+  kmsUnavailable,
+  rowCipherExpired,
+  storageRowCipher,
+  type RowCipher,
+} from "./v3-rows.ts";
 import type { PortableObjectStore } from "./v3-store.ts";
 
 interface PortableBinding {
@@ -36,8 +42,8 @@ const integrity = () =>
     retry: "never",
   });
 
-const wrapOf = (env: unknown) =>
-  platformKeyWrap((env ?? {}) as Readonly<Record<string, unknown>>);
+const envOf = (env: unknown) =>
+  (env ?? {}) as Readonly<Record<string, unknown>>;
 
 const utf8 = (bytes: Uint8Array): string => {
   try {
@@ -78,7 +84,7 @@ async function sealObject(
   scope: DekScope,
   version: number,
   dek: Uint8Array,
-  wrap: NonNullable<ReturnType<typeof platformKeyWrap>>,
+  wrap: KeyWrapPort,
   name: string,
   plaintext: Uint8Array,
 ): Promise<Uint8Array> {
@@ -211,13 +217,14 @@ async function openObject(
   scope: DekScope,
   name: string,
   stored: Uint8Array,
+  fetcher?: KmsFetcher,
 ): Promise<Uint8Array> {
   const parsed = parseObject(stored);
   let plaintext: Uint8Array | undefined;
-  if (cipher && cipher.version === parsed.version)
+  if (cipher?.version === parsed.version && !rowCipherExpired(cipher))
     plaintext = decryptObject(parsed, scope, name, cipher.key);
   if (plaintext === undefined) {
-    const wrap = wrapOf(env);
+    const wrap = projectKeyWrap(envOf(env), scope.project, fetcher);
     if (wrap === undefined) throw kmsUnavailable();
     let dek: Uint8Array;
     try {
@@ -240,6 +247,7 @@ export function portableObjectStore(
   env: unknown,
   storage?: object,
   scopeOf?: () => DekScope | undefined,
+  fetcher?: KmsFetcher,
 ): PortableObjectStore | undefined {
   const binding = (env ?? {}) as { FORGE_V3_PORTABLE_R2?: unknown };
   const candidate = binding.FORGE_V3_PORTABLE_R2 as PortableBinding | undefined;
@@ -258,7 +266,7 @@ export function portableObjectStore(
         await candidate.put(key, bytes);
         return;
       }
-      const wrap = wrapOf(env);
+      const wrap = projectKeyWrap(envOf(env), cipher.project, fetcher);
       if (wrap === undefined) throw kmsUnavailable();
       await candidate.put(
         sealedName(cipher, key),
@@ -271,7 +279,7 @@ export function portableObjectStore(
       const sealed =
         scope && (await bytesOf(candidate, sealedName(scope, key), SEALED_CAP));
       return scope && sealed
-        ? openObject(env, cipher, scope, key, sealed)
+        ? openObject(env, cipher, scope, key, sealed, fetcher)
         : bytesOf(candidate, key, PORTABLE_MAX_BYTES);
     },
   };

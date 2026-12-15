@@ -6,6 +6,8 @@ Each entry is a `### <package>` heading with these fields: **Saves** (what we wo
 
 Entries above `## Cloud dependencies` belong to root `package.json`. The Cloud dependencies section belongs to `cloud/package.json`. Both packages use the same required fields, stale-entry refusals and override rules. Cloud runtime packages have exactly one adapter under `cloud/src/adapters/<name>/`; only that folder imports them. Core `src/` and `bin/` cannot import cloud-only packages or cloud code. Cloud code reaches root runtime packages through their root adapters under the existing ownership rules. Cloud manifests may not declare `imports`, and cloud files may not use `#` import aliases. Relative imports from `cloud/src/` into other `cloud/` directories are refused; imports into root `src/` retain their existing checks.
 
+A `## Native dependencies` section is added only when `native/*/Cargo.toml` manifests declare crates; it belongs to those direct Rust dependencies, all non-runtime, so crate entries use the same required fields without **Adapter**.
+
 Not npm dependencies, so not entries here: Bun itself is pinned by `packageManager` (`bun fmt` is stable in 1.4.4; CI's static job keeps canary for `bun lint`; the scripts fail fast on a Bun without the built-in), and `git` is the only external tool the shipped package may require.
 
 ## Runtime dependencies
@@ -207,6 +209,17 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Trust:** official Cloudflare package, pinned exactly in `cloud/package.json` with integrity in `cloud/bun.lock`. Source inspected at registry gitHead `b4cec3173079b42e3df2cb9f16a8ff13653709d0`; protocol behavior and registration policy remain forge-1105 work.
 - **Swap proof:** `OAuthAdapter` and `OAuthOptions` describe the request/response boundary. The adapter's type-only provider import derives the string token/resource parameters from `validateToken`; callers import only the adapter surface. Structure guards verify package ownership in this foundation. Protocol implementation and the fake-upstream flow contract are deferred to forge-1105; no runtime swap or OAuth behavior is proven here.
 - **Adapter:** `cloud/src/adapters/workers-oauth/`, declaring its provider-neutral `OAuthAdapter` surface. Only that folder imports the provider.
+
+### aws4fetch
+
+- **Saves:** AWS Signature Version 4 request signing with WebCrypto in the Worker. Node and Workers provide fetch and crypto primitives, not SigV4 canonicalization, signing-key derivation or authorization headers.
+- **Maintenance:** small single-maintainer package at [mhart/aws4fetch](https://github.com/mhart/aws4fetch); exact 1.0.20 is its last release and was published in August 2024, so the maintenance risk is explicit and upstream inactivity must be reconsidered before wider AWS use.
+- **Transitive packages:** 0 runtime dependencies in the pinned package.
+- **Fit:** pure JavaScript using fetch and WebCrypto, matching Cloudflare Workers and Node 24/26. It declares no preinstall, install or postinstall script; its development `prepare` script does not run for the pinned registry dependency. The adapter uses `AwsClient.sign` only and sends the signed request through the injected fetcher with the operation timeout owned by `cloud/src/customer-key-wrap.ts`.
+- **Licence:** MIT.
+- **Trust:** long-standing AWS signing package by Michael Hart, exact version and integrity pinned in `cloud/bun.lock`; about 64 KiB unpacked, with the stale August 2024 release state disclosed above.
+- **Swap proof:** only `cloud/src/adapters/aws-kms/` imports it. That adapter supplies a signer factory to the provider-neutral `projectKeyWrap`; tests drive KMS through a fake fetcher with no network, so another signer replaces only that adapter folder.
+- **Adapter:** `cloud/src/adapters/aws-kms/` (`cloud/src/v3-dek.ts#KeyWrapPort`).
 
 ### wrangler
 

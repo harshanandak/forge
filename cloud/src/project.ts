@@ -271,13 +271,8 @@ import {
   withinDepth,
 } from "./v3-store.ts";
 import { portableObjectStore } from "./portable-object-store.ts";
-import {
-  activeDek,
-  DekCache,
-  hasDekRow,
-  platformKeyWrap,
-  rewrapDeks,
-} from "./v3-dek.ts";
+import { projectKeyWrap } from "./customer-key-wrap.ts";
+import { activeDek, DekCache, hasDekRow, rewrapDeks } from "./v3-dek.ts";
 import {
   bindStorageRowCipher,
   hasStorageRowCipher,
@@ -833,6 +828,7 @@ export class Project {
   readonly #bucketFillBytes: number;
   readonly #checkpointBucketsMax: number;
   readonly #env: LoginEnv;
+  readonly #kmsFetch: DurableState["kmsFetch"];
   readonly #browser: DeviceBrowserOptions;
   readonly #testV3: boolean;
   readonly #id: DurableState["id"];
@@ -866,8 +862,12 @@ export class Project {
     this.#bucketFillBytes = bucketFillBytesFrom(env);
     this.#checkpointBucketsMax = checkpointBucketsMaxFrom(env);
     this.#env = (env ?? {}) as LoginEnv;
-    this.#objects = portableObjectStore(env, ctx.storage, () =>
-      this.#dekScope(),
+    this.#kmsFetch = ctx.kmsFetch;
+    this.#objects = portableObjectStore(
+      env,
+      ctx.storage,
+      () => this.#dekScope(),
+      ctx.kmsFetch,
     );
     this.#browser = browser;
     this.#testV3 = ctx.testV3 === true;
@@ -1140,14 +1140,21 @@ export class Project {
         "The project data key cannot be unwrapped by the configured key",
       );
     const db = writableStore(this.#storage);
-    let wrap: ReturnType<typeof platformKeyWrap>;
+    const scope = this.#dekScope();
+    const dekRow = this.#v3Data().dek && hasDekRow(db);
+    if (scope === undefined) {
+      this.#unbindRows();
+      if (dekRow) throw kms();
+      this.#plaintextRows();
+      return;
+    }
+    let wrap: ReturnType<typeof projectKeyWrap>;
     try {
-      wrap = platformKeyWrap(this.#env);
+      wrap = projectKeyWrap(this.#env, scope.project, this.#kmsFetch);
     } catch (error) {
       this.#unbindRows();
       throw error;
     }
-    const dekRow = this.#v3Data().dek && hasDekRow(db);
     if (wrap === undefined) {
       this.#unbindRows();
       if (dekRow) throw kms();
@@ -1155,13 +1162,6 @@ export class Project {
       return;
     }
     if (!dekRow && !mayMint) {
-      this.#plaintextRows();
-      return;
-    }
-    const scope = this.#dekScope();
-    if (scope === undefined) {
-      this.#unbindRows();
-      if (dekRow) throw kms();
       this.#plaintextRows();
       return;
     }

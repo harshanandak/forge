@@ -77,7 +77,7 @@
       "args": ["id"]
     },
     "issue.orient": {
-      "input": "schemas/ItemRef.json",
+      "input": "schemas/OrientInput.json",
       "output": "schemas/orient.output.json",
       "context": "project",
       "timeoutMs": 5000,

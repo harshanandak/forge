@@ -54,6 +54,53 @@ export type LedgerPackageJson = PackageJson & {
   readonly overrides?: Readonly<Record<string, unknown>>;
 };
 
+type TomlRecord = Readonly<Record<string, unknown>>;
+
+const CARGO_DEPENDENCY_TABLES = [
+  "dependencies",
+  "dev-dependencies",
+  "build-dependencies",
+] as const;
+
+const tomlRecord = (value: unknown): TomlRecord =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as TomlRecord)
+    : {};
+
+function collectCargoDependencies(value: unknown, names: Set<string>): void {
+  for (const [key, specification] of Object.entries(tomlRecord(value))) {
+    const detail = tomlRecord(specification);
+    names.add(typeof detail.package === "string" ? detail.package : key);
+  }
+}
+
+export function cargoDependencyNames(
+  manifestTexts: readonly string[],
+): string[] {
+  const names = new Set<string>();
+  for (const text of manifestTexts) {
+    const manifest = tomlRecord(Bun.TOML.parse(text));
+    for (const table of CARGO_DEPENDENCY_TABLES)
+      collectCargoDependencies(manifest[table], names);
+    for (const target of Object.values(tomlRecord(manifest.target))) {
+      const targetTable = tomlRecord(target);
+      for (const table of CARGO_DEPENDENCY_TABLES)
+        collectCargoDependencies(targetTable[table], names);
+    }
+  }
+  return [...names].sort();
+}
+
+export function cargoLedgerPackage(
+  manifestTexts: readonly string[],
+): LedgerPackageJson {
+  return {
+    devDependencies: Object.fromEntries(
+      cargoDependencyNames(manifestTexts).map((name) => [name, "*"]),
+    ),
+  };
+}
+
 export function findLedgerViolations(
   ledgerText: string | undefined,
   pkg: LedgerPackageJson,
@@ -123,7 +170,7 @@ export function findLedgerViolations(
     if (entry.name.startsWith("override: ")) continue;
     if (!dependencies.has(entry.name)) {
       fail(
-        `ledger entry "${entry.name}" has no dependency in package.json; retirement is total`,
+        `ledger entry "${entry.name}" has no dependency in its dependency manifest; retirement is total`,
         entry.line,
       );
     }

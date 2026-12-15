@@ -221,6 +221,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "list_projects",
     "issue_list",
     "issue_show",
+    "issue_orient",
     "issue_create",
     "issue_comment",
     "issue_claim",
@@ -252,6 +253,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
   };
   const idempotentWrite = { ...write, idempotentHint: true };
   expect(body.result.tools.map((tool) => tool.annotations)).toEqual([
+    read,
     read,
     read,
     read,
