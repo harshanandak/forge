@@ -54,7 +54,7 @@ export async function openLocalCli(
   const assembly = await createAssembly({
     root,
     deviceRoot,
-    oneShot: true,
+    singleFlight: true,
     providers: { env },
   });
   return {

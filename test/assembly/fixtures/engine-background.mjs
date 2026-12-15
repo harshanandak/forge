@@ -134,7 +134,7 @@ async function main() {
   const assembly = await assemblyModule.createAssembly({
     root: project,
     deviceRoot: device,
-    oneShot: true,
+    singleFlight: true,
   });
   const entries = assembly.catalog
     .list()

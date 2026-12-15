@@ -615,7 +615,7 @@ test("integration: one warm call checks a setup entry once across repeated listi
   const assembly = await createAssembly({
     root: alpha,
     deviceRoot: device,
-    oneShot: true,
+    singleFlight: true,
   });
   cleanups.push(() => assembly.close());
   const config = join(alpha, ".forge/config.yaml");
@@ -641,7 +641,7 @@ test("integration: one warm call reads a shared setup path once across cache ent
   const assembly = await createAssembly({
     root: alpha,
     deviceRoot: device,
-    oneShot: true,
+    singleFlight: true,
   });
   cleanups.push(() => assembly.close());
   const config = join(alpha, ".forge/config.yaml");
