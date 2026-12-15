@@ -97,8 +97,8 @@ holdNext = true;
 const second = net.connect(address);
 second.on("error", () => undefined);
 await connected(second);
+while (releaseHeld === undefined) await Bun.sleep(1);
 const closing = server.close();
-if (releaseHeld === undefined) throw new Error("held connection missing");
 releaseHeld();
 void transact(second, "second").catch(() => undefined);
 const outcome = await Promise.race([
