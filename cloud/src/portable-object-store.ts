@@ -9,7 +9,7 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { contextOf, platformKeyWrap, type DekScope } from "./v3-dek.ts";
 import { PORTABLE_MAX_BYTES } from "./v3-restore.ts";
-import { kmsUnavailable, storageRowCipher } from "./v3-rows.ts";
+import { kmsUnavailable, storageRowCipher, type RowCipher } from "./v3-rows.ts";
 import type { PortableObjectStore } from "./v3-store.ts";
 
 interface PortableBinding {
@@ -160,9 +160,18 @@ function parseObject(stored: Uint8Array) {
   };
 }
 
-const isSealed = (bytes: Uint8Array) =>
-  bytes.length >= MAGIC.length &&
-  MAGIC.equals(Buffer.from(bytes.subarray(0, MAGIC.length)));
+const sealedName = (scope: DekScope, name: string) =>
+  `sealed/${scope.scope}/${name}`;
+
+async function bytesOf(bucket: PortableBinding, name: string, limit: number) {
+  const object = await bucket.get(name);
+  if (object === null) return null;
+  if (typeof object.size === "number" && !(object.size <= limit))
+    throw integrity();
+  const stored = new Uint8Array(await object.arrayBuffer());
+  if (stored.length > limit) throw integrity();
+  return stored;
+}
 
 function decryptObject(
   parsed: ReturnType<typeof parseObject>,
@@ -198,21 +207,12 @@ function decryptObject(
 
 async function openObject(
   env: unknown,
-  storage: object | undefined,
-  scopeOf: (() => DekScope | undefined) | undefined,
+  cipher: RowCipher | null | undefined,
+  scope: DekScope,
   name: string,
   stored: Uint8Array,
 ): Promise<Uint8Array> {
-  if (!isSealed(stored)) {
-    if (stored.length > PORTABLE_MAX_BYTES) throw integrity();
-    return stored;
-  }
   const parsed = parseObject(stored);
-  const cipher = storage === undefined ? undefined : storageRowCipher(storage);
-  const scope = cipher
-    ? { project: cipher.project, scope: cipher.scope }
-    : scopeOf?.();
-  if (scope === undefined) throw kmsUnavailable();
   let plaintext: Uint8Array | undefined;
   if (cipher && cipher.version === parsed.version)
     plaintext = decryptObject(parsed, scope, name, cipher.key);
@@ -261,28 +261,18 @@ export function portableObjectStore(
       const wrap = wrapOf(env);
       if (wrap === undefined) throw kmsUnavailable();
       await candidate.put(
-        key,
-        await sealObject(
-          { project: cipher.project, scope: cipher.scope },
-          cipher.version,
-          cipher.key,
-          wrap,
-          key,
-          bytes,
-        ),
+        sealedName(cipher, key),
+        await sealObject(cipher, cipher.version, cipher.key, wrap, key, bytes),
       );
     },
     async get(key) {
-      const object = await candidate.get(key);
-      if (object === null) return null;
-      if (
-        typeof object.size === "number" &&
-        (!Number.isSafeInteger(object.size) || object.size > SEALED_CAP)
-      )
-        throw integrity();
-      const stored = new Uint8Array(await object.arrayBuffer());
-      if (stored.length > SEALED_CAP) throw integrity();
-      return openObject(env, storage, scopeOf, key, stored);
+      const cipher = storage && storageRowCipher(storage);
+      const scope = cipher ?? scopeOf?.();
+      const sealed =
+        scope && (await bytesOf(candidate, sealedName(scope, key), SEALED_CAP));
+      return scope && sealed
+        ? openObject(env, cipher, scope, key, sealed)
+        : bytesOf(candidate, key, PORTABLE_MAX_BYTES);
     },
   };
 }

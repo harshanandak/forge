@@ -609,13 +609,13 @@ test(
 );
 
 test(
-  "a stored backup sealed for another project falls back to page upload",
+  "a project restored from a shared plaintext export survives the source sealing its own, and a sealed one restores by page upload",
   async () => {
     const { exportBackup, uploadBackup } = await tool();
     const objects = new Map<string, Uint8Array>();
-    const sealedEnv = {
+    const kek = { CLOUD_KEK_CURRENT: newKey() };
+    const shared = {
       ...env,
-      CLOUD_KEK_CURRENT: newKey(),
       FORGE_V3_PORTABLE_R2: {
         put: (name: string, bytes: Uint8Array) => {
           objects.set(name, bytes.slice());
@@ -633,21 +633,34 @@ test(
     };
     const source = await populated();
     using _source = source.db;
-    Object.assign(source.env, sealedEnv);
+    Object.assign(source.env, shared);
+    source.restart();
+    const plaintext = await exportBackup(projectSend(source).send);
+    const key = source.env.V3_SEAL_KEY as string;
+    const earlier = guardFixture(shared, { key });
+    using _earlier = earlier.db;
+    const reference = projectSend(earlier);
+    await uploadBackup(reference.send, plaintext);
+    expect(restoreBodies(reference.calls)).toHaveLength(1);
+    Object.assign(source.env, kek);
     source.restart();
     const exported = await exportBackup(projectSend(source).send);
+    expect(objects.size).toBe(2);
+    earlier.restart();
+    setSystemTime(time + 120_000);
+    const shown = await typed(source, show);
+    expect(shown.status).toBe(200);
+    expect(await typed(earlier, show)).toEqual(shown);
+    objects.delete((plaintext as { r2Key?: string }).r2Key!);
     expect(objects.size).toBe(1);
-    const target = guardFixture(sealedEnv, {
-      key: source.env.V3_SEAL_KEY as string,
-    });
+    const target = guardFixture({ ...shared, ...kek }, { key });
     using _target = target.db;
     const upload = projectSend(target);
     await expect(uploadBackup(upload.send, exported)).resolves.toEqual({
       done: true,
     });
     expect(restoreBodies(upload.calls)).toHaveLength(exported.pages.length + 1);
-    setSystemTime(time + 120_000);
-    expect(await typed(target, show)).toEqual(await typed(source, show));
+    expect(await typed(target, show)).toEqual(shown);
   },
   timeout,
 );

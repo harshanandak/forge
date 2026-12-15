@@ -272,6 +272,9 @@ async function exportedObject(f: Fixture) {
   return value as Exported & { r2Key: string };
 }
 
+const sealedName = (f: Fixture, name: string) =>
+  `sealed/${String(f.context.id)}/${name}`;
+
 const readerStore = (r2: R2, f: Fixture, kek: Record<string, unknown>) =>
   portableObjectStore({ FORGE_V3_PORTABLE_R2: r2, ...kek }, undefined, () => ({
     project: "a",
@@ -304,7 +307,9 @@ test(
     try {
       const sealedExport = await exportedObject(encrypted);
       const plainExport = await exportedObject(control);
-      const sealedRaw = encryptedR2.objects.get(sealedExport.r2Key)!;
+      const sealedRaw = encryptedR2.objects.get(
+        sealedName(encrypted, sealedExport.r2Key),
+      )!;
       const plainRaw = controlR2.objects.get(plainExport.r2Key)!;
       expect(Buffer.from(sealedRaw.subarray(0, 8)).toString()).toBe("FORGER2E");
       expect(Buffer.from(plainRaw.subarray(0, 8)).toString()).not.toBe(
@@ -430,16 +435,17 @@ test(
         "KMS_UNAVAILABLE",
       );
       const tamperedR2 = fakeR2();
-      const raw = r2.objects.get(exported.r2Key)!.slice();
+      const stored = sealedName(f, exported.r2Key);
+      const raw = r2.objects.get(stored)!.slice();
       raw[raw.length - 1] = raw[raw.length - 1]! ^ 1;
-      tamperedR2.objects.set(exported.r2Key, raw);
+      tamperedR2.objects.set(stored, raw);
       const tampered = readerStore(tamperedR2, f, { CLOUD_KEK_CURRENT: kek });
       expect(await asyncCodeOf(() => tampered.get(exported.r2Key))).toBe(
         "UNAVAILABLE",
       );
       const renamedR2 = fakeR2();
       const renamed = `renamed/${exported.r2Key}`;
-      renamedR2.objects.set(renamed, r2.objects.get(exported.r2Key)!);
+      renamedR2.objects.set(sealedName(f, renamed), r2.objects.get(stored)!);
       const renamedReader = readerStore(renamedR2, f, {
         CLOUD_KEK_CURRENT: kek,
       });
@@ -463,7 +469,7 @@ test(
 );
 
 test(
-  "an earlier plaintext object still reads and a keyed export replaces it with a sealed one",
+  "an earlier plaintext object still reads and a keyed export adds a sealed one without changing it",
   async () => {
     const canary = `legacy-canary-${randomBytes(6).toString("hex")}`;
     const r2 = fakeR2();
@@ -486,10 +492,12 @@ test(
       const keyed = await exportedObject(f);
       expect(keyed.r2Key).toBe(plaintext.r2Key);
       expect(keyed.pin).toBe(plaintext.pin);
-      const sealedRaw = r2.objects.get(plaintext.r2Key)!;
+      expect(r2.objects.get(plaintext.r2Key)).toEqual(raw);
+      const stored = sealedName(f, plaintext.r2Key);
+      const sealedRaw = r2.objects.get(stored)!;
       expect(Buffer.from(sealedRaw.subarray(0, 8)).toString()).toBe("FORGER2E");
       expect(Buffer.from(sealedRaw).includes(canary)).toBe(false);
-      r2.objects.set(plaintext.r2Key, sealedRaw.slice(0, -1));
+      r2.objects.set(stored, sealedRaw.slice(0, -1));
       expect((await exportedObject(f)).r2Key).toBe(plaintext.r2Key);
       const readBack = await keyedReader.get(plaintext.r2Key);
       expect(readPortableObject(f.seal(), plaintext.r2Key, readBack!).pin).toBe(

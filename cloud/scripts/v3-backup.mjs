@@ -135,7 +135,7 @@ export async function uploadBackup(send, backup, options = {}) {
         "restore",
       );
     } catch (error) {
-      if (!/^(PORTABLE_OBJECT|KMS)_UNAVAILABLE$/.test(error?.code)) throw error;
+      if (error?.code !== "PORTABLE_OBJECT_UNAVAILABLE") throw error;
       await uploadPages();
     }
   }
