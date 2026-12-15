@@ -143,6 +143,26 @@ fn home_directory() -> PathBuf {
     if let Some(home) = env::var_os("USERPROFILE") {
         return PathBuf::from(home);
     }
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
+    let mut token = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } != 0 {
+        let mut size = 0u32;
+        unsafe { GetUserProfileDirectoryW(token, std::ptr::null_mut(), &mut size) };
+        if size > 0 {
+            let mut buffer = vec![0u16; size as usize];
+            if unsafe { GetUserProfileDirectoryW(token, buffer.as_mut_ptr(), &mut size) } != 0 {
+                unsafe { windows_sys::Win32::Foundation::CloseHandle(token) };
+                let end = buffer
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(buffer.len());
+                return String::from_utf16_lossy(&buffer[..end]).into();
+            }
+        }
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(token) };
+    }
     let drive = env::var_os("HOMEDRIVE").unwrap_or_default();
     let path = env::var_os("HOMEPATH").unwrap_or_default();
     let mut combined = drive;
@@ -361,8 +381,11 @@ fn request_round_trip(address: &str, key: &[u8], request: &DaemonRequest) -> Opt
     }
     match reply.get("kind")?.as_str()? {
         "done" => {
-            let exit_code = reply.get("exitCode")?.as_i64()?;
-            if exit_code < i64::from(i32::MIN) || exit_code > i64::from(i32::MAX) {
+            let exit_code = reply.get("exitCode")?.as_f64()?;
+            if exit_code.fract() != 0.0
+                || exit_code < f64::from(i32::MIN)
+                || exit_code > f64::from(i32::MAX)
+            {
                 return None;
             }
             Some(DaemonOutcome::Done {
@@ -370,7 +393,9 @@ fn request_round_trip(address: &str, key: &[u8], request: &DaemonRequest) -> Opt
                 stdout: reply.get("stdout")?.as_str()?.to_owned(),
             })
         }
-        "decline" => Some(DaemonOutcome::Decline),
+        "decline" if reply.get("reason").is_some_and(Value::is_string) => {
+            Some(DaemonOutcome::Decline)
+        }
         _ => None,
     }
 }
@@ -387,7 +412,7 @@ fn read_daemon_key(device_root: &Path, key_path: &Path) -> Option<Vec<u8>> {
     options
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut file = options.open(key_path).ok()?;
+    let file = options.open(key_path).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.file_type().is_file()
         || metadata.nlink() != 1
@@ -398,7 +423,7 @@ fn read_daemon_key(device_root: &Path, key_path: &Path) -> Option<Vec<u8>> {
         return None;
     }
     let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
+    file.take(metadata.len()).read_to_string(&mut text).ok()?;
     if text.len() != 64
         || !text
             .bytes()

@@ -345,7 +345,7 @@ fn verify_directory(device_root: &Path, identity: &WindowsIdentity) -> Option<()
 pub fn read_daemon_key(device_root: &Path, key_path: &Path) -> Option<Vec<u8>> {
     let identity = token_identity()?;
     verify_directory(device_root, &identity)?;
-    let (mut file, first) = open_key(key_path)?;
+    let (file, first) = open_key(key_path)?;
     if !plain_file(&first) {
         return None;
     }
@@ -354,8 +354,9 @@ pub fn read_daemon_key(device_root: &Path, key_path: &Path) -> Option<Vec<u8>> {
     if entry_identity(&first) != entry_identity(&second.1) || !plain_file(&second.1) {
         return None;
     }
+    let size = (u64::from(first.nFileSizeHigh) << 32) + u64::from(first.nFileSizeLow);
     let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
+    file.take(size).read_to_string(&mut text).ok()?;
     if text.len() != 64
         || !text
             .bytes()
