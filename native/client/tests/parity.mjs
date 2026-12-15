@@ -8,9 +8,14 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { daemonEndpoint } from "../../../dist/src/assembly/daemon-protocol.js";
+import {
+  publishDaemonKey,
+  startDaemonServer,
+} from "../../../dist/src/assembly/daemon-server.js";
+import { createForgeEngine } from "../../../dist/src/assembly/engine.js";
 
 const packageRoot = resolve(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -21,7 +26,7 @@ const nativeBin = resolve(
   packageRoot,
   "native/client/target/release/forge-native",
 );
-const root = realpathSync(mkdtempSync(join(tmpdir(), "fp-")));
+const root = realpathSync(mkdtempSync("/tmp/fp-"));
 const device = join(root, "d");
 const project = join(root, "p");
 const emptyBin = join(root, "empty-bin");
@@ -59,16 +64,6 @@ function assertStatusZero(result, label) {
     );
 }
 
-const protocol = await import(
-  new URL("../../../dist/src/assembly/daemon-protocol.js", import.meta.url)
-);
-const { publishDaemonKey, startDaemonServer } = await import(
-  new URL("../../../dist/src/assembly/daemon-server.js", import.meta.url)
-);
-const { createForgeEngine } = await import(
-  new URL("../../../dist/src/assembly/engine.js", import.meta.url)
-);
-
 let server;
 let engine;
 try {
@@ -94,7 +89,7 @@ try {
   assertStatusZero(created, "issue create");
   const id = JSON.parse(created.stdout).result.id;
   const key = randomBytes(32);
-  const { address, keyPath } = protocol.daemonEndpoint(device);
+  const { address, keyPath } = daemonEndpoint(device);
   const inner = createForgeEngine();
   let runs = 0;
   engine = {

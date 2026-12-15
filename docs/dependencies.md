@@ -179,7 +179,7 @@ Each one gets an entry here and an adapter in the same pull request.
 
 ### sha2
 
-- **Saves:** the SHA-256 endpoint fingerprint and HMAC digest primitive without maintaining a constant-time hash implementation.
+- **Saves:** the SHA-256 endpoint fingerprint and HMAC digest primitive without maintaining a hash implementation.
 - **Maintenance:** maintained in the RustCrypto project and pinned exactly at 0.10.9; the lockfile records its integrity.
 - **Transitive packages:** `cfg-if`, `cpufeatures` and `digest`, plus the shared `block-buffer`, `crypto-common`, `generic-array`, `typenum`, `version_check` and `subtle` graph in `native/client/Cargo.lock`.
 - **Fit:** pure Rust with platform acceleration selected at compile or runtime; used only in the Unix native client build.
@@ -195,7 +195,7 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Fit:** Unix-only target dependency matching the native client's Linux and macOS scope; it is not installed or loaded by the Node package.
 - **Licence:** MIT OR Apache-2.0.
 - **Trust:** the Rust project's canonical libc binding, with exact versions and checksums in `native/client/Cargo.lock`.
-- **Swap proof:** key mode, folder mode, ownership, link-count and symlink integration tests exercise the same kernel metadata contract the binding exposes.
+- **Swap proof:** key mode, folder mode, ownership, link-count and symlink integration tests exercise the same file metadata contract the binding exposes.
 
 ## Cloud dependencies
 
