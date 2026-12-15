@@ -1,10 +1,10 @@
 import {
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
-  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -15,7 +15,8 @@ import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import {
-  daemonCliCall,
+  DAEMON_REPLY_DEADLINE_MS,
+  readDaemonKey,
   requestDaemon,
   type DaemonOutcome,
 } from "../../src/assembly/daemon-client.ts";
@@ -49,7 +50,7 @@ import { openPrivateDeviceRoot } from "../../src/assembly/state.ts";
 import type { ProcessHandoffPort } from "../../src/ports/process-handoff.ts";
 
 type Outcome =
-  | { kind: "done"; stdout: string }
+  | { kind: "done"; stdout: string; exitCode: number }
   | { kind: "decline"; reason: string }
   | { kind: "absent" }
   | { kind: "failed" };
@@ -92,6 +93,8 @@ type Reply =
       authenticated: boolean;
       liveAtCall: boolean;
       keyState: string;
+      gatesHeld: number;
+      idleFiresWhileHeld: number;
     }
   | {
       kind: "delivered";
@@ -101,6 +104,11 @@ type Reply =
       ran: boolean;
       keyState: string;
       outcome: Outcome;
+      releasedBeforeDeadline: boolean;
+      finalGateReleased: boolean;
+      idlePendingAfterRelease: number;
+      idleFiresAfterRelease: number;
+      serverLiveAfterRelease: boolean;
     }
   | { kind: "rotated" }
   | { kind: "published" }
@@ -108,8 +116,7 @@ type Reply =
   | {
       kind: "launch";
       launched: boolean;
-      startsBefore: number;
-      startsAfter: number;
+      attempts: number;
       handoffOk: boolean;
       markerState: string;
     }
@@ -135,6 +142,8 @@ interface ClientEntry {
   authenticated: boolean;
   liveAtCall: boolean;
   keyState: string;
+  startedAtMs: number;
+  deadlineMs: number;
   promise: Promise<DaemonOutcome>;
 }
 
@@ -169,24 +178,97 @@ interface App {
   ageSeq: number;
   cfgAgedCapture: boolean;
   cfgWrittenSinceCapture: boolean;
-  clientKeyTrust: "absent" | "present" | "untrusted";
-  clientKey: Buffer | undefined;
+  idleFires: number;
   deviceRootHeld: ReturnType<typeof openPrivateDeviceRoot> | undefined;
 }
 
+const MODEL_IDLE_MS = 979_797;
+
+interface CapturedIdleTimer {
+  callback: () => void;
+}
+
+const pendingIdleTimers: CapturedIdleTimer[] = [];
+let idleTimerCaptureInstalled = false;
+
+function installIdleTimerCapture(): void {
+  if (idleTimerCaptureInstalled) return;
+  idleTimerCaptureInstalled = true;
+  const underlyingSetTimeout = globalThis.setTimeout;
+  const underlyingClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = ((
+    callback: unknown,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (delay === MODEL_IDLE_MS && typeof callback === "function") {
+      const captured: CapturedIdleTimer = {
+        callback: () => {
+          (callback as (...values: unknown[]) => void)(...args);
+        },
+      };
+      pendingIdleTimers.push(captured);
+      return captured;
+    }
+    return (underlyingSetTimeout as (...values: unknown[]) => unknown)(
+      callback,
+      delay,
+      ...args,
+    );
+  }) as typeof globalThis.setTimeout;
+  globalThis.clearTimeout = ((handle?: unknown) => {
+    const index = pendingIdleTimers.indexOf(handle as CapturedIdleTimer);
+    if (index >= 0) {
+      pendingIdleTimers.splice(index, 1);
+      return;
+    }
+    (underlyingClearTimeout as (...values: unknown[]) => void)(handle);
+  }) as typeof globalThis.clearTimeout;
+}
+
+function firePendingIdleTimers(app: App): number {
+  const firesBefore = app.idleFires;
+  const pending = pendingIdleTimers.splice(0);
+  for (const timer of pending) timer.callback();
+  return app.idleFires - firesBefore;
+}
+
 const outcomeOf = (outcome: DaemonOutcome): Outcome => {
-  if (outcome.kind === "done") return { kind: "done", stdout: outcome.stdout };
+  if (outcome.kind === "done")
+    return {
+      kind: "done",
+      stdout: outcome.stdout,
+      exitCode: outcome.exitCode,
+    };
   if (outcome.kind === "decline")
     return { kind: "decline", reason: outcome.reason };
   return outcome;
 };
 
-function markerStateOf(app: App): string {
+function markerStateAt(app: App, nowMs: number): string {
+  const held = lstatSync(app.markerPath, {
+    bigint: true,
+    throwIfNoEntry: false,
+  });
+  if (held === undefined) return "none";
+  const ageMs = nowMs - Number(held.mtimeMs);
+  return ageMs >= 0 && ageMs < DAEMON_LAUNCH_WINDOW_MS ? "fresh" : "stale";
+}
+
+function beginLaunchAtControlledNow(
+  app: App,
+  handoff: ProcessHandoffPort,
+): { markerState: string; launched: Promise<boolean> } {
+  const unpatchedNow = Date.now;
+  const controlledNowMs = unpatchedNow();
+  Date.now = () => controlledNowMs;
   try {
-    const age = Date.now() - statSync(app.markerPath).mtimeMs;
-    return age >= 0 && age < DAEMON_LAUNCH_WINDOW_MS ? "fresh" : "stale";
-  } catch {
-    return "none";
+    return {
+      markerState: markerStateAt(app, controlledNowMs),
+      launched: launchDaemon({ ...app.env }, handoff),
+    };
+  } finally {
+    Date.now = unpatchedNow;
   }
 }
 
@@ -207,6 +289,7 @@ async function beginCall(
   app: App,
   marker: string,
   liveAtCall: boolean,
+  deadlineMs: number,
   resolveAuthentication: (
     engineStarted: boolean,
   ) => Promise<CallAuthentication>,
@@ -222,6 +305,8 @@ async function beginCall(
     authenticated: false,
     liveAtCall,
     keyState: "",
+    startedAtMs: Date.now(),
+    deadlineMs,
     promise: makeCall(),
   };
   app.clients.set(marker, entry);
@@ -234,12 +319,16 @@ async function beginCall(
     const resolved = await resolveAuthentication(true);
     entry.authenticated = resolved.authenticated;
     entry.keyState = resolved.keyState;
+    const gatesHeld = app.engineGates.length;
+    const idleFiresWhileHeld = firePendingIdleTimers(app);
     return {
       kind: "pending",
       marker,
       authenticated: entry.authenticated,
       liveAtCall,
       keyState: resolved.keyState,
+      gatesHeld,
+      idleFiresWhileHeld,
     };
   }
   const outcome = await entry.promise;
@@ -328,6 +417,7 @@ const daemon = host<
   }
 >({
   open() {
+    installIdleTimerCapture();
     const shortRoot = process.platform === "win32" ? tmpdir() : "/tmp";
     const dir = mkdtempSync(join(shortRoot, "fd-"));
     try {
@@ -367,8 +457,7 @@ const daemon = host<
         ageSeq: 0,
         cfgAgedCapture: false,
         cfgWrittenSinceCapture: false,
-        clientKeyTrust: "absent",
-        clientKey: undefined,
+        idleFires: 0,
         deviceRootHeld: undefined,
       };
       writeFileSync(app.cfgPath, "v1-content\n");
@@ -396,8 +485,10 @@ const daemon = host<
           const server = await startDaemonServer({
             address: app.address,
             key: keyAtStart,
-            idleMs: 60_000,
-            onIdle: () => undefined,
+            idleMs: MODEL_IDLE_MS,
+            onIdle: () => {
+              app.idleFires += 1;
+            },
             engine: {
               run(call: EngineCall): Promise<DaemonReply> {
                 const marker = call.argv[0] ?? "";
@@ -464,6 +555,7 @@ const daemon = host<
           app,
           marker,
           app.live,
+          8_000,
           () =>
             Promise.resolve({
               authenticated: authenticatedFor(app, chosen),
@@ -495,6 +587,7 @@ const daemon = host<
           app,
           marker,
           app.live,
+          8_000,
           () =>
             Promise.resolve({
               authenticated: authenticatedFor(app, proofKey),
@@ -509,34 +602,53 @@ const daemon = host<
       case "cliCall": {
         app.seq += 1;
         const marker = `m${app.seq}`;
-        const expectedKeyTrust = app.clientKeyTrust;
-        const expectedAuthenticated =
-          expectedKeyTrust === "present" &&
-          app.clientKey !== undefined &&
-          app.clientKey.equals(app.liveKey ?? app.serverKey);
+        let observedKey: Buffer | undefined;
+        let observedKeyState = "absent";
         return await beginCall(
           app,
           marker,
           app.live,
+          DAEMON_REPLY_DEADLINE_MS,
           () =>
             Promise.resolve({
-              authenticated: expectedAuthenticated,
-              keyState: expectedKeyTrust,
+              authenticated: authenticatedFor(app, observedKey),
+              keyState: observedKeyState,
             }),
-          () => daemonCliCall([marker], { ...app.env }, app.deviceRoot),
+          async () => {
+            const key = await readDaemonKey(app.deviceRoot, app.keyPath);
+            if (key === "absent") {
+              observedKeyState = "absent";
+              return { kind: "absent" } as DaemonOutcome;
+            }
+            if (key === "untrusted") {
+              observedKeyState = "untrusted";
+              return { kind: "failed" } as DaemonOutcome;
+            }
+            observedKey = Buffer.from(key);
+            observedKeyState = "present";
+            return await requestDaemon(
+              app.address,
+              key,
+              {
+                v: 1,
+                kind: "cli",
+                argv: [marker],
+                cwd: app.deviceRoot,
+                env: { ...app.env },
+              },
+              DAEMON_REPLY_DEADLINE_MS,
+            );
+          },
         );
       }
       case "publish":
         publishDaemonKey(app.keyPath, app.serverKey);
-        app.clientKey = Buffer.from(app.serverKey);
-        app.clientKeyTrust = "present";
         return { kind: "published" };
       case "shareKey": {
         try {
           if (!existsSync(app.keyPath) || existsSync(app.sharedPath))
             return { kind: "shared", ok: false };
           linkSync(app.keyPath, app.sharedPath);
-          app.clientKeyTrust = "untrusted";
           return { kind: "shared", ok: true };
         } catch {
           return { kind: "shared", ok: false };
@@ -547,11 +659,20 @@ const daemon = host<
           a.which === "oldest" ? app.engineGates[0] : app.engineGates.at(-1);
         if (gate === undefined) return { kind: "none" };
         app.engineGates.splice(app.engineGates.indexOf(gate), 1);
+        const finalGateReleased = app.engineGates.length === 0;
         const entry = app.clients.get(gate.marker);
+        const releasedBeforeDeadline =
+          entry !== undefined &&
+          Date.now() - entry.startedAtMs < entry.deadlineMs;
         gate.release();
         if (entry === undefined) return { kind: "none" };
         const outcome = await entry.promise;
         app.clients.delete(gate.marker);
+        const idlePendingAfterRelease = pendingIdleTimers.length;
+        const serverLiveAfterRelease = app.live && !app.closing;
+        const idleFiresAfterRelease = finalGateReleased
+          ? firePendingIdleTimers(app)
+          : 0;
         return {
           kind: "delivered",
           marker: gate.marker,
@@ -560,6 +681,11 @@ const daemon = host<
           ran: app.engineRuns.includes(gate.marker),
           keyState: entry.keyState,
           outcome: outcomeOf(outcome),
+          releasedBeforeDeadline,
+          finalGateReleased,
+          idlePendingAfterRelease,
+          idleFiresAfterRelease,
+          serverLiveAfterRelease,
         };
       }
       case "rotate":
@@ -581,33 +707,45 @@ const daemon = host<
             );
             utimesSync(app.markerPath, when, when);
           } catch {
-            return { kind: "marker", markerState: markerStateOf(app) };
+            return {
+              kind: "marker",
+              markerState: markerStateAt(app, Date.now()),
+            };
           }
-          return { kind: "marker", markerState: markerStateOf(app) };
+          return {
+            kind: "marker",
+            markerState: markerStateAt(app, Date.now()),
+          };
         }
         if (a.op === "clearMarker") {
           clearDaemonLaunchMarker(app.keyPath);
-          return { kind: "marker", markerState: markerStateOf(app) };
+          return {
+            kind: "marker",
+            markerState: markerStateAt(app, Date.now()),
+          };
         }
-        const before = markerStateOf(app);
-        const startsBefore = app.starts;
         const fail = a.fail;
+        let attempts = 0;
         const handoff: ProcessHandoffPort = {
           start: () => {
+            attempts += 1;
             app.starts += 1;
             return fail
               ? Promise.reject(new Error("handoff refused"))
               : Promise.resolve();
           },
         };
-        const launched = await launchDaemon({ ...app.env }, handoff);
+        const launchedAtControlledNow = beginLaunchAtControlledNow(
+          app,
+          handoff,
+        );
+        const launched = await launchedAtControlledNow.launched;
         return {
           kind: "launch",
           launched,
-          startsBefore,
-          startsAfter: app.starts,
+          attempts,
           handoffOk: !fail,
-          markerState: before,
+          markerState: launchedAtControlledNow.markerState,
         };
       }
       case "cfgWrite":
@@ -763,12 +901,18 @@ export default test<Act, State, { daemon: typeof daemon }>({
       w.state.sawCall = true;
       if (r.authenticated && !w.state.authenticatedMarkers.includes(r.marker))
         w.state.authenticatedMarkers.push(r.marker);
-      if (r.kind !== "pending" && r.outcome.kind === "done")
+      if (r.kind !== "pending" && r.outcome.kind === "done") {
         assert(
           r.outcome.stdout === r.marker,
           "reply-belongs-to-its-request",
           `reply for ${r.marker} carried ${JSON.stringify(r.outcome.stdout)}`,
         );
+        assert(
+          r.outcome.exitCode === 0,
+          "completed-reply-has-zero-exit",
+          `reply for ${r.marker} completed with exit ${r.outcome.exitCode}`,
+        );
+      }
       if (!r.authenticated && r.liveAtCall && r.kind !== "pending") {
         assert(
           r.outcome.kind !== "done",
@@ -795,11 +939,40 @@ export default test<Act, State, { daemon: typeof daemon }>({
           `delivered call ${r.marker} never reached the engine`,
         );
       if (
+        r.kind === "delivered" &&
+        r.authenticated &&
+        r.liveAtCall &&
+        r.releasedBeforeDeadline
+      )
+        assert(
+          r.outcome.kind === "done" && r.ran,
+          "released-authenticated-call-completes",
+          `released call ${r.marker} got ${r.outcome.kind} ran=${r.ran}`,
+        );
+      if (r.kind === "pending" && r.gatesHeld > 0)
+        assert(
+          r.idleFiresWhileHeld === 0,
+          "idle-timer-not-fired-while-engine-gate-held",
+          `idle fired ${r.idleFiresWhileHeld} times while ${r.gatesHeld} gates held for ${r.marker}`,
+        );
+      if (
+        r.kind === "delivered" &&
+        r.finalGateReleased &&
+        r.serverLiveAfterRelease
+      )
+        assert(
+          r.idleFiresAfterRelease === 1,
+          "idle-shutdown-fires-after-final-gate",
+          `idle fired ${r.idleFiresAfterRelease} times (pending ${r.idlePendingAfterRelease}) after final gate ${r.marker} released`,
+        );
+      if (
         r.kind !== "pending" &&
         r.keyState === "present" &&
         r.authenticated &&
         r.ran &&
-        r.outcome.kind === "done"
+        r.outcome.kind === "done" &&
+        r.outcome.stdout === r.marker &&
+        r.outcome.exitCode === 0
       )
         w.state.successfulCliCalls += 1;
       if (
@@ -819,7 +992,7 @@ export default test<Act, State, { daemon: typeof daemon }>({
         assert(
           !r.launched,
           "launch-backoff-inside-window",
-          `launched inside the window with starts ${r.startsBefore}->${r.startsAfter}`,
+          `launched inside the window with attempts ${r.attempts}`,
         );
       if (r.markerState !== "fresh" && r.handoffOk)
         assert(
@@ -828,9 +1001,9 @@ export default test<Act, State, { daemon: typeof daemon }>({
           `refused launch with marker ${r.markerState}`,
         );
       assert(
-        r.startsAfter - r.startsBefore === (r.markerState === "fresh" ? 0 : 1),
+        r.attempts === (r.markerState === "fresh" ? 0 : 1),
         "launch-starts-agreed-processes",
-        `launched=${r.launched} starts ${r.startsBefore}->${r.startsAfter} marker=${r.markerState}`,
+        `launched=${r.launched} attempts ${r.attempts} marker=${r.markerState}`,
       );
     }
     if (r.kind === "setupCheck" && r.hasRecorded) {
