@@ -48,11 +48,7 @@ let scope;
 let replied = false;
 
 const INERT_ABORT_TIMEOUT_STACK = "setWeakAbortSignalTimeout";
-const INERT_STDIN_STACK = "getStdin";
 const synchronousRandomBytes = "RANDOMBYTESREQUEST";
-const isInert = (stack) =>
-  stack.includes(INERT_ABORT_TIMEOUT_STACK) ||
-  stack.includes(INERT_STDIN_STACK);
 const tracked = (type) =>
   type === "Timeout" ||
   type === "Immediate" ||
@@ -60,29 +56,28 @@ const tracked = (type) =>
   type === "PROCESSWRAP" ||
   (type.includes("REQ") && type !== synchronousRandomBytes);
 
+function recordActivity(phase, id) {
+  if (!replied) return;
+  const resource = resources.get(id);
+  if (resource) events.push({ phase, ...resource });
+  else if (promises.has(id)) events.push({ phase, id, type: "PROMISE" });
+}
+
 const hook = asyncHooks.createHook({
   init(id, type, _trigger, resource) {
     if (als.getStore() !== scope) return;
     const item = { id, type, stack: new Error().stack };
-    if (isInert(item.stack)) return;
+    if (item.stack.includes(INERT_ABORT_TIMEOUT_STACK)) return;
     if (type === "PROMISE") promises.add(id);
     else if (tracked(type)) resources.set(id, { ...item, resource });
     if (replied && (type === "PROMISE" || tracked(type)))
       events.push({ phase: "init", ...item });
   },
   before(id) {
-    if (!replied) return;
-    const resource = resources.get(id);
-    if (resource) events.push({ phase: "before", ...resource });
-    else if (promises.has(id))
-      events.push({ phase: "before", id, type: "PROMISE" });
+    recordActivity("before", id);
   },
   after(id) {
-    if (!replied) return;
-    const resource = resources.get(id);
-    if (resource) events.push({ phase: "after", ...resource });
-    else if (promises.has(id))
-      events.push({ phase: "after", id, type: "PROMISE" });
+    recordActivity("after", id);
   },
   promiseResolve(id) {
     if (replied && promises.has(id))
