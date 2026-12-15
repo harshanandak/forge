@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
 import { expect, setSystemTime, test } from "bun:test";
 import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -1467,6 +1468,52 @@ test(
         "authority",
       );
       expect(rig.calls).toEqual([]);
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "remote migrate holds the checkout write lock from before promotion to the local switch",
+  async () => {
+    const checkout = cliCheckout();
+    const lockIsFree = () => {
+      const lock = new Database(
+        join(checkout.root, ".forge", "authority.lock"),
+      );
+      try {
+        lock.run("PRAGMA busy_timeout=0");
+        lock.run("BEGIN IMMEDIATE");
+        lock.run("ROLLBACK");
+        return true;
+      } catch {
+        return false;
+      } finally {
+        lock.close();
+      }
+    };
+    const free = new Map<string, boolean>();
+    const rig = await createRig((route) => {
+      if (checking) free.set(route, lockIsFree());
+    }, cliOrigins);
+    let checking = false;
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      checking = true;
+      const result = await cliService(
+        checkout,
+        rig,
+        memoryHandles(),
+      ).remoteMigrate(cliInput);
+      checking = false;
+      expect(result.status).toBe("migrated");
+      expect(free.get("restore/verify")).toBe(false);
+      expect(free.get("devices")).toBe(false);
+      expect([...free.values()]).not.toContain(true);
+      expect(lockIsFree()).toBe(true);
     } finally {
       await rig.close();
       checkout.close();

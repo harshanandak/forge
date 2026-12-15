@@ -1679,24 +1679,23 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       openCloudFiles(deps.home, deps.security),
       deps,
     );
+    const checkSource = (): void => {
+      if (deps.signal.aborted) throw cancelled();
+      if (readProjectManifest(deps.root)?.id !== manifest.id)
+        throw failed(
+          "INPUT_CONFLICT",
+          "The project identity changed during remote migrate.",
+        );
+      checkBindingBytes(deps.root, sourceSnapshot.bytes);
+    };
     const authority = await openAuthorityLock(deps.root);
+    let exit: (() => void) | undefined;
     try {
+      exit = authority.enter(checkSource);
       const migrated = await migrateCloudToServe({
-        checkout: {
-          identity: manifest.id,
-          origin: source.origin,
-          project: source.project,
-        },
-        source: {
-          origin: source.origin,
-          project: source.project,
-          adminToken: sourceAdminToken,
-        },
-        target: {
-          origin: resolved.origin,
-          project,
-          adminToken: targetAdminToken,
-        },
+        checkout: source,
+        source: { ...source, adminToken: sourceAdminToken },
+        target: { ...target, adminToken: targetAdminToken },
         fetch: fetcher,
         signal: deps.signal,
         journal: migrationJournal(deps.root),
@@ -1710,7 +1709,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         );
       };
       const credential = await mintServeDevice(
-        { origin: target.origin, project, adminToken: targetAdminToken },
+        { ...target, adminToken: targetAdminToken },
         device,
         fetcher,
         deps.signal,
@@ -1727,16 +1726,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
             session: credential.session,
           },
           () => writeTunnelBinding(deps.root, { schema: 1, ...target }, true),
-          () =>
-            authority.enter(() => {
-              if (deps.signal.aborted) throw cancelled();
-              if (readProjectManifest(deps.root)?.id !== manifest.id)
-                throw failed(
-                  "INPUT_CONFLICT",
-                  "The project identity changed during remote migrate.",
-                );
-              checkBindingBytes(deps.root, sourceSnapshot.bytes);
-            }),
+          () => authority.enter(checkSource),
         )
         .catch(localFailure);
       removeMigrationJournal(deps.root);
@@ -1751,6 +1741,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         transport: resolved.transport,
       };
     } finally {
+      exit?.();
       authority.close();
     }
   }
