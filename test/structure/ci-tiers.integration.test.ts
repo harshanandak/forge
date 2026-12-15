@@ -30,6 +30,8 @@ type Step = {
     "sparse-checkout"?: string;
     "artifact-ids"?: string;
     "if-no-files-found"?: string;
+    "node-version"?: string;
+    "bun-version"?: string;
   };
 };
 type RunDefaults = { run?: { shell?: string } };
@@ -603,7 +605,30 @@ test("Native client CI covers Linux and macOS with the Rust checks", () => {
   assert.equal(native.steps[0]?.with?.ref, "${{ env.CI_HEAD }}");
   assert.deepEqual(
     native.steps
-      .slice(1)
+      .slice(1, 7)
+      .map((step) => step.uses?.split("@")[0] ?? step.run),
+    [
+      "actions/setup-node",
+      "oven-sh/setup-bun",
+      [
+        "exclude=$(git rev-parse --git-path info/exclude)",
+        'mkdir -p "$(dirname "$exclude")"',
+        "printf '\\n%s\\n' '/.workflow-actions/' >> \"$exclude\"",
+        "",
+      ].join("\n"),
+      "actions/checkout",
+      "./.workflow-actions/.github/actions/bun-cache",
+      "bun install --frozen-lockfile && bun run build",
+    ],
+  );
+  assert.equal(native.steps[1]?.with?.["node-version"], "24");
+  assert.equal(
+    native.steps[2]?.with?.["bun-version"],
+    "${{ env.BUN_VERSION }}",
+  );
+  assert.deepEqual(
+    native.steps
+      .slice(7)
       .map((step) => [step.name, step["working-directory"], step.run]),
     [
       ["Format", "native/client", "cargo fmt --check"],
@@ -614,6 +639,7 @@ test("Native client CI covers Linux and macOS with the Rust checks", () => {
       ],
       ["Release build", "native/client", "cargo build --locked --release"],
       ["Tests", "native/client", "cargo test --locked --release"],
+      ["Node daemon parity", undefined, "node native/client/tests/parity.mjs"],
     ],
   );
 }, 1_000);

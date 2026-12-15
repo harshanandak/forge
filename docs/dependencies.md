@@ -153,6 +153,48 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Swap proof:** runtime acceptance injects the evaluator through L1 LifetimeProvider; admission, output limits and owned-service cleanup stay in core.
 - **Adapter:** src/adapters/node-runtime/ implements runtime-local RunIsolationPort using src/ports/lifetime.ts; no L1 contract change.
 
+## Native dependencies
+
+### serde_json
+
+- **Saves:** exact JSON serialization and parsing for the daemon's framed protocol, including escaped Unicode output, without maintaining a JSON implementation.
+- **Maintenance:** maintained by the Serde project and pinned exactly at 1.0.157; the lockfile records its integrity.
+- **Transitive packages:** `itoa`, `memchr`, `serde`, `serde_core` and `zmij`; the locked serde chain also uses `serde_derive`, `proc-macro2`, `quote`, `syn` and `unicode-ident` at build time.
+- **Fit:** pure Rust used only in the Unix native client build; it is not installed or loaded by the Node package.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** widely deployed Rust JSON implementation from its long-standing project, with exact versions and checksums in `native/client/Cargo.lock`.
+- **Swap proof:** `native/client/tests/daemon.rs` drives valid, invalid and oversized JSON protocol cases against a real Unix socket; a replacement must pass the same contract.
+
+### hmac
+
+- **Saves:** the HMAC construction over SHA-256 used for daemon proof verification, security-critical code we should not assemble by hand.
+- **Maintenance:** maintained in the RustCrypto project and pinned exactly at 0.12.1; the lockfile records its integrity.
+- **Transitive packages:** `digest`, with the shared `block-buffer`, `crypto-common`, `generic-array`, `typenum`, `version_check` and `subtle` graph in `native/client/Cargo.lock`.
+- **Fit:** pure Rust used only in the Unix native client build; it is not installed or loaded by the Node package.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** RustCrypto's long-standing authentication crate, with exact versions and checksums in `native/client/Cargo.lock`.
+- **Swap proof:** wrong-proof and uppercase-proof integration tests prove authentication failure, while the done and decline cases prove the exact HMAC wire contract.
+
+### sha2
+
+- **Saves:** the SHA-256 endpoint fingerprint and HMAC digest primitive without maintaining a constant-time hash implementation.
+- **Maintenance:** maintained in the RustCrypto project and pinned exactly at 0.10.9; the lockfile records its integrity.
+- **Transitive packages:** `cfg-if`, `cpufeatures` and `digest`, plus the shared `block-buffer`, `crypto-common`, `generic-array`, `typenum`, `version_check` and `subtle` graph in `native/client/Cargo.lock`.
+- **Fit:** pure Rust with platform acceleration selected at compile or runtime; used only in the Unix native client build.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** RustCrypto's long-standing hash crate, with exact versions and checksums in `native/client/Cargo.lock`.
+- **Swap proof:** every fake-daemon integration case connects at the hash-derived endpoint, and the parity script proves the endpoint matches the real Node daemon on Linux and macOS.
+
+### libc
+
+- **Saves:** exact Unix flag, ownership and identity constants for the private-key check without maintaining per-platform FFI declarations.
+- **Maintenance:** maintained by the Rust libc project and pinned exactly at 0.2.191; the lockfile records its integrity.
+- **Transitive packages:** none as a direct leaf; `cpufeatures` also uses it in the locked SHA-2 graph.
+- **Fit:** Unix-only target dependency matching the native client's Linux and macOS scope; it is not installed or loaded by the Node package.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** the Rust project's canonical libc binding, with exact versions and checksums in `native/client/Cargo.lock`.
+- **Swap proof:** key mode, folder mode, ownership, link-count and symlink integration tests exercise the same kernel metadata contract the binding exposes.
+
 ## Cloud dependencies
 
 ### @cloudflare/workers-oauth-provider
