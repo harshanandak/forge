@@ -100,7 +100,7 @@ function sections(
           : `## Comments (untrusted, oldest first)\n${items
               .map(
                 (entry: Record<string, unknown>) =>
-                  `- ${oneLine(entry.commentId)} ${oneLine(entry.updatedAt)}: ${entry.body}`,
+                  `- ${oneLine(entry.commentId)} ${oneLine(entry.updatedAt)}: ${String(entry.body)}`,
               )
               .join(
                 "\n",
@@ -202,7 +202,7 @@ export function orientMcpV3Issue(
   )
     throw fail("INPUT_INVALID", "input must be { id, cursor? }");
   const given = fields.id;
-  const cursor = fields.cursor as string | undefined;
+  const cursor = fields.cursor;
   const item = showMcpV3Issue(db, image, { id: given }, now, prefix) as Record<
     string,
     unknown
