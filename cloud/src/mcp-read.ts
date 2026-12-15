@@ -317,9 +317,10 @@ export function mcpCommandBody(
   op: string,
   input: unknown,
   actorId: string,
+  requestId: string = `mcp-${crypto.randomUUID()}`,
 ): string {
   return JSON.stringify({
-    requestId: `mcp-${crypto.randomUUID()}`,
+    requestId,
     op,
     input,
     context: {
