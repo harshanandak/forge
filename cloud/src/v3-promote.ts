@@ -4,6 +4,7 @@ import {
   isObject,
 } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import { openBody, sealBody } from "./v3-rows.ts";
 import { prepareReceipt } from "./command-write.ts";
 import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
 import {
@@ -85,8 +86,12 @@ function activatedAt(db: SqlDatabase, sequence: number): number {
   const row = db.get(`SELECT body FROM ${COMMITS} WHERE sequence=?`, [
     sequence,
   ]);
-  if (typeof row?.body !== "string") throw unavailable();
-  const frame: unknown = JSON.parse(row.body);
+  const stored = row?.body;
+  if (!(typeof stored === "string" || stored instanceof Uint8Array))
+    throw unavailable();
+  const frame: unknown = JSON.parse(
+    openBody(db, "commit", String(sequence), stored),
+  );
   if (
     !isObject(frame) ||
     frame.operation !== "restore.activate" ||
@@ -196,7 +201,7 @@ export function promoteV3(call: PromoteV3Call) {
     });
     db.run(`INSERT INTO ${COMMITS} VALUES (?, ?, ?)`, [
       sequence,
-      body,
+      sealBody(db, "commit", String(sequence), body),
       signRow(seal, root.incarnation, sequence, body),
     ]);
     image.stale = true;
@@ -334,7 +339,7 @@ export function resumeV3(call: ResumeV3Call) {
     });
     db.run(`INSERT INTO ${COMMITS} VALUES (?, ?, ?)`, [
       sequence,
-      body,
+      sealBody(db, "commit", String(sequence), body),
       signRow(seal, root.incarnation, sequence, body),
     ]);
     image.stale = true;
