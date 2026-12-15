@@ -1,15 +1,19 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
+import { bindProjectIdentity } from "../../cloud/src/v3-project-identity.ts";
 import { SERVE_ADMIN_APPROVER } from "../../cloud/src/v3-promote.ts";
 import type { Portable6 } from "../../cloud/src/v3-portable.ts";
+import { sealOf } from "../../cloud/src/v3-seal.ts";
 import { digestValue } from "../../src/core/config/pointer.ts";
 import { makeDatabase, type TestDatabase } from "./support.ts";
 
 const timeout = 30_000;
 const identity = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d";
+const otherIdentity = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 const sourceSeal = "A".repeat(43);
 const targetSeal = "B".repeat(43);
 const secondSeal = "C".repeat(43);
@@ -83,6 +87,19 @@ async function exported(
   return (reply.body as { value: Exported }).value;
 }
 
+async function refused(
+  host: Host,
+  db: TestDatabase,
+  seal: string,
+  route: string,
+  body: string,
+) {
+  return host.handler(admin(db, seal, route, "POST", body)).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+}
+
 type LifecycleReply = Awaited<ReturnType<Host["handler"]>>;
 
 async function lifecycle(
@@ -107,6 +124,13 @@ async function lifecycleFailure(
     () => undefined,
     (error: unknown) => error,
   );
+}
+
+function boundIdentity(db: TestDatabase): string | undefined {
+  const row = db.get(
+    "SELECT identity FROM cloud_v3_project_identity WHERE id=1",
+  );
+  return typeof row?.identity === "string" ? row.identity : undefined;
 }
 
 function committedState(db: TestDatabase): string {
@@ -596,6 +620,227 @@ test(
       source.close();
       target.close();
       occupied.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "forge serve provision binds the identity and export refuses a different one",
+  async () => {
+    const host = createV3Host();
+    const source = makeDatabase();
+    try {
+      const body = JSON.stringify({ projectIdentity: identity });
+      expect(
+        (
+          await host.handler(
+            admin(source, sourceSeal, "provision", "POST", body),
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await host.handler(
+            admin(source, sourceSeal, "provision", "POST", body),
+          )
+        ).status,
+      ).toBe(200);
+      const reprovisioned = await refused(
+        host,
+        source,
+        sourceSeal,
+        "provision",
+        JSON.stringify({ projectIdentity: otherIdentity }),
+      );
+      expect(reprovisioned).toMatchObject({
+        error: { code: "INPUT_CONFLICT" },
+      });
+      await populatedSource(host, source);
+      const archive = await exported(host, source, body);
+      expect(archive.manifest.format).toBe("forge-portable/6");
+      const refusedExport = await refused(
+        host,
+        source,
+        sourceSeal,
+        "export",
+        JSON.stringify({ projectIdentity: otherIdentity }),
+      );
+      expect(refusedExport).toMatchObject({
+        error: { code: "INPUT_CONFLICT" },
+      });
+      expect(
+        (refusedExport as { error: { message: string } }).error.message,
+      ).not.toContain(otherIdentity);
+      expect(boundIdentity(source)).toBe(identity);
+    } finally {
+      await host.close();
+      source.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "forge serve binds on the first export and a new host keeps refusing a different identity",
+  async () => {
+    const host = createV3Host();
+    const reopened = createV3Host();
+    const source = makeDatabase();
+    try {
+      await populatedSource(host, source);
+      await exported(
+        host,
+        source,
+        JSON.stringify({ projectIdentity: identity }),
+      );
+      const refusedExport = await refused(
+        reopened,
+        source,
+        sourceSeal,
+        "export",
+        JSON.stringify({ projectIdentity: otherIdentity }),
+      );
+      expect(refusedExport).toMatchObject({
+        error: { code: "INPUT_CONFLICT" },
+      });
+      expect(
+        (
+          await reopened.handler(
+            admin(
+              source,
+              sourceSeal,
+              "export",
+              "POST",
+              JSON.stringify({ projectIdentity: identity }),
+            ),
+          )
+        ).status,
+      ).toBe(200);
+      expect(boundIdentity(source)).toBe(identity);
+    } finally {
+      await host.close();
+      await reopened.close();
+      source.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "forge serve restore binds the archive identity on the target",
+  async () => {
+    const host = createV3Host();
+    const source = makeDatabase();
+    const target = makeDatabase();
+    try {
+      await populatedSource(host, source);
+      const archive = await exported(
+        host,
+        source,
+        JSON.stringify({ projectIdentity: identity }),
+      );
+      const last = await restore(host, target, archive);
+      expect(last).toMatchObject({
+        status: 200,
+        body: { ok: true, value: { verified: true } },
+      });
+      expect(boundIdentity(target)).toBe(identity);
+      const seal = sealOf(
+        { V3_SEAL_KEY: targetSeal },
+        {
+          toString: () =>
+            createHash("sha256").update(targetSeal, "utf8").digest("hex"),
+        },
+      );
+      expect(() =>
+        bindProjectIdentity(target, seal, "proj", identity),
+      ).not.toThrow();
+      let conflict: unknown;
+      try {
+        bindProjectIdentity(target, seal, "proj", otherIdentity);
+      } catch (error) {
+        conflict = error;
+      }
+      expect(conflict).toMatchObject({
+        error: { code: "INPUT_CONFLICT" },
+      });
+      expect(
+        (conflict as { error: { message: string } }).error.message,
+      ).not.toContain(identity);
+      expect(
+        (conflict as { error: { message: string } }).error.message,
+      ).not.toContain(otherIdentity);
+    } finally {
+      await host.close();
+      source.close();
+      target.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "two concurrent forge serve first exports bind exactly one identity",
+  async () => {
+    const host = createV3Host();
+    const source = makeDatabase();
+    try {
+      await populatedSource(host, source);
+      const attempt = (projectIdentity: string) =>
+        host
+          .handler(
+            admin(
+              source,
+              sourceSeal,
+              "export",
+              "POST",
+              JSON.stringify({ projectIdentity }),
+            ),
+          )
+          .then(
+            (reply) => ({ identity: projectIdentity, status: reply.status }),
+            (error: unknown) => ({
+              identity: projectIdentity,
+              error: (error as { error: { code: string } }).error.code,
+            }),
+          );
+      const outcomes = await Promise.all([
+        attempt(identity),
+        attempt(otherIdentity),
+      ]);
+      const winners = outcomes.filter((outcome) => "status" in outcome);
+      const losers = outcomes.filter((outcome) => "error" in outcome);
+      expect(winners).toHaveLength(1);
+      expect(losers).toMatchObject([{ error: "INPUT_CONFLICT" }]);
+      const winner = winners[0]!.identity;
+      expect(boundIdentity(source)).toBe(winner);
+      const loser = winner === identity ? otherIdentity : identity;
+      expect(
+        await refused(
+          host,
+          source,
+          sourceSeal,
+          "export",
+          JSON.stringify({ projectIdentity: loser }),
+        ),
+      ).toMatchObject({ error: { code: "INPUT_CONFLICT" } });
+      expect(
+        (
+          await host.handler(
+            admin(
+              source,
+              sourceSeal,
+              "export",
+              "POST",
+              JSON.stringify({ projectIdentity: winner }),
+            ),
+          )
+        ).status,
+      ).toBe(200);
+    } finally {
+      await host.close();
+      source.close();
     }
   },
   timeout,

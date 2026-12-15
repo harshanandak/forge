@@ -68,6 +68,7 @@ import {
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
 import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
 import type { BlockSlot, BlockWrite } from "./v3-block.ts";
+import { bindProjectIdentity } from "./v3-project-identity.ts";
 import { inheritRowStore, TABLE_PROBE } from "./store.ts";
 import {
   BOUNDED_MAC,
@@ -2221,6 +2222,7 @@ export function provisionV3(
   seal: Seal,
   legacyMarker: boolean,
   verification: Verification & { readonly portableTranscript?: never },
+  binding?: { readonly project: string; readonly identity: string },
 ) {
   return db.transaction(() => {
     if (legacyMarker || hasV2Data(db, undefined, undefined))
@@ -2241,6 +2243,8 @@ export function provisionV3(
         signRoot(seal, body),
       ]);
     }
+    if (binding !== undefined)
+      bindProjectIdentity(db, seal, binding.project, binding.identity);
     return recoverV3(db, seal, verification);
   });
 }

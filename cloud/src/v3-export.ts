@@ -12,6 +12,7 @@ import {
   type PortablePageReader,
 } from "./v3-restore.ts";
 import { buildPortable6, tombstoneDigestOf } from "./v3-portable.ts";
+import { bindProjectIdentity } from "./v3-project-identity.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
   BUCKET_FILL_BYTES,
@@ -205,6 +206,8 @@ export function exportV3Stream(
       : digestBytes(canonicalJson(manifest));
   if (portableBytes(manifest, [], pin) + pagesJsonBytes >= EXPORT_BYTES)
     throw unavailable();
+  if (projectIdentity !== undefined)
+    bindProjectIdentity(db, seal, source, projectIdentity);
   const rootHash = digestBytes(canonicalJson(root));
   const pages: Iterable<PortablePage> = {
     *[Symbol.iterator]() {

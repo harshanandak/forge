@@ -17,6 +17,7 @@ import {
   tombstoneDigestOf,
   verifyPortable6,
 } from "./v3-portable.ts";
+import { bindProjectIdentity } from "./v3-project-identity.ts";
 import { TABLE_PROBE } from "./store.ts";
 import { isDigest, isNat } from "./v3-authority.ts";
 import {
@@ -557,6 +558,7 @@ export function restoreV3Object(
   admit: AdmitLeaseRequest,
   transcriptPages = TRANSCRIPT_PAGES,
   bucketFillBytes = BUCKET_FILL_BYTES,
+  project = seal.scope,
 ) {
   const existing = readPortableBacking(db);
   if (
@@ -589,6 +591,8 @@ export function restoreV3Object(
       transcripts,
       transcriptPages,
     );
+    if (portable.manifest.projectIdentity !== undefined)
+      bindProjectIdentity(db, seal, project, portable.manifest.projectIdentity);
     const sql = watch(db);
     try {
       activateV3(
@@ -666,6 +670,7 @@ export function restoreV3Page(
   admit: AdmitLeaseRequest,
   transcriptPages = TRANSCRIPT_PAGES,
   bucketFillBytes = BUCKET_FILL_BYTES,
+  project = seal.scope,
 ) {
   const input = decode(text);
   check(isObject(input));
@@ -703,6 +708,8 @@ export function restoreV3Page(
     const verified = page === manifest.members.length - 1;
     const finish = () => {
       if (verified) {
+        if (manifest.projectIdentity !== undefined)
+          bindProjectIdentity(db, seal, project, manifest.projectIdentity);
         const reader = tablePageReader(db, table);
         const { stats, image, transcripts } = verify(
           db,
