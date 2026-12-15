@@ -690,29 +690,24 @@ async function assemble(
   let beforeExecution:
     | {
         detected?: ReturnType<typeof detectProject>["observations"];
+        detectedRecorder?: SetupFileRecorder;
         readonly shows: Map<string, ShowResult>;
       }
     | undefined;
   type SetupWarning = { name: string; paths: readonly string[] };
+  type SetupEntry = RecordedSetup & {
+    readonly show: ShowResult;
+    snapshot?: ReturnType<typeof buildSnapshot>;
+    snapshotWarnings: readonly SetupWarning[];
+  };
   const setupEntries = options.oneShot
-    ? new Map<
-        string,
-        {
-          readonly paths: RecordedSetup["paths"];
-          readonly capturedAtNs: bigint;
-          readonly show: ShowResult;
-          snapshot?: ReturnType<typeof buildSnapshot>;
-          snapshotWarnings: readonly SetupWarning[];
-        }
-      >()
+    ? new Map<string, SetupEntry>()
     : undefined;
   let activeSetupRecorder: SetupFileRecorder | undefined;
-  function setupKey(
+  const setupKey = (
     derived: readonly DetectionObservation[],
     inProject: boolean,
-  ): string {
-    return JSON.stringify([inProject, derived]);
-  }
+  ) => JSON.stringify([inProject, derived]);
   function validSetup(key: string) {
     const found = setupEntries?.get(key);
     if (setupEntries === undefined || found === undefined) return undefined;
@@ -722,19 +717,19 @@ async function assemble(
     setupEntries.set(key, found);
     return found;
   }
-  function storeSetup(
-    key: string,
-    setup: NonNullable<ReturnType<typeof validSetup>>,
-  ): void {
+  function storeSetup(key: string, setup: SetupEntry): void {
     if (setupEntries === undefined) return;
     setupEntries.delete(key);
     setupEntries.set(key, setup);
     while (setupEntries.size > 4)
       setupEntries.delete(setupEntries.keys().next().value!);
   }
-  function recordProjectPath(path: string): void {
-    if (activeSetupRecorder === undefined) return;
-    activeSetupRecorder.record(isAbsolute(path) ? path : join(root, path));
+  function recordProjectPath(
+    path: string,
+    recorder: SetupFileRecorder | undefined = activeSetupRecorder,
+  ): void {
+    if (recorder === undefined) return;
+    recorder.record(isAbsolute(path) ? path : join(root, path));
   }
   function recordingConfigFiles(
     files: ReturnType<typeof nodeConfigFiles>,
@@ -751,10 +746,12 @@ async function assemble(
       },
     };
   }
-  function detectionFiles(): ReturnType<typeof createFolderFiles> {
+  function detectionFiles(
+    recorder: SetupFileRecorder,
+  ): ReturnType<typeof createFolderFiles> {
     const files = createFolderFiles(root);
     const track = <T>(path: string, run: () => T): T => {
-      recordProjectPath(path);
+      recordProjectPath(path, recorder);
       return run();
     };
     return {
@@ -845,7 +842,6 @@ async function assemble(
     >();
     const captures = new Map<string, CapturedBlock | { failed: unknown }>();
     const shipped = recordingShippedTemplates();
-    let scope: CallScope;
     const inProject =
       options.project ?? existsSync(join(root, ".forge", "config.yaml"));
     function captured(source: BlockSource): CapturedBlock {
@@ -981,7 +977,7 @@ async function assemble(
           : { schema, check: (value: unknown) => block.problems(path, value) };
       },
     };
-    scope = {
+    const scope: CallScope = {
       inProject,
       derived,
       warnings,
@@ -998,10 +994,18 @@ async function assemble(
     return scope;
   }
   function projectObservations() {
-    if (beforeExecution === undefined)
-      return detectProject(detectionFiles()).observations;
-    return (beforeExecution.detected ??=
-      detectProject(detectionFiles()).observations);
+    if (beforeExecution?.detected !== undefined) {
+      activeSetupRecorder?.merge(beforeExecution.detectedRecorder);
+      return beforeExecution.detected;
+    }
+    const recorder = new SetupFileRecorder();
+    const observations = detectProject(detectionFiles(recorder)).observations;
+    if (beforeExecution !== undefined) {
+      beforeExecution.detected = observations;
+      beforeExecution.detectedRecorder = recorder;
+    }
+    activeSetupRecorder?.merge(recorder);
+    return observations;
   }
   function rememberingShow(
     config: ReturnType<typeof createConfig>,
@@ -1828,30 +1832,23 @@ async function assemble(
     configuredShow?: ShowResult,
     reportMode: "default" | "configured" = "default",
   ): ReturnType<typeof buildSnapshot> {
-    if (
-      setupEntries === undefined ||
-      deviceMemory ||
-      invalidMemoryConfig ||
-      configuredShow !== undefined ||
-      reportMode !== "default"
-    )
-      return buildSnapshot(
-        call,
-        deviceMemory,
-        invalidMemoryConfig,
-        configuredShow,
-        reportMode,
-      );
-    const key = setupKey(call.derived, call.inProject);
-    const cached = validSetup(key);
+    const cacheable =
+      setupEntries !== undefined &&
+      !deviceMemory &&
+      !invalidMemoryConfig &&
+      configuredShow === undefined &&
+      reportMode === "default";
+    const key = cacheable ? setupKey(call.derived, call.inProject) : undefined;
+    const cached = key === undefined ? undefined : validSetup(key);
     if (cached?.snapshot !== undefined) {
       for (const warning of cached.snapshotWarnings)
         call.warnUnknownConfig(warning.name, warning.paths);
       return snapshotCopy(cached.snapshot);
     }
     const warnings: SetupWarning[] = [];
-    call.warningTap = (name, paths) =>
-      warnings.push({ name, paths: [...paths] });
+    if (key !== undefined)
+      call.warningTap = (name, paths) =>
+        warnings.push({ name, paths: [...paths] });
     let result: ReturnType<typeof buildSnapshot>;
     try {
       result = buildSnapshot(
@@ -1862,9 +1859,9 @@ async function assemble(
         reportMode,
       );
     } finally {
-      call.warningTap = undefined;
+      if (key !== undefined) call.warningTap = undefined;
     }
-    const setup = setupEntries.get(key);
+    const setup = key === undefined ? undefined : setupEntries?.get(key);
     if (
       setup !== undefined &&
       !result.fallback &&
@@ -1887,12 +1884,7 @@ async function assemble(
       blocks: new Map(snap.blocks),
       candidates: snap.candidates.map((entry) => ({ ...entry })),
       unavailable: structuredClone(snap.unavailable),
-      reportReservations: new Map(
-        [...snap.reportReservations].map(([noun, owners]) => [
-          noun,
-          new Set(owners),
-        ]),
-      ),
+      reportReservations: structuredClone(snap.reportReservations),
       defaultReportError:
         snap.defaultReportError && structuredClone(snap.defaultReportError),
       problems: [...snap.problems],

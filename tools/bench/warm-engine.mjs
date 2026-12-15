@@ -1,17 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 
-const [repoArgument, roundsArgument = "40", parent] = process.argv.slice(2);
-if (repoArgument === undefined)
-  throw new Error("usage: warm-engine.mjs <repo> [rounds] [temp-parent]");
+const [roundsArgument = "40", parent] = process.argv.slice(2);
 const rounds = Number(roundsArgument);
 if (!Number.isInteger(rounds) || rounds < 1)
   throw new Error("rounds needs a positive integer");
-const repo = resolve(repoArgument);
-const forge = join(repo, "dist/bin/forge.js");
+const forge = join(import.meta.dirname, "../../dist/bin/forge.js");
 const temporary = mkdtempSync(join(parent ?? tmpdir(), "forge-warm-engine-"));
 try {
   const project = join(temporary, "project");
@@ -39,9 +35,8 @@ try {
     );
   }
   await new Promise((resolve) => setTimeout(resolve, 2100));
-  const { createForgeEngine } = await import(
-    pathToFileURL(join(repo, "dist/src/assembly/engine.js")).href
-  );
+  const { createForgeEngine } =
+    await import("../../dist/src/assembly/engine.js");
   const engine = createForgeEngine();
   try {
     const call = (argv) => engine.run({ argv, cwd: project, env });

@@ -22,6 +22,7 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -390,4 +391,19 @@ export function nodeConfigFiles(
       }
     },
   };
+}
+
+export type PathRecord =
+  | "missing"
+  | "error"
+  | readonly [dev: bigint, ino: bigint, size: bigint, mtimeNs: bigint];
+
+export function pathRecord(path: string): PathRecord {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs];
+  } catch (error) {
+    const code = errorCode(error);
+    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "error";
+  }
 }

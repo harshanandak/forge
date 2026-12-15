@@ -1,30 +1,12 @@
-import { statSync } from "node:fs";
+import { pathRecord, type PathRecord } from "../adapters/fs/index.ts";
 
 const RECENT_WRITE_WINDOW_NS = 2_000_000_000n;
-
-type PathRecord =
-  | "missing"
-  | "error"
-  | readonly [dev: bigint, ino: bigint, size: bigint, mtimeNs: bigint];
 
 export type RecordedPaths = ReadonlyMap<string, PathRecord>;
 
 export interface RecordedSetup {
   readonly paths: RecordedPaths;
   readonly capturedAtNs: bigint;
-}
-
-function pathRecord(path: string): PathRecord {
-  try {
-    const stat = statSync(path, { bigint: true });
-    return [stat.dev, stat.ino, stat.size, stat.mtimeNs] as const;
-  } catch (error) {
-    const code =
-      typeof error === "object" && error !== null && "code" in error
-        ? error.code
-        : undefined;
-    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "error";
-  }
 }
 
 function samePathRecord(a: PathRecord, b: PathRecord): boolean {
@@ -43,6 +25,12 @@ export class SetupFileRecorder {
 
   unrecorded(): void {
     this.#incomplete = true;
+  }
+
+  merge(other: SetupFileRecorder | undefined): void {
+    if (other === undefined) return;
+    for (const [path, record] of other.#paths)
+      if (!this.#paths.has(path)) this.#paths.set(path, record);
   }
 
   finish(): RecordedSetup | undefined {

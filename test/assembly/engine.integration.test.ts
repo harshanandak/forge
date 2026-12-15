@@ -73,6 +73,10 @@ function fixture() {
   >;
   const call = (cwd: string, argv: readonly string[]) =>
     engine.run({ argv, cwd, env });
+  const answered = (reply: Awaited<ReturnType<typeof call>>) => {
+    if (reply.kind !== "done") throw new Error("engine did not answer");
+    return reply;
+  };
   const configured = (name: string, config: string) => {
     const path = join(root, name);
     mkdirSync(join(path, ".forge"), { recursive: true });
@@ -80,12 +84,11 @@ function fixture() {
     return path;
   };
   const matches = async (cwd: string, argv: readonly string[]) => {
-    const warm = await call(cwd, argv);
+    const warm = answered(await call(cwd, argv));
     const local = await runLocalCli(cwd, device, argv, env);
-    if (warm.kind !== "done") throw new Error("engine did not answer");
     expect([warm.exitCode, warm.stdout]).toEqual([local.status, local.stdout]);
   };
-  return { root, device, project, configured, call, matches };
+  return { root, device, project, configured, call, answered, matches };
 }
 
 const titles = (stdout: string): string[] =>
@@ -286,8 +289,31 @@ test("integration: a warm engine matches a fresh CLI after a detection file is a
   await matches(alpha, list);
 }, 120_000);
 
+test("integration: a warm engine sees a package.json script edit after reuse", async () => {
+  const { configured, call, answered } = fixture();
+  const alpha = configured("alpha", checkConfig());
+  const manifest = join(alpha, "package.json");
+  const write = (script: string) =>
+    writeFileSync(
+      manifest,
+      `{"packageManager":"bun@1.4.4","scripts":{${JSON.stringify(script)}:"echo ok"}}`,
+    );
+  write("test");
+  ageTree(alpha);
+  const commands = async () => {
+    const reply = answered(await call(alpha, ["check", "list", "--json"]));
+    expect(reply.exitCode, reply.stdout).toBe(0);
+    return (JSON.parse(reply.stdout) as { result: { commands: string[] } })
+      .result.commands;
+  };
+  expect(await commands()).toEqual(["test"]);
+  expect(await commands()).toEqual(["test"]);
+  write("lint");
+  expect(await commands()).toEqual(["lint"]);
+}, 120_000);
+
 test("integration: a warm engine replays setup warnings byte-identically on reuse", async () => {
-  const { project, call } = fixture();
+  const { project, call, answered } = fixture();
   const alpha = await project("alpha", ["a1"]);
   writeFileSync(
     join(alpha, ".forge/config.yaml"),
@@ -295,51 +321,44 @@ test("integration: a warm engine replays setup warnings byte-identically on reus
   );
   ageTree(alpha);
   const argv = ["issue", "list", "--json"];
-  const first = await call(alpha, argv);
-  const reused = await call(alpha, argv);
-  if (first.kind !== "done" || reused.kind !== "done")
-    throw new Error("engine did not answer");
+  const first = answered(await call(alpha, argv));
+  const reused = answered(await call(alpha, argv));
   expect(first.exitCode).toBe(0);
   expect(first.stdout).toContain("CONFIG_KEY_IGNORED");
   expect(reused.stdout).toBe(first.stdout);
 }, 120_000);
 
 test("integration: a warm engine does not reuse setup captured inside the file timestamp window", async () => {
-  const { project, call, matches } = fixture();
+  const { project, call, answered, matches } = fixture();
   const alpha = await project("alpha", ["a1"]);
   const config = join(alpha, ".forge/config.yaml");
   writeFileSync(config, prefixedWorkConfig("aaaa"));
   const stamp = new Date(Math.floor((Date.now() + 1500) / 1000) * 1000);
   utimesSync(config, stamp, stamp);
-  const first = await call(alpha, ["issue", "list", "--json"]);
-  if (first.kind !== "done") throw new Error("engine did not answer");
+  const first = answered(await call(alpha, ["issue", "list", "--json"]));
   expect(first.stdout).toContain("aaaa-1");
   writeFileSync(config, prefixedWorkConfig("bbbb"));
   utimesSync(config, stamp, stamp);
   await matches(alpha, ["issue", "list", "--json"]);
-  const reused = await call(alpha, ["issue", "list", "--json"]);
-  if (reused.kind !== "done") throw new Error("engine did not answer");
+  const reused = answered(await call(alpha, ["issue", "list", "--json"]));
   expect(reused.stdout).toContain("bbbb-1");
 }, 120_000);
 
 test("integration: a warm engine reuses setup when recorded signatures are unchanged", async () => {
-  const { project, call } = fixture();
+  const { project, call, answered } = fixture();
   const alpha = await project("alpha", ["a1"]);
   const config = join(alpha, ".forge/config.yaml");
   const list = ["issue", "list", "--json"];
   writeFileSync(config, prefixedWorkConfig("aaaa"));
   ageTree(alpha);
   const stamp = statSync(config).mtime;
-  const first = await call(alpha, list);
-  if (first.kind !== "done") throw new Error("engine did not answer");
+  const first = answered(await call(alpha, list));
   expect(first.stdout).toContain("aaaa-1");
   writeFileSync(config, prefixedWorkConfig("bbbb"));
   utimesSync(config, stamp, stamp);
-  const reused = await call(alpha, list);
-  if (reused.kind !== "done") throw new Error("engine did not answer");
+  const reused = answered(await call(alpha, list));
   expect(reused.stdout).toContain("aaaa-1");
   utimesSync(config, new Date(), new Date());
-  const rebuilt = await call(alpha, list);
-  if (rebuilt.kind !== "done") throw new Error("engine did not answer");
+  const rebuilt = answered(await call(alpha, list));
   expect(rebuilt.stdout).toContain("bbbb-1");
 }, 120_000);
