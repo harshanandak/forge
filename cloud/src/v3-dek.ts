@@ -183,6 +183,7 @@ export async function rewrapDeks(
       row.kek_id,
     ]);
   }
+  if (updates.length === 0) return 0;
   db.transaction(() => {
     for (const [wrapped, version, kekId] of updates)
       db.run(

@@ -32,11 +32,21 @@ export const rowCipherOf = (scope: DekScope, dek: Dek): RowCipher => ({
 });
 
 const storageCiphers = new WeakMap<object, RowCipher | null>();
+const resealedStores = new WeakSet<object>();
+
+export function storageRowsResealed(storage: object): boolean {
+  return resealedStores.has(storage);
+}
+
+export function markStorageRowsResealed(storage: object): void {
+  resealedStores.add(storage);
+}
 
 export function bindStorageRowCipher(
   storage: object,
   cipher: RowCipher | null | undefined,
 ): void {
+  if (cipher === null) resealedStores.delete(storage);
   if (cipher === undefined) storageCiphers.delete(storage);
   else storageCiphers.set(storage, cipher);
 }
