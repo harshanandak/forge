@@ -327,7 +327,7 @@ const daemon = host<
     hasRecorded: boolean;
   }
 >({
-  async open() {
+  open() {
     const shortRoot = process.platform === "win32" ? tmpdir() : "/tmp";
     const dir = mkdtempSync(join(shortRoot, "fd-"));
     try {
