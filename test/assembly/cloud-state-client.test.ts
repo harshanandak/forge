@@ -141,6 +141,7 @@ function filesWith(entries: CredentialEntry[], text?: string): DeviceFiles {
   return {
     read: (name) => (name === CREDENTIAL_FILE ? doc : undefined),
     write: never,
+    remove: never,
     lock: never,
     pin: never,
     scratch: never,

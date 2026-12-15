@@ -785,6 +785,10 @@ export function createAssemblyProviders(
           requireEffect("files:write");
           files.write(name, text);
         },
+        remove(name) {
+          requireEffect("files:write");
+          files.remove(name);
+        },
         lock() {
           requireEffect("files:write");
           return files.lock();
