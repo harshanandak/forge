@@ -110,7 +110,7 @@ const historyFull: ForgeError = {
   },
 };
 const readSql =
-  "SELECT substr(CAST(body AS BLOB), ?, ?) AS value FROM cloud_v3_pages";
+  "SELECT CASE WHEN typeof(body)='blob' THEN NULL ELSE substr(CAST(body AS BLOB), ?, ?) END AS value FROM cloud_v3_pages";
 
 type Fixture = ReturnType<typeof guardFixture>;
 type RecordEvent = { key: string; revision: number; value: unknown };

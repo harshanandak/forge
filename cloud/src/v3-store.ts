@@ -20,6 +20,12 @@ import {
 import type { LeaseRecord } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import {
+  openBody,
+  openBodyRows,
+  PLAINTEXT_BODY_BYTES,
+  sealBody,
+} from "./v3-rows.ts";
 import { checkedValue, configured, holds, shownId } from "./issue-read.ts";
 import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
 import {
@@ -62,7 +68,7 @@ import {
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
 import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
 import type { BlockSlot, BlockWrite } from "./v3-block.ts";
-import { TABLE_PROBE } from "./store.ts";
+import { inheritRowStore, TABLE_PROBE } from "./store.ts";
 import {
   BOUNDED_MAC,
   bounded,
@@ -593,6 +599,16 @@ const parse = (text: string, depth = MAX_JSON_DEPTH): unknown =>
 const storedCanonical = (value: unknown) =>
   readStored(() => canonicalJson(value));
 
+const openRow = (
+  db: SqlDatabase,
+  kind: "commit" | "page",
+  id: string,
+  stored: unknown,
+) =>
+  stored === null || stored === undefined
+    ? stored
+    : openBody(db, kind, id, stored as string | Uint8Array);
+
 const utcDay = (value: unknown) => {
   const time =
     typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
@@ -842,12 +858,17 @@ type TranscriptMode = "archived" | "portable";
 type LeaseReadPhase = "activation" | "admission";
 const observedWork = new WeakMap<object, WorkCounts>();
 const imageBuffers = new WeakMap<V3Image, PageBufferLookup>();
+const openedPages = new WeakMap<V3Image, (id: string) => Buffer | undefined>();
 const transcriptModes = new WeakMap<V3Image, TranscriptMode>();
 const leaseReadPhases = new WeakMap<V3Image, LeaseReadPhase>();
 const digestLoaders = new WeakMap<
   V3Image,
   (collection: Collection, key: string, slot: DigestPointer) => unknown
 >();
+
+export function forgetOpenedPages(image: V3Image): void {
+  openedPages.delete(image);
+}
 
 export function observeV3Work(db: SqlDatabase) {
   const counts = Object.create(null) as WorkCounts;
@@ -863,6 +884,7 @@ export function observeV3Work(db: SqlDatabase) {
 export function inheritV3Work(target: object, source: object): void {
   const counts = observedWork.get(source);
   if (counts) observedWork.set(target, counts);
+  inheritRowStore(target, source);
 }
 
 function incrementWork(counts: WorkCounts, kind: string, amount = 1) {
@@ -1002,8 +1024,13 @@ function activationBytes(
 
 function applyActivation(db: SqlDatabase, seal: Seal, image: V3Image) {
   const { root } = image;
-  const [row, extra] = db.all(
-    `SELECT sequence, ${BOUNDED_MAC}, CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${COMMITS} ORDER BY sequence LIMIT 2`,
+  const [row, extra] = openBodyRows(
+    db,
+    "commit",
+    db.all(
+      `SELECT sequence, ${BOUNDED_MAC}, CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${COMMITS} ORDER BY sequence LIMIT 2`,
+    ),
+    (row) => String(row.sequence),
   );
   if (
     extra ||
@@ -1364,7 +1391,7 @@ export function recoverV3(
   let headerRows: ReturnType<SqlDatabase["all"]>;
   try {
     headerRows = db.all(
-      `SELECT id, length(CAST(body AS BLOB)) AS bytes FROM ${PAGES} LIMIT ${ROSTER_PAGES + 1}`,
+      `SELECT id, ${PLAINTEXT_BODY_BYTES} AS bytes FROM ${PAGES} LIMIT ${ROSTER_PAGES + 1}`,
     );
   } catch (error) {
     if (
@@ -1416,10 +1443,11 @@ export function recoverV3(
   image.fold!.context = "rooted";
   const readDirectoryBody = (id: string) => {
     try {
-      return db.get(
-        `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+      const row = db.get(
+        `SELECT CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
         [id],
-      )?.body;
+      );
+      return openRow(db, "page", id, row?.body);
     } catch (error) {
       if (
         backing === undefined ||
@@ -1486,9 +1514,14 @@ export function recoverV3(
     return image;
   }
   const upper = through === undefined ? "" : " AND sequence<=?";
-  const rows = db.all(
-    `SELECT sequence, ${BOUNDED_MAC}, CASE WHEN sum(length(CAST(body AS BLOB))) OVER (ORDER BY sequence)<=${TAIL_BYTES} THEN body END AS body FROM (SELECT sequence, body, mac FROM ${COMMITS} WHERE sequence>?${upper} ORDER BY sequence LIMIT ${TAIL_ROWS + 1}) ORDER BY sequence`,
-    through === undefined ? [root.coveredHead] : [root.coveredHead, through],
+  const rows = openBodyRows(
+    db,
+    "commit",
+    db.all(
+      `SELECT sequence, ${BOUNDED_MAC}, CASE WHEN sum(${PLAINTEXT_BODY_BYTES}) OVER (ORDER BY sequence)<=${TAIL_BYTES} THEN body END AS body FROM (SELECT sequence, body, mac FROM ${COMMITS} WHERE sequence>?${upper} ORDER BY sequence LIMIT ${TAIL_ROWS + 1}) ORDER BY sequence`,
+      through === undefined ? [root.coveredHead] : [root.coveredHead, through],
+    ),
+    (row) => String(row.sequence),
   );
   if (rows.length > TAIL_ROWS) throw unavailable();
   for (const { sequence, body, mac } of rows)
@@ -2196,7 +2229,10 @@ export function provisionV3(
       for (const [table, definition] of Object.entries(schema))
         db.exec(`CREATE TABLE ${table} ${definition}`);
       for (const page of pages)
-        db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [page.id, page.body]);
+        db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [
+          page.id,
+          sealBody(db, "page", page.id, page.body),
+        ]);
       const body = canonicalJson(
         genesis(crypto.randomUUID(), crypto.randomUUID()),
       );
@@ -2299,7 +2335,10 @@ export function activateV3(
       );
     else
       for (const [id, page] of published)
-        db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
+        db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [
+          id,
+          sealBody(db, "page", id, page),
+        ]);
   } else {
     publishPortableBacking(
       db,
@@ -2318,13 +2357,16 @@ export function activateV3(
     );
     if (overlay.length > 0) db.exec(`CREATE TABLE ${PAGES} ${PAGE_SCHEMA}`);
     for (const [id, page] of overlay)
-      db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
+      db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [
+        id,
+        sealBody(db, "page", id, page),
+      ]);
   }
   db.run(`INSERT INTO ${ROOT} VALUES (1, ?, ?)`, [body, signRoot(seal, body)]);
   const sequence = imported.head + 1;
   db.run(`INSERT INTO ${COMMITS} VALUES (?, ?, ?)`, [
     sequence,
-    activation,
+    sealBody(db, "commit", String(sequence), activation),
     signRow(seal, root.incarnation, sequence, activation),
   ]);
 }
@@ -2456,12 +2498,30 @@ export function readV3Value<C extends Collection>(
   const buffered = bufferedPages
     ?.get(slot.page)
     ?.subarray(slot.offset, slot.offset + slot.length);
+  const wholePage = (id: string) => {
+    let cache = openedPages.get(image);
+    if (cache === undefined) {
+      cache = createLruCache(8, (page) => {
+        const row = db.get(`SELECT body FROM ${PAGES} WHERE id=?`, [page]);
+        const opened = openRow(db, "page", page, row?.body);
+        return typeof opened === "string" ? Buffer.from(opened) : undefined;
+      });
+      openedPages.set(image, cache);
+    }
+    return cache(id);
+  };
   const sqlBytes = () => {
     try {
-      return db.get(
-        `SELECT substr(CAST(body AS BLOB), ?, ?) AS value FROM ${PAGES} WHERE id=?`,
+      const row = db.get(
+        `SELECT CASE WHEN typeof(body)='blob' THEN NULL ELSE substr(CAST(body AS BLOB), ?, ?) END AS value FROM ${PAGES} WHERE id=?`,
         [slot.offset + 1, slot.length, slot.page],
-      )?.value;
+      );
+      if (row === undefined) return undefined;
+      if (row.value !== null) return row.value;
+      return wholePage(slot.page)?.subarray(
+        slot.offset,
+        slot.offset + slot.length,
+      );
     } catch (error) {
       if (error instanceof Error && /no such table/i.test(error.message))
         return undefined;
@@ -2647,7 +2707,7 @@ function append(
       const sequence = head + i + 1;
       db.run(`INSERT INTO ${COMMITS} VALUES (?, ?, ?)`, [
         sequence,
-        body,
+        sealBody(db, "commit", String(sequence), body),
         signRow(seal, incarnation, sequence, body),
       ]);
       image.staged.push([sequence, body]);

@@ -81,6 +81,12 @@ restart keeps the epoch.
   synchronous handler call, so a revoke between checks stops the handler.
 - Body bounds mirror the Worker: 8 KiB lease routes, 512 KiB commands and
   2 MiB restore pages.
+- `POST /p/<projectId>/restore/promote` and `POST /p/<projectId>/restore/resume`
+  are admin-only. The exact body is `{ "activationDigest": "<sha256:...>" }`
+  from `GET /p/<projectId>/restore/verify`. Wrong, stale or pre-promotion use
+  is `409 INPUT_CONFLICT` with no writes. Same-digest retries replay for ten
+  minutes; expired retries conflict, but the committed transition stands.
+  Device tokens are refused, and the Cloud Worker does not mount these routes.
 - `test-v3/*` probe routes answer only when the host was started with
   `testV3` and the bearer is the admin token; otherwise project names
   cannot be squatted by unauthenticated probe provisioning.
@@ -197,8 +203,8 @@ from `src/` only through `src/serve/v3-host.ts`. Device tokens, commands,
 raw leases, holder reads, admin device issue/list/revoke, admin provision
 and the `test-v3` probes run the same v3 code as the Worker. Maintenance
 runs after writes and on checkpoint instead of alarms. The `state/*`
-routes are the Worker's v2 API and are not mounted. Admin `status`,
-`dump`, `export` and `restore` land in a follow-up slice.
+routes are the Worker's v2 API and are not mounted. Admin portable restore
+routes are mounted; admin `status` and `dump` land in a follow-up slice.
 
 `forge serve start` enables the `test-v3` probes with `--test-v3` or
 `FORGE_SERVE_TEST_V3=1`; they still require the admin bearer. The packed
