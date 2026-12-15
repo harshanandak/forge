@@ -121,6 +121,22 @@ test(
 );
 
 test(
+  "restore verify answers an empty cloud project without writes",
+  async () => {
+    const f = guardFixture(env);
+    using _f = f.db;
+    const effects = f.observeEffects();
+    const reply = await readback(f);
+    expect(effects()).toEqual(noWrites);
+    expect(reply).toMatchObject({
+      status: 200,
+      body: { ok: true, value: { activated: false, pin: null } },
+    });
+  },
+  timeout,
+);
+
+test(
   "restore verify refuses an ordinary project that is not an activated restore",
   async () => {
     const f = await populated();

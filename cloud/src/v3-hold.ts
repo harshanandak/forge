@@ -33,9 +33,9 @@ function rowHold(
 ): { readonly held: boolean; readonly mac: string } | undefined {
   if (db.get(TABLE_PROBE, [HOLD_TABLE]) === undefined) return undefined;
   const row = db.get(READ);
-  if (row === undefined) return undefined;
-  const held = row.held === 1 ? true : row.held === 0 ? false : undefined;
+  const held = row?.held === 1 ? true : row?.held === 0 ? false : undefined;
   if (
+    row === undefined ||
     held === undefined ||
     typeof row.mac !== "string" ||
     !verifyHold(seal, held, row.mac)
@@ -50,15 +50,14 @@ export function isV3Held(db: SqlDatabase, seal: Seal): boolean {
 
 export function setV3Hold(db: SqlDatabase, seal: Seal, held: boolean): boolean {
   return db.transaction(() => {
-    const present = db.get(TABLE_PROBE, [HOLD_TABLE]) !== undefined;
-    if (!present && !held) return false;
-    if (!present) db.exec(CREATE);
     const current = rowHold(db, seal);
-    const value = held ? 1 : 0;
+    if (current === undefined && !held) return false;
     const mac = signHold(seal, held);
-    if (current === undefined) db.run(WRITE, [value, mac]);
-    else if (current.held !== held || current.mac !== mac)
-      db.run(UPDATE, [value, mac]);
+    if (current === undefined) {
+      db.exec(CREATE);
+      db.run(WRITE, [1, mac]);
+    } else if (current.held !== held || current.mac !== mac)
+      db.run(UPDATE, [held ? 1 : 0, mac]);
     return held;
   });
 }
