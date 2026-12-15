@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "id": { "type": "string", "description": "Issue" },
+    "expectRevision": { "type": "integer", "description": "Rev" },
+    "current": { "type": "string", "description": "Now" },
+    "why": { "type": "string", "description": "Why" },
+    "next": { "type": "string", "description": "Next" },
+    "evidence": { "type": "array", "description": "Proof" },
+    "fails": { "type": "array", "description": "Fails" },
+    "unclear": { "type": "array", "description": "Open" }
+  }
+}

@@ -63,6 +63,8 @@ export const BLOCK_REGISTER_INVALID =
   "input must be { id, version, operations, digest? } with a valid block manifest";
 export const BLOCK_REGISTRY_FULL =
   "block registry is full; register no more block versions in this project";
+export const HEAD_WRITE_INVALID =
+  "input must be { id, expectRevision, current, why?, next?, evidence?, fails?, unclear? } with a valid Issue HEAD";
 export const DECISION_PROPOSE_INVALID =
   "input must be { title, text, consequences?, premises?, assumptions?, evidence?, rejectedAlternatives?, revisitTrigger?, rawTrail? } with a valid decision";
 const refused = (message: string): ForgeError => ({
@@ -101,6 +103,7 @@ export const INPUT_REFUSALS = {
   "cloud.block-register": [BLOCK_REGISTER_INVALID, BLOCK_REGISTRY_FULL].map(
     refused,
   ),
+  "cloud.head-write": [HEAD_WRITE_INVALID, INVALID_ID].map(refused),
 };
 
 interface State {

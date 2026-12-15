@@ -723,6 +723,18 @@
         },
         {
           "blockId": "forge/cloud",
+          "declaredOp": "cloud.head-write",
+          "cli": "forge cloud head-write",
+          "mcp": { "exposure": "conditional", "name": "cloud_head-write" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.head-show",
+          "cli": "forge cloud head-show",
+          "mcp": { "exposure": "conditional", "name": "cloud_head-show" }
+        },
+        {
+          "blockId": "forge/cloud",
           "declaredOp": "cloud.block-invoke",
           "cli": "forge cloud block-invoke",
           "mcp": { "exposure": "conditional", "name": "cloud_block-invoke" }

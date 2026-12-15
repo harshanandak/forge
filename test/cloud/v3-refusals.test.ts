@@ -307,6 +307,10 @@ test(
         "input must be { id, version, operations, digest? } with a valid block manifest",
         "block registry is full; register no more block versions in this project",
       ),
+      "cloud.head-write": list(
+        "input must be { id, expectRevision, current, why?, next?, evidence?, fails?, unclear? } with a valid Issue HEAD",
+        "Invalid issue id",
+      ),
     });
     expect(JSON.stringify(m.INPUT_REFUSALS)).not.toContain("Unknown issue id");
   },
