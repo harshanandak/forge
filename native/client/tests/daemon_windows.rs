@@ -378,11 +378,22 @@ enum Behavior {
 }
 
 struct FakeDaemon {
+    address: String,
     frames: Arc<Mutex<Vec<Value>>>,
     finished: mpsc::Receiver<()>,
 }
 
 impl FakeDaemon {
+    fn assert_never_contacted(self) {
+        let probe = File::options()
+            .read(true)
+            .write(true)
+            .open(&self.address)
+            .expect("the daemon was contacted");
+        drop(probe);
+        assert!(self.join().is_empty());
+    }
+
     fn join(self) -> Vec<Value> {
         self.finished.recv_timeout(WAIT).unwrap();
         self.frames.lock().unwrap().clone()
@@ -490,7 +501,11 @@ fn serve(address: &str, behavior: Behavior) -> FakeDaemon {
         let _ = done.send(());
     });
     assert!(created.recv_timeout(WAIT).unwrap());
-    FakeDaemon { frames, finished }
+    FakeDaemon {
+        address: address.to_owned(),
+        frames,
+        finished,
+    }
 }
 
 fn served_fixture(behavior: Behavior, explicit: bool) -> (Fixture, FakeDaemon) {
@@ -612,11 +627,11 @@ fn a_missing_pipe_falls_back_with_the_original_arguments() {
 }
 
 fn refused_key(mutate: impl FnOnce(&Fixture, &str)) {
-    let fixture = Fixture::new();
-    let key_path = fixture.publish_explicit_key();
-    mutate(&fixture, &key_path);
+    let (fixture, daemon) = served_fixture(Behavior::Done, true);
+    mutate(&fixture, &fixture.endpoint().1);
     let output = fixture.run(&["issue", "list"]);
     assert_fallback(&fixture, &output, &["issue", "list"]);
+    daemon.assert_never_contacted();
 }
 
 #[test]
@@ -635,7 +650,7 @@ fn a_deny_entry_refuses_the_key() {
     refused_key(|_, key_path| {
         apply_sddl(
             Path::new(key_path),
-            &format!("D:P(D;;FR;;;WD)(A;;FA;;;{})", user_sid()),
+            &format!("D:P(D;;SD;;;WD)(A;;FA;;;{})", user_sid()),
             true,
         );
     });
@@ -700,19 +715,20 @@ fn a_reparse_point_folder_refuses_the_key() {
             .arg(&target),
     );
     assert!(output.status.success(), "{}", stderr(&output));
-    let key_path = endpoint(junction.to_str().unwrap(), &fixture.package).1;
+    let (address, key_path) = endpoint(junction.to_str().unwrap(), &fixture.package);
     fs::write(&key_path, hex_lower(&KEY)).unwrap();
+    let daemon = serve(&address, Behavior::Done);
     let mut command = fixture.command();
     command.env("FORGE_DEVICE_ROOT", &junction);
     let output = output_with_limit(command.args(["issue", "list"]));
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(fixture.fallback_arguments(), ["issue", "list"]);
+    assert_fallback(&fixture, &output, &["issue", "list"]);
+    daemon.assert_never_contacted();
 }
 
 #[test]
 fn a_key_over_64_bytes_refuses_the_key() {
     refused_key(|_, key_path| {
-        fs::write(key_path, "a".repeat(65)).unwrap();
+        fs::write(key_path, hex_lower(&KEY) + "a").unwrap();
         protect_file(Path::new(key_path));
     });
 }
@@ -728,18 +744,17 @@ fn uppercase_hex_refuses_the_key() {
 #[test]
 fn mcp_hook_and_version_arguments_fall_back_with_the_original_arguments() {
     for argument in ["--mcp", "--hook", "--version", "-v"] {
-        let fixture = Fixture::new();
-        fixture.publish_explicit_key();
+        let (fixture, daemon) = served_fixture(Behavior::Done, true);
         let output = fixture.run(&[argument]);
         assert_fallback(&fixture, &output, &[argument]);
+        daemon.assert_never_contacted();
     }
 }
 
 #[test]
 fn forge_daemon_unset_or_true_falls_back_with_the_original_arguments() {
     for value in [None, Some("true")] {
-        let fixture = Fixture::new();
-        fixture.publish_explicit_key();
+        let (fixture, daemon) = served_fixture(Behavior::Done, true);
         let mut command = fixture.command();
         if let Some(value) = value {
             command.env("FORGE_DAEMON", value);
@@ -748,31 +763,41 @@ fn forge_daemon_unset_or_true_falls_back_with_the_original_arguments() {
         }
         let output = output_with_limit(command.args(["issue", "list"]));
         assert_fallback(&fixture, &output, &["issue", "list"]);
+        daemon.assert_never_contacted();
     }
 }
 
 #[test]
 fn a_relative_forward_slash_or_dot_device_root_falls_back() {
-    for root in [
-        "d\\relative",
-        "C:/forward",
-        "C:\\dot\\..\\x",
-        "C:\\dot\\.\\x",
-        "C:\\trailing\\",
+    for spelling in [
+        "d",
+        "{temp}/d",
+        "{temp}\\x\\..\\d",
+        "{temp}\\.\\d",
+        "{temp}\\d\\",
     ] {
         let fixture = Fixture::new();
-        fixture.publish_explicit_key();
+        let root = spelling.replace("{temp}", fixture.temp.path().to_str().unwrap());
+        let (address, key_path) = endpoint(&root, &fixture.package);
+        let key = fixture
+            .device
+            .join(Path::new(&key_path).file_name().unwrap());
+        fs::write(&key, hex_lower(&KEY)).unwrap();
+        protect_file(&key);
+        let daemon = serve(&address, Behavior::Done);
         let mut command = fixture.command();
-        command.env("FORGE_DEVICE_ROOT", root);
+        command
+            .env("FORGE_DEVICE_ROOT", &root)
+            .current_dir(fixture.temp.path());
         let output = output_with_limit(command.args(["issue", "list"]));
         assert_fallback(&fixture, &output, &["issue", "list"]);
+        daemon.assert_never_contacted();
     }
 }
 
 #[test]
 fn a_non_unicode_argument_falls_back_with_the_original_argument() {
-    let fixture = Fixture::new();
-    fixture.publish_explicit_key();
+    let (fixture, daemon) = served_fixture(Behavior::Done, true);
     let argument = OsString::from_wide(&[0xd800]);
     let output = output_with_limit(fixture.command().arg(&argument));
     assert!(output.status.success(), "{}", stderr(&output));
@@ -780,6 +805,7 @@ fn a_non_unicode_argument_falls_back_with_the_original_argument() {
         fs::read_to_string(&fixture.arguments_file).unwrap(),
         r#"["\ud800"]"#
     );
+    daemon.assert_never_contacted();
 }
 
 #[test]
@@ -791,23 +817,23 @@ fn a_non_unicode_environment_name_or_value_falls_back_with_the_original_argument
             OsString::from_wide(&[0xd800]),
         ),
     ] {
-        let fixture = Fixture::new();
-        fixture.publish_explicit_key();
+        let (fixture, daemon) = served_fixture(Behavior::Done, true);
         let mut command = fixture.command();
         command.env(name, value);
         let output = output_with_limit(command.args(["issue", "list"]));
         assert_fallback(&fixture, &output, &["issue", "list"]);
+        daemon.assert_never_contacted();
     }
 }
 
 #[test]
 fn a_non_unicode_current_folder_falls_back_with_the_original_arguments() {
-    let fixture = Fixture::new();
-    fixture.publish_explicit_key();
+    let (fixture, daemon) = served_fixture(Behavior::Done, true);
     let cwd = fixture.temp.path().join(OsString::from_wide(&[0xd800]));
     fs::create_dir(&cwd).unwrap();
     let mut command = fixture.command();
     command.current_dir(cwd);
     let output = output_with_limit(command.args(["issue", "list"]));
     assert_fallback(&fixture, &output, &["issue", "list"]);
+    daemon.assert_never_contacted();
 }
