@@ -1,0 +1,868 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, setSystemTime, test } from "bun:test";
+import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import {
+  migrateCloudToServe,
+  type RemoteMigrationJournalEntry,
+} from "../../src/assembly/remote-migrate.ts";
+import { statusOf } from "../../src/serve/errors.ts";
+import { makeDatabase, type TestDatabase } from "../serve/support.ts";
+
+const timeout = 30_000;
+const identity = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d";
+const otherIdentity = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const sourceSeal = "A".repeat(43);
+const targetSeal = "B".repeat(43);
+const sourceAdmin = "source-admin-secret";
+const targetAdmin = "target-admin-secret";
+type Host = ReturnType<typeof createV3Host>;
+type Json = Record<string, unknown>;
+
+interface Rig {
+  readonly host: Host;
+  readonly source: TestDatabase;
+  readonly target: TestDatabase;
+  readonly sourceToken: string;
+  readonly fetch: typeof fetch;
+  readonly calls: string[];
+  close(): Promise<void>;
+}
+
+const admin = (
+  db: TestDatabase,
+  seal: string,
+  route: string,
+  method: string,
+  body = "",
+): V3Call => ({
+  project: "proj",
+  route,
+  state: false,
+  body,
+  db,
+  seal,
+  auth: { kind: "admin" },
+  now: Date.now(),
+  method,
+  search: "",
+  presented: undefined,
+});
+
+async function checkpointed(host: Host, db: TestDatabase, seal: string) {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const checkpoint = await host.handler(
+      admin(db, seal, "test-v3/checkpoint", "POST", "{}"),
+    );
+    expect(checkpoint.status).toBe(200);
+    if ((checkpoint.body as { value: { more: unknown } }).value.more !== true)
+      return;
+  }
+  throw new Error("checkpoint did not finish");
+}
+
+async function command(
+  host: Host,
+  db: TestDatabase,
+  seal: string,
+  token: string,
+  body: Json,
+  project = "proj",
+) {
+  const granted = await host.tokens.authorize(db, seal, token, Date.now());
+  try {
+    return await host.handler({
+      ...admin(db, seal, "command", "POST", JSON.stringify(body)),
+      project,
+      auth: {
+        kind: "device",
+        tokenId: granted.tokenId,
+        device: granted.device,
+        session: granted.session,
+        expiresAt: granted.expiresAt,
+      },
+      presented: token,
+    });
+  } catch (error) {
+    const failure =
+      error instanceof ForgeFailure
+        ? error.error
+        : {
+            code: "INTERNAL",
+            message: "Internal error",
+            retry: "never" as const,
+          };
+    return {
+      status: statusOf(failure.code),
+      body: { ok: false, error: failure },
+    };
+  }
+}
+
+async function populate(host: Host, db: TestDatabase, token: string) {
+  const created = await command(host, db, sourceSeal, token, {
+    requestId: "create",
+    op: "issue.create",
+    input: { title: "Portable" },
+    context: { actor: { kind: "agent", id: "agent-1" } },
+  });
+  expect(created.status).toBe(200);
+  const issueId = (created.body as { result: { id: string } }).result.id;
+  const commented = await command(host, db, sourceSeal, token, {
+    requestId: "comment",
+    op: "issue.comment",
+    input: { id: issueId, body: "A portable comment" },
+    context: { actor: { kind: "agent", id: "agent-1" } },
+  });
+  expect(commented.status).toBe(200);
+  const noted = await command(host, db, sourceSeal, token, {
+    requestId: "memory",
+    op: "memory.add",
+    input: { text: "A portable memory", scope: "forge", tags: ["decision"] },
+    context: { actor: { kind: "agent", id: "agent-1" } },
+  });
+  expect(noted.status).toBe(200);
+  await checkpointed(host, db, sourceSeal);
+  return issueId;
+}
+
+function failureBody(error: unknown): Response {
+  const failure =
+    error instanceof ForgeFailure
+      ? error.error
+      : { code: "INTERNAL", message: "Internal error", retry: "never" };
+  return Response.json(
+    { ok: false, error: failure },
+    { status: statusOf(failure.code) },
+  );
+}
+
+function hostFetch(
+  host: Host,
+  dbs: Record<
+    string,
+    {
+      db: TestDatabase;
+      seal: string;
+      admin: string;
+      devices: readonly string[];
+    }
+  >,
+  calls: string[],
+  fault?: (route: string, count: number) => void,
+): typeof fetch {
+  const counts = new Map<string, number>();
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url,
+    );
+    if (url.pathname === "/healthz") return Response.json({ ok: true });
+    const parts = url.pathname.split("/");
+    const key = `${url.origin}/${parts[2]}`;
+    const route = parts.slice(3).join("/");
+    const state = dbs[key];
+    if (state === undefined)
+      return Response.json({ ok: false }, { status: 404 });
+    const count = (counts.get(route) ?? 0) + 1;
+    counts.set(route, count);
+    fault?.(route, count);
+    const presented = String(
+      (init?.headers as Record<string, string>).authorization ?? "",
+    ).replace(/^Bearer /, "");
+    const adminRoute = route !== "command";
+    if (adminRoute && presented !== state.admin)
+      return Response.json(
+        {
+          ok: false,
+          error: {
+            code: "AUTH_INVALID",
+            message: "An admin token is required",
+            retry: "never",
+          },
+        },
+        { status: 401 },
+      );
+    if (!adminRoute && !state.devices.includes(presented))
+      return Response.json(
+        {
+          ok: false,
+          error: {
+            code: "AUTH_INVALID",
+            message: "Token is not valid",
+            retry: "never",
+          },
+        },
+        { status: 401 },
+      );
+    calls.push(`${key}/${route}`);
+    try {
+      const reply = await host.handler({
+        project: parts[2]!,
+        route,
+        state: false,
+        body: typeof init?.body === "string" ? init.body : "",
+        db: state.db,
+        seal: state.seal,
+        auth: adminRoute
+          ? { kind: "admin" }
+          : {
+              kind: "device",
+              tokenId: "token",
+              device: "laptop",
+              session: "s1",
+              expiresAt: Date.now() + 1000,
+            },
+        now: Date.now(),
+        method: init?.method ?? "GET",
+        search: url.search,
+        presented,
+        ...(init?.headers &&
+        "x-forge-manifest-digest" in (init.headers as Record<string, string>)
+          ? {
+              manifestDigest: (init.headers as Record<string, string>)[
+                "x-forge-manifest-digest"
+              ],
+            }
+          : {}),
+      });
+      return Response.json(reply.body, { status: reply.status });
+    } catch (error) {
+      return failureBody(error);
+    }
+  }) as typeof fetch;
+}
+
+async function createRig(
+  fault?: (route: string, count: number) => void,
+): Promise<Rig> {
+  const host = createV3Host();
+  const source = makeDatabase();
+  const target = makeDatabase();
+  const calls: string[] = [];
+  const provision = await host.handler(
+    admin(
+      source,
+      sourceSeal,
+      "provision",
+      "POST",
+      JSON.stringify({ projectIdentity: identity }),
+    ),
+  );
+  expect(provision.status).toBe(200);
+  const issued = await host.tokens.issue(
+    source,
+    sourceSeal,
+    { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+    Date.now(),
+  );
+  const fetcher = hostFetch(
+    host,
+    {
+      "http://source.test/proj": {
+        db: source,
+        seal: sourceSeal,
+        admin: sourceAdmin,
+        devices: [issued.token],
+      },
+      "http://target.test/proj": {
+        db: target,
+        seal: targetSeal,
+        admin: targetAdmin,
+        devices: [],
+      },
+    },
+    calls,
+    fault,
+  );
+  return {
+    host,
+    source,
+    target,
+    sourceToken: issued.token,
+    fetch: fetcher,
+    calls,
+    async close() {
+      await host.close();
+      source.close();
+      target.close();
+    },
+  };
+}
+
+const migrationInput = (rig: Rig) => ({
+  checkout: { identity, origin: "http://source.test", project: "proj" },
+  source: {
+    origin: "http://source.test",
+    project: "proj",
+    adminToken: sourceAdmin,
+  },
+  target: {
+    origin: "http://target.test",
+    project: "proj",
+    adminToken: targetAdmin,
+  },
+  fetch: rig.fetch,
+  wait: () => Promise.resolve(),
+});
+
+function memoryJournal() {
+  let entry: RemoteMigrationJournalEntry | undefined;
+  return {
+    read: () => entry,
+    journal: {
+      read: () => entry,
+      write(next: RemoteMigrationJournalEntry) {
+        entry = next;
+      },
+    },
+  };
+}
+
+function loseResponse(
+  fetcher: typeof fetch,
+  origin: string,
+  route: string,
+): typeof fetch {
+  let lost = false;
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await fetcher(input, init);
+    const url = new URL(
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url,
+    );
+    if (!lost && url.origin === origin && url.pathname === `/p/proj/${route}`) {
+      lost = true;
+      throw new Error("injected lost reply");
+    }
+    return response;
+  }) as typeof fetch;
+}
+
+test(
+  "cloud to serve migration keeps issues comments and memory and holds source writes",
+  async () => {
+    const rig = await createRig();
+    try {
+      const issueId = await populate(rig.host, rig.source, rig.sourceToken);
+      const result = await migrateCloudToServe(migrationInput(rig));
+      expect(result).toMatchObject({
+        status: "migrated",
+        projectIdentity: identity,
+      });
+      expect(JSON.stringify(result)).not.toContain(sourceAdmin);
+      expect(JSON.stringify(result)).not.toContain(targetAdmin);
+      expect(JSON.stringify(result)).not.toContain(rig.sourceToken);
+      const refused = await command(
+        rig.host,
+        rig.source,
+        sourceSeal,
+        rig.sourceToken,
+        {
+          requestId: "after-stop",
+          op: "issue.create",
+          input: { title: "Too late" },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        },
+      );
+      expect(refused.status).toBe(409);
+      expect((refused.body as { error: { code: string } }).error.code).toBe(
+        "INPUT_CONFLICT",
+      );
+      const targetDevice = await rig.host.tokens.issue(
+        rig.target,
+        targetSeal,
+        { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+        Date.now(),
+      );
+      const shown = await command(
+        rig.host,
+        rig.target,
+        targetSeal,
+        targetDevice.token,
+        {
+          requestId: "show",
+          op: "issue.show",
+          input: { id: issueId },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        },
+      );
+      expect(shown.status).toBe(200);
+      expect((shown.body as { result: { title: string } }).result.title).toBe(
+        "Portable",
+      );
+      const comments = await command(
+        rig.host,
+        rig.target,
+        targetSeal,
+        targetDevice.token,
+        {
+          requestId: "comments",
+          op: "issue.comments",
+          input: { id: issueId },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        },
+      );
+      expect(comments.status).toBe(200);
+      expect(JSON.stringify(comments.body)).toContain("A portable comment");
+      const memory = await command(
+        rig.host,
+        rig.target,
+        targetSeal,
+        targetDevice.token,
+        {
+          requestId: "memory-show",
+          op: "memory.show",
+          input: { id: "note-1" },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        },
+      );
+      expect(memory.status).toBe(200);
+      expect((memory.body as { result: { text: string } }).result.text).toBe(
+        "A portable memory",
+      );
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a non-empty target is refused before the source is held",
+  async () => {
+    const rig = await createRig();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      await rig.host.tokens.issue(
+        rig.target,
+        targetSeal,
+        { device: "other", session: "s1", ttlMs: 3_600_000 },
+        Date.now(),
+      );
+      const failure = await migrateCloudToServe(migrationInput(rig)).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toMatchObject({ error: { code: "INPUT_CONFLICT" } });
+      const write = await command(
+        rig.host,
+        rig.source,
+        sourceSeal,
+        rig.sourceToken,
+        {
+          requestId: "still-running",
+          op: "issue.create",
+          input: { title: "Still running" },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        },
+      );
+      expect(write.status).toBe(200);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a wrong project identity is refused without a migration result",
+  async () => {
+    const rig = await createRig();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const input = migrationInput(rig);
+      const failure = await migrateCloudToServe({
+        ...input,
+        checkout: { ...input.checkout, identity: otherIdentity },
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an interrupted upload continues on rerun without duplicating pages",
+  async () => {
+    let armed = true;
+    const rig = await createRig((route, count) => {
+      if (armed && route === "restore" && count === 2) {
+        armed = false;
+        throw new Error("injected upload interruption");
+      }
+    });
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const first = await migrateCloudToServe(migrationInput(rig)).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(first).toBeInstanceOf(Error);
+      const result = await migrateCloudToServe(migrationInput(rig));
+      expect(result.status).toBe("migrated");
+      expect(
+        rig.calls.filter((call) => call.endsWith("/restore")).length,
+      ).toBeGreaterThan(result.pages);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a lost promote reply reruns only the resume with the journal digest",
+  async () => {
+    const rig = await createRig();
+    const journal = memoryJournal();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const first = await migrateCloudToServe({
+        ...migrationInput(rig),
+        journal: journal.journal,
+        fetch: loseResponse(rig.fetch, "http://target.test", "restore/promote"),
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(first).toBeInstanceOf(ForgeFailure);
+      const entry = journal.read();
+      expect(entry).toMatchObject({ projectIdentity: identity });
+      const at = rig.calls.length;
+      const result = await migrateCloudToServe({
+        ...migrationInput(rig),
+        journal: journal.journal,
+      });
+      expect(result.activationDigest).toBe(entry!.activationDigest);
+      const rerun = rig.calls.slice(at);
+      expect(rerun.filter((call) => call.endsWith("/restore"))).toEqual([]);
+      expect(rerun.filter((call) => call.endsWith("/restore/promote"))).toEqual(
+        [],
+      );
+      expect(
+        rerun.filter((call) => call.endsWith("/restore/resume")),
+      ).toHaveLength(1);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "stopping before resume reruns only the resume with the journal digest",
+  async () => {
+    let armed = true;
+    const rig = await createRig((route, count) => {
+      if (armed && route === "restore/resume" && count === 1) {
+        armed = false;
+        throw new Error("injected stop before resume");
+      }
+    });
+    const journal = memoryJournal();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const first = await migrateCloudToServe({
+        ...migrationInput(rig),
+        journal: journal.journal,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(first).toBeInstanceOf(ForgeFailure);
+      const entry = journal.read();
+      expect(entry).toMatchObject({ projectIdentity: identity });
+      const at = rig.calls.length;
+      const result = await migrateCloudToServe({
+        ...migrationInput(rig),
+        journal: journal.journal,
+      });
+      expect(result.activationDigest).toBe(entry!.activationDigest);
+      const rerun = rig.calls.slice(at);
+      expect(rerun.filter((call) => call.endsWith("/restore"))).toEqual([]);
+      expect(rerun.filter((call) => call.endsWith("/restore/promote"))).toEqual(
+        [],
+      );
+      expect(
+        rerun.filter((call) => call.endsWith("/restore/resume")),
+      ).toHaveLength(1);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a lost resume reply succeeds on rerun after the receipt expires",
+  async () => {
+    const start = Date.parse("2026-12-15T04:00:00.000Z");
+    setSystemTime(start);
+    const rig = await createRig();
+    const journal = memoryJournal();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const first = await migrateCloudToServe({
+        ...migrationInput(rig),
+        journal: journal.journal,
+        fetch: loseResponse(rig.fetch, "http://target.test", "restore/resume"),
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(first).toBeInstanceOf(ForgeFailure);
+      const entry = journal.read();
+      expect(entry).toMatchObject({ projectIdentity: identity });
+      setSystemTime(start + 601_000);
+      const result = await migrateCloudToServe({
+        ...migrationInput(rig),
+        journal: journal.journal,
+      });
+      expect(result).toMatchObject({
+        status: "migrated",
+        activationDigest: entry!.activationDigest,
+      });
+    } finally {
+      setSystemTime();
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "changing the source after release conflicts with the journaled export",
+  async () => {
+    const rig = await createRig();
+    const journal = memoryJournal();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const input = { ...migrationInput(rig), journal: journal.journal };
+      expect((await migrateCloudToServe(input)).status).toBe("migrated");
+      const released = await rig.host.handler(
+        admin(
+          rig.source,
+          sourceSeal,
+          "hold",
+          "POST",
+          JSON.stringify({ action: "release" }),
+        ),
+      );
+      expect(released.status).toBe(200);
+      const write = await command(
+        rig.host,
+        rig.source,
+        sourceSeal,
+        rig.sourceToken,
+        {
+          requestId: "after-release",
+          op: "issue.create",
+          input: { title: "After release" },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        },
+      );
+      expect(write.status).toBe(200);
+      await checkpointed(rig.host, rig.source, sourceSeal);
+      const failure = await migrateCloudToServe(input).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toMatchObject({
+        error: {
+          code: "INPUT_CONFLICT",
+          message: "The source export changed after the target restore started",
+        },
+      });
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an unreachable or malformed target at preflight never holds the source",
+  async () => {
+    for (const mode of ["unreachable", "malformed"] as const) {
+      const rig = await createRig();
+      try {
+        const blocking = (async (
+          input: string | URL | Request,
+          init?: RequestInit,
+        ) => {
+          const url = new URL(
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url,
+          );
+          if (
+            url.origin === "http://target.test" &&
+            url.pathname === "/p/proj/restore/verify"
+          ) {
+            if (mode === "unreachable") throw new Error("injected outage");
+            return Response.json({ ok: true, value: { unexpected: true } });
+          }
+          return rig.fetch(input, init);
+        }) as typeof fetch;
+        const failure = await migrateCloudToServe({
+          ...migrationInput(rig),
+          fetch: blocking,
+        }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(failure).toMatchObject({ error: { code: "UNAVAILABLE" } });
+        expect(rig.calls.some((call) => call.endsWith("/hold"))).toBe(false);
+      } finally {
+        await rig.close();
+      }
+    }
+  },
+  timeout,
+);
+
+test(
+  "a lost hold reply includes the source release instruction",
+  async () => {
+    const rig = await createRig();
+    try {
+      const failure = await migrateCloudToServe({
+        ...migrationInput(rig),
+        fetch: loseResponse(rig.fetch, "http://source.test", "hold"),
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      expect((failure as ForgeFailure).error.repair).toContain(
+        '{"action":"release"}',
+      );
+      expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a tampered page stops before promotion and leaves the binding bytes unchanged",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "forge-remote-migrate-"));
+    const binding = join(dir, "cloud.json");
+    writeFileSync(binding, '{"schema":1}\n');
+    const before = readFileSync(binding);
+    let tampered = false;
+    const rig = await createRig();
+    const base = rig.fetch;
+    const wrapping = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      if (
+        !tampered &&
+        typeof init?.body === "string" &&
+        init.body.includes('"page":1')
+      ) {
+        tampered = true;
+        init = {
+          ...init,
+          body: init.body.replace(
+            /"body":"([^"\\]|\\.)*"/,
+            '"body":"tampered"',
+          ),
+        };
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const failure = await migrateCloudToServe({
+        ...migrationInput(rig),
+        fetch: wrapping,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as ForgeFailure).error.repair).toContain(
+        '{"action":"release"}',
+      );
+      expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
+      expect(readFileSync(binding)).toEqual(before);
+      const promoted = rig.target.get(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name='cloud_v3_commits'",
+      );
+      expect(promoted).toBeUndefined();
+    } finally {
+      await rig.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  timeout,
+);
+
+test(
+  "an export that is not checkpointed yet is retried within the bounded wait",
+  async () => {
+    const rig = await createRig();
+    let refused = 0;
+    const delaying = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
+      );
+      if (url.pathname === "/p/proj/export" && refused === 0) {
+        refused += 1;
+        return Response.json(
+          {
+            ok: false,
+            error: {
+              code: "INPUT_CONFLICT",
+              message:
+                "Cloud v3 export requires a completed checkpoint: commits follow the covered head",
+              retry: "reconcile_first",
+            },
+          },
+          { status: 409 },
+        );
+      }
+      return rig.fetch(input, init);
+    }) as typeof fetch;
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const result = await migrateCloudToServe({
+        ...migrationInput(rig),
+        fetch: delaying,
+      });
+      expect(result.status).toBe("migrated");
+      expect(refused).toBe(1);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
