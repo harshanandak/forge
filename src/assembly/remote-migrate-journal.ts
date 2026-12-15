@@ -1,4 +1,9 @@
-import { nodeConfigFiles } from "../adapters/fs/index.ts";
+import {
+  createPrivateDirectory,
+  writePrivateTextAtomic,
+  type DurableWriteFn,
+} from "../adapters/fs/durable-io.ts";
+import { entryKind, nodeConfigFiles, resolveIn } from "../adapters/fs/index.ts";
 import type {
   RemoteMigrationJournal,
   RemoteMigrationJournalEntry,
@@ -7,7 +12,20 @@ import type {
 export const MIGRATION_JOURNAL_PATH = ".forge/remote-migrate.json";
 const JOURNAL_LIMIT = 4_096;
 
-export function migrationJournal(root: string): RemoteMigrationJournal {
+function journalFile(root: string): string {
+  const directory = resolveIn(root, ".forge", "refuse");
+  try {
+    createPrivateDirectory(directory);
+  } catch (error) {
+    if (entryKind(root, ".forge") !== "directory") throw error;
+  }
+  return resolveIn(root, MIGRATION_JOURNAL_PATH, "refuse");
+}
+
+export function migrationJournal(
+  root: string,
+  write?: DurableWriteFn,
+): RemoteMigrationJournal {
   return {
     read() {
       const bytes = nodeConfigFiles(root).read(
@@ -24,16 +42,21 @@ export function migrationJournal(root: string): RemoteMigrationJournal {
       }
     },
     write(entry) {
-      nodeConfigFiles(root).write(
-        MIGRATION_JOURNAL_PATH,
-        new TextEncoder().encode(`${JSON.stringify(entry, null, 2)}\n`),
+      writePrivateTextAtomic(
+        journalFile(root),
+        `${JSON.stringify(entry, null, 2)}\n`,
+        write,
       );
     },
   };
 }
 
 export function removeMigrationJournal(root: string): void {
-  const files = nodeConfigFiles(root);
-  const bytes = files.read(MIGRATION_JOURNAL_PATH, JOURNAL_LIMIT);
-  if (bytes !== undefined) files.remove(MIGRATION_JOURNAL_PATH, bytes);
+  try {
+    const files = nodeConfigFiles(root);
+    const bytes = files.read(MIGRATION_JOURNAL_PATH, JOURNAL_LIMIT);
+    if (bytes !== undefined) files.remove(MIGRATION_JOURNAL_PATH, bytes);
+  } catch {
+    return;
+  }
 }

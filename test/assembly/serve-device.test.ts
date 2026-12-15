@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
@@ -100,6 +100,52 @@ test("the migration journal round-trips and removes only the checkout file", () 
     removeMigrationJournal(root);
     expect(journal.read()).toBeUndefined();
     expect(MIGRATION_JOURNAL_PATH).toBe(".forge/remote-migrate.json");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("the migration journal uses a private durable replace", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-migration-journal-"));
+  try {
+    const entry = {
+      sourceOrigin: "https://cloud.test",
+      sourceProject: "proj",
+      targetOrigin: "https://serve.test",
+      targetProject: "proj",
+      projectIdentity: "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+      envelopeDigest: "a".repeat(64),
+      activationDigest: "b".repeat(64),
+    };
+    expect(() => migrationJournal(root, () => 0).write(entry)).toThrow(
+      "Private file write made no progress",
+    );
+    expect(readdirSync(join(root, ".forge"))).toEqual([]);
+    migrationJournal(root).write(entry);
+    const file = join(root, ".forge", "remote-migrate.json");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(migrationJournal(root).read()).toEqual(entry);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("a migration journal removal failure is best effort", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-migration-journal-"));
+  try {
+    const file = join(root, ".forge", "remote-migrate.json");
+    migrationJournal(root).write({
+      sourceOrigin: "https://cloud.test",
+      sourceProject: "proj",
+      targetOrigin: "https://serve.test",
+      targetProject: "proj",
+      projectIdentity: "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+      envelopeDigest: "a".repeat(64),
+      activationDigest: "b".repeat(64),
+    });
+    rmSync(file);
+    mkdirSync(file);
+    expect(() => removeMigrationJournal(root)).not.toThrow();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
