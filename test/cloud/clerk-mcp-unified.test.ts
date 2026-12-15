@@ -276,6 +276,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     read,
     read,
     write,
+    write,
   ]);
   expect(body.result.tools[0]!.inputSchema.properties).toEqual({});
   for (const tool of body.result.tools.slice(1)) {
