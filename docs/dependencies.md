@@ -199,7 +199,7 @@ Each one gets an entry here and an adapter in the same pull request.
 
 ### windows-sys
 
-- **Saves:** the console-control, process, thread and job-object FFI declarations needed for the Windows launcher, without maintaining kernel ABI definitions by hand.
+- **Saves:** the console-control, process, thread and job-object FFI declarations needed for the Windows launcher, without maintaining those definitions by hand.
 - **Maintenance:** maintained by Microsoft in the windows-rs project and pinned exactly at 0.61.2; the lockfile records its integrity.
 - **Transitive packages:** `windows-link`, recorded with its checksum in `native/client/Cargo.lock`.
 - **Fit:** Windows-only target dependency used only by the native client; it is not installed or loaded by the Node package.

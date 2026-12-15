@@ -54,6 +54,8 @@ fn use_daemon(arguments: &[OsString]) -> bool {
 
 fn find_package() -> Option<PathBuf> {
     let executable = env::current_exe().ok()?.canonicalize().ok()?;
+    #[cfg(windows)]
+    let executable = windows::without_verbatim_prefix(&executable);
     for directory in executable.parent()?.ancestors() {
         if is_package(directory) {
             return Some(directory.to_path_buf());
