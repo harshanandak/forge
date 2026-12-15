@@ -393,50 +393,28 @@ export function nodeConfigFiles(
   };
 }
 
-type StatRecord = readonly [
-  dev: bigint,
-  ino: bigint,
-  size: bigint,
-  mtimeNs: bigint,
-];
-type LinkRecord = readonly [
-  dev: bigint,
-  ino: bigint,
-  size: bigint,
-  mtimeNs: bigint,
-  target: StatRecord | "missing" | "error",
-];
-type ParentRecord = readonly [dev: bigint, ino: bigint, linked: boolean];
-
 export type PathRecord =
-  "missing" | "error" | StatRecord | LinkRecord | ParentRecord;
-
-const statRecord = (stat: BigIntStats): StatRecord => [
-  stat.dev,
-  stat.ino,
-  stat.size,
-  stat.mtimeNs,
-];
-
-function linkTarget(path: string): StatRecord | "missing" | "error" {
-  try {
-    const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
-    return stat === undefined ? "missing" : statRecord(stat);
-  } catch (error) {
-    const code = errorCode(error);
-    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "error";
-  }
-}
+  | "missing"
+  | "refused"
+  | readonly [
+      dev: bigint,
+      ino: bigint,
+      size: bigint,
+      mtimeNs: bigint,
+      mode: bigint,
+    ]
+  | readonly [dev: bigint, ino: bigint, mode: bigint];
 
 export function pathRecord(path: string, parent = false): PathRecord {
   try {
     const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (stat === undefined) return "missing";
-    if (parent) return [stat.dev, stat.ino, stat.isSymbolicLink()];
-    const own = statRecord(stat);
-    return stat.isSymbolicLink() ? [...own, linkTarget(path)] : own;
+    if (stat.isSymbolicLink()) return "refused";
+    return parent
+      ? [stat.dev, stat.ino, stat.mode]
+      : [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.mode];
   } catch (error) {
     const code = errorCode(error);
-    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "error";
+    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "refused";
   }
 }

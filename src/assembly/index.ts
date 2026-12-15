@@ -1,6 +1,5 @@
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -230,8 +229,9 @@ import {
 } from "./project-manifest.ts";
 import {
   recordedPathsUnchanged,
-  PathRecordCache,
+  rememberedPathRecords,
   SetupFileRecorder,
+  type ReadPathRecord,
   type RecordedSetup,
 } from "./setup-cache.ts";
 import {
@@ -708,45 +708,30 @@ async function assemble(
   const setupEntries = options.oneShot
     ? new Map<string, SetupEntry>()
     : undefined;
-  const warmCallContext = new AsyncLocalStorage<{
-    checked: Set<string>;
-    records: PathRecordCache;
-  }>();
+  let callPathRecord: ReadPathRecord | undefined;
   let activeSetupRecorder: SetupFileRecorder | undefined;
   const setupKey = (
     derived: readonly DetectionObservation[],
     inProject: boolean,
   ) => JSON.stringify([inProject, derived]);
   function validSetup(key: string) {
-    if (setupEntries === undefined) return undefined;
-    const warm = warmCallContext.getStore();
-    if (warm?.checked.has(key) === true) {
-      const reused = setupEntries.get(key);
-      if (reused !== undefined) {
-        setupEntries.delete(key);
-        setupEntries.set(key, reused);
-      }
-      return reused;
-    }
-    warm?.checked.add(key);
-    const found = setupEntries.get(key);
-    if (found === undefined) return undefined;
+    const found = setupEntries?.get(key);
+    if (setupEntries === undefined || found === undefined) return undefined;
     setupEntries.delete(key);
-    if (!recordedPathsUnchanged(found.paths, found.capturedAtNs, warm?.records))
+    if (
+      !recordedPathsUnchanged(found.paths, found.capturedAtNs, callPathRecord)
+    )
       return undefined;
     setupEntries.set(key, found);
     return found;
   }
-  function warmCall<T>(run: () => Promise<T>): Promise<T> {
-    const call = { checked: new Set<string>(), records: new PathRecordCache() };
-    return warmCallContext.run(call, async () => {
-      try {
-        return await run();
-      } finally {
-        call.checked.clear();
-        call.records.clear();
-      }
-    });
+  async function warmCall<T>(run: () => Promise<T>): Promise<T> {
+    callPathRecord = rememberedPathRecords();
+    try {
+      return await run();
+    } finally {
+      callPathRecord = undefined;
+    }
   }
   function storeSetup(key: string, setup: SetupEntry): void {
     if (setupEntries === undefined) return;
@@ -825,7 +810,7 @@ async function assemble(
     const key = setupKey(derived, inProject);
     const cached = validSetup(key);
     if (cached !== undefined) return structuredClone(cached.show);
-    const recorder = new SetupFileRecorder(warmCallContext.getStore()?.records);
+    const recorder = new SetupFileRecorder(callPathRecord);
     recorder.record(root);
     recordProjectPath(join(root, ".forge", "config.yaml"), recorder);
     activeSetupRecorder = recorder;
@@ -1038,7 +1023,7 @@ async function assemble(
       activeSetupRecorder?.merge(beforeExecution.detectedRecorder);
       return beforeExecution.detected;
     }
-    const recorder = new SetupFileRecorder(warmCallContext.getStore()?.records);
+    const recorder = new SetupFileRecorder(callPathRecord);
     const observations = detectProject(detectionFiles(recorder)).observations;
     if (beforeExecution !== undefined) {
       beforeExecution.detected = observations;
