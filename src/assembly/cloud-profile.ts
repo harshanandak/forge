@@ -615,24 +615,6 @@ export function credentialStore(
     };
   }
 
-  const storeRefused = (store?: Unavailable): ForgeFailure =>
-    new ForgeFailure({
-      code: "UNAVAILABLE",
-      message: store?.reason ?? "The Forge handle store refused the request",
-      retry: "never",
-      repair:
-        store?.remedy ??
-        "Unlock the credential store, or run forge auth login again.",
-    });
-
-  async function deleteHandles(names: readonly string[]): Promise<void> {
-    if (handleStore === undefined) return;
-    for (const name of names) {
-      const gone = await handleStore.delete(name);
-      if (unavailableOf(gone)) throw storeRefused(gone);
-    }
-  }
-
   function dropPlaintextBackup(): void {
     const text = files.read(BACKUP_FILE);
     if (text === undefined) return;
@@ -647,17 +629,18 @@ export function credentialStore(
     if (plain) files.remove(BACKUP_FILE);
   }
 
-  async function finishMigration(superseded: readonly string[]): Promise<void> {
-    await deleteHandles(superseded);
-    dropPlaintextBackup();
-  }
-
-  async function finishRemoval(names: readonly string[]): Promise<void> {
-    try {
-      await deleteHandles(names);
-      dropPlaintextBackup();
-    } catch {
-      return;
+  async function bestEffortCleanup(names: readonly string[]): Promise<void> {
+    if (handleStore === undefined) return;
+    const steps = [
+      dropPlaintextBackup,
+      ...names.map((name) => () => handleStore.delete(name)),
+    ];
+    for (const step of steps) {
+      try {
+        await step();
+      } catch {
+        continue;
+      }
     }
   }
 
@@ -752,7 +735,7 @@ export function credentialStore(
           restoreProjects(previous);
           throw error;
         }
-        await finishMigration(prepared.superseded);
+        await bestEffortCleanup(prepared.superseded);
       });
     },
     associations(identity) {
@@ -767,10 +750,9 @@ export function credentialStore(
     },
     save,
     async remove(key, removal) {
-      let removedHandles: string[] = [];
-      const tokenId = await underLock(
+      return underLock(
         "removed",
-        () => {
+        async () => {
           removal.checkActive();
           const previous = files.read(CREDENTIAL_FILE);
           const saved = previous === undefined ? {} : parseFile(previous);
@@ -805,22 +787,20 @@ export function credentialStore(
             restoreProjects(dropped);
             throw error;
           }
-          removedHandles = [
+          const removedHandles = [
             ...(droppedEntry === undefined
               ? []
               : [credentialTokenHandle(droppedEntry.token, droppedEntry.id)]),
             ...projectHandles,
           ].filter((handle): handle is string => handle !== undefined);
+          await bestEffortCleanup(removedHandles);
           return tokenId;
         },
         removal.checkActive,
       );
-      await finishRemoval(removedHandles);
-      return tokenId;
     },
     async removeByIdentity(identity) {
-      let removedHandles: string[] = [];
-      const tokenId = await underLock("removed", () => {
+      return underLock("removed", async () => {
         const previous = files.read(CREDENTIAL_FILE);
         if (previous === undefined) return undefined;
         const saved = parseFile(previous);
@@ -831,7 +811,7 @@ export function credentialStore(
         const tokenId = saved[names[0]!]!.id;
         const origins = new Set(names.map((name) => saved[name]!.origin));
         const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
-        removedHandles = [
+        const removedHandles = [
           ...names.map((name) =>
             credentialTokenHandle(saved[name]!.token, saved[name]!.id),
           ),
@@ -849,10 +829,9 @@ export function credentialStore(
           restoreProjects(dropped);
           throw error;
         }
+        await bestEffortCleanup(removedHandles);
         return tokenId;
       });
-      await finishRemoval(removedHandles);
-      return tokenId;
     },
   };
 
@@ -948,7 +927,7 @@ export function credentialStore(
       } finally {
         exit?.();
       }
-      if (prepared !== undefined) await finishMigration(prepared.superseded);
+      if (prepared !== undefined) await bestEffortCleanup(prepared.superseded);
       return bound;
     });
   }

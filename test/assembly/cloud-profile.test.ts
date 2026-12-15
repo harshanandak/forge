@@ -1418,7 +1418,7 @@ test("a crash after the handle write leaves the legacy credential usable and the
   }
 }, 20_000);
 
-test("a crash while deleting superseded handles leaves the migrated credential usable", async () => {
+test("a save succeeds when its superseded handle cannot be deleted", async () => {
   const s = sandbox();
   try {
     const handles = memoryHandles();
@@ -1447,7 +1447,7 @@ test("a crash while deleting superseded handles leaves the migrated credential u
     });
     const nextId = "cccccccccccccccc";
     const next = entry(NOW, { id: nextId, token: runtimeToken(nextId) });
-    expect(await asyncCodeOf(() => crashing.save(next))).toBe("UNAVAILABLE");
+    await crashing.save(next);
     expect((await resolveCredential(store, KEY, NOW)).token).toBe(next.token);
     expect(fileText(s.credentials)).not.toContain("fct_");
     await store.save(next);
@@ -1473,6 +1473,57 @@ test("a successful migration deletes a plaintext backup left by an earlier failu
     });
     await migrated.save(entry(NOW));
     expect(existsSync(backupPath)).toBe(false);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("logout without a handle store keeps the recovery backup", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    await store.save(entry(NOW));
+    const backup = fileText(s.credentials);
+    openCloudFiles(s.home).write(BACKUP_FILE, backup);
+    await store.remove(KEY, noops);
+    expect(openCloudFiles(s.home).read(BACKUP_FILE)).toBe(backup);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("logout deletes stored tokens before it releases the credential lock", async () => {
+  const s = sandbox();
+  try {
+    const handles = memoryHandles();
+    const real = openCloudFiles(s.home);
+    const events: string[] = [];
+    const files: DeviceFiles = {
+      ...real,
+      lock() {
+        const held = real.lock();
+        return {
+          release() {
+            events.push("release");
+            held.release();
+          },
+        };
+      },
+    };
+    const store = credentialStore(files, {
+      wait: noWait,
+      handles: {
+        ...handles.store,
+        delete: (name) => {
+          events.push("delete");
+          return handles.store.delete(name);
+        },
+      },
+    });
+    await store.save(entry(NOW));
+    events.length = 0;
+    await store.remove(KEY, noops);
+    expect(events).toEqual(["delete", "release"]);
   } finally {
     s.close();
   }
