@@ -1,15 +1,13 @@
 {
   "type": "object",
   "properties": {
-    "id": { "type": "string" },
-    "expectRevision": { "type": "integer" },
-    "current": { "type": "string" },
-    "why": { "type": "string" },
-    "next": { "type": "string" },
-    "evidence": { "type": "array", "items": { "type": "string" } },
-    "fails": { "type": "array", "items": { "type": "string" } },
-    "unclear": { "type": "array", "items": { "type": "string" } }
-  },
-  "required": ["id", "expectRevision", "current"],
-  "additionalProperties": false
+    "id": { "type": "string", "description": "Issue" },
+    "expectRevision": { "type": "integer", "description": "Rev" },
+    "current": { "type": "string", "description": "Now" },
+    "why": { "type": "string", "description": "Why" },
+    "next": { "type": "string", "description": "Next" },
+    "evidence": { "type": "array", "description": "Proof" },
+    "fails": { "type": "array", "description": "Fails" },
+    "unclear": { "type": "array", "description": "Open" }
+  }
 }
