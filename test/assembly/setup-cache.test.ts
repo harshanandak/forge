@@ -17,4 +17,4 @@ test("an unchanged file is trusted only when it was written before the timestamp
   expect(trusted(97n * SECOND)).toBe(true);
   expect(trusted(98n * SECOND)).toBe(false);
   expect(trusted(100n * SECOND)).toBe(false);
-});
+, 5_000);
