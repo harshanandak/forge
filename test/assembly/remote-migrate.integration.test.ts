@@ -566,6 +566,41 @@ test(
 );
 
 test(
+  "a journal naming another target refuses a second migration before any network call",
+  async () => {
+    const rig = await createRig();
+    const journal = memoryJournal();
+    try {
+      journal.journal.write({
+        sourceOrigin: "http://source.test",
+        sourceProject: "proj",
+        targetOrigin: "http://earlier.test",
+        targetProject: "proj",
+        projectIdentity: identity,
+        envelopeDigest: `sha256:${"a".repeat(64)}`,
+        activationDigest: `sha256:${"b".repeat(64)}`,
+      });
+      const failure = await migrateCloudToServe({
+        ...migrationInput(rig),
+        journal: journal.journal,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      expect((failure as ForgeFailure).error.code).toBe("INPUT_CONFLICT");
+      expect((failure as ForgeFailure).error.message).toContain(
+        "http://earlier.test/p/proj may already be live",
+      );
+      expect(rig.calls).toEqual([]);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
   "stopping before resume reruns only the resume with the journal digest",
   async () => {
     let armed = true;

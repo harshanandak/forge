@@ -156,11 +156,16 @@ function matchingJournal(
     entry === undefined ||
     entry.sourceOrigin !== input.source.origin ||
     entry.sourceProject !== input.source.project ||
-    entry.targetOrigin !== input.target.origin ||
-    entry.targetProject !== input.target.project ||
     entry.projectIdentity !== input.checkout.identity
   )
     return undefined;
+  if (
+    entry.targetOrigin !== input.target.origin ||
+    entry.targetProject !== input.target.project
+  )
+    throw conflict(
+      `An earlier migration to ${entry.targetOrigin}/p/${entry.targetProject} may already be live; rerun with that target, or delete .forge/remote-migrate.json after discarding it`,
+    );
   return entry;
 }
 
