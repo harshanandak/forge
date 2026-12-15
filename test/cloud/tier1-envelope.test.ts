@@ -668,7 +668,7 @@ test(
       await readCanaries(opened.run, c);
       opened.f.env.CLOUD_KEK_CURRENT = newKey();
       opened.f.restart();
-      const exec = opened.f.storage.sql.exec.bind(opened.f.storage.sql);
+      const runSql = opened.f.storage.sql.exec.bind(opened.f.storage.sql);
       let updates = 0;
       let plaintextScans = 0;
       opened.f.storage.sql.exec = (statement, ...bindings) => {
@@ -686,7 +686,7 @@ test(
             "SELECT 1 FROM cloud_v3_commits WHERE typeof(body)='text' LIMIT 1"
         )
           plaintextScans += 1;
-        return exec(statement, ...bindings);
+        return runSql(statement, ...bindings);
       };
       const steps: number[] = [];
       for (let turn = 0; turn < 8 && plaintextTotal(opened.f) > 0; turn++) {
@@ -787,7 +787,7 @@ test(
     try {
       const plaintextPages = plaintextCount(opened.f, "cloud_v3_pages");
       expect(plaintextPages).toBeGreaterThan(0);
-      const exec = opened.f.storage.sql.exec.bind(opened.f.storage.sql);
+      const runSql = opened.f.storage.sql.exec.bind(opened.f.storage.sql);
       let plaintextScans = 0;
       opened.f.storage.sql.exec = (statement, ...bindings) => {
         if (
@@ -797,7 +797,7 @@ test(
             "SELECT 1 FROM cloud_v3_commits WHERE typeof(body)='text' LIMIT 1"
         )
           plaintextScans += 1;
-        return exec(statement, ...bindings);
+        return runSql(statement, ...bindings);
       };
       await opened.f.alarm();
       expect(plaintextScans).toBe(0);
