@@ -1,0 +1,4 @@
+{
+  "package": "aws4fetch",
+  "port": "cloud/src/v3-dek.ts#KeyWrapPort"
+}

@@ -166,6 +166,17 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Swap proof:** `OAuthAdapter` and `OAuthOptions` describe the request/response boundary. The adapter's type-only provider import derives the string token/resource parameters from `validateToken`; callers import only the adapter surface. Structure guards verify package ownership in this foundation. Protocol implementation and the fake-upstream flow contract are deferred to forge-1105; no runtime swap or OAuth behavior is proven here.
 - **Adapter:** `cloud/src/adapters/workers-oauth/`, declaring its provider-neutral `OAuthAdapter` surface. Only that folder imports the provider.
 
+### aws4fetch
+
+- **Saves:** AWS Signature Version 4 request signing with WebCrypto in the Worker. Node and Workers provide fetch and crypto primitives, not SigV4 canonicalization, signing-key derivation or authorization headers.
+- **Maintenance:** small single-maintainer package at [mhart/aws4fetch](https://github.com/mhart/aws4fetch); exact 1.0.20 is its last release and was published in August 2024, so the maintenance risk is explicit and upstream inactivity must be reconsidered before wider AWS use.
+- **Transitive packages:** 0 runtime dependencies in the pinned package.
+- **Fit:** pure JavaScript using fetch and WebCrypto, matching Cloudflare Workers and Node 24/26. It declares no preinstall, install or postinstall script; its development `prepare` script does not run for the pinned registry dependency. The adapter uses `AwsClient.sign` only and sends the signed request through the injected fetcher with the operation timeout owned by `cloud/src/customer-key-wrap.ts`.
+- **Licence:** MIT.
+- **Trust:** long-standing AWS signing package by Michael Hart, exact version and integrity pinned in `cloud/bun.lock`; about 64 KiB unpacked, with the stale August 2024 release state disclosed above.
+- **Swap proof:** only `cloud/src/adapters/aws-kms/` imports it. That adapter supplies a signer factory to the provider-neutral `projectKeyWrap`; tests drive KMS through a fake fetcher with no network, so another signer replaces only that adapter folder.
+- **Adapter:** `cloud/src/adapters/aws-kms/` (`cloud/src/v3-dek.ts#KeyWrapPort`).
+
 ### wrangler
 
 - **Saves:** Cloudflare Worker bundling, local runtime orchestration and deployment tooling that Node built-ins do not provide. This is cloud development tooling, not a CLI runtime dependency.

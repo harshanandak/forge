@@ -34,6 +34,9 @@ import { poppyRoute } from "./poppy.ts";
 
 interface Env extends LoginEnv {
   readonly ADMIN_TOKEN?: string;
+  readonly CLOUD_CUSTOMER_KEYS?: string;
+  readonly CLOUD_KMS_ACCESS_KEY_ID?: string;
+  readonly CLOUD_KMS_SECRET_ACCESS_KEY?: string;
   readonly FORGE_CLOUD_MIN_FORMAT_VERSION?: unknown;
   readonly PROJECTS: {
     idFromName(name: string): unknown;
