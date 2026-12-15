@@ -41,7 +41,7 @@ Close the active Board + reliability wave and cut a clean npm `latest` release b
 
 ### Release 0.0.16 — High-Agent-Density Cloud Sync (Multi-Machine Live Sync First)
 
-Ship right after `0.0.15` so all active developer machines (`laptop`, `instabox-forge`, `freestyle-sol`, `litel081`, and future team boxes) share live issues, leases, receipts, and memory immediately — letting us dogfood multi-machine sync while building `0.0.17`+.
+Ship right after `0.0.15` so all active developer machines (`laptop`, `vm-a`, `freestyle-sol`, `laptop-a`, and future team boxes) share live issues, leases, receipts, and memory immediately — letting us dogfood multi-machine sync while building `0.0.17`+.
 
 - **Slice 1 (`forge-2474` -> closes `forge-2478` P1):** Switch SQLite store to `WAL` (`synchronous=FULL`) with WAL-safe inspection and restore paths. Simultaneously cuts Windows Board conformance from `9.2–13.1s` (flaking at `15s`) to `5.8s` and lays the lock-free local WAL replica foundation needed for multi-agent Cloud Sync.
 
