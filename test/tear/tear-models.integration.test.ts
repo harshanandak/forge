@@ -18,6 +18,7 @@ const MODELS = [
   "state-owner",
   "state-leases",
   "serve-auth",
+  "daemon-ipc",
 ] as const;
 
 for (const model of MODELS)
