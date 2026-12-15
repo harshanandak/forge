@@ -57,7 +57,7 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
   {
     op: "cloud.head-write",
     name: "head_write",
-    description: "Set issue HEAD (expectRevision 0 = new).",
+    description: "Replace issue HEAD; omitted fields clear.",
     inputSchema: HeadWriteInput,
     annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   },
