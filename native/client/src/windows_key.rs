@@ -10,9 +10,10 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorOwner, GetTokenInformation,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES, TOKEN_GROUPS,
-    TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenOwner, TokenUser,
+    DACL_SECURITY_INFORMATION, EqualSid, GetFileSecurityW, GetSecurityDescriptorOwner,
+    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SID_AND_ATTRIBUTES, TOKEN_GROUPS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenGroups,
+    TokenOwner, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
@@ -169,16 +170,41 @@ fn token_identity() -> Option<WindowsIdentity> {
     result
 }
 
+fn owner_info(path: &Path) -> Option<String> {
+    let name = wide_path(path);
+    let mut buffer = vec![0u8; 65536];
+    let mut needed = 0u32;
+    if unsafe {
+        GetFileSecurityW(
+            name.as_ptr(),
+            OWNER_SECURITY_INFORMATION,
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as u32,
+            &mut needed,
+        )
+    } == 0
+    {
+        return None;
+    }
+    let mut owner: PSID = ptr::null_mut();
+    let mut defaulted = 0;
+    if unsafe { GetSecurityDescriptorOwner(buffer.as_mut_ptr().cast(), &mut owner, &mut defaulted) }
+        == 0
+    {
+        return None;
+    }
+    unsafe { sid_text(owner) }
+}
+
 fn security_info(path: &Path) -> Option<SecurityInfo> {
     let name = wide_path(path);
-    let mut owner: PSID = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
     let status = unsafe {
         GetNamedSecurityInfoW(
             name.as_ptr(),
             SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
@@ -189,7 +215,7 @@ fn security_info(path: &Path) -> Option<SecurityInfo> {
         return None;
     }
     let result = (|| {
-        let owner_text = unsafe { sid_text(owner) }?;
+        let owner_text = owner_info(path)?;
         let mut text: windows_sys::core::PWSTR = ptr::null_mut();
         if unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
