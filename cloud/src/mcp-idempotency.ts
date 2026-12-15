@@ -60,11 +60,6 @@ async function requestIdFor(
   return `mcp-intent-${hex}`;
 }
 
-/**
- * The retry key is scoped to project and tool and becomes the command's request id, so the project
- * authority's receipt layer replays an identical retry atomically and refuses a changed payload.
- * Without an intent_id the input is untouched and the caller keeps a fresh request id per call.
- */
 export async function resolveIntent(
   project: string,
   op: string,
@@ -91,7 +86,6 @@ const RECEIPT_CONFLICT_MESSAGE = "Request ID belongs to a different input";
 export const INTENT_CONFLICT_MESSAGE =
   "intent_id was already used with different arguments; reuse the original arguments to replay it, or send a new intent_id";
 
-/** Rewrites the receipt layer's request-id conflict into the caller's vocabulary. */
 export async function explainIntentConflict(
   response: Response,
 ): Promise<Response> {
