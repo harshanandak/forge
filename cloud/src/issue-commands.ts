@@ -101,6 +101,8 @@ const EXPOSED: readonly string[] = [
   "cloud.block-list",
   "cloud.block-show",
   "cloud.block-invoke",
+  "cloud.head-write",
+  "cloud.head-show",
 ];
 const operations = manifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>

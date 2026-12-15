@@ -50,6 +50,16 @@ module.exports = {
       "UNAVAILABLE",
       "Cloud decisions are read on Forge Cloud; call decision_show on the unified /mcp endpoint",
     ),
+  "cloud.head-write": () =>
+    fail(
+      "UNAVAILABLE",
+      "Issue HEAD is written on Forge Cloud; call head_write on the unified /mcp endpoint",
+    ),
+  "cloud.head-show": () =>
+    fail(
+      "UNAVAILABLE",
+      "Issue HEAD is read on Forge Cloud; call issue_orient on the unified /mcp endpoint",
+    ),
   "cloud.block-invoke": () =>
     fail(
       "UNAVAILABLE",

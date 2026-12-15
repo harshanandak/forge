@@ -118,6 +118,30 @@
       "title": "Show a cloud decision",
       "summary": "Show one decision in the project by id through the MCP decision_show tool, including its full text and reasoning chain. The local handler is unavailable by design."
     },
+    "cloud.head-write": {
+      "title": "Write an issue's HEAD record",
+      "summary": "Replace an issue's HEAD through the MCP head_write tool: current truth, why, next, evidence, open failures, explicit unclear list. expectRevision is required (0 first); a stale one is refused with the current HEAD in observed. issue_orient reads it. Local handler unavailable by design.",
+      "examples": [
+        {
+          "input": {
+            "id": "forge-1",
+            "expectRevision": 0,
+            "current": "Retry path fixed; CI pending",
+            "next": "Merge after CI",
+            "unclear": ["Whether the flake predates this change"]
+          }
+        }
+      ]
+    },
+    "cloud.head-show": {
+      "title": "Show an issue's HEAD record",
+      "summary": "Read the issue's HEAD record and its revision, or revision 0 when none exists. The local handler is unavailable by design.",
+      "examples": [
+        {
+          "input": { "id": "forge-1" }
+        }
+      ]
+    },
     "cloud.block-invoke": {
       "title": "Invoke a custom block operation",
       "summary": "Custom block operations run locally with the block installed (forge <op> locally). On the pinned MCP endpoint the cloud verifies the block and operation are registered, then returns a local-only refusal naming the block and digest instead of executing it.",

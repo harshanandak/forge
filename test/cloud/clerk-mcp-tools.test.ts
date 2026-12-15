@@ -253,6 +253,7 @@ test("the tool list is the nine MCP issue tools, the memory and block tools plus
     "block_show",
     "memory_list",
     "decision_show",
+    "head_write",
     "submit_feedback",
   ]);
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
@@ -276,6 +277,7 @@ test("the tool list is the nine MCP issue tools, the memory and block tools plus
     "block_show",
     "memory_list",
     "decision_show",
+    "head_write",
     "submit_feedback",
   ]);
   const read = {
@@ -310,6 +312,7 @@ test("the tool list is the nine MCP issue tools, the memory and block tools plus
     read,
     read,
     read,
+    write,
     write,
   ]);
   expect(Object.keys(body.result.tools[0]!.inputSchema.properties)).toEqual([

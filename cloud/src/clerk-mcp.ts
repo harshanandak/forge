@@ -158,6 +158,7 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "block_register",
   "block_list",
   "block_show",
+  "head_write",
   "submit_feedback",
 ]);
 

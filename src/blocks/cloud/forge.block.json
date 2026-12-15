@@ -136,6 +136,28 @@
       "callers": ["agent", "human"],
       "stability": "experimental"
     },
+    "cloud.head-write": {
+      "cli": "cloud.head-write",
+      "input": "schemas/head-write.input.json",
+      "output": "schemas/head-write.output.json",
+      "context": "project",
+      "timeoutMs": 15000,
+      "effects": ["head:write"],
+      "idempotent": false,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "cloud.head-show": {
+      "cli": "cloud.head-show",
+      "input": "schemas/head-show.input.json",
+      "output": "schemas/head-show.output.json",
+      "context": "project",
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
     "cloud.block-invoke": {
       "cli": "cloud.block-invoke",
       "input": "schemas/block-invoke.input.json",

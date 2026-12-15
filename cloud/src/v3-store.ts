@@ -68,6 +68,7 @@ import {
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
 import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
 import type { BlockSlot, BlockWrite } from "./v3-block.ts";
+import type { HeadSlot, HeadWrite } from "./v3-issue-head.ts";
 import { isV3Held } from "./v3-hold.ts";
 import { bindProjectIdentity } from "./v3-project-identity.ts";
 import { inheritRowStore, TABLE_PROBE } from "./store.ts";
@@ -226,6 +227,7 @@ export const COLLECTIONS = [
   "comment",
   "control",
   "evidence",
+  "issuehead",
   "lease",
   "link",
   "memory",
@@ -513,6 +515,7 @@ interface Values {
   readonly record: unknown;
   readonly memory: MemorySlot;
   readonly block: BlockSlot;
+  readonly issuehead: HeadSlot;
 }
 export interface V3Image {
   readonly root: Readonly<Record<string, unknown>> & {
@@ -958,6 +961,7 @@ function recoveryImage(
       control: new Map(),
       comment: new Map(),
       evidence: new Map(),
+      issuehead: new Map(),
       lease: new Map(),
       link: new Map(),
       memory: new Map(),
@@ -2166,6 +2170,7 @@ function foldRow(
     records.evidence,
     records.memory,
     records.blocks,
+    records.heads,
   );
   const discardValues = digestLoaders.has(image);
   const cachedEntries: [string, DigestPointer, unknown][] = [];
@@ -2645,6 +2650,7 @@ function append(
     const pendingEvidence = new Map<string, Slot>();
     const pendingMemory = new Map<string, Slot>();
     const pendingBlocks = new Map<string, Slot>();
+    const pendingHeads = new Map<string, Slot>();
     let floor = image.recordFloor;
     const read = (key: string) =>
       pending.get(key) ?? image.entries.record.get(key);
@@ -2681,7 +2687,9 @@ function append(
                   ? pendingMemory.get(key)
                   : collection === "block"
                     ? pendingBlocks.get(key)
-                    : undefined;
+                    : collection === "issuehead"
+                      ? pendingHeads.get(key)
+                      : undefined;
         return slot !== undefined && "value" in slot
           ? slot.value
           : image.load(collection, key);
@@ -2699,6 +2707,8 @@ function append(
         pendingMemory.set(key, { value });
       for (const { key, value } of records.blocks ?? [])
         pendingBlocks.set(key, { value });
+      for (const { key, value } of records.heads ?? [])
+        pendingHeads.set(key, { value });
       return {
         body,
         frame,
@@ -2710,6 +2720,7 @@ function append(
           records.evidence,
           records.memory,
           records.blocks,
+          records.heads,
         ),
       };
     });
@@ -2881,6 +2892,7 @@ function ordinaryWrites(
   evidence: NonNullable<ReturnType<typeof verifyRecordFrame>["evidence"]> = [],
   memory: readonly MemoryWrite[] = [],
   blocks: readonly BlockWrite[] = [],
+  heads: readonly HeadWrite[] = [],
 ) {
   const { time, lease, outcome, witness } = frame;
   const writes: SlotWrite[] = [];
@@ -2903,6 +2915,8 @@ function ordinaryWrites(
     writes.push(["evidence", key, { value }]);
   for (const { key, value } of memory) writes.push(["memory", key, { value }]);
   for (const { key, value } of blocks) writes.push(["block", key, { value }]);
+  for (const { key, value } of heads)
+    writes.push(["issuehead", key, { value }]);
   return writes;
 }
 

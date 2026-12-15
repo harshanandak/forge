@@ -328,6 +328,7 @@ test("landing reopen attempt cleanup selection and slots have no v3 collection a
       "comment",
       "control",
       "evidence",
+      "issuehead",
       "lease",
       "link",
       "memory",
