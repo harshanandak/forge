@@ -13,6 +13,8 @@ const SECRETS = [
   "ADMIN_TOKEN",
   "V3_SEAL_KEY",
   "CLOUD_KEK_CURRENT",
+  "CLOUD_KMS_ACCESS_KEY_ID",
+  "CLOUD_KMS_SECRET_ACCESS_KEY",
   "CLERK_SECRET_KEY",
 ];
 const FAKE =
@@ -245,12 +247,15 @@ if (config) {
       }
     };
     const names = ask("secret", "list", "--format", "json").map((s) => s?.name);
-    const required = SECRETS.filter(
-      (name) =>
-        name !== "CLERK_SECRET_KEY" &&
-        (v3.names.length > 0 ||
-          (name !== "V3_SEAL_KEY" && name !== "CLOUD_KEK_CURRENT")),
-    );
+    const required = SECRETS.filter((name) => {
+      if (name === "CLERK_SECRET_KEY") return false;
+      if (name.startsWith("CLOUD_KMS_"))
+        return vars.CLOUD_CUSTOMER_KEYS !== undefined;
+      return (
+        v3.names.length > 0 ||
+        (name !== "V3_SEAL_KEY" && name !== "CLOUD_KEK_CURRENT")
+      );
+    });
     for (const name of required)
       if (!names.includes(name)) bad(`secret ${name} is not set on the Worker`);
     if (
