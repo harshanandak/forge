@@ -46,6 +46,7 @@ const ALLOWLISTED_ACTIONS: Readonly<
     "block_register",
     "block_list",
     "block_show",
+    "head_write",
     "submit_feedback",
   ]),
   admin: new Set(ADMIN_ACTIONS),

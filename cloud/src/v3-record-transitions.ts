@@ -36,6 +36,15 @@ import {
   type BlockValue,
   type BlockWrite,
 } from "./v3-block.ts";
+import {
+  headEffect,
+  headEvent,
+  headSlotKey,
+  headSlotValid,
+  revisionOf,
+  type HeadValue,
+  type HeadWrite,
+} from "./v3-issue-head.ts";
 import type { Frame, V3Image } from "./v3-store.ts";
 
 type RecordValue = { revision: number } & (
@@ -308,6 +317,7 @@ export function verifyRecordFrame(
   evidence?: { key: string; value: EvidenceReceipt }[];
   memory?: MemoryWrite[];
   blocks?: BlockWrite[];
+  heads?: HeadWrite[];
   result?: unknown;
 } {
   const changes: { key: string; value: RecordValue }[] = [];
@@ -628,6 +638,47 @@ export function verifyRecordFrame(
       changes,
       comments,
       blocks: effect.writes,
+      result: effect.result,
+    };
+  }
+
+  if (frame.operation === "cloud.head-write") {
+    if (frame.outcome?.status !== "ok") {
+      if (frame.changes !== undefined || frame.events.length !== 0)
+        throw refuse();
+      return { floor, changes, comments, result: undefined };
+    }
+    if (
+      !frame.outcome ||
+      frame.changes !== undefined ||
+      frame.events.length !== 1
+    )
+      throw refuse();
+    const [written] = frame.events;
+    if (!isObject(written)) throw refuse();
+    const parsed = headEvent(written);
+    if (parsed === undefined || read(`r${parsed.number}`) === undefined)
+      throw refuse();
+    const key = headSlotKey(parsed.number);
+    const existing = load("issuehead", key);
+    if (existing !== undefined && !headSlotValid(key, existing)) throw refuse();
+    if (revisionOf(existing as HeadValue | undefined) !== parsed.expectRevision)
+      throw refuse();
+    const effect = headEffect({
+      ...parsed,
+      time: frame.time,
+      existing: existing as HeadValue | undefined,
+    });
+    if (
+      canonicalJson(frame.events) !== canonicalJson(effect.events) ||
+      !resultMatches(frame.outcome, effect.result)
+    )
+      throw refuse();
+    return {
+      floor,
+      changes,
+      comments,
+      heads: effect.writes,
       result: effect.result,
     };
   }
