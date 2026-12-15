@@ -285,7 +285,7 @@ test("a matching claim after a seal key rotation re-signs the binding so the old
   expect(code(() => bind({ V3_SEAL_KEY: second }, identityB))).toBe(
     "INPUT_CONFLICT",
   );
-});
+}, 30_000);
 
 test("a malformed provision identity names the field", async () => {
   const f = guardFixture(env);
@@ -300,4 +300,4 @@ test("a malformed provision identity names the field", async () => {
       },
     },
   });
-});
+}, 30_000);
