@@ -392,10 +392,10 @@ for (const [name, args] of Object.entries(phaseCommands)) {
 const warm = new Map<string, Record<string, number>>();
 for (const [name, args] of Object.entries(phaseCommands)) {
   const row: Record<string, number> = {};
-  for (const [label, mode, oneShot] of [
+  for (const [label, mode, singleFlight] of [
     ["reuse (long-lived host)", "reuse", false],
-    ["reuse (oneShot blocks)", "reuse", true],
-    ["recompose (oneShot)", "recompose", true],
+    ["reuse (single flight)", "reuse", true],
+    ["recompose (single flight)", "recompose", true],
   ] as const) {
     const report = JSON.parse(
       node([
@@ -403,7 +403,7 @@ for (const [name, args] of Object.entries(phaseCommands)) {
         mode,
         "--calls",
         String(calls),
-        ...(oneShot ? ["--one-shot"] : []),
+        ...(singleFlight ? ["--single-flight"] : []),
         "--",
         ...args,
       ]).stdout,

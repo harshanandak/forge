@@ -35,7 +35,7 @@ export interface RemoteMigrationInput {
   };
   readonly source: MigrationEndpoint;
   readonly target: MigrationEndpoint;
-  readonly journal?: RemoteMigrationJournal;
+  readonly journal: RemoteMigrationJournal;
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
   readonly now?: () => number;
@@ -100,8 +100,9 @@ function heldFailure(
   error: unknown,
   source: MigrationEndpoint,
   signal: AbortSignal | undefined,
+  note: string,
 ): unknown {
-  const release = `The source project may be held for migration. Release it only when migration will not be rerun: POST ${source.origin}/p/${source.project}/hold with body {"action":"release"} using the source admin token.`;
+  const release = `${note}The source project may be held for migration. Release it only when migration will not be rerun: POST ${source.origin}/p/${source.project}/hold with body {"action":"release"} using the source admin token.`;
   if (
     signal?.aborted === true ||
     (error instanceof ForgeFailure &&
@@ -151,16 +152,21 @@ function journalEntry(value: unknown): RemoteMigrationJournalEntry | undefined {
 function matchingJournal(
   input: RemoteMigrationInput,
 ): RemoteMigrationJournalEntry | undefined {
-  const entry = journalEntry(input.journal?.read());
+  const entry = journalEntry(input.journal.read());
   if (
     entry === undefined ||
     entry.sourceOrigin !== input.source.origin ||
     entry.sourceProject !== input.source.project ||
-    entry.targetOrigin !== input.target.origin ||
-    entry.targetProject !== input.target.project ||
     entry.projectIdentity !== input.checkout.identity
   )
     return undefined;
+  if (
+    entry.targetOrigin !== input.target.origin ||
+    entry.targetProject !== input.target.project
+  )
+    throw conflict(
+      `An earlier migration to ${entry.targetOrigin}/p/${entry.targetProject} may already be live; rerun with that target, or delete .forge/remote-migrate.json after discarding it`,
+    );
   return entry;
 }
 
@@ -191,6 +197,8 @@ export async function migrateCloudToServe(
   ) => request(endpoint, fetcher, signal, route, method, body, manifestDigest);
   const journal = matchingJournal(input);
   let sourceHeld = false;
+  const liveTarget = `The target ${input.target.origin}/p/${input.target.project} may already be accepting writes: rerun the same command to finish, and discard that target before any release of the source. `;
+  let note = journal === undefined ? "" : liveTarget;
   try {
     let rememberedPin: string | undefined;
     let promoted: RemoteMigrationJournalEntry | undefined;
@@ -287,7 +295,7 @@ export async function migrateCloudToServe(
       );
     const activationDigest = verified.activationDigest;
     try {
-      input.journal?.write({
+      input.journal.write({
         sourceOrigin: input.source.origin,
         sourceProject: input.source.project,
         targetOrigin: input.target.origin,
@@ -302,6 +310,7 @@ export async function migrateCloudToServe(
         "The target is restored but not promoted; rerunning the same command is safe.",
       );
     }
+    note = liveTarget;
     const lifecycle = valueOf(
       await call(
         input.target,
@@ -315,6 +324,6 @@ export async function migrateCloudToServe(
     await resume(activationDigest);
     return result(activationDigest);
   } catch (error) {
-    throw sourceHeld ? heldFailure(error, input.source, input.signal) : error;
+    throw sourceHeld ? heldFailure(error, input.source, signal, note) : error;
   }
 }

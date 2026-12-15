@@ -211,7 +211,7 @@ export async function laneCommands(
   const assembly = await createAssembly({
     root: repo,
     deviceRoot,
-    oneShot: true,
+    singleFlight: true,
     providers: { env },
   });
   const controller = new AbortController();

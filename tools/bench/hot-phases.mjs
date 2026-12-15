@@ -6,7 +6,7 @@ const callsAt = options.indexOf("--calls");
 const calls = callsAt === -1 ? 10 : Number(options[callsAt + 1]);
 if (!Number.isInteger(calls) || calls < 1)
   throw new Error("--calls needs a positive integer");
-const oneShot = options.includes("--one-shot");
+const singleFlight = options.includes("--single-flight");
 const bootMs = performance.now();
 
 const command = await import("../../dist/src/assembly/command.js");
@@ -60,7 +60,11 @@ if (mode === "cold") {
     if (call > 0) perCallMs.push(performance.now() - started);
   };
   if (mode === "reuse") {
-    const assembly = await index.createAssembly({ root, deviceRoot, oneShot });
+    const assembly = await index.createAssembly({
+      root,
+      deviceRoot,
+      singleFlight,
+    });
     try {
       for (let call = 0; call <= calls; call += 1)
         await timed(call, () =>
@@ -72,10 +76,10 @@ if (mode === "cold") {
   } else {
     for (let call = 0; call <= calls; call += 1)
       await timed(call, () =>
-        index.withLocalCommandAssembly(oneShot, (assembly) =>
+        index.withLocalCommandAssembly(singleFlight, (assembly) =>
           command.dispatchLocalCommand(forgeArgs, assembly),
         ),
       );
   }
-  realWrite(`${JSON.stringify({ mode, oneShot, perCallMs })}\n`);
+  realWrite(`${JSON.stringify({ mode, singleFlight, perCallMs })}\n`);
 } else throw new Error(`unknown mode ${mode}`);

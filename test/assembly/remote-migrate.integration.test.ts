@@ -307,6 +307,7 @@ const migrationInput = (rig: Rig) => ({
     project: "proj",
     adminToken: targetAdmin,
   },
+  journal: memoryJournal().journal,
   fetch: rig.fetch,
   wait: () => Promise.resolve(),
 });
@@ -541,6 +542,9 @@ test(
         (error: unknown) => error,
       );
       expect(first).toBeInstanceOf(ForgeFailure);
+      expect((first as ForgeFailure).error.repair).toContain(
+        "http://target.test/p/proj may already be accepting writes",
+      );
       const entry = journal.read();
       expect(entry).toMatchObject({ projectIdentity: identity });
       const at = rig.calls.length;
@@ -557,6 +561,41 @@ test(
       expect(
         rerun.filter((call) => call.endsWith("/restore/resume")),
       ).toHaveLength(1);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a journal naming another target refuses a second migration before any network call",
+  async () => {
+    const rig = await createRig();
+    const journal = memoryJournal();
+    try {
+      journal.journal.write({
+        sourceOrigin: "http://source.test",
+        sourceProject: "proj",
+        targetOrigin: "http://earlier.test",
+        targetProject: "proj",
+        projectIdentity: identity,
+        envelopeDigest: `sha256:${"a".repeat(64)}`,
+        activationDigest: `sha256:${"b".repeat(64)}`,
+      });
+      const failure = await migrateCloudToServe({
+        ...migrationInput(rig),
+        journal: journal.journal,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      expect((failure as ForgeFailure).error.code).toBe("INPUT_CONFLICT");
+      expect((failure as ForgeFailure).error.message).toContain(
+        "http://earlier.test/p/proj may already be live",
+      );
+      expect(rig.calls).toEqual([]);
     } finally {
       await rig.close();
     }
@@ -626,6 +665,9 @@ test(
         (error: unknown) => error,
       );
       expect(first).toBeInstanceOf(ForgeFailure);
+      expect((first as ForgeFailure).error.repair).toContain(
+        "http://target.test/p/proj may already be accepting writes",
+      );
       const entry = journal.read();
       expect(entry).toMatchObject({ projectIdentity: identity });
       setSystemTime(start + 601_000);
@@ -751,6 +793,9 @@ test(
         (error: unknown) => error,
       );
       expect(failure).toBeInstanceOf(ForgeFailure);
+      expect((failure as ForgeFailure).error.repair).not.toContain(
+        "may already be accepting writes",
+      );
       expect((failure as ForgeFailure).error.repair).toContain(
         '{"action":"release"}',
       );
