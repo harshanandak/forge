@@ -11,9 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { parse } from "yaml";
-import {
-  nativeTargets,
-} from "../../tools/release/native-packages.ts";
+import { nativeTargets } from "../../tools/release/native-packages.ts";
 
 setDefaultTimeout(1_000);
 

@@ -397,10 +397,12 @@ const complete = [
   ].map((leg) => named(`Verify (${leg})`)),
   ...verifyPrNames.map(named),
   ...verifyMainNames.map(named),
-  ...[node26Name, speedMainName, nativeName, nativePackagesName].map((name) => ({
-    ...skipped,
-    name,
-  })),
+  ...[node26Name, speedMainName, nativeName, nativePackagesName].map(
+    (name) => ({
+      ...skipped,
+      name,
+    }),
+  ),
 ];
 
 test("does not rerun when every needed job exists and only the gate failed", () => {
