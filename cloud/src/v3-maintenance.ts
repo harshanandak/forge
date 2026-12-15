@@ -1,7 +1,14 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import { openBody, PLAINTEXT_BODY_BYTES } from "./v3-rows.ts";
+import {
+  hasStorageRowCipher,
+  markStorageRowsResealed,
+  openBody,
+  PLAINTEXT_BODY_BYTES,
+  storageRowsResealed,
+} from "./v3-rows.ts";
+import { plaintextRowsRemain, resealPlaintextRows } from "./v3-reseal.ts";
 import type { DurableStorage } from "./store.ts";
 import {
   approvalRetentionPlan,
@@ -35,6 +42,7 @@ export const CHECKPOINT_TURN_ROWS = 12;
 export const V3_IDLE_CHECKPOINT_MS = 60_000;
 const CHECKPOINT = "checkpoint";
 const RETENTION = "retention";
+const RESEAL = "reseal";
 const RAW_TAIL_LIMIT = 1_024 * 1_024;
 const EVENT = "forge.v3.maintenance";
 const MINUTE_MS = 60_000;
@@ -428,7 +436,20 @@ const retentionDuty: Duty = {
     }),
 };
 
-const DUTIES: readonly Duty[] = [checkpointDuty, retentionDuty];
+const resealDuty: Duty = {
+  name: RESEAL,
+  due: ({ db, storage }) =>
+    hasStorageRowCipher(storage) &&
+    !storageRowsResealed(storage) &&
+    plaintextRowsRemain(db),
+  run: ({ db, storage }) => {
+    const more = resealPlaintextRows(db);
+    if (!more) markStorageRowsResealed(storage);
+    return Promise.resolve(more);
+  },
+};
+
+const DUTIES: readonly Duty[] = [checkpointDuty, retentionDuty, resealDuty];
 
 const bucket = (
   next: number | null,

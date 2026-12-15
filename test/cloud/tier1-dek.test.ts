@@ -119,7 +119,11 @@ test(
     expect(cache.get(dekCacheId(scope, 1, before.kekId))).toBeDefined();
     expect(await rewrapDeks(db, rotating, cache, scope)).toBe(1);
     expect(cache.get(dekCacheId(scope, 1, before.kekId))).toBeUndefined();
+    await activeDek(db, rotating, cache, scope, 1);
+    const currentCacheId = dekCacheId(scope, 1, rotating.kekId);
+    expect(cache.get(currentCacheId)).toBeDefined();
     expect(await rewrapDeks(db, rotating, cache, scope)).toBe(0);
+    expect(cache.get(currentCacheId)).toBeDefined();
     const row = db.get(`SELECT kek_id FROM ${V3_DEK}`) as { kek_id: string };
     expect(row.kek_id).toBe(rotating.kekId);
     const retired = platformKeyWrap({ CLOUD_KEK_CURRENT: nextKek })!;

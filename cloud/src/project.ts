@@ -271,7 +271,13 @@ import {
   withinDepth,
 } from "./v3-store.ts";
 import { portableObjectStore } from "./portable-object-store.ts";
-import { activeDek, DekCache, hasDekRow, platformKeyWrap } from "./v3-dek.ts";
+import {
+  activeDek,
+  DekCache,
+  hasDekRow,
+  platformKeyWrap,
+  rewrapDeks,
+} from "./v3-dek.ts";
 import {
   bindStorageRowCipher,
   hasStorageRowCipher,
@@ -894,7 +900,7 @@ export class Project {
     this.#probe = undefined;
     try {
       const { root, stage } = this.#v3Data();
-      await this.#loadRowCipher(root || stage);
+      await this.#loadRowCipher(root || stage, true);
       await this.#maintain();
     } finally {
       this.#probe = undefined;
@@ -1115,10 +1121,10 @@ export class Project {
     bindStorageRowCipher(this.#storage, null);
   }
 
-  async #loadRowCipher(mayMint: boolean): Promise<void> {
+  async #loadRowCipher(mayMint: boolean, rewrap = false): Promise<void> {
     if (!this.#selection.selected) return this.#unbindRows();
     const run = this.#rowCipherQueue.then(() =>
-      this.#loadRowCipherNow(mayMint),
+      this.#loadRowCipherNow(mayMint, rewrap),
     );
     this.#rowCipherQueue = run.then(
       () => undefined,
@@ -1127,7 +1133,7 @@ export class Project {
     return run;
   }
 
-  async #loadRowCipherNow(mayMint: boolean): Promise<void> {
+  async #loadRowCipherNow(mayMint: boolean, rewrap: boolean): Promise<void> {
     const kms = () =>
       fail(
         "KMS_UNAVAILABLE",
@@ -1161,6 +1167,12 @@ export class Project {
     }
     if (!hasStorageRowCipher(this.#storage)) this.#unbindRows();
     try {
+      if (rewrap)
+        try {
+          await rewrapDeks(db, wrap, this.#dekCache, scope);
+        } catch (error) {
+          safeErrorLog("project.dek_rewrap_failed", error);
+        }
       const dek = await activeDek(db, wrap, this.#dekCache, scope, Date.now());
       bindStorageRowCipher(this.#storage, rowCipherOf(scope, dek));
     } catch (error) {
