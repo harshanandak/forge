@@ -16,8 +16,16 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const size = (value: unknown): number =>
   encoder.encode(JSON.stringify(value)).length;
+// eslint-disable-next-line no-control-regex
 const oneLine = (value: unknown): string =>
-  String(value).replace(/\r\n|\r|\n/g, " ");
+  String(value).replace(/[\u0000-\u001f\u007f]+/g, " ");
+
+function version(text: string): string {
+  let hash = 0x811c9dc5;
+  for (const byte of encoder.encode(text))
+    hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, "0");
+}
 
 function boundary(bytes: Uint8Array, end: number): number {
   let at = Math.min(end, bytes.length);
@@ -125,7 +133,7 @@ function packet(
             omitted: omitted.map((name) => ({
               section: name,
               bytes: encoder.encode(texts[name]).length,
-              cursor: `${name}:0`,
+              cursor: `${name}:0:${version(texts[name])}`,
             })),
           }),
     };
@@ -160,7 +168,9 @@ function page(
     return {
       id,
       pack: `${heading}${decoder.decode(bytes.subarray(offset, at))}`,
-      ...(at < bytes.length ? { cursor: `${section}:${at}` } : {}),
+      ...(at < bytes.length
+        ? { cursor: `${section}:${at}:${version(text)}` }
+        : {}),
     };
   };
   let result = build();
@@ -185,7 +195,7 @@ export function orientMcpV3Issue(
     (fields.cursor !== undefined &&
       !(
         typeof fields.cursor === "string" &&
-        /^[a-z]+:[0-9]+$/.test(fields.cursor)
+        /^[a-z]+:[0-9]+:[0-9a-f]{8}$/.test(fields.cursor)
       ))
   )
     throw fail("INPUT_INVALID", "input must be { id, cursor? }");
@@ -201,9 +211,14 @@ export function orientMcpV3Issue(
   const { facts, texts } = sections(item, links);
   const id = String(item.id);
   if (cursor === undefined) return packet(id, facts, texts);
-  const [name, offset] = cursor.split(":") as [string, string];
+  const [name, offset, seen] = cursor.split(":") as [string, string, string];
   const section = SECTIONS.find((entry) => entry === name);
   if (section === undefined || texts[section] === "")
     throw fail("INPUT_INVALID", "cursor names no section of this issue");
+  if (seen !== version(texts[section]))
+    throw fail(
+      "INPUT_INVALID",
+      "the section changed since this cursor was issued; call issue_orient again",
+    );
   return page(id, section, texts[section], Number(offset));
 }

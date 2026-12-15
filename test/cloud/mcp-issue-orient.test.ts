@@ -149,8 +149,9 @@ test("issue_orient refuses a cursor for no section and unknown input fields", as
   const mcp = await openProject();
   resultOf(await mcp(holder, "issue.create", { title: "Small" }));
   for (const input of [
+    { id: "forge-1", cursor: "body:0:00000000" },
+    { id: "forge-1", cursor: "nothing:0:00000000" },
     { id: "forge-1", cursor: "body:0" },
-    { id: "forge-1", cursor: "nothing:0" },
     { id: "forge-1", cursor: "../x" },
     { id: "forge-1", extra: 1 },
   ]) {
@@ -200,4 +201,42 @@ test("the cloud tool list and the orient output stay inside their recorded budge
   expect(
     bytes(MCP_TOOLS.find((tool) => tool.name === "issue_orient")),
   ).toBeLessThanOrEqual(ORIENT_TOOL_BUDGET_BYTES);
+});
+
+test("an overflow cursor is refused after the section changed", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", { title: "Big", body: long("w", 2500) }),
+  );
+  const first = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  const cursor = first.omitted!.find((item) => item.section === "body")!.cursor;
+  resultOf(await mcp(other, "issue.orient", { id: "forge-1", cursor }));
+  resultOf(await mcp(holder, "issue.claim", { id: "forge-1", ttlSeconds: 60 }));
+  resultOf(
+    await mcp(holder, "issue.update", {
+      id: "forge-1",
+      expectRevision: 1,
+      body: long("x", 2500),
+    }),
+  );
+  const refused = await mcp(other, "issue.orient", { id: "forge-1", cursor });
+  expect((refused.body as { error: { code: string } }).error.code).toBe(
+    "INPUT_INVALID",
+  );
+});
+
+test("control characters in a title cannot push the facts-only packet past 4 KB", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: "\u0001".repeat(400),
+      labels: ["\u0002".repeat(90)],
+    }),
+  );
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  expect(bytes(orient)).toBeLessThanOrEqual(4096);
 });
