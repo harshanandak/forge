@@ -64,6 +64,20 @@ function diffOutput(base: string, head: string, cwd: string): Buffer {
 
 const sha = /^[a-f0-9]{40}$/;
 const fullRisks = { windows: true, comment_guard: true };
+const nativeDaemon = /^src\/assembly\/daemon-[^/]*\.ts$/;
+
+export function nativeScope(paths: readonly string[] | null): boolean {
+  if (paths === null) return true;
+  return paths.some(
+    (path) =>
+      path === "native" ||
+      path.startsWith("native/") ||
+      nativeDaemon.test(path) ||
+      path === "src/version.ts" ||
+      path === "bin/forge.ts" ||
+      path === ".github/workflows/ci.yml",
+  );
+}
 const diffEvents = new Set(["pull_request", "merge_group"]);
 const fullEvents = new Set(["push", "schedule"]);
 
@@ -529,6 +543,7 @@ export function classifyChange(
       windows: true,
       comment_guard: true,
       ...subsystemScope(null),
+      native: true,
     };
   if (EVENT !== "pull_request" && EVENT !== "merge_group")
     throw new Error("Changes requires a supported CI event");
@@ -551,11 +566,13 @@ export function classifyChange(
     EVENT === "merge_group" && Object.values(scoped).some(Boolean)
       ? subsystemScope(null)
       : scoped;
-  if (paths === null) return { scope: "full", ...fullRisks, ...subsystems };
+  if (paths === null)
+    return { scope: "full", ...fullRisks, ...subsystems, native: true };
   return {
     scope: EVENT === "pull_request" ? scopeOf(paths) : "full",
     ...windowsRisk(paths, guardPaths),
     ...subsystems,
+    native: nativeScope(paths),
   };
 }
 

@@ -52,6 +52,7 @@ jobs:
       comment_guard: ${{ steps.diff.outputs.comment_guard }}
       cloud: ${{ steps.diff.outputs.cloud }}
       team: ${{ steps.diff.outputs.team }}
+      native: ${{ steps.diff.outputs.native }}
       main_jobs: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
@@ -720,6 +721,33 @@ jobs:
           - { os: macos-latest, node: "26", suite: pack }
     steps: *verify-steps
 
+  native:
+    name: Native client (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.native == 'true' && needs.changes.outputs.tier != 'quick'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CI_HEAD }}
+      - name: Format
+        working-directory: native/client
+        run: cargo fmt --check
+      - name: Clippy
+        working-directory: native/client
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Release build
+        working-directory: native/client
+        run: cargo build --locked --release
+      - name: Tests
+        working-directory: native/client
+        run: cargo test --locked --release
+
   ci-gate:
     name: CI Gate
     if: always()
@@ -738,6 +766,7 @@ jobs:
         verify-windows,
         verify-main,
         verify-node26,
+        native,
         comment-guard,
       ]
     runs-on: ubuntu-latest
@@ -761,11 +790,13 @@ jobs:
           VERIFY_WINDOWS: ${{ needs.verify-windows.result }}
           VERIFY_MAIN: ${{ needs.verify-main.result }}
           VERIFY_NODE26: ${{ needs.verify-node26.result }}
+          NATIVE: ${{ needs.native.result }}
           COMMENT_GUARD: ${{ needs.comment-guard.result }}
           WINDOWS_CHANGED: ${{ needs.changes.outputs.windows }}
           GUARD_CHANGED: ${{ needs.changes.outputs.comment_guard }}
           CLOUD_CHANGED: ${{ needs.changes.outputs.cloud }}
           TEAM_CHANGED: ${{ needs.changes.outputs.team }}
+          NATIVE_CHANGED: ${{ needs.changes.outputs.native }}
           STARTED: ${{ needs.changes.outputs.started }}
         run: |
           if [ -n "$STARTED" ]; then
@@ -784,7 +815,7 @@ jobs:
             fi
           }
           require "changes" "$CHANGES"
-          for flag in WINDOWS_CHANGED GUARD_CHANGED CLOUD_CHANGED TEAM_CHANGED; do
+          for flag in WINDOWS_CHANGED GUARD_CHANGED CLOUD_CHANGED TEAM_CHANGED NATIVE_CHANGED; do
             case "${!flag}" in
               true|false) ;;
               *) echo "::error::unexpected selection for $flag"; ok=0 ;;
@@ -808,7 +839,7 @@ jobs:
               ;;
             merge_group::merge) ;;
             push::full|schedule::full)
-              require "full tier selections" "$WINDOWS_CHANGED:$GUARD_CHANGED" "true:true"
+              require "full tier selections" "$WINDOWS_CHANGED:$GUARD_CHANGED:$NATIVE_CHANGED" "true:true:true"
               require "full tier subsystem selections" "$CLOUD_CHANGED:$TEAM_CHANGED" "true:true"
               ;;
             *)
@@ -854,5 +885,9 @@ jobs:
           require "verify-windows" "$VERIFY_WINDOWS" "$windows"
           require "verify-main" "$VERIFY_MAIN" "$main_jobs"
           require "verify-node26" "$VERIFY_NODE26" "$main_jobs"
+          native=skipped
+          if [ "$heavy" = success ] && [ "$NATIVE_CHANGED" = true ]; then native=success; fi
+          if [ "$EVENT" = push ] || [ "$EVENT" = schedule ]; then native=success; fi
+          require "native" "$NATIVE" "$native"
           require "comment-guard" "$COMMENT_GUARD" "$admission"
           [ "$ok" = "1" ]

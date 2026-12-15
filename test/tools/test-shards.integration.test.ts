@@ -611,7 +611,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true`,
+        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true\nnative=false`,
       );
     }
     expect(changedPaths(base, head, work).sort()).toEqual([
@@ -632,7 +632,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(main.status, main.stderr).toBe(0);
       expect(main.stdout.trim()).toBe(
-        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true",
+        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true\nnative=true",
       );
     }
     const invalid = spawnSync(
@@ -1318,6 +1318,7 @@ test.each(
     const gate = jobs["ci-gate"]!;
     expect(gate.needs).toContain("verify");
     expect(gate.needs).toContain("speed");
+    expect(gate.needs).toContain("native");
     const subsystemChanged = String(
       event !== "pull_request" || scope !== "docs",
     );
@@ -1339,10 +1340,12 @@ test.each(
         VERIFY_WINDOWS: windowsChanged ? "success" : "skipped",
         VERIFY_MAIN: verifyMain,
         VERIFY_NODE26: node26,
+        NATIVE: event === "pull_request" ? "skipped" : "success",
         WINDOWS_CHANGED: String(windowsChanged),
         GUARD_CHANGED: guardChanged,
         CLOUD_CHANGED: subsystemChanged,
         TEAM_CHANGED: subsystemChanged,
+        NATIVE_CHANGED: String(event !== "pull_request"),
         PACK: pack,
         SERVE_CONFORMANCE: pack,
         SPEED: speed,
