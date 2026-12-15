@@ -324,6 +324,20 @@ test("integration: a reply finishing after close does not rearm the idle timer",
   expect(events.slice(events.indexOf("run"))).toEqual(["run"]);
 }, 30_000);
 
+test("integration: a connection accepted after close starts cannot queue new work", () => {
+  const probe = spawnSync(
+    process.execPath,
+    [
+      resolve("test/assembly/daemon-close-race.fixture.ts"),
+      built("daemon-server.js"),
+      built("daemon-protocol.js"),
+    ],
+    { encoding: "utf8", windowsHide: true, timeout: 20_000 },
+  );
+  expect(probe.stdout.trim(), probe.stderr).toBe("closed");
+  expect(probe.status, probe.stderr).toBe(0);
+}, 30_000);
+
 const IDLE_CLOSE_PROBE = `
 import { connect } from "node:net";
 const [serverUrl, address] = process.argv.slice(1);
