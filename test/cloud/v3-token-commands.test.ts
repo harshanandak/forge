@@ -1190,7 +1190,7 @@ async function traceStatements(f: Fixture, run: () => Promise<Answer>) {
 const SCHEMA_PROBE =
   "SELECT 1 FROM (SELECT count(*) AS n, sum(name='mac') AS m FROM pragma_table_info('cloud_v3_commits')) WHERE n>0 AND m=0";
 const REARM_TAIL =
-  "SELECT count(*) AS rows, total(length(CAST(body AS BLOB))) AS bytes FROM cloud_v3_commits WHERE sequence>?";
+  "SELECT count(*) AS rows, total(length(CAST(body AS BLOB))-CASE WHEN typeof(body)='blob' THEN 65 ELSE 0 END) AS bytes FROM cloud_v3_commits WHERE sequence>?";
 
 function withoutRearm(seen: string[]) {
   const probe = seen.lastIndexOf(SCHEMA_PROBE);

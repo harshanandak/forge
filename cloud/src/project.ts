@@ -270,6 +270,12 @@ import {
   withinDepth,
 } from "./v3-store.ts";
 import { portableObjectStore } from "./portable-object-store.ts";
+import { activeDek, DekCache, hasDekRow, platformKeyWrap } from "./v3-dek.ts";
+import {
+  bindStorageRowCipher,
+  hasStorageRowCipher,
+  rowCipherOf,
+} from "./v3-rows.ts";
 
 const portableContext = new AsyncLocalStorage<
   PortableBackingPages | undefined
@@ -350,6 +356,7 @@ export const STATUS: Record<string, number> = {
   UNKNOWN_COMMAND: 404,
   INTERNAL: 500,
   UNAVAILABLE: 503,
+  KMS_UNAVAILABLE: 503,
   QUOTA_EXHAUSTED: 503,
   STORAGE_LIMIT_EXCEEDED: 503,
   INPUT_CONFLICT: 409,
@@ -807,6 +814,8 @@ export class Project {
   #provisioned = false;
   #v3Root: boolean | undefined;
   #v3Image: V3Image | undefined;
+  readonly #dekCache = new DekCache();
+  #rowCipherQueue: Promise<void> = Promise.resolve();
   readonly #presence = createPresence({
     ttlMs: PRESENCE_TTL_MS,
     maxEntries: PRESENCE_MAX_ENTRIES,
@@ -828,7 +837,9 @@ export class Project {
   >();
   #ownerApprover: Promise<string> | undefined;
   #v3Rearm = false;
-  #probe: { root: boolean; stage: boolean; backing: boolean } | undefined;
+  #probe:
+    | { root: boolean; stage: boolean; backing: boolean; dek: boolean }
+    | undefined;
   readonly #sockets: SocketHub;
   readonly #syncHistory: { head: number; issues: readonly string[] }[] = [];
   #syncHistoryFloor: number | undefined;
@@ -879,6 +890,8 @@ export class Project {
   async alarm(): Promise<void> {
     this.#probe = undefined;
     try {
+      const { root, stage } = this.#v3Data();
+      await this.#loadRowCipher(root || stage);
       await this.#maintain();
     } finally {
       this.#probe = undefined;
@@ -1067,7 +1080,97 @@ export class Project {
     return fail("INPUT_CONFLICT", V2_REFUSAL);
   }
 
-  #v3Data(): { root: boolean; stage: boolean; backing: boolean } {
+  #dekScope() {
+    if (this.#ownProjects.length !== 1 || this.#id === undefined)
+      return undefined;
+    const project = this.#ownProjects[0]!;
+    const scope = this.#id.toString();
+    return project === "" || scope === "" ? undefined : { project, scope };
+  }
+
+  #mintsKey(request: Request): boolean {
+    if (request.method !== "POST") return false;
+    const segments = new URL(request.url).pathname.split("/");
+    const project = segments[1] === "p" ? segments[2] : undefined;
+    if (project === undefined || !this.#ownProjects.includes(project))
+      return false;
+    const route = segments[3] ?? "";
+    return (
+      segments[4] === undefined &&
+      (route === "provision" ||
+        route === "restore" ||
+        (this.#testV3 && route === "test-v3"))
+    );
+  }
+
+  #unbindRows(): void {
+    bindStorageRowCipher(this.#storage, undefined);
+  }
+
+  #plaintextRows(): void {
+    bindStorageRowCipher(this.#storage, null);
+  }
+
+  async #loadRowCipher(mayMint: boolean): Promise<void> {
+    if (!this.#selection.selected) return this.#unbindRows();
+    const run = this.#rowCipherQueue.then(() =>
+      this.#loadRowCipherNow(mayMint),
+    );
+    this.#rowCipherQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async #loadRowCipherNow(mayMint: boolean): Promise<void> {
+    const kms = () =>
+      fail(
+        "KMS_UNAVAILABLE",
+        "The project data key cannot be unwrapped by the configured key",
+      );
+    const db = writableStore(this.#storage);
+    let wrap: ReturnType<typeof platformKeyWrap>;
+    try {
+      wrap = platformKeyWrap(this.#env);
+    } catch (error) {
+      this.#unbindRows();
+      throw error;
+    }
+    const dekRow = this.#v3Data().dek && hasDekRow(db);
+    if (wrap === undefined) {
+      this.#unbindRows();
+      if (dekRow) throw kms();
+      this.#plaintextRows();
+      return;
+    }
+    if (!dekRow && !mayMint) {
+      this.#plaintextRows();
+      return;
+    }
+    const scope = this.#dekScope();
+    if (scope === undefined) {
+      this.#unbindRows();
+      if (dekRow) throw kms();
+      this.#plaintextRows();
+      return;
+    }
+    if (!hasStorageRowCipher(this.#storage)) this.#unbindRows();
+    try {
+      const dek = await activeDek(db, wrap, this.#dekCache, scope, Date.now());
+      bindStorageRowCipher(this.#storage, rowCipherOf(scope, dek));
+    } catch (error) {
+      this.#unbindRows();
+      throw error;
+    }
+  }
+
+  #v3Data(): {
+    root: boolean;
+    stage: boolean;
+    backing: boolean;
+    dek: boolean;
+  } {
     if (this.#probe !== undefined) return this.#probe;
     const names = writableStore(this.#storage).all(V3_DATA_PROBE);
     const root = names.some((row) => row.name === ROOT);
@@ -1076,6 +1179,7 @@ export class Project {
       root,
       stage: names.some((row) => row.name === "cloud_v3_restore"),
       backing: names.some((row) => row.name === BACKING),
+      dek: names.some((row) => row.name === "cloud_v3_dek"),
     };
     return this.#probe;
   }
@@ -1658,6 +1762,14 @@ export class Project {
       return;
     }
     const db = writableStore(this.#storage);
+    if (
+      !hasStorageRowCipher(this.#storage) &&
+      this.#v3Data().dek &&
+      hasDekRow(db)
+    ) {
+      closeSync(socket, "restored");
+      return;
+    }
     let token: ReturnType<typeof authenticV3Token>;
     try {
       token = authenticV3Token(db, this.#seal(), attachment.tokenId);
@@ -1776,6 +1888,7 @@ export class Project {
       const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
       const sqlOnly = request.method === "GET" && routeName === "devices";
       try {
+        await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
         const error = storageFailure(caught) ?? caught;

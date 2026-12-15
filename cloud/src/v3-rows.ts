@@ -9,7 +9,7 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../src/ports/store.ts";
 import { rowStoreOf } from "./store.ts";
-import type { Dek, DekScope } from "./v3-dek.ts";
+import { hasDekRow, type Dek, type DekScope } from "./v3-dek.ts";
 
 export const ROW_ENCRYPTION_OVERHEAD = 1 + 4 + 32 + 12 + 16;
 export const PLAINTEXT_BODY_BYTES = `length(CAST(body AS BLOB))-CASE WHEN typeof(body)='blob' THEN ${ROW_ENCRYPTION_OVERHEAD} ELSE 0 END`;
@@ -31,21 +31,22 @@ export const rowCipherOf = (scope: DekScope, dek: Dek): RowCipher => ({
   key: dek.key,
 });
 
-const storageCiphers = new WeakMap<object, RowCipher>();
+const storageCiphers = new WeakMap<object, RowCipher | null>();
 
 export function bindStorageRowCipher(
   storage: object,
-  cipher: RowCipher | undefined,
+  cipher: RowCipher | null | undefined,
 ): void {
   if (cipher === undefined) storageCiphers.delete(storage);
   else storageCiphers.set(storage, cipher);
 }
 
 export function hasStorageRowCipher(storage: object): boolean {
-  return storageCiphers.has(storage);
+  const cipher = storageCiphers.get(storage);
+  return cipher !== undefined && cipher !== null;
 }
 
-function cipherOf(db: SqlDatabase): RowCipher | undefined {
+function cipherOf(db: SqlDatabase): RowCipher | null | undefined {
   const storage = rowStoreOf(db);
   return storage === undefined ? undefined : storageCiphers.get(storage);
 }
@@ -88,7 +89,11 @@ export function sealBody(
   text: string,
 ): SqlValue {
   const cipher = cipherOf(db);
-  if (cipher === undefined) return text;
+  if (cipher === null) return text;
+  if (cipher === undefined) {
+    if (hasDekRow(db)) throw kmsUnavailable();
+    return text;
+  }
   const salt = randomBytes(32);
   const iv = randomBytes(12);
   const aad = binding(cipher, kind, id);
@@ -118,7 +123,7 @@ export function openBody(
   if (stored.length < ROW_ENCRYPTION_OVERHEAD || stored[0] !== FORMAT_VERSION)
     throw integrity();
   const cipher = cipherOf(db);
-  if (cipher === undefined) throw kmsUnavailable();
+  if (cipher === undefined || cipher === null) throw kmsUnavailable();
   const version = Buffer.from(stored.subarray(1, 5)).readUInt32BE(0);
   if (version !== cipher.version) throw kmsUnavailable();
   const salt = stored.subarray(5, 37);

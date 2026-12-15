@@ -1046,7 +1046,7 @@ const LEASE_READS = [
 ];
 // What a request did: status, error code or value, calls beyond `allowed`, and whether storage changed.
 const ROOT_OR_STAGE_PROBE =
-  "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore','cloud_v3_backing')";
+  "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore','cloud_v3_backing','cloud_v3_dek')";
 const outcome = (
   f: Fixture,
   was: string,

@@ -124,6 +124,10 @@ const hasTable = (db: SqlDatabase) =>
 const activeRow = (db: SqlDatabase) =>
   hasTable(db) ? (db.get(ACTIVE) as DekRow | undefined) : undefined;
 
+export function hasDekRow(db: SqlDatabase): boolean {
+  return activeRow(db) !== undefined;
+}
+
 export async function activeDek(
   db: SqlDatabase,
   wrap: KeyWrapPort,
