@@ -12,9 +12,10 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import {
   daemonCliCall,
-  readDaemonKey,
   requestDaemon,
   type DaemonOutcome,
 } from "../../src/assembly/daemon-client.ts";
@@ -44,6 +45,7 @@ import {
   SetupFileRecorder,
   type RecordedSetup,
 } from "../../src/assembly/setup-cache.ts";
+import { openPrivateDeviceRoot } from "../../src/assembly/state.ts";
 import type { ProcessHandoffPort } from "../../src/ports/process-handoff.ts";
 
 type Outcome =
@@ -167,6 +169,9 @@ interface App {
   ageSeq: number;
   cfgAgedCapture: boolean;
   cfgWrittenSinceCapture: boolean;
+  clientKeyTrust: "absent" | "present" | "untrusted";
+  clientKey: Buffer | undefined;
+  deviceRootHeld: ReturnType<typeof openPrivateDeviceRoot> | undefined;
 }
 
 const outcomeOf = (outcome: DaemonOutcome): Outcome => {
@@ -328,6 +333,8 @@ const daemon = host<
     try {
       const deviceRoot = join(dir, "d");
       mkdirSync(deviceRoot, { recursive: true, mode: 0o700 });
+      if (process.platform === "win32")
+        privateFileGuard(windowsPrivateFiles()).directory(deviceRoot);
       const { address, keyPath } = daemonEndpoint(deviceRoot);
       const app: App = {
         dir,
@@ -360,8 +367,13 @@ const daemon = host<
         ageSeq: 0,
         cfgAgedCapture: false,
         cfgWrittenSinceCapture: false,
+        clientKeyTrust: "absent",
+        clientKey: undefined,
+        deviceRootHeld: undefined,
       };
       writeFileSync(app.cfgPath, "v1-content\n");
+      if (process.platform === "win32")
+        app.deviceRootHeld = openPrivateDeviceRoot(deviceRoot);
       return app;
     } catch (error) {
       rmSync(dir, { recursive: true, force: true });
@@ -497,38 +509,34 @@ const daemon = host<
       case "cliCall": {
         app.seq += 1;
         const marker = `m${app.seq}`;
+        const expectedKeyTrust = app.clientKeyTrust;
+        const expectedAuthenticated =
+          expectedKeyTrust === "present" &&
+          app.clientKey !== undefined &&
+          app.clientKey.equals(app.liveKey ?? app.serverKey);
         return await beginCall(
           app,
           marker,
           app.live,
-          async (engineStarted) => {
-            if (engineStarted)
-              return { authenticated: true, keyState: "present" };
-            const held = await readDaemonKey(app.deviceRoot, app.keyPath);
-            return {
-              authenticated: authenticatedFor(
-                app,
-                Buffer.isBuffer(held) ? held : undefined,
-              ),
-              keyState:
-                held === "absent"
-                  ? "absent"
-                  : held === "untrusted"
-                    ? "untrusted"
-                    : "present",
-            };
-          },
+          () =>
+            Promise.resolve({
+              authenticated: expectedAuthenticated,
+              keyState: expectedKeyTrust,
+            }),
           () => daemonCliCall([marker], { ...app.env }, app.deviceRoot),
         );
       }
       case "publish":
         publishDaemonKey(app.keyPath, app.serverKey);
+        app.clientKey = Buffer.from(app.serverKey);
+        app.clientKeyTrust = "present";
         return { kind: "published" };
       case "shareKey": {
         try {
           if (!existsSync(app.keyPath) || existsSync(app.sharedPath))
             return { kind: "shared", ok: false };
           linkSync(app.keyPath, app.sharedPath);
+          app.clientKeyTrust = "untrusted";
           return { kind: "shared", ok: true };
         } catch {
           return { kind: "shared", ok: false };
@@ -670,6 +678,7 @@ const daemon = host<
     );
     if (app.closePromise !== undefined) await app.closePromise;
     else if (app.server !== undefined) await app.server.close();
+    app.deviceRootHeld?.close();
     rmSync(app.dir, { recursive: true, force: true });
   },
 });
