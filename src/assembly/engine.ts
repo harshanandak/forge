@@ -45,11 +45,10 @@ export function servesWarm(declaration: OperationDeclaration): boolean {
 }
 
 function replaceEnvironment(next: Readonly<Record<string, string>>): void {
-  const current = { ...process.env };
-  for (const name of Object.keys(current))
+  for (const name of Object.keys(process.env))
     if (!Object.hasOwn(next, name)) Reflect.deleteProperty(process.env, name);
   for (const [name, value] of Object.entries(next))
-    if (current[name] !== value) process.env[name] = value;
+    if (process.env[name] !== value) process.env[name] = value;
 }
 
 async function asClient<T>(

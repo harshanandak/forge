@@ -623,12 +623,13 @@ test("integration: one warm call checks a setup entry once across repeated listi
     assembly.catalog
       .list("issue.list")
       .some((entry) => entry.op === "issue.list");
-  await assembly.warmCall(async () => {
+  await assembly.warmCall(() => {
     expect(listed()).toBe(true);
     writeFileSync(config, workConfig(false));
     const old = new Date(Date.now() - 10_000);
     utimesSync(config, old, old);
     expect(listed()).toBe(true);
+    return Promise.resolve();
   });
   expect(listed()).toBe(false);
 }, 120_000);
