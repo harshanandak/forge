@@ -62,6 +62,10 @@ import {
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
 import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
 import type { BlockSlot, BlockWrite } from "./v3-block.ts";
+import {
+  bindProjectIdentity,
+  PROJECT_IDENTITY_TABLE,
+} from "./v3-project-identity.ts";
 import { TABLE_PROBE } from "./store.ts";
 import {
   BOUNDED_MAC,
@@ -270,7 +274,7 @@ export const hasV2Data = (
 const hasTable = (db: SqlDatabase, name: string): boolean =>
   db.get(TABLE_PROBE, [name]) !== undefined;
 
-export const V3_DATA_PROBE = `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('${ROOT}','cloud_v3_restore','${BACKING}')`;
+export const V3_DATA_PROBE = `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('${ROOT}','cloud_v3_restore','${BACKING}','${PROJECT_IDENTITY_TABLE}')`;
 
 export const hasV3Root = (db: SqlDatabase): boolean => hasTable(db, ROOT);
 
@@ -2188,6 +2192,7 @@ export function provisionV3(
   seal: Seal,
   legacyMarker: boolean,
   verification: Verification & { readonly portableTranscript?: never },
+  binding?: { readonly project: string; readonly identity: string },
 ) {
   return db.transaction(() => {
     if (legacyMarker || hasV2Data(db, undefined, undefined))
@@ -2205,6 +2210,8 @@ export function provisionV3(
         signRoot(seal, body),
       ]);
     }
+    if (binding !== undefined)
+      bindProjectIdentity(db, seal, binding.project, binding.identity);
     return recoverV3(db, seal, verification);
   });
 }

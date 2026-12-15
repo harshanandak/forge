@@ -28,6 +28,10 @@ import {
 } from "./v3-presence.ts";
 import { exportV3 } from "./v3-export.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
+import {
+  bindProjectIdentity,
+  provisionIdentityOf,
+} from "./v3-project-identity.ts";
 import { restoreV3Page } from "./v3-restore.ts";
 import { sealOf, type Seal } from "./v3-seal.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
@@ -542,10 +546,19 @@ function imageFor(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
   return state.image;
 }
 
-function ensureRoot(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
-  if (hasV3Root(db)) return imageFor(db, seal, state);
+function ensureRoot(
+  db: SqlDatabase,
+  seal: Seal,
+  state: HostState,
+  binding?: { readonly project: string; readonly identity: string },
+): V3Image {
+  if (hasV3Root(db)) {
+    if (binding !== undefined)
+      bindProjectIdentity(db, seal, binding.project, binding.identity);
+    return imageFor(db, seal, state);
+  }
   state.presence.clear();
-  state.image = provisionV3(db, seal, false, checkFor(db));
+  state.image = provisionV3(db, seal, false, checkFor(db), binding);
   if (state.historyFloor === undefined) state.historyFloor = state.image.head;
   return state.image;
 }
@@ -1077,11 +1090,18 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     if (route === "provision") {
       if (call.method !== "POST")
         throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
-      if (Object.keys(object(body)).length !== 0)
-        throw fail("INPUT_INVALID", "Expected an empty provision body");
+      const claimed = provisionIdentityOf(object(body));
+      const image = ensureRoot(
+        db,
+        seal,
+        state,
+        claimed === undefined
+          ? undefined
+          : { project: call.project, identity: claimed },
+      );
       return {
         status: 200,
-        body: { ok: true, value: summaryOf(ensureRoot(db, seal, state)) },
+        body: { ok: true, value: summaryOf(image) },
       };
     }
     if (route === "devices") {
@@ -1215,6 +1235,9 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         call.manifestDigest ?? null,
         false,
         Project.admitLeaseRequest,
+        undefined,
+        undefined,
+        call.project,
       );
       if (value.verified) {
         state.history.length = 0;

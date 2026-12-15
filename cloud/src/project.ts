@@ -214,6 +214,10 @@ import {
   restoreV3Object,
 } from "./v3-restore.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
+import {
+  bindProjectIdentity,
+  provisionIdentityOf,
+} from "./v3-project-identity.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
 import { isDigest } from "./v3-authority.ts";
 import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
@@ -2069,14 +2073,15 @@ export class Project {
         request.method === "POST" &&
         this.#selection.selected
       ) {
-        if (Object.keys(object(await bounded(request))).length !== 0)
-          throw fail("INPUT_INVALID", "Expected an empty provision body");
+        const claimed = provisionIdentityOf(object(await bounded(request)));
         const db = writableStore(this.#storage);
         const seal = this.#seal();
         if (this.#hasV3Root()) {
           const root = readV3Root(db, seal);
           if (root.activationDigest !== undefined)
             throw fail("INPUT_CONFLICT", STOPPED_REFUSAL);
+          if (claimed !== undefined)
+            bindProjectIdentity(db, seal, seal.scope, claimed);
           return Response.json({
             ok: true,
             value: provisionSummary(root, this.#image(db, seal)),
@@ -2097,6 +2102,9 @@ export class Project {
           seal,
           false,
           ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
+          claimed === undefined
+            ? undefined
+            : { project: seal.scope, identity: claimed },
         );
         this.#clearSyncHistory();
         this.#v3Image = image;
@@ -2173,6 +2181,7 @@ export class Project {
                 Project.admitLeaseRequest,
                 this.#transcriptPages,
                 this.#bucketFillBytes,
+                seal.scope,
               )
             : await (async () => {
                 if (this.#objects === undefined) throw portableUnavailable();
@@ -2195,6 +2204,7 @@ export class Project {
                   Project.admitLeaseRequest,
                   this.#transcriptPages,
                   this.#bucketFillBytes,
+                  seal.scope,
                 );
               })();
         if (value.verified) {

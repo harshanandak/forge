@@ -144,6 +144,7 @@ export interface VerifiedManifest {
   readonly transcript: Member;
   readonly transcripts: readonly Member[];
   readonly tombstoneDigest?: string;
+  readonly projectIdentity?: string;
 }
 const issued = new WeakSet<object>();
 
@@ -255,6 +256,9 @@ export function issueManifest(
     transcript: transcripts[0]!,
     transcripts: Object.freeze(transcripts),
     ...(tombstoneDigest === undefined ? {} : { tombstoneDigest }),
+    ...(typeof snapshot.projectIdentity === "string"
+      ? { projectIdentity: snapshot.projectIdentity }
+      : {}),
   }) as unknown as VerifiedManifest;
   issued.add(value);
   return value;
@@ -355,6 +359,25 @@ export const signRoot = (seal: Seal, body: string) =>
 
 export const verifyRoot = (seal: Seal, body: string, envelope: unknown) =>
   authentic(seal, rootParts(seal, body), envelope);
+
+const projectIdentityParts = (
+  { scope }: Seal,
+  project: string,
+  identity: string,
+) => ["forge/v3/project-identity/1", scope, project, identity];
+
+export const signProjectIdentity = (
+  seal: Seal,
+  project: string,
+  identity: string,
+) => sealed(seal, projectIdentityParts(seal, project, identity));
+
+export const verifyProjectIdentity = (
+  seal: Seal,
+  project: string,
+  identity: string,
+  mac: unknown,
+) => authentic(seal, projectIdentityParts(seal, project, identity), mac);
 
 export interface TicketFields {
   readonly action: "approve" | "deny";

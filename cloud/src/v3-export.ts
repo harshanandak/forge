@@ -12,6 +12,7 @@ import {
   type PortablePageReader,
 } from "./v3-restore.ts";
 import { buildPortable6, tombstoneDigestOf } from "./v3-portable.ts";
+import { bindProjectIdentity } from "./v3-project-identity.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
   BUCKET_FILL_BYTES,
@@ -186,6 +187,8 @@ export function exportV3Stream(
   );
   const tombstoneDigest = tombstoneDigestOf(verified.image);
   releaseV3ImageMemory(verified.image);
+  if (projectIdentity !== undefined)
+    bindProjectIdentity(db, seal, source, projectIdentity);
   const manifest =
     projectIdentity === undefined
       ? signManifest(seal, unsigned)
