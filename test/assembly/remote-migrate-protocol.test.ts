@@ -9,7 +9,7 @@ const endpoint = {
 };
 
 const failureFrom = async (response: Response): Promise<unknown> => {
-  const fetcher = (async () => response) as unknown as typeof fetch;
+  const fetcher = (() => Promise.resolve(response)) as unknown as typeof fetch;
   return request(endpoint, fetcher, undefined, "export", "POST").then(
     () => undefined,
     (error: unknown) => error,
