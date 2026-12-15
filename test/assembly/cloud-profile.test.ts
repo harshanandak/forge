@@ -1308,10 +1308,10 @@ test("a save with a handle store migrates every inline token and no cloud file k
       expect(text).not.toContain(grantToken);
       expect(text).not.toContain("fct_");
     }
-    expect([...handles.values.values()]).toEqual(
-      expect.arrayContaining([rotated.token, grantToken]),
-    );
-    expect([...handles.values.values()]).not.toContain(first.token);
+    const stored = [...handles.values.values()];
+    expect(stored).toContain(rotated.token);
+    expect(stored).toContain(grantToken);
+    expect(stored).not.toContain(first.token);
   } finally {
     s.close();
   }

@@ -635,7 +635,7 @@ export function credentialStore(
   ): Promise<void> {
     if (handleStore === undefined) return;
     const steps = [
-      () => dropPlaintextBackup(removed),
+      () => Promise.resolve().then(() => dropPlaintextBackup(removed)),
       ...names.map((name) => () => handleStore.delete(name)),
     ];
     for (const step of steps) {
