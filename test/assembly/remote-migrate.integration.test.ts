@@ -1016,6 +1016,24 @@ function memoryHandles(): ForgeHandleStore {
   };
 }
 
+async function seedCredential(
+  checkout: ReturnType<typeof cliCheckout>,
+  handles: ForgeHandleStore,
+  origin: string,
+  id: string,
+): Promise<void> {
+  await credentialStore(openCloudFiles(checkout.home), { handles }).save({
+    origin,
+    identity,
+    project: "proj",
+    localDevice: "dev-1",
+    device: "dev-1",
+    id,
+    token: `fct_${id}.${"C".repeat(43)}`,
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  });
+}
+
 function cliCheckout() {
   const dir = mkdtempSync(join(tmpdir(), "forge-remote-migrate-cli-"));
   const root = join(dir, "project");
@@ -1419,6 +1437,177 @@ test(
       await rig.close();
       checkout.close();
     }
+  },
+  timeout,
+);
+
+test(
+  "a binding changed before the local switch is left with its newer credential",
+  async () => {
+    const rig = await createRig(undefined, cliOrigins);
+    const checkout = cliCheckout();
+    const newerOrigin = "http://192.168.30.30:8787";
+    const newerId = "ddddeeeeffff0000";
+    const handles = memoryHandles();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      await seedCredential(checkout, handles, newerOrigin, newerId);
+      let switched = false;
+      const racing = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const response = await rig.fetch(input, init);
+        const url = new URL(
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url,
+        );
+        if (!switched && url.pathname === "/p/proj/devices") {
+          switched = true;
+          writeFileSync(
+            checkout.bindingPath,
+            `${JSON.stringify({ schema: 1, identity, origin: newerOrigin, project: "proj" }, null, 2)}\n`,
+          );
+        }
+        return response;
+      }) as typeof fetch;
+      const failure = await cliService(checkout, rig, handles, racing)
+        .remoteMigrate(cliInput)
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toEqual({
+        schema: 1,
+        identity,
+        origin: newerOrigin,
+        project: "proj",
+      });
+      const newer = await resolveCredential(
+        credentialStore(openCloudFiles(checkout.home), { handles }),
+        { origin: newerOrigin, identity, project: "proj" },
+        Date.now(),
+      );
+      expect(newer.id).toBe(newerId);
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a failure after the target is live directs a rerun and the rerun finishes",
+  async () => {
+    let armed = true;
+    const rig = await createRig((route, count) => {
+      if (armed && route === "devices" && count === 1) {
+        armed = false;
+        throw new Error("injected mint outage");
+      }
+    }, cliOrigins);
+    const checkout = cliCheckout();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const handles = memoryHandles();
+      const input = cliInput;
+      const failure = await cliService(checkout, rig, handles)
+        .remoteMigrate(input)
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const error = (failure as ForgeFailure).error;
+      expect(error.message).toContain(
+        `target is live at ${cliOrigins.target}/p/proj`,
+      );
+      expect(error.message).toContain("only the local switch failed");
+      expect(error.repair).toContain("Rerun the same command");
+      expect(error.repair).toContain("source must not be released");
+      expect(error.repair ?? "").not.toContain('{"action":"release"}');
+      expect(error.observed).toMatchObject({
+        status: "migrated",
+        projectIdentity: identity,
+        sourceProject: "proj",
+        targetProject: "proj",
+      });
+      expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
+      expect(JSON.stringify(failure)).not.toContain(targetAdmin);
+      expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toMatchObject({
+        origin: cliOrigins.source,
+      });
+      const result = await cliService(checkout, rig, handles).remoteMigrate(
+        input,
+      );
+      expect(result.status).toBe("migrated");
+      expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toMatchObject({
+        origin: cliOrigins.target,
+      });
+      expect(existsSync(checkout.journalPath)).toBe(false);
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a journal deletion failure after a successful switch still returns migration success",
+  async () => {
+    const rig = await createRig(undefined, cliOrigins);
+    const checkout = cliCheckout();
+    const handles = memoryHandles();
+    let sabotaged = false;
+    const remove = handles.delete;
+    handles.delete = (name) => {
+      if (!sabotaged && existsSync(checkout.journalPath)) {
+        sabotaged = true;
+        rmSync(checkout.journalPath);
+        mkdirSync(checkout.journalPath);
+      }
+      return remove(name);
+    };
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      await seedCredential(
+        checkout,
+        handles,
+        cliOrigins.source,
+        "aaaabbbbccccdddd",
+      );
+      const result = await cliService(checkout, rig, handles).remoteMigrate(
+        cliInput,
+      );
+      expect(result.status).toBe("migrated");
+      expect(sabotaged).toBe(true);
+      expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toMatchObject({
+        origin: cliOrigins.target,
+      });
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "remote migrate documentation describes the journal as local nonsecret and removed",
+  () => {
+    const text = readFileSync(
+      new URL("../../src/blocks/cloud/README.md", import.meta.url),
+      "utf8",
+    );
+    expect(text).toContain("local file without secrets");
+    expect(text).toContain("removed when migration succeeds");
+    expect(text).not.toContain("ignored");
   },
   timeout,
 );
