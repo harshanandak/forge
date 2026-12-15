@@ -92,11 +92,10 @@ fn resolve_path(path: &str, cwd: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 #[cfg(windows)]
-fn device_root(environment: &BTreeMap<String, String>, _cwd: &str) -> Option<String> {
-    let path = environment
-        .get("FORGE_DEVICE_ROOT")
-        .cloned()
-        .or_else(|| Some(format!("{}\\.forge", environment.get("USERPROFILE")?)))?;
+fn device_root(_environment: &BTreeMap<String, String>, _cwd: &str) -> Option<String> {
+    let path = env::var("FORGE_DEVICE_ROOT")
+        .or_else(|_| env::var("USERPROFILE").map(|home| format!("{home}\\.forge")))
+        .ok()?;
     let bytes = path.as_bytes();
     let plain = bytes.len() > 3
         && bytes[0].is_ascii_alphabetic()

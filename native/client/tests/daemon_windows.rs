@@ -535,6 +535,19 @@ fn done_accepts_a_key_entry_inherited_from_the_protected_folder() {
 }
 
 #[test]
+fn a_device_root_name_in_another_case_still_selects_that_device() {
+    let (fixture, daemon) = served_fixture(Behavior::Done, true);
+    let mut command = Command::new(&fixture.program);
+    command
+        .env("FORGE_DAEMON", "1")
+        .env("forge_device_root", fixture.device_text())
+        .env("FORGE_FAKE_NODE_ARGS", &fixture.arguments_file);
+    let output = output_with_limit(command.args(["issue", "list"]));
+    assert_eq!(output.status.code(), Some(73));
+    assert_eq!(daemon.kinds(), vec!["hello", "cli"]);
+}
+
+#[test]
 fn decline_falls_back_with_the_original_arguments() {
     let (fixture, daemon) = served_fixture(Behavior::Decline, true);
     let output = fixture.run(&["issue", "list"]);
