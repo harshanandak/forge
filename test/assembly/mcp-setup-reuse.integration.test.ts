@@ -291,6 +291,25 @@ test("MCP sees a project config edit between two calls", async () => {
   });
 });
 
+test("MCP exposure follows a same-size config edit that keeps its modified time", async () => {
+  await withProject(
+    workConfig(true, ["issue.list"]),
+    async ({ assembly, file }) => {
+      const { mtime } = lstatSync(file);
+      await withConnection(assembly, async (wire) => {
+        const exposed = async () =>
+          (await wire.rpc("tools/list")).result?.tools?.map(({ name }) => name);
+        expect(await exposed()).toContain("issue_list");
+        writeFileSync(file, workConfig(true, ["issue.show"]));
+        utimesSync(file, mtime, mtime);
+        const edited = await exposed();
+        expect(edited).toContain("issue_show");
+        expect(edited).not.toContain("issue_list");
+      });
+    },
+  );
+});
+
 test("MCP reflects a block toggled between tools list and tools call", async () => {
   await withProject(workConfig(true), async ({ assembly, file }) => {
     await withConnection(assembly, async (wire) => {

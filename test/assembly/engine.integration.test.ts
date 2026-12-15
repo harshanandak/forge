@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -23,6 +23,7 @@ import { runLocalCli } from "../local-cli.ts";
 type Engine = typeof import("../../src/assembly/engine.ts");
 type AssemblyIndex = typeof import("../../src/assembly/index.ts");
 type Cli = typeof import("../../src/surface/cli.ts");
+type FsAdapter = typeof import("../../src/adapters/fs/index.ts");
 
 const { createForgeEngine, engineWorkspaceKey } = (await import(
   new URL("../../dist/src/assembly/engine.js", import.meta.url).href
@@ -33,6 +34,10 @@ const { createAssembly, localContext } = (await import(
 const { runCli } = (await import(
   new URL("../../dist/src/surface/cli.js", import.meta.url).href
 )) as Cli;
+
+const fsAdapter = (await import(
+  new URL("../../dist/src/adapters/fs/index.js", import.meta.url).href
+)) as FsAdapter;
 
 const workConfig = (enabled: boolean) =>
   `schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\n    enabled: ${enabled}\n`;
@@ -518,7 +523,7 @@ test("integration: a warm engine does not reuse setup captured inside the file t
   expect(reused.stdout).toContain("bbbb-1");
 }, 120_000);
 
-test("integration: a warm engine reuses setup when recorded signatures are unchanged", async () => {
+test("integration: a warm engine reuses unchanged setup and sees a same-size edit that keeps its modified time", async () => {
   const { project, call, answered } = fixture();
   const alpha = await project("alpha", ["a1"]);
   const config = join(alpha, ".forge/config.yaml");
@@ -526,13 +531,30 @@ test("integration: a warm engine reuses setup when recorded signatures are uncha
   writeFileSync(config, prefixedWorkConfig("aaaa"));
   ageTree(alpha);
   const stamp = statSync(config).mtime;
+  let reads = 0;
+  const nodeConfigFiles = fsAdapter.nodeConfigFiles;
+  const counted = spyOn(fsAdapter, "nodeConfigFiles").mockImplementation(
+    (root, options) => {
+      const files = nodeConfigFiles(root, options);
+      return {
+        ...files,
+        read(path, limits) {
+          if (path === ".forge/config.yaml") reads += 1;
+          return files.read(path, limits);
+        },
+      };
+    },
+  );
+  cleanups.push(() => counted.mockRestore());
   const first = answered(await call(alpha, list));
   expect(first.stdout).toContain("aaaa-1");
+  const warmed = reads;
+  expect(warmed).toBeGreaterThan(0);
+  const reused = answered(await call(alpha, list));
+  expect(reused.stdout).toBe(first.stdout);
+  expect(reads).toBe(warmed);
   writeFileSync(config, prefixedWorkConfig("bbbb"));
   utimesSync(config, stamp, stamp);
-  const reused = answered(await call(alpha, list));
-  expect(reused.stdout).toContain("aaaa-1");
-  utimesSync(config, new Date(), new Date());
   const rebuilt = answered(await call(alpha, list));
   expect(rebuilt.stdout).toContain("bbbb-1");
 }, 120_000);

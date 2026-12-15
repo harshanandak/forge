@@ -425,9 +425,8 @@ try {
     ms: [] as number[],
     peak: [] as number[],
   });
-  // One-shot block reuse switched off: every block is read twice per command again.
   variants.push({
-    label: "block reuse within one command switched off",
+    label: "config and detection reuse within one command switched off",
     bin: variantBin("dist-no-reuse", (dir) => {
       const file = join(dir, "bin/forge.js");
       const source = readFileSync(file, "utf8");
