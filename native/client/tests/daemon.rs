@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

@@ -1,13 +1,20 @@
+#[cfg(unix)]
 mod daemon;
+#[cfg(windows)]
+mod windows;
 
 use std::env;
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, exit};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::exit;
 
 fn main() {
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
@@ -15,6 +22,7 @@ fn main() {
         eprintln!("forge-native: the forge-workflow package is missing; reinstall forge-workflow");
         exit(1);
     };
+    #[cfg(unix)]
     if use_daemon(&arguments)
         && let Some(done) = daemon::call(&package, &arguments)
     {
@@ -25,13 +33,19 @@ fn main() {
         exit(done.exit_code);
     }
     let entry = package.join("dist").join("bin").join("forge.js");
+    #[cfg(unix)]
     let _ = Command::new("node").arg(entry).args(arguments).exec();
+    #[cfg(windows)]
+    if let Some(code) = windows::run_node(entry, arguments) {
+        exit(code as i32);
+    }
     eprintln!(
         "forge-native: node is missing or cannot be started; install Node.js and make sure node is on PATH"
     );
     exit(1);
 }
 
+#[cfg(unix)]
 fn use_daemon(arguments: &[OsString]) -> bool {
     let first = arguments.first().map(|argument| argument.as_bytes());
     env::var_os("FORGE_DAEMON").is_some_and(|value| value == "1")
@@ -40,6 +54,8 @@ fn use_daemon(arguments: &[OsString]) -> bool {
 
 fn find_package() -> Option<PathBuf> {
     let executable = env::current_exe().ok()?.canonicalize().ok()?;
+    #[cfg(windows)]
+    let executable = windows::without_verbatim_prefix(&executable);
     for directory in executable.parent()?.ancestors() {
         if is_package(directory) {
             return Some(directory.to_path_buf());
