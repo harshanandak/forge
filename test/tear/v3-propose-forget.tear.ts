@@ -122,6 +122,10 @@ const notesHost = host<App, Act, Out, Snap>({
 
 interface State {
   created: Record<string, { text: string; createdAt: string }>;
+  mark: Record<string, boolean>;
+  markAtStart: Record<number, Record<string, boolean>>;
+  ops: Record<number, string[]>;
+  forgetReplies: Record<number, { id: string; status: string }[]>;
 }
 
 export default test<Act, State, { notes: typeof notesHost }>({
@@ -129,7 +133,13 @@ export default test<Act, State, { notes: typeof notesHost }>({
   maxSteps: 12,
   concurrency: 2,
   hosts: { notes: notesHost },
-  state: () => ({ created: {} }),
+  state: () => ({
+    created: {},
+    mark: {},
+    markAtStart: {},
+    ops: {},
+    forgetReplies: {},
+  }),
   choices(w): Choice<Act>[] {
     const notes = w.snapshots.notes?.notes ?? [];
     const out: Choice<Act>[] = [
@@ -152,6 +162,9 @@ export default test<Act, State, { notes: typeof notesHost }>({
     return out;
   },
   act(w, a) {
+    if (w.state.ops[w.step] === undefined)
+      w.state.markAtStart[w.step] = { ...w.state.mark };
+    (w.state.ops[w.step] ??= []).push(a.op);
     w.hosts.notes.send(a);
   },
   reply(w, sent, raw) {
@@ -188,6 +201,14 @@ export default test<Act, State, { notes: typeof notesHost }>({
         "forget-result-id-bare",
         `${a.id} -> ${res.id}`,
       );
+      if (res.note && res.status !== "not_found") {
+        (w.state.forgetReplies[w.step] ??= []).push({
+          id: res.id,
+          status: res.status,
+        });
+        w.state.mark[res.id] =
+          res.status === "proposed" || res.status === "already_proposed";
+      }
       if (res.status === "not_found") {
         assert(res.note === undefined, "not-found-has-no-note", canon(res));
       } else if (a.op === "propose") {
@@ -324,6 +345,47 @@ export default test<Act, State, { notes: typeof notesHost }>({
       assert(note.scope === "forge", "list-preserves-scope", note.id);
       expect(canon(note.tags), "list-preserves-tags").toEqual('["memory"]');
       expect(canon(note.links), "list-preserves-links").toEqual("[]");
+    }
+    const start = w.state.markAtStart[w.step] ?? {};
+    const group = w.state.forgetReplies[w.step] ?? [];
+    if (group.length > 0) {
+      for (const id of [...new Set(group.map((g) => g.id))]) {
+        const entries = group.filter((g) => g.id === id);
+        const effective = entries.filter(
+          (g) => g.status === "proposed" || g.status === "withdrawn",
+        );
+        const sameDirection =
+          entries.every(
+            (g) => g.status === "proposed" || g.status === "already_proposed",
+          ) ||
+          entries.every(
+            (g) => g.status === "withdrawn" || g.status === "not_proposed",
+          );
+        assert(
+          !sameDirection || effective.length <= 1,
+          "same-direction-forget-one-transition",
+          `${id} ${canon(entries)}`,
+        );
+        const last = effective.at(-1);
+        const expected =
+          last === undefined
+            ? (start[id] ?? false)
+            : last.status === "proposed";
+        const note = notes.find((n) => n.id === id);
+        if (note)
+          assert(
+            (note.proposedForget === true) === expected,
+            "forget-final-mark-matches-replies",
+            `${id} entries ${canon(entries)} start ${start[id] ?? false}`,
+          );
+      }
+    } else if ((w.state.ops[w.step] ?? []).length === 1) {
+      for (const note of notes)
+        assert(
+          (note.proposedForget === true) === (start[note.id] ?? false),
+          "non-forget-step-preserves-mark",
+          note.id,
+        );
     }
   },
 });
