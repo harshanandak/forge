@@ -41,8 +41,14 @@ export function bindStorageRowCipher(
   else storageCiphers.set(storage, cipher);
 }
 
+export function storageRowCipher(
+  storage: object,
+): RowCipher | null | undefined {
+  return storageCiphers.get(storage);
+}
+
 export function hasStorageRowCipher(storage: object): boolean {
-  const cipher = storageCiphers.get(storage);
+  const cipher = storageRowCipher(storage);
   return cipher !== undefined && cipher !== null;
 }
 

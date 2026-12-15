@@ -859,7 +859,9 @@ export class Project {
     this.#bucketFillBytes = bucketFillBytesFrom(env);
     this.#checkpointBucketsMax = checkpointBucketsMaxFrom(env);
     this.#env = (env ?? {}) as LoginEnv;
-    this.#objects = portableObjectStore(env);
+    this.#objects = portableObjectStore(env, ctx.storage, () =>
+      this.#dekScope(),
+    );
     this.#browser = browser;
     this.#testV3 = ctx.testV3 === true;
     this.#id = ctx.id;
@@ -2144,7 +2146,7 @@ export class Project {
         const bytes = encodePortable(backup.manifest, backup.pages, backup.pin);
         const key = objectKeyOf(this.#seal(), backup.manifest.format, bytes);
         let stored = await this.#objects.get(key);
-        if (stored === null) {
+        if (stored === null || hasStorageRowCipher(this.#storage)) {
           await this.#objects.put(key, bytes);
           stored = await this.#objects.get(key);
         }
