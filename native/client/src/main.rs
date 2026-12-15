@@ -1,14 +1,12 @@
-#[cfg(unix)]
 mod daemon;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_key;
 
 use std::env;
 use std::ffi::OsString;
-#[cfg(unix)]
 use std::io::Write;
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -22,7 +20,6 @@ fn main() {
         eprintln!("forge-native: the forge-workflow package is missing; reinstall forge-workflow");
         exit(1);
     };
-    #[cfg(unix)]
     if use_daemon(&arguments)
         && let Some(done) = daemon::call(&package, &arguments)
     {
@@ -45,9 +42,8 @@ fn main() {
     exit(1);
 }
 
-#[cfg(unix)]
 fn use_daemon(arguments: &[OsString]) -> bool {
-    let first = arguments.first().map(|argument| argument.as_bytes());
+    let first = arguments.first().map(|a| a.as_encoded_bytes());
     env::var_os("FORGE_DAEMON").is_some_and(|value| value == "1")
         && !matches!(first, Some(b"--mcp" | b"--hook" | b"--version" | b"-v"))
 }

@@ -758,7 +758,6 @@ jobs:
         working-directory: native/client
         run: cargo test --locked --release
       - name: Node daemon parity
-        if: matrix.os != 'windows-latest'
         run: node native/client/tests/parity.mjs
 
   ci-gate:
