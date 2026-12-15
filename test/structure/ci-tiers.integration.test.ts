@@ -352,9 +352,9 @@ test("Changes validates the tested merge manifest before any install on pull req
   );
   const diffIndex = steps.findIndex((step) => step.id === "diff");
   const cacheIndex = steps.findIndex((step) => step.id === "manifest-cache");
-  assert.ok(diffIndex >= 0 && diffIndex < steps.indexOf(precheck!));
-  assert.ok(steps.indexOf(precheck!) < cacheIndex);
-  for (const step of steps.slice(0, steps.indexOf(precheck!)))
+  assert.ok(diffIndex >= 0 && diffIndex < steps.indexOf(precheck));
+  assert.ok(steps.indexOf(precheck) < cacheIndex);
+  for (const step of steps.slice(0, steps.indexOf(precheck)))
     assert.doesNotMatch(step.run ?? "", /^\s*bun install\b/m);
 }, 1_000);
 
@@ -397,8 +397,8 @@ test("Changes checks merges from main on pull requests before installs and heavy
     /^\s*bun\s+(?:\.\/)?tools\/ci\/merge-from-main\.ts(?:\s|$)/m,
   );
   const cacheIndex = steps.findIndex((step) => step.id === "manifest-cache");
-  assert.ok(steps.indexOf(mergeCheck!) < cacheIndex);
-  for (const step of steps.slice(0, steps.indexOf(mergeCheck!)))
+  assert.ok(steps.indexOf(mergeCheck) < cacheIndex);
+  for (const step of steps.slice(0, steps.indexOf(mergeCheck)))
     assert.doesNotMatch(step.run ?? "", /^\s*bun install\b/m);
   for (const step of jobs.structure!.steps)
     assert.doesNotMatch(step.run ?? "", /merge-from-main\.ts/);
