@@ -31,14 +31,13 @@ fn run() -> i32 {
     if env::var("FORGE_DAEMON").ok().as_deref() == Some("1")
         && argv.first().map(String::as_str) != Some("--mcp")
         && argv.first().map(String::as_str) != Some("--hook")
+        && let Some(DaemonOutcome::Done { exit_code, stdout }) = daemon_call(&argv)
     {
-        if let Some(DaemonOutcome::Done { exit_code, stdout }) = daemon_call(&argv) {
-            let mut out = std::io::stdout().lock();
-            if out.write_all(stdout.as_bytes()).is_err() || out.flush().is_err() {
-                return 1;
-            }
-            return exit_code;
+        let mut out = std::io::stdout().lock();
+        if out.write_all(stdout.as_bytes()).is_err() || out.flush().is_err() {
+            return 1;
         }
+        return exit_code;
     }
     fallback(&argv)
 }
@@ -143,7 +142,7 @@ fn home_directory() -> PathBuf {
     }
     let drive = env::var_os("HOMEDRIVE").unwrap_or_default();
     let path = env::var_os("HOMEPATH").unwrap_or_default();
-    let mut combined = std::ffi::OsString::from(drive);
+    let mut combined = drive;
     combined.push(path);
     combined.into()
 }
@@ -174,18 +173,18 @@ fn daemon_build(package: &Path) -> Option<String> {
     let version = package_json.get("version")?.as_str()?.to_owned();
     let mut commit: Option<String> = None;
     let mut dirty = false;
-    if let Ok(text) = fs::read_to_string(package.join("dist").join("build.json")) {
-        if let Ok(value) = serde_json::from_str::<Value>(&text) {
-            let recorded_version = value.get("version").and_then(Value::as_str);
-            let recorded_commit = value.get("commit").and_then(Value::as_str);
-            let recorded_dirty = value.get("dirty").and_then(Value::as_bool);
-            if recorded_version == Some(version.as_str())
-                && recorded_commit.is_some_and(valid_commit)
-                && recorded_dirty.is_some()
-            {
-                commit = recorded_commit.map(str::to_owned);
-                dirty = recorded_dirty.unwrap_or(false);
-            }
+    if let Ok(text) = fs::read_to_string(package.join("dist").join("build.json"))
+        && let Ok(value) = serde_json::from_str::<Value>(&text)
+    {
+        let recorded_version = value.get("version").and_then(Value::as_str);
+        let recorded_commit = value.get("commit").and_then(Value::as_str);
+        let recorded_dirty = value.get("dirty").and_then(Value::as_bool);
+        if recorded_version == Some(version.as_str())
+            && recorded_commit.is_some_and(valid_commit)
+            && recorded_dirty.is_some()
+        {
+            commit = recorded_commit.map(str::to_owned);
+            dirty = recorded_dirty.unwrap_or(false);
         }
     }
     let modified = build_modified(package);
