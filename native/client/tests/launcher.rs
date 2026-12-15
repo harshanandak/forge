@@ -301,7 +301,12 @@ fn the_nearest_of_two_nested_packages_wins() {
     let entry = inner.join("dist").join("bin").join("forge.js");
     assert_eq!(
         first_argument(&fixture),
-        entry.as_os_str().as_bytes().to_vec()
+        entry
+            .canonicalize()
+            .unwrap()
+            .as_os_str()
+            .as_bytes()
+            .to_vec()
     );
 }
 
@@ -320,6 +325,11 @@ fn a_nearer_folder_with_only_package_json_is_passed_over() {
     let entry = outer.join("dist").join("bin").join("forge.js");
     assert_eq!(
         first_argument(&fixture),
-        entry.as_os_str().as_bytes().to_vec()
+        entry
+            .canonicalize()
+            .unwrap()
+            .as_os_str()
+            .as_bytes()
+            .to_vec()
     );
 }
