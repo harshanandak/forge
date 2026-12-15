@@ -2,6 +2,7 @@ import {
   createHash,
   timingSafeEqual as timingSafeEqualBytes,
 } from "node:crypto";
+import { digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
 import { fail, type ServeReply } from "../../src/serve/errors.ts";
 import type {
@@ -28,14 +29,30 @@ import {
 } from "./v3-presence.ts";
 import { exportV3 } from "./v3-export.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
+import {
+  bindProjectIdentity,
+  provisionIdentityOf,
+} from "./v3-project-identity.ts";
+import {
+  promoteV3,
+  resumeV3,
+  serveAdminAuthority,
+  serveAdminPromotionMatches,
+} from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
 import { sealOf, type Seal } from "./v3-seal.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
+import {
+  isDigest,
+  PROMOTE_OPERATION,
+  RESUME_OPERATION,
+} from "./v3-authority.ts";
 import {
   COMMITS,
   hasV3Root,
   leaseV3,
   provisionV3,
+  readV3GlobalControl,
   readV3Value,
   recoverV3,
   unavailable,
@@ -542,10 +559,19 @@ function imageFor(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
   return state.image;
 }
 
-function ensureRoot(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
-  if (hasV3Root(db)) return imageFor(db, seal, state);
+function ensureRoot(
+  db: SqlDatabase,
+  seal: Seal,
+  state: HostState,
+  binding?: { readonly project: string; readonly identity: string },
+): V3Image {
+  if (hasV3Root(db)) {
+    if (binding !== undefined)
+      bindProjectIdentity(db, seal, binding.project, binding.identity);
+    return imageFor(db, seal, state);
+  }
   state.presence.clear();
-  state.image = provisionV3(db, seal, false, checkFor(db));
+  state.image = provisionV3(db, seal, false, checkFor(db), binding);
   if (state.historyFloor === undefined) state.historyFloor = state.image.head;
   return state.image;
 }
@@ -684,6 +710,17 @@ function text(input: Record<string, unknown>, key: string): string {
   const value = input[key];
   if (typeof value !== "string" || value === "")
     throw fail("INPUT_INVALID", `${key} must be a non-empty string`);
+  return value;
+}
+
+const PROMOTION_MISMATCH =
+  "The activation digest does not match the stored promotion";
+
+function activationDigestOf(body: string): string {
+  const input = object(body);
+  const value = input.activationDigest;
+  if (Object.keys(input).length !== 1 || !isDigest(value))
+    throw fail("INPUT_INVALID", "activationDigest must be the only digest");
   return value;
 }
 
@@ -1077,11 +1114,18 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     if (route === "provision") {
       if (call.method !== "POST")
         throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
-      if (Object.keys(object(body)).length !== 0)
-        throw fail("INPUT_INVALID", "Expected an empty provision body");
+      const claimed = provisionIdentityOf(object(body));
+      const image = ensureRoot(
+        db,
+        seal,
+        state,
+        claimed === undefined
+          ? undefined
+          : { project: call.project, identity: claimed },
+      );
       return {
         status: 200,
-        body: { ok: true, value: summaryOf(ensureRoot(db, seal, state)) },
+        body: { ok: true, value: summaryOf(image) },
       };
     }
     if (route === "devices") {
@@ -1215,12 +1259,60 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         call.manifestDigest ?? null,
         false,
         Project.admitLeaseRequest,
+        undefined,
+        undefined,
+        call.project,
       );
       if (value.verified) {
         state.history.length = 0;
         state.historyFloor = undefined;
         sync.rotateEpoch(call.db);
       }
+      return { status: 200, body: { ok: true, value } };
+    }
+    const lifecycleOperation =
+      route === "restore/promote"
+        ? PROMOTE_OPERATION
+        : route === "restore/resume"
+          ? RESUME_OPERATION
+          : undefined;
+    if (lifecycleOperation !== undefined && call.method === "POST") {
+      const activationDigest = activationDigestOf(body);
+      const image = imageFor(db, seal, state);
+      const head = image.head;
+      const base = {
+        db,
+        seal,
+        image,
+        project: call.project,
+        admit: Project.admitLeaseRequest,
+        now,
+      };
+      const authority = (bindingDigest: string) =>
+        serveAdminAuthority(
+          lifecycleOperation,
+          activationDigest,
+          bindingDigest,
+          now,
+        );
+      const value =
+        lifecycleOperation === PROMOTE_OPERATION
+          ? promoteV3({
+              ...base,
+              authority: authority(activationDigest),
+            })
+          : db.transaction(() => {
+              if (!serveAdminPromotionMatches(db, image, activationDigest))
+                throw fail("INPUT_CONFLICT", PROMOTION_MISMATCH);
+              return resumeV3({
+                ...base,
+                authority: authority(
+                  digestValue(readV3GlobalControl(db, image)),
+                ),
+              });
+            });
+      if (imageFor(db, seal, state).head !== head)
+        await maintain(db, seal, state, Date.now());
       return { status: 200, body: { ok: true, value } };
     }
     if (route === "restore/verify" && call.method === "GET")

@@ -21,6 +21,7 @@ import {
   writePrivateTextAtomic,
 } from "../adapters/fs/durable-io.ts";
 import { createForgeEngine, type ForgeEngine } from "./engine.ts";
+import { clearDaemonLaunchMarker } from "./daemon-files.ts";
 import { openPrivateDeviceRoot } from "./state.ts";
 
 export interface DaemonServer {
@@ -205,6 +206,7 @@ export async function runDaemon(
   try {
     server = await startDaemonServer({ address, key, engine, onIdle: stop });
     publishDaemonKey(keyPath, key);
+    clearDaemonLaunchMarker(keyPath);
   } catch {
     stop();
   }

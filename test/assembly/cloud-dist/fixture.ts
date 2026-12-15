@@ -3,7 +3,7 @@
 // server's throwaway certificate through Node's own NODE_EXTRA_CA_CERTS; no production module has a switch.
 import { expect } from "bun:test";
 import { createServer, type Server } from "node:https";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
@@ -359,6 +359,7 @@ export async function cloudRig(
       FORGE_SESSION: identity?.session ?? "cloud-dist-test",
       FORGE_NO_BROWSER: "1",
       FORGE_CLOUD_REPLY_REFRESH_DISABLE: "1",
+      FORGE_ENCRYPTION_KEY: randomBytes(32).toString("base64url"),
       NODE_EXTRA_CA_CERTS: tls.file,
     };
     const stop = () =>

@@ -86,22 +86,26 @@ async function request(
     body?: unknown;
     method?: string;
     headers?: Record<string, string>;
+    project?: string;
   },
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const response = await fetch(`${base}/p/${project}/${route}`, {
-    method: init?.method ?? "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(init?.token === undefined
+  const response = await fetch(
+    `${base}/p/${init?.project ?? project}/${route}`,
+    {
+      method: init?.method ?? "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(init?.token === undefined
+          ? {}
+          : { authorization: `Bearer ${init.token}` }),
+        ...(init?.headers ?? {}),
+      },
+      ...(init?.method === "GET"
         ? {}
-        : { authorization: `Bearer ${init.token}` }),
-      ...(init?.headers ?? {}),
+        : { body: JSON.stringify(init?.body ?? {}) }),
+      signal: AbortSignal.timeout(20_000),
     },
-    ...(init?.method === "GET"
-      ? {}
-      : { body: JSON.stringify(init?.body ?? {}) }),
-    signal: AbortSignal.timeout(20_000),
-  });
+  );
   return {
     status: response.status,
     body: (await response.json()) as Record<string, unknown>,
@@ -115,10 +119,16 @@ const valueOf = (reply: {
   return reply.body.value as Record<string, unknown>;
 };
 
-const command = (token: string, body: Record<string, unknown>) =>
-  request("command", { token, body });
+const command = (
+  token: string,
+  body: Record<string, unknown>,
+  projectId = project,
+) => request("command", { token, body, project: projectId });
 
 const actor = { kind: "agent", id: "agent-ci" };
+const restoreTarget = "ci-serve-restored";
+let restoredToken: string | undefined;
+let restoredCreatedId: string | undefined;
 
 interface WsClientLike {
   close(): void;
@@ -409,6 +419,14 @@ async function main(): Promise<void> {
   const adminToken = findString(init, "adminToken");
   assert.ok(adminToken !== undefined, "serve init printed no admin token");
   forge(["serve", "register", "--data-dir", dataDir, "--project", project]);
+  forge([
+    "serve",
+    "register",
+    "--data-dir",
+    dataDir,
+    "--project",
+    restoreTarget,
+  ]);
   const minted = forge([
     "serve",
     "device",
@@ -757,6 +775,202 @@ async function main(): Promise<void> {
     } finally {
       for (const client of wsClients) client.close();
     }
+
+    let checkpointed:
+      { status: number; body: Record<string, unknown> } | undefined;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      checkpointed = await request("test-v3/checkpoint", {
+        token: adminToken,
+        body: {},
+      });
+      assert.equal(checkpointed.status, 200, JSON.stringify(checkpointed.body));
+      if (valueOf(checkpointed).more !== true) break;
+    }
+    assert.ok(checkpointed !== undefined, "checkpoint did not run");
+    assert.notEqual(
+      valueOf(checkpointed).more,
+      true,
+      JSON.stringify(checkpointed.body),
+    );
+    const exported = await request("export", {
+      token: adminToken,
+      body: { projectIdentity: crypto.randomUUID() },
+    });
+    assert.equal(exported.status, 200, JSON.stringify(exported.body));
+    const archive = valueOf(exported) as unknown as {
+      manifest: Record<string, unknown>;
+      pin: string;
+      pages: { id: string; body: string }[];
+    };
+    let restored: { status: number; body: Record<string, unknown> } | undefined;
+    for (const [page, member] of archive.pages.entries()) {
+      restored = await request("restore", {
+        token: adminToken,
+        project: restoreTarget,
+        body: {
+          page,
+          ...member,
+          ...(page === 0 ? { manifest: archive.manifest } : {}),
+        },
+        ...(page === 0
+          ? { headers: { "x-forge-manifest-digest": archive.pin } }
+          : {}),
+      });
+      assert.equal(restored.status, 200, JSON.stringify(restored.body));
+    }
+    assert.ok(restored !== undefined, "restore did not run");
+    const verifyTarget = async () => {
+      const verified = await request("restore/verify", {
+        token: adminToken,
+        project: restoreTarget,
+        method: "GET",
+      });
+      assert.equal(verified.status, 200, JSON.stringify(verified.body));
+      return valueOf(verified);
+    };
+    const verification = await verifyTarget();
+    const activationDigest = String(verification.activationDigest);
+    const inactive = JSON.stringify(verification);
+    const expectInactive = async () => {
+      assert.strictEqual(JSON.stringify(await verifyTarget()), inactive);
+    };
+    const expectLifecycleRefusal = async (
+      route: string,
+      init: {
+        token?: string;
+        digest: string;
+      },
+      status: number,
+      code: string,
+    ) => {
+      const refused = await request(route, {
+        project: restoreTarget,
+        body: { activationDigest: init.digest },
+        ...(init.token === undefined ? {} : { token: init.token }),
+      });
+      assert.equal(refused.status, status, JSON.stringify(refused.body));
+      assert.equal(
+        (refused.body.error as { code: string }).code,
+        code,
+        JSON.stringify(refused.body),
+      );
+      await expectInactive();
+    };
+    const wrongDigest = `sha256:${"0".repeat(64)}`;
+    const staleDigest = `sha256:${"1".repeat(64)}`;
+    await expectLifecycleRefusal(
+      "restore/promote",
+      { digest: activationDigest },
+      401,
+      "AUTH_REQUIRED",
+    );
+    await expectLifecycleRefusal(
+      "restore/promote",
+      { token: laptopToken, digest: activationDigest },
+      401,
+      "AUTH_INVALID",
+    );
+    await expectLifecycleRefusal(
+      "restore/promote",
+      { token: adminToken, digest: wrongDigest },
+      409,
+      "INPUT_CONFLICT",
+    );
+    await expectLifecycleRefusal(
+      "restore/promote",
+      { token: adminToken, digest: staleDigest },
+      409,
+      "INPUT_CONFLICT",
+    );
+    await expectLifecycleRefusal(
+      "restore/resume",
+      { token: adminToken, digest: activationDigest },
+      409,
+      "INPUT_CONFLICT",
+    );
+
+    const promote = () =>
+      request("restore/promote", {
+        token: adminToken,
+        project: restoreTarget,
+        body: { activationDigest },
+      });
+    const promoted = await promote();
+    assert.equal(promoted.status, 200, JSON.stringify(promoted.body));
+    assert.equal(valueOf(promoted).state, "promoted");
+    const replayedPromote = await promote();
+    assert.equal(
+      replayedPromote.status,
+      200,
+      JSON.stringify(replayedPromote.body),
+    );
+    assert.deepStrictEqual(valueOf(replayedPromote), valueOf(promoted));
+    const secondPromote = await request("restore/promote", {
+      token: adminToken,
+      project: restoreTarget,
+      body: { activationDigest: wrongDigest },
+    });
+    assert.equal(secondPromote.status, 409, JSON.stringify(secondPromote.body));
+    assert.equal(
+      (secondPromote.body.error as { code: string }).code,
+      "INPUT_CONFLICT",
+    );
+
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const targetCheckpoint = await request("test-v3/checkpoint", {
+        token: adminToken,
+        project: restoreTarget,
+        body: {},
+      });
+      assert.equal(
+        targetCheckpoint.status,
+        200,
+        JSON.stringify(targetCheckpoint.body),
+      );
+      if (valueOf(targetCheckpoint).more !== true) break;
+    }
+
+    const resume = () =>
+      request("restore/resume", {
+        token: adminToken,
+        project: restoreTarget,
+        body: { activationDigest },
+      });
+    const resumed = await resume();
+    assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+    assert.equal(valueOf(resumed).state, "resumed");
+    const replayedResume = await resume();
+    assert.equal(
+      replayedResume.status,
+      200,
+      JSON.stringify(replayedResume.body),
+    );
+    assert.deepStrictEqual(valueOf(replayedResume), valueOf(resumed));
+
+    const targetDevice = valueOf(
+      await request("devices", {
+        token: adminToken,
+        project: restoreTarget,
+        body: { device: "restored-laptop", session: "sr1", ttlMs: 3_600_000 },
+      }),
+    );
+    restoredToken = String(targetDevice.token);
+    const restoredCreate = await command(
+      restoredToken,
+      {
+        requestId: "serve-restored-create-1",
+        op: "issue.create",
+        input: { title: "Serve restored resume" },
+        context: { actor },
+      },
+      restoreTarget,
+    );
+    assert.equal(
+      restoredCreate.status,
+      200,
+      JSON.stringify(restoredCreate.body),
+    );
+    restoredCreatedId = (restoredCreate.body.result as { id: string }).id;
   } finally {
     await stopOf(child);
   }
@@ -774,6 +988,23 @@ async function main(): Promise<void> {
     assert.equal(
       (again.body.result as { title: string }).title,
       "Serve conformance",
+    );
+    assert.ok(restoredToken !== undefined, "restored device token missing");
+    assert.ok(restoredCreatedId !== undefined, "restored issue id missing");
+    const restoredShown = await command(
+      restoredToken,
+      {
+        requestId: "serve-restored-show-after-restart",
+        op: "issue.show",
+        input: { id: restoredCreatedId },
+        context: { actor },
+      },
+      restoreTarget,
+    );
+    assert.equal(restoredShown.status, 200, JSON.stringify(restoredShown.body));
+    assert.equal(
+      (restoredShown.body.result as { title: string }).title,
+      "Serve restored resume",
     );
     const unknownAfterRestart = await command(
       `fct_${"1".repeat(16)}.${"B".repeat(43)}`,
@@ -797,7 +1028,7 @@ async function main(): Promise<void> {
     await stopOf(child);
   }
   console.log(
-    "PASS serve conformance: packed forge serve command, lease, WebSocket sync and restart journeys",
+    "PASS serve conformance: packed forge serve command, lease, restore promotion, WebSocket sync and restart journeys",
   );
 }
 

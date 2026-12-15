@@ -65,3 +65,34 @@ test(
   },
   timeout,
 );
+
+test(
+  "the worker keeps serve restore promotion routes closed",
+  async () => {
+    const target = guardFixture();
+    using _target = target.db;
+    const fetch = mock(target.fetch);
+    const bindings = {
+      ADMIN_TOKEN: "fixture-admin",
+      PROJECTS: { idFromName: (name: string) => name, get: () => ({ fetch }) },
+    };
+    const worker = createWorker();
+    for (const route of ["restore/promote", "restore/resume"]) {
+      const response = await worker.fetch(
+        target.request(
+          route,
+          { activationDigest: `sha256:${"0".repeat(64)}` },
+          { authorization: "Bearer fixture-admin" },
+        ),
+        bindings,
+      );
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({
+        ok: false,
+        error: { code: "UNKNOWN_COMMAND" },
+      });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  },
+  timeout,
+);

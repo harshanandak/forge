@@ -18,12 +18,13 @@ import type {
   Warning,
 } from "../generated/types.ts";
 import { cloudBinding } from "./cloud-binding.ts";
-import { CloudCommandFailure, requireCredential } from "./cloud-credential.ts";
+import { CloudCommandFailure, resolveCredential } from "./cloud-credential.ts";
+import { cloudCredentialStore } from "./cloud-credential-store.ts";
 import type { CloudLoginDeps } from "./cloud-login.ts";
 import type { ReplyCacheKey } from "../ports/reply-cache.ts";
 import type { ReplyCacheSession } from "./cloud-replica.ts";
 import type { InvokeOptions } from "../surface/catalog.ts";
-import { credentialStore, openCloudFiles } from "./cloud-profile.ts";
+import { openCloudFiles } from "./cloud-profile.ts";
 import { checkingAuthority } from "../adapters/store-sqlite/authority-lock.ts";
 import { lazy } from "./lazy.ts";
 import { wireDeviceId } from "./wire-device.ts";
@@ -75,7 +76,13 @@ export interface CloudAuthorityDeps {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** Network, clock and private-file seams, the same ones cloud login takes. */
   readonly cloud?:
-    Partial<Pick<CloudLoginDeps, "fetch" | "now" | "security">> | undefined;
+    | Partial<
+        Pick<
+          CloudLoginDeps,
+          "fetch" | "now" | "security" | "process" | "platform" | "handles"
+        >
+      >
+    | undefined;
   readonly refresher?: false | CloudReplyRefresherLaunchOptions;
 }
 const fail = (code: string, message: string) =>
@@ -339,7 +346,14 @@ export async function selectCloud(
     wireDeviceId(named) !== wireDeviceId(device)
   )
     throw fail("AUTH_DEVICE_MISMATCH", "This session is not on this machine.");
-  const { fetch, now, security } = deps.cloud ?? {};
+  const {
+    fetch,
+    now,
+    security,
+    process: cloudProcess,
+    platform,
+    handles,
+  } = deps.cloud ?? {};
   const clockNow = now ?? Date.now;
   const cacheable = CACHED_READS.has(declared) && invoked.cacheReplies === true;
   const invalidates = INVALIDATING_WRITES.has(declared);
@@ -369,7 +383,17 @@ export async function selectCloud(
         : undefined;
     const valid = (value: unknown) =>
       block.validate(operation.declaration.output, value);
-    const credentials = credentialStore(openCloudFiles(home, security, {}));
+    const credentials = cloudCredentialStore(
+      openCloudFiles(home, security, {}),
+      {
+        root: deps.root,
+        home: home!,
+        env: deps.env,
+        ...(cloudProcess === undefined ? {} : { process: cloudProcess }),
+        ...(platform === undefined ? {} : { platform }),
+        ...(handles === undefined ? {} : { handles }),
+      },
+    );
     const startRefresher = () => {
       const launch = refresherOptions(deps);
       if (
@@ -415,7 +439,7 @@ export async function selectCloud(
       );
       const age = hit === undefined ? -1 : readAt - hit.fetchedAt;
       if (hit !== undefined && age >= 0 && age < CLOUD_REPLY_FRESH_MS) {
-        requireCredential(
+        await resolveCredential(
           credentials,
           { origin, identity, project },
           clockNow(),
