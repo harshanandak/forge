@@ -704,7 +704,7 @@ test("diverged histories retain a source patch shared by the base tip and PR hea
   }
 }, 30_000);
 
-test("CI cancels superseded main pushes and supersedes only runs for the same PR", () => {
+test("CI finishes a running main verification and cancels only superseded runs", () => {
   const { concurrency } = parse(
     readFileSync(resolve(".github/workflows/ci.yml"), "utf8"),
   ) as {
@@ -714,7 +714,7 @@ test("CI cancels superseded main pushes and supersedes only runs for the same PR
     "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
   );
   expect(concurrency["cancel-in-progress"]).toBe(
-    "${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
+    "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
   );
 }, 1000);
 
