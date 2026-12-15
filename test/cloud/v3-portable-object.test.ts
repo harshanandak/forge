@@ -446,6 +446,15 @@ test(
       expect(await asyncCodeOf(() => renamedReader.get(renamed))).toBe(
         "UNAVAILABLE",
       );
+      const unboundR2 = fakeR2();
+      const unbound = portableObjectStore(
+        { FORGE_V3_PORTABLE_R2: unboundR2, CLOUD_KEK_CURRENT: kek },
+        {},
+      )!;
+      expect(
+        await asyncCodeOf(() => unbound.put("name", new Uint8Array([1]))),
+      ).toBe("KMS_UNAVAILABLE");
+      expect(unboundR2.objects.size).toBe(0);
     } finally {
       f.db.close();
     }
@@ -474,13 +483,14 @@ test(
 
       f.env.CLOUD_KEK_CURRENT = kek;
       f.restart();
-      expect((await f.send(probe, {})).status).toBe(200);
       const keyed = await exportedObject(f);
       expect(keyed.r2Key).toBe(plaintext.r2Key);
       expect(keyed.pin).toBe(plaintext.pin);
       const sealedRaw = r2.objects.get(plaintext.r2Key)!;
       expect(Buffer.from(sealedRaw.subarray(0, 8)).toString()).toBe("FORGER2E");
       expect(Buffer.from(sealedRaw).includes(canary)).toBe(false);
+      r2.objects.set(plaintext.r2Key, sealedRaw.slice(0, -1));
+      expect((await exportedObject(f)).r2Key).toBe(plaintext.r2Key);
       const readBack = await keyedReader.get(plaintext.r2Key);
       expect(readPortableObject(f.seal(), plaintext.r2Key, readBack!).pin).toBe(
         plaintext.pin,

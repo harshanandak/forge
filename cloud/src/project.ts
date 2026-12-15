@@ -1101,6 +1101,7 @@ export class Project {
       segments[4] === undefined &&
       (route === "provision" ||
         route === "restore" ||
+        route === "export" ||
         (this.#testV3 && route === "test-v3"))
     );
   }
@@ -2145,8 +2146,10 @@ export class Project {
           return Response.json({ ok: true, value: backup });
         const bytes = encodePortable(backup.manifest, backup.pages, backup.pin);
         const key = objectKeyOf(this.#seal(), backup.manifest.format, bytes);
-        let stored = await this.#objects.get(key);
-        if (stored === null || hasStorageRowCipher(this.#storage)) {
+        let stored = hasStorageRowCipher(this.#storage)
+          ? null
+          : await this.#objects.get(key);
+        if (stored === null) {
           await this.#objects.put(key, bytes);
           stored = await this.#objects.get(key);
         }

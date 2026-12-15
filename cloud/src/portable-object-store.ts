@@ -9,7 +9,7 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { contextOf, platformKeyWrap, type DekScope } from "./v3-dek.ts";
 import { PORTABLE_MAX_BYTES } from "./v3-restore.ts";
-import { storageRowCipher } from "./v3-rows.ts";
+import { kmsUnavailable, storageRowCipher } from "./v3-rows.ts";
 import type { PortableObjectStore } from "./v3-store.ts";
 
 interface PortableBinding {
@@ -28,13 +28,6 @@ const MAX_WRAPPED_BYTES = 4096;
 const FIXED_OVERHEAD = 8 + 1 + 4 + 2 + 4 + 32 + 12 + 16;
 const SEALED_CAP =
   PORTABLE_MAX_BYTES + FIXED_OVERHEAD + MAX_KEK_ID_BYTES + MAX_WRAPPED_BYTES;
-
-const kmsUnavailable = () =>
-  new ForgeFailure({
-    code: "KMS_UNAVAILABLE",
-    message: "The project data key cannot be unwrapped by the configured key",
-    retry: "never",
-  });
 
 const integrity = () =>
   new ForgeFailure({
@@ -258,9 +251,9 @@ export function portableObjectStore(
   return {
     async put(key, bytes) {
       if (bytes.length > PORTABLE_MAX_BYTES) throw integrity();
-      const cipher =
-        storage === undefined ? undefined : storageRowCipher(storage);
-      if (!cipher) {
+      const cipher = storage === undefined ? null : storageRowCipher(storage);
+      if (cipher === undefined) throw kmsUnavailable();
+      if (cipher === null) {
         await candidate.put(key, bytes);
         return;
       }

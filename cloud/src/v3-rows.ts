@@ -57,7 +57,7 @@ function cipherOf(db: SqlDatabase): RowCipher | null | undefined {
   return storage === undefined ? undefined : storageCiphers.get(storage);
 }
 
-const kmsUnavailable = () =>
+export const kmsUnavailable = () =>
   new ForgeFailure({
     code: "KMS_UNAVAILABLE",
     message: "The project data key cannot be unwrapped by the configured key",
