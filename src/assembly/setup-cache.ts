@@ -9,16 +9,10 @@ export interface RecordedSetup {
   readonly capturedAtNs: bigint;
 }
 
-function sameValue(a: unknown, b: unknown): boolean {
-  if (a === "error" || b === "error") return false;
-  return Array.isArray(a) && Array.isArray(b)
-    ? a.length === b.length &&
-        a.every((value, index) => sameValue(value, b[index]))
-    : a === b;
-}
-
 function samePathRecord(a: PathRecord, b: PathRecord): boolean {
-  return sameValue(a, b);
+  return typeof a === "string" || typeof b === "string"
+    ? a === b
+    : a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
 function parentRecord(record: PathRecord): boolean {
@@ -49,7 +43,8 @@ export class SetupFileRecorder {
   }
 
   finish(): RecordedSetup | undefined {
-    if (this.#incomplete) return undefined;
+    if (this.#incomplete || [...this.#paths.values()].includes("refused"))
+      return undefined;
     return {
       paths: new Map(this.#paths),
       capturedAtNs: BigInt(Date.now()) * 1_000_000n,
@@ -61,14 +56,14 @@ export function recordedPathsUnchanged(
   paths: RecordedPaths,
   capturedAtNs: bigint,
 ): boolean {
-  const recent = (value: unknown): boolean =>
-    Array.isArray(value) &&
-    typeof value[3] === "bigint" &&
-    value[3] + RECENT_WRITE_WINDOW_NS >= capturedAtNs;
   for (const [path, recorded] of paths) {
     if (!samePathRecord(recorded, pathRecord(path, parentRecord(recorded))))
       return false;
-    if (recent(recorded) || (Array.isArray(recorded) && recent(recorded[4])))
+    if (
+      typeof recorded !== "string" &&
+      recorded.length === 5 &&
+      recorded[3] + RECENT_WRITE_WINDOW_NS >= capturedAtNs
+    )
       return false;
   }
   return true;
