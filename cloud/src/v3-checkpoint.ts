@@ -5,7 +5,8 @@ import {
   digestValue,
   isObject,
 } from "../../src/core/config/pointer.ts";
-import type { SqlDatabase } from "../../src/ports/store.ts";
+import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
+import { openBody, PLAINTEXT_BODY_BYTES, sealBody } from "./v3-rows.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { type DurableStorage, TABLE_PROBE } from "./store.ts";
 import {
@@ -154,13 +155,16 @@ export function inventory(
 
 export function storedPages(db: SqlDatabase, table: string) {
   const rows = db.all(
-    `SELECT id, CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${table} ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
+    `SELECT id, CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${table} ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
   );
   requireCheckpoint(rows.length <= ROSTER_PAGES);
   return new Map(
     rows.map(({ id, body }) => {
-      requireCheckpoint(typeof id === "string" && typeof body === "string");
-      return [id, body];
+      requireCheckpoint(
+        typeof id === "string" &&
+          (typeof body === "string" || body instanceof Uint8Array),
+      );
+      return [id, openBody(db, "page", id, body)];
     }),
   );
 }
@@ -661,7 +665,7 @@ export function archivedCheck(
         let row: { body?: unknown } | undefined;
         try {
           row = db.get(
-            `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+            `SELECT CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
             [id],
           );
         } catch (error) {
@@ -671,9 +675,11 @@ export function archivedCheck(
           )
             throw error;
         }
-        const body = row?.body;
-        requireCheckpoint(typeof body === "string");
-        return body;
+        const stored = row?.body;
+        requireCheckpoint(
+          typeof stored === "string" || stored instanceof Uint8Array,
+        );
+        return openBody(db, "page", id, stored);
       };
       const byId = new Map(root.pages.map((entry) => [entry.id, entry]));
       const directories = root.pages.filter(({ kind }) => kind === "directory");
@@ -872,10 +878,20 @@ async function checkpoint(
   const tail = commitHead(db, root.coveredHead) - root.coveredHead;
   requireCheckpoint(tail >= 0 && tail <= TAIL_ROWS);
   const candidateCount = Math.min(tail, TURN_TAIL_ROWS);
-  const candidates = db.all(
-    `SELECT sequence, ${BOUNDED_MAC}, length(CAST(body AS BLOB)) AS bytes, CASE WHEN sum(length(CAST(body AS BLOB))) OVER (ORDER BY sequence)<=${TURN_TAIL_BYTES} THEN body END AS body FROM ${COMMITS} WHERE sequence>? AND sequence<=? ORDER BY sequence`,
-    [root.coveredHead, root.coveredHead + candidateCount],
-  );
+  const candidates = db
+    .all(
+      `SELECT sequence, ${BOUNDED_MAC}, ${PLAINTEXT_BODY_BYTES} AS bytes, CASE WHEN sum(${PLAINTEXT_BODY_BYTES}) OVER (ORDER BY sequence)<=${TURN_TAIL_BYTES} THEN body END AS body FROM ${COMMITS} WHERE sequence>? AND sequence<=? ORDER BY sequence`,
+      [root.coveredHead, root.coveredHead + candidateCount],
+    )
+    .map((row) => {
+      const copy: Record<string, SqlValue> = Object.assign({}, row);
+      const stored = row.body as SqlValue;
+      copy.body =
+        stored === null
+          ? null
+          : openBody(db, "commit", String(row.sequence), stored);
+      return copy;
+    });
   requireCheckpoint(candidates.length === candidateCount);
   const count = checkpointPrefixLength(
     candidates.map(({ bytes }) => Number(bytes)),
@@ -900,18 +916,21 @@ async function checkpoint(
       return body;
     }
     const row = db.get(
-      `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+      `SELECT CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
       [entry.id],
     );
-    requireCheckpoint(typeof row?.body === "string");
-    return row.body;
+    const stored = row?.body;
+    requireCheckpoint(
+      typeof stored === "string" || stored instanceof Uint8Array,
+    );
+    return openBody(db, "page", entry.id, stored);
   };
-  const openBody = readCurrentPage(openEntry);
+  const openText = readCurrentPage(openEntry);
   requireCheckpoint(
-    Buffer.byteLength(openBody) === openEntry.bytes &&
-      digestBytes(openBody) === openEntry.hash,
+    Buffer.byteLength(openText) === openEntry.bytes &&
+      digestBytes(openText) === openEntry.hash,
   );
-  const openFrames = transcriptPageFrames(openBody);
+  const openFrames = transcriptPageFrames(openText);
   requireCheckpoint(openFrames.length === openEntry.count);
   const snapshotEntries = new Map(
     root.pages
@@ -1010,7 +1029,7 @@ async function checkpoint(
     const existing = planned.findIndex((entry) => entry.ordinal === ordinal);
     if (existing === -1) planned.push(meta);
     else planned[existing] = meta;
-    if (id !== openEntry.id || body !== openBody)
+    if (id !== openEntry.id || body !== openText)
       changedTranscript.set(id, body);
   };
   for (const { body } of frames) {
@@ -1045,7 +1064,10 @@ async function checkpoint(
       proposal,
     ]);
     for (const [id, body] of packed)
-      db.run(`INSERT INTO ${STAGED} VALUES (?, ?)`, [id, body]);
+      db.run(`INSERT INTO ${STAGED} VALUES (?, ?)`, [
+        id,
+        sealBody(db, "page", id, body),
+      ]);
   });
 
   let published = false;
@@ -1110,10 +1132,12 @@ async function checkpoint(
     });
     const publishPages = createBoundedBufferLookup((id) => {
       const row = db.get(
-        `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+        `SELECT CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
         [id],
       );
-      if (typeof row?.body === "string") return Buffer.from(row.body);
+      const stored = row?.body;
+      if (typeof stored === "string" || stored instanceof Uint8Array)
+        return Buffer.from(openBody(db, "page", id, stored));
       return previous.get(id);
     });
     const next = db.transaction(() => {
@@ -1130,7 +1154,10 @@ async function checkpoint(
         if (backing?.pins.get(id) === digestBytes(body))
           db.run(`DELETE FROM ${PAGES} WHERE id=?`, [id]);
         else
-          db.run(`INSERT OR REPLACE INTO ${PAGES} VALUES (?, ?)`, [id, body]);
+          db.run(`INSERT OR REPLACE INTO ${PAGES} VALUES (?, ?)`, [
+            id,
+            sealBody(db, "page", id, body),
+          ]);
       }
       db.run(`DELETE FROM ${COMMITS} WHERE sequence<=?`, [cut]);
       db.run(`UPDATE ${ROOT} SET body=?, seal=? WHERE id=1`, [

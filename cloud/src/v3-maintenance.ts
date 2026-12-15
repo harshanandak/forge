@@ -1,6 +1,7 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import { openBody, PLAINTEXT_BODY_BYTES } from "./v3-rows.ts";
 import type { DurableStorage } from "./store.ts";
 import {
   approvalRetentionPlan,
@@ -237,7 +238,7 @@ const snapshotOf = (
   try {
     const { root } = readSealedRoot(db, seal);
     const row = db.get(
-      `SELECT count(*) AS rows, total(length(CAST(body AS BLOB))) AS bytes FROM ${COMMITS} WHERE sequence>?`,
+      `SELECT count(*) AS rows, total(${PLAINTEXT_BODY_BYTES}) AS bytes FROM ${COMMITS} WHERE sequence>?`,
       [root.coveredHead],
     );
     const tailRows = Number(row?.rows ?? 0);
@@ -248,7 +249,7 @@ const snapshotOf = (
       !readCommitTime || tailRows === 0
         ? undefined
         : db.get(
-            `SELECT body FROM ${COMMITS} WHERE sequence>? ORDER BY sequence DESC LIMIT 1`,
+            `SELECT sequence, body FROM ${COMMITS} WHERE sequence>? ORDER BY sequence DESC LIMIT 1`,
             [root.coveredHead],
           );
     const buckets = bucketCountOf(root);
@@ -279,7 +280,11 @@ const snapshotOf = (
       buckets,
       tailRows,
       tailBytes,
-      newestCommitTime: commitTime(newest?.body),
+      newestCommitTime: commitTime(
+        newest?.body === undefined || newest.body === null
+          ? undefined
+          : openBody(db, "commit", String(newest.sequence), newest.body),
+      ),
       growthPending,
       requestedGrowth,
       usage: {

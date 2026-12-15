@@ -2,6 +2,7 @@
 // in the Durable Object unchanged. Reads and writes go through ctx.storage.sql.exec; a transaction
 // is ctx.storage.transactionSync, and a nested one joins the outer.
 import type { SqlDatabase, SqlRow, SqlValue } from "../../src/ports/store.ts";
+import { inheritRowCipher } from "./v3-rows.ts";
 
 type Binding = string | number | null | ArrayBuffer;
 export interface DurableSocket {
@@ -151,7 +152,7 @@ export function writableStore(storage: DurableStorage): SqlDatabase {
       .toArray()
       .map(mapRow);
 
-  return {
+  const db: SqlDatabase = {
     exec(statement) {
       rows(statement);
     },
@@ -216,4 +217,6 @@ export function writableStore(storage: DurableStorage): SqlDatabase {
       });
     },
   };
+  inheritRowCipher(storage, db);
+  return db;
 }

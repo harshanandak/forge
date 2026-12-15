@@ -266,6 +266,14 @@ import {
   withinDepth,
 } from "./v3-store.ts";
 import { portableObjectStore } from "./portable-object-store.ts";
+import { activeDek, DekCache, hasDekRow, platformKeyWrap } from "./v3-dek.ts";
+import {
+  bindRowCipher,
+  bindStorageRowCipher,
+  hasSealedRows,
+  rowCipherOf,
+  type RowCipher,
+} from "./v3-rows.ts";
 
 const portableContext = new AsyncLocalStorage<
   PortableBackingPages | undefined
@@ -346,6 +354,7 @@ export const STATUS: Record<string, number> = {
   UNKNOWN_COMMAND: 404,
   INTERNAL: 500,
   UNAVAILABLE: 503,
+  KMS_UNAVAILABLE: 503,
   QUOTA_EXHAUSTED: 503,
   STORAGE_LIMIT_EXCEEDED: 503,
   INPUT_CONFLICT: 409,
@@ -803,6 +812,8 @@ export class Project {
   #provisioned = false;
   #v3Root: boolean | undefined;
   #v3Image: V3Image | undefined;
+  readonly #dekCache = new DekCache();
+  #rowCipher: RowCipher | undefined;
   readonly #presence = createPresence({
     ttlMs: PRESENCE_TTL_MS,
     maxEntries: PRESENCE_MAX_ENTRIES,
@@ -875,6 +886,7 @@ export class Project {
   async alarm(): Promise<void> {
     this.#probe = undefined;
     try {
+      await this.#loadRowCipher();
       await this.#maintain();
     } finally {
       this.#probe = undefined;
@@ -1061,6 +1073,72 @@ export class Project {
       throw error;
     }
     return fail("INPUT_CONFLICT", V2_REFUSAL);
+  }
+
+  #dekScope() {
+    return {
+      project:
+        this.#ownProjects[0] ??
+        (typeof this.#env.FORGE_CLOUD_PROJECT === "string"
+          ? this.#env.FORGE_CLOUD_PROJECT
+          : ""),
+      scope: this.#id?.toString() ?? "",
+    };
+  }
+
+  #keyRequest(request: Request | undefined): boolean {
+    if (request?.method !== "POST") return false;
+    const segments = new URL(request.url).pathname.split("/");
+    const route = segments[3] ?? "";
+    const provision =
+      route === "provision" ||
+      (this.#testV3 && route === "test-v3" && segments[4] === undefined);
+    if (!provision && route !== "restore") return false;
+    const project = segments[1] === "p" ? segments[2] : undefined;
+    return (
+      this.#selection.selected &&
+      project !== undefined &&
+      this.#ownProjects.includes(project)
+    );
+  }
+
+  #unbindRows(): void {
+    this.#rowCipher = undefined;
+    bindStorageRowCipher(this.#storage, undefined);
+  }
+
+  async #loadRowCipher(request?: Request): Promise<void> {
+    const wrap = platformKeyWrap(
+      this.#env as Readonly<Record<string, unknown>>,
+    );
+    const db = writableStore(this.#storage);
+    const dekRow = hasDekRow(db);
+    const sealed = hasSealedRows(db);
+    if (wrap === undefined) {
+      this.#unbindRows();
+      if (dekRow || sealed)
+        throw fail(
+          "KMS_UNAVAILABLE",
+          "The project data key cannot be unwrapped by the configured key",
+        );
+      return;
+    }
+    const data = this.#v3Data();
+    if (!(dekRow || data.root || data.stage || this.#keyRequest(request))) {
+      this.#unbindRows();
+      return;
+    }
+    try {
+      const scope = this.#dekScope();
+      const dek = await activeDek(db, wrap, this.#dekCache, scope, Date.now());
+      const cipher = rowCipherOf(scope, dek);
+      this.#rowCipher = cipher;
+      bindStorageRowCipher(this.#storage, cipher);
+      bindRowCipher(db, cipher);
+    } catch (error) {
+      this.#unbindRows();
+      throw error;
+    }
   }
 
   #v3Data(): { root: boolean; stage: boolean; backing: boolean } {
@@ -1772,6 +1850,7 @@ export class Project {
       const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
       const sqlOnly = request.method === "GET" && routeName === "devices";
       try {
+        await this.#loadRowCipher(request);
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
         const error = storageFailure(caught) ?? caught;
