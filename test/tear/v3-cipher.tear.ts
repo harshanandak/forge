@@ -46,6 +46,7 @@ interface Snap {
   dekActive: number;
   heldRow: boolean | null;
   plaintextTitles: string[];
+  firstSealedSequence: number | null;
 }
 
 type Out = Reply & {
@@ -55,10 +56,14 @@ type Out = Reply & {
   held?: boolean | undefined;
   pin?: string | undefined;
   head?: number | undefined;
+  plaintextSequence?: number | undefined;
+  activationBoundary?: number | undefined;
 };
 
 interface CipherApp extends App {
   env: Record<string, unknown>;
+  activationBoundary: number | null;
+  maxCommitSequenceSeen: number;
 }
 
 async function openCipherApp(ctx: {
@@ -92,6 +97,8 @@ async function openCipherApp(ctx: {
     last: {},
     lastReply: {},
     env,
+    activationBoundary: null,
+    maxCommitSequenceSeen: 0,
   };
   const provisioned = await send(app, {
     route: "test-v3",
@@ -125,24 +132,80 @@ async function checkpointAll(app: App): Promise<Reply> {
   return reply;
 }
 
+const hasCommitsTable = (app: App): boolean =>
+  app.db
+    .query<{ n: number }, [string]>(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name=?",
+    )
+    .get("cloud_v3_commits")?.n === 1;
+
+const maxCommitSequenceSeen = (app: CipherApp): number => {
+  if (hasCommitsTable(app)) {
+    const row = app.db
+      .query<{ sequence: number | null }, []>(
+        "SELECT MAX(sequence) AS sequence FROM cloud_v3_commits",
+      )
+      .get();
+    if (row?.sequence !== null && row?.sequence !== undefined)
+      app.maxCommitSequenceSeen = Math.max(
+        app.maxCommitSequenceSeen,
+        row.sequence,
+      );
+  }
+  return app.maxCommitSequenceSeen;
+};
+
+const plaintextSequenceOf = (
+  app: CipherApp,
+  title: string,
+): number | undefined => {
+  if (!hasCommitsTable(app)) return undefined;
+  let found: number | undefined;
+  for (const row of app.db
+    .query<{ sequence: number; body: string | Uint8Array | null }, []>(
+      "SELECT sequence, body FROM cloud_v3_commits ORDER BY sequence",
+    )
+    .all()) {
+    app.maxCommitSequenceSeen = Math.max(
+      app.maxCommitSequenceSeen,
+      row.sequence,
+    );
+    if (
+      found === undefined &&
+      typeof row.body === "string" &&
+      row.body.includes(title)
+    )
+      found = row.sequence;
+  }
+  return found;
+};
+
 async function run(app: CipherApp, a: Act): Promise<Out> {
   switch (a.op) {
     case "create": {
       const title = `canary-${app.seq}-marker`;
       const reply = await command(app, "a", "issue.create", { title });
-      return { ...reply, title };
+      return {
+        ...reply,
+        title,
+        plaintextSequence:
+          reply.status === 200 ? plaintextSequenceOf(app, title) : undefined,
+      };
     }
     case "enable": {
       const before = await canonItems(app);
       app.env.CLOUD_KEK_CURRENT = KEK;
       app.restart();
       await app.project.alarm();
+      if (app.activationBoundary === null)
+        app.activationBoundary = maxCommitSequenceSeen(app);
       const after = await canonItems(app);
       return {
         status: 200,
         body: { ok: true },
         before,
         after,
+        activationBoundary: app.activationBoundary,
       };
     }
     case "restart": {
@@ -231,15 +294,22 @@ const cipher = host<CipherApp, Act, Out, Snap>({
       heldRow = row?.held === 1;
     }
     const bodies: string[] = [];
+    let firstSealedSequence: number | null = null;
     if (hasTable("cloud_v3_commits")) {
       for (const row of app.db
-        .query<{ body: string | Uint8Array | null }, []>(
-          "SELECT body FROM cloud_v3_commits",
+        .query<{ sequence: number; body: string | Uint8Array | null }, []>(
+          "SELECT sequence, body FROM cloud_v3_commits ORDER BY sequence",
         )
         .all()) {
+        app.maxCommitSequenceSeen = Math.max(
+          app.maxCommitSequenceSeen,
+          row.sequence,
+        );
         if (typeof row.body === "string") bodies.push(row.body);
-        else if (row.body instanceof Uint8Array)
+        else if (row.body instanceof Uint8Array) {
+          if (firstSealedSequence === null) firstSealedSequence = row.sequence;
           bodies.push(Buffer.from(row.body).toString("latin1"));
+        }
       }
     }
     return {
@@ -249,13 +319,15 @@ const cipher = host<CipherApp, Act, Out, Snap>({
       plaintextTitles: items
         .filter((i) => bodies.some((b) => b.includes(i.title)))
         .map((i) => i.title),
+      firstSealedSequence,
     };
   },
 });
 
 interface State {
   created: Item[];
-  postCipherTitles: string[];
+  plaintextCommits: { title: string; sequence: number }[];
+  activationBoundary: number | null;
   cipherActive: boolean;
   held: boolean;
   lastExport?: { pin?: string | undefined; head?: number | undefined };
@@ -271,7 +343,8 @@ export default test<Act, State, { cipher: typeof cipher }>({
   hosts: { cipher },
   state: () => ({
     created: [],
-    postCipherTitles: [],
+    plaintextCommits: [],
+    activationBoundary: null,
     cipherActive: false,
     held: false,
     dirtySinceExport: false,
@@ -322,13 +395,17 @@ export default test<Act, State, { cipher: typeof cipher }>({
       );
       const id = (r.body.result as { id: string }).id;
       w.state.created.push({ id, title: r.title! });
-      if (w.state.cipherActive && !w.state.stepOps.includes("enable"))
-        w.state.postCipherTitles.push(r.title!);
+      if (r.plaintextSequence !== undefined)
+        w.state.plaintextCommits.push({
+          title: r.title!,
+          sequence: r.plaintextSequence,
+        });
       w.state.dirtySinceExport = true;
     }
     if (a.op === "enable" && r.status === 200) {
       if (!w.state.stepOps.includes("create"))
         expect(r.after, "enable-preserves-items").toEqual(r.before);
+      w.state.activationBoundary = r.activationBoundary ?? null;
       w.state.cipherActive = true;
       w.state.dirtySinceExport = true;
     }
@@ -373,12 +450,19 @@ export default test<Act, State, { cipher: typeof cipher }>({
     assert(s.dekActive <= 1, "one-active-data-key", `dekActive=${s.dekActive}`);
     if (w.state.cipherActive)
       expect(s.dekActive, "cipher-active-has-data-key").toEqual(1);
-    for (const title of w.state.postCipherTitles)
+    for (const committed of w.state.plaintextCommits) {
+      const committedAfterActivationBoundary =
+        w.state.activationBoundary !== null &&
+        committed.sequence > w.state.activationBoundary;
+      const committedAfterFirstSealedCommit =
+        s.firstSealedSequence !== null &&
+        committed.sequence > s.firstSealedSequence;
       assert(
-        !s.plaintextTitles.includes(title),
+        !committedAfterActivationBoundary && !committedAfterFirstSealedCommit,
         "no-plaintext-commit-after-cipher",
-        title,
+        `${committed.title} sequence=${committed.sequence} activationBoundary=${w.state.activationBoundary} firstSealedSequence=${s.firstSealedSequence}`,
       );
+    }
     expect(s.heldRow ?? false, "hold-row-matches-acks").toEqual(w.state.held);
   },
 });
