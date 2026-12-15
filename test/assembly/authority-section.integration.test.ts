@@ -93,7 +93,9 @@ const loginCode = `
   const [root, home, deviceRoot] = process.argv.slice(1);
   const clk = fx.clock();
   const login = createCloudLogin({
-    root, home, deviceRoot, env: {FORGE_NO_BROWSER: "1", FORGE_DEVICE_ID: "dev-1"},
+    root, home, deviceRoot,
+    handles: {kind: "unavailable", reason: "no store in this test", remedy: "none"},
+    env: {FORGE_NO_BROWSER: "1", FORGE_DEVICE_ID: "dev-1"},
     signal: new AbortController().signal, now: clk.now, wait: clk.wait, progress() {},
     fetch: fx.network(() => fx.json(fx.startBody()), () => fx.approved(fx.credentialJson(clk.now()))).fetch,
   });
