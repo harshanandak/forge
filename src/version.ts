@@ -69,10 +69,10 @@ function readBuild(): BuildIdentity {
 }
 export const buildIdentity: BuildIdentity = readBuild();
 
-export function buildModified(): number {
+export function buildModified(): bigint {
   try {
-    return statSync(fileURLToPath(import.meta.url)).mtimeMs;
+    return statSync(fileURLToPath(import.meta.url), { bigint: true }).mtimeNs;
   } catch {
-    return 0;
+    return 0n;
   }
 }

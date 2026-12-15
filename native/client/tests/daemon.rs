@@ -14,7 +14,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 
@@ -86,9 +86,7 @@ fn build_modified(package: &Path) -> String {
         .unwrap()
         .duration_since(UNIX_EPOCH)
         .unwrap();
-    let milliseconds =
-        duration.as_secs() as f64 * 1000.0 + f64::from(duration.subsec_nanos()) / 1_000_000.0;
-    format!("{milliseconds}")
+    duration.as_nanos().to_string()
 }
 
 fn endpoint(device: &Path, package: &Path) -> (String, String) {
@@ -268,6 +266,7 @@ fn serve(address: &str, behavior: Behavior) -> FakeDaemon {
                 stream
                     .write_all(&(64 * 1024 * 1024u32 + 1).to_le_bytes())
                     .unwrap();
+                let _ = stream.read_to_end(&mut Vec::new());
                 return;
             }
             Behavior::InvalidJson => {
@@ -349,6 +348,23 @@ fn done_writes_non_ascii_output_exits_nonzero_and_never_runs_node() {
 }
 
 #[test]
+fn a_build_time_that_rounds_differently_in_rust_and_node_still_finds_the_daemon() {
+    let fixture = Fixture::new();
+    fs::File::options()
+        .write(true)
+        .open(fixture.package.join("dist/src/version.js"))
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::new(1_797_338_096, 245_781_200))
+        .unwrap();
+    assert_eq!(build_modified(&fixture.package), "1797338096245781200");
+    fixture.publish_key();
+    let daemon = serve(&fixture.endpoint().0, Behavior::Done);
+    let output = fixture.run(&["issue", "list"]);
+    assert_eq!(output.status.code(), Some(73));
+    assert_eq!(daemon.join(), vec!["hello", "cli"]);
+}
+
+#[test]
 fn decline_falls_back_with_the_original_arguments() {
     let (fixture, daemon) = served_fixture(Behavior::Decline);
     let output = fixture.run(&["issue", "list"]);
@@ -382,7 +398,9 @@ fn a_connection_closed_early_falls_back_with_the_original_arguments() {
 #[test]
 fn an_oversized_frame_falls_back_with_the_original_arguments() {
     let (fixture, daemon) = served_fixture(Behavior::Oversized);
+    let started = Instant::now();
     let output = fixture.run(&["issue", "list"]);
+    assert!(started.elapsed() < Duration::from_secs(10));
     assert_fallback(&fixture, &output, &["issue", "list"]);
     assert_eq!(daemon.join(), Vec::<String>::new());
 }

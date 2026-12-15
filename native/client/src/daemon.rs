@@ -135,9 +135,7 @@ fn build_modified(package: &Path) -> String {
     let Ok(metadata) = fs::metadata(package.join("dist/src/version.js")) else {
         return "0".to_owned();
     };
-    let milliseconds =
-        metadata.mtime() as f64 * 1000.0 + metadata.mtime_nsec() as f64 / 1_000_000.0;
-    format!("{milliseconds}")
+    (i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec())).to_string()
 }
 #[cfg(windows)]
 fn build_modified(package: &Path) -> String {
@@ -145,10 +143,7 @@ fn build_modified(package: &Path) -> String {
     let Ok(metadata) = fs::metadata(package.join("dist/src/version.js")) else {
         return "0".to_owned();
     };
-    let ticks = metadata.last_write_time();
-    let milliseconds = ((ticks / 10_000_000) as f64 - 11_644_473_600.0) * 1000.0
-        + (ticks % 10_000_000 * 100) as f64 / 1_000_000.0;
-    format!("{milliseconds}")
+    (i128::from(metadata.last_write_time()) * 100 - 11_644_473_600_000_000_000).to_string()
 }
 fn build_identity(package: &Path) -> Option<String> {
     let (version, commit, dirty) =

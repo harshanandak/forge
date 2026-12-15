@@ -8,14 +8,14 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
@@ -26,10 +26,13 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetTokenInformation, InitializeSecurityDescriptor,
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR,
-    SetFileSecurityW, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser,
-    UNPROTECTED_DACL_SECURITY_INFORMATION,
+    SetFileSecurityW, SetKernelObjectSecurity, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER,
+    TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
-use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, PIPE_ACCESS_DUPLEX, READ_CONTROL, WRITE_DAC,
+};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
@@ -41,6 +44,7 @@ static USER_SID: OnceLock<String> = OnceLock::new();
 
 const KEY: [u8; 32] = [0xab; 32];
 const DONE_TEXT: &str = "done héllo  💥\n";
+const PROTECTED_DACL: u32 = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
 const WAIT: Duration = Duration::from_secs(5);
 const NODE_SCRIPT: &str = r#"import fs from "node:fs";
 fs.writeFileSync(process.env.FORGE_FAKE_NODE_ARGS, JSON.stringify(process.argv.slice(2)));
@@ -118,7 +122,7 @@ fn user_sid() -> &'static str {
     USER_SID.get_or_init(current_sid)
 }
 
-fn apply_sddl(path: &Path, sddl: &str) {
+fn with_sddl(sddl: &str, apply: impl FnOnce(PSECURITY_DESCRIPTOR) -> i32) {
     let source = wide(sddl);
     let mut descriptor = std::ptr::null_mut();
     assert_ne!(
@@ -132,13 +136,35 @@ fn apply_sddl(path: &Path, sddl: &str) {
         },
         0
     );
-    let information = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-    let name = wide_path(path);
-    let applied = unsafe { SetFileSecurityW(name.as_ptr(), information, descriptor) };
+    let applied = apply(descriptor);
     unsafe {
         LocalFree(descriptor.cast());
     }
     assert_ne!(applied, 0);
+}
+
+fn apply_sddl(path: &Path, sddl: &str) {
+    let name = wide_path(path);
+    with_sddl(sddl, |descriptor| unsafe {
+        SetFileSecurityW(name.as_ptr(), PROTECTED_DACL, descriptor)
+    });
+}
+
+fn folder_sddl() -> String {
+    format!("D:P(A;OICI;FA;;;{})", user_sid())
+}
+
+fn protect_junction(path: &Path) {
+    let junction = File::options()
+        .access_mode(WRITE_DAC | READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .unwrap();
+    let attributes = junction.metadata().unwrap().file_attributes();
+    assert_ne!(attributes & FILE_ATTRIBUTE_REPARSE_POINT, 0);
+    with_sddl(&folder_sddl(), |descriptor| unsafe {
+        SetKernelObjectSecurity(junction.as_raw_handle() as _, PROTECTED_DACL, descriptor)
+    });
 }
 
 fn remove_protection(path: &Path) {
@@ -200,7 +226,7 @@ fn apply_null_dacl(path: &Path) {
 }
 
 fn protect_folder(path: &Path) {
-    apply_sddl(path, &format!("D:P(A;OICI;FA;;;{})", user_sid()));
+    apply_sddl(path, &folder_sddl());
 }
 
 fn protect_file(path: &Path) {
@@ -208,8 +234,7 @@ fn protect_file(path: &Path) {
 }
 
 fn plain_temp() -> PathBuf {
-    let text = env::temp_dir().to_str().unwrap().replace('/', "\\");
-    PathBuf::from(text.trim_end_matches('\\'))
+    PathBuf::from(env::temp_dir().to_str().unwrap().replace('/', "\\"))
 }
 
 struct TempDirectory(PathBuf);
@@ -260,12 +285,12 @@ fn hex_lower(bytes: &[u8]) -> String {
 
 fn build_modified(package: &Path) -> String {
     let metadata = fs::metadata(package.join("dist/src/version.js")).unwrap();
-    let ticks = metadata.last_write_time();
-    format!(
-        "{}",
-        ((ticks / 10_000_000) as f64 - 11_644_473_600.0) * 1000.0
-            + (ticks % 10_000_000 * 100) as f64 / 1_000_000.0
-    )
+    let duration = metadata
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap();
+    duration.as_nanos().to_string()
 }
 
 fn endpoint(device: &str, package: &Path) -> (String, String) {
@@ -474,6 +499,7 @@ fn serve(address: &str, behavior: Behavior) -> FakeDaemon {
                 stream
                     .write_all(&(64 * 1024 * 1024u32 + 1).to_le_bytes())
                     .unwrap();
+                let _ = stream.read_to_end(&mut Vec::new());
             }
             Behavior::InvalidJson => {
                 let body = b"not-json";
@@ -588,6 +614,23 @@ fn a_device_root_name_in_another_case_still_selects_that_device() {
         .env("forge_device_root", fixture.device_text())
         .env("FORGE_FAKE_NODE_ARGS", &fixture.arguments_file);
     let output = output_with_limit(command.args(["issue", "list"]));
+    assert_eq!(output.status.code(), Some(73));
+    assert_eq!(daemon.kinds(), vec!["hello", "cli"]);
+}
+
+#[test]
+fn a_build_time_that_rounds_differently_in_rust_and_node_still_finds_the_daemon() {
+    let fixture = Fixture::new();
+    fs::File::options()
+        .write(true)
+        .open(fixture.package.join("dist/src/version.js"))
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::new(1_797_338_096, 245_781_200))
+        .unwrap();
+    assert_eq!(build_modified(&fixture.package), "1797338096245781200");
+    fixture.publish_key();
+    let daemon = serve(&fixture.endpoint().0, Behavior::Done);
+    let output = fixture.run(&["issue", "list"]);
     assert_eq!(output.status.code(), Some(73));
     assert_eq!(daemon.kinds(), vec!["hello", "cli"]);
 }
@@ -732,6 +775,7 @@ fn a_reparse_point_folder_refuses_the_key() {
             .arg(&target),
     );
     assert!(output.status.success(), "{}", stderr(&output));
+    protect_junction(&junction);
     let (address, key_path) = endpoint(junction.to_str().unwrap(), &fixture.package);
     fs::write(&key_path, hex_lower(&KEY)).unwrap();
     let daemon = serve(&address, Behavior::Done);
