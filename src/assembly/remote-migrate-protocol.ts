@@ -93,7 +93,10 @@ export async function request(
   const json: unknown = await response.json().catch(() => undefined);
   if (json === undefined)
     throw unavailable("The migration host returned no JSON response");
-  if (!response.ok) envelopeOf(json);
+  if (!response.ok) {
+    envelopeOf(json);
+    throw unavailable("The migration host refused the request");
+  }
   return json;
 }
 
