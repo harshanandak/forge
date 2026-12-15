@@ -2,7 +2,7 @@
 
 Date: 2026-12-06  
 Status: Draft RFC (owner-aligned; Bitter-Lesson pruned; incremental release train). 0.0.15 shipped to npm `latest` at `230f3d2`.  
-Related memory: `device/note-1323`, `device/note-1324`, `device/note-1325`  
+Related memory: prior design notes  
 Prior cost analysis: [docs/work/2026-11-17-cloud-cost/comparison.md](../2026-11-17-cloud-cost/comparison.md)  
 Prior Owner-Layer shape & mobile prototype: forge-1662 (local reports, not tracked)
 

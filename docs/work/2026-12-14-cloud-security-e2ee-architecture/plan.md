@@ -318,7 +318,7 @@ stateDiagram-v2
 
 ## 5. Prior Art & Reuse-First Library / Protocol Choices
 
-Following Forge's prior-art rule (`device/note-1175`) and dependency rules (`CODING_STANDARDS.md` R1–R7), we evaluate external systems first and select zero-custom-crypto primitives.
+Following Forge's prior-art rule (prior design notes) and dependency rules (`CODING_STANDARDS.md` R1–R7), we evaluate external systems first and select zero-custom-crypto primitives.
 
 ### 5.1 Prior Art Study (What to Copy vs. Known Mistakes to Avoid)
 
