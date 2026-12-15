@@ -3227,7 +3227,7 @@ async function assemble(
               "issue.orient is a local-only read and is not served on cloud-bound projects",
               {
                 repair:
-                  "Use issue.show and issue.links for the cloud issue, and read its linked Context Docs from the local docs/context folder.",
+                  "Call the cloud /mcp issue_orient tool for the cloud issue packet, or issue.show and issue.links, and read its linked Context Docs from the local docs/context folder.",
               },
             );
           const deadline = invocationDeadline(

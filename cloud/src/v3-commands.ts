@@ -106,6 +106,7 @@ import {
   showV3Issue,
   staleV3Issues,
 } from "./v3-reads.ts";
+import { orientMcpV3Issue } from "./v3-orient.ts";
 import {
   closeEffect,
   commentEffect,
@@ -767,6 +768,7 @@ const reads: Readonly<
   >
 > = {
   "issue.show": showV3Issue,
+  "issue.orient": orientMcpV3Issue,
   "issue.comments": commentsV3,
   "issue.links": linksV3,
   "issue.list": listV3Issues,
