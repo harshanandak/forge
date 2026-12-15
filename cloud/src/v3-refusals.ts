@@ -57,6 +57,8 @@ export const CLOSE_RECEIPT_REQUIRED =
   "Supply a PASS receipt or an explicit withoutReceipt reason";
 export const MEMORY_ADD_INVALID =
   "input must be { text, kind?, date?, scope?, tags?, links?, rawTrail? } with a valid note";
+export const MEMORY_FORGET_INVALID =
+  "input must be { id, withdraw? } with a valid note id";
 export const BLOCK_REGISTER_INVALID =
   "input must be { id, version, operations, digest? } with a valid block manifest";
 export const BLOCK_REGISTRY_FULL =
@@ -94,6 +96,7 @@ export const INPUT_REFUSALS = {
     INVALID_ID,
   ].map(refused),
   "memory.add": [MEMORY_ADD_INVALID].map(refused),
+  "memory.propose-forget": [MEMORY_FORGET_INVALID].map(refused),
   "decision.propose": [DECISION_PROPOSE_INVALID].map(refused),
   "cloud.block-register": [BLOCK_REGISTER_INVALID, BLOCK_REGISTRY_FULL].map(
     refused,

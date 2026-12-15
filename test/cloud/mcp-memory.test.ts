@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { expect, test } from "bun:test";
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";
 
@@ -103,6 +104,18 @@ async function setup() {
               ? fail("NOT_FOUND", "Note was not found")
               : ok(note);
           }
+          if (body.op === "memory.propose-forget") {
+            const note = store.notes.find((entry) => entry.id === input.id);
+            if (note === undefined)
+              return ok({ status: "not_found", id: input.id });
+            if (input.withdraw === true) delete note.proposedForget;
+            else note.proposedForget = true;
+            return ok({
+              status: input.withdraw === true ? "withdrawn" : "proposed",
+              id: note.id,
+              note,
+            });
+          }
           if (body.op === "decision.propose") {
             const decision = {
               id: `ADR-${String(store.decisions.length + 1).padStart(3, "0")}`,
@@ -151,7 +164,13 @@ test("memory tools combine the memory block catalog with cloud reads", async () 
     result: {
       tools: {
         name: string;
+        description: string;
         inputSchema: Json & { properties: Record<string, Json> };
+        annotations: {
+          readOnlyHint: boolean;
+          destructiveHint: boolean;
+          idempotentHint: boolean;
+        };
       }[];
     };
   };
@@ -163,6 +182,7 @@ test("memory tools combine the memory block catalog with cloud reads", async () 
     "memory_search",
     "memory_list",
     "memory_show",
+    "memory_propose-forget",
     "decision_propose",
     "decision_list",
     "decision_show",
@@ -220,6 +240,31 @@ test("memory tools combine the memory block catalog with cloud reads", async () 
   expect(
     Object.keys(byName.get("memory_list")!.inputSchema.properties),
   ).not.toContain("status");
+  const forgetTool = byName.get("memory_propose-forget")!;
+  expect(Object.keys(forgetTool.inputSchema.properties).sort()).toEqual([
+    "id",
+    "project",
+    "withdraw",
+  ]);
+  expect(forgetTool.inputSchema.required).toEqual(["id"]);
+  expect(forgetTool.inputSchema.additionalProperties).toBe(false);
+  expect(forgetTool.annotations).toEqual({
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+  });
+  expect(forgetTool.description).toContain("does not delete or hide");
+  expect(forgetTool.description).toContain("owner decides");
+  expect(forgetTool.description).toContain("withdraw: true");
+  expect(forgetTool.inputSchema.properties.id!.description).toBeDefined();
+  expect(forgetTool.inputSchema.properties.withdraw!.description).toBeDefined();
+  const declaredForget = MEMORY_TOOLS.find(
+    (tool) => tool.op === "memory.propose-forget",
+  )!;
+  expect(Object.keys(declaredForget.inputSchema.properties ?? {})).toEqual([
+    "id",
+    "withdraw",
+  ]);
   expect(byName.get("decision_show")!.inputSchema.required).toEqual(["id"]);
   expect(
     Object.keys(byName.get("memory_add")!.inputSchema.properties),
@@ -275,6 +320,38 @@ test("memory and decision tools stay inside their project on /mcp", async () => 
   const shownBody = (await shownInB.json()) as Reply;
   expect(shownBody.result.isError).toBe(true);
   expect(shownBody.result.content[0]!.text).toContain("NOT_FOUND");
+
+  const proposedForget = (await (
+    await f.call(
+      callTool("memory_propose-forget", { project: "a", id: "note-1" }),
+    )
+  ).json()) as Reply;
+  expect(proposedForget.result.isError).toBe(false);
+  expect(proposedForget.result.structuredContent).toMatchObject({
+    status: "proposed",
+    id: "note-1",
+    note: { proposedForget: true },
+  });
+  expect(f.forwarded.at(-1)!.body).toMatchObject({
+    op: "memory.propose-forget",
+    input: { id: "note-1" },
+  });
+  const withdrawn = (await (
+    await f.call(
+      callTool("memory_propose-forget", {
+        project: "a",
+        id: "note-1",
+        withdraw: true,
+      }),
+    )
+  ).json()) as Reply;
+  expect(withdrawn.result.structuredContent).toMatchObject({
+    status: "withdrawn",
+    id: "note-1",
+  });
+  expect(
+    (withdrawn.result.structuredContent!.note as Json).proposedForget,
+  ).toBeUndefined();
 
   const proposed = (await (
     await f.call(

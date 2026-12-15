@@ -9,6 +9,9 @@ import {
 } from "bun:test";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import { Project } from "../../cloud/src/project.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import { exportV3 } from "../../cloud/src/v3-export.ts";
 import { decisionEffect } from "../../cloud/src/v3-memory.ts";
 import { listV3Decisions } from "../../cloud/src/v3-memory-reads.ts";
 import type { V3Image } from "../../cloud/src/v3-store.ts";
@@ -71,6 +74,18 @@ const showNote = (requestId: string, id: string) => ({
   op: "memory.show",
   requestId,
   input: { id },
+  context: { actor },
+});
+const listNotes = (requestId: string, input: object = {}) => ({
+  op: "cloud.memory-list",
+  requestId,
+  input,
+  context: { actor },
+});
+const forget = (requestId: string, input: object) => ({
+  op: "memory.propose-forget",
+  requestId,
+  input,
   context: { actor },
 });
 const propose = (requestId: string, input: object) => ({
@@ -309,6 +324,264 @@ test("a tampered memory frame is refused after restart", async () => {
     reply.status,
     (reply.body as { error?: { code?: string } }).error?.code,
   ]).toEqual([503, "UNAVAILABLE"]);
+}, 30_000);
+
+test("memory.propose-forget marks a note visibly and withdraws it", async () => {
+  const { f, run } = await open();
+  using _db = f.db;
+  const added = await run(
+    addNote("add-forget", {
+      text: "A note that can be proposed",
+      scope: "forge",
+      tags: ["memory"],
+    }),
+  );
+  expect(added.status).toBe(200);
+  const createdAt = result(added).createdAt;
+  setSystemTime(time + 1000);
+  const owner = "oauth-owner:memory";
+  const proposedReply = await f.send(
+    "mcp",
+    {
+      op: "memory.propose-forget",
+      requestId: "propose-note",
+      input: { id: "device/note-0001" },
+      context: {
+        actor: { kind: "agent", id: owner },
+        session: { id: owner },
+      },
+    },
+    {
+      "X-Forge-Owner": owner,
+      "X-Forge-Owner-Expires": String(Date.now() + 60_000),
+    },
+  );
+  expect(proposedReply.status).toBe(200);
+  const proposedResult = (proposedReply.body as Json).result as Json;
+  expect(proposedResult).toMatchObject({
+    status: "proposed",
+    id: "note-1",
+  });
+  const proposedNote = proposedResult.note as Json;
+  const proposedAt = new Date(time + 1000).toJSON();
+  expect(proposedNote).toMatchObject({
+    id: "note-1",
+    text: "A note that can be proposed",
+    scope: "forge",
+    tags: ["memory"],
+    proposedForget: true,
+    createdAt,
+    updatedAt: proposedAt,
+  });
+  const shown = await run(showNote("show-proposed", "note-1"));
+  expect(result(shown)).toMatchObject({
+    text: "A note that can be proposed",
+    proposedForget: true,
+  });
+  const found = await run(search("search-proposed", { query: "proposed" }));
+  const hits = (result(found).hits ?? []) as Json[];
+  expect(hits[0]).toMatchObject({
+    id: "note-1",
+    text: "A note that can be proposed",
+    proposedForget: true,
+  });
+  const listed = await run(listNotes("list-proposed"));
+  const notes = (result(listed).notes ?? []) as Json[];
+  expect(notes[0]).toMatchObject({
+    id: "note-1",
+    text: "A note that can be proposed",
+    proposedForget: true,
+  });
+  const repeated = await run(forget("repeat-propose", { id: "note-1" }));
+  expect(result(repeated)).toMatchObject({
+    status: "already_proposed",
+    id: "note-1",
+  });
+  expect(result(repeated).note).toMatchObject({
+    proposedForget: true,
+    updatedAt: proposedAt,
+  });
+  setSystemTime(time + 2000);
+  const withdrawn = await run(
+    forget("withdraw-note", { id: "note-1", withdraw: true }),
+  );
+  const withdrawnAt = new Date(time + 2000).toJSON();
+  expect(result(withdrawn)).toMatchObject({
+    status: "withdrawn",
+    id: "note-1",
+  });
+  const withdrawnNote = result(withdrawn).note as Json;
+  expect(withdrawnNote.proposedForget).toBeUndefined();
+  expect(withdrawnNote).toMatchObject({
+    text: "A note that can be proposed",
+    createdAt,
+    updatedAt: withdrawnAt,
+  });
+  const unmarked = await run(showNote("show-withdrawn", "note-1"));
+  expect(result(unmarked).proposedForget).toBeUndefined();
+  expect(result(unmarked).text).toBe("A note that can be proposed");
+  const repeatWithdraw = await run(
+    forget("repeat-withdraw", { id: "note-1", withdraw: true }),
+  );
+  expect(result(repeatWithdraw)).toMatchObject({
+    status: "not_proposed",
+    id: "note-1",
+  });
+  expect((result(repeatWithdraw).note as Json).proposedForget).toBeUndefined();
+  const missing = await run(forget("missing-note", { id: "note-99" }));
+  expect(result(missing)).toEqual({ status: "not_found", id: "note-99" });
+}, 30_000);
+
+test("memory.propose-forget refuses expectRevision and unknown input keys", async () => {
+  const { f, run } = await open();
+  using _db = f.db;
+  expect(
+    (await run(addNote("add-invalid-forget", { text: "Input" }))).status,
+  ).toBe(200);
+  for (const [index, input] of [
+    { id: "note-1", expectRevision: 1 },
+    { id: "note-1", extra: true },
+    { id: "note-1", withdraw: "yes" },
+    { id: "memory/note-1" },
+    {},
+  ].entries()) {
+    const refused = await run(forget(`bad-forget-${index}`, input));
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toMatchObject({
+      code: "INPUT_INVALID",
+      message: "input must be { id, withdraw? } with a valid note id",
+    });
+  }
+  const proposeFalse = await run(
+    forget("false-withdraw", { id: "note-1", withdraw: false }),
+  );
+  expect(result(proposeFalse).status).toBe("proposed");
+}, 30_000);
+
+test("memory.propose-forget replays a requestId and reloads the same state", async () => {
+  const { f, run } = await open();
+  using _db = f.db;
+  expect((await run(addNote("add-replay", { text: "Replayed" }))).status).toBe(
+    200,
+  );
+  setSystemTime(time + 1000);
+  const call = forget("same-proposal", { id: "note-1" });
+  const first = await run(call);
+  const second = await run(call);
+  expect(first.status).toBe(200);
+  expect(second).toEqual(first);
+  const before = await run(showNote("show-before-reload", "note-1"));
+  expect(before.status).toBe(200);
+  f.restart(true);
+  const after = await run(showNote("show-after-reload", "note-1"));
+  expect(after).toEqual(before);
+  expect(result(after)).toMatchObject({
+    id: "note-1",
+    text: "Replayed",
+    proposedForget: true,
+  });
+}, 30_000);
+
+test("a tampered propose-forget frame is refused after restart", async () => {
+  const tampered = async (edit: (frame: Json) => void) => {
+    const { f, run } = await open();
+    using _db = f.db;
+    expect(
+      (await run(addNote("add-tampered-forget", { text: "Original" }))).status,
+    ).toBe(200);
+    expect(
+      (await run(forget("propose-tampered", { id: "note-1" }))).status,
+    ).toBe(200);
+    const row = f.db
+      .query<{ body: string }, []>(
+        "SELECT body FROM cloud_v3_commits ORDER BY sequence DESC LIMIT 1",
+      )
+      .get();
+    expect(row).toBeDefined();
+    const frame = JSON.parse(row!.body) as Json;
+    edit(frame);
+    const body = canonicalJson(frame);
+    const sequence = Number(frame.sequence);
+    f.db.run("UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?", [
+      body,
+      f.sign(sequence, body),
+      sequence,
+    ]);
+    f.restart(true);
+    const reply = await f.send(probe);
+    expect([
+      reply.status,
+      (reply.body as { error?: { code?: string } }).error?.code,
+    ]).toEqual([503, "UNAVAILABLE"]);
+  };
+  await tampered((frame) => {
+    const events = frame.events as Json[];
+    events[0] = { ...events[0], withdraw: true };
+  });
+  await tampered((frame) => {
+    const outcome = frame.outcome as Json;
+    outcome.result = {
+      ...(outcome.result as Json),
+      status: "already_proposed",
+    };
+  });
+}, 30_000);
+
+test("forge-portable/6 export and restore keep a proposed forget mark", async () => {
+  const source = await open();
+  using _source = source.f.db;
+  expect(
+    (await source.run(addNote("add-portable", { text: "Portable mark" })))
+      .status,
+  ).toBe(200);
+  expect(
+    (await source.run(forget("propose-portable", { id: "note-1" }))).status,
+  ).toBe(200);
+  let more = true;
+  while (more) {
+    const reply = await source.f.send(`${probe}/checkpoint`, {});
+    expect(reply.status).toBe(200);
+    more = (reply.body as { value: { more: boolean } }).value.more;
+  }
+  const exported = exportV3(
+    writableStore(source.f.storage),
+    source.f.seal(),
+    String(source.f.context.id),
+    Project.admitLeaseRequest,
+    undefined,
+    undefined,
+    undefined,
+    "3f1c2b9e-8d4a-4c6b-9e1f-0a2b3c4d5e6f",
+  );
+  expect(exported.manifest.format).toBe("forge-portable/6");
+  const target = guardFixture(env);
+  using _target = target.db;
+  for (const [page, member] of exported.pages.entries()) {
+    const reply = await target.send(
+      "restore",
+      {
+        page,
+        ...member,
+        ...(page === 0 ? { manifest: exported.manifest } : {}),
+      },
+      page === 0 ? { "X-Forge-Manifest-Digest": exported.pin } : {},
+    );
+    expect(reply.status).toBe(200);
+  }
+  const shown = await target.send(
+    `${probe}/command`,
+    showNote("show-restored-proposal", "note-1"),
+    {
+      "X-Forge-Owner": "laptop",
+      "X-Forge-Owner-Expires": String(time + 3_600_000),
+    },
+  );
+  expect(shown.status).toBe(200);
+  expect((shown.body as Json).result).toMatchObject({
+    id: "note-1",
+    text: "Portable mark",
+    proposedForget: true,
+  });
 }, 30_000);
 
 test("decision.list pages by response bytes and continues with next", () => {

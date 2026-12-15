@@ -3,6 +3,7 @@ import AddInput from "../../src/blocks/memory/schemas/add.input.json" with { typ
 import Defs from "../../src/blocks/memory/schemas/defs.json" with { type: "json" };
 import ListInput from "../../src/blocks/memory/schemas/list.input.json" with { type: "json" };
 import ProposeInput from "../../src/blocks/memory/schemas/propose.input.json" with { type: "json" };
+import ProposeForgetInput from "../../src/blocks/memory/schemas/propose-forget.input.json" with { type: "json" };
 import SearchInput from "../../src/blocks/memory/schemas/search.input.json" with { type: "json" };
 import ShowInput from "../../src/blocks/memory/schemas/show.input.json" with { type: "json" };
 import { mcpToolName } from "../../src/contract/naming.ts";
@@ -14,7 +15,9 @@ import {
 import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
 import {
   ADDITIVE_WRITE_TOOL_ANNOTATIONS,
+  IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   READ_ONLY_TOOL_ANNOTATIONS,
+  type McpToolAnnotations,
 } from "./mcp-annotations.ts";
 import type { McpTool } from "./mcp-read.ts";
 
@@ -23,6 +26,7 @@ const INPUTS: Readonly<Record<string, SchemaObject>> = {
   "schemas/search.input.json": SearchInput,
   "schemas/show.input.json": ShowInput,
   "schemas/propose.input.json": ProposeInput,
+  "schemas/propose-forget.input.json": ProposeForgetInput,
   "schemas/list.input.json": ListInput,
 };
 
@@ -96,35 +100,42 @@ const operations = manifest.operations as unknown as Readonly<
 const DECLARED: readonly {
   readonly op: string;
   readonly description: string;
-  readonly readOnly: boolean;
+  readonly annotations: McpToolAnnotations;
   readonly fields: readonly string[];
 }[] = [
   {
     op: "memory.add",
     description:
       "Add a note to the project's cloud memory. A brainstorm note is a dated compression of a raw trail: pass kind brainstorm with its date and the raw trail it rests on.",
-    readOnly: false,
+    annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
     fields: ["text", "kind", "date", "scope", "tags", "links", "rawTrail"],
   },
   {
     op: "memory.search",
     description:
       "Search the project's cloud memory notes by keywords. Returns matching notes with scores, newest first among equal scores.",
-    readOnly: true,
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
     fields: ["query", "scope", "tag", "limit"],
   },
   {
     op: "memory.show",
     description:
       "Show one cloud memory note by id, for example note-3. Qualified device/note-3 and project/<id>/note-3 ids map to this project's note-3.",
-    readOnly: true,
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
     fields: ["id"],
+  },
+  {
+    op: "memory.propose-forget",
+    description:
+      "Propose forgetting a cloud memory note. This marks the note as proposed for deletion; it does not delete or hide the note or change its text, and the owner decides whether to forget it. Pass withdraw: true to remove the proposal mark.",
+    annotations: IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
+    fields: ["id", "withdraw"],
   },
   {
     op: "decision.propose",
     description:
       "Propose a decision in the project with its reasoning chain: premises, assumptions, evidence, rejected alternatives, the trigger that would reopen it, and a link to the raw trail.",
-    readOnly: false,
+    annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
     fields: [
       "title",
       "text",
@@ -141,7 +152,7 @@ const DECLARED: readonly {
     op: "decision.list",
     description:
       "List the project's decisions with their reasoning chains, oldest first unless order is newest.",
-    readOnly: true,
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
     fields: ["status", "after", "limit", "order"],
   },
 ];
@@ -161,6 +172,13 @@ const CLOUD_FIELDS: Readonly<
     links: { description: "Ids of related notes in this project." },
   },
   "memory.show": { id: { description: NOTE_ID_DESCRIPTION } },
+  "memory.propose-forget": {
+    id: { description: NOTE_ID_DESCRIPTION },
+    withdraw: {
+      description:
+        "Set true to remove an existing deletion proposal; omitted or false proposes the note.",
+    },
+  },
   "memory.search": {
     query: { description: "Keywords to match against note text." },
     tag: { description: "Only notes that carry this tag." },
@@ -244,9 +262,7 @@ export const MEMORY_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
           op: tool.op,
           name,
           description: tool.description,
-          annotations: tool.readOnly
-            ? READ_ONLY_TOOL_ANNOTATIONS
-            : ADDITIVE_WRITE_TOOL_ANNOTATIONS,
+          annotations: tool.annotations,
           inputSchema: withCloudFields(
             tool.op,
             narrowed(publishedSchema(declaration.input), tool.fields),
