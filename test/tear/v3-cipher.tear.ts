@@ -9,8 +9,10 @@ import {
   type Choice,
 } from "@anomaly/tear/mbt";
 import { Project } from "../../cloud/src/project.ts";
-import type { DurableState } from "../../cloud/src/store.ts";
+import type { DurableState, DurableStorage } from "../../cloud/src/store.ts";
 import { storageOf } from "../../cloud/conformance/storage.ts";
+import { V3_DEK } from "../../cloud/src/v3-dek.ts";
+import { COMMITS } from "../../cloud/src/v3-store.ts";
 import {
   type App,
   type Reply,
@@ -57,20 +59,51 @@ type Out = Reply & {
   pin?: string | undefined;
   head?: number | undefined;
   plaintextSequence?: number | undefined;
+  plaintextAfterActivation?: boolean | undefined;
   activationBoundary?: number | undefined;
 };
+
+interface CommitWrite {
+  sequence: number;
+  plaintext: boolean;
+  dekActive: boolean;
+  text: string | undefined;
+}
 
 interface CipherApp extends App {
   env: Record<string, unknown>;
   activationBoundary: number | null;
   maxCommitSequenceSeen: number;
+  commitWrites: CommitWrite[];
 }
 
 async function openCipherApp(ctx: {
   clock?: { nowMs: () => number; advanceMs: (ms: number) => Promise<void> };
 }): Promise<CipherApp> {
   const db = new Database(":memory:");
-  const { storage } = storageOf(db);
+  const base = storageOf(db);
+  let dekActive = false;
+  const commitWrites: CommitWrite[] = [];
+  const exec = base.storage.sql.exec;
+  const storage: DurableStorage = {
+    ...base.storage,
+    sql: {
+      exec(statement, ...bindings) {
+        if (statement.startsWith(`INSERT OR IGNORE INTO ${V3_DEK} `))
+          dekActive = true;
+        if (statement === `INSERT INTO ${COMMITS} VALUES (?, ?, ?)`) {
+          const body = bindings[1];
+          commitWrites.push({
+            sequence: Number(bindings[0]),
+            plaintext: typeof body === "string",
+            dekActive,
+            text: typeof body === "string" ? body : undefined,
+          });
+        }
+        return exec(statement, ...bindings);
+      },
+    },
+  };
   storage.getAlarm = () => Promise.resolve(null);
   storage.setAlarm = () => Promise.resolve();
   const context = {
@@ -99,6 +132,7 @@ async function openCipherApp(ctx: {
     env,
     activationBoundary: null,
     maxCommitSequenceSeen: 0,
+    commitWrites,
   };
   const provisioned = await send(app, {
     route: "test-v3",
@@ -155,41 +189,26 @@ const maxCommitSequenceSeen = (app: CipherApp): number => {
   return app.maxCommitSequenceSeen;
 };
 
-const plaintextSequenceOf = (
+const plaintextWriteOf = (
   app: CipherApp,
   title: string,
-): number | undefined => {
-  if (!hasCommitsTable(app)) return undefined;
-  let found: number | undefined;
-  for (const row of app.db
-    .query<{ sequence: number; body: string | Uint8Array | null }, []>(
-      "SELECT sequence, body FROM cloud_v3_commits ORDER BY sequence",
-    )
-    .all()) {
-    app.maxCommitSequenceSeen = Math.max(
-      app.maxCommitSequenceSeen,
-      row.sequence,
-    );
-    if (
-      found === undefined &&
-      typeof row.body === "string" &&
-      row.body.includes(title)
-    )
-      found = row.sequence;
-  }
-  return found;
-};
+): CommitWrite | undefined =>
+  [...app.commitWrites]
+    .reverse()
+    .find((write) => write.plaintext && write.text?.includes(title) === true);
 
 async function run(app: CipherApp, a: Act): Promise<Out> {
   switch (a.op) {
     case "create": {
       const title = `canary-${app.seq}-marker`;
       const reply = await command(app, "a", "issue.create", { title });
+      const plaintext =
+        reply.status === 200 ? plaintextWriteOf(app, title) : undefined;
       return {
         ...reply,
         title,
-        plaintextSequence:
-          reply.status === 200 ? plaintextSequenceOf(app, title) : undefined,
+        plaintextSequence: plaintext?.sequence,
+        plaintextAfterActivation: plaintext?.dekActive,
       };
     }
     case "enable": {
@@ -294,7 +313,8 @@ const cipher = host<CipherApp, Act, Out, Snap>({
       heldRow = row?.held === 1;
     }
     const bodies: string[] = [];
-    let firstSealedSequence: number | null = null;
+    const firstSealedSequence =
+      app.commitWrites.find((write) => !write.plaintext)?.sequence ?? null;
     if (hasTable("cloud_v3_commits")) {
       for (const row of app.db
         .query<{ sequence: number; body: string | Uint8Array | null }, []>(
@@ -306,10 +326,8 @@ const cipher = host<CipherApp, Act, Out, Snap>({
           row.sequence,
         );
         if (typeof row.body === "string") bodies.push(row.body);
-        else if (row.body instanceof Uint8Array) {
-          if (firstSealedSequence === null) firstSealedSequence = row.sequence;
+        else if (row.body instanceof Uint8Array)
           bodies.push(Buffer.from(row.body).toString("latin1"));
-        }
       }
     }
     return {
@@ -326,7 +344,11 @@ const cipher = host<CipherApp, Act, Out, Snap>({
 
 interface State {
   created: Item[];
-  plaintextCommits: { title: string; sequence: number }[];
+  plaintextCommits: {
+    title: string;
+    sequence: number;
+    afterActivation: boolean;
+  }[];
   activationBoundary: number | null;
   cipherActive: boolean;
   held: boolean;
@@ -399,6 +421,7 @@ export default test<Act, State, { cipher: typeof cipher }>({
         w.state.plaintextCommits.push({
           title: r.title!,
           sequence: r.plaintextSequence,
+          afterActivation: r.plaintextAfterActivation === true,
         });
       w.state.dirtySinceExport = true;
     }
@@ -451,16 +474,13 @@ export default test<Act, State, { cipher: typeof cipher }>({
     if (w.state.cipherActive)
       expect(s.dekActive, "cipher-active-has-data-key").toEqual(1);
     for (const committed of w.state.plaintextCommits) {
-      const committedAfterActivationBoundary =
-        w.state.activationBoundary !== null &&
-        committed.sequence > w.state.activationBoundary;
       const committedAfterFirstSealedCommit =
         s.firstSealedSequence !== null &&
         committed.sequence > s.firstSealedSequence;
       assert(
-        !committedAfterActivationBoundary && !committedAfterFirstSealedCommit,
+        !committed.afterActivation && !committedAfterFirstSealedCommit,
         "no-plaintext-commit-after-cipher",
-        `${committed.title} sequence=${committed.sequence} activationBoundary=${w.state.activationBoundary} firstSealedSequence=${s.firstSealedSequence}`,
+        `${committed.title} sequence=${committed.sequence} afterActivation=${committed.afterActivation} activationBoundary=${w.state.activationBoundary} firstSealedSequence=${s.firstSealedSequence}`,
       );
     }
     expect(s.heldRow ?? false, "hold-row-matches-acks").toEqual(w.state.held);
