@@ -27,4 +27,9 @@ export const fullTierJobNames = [
   "Native client (ubuntu-latest)",
   "Native client (macos-latest)",
   "Native client (windows-latest)",
+  "Native packages (linux-x64)",
+  "Native packages (linux-arm64)",
+  "Native packages (darwin-arm64)",
+  "Native packages (darwin-x64)",
+  "Native packages (win32-x64)",
 ] as const;

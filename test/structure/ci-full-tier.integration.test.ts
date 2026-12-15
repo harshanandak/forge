@@ -3,6 +3,7 @@ import { test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { fullTierJobNames } from "../../tools/ci/full-tier.ts";
+import { nativeTargetMatrix } from "../../tools/release/native-packages.ts";
 
 const workflows = new URL("../../.github/workflows/", import.meta.url);
 const nightly: unknown = parse(
@@ -45,8 +46,12 @@ test("full CI check names match the release proof contract", () => {
       assert.match(job.if ?? "", /^github\.event_name == 'pull_request' && /);
       return [];
     }
-    const matrix = job.strategy?.matrix;
-    const rows = matrix?.include ?? matrix?.os?.map((os) => ({ os })) ?? [{}];
+    const matrix = job.strategy?.matrix as
+      { include?: Record<string, string>[]; os?: string[] } | undefined;
+    const rows =
+      id === "native-packages"
+        ? nativeTargetMatrix
+        : (matrix?.include ?? matrix?.os?.map((os) => ({ os })) ?? [{}]);
     return rows.map((row: Record<string, string>) => {
       const suffix = row.suite === "all" ? "" : `, ${row.suite}`;
       const shard = row.shard ? `, shard ${row.shard}` : "";
