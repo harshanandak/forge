@@ -996,8 +996,6 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     const state = stateFor(call.db);
     state.project = call.project;
     const db = state.db;
-    const maintainLifecycle = (image: V3Image, head: number) =>
-      afterWrite(db, seal, state, image, head, Date.now(), undefined, emitPush);
     if (call.state)
       throw fail("UNKNOWN_COMMAND", "Routes are /p/<projectId>/<route>");
     if (route === "sync")
@@ -1290,7 +1288,8 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
                 ),
               });
             });
-      await maintainLifecycle(image, head);
+      if (imageFor(db, seal, state).head !== head)
+        await maintain(db, seal, state, Date.now());
       return { status: 200, body: { ok: true, value } };
     }
     if (route === "restore/verify" && call.method === "GET")
