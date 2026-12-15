@@ -28,20 +28,15 @@ try {
       env,
       encoding: "utf8",
     });
-    if (ran.status !== 0)
-      throw new Error(`forge ${args.join(" ")} failed: ${ran.stderr}${ran.stdout}`);
+    if (ran.status !== 0) throw new Error(`forge failed: ${ran.stderr}`);
     return JSON.parse(ran.stdout);
   };
   const ids = [];
   for (let index = 1; index <= 20; index += 1) {
-    const created = runForge([
-      "issue",
-      "create",
-      "--input",
-      JSON.stringify({ title: `bench ${index}` }),
-      "--json",
-    ]);
-    ids.push(created.result.id);
+    const input = JSON.stringify({ title: `bench ${index}` });
+    ids.push(
+      runForge(["issue", "create", "--input", input, "--json"]).result.id,
+    );
   }
   await new Promise((resolve) => setTimeout(resolve, 2100));
   const { createForgeEngine } = await import(
@@ -71,16 +66,13 @@ try {
         samples.push(elapsed);
       }
       samples.sort((a, b) => a - b);
-      const pick = (portion) =>
-        samples[Math.min(samples.length - 1, Math.floor(portion * samples.length))];
+      const medianMs = samples[Math.floor(samples.length / 2)];
+      const p95Ms =
+        samples[
+          Math.min(samples.length - 1, Math.floor(samples.length * 0.95))
+        ];
       process.stdout.write(
-        `${JSON.stringify({
-          op: name,
-          medianMs: pick(0.5),
-          minMs: samples[0],
-          p95Ms: pick(0.95),
-          rounds,
-        })}\n`,
+        `${JSON.stringify({ op: name, medianMs, minMs: samples[0], p95Ms, rounds })}\n`,
       );
     }
   } finally {

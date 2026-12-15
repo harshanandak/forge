@@ -1,18 +1,11 @@
 import { statSync } from "node:fs";
 
 const RECENT_WRITE_WINDOW_NS = 2_000_000_000n;
-const NS_PER_MS = 1_000_000n;
 
 type PathRecord =
-  | { readonly kind: "missing" }
-  | { readonly kind: "error" }
-  | {
-      readonly kind: "present";
-      readonly dev: bigint;
-      readonly ino: bigint;
-      readonly size: bigint;
-      readonly mtimeNs: bigint;
-    };
+  | "missing"
+  | "error"
+  | readonly [dev: bigint, ino: bigint, size: bigint, mtimeNs: bigint];
 
 export type RecordedPaths = ReadonlyMap<string, PathRecord>;
 
@@ -21,41 +14,23 @@ export interface RecordedSetup {
   readonly capturedAtNs: bigint;
 }
 
-function clockNs(): bigint {
-  return BigInt(Date.now()) * NS_PER_MS;
-}
-
 function pathRecord(path: string): PathRecord {
   try {
     const stat = statSync(path, { bigint: true });
-    return {
-      kind: "present",
-      dev: stat.dev,
-      ino: stat.ino,
-      size: stat.size,
-      mtimeNs: stat.mtimeNs,
-    };
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs] as const;
   } catch (error) {
     const code =
       typeof error === "object" && error !== null && "code" in error
         ? error.code
         : undefined;
-    return code === "ENOENT" || code === "ENOTDIR"
-      ? { kind: "missing" }
-      : { kind: "error" };
+    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "error";
   }
 }
 
 function samePathRecord(a: PathRecord, b: PathRecord): boolean {
-  if (a.kind !== b.kind) return false;
-  if (a.kind === "missing" && b.kind === "missing") return true;
-  if (a.kind !== "present" || b.kind !== "present") return false;
-  return (
-    a.dev === b.dev &&
-    a.ino === b.ino &&
-    a.size === b.size &&
-    a.mtimeNs === b.mtimeNs
-  );
+  return Array.isArray(a) && Array.isArray(b)
+    ? a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]
+    : a === b && a !== "error";
 }
 
 export class SetupFileRecorder {
@@ -72,7 +47,10 @@ export class SetupFileRecorder {
 
   finish(): RecordedSetup | undefined {
     if (this.#incomplete) return undefined;
-    return { paths: new Map(this.#paths), capturedAtNs: clockNs() };
+    return {
+      paths: new Map(this.#paths),
+      capturedAtNs: BigInt(Date.now()) * 1_000_000n,
+    };
   }
 }
 
@@ -83,8 +61,8 @@ export function recordedPathsUnchanged(
   for (const [path, recorded] of paths) {
     if (!samePathRecord(recorded, pathRecord(path))) return false;
     if (
-      recorded.kind === "present" &&
-      recorded.mtimeNs + RECENT_WRITE_WINDOW_NS >= capturedAtNs
+      Array.isArray(recorded) &&
+      recorded[3] + RECENT_WRITE_WINDOW_NS >= capturedAtNs
     )
       return false;
   }

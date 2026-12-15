@@ -1,5 +1,5 @@
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
-import { join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -672,9 +672,7 @@ async function assemble(
     inProject: boolean;
     readonly derived: readonly DetectionObservation[];
     warnings: Array<ResultEnvelope["warnings"][number]>;
-    warningTap:
-      | ((name: string, paths: readonly string[]) => void)
-      | undefined;
+    warningTap: ((name: string, paths: readonly string[]) => void) | undefined;
     workMap?: Awaited<ReturnType<typeof readWorkWarnings>>;
     configWarningsCollected: boolean;
     didCommit: boolean;
@@ -695,6 +693,7 @@ async function assemble(
         readonly shows: Map<string, ShowResult>;
       }
     | undefined;
+  type SetupWarning = { name: string; paths: readonly string[] };
   const setupEntries = options.oneShot
     ? new Map<
         string,
@@ -703,10 +702,7 @@ async function assemble(
           readonly capturedAtNs: bigint;
           readonly show: ShowResult;
           snapshot?: ReturnType<typeof buildSnapshot>;
-          snapshotWarnings: readonly {
-            name: string;
-            paths: readonly string[];
-          }[];
+          snapshotWarnings: readonly SetupWarning[];
         }
       >()
     : undefined;
@@ -733,13 +729,12 @@ async function assemble(
     if (setupEntries === undefined) return;
     setupEntries.delete(key);
     setupEntries.set(key, setup);
-    for (const oldest of setupEntries.keys()) {
-      if (setupEntries.size <= 4) break;
-      setupEntries.delete(oldest);
-    }
+    while (setupEntries.size > 4)
+      setupEntries.delete(setupEntries.keys().next().value!);
   }
   function recordProjectPath(path: string): void {
-    activeSetupRecorder?.record(path === "" ? root : join(root, path));
+    if (activeSetupRecorder === undefined) return;
+    activeSetupRecorder.record(isAbsolute(path) ? path : join(root, path));
   }
   function recordingConfigFiles(
     files: ReturnType<typeof nodeConfigFiles>,
@@ -747,55 +742,27 @@ async function assemble(
     return {
       ...files,
       read(path, limits) {
-        try {
-          return files.read(path, limits);
-        } finally {
-          recordProjectPath(path);
-        }
+        recordProjectPath(path);
+        return files.read(path, limits);
       },
       list(directory, limits) {
-        try {
-          return files.list(directory, limits);
-        } finally {
-          recordProjectPath(directory);
-        }
+        recordProjectPath(directory);
+        return files.list(directory, limits);
       },
     };
   }
   function detectionFiles(): ReturnType<typeof createFolderFiles> {
     const files = createFolderFiles(root);
+    const track = <T>(path: string, run: () => T): T => {
+      recordProjectPath(path);
+      return run();
+    };
     return {
-      exists(path) {
-        try {
-          return files.exists(path);
-        } finally {
-          recordProjectPath(path);
-        }
-      },
-      isDirectory(path) {
-        try {
-          return files.isDirectory(path);
-        } finally {
-          recordProjectPath(path);
-        }
-      },
-      read(path) {
-        try {
-          return files.read(path);
-        } finally {
-          recordProjectPath(path);
-        }
-      },
-      list(directory) {
-        try {
-          return files.list(directory);
-        } finally {
-          recordProjectPath(directory);
-        }
-      },
-      refused() {
-        return files.refused?.() ?? [];
-      },
+      exists: (path) => track(path, () => files.exists(path)),
+      isDirectory: (path) => track(path, () => files.isDirectory(path)),
+      read: (path) => track(path, () => files.read(path)),
+      list: (directory) => track(directory, () => files.list(directory)),
+      refused: () => files.refused?.() ?? [],
     };
   }
   function recordingShippedTemplates(): ReturnType<typeof shippedTemplates> {
@@ -803,22 +770,13 @@ async function assemble(
     const unrecorded = () => activeSetupRecorder?.unrecorded();
     return {
       ...templates,
-      list() {
-        unrecorded();
-        return templates.list();
-      },
-      get(id) {
-        unrecorded();
-        return templates.get(id);
-      },
-      dirOf(id) {
-        unrecorded();
-        return templates.dirOf(id);
-      },
-      hint(op, caller, readOnly, project) {
-        unrecorded();
-        return templates.hint(op, caller, readOnly, project);
-      },
+      list: () => (unrecorded(), templates.list()),
+      get: (id) => (unrecorded(), templates.get(id)),
+      dirOf: (id) => (unrecorded(), templates.dirOf(id)),
+      hint: (op, caller, readOnly, project) => (
+        unrecorded(),
+        templates.hint(op, caller, readOnly, project)
+      ),
     };
   }
   function cachedSetupShow(
@@ -1042,9 +1000,8 @@ async function assemble(
   function projectObservations() {
     if (beforeExecution === undefined)
       return detectProject(detectionFiles()).observations;
-    return (beforeExecution.detected ??= detectProject(
-      detectionFiles(),
-    ).observations);
+    return (beforeExecution.detected ??=
+      detectProject(detectionFiles()).observations);
   }
   function rememberingShow(
     config: ReturnType<typeof createConfig>,
@@ -1890,9 +1847,9 @@ async function assemble(
     if (cached?.snapshot !== undefined) {
       for (const warning of cached.snapshotWarnings)
         call.warnUnknownConfig(warning.name, warning.paths);
-      return cached.snapshot;
+      return snapshotCopy(cached.snapshot);
     }
-    const warnings: { name: string; paths: readonly string[] }[] = [];
+    const warnings: SetupWarning[] = [];
     call.warningTap = (name, paths) =>
       warnings.push({ name, paths: [...paths] });
     let result: ReturnType<typeof buildSnapshot>;
@@ -1915,10 +1872,31 @@ async function assemble(
         (instance) => instance.enabled && !("builtin" in instance.source),
       )
     ) {
-      setup.snapshot = result;
+      setup.snapshot = snapshotCopy(result);
       setup.snapshotWarnings = warnings;
     }
     return result;
+  }
+  function snapshotCopy(
+    snap: ReturnType<typeof buildSnapshot>,
+  ): ReturnType<typeof buildSnapshot> {
+    return {
+      ...snap,
+      show: structuredClone(snap.show),
+      document: structuredClone(snap.document),
+      blocks: new Map(snap.blocks),
+      candidates: snap.candidates.map((entry) => ({ ...entry })),
+      unavailable: structuredClone(snap.unavailable),
+      reportReservations: new Map(
+        [...snap.reportReservations].map(([noun, owners]) => [
+          noun,
+          new Set(owners),
+        ]),
+      ),
+      defaultReportError:
+        snap.defaultReportError && structuredClone(snap.defaultReportError),
+      problems: [...snap.problems],
+    };
   }
   function configError(
     problems: readonly string[],
