@@ -68,7 +68,7 @@ export function recordedPathsUnchanged(
   for (const [path, recorded] of paths) {
     if (!samePathRecord(recorded, pathRecord(path, parentRecord(recorded))))
       return false;
-    if (recent(recorded) || (Array.isArray(recorded) && recent(recorded[4])))
+    if (recent(recorded) || (Array.isArray(recorded) && recent(recorded[5])))
       return false;
   }
   return true;

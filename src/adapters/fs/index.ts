@@ -398,15 +398,13 @@ type StatRecord = readonly [
   ino: bigint,
   size: bigint,
   mtimeNs: bigint,
+  mode: bigint,
 ];
 type LinkRecord = readonly [
-  dev: bigint,
-  ino: bigint,
-  size: bigint,
-  mtimeNs: bigint,
+  ...stat: StatRecord,
   target: StatRecord | "missing" | "error",
 ];
-type ParentRecord = readonly [dev: bigint, ino: bigint, linked: boolean];
+type ParentRecord = readonly [dev: bigint, ino: bigint, mode: bigint];
 
 export type PathRecord =
   "missing" | "error" | StatRecord | LinkRecord | ParentRecord;
@@ -416,6 +414,7 @@ const statRecord = (stat: BigIntStats): StatRecord => [
   stat.ino,
   stat.size,
   stat.mtimeNs,
+  stat.mode,
 ];
 
 function linkTarget(path: string): StatRecord | "missing" | "error" {
@@ -430,7 +429,7 @@ function linkTarget(path: string): StatRecord | "missing" | "error" {
 export function pathRecord(path: string, parent = false): PathRecord {
   try {
     const stat = lstatSync(path, { bigint: true });
-    if (parent) return [stat.dev, stat.ino, stat.isSymbolicLink()];
+    if (parent) return [stat.dev, stat.ino, stat.mode];
     const own = statRecord(stat);
     return stat.isSymbolicLink() ? [...own, linkTarget(path)] : own;
   } catch (error) {

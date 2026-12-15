@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   lstatSync,
   lutimesSync,
@@ -367,6 +368,27 @@ test("integration: a warm engine sees a package.json script edit after reuse", a
   write("lint");
   expect(await commands()).toEqual(["lint"]);
 }, 120_000);
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "integration: a warm engine sees a package.json become readable after reuse",
+  async () => {
+    const { configured, matches } = fixture();
+    const alpha = configured("alpha", checkConfig());
+    const manifest = join(alpha, "package.json");
+    writeFileSync(
+      manifest,
+      `{"packageManager":"bun@1.4.4","scripts":{"test":"echo ok"}}`,
+    );
+    chmodSync(manifest, 0o000);
+    ageTree(alpha);
+    const list = ["check", "list", "--json"];
+    await matches(alpha, list);
+    await matches(alpha, list);
+    chmodSync(manifest, 0o600);
+    await matches(alpha, list);
+  },
+  120_000,
+);
 
 test("integration: a linked package.json stays cacheable and target edits are noticed", async () => {
   const { configured, call, answered } = fixture();
