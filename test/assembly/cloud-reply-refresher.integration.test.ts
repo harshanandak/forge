@@ -1,11 +1,16 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { resolveCredential } from "../../src/assembly/cloud-credential.ts";
+import { cloudCredentialStore } from "../../src/assembly/cloud-credential-store.ts";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  cloudTokenHandle,
+  cloudTokenReference,
   credentialStore,
   openCloudFiles,
+  type CredentialEntry,
 } from "../../src/assembly/cloud-profile.ts";
 import {
   CLOUD_REPLY_REFRESH_AFTER_MS,
@@ -13,6 +18,7 @@ import {
 } from "../../src/assembly/cloud-refresher.ts";
 import {
   CLOUD_REPLY_REFRESH_ENV,
+  cloudReplyRefresherEnvironment,
   startCloudReplyRefresher,
 } from "../../src/assembly/cloud-refresher-launch.ts";
 import { runCloudReplyRefresherProcess } from "../../src/assembly/cloud-refresher-process.ts";
@@ -88,9 +94,14 @@ async function seeded(
   s: fx.Sandbox,
   readAt: number,
   key: { identity: string; project: string } = KEY,
+  credential: Partial<CredentialEntry> = {},
 ): Promise<void> {
   await credentialStore(openCloudFiles(s.home)).save(
-    fx.entry(NOW, { identity: key.identity, project: key.project }),
+    fx.entry(NOW, {
+      identity: key.identity,
+      project: key.project,
+      ...credential,
+    }),
   );
   const cache = await openReplyCache(
     s.home,
@@ -248,6 +259,109 @@ test("the process refreshes through the bound origin and exits idle without touc
     } finally {
       cache!.close();
     }
+  } finally {
+    s.close();
+  }
+});
+
+test("the process inherits what it needs to reach the same credential store", () => {
+  const store = {
+    FORGE_SECRET_PLUGIN: "/opt/plugin",
+    XDG_RUNTIME_DIR: "/run/user/1000",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/private-bus",
+  };
+  const env = cloudReplyRefresherEnvironment(
+    { origin: fx.ORIGIN, home: "/home/test", device: "dev-1", projects: [] },
+    { ...store, UNRELATED: "dropped" },
+  );
+  expect(env).toMatchObject(store);
+  expect(env.UNRELATED).toBeUndefined();
+});
+
+test("the process resolves a reference credential through the injected handle store", async () => {
+  const s = fx.sandbox();
+  try {
+    const readAt = NOW + CLOUD_REPLY_REFRESH_AFTER_MS;
+    const id = randomBytes(8).toString("hex");
+    const token = `fct_${id}.${randomBytes(32).toString("base64url")}`;
+    await seeded(s, readAt, KEY, { id, token: cloudTokenReference(id) });
+    const values = new Map([[cloudTokenHandle(id), token]]);
+    const handles = {
+      backend: "memory" as const,
+      get: (name: string) => Promise.resolve(values.get(name)),
+      set: (name: string, value: string) => {
+        values.set(name, value);
+        return Promise.resolve(true as const);
+      },
+      delete: (name: string) => {
+        values.delete(name);
+        return Promise.resolve(true as const);
+      },
+    };
+    const net = fx.network(() => answer());
+    const clock = refresherClock(readAt, net);
+    const result = await runCloudReplyRefresherProcess(configEnv(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: fakeSockets().factory,
+      handles,
+    });
+    expect(result).toBe("idle");
+    expect(net.calls).toHaveLength(1);
+    expect(net.calls[0]!.headers.authorization).toBe(`Bearer ${token}`);
+    expect(JSON.stringify(net.calls[0]!.headers)).not.toContain(
+      cloudTokenReference(id),
+    );
+  } finally {
+    s.close();
+  }
+});
+
+test("the process resolves a credential a save migrated from inline tokens", async () => {
+  const s = fx.sandbox();
+  try {
+    const readAt = NOW + CLOUD_REPLY_REFRESH_AFTER_MS;
+    const id = randomBytes(8).toString("hex");
+    const token = `fct_${id}.${randomBytes(32).toString("base64url")}`;
+    await seeded(s, readAt, KEY, { id, token });
+    const credentialsPath = join(s.home, ".forge", "cloud", "credentials.json");
+    expect(readFileSync(credentialsPath, "utf8")).toContain(token);
+    const values = new Map<string, string>();
+    const handles = {
+      backend: "memory" as const,
+      get: (name: string) => Promise.resolve(values.get(name)),
+      set: (name: string, value: string) => {
+        values.set(name, value);
+        return Promise.resolve(true as const);
+      },
+      delete: (name: string) => {
+        values.delete(name);
+        return Promise.resolve(true as const);
+      },
+    };
+    await credentialStore(openCloudFiles(s.home), { handles }).save(
+      fx.entry(NOW, {
+        identity: KEY.identity,
+        project: KEY.project,
+        id,
+        token,
+      }),
+    );
+    expect(readFileSync(credentialsPath, "utf8")).not.toContain(token);
+    expect(readFileSync(credentialsPath, "utf8")).not.toContain("fct_");
+    const net = fx.network(() => answer());
+    const clock = refresherClock(readAt, net);
+    const result = await runCloudReplyRefresherProcess(configEnv(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: fakeSockets().factory,
+      handles,
+    });
+    expect(result).toBe("idle");
+    expect(net.calls).toHaveLength(1);
+    expect(net.calls[0]!.headers.authorization).toBe(`Bearer ${token}`);
   } finally {
     s.close();
   }
@@ -943,6 +1057,55 @@ test("one idle project does not hide another project's credential failure", asyn
     expect(net.calls.map((call) => call.url)).toEqual([
       `${fx.ORIGIN}/p/proj/command`,
     ]);
+  } finally {
+    s.close();
+  }
+});
+
+test("credential reads from separate stores never overlap in the handle store and one failure does not block the next", async () => {
+  const s = fx.sandbox();
+  try {
+    const files = openCloudFiles(s.home);
+    const id = randomBytes(8).toString("hex");
+    const token = `fct_${id}.${randomBytes(32).toString("base64url")}`;
+    await credentialStore(files).save(
+      fx.entry(NOW, { id, token: cloudTokenReference(id) }),
+    );
+    let running = 0;
+    let most = 0;
+    let calls = 0;
+    const handles = {
+      backend: "memory" as const,
+      get: async () => {
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        running--;
+        if (++calls === 1) throw new Error("first read fails");
+        return token;
+      },
+      set: () => Promise.resolve(true as const),
+      delete: () => Promise.resolve(true as const),
+    };
+    const read = () =>
+      resolveCredential(
+        cloudCredentialStore(files, {
+          root: s.root,
+          home: s.home,
+          env: {},
+          handles,
+        }),
+        { origin: fx.ORIGIN, identity: fx.PROJECT_ID, project: fx.PROJECT },
+        NOW,
+      ).then(
+        (found) => found.token,
+        () => "failed",
+      );
+    expect(await Promise.all([read(), read(), read()])).toEqual([
+      "failed",
+      token,
+      token,
+    ]);
+    expect(most).toBe(1);
   } finally {
     s.close();
   }

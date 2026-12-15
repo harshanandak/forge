@@ -40,6 +40,11 @@ function serviceFor(sb: Sandbox, overrides: Partial<CloudLoginDeps> = {}) {
     root: sb.root,
     home: sb.home,
     deviceRoot: sb.deviceRoot,
+    handles: {
+      kind: "unavailable",
+      reason: "no store in this test",
+      remedy: "none",
+    },
     env: { FORGE_DEVICE_ID: "dev-1" },
     signal: new AbortController().signal,
     fetch: () => Promise.reject(new Error("logout must not use the network")),

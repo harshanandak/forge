@@ -12,10 +12,15 @@ import {
   openCloudFiles,
   PROJECT_CREDENTIAL_FILE,
 } from "../../src/assembly/cloud-profile.ts";
+import {
+  resolveCredential,
+  resolveProjectCredential,
+} from "../../src/assembly/cloud-credential.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { MAX_FANOUT_PROJECTS } from "../../src/contract/fanout.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import type { DesktopLauncher } from "../../src/ports/process.ts";
+import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import { exitCode } from "../../src/surface/result.ts";
 import {
   approved,
@@ -51,9 +56,23 @@ interface Rig {
   readonly sb: Sandbox;
   readonly clk: ReturnType<typeof clock>;
   readonly lines: string[];
+  readonly handles: ForgeHandleStore;
 }
 function rig(options: { manifest?: boolean } = {}): Rig {
-  return { sb: sandbox(options), clk: clock(), lines: [] };
+  const values = new Map<string, string>();
+  const handles: ForgeHandleStore = {
+    backend: "memory",
+    get: (name) => Promise.resolve(values.get(name)),
+    set: (name, value) => {
+      values.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete: (name) => {
+      values.delete(name);
+      return Promise.resolve(true);
+    },
+  };
+  return { sb: sandbox(options), clk: clock(), lines: [], handles };
 }
 
 /** Runs the login service the block calls and reports it as the envelope the runtime would build. */
@@ -74,6 +93,7 @@ async function login(
     now: r.clk.now,
     wait: (ms, signal) => r.clk.wait(ms, signal),
     progress: (line) => r.lines.push(line),
+    handles: r.handles,
     ...more,
   });
   let envelope: ResultEnvelope;
@@ -200,11 +220,12 @@ test("a login prints the code and verification URL, saves the credential private
         Object.keys(call.headers).map((name) => name.toLowerCase()),
       ).not.toContain("authorization");
     expect(JSON.parse(read(r.sb.binding) ?? "")).toEqual(bindingFor());
-    const saved = credentialStore(openCloudFiles(r.sb.home)).lookup(
+    const saved = await resolveCredential(
+      credentialStore(openCloudFiles(r.sb.home), { handles: r.handles }),
       { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
       r.clk.now(),
     );
-    expect(saved?.token).toBe(tokenFor());
+    expect(saved.token).toBe(tokenFor());
   } finally {
     r.sb.close();
   }
@@ -633,13 +654,15 @@ test("a readback that fails once restores the prior credential and leaves the bi
         security: {
           directory() {},
           file(path) {
-            if (
-              !failed &&
-              basename(path) === "credentials.json" &&
-              readFileSync(path, "utf8").includes("NEWMARK")
-            ) {
-              failed = true;
-              throw new Error("acl");
+            if (!failed && basename(path) === "credentials.json") {
+              const text = readFileSync(path, "utf8");
+              if (
+                text.includes("NEWMARK") ||
+                text.includes("forge-handle/1/cloud-token/0123456789abcdef/")
+              ) {
+                failed = true;
+                throw new Error("acl");
+              }
             }
           },
         },
@@ -670,11 +693,14 @@ test("an unsafe credential file is not overwritten by the restore and the bindin
         security: {
           directory() {},
           file(path) {
-            if (
-              basename(path) === "credentials.json" &&
-              readFileSync(path, "utf8").includes("NEWMARK")
-            )
-              throw new Error("acl");
+            if (basename(path) === "credentials.json") {
+              const text = readFileSync(path, "utf8");
+              if (
+                text.includes("NEWMARK") ||
+                text.includes("forge-handle/1/cloud-token/0123456789abcdef/")
+              )
+                throw new Error("acl");
+            }
           },
         },
       },
@@ -1104,19 +1130,27 @@ test("one approval's sibling tokens are saved by origin and project and the logi
     );
     expect(envelope).toMatchObject({ ok: true, result: { project: PROJECT } });
     expect(net.calls[0]?.body).toEqual({ device: "dev-1", fanout: true });
-    const store = credentialStore(openCloudFiles(r.sb.home));
+    const store = credentialStore(openCloudFiles(r.sb.home), {
+      handles: r.handles,
+    });
     expect(
-      store.lookup(
-        { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
-        r.clk.now(),
-      )?.token,
+      (
+        await resolveCredential(
+          store,
+          { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
+          r.clk.now(),
+        )
+      ).token,
     ).toBe(tokenFor());
     for (const grant of projects)
       expect(
-        store.lookupProject(
-          { origin: ORIGIN, project: grant.project },
-          r.clk.now(),
-        )?.token,
+        (
+          await resolveProjectCredential(
+            store,
+            { origin: ORIGIN, project: grant.project },
+            r.clk.now(),
+          )
+        ).token,
       ).toBe(grant.token);
     expect(
       store.lookupProject(
@@ -1257,10 +1291,15 @@ test("a sibling save that hits an integrity failure keeps its own repair text an
     expect(error.code).toBe("ACCOUNT_INTEGRITY");
     expect(error.repair).toContain("Check ~/.forge/cloud");
     expect(
-      credentialStore(openCloudFiles(r.sb.home)).lookup(
-        { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
-        r.clk.now(),
-      )?.token,
+      (
+        await resolveCredential(
+          credentialStore(openCloudFiles(r.sb.home), {
+            handles: r.handles,
+          }),
+          { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
+          r.clk.now(),
+        )
+      ).token,
     ).toBe(tokenFor());
   } finally {
     r.sb.close();

@@ -1,6 +1,7 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import { openBody, PLAINTEXT_BODY_BYTES } from "./v3-rows.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { archivedCheck } from "./v3-checkpoint.ts";
 import {
@@ -12,6 +13,7 @@ import {
   type PortablePageReader,
 } from "./v3-restore.ts";
 import { buildPortable6, tombstoneDigestOf } from "./v3-portable.ts";
+import { bindProjectIdentity } from "./v3-project-identity.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
   BUCKET_FILL_BYTES,
@@ -80,7 +82,7 @@ export function createExportPageReader(
       let row: { body?: unknown } | undefined;
       try {
         row = db.get(
-          `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+          `SELECT CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
           [id],
         );
       } catch (error) {
@@ -92,8 +94,10 @@ export function createExportPageReader(
           throw error;
         throw unavailable();
       }
-      if (typeof row?.body !== "string") throw unavailable();
-      return row.body;
+      const stored = row?.body;
+      if (!(typeof stored === "string" || stored instanceof Uint8Array))
+        throw unavailable();
+      return openBody(db, "page", id, stored);
     },
   };
 }
@@ -205,6 +209,8 @@ export function exportV3Stream(
       : digestBytes(canonicalJson(manifest));
   if (portableBytes(manifest, [], pin) + pagesJsonBytes >= EXPORT_BYTES)
     throw unavailable();
+  if (projectIdentity !== undefined)
+    bindProjectIdentity(db, seal, source, projectIdentity);
   const rootHash = digestBytes(canonicalJson(root));
   const pages: Iterable<PortablePage> = {
     *[Symbol.iterator]() {

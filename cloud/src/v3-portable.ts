@@ -6,6 +6,7 @@ import {
   isObject,
 } from "../../src/core/config/pointer.ts";
 import { isDigest, isNat } from "./v3-authority.ts";
+import { isProjectIdentity } from "./v3-project-identity.ts";
 import {
   issueManifest,
   type Member,
@@ -13,12 +14,12 @@ import {
 } from "./v3-seal.ts";
 import { COLLECTIONS, PAGE_BYTES, type V3Image } from "./v3-store.ts";
 
+export { isProjectIdentity } from "./v3-project-identity.ts";
+
 export const PORTABLE_6 = "forge-portable/6";
 export const SECURITY_TIERS = ["hosted-mcp", "e2ee"] as const;
 export type SecurityTier = (typeof SECURITY_TIERS)[number];
 
-const IDENTITY =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const HOST_SEAL = /^[0-9a-f]{16}\.[0-9a-f]{64}$/;
 const UNDIGESTED = new Set(["envelopeDigest", "clientAuth", "hostSeal"]);
 const FIELDS = [
@@ -58,9 +59,6 @@ const refused = (code = "RESTORE_INVALID_ROW") =>
         : "Cloud v3 portable restore could not be verified",
     retry: "never",
   });
-
-export const isProjectIdentity = (value: unknown): value is string =>
-  typeof value === "string" && IDENTITY.test(value);
 
 export function envelopeDigestOf(manifest: Readonly<Record<string, unknown>>) {
   return digestBytes(

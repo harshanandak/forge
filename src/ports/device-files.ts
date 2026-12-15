@@ -7,6 +7,7 @@ export interface ExecutablePin {
 export interface DeviceFiles {
   read(name: string): string | undefined;
   write(name: string, text: string): void;
+  remove(name: string): void;
   lock(): { release(): void };
   pin(path: string, forbidden: readonly string[]): ExecutablePin;
   /** A fresh, empty private directory in the device root; remove() deletes it and its contents. */

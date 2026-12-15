@@ -1028,7 +1028,12 @@ function workFixture(row: string, f: Fixture) {
   let substr = 0;
   const executeSql = f.storage.sql.exec.bind(f.storage.sql);
   f.storage.sql.exec = (statement, ...bindings) => {
-    if (/^SELECT substr\(CAST\(body AS BLOB\)/i.test(statement)) substr++;
+    if (
+      /^SELECT CASE WHEN typeof\(body\)='blob' THEN NULL ELSE substr\(CAST\(body AS BLOB\)/i.test(
+        statement,
+      )
+    )
+      substr++;
     return executeSql(statement, ...bindings);
   };
   return {
