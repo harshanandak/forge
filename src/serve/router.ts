@@ -12,6 +12,8 @@ export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "export",
   "restore",
   "restore/verify",
+  "restore/promote",
+  "restore/resume",
   "upgrade",
   "invites",
   "members",

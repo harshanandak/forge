@@ -1,6 +1,11 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
+import { SERVE_ADMIN_APPROVER } from "../../cloud/src/v3-promote.ts";
 import type { Portable6 } from "../../cloud/src/v3-portable.ts";
+import { digestValue } from "../../src/core/config/pointer.ts";
 import { makeDatabase, type TestDatabase } from "./support.ts";
 
 const timeout = 30_000;
@@ -80,6 +85,65 @@ async function exported(host: Host, db: TestDatabase, body: string) {
   return (reply.body as { value: Exported }).value;
 }
 
+type LifecycleReply = Awaited<ReturnType<Host["handler"]>>;
+
+async function lifecycle(
+  host: Host,
+  db: TestDatabase,
+  route: string,
+  activationDigest: string,
+): Promise<LifecycleReply> {
+  return host.handler(
+    admin(db, targetSeal, route, "POST", JSON.stringify({ activationDigest })),
+  );
+}
+
+async function lifecycleFailure(
+  host: Host,
+  db: TestDatabase,
+  route: string,
+  activationDigest: string,
+): Promise<unknown> {
+  return lifecycle(host, db, route, activationDigest).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+}
+
+function committedState(db: TestDatabase): string {
+  return JSON.stringify({
+    root: db.get("SELECT body, seal FROM cloud_v3_root WHERE id=1"),
+    commits: db.all(
+      "SELECT sequence, body, mac FROM cloud_v3_commits ORDER BY sequence",
+    ),
+  });
+}
+
+async function deviceCommand(
+  host: Host,
+  db: TestDatabase,
+  token: string,
+  body: Record<string, unknown>,
+) {
+  const identity = await host.tokens.authorize(
+    db,
+    targetSeal,
+    token,
+    Date.now(),
+  );
+  return host.handler({
+    ...admin(db, targetSeal, "command", "POST", JSON.stringify(body)),
+    auth: {
+      kind: "device",
+      tokenId: identity.tokenId,
+      device: identity.device,
+      session: identity.session,
+      expiresAt: identity.expiresAt,
+    },
+    presented: token,
+  });
+}
+
 async function restore(host: Host, db: TestDatabase, archive: Exported) {
   let last: Awaited<ReturnType<Host["handler"]>> | undefined;
   for (const [page, member] of archive.pages.entries()) {
@@ -140,6 +204,182 @@ test(
       await host.close();
       source.close();
       target.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an admin promotes and resumes a serve restore by activation digest with replay and restart persistence",
+  async () => {
+    const host = createV3Host();
+    const source = makeDatabase();
+    const dir = mkdtempSync(join(tmpdir(), "forge-serve-promote-"));
+    const targetPath = join(dir, "target.sqlite");
+    const target = makeDatabase(targetPath);
+    let targetOpen = true;
+    try {
+      await populatedSource(host, source);
+      const archive = await exported(
+        host,
+        source,
+        JSON.stringify({ projectIdentity: identity }),
+      );
+      expect((await restore(host, target, archive)).status).toBe(200);
+      const verify = await host.handler(
+        admin(target, targetSeal, "restore/verify", "GET"),
+      );
+      expect(verify.status).toBe(200);
+      const activationDigest = String(
+        (verify.body as { value: { activationDigest: unknown } }).value
+          .activationDigest,
+      );
+      const inactive = committedState(target);
+      for (const [route, digest] of [
+        ["restore/promote", `sha256:${"0".repeat(64)}`],
+        ["restore/promote", `sha256:${"1".repeat(64)}`],
+        ["restore/resume", activationDigest],
+      ] as const) {
+        const refusal = await lifecycleFailure(host, target, route, digest);
+        expect(refusal).toMatchObject({ error: { code: "INPUT_CONFLICT" } });
+        expect(committedState(target)).toBe(inactive);
+      }
+      for (const body of [
+        "{}",
+        JSON.stringify({ activationDigest, extra: 1 }),
+      ]) {
+        const refusal = await host
+          .handler(admin(target, targetSeal, "restore/promote", "POST", body))
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          );
+        expect(refusal).toMatchObject({ error: { code: "INPUT_INVALID" } });
+        expect(committedState(target)).toBe(inactive);
+      }
+
+      const promoted = await lifecycle(
+        host,
+        target,
+        "restore/promote",
+        activationDigest,
+      );
+      expect(promoted.status).toBe(200);
+      expect((promoted.body as { value: unknown }).value).toMatchObject({
+        state: "promoted",
+        stopped: true,
+      });
+      const replayedPromote = await lifecycle(
+        host,
+        target,
+        "restore/promote",
+        activationDigest,
+      );
+      expect(replayedPromote.body).toEqual(promoted.body);
+      const secondPromote = await lifecycleFailure(
+        host,
+        target,
+        "restore/promote",
+        `sha256:${"2".repeat(64)}`,
+      );
+      expect(secondPromote).toMatchObject({
+        error: { code: "INPUT_CONFLICT" },
+      });
+
+      const frames = target
+        .all("SELECT body FROM cloud_v3_commits ORDER BY sequence")
+        .map(({ body }) => JSON.parse(String(body)) as Record<string, unknown>);
+      const promoteFrame = frames.find(
+        (frame) => frame.operation === "restore.promote",
+      )!;
+      expect(promoteFrame.approval).toMatchObject({
+        approver: SERVE_ADMIN_APPROVER,
+        operationDigest: digestValue(["restore.promote", activationDigest]),
+      });
+
+      for (let i = 0; i < 8; i++) {
+        const checkpoint = await host.handler(
+          admin(target, targetSeal, "test-v3/checkpoint", "POST", "{}"),
+        );
+        expect(checkpoint.status).toBe(200);
+        if (!(checkpoint.body as { value: { more: boolean } }).value.more)
+          break;
+      }
+
+      const resumed = await lifecycle(
+        host,
+        target,
+        "restore/resume",
+        activationDigest,
+      );
+      expect(resumed.status).toBe(200);
+      expect((resumed.body as { value: unknown }).value).toMatchObject({
+        state: "resumed",
+        stopped: false,
+      });
+      const replayedResume = await lifecycle(
+        host,
+        target,
+        "restore/resume",
+        activationDigest,
+      );
+      expect(replayedResume.body).toEqual(resumed.body);
+      const wrongResume = await lifecycleFailure(
+        host,
+        target,
+        "restore/resume",
+        `sha256:${"3".repeat(64)}`,
+      );
+      expect(wrongResume).toMatchObject({ error: { code: "INPUT_CONFLICT" } });
+
+      const resumeFrame = target
+        .all("SELECT body FROM cloud_v3_commits ORDER BY sequence")
+        .map(({ body }) => JSON.parse(String(body)) as Record<string, unknown>)
+        .find((frame) => frame.operation === "lane.resume")!;
+      expect((resumeFrame.approval as { approver: unknown }).approver).toBe(
+        SERVE_ADMIN_APPROVER,
+      );
+      expect((resumeFrame.approval as { id: string }).id).not.toBe(
+        (promoteFrame.approval as { id: string }).id,
+      );
+
+      const device = await host.tokens.issue(
+        target,
+        targetSeal,
+        { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+        Date.now(),
+      );
+      const created = await deviceCommand(host, target, device.token, {
+        requestId: "restored-create",
+        op: "issue.create",
+        input: { title: "After resume" },
+        context: { actor: { kind: "agent", id: "agent-1" } },
+      });
+      expect(created.status).toBe(200);
+      const createdId = (created.body as { result: { id: string } }).result.id;
+      target.close();
+      targetOpen = false;
+
+      const reopened = makeDatabase(targetPath);
+      try {
+        const shown = await deviceCommand(host, reopened, device.token, {
+          requestId: "restored-show",
+          op: "issue.show",
+          input: { id: createdId },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        });
+        expect(shown.status).toBe(200);
+        expect((shown.body as { result: { title: string } }).result.title).toBe(
+          "After resume",
+        );
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      await host.close();
+      source.close();
+      if (targetOpen) target.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   },
   timeout,
