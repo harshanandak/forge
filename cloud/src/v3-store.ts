@@ -271,7 +271,7 @@ export const hasV2Data = (
 const hasTable = (db: SqlDatabase, name: string): boolean =>
   db.get(TABLE_PROBE, [name]) !== undefined;
 
-export const V3_DATA_PROBE = `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('${ROOT}','cloud_v3_restore','${BACKING}','cloud_v3_project_identity')`;
+export const V3_DATA_PROBE = `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('${ROOT}','cloud_v3_restore','${BACKING}')`;
 
 export const hasV3Root = (db: SqlDatabase): boolean => hasTable(db, ROOT);
 

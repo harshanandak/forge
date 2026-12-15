@@ -6,11 +6,7 @@ import type { ForgeError, ResultEnvelope } from "../../src/generated/types.ts";
 import { exitCode } from "../../src/surface/result.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { archivedCheck } from "../../cloud/src/v3-checkpoint.ts";
-import {
-  V3_DATA_PROBE,
-  recoverV3,
-  unavailable,
-} from "../../cloud/src/v3-store.ts";
+import { recoverV3, unavailable } from "../../cloud/src/v3-store.ts";
 import {
   canonicalJson,
   digestBytes,
@@ -173,7 +169,8 @@ export interface SealSetup {
 }
 export const newKey = () => randomBytes(32).toString("base64url");
 
-export const ROOT_OR_STAGE_PROBE = V3_DATA_PROBE;
+export const ROOT_OR_STAGE_PROBE =
+  "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore','cloud_v3_backing')";
 
 export function fixture(
   before?: (sql: string) => void,

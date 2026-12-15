@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { bindProjectIdentity } from "../../cloud/src/v3-project-identity.ts";
-import { guardFixture, noWrites, probe } from "./v3-project.fixture.ts";
+import { sealOf } from "../../cloud/src/v3-seal.ts";
+import { guardFixture, newKey, noWrites, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
@@ -253,3 +254,50 @@ test(
   },
   timeout,
 );
+
+test("a matching claim after a seal key rotation re-signs the binding so the old key can be dropped", () => {
+  const f = guardFixture(env);
+  using _db = f.db;
+  const db = writableStore(f.storage);
+  const scope = { toString: () => "rotated" };
+  const [first, second] = [newKey(), newKey()];
+  const bind = (keys: Record<string, string>, identity: string) =>
+    bindProjectIdentity(db, sealOf(keys, scope), "rotated", identity);
+  const code = (run: () => void) => {
+    try {
+      run();
+    } catch (error) {
+      return (error as ForgeFailure).error.code;
+    }
+    return "ok";
+  };
+  const rotated = { V3_SEAL_KEY: second, V3_SEAL_KEY_PREVIOUS: first };
+  bind({ V3_SEAL_KEY: first }, identityA);
+  expect(code(() => bind({ V3_SEAL_KEY: second }, identityA))).toBe(
+    "UNAVAILABLE",
+  );
+  expect(code(() => bind(rotated, identityB))).toBe("INPUT_CONFLICT");
+  expect(code(() => bind({ V3_SEAL_KEY: second }, identityA))).toBe(
+    "UNAVAILABLE",
+  );
+  expect(code(() => bind(rotated, identityA))).toBe("ok");
+  expect(code(() => bind({ V3_SEAL_KEY: second }, identityA))).toBe("ok");
+  expect(code(() => bind({ V3_SEAL_KEY: second }, identityB))).toBe(
+    "INPUT_CONFLICT",
+  );
+});
+
+test("a malformed provision identity names the field", async () => {
+  const f = guardFixture(env);
+  using _db = f.db;
+  const refused = await f.send("provision", { projectIdentity: "not-a-uuid" });
+  expect(refused).toMatchObject({
+    status: 400,
+    body: {
+      error: {
+        code: "INPUT_INVALID",
+        message: "projectIdentity must be a valid UUID",
+      },
+    },
+  });
+});
