@@ -29,7 +29,6 @@ import {
 } from "../../src/assembly/index.ts";
 import { assemblyMcp } from "../../src/assembly/mcp.ts";
 import { Runtime } from "../../src/core/runtime/index.ts";
-import type { ResultEnvelope } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import type { ProcessPort } from "../../src/ports/process.ts";
 import { relay } from "../fixtures/owner-approval.ts";
@@ -445,7 +444,8 @@ function holdRuntime(
   entered: ReturnType<typeof defer>,
   release: ReturnType<typeof defer>,
 ) {
-  const invoke = Runtime.prototype.invoke;
+  const invoke = Object.getOwnPropertyDescriptor(Runtime.prototype, "invoke")!
+    .value as Runtime["invoke"];
   let delayed = false;
   return spyOn(Runtime.prototype, "invoke").mockImplementation(function (
     this: Runtime,
