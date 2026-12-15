@@ -542,6 +542,9 @@ test(
         (error: unknown) => error,
       );
       expect(first).toBeInstanceOf(ForgeFailure);
+      expect((first as ForgeFailure).error.repair).toContain(
+        "http://target.test/p/proj may already be accepting writes",
+      );
       const entry = journal.read();
       expect(entry).toMatchObject({ projectIdentity: identity });
       const at = rig.calls.length;
@@ -662,6 +665,9 @@ test(
         (error: unknown) => error,
       );
       expect(first).toBeInstanceOf(ForgeFailure);
+      expect((first as ForgeFailure).error.repair).toContain(
+        "http://target.test/p/proj may already be accepting writes",
+      );
       const entry = journal.read();
       expect(entry).toMatchObject({ projectIdentity: identity });
       setSystemTime(start + 601_000);
@@ -787,6 +793,9 @@ test(
         (error: unknown) => error,
       );
       expect(failure).toBeInstanceOf(ForgeFailure);
+      expect((failure as ForgeFailure).error.repair).not.toContain(
+        "may already be accepting writes",
+      );
       expect((failure as ForgeFailure).error.repair).toContain(
         '{"action":"release"}',
       );
