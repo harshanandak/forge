@@ -1,11 +1,31 @@
 import { ForgeFailure } from "../contract/failure.ts";
 import { canonicalJson } from "../core/config/pointer.ts";
 import { PROJECT_ID_PATTERN } from "./project-manifest.ts";
+import {
+  archiveOf,
+  conflict,
+  digest,
+  failure,
+  object,
+  request,
+  unavailable,
+  valueOf,
+  type Archive,
+  type MigrationEndpoint,
+} from "./remote-migrate-protocol.ts";
 
-export interface MigrationEndpoint {
-  readonly origin: string;
-  readonly project: string;
-  readonly adminToken: string;
+export interface RemoteMigrationJournalEntry {
+  readonly sourceOrigin: string;
+  readonly sourceProject: string;
+  readonly targetOrigin: string;
+  readonly targetProject: string;
+  readonly projectIdentity: string;
+  readonly envelopeDigest: string;
+  readonly activationDigest: string;
+}
+export interface RemoteMigrationJournal {
+  read(): RemoteMigrationJournalEntry | undefined;
+  write(entry: RemoteMigrationJournalEntry): void;
 }
 export interface RemoteMigrationInput {
   readonly checkout: {
@@ -15,6 +35,7 @@ export interface RemoteMigrationInput {
   };
   readonly source: MigrationEndpoint;
   readonly target: MigrationEndpoint;
+  readonly journal?: RemoteMigrationJournal;
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
   readonly now?: () => number;
@@ -31,132 +52,8 @@ export interface RemoteMigrationResult {
   readonly pages: number;
 }
 
-type ObjectValue = Record<string, unknown>;
-type Archive = {
-  readonly manifest: ObjectValue;
-  readonly pin: string;
-  readonly pages: readonly { readonly id: string; readonly body: string }[];
-};
 const EXPORT_TIMEOUT_MS = 180_000;
 const EXPORT_POLL_MS = 1_000;
-const failure = (
-  code: string,
-  message: string,
-  repair?: string,
-): ForgeFailure =>
-  new ForgeFailure({
-    code,
-    message,
-    retry: "never",
-    ...(repair === undefined ? {} : { repair }),
-  });
-const conflict = (message: string, repair?: string): ForgeFailure =>
-  failure("INPUT_CONFLICT", message, repair);
-const unavailable = (message: string): ForgeFailure =>
-  failure("UNAVAILABLE", message);
-const object = (value: unknown): ObjectValue | undefined =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as ObjectValue)
-    : undefined;
-const text = (value: unknown): string | undefined =>
-  typeof value === "string" && value !== "" ? value : undefined;
-const digest = (value: unknown): value is string =>
-  typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value);
-const envelopeOf = (body: unknown): ObjectValue => {
-  const root = object(body);
-  if (root === undefined)
-    throw unavailable("The migration host returned no JSON object");
-  const error = object(root.error);
-  if (error !== undefined)
-    throw failure(
-      text(error.code) ?? "UNAVAILABLE",
-      text(error.message) ?? "The migration host refused the request",
-    );
-  if (root.ok === false)
-    throw unavailable("The migration host refused the request");
-  return root;
-};
-const valueOf = (body: unknown): ObjectValue => {
-  const value = object(envelopeOf(body).value);
-  if (value === undefined)
-    throw unavailable("The migration host returned an invalid result");
-  return value;
-};
-
-async function request(
-  endpoint: MigrationEndpoint,
-  fetcher: typeof fetch,
-  signal: AbortSignal | undefined,
-  route: string,
-  method: string,
-  body?: string,
-  manifestDigest?: string,
-): Promise<unknown> {
-  const headers: Record<string, string> = {
-    authorization: `Bearer ${endpoint.adminToken}`,
-  };
-  if (body !== undefined) headers["content-type"] = "application/json";
-  if (manifestDigest !== undefined)
-    headers["x-forge-manifest-digest"] = manifestDigest;
-  const response = await fetcher(
-    `${endpoint.origin}/p/${endpoint.project}/${route}`,
-    {
-      method,
-      headers,
-      ...(body === undefined ? {} : { body }),
-      redirect: "manual",
-      ...(signal === undefined ? {} : { signal }),
-    },
-  ).catch(() => undefined);
-  if (response === undefined)
-    throw unavailable("The migration host could not be reached");
-  if (response.status >= 300 && response.status < 400)
-    throw conflict(
-      "The migration host redirected a bearer-authenticated request",
-    );
-  const json: unknown = await response.json().catch(() => undefined);
-  if (json === undefined)
-    throw unavailable("The migration host returned no JSON response");
-  if (!response.ok) envelopeOf(json);
-  return json;
-}
-
-function archiveOf(body: unknown, identity: string): Archive {
-  const value = valueOf(body);
-  const manifest = object(value.manifest);
-  const pin = value.pin;
-  const pages = value.pages;
-  const pageShape = (page: unknown) => {
-    const item = object(page);
-    return (
-      item !== undefined &&
-      typeof item.id === "string" &&
-      item.id !== "" &&
-      typeof item.body === "string"
-    );
-  };
-  if (
-    manifest === undefined ||
-    !digest(pin) ||
-    manifest.format !== "forge-portable/6" ||
-    manifest.projectIdentity !== identity ||
-    manifest.envelopeDigest !== pin ||
-    !Array.isArray(pages) ||
-    !pages.every(pageShape)
-  )
-    throw conflict(
-      "The source export did not match this checkout's project identity",
-    );
-  return {
-    manifest,
-    pin,
-    pages: pages.map((page) => {
-      const item = object(page)!;
-      return { id: item.id as string, body: item.body as string };
-    }),
-  };
-}
-
 const sleep = (ms: number): Promise<void> =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 const checkpointPending = (error: unknown): boolean =>
@@ -165,6 +62,11 @@ const checkpointPending = (error: unknown): boolean =>
   error.error.message.startsWith(
     "Cloud v3 export requires a completed checkpoint",
   );
+const inputConflict = (error: unknown): error is ForgeFailure =>
+  error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT";
+const resumeComplete = (error: unknown): boolean =>
+  inputConflict(error) &&
+  error.error.message.startsWith("The project is not stopped awaiting resume");
 
 async function exportWhenReady(
   input: RemoteMigrationInput,
@@ -196,7 +98,7 @@ async function exportWhenReady(
 
 function heldFailure(error: unknown, source: MigrationEndpoint): unknown {
   if (!(error instanceof ForgeFailure)) return error;
-  const release = `The source project is held for migration. Release it only when migration will not be rerun: POST ${source.origin}/p/${source.project}/hold with body {"action":"release"} using the source admin token.`;
+  const release = `The source project may be held for migration. Release it only when migration will not be rerun: POST ${source.origin}/p/${source.project}/hold with body {"action":"release"} using the source admin token.`;
   return new ForgeFailure({
     ...error.error,
     repair:
@@ -204,6 +106,41 @@ function heldFailure(error: unknown, source: MigrationEndpoint): unknown {
         ? release
         : `${error.error.repair} ${release}`,
   });
+}
+
+function journalEntry(value: unknown): RemoteMigrationJournalEntry | undefined {
+  const entry = object(value);
+  if (entry === undefined) return undefined;
+  const strings = [
+    "sourceOrigin",
+    "sourceProject",
+    "targetOrigin",
+    "targetProject",
+    "projectIdentity",
+  ].every((key) => typeof entry[key] === "string" && entry[key] !== "");
+  if (
+    !strings ||
+    !digest(entry.envelopeDigest) ||
+    !digest(entry.activationDigest)
+  )
+    return undefined;
+  return entry as unknown as RemoteMigrationJournalEntry;
+}
+
+function matchingJournal(
+  input: RemoteMigrationInput,
+): RemoteMigrationJournalEntry | undefined {
+  const entry = journalEntry(input.journal?.read());
+  if (
+    entry === undefined ||
+    entry.sourceOrigin !== input.source.origin ||
+    entry.sourceProject !== input.source.project ||
+    entry.targetOrigin !== input.target.origin ||
+    entry.targetProject !== input.target.project ||
+    entry.projectIdentity !== input.checkout.identity
+  )
+    return undefined;
+  return entry;
 }
 
 export async function migrateCloudToServe(
@@ -231,24 +168,28 @@ export async function migrateCloudToServe(
     body?: string,
     manifestDigest?: string,
   ) => request(endpoint, fetcher, signal, route, method, body, manifestDigest);
+  const journal = matchingJournal(input);
   let sourceHeld = false;
   try {
-    let existingPin: string | undefined;
+    let rememberedPin: string | undefined;
+    let promoted: RemoteMigrationJournalEntry | undefined;
     try {
       const prior = valueOf(await call(input.target, "restore/verify", "GET"));
-      if (digest(prior.envelopeDigest)) existingPin = prior.envelopeDigest;
+      if (prior.activated === false) {
+        if (digest(prior.pin)) rememberedPin = prior.pin;
+        else if (prior.pin !== null)
+          throw unavailable("The target restore state was invalid");
+      } else if (digest(prior.envelopeDigest)) {
+        rememberedPin = prior.envelopeDigest;
+      } else throw unavailable("The target restore state was invalid");
     } catch (error) {
-      if (
-        error instanceof ForgeFailure &&
-        error.error.code === "INPUT_CONFLICT"
-      )
+      if (!inputConflict(error)) throw error;
+      if (journal === undefined)
         throw conflict("The target project is not empty");
-      if (
-        !(error instanceof ForgeFailure) ||
-        error.error.code !== "UNAVAILABLE"
-      )
-        throw error;
+      rememberedPin = journal.envelopeDigest;
+      promoted = journal;
     }
+    sourceHeld = true;
     const held = valueOf(
       await call(
         input.source,
@@ -259,12 +200,40 @@ export async function migrateCloudToServe(
     );
     if (held.held !== true)
       throw unavailable("The source project was not held");
-    sourceHeld = true;
     const archive = await exportWhenReady(input, fetcher);
-    if (existingPin !== undefined && existingPin !== archive.pin)
+    if (rememberedPin !== undefined && rememberedPin !== archive.pin)
       throw conflict(
-        "The target holds an unfinished restore of a different export",
+        "The source export changed after the target restore started",
       );
+    const result = (activationDigest: string): RemoteMigrationResult => ({
+      status: "migrated",
+      projectIdentity: identity,
+      sourceProject: input.source.project,
+      targetProject: input.target.project,
+      envelopeDigest: archive.pin,
+      activationDigest,
+      pages: archive.pages.length,
+    });
+    const resume = async (activationDigest: string): Promise<void> => {
+      try {
+        const lifecycle = valueOf(
+          await call(
+            input.target,
+            "restore/resume",
+            "POST",
+            JSON.stringify({ activationDigest }),
+          ),
+        );
+        if (lifecycle.state !== "resumed")
+          throw unavailable("The target restore was not resumed");
+      } catch (error) {
+        if (!resumeComplete(error)) throw error;
+      }
+    };
+    if (promoted !== undefined) {
+      await resume(promoted.activationDigest);
+      return result(promoted.activationDigest);
+    }
     for (const [page, member] of archive.pages.entries()) {
       const uploaded = valueOf(
         await call(
@@ -296,26 +265,27 @@ export async function migrateCloudToServe(
         "The target restore verification did not match the pinned export",
       );
     const activationDigest = verified.activationDigest;
-    const lifecycleBody = JSON.stringify({ activationDigest });
-    for (const [route, state] of [
-      ["restore/promote", "promoted"],
-      ["restore/resume", "resumed"],
-    ] as const) {
-      const lifecycle = valueOf(
-        await call(input.target, route, "POST", lifecycleBody),
-      );
-      if (lifecycle.state !== state)
-        throw unavailable(`The target restore was not ${state}`);
-    }
-    return {
-      status: "migrated",
-      projectIdentity: identity,
+    input.journal?.write({
+      sourceOrigin: input.source.origin,
       sourceProject: input.source.project,
+      targetOrigin: input.target.origin,
       targetProject: input.target.project,
+      projectIdentity: identity,
       envelopeDigest: archive.pin,
       activationDigest,
-      pages: archive.pages.length,
-    };
+    });
+    const lifecycle = valueOf(
+      await call(
+        input.target,
+        "restore/promote",
+        "POST",
+        JSON.stringify({ activationDigest }),
+      ),
+    );
+    if (lifecycle.state !== "promoted")
+      throw unavailable("The target restore was not promoted");
+    await resume(activationDigest);
+    return result(activationDigest);
   } catch (error) {
     throw sourceHeld ? heldFailure(error, input.source) : error;
   }
