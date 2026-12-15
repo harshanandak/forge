@@ -138,8 +138,8 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
   },
   {
     file: "src/assembly/command.js",
-    from: "return runCommand(argv, {\n        catalog,",
-    to: "return runCommand(argv, {\n        catalog: { list: () => [], invoke: catalog.invoke },",
+    from: "...localCommandOptions(assembly, catalog),",
+    to: "...localCommandOptions(assembly, { list: () => [], invoke: catalog.invoke }),",
     mode: "all",
     evidence: "Unknown operation: config.show",
   },
