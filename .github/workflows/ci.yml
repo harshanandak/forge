@@ -53,7 +53,6 @@ jobs:
       cloud: ${{ steps.diff.outputs.cloud }}
       team: ${{ steps.diff.outputs.team }}
       native: ${{ steps.diff.outputs.native }}
-      native_package_targets: ${{ steps.native-package-targets.outputs.targets }}
       main_jobs: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
@@ -74,9 +73,6 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"
-      - id: native-package-targets
-        run: |
-          echo "targets=$(bun -e 'import { nativeTargetMatrix } from "./tools/release/native-packages.ts"; console.log(JSON.stringify({include:nativeTargetMatrix}))')" >> "$GITHUB_OUTPUT"
       - id: main-jobs
         if: github.event_name == 'pull_request' && !github.event.pull_request.draft
         env:
@@ -773,10 +769,16 @@ jobs:
     timeout-minutes: 10
     env:
       RUST_VERSION: "1.100.1"
-      RUSTFLAGS: ${{ matrix.rustflags }}
+      RUSTFLAGS: ${{ matrix.key == 'win32-x64' && '-C target-feature=+crt-static' || '' }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.native_package_targets) }}
+      matrix:
+        include:
+          - { key: linux-x64, runner: ubuntu-latest, rust: x86_64-unknown-linux-musl }
+          - { key: linux-arm64, runner: ubuntu-24.04-arm, rust: aarch64-unknown-linux-musl }
+          - { key: darwin-arm64, runner: macos-latest, rust: aarch64-apple-darwin }
+          - { key: darwin-x64, runner: macos-latest, rust: x86_64-apple-darwin }
+          - { key: win32-x64, runner: windows-latest, rust: x86_64-pc-windows-msvc }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -801,19 +803,19 @@ jobs:
         run: cargo build --locked --release --target "${{ matrix.rust }}"
       - name: Pack
         run: |
-          binary="native/client/target/${{ matrix.rust }}/release/${{ matrix.executable }}"
+          binary="native/client/target/${{ matrix.rust }}/release/forge-native${{ runner.os == 'Windows' && '.exe' || '' }}"
           tarball=$(bun tools/release/native-packages.ts pack "${{ matrix.key }}" "$binary" "$RUNNER_TEMP/native-package" "$RUNNER_TEMP/native-packages")
           echo "NATIVE_TARBALL=$tarball" >> "$GITHUB_ENV"
       - name: Check
         run: bun tools/release/native-packages.ts check "${{ matrix.key }}" "$NATIVE_TARBALL"
       - name: Run the packed binary
-        if: runner.arch == matrix.execute_arch
+        if: matrix.key != 'darwin-x64'
         run: |
           root="native/client/target/${{ matrix.rust }}/package-smoke"
           mkdir -p "$root"
           tar -xz -C "$root" < "$NATIVE_TARBALL"
           expected="$(node dist/bin/forge.js --version)"
-          actual="$("$root/package/${{ matrix.executable }}" --version)"
+          actual="$("$root/package/forge-native" --version)"
           if [ "$actual" != "$expected" ]; then
             echo "::error::native --version '$actual' differs from Node '$expected'"
             exit 1

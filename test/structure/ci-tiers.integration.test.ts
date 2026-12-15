@@ -12,7 +12,6 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { parse } from "yaml";
 import {
-  nativeTargetMatrix,
   nativeTargets,
 } from "../../tools/release/native-packages.ts";
 
@@ -201,8 +200,6 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     cloud: "${{ steps.diff.outputs.cloud }}",
     team: "${{ steps.diff.outputs.team }}",
     native: "${{ steps.diff.outputs.native }}",
-    native_package_targets:
-      "${{ steps.native-package-targets.outputs.targets }}",
     main_jobs:
       "${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
@@ -216,7 +213,6 @@ test("Changes preserves the diff, outputs and setup steps", () => {
       "actions/checkout",
       "oven-sh/setup-bun",
       "diff",
-      "native-package-targets",
       "main-jobs",
       "manifest-cache",
       "source-manifest",
@@ -663,30 +659,27 @@ test("Native package CI builds, packs, checks, runs and uploads every table targ
     job.if,
     `(needs.changes.outputs.native == 'true' && ${outsideQuick}) || github.event_name == 'push'`,
   );
-  assert.equal(
-    job.strategy?.matrix,
-    "${{ fromJSON(needs.changes.outputs.native_package_targets) }}",
-  );
-  const rows = nativeTargetMatrix;
+  const { include: rows = [] } = job.strategy?.matrix as {
+    include?: Record<string, string>[];
+  };
   assert.deepEqual(
-    rows.map((row) => row.key),
-    Object.keys(nativeTargets),
+    rows.map(({ key, rust }) => [key, rust]),
+    Object.entries(nativeTargets).map(([key, [rust]]) => [key, rust]),
   );
-  for (const row of rows) {
-    const key = row.key ?? "";
-    const target = nativeTargets[key as keyof typeof nativeTargets];
-    assert.equal(row.rust, target[0], key);
-    assert.equal(row.executable?.startsWith("forge-native"), true, key);
-  }
+  assert.deepEqual(
+    rows.map(({ runner }) => runner),
+    [
+      "ubuntu-latest",
+      "ubuntu-24.04-arm",
+      "macos-latest",
+      "macos-latest",
+      "windows-latest",
+    ],
+  );
   assert.equal(
-    rows.find((row) => row.key === "linux-arm64")?.runner,
-    "ubuntu-24.04-arm",
+    job.env?.RUSTFLAGS,
+    "${{ matrix.key == 'win32-x64' && '-C target-feature=+crt-static' || '' }}",
   );
-  assert.equal(
-    rows.find((row) => row.key === "win32-x64")?.rustflags,
-    "-C target-feature=+crt-static",
-  );
-  assert.equal(job.env?.RUSTFLAGS, "${{ matrix.rustflags }}");
   assert.match(job.env?.RUST_VERSION ?? "", /^\d+\.\d+\.\d+$/);
   const build = job.steps.find((step) => step.name === "Release build");
   assert.equal(build?.["working-directory"], "native/client");
@@ -705,7 +698,7 @@ test("Native package CI builds, packs, checks, runs and uploads every table targ
     'bun tools/release/native-packages.ts check "${{ matrix.key }}" "$NATIVE_TARBALL"',
   );
   const smoke = job.steps.find((step) => step.name === "Run the packed binary");
-  assert.equal(smoke?.if, "runner.arch == matrix.execute_arch");
+  assert.equal(smoke?.if, "matrix.key != 'darwin-x64'");
   assert.match(smoke?.run ?? "", /node dist\/bin\/forge\.js --version/);
   assert.match(smoke?.run ?? "", /tar -xz -C "\$root" < "\$NATIVE_TARBALL"/);
   const upload = job.steps.at(-1);

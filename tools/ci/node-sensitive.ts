@@ -207,8 +207,6 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to check the sandbox subprocess wrapper.",
   "test/spawn-budget.test.ts":
     "Conservatively retains Node command literals passed to a fake spawn.",
-  "test/structure/ci-full-tier.integration.test.ts":
-    "Imports the native package table from the tool that runs npm pack.",
   "test/structure/ci-tiers.integration.test.ts":
     "Checks the workflow command that launches the Node parity script.",
   "test/structure/ci-selection.integration.test.ts":

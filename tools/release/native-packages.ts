@@ -31,23 +31,6 @@ export const nativeTargets = {
   "darwin-x64": ["x86_64-apple-darwin", 0x01000007],
   "win32-x64": ["x86_64-pc-windows-msvc", 0x8664],
 } as const;
-export const nativeTargetMatrix = Object.keys(nativeTargets).map((key) => {
-  const spec = nativeTarget(key);
-  const osRunner =
-    spec.os === "linux"
-      ? "ubuntu-latest"
-      : spec.os === "darwin"
-        ? "macos-latest"
-        : "windows-latest";
-  return {
-    key,
-    runner: key === "linux-arm64" ? "ubuntu-24.04-arm" : osRunner,
-    rust: spec.rust,
-    executable: spec.executable,
-    rustflags: spec.os === "win32" ? "-C target-feature=+crt-static" : "",
-    execute_arch: spec.cpu === "arm64" ? "ARM64" : "X64",
-  };
-});
 const rootPackage = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
 ) as {
