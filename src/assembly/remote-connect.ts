@@ -44,6 +44,11 @@ import {
 } from "./cloud-profile.ts";
 import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
 import { migrateCloudToServe } from "./remote-migrate.ts";
+import {
+  migrationJournal,
+  removeMigrationJournal,
+} from "./remote-migrate-journal.ts";
+import { mintServeDevice } from "./serve-device.ts";
 import { readProjectManifest } from "./project-manifest.ts";
 import { wireDeviceId } from "./wire-device.ts";
 
@@ -93,8 +98,6 @@ const MIGRATE_SCHEMA = {
   properties: {
     url: { type: "string", minLength: 1, maxLength: 500 },
     project: { type: "string", minLength: 1, maxLength: 64 },
-    tokenStdin: { type: "boolean" },
-    tokenFile: { type: "string", minLength: 1, maxLength: 500 },
     sourceAdminTokenFile: { type: "string", minLength: 1, maxLength: 500 },
     targetAdminTokenFile: { type: "string", minLength: 1, maxLength: 500 },
     insecure: { type: "boolean" },
@@ -1610,14 +1613,12 @@ export function createRemote(deps: RemoteDeps): RemoteService {
   async function migrate(input: unknown): Promise<RemoteMigrateResult> {
     if (validateWithSchema(MIGRATE_SCHEMA, input).length > 0)
       throw invalidInput(
-        "Invalid input for remote.migrate: expected a url, --source-admin-token-file, --target-admin-token-file, exactly one of --token-stdin or --token-file, and optional --project and --insecure",
+        "Invalid input for remote.migrate: expected a url, --source-admin-token-file, --target-admin-token-file, and optional --project and --insecure",
       );
     if (deps.signal.aborted) throw cancelled();
     const given = input as {
       readonly url: string;
       readonly project?: string;
-      readonly tokenStdin?: boolean;
-      readonly tokenFile?: string;
       readonly sourceAdminTokenFile: string;
       readonly targetAdminTokenFile: string;
       readonly insecure?: boolean;
@@ -1657,7 +1658,6 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       throw invalidInput(
         "A plain HTTP origin on a non-private host cannot be stored in the project binding; use an HTTPS origin or a private, loopback or ts.net address",
       );
-    const deviceToken = await readToken(given, deps);
     const sourceAdminToken = readSecretFile(
       given.sourceAdminTokenFile,
       "source",
@@ -1688,10 +1688,27 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       },
       fetch: fetcher,
       signal: deps.signal,
+      journal: migrationJournal(deps.root),
     });
     const local = localDeviceId(deps);
-    const tokenId = TOKEN.exec(deviceToken)?.[1] ?? "";
-    const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
+    const device = wireDeviceId(local);
+    const releaseRepair = `The source project is held for migration. Release it only when migration will not be rerun: POST ${source.origin}/p/${source.project}/hold with body {"action":"release"} using the source admin token.`;
+    const withReleaseRepair = (error: unknown): never => {
+      if (!(error instanceof ForgeFailure)) throw error;
+      throw new ForgeFailure({
+        ...error.error,
+        repair:
+          error.error.repair === undefined
+            ? releaseRepair
+            : `${error.error.repair} ${releaseRepair}`,
+      });
+    };
+    const credential = await mintServeDevice(
+      { origin: resolved.origin, project, adminToken: targetAdminToken },
+      device,
+      fetcher,
+      deps.signal,
+    ).catch((error: unknown) => withReleaseRepair(error));
     const target = {
       identity: manifest.id,
       origin: resolved.origin,
@@ -1704,46 +1721,40 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     const authority = await openAuthorityLock(deps.root);
     let binding: "created" | "unchanged";
     try {
-      binding = await store.replace(
-        {
-          ...target,
-          localDevice: local,
-          id: tokenId,
-          token: deviceToken,
-          device: wireDeviceId(local),
-          expiresAt,
-        },
-        () => writeTunnelBinding(deps.root, { schema: 1, ...target }, true),
-        () =>
-          authority.enter(() => {
-            if (deps.signal.aborted) throw cancelled();
-            if (readProjectManifest(deps.root)?.id !== manifest.id)
-              throw failed(
-                "INPUT_CONFLICT",
-                "The project identity changed during remote migrate.",
-              );
-          }),
-      );
-    } catch (error) {
-      if (!(error instanceof ForgeFailure)) throw error;
-      const repair = `The source project is held for migration. Release it only when migration will not be rerun: POST ${source.origin}/p/${source.project}/hold with body {"action":"release"} using the source admin token.`;
-      throw new ForgeFailure({
-        ...error.error,
-        repair:
-          error.error.repair === undefined
-            ? repair
-            : `${error.error.repair} ${repair}`,
-      });
+      binding = await store
+        .replace(
+          {
+            ...target,
+            localDevice: local,
+            id: credential.id,
+            token: credential.token,
+            device,
+            expiresAt: credential.expiresAt,
+            session: credential.session,
+          },
+          () => writeTunnelBinding(deps.root, { schema: 1, ...target }, true),
+          () =>
+            authority.enter(() => {
+              if (deps.signal.aborted) throw cancelled();
+              if (readProjectManifest(deps.root)?.id !== manifest.id)
+                throw failed(
+                  "INPUT_CONFLICT",
+                  "The project identity changed during remote migrate.",
+                );
+            }),
+        )
+        .catch((error: unknown) => withReleaseRepair(error));
     } finally {
       authority.close();
     }
+    removeMigrationJournal(deps.root);
     return {
       ...migrated,
       origin: target.origin,
       project: target.project,
-      device: wireDeviceId(local),
-      tokenId,
-      expiresAt,
+      device,
+      tokenId: credential.id,
+      expiresAt: credential.expiresAt,
       binding,
       transport: resolved.transport,
     };

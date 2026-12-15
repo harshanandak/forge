@@ -34,6 +34,14 @@ SSH tunnel), `cloudflared://<serve-port>` (a supervised Cloudflare quick tunnel)
 `tailscale://<machine>` (resolved through the tailscale CLI). `forge remote status` reports the
 connection and `forge remote disconnect` removes it and stops any tunnel supervisor.
 
+`forge remote migrate <url> --source-admin-token-file <p> --target-admin-token-file <p> [--project <name>]`
+moves the bound Forge Cloud project to an empty forge serve project. It holds the source, exports and
+restores the project, verifies the bytes, promotes and resumes the target, then mints this device a
+seven-day serve credential and replaces the local credential and binding. The minted token is never
+printed. The source stays held as the rollback snapshot; a failure that can leave it held names the
+release call. A rerun uses `.forge/remote-migrate.json`, a nonsecret journal in the checkout's ignored
+local state, to finish an interrupted promotion instead of starting over.
+
 The block calls the `forge.cloud-login@1` service, which owns the HTTPS client, the private
 credential file and the binding file. It also opens the code link through the process adapter
 (`open` on macOS, `xdg-open` on Linux, `rundll32.exe` on Windows); `FORGE_NO_BROWSER=1` disables it. The device id sent to the server is the local id when the server accepts it,

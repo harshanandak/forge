@@ -6,13 +6,6 @@
     "project": {
       "description": "Target project name; defaults to the bound cloud project."
     },
-    "tokenStdin": {
-      "x-cli-switch": true,
-      "description": "Read the target device token from stdin."
-    },
-    "tokenFile": {
-      "description": "Read the target device token from this private file."
-    },
     "sourceAdminTokenFile": {
       "description": "Read the cloud admin token from this private file."
     },
