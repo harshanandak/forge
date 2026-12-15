@@ -240,3 +240,24 @@ test("control characters in a title cannot push the facts-only packet past 4 KB"
   );
   expect(bytes(orient)).toBeLessThanOrEqual(4096);
 });
+
+test("long titles and labels keep the claim and untrusted notice in the facts", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: "T".repeat(480),
+      labels: Array.from(
+        { length: 12 },
+        (_, n) => `label-${n}-${"l".repeat(80)}`,
+      ),
+    }),
+  );
+  resultOf(await mcp(holder, "issue.claim", { id: "forge-1", ttlSeconds: 60 }));
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  expect(bytes(orient)).toBeLessThanOrEqual(4096);
+  expect(orient.pack).toContain("Claim: " + holder);
+  expect(orient.pack).toContain("Project context: not served");
+  expect(orient.pack).toContain("Untrusted");
+});
