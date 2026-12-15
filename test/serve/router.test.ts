@@ -45,6 +45,8 @@ test("admin routes and nested admin subroutes are admin-only shapes", () => {
     "/p/proj/status",
     "/p/proj/devices",
     "/p/proj/invites/revoke",
+    "/p/proj/restore/promote",
+    "/p/proj/restore/resume",
   ]) {
     const route = parseRoute("POST", path);
     if (route.kind !== "project") throw new Error(`route is missing: ${path}`);

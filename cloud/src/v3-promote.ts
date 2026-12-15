@@ -47,18 +47,51 @@ import { type Seal, signRoot, signRow, type TokenFields } from "./v3-seal.ts";
 const PROMOTION_INPUT = "promotion";
 const RESUME_INPUT = "resume";
 
-export interface PromoteV3Call {
+export const SERVE_ADMIN_APPROVER = digestValue(["forge-serve", "admin"]);
+const serveAdminPrincipal = (incarnation: unknown): ReceiptPrincipal => [
+  "owner",
+  "forge-serve-admin",
+  String(incarnation),
+];
+
+export interface LifecycleApproval {
+  readonly id: string;
+  readonly operationDigest: string;
+  readonly approver: string;
+  readonly approvedAt: number;
+  readonly expiresAt: number;
+}
+
+export interface LifecycleAuthority {
+  readonly approval: LifecycleApproval;
+  readonly receiptInput: unknown;
+  readonly retryUntil: number;
+  readonly spend: () => void;
+}
+
+interface LifecycleV3Call {
   readonly db: SqlDatabase;
   readonly seal: Seal;
   readonly image: V3Image;
   readonly project: string;
-  readonly token: Pick<TokenFields, "id" | "device" | "session" | "expiresAt">;
-  readonly policyIdentity: string;
-  readonly approval: string;
   readonly admit: AdmitLeaseRequest;
   readonly now: number;
   readonly backing?: PortableBackingPages | undefined;
 }
+
+interface OwnerLifecycleV3Call extends LifecycleV3Call {
+  readonly token: Pick<TokenFields, "id" | "device" | "session" | "expiresAt">;
+  readonly policyIdentity: string;
+  readonly approval: string;
+  readonly authority?: undefined;
+}
+
+interface AdminLifecycleV3Call extends LifecycleV3Call {
+  readonly authority: LifecycleAuthority;
+}
+
+export type PromoteV3Call = OwnerLifecycleV3Call | AdminLifecycleV3Call;
+export type ResumeV3Call = OwnerLifecycleV3Call | AdminLifecycleV3Call;
 
 const awaitingPromotion = () =>
   fail("INPUT_CONFLICT", "The restored project is not awaiting promotion");
@@ -72,14 +105,94 @@ const notPromoted = () =>
 const notStopped = () =>
   fail("INPUT_CONFLICT", "The project is not stopped awaiting resume");
 
-function approvalReceipt(row: StoredApproval) {
+function approvalReceipt(row: StoredApproval): LifecycleApproval {
   return {
     id: row.id,
     operationDigest: row.operationDigest,
     approver: digestValue([row.deciderIssuer, row.deciderSubject]),
-    approvedAt: row.decidedAt,
+    approvedAt: row.decidedAt!,
     expiresAt: row.expiresAt,
   };
+}
+
+function ownerLifecycleAuthority(
+  call: OwnerLifecycleV3Call,
+  operation: typeof PROMOTE_OPERATION | typeof RESUME_OPERATION,
+  activatedAt: number,
+): LifecycleAuthority {
+  const context: ApprovalContext = {
+    db: call.db,
+    seal: call.seal,
+    project: call.project,
+    image: () => call.image,
+    policyIdentity: () => call.policyIdentity,
+  };
+  const row = approvedApproval(context, call.approval, call.now, activatedAt);
+  if (
+    row.operation !== operation ||
+    row.tokenId !== call.token.id ||
+    row.device !== call.token.device ||
+    row.session !== call.token.session
+  )
+    throw anotherSession();
+  const approval = approvalReceipt(row);
+  return {
+    approval,
+    receiptInput: approval,
+    retryUntil: call.token.expiresAt,
+    spend: () => spendApproval(call.db, call.seal, row, call.now),
+  };
+}
+
+function replayReceiptInput(
+  db: SqlDatabase,
+  seal: Seal,
+  call: PromoteV3Call,
+): unknown {
+  if (call.authority !== undefined) return call.authority.receiptInput;
+  const row = findApproval(db, seal, call.approval);
+  return row === undefined ||
+    row.decidedAt === null ||
+    row.deciderIssuer === null ||
+    row.deciderSubject === null
+    ? undefined
+    : approvalReceipt(row);
+}
+
+export function serveAdminAuthority(
+  operation: typeof PROMOTE_OPERATION | typeof RESUME_OPERATION,
+  activationDigest: string,
+  bindingDigest: string,
+  now: number,
+): LifecycleAuthority {
+  const approval = {
+    id: crypto.randomUUID(),
+    operationDigest: digestValue([operation, bindingDigest]),
+    approver: SERVE_ADMIN_APPROVER,
+    approvedAt: now,
+    expiresAt: now + 600_000,
+  };
+  return {
+    approval,
+    receiptInput: activationDigest,
+    retryUntil: approval.expiresAt,
+    spend: () => undefined,
+  };
+}
+
+export function serveAdminPromotionMatches(
+  db: SqlDatabase,
+  image: V3Image,
+  activationDigest: string,
+): boolean {
+  const receipt = prepareReceipt(
+    "command",
+    serveAdminPrincipal(image.root.incarnation),
+    PROMOTION_INPUT,
+    activationDigest,
+  );
+  const prior = readV3Value(db, image, "outcome", receipt.requestId);
+  return prior?.outcome.fingerprint === receipt.fingerprint;
 }
 
 function activatedAt(db: SqlDatabase, sequence: number): number {
@@ -102,8 +215,11 @@ function activatedAt(db: SqlDatabase, sequence: number): number {
 }
 
 export function promoteV3(call: PromoteV3Call) {
-  const { db, seal, image, token, now } = call;
-  const principal: ReceiptPrincipal = ["token", token.id, token.device];
+  const { db, seal, image, now } = call;
+  const principal: ReceiptPrincipal =
+    call.authority === undefined
+      ? ["token", call.token.id, call.token.device]
+      : serveAdminPrincipal(image.root.incarnation);
   return db.transaction(() => {
     const prior = readV3Value(
       db,
@@ -114,17 +230,10 @@ export function promoteV3(call: PromoteV3Call) {
     if (prior !== undefined && prior.outcome.retryUntil > now) {
       if (now >= prior.time + RETENTION_MS)
         expiredReplay(prior.outcome.status !== "ok");
-      const row = findApproval(db, seal, call.approval);
-      const approval =
-        row === undefined ||
-        row.decidedAt === null ||
-        row.deciderIssuer === null ||
-        row.deciderSubject === null
-          ? undefined
-          : approvalReceipt(row);
+      const receiptInput = replayReceiptInput(db, seal, call);
       if (
-        approval === undefined ||
-        prepareReceipt("command", principal, PROMOTION_INPUT, approval)
+        receiptInput === undefined ||
+        prepareReceipt("command", principal, PROMOTION_INPUT, receiptInput)
           .fingerprint !== prior.outcome.fingerprint ||
         prior.outcome.status !== "ok" ||
         !isPromoteResult(prior.outcome.result)
@@ -141,32 +250,28 @@ export function promoteV3(call: PromoteV3Call) {
       image.head !== activationSequence
     )
       throw awaitingPromotion();
-    const context: ApprovalContext = {
-      db,
-      seal,
-      project: call.project,
-      image: () => image,
-      policyIdentity: () => call.policyIdentity,
-    };
-    const row = approvedApproval(
-      context,
-      call.approval,
-      now,
-      activatedAt(db, activationSequence),
-    );
+    let authority: LifecycleAuthority;
+    if (call.authority !== undefined) authority = call.authority;
+    else {
+      authority = ownerLifecycleAuthority(
+        call,
+        PROMOTE_OPERATION,
+        activatedAt(db, activationSequence),
+      );
+    }
     if (
-      row.operation !== PROMOTE_OPERATION ||
-      row.tokenId !== token.id ||
-      row.device !== token.device ||
-      row.session !== token.session
+      authority.approval.operationDigest !==
+      digestValue([PROMOTE_OPERATION, activationDigest])
     )
-      throw anotherSession();
-    const approval = approvalReceipt(row);
+      throw fail(
+        "INPUT_CONFLICT",
+        "The activation digest does not match the restored project",
+      );
     const receipt = prepareReceipt(
       "command",
       principal,
       PROMOTION_INPUT,
-      approval,
+      authority.receiptInput,
     );
     const sequence = activationSequence + 1;
     const outcome = {
@@ -175,11 +280,11 @@ export function promoteV3(call: PromoteV3Call) {
       scope: { family: "command", ...receiptScope(principal) },
       status: "ok",
       result: { state: "promoted", stopped: true, sequence },
-      retryUntil: token.expiresAt,
+      retryUntil: authority.retryUntil,
     };
     const body = canonicalJson({
       activationDigest,
-      approval,
+      approval: authority.approval,
       events: [
         {
           type: PROMOTE_OPERATION,
@@ -217,7 +322,7 @@ export function promoteV3(call: PromoteV3Call) {
       signRoot(seal, manifest),
     ]);
     advancePortableBacking(db, manifest);
-    spendApproval(db, seal, row, now);
+    authority.spend();
     const verified = recoverV3(
       db,
       seal,
@@ -237,22 +342,12 @@ export function promoteV3(call: PromoteV3Call) {
   });
 }
 
-export interface ResumeV3Call {
-  readonly db: SqlDatabase;
-  readonly seal: Seal;
-  readonly image: V3Image;
-  readonly project: string;
-  readonly token: Pick<TokenFields, "id" | "device" | "session" | "expiresAt">;
-  readonly policyIdentity: string;
-  readonly approval: string;
-  readonly admit: AdmitLeaseRequest;
-  readonly now: number;
-  readonly backing?: PortableBackingPages | undefined;
-}
-
 export function resumeV3(call: ResumeV3Call) {
-  const { db, seal, image, token, now } = call;
-  const principal: ReceiptPrincipal = ["token", token.id, token.device];
+  const { db, seal, image, now } = call;
+  const principal: ReceiptPrincipal =
+    call.authority === undefined
+      ? ["token", call.token.id, call.token.device]
+      : serveAdminPrincipal(image.root.incarnation);
   return db.transaction(() => {
     const prior = readV3Value(
       db,
@@ -263,17 +358,10 @@ export function resumeV3(call: ResumeV3Call) {
     if (prior !== undefined && prior.outcome.retryUntil > now) {
       if (now >= prior.time + RETENTION_MS)
         expiredReplay(prior.outcome.status !== "ok");
-      const row = findApproval(db, seal, call.approval);
-      const approval =
-        row === undefined ||
-        row.decidedAt === null ||
-        row.deciderIssuer === null ||
-        row.deciderSubject === null
-          ? undefined
-          : approvalReceipt(row);
+      const receiptInput = replayReceiptInput(db, seal, call);
       if (
-        approval === undefined ||
-        prepareReceipt("command", principal, RESUME_INPUT, approval)
+        receiptInput === undefined ||
+        prepareReceipt("command", principal, RESUME_INPUT, receiptInput)
           .fingerprint !== prior.outcome.fingerprint ||
         prior.outcome.status !== "ok" ||
         !isResumedResult(prior.outcome.result)
@@ -291,27 +379,16 @@ export function resumeV3(call: ResumeV3Call) {
     const sequence =
       Math.max(root.coveredHead, Number(last?.sequence ?? 0)) + 1;
     if (sequence !== image.head + 1) throw unavailable();
-    const context: ApprovalContext = {
-      db,
-      seal,
-      project: call.project,
-      image: () => image,
-      policyIdentity: () => call.policyIdentity,
-    };
-    const row = approvedApproval(context, call.approval, now, 0);
-    if (
-      row.operation !== RESUME_OPERATION ||
-      row.tokenId !== token.id ||
-      row.device !== token.device ||
-      row.session !== token.session
-    )
-      throw anotherSession();
-    const approval = approvalReceipt(row);
+    let authority: LifecycleAuthority;
+    if (call.authority !== undefined) authority = call.authority;
+    else {
+      authority = ownerLifecycleAuthority(call, RESUME_OPERATION, 0);
+    }
     const receipt = prepareReceipt(
       "command",
       principal,
       RESUME_INPUT,
-      approval,
+      authority.receiptInput,
     );
     const outcome = {
       id: receipt.requestId,
@@ -319,10 +396,10 @@ export function resumeV3(call: ResumeV3Call) {
       scope: { family: "command", ...receiptScope(principal) },
       status: "ok",
       result: { state: "resumed", stopped: false, sequence },
-      retryUntil: token.expiresAt,
+      retryUntil: authority.retryUntil,
     };
     const body = canonicalJson({
-      approval,
+      approval: authority.approval,
       controlEpoch: control.epoch,
       events: [
         {
@@ -350,7 +427,7 @@ export function resumeV3(call: ResumeV3Call) {
       ]) === undefined
     )
       throw unavailable();
-    spendApproval(db, seal, row, now);
+    authority.spend();
     const verified = recoverV3(
       db,
       seal,
