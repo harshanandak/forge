@@ -10,7 +10,7 @@ import {
 import { createWorker } from "../../cloud/src/worker.ts";
 import { signToken, type TokenFields } from "../../cloud/src/v3-seal.ts";
 import { digestBytes } from "../../src/core/config/pointer.ts";
-import { guardFixture, noWrites, probe } from "./v3-project.fixture.ts";
+import { guardFixture, newKey, noWrites, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
@@ -604,6 +604,50 @@ test(
     setSystemTime(time + 120_000);
     expect(await typed(target, show)).toEqual(await typed(source, show));
     expect(await typed(target, list)).toEqual(await typed(source, list));
+  },
+  timeout,
+);
+
+test(
+  "a stored backup sealed for another project falls back to page upload",
+  async () => {
+    const { exportBackup, uploadBackup } = await tool();
+    const objects = new Map<string, Uint8Array>();
+    const sealedEnv = {
+      ...env,
+      CLOUD_KEK_CURRENT: newKey(),
+      FORGE_V3_PORTABLE_R2: {
+        put: (name: string, bytes: Uint8Array) => {
+          objects.set(name, bytes.slice());
+          return Promise.resolve();
+        },
+        get: (name: string) => {
+          const bytes = objects.get(name)?.slice();
+          return Promise.resolve(
+            bytes === undefined
+              ? null
+              : { arrayBuffer: () => Promise.resolve(bytes.buffer) },
+          );
+        },
+      },
+    };
+    const source = await populated();
+    using _source = source.db;
+    Object.assign(source.env, sealedEnv);
+    source.restart();
+    const exported = await exportBackup(projectSend(source).send);
+    expect(objects.size).toBe(1);
+    const target = guardFixture(sealedEnv, {
+      key: source.env.V3_SEAL_KEY as string,
+    });
+    using _target = target.db;
+    const upload = projectSend(target);
+    await expect(uploadBackup(upload.send, exported)).resolves.toEqual({
+      done: true,
+    });
+    expect(restoreBodies(upload.calls)).toHaveLength(exported.pages.length + 1);
+    setSystemTime(time + 120_000);
+    expect(await typed(target, show)).toEqual(await typed(source, show));
   },
   timeout,
 );

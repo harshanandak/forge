@@ -36,6 +36,9 @@ const integrity = () =>
     retry: "never",
   });
 
+const wrapOf = (env: unknown) =>
+  platformKeyWrap((env ?? {}) as Readonly<Record<string, unknown>>);
+
 const utf8 = (bytes: Uint8Array): string => {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -214,9 +217,7 @@ async function openObject(
   if (cipher && cipher.version === parsed.version)
     plaintext = decryptObject(parsed, scope, name, cipher.key);
   if (plaintext === undefined) {
-    const wrap = platformKeyWrap(
-      (env ?? {}) as Readonly<Record<string, unknown>>,
-    );
+    const wrap = wrapOf(env);
     if (wrap === undefined) throw kmsUnavailable();
     let dek: Uint8Array;
     try {
@@ -257,9 +258,7 @@ export function portableObjectStore(
         await candidate.put(key, bytes);
         return;
       }
-      const wrap = platformKeyWrap(
-        (env ?? {}) as Readonly<Record<string, unknown>>,
-      );
+      const wrap = wrapOf(env);
       if (wrap === undefined) throw kmsUnavailable();
       await candidate.put(
         key,
