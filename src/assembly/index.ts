@@ -228,6 +228,11 @@ import {
   projectManifestExists,
 } from "./project-manifest.ts";
 import {
+  recordedPathsUnchanged,
+  SetupFileRecorder,
+  type RecordedSetup,
+} from "./setup-cache.ts";
+import {
   ASSEMBLY_PROVIDES,
   assemblyProvides,
   createAssemblyProviders,
@@ -665,7 +670,11 @@ async function assemble(
   // time, so a long-lived server follows a changed origin; listings leave it to its default.
   type CallScope = {
     inProject: boolean;
+    readonly derived: readonly DetectionObservation[];
     warnings: Array<ResultEnvelope["warnings"][number]>;
+    warningTap:
+      | ((name: string, paths: readonly string[]) => void)
+      | undefined;
     workMap?: Awaited<ReturnType<typeof readWorkWarnings>>;
     configWarningsCollected: boolean;
     didCommit: boolean;
@@ -686,6 +695,163 @@ async function assemble(
         readonly shows: Map<string, ShowResult>;
       }
     | undefined;
+  const setupEntries = options.oneShot
+    ? new Map<
+        string,
+        {
+          readonly paths: RecordedSetup["paths"];
+          readonly capturedAtNs: bigint;
+          readonly show: ShowResult;
+          snapshot?: ReturnType<typeof buildSnapshot>;
+          snapshotWarnings: readonly {
+            name: string;
+            paths: readonly string[];
+          }[];
+        }
+      >()
+    : undefined;
+  let activeSetupRecorder: SetupFileRecorder | undefined;
+  function setupKey(
+    derived: readonly DetectionObservation[],
+    inProject: boolean,
+  ): string {
+    return JSON.stringify([inProject, derived]);
+  }
+  function validSetup(key: string) {
+    const found = setupEntries?.get(key);
+    if (setupEntries === undefined || found === undefined) return undefined;
+    setupEntries.delete(key);
+    if (!recordedPathsUnchanged(found.paths, found.capturedAtNs))
+      return undefined;
+    setupEntries.set(key, found);
+    return found;
+  }
+  function storeSetup(
+    key: string,
+    setup: NonNullable<ReturnType<typeof validSetup>>,
+  ): void {
+    if (setupEntries === undefined) return;
+    setupEntries.delete(key);
+    setupEntries.set(key, setup);
+    for (const oldest of setupEntries.keys()) {
+      if (setupEntries.size <= 4) break;
+      setupEntries.delete(oldest);
+    }
+  }
+  function recordProjectPath(path: string): void {
+    activeSetupRecorder?.record(path === "" ? root : join(root, path));
+  }
+  function recordingConfigFiles(
+    files: ReturnType<typeof nodeConfigFiles>,
+  ): ReturnType<typeof nodeConfigFiles> {
+    return {
+      ...files,
+      read(path, limits) {
+        try {
+          return files.read(path, limits);
+        } finally {
+          recordProjectPath(path);
+        }
+      },
+      list(directory, limits) {
+        try {
+          return files.list(directory, limits);
+        } finally {
+          recordProjectPath(directory);
+        }
+      },
+    };
+  }
+  function detectionFiles(): ReturnType<typeof createFolderFiles> {
+    const files = createFolderFiles(root);
+    return {
+      exists(path) {
+        try {
+          return files.exists(path);
+        } finally {
+          recordProjectPath(path);
+        }
+      },
+      isDirectory(path) {
+        try {
+          return files.isDirectory(path);
+        } finally {
+          recordProjectPath(path);
+        }
+      },
+      read(path) {
+        try {
+          return files.read(path);
+        } finally {
+          recordProjectPath(path);
+        }
+      },
+      list(directory) {
+        try {
+          return files.list(directory);
+        } finally {
+          recordProjectPath(directory);
+        }
+      },
+      refused() {
+        return files.refused?.() ?? [];
+      },
+    };
+  }
+  function recordingShippedTemplates(): ReturnType<typeof shippedTemplates> {
+    const templates = shippedTemplates();
+    const unrecorded = () => activeSetupRecorder?.unrecorded();
+    return {
+      ...templates,
+      list() {
+        unrecorded();
+        return templates.list();
+      },
+      get(id) {
+        unrecorded();
+        return templates.get(id);
+      },
+      dirOf(id) {
+        unrecorded();
+        return templates.dirOf(id);
+      },
+      hint(op, caller, readOnly, project) {
+        unrecorded();
+        return templates.hint(op, caller, readOnly, project);
+      },
+    };
+  }
+  function cachedSetupShow(
+    derived: readonly DetectionObservation[],
+    inProject: boolean,
+    read: () => ShowResult,
+  ): ShowResult {
+    if (setupEntries === undefined || activeSetupRecorder !== undefined)
+      return read();
+    const key = setupKey(derived, inProject);
+    const cached = validSetup(key);
+    if (cached !== undefined) return structuredClone(cached.show);
+    const recorder = new SetupFileRecorder();
+    recorder.record(root);
+    recorder.record(join(root, ".forge", "config.yaml"));
+    activeSetupRecorder = recorder;
+    try {
+      const show = read();
+      const recorded = recorder.finish();
+      if (recorded !== undefined)
+        storeSetup(key, {
+          ...recorded,
+          show: structuredClone(show),
+          snapshotWarnings: [],
+        });
+      return show;
+    } finally {
+      activeSetupRecorder = undefined;
+    }
+  }
+  function clearSetupCache(): void {
+    setupEntries?.clear();
+  }
   let invoking = 0;
   function countedCommands(catalog: Assembly["catalog"]): Assembly["catalog"] {
     return {
@@ -720,8 +886,12 @@ async function assemble(
       { paths: Set<string>; index: number }
     >();
     const captures = new Map<string, CapturedBlock | { failed: unknown }>();
-    const shipped = shippedTemplates();
+    const shipped = recordingShippedTemplates();
+    let scope: CallScope;
+    const inProject =
+      options.project ?? existsSync(join(root, ".forge", "config.yaml"));
     function captured(source: BlockSource): CapturedBlock {
+      if (!("builtin" in source)) activeSetupRecorder?.unrecorded();
       const key = JSON.stringify(source);
       let found = captures.get(key);
       if (found === undefined) {
@@ -788,10 +958,11 @@ async function assemble(
               : "") +
             suffix,
         };
+        scope.warningTap?.(name, paths);
       },
       warn: (message: string) =>
         warnings.push({ code: "CONFIG_FORMATTING_LOST", message }),
-      files: nodeConfigFiles(root),
+      files: recordingConfigFiles(nodeConfigFiles(root)),
       projectRoot: root,
       codec: yamlConfigCodec,
       clock: { now: () => Date.now() },
@@ -852,40 +1023,47 @@ async function assemble(
           : { schema, check: (value: unknown) => block.problems(path, value) };
       },
     };
-    return {
-      inProject:
-        options.project ?? existsSync(join(root, ".forge", "config.yaml")),
+    scope = {
+      inProject,
+      derived,
       warnings,
+      warningTap: undefined,
       configWarningsCollected: false,
       didCommit: false,
       senderExcluded: false,
       warnUnknownConfig: environment.warnUnknownConfig,
       captured,
       shipped,
-      config: rememberingShow(createConfig(environment), derived),
+      config: rememberingShow(createConfig(environment), derived, inProject),
       configOperations: createConfigOperations(environment),
     };
+    return scope;
   }
   function projectObservations() {
     if (beforeExecution === undefined)
-      return detectProject(createFolderFiles(root)).observations;
+      return detectProject(detectionFiles()).observations;
     return (beforeExecution.detected ??= detectProject(
-      createFolderFiles(root),
+      detectionFiles(),
     ).observations);
   }
   function rememberingShow(
     config: ReturnType<typeof createConfig>,
     derived: readonly DetectionObservation[],
+    inProject: boolean,
   ): ReturnType<typeof createConfig> {
     return {
       ...config,
       show(input) {
+        const read = () =>
+          input === undefined || (input.invocation?.length ?? 0) === 0
+            ? cachedSetupShow(derived, inProject, () => config.show(input))
+            : config.show(input);
         const shows = beforeExecution?.shows;
-        if (shows === undefined) return config.show(input);
+        if (shows === undefined) return read();
         const key = JSON.stringify([derived, input ?? null]);
         const found = shows.get(key);
         if (found !== undefined) return structuredClone(found);
-        const shown = config.show(input);
+        const shown = read();
         shows.set(key, structuredClone(shown));
         return shown;
       },
@@ -1328,7 +1506,7 @@ async function assemble(
       remedy: `Repair the source or configuration for ${name}, or remove /blocks/${name} with config.apply at the current config revision.`,
     };
   }
-  function snapshot(
+  function buildSnapshot(
     call: CallScope,
     deviceMemory = false,
     invalidMemoryConfig = false,
@@ -1344,6 +1522,7 @@ async function assemble(
     reportReservations: ReturnType<typeof reserveConfiguredReports>;
     defaultReportError: ForgeError | undefined;
     problems: readonly string[];
+    fallback: boolean;
   } {
     let configured: ShowResult;
     let fallback = false;
@@ -1682,7 +1861,64 @@ async function assemble(
             : `.forge/config.yaml: blocks.${block.name}.source: ${block.reason}. ${block.remedy}`,
         ),
       ],
+      fallback,
     };
+  }
+  function snapshot(
+    call: CallScope,
+    deviceMemory = false,
+    invalidMemoryConfig = false,
+    configuredShow?: ShowResult,
+    reportMode: "default" | "configured" = "default",
+  ): ReturnType<typeof buildSnapshot> {
+    if (
+      setupEntries === undefined ||
+      deviceMemory ||
+      invalidMemoryConfig ||
+      configuredShow !== undefined ||
+      reportMode !== "default"
+    )
+      return buildSnapshot(
+        call,
+        deviceMemory,
+        invalidMemoryConfig,
+        configuredShow,
+        reportMode,
+      );
+    const key = setupKey(call.derived, call.inProject);
+    const cached = validSetup(key);
+    if (cached?.snapshot !== undefined) {
+      for (const warning of cached.snapshotWarnings)
+        call.warnUnknownConfig(warning.name, warning.paths);
+      return cached.snapshot;
+    }
+    const warnings: { name: string; paths: readonly string[] }[] = [];
+    call.warningTap = (name, paths) =>
+      warnings.push({ name, paths: [...paths] });
+    let result: ReturnType<typeof buildSnapshot>;
+    try {
+      result = buildSnapshot(
+        call,
+        deviceMemory,
+        invalidMemoryConfig,
+        configuredShow,
+        reportMode,
+      );
+    } finally {
+      call.warningTap = undefined;
+    }
+    const setup = setupEntries.get(key);
+    if (
+      setup !== undefined &&
+      !result.fallback &&
+      !result.show.instances.some(
+        (instance) => instance.enabled && !("builtin" in instance.source),
+      )
+    ) {
+      setup.snapshot = result;
+      setup.snapshotWarnings = warnings;
+    }
+    return result;
   }
   function configError(
     problems: readonly string[],
@@ -2172,6 +2408,7 @@ async function assemble(
           ...discoveryOperations,
         ].find((candidate) => candidate.op === request.op);
         if (entry) {
+          if (entry.declaration.effects.length > 0) clearSetupCache();
           beforeExecution = undefined;
           if (mcp)
             requireMcpEffects(
@@ -2724,10 +2961,12 @@ async function assemble(
             ? snapshot(call, false, false, mcpConfig(call))
             : snapshot(call, deviceMemory));
         let current = load();
-        beforeExecution = undefined;
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );
+        if (target !== undefined && target.declaration.effects.length > 0)
+          clearSetupCache();
+        beforeExecution = undefined;
         if (target?.declaration.foregroundOnly) {
           if (
             !foreground ||
@@ -3739,6 +3978,8 @@ async function assemble(
             allowlist,
           );
         }
+        if (target !== undefined && target.declaration.effects.length > 0)
+          clearSetupCache();
         const result = await runtime.invoke(
           request,
           signal === undefined ? undefined : { signal },
