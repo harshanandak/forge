@@ -866,3 +866,115 @@ test(
   },
   timeout,
 );
+
+test(
+  "a failed journal write stops before promotion and the same migration rerun finishes",
+  async () => {
+    const rig = await createRig();
+    let entry: RemoteMigrationJournalEntry | undefined;
+    let failWrite = true;
+    const journal = {
+      read: () => entry,
+      write(next: RemoteMigrationJournalEntry) {
+        if (failWrite)
+          throw new Error(
+            "injected ENOSPC while writing sensitive journal bytes",
+          );
+        entry = next;
+      },
+    };
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const input = { ...migrationInput(rig), journal };
+      const failure = await migrateCloudToServe(input).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      expect((failure as ForgeFailure).error).toMatchObject({
+        code: "UNAVAILABLE",
+      });
+      expect((failure as ForgeFailure).error.message).toContain(
+        "target is restored but not promoted",
+      );
+      expect((failure as ForgeFailure).error.message).toContain(
+        "rerunning the same command is safe",
+      );
+      expect((failure as ForgeFailure).error.repair).toContain(
+        '{"action":"release"}',
+      );
+      expect(String(failure)).not.toContain("sensitive journal bytes");
+      expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
+      expect(JSON.stringify(failure)).not.toContain(targetAdmin);
+      expect(rig.calls.some((call) => call.endsWith("/restore/promote"))).toBe(
+        false,
+      );
+      expect(rig.calls.some((call) => call.endsWith("/restore/resume"))).toBe(
+        false,
+      );
+      failWrite = false;
+      const result = await migrateCloudToServe(input);
+      expect(result.status).toBe("migrated");
+      expect(entry).toMatchObject({ projectIdentity: identity });
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an abort after the source hold stays cancelled and keeps the release guidance",
+  async () => {
+    const rig = await createRig();
+    const controller = new AbortController();
+    const delaying = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
+      );
+      if (url.pathname === "/p/proj/export")
+        return Response.json(
+          {
+            ok: false,
+            error: {
+              code: "INPUT_CONFLICT",
+              message:
+                "Cloud v3 export requires a completed checkpoint: commits follow the covered head",
+              retry: "reconcile_first",
+            },
+          },
+          { status: 409 },
+        );
+      return rig.fetch(input, init);
+    }) as typeof fetch;
+    try {
+      const failure = await migrateCloudToServe({
+        ...migrationInput(rig),
+        fetch: delaying,
+        signal: controller.signal,
+        wait: () => {
+          controller.abort();
+          return Promise.reject(new Error("aborted"));
+        },
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      expect((failure as ForgeFailure).error.code).toBe("INVOCATION_CANCELLED");
+      expect((failure as ForgeFailure).error.repair).toContain(
+        '{"action":"release"}',
+      );
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);

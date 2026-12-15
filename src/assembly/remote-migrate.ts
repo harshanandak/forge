@@ -96,9 +96,30 @@ async function exportWhenReady(
   }
 }
 
-function heldFailure(error: unknown, source: MigrationEndpoint): unknown {
-  if (!(error instanceof ForgeFailure)) return error;
+function heldFailure(
+  error: unknown,
+  source: MigrationEndpoint,
+  signal: AbortSignal | undefined,
+): unknown {
   const release = `The source project may be held for migration. Release it only when migration will not be rerun: POST ${source.origin}/p/${source.project}/hold with body {"action":"release"} using the source admin token.`;
+  if (
+    signal?.aborted === true ||
+    (error instanceof ForgeFailure &&
+      error.error.code === "INVOCATION_CANCELLED")
+  )
+    return new ForgeFailure({
+      code: "INVOCATION_CANCELLED",
+      message: "The migration was cancelled.",
+      retry: "never",
+      repair: release,
+    });
+  if (!(error instanceof ForgeFailure))
+    return new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: "The migration could not be completed.",
+      retry: "never",
+      repair: release,
+    });
   return new ForgeFailure({
     ...error.error,
     repair:
@@ -265,15 +286,22 @@ export async function migrateCloudToServe(
         "The target restore verification did not match the pinned export",
       );
     const activationDigest = verified.activationDigest;
-    input.journal?.write({
-      sourceOrigin: input.source.origin,
-      sourceProject: input.source.project,
-      targetOrigin: input.target.origin,
-      targetProject: input.target.project,
-      projectIdentity: identity,
-      envelopeDigest: archive.pin,
-      activationDigest,
-    });
+    try {
+      input.journal?.write({
+        sourceOrigin: input.source.origin,
+        sourceProject: input.source.project,
+        targetOrigin: input.target.origin,
+        targetProject: input.target.project,
+        projectIdentity: identity,
+        envelopeDigest: archive.pin,
+        activationDigest,
+      });
+    } catch (error) {
+      if (input.signal?.aborted === true) throw error;
+      throw unavailable(
+        "The target is restored but not promoted; rerunning the same command is safe.",
+      );
+    }
     const lifecycle = valueOf(
       await call(
         input.target,
@@ -287,6 +315,6 @@ export async function migrateCloudToServe(
     await resume(activationDigest);
     return result(activationDigest);
   } catch (error) {
-    throw sourceHeld ? heldFailure(error, input.source) : error;
+    throw sourceHeld ? heldFailure(error, input.source, input.signal) : error;
   }
 }
