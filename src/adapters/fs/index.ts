@@ -420,7 +420,8 @@ const statRecord = (stat: BigIntStats): StatRecord => [
 
 function linkTarget(path: string): StatRecord | "missing" | "error" {
   try {
-    return statRecord(statSync(path, { bigint: true }));
+    const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+    return stat === undefined ? "missing" : statRecord(stat);
   } catch (error) {
     const code = errorCode(error);
     return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "error";
@@ -429,7 +430,8 @@ function linkTarget(path: string): StatRecord | "missing" | "error" {
 
 export function pathRecord(path: string, parent = false): PathRecord {
   try {
-    const stat = lstatSync(path, { bigint: true });
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (stat === undefined) return "missing";
     if (parent) return [stat.dev, stat.ino, stat.isSymbolicLink()];
     const own = statRecord(stat);
     return stat.isSymbolicLink() ? [...own, linkTarget(path)] : own;

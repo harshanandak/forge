@@ -45,9 +45,13 @@ export function servesWarm(declaration: OperationDeclaration): boolean {
 }
 
 function replaceEnvironment(next: Readonly<Record<string, string>>): void {
-  for (const name of Object.keys(process.env))
+  const current: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env))
+    if (value !== undefined) current[name] = value;
+  for (const name of Object.keys(current))
     if (!Object.hasOwn(next, name)) Reflect.deleteProperty(process.env, name);
-  Object.assign(process.env, next);
+  for (const [name, value] of Object.entries(next))
+    if (current[name] !== value) process.env[name] = value;
 }
 
 async function asClient<T>(
@@ -164,12 +168,7 @@ export function createForgeEngine(
   async function serve(call: EngineCall): Promise<EngineReply> {
     if (call.argv[0] === "--mcp" || call.argv[0] === "--hook")
       return { v: 1, kind: "decline", reason: "stdio" };
-    return await asClient(call.env, call.cwd, async () => {
-      const assembly = await workspace(
-        call.cwd,
-        daemonDeviceRoot(call.env),
-        call.env,
-      );
+    const command = async (assembly: Assembly): Promise<EngineReply> => {
       let declined: string | undefined;
       const decline = (reason: string): void => {
         declined = reason;
@@ -204,6 +203,14 @@ export function createForgeEngine(
       if (declined !== undefined)
         return { v: 1, kind: "decline", reason: declined };
       return { v: 1, kind: "done", exitCode, stdout: output.text() };
+    };
+    return await asClient(call.env, call.cwd, async () => {
+      const assembly = await workspace(
+        call.cwd,
+        daemonDeviceRoot(call.env),
+        call.env,
+      );
+      return await assembly.warmCall(() => command(assembly));
     });
   }
 

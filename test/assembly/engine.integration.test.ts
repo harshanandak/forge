@@ -20,10 +20,18 @@ import { join } from "node:path";
 import { runLocalCli } from "../local-cli.ts";
 
 type Engine = typeof import("../../src/assembly/engine.ts");
+type AssemblyIndex = typeof import("../../src/assembly/index.ts");
+type Cli = typeof import("../../src/surface/cli.ts");
 
 const { createForgeEngine, engineWorkspaceKey } = (await import(
   new URL("../../dist/src/assembly/engine.js", import.meta.url).href
 )) as Engine;
+const { createAssembly, localContext } = (await import(
+  new URL("../../dist/src/assembly/index.js", import.meta.url).href
+)) as AssemblyIndex;
+const { runCli } = (await import(
+  new URL("../../dist/src/surface/cli.js", import.meta.url).href
+)) as Cli;
 
 const workConfig = (enabled: boolean) =>
   `schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\n    enabled: ${enabled}\n`;
@@ -96,8 +104,11 @@ function fixture() {
     string,
     string
   >;
-  const call = (cwd: string, argv: readonly string[]) =>
-    engine.run({ argv, cwd, env });
+  const call = (
+    cwd: string,
+    argv: readonly string[],
+    environment: Record<string, string> = env,
+  ) => engine.run({ argv, cwd, env: environment });
   const answered = (reply: Awaited<ReturnType<typeof call>>) => {
     if (reply.kind !== "done") throw new Error("engine did not answer");
     return reply;
@@ -141,6 +152,21 @@ const warningCount = (stdout: string, code: string): number =>
     (JSON.parse(stdout) as { warnings?: readonly { code?: string }[] })
       .warnings ?? []
   ).filter((warning) => warning.code === code).length;
+
+const environmentSnapshot = () => {
+  const snapshot: Record<string, string | undefined> = {};
+  for (const [name, value] of Object.entries(process.env))
+    snapshot[name] = value;
+  return snapshot;
+};
+
+function restoreEnvironment(
+  target: Readonly<Record<string, string | undefined>>,
+): void {
+  for (const name of Object.keys(process.env))
+    if (!Object.hasOwn(target, name)) Reflect.deleteProperty(process.env, name);
+  Object.assign(process.env, target);
+}
 
 test("integration: a warm engine answers reads per caller folder like the in-process CLI", async () => {
   const { device, project, call } = fixture();
@@ -539,4 +565,100 @@ test("integration: a warm catalog listing replays unknown key warnings as often 
   writeFileSync(config, unknownWorkConfig);
   const restored = await compare(alpha, list);
   expect(warningCount(restored.stdout, "CONFIG_KEY_IGNORED")).toBe(1);
+}, 120_000);
+
+test("integration: one warm call checks a setup entry once across repeated listings", async () => {
+  const { device, project } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  ageTree(alpha);
+  const assembly = await createAssembly({
+    root: alpha,
+    deviceRoot: device,
+    oneShot: true,
+  });
+  cleanups.push(() => assembly.close());
+  const config = join(alpha, ".forge/config.yaml");
+  const listed = () =>
+    assembly.catalog
+      .list("issue.list")
+      .some((entry) => entry.op === "issue.list");
+  await assembly.warmCall(async () => {
+    expect(listed()).toBe(true);
+    writeFileSync(config, workConfig(false));
+    const old = new Date(Date.now() - 10_000);
+    utimesSync(config, old, old);
+    expect(listed()).toBe(true);
+  });
+  expect(listed()).toBe(false);
+}, 120_000);
+
+test("integration: one warm call reads a shared setup path once across cache entries", async () => {
+  const { device, project } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  ageTree(alpha);
+  const assembly = await createAssembly({
+    root: alpha,
+    deviceRoot: device,
+    oneShot: true,
+  });
+  cleanups.push(() => assembly.close());
+  const config = join(alpha, ".forge/config.yaml");
+  const argv = ["issue", "list", "--json"];
+  const run = () =>
+    runCli(assembly.catalog, argv, {
+      caller: "human",
+      context: localContext(assembly, { kind: "human", id: "local-cli" }),
+    });
+  const seeded = await run();
+  expect(seeded.exitCode, seeded.stdout).toBe(0);
+  await assembly.warmCall(async () => {
+    expect(
+      assembly.catalog
+        .list("issue.list")
+        .some((entry) => entry.op === "issue.list"),
+    ).toBe(true);
+    writeFileSync(config, workConfig(false));
+    const old = new Date(Date.now() - 10_000);
+    utimesSync(config, old, old);
+    const reused = await run();
+    expect(reused.exitCode, reused.stdout).toBe(0);
+  });
+  const checked = await run();
+  expect(checked.exitCode).not.toBe(0);
+}, 120_000);
+
+test("integration: a warm engine restores the whole process environment after success and failure", async () => {
+  const { root, device, project, call, answered } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const original = environmentSnapshot();
+  const added = "FORGE_ENGINE_TEST_ADDED";
+  const missing = "FORGE_ENGINE_TEST_MISSING";
+  const changed = "FORGE_ENGINE_TEST_CHANGED";
+  try {
+    delete process.env[added];
+    process.env[missing] = "daemon";
+    process.env[changed] = "daemon";
+    const before = environmentSnapshot();
+    const client: Record<string, string> = {};
+    for (const [name, value] of Object.entries(before))
+      if (value !== undefined) client[name] = value;
+    client.FORGE_DEVICE_ROOT = device;
+    client[added] = "client";
+    client[changed] = "client";
+    delete client[missing];
+    const done = answered(
+      await call(alpha, ["issue", "list", "--json"], client),
+    );
+    expect(done.exitCode, done.stdout).toBe(0);
+    expect(environmentSnapshot()).toEqual(before);
+    const failed = await call(
+      join(root, "missing"),
+      ["issue", "list", "--json"],
+      client,
+    );
+    expect(failed).toEqual({ v: 1, kind: "decline", reason: "error" });
+    expect(environmentSnapshot()).toEqual(before);
+  } finally {
+    restoreEnvironment(original);
+  }
 }, 120_000);
