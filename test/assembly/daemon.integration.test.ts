@@ -3,9 +3,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, connect } from "node:net";
 import {
+  chmodSync,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +20,7 @@ type Protocol = typeof import("../../src/assembly/daemon-protocol.ts");
 type Server = typeof import("../../src/assembly/daemon-server.ts");
 type Engine = typeof import("../../src/assembly/engine.ts");
 type Client = typeof import("../../src/assembly/daemon-client.ts");
+type Files = typeof import("../../src/assembly/daemon-files.ts");
 type Reply = import("../../src/assembly/daemon-protocol.ts").DaemonReply;
 
 const built = (path: string) =>
@@ -29,6 +33,9 @@ const { createForgeEngine } = (await import(built("engine.js"))) as Engine;
 const { daemonCliCall, readDaemonKey, requestDaemon } = (await import(
   built("daemon-client.js")
 )) as Client;
+const { daemonLaunchMarkerPath } = (await import(
+  built("daemon-files.js")
+)) as Files;
 
 const found = Bun.which("node");
 if (!found) throw new Error("Node runtime required");
@@ -90,6 +97,40 @@ async function serve(device: string) {
   const call = (cwd: string, argv: readonly string[]) =>
     requestDaemon(address, key, { v: 1, kind: "cli", argv, cwd, env });
   return { call };
+}
+
+async function occupy(address: string): Promise<void> {
+  const squatter = createServer((socket) => socket.destroy());
+  await new Promise<void>((done) => squatter.listen(address, done));
+  cleanups.push(
+    () => new Promise<void>((done) => squatter.close(() => done())),
+  );
+}
+
+function daemonProbe(root: string, device: string) {
+  const probeLog = join(root, "daemon-probes.log");
+  const recorder =
+    'import{appendFileSync}from"node:fs";if((process.argv[1]??"").includes("forge-daemon"))appendFileSync(process.env.FORGE_DAEMON_PROBE_LOG??"","x");';
+  return {
+    probeLog,
+    env: {
+      ...process.env,
+      FORGE_DAEMON: "1",
+      FORGE_DEVICE_ROOT: device,
+      FORGE_DAEMON_PROBE_LOG: probeLog,
+      NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(recorder)}`,
+    },
+  };
+}
+
+function runCatalog(cwd: string, env: NodeJS.ProcessEnv) {
+  return spawnSync(node, [bin, "catalog", "list", "--json"], {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: 30_000,
+    windowsHide: true,
+  });
 }
 
 const titles = (stdout: string): string[] =>
@@ -396,3 +437,37 @@ test("integration: a client sends nothing when the daemon key file is not privat
   expect(outcome).toEqual({ kind: "failed" });
   expect(runs).toEqual([]);
 }, 60_000);
+
+test("integration: a daemon that cannot start is launched at most once across two calls", async () => {
+  const { root, device } = fixture();
+  mkdirSync(device, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") chmodSync(device, 0o700);
+  const { address } = protocol.daemonEndpoint(device);
+  await occupy(address);
+  const probe = daemonProbe(root, device);
+  const first = runCatalog(root, probe.env);
+  expect(first.error).toBeUndefined();
+  expect(first.status, first.stderr).toBe(0);
+  while (!existsSync(probe.probeLog)) await Bun.sleep(5);
+  const second = runCatalog(root, probe.env);
+  expect(second.error).toBeUndefined();
+  expect(second.status, second.stderr).toBe(0);
+  await Bun.sleep(250);
+  expect(readFileSync(probe.probeLog, "utf8")).toBe("x");
+}, 120_000);
+
+test("integration: an unwritable launch marker serves in-process without a daemon launch", async () => {
+  const { root, device } = fixture();
+  mkdirSync(device, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") chmodSync(device, 0o700);
+  const { address, keyPath } = protocol.daemonEndpoint(device);
+  await occupy(address);
+  mkdirSync(daemonLaunchMarkerPath(keyPath));
+  const probe = daemonProbe(root, device);
+  const result = runCatalog(root, probe.env);
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain('"ok":true');
+  await Bun.sleep(250);
+  expect(existsSync(probe.probeLog)).toBe(false);
+}, 120_000);

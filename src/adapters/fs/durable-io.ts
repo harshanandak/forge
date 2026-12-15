@@ -74,6 +74,10 @@ export function createPrivateFile(
   }
 }
 
+export function createPrivateEmptyFile(path: string): void {
+  closeSync(createPrivateFile(path, false));
+}
+
 export function replaceDurable(from: string, to: string): void {
   renameSync(from, to);
   syncParentDirectory(to);
