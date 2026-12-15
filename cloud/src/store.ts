@@ -2,9 +2,23 @@
 // in the Durable Object unchanged. Reads and writes go through ctx.storage.sql.exec; a transaction
 // is ctx.storage.transactionSync, and a nested one joins the outer.
 import type { SqlDatabase, SqlRow, SqlValue } from "../../src/ports/store.ts";
-import { registerRowStore } from "./v3-rows.ts";
 
 type Binding = string | number | null | ArrayBuffer;
+
+const databaseStores = new WeakMap<SqlDatabase, object>();
+
+export function registerRowStore(storage: object, db: SqlDatabase): void {
+  databaseStores.set(db, storage);
+}
+
+export function inheritRowStore(target: object, source: object): void {
+  const storage = databaseStores.get(source as SqlDatabase);
+  if (storage !== undefined) databaseStores.set(target as SqlDatabase, storage);
+}
+
+export function rowStoreOf(db: SqlDatabase): object | undefined {
+  return databaseStores.get(db);
+}
 export interface DurableSocket {
   readonly readyState: number;
   send(message: string): void;
@@ -89,15 +103,16 @@ export function readOnlyStore(
   const guarded = (statement: string, params?: readonly SqlValue[]) =>
     allowed.has(statement) ? execute(statement, params) : refuse();
   // The probe runs directly, only while the view is built; it is not part of the allowlist.
-  return execute(TABLE_PROBE, [table]).length === 0
-    ? undefined
-    : {
-        exec: refuse,
-        run: refuse,
-        transaction: refuse,
-        all: guarded,
-        get: (statement, params) => guarded(statement, params)[0],
-      };
+  if (execute(TABLE_PROBE, [table]).length === 0) return undefined;
+  const view: SqlDatabase = {
+    exec: refuse,
+    run: refuse,
+    transaction: refuse,
+    all: guarded,
+    get: (statement, params) => guarded(statement, params)[0],
+  };
+  registerRowStore(storage, view);
+  return view;
 }
 
 export function durableStore(storage: DurableStorage): SqlDatabase {

@@ -99,7 +99,7 @@ jobs:
       - name: Storage quota merge gate regressions
         run: bun test --timeout 30000 test/cloud/storage-review.test.ts test/assembly/cloud-state-client.test.ts test/assembly/cloud-login.test.ts
       - name: Tier 1 row cipher in workerd
-        run: bun test --timeout 30000 test/cloud/tier1-envelope.test.ts --test-name-pattern '^AES-GCM and hkdfSync from node:crypto round trip inside workerd$'
+        run: bun test --timeout 30000 test/cloud/tier1-envelope.integration.test.ts --test-name-pattern '^AES-GCM and hkdfSync from node:crypto round trip inside workerd$'
       - name: Paged restore marker ordering counterfactual
         run: |
           python3 - <<'PY'

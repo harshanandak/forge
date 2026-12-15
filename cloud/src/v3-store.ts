@@ -21,7 +21,6 @@ import type { LeaseRecord } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import {
-  inheritRowStore,
   openBody,
   openBodyRows,
   PLAINTEXT_BODY_BYTES,
@@ -69,7 +68,7 @@ import {
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
 import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
 import type { BlockSlot, BlockWrite } from "./v3-block.ts";
-import { TABLE_PROBE } from "./store.ts";
+import { inheritRowStore, TABLE_PROBE } from "./store.ts";
 import {
   BOUNDED_MAC,
   bounded,
@@ -2514,10 +2513,11 @@ export function readV3Value<C extends Collection>(
   const sqlBytes = () => {
     try {
       const row = db.get(
-        `SELECT typeof(body) AS type, substr(CAST(body AS BLOB), ?, ?) AS value FROM ${PAGES} WHERE id=?`,
+        `SELECT CASE WHEN typeof(body)='blob' THEN NULL ELSE substr(CAST(body AS BLOB), ?, ?) END AS value FROM ${PAGES} WHERE id=?`,
         [slot.offset + 1, slot.length, slot.page],
       );
-      if (row?.type !== "blob") return row?.value;
+      if (row === undefined) return undefined;
+      if (row.value !== null) return row.value;
       return wholePage(slot.page)?.subarray(
         slot.offset,
         slot.offset + slot.length,

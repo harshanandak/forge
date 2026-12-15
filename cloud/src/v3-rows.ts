@@ -8,6 +8,7 @@ import {
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../src/ports/store.ts";
+import { rowStoreOf } from "./store.ts";
 import type { Dek, DekScope } from "./v3-dek.ts";
 
 export const ROW_ENCRYPTION_OVERHEAD = 1 + 4 + 32 + 12 + 16;
@@ -31,7 +32,6 @@ export const rowCipherOf = (scope: DekScope, dek: Dek): RowCipher => ({
 });
 
 const storageCiphers = new WeakMap<object, RowCipher>();
-const databaseStores = new WeakMap<SqlDatabase, object>();
 
 export function bindStorageRowCipher(
   storage: object,
@@ -45,17 +45,8 @@ export function hasStorageRowCipher(storage: object): boolean {
   return storageCiphers.has(storage);
 }
 
-export function registerRowStore(storage: object, db: SqlDatabase): void {
-  databaseStores.set(db, storage);
-}
-
-export function inheritRowStore(target: object, source: object): void {
-  const storage = databaseStores.get(source as SqlDatabase);
-  if (storage !== undefined) databaseStores.set(target as SqlDatabase, storage);
-}
-
 function cipherOf(db: SqlDatabase): RowCipher | undefined {
-  const storage = databaseStores.get(db);
+  const storage = rowStoreOf(db);
   return storage === undefined ? undefined : storageCiphers.get(storage);
 }
 
@@ -124,10 +115,10 @@ export function openBody(
 ): string {
   if (typeof stored === "string") return stored;
   if (!(stored instanceof Uint8Array)) throw integrity();
-  const cipher = cipherOf(db);
-  if (cipher === undefined) throw kmsUnavailable();
   if (stored.length < ROW_ENCRYPTION_OVERHEAD || stored[0] !== FORMAT_VERSION)
     throw integrity();
+  const cipher = cipherOf(db);
+  if (cipher === undefined) throw kmsUnavailable();
   const version = Buffer.from(stored.subarray(1, 5)).readUInt32BE(0);
   if (version !== cipher.version) throw kmsUnavailable();
   const salt = stored.subarray(5, 37);
