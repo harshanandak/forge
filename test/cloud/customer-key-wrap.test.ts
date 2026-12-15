@@ -325,6 +325,7 @@ test(
     expect(kms.calls.map((call) => call.target)).toEqual([
       "TrentService.Encrypt",
       "TrentService.Decrypt",
+      "TrentService.Decrypt",
     ]);
   },
   timeout,
