@@ -1,10 +1,7 @@
 use std::env;
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
-
-use serde_json::Value;
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -34,15 +31,10 @@ fn find_package() -> Option<PathBuf> {
 }
 
 fn is_package(directory: &Path) -> bool {
-    let entry = directory.join("dist").join("bin").join("forge.js");
-    if !entry.is_file() {
-        return false;
-    }
-    let Ok(text) = fs::read_to_string(directory.join("package.json")) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return false;
-    };
-    value.get("name").and_then(Value::as_str) == Some("forge-workflow")
+    directory
+        .join("dist")
+        .join("bin")
+        .join("forge.js")
+        .is_file()
+        && directory.join("package.json").is_file()
 }

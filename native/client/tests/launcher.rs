@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -37,6 +37,26 @@ impl Drop for TempDirectory {
     }
 }
 
+fn write_package(package: &Path) {
+    let entry = package.join("dist").join("bin");
+    fs::create_dir_all(&entry).unwrap();
+    fs::write(
+        package.join("package.json"),
+        r#"{"name":"forge-workflow","version":"0.0.0"}"#,
+    )
+    .unwrap();
+    fs::write(entry.join("forge.js"), "").unwrap();
+}
+
+fn first_argument(fixture: &Fixture) -> Vec<u8> {
+    fs::read(&fixture.arguments_file)
+        .unwrap()
+        .split(|byte| *byte == 0)
+        .next()
+        .unwrap()
+        .to_vec()
+}
+
 struct Fixture {
     temp: TempDirectory,
     program: PathBuf,
@@ -49,14 +69,7 @@ impl Fixture {
     fn new() -> Self {
         let temp = TempDirectory::new();
         let package = temp.path().join("package");
-        let entry = package.join("dist").join("bin");
-        fs::create_dir_all(&entry).unwrap();
-        fs::write(
-            package.join("package.json"),
-            r#"{"name":"forge-workflow","version":"0.0.0"}"#,
-        )
-        .unwrap();
-        fs::write(entry.join("forge.js"), "").unwrap();
+        write_package(&package);
         let program_directory = package.join("program");
         fs::create_dir(&program_directory).unwrap();
         let program = program_directory.join("forge-native");
@@ -273,44 +286,40 @@ fn missing_node_reports_the_path_remedy() {
 }
 
 #[test]
-fn a_package_with_another_name_is_not_used() {
-    let temp = TempDirectory::new();
-    let package = temp.path().join("other");
-    let entry = package.join("dist").join("bin");
-    fs::create_dir_all(&entry).unwrap();
-    fs::write(
-        package.join("package.json"),
-        r#"{"name":"other-package","version":"0.0.0"}"#,
-    )
-    .unwrap();
-    fs::write(entry.join("forge.js"), "").unwrap();
-    let program = package.join("forge-native");
+fn the_nearest_of_two_nested_packages_wins() {
+    let fixture = Fixture::new();
+    let outer = fixture.temp.path().join("nested-outer");
+    let inner = outer.join("inner");
+    write_package(&outer);
+    write_package(&inner);
+    let program_directory = inner.join("program");
+    fs::create_dir(&program_directory).unwrap();
+    let program = program_directory.join("forge-native");
     copy_executable(env!("CARGO_BIN_EXE_forge-native"), &program);
-    let output = Command::new(&program).output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("package is missing"));
+    let output = fixture.command_at(&program).output().unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let entry = inner.join("dist").join("bin").join("forge.js");
+    assert_eq!(
+        first_argument(&fixture),
+        entry.as_os_str().as_bytes().to_vec()
+    );
 }
 
 #[test]
-fn escaped_json_name_and_nested_names_are_understood() {
-    let temp = TempDirectory::new();
-    let package = temp.path().join("package");
-    let entry = package.join("dist").join("bin");
-    fs::create_dir_all(&entry).unwrap();
-    fs::write(
-        package.join("package.json"),
-        r#"{"nested":{"name":"other"},"na\u006de":"forge-workflow","version":"0.0.0"}"#,
-    )
-    .unwrap();
-    fs::write(entry.join("forge.js"), "").unwrap();
-    let program = package.join("forge-native");
-    copy_executable(env!("CARGO_BIN_EXE_forge-native"), &program);
+fn a_nearer_folder_with_only_package_json_is_passed_over() {
     let fixture = Fixture::new();
-    let output = fixture
-        .command_at(&program)
-        .arg("escaped-name")
-        .output()
-        .unwrap();
+    let outer = fixture.temp.path().join("pass-over-outer");
+    write_package(&outer);
+    let nearer = outer.join("nearer");
+    fs::create_dir(&nearer).unwrap();
+    fs::write(nearer.join("package.json"), "{}").unwrap();
+    let program = nearer.join("forge-native");
+    copy_executable(env!("CARGO_BIN_EXE_forge-native"), &program);
+    let output = fixture.command_at(&program).output().unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(fixture.user_arguments(), bytes(&["escaped-name"]));
+    let entry = outer.join("dist").join("bin").join("forge.js");
+    assert_eq!(
+        first_argument(&fixture),
+        entry.as_os_str().as_bytes().to_vec()
+    );
 }
