@@ -659,6 +659,8 @@ const daemon = host<
           a.which === "oldest" ? app.engineGates[0] : app.engineGates.at(-1);
         if (gate === undefined) return { kind: "none" };
         app.engineGates.splice(app.engineGates.indexOf(gate), 1);
+        const lastGate = app.engineGates.length === 0;
+        const runsAtRelease = app.engineRuns.length;
         const entry = app.clients.get(gate.marker);
         const releasedBeforeDeadline =
           entry !== undefined &&
@@ -666,7 +668,8 @@ const daemon = host<
         gate.release();
         if (entry === undefined) return { kind: "none" };
         const outcome = await entry.promise;
-        const finalGateReleased = app.engineGates.length === 0;
+        const finalGateReleased =
+          lastGate && app.engineRuns.length === runsAtRelease;
         app.clients.delete(gate.marker);
         const idlePendingAfterRelease = pendingIdleTimers.length;
         const serverLiveAfterRelease = app.live && !app.closing;
