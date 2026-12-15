@@ -12,6 +12,7 @@ Agents: use `forge <noun> <verb> --help --json` or `forge catalog describe <noun
 - `bun lint` needs canary; `bun fmt` is stable in 1.4.4 via `tools/bun-builtin.ts` (exits 1 with an upgrade hint otherwise). `bun check` needs Bun 1.4.3+.
 - Owner rule (2026-11-03): CI is the test gate; no local test suites. Local checks: lint, format check, typecheck, build. Prove red then green in CI. No local git hooks; never bypass failing checks.
 - Work in a git worktree under `.worktrees/`, based on the fetched `origin/main`.
+- Internal RFCs, planning docs, ideation and E2E evidence logs go in private `harshanandak/forge-kb` (zero CI), not `docs/work/` in this public repo.
 - Commit with conventional titles (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`, `ci:`). The pull request title is checked and becomes the squash-merge title and the changelog line.
 - After cloning, run `forge skills sync`. People run `/forge-loop`; models read `.agents/skills/forge-loop/SKILL.md`.
 - Checks: PASS exits 0; FAIL 1; INCOMPLETE/NOT_EXECUTED 2. Non-PASS keeps the receipt with `ok:false`.
