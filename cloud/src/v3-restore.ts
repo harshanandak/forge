@@ -10,6 +10,7 @@ import {
   withinRestoreBudget,
 } from "../../src/core/state/restore-json.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import { openBody, PLAINTEXT_BODY_BYTES, sealBody } from "./v3-rows.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { storageFailure } from "./storage-failure.ts";
 import {
@@ -254,7 +255,7 @@ function tablePageReader(db: SqlDatabase, table: string): PortablePageReader {
   return {
     count() {
       const rows = db.all(
-        `SELECT id, CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN length(CAST(body AS BLOB)) END AS bytes FROM ${table} LIMIT ${ROSTER_PAGES + 1}`,
+        `SELECT id, CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN ${PLAINTEXT_BODY_BYTES} END AS bytes FROM ${table} LIMIT ${ROSTER_PAGES + 1}`,
       );
       check(rows.length <= ROSTER_PAGES);
       for (const row of rows)
@@ -265,11 +266,14 @@ function tablePageReader(db: SqlDatabase, table: string): PortablePageReader {
     read(id: string) {
       if (!checkedCount) this.count();
       const row = db.get(
-        `SELECT id, CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${table} WHERE id=?`,
+        `SELECT id, CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${table} WHERE id=?`,
         [id],
       );
-      check(row?.id === id && typeof row.body === "string");
-      return row.body;
+      check(
+        row?.id === id &&
+          (typeof row.body === "string" || row.body instanceof Uint8Array),
+      );
+      return openBody(db, "page", id, row.body);
     },
   };
 }
@@ -790,10 +794,15 @@ export function restoreV3Page(
     if (prior) {
       check(prior.id === id && prior.request === request && prior.pin === pin);
       const saved = db.get(
-        `SELECT body FROM ${table} WHERE id=? AND length(CAST(body AS BLOB))<=${PAGE_BYTES}`,
+        `SELECT body FROM ${table} WHERE id=? AND ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES}`,
         [id],
       );
-      check(saved?.body === body && prior.verified === Number(verified));
+      const stored = saved?.body;
+      check(
+        (typeof stored === "string" || stored instanceof Uint8Array) &&
+          openBody(db, "page", id, stored) === body &&
+          prior.verified === Number(verified),
+      );
       finish();
       return { page, verified: prior.verified === 1 };
     }
@@ -803,7 +812,7 @@ export function restoreV3Page(
       );
     db.run(`INSERT INTO ${STAGE} VALUES (?, ?, ?, ?, ?, ?)`, [
       id,
-      body,
+      sealBody(db, "page", id, body),
       request,
       page === 0 ? canonicalJson(input.manifest) : null,
       pin,
