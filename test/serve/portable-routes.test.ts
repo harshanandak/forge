@@ -255,6 +255,108 @@ test(
 );
 
 test(
+  "restore verify reports empty and partly staged serve targets without creating a root",
+  async () => {
+    const host = createV3Host();
+    const source = makeDatabase();
+    const target = makeDatabase();
+    try {
+      const empty = await host.handler(
+        admin(target, targetSeal, "restore/verify", "GET"),
+      );
+      expect(empty.status).toBe(200);
+      expect((empty.body as { value: unknown }).value).toEqual({
+        activated: false,
+        pin: null,
+      });
+      expect(host.sync.info(target, targetSeal)).toBeUndefined();
+
+      await populatedSource(host, source);
+      const archive = await exported(
+        host,
+        source,
+        JSON.stringify({ projectIdentity: identity }),
+      );
+      const first = archive.pages[0]!;
+      const staged = await host.handler(
+        admin(
+          target,
+          targetSeal,
+          "restore",
+          "POST",
+          JSON.stringify({ page: 0, ...first, manifest: archive.manifest }),
+          archive.pin,
+        ),
+      );
+      expect(staged.status).toBe(200);
+      const verify = await host.handler(
+        admin(target, targetSeal, "restore/verify", "GET"),
+      );
+      expect(verify.status).toBe(200);
+      expect((verify.body as { value: unknown }).value).toEqual({
+        activated: false,
+        pin: archive.pin,
+      });
+      expect(host.sync.info(target, targetSeal)).toBeUndefined();
+    } finally {
+      await host.close();
+      source.close();
+      target.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "restore verify reads an activated serve restore and refuses it after promotion",
+  async () => {
+    const host = createV3Host();
+    const source = makeDatabase();
+    const target = makeDatabase();
+    try {
+      await populatedSource(host, source);
+      const archive = await exported(
+        host,
+        source,
+        JSON.stringify({ projectIdentity: identity }),
+      );
+      expect((await restore(host, target, archive)).status).toBe(200);
+      const verify = await host.handler(
+        admin(target, targetSeal, "restore/verify", "GET"),
+      );
+      expect(verify.status).toBe(200);
+      const value = (verify.body as { value: Record<string, unknown> }).value;
+      expect(value).toMatchObject({
+        envelopeDigest: archive.pin,
+        publicDigest: archive.manifest.publicDigest,
+      });
+      const activationDigest = String(value.activationDigest);
+      const promoted = await lifecycle(
+        host,
+        target,
+        "restore/promote",
+        activationDigest,
+      );
+      expect(promoted.status).toBe(200);
+      const refusedVerify = await host
+        .handler(admin(target, targetSeal, "restore/verify", "GET"))
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      expect(refusedVerify).toMatchObject({
+        error: { code: "INPUT_CONFLICT" },
+      });
+    } finally {
+      await host.close();
+      source.close();
+      target.close();
+    }
+  },
+  timeout,
+);
+
+test(
   "an admin promotes and resumes a serve restore by activation digest with replay and restart persistence",
   async () => {
     const host = createV3Host();
