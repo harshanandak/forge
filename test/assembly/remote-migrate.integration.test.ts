@@ -307,6 +307,7 @@ const migrationInput = (rig: Rig) => ({
     project: "proj",
     adminToken: targetAdmin,
   },
+  journal: memoryJournal().journal,
   fetch: rig.fetch,
   wait: () => Promise.resolve(),
 });

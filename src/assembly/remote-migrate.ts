@@ -35,7 +35,7 @@ export interface RemoteMigrationInput {
   };
   readonly source: MigrationEndpoint;
   readonly target: MigrationEndpoint;
-  readonly journal?: RemoteMigrationJournal;
+  readonly journal: RemoteMigrationJournal;
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
   readonly now?: () => number;
@@ -151,7 +151,7 @@ function journalEntry(value: unknown): RemoteMigrationJournalEntry | undefined {
 function matchingJournal(
   input: RemoteMigrationInput,
 ): RemoteMigrationJournalEntry | undefined {
-  const entry = journalEntry(input.journal?.read());
+  const entry = journalEntry(input.journal.read());
   if (
     entry === undefined ||
     entry.sourceOrigin !== input.source.origin ||
@@ -287,7 +287,7 @@ export async function migrateCloudToServe(
       );
     const activationDigest = verified.activationDigest;
     try {
-      input.journal?.write({
+      input.journal.write({
         sourceOrigin: input.source.origin,
         sourceProject: input.source.project,
         targetOrigin: input.target.origin,
