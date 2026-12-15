@@ -82,7 +82,8 @@ function customerArn(
   } catch {
     throw keysConfiguration();
   }
-  if (!isObject(parsed) || !Object.hasOwn(parsed, project)) return undefined;
+  if (!isObject(parsed)) throw keysConfiguration();
+  if (!Object.hasOwn(parsed, project)) return undefined;
   const value = parsed[project];
   const arn = typeof value === "string" ? keyArn(value) : undefined;
   if (arn === undefined) throw keysConfiguration();

@@ -223,6 +223,8 @@ test(
     const alias = arn.replace(/key\/[^/]+$/, "alias/production");
     for (const configured of [
       "not-json",
+      "null",
+      JSON.stringify([project]),
       JSON.stringify({ [project]: alias }),
       JSON.stringify({ [project]: arn.replace("key/", "alias/") }),
       `{"${project}":"${arn}","${project}":"${arn}"}`,

@@ -6,7 +6,6 @@ export function installAwsKmsSigning() {
     const client = new AwsClient({
       ...credentials,
       service: "kms",
-      retries: 1,
     });
     return ({ url, target, body, signal }) =>
       client.sign(url, {
