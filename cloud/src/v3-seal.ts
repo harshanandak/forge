@@ -380,6 +380,18 @@ export const verifyProjectIdentity = (
   mac: unknown,
 ) => authentic(seal, projectIdentityParts(seal, project, identity), mac);
 
+const holdParts = ({ scope }: Seal, held: boolean) => [
+  "forge/v3/hold/1",
+  scope,
+  held,
+];
+
+export const signHold = (seal: Seal, held: boolean) =>
+  sealed(seal, holdParts(seal, held));
+
+export const verifyHold = (seal: Seal, held: boolean, mac: unknown) =>
+  authentic(seal, holdParts(seal, held), mac);
+
 export interface TicketFields {
   readonly action: "approve" | "deny";
   readonly approvalId: string;

@@ -1273,3 +1273,113 @@ test("serve storage put rejects non-JSON values without a synchronous throw and 
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("serve hold freezes ordinary writes but allows lease release until release restores writes", async () => {
+  const h = await harness();
+  try {
+    expect(
+      (
+        await post(h.url, "/p/proj/provision", {
+          token: h.adminToken,
+          body: {},
+        })
+      ).status,
+    ).toBe(200);
+    const device = await adminDevice(h);
+    const leaseHolder = {
+      actor: { kind: "agent", id: "agent-1" },
+      session: { id: "s1" },
+    };
+    const leaseBody = {
+      subject: "issue:serve-hold-1",
+      holder: leaseHolder,
+    };
+    expect(
+      (
+        await post(h.url, "/p/proj/claim", {
+          token: device.token,
+          body: {
+            requestId: "serve-hold-claim",
+            ...leaseBody,
+            ttlMs: 600_000,
+          },
+        })
+      ).status,
+    ).toBe(200);
+    const hold = (action: "hold" | "release") =>
+      post(h.url, "/p/proj/hold", { token: h.adminToken, body: { action } });
+    for (let i = 0; i < 2; i++) {
+      const reply = await resultOf(await hold("hold"));
+      expect(reply.status).toBe(200);
+      expect(reply.body).toEqual({ ok: true, value: { held: true } });
+    }
+    const refused = await resultOf(
+      await command(h, device.token, createCall("serve-held-write")),
+    );
+    expect(refused.status).toBe(409);
+    expect((refused.body.error as { message?: string }).message).toBe(
+      "The project is held for migration",
+    );
+    expect(
+      (
+        await post(h.url, "/p/proj/release", {
+          token: device.token,
+          body: {
+            requestId: "serve-hold-release",
+            ...leaseBody,
+            generation: 1,
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await command(h, device.token, createCall("serve-still-held"))).status,
+    ).toBe(409);
+    for (let i = 0; i < 2; i++) {
+      const reply = await resultOf(await hold("release"));
+      expect(reply.status).toBe(200);
+      expect(reply.body).toEqual({ ok: true, value: { held: false } });
+    }
+    expect(
+      (await command(h, device.token, createCall("serve-write-restored")))
+        .status,
+    ).toBe(200);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("serve hold is admin-only and validates the exact action body", async () => {
+  const h = await harness();
+  try {
+    expect(
+      (
+        await post(h.url, "/p/proj/provision", {
+          token: h.adminToken,
+          body: {},
+        })
+      ).status,
+    ).toBe(200);
+    const device = await adminDevice(h);
+    const refusedDevice = await post(h.url, "/p/proj/hold", {
+      token: device.token,
+      body: { action: "hold" },
+    });
+    expect(refusedDevice.status).toBe(401);
+    for (const body of [
+      {},
+      { action: "stop" },
+      { action: "hold", extra: true },
+    ]) {
+      const invalid = await resultOf(
+        await post(h.url, "/p/proj/hold", { token: h.adminToken, body }),
+      );
+      expect(invalid.status).toBe(400);
+      expect((invalid.body.error as { code?: string }).code).toBe(
+        "INPUT_INVALID",
+      );
+    }
+  } finally {
+    await h.close();
+  }
+}, 30_000);

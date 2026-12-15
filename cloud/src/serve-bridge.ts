@@ -29,6 +29,7 @@ import {
 } from "./v3-presence.ts";
 import { exportV3 } from "./v3-export.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
+import { holdActionOf, setV3Hold } from "./v3-hold.ts";
 import {
   bindProjectIdentity,
   provisionIdentityOf,
@@ -1234,6 +1235,19 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           emitPush,
         );
       }
+    }
+    if (route === "hold") {
+      if (call.method !== "POST")
+        throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /hold`);
+      if (!hasV3Root(db)) throw fail("INPUT_CONFLICT", "A v3 root is required");
+      const action = holdActionOf(object(body));
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          value: { held: setV3Hold(db, seal, action === "hold") },
+        },
+      };
     }
     if (route === "export" && call.method === "POST") {
       const projectIdentity = exportIdentityOf(body);

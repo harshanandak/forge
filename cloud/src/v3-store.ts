@@ -68,6 +68,7 @@ import {
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
 import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
 import type { BlockSlot, BlockWrite } from "./v3-block.ts";
+import { isV3Held } from "./v3-hold.ts";
 import { bindProjectIdentity } from "./v3-project-identity.ts";
 import { inheritRowStore, TABLE_PROBE } from "./store.ts";
 import {
@@ -2626,6 +2627,13 @@ function append(
       )
     )
       throw fail("INPUT_CONFLICT", "The project is stopped");
+    if (
+      isV3Held(db, seal) &&
+      batch.some(
+        (frame) => !isObject(frame) || frame.operation !== "lease.release",
+      )
+    )
+      throw fail("INPUT_CONFLICT", "The project is held for migration");
     if (bodies.some((body) => Buffer.byteLength(body) > PAGE_BYTES))
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",
