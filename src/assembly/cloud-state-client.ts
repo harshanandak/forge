@@ -23,14 +23,19 @@ import type {
   LeaseRecord,
 } from "../generated/types.ts";
 import { wireDeviceId } from "./wire-device.ts";
-import { CloudCommandFailure, requireCredential } from "./cloud-credential.ts";
+import {
+  CloudCommandFailure,
+  requireCredential,
+  resolveCredential,
+  resolveProjectCredential,
+} from "./cloud-credential.ts";
 import type { CredentialKey, CredentialStore } from "./cloud-profile.ts";
 import type * as State from "../ports/state-protocol.ts";
 
 export interface CloudLeaseOptions {
   /** The exact origin, project UUID and cloud project name the credential was saved under. */
   readonly key: CredentialKey;
-  readonly credentials: Pick<CredentialStore, "lookup">;
+  readonly credentials: Pick<CredentialStore, "lookup" | "handles">;
   readonly now: () => number;
   readonly http: Pick<
     CloudHttp,
@@ -105,7 +110,12 @@ const refusalMessages = Object.freeze({
   string
 >);
 
-export { CloudCommandFailure, requireCredential };
+export {
+  CloudCommandFailure,
+  requireCredential,
+  resolveCredential,
+  resolveProjectCredential,
+};
 
 function cloudExchange(
   options: Pick<CloudLeaseOptions, "key" | "credentials" | "now" | "signal"> & {
@@ -115,13 +125,13 @@ function cloudExchange(
   const { key, credentials, now, http, signal } = options;
 
   /** The stored credential for the exact key, and only when the transport is bound to that key. */
-  function stored() {
+  async function stored() {
     if (http.origin !== key.origin || http.project !== key.project)
       throw failure(
         "INPUT_INVALID",
         "The cloud transport is bound to a different origin or project than the credential key.",
       );
-    return requireCredential(credentials, key, now());
+    return resolveCredential(credentials, key, now());
   }
 
   /** One request. Whatever the transport throws is rebuilt: only a cancellation keeps its code, never its text. */
@@ -198,7 +208,7 @@ export function createCloudLeaseClient(
   const { stored, exchange, wired, contextFor } = cloudExchange(options);
 
   async function write(route: LeaseRoute, body: LeaseWriteBody) {
-    const { token, device } = stored();
+    const { token, device } = await stored();
     const holder = wired(body.holder, device);
     const { lease } = await exchange(() =>
       http.leaseWrite(token, route, { ...body, holder }, signal),
@@ -211,7 +221,7 @@ export function createCloudLeaseClient(
 
   return {
     async command(call, validate) {
-      const { token, device } = stored();
+      const { token, device } = await stored();
       const wire = {
         requestId: call.requestId,
         op: call.op,
@@ -276,7 +286,7 @@ export function createCloudLeaseClient(
     renew: (input) => write("renew", input),
     release: (input) => write("release", input),
     async holder(subject) {
-      const { token } = stored();
+      const { token } = await stored();
       const { lease } = await exchange(() =>
         http.leaseHolder(token, subject, signal),
       );
@@ -319,7 +329,7 @@ export function createCloudRecordClient(
     });
   return {
     async read(call) {
-      const { token, device } = stored();
+      const { token, device } = await stored();
       const body = { ...call, context: contextFor(call.context, device) };
       const { result } = await exchange(
         () => http.stateRead(token, body, signal),
@@ -330,7 +340,7 @@ export function createCloudRecordClient(
       return result;
     },
     async commit(call, principal) {
-      const { token, device, id } = stored();
+      const { token, device, id } = await stored();
       const body = { ...call, context: contextFor(call.context, device) };
       if (signal?.aborted === true)
         throw failure("INVOCATION_CANCELLED", "The request was cancelled.");

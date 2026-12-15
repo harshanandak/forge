@@ -20,6 +20,8 @@ import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import { validateWithSchema } from "../contract/schema.ts";
 import type { DesktopLauncher, ProcessPort } from "../ports/process.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
+import type { ForgeHandleStore } from "../ports/secret-provider.ts";
+import type { Unavailable } from "../generated/types.ts";
 import { createRemote, type ProcessIdentity } from "./remote-connect.ts";
 import type {
   CloudLogin,
@@ -28,7 +30,6 @@ import type {
 } from "../ports/cloud-login.ts";
 import {
   checkBindingBytes,
-  credentialStore,
   openCloudFiles,
   parseDeviceCredential,
   parseFanoutCredential,
@@ -39,6 +40,7 @@ import {
   writeBinding,
   type CloudBinding,
 } from "./cloud-profile.ts";
+import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
 import { sessionIdentity } from "./identity.ts";
 import { readProjectManifest } from "./project-manifest.ts";
 import { wireDeviceId } from "./wire-device.ts";
@@ -72,6 +74,7 @@ export interface CloudLoginDeps {
     file(path: string): void;
   };
   readonly process?: ProcessPort;
+  readonly handles?: ForgeHandleStore | Unavailable;
   readonly handoff?: ProcessHandoffPort;
   readonly readStdin?: () => Promise<string>;
   readonly readTokenFile?: (path: string) => string;
@@ -301,7 +304,7 @@ async function login(
       repair: "Run forge project init, commit the file, then log in.",
     });
   const files = openCloudFiles(deps.home, deps.security);
-  const store = credentialStore(files);
+  const store = cloudCredentialStoreFor(files, deps);
   const target = resolveTarget(
     asked,
     manifest.id,
@@ -455,7 +458,10 @@ async function logout(
       ".forge/cloud.json belongs to a different project identity",
       "INPUT_CONFLICT",
     );
-  const store = credentialStore(openCloudFiles(deps.home, deps.security));
+  const store = cloudCredentialStoreFor(
+    openCloudFiles(deps.home, deps.security),
+    deps,
+  );
   const tokenId = await store.remove(binding, {
     checkActive,
     checkBinding: (id) =>

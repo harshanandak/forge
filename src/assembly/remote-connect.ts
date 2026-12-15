@@ -27,10 +27,11 @@ import type {
 } from "../ports/cloud-login.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
 import type { ProcessPort } from "../ports/process.ts";
+import type { ForgeHandleStore } from "../ports/secret-provider.ts";
+import type { Unavailable } from "../generated/types.ts";
 import {
   BINDING_PATH,
   checkBindingBytes,
-  credentialStore,
   isEphemeralTunnelOrigin,
   openCloudFiles,
   readBinding,
@@ -39,6 +40,7 @@ import {
   resolveTarget,
   writeTunnelBinding,
 } from "./cloud-profile.ts";
+import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
 import { readProjectManifest } from "./project-manifest.ts";
 import { wireDeviceId } from "./wire-device.ts";
 
@@ -125,6 +127,8 @@ export interface RemoteDeps {
     file(path: string): void;
   };
   readonly process?: ProcessPort;
+  readonly platform?: NodeJS.Platform;
+  readonly handles?: ForgeHandleStore | Unavailable;
   readonly handoff?: ProcessHandoffPort;
   readonly readStdin?: () => Promise<string>;
   readonly readTokenFile?: (path: string) => string;
@@ -1245,7 +1249,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         );
     }
     const files = openCloudFiles(deps.home, deps.security);
-    const store = credentialStore(files);
+    const store = cloudCredentialStoreFor(files, deps);
     const bindingBefore = readBinding(deps.root);
     const project =
       given.project ??
@@ -1425,8 +1429,9 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     const alive =
       state !== undefined &&
       (deps.processAlive ?? defaultProcessAlive)(state.pid);
-    const credential = credentialStore(
+    const credential = cloudCredentialStoreFor(
       openCloudFiles(deps.home, deps.security),
+      deps,
     ).lookup(
       {
         origin: binding.origin,
@@ -1518,7 +1523,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         if (deps.signal.aborted) throw cancelled();
         if (snapshot !== undefined)
           checkBindingBytes(deps.root, snapshot.bytes);
-        const store = credentialStore(openCloudFiles(deps.home, deps.security));
+        const store = cloudCredentialStoreFor(
+          openCloudFiles(deps.home, deps.security),
+          deps,
+        );
         if (snapshot === undefined) {
           const tokenId = await store.removeByIdentity(identity);
           return {
