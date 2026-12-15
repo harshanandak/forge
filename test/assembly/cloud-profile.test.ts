@@ -1492,6 +1492,42 @@ test("logout without a handle store keeps the recovery backup", async () => {
   }
 }, 20_000);
 
+test("logout deletes the plaintext backup only when it is no other project's only copy", async () => {
+  const s = sandbox();
+  try {
+    const handles = memoryHandles();
+    const files = openCloudFiles(s.home);
+    const legacy = credentialStore(files, { wait: noWait });
+    const store = credentialStore(files, {
+      wait: noWait,
+      handles: handles.store,
+    });
+    await legacy.save(entry(NOW));
+    const own = fileText(s.credentials);
+    files.write(BACKUP_FILE, own);
+    await store.remove(KEY, noops);
+    expect(files.read(BACKUP_FILE)).toBeUndefined();
+
+    const otherId = "dddddddddddddddd";
+    await legacy.save(
+      entry(NOW, {
+        identity: "00000000-0000-4000-8000-000000000002",
+        project: "beta",
+        id: otherId,
+        token: runtimeToken(otherId),
+      }),
+    );
+    const other = fileText(s.credentials);
+    files.remove(CREDENTIAL_FILE);
+    await store.save(entry(NOW));
+    files.write(BACKUP_FILE, other);
+    await store.remove(KEY, noops);
+    expect(files.read(BACKUP_FILE)).toBe(other);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
 test("logout deletes stored tokens before it releases the credential lock", async () => {
   const s = sandbox();
   try {

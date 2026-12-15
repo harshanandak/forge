@@ -615,24 +615,27 @@ export function credentialStore(
     };
   }
 
-  function dropPlaintextBackup(): void {
+  function dropPlaintextBackup(removed: readonly string[]): void {
     const text = files.read(BACKUP_FILE);
     if (text === undefined) return;
-    let plain = true;
-    try {
-      plain = Object.values(parseFile(text)).some((entry) =>
-        inlineCloudToken(entry.token, entry.id),
-      );
-    } catch {
-      plain = true;
-    }
-    if (plain) files.remove(BACKUP_FILE);
+    const kept = Object.entries(parseFile(text));
+    const current = load();
+    const onlyCopy = kept.some(
+      ([name]) => !Object.hasOwn(current, name) && !removed.includes(name),
+    );
+    const plain = kept.some(([, entry]) =>
+      inlineCloudToken(entry.token, entry.id),
+    );
+    if (plain && !onlyCopy) files.remove(BACKUP_FILE);
   }
 
-  async function bestEffortCleanup(names: readonly string[]): Promise<void> {
+  async function bestEffortCleanup(
+    names: readonly string[],
+    removed: readonly string[] = [],
+  ): Promise<void> {
     if (handleStore === undefined) return;
     const steps = [
-      dropPlaintextBackup,
+      () => dropPlaintextBackup(removed),
       ...names.map((name) => () => handleStore.delete(name)),
     ];
     for (const step of steps) {
@@ -793,7 +796,7 @@ export function credentialStore(
               : [credentialTokenHandle(droppedEntry.token, droppedEntry.id)]),
             ...projectHandles,
           ].filter((handle): handle is string => handle !== undefined);
-          await bestEffortCleanup(removedHandles);
+          await bestEffortCleanup(removedHandles, [name]);
           return tokenId;
         },
         removal.checkActive,
@@ -829,7 +832,7 @@ export function credentialStore(
           restoreProjects(dropped);
           throw error;
         }
-        await bestEffortCleanup(removedHandles);
+        await bestEffortCleanup(removedHandles, names);
         return tokenId;
       });
     },
