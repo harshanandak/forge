@@ -8,9 +8,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import {
+  cloudTokenReference,
   credentialStore,
   MAX_BOUND_PROJECTS,
   openCloudFiles,
@@ -971,6 +972,40 @@ test("project grants are found by their exact origin and project and never by an
     expect(
       store.lookupProject({ origin: ORIGIN, project: "beta" }, NOW + 31 * DAY),
     ).toBeUndefined();
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a project grant reference is stored as metadata and found by its exact key", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    const id = randomBytes(8).toString("hex");
+    const reference = cloudTokenReference(id);
+    await store.saveProjects(ORIGIN, [
+      {
+        project: "beta",
+        id,
+        token: reference,
+        device: "dev-1",
+        expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+      },
+    ]);
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "beta" }, NOW),
+    ).toEqual({
+      id,
+      token: reference,
+      device: "dev-1",
+      expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+    });
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "gamma" }, NOW),
+    ).toBeUndefined();
+    const path = join(dirname(s.credentials), PROJECT_CREDENTIAL_FILE);
+    expect(fileText(path)).toContain(reference);
+    expect(fileText(path)).not.toContain("fct_");
   } finally {
     s.close();
   }

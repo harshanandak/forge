@@ -1,11 +1,14 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  cloudTokenHandle,
+  cloudTokenReference,
   credentialStore,
   openCloudFiles,
+  type CredentialEntry,
 } from "../../src/assembly/cloud-profile.ts";
 import {
   CLOUD_REPLY_REFRESH_AFTER_MS,
@@ -88,9 +91,14 @@ async function seeded(
   s: fx.Sandbox,
   readAt: number,
   key: { identity: string; project: string } = KEY,
+  credential: Partial<CredentialEntry> = {},
 ): Promise<void> {
   await credentialStore(openCloudFiles(s.home)).save(
-    fx.entry(NOW, { identity: key.identity, project: key.project }),
+    fx.entry(NOW, {
+      identity: key.identity,
+      project: key.project,
+      ...credential,
+    }),
   );
   const cache = await openReplyCache(
     s.home,
@@ -248,6 +256,46 @@ test("the process refreshes through the bound origin and exits idle without touc
     } finally {
       cache!.close();
     }
+  } finally {
+    s.close();
+  }
+});
+
+test("the process resolves a reference credential through the injected handle store", async () => {
+  const s = fx.sandbox();
+  try {
+    const readAt = NOW + CLOUD_REPLY_REFRESH_AFTER_MS;
+    const id = randomBytes(8).toString("hex");
+    const token = `fct_${id}.${randomBytes(32).toString("base64url")}`;
+    await seeded(s, readAt, KEY, { id, token: cloudTokenReference(id) });
+    const values = new Map([[cloudTokenHandle(id), token]]);
+    const handles = {
+      backend: "memory" as const,
+      get: (name: string) => Promise.resolve(values.get(name)),
+      set: (name: string, value: string) => {
+        values.set(name, value);
+        return Promise.resolve(true as const);
+      },
+      delete: (name: string) => {
+        values.delete(name);
+        return Promise.resolve(true as const);
+      },
+    };
+    const net = fx.network(() => answer());
+    const clock = refresherClock(readAt, net);
+    const result = await runCloudReplyRefresherProcess(configEnv(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: fakeSockets().factory,
+      handles,
+    });
+    expect(result).toBe("idle");
+    expect(net.calls).toHaveLength(1);
+    expect(net.calls[0]!.headers.authorization).toBe(`Bearer ${token}`);
+    expect(JSON.stringify(net.calls[0]!.headers)).not.toContain(
+      cloudTokenReference(id),
+    );
   } finally {
     s.close();
   }

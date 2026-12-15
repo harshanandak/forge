@@ -32,6 +32,8 @@ const INHERITED_ENV = [
   "APPDATA",
   "LOCALAPPDATA",
   "NODE_EXTRA_CA_CERTS",
+  "FORGE_SECRET_PLUGIN",
+  "FORGE_ENCRYPTION_KEY",
 ] as const;
 
 export interface CloudReplyRefresherProject {
