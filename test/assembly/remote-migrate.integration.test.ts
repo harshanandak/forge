@@ -1068,12 +1068,13 @@ function cliService(
   rig: Rig,
   handles: ForgeHandleStore,
   fetcher: typeof fetch = rig.fetch,
+  device = "dev-1",
 ) {
   return createCloudLogin({
     root: checkout.root,
     home: checkout.home,
     deviceRoot: checkout.deviceRoot,
-    env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+    env: { FORGE_DEVICE_ID: device, FORGE_NO_BROWSER: "1" },
     signal: new AbortController().signal,
     fetch: fetcher,
     handles,
@@ -1432,6 +1433,39 @@ test(
         );
         expect(failure).toBeInstanceOf(ForgeFailure);
       }
+      expect(rig.calls).toEqual([]);
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an unusable device id or authority lock stops remote migrate before any network call",
+  async () => {
+    const rig = await createRig(undefined, cliOrigins);
+    const checkout = cliCheckout();
+    try {
+      const attempt = (device: string) =>
+        cliService(checkout, rig, memoryHandles(), rig.fetch, device)
+          .remoteMigrate(cliInput)
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          );
+      const identityFailure = await attempt("not a device id");
+      expect(identityFailure).toBeInstanceOf(ForgeFailure);
+      expect((identityFailure as ForgeFailure).error.code).toBe(
+        "CONTEXT_MISSING",
+      );
+      mkdirSync(join(checkout.root, ".forge", "authority.lock"));
+      const lockFailure = await attempt("dev-1");
+      expect(lockFailure).toBeInstanceOf(ForgeFailure);
+      expect((lockFailure as ForgeFailure).error.message).toContain(
+        "authority",
+      );
       expect(rig.calls).toEqual([]);
     } finally {
       await rig.close();

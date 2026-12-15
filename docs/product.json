@@ -687,6 +687,12 @@
         },
         {
           "blockId": "forge/cloud",
+          "declaredOp": "cloud.remote-migrate",
+          "cli": "forge remote migrate",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
           "declaredOp": "cloud.remote-status",
           "cli": "forge remote status",
           "mcp": { "exposure": "human-only" }

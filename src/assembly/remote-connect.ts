@@ -1672,51 +1672,50 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     );
     const fetcher =
       deps.fetch === undefined ? fetch : (deps.fetch as typeof fetch);
-    const migrated = await migrateCloudToServe({
-      checkout: {
-        identity: manifest.id,
-        origin: source.origin,
-        project: source.project,
-      },
-      source: {
-        origin: source.origin,
-        project: source.project,
-        adminToken: sourceAdminToken,
-      },
-      target: {
-        origin: resolved.origin,
-        project,
-        adminToken: targetAdminToken,
-      },
-      fetch: fetcher,
-      signal: deps.signal,
-      journal: migrationJournal(deps.root),
-    });
+    const target = { identity: manifest.id, origin: resolved.origin, project };
     const local = localDeviceId(deps);
     const device = wireDeviceId(local);
-    const targetOrigin = resolved.origin;
-    const localFailure = (error: unknown): never => {
-      throw migrationLocalSwitchFailure(error, migrated, targetOrigin, project);
-    };
-    const credential = await mintServeDevice(
-      { origin: targetOrigin, project, adminToken: targetAdminToken },
-      device,
-      fetcher,
-      deps.signal,
-    ).catch(localFailure);
-    const target = {
-      identity: manifest.id,
-      origin: targetOrigin,
-      project,
-    };
     const store = cloudCredentialStoreFor(
       openCloudFiles(deps.home, deps.security),
       deps,
     );
     const authority = await openAuthorityLock(deps.root);
-    let binding: "created" | "unchanged";
     try {
-      binding = await store
+      const migrated = await migrateCloudToServe({
+        checkout: {
+          identity: manifest.id,
+          origin: source.origin,
+          project: source.project,
+        },
+        source: {
+          origin: source.origin,
+          project: source.project,
+          adminToken: sourceAdminToken,
+        },
+        target: {
+          origin: resolved.origin,
+          project,
+          adminToken: targetAdminToken,
+        },
+        fetch: fetcher,
+        signal: deps.signal,
+        journal: migrationJournal(deps.root),
+      });
+      const localFailure = (error: unknown): never => {
+        throw migrationLocalSwitchFailure(
+          error,
+          migrated,
+          target.origin,
+          project,
+        );
+      };
+      const credential = await mintServeDevice(
+        { origin: target.origin, project, adminToken: targetAdminToken },
+        device,
+        fetcher,
+        deps.signal,
+      ).catch(localFailure);
+      const binding = await store
         .replace(
           {
             ...target,
@@ -1740,20 +1739,20 @@ export function createRemote(deps: RemoteDeps): RemoteService {
             }),
         )
         .catch(localFailure);
+      removeMigrationJournal(deps.root);
+      return {
+        ...migrated,
+        origin: target.origin,
+        project: target.project,
+        device,
+        tokenId: credential.id,
+        expiresAt: credential.expiresAt,
+        binding,
+        transport: resolved.transport,
+      };
     } finally {
       authority.close();
     }
-    removeMigrationJournal(deps.root);
-    return {
-      ...migrated,
-      origin: target.origin,
-      project: target.project,
-      device,
-      tokenId: credential.id,
-      expiresAt: credential.expiresAt,
-      binding,
-      transport: resolved.transport,
-    };
   }
 
   return { connect, status, disconnect, migrate };
