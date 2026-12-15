@@ -3,7 +3,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, connect } from "node:net";
 import {
-  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -97,6 +96,17 @@ async function serve(device: string) {
   const call = (cwd: string, argv: readonly string[]) =>
     requestDaemon(address, key, { v: 1, kind: "cli", argv, cwd, env });
   return { call };
+}
+
+async function createDevice(root: string, device: string): Promise<void> {
+  const created = await runLocalCli(root, device, [
+    "memory",
+    "add",
+    "--input",
+    JSON.stringify({ text: "device", level: "device" }),
+    "--json",
+  ]);
+  expect(created.status, created.stdout).toBe(0);
 }
 
 async function occupy(address: string): Promise<void> {
@@ -440,15 +450,17 @@ test("integration: a client sends nothing when the daemon key file is not privat
 
 test("integration: a daemon that cannot start is launched at most once across two calls", async () => {
   const { root, device } = fixture();
-  mkdirSync(device, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") chmodSync(device, 0o700);
+  await createDevice(root, device);
   const { address } = protocol.daemonEndpoint(device);
   await occupy(address);
   const probe = daemonProbe(root, device);
   const first = runCatalog(root, probe.env);
   expect(first.error).toBeUndefined();
   expect(first.status, first.stderr).toBe(0);
-  while (!existsSync(probe.probeLog)) await Bun.sleep(5);
+  const deadline = Date.now() + 20_000;
+  while (!existsSync(probe.probeLog) && Date.now() < deadline)
+    await Bun.sleep(5);
+  expect(existsSync(probe.probeLog)).toBe(true);
   const second = runCatalog(root, probe.env);
   expect(second.error).toBeUndefined();
   expect(second.status, second.stderr).toBe(0);
@@ -458,8 +470,7 @@ test("integration: a daemon that cannot start is launched at most once across tw
 
 test("integration: an unwritable launch marker serves in-process without a daemon launch", async () => {
   const { root, device } = fixture();
-  mkdirSync(device, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") chmodSync(device, 0o700);
+  await createDevice(root, device);
   const { address, keyPath } = protocol.daemonEndpoint(device);
   await occupy(address);
   mkdirSync(daemonLaunchMarkerPath(keyPath));
