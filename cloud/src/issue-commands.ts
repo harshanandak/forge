@@ -78,6 +78,7 @@ export const LIMITS = {
 // declaration, so there is no second catalog.
 const EXPOSED: readonly string[] = [
   "issue.show",
+  "issue.orient",
   "issue.comments",
   "issue.links",
   "issue.list",

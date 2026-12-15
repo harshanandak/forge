@@ -214,7 +214,7 @@ test("the object sees no client credentials and a server-built owner identity", 
   });
 }, 30_000);
 
-test("the tool list is the eight MCP issue tools, the memory and block tools plus submit_feedback", async () => {
+test("the tool list is the nine MCP issue tools, the memory and block tools plus submit_feedback", async () => {
   const f = await setup();
   const response = await f.call(
     post("a", await f.token("a"), rpc("tools/list")),
@@ -235,6 +235,7 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
     mcpToolName("issue.list")!,
     mcpToolName("issue.show")!,
+    mcpToolName("issue.orient")!,
     mcpToolName("issue.create")!,
     mcpToolName("issue.comment")!,
     mcpToolName("issue.claim")!,
@@ -257,6 +258,7 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
     "issue_list",
     "issue_show",
+    "issue_orient",
     "issue_create",
     "issue_comment",
     "issue_claim",
@@ -288,6 +290,7 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
   };
   const idempotentWrite = { ...write, idempotentHint: true };
   expect(body.result.tools.map((tool) => tool.annotations)).toEqual([
+    read,
     read,
     read,
     write,
@@ -327,6 +330,7 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
   expect(MCP_TOOLS.map((tool) => tool.op)).toEqual([
     "issue.list",
     "issue.show",
+    "issue.orient",
     "issue.create",
     "issue.comment",
     "issue.claim",

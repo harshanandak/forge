@@ -28,6 +28,7 @@ const ALLOWLISTED_ACTIONS: Readonly<
     "list_projects",
     "issue_list",
     "issue_show",
+    "issue_orient",
     "issue_create",
     "issue_update",
     "issue_close",
