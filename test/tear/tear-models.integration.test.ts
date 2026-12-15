@@ -14,7 +14,6 @@ const MODELS = [
   "v3-retry",
   "v3-propose-forget",
   "v3-capacity",
-  "v3-cipher",
   "reply-cache",
   "state-owner",
   "state-leases",
