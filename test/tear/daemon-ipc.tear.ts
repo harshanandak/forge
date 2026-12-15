@@ -164,6 +164,7 @@ interface App {
   starts: number;
   recorded: RecordedSetup | undefined;
   cfgAged: boolean;
+  ageSeq: number;
   cfgAgedCapture: boolean;
   cfgWrittenSinceCapture: boolean;
 }
@@ -340,6 +341,7 @@ const daemon = host<
         starts: 0,
         recorded: undefined,
         cfgAged: false,
+        ageSeq: 0,
         cfgAgedCapture: false,
         cfgWrittenSinceCapture: false,
       };
@@ -573,9 +575,11 @@ const daemon = host<
         return { kind: "cfgWritten", version: a.version };
       case "cfgAge": {
         try {
-          const when = new Date(Date.now() - 10_000);
+          app.ageSeq += 1;
+          const when = new Date(Date.now() - (10_000 + app.ageSeq * 1_000));
           utimesSync(app.cfgPath, when, when);
           app.cfgAged = true;
+          if (app.recorded !== undefined) app.cfgWrittenSinceCapture = true;
           return { kind: "cfgAged", aged: true };
         } catch {
           return { kind: "cfgAged", aged: false };
