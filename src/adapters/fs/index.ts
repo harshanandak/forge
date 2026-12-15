@@ -391,3 +391,28 @@ export function nodeConfigFiles(
     },
   };
 }
+
+export type PathRecord =
+  | "missing"
+  | "refused"
+  | readonly [
+      dev: bigint,
+      ino: bigint,
+      size: bigint,
+      mtimeNs: bigint,
+      mode: bigint,
+    ]
+  | readonly [dev: bigint, ino: bigint, mode: bigint];
+
+export function pathRecord(path: string, parent = false): PathRecord {
+  try {
+    const stat = lstatSync(path, { bigint: true });
+    if (stat.isSymbolicLink()) return "refused";
+    return parent
+      ? [stat.dev, stat.ino, stat.mode]
+      : [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.mode];
+  } catch (error) {
+    const code = errorCode(error);
+    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "refused";
+  }
+}

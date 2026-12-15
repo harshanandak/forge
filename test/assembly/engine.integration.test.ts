@@ -1,6 +1,21 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  lstatSync,
+  lutimesSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runLocalCli } from "../local-cli.ts";
@@ -13,6 +28,40 @@ const { createForgeEngine, engineWorkspaceKey } = (await import(
 
 const workConfig = (enabled: boolean) =>
   `schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\n    enabled: ${enabled}\n`;
+
+const prefixedWorkConfig = (prefix: string) =>
+  `schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\n    enabled: true\n    config:\n      idPrefix: ${prefix}\n`;
+
+const checkConfig = () =>
+  `schemaVersion: forge.config/1\nblocks:\n  check:\n    source:\n      builtin: forge/check\n    enabled: true\n  work:\n    source:\n      builtin: forge/work\n    enabled: true\n`;
+
+function ageTree(path: string): void {
+  const old = new Date(Date.now() - 10_000);
+  const visit = (entry: string): void => {
+    const info = lstatSync(entry);
+    if (info.isDirectory())
+      for (const name of readdirSync(entry)) visit(join(entry, name));
+    if (info.isSymbolicLink()) lutimesSync(entry, old, old);
+    else utimesSync(entry, old, old);
+  };
+  visit(path);
+}
+
+function tryLink(target: string, link: string, type: "file" | "dir"): boolean {
+  try {
+    symlinkSync(
+      target,
+      link,
+      type === "dir" && process.platform === "win32" ? "junction" : type,
+    );
+    return true;
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    if (code !== "EPERM" && code !== "EACCES") throw error;
+    console.warn(`skipped: this OS cannot create ${type} symlinks (${link})`);
+    return false;
+  }
+}
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -47,7 +96,22 @@ function fixture() {
   >;
   const call = (cwd: string, argv: readonly string[]) =>
     engine.run({ argv, cwd, env });
-  return { root, device, project, call };
+  const answered = (reply: Awaited<ReturnType<typeof call>>) => {
+    if (reply.kind !== "done") throw new Error("engine did not answer");
+    return reply;
+  };
+  const configured = (name: string, config: string) => {
+    const path = join(root, name);
+    mkdirSync(join(path, ".forge"), { recursive: true });
+    writeFileSync(join(path, ".forge/config.yaml"), config);
+    return path;
+  };
+  const matches = async (cwd: string, argv: readonly string[]) => {
+    const warm = answered(await call(cwd, argv));
+    const local = await runLocalCli(cwd, device, argv, env);
+    expect([warm.exitCode, warm.stdout]).toEqual([local.status, local.stdout]);
+  };
+  return { root, device, project, configured, call, answered, matches };
 }
 
 const titles = (stdout: string): string[] =>
@@ -139,7 +203,7 @@ test("integration: a warm engine sees config edited between calls", async () => 
 }, 120_000);
 
 test("integration: a folder that becomes a linked worktree is read from the shared store", async () => {
-  const { root, project, call } = fixture();
+  const { root, project, call, matches } = fixture();
   const main = await project("main", ["shared"]);
   const git = (cwd: string, args: readonly string[]) => {
     const result = spawnSync(
@@ -159,4 +223,268 @@ test("integration: a folder that becomes a linked worktree is read from the shar
   const listed = await call(linked, ["issue", "list", "--json"]);
   if (listed.kind !== "done") throw new Error("list was not answered");
   expect(titles(listed.stdout)).toEqual(["shared"]);
+  await matches(linked, ["issue", "list", "--json"]);
+}, 120_000);
+
+test("integration: a warm engine matches a fresh CLI after a config edit, delete and create", async () => {
+  const { project, matches } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const config = join(alpha, ".forge/config.yaml");
+  const list = ["issue", "list", "--json"];
+  ageTree(alpha);
+  await matches(alpha, list);
+  writeFileSync(config, workConfig(false));
+  await matches(alpha, list);
+  rmSync(config);
+  await matches(alpha, list);
+  writeFileSync(config, workConfig(true));
+  await matches(alpha, list);
+}, 120_000);
+
+test("integration: a warm engine matches a fresh CLI when the config becomes a link after reuse", async () => {
+  const { root, project, call, answered, matches } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const list = ["issue", "list", "--json"];
+  ageTree(alpha);
+  expect(answered(await call(alpha, list)).exitCode).toBe(0);
+  expect(answered(await call(alpha, list)).exitCode).toBe(0);
+  const config = join(alpha, ".forge/config.yaml");
+  const moved = join(root, "moved-config.yaml");
+  renameSync(config, moved);
+  if (!tryLink(moved, config, "file")) return;
+  await matches(alpha, list);
+}, 120_000);
+
+test("integration: a warm engine matches a fresh CLI when the config folder becomes a link after reuse", async () => {
+  const { root, configured, call, answered, matches } = fixture();
+  const alpha = configured("alpha", checkConfig());
+  const list = ["check", "list", "--json"];
+  writeFileSync(
+    join(alpha, "package.json"),
+    `{"packageManager":"bun@1.4.4","scripts":{"test":"echo ok"}}`,
+  );
+  ageTree(alpha);
+  expect(answered(await call(alpha, list)).exitCode).toBe(0);
+  expect(answered(await call(alpha, list)).exitCode).toBe(0);
+  const forge = join(alpha, ".forge");
+  const moved = join(root, "moved-forge");
+  const stamp = statSync(alpha).mtime;
+  renameSync(forge, moved);
+  if (!tryLink(moved, forge, "dir")) return;
+  utimesSync(alpha, stamp, stamp);
+  await matches(alpha, list);
+}, 120_000);
+
+test("integration: a warm engine matches a fresh CLI after a template edit", async () => {
+  const { project, matches } = fixture();
+  const alpha = await project("alpha", []);
+  const template = join(alpha, "local.template.json");
+  const write = (summary: string) =>
+    writeFileSync(
+      template,
+      `{"schemaVersion":"forge.template/1","id":"local/test","version":"1.0.0","summary":"${summary}","config":{"schemaVersion":"forge.config/1","blocks":{}}}`,
+    );
+  write("one");
+  ageTree(alpha);
+  const show = [
+    "template",
+    "show",
+    "--input",
+    JSON.stringify({ template: "local.template.json" }),
+    "--json",
+  ];
+  await matches(alpha, show);
+  write("two");
+  await matches(alpha, show);
+}, 120_000);
+
+test("integration: a warm engine matches a fresh CLI after a local block edit", async () => {
+  const { configured, matches, call } = fixture();
+  const alpha = configured(
+    "alpha",
+    "schemaVersion: forge.config/1\nblocks:\n  hello:\n    source:\n      path: ./block\n    enabled: true\n",
+  );
+  const block = join(alpha, "block");
+  cpSync(new URL("../../examples/hello-block", import.meta.url), block, {
+    recursive: true,
+  });
+  ageTree(alpha);
+  const hello = (op: string) => [
+    "hello",
+    op,
+    "--input",
+    JSON.stringify({ name: "World" }),
+    "--json",
+  ];
+  await call(alpha, hello("say"));
+  for (const name of ["forge.block.json", "docs.json"]) {
+    const path = join(block, name);
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8").replaceAll("hello.say", "hello.shout"),
+    );
+  }
+  await matches(alpha, hello("shout"));
+}, 120_000);
+
+test("integration: a warm engine matches a fresh CLI after a detection file is added and removed", async () => {
+  const { configured, matches } = fixture();
+  const alpha = configured("alpha", checkConfig());
+  const manifest = join(alpha, "package.json");
+  const write = () =>
+    writeFileSync(
+      manifest,
+      `{"packageManager":"bun@1.4.4","scripts":{"test":"echo ok"}}`,
+    );
+  const list = ["check", "list", "--json"];
+  write();
+  ageTree(alpha);
+  await matches(alpha, list);
+  rmSync(manifest);
+  await matches(alpha, list);
+  write();
+  await matches(alpha, list);
+}, 120_000);
+
+test("integration: a warm engine sees a package.json script edit after reuse", async () => {
+  const { configured, call, answered } = fixture();
+  const alpha = configured("alpha", checkConfig());
+  const manifest = join(alpha, "package.json");
+  const write = (script: string) =>
+    writeFileSync(
+      manifest,
+      `{"packageManager":"bun@1.4.4","scripts":{${JSON.stringify(script)}:"echo ok"}}`,
+    );
+  write("test");
+  ageTree(alpha);
+  const commands = async () => {
+    const reply = answered(await call(alpha, ["check", "list", "--json"]));
+    expect(reply.exitCode, reply.stdout).toBe(0);
+    return (JSON.parse(reply.stdout) as { result: { commands: string[] } })
+      .result.commands;
+  };
+  expect(await commands()).toEqual(["test"]);
+  expect(await commands()).toEqual(["test"]);
+  write("lint");
+  expect(await commands()).toEqual(["lint"]);
+}, 120_000);
+
+test("integration: a warm engine matches a fresh CLI when the target of a linked config folder leaves the project", async () => {
+  const { root, configured, matches } = fixture();
+  const alpha = configured("alpha", checkConfig());
+  const list = ["check", "list", "--json"];
+  writeFileSync(
+    join(alpha, "package.json"),
+    `{"packageManager":"bun@1.4.4","scripts":{"test":"echo ok"}}`,
+  );
+  const inside = join(alpha, "internal/forge");
+  mkdirSync(join(alpha, "internal"));
+  renameSync(join(alpha, ".forge"), inside);
+  if (!tryLink(inside, join(alpha, ".forge"), "dir")) return;
+  ageTree(alpha);
+  await matches(alpha, list);
+  await matches(alpha, list);
+  const outside = join(root, "outside-forge");
+  renameSync(inside, outside);
+  if (!tryLink(outside, inside, "dir")) return;
+  await matches(alpha, list);
+}, 120_000);
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "integration: a warm engine sees a package.json become readable after reuse",
+  async () => {
+    const { configured, matches } = fixture();
+    const alpha = configured("alpha", checkConfig());
+    const manifest = join(alpha, "package.json");
+    writeFileSync(
+      manifest,
+      `{"packageManager":"bun@1.4.4","scripts":{"test":"echo ok"}}`,
+    );
+    chmodSync(manifest, 0o000);
+    ageTree(alpha);
+    const list = ["check", "list", "--json"];
+    await matches(alpha, list);
+    await matches(alpha, list);
+    chmodSync(manifest, 0o600);
+    await matches(alpha, list);
+  },
+  120_000,
+);
+
+test("integration: setup read through a linked package.json is never reused", async () => {
+  const { configured, call, answered } = fixture();
+  const alpha = configured("alpha", checkConfig());
+  const target = join(alpha, "package-target.json");
+  const manifest = join(alpha, "package.json");
+  const write = (script: string) =>
+    writeFileSync(
+      target,
+      `{"packageManager":"bun@1.4.4","scripts":{${JSON.stringify(script)}:"echo ok"}}`,
+    );
+  write("test");
+  if (!tryLink(target, manifest, "file")) return;
+  ageTree(alpha);
+  const stamp = statSync(target).mtime;
+  const commands = async () => {
+    const reply = answered(await call(alpha, ["check", "list", "--json"]));
+    expect(reply.exitCode, reply.stdout).toBe(0);
+    return (JSON.parse(reply.stdout) as { result: { commands: string[] } })
+      .result.commands;
+  };
+  expect(await commands()).toEqual(["test"]);
+  expect(await commands()).toEqual(["test"]);
+  write("lint");
+  utimesSync(target, stamp, stamp);
+  expect(await commands()).toEqual(["lint"]);
+}, 120_000);
+
+test("integration: a warm engine replays setup warnings byte-identically on reuse", async () => {
+  const { project, call, answered } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  writeFileSync(
+    join(alpha, ".forge/config.yaml"),
+    "schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\n    enabled: true\n    config:\n      futureSetting: true\n",
+  );
+  ageTree(alpha);
+  const argv = ["issue", "list", "--json"];
+  const first = answered(await call(alpha, argv));
+  const reused = answered(await call(alpha, argv));
+  expect(first.exitCode).toBe(0);
+  expect(first.stdout).toContain("CONFIG_KEY_IGNORED");
+  expect(reused.stdout).toBe(first.stdout);
+}, 120_000);
+
+test("integration: a warm engine does not reuse setup captured inside the file timestamp window", async () => {
+  const { project, call, answered, matches } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const config = join(alpha, ".forge/config.yaml");
+  writeFileSync(config, prefixedWorkConfig("aaaa"));
+  const stamp = new Date(Math.floor((Date.now() + 1500) / 1000) * 1000);
+  utimesSync(config, stamp, stamp);
+  const first = answered(await call(alpha, ["issue", "list", "--json"]));
+  expect(first.stdout).toContain("aaaa-1");
+  writeFileSync(config, prefixedWorkConfig("bbbb"));
+  utimesSync(config, stamp, stamp);
+  await matches(alpha, ["issue", "list", "--json"]);
+  const reused = answered(await call(alpha, ["issue", "list", "--json"]));
+  expect(reused.stdout).toContain("bbbb-1");
+}, 120_000);
+
+test("integration: a warm engine reuses setup when recorded signatures are unchanged", async () => {
+  const { project, call, answered } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const config = join(alpha, ".forge/config.yaml");
+  const list = ["issue", "list", "--json"];
+  writeFileSync(config, prefixedWorkConfig("aaaa"));
+  ageTree(alpha);
+  const stamp = statSync(config).mtime;
+  const first = answered(await call(alpha, list));
+  expect(first.stdout).toContain("aaaa-1");
+  writeFileSync(config, prefixedWorkConfig("bbbb"));
+  utimesSync(config, stamp, stamp);
+  const reused = answered(await call(alpha, list));
+  expect(reused.stdout).toContain("aaaa-1");
+  utimesSync(config, new Date(), new Date());
+  const rebuilt = answered(await call(alpha, list));
+  expect(rebuilt.stdout).toContain("bbbb-1");
 }, 120_000);
