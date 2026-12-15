@@ -21,7 +21,7 @@ folder the device record store accepts; on Windows a temp folder is refused as a
 
 It runs `hot-phases.mjs` for the breakdowns; that script imports the built assembly in-process. `cold` reports node boot, module load,
 composition, work and close for one call. `reuse` and `recompose` report per-call cost for 30 calls
-on one assembly (long-lived, or `--one-shot` block sharing) or a fresh assembly per call.
+on one assembly (long-lived, or `--single-flight` evidence reuse) or a fresh assembly per call.
 
 ## Baseline (Windows, loaded host)
 

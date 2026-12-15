@@ -712,7 +712,7 @@ async function assemble(
     inProject: boolean,
   ) => JSON.stringify([inProject, derived]);
   function validSetup(key: string) {
-    const found = setupEntries?.get(key);
+    const found = setupEntries.get(key);
     if (found === undefined) return undefined;
     setupEntries.delete(key);
     if (
@@ -1871,7 +1871,6 @@ async function assemble(
     reportMode: "default" | "configured" = "default",
   ): ReturnType<typeof buildSnapshot> {
     const cacheable =
-      setupEntries !== undefined &&
       !invalidMemoryConfig &&
       configuredShow === undefined &&
       reportMode === "default";
@@ -1904,7 +1903,7 @@ async function assemble(
     } finally {
       if (key !== undefined) call.warningTap = undefined;
     }
-    const setup = key === undefined ? undefined : setupEntries?.get(key);
+    const setup = key === undefined ? undefined : setupEntries.get(key);
     if (
       setup !== undefined &&
       setup.generation === call.setupGeneration &&

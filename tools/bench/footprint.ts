@@ -435,7 +435,7 @@ try {
         "withLocalCommandAssembly(true,",
         "withLocalCommandAssembly(false,",
       );
-      if (changed === source) throw new Error("oneShot line not found");
+      if (changed === source) throw new Error("singleFlight line not found");
       writeFileSync(file, changed);
     }),
     ms: [] as number[],
