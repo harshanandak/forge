@@ -34,6 +34,7 @@ const ALLOWLISTED_ACTIONS: Readonly<
     "issue_claim",
     "issue_release",
     "memory_add",
+    "memory_propose-forget",
     "memory_list",
     "memory_search",
     "memory_show",

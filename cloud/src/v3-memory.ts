@@ -31,6 +31,7 @@ export interface DecisionInput {
 
 export interface NoteValue extends NoteInput {
   readonly id: string;
+  readonly proposedForget?: true;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -286,6 +287,69 @@ export function noteEffect(
   };
 }
 
+export interface ForgetInput {
+  readonly id: string;
+  readonly withdraw: boolean;
+}
+
+export function validateForgetInput(input: unknown): ForgetInput | undefined {
+  if (!isObject(input) || !keysWithin(input, ["id", "withdraw"]))
+    return undefined;
+  if (input.withdraw !== undefined && typeof input.withdraw !== "boolean")
+    return undefined;
+  const id = cloudNoteId(input.id);
+  return id === undefined
+    ? undefined
+    : { id, withdraw: input.withdraw === true };
+}
+
+export function forgetEffect({
+  id,
+  withdraw,
+  time,
+  existing,
+}: ForgetInput & {
+  readonly time: number;
+  readonly existing: NoteValue | undefined;
+}) {
+  const number = Number(id.slice("note-".length));
+  const events = [{ key: `forget:${number}`, id, withdraw }];
+  if (existing === undefined)
+    return {
+      events,
+      writes: [] satisfies MemoryWrite[],
+      result: { status: "not_found" as const, id },
+    };
+  const marked = existing.proposedForget === true;
+  if (marked !== withdraw)
+    return {
+      events,
+      writes: [] satisfies MemoryWrite[],
+      result: {
+        status: withdraw
+          ? ("not_proposed" as const)
+          : ("already_proposed" as const),
+        id,
+        note: existing,
+      },
+    };
+  const { proposedForget: _proposal, ...kept } = existing;
+  const note: NoteValue = {
+    ...kept,
+    ...(withdraw ? {} : { proposedForget: true as const }),
+    updatedAt: new Date(time).toJSON(),
+  };
+  return {
+    events,
+    writes: [{ key: id, value: note }] satisfies MemoryWrite[],
+    result: {
+      status: withdraw ? ("withdrawn" as const) : ("proposed" as const),
+      id,
+      note,
+    },
+  };
+}
+
 export const decisionId = (number: number): string =>
   `ADR-${String(number).padStart(3, "0")}`;
 
@@ -398,6 +462,28 @@ export function noteEvent(
   return fields === undefined
     ? undefined
     : { kind: "note" as const, number, slotKey: `note-${number}`, fields };
+}
+
+export function forgetEvent(event: Record<string, unknown>):
+  | {
+      readonly id: string;
+      readonly withdraw: boolean;
+    }
+  | undefined {
+  if (Object.keys(event).sort().join() !== "id,key,withdraw") return undefined;
+  const match =
+    typeof event.key === "string"
+      ? /^forget:([1-9]\d*)$/.exec(event.key)
+      : null;
+  if (match === null) return undefined;
+  const number = Number(match[1]);
+  if (
+    !Number.isSafeInteger(number) ||
+    event.id !== `note-${number}` ||
+    typeof event.withdraw !== "boolean"
+  )
+    return undefined;
+  return { id: `note-${number}`, withdraw: event.withdraw };
 }
 
 export function decisionEvent(event: Record<string, unknown>):
@@ -530,10 +616,12 @@ export function memorySlotValid(key: string, value: unknown): boolean {
   if (note !== null) {
     return (
       value.id === key &&
+      (value.proposedForget === undefined || value.proposedForget === true) &&
       keysWithin(value, [
         "id",
         "kind",
         "text",
+        "proposedForget",
         "date",
         "scope",
         "tags",
@@ -632,4 +720,27 @@ export function decisionOutcomeValid(result: unknown): boolean {
     stamp(result.proposedAt) &&
     stamp(result.updatedAt)
   );
+}
+
+export function forgetOutcomeValid(result: unknown): boolean {
+  if (!isObject(result)) return false;
+  const status = result.status;
+  if (
+    status !== "proposed" &&
+    status !== "already_proposed" &&
+    status !== "withdrawn" &&
+    status !== "not_proposed" &&
+    status !== "not_found"
+  )
+    return false;
+  if (typeof result.id !== "string" || !/^note-[1-9]\d*$/.test(result.id))
+    return false;
+  const keys = Object.keys(result).sort().join();
+  if (status === "not_found") return keys === "id,status";
+  if (keys !== "id,note,status" || !isObject(result.note)) return false;
+  if (!memorySlotValid(result.id, result.note)) return false;
+  const marked = result.note.proposedForget === true;
+  return status === "proposed" || status === "already_proposed"
+    ? marked
+    : !marked;
 }
