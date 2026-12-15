@@ -239,14 +239,17 @@ test(
   timeout,
 );
 
-test(
-  "a tampered hold row fails closed without writes",
-  async () => {
+test.each([
+  ["tampered", "UPDATE cloud_v3_hold SET mac='tampered' WHERE id=1"],
+  ["missing", "DELETE FROM cloud_v3_hold WHERE id=1"],
+])(
+  "a %s hold row fails closed without writes",
+  async (_name, damage) => {
     const f = guardFixture(env);
     using _db = f.db;
     await provision(f);
     expect(await hold(f, "hold")).toBe(true);
-    f.db.run("UPDATE cloud_v3_hold SET mac='tampered' WHERE id=1");
+    f.db.run(damage);
     const effects = f.observeEffects();
     const refused = await command(f, "tampered-create");
     expect(refused.status).toBe(503);
