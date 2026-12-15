@@ -36,11 +36,17 @@ test("minting a serve device uses the server token id and expiry", async () => {
       },
     });
   }) as typeof fetch;
-  const minted = await mintServeDevice(endpoint, "dev-1", fetcher, undefined);
+  const minted = await mintServeDevice(
+    endpoint,
+    "dev-1",
+    "lane-7",
+    fetcher,
+    undefined,
+  );
   expect(calls).toEqual([
     {
       device: "dev-1",
-      session: minted.session,
+      session: "lane-7",
       ttlMs: 604_800_000,
     },
   ]);
@@ -71,6 +77,7 @@ test("a malformed serve device credential is refused without quoting it", async 
   const failure = await mintServeDevice(
     endpoint,
     "dev-1",
+    "session",
     fetcher,
     undefined,
   ).then(

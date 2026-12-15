@@ -84,10 +84,13 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.block-list` · CLI `forge cloud block-list` · MCP conditional `cloud_block-list`
 - `forge/cloud` / `cloud.block-register` · CLI `forge cloud block-register` · MCP conditional `cloud_block-register`
 - `forge/cloud` / `cloud.block-show` · CLI `forge cloud block-show` · MCP conditional `cloud_block-show`
+- `forge/cloud` / `cloud.decision-show` · CLI `forge cloud decision-show` · MCP conditional `cloud_decision-show`
 - `forge/cloud` / `cloud.login` · CLI `forge auth login` · MCP human-only
 - `forge/cloud` / `cloud.logout` · CLI `forge auth logout` · MCP human-only
+- `forge/cloud` / `cloud.memory-list` · CLI `forge cloud memory-list` · MCP conditional `cloud_memory-list`
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
 - `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
+- `forge/cloud` / `cloud.remote-migrate` · CLI `forge remote migrate` · MCP human-only
 - `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
 ### Project configuration

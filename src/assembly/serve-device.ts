@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   request,
   unavailable,
@@ -25,10 +24,10 @@ const invalidCredential = (): never => {
 export async function mintServeDevice(
   endpoint: MigrationEndpoint,
   device: string,
+  session: string,
   fetcher: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<ServeDeviceCredential> {
-  const session = randomUUID();
   const value = valueOf(
     await request(
       endpoint,

@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "url": {
+      "description": "Target forge serve origin or tailscale://<machine>."
+    },
+    "project": {
+      "description": "Target project name; defaults to the bound cloud project."
+    },
+    "sourceAdminTokenFile": {
+      "description": "Read the cloud admin token from this private file."
+    },
+    "targetAdminTokenFile": {
+      "description": "Read the serve admin token from this private file."
+    },
+    "insecure": {
+      "x-cli-switch": true,
+      "description": "Allow plain HTTP to a non-private host."
+    }
+  },
+  "additionalProperties": true
+}
