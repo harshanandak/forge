@@ -1,6 +1,6 @@
 {
   "name": "forge-workflow",
-  "version": "0.0.17",
+  "version": "0.0.18",
   "description": "local-first toolkit for coding agents to coordinate tasks, save decisions and verify changes",
   "keywords": [
     "local-first",
