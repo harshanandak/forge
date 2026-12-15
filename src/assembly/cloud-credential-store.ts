@@ -10,6 +10,7 @@ import {
   type CredentialStoreOptions,
 } from "./cloud-profile.ts";
 import { forgeHandleStore } from "./os-handle-store.ts";
+import { isUnavailable } from "./secret-provider.ts";
 
 const SUPERVISION = {
   cleanupTimeoutMs: 5000,
@@ -17,6 +18,23 @@ const SUPERVISION = {
   drainTimeoutMs: 250,
   maxConcurrent: 1,
 };
+
+let processSlot: Promise<unknown> = Promise.resolve();
+
+function inProcessSlot<T>(run: () => Promise<T>): Promise<T> {
+  const result = processSlot.then(run);
+  processSlot = result.catch(() => undefined);
+  return result;
+}
+
+function serialized(store: ForgeHandleStore): ForgeHandleStore {
+  return {
+    backend: store.backend,
+    get: (name) => inProcessSlot(() => store.get(name)),
+    set: (name, value) => inProcessSlot(() => store.set(name, value)),
+    delete: (name) => inProcessSlot(() => store.delete(name)),
+  };
+}
 
 export interface CloudCredentialStoreInput {
   readonly root: string;
@@ -43,7 +61,10 @@ export function cloudCredentialStore(
       projectRoot: input.root,
       files: createDeviceFiles(input.home),
     });
-  return credentialStore(files, { ...options, handles });
+  return credentialStore(files, {
+    ...options,
+    handles: isUnavailable(handles) ? handles : serialized(handles),
+  });
 }
 
 export function cloudCredentialStoreFor(

@@ -1,4 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { resolveCredential } from "../../src/assembly/cloud-credential.ts";
+import { cloudCredentialStore } from "../../src/assembly/cloud-credential-store.ts";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -1006,6 +1008,55 @@ test("one idle project does not hide another project's credential failure", asyn
     expect(net.calls.map((call) => call.url)).toEqual([
       `${fx.ORIGIN}/p/proj/command`,
     ]);
+  } finally {
+    s.close();
+  }
+});
+
+test("credential reads from separate stores never overlap in the handle store and one failure does not block the next", async () => {
+  const s = fx.sandbox();
+  try {
+    const files = openCloudFiles(s.home);
+    const id = randomBytes(8).toString("hex");
+    const token = `fct_${id}.${randomBytes(32).toString("base64url")}`;
+    await credentialStore(files).save(
+      fx.entry(NOW, { id, token: cloudTokenReference(id) }),
+    );
+    let running = 0;
+    let most = 0;
+    let calls = 0;
+    const handles = {
+      backend: "memory" as const,
+      get: async () => {
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        running--;
+        if (++calls === 1) throw new Error("first read fails");
+        return token;
+      },
+      set: () => Promise.resolve(true as const),
+      delete: () => Promise.resolve(true as const),
+    };
+    const read = () =>
+      resolveCredential(
+        cloudCredentialStore(files, {
+          root: s.root,
+          home: s.home,
+          env: {},
+          handles,
+        }),
+        { origin: fx.ORIGIN, identity: fx.PROJECT_ID, project: fx.PROJECT },
+        NOW,
+      ).then(
+        (found) => found.token,
+        () => "failed",
+      );
+    expect(await Promise.all([read(), read(), read()])).toEqual([
+      "failed",
+      token,
+      token,
+    ]);
+    expect(most).toBe(1);
   } finally {
     s.close();
   }
