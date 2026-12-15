@@ -29,12 +29,10 @@ function trustedMarker(
 
 function freshMarker(
   held: NonNullable<ReturnType<typeof entryIdentity>>,
-  now: number,
-  windowMs: number,
 ): boolean {
   if (!trustedMarker(held)) return false;
-  const age = now - Number(held.mtimeMs);
-  return age >= 0 && age < windowMs;
+  const age = Date.now() - Number(held.mtimeMs);
+  return age >= 0 && age < DAEMON_LAUNCH_WINDOW_MS;
 }
 
 function observeMarker(markerPath: string): ReturnType<typeof entryIdentity> {
@@ -45,11 +43,7 @@ function observeMarker(markerPath: string): ReturnType<typeof entryIdentity> {
   }
 }
 
-export function claimDaemonLaunch(
-  keyPath: string,
-  now: number = Date.now(),
-  windowMs: number = DAEMON_LAUNCH_WINDOW_MS,
-): boolean {
+export function claimDaemonLaunch(keyPath: string): boolean {
   const markerPath = daemonLaunchMarkerPath(keyPath);
   for (let attempt = 0; attempt < LAUNCH_CLAIM_ATTEMPTS; attempt += 1) {
     try {
@@ -69,7 +63,7 @@ export function claimDaemonLaunch(
     }
     const held = observeMarker(markerPath);
     if (held === undefined) continue;
-    if (freshMarker(held, now, windowMs)) return false;
+    if (freshMarker(held)) return false;
     try {
       if (!removeSameEntry(markerPath, held)) continue;
     } catch {
