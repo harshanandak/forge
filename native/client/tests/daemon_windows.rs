@@ -38,7 +38,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 static USER_SID: OnceLock<String> = OnceLock::new();
 
-const KEY: [u8; 32] = [7; 32];
+const KEY: [u8; 32] = [0xab; 32];
 const DONE_TEXT: &str = "done héllo  💥\n";
 const WAIT: Duration = Duration::from_secs(5);
 const NODE_SCRIPT: &str = r#"import fs from "node:fs";
