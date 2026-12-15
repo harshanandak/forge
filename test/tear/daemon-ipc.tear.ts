@@ -216,14 +216,14 @@ function installIdleTimerCapture(): void {
       ...args,
     );
   }) as typeof globalThis.setTimeout;
-  globalThis.clearTimeout = ((handle?: unknown) => {
+  globalThis.clearTimeout = (handle?: unknown) => {
     const index = pendingIdleTimers.indexOf(handle as CapturedIdleTimer);
     if (index >= 0) {
       pendingIdleTimers.splice(index, 1);
       return;
     }
     (underlyingClearTimeout as (...values: unknown[]) => void)(handle);
-  }) as typeof globalThis.clearTimeout;
+  };
 }
 
 function firePendingIdleTimers(app: App): number {
@@ -618,11 +618,11 @@ const daemon = host<
             const key = await readDaemonKey(app.deviceRoot, app.keyPath);
             if (key === "absent") {
               observedKeyState = "absent";
-              return { kind: "absent" } as DaemonOutcome;
+              return { kind: "absent" };
             }
             if (key === "untrusted") {
               observedKeyState = "untrusted";
-              return { kind: "failed" } as DaemonOutcome;
+              return { kind: "failed" };
             }
             observedKey = Buffer.from(key);
             observedKeyState = "present";
