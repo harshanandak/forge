@@ -1143,6 +1143,7 @@ export function writeBinding(
 export function writeTunnelBinding(
   root: string,
   binding: CloudBinding,
+  replacing = false,
 ): "created" | "unchanged" {
   try {
     return writeBinding(root, binding);
@@ -1156,9 +1157,9 @@ export function writeTunnelBinding(
     if (
       existing === undefined ||
       existing.identity !== binding.identity ||
-      existing.project !== binding.project ||
-      !isEphemeralTunnelOrigin(existing.origin) ||
-      !isEphemeralTunnelOrigin(binding.origin)
+      (!replacing && existing.project !== binding.project) ||
+      (!replacing && !isEphemeralTunnelOrigin(existing.origin)) ||
+      (!replacing && !isEphemeralTunnelOrigin(binding.origin))
     )
       throw error;
     const bytes = new TextEncoder().encode(
