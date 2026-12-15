@@ -313,6 +313,7 @@ test("the tool list is the nine MCP issue tools, the memory and block tools plus
     read,
     read,
     write,
+    write,
   ]);
   expect(Object.keys(body.result.tools[0]!.inputSchema.properties)).toEqual([
     ...Object.keys(manifestSchema.properties).filter(
