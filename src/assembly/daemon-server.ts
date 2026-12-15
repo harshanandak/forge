@@ -81,6 +81,7 @@ function converse(
   socket: Socket,
   key: Buffer,
   serve: (request: DaemonCliRequest) => Promise<DaemonReply>,
+  admits: () => boolean,
 ): void {
   const read = createFrameReader();
   const nonce = randomBytes(16).toString("hex");
@@ -117,6 +118,7 @@ function converse(
         !provenBy(key, "client", nonce, request.proof)
       )
         return void socket.destroy();
+      if (!admits()) return void socket.destroy();
       answered = true;
       const { argv, cwd, env } = request;
       void serve({ v: 1, kind: "cli", argv, cwd, env }).then((reply) => {
@@ -140,21 +142,30 @@ export async function startDaemonServer(
   const sockets = new Set<Socket>();
   const busy = new Set<Socket>();
   const server = createServer((socket) => {
+    if (closing) {
+      socket.destroy();
+      return;
+    }
     sockets.add(socket);
     socket.once("close", () => {
       sockets.delete(socket);
       busy.delete(socket);
     });
-    converse(socket, options.key, ({ argv, cwd, env }) => {
-      active += 1;
-      busy.add(socket);
-      clearTimeout(idle);
-      return options.engine.run({ argv, cwd, env }).finally(() => {
-        active -= 1;
-        busy.delete(socket);
-        rearm();
-      });
-    });
+    converse(
+      socket,
+      options.key,
+      ({ argv, cwd, env }) => {
+        active += 1;
+        busy.add(socket);
+        clearTimeout(idle);
+        return options.engine.run({ argv, cwd, env }).finally(() => {
+          active -= 1;
+          busy.delete(socket);
+          rearm();
+        });
+      },
+      () => !closing,
+    );
   });
   await bind(server, options.address);
   rearm();
