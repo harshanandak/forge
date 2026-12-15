@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { timingSafeEqual } from "node:crypto";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { digestValue } from "../../src/core/config/pointer.ts";
 import { unwrapKey, wrapKey } from "../../src/core/e2ee/envelope.ts";
@@ -8,12 +9,18 @@ export const V3_DEK = "cloud_v3_dek";
 const KEY_BYTES = 32;
 const CACHE_TTL_MS = 300_000;
 const CACHE_MAX = 2;
+const CUSTOMER_UNWRAP_BEFORE_MS = 60_000;
 
 const CREATE = `CREATE TABLE IF NOT EXISTS ${V3_DEK} (version INTEGER PRIMARY KEY CHECK(version>0), kek_id TEXT NOT NULL, wrapped TEXT NOT NULL, created_at INTEGER NOT NULL, retired_at INTEGER)`;
 const ACTIVE = `SELECT version, kek_id, wrapped FROM ${V3_DEK} WHERE retired_at IS NULL ORDER BY version DESC LIMIT 1`;
 
 export type DekScope = { readonly project: string; readonly scope: string };
-export type Dek = { readonly version: number; readonly key: Uint8Array };
+export type Dek = {
+  readonly version: number;
+  readonly key: Uint8Array;
+  readonly kekId: string;
+  readonly cacheDeadline: number | undefined;
+};
 
 export interface KeyWrapPort {
   readonly kekId: string;
@@ -84,19 +91,29 @@ export class DekCache {
     this.now = now;
   }
 
-  get(id: string): Uint8Array | undefined {
+  entry(id: string): { key: Uint8Array; until: number } | undefined {
     const entry = this.#entries.get(id);
     if (entry === undefined) return undefined;
-    if (entry.until > this.now()) return entry.key;
+    if (entry.until > this.now()) return entry;
     this.#entries.delete(id);
     return undefined;
   }
 
-  set(id: string, key: Uint8Array) {
+  get(id: string): Uint8Array | undefined {
+    return this.entry(id)?.key;
+  }
+
+  remove(id: string): void {
+    this.#entries.delete(id);
+  }
+
+  set(id: string, key: Uint8Array): number {
     this.#entries.delete(id);
     while (this.#entries.size >= CACHE_MAX)
       this.#entries.delete(this.#entries.keys().next().value!);
-    this.#entries.set(id, { key, until: this.now() + CACHE_TTL_MS });
+    const until = this.now() + CACHE_TTL_MS;
+    this.#entries.set(id, { key, until });
+    return until;
   }
 
   clear() {
@@ -128,6 +145,15 @@ export function hasDekRow(db: SqlDatabase): boolean {
   return activeRow(db) !== undefined;
 }
 
+export function activeDekBinding(
+  db: SqlDatabase,
+): { version: number; kekId: string } | undefined {
+  const row = activeRow(db);
+  return row === undefined
+    ? undefined
+    : { version: row.version, kekId: row.kek_id };
+}
+
 export async function activeDek(
   db: SqlDatabase,
   wrap: KeyWrapPort,
@@ -148,15 +174,30 @@ export async function activeDek(
     row = activeRow(db)!;
   }
   const id = dekCacheId(scope, row.version, row.kek_id);
-  const cached = cache.get(id);
-  if (cached !== undefined) return { version: row.version, key: cached };
+  const platform = row.kek_id.startsWith("kek-");
+  const cached = cache.entry(id);
+  if (cached !== undefined) {
+    if (platform || cached.until - cache.now() >= CUSTOMER_UNWRAP_BEFORE_MS)
+      return {
+        version: row.version,
+        key: cached.key,
+        kekId: row.kek_id,
+        cacheDeadline: platform ? undefined : cached.until,
+      };
+    cache.remove(id);
+  }
   const key = await wrap.unwrap(
     row.kek_id,
     row.wrapped,
     contextOf(scope, row.version, row.kek_id),
   );
-  cache.set(id, key);
-  return { version: row.version, key };
+  const until = cache.set(id, key);
+  return {
+    version: row.version,
+    key,
+    kekId: row.kek_id,
+    cacheDeadline: platform ? undefined : until,
+  };
 }
 
 export async function rewrapDeks(
@@ -170,27 +211,37 @@ export async function rewrapDeks(
     `SELECT version, kek_id, wrapped FROM ${V3_DEK} WHERE kek_id<>? ORDER BY version`,
     [wrap.kekId],
   ) as readonly DekRow[];
-  const updates: [string, number, string][] = [];
+  const updates: {
+    wrapped: string;
+    version: number;
+    kekId: string;
+    key: Uint8Array;
+  }[] = [];
   for (const row of stale) {
     const key = await wrap.unwrap(
       row.kek_id,
       row.wrapped,
       contextOf(scope, row.version, row.kek_id),
     );
-    updates.push([
-      await wrap.wrap(key, contextOf(scope, row.version, wrap.kekId)),
-      row.version,
-      row.kek_id,
-    ]);
+    const context = contextOf(scope, row.version, wrap.kekId);
+    const wrapped = await wrap.wrap(key, context);
+    const opened = await wrap.unwrap(wrap.kekId, wrapped, context);
+    if (opened.length !== key.length || !timingSafeEqual(opened, key))
+      throw kekUnavailable();
+    updates.push({ wrapped, version: row.version, kekId: row.kek_id, key });
   }
   if (updates.length === 0) return 0;
   db.transaction(() => {
-    for (const [wrapped, version, kekId] of updates)
+    for (const { wrapped, version, kekId } of updates)
       db.run(
         `UPDATE ${V3_DEK} SET kek_id=?, wrapped=? WHERE version=? AND kek_id=?`,
         [wrap.kekId, wrapped, version, kekId],
       );
   });
   cache.clear();
+  const active = activeRow(db);
+  const updated = updates.find(({ version }) => version === active?.version);
+  if (active !== undefined && updated !== undefined)
+    cache.set(dekCacheId(scope, active.version, wrap.kekId), updated.key);
   return updates.length;
 }

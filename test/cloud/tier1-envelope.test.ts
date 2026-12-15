@@ -41,6 +41,8 @@ const newCipher = (version = 1): RowCipher => ({
   scope: "do-a",
   version,
   key: randomBytes(32),
+  kekId: "kek-test",
+  cacheDeadline: undefined,
 });
 
 function setup() {

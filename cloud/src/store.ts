@@ -38,6 +38,7 @@ export interface DurableState {
   readonly sockets?: DurableSockets;
   readonly socketPair?: () => readonly [DurableSocket, DurableSocket];
   readonly socketResponse?: (socket: DurableSocket) => Response;
+  readonly kmsFetch?: (input: Request, init?: RequestInit) => Promise<Response>;
 }
 export interface DurableStorage {
   readonly sql: {

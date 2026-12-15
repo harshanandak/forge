@@ -9,7 +9,12 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../src/ports/store.ts";
 import { rowStoreOf } from "./store.ts";
-import { hasDekRow, type Dek, type DekScope } from "./v3-dek.ts";
+import {
+  activeDekBinding,
+  hasDekRow,
+  type Dek,
+  type DekScope,
+} from "./v3-dek.ts";
 
 export const ROW_ENCRYPTION_OVERHEAD = 1 + 4 + 32 + 12 + 16;
 export const PLAINTEXT_BODY_BYTES = `length(CAST(body AS BLOB))-CASE WHEN typeof(body)='blob' THEN ${ROW_ENCRYPTION_OVERHEAD} ELSE 0 END`;
@@ -22,6 +27,8 @@ export interface RowCipher {
   readonly scope: string;
   readonly version: number;
   readonly key: Uint8Array;
+  readonly kekId: string;
+  readonly cacheDeadline: number | undefined;
 }
 
 export const rowCipherOf = (scope: DekScope, dek: Dek): RowCipher => ({
@@ -29,6 +36,8 @@ export const rowCipherOf = (scope: DekScope, dek: Dek): RowCipher => ({
   scope: scope.scope,
   version: dek.version,
   key: dek.key,
+  kekId: dek.kekId,
+  cacheDeadline: dek.cacheDeadline,
 });
 
 const storageCiphers = new WeakMap<object, RowCipher | null>();
@@ -57,9 +66,13 @@ export function storageRowCipher(
   return storageCiphers.get(storage);
 }
 
+const expired = (cipher: RowCipher): boolean =>
+  !cipher.kekId.startsWith("kek-") &&
+  (cipher.cacheDeadline === undefined || cipher.cacheDeadline <= Date.now());
+
 export function hasStorageRowCipher(storage: object): boolean {
   const cipher = storageRowCipher(storage);
-  return cipher !== undefined && cipher !== null;
+  return cipher !== undefined && cipher !== null && !expired(cipher);
 }
 
 function cipherOf(db: SqlDatabase): RowCipher | null | undefined {
@@ -110,6 +123,12 @@ export function sealBody(
     if (hasDekRow(db)) throw kmsUnavailable();
     return text;
   }
+  if (expired(cipher)) throw kmsUnavailable();
+  if (!cipher.kekId.startsWith("kek-")) {
+    const active = activeDekBinding(db);
+    if (active?.version !== cipher.version || active.kekId !== cipher.kekId)
+      throw kmsUnavailable();
+  }
   const salt = randomBytes(32);
   const iv = randomBytes(12);
   const aad = binding(cipher, kind, id);
@@ -134,12 +153,18 @@ export function openBody(
   id: string,
   stored: SqlValue,
 ): string {
-  if (typeof stored === "string") return stored;
+  if (typeof stored === "string") {
+    const bound = cipherOf(db);
+    if (bound !== undefined && bound !== null && expired(bound))
+      throw kmsUnavailable();
+    return stored;
+  }
   if (!(stored instanceof Uint8Array)) throw integrity();
   if (stored.length < ROW_ENCRYPTION_OVERHEAD || stored[0] !== FORMAT_VERSION)
     throw integrity();
   const cipher = cipherOf(db);
   if (cipher === undefined || cipher === null) throw kmsUnavailable();
+  if (expired(cipher)) throw kmsUnavailable();
   const version = Buffer.from(stored.subarray(1, 5)).readUInt32BE(0);
   if (version !== cipher.version) throw kmsUnavailable();
   const salt = stored.subarray(5, 37);
