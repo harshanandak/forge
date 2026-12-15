@@ -59,6 +59,10 @@
         }
       ]
     },
+    "cloud.remote-migrate": {
+      "title": "Migrate from Forge Cloud to a forge serve",
+      "summary": "Hold the bound Forge Cloud project, export, restore and verify it on an empty forge serve project, then switch this checkout to the serve connection. The source stays held and is never deleted; failure output names the release call. Tokens come only from stdin or private files and are never printed."
+    },
     "cloud.block-register": {
       "title": "Sync a custom block manifest to Forge Cloud",
       "summary": "Register a declarative block manifest in the project cloud registry via the MCP block_register tool; the local handler is unavailable by design. The server validates it, digests it, and stores that version; a changed manifest needs a version bump. Execution stays local.",

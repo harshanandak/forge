@@ -19,9 +19,11 @@ import {
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { validateWithSchema } from "../contract/schema.ts";
+import type { CloudFetch } from "../adapters/http/index.ts";
 import type {
   RemoteConnectResult,
   RemoteDisconnectResult,
+  RemoteMigrateResult,
   RemoteStatusResult,
   RemoteTransport,
 } from "../ports/cloud-login.ts";
@@ -41,6 +43,7 @@ import {
   writeTunnelBinding,
 } from "./cloud-profile.ts";
 import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
+import { migrateCloudToServe } from "./remote-migrate.ts";
 import { readProjectManifest } from "./project-manifest.ts";
 import { wireDeviceId } from "./wire-device.ts";
 
@@ -83,6 +86,21 @@ const EMPTY_SCHEMA = {
   properties: {},
 } as const;
 
+const MIGRATE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["url", "sourceAdminTokenFile", "targetAdminTokenFile"],
+  properties: {
+    url: { type: "string", minLength: 1, maxLength: 500 },
+    project: { type: "string", minLength: 1, maxLength: 64 },
+    tokenStdin: { type: "boolean" },
+    tokenFile: { type: "string", minLength: 1, maxLength: 500 },
+    sourceAdminTokenFile: { type: "string", minLength: 1, maxLength: 500 },
+    targetAdminTokenFile: { type: "string", minLength: 1, maxLength: 500 },
+    insecure: { type: "boolean" },
+  },
+} as const;
+
 export type TunnelTransport = "ssh" | "cloudflared";
 
 export interface TunnelConfig {
@@ -120,6 +138,7 @@ export interface RemoteDeps {
   readonly deviceRoot: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly signal: AbortSignal;
+  readonly fetch?: CloudFetch;
   readonly now?: () => number;
   readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly security?: {
@@ -1177,6 +1196,24 @@ interface RemoteService {
   connect(input: unknown): Promise<RemoteConnectResult>;
   status(input: unknown): Promise<RemoteStatusResult>;
   disconnect(input: unknown): Promise<RemoteDisconnectResult>;
+  migrate(input: unknown): Promise<RemoteMigrateResult>;
+}
+
+function readSecretFile(path: string, label: string, deps: RemoteDeps): string {
+  const target = isAbsolute(path) ? path : join(deps.root, path);
+  let text: string;
+  try {
+    if (deps.readTokenFile === undefined) throw new Error("unavailable");
+    text = deps.readTokenFile(target);
+  } catch {
+    throw invalidInput(
+      `The ${label} admin token could not be read from its private file`,
+    );
+  }
+  const token = text.trim();
+  if (token === "" || token.length > 1024 || /\s/.test(token))
+    throw invalidInput(`The ${label} admin token is not a well-formed token`);
+  return token;
 }
 
 export function createRemote(deps: RemoteDeps): RemoteService {
@@ -1570,5 +1607,147 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     }
   }
 
-  return { connect, status, disconnect };
+  async function migrate(input: unknown): Promise<RemoteMigrateResult> {
+    if (validateWithSchema(MIGRATE_SCHEMA, input).length > 0)
+      throw invalidInput(
+        "Invalid input for remote.migrate: expected a url, --source-admin-token-file, --target-admin-token-file, exactly one of --token-stdin or --token-file, and optional --project and --insecure",
+      );
+    if (deps.signal.aborted) throw cancelled();
+    const given = input as {
+      readonly url: string;
+      readonly project?: string;
+      readonly tokenStdin?: boolean;
+      readonly tokenFile?: string;
+      readonly sourceAdminTokenFile: string;
+      readonly targetAdminTokenFile: string;
+      readonly insecure?: boolean;
+    };
+    const manifest = readProjectManifest(deps.root);
+    if (manifest === undefined)
+      throw failed(
+        "CONTEXT_MISSING",
+        "This checkout has no project identity (.forge/project.json); remote migrate never creates one.",
+      );
+    const source = readBinding(deps.root);
+    if (source === undefined)
+      throw failed(
+        "CONTEXT_MISSING",
+        "This checkout is not bound to a Forge Cloud project; run forge auth login first.",
+      );
+    if (source.identity !== manifest.id)
+      throw failed(
+        "INPUT_CONFLICT",
+        `${BINDING_PATH} belongs to a different project identity`,
+      );
+    const project = given.project ?? source.project;
+    validateProject(project);
+    const resolved = await resolveRemote(
+      given.url,
+      { ...(given.insecure === undefined ? {} : { insecure: given.insecure }) },
+      deps,
+    );
+    if (resolved.tunnel !== undefined || resolved.origin === undefined)
+      throw invalidInput(
+        "remote migrate needs a direct http(s) or tailscale URL",
+      );
+    if (
+      resolved.origin.startsWith("http://") &&
+      !isPrivateOriginHost(new URL(resolved.origin).hostname)
+    )
+      throw invalidInput(
+        "A plain HTTP origin on a non-private host cannot be stored in the project binding; use an HTTPS origin or a private, loopback or ts.net address",
+      );
+    const deviceToken = await readToken(given, deps);
+    const sourceAdminToken = readSecretFile(
+      given.sourceAdminTokenFile,
+      "source",
+      deps,
+    );
+    const targetAdminToken = readSecretFile(
+      given.targetAdminTokenFile,
+      "target",
+      deps,
+    );
+    const fetcher =
+      deps.fetch === undefined ? fetch : (deps.fetch as typeof fetch);
+    const migrated = await migrateCloudToServe({
+      checkout: {
+        identity: manifest.id,
+        origin: source.origin,
+        project: source.project,
+      },
+      source: {
+        origin: source.origin,
+        project: source.project,
+        adminToken: sourceAdminToken,
+      },
+      target: {
+        origin: resolved.origin,
+        project,
+        adminToken: targetAdminToken,
+      },
+      fetch: fetcher,
+      signal: deps.signal,
+    });
+    const local = localDeviceId(deps);
+    const tokenId = TOKEN.exec(deviceToken)?.[1] ?? "";
+    const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
+    const target = {
+      identity: manifest.id,
+      origin: resolved.origin,
+      project,
+    };
+    const store = cloudCredentialStoreFor(
+      openCloudFiles(deps.home, deps.security),
+      deps,
+    );
+    const authority = await openAuthorityLock(deps.root);
+    let binding: "created" | "unchanged";
+    try {
+      binding = await store.replace(
+        {
+          ...target,
+          localDevice: local,
+          id: tokenId,
+          token: deviceToken,
+          device: wireDeviceId(local),
+          expiresAt,
+        },
+        () => writeTunnelBinding(deps.root, { schema: 1, ...target }, true),
+        () =>
+          authority.enter(() => {
+            if (deps.signal.aborted) throw cancelled();
+            if (readProjectManifest(deps.root)?.id !== manifest.id)
+              throw failed(
+                "INPUT_CONFLICT",
+                "The project identity changed during remote migrate.",
+              );
+          }),
+      );
+    } catch (error) {
+      if (!(error instanceof ForgeFailure)) throw error;
+      const repair = `The source project is held for migration. Release it only when migration will not be rerun: POST ${source.origin}/p/${source.project}/hold with body {"action":"release"} using the source admin token.`;
+      throw new ForgeFailure({
+        ...error.error,
+        repair:
+          error.error.repair === undefined
+            ? repair
+            : `${error.error.repair} ${repair}`,
+      });
+    } finally {
+      authority.close();
+    }
+    return {
+      ...migrated,
+      origin: target.origin,
+      project: target.project,
+      device: wireDeviceId(local),
+      tokenId,
+      expiresAt,
+      binding,
+      transport: resolved.transport,
+    };
+  }
+
+  return { connect, status, disconnect, migrate };
 }

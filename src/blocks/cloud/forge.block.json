@@ -69,6 +69,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "cloud.remote-migrate": {
+      "cli": "remote.migrate",
+      "args": ["url"],
+      "input": "schemas/remote-migrate-input.json",
+      "output": "schemas/remote-migrate-output.json",
+      "context": "device",
+      "timeoutMs": 600000,
+      "effects": ["files:write", "external:process", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "cloud.block-register": {
       "cli": "cloud.block-register",
       "input": "schemas/block-register.input.json",

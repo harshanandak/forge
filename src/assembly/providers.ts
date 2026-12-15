@@ -888,6 +888,39 @@ export function createAssemblyProviders(
             }).remoteConnect(input);
           });
         },
+        remoteMigrate(input) {
+          active(scope);
+          for (const effect of [
+            "files:write",
+            "external:process",
+            "external:network",
+          ])
+            if (!scope.effects.includes(effect))
+              refuse("EFFECT_UNDECLARED", `Remote migrate requires ${effect}`);
+          if (options.deviceRoot === undefined)
+            refuse("UNAVAILABLE", "Remote migrate requires a device folder");
+          const { checkout, shared } = projectAuthorityRoots(root);
+          if (checkout !== shared)
+            refuse(
+              "CONTEXT_MISSING",
+              "Run forge remote migrate from the main checkout that owns the shared state.",
+            );
+          const deviceRoot = options.deviceRoot;
+          return loadCloudLogin().then(({ createCloudLogin }) => {
+            active(scope);
+            return createCloudLogin({
+              root: checkout,
+              home: env.HOME ?? env.USERPROFILE,
+              deviceRoot,
+              env,
+              process: port,
+              handoff: createProcessHandoff(),
+              readTokenFile: (path) => readFileSync(path, "utf8"),
+              signal: scope.signal,
+              ...options.cloudLogin,
+            }).remoteMigrate(input);
+          });
+        },
         remoteStatus(input) {
           active(scope);
           if (options.deviceRoot === undefined)

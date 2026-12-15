@@ -1,10 +1,24 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { migrateCloudToServe } from "../../src/assembly/remote-migrate.ts";
+import { createCloudLogin } from "../../src/assembly/cloud-login.ts";
+import { resolveCredential } from "../../src/assembly/cloud-credential.ts";
+import {
+  credentialStore,
+  openCloudFiles,
+} from "../../src/assembly/cloud-profile.ts";
+import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
+import { tokenFor } from "./cloud-fixture.ts";
 import { statusOf } from "../../src/serve/errors.ts";
 import { makeDatabase, type TestDatabase } from "../serve/support.ts";
 
@@ -237,6 +251,7 @@ function hostFetch(
 
 async function createRig(
   fault?: (route: string, count: number) => void,
+  origins = { source: "http://source.test", target: "http://target.test" },
 ): Promise<Rig> {
   const host = createV3Host();
   const source = makeDatabase();
@@ -261,13 +276,13 @@ async function createRig(
   const fetcher = hostFetch(
     host,
     {
-      "http://source.test/proj": {
+      [`${origins.source}/proj`]: {
         db: source,
         seal: sourceSeal,
         admin: sourceAdmin,
         devices: [issued.token],
       },
-      "http://target.test/proj": {
+      [`${origins.target}/proj`]: {
         db: target,
         seal: targetSeal,
         admin: targetAdmin,
@@ -586,6 +601,230 @@ test(
       expect(refused).toBe(1);
     } finally {
       await rig.close();
+    }
+  },
+  timeout,
+);
+
+const cliOrigins = {
+  source: "http://192.168.30.10:8787",
+  target: "http://192.168.30.20:8787",
+};
+
+function memoryHandles(): ForgeHandleStore {
+  const values = new Map<string, string>();
+  return {
+    backend: "memory",
+    get: (name) => Promise.resolve(values.get(name)),
+    set: (name, value) => {
+      values.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete: (name) => {
+      values.delete(name);
+      return Promise.resolve(true);
+    },
+  };
+}
+
+function cliCheckout() {
+  const dir = mkdtempSync(join(tmpdir(), "forge-remote-migrate-cli-"));
+  const root = join(dir, "project");
+  const home = join(dir, "home");
+  const deviceRoot = join(dir, "device");
+  mkdirSync(join(root, ".forge"), { recursive: true });
+  mkdirSync(home);
+  mkdirSync(deviceRoot);
+  writeFileSync(
+    join(root, ".forge", "project.json"),
+    `${JSON.stringify({ schema: 1, id: identity })}\n`,
+  );
+  writeFileSync(
+    join(root, ".forge", "cloud.json"),
+    `${JSON.stringify({ schema: 1, identity, origin: cliOrigins.source, project: "proj" }, null, 2)}\n`,
+  );
+  writeFileSync(join(root, "source-admin.txt"), sourceAdmin);
+  writeFileSync(join(root, "target-admin.txt"), targetAdmin);
+  const deviceToken = tokenFor("bbbbbbbbbbbbbbbb");
+  writeFileSync(join(root, "device-token.txt"), deviceToken);
+  return {
+    dir,
+    root,
+    home,
+    deviceRoot,
+    deviceToken,
+    bindingPath: join(root, ".forge", "cloud.json"),
+    close: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+function cliService(
+  checkout: ReturnType<typeof cliCheckout>,
+  rig: Rig,
+  handles: ForgeHandleStore,
+) {
+  return createCloudLogin({
+    root: checkout.root,
+    home: checkout.home,
+    deviceRoot: checkout.deviceRoot,
+    env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+    signal: new AbortController().signal,
+    fetch: rig.fetch,
+    handles,
+    readTokenFile: (path) => readFileSync(path, "utf8"),
+  });
+}
+
+const cliInput = {
+  url: cliOrigins.target,
+  tokenFile: "device-token.txt",
+  sourceAdminTokenFile: "source-admin.txt",
+  targetAdminTokenFile: "target-admin.txt",
+};
+
+test(
+  "remote migrate switches the binding and credential to the serve host after verification",
+  async () => {
+    const rig = await createRig(undefined, cliOrigins);
+    const checkout = cliCheckout();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const handles = memoryHandles();
+      const result = await cliService(checkout, rig, handles).remoteMigrate(
+        cliInput,
+      );
+      expect(result).toMatchObject({
+        status: "migrated",
+        projectIdentity: identity,
+        origin: cliOrigins.target,
+        project: "proj",
+        device: "dev-1",
+        tokenId: "bbbbbbbbbbbbbbbb",
+        transport: "direct",
+      });
+      const shown = JSON.stringify(result);
+      expect(shown).not.toContain(sourceAdmin);
+      expect(shown).not.toContain(targetAdmin);
+      expect(shown).not.toContain(checkout.deviceToken);
+      expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toEqual({
+        schema: 1,
+        identity,
+        origin: cliOrigins.target,
+        project: "proj",
+      });
+      const store = credentialStore(openCloudFiles(checkout.home), {
+        handles,
+      });
+      const found = await resolveCredential(
+        store,
+        { origin: cliOrigins.target, identity, project: "proj" },
+        Date.now(),
+      );
+      expect(found.token).toBe(checkout.deviceToken);
+      expect(
+        store.lookup(
+          { origin: cliOrigins.source, identity, project: "proj" },
+          Date.now(),
+        ),
+      ).toBeUndefined();
+      const write = await command(
+        rig.host,
+        rig.source,
+        sourceSeal,
+        rig.sourceToken,
+        {
+          requestId: "after-switch",
+          op: "issue.create",
+          input: { title: "Too late" },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        },
+      );
+      expect(write.status).toBe(409);
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a migration failure after the hold leaves the local remote unchanged and names the release call",
+  async () => {
+    let armed = true;
+    const rig = await createRig((route, count) => {
+      if (armed && route === "restore" && count === 2) {
+        armed = false;
+        throw new Error("injected upload interruption");
+      }
+    }, cliOrigins);
+    const checkout = cliCheckout();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const before = readFileSync(checkout.bindingPath);
+      const failure = await cliService(checkout, rig, memoryHandles())
+        .remoteMigrate(cliInput)
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const repair = (failure as ForgeFailure).error.repair ?? "";
+      expect(repair).toContain(`POST ${cliOrigins.source}/p/proj/hold`);
+      expect(repair).toContain('{"action":"release"}');
+      expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
+      expect(JSON.stringify(failure)).not.toContain(targetAdmin);
+      expect(readFileSync(checkout.bindingPath)).toEqual(before);
+      expect(
+        credentialStore(openCloudFiles(checkout.home), {
+          handles: memoryHandles(),
+        }).lookup(
+          { origin: cliOrigins.target, identity, project: "proj" },
+          Date.now(),
+        ),
+      ).toBeUndefined();
+      const held = await command(
+        rig.host,
+        rig.source,
+        sourceSeal,
+        rig.sourceToken,
+        {
+          requestId: "still-held",
+          op: "issue.create",
+          input: { title: "Held" },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        },
+      );
+      expect(held.status).toBe(409);
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "remote migrate rejects missing token input before any network call",
+  async () => {
+    const rig = await createRig(undefined, cliOrigins);
+    const checkout = cliCheckout();
+    try {
+      const service = cliService(checkout, rig, memoryHandles());
+      for (const input of [
+        { ...cliInput, tokenFile: undefined },
+        { ...cliInput, sourceAdminTokenFile: "missing.txt" },
+      ]) {
+        const failure = await service.remoteMigrate(input).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(failure).toBeInstanceOf(ForgeFailure);
+      }
+      expect(rig.calls).toEqual([]);
+    } finally {
+      await rig.close();
+      checkout.close();
     }
   },
   timeout,

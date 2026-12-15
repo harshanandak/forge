@@ -77,6 +77,11 @@ export interface CredentialStore {
     bind: BindingWrite,
     guard?: Guard,
   ): Promise<ReturnType<BindingWrite>>;
+  replace(
+    entry: CredentialEntry,
+    bind: BindingWrite,
+    guard?: Guard,
+  ): Promise<ReturnType<BindingWrite>>;
   remove(
     key: CredentialKey,
     removal: CredentialRemoval,
@@ -752,6 +757,7 @@ export function credentialStore(
         .map(({ identity, project }) => ({ origin, identity, project }));
     },
     save,
+    replace: (entry, bind, guard) => save(entry, bind, guard, true),
     async remove(key, removal) {
       return underLock(
         "removed",
@@ -843,11 +849,13 @@ export function credentialStore(
     entry: CredentialEntry,
     bind: BindingWrite,
     guard?: Guard,
+    replacing?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
     entry: CredentialEntry,
     bind?: BindingWrite,
     guard?: Guard,
+    replacing = false,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
@@ -865,7 +873,7 @@ export function credentialStore(
             isEphemeralTunnelOrigin(other.origin),
         ) &&
         isEphemeralTunnelOrigin(entry.origin);
-      if (conflicting.length > 0 && !rotation)
+      if (conflicting.length > 0 && !rotation && !replacing)
         throw conflict(
           "Another login already saved this project's credential for a different Forge cloud origin or project",
         );
@@ -873,7 +881,8 @@ export function credentialStore(
         ...saved,
         [keyOf(entry)]: parseEntry(keyOf(entry), entry),
       };
-      if (rotation) for (const [name] of conflicting) delete next[name];
+      if (rotation || replacing)
+        for (const [name] of conflicting) delete next[name];
       if (
         !Object.hasOwn(saved, keyOf(entry)) &&
         Object.values(next).filter((other) => other.origin === entry.origin)
@@ -1143,6 +1152,7 @@ export function writeBinding(
 export function writeTunnelBinding(
   root: string,
   binding: CloudBinding,
+  replacing = false,
 ): "created" | "unchanged" {
   try {
     return writeBinding(root, binding);
@@ -1157,8 +1167,8 @@ export function writeTunnelBinding(
       existing === undefined ||
       existing.identity !== binding.identity ||
       existing.project !== binding.project ||
-      !isEphemeralTunnelOrigin(existing.origin) ||
-      !isEphemeralTunnelOrigin(binding.origin)
+      (!replacing && !isEphemeralTunnelOrigin(existing.origin)) ||
+      (!replacing && !isEphemeralTunnelOrigin(binding.origin))
     )
       throw error;
     const bytes = new TextEncoder().encode(

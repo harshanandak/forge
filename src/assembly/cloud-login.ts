@@ -496,5 +496,6 @@ export function createCloudLogin(deps: CloudLoginDeps): CloudLogin {
     remoteConnect: (input) => remote.connect(input),
     remoteStatus: (input) => remote.status(input),
     remoteDisconnect: (input) => remote.disconnect(input),
+    remoteMigrate: (input) => remote.migrate(input),
   };
 }

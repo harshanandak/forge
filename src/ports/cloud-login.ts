@@ -46,6 +46,15 @@ export interface RemoteDisconnectResult {
   readonly tokenId?: string;
   readonly tunnelStopped: boolean;
 }
+export interface RemoteMigrateResult extends RemoteConnectResult {
+  readonly status: "migrated";
+  readonly projectIdentity: string;
+  readonly sourceProject: string;
+  readonly targetProject: string;
+  readonly envelopeDigest: string;
+  readonly activationDigest: string;
+  readonly pages: number;
+}
 /** Log this device in to one Forge cloud project and keep the credential private. */
 export interface CloudLogin {
   login(input: unknown): Promise<CloudLoginResult>;
@@ -53,4 +62,5 @@ export interface CloudLogin {
   remoteConnect(input: unknown): Promise<RemoteConnectResult>;
   remoteStatus(input: unknown): Promise<RemoteStatusResult>;
   remoteDisconnect(input: unknown): Promise<RemoteDisconnectResult>;
+  remoteMigrate(input: unknown): Promise<RemoteMigrateResult>;
 }
