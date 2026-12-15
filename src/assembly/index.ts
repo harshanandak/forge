@@ -347,9 +347,6 @@ export interface AssemblyOptions {
   readonly project?: boolean;
   readonly providers?: ProviderOptions;
   readonly reportSender?: ReportSenderHookOptions;
-  /**
-   * A host that never overlaps commands may reuse per-command evidence while that command is in flight.
-   */
   readonly singleFlight?: boolean;
   /** The terminal a person types on; left out, the process's own stdin and stderr. */
   readonly terminal?: {
