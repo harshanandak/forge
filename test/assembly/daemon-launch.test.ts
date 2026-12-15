@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import {
   clearDaemonLaunchMarker,
   DAEMON_LAUNCH_WINDOW_MS,
@@ -55,13 +55,13 @@ function fixture() {
 }
 
 test("a relative device root reaches the daemon resolved against the caller's folder", async () => {
-  cleanups.push(() =>
-    rmSync(resolve("relative"), { recursive: true, force: true }),
-  );
-  mkdirSync(resolve("relative", "device"), { recursive: true });
+  const folder = mkdtempSync(resolve("forge-daemon-relative-"));
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }));
+  const relative = join(basename(folder), "device");
+  mkdirSync(relative);
   const launched: { cwd: unknown; root: string | undefined }[] = [];
   const started = await launchDaemon(
-    { FORGE_DEVICE_ROOT: join("relative", "device") },
+    { FORGE_DEVICE_ROOT: relative },
     {
       start(_executable, _argv, options) {
         launched.push({
@@ -73,16 +73,13 @@ test("a relative device root reaches the daemon resolved against the caller's fo
     },
   );
   expect(started).toBe(true);
-  const root = resolve("relative", "device");
+  const root = resolve(relative);
   expect(launched).toEqual([{ cwd: homedir(), root }]);
   expect(isAbsolute(root)).toBe(true);
   expect(
     daemonEndpoint(daemonDeviceRoot({ FORGE_DEVICE_ROOT: root }), "b"),
   ).toEqual(
-    daemonEndpoint(
-      daemonDeviceRoot({ FORGE_DEVICE_ROOT: join("relative", "device") }),
-      "b",
-    ),
+    daemonEndpoint(daemonDeviceRoot({ FORGE_DEVICE_ROOT: relative }), "b"),
   );
 }, 30_000);
 
