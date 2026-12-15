@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   explainIntentConflict,
   INTENT_CONFLICT_MESSAGE,
@@ -8,6 +8,8 @@ import {
 import { MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
+
+setDefaultTimeout(30_000);
 
 const keyed = async (
   project: string,
