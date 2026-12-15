@@ -16,6 +16,7 @@ import {
 } from "../../src/assembly/cloud-refresher.ts";
 import {
   CLOUD_REPLY_REFRESH_ENV,
+  cloudReplyRefresherEnvironment,
   startCloudReplyRefresher,
 } from "../../src/assembly/cloud-refresher-launch.ts";
 import { runCloudReplyRefresherProcess } from "../../src/assembly/cloud-refresher-process.ts";
@@ -259,6 +260,20 @@ test("the process refreshes through the bound origin and exits idle without touc
   } finally {
     s.close();
   }
+});
+
+test("the process inherits what it needs to reach the same credential store", () => {
+  const store = {
+    FORGE_SECRET_PLUGIN: "/opt/plugin",
+    XDG_RUNTIME_DIR: "/run/user/1000",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/private-bus",
+  };
+  const env = cloudReplyRefresherEnvironment(
+    { origin: fx.ORIGIN, home: "/home/test", device: "dev-1", projects: [] },
+    { ...store, UNRELATED: "dropped" },
+  );
+  expect(env).toMatchObject(store);
+  expect(env.UNRELATED).toBeUndefined();
 });
 
 test("the process resolves a reference credential through the injected handle store", async () => {
