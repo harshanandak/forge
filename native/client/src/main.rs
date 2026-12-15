@@ -1,10 +1,13 @@
+mod daemon;
+
 use std::env;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::process::{Command, exit};
-
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, exit};
 
 fn main() {
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
@@ -12,12 +15,27 @@ fn main() {
         eprintln!("forge-native: the forge-workflow package is missing; reinstall forge-workflow");
         exit(1);
     };
+    if use_daemon(&arguments)
+        && let Some(done) = daemon::call(&package, &arguments)
+    {
+        let mut stdout = std::io::stdout().lock();
+        if stdout.write_all(done.stdout.as_bytes()).is_err() || stdout.flush().is_err() {
+            exit(1);
+        }
+        exit(done.exit_code);
+    }
     let entry = package.join("dist").join("bin").join("forge.js");
     let _ = Command::new("node").arg(entry).args(arguments).exec();
     eprintln!(
         "forge-native: node is missing or cannot be started; install Node.js and make sure node is on PATH"
     );
     exit(1);
+}
+
+fn use_daemon(arguments: &[OsString]) -> bool {
+    let first = arguments.first().map(|argument| argument.as_bytes());
+    env::var_os("FORGE_DAEMON").is_some_and(|value| value == "1")
+        && !matches!(first, Some(b"--mcp" | b"--hook" | b"--version" | b"-v"))
 }
 
 fn find_package() -> Option<PathBuf> {
