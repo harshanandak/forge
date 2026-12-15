@@ -6,6 +6,8 @@ Each entry is a `### <package>` heading with these fields: **Saves** (what we wo
 
 Entries above `## Cloud dependencies` belong to root `package.json`. The Cloud dependencies section belongs to `cloud/package.json`. Both packages use the same required fields, stale-entry refusals and override rules. Cloud runtime packages have exactly one adapter under `cloud/src/adapters/<name>/`; only that folder imports them. Core `src/` and `bin/` cannot import cloud-only packages or cloud code. Cloud code reaches root runtime packages through their root adapters under the existing ownership rules. Cloud manifests may not declare `imports`, and cloud files may not use `#` import aliases. Relative imports from `cloud/src/` into other `cloud/` directories are refused; imports into root `src/` retain their existing checks.
 
+A `## Native dependencies` section is added only when `native/*/Cargo.toml` manifests declare crates; it belongs to those direct Rust dependencies, all non-runtime, so crate entries use the same required fields without **Adapter**.
+
 Not npm dependencies, so not entries here: Bun itself is pinned by `packageManager` (`bun fmt` is stable in 1.4.4; CI's static job keeps canary for `bun lint`; the scripts fail fast on a Bun without the built-in), and `git` is the only external tool the shipped package may require.
 
 ## Runtime dependencies
