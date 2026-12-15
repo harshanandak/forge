@@ -291,6 +291,15 @@ export function createDeviceFiles(
         }
       });
     },
+    remove(name) {
+      return guarded(() => {
+        if (!ready(false)) return;
+        const path = target(name);
+        if (!present(path)) return;
+        if (strict) checkFile(path);
+        removeDurable(path);
+      });
+    },
     lock() {
       if (!strict) {
         ready(true);

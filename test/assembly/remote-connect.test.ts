@@ -24,8 +24,10 @@ import {
   REMOTE_TUNNEL_ENV,
   type TunnelConfig,
 } from "../../src/assembly/remote-connect.ts";
+import { resolveCredential } from "../../src/assembly/cloud-credential.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { ProcessPort, ProcessResult } from "../../src/ports/process.ts";
+import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import {
   clock,
   PROJECT,
@@ -196,6 +198,7 @@ interface Rig {
   readonly killed: number[];
   readonly tokenPaths: string[];
   readonly alive: Set<number>;
+  readonly handles: ForgeHandleStore;
 }
 
 function rig(
@@ -212,10 +215,24 @@ function rig(
   const killed: number[] = [];
   const tokenPaths: string[] = [];
   const alive = new Set<number>([SUPERVISOR_PID]);
+  const values = new Map<string, string>();
+  const handles: ForgeHandleStore = {
+    backend: "memory",
+    get: (name) => Promise.resolve(values.get(name)),
+    set: (name, value) => {
+      values.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete: (name) => {
+      values.delete(name);
+      return Promise.resolve(true);
+    },
+  };
   const service = createCloudLogin({
     root: sb.root,
     home: sb.home,
     deviceRoot: sb.deviceRoot,
+    handles,
     env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
     signal: new AbortController().signal,
     now: clk.now,
@@ -246,7 +263,7 @@ function rig(
     ...more,
   });
   return {
-    rig: { sb, clk, lines, healthCalls, killed, tokenPaths, alive },
+    rig: { sb, clk, lines, healthCalls, killed, tokenPaths, alive, handles },
     service,
   };
 }
@@ -348,12 +365,15 @@ test("a direct LAN connect stores the credential and binding the sync client alr
       origin: LAN_ORIGIN,
       project: PROJECT,
     });
-    const store = credentialStore(openCloudFiles(r.sb.home));
-    const found = store.lookup(
+    const store = credentialStore(openCloudFiles(r.sb.home), {
+      handles: r.handles,
+    });
+    const found = await resolveCredential(
+      store,
       { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
       r.clk.now(),
     );
-    expect(found?.token).toBe(TOKEN);
+    expect(found.token).toBe(TOKEN);
     expect(cloudBinding(r.sb.root, r.sb.home)).toEqual({
       kind: "bound",
       identity: PROJECT_ID,
@@ -481,6 +501,7 @@ test("an SSH connect spawns the supervisor with no token in argv or env, records
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
+    handles: r.handles,
     env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
     signal: new AbortController().signal,
     now: r.clk.now,
@@ -586,6 +607,7 @@ test("a cloudflared connect records the quick-tunnel URL the supervisor reports"
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
+    handles: r.handles,
     env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
     signal: new AbortController().signal,
     now: r.clk.now,
@@ -1176,6 +1198,7 @@ test("an SSH connect without --project leaves no supervisor running and stores n
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
+    handles: r.handles,
     env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
     signal: new AbortController().signal,
     now: r.clk.now,
@@ -1241,6 +1264,7 @@ test("a stale ready state from a previous supervisor is refused when that superv
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
+    handles: r.handles,
     env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
     signal: new AbortController().signal,
     now: r.clk.now,
@@ -1291,6 +1315,7 @@ test("reconnecting an SSH tunnel on a new local port replaces the binding and le
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
+    handles: r.handles,
     env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
     signal: new AbortController().signal,
     now: r.clk.now,
@@ -1336,16 +1361,21 @@ test("reconnecting an SSH tunnel on a new local port replaces the binding and le
     >;
     expect(binding.origin).toBe("http://127.0.0.1:18788");
     expect(binding.project).toBe(PROJECT);
-    const store = credentialStore(openCloudFiles(r.sb.home));
+    const store = credentialStore(openCloudFiles(r.sb.home), {
+      handles: r.handles,
+    });
     expect(
-      store.lookup(
-        {
-          origin: "http://127.0.0.1:18788",
-          identity: PROJECT_ID,
-          project: PROJECT,
-        },
-        r.clk.now(),
-      )?.token,
+      (
+        await resolveCredential(
+          store,
+          {
+            origin: "http://127.0.0.1:18788",
+            identity: PROJECT_ID,
+            project: PROJECT,
+          },
+          r.clk.now(),
+        )
+      ).token,
     ).toBe(TOKEN);
     expect(
       store.lookup(
@@ -1380,6 +1410,7 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
+    handles: r.handles,
     env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
     signal: new AbortController().signal,
     now: r.clk.now,
@@ -1420,6 +1451,7 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
+      handles: r.handles,
       env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
       signal: new AbortController().signal,
       now: r.clk.now,
@@ -1453,16 +1485,21 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
       unknown
     >;
     expect(binding.origin).toBe("https://second-unit.trycloudflare.com");
-    const store = credentialStore(openCloudFiles(r.sb.home));
+    const store = credentialStore(openCloudFiles(r.sb.home), {
+      handles: r.handles,
+    });
     expect(
-      store.lookup(
-        {
-          origin: "https://second-unit.trycloudflare.com",
-          identity: PROJECT_ID,
-          project: PROJECT,
-        },
-        r.clk.now(),
-      )?.token,
+      (
+        await resolveCredential(
+          store,
+          {
+            origin: "https://second-unit.trycloudflare.com",
+            identity: PROJECT_ID,
+            project: PROJECT,
+          },
+          r.clk.now(),
+        )
+      ).token,
     ).toBe(TOKEN);
     expect(
       store.lookup(
@@ -1496,6 +1533,7 @@ test("status marks the tunnel degraded when the supervisor reports a rotated ori
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
+      handles: r.handles,
       env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
       signal: new AbortController().signal,
       now: r.clk.now,
@@ -1569,6 +1607,7 @@ test("disconnect does not kill a pid whose recorded start time no longer matches
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
+      handles: r.handles,
       env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
       signal: new AbortController().signal,
       now: r.clk.now,
@@ -1658,6 +1697,7 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
+      handles: r.handles,
       env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
       signal: new AbortController().signal,
       now: r.clk.now,
@@ -1699,10 +1739,15 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
     >;
     expect(binding.origin).toBe(rewritten);
     expect(
-      credentialStore(openCloudFiles(r.sb.home)).lookup(
-        { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
-        r.clk.now(),
-      )?.token,
+      (
+        await resolveCredential(
+          credentialStore(openCloudFiles(r.sb.home), {
+            handles: r.handles,
+          }),
+          { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+          r.clk.now(),
+        )
+      ).token,
     ).toBe(TOKEN);
   } finally {
     r.sb.close();
@@ -1828,6 +1873,7 @@ test("an SSH connect whose supervisor never writes state still kills the launche
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
+    handles: r.handles,
     env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
     signal: new AbortController().signal,
     now: r.clk.now,

@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   statSync,
   symlinkSync,
@@ -13,6 +14,7 @@ import { basename, dirname, join } from "node:path";
 import {
   cloudTokenReference,
   credentialStore,
+  credentialTokenHandle,
   MAX_BOUND_PROJECTS,
   openCloudFiles,
   parseDeviceCredential,
@@ -25,7 +27,13 @@ import {
   BINDING_PATH,
   CREDENTIAL_FILE,
 } from "../../src/assembly/cloud-profile.ts";
+import {
+  resolveCredential,
+  resolveProjectCredential,
+} from "../../src/assembly/cloud-credential.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
+import type { Unavailable } from "../../src/generated/types.ts";
 import { MAX_FANOUT_PROJECTS } from "../../src/contract/fanout.ts";
 import type { DeviceFiles } from "../../src/ports/device-files.ts";
 import {
@@ -41,6 +49,7 @@ import {
   sandbox,
   SECRET,
   tokenFor,
+  type Sandbox,
 } from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -1210,6 +1219,404 @@ test("removing an identity with a damaged project file fails and keeps its crede
     );
     expect(store.associations(PROJECT_ID)).toHaveLength(1);
     expect(fileText(path)).toBe("{ not json");
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+function memoryHandles() {
+  const values = new Map<string, string>();
+  const store: ForgeHandleStore = {
+    backend: "memory",
+    get: (name) => Promise.resolve(values.get(name)),
+    set: (name, value) => {
+      values.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete: (name) => {
+      values.delete(name);
+      return Promise.resolve(true);
+    },
+  };
+  return { store, values };
+}
+
+function runtimeToken(id: string): string {
+  return `fct_${id}.${randomBytes(32).toString("base64url")}`;
+}
+
+function cloudFiles(dir: string): string[] {
+  return readdirSync(dir, { recursive: true })
+    .filter((name): name is string => typeof name === "string")
+    .map((name) => join(dir, name))
+    .filter((path) => existsSync(path) && statSync(path).isFile());
+}
+
+const KEY = { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT };
+const noops = {
+  checkActive: () => undefined,
+  checkBinding: () => undefined,
+  removeBinding: () => undefined,
+};
+
+test("a save with a handle store migrates every inline token and no cloud file keeps token bytes", async () => {
+  const s = sandbox();
+  try {
+    const legacy = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    const firstId = "aaaaaaaaaaaaaaaa";
+    const first = entry(NOW, { id: firstId, token: runtimeToken(firstId) });
+    await legacy.save(first);
+    const grantId = "bbbbbbbbbbbbbbbb";
+    const grantToken = runtimeToken(grantId);
+    await legacy.saveProjects(ORIGIN, [
+      {
+        project: "beta",
+        id: grantId,
+        token: grantToken,
+        device: "dev-1",
+        expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+      },
+    ]);
+    expect(fileText(s.credentials)).toContain(first.token);
+    const handles = memoryHandles();
+    const migrated = credentialStore(openCloudFiles(s.home), {
+      wait: noWait,
+      handles: handles.store,
+    });
+    const rotatedId = "cccccccccccccccc";
+    const rotated = entry(NOW, {
+      id: rotatedId,
+      token: runtimeToken(rotatedId),
+    });
+    await migrated.save(rotated);
+    expect((await resolveCredential(migrated, KEY, NOW)).token).toBe(
+      rotated.token,
+    );
+    expect(
+      (
+        await resolveProjectCredential(
+          migrated,
+          { origin: ORIGIN, project: "beta" },
+          NOW,
+        )
+      ).token,
+    ).toBe(grantToken);
+    for (const path of cloudFiles(dirname(s.credentials))) {
+      const text = fileText(path);
+      expect(text).not.toContain(first.token);
+      expect(text).not.toContain(rotated.token);
+      expect(text).not.toContain(grantToken);
+      expect(text).not.toContain("fct_");
+    }
+    const stored = [...handles.values.values()];
+    expect(stored).toContain(rotated.token);
+    expect(stored).toContain(grantToken);
+    expect(stored).not.toContain(first.token);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("an unavailable handle store saves exactly the legacy inline bytes", async () => {
+  async function seededBytes(
+    sb: Sandbox,
+    handles: ForgeHandleStore | Unavailable | undefined,
+  ) {
+    const store = credentialStore(openCloudFiles(sb.home), {
+      wait: noWait,
+      ...(handles === undefined ? {} : { handles }),
+    });
+    await store.save(
+      entry(NOW, {
+        id: "aaaaaaaaaaaaaaaa",
+        token: tokenFor("aaaaaaaaaaaaaaaa", "O".repeat(43)),
+      }),
+    );
+    await store.saveProjects(ORIGIN, [
+      {
+        project: "beta",
+        id: "bbbbbbbbbbbbbbbb",
+        token: tokenFor("bbbbbbbbbbbbbbbb", "P".repeat(43)),
+        device: "dev-1",
+        expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+      },
+    ]);
+    return {
+      credentials: fileText(sb.credentials),
+      projects: fileText(
+        join(dirname(sb.credentials), PROJECT_CREDENTIAL_FILE),
+      ),
+    };
+  }
+  const plain = sandbox();
+  const locked = sandbox();
+  const refusingSandbox = sandbox();
+  try {
+    const mem = memoryHandles();
+    const refusing: ForgeHandleStore = {
+      ...mem.store,
+      set: () =>
+        Promise.resolve({
+          kind: "unavailable",
+          reason: "the test store refused the write",
+          remedy: "unlock the test store or log in again",
+        }),
+    };
+    const noStore = await seededBytes(plain, undefined);
+    expect(
+      await seededBytes(locked, {
+        kind: "unavailable",
+        reason: "the test store is locked",
+        remedy: "unlock the test store or log in again",
+      }),
+    ).toEqual(noStore);
+    expect(await seededBytes(refusingSandbox, refusing)).toEqual(noStore);
+  } finally {
+    plain.close();
+    locked.close();
+    refusingSandbox.close();
+  }
+}, 20_000);
+
+test("a crash after the handle write leaves the legacy credential usable and the next save finishes migration", async () => {
+  const s = sandbox();
+  try {
+    const originalId = "aaaaaaaaaaaaaaaa";
+    const original = entry(NOW, {
+      id: originalId,
+      token: runtimeToken(originalId),
+    });
+    await credentialStore(openCloudFiles(s.home), { wait: noWait }).save(
+      original,
+    );
+    const handles = memoryHandles();
+    const real = openCloudFiles(s.home);
+    let armed = true;
+    const files: DeviceFiles = {
+      ...real,
+      write(name, text) {
+        if (armed && name === CREDENTIAL_FILE) {
+          armed = false;
+          throw new Error("simulated crash");
+        }
+        real.write(name, text);
+      },
+    };
+    const store = credentialStore(files, {
+      wait: noWait,
+      handles: handles.store,
+    });
+    const nextId = "cccccccccccccccc";
+    const next = entry(NOW, { id: nextId, token: runtimeToken(nextId) });
+    expect(await asyncCodeOf(() => store.save(next))).toBe("UNAVAILABLE");
+    expect(store.lookup(KEY, NOW)?.token).toBe(original.token);
+    await store.save(next);
+    expect((await resolveCredential(store, KEY, NOW)).token).toBe(next.token);
+    expect(fileText(s.credentials)).not.toContain("fct_");
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a save succeeds when its superseded handle cannot be deleted", async () => {
+  const s = sandbox();
+  try {
+    const handles = memoryHandles();
+    const firstId = "aaaaaaaaaaaaaaaa";
+    const first = entry(NOW, {
+      id: firstId,
+      token: runtimeToken(firstId),
+    });
+    const store = credentialStore(openCloudFiles(s.home), {
+      wait: noWait,
+      handles: handles.store,
+    });
+    await store.save(first);
+    const migrated = store.lookup(KEY, NOW);
+    expect(migrated).toBeDefined();
+    const firstStored = credentialTokenHandle(migrated!.token, migrated!.id);
+    expect(firstStored).toBeDefined();
+    expect(handles.values.has(firstStored!)).toBe(true);
+    const failing: ForgeHandleStore = {
+      ...handles.store,
+      delete: () => Promise.reject(new Error("simulated crash")),
+    };
+    const crashing = credentialStore(openCloudFiles(s.home), {
+      wait: noWait,
+      handles: failing,
+    });
+    const nextId = "cccccccccccccccc";
+    const next = entry(NOW, { id: nextId, token: runtimeToken(nextId) });
+    await crashing.save(next);
+    expect((await resolveCredential(store, KEY, NOW)).token).toBe(next.token);
+    expect(fileText(s.credentials)).not.toContain("fct_");
+    await store.save(next);
+    expect((await resolveCredential(store, KEY, NOW)).token).toBe(next.token);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a successful migration deletes a plaintext backup left by an earlier failure", async () => {
+  const s = sandbox();
+  try {
+    await credentialStore(openCloudFiles(s.home), { wait: noWait }).save(
+      entry(NOW),
+    );
+    const backupPath = join(dirname(s.credentials), BACKUP_FILE);
+    openCloudFiles(s.home).write(BACKUP_FILE, fileText(s.credentials));
+    expect(existsSync(backupPath)).toBe(true);
+    const handles = memoryHandles();
+    const migrated = credentialStore(openCloudFiles(s.home), {
+      wait: noWait,
+      handles: handles.store,
+    });
+    await migrated.save(entry(NOW));
+    expect(existsSync(backupPath)).toBe(false);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("logout without a handle store keeps the recovery backup", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    await store.save(entry(NOW));
+    const backup = fileText(s.credentials);
+    openCloudFiles(s.home).write(BACKUP_FILE, backup);
+    await store.remove(KEY, noops);
+    expect(openCloudFiles(s.home).read(BACKUP_FILE)).toBe(backup);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("logout deletes the plaintext backup only when it is no other project's only copy", async () => {
+  const s = sandbox();
+  try {
+    const handles = memoryHandles();
+    const files = openCloudFiles(s.home);
+    const legacy = credentialStore(files, { wait: noWait });
+    const store = credentialStore(files, {
+      wait: noWait,
+      handles: handles.store,
+    });
+    await legacy.save(entry(NOW));
+    const own = fileText(s.credentials);
+    files.write(BACKUP_FILE, own);
+    await store.remove(KEY, noops);
+    expect(files.read(BACKUP_FILE)).toBeUndefined();
+
+    const otherId = "dddddddddddddddd";
+    await legacy.save(
+      entry(NOW, {
+        identity: "00000000-0000-4000-8000-000000000002",
+        project: "beta",
+        id: otherId,
+        token: runtimeToken(otherId),
+      }),
+    );
+    const other = fileText(s.credentials);
+    files.remove(CREDENTIAL_FILE);
+    await store.save(entry(NOW));
+    files.write(BACKUP_FILE, other);
+    await store.remove(KEY, noops);
+    expect(files.read(BACKUP_FILE)).toBe(other);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("logout deletes stored tokens before it releases the credential lock", async () => {
+  const s = sandbox();
+  try {
+    const handles = memoryHandles();
+    const real = openCloudFiles(s.home);
+    const events: string[] = [];
+    const files: DeviceFiles = {
+      ...real,
+      lock() {
+        const held = real.lock();
+        return {
+          release() {
+            events.push("release");
+            held.release();
+          },
+        };
+      },
+    };
+    const store = credentialStore(files, {
+      wait: noWait,
+      handles: {
+        ...handles.store,
+        delete: (name) => {
+          events.push("delete");
+          return handles.store.delete(name);
+        },
+      },
+    });
+    await store.save(entry(NOW));
+    events.length = 0;
+    await store.remove(KEY, noops);
+    expect(events).toEqual(["delete", "release"]);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("logout deletes the handles of migrated credentials and project grants", async () => {
+  const s = sandbox();
+  try {
+    const legacy = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    await legacy.save(entry(NOW));
+    const grantId = "bbbbbbbbbbbbbbbb";
+    await legacy.saveProjects(ORIGIN, [
+      {
+        project: "beta",
+        id: grantId,
+        token: runtimeToken(grantId),
+        device: "dev-1",
+        expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+      },
+    ]);
+    const handles = memoryHandles();
+    const migrated = credentialStore(openCloudFiles(s.home), {
+      wait: noWait,
+      handles: handles.store,
+    });
+    await migrated.save(entry(NOW));
+    expect(handles.values.size).toBe(2);
+    await migrated.remove(KEY, noops);
+    expect(handles.values.size).toBe(0);
+    expect(migrated.lookup(KEY, NOW)).toBeUndefined();
+    expect(
+      migrated.lookupProject({ origin: ORIGIN, project: "beta" }, NOW),
+    ).toBeUndefined();
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("logout still removes the credential when the handle store is locked", async () => {
+  const s = sandbox();
+  try {
+    const handles = memoryHandles();
+    const store = credentialStore(openCloudFiles(s.home), {
+      wait: noWait,
+      handles: handles.store,
+    });
+    await store.save(entry(NOW));
+    const locked = credentialStore(openCloudFiles(s.home), {
+      wait: noWait,
+      handles: {
+        kind: "unavailable",
+        reason: "the test store is locked",
+        remedy: "unlock the test store or log in again",
+      },
+    });
+    await locked.remove(KEY, noops);
+    expect(locked.lookup(KEY, NOW)).toBeUndefined();
   } finally {
     s.close();
   }

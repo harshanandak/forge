@@ -33,6 +33,9 @@ function memoryFiles() {
       if (locks === 0) throw new Error("write outside the device lock");
       store.set(name, text);
     },
+    remove: (name) => {
+      store.delete(name);
+    },
     lock: () => {
       locks++;
       return { release: () => void locks-- };

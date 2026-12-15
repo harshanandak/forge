@@ -4,6 +4,7 @@
 // It is a private device file: a token is read back only under its exact key, so a repository file
 // that names another origin or project can never cause a saved token to be sent there. The binding
 // (.forge/cloud.json) holds no secret; it is written only after the credential has read back.
+import { randomBytes } from "node:crypto";
 import { entryKind, nodeConfigFiles } from "../adapters/fs/index.ts";
 import { createDeviceFiles } from "../adapters/fs/device-identity.ts";
 import {
@@ -122,21 +123,31 @@ const TOKEN = /^fct_([0-9a-f]{16})\.[A-Za-z0-9_-]{43}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const FORMAT = "forge/device-credential/1";
 const HANDLE_HEAD = "forge-handle/1/";
+const TOKEN_REFERENCE =
+  /^forge-handle\/1\/cloud-token\/([0-9a-f]{16})(?:\/([a-z0-9][a-z0-9.-]{0,127}))?$/;
 
-export function cloudTokenHandle(id: string): string {
-  return `cloud-token/${id}`;
+export function cloudTokenHandle(id: string, nonce?: string): string {
+  return nonce === undefined
+    ? `cloud-token/${id}`
+    : `cloud-token/${id}/${nonce}`;
 }
 
-export function cloudTokenReference(id: string): string {
-  return `${HANDLE_HEAD}${cloudTokenHandle(id)}`;
+export function cloudTokenReference(id: string, nonce?: string): string {
+  return `${HANDLE_HEAD}${cloudTokenHandle(id, nonce)}`;
 }
 
 export function credentialTokenHandle(
   token: string,
   id: string,
 ): string | undefined {
-  return token === cloudTokenReference(id) ? cloudTokenHandle(id) : undefined;
+  const match = TOKEN_REFERENCE.exec(token);
+  return match?.[1] === id ? token.slice(HANDLE_HEAD.length) : undefined;
 }
+
+const unavailableOf = (value: unknown): value is Unavailable =>
+  typeof value === "object" &&
+  value !== null &&
+  (value as { readonly kind?: unknown }).kind === "unavailable";
 
 export function inlineCloudToken(token: string, id: string): boolean {
   return TOKEN.exec(token)?.[1] === id;
@@ -529,6 +540,112 @@ export function credentialStore(
     const text = files.read(CREDENTIAL_FILE);
     return text === undefined ? {} : parseFile(text);
   };
+  const handleStore: ForgeHandleStore | undefined =
+    options.handles === undefined || unavailableOf(options.handles)
+      ? undefined
+      : options.handles;
+
+  async function referenced<T extends DeviceCredential>(
+    map: Readonly<Record<string, T>>,
+  ): Promise<Record<string, T> | undefined> {
+    if (handleStore === undefined) return undefined;
+    const next: Record<string, T> = {};
+    for (const [key, entry] of Object.entries(map)) {
+      if (
+        credentialTokenHandle(entry.token, entry.id) !== undefined ||
+        !inlineCloudToken(entry.token, entry.id)
+      ) {
+        next[key] = entry;
+        continue;
+      }
+      const nonce = randomBytes(8).toString("hex");
+      const name = cloudTokenHandle(entry.id, nonce);
+      const put = await handleStore.set(name, entry.token);
+      if (unavailableOf(put)) return undefined;
+      const back = await handleStore.get(name);
+      if (unavailableOf(back)) return undefined;
+      if (back !== entry.token) throw integrity();
+      next[key] = { ...entry, token: cloudTokenReference(entry.id, nonce) };
+    }
+    return next;
+  }
+
+  function refHandles<T extends DeviceCredential>(
+    map: Readonly<Record<string, T>>,
+  ): Set<string> {
+    const out = new Set<string>();
+    for (const entry of Object.values(map)) {
+      const handle = credentialTokenHandle(entry.token, entry.id);
+      if (handle !== undefined) out.add(handle);
+    }
+    return out;
+  }
+
+  async function prepareMigration(
+    credentials: Record<string, CredentialEntry>,
+    projects: Record<string, ProjectEntry>,
+    previousCredentials: Readonly<Record<string, CredentialEntry>>,
+    previousProjects: Readonly<Record<string, ProjectEntry>>,
+  ): Promise<
+    | {
+        readonly credentials: Record<string, CredentialEntry>;
+        readonly projects: Record<string, ProjectEntry>;
+        readonly superseded: readonly string[];
+      }
+    | undefined
+  > {
+    const nextCredentials = await referenced(credentials);
+    if (nextCredentials === undefined) return undefined;
+    const nextProjects = await referenced(projects);
+    if (nextProjects === undefined) return undefined;
+    const keep = new Set([
+      ...refHandles(nextCredentials),
+      ...refHandles(nextProjects),
+    ]);
+    const superseded = [
+      ...new Set([
+        ...refHandles(previousCredentials),
+        ...refHandles(previousProjects),
+      ]),
+    ].filter((handle) => !keep.has(handle));
+    return {
+      credentials: nextCredentials,
+      projects: nextProjects,
+      superseded,
+    };
+  }
+
+  function dropPlaintextBackup(removed: readonly string[]): void {
+    const text = files.read(BACKUP_FILE);
+    if (text === undefined) return;
+    const kept = Object.entries(parseFile(text));
+    const current = load();
+    const onlyCopy = kept.some(
+      ([name]) => !Object.hasOwn(current, name) && !removed.includes(name),
+    );
+    const plain = kept.some(([, entry]) =>
+      inlineCloudToken(entry.token, entry.id),
+    );
+    if (plain && !onlyCopy) files.remove(BACKUP_FILE);
+  }
+
+  async function bestEffortCleanup(
+    names: readonly string[],
+    removed: readonly string[] = [],
+  ): Promise<void> {
+    if (handleStore === undefined) return;
+    const steps = [
+      () => Promise.resolve().then(() => dropPlaintextBackup(removed)),
+      ...names.map((name) => () => handleStore.delete(name)),
+    ];
+    for (const step of steps) {
+      try {
+        await step();
+      } catch {
+        continue;
+      }
+    }
+  }
 
   /** Never held while waiting for approval: taken only to merge one verified entry. */
   async function lock(checkActive?: () => void): Promise<{ release(): void }> {
@@ -574,15 +691,14 @@ export function credentialStore(
       return credential;
     },
     async saveProjects(origin, grants) {
-      return underLock("saved", () => {
+      return underLock("saved", async () => {
         const previous = files.read(PROJECT_CREDENTIAL_FILE);
         if (previous === undefined && grants.length === 0) return;
+        const previousProjects =
+          previous === undefined ? {} : parseProjectFile(previous);
         const next: Record<string, ProjectEntry> = {};
-        if (previous !== undefined)
-          for (const [name, entry] of Object.entries(
-            parseProjectFile(previous),
-          ))
-            if (entry.origin !== origin) next[name] = entry;
+        for (const [name, entry] of Object.entries(previousProjects))
+          if (entry.origin !== origin) next[name] = entry;
         for (const grant of grants) {
           const key = projectKey(origin, grant.project);
           next[key] = parseProjectEntry(key, { origin, ...grant });
@@ -594,7 +710,35 @@ export function credentialStore(
           throw invalidInput(
             `This device already has ${MAX_BOUND_PROJECTS} projects bound to this Forge cloud; unbind one before binding another`,
           );
-        writeProjects(previous, next);
+        const previousCredentialsText = files.read(CREDENTIAL_FILE);
+        const previousCredentials =
+          previousCredentialsText === undefined
+            ? {}
+            : parseFile(previousCredentialsText);
+        const prepared = await prepareMigration(
+          previousCredentials,
+          next,
+          previousCredentials,
+          previousProjects,
+        );
+        if (prepared === undefined) {
+          writeProjects(previous, next);
+          return;
+        }
+        writeProjects(previous, prepared.projects);
+        const credentialsText = serialize(prepared.credentials);
+        try {
+          if (
+            credentialsText !== previousCredentialsText &&
+            (previousCredentialsText !== undefined ||
+              Object.keys(prepared.credentials).length > 0)
+          )
+            persist(previousCredentialsText, prepared.credentials);
+        } catch (error) {
+          restoreProjects(previous);
+          throw error;
+        }
+        await bestEffortCleanup(prepared.superseded);
       });
     },
     associations(identity) {
@@ -611,13 +755,22 @@ export function credentialStore(
     async remove(key, removal) {
       return underLock(
         "removed",
-        () => {
+        async () => {
           removal.checkActive();
           const previous = files.read(CREDENTIAL_FILE);
           const saved = previous === undefined ? {} : parseFile(previous);
           const name = keyOf(key);
           const tokenId = saved[name]?.id;
           removal.checkBinding(tokenId);
+          const droppedEntry = saved[name];
+          const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
+          const projectHandles =
+            projectsText === undefined
+              ? []
+              : Object.values(parseProjectFile(projectsText))
+                  .filter((entry) => entry.origin === key.origin)
+                  .map((entry) => credentialTokenHandle(entry.token, entry.id))
+                  .filter((handle): handle is string => handle !== undefined);
           const dropped = dropProjects(new Set([key.origin]));
           try {
             if (tokenId !== undefined) {
@@ -637,13 +790,20 @@ export function credentialStore(
             restoreProjects(dropped);
             throw error;
           }
+          const removedHandles = [
+            ...(droppedEntry === undefined
+              ? []
+              : [credentialTokenHandle(droppedEntry.token, droppedEntry.id)]),
+            ...projectHandles,
+          ].filter((handle): handle is string => handle !== undefined);
+          await bestEffortCleanup(removedHandles, [name]);
           return tokenId;
         },
         removal.checkActive,
       );
     },
     async removeByIdentity(identity) {
-      return underLock("removed", () => {
+      return underLock("removed", async () => {
         const previous = files.read(CREDENTIAL_FILE);
         if (previous === undefined) return undefined;
         const saved = parseFile(previous);
@@ -653,6 +813,17 @@ export function credentialStore(
         if (names.length === 0) return undefined;
         const tokenId = saved[names[0]!]!.id;
         const origins = new Set(names.map((name) => saved[name]!.origin));
+        const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
+        const removedHandles = [
+          ...names.map((name) =>
+            credentialTokenHandle(saved[name]!.token, saved[name]!.id),
+          ),
+          ...(projectsText === undefined
+            ? []
+            : Object.values(parseProjectFile(projectsText))
+                .filter((entry) => origins.has(entry.origin))
+                .map((entry) => credentialTokenHandle(entry.token, entry.id))),
+        ].filter((handle): handle is string => handle !== undefined);
         for (const name of names) delete saved[name];
         const dropped = dropProjects(origins);
         try {
@@ -661,6 +832,7 @@ export function credentialStore(
           restoreProjects(dropped);
           throw error;
         }
+        await bestEffortCleanup(removedHandles, names);
         return tokenId;
       });
     },
@@ -677,7 +849,7 @@ export function credentialStore(
     bind?: BindingWrite,
     guard?: Guard,
   ): Promise<ReturnType<BindingWrite> | void> {
-    return underLock("saved", () => {
+    return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
       const saved = previous === undefined ? {} : parseFile(previous);
       const conflicting = Object.entries(saved).filter(
@@ -710,6 +882,22 @@ export function credentialStore(
         throw invalidInput(
           `This device already has ${MAX_BOUND_PROJECTS} projects bound to this Forge cloud; unbind one before binding another`,
         );
+      const previousProjectsText = files.read(PROJECT_CREDENTIAL_FILE);
+      let previousProjects: Record<string, ProjectEntry> = {};
+      let projectsReadable = true;
+      if (previousProjectsText !== undefined) {
+        try {
+          previousProjects = parseProjectFile(previousProjectsText);
+        } catch {
+          projectsReadable = false;
+        }
+      }
+      const prepared = await prepareMigration(
+        next,
+        previousProjects,
+        saved,
+        projectsReadable ? previousProjects : {},
+      );
       const rollbackCredential = (previousBytes: string | undefined): void => {
         if (previousBytes !== undefined) {
           recover(previousBytes);
@@ -724,17 +912,26 @@ export function credentialStore(
       };
       const exit = guard?.();
       let persisted = false;
+      let projectsWritten = false;
+      let bound: ReturnType<BindingWrite> | undefined;
       try {
         exit?.verify?.();
-        persist(previous, next);
+        persist(previous, prepared?.credentials ?? next);
         persisted = true;
-        return bind?.();
+        if (prepared !== undefined && projectsReadable) {
+          writeProjects(previousProjectsText, prepared.projects);
+          projectsWritten = true;
+        }
+        bound = bind?.();
       } catch (error) {
         if (persisted) rollbackCredential(previous);
+        if (projectsWritten) restoreProjects(previousProjectsText);
         throw error;
       } finally {
         exit?.();
       }
+      if (prepared !== undefined) await bestEffortCleanup(prepared.superseded);
+      return bound;
     });
   }
 
@@ -779,12 +976,12 @@ export function credentialStore(
 
   async function underLock<T>(
     verb: "saved" | "removed",
-    run: () => T,
+    run: () => T | Promise<T>,
     checkActive?: () => void,
   ): Promise<T> {
     const held = await lock(checkActive);
     try {
-      return run();
+      return await run();
     } catch (error) {
       throw error instanceof ForgeFailure
         ? error
