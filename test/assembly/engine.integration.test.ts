@@ -30,6 +30,9 @@ const prefixedWorkConfig = (prefix: string) =>
 const checkConfig = () =>
   `schemaVersion: forge.config/1\nblocks:\n  check:\n    source:\n      builtin: forge/check\n    enabled: true\n  work:\n    source:\n      builtin: forge/work\n    enabled: true\n`;
 
+const memoryWorkConfig = (scope?: string) =>
+  `schemaVersion: forge.config/1\nblocks:\n  memory:\n    source:\n      builtin: forge/memory\n    enabled: true\n${scope === undefined ? "" : `    config:\n      scope: ${scope}\n`}  work:\n    source:\n      builtin: forge/work\n    enabled: true\n`;
+
 function ageTree(path: string): void {
   const old = new Date(Date.now() - 10_000);
   const visit = (entry: string): void => {
@@ -83,12 +86,25 @@ function fixture() {
     writeFileSync(join(path, ".forge/config.yaml"), config);
     return path;
   };
-  const matches = async (cwd: string, argv: readonly string[]) => {
+  const compare = async (cwd: string, argv: readonly string[]) => {
     const warm = answered(await call(cwd, argv));
     const local = await runLocalCli(cwd, device, argv, env);
     expect([warm.exitCode, warm.stdout]).toEqual([local.status, local.stdout]);
+    return warm;
   };
-  return { root, device, project, configured, call, answered, matches };
+  const matches = async (cwd: string, argv: readonly string[]) => {
+    await compare(cwd, argv);
+  };
+  return {
+    root,
+    device,
+    project,
+    configured,
+    call,
+    answered,
+    matches,
+    compare,
+  };
 }
 
 const titles = (stdout: string): string[] =>
@@ -97,6 +113,12 @@ const titles = (stdout: string): string[] =>
   ).result.items
     .map((item) => item.title)
     .sort();
+
+const warningCount = (stdout: string, code: string): number =>
+  (
+    (JSON.parse(stdout) as { warnings?: readonly { code?: string }[] })
+      .warnings ?? []
+  ).filter((warning) => warning.code === code).length;
 
 test("integration: a warm engine answers reads per caller folder like the in-process CLI", async () => {
   const { device, project, call } = fixture();
@@ -361,4 +383,75 @@ test("integration: a warm engine reuses setup when recorded signatures are uncha
   utimesSync(config, new Date(), new Date());
   const rebuilt = answered(await call(alpha, list));
   expect(rebuilt.stdout).toContain("bbbb-1");
+}, 120_000);
+
+test("integration: a warm catalog listing sees a block toggle after reuse", async () => {
+  const { project, compare } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  ageTree(alpha);
+  const config = join(alpha, ".forge/config.yaml");
+  const list = ["issue", "list", "--json"];
+  await compare(alpha, list);
+  await compare(alpha, list);
+  writeFileSync(config, workConfig(false));
+  await compare(alpha, list);
+  writeFileSync(config, workConfig(true));
+  await compare(alpha, list);
+}, 120_000);
+
+test("integration: a warm catalog listing matches fresh fallback after project config breaks and repairs", async () => {
+  const { configured, compare } = fixture();
+  const alpha = configured("alpha", memoryWorkConfig());
+  ageTree(alpha);
+  const config = join(alpha, ".forge/config.yaml");
+  const scope = ["memory", "scope", "--json"];
+  const normal = await compare(alpha, scope);
+  expect(warningCount(normal.stdout, "PROJECT_CONFIG_UNAVAILABLE")).toBe(0);
+  await compare(alpha, scope);
+  writeFileSync(config, "schemaVersion: forge.config/1\nblocks: 33\n");
+  const broken = await compare(alpha, scope);
+  expect(warningCount(broken.stdout, "PROJECT_CONFIG_UNAVAILABLE")).toBe(1);
+  writeFileSync(config, memoryWorkConfig());
+  const repaired = await compare(alpha, scope);
+  expect(warningCount(repaired.stdout, "PROJECT_CONFIG_UNAVAILABLE")).toBe(0);
+  expect(repaired.stdout).toBe(normal.stdout);
+}, 120_000);
+
+test("integration: a warm catalog listing matches fresh fallback after memory config breaks and repairs", async () => {
+  const { configured, compare } = fixture();
+  const alpha = configured("alpha", memoryWorkConfig("repo:override"));
+  ageTree(alpha);
+  const config = join(alpha, ".forge/config.yaml");
+  const scope = ["memory", "scope", "--json"];
+  const normal = await compare(alpha, scope);
+  expect(warningCount(normal.stdout, "PROJECT_CONFIG_UNAVAILABLE")).toBe(0);
+  await compare(alpha, scope);
+  writeFileSync(config, memoryWorkConfig("33"));
+  const broken = await compare(alpha, scope);
+  expect(warningCount(broken.stdout, "PROJECT_CONFIG_UNAVAILABLE")).toBe(1);
+  writeFileSync(config, memoryWorkConfig("repo:override"));
+  const repaired = await compare(alpha, scope);
+  expect(warningCount(repaired.stdout, "PROJECT_CONFIG_UNAVAILABLE")).toBe(0);
+  expect(repaired.stdout).toBe(normal.stdout);
+}, 120_000);
+
+test("integration: a warm catalog listing replays unknown key warnings as often as a fresh engine", async () => {
+  const { configured, compare } = fixture();
+  const unknownWorkConfig =
+    "schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\n    enabled: true\n    config:\n      futureSetting: true\n";
+  const alpha = configured("alpha", unknownWorkConfig);
+  ageTree(alpha);
+  const config = join(alpha, ".forge/config.yaml");
+  const list = ["issue", "list", "--json"];
+  const first = await compare(alpha, list);
+  const reused = await compare(alpha, list);
+  expect(warningCount(first.stdout, "CONFIG_KEY_IGNORED")).toBe(1);
+  expect(warningCount(reused.stdout, "CONFIG_KEY_IGNORED")).toBe(1);
+  expect(reused.stdout).toBe(first.stdout);
+  writeFileSync(config, workConfig(true));
+  const cleared = await compare(alpha, list);
+  expect(warningCount(cleared.stdout, "CONFIG_KEY_IGNORED")).toBe(0);
+  writeFileSync(config, unknownWorkConfig);
+  const restored = await compare(alpha, list);
+  expect(warningCount(restored.stdout, "CONFIG_KEY_IGNORED")).toBe(1);
 }, 120_000);

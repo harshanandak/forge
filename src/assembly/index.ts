@@ -699,6 +699,8 @@ async function assemble(
     readonly show: ShowResult;
     snapshot?: ReturnType<typeof buildSnapshot>;
     snapshotWarnings: readonly SetupWarning[];
+    deviceSnapshot?: ReturnType<typeof buildSnapshot>;
+    deviceSnapshotWarnings: readonly SetupWarning[];
   };
   const setupEntries = options.oneShot
     ? new Map<string, SetupEntry>()
@@ -798,6 +800,7 @@ async function assemble(
           ...recorded,
           show: structuredClone(show),
           snapshotWarnings: [],
+          deviceSnapshotWarnings: [],
         });
       return show;
     } finally {
@@ -1834,16 +1837,21 @@ async function assemble(
   ): ReturnType<typeof buildSnapshot> {
     const cacheable =
       setupEntries !== undefined &&
-      !deviceMemory &&
       !invalidMemoryConfig &&
       configuredShow === undefined &&
       reportMode === "default";
     const key = cacheable ? setupKey(call.derived, call.inProject) : undefined;
     const cached = key === undefined ? undefined : validSetup(key);
-    if (cached?.snapshot !== undefined) {
-      for (const warning of cached.snapshotWarnings)
-        call.warnUnknownConfig(warning.name, warning.paths);
-      return snapshotCopy(cached.snapshot);
+    if (cached !== undefined) {
+      const hit = deviceMemory ? cached.deviceSnapshot : cached.snapshot;
+      const hitWarnings = deviceMemory
+        ? cached.deviceSnapshotWarnings
+        : cached.snapshotWarnings;
+      if (hit !== undefined) {
+        for (const warning of hitWarnings)
+          call.warnUnknownConfig(warning.name, warning.paths);
+        return snapshotCopy(hit);
+      }
     }
     const warnings: SetupWarning[] = [];
     if (key !== undefined)
@@ -1869,8 +1877,14 @@ async function assemble(
         (instance) => instance.enabled && !("builtin" in instance.source),
       )
     ) {
-      setup.snapshot = snapshotCopy(result);
-      setup.snapshotWarnings = warnings;
+      const stored = snapshotCopy(result);
+      if (deviceMemory) {
+        setup.deviceSnapshot = stored;
+        setup.deviceSnapshotWarnings = warnings;
+      } else {
+        setup.snapshot = stored;
+        setup.snapshotWarnings = warnings;
+      }
     }
     return result;
   }
