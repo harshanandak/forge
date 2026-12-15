@@ -2189,8 +2189,7 @@ export class Project {
       if (
         subroute === "restore/verify" &&
         request.method === "GET" &&
-        this.#selection.selected &&
-        this.#hasV3Root()
+        this.#selection.selected
       )
         return Response.json({
           ok: true,

@@ -2,9 +2,10 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import { digestBytes } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { createExportPageReader } from "./v3-export.ts";
-import { hasRetainedV3Restore } from "./v3-restore.ts";
+import { hasRetainedV3Restore, hasV3Restore } from "./v3-restore.ts";
 import type { Seal } from "./v3-seal.ts";
 import {
+  hasV3Root,
   readPortableBacking,
   readSealedRoot,
   ROSTER_PAGES,
@@ -13,6 +14,20 @@ import {
 } from "./v3-store.ts";
 
 const STAGE = "cloud_v3_restore";
+
+function stagedPin(db: SqlDatabase): string | null {
+  if (!hasV3Restore(db)) return null;
+  const rows = db.all(`SELECT DISTINCT pin FROM ${STAGE} LIMIT 3`);
+  if (rows.length === 0) return null;
+  const pins = new Set<string>();
+  for (const row of rows) {
+    if (row.pin === null) continue;
+    if (typeof row.pin !== "string") throw unavailable();
+    pins.add(row.pin);
+  }
+  if (pins.size !== 1) throw unavailable();
+  return [...pins][0]!;
+}
 
 function admittedPin(db: SqlDatabase): string {
   const backing = readPortableBacking(db);
@@ -31,6 +46,7 @@ export function verifyRestoreV3(
   seal: Seal,
   backing?: PortableBackingPages,
 ) {
+  if (!hasV3Root(db)) return { activated: false, pin: stagedPin(db) };
   const { root } = readSealedRoot(db, seal);
   if (root.activationDigest === undefined)
     throw new ForgeFailure({
