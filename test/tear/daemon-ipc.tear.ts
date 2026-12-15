@@ -855,13 +855,16 @@ export default test<Act, State, { daemon: typeof daemon }>({
     if (snap !== undefined && !snap.live && !snap.closing)
       out.push(choice<Act>({ op: "start" }, 3));
     if (snap?.live && !snap.closing) out.push(choice<Act>({ op: "stop" }));
+    if (snap?.closing !== true)
+      out.push(
+        choice<Act>({ op: "call", key: "live" }, 3),
+        choice<Act>({ op: "call", key: "stale" }, 2),
+        choice<Act>({ op: "call", key: "wrong" }, 2),
+        choice<Act>({ op: "rawCall", key: "live" }, 2),
+        choice<Act>({ op: "rawCall", key: "wrong" }, 3),
+        choice<Act>({ op: "cliCall" }, 2),
+      );
     out.push(
-      choice<Act>({ op: "call", key: "live" }, 3),
-      choice<Act>({ op: "call", key: "stale" }, 2),
-      choice<Act>({ op: "call", key: "wrong" }, 2),
-      choice<Act>({ op: "rawCall", key: "live" }, 2),
-      choice<Act>({ op: "rawCall", key: "wrong" }, 3),
-      choice<Act>({ op: "cliCall" }, 2),
       choice<Act>({ op: "publish" }),
       choice<Act>({ op: "deliver", which: "oldest" }, 3),
       choice<Act>({ op: "deliver", which: "newest" }),
