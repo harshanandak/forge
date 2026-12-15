@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { scanAdapters } from "./lib/adapters.ts";
 import {
+  cargoLedgerPackage,
   findLedgerViolations,
   LEDGER_PATH,
   type LedgerPackageJson,
@@ -13,9 +14,9 @@ import {
   repoRoot,
 } from "./lib/repo.ts";
 
-function ledgerSection(name: "root" | "Cloud"): string | undefined {
+function ledgerSection(name: "root" | "Cloud" | "Native"): string | undefined {
   const sections = readTextFile(LEDGER_PATH)?.split(
-    /^## (Cloud) dependencies[ \t]*\r?$/m,
+    /^## (Cloud|Native) dependencies[ \t]*\r?$/m,
   );
   if (name === "root") return sections?.[0];
   const heading = sections?.indexOf(name) ?? -1;
@@ -32,6 +33,30 @@ test("every dependency and override has a complete entry in docs/dependencies.md
   const { manifests } = scanAdapters(paths);
   expect(
     format(findLedgerViolations(ledger, pkg, manifests, new Date())),
+  ).toEqual([]);
+}, 30_000);
+
+test("every native crate dependency has a complete entry in its ledger section", () => {
+  const paths = listRepoFiles();
+  const manifests = paths
+    .filter((path) => /^native\/[^/]+\/Cargo\.toml$/.test(path))
+    .map((path) => {
+      const text = readTextFile(path);
+      if (text === undefined) throw new Error(`${path} is not readable text`);
+      return text;
+    });
+  const ledger = paths.includes(LEDGER_PATH)
+    ? ledgerSection("Native")
+    : undefined;
+  expect(
+    format(
+      findLedgerViolations(
+        ledger,
+        cargoLedgerPackage(manifests),
+        [],
+        new Date(),
+      ),
+    ),
   ).toEqual([]);
 }, 30_000);
 
@@ -96,6 +121,57 @@ test("cloud ledger adapters match their recorded owners", () => {
       ),
     ),
   ).toEqual([]);
+}, 30_000);
+
+const nativeMessages = (toml: string, ledger: string | undefined): string[] =>
+  findLedgerViolations(ledger, cargoLedgerPackage([toml]), [], today).map(
+    (violation) => violation.message,
+  );
+
+const ordinaryCrate = `[dependencies]\nserde = "1"\n`;
+
+test("a crate dependency without a native ledger entry fails", () => {
+  expect(nativeMessages(ordinaryCrate, "")).toEqual([
+    'dependency "serde" has no ledger entry (### serde)',
+  ]);
+}, 30_000);
+
+test("a complete native ledger entry satisfies a crate dependency", () => {
+  expect(nativeMessages(ordinaryCrate, `### serde\n${full()}\n`)).toEqual([]);
+}, 30_000);
+
+test("a native ledger entry with no matching crate fails", () => {
+  expect(nativeMessages("[dependencies]\n", `### gone\n${full()}\n`)).toEqual([
+    'ledger entry "gone" has no dependency in its dependency manifest; retirement is total',
+  ]);
+}, 30_000);
+
+test("target-specific crate dependency tables need native ledger entries", () => {
+  const toml = `[target.'cfg(unix)'.dependencies]\ntarget-lib = "1"\n[target.'cfg(unix)'.dev-dependencies]\ntarget-dev = "1"\n[target.'cfg(unix)'.build-dependencies]\ntarget-build = "1"\n`;
+  expect(nativeMessages(toml, "")).toEqual([
+    'dependency "target-build" has no ledger entry (### target-build)',
+    'dependency "target-dev" has no ledger entry (### target-dev)',
+    'dependency "target-lib" has no ledger entry (### target-lib)',
+  ]);
+}, 30_000);
+
+test("dev crate dependencies need native ledger entries", () => {
+  expect(nativeMessages(`[dev-dependencies]\ndev-lib = "1"\n`, "")).toEqual([
+    'dependency "dev-lib" has no ledger entry (### dev-lib)',
+  ]);
+}, 30_000);
+
+test("build crate dependencies need native ledger entries", () => {
+  expect(nativeMessages(`[build-dependencies]\nbuild-lib = "1"\n`, "")).toEqual(
+    ['dependency "build-lib" has no ledger entry (### build-lib)'],
+  );
+}, 30_000);
+
+test("a renamed crate dependency is ledgered under its real crate name", () => {
+  const toml = `[dependencies]\nrenamed-key = { version = "1", package = "real-crate" }\n`;
+  expect(nativeMessages(toml, "")).toEqual([
+    'dependency "real-crate" has no ledger entry (### real-crate)',
+  ]);
 }, 30_000);
 
 test("the guard rejects a dependency with no entry or an incomplete entry", () => {
