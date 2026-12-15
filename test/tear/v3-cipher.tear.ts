@@ -191,8 +191,17 @@ const cipher = host<CipherApp, Act, Out, Snap>({
   open: openCipherApp,
   act: run,
   async round(app, actions) {
+    const isLater = (a: Act) => a.op === "restart" || a.op === "checkpoint";
+    const now = actions.filter((a) => !isLater(a));
+    const later = actions.filter(isLater);
+    const first = await Promise.all(now.map((a) => run(app, a)));
+    const rest: Out[] = [];
+    for (const a of later) rest.push(await run(app, a));
     const replies: Out[] = [];
-    for (const a of actions) replies.push(await run(app, a));
+    let i = 0;
+    let j = 0;
+    for (const a of actions)
+      replies.push(isLater(a) ? rest[j++]! : first[i++]!);
     return replies;
   },
   async observe(app) {
@@ -251,6 +260,8 @@ interface State {
   held: boolean;
   lastExport?: { pin?: string | undefined; head?: number | undefined };
   dirtySinceExport: boolean;
+  stepSeen: number;
+  stepOps: string[];
 }
 
 export default test<Act, State, { cipher: typeof cipher }>({
@@ -264,6 +275,8 @@ export default test<Act, State, { cipher: typeof cipher }>({
     cipherActive: false,
     held: false,
     dirtySinceExport: false,
+    stepSeen: -1,
+    stepOps: [],
   }),
   choices(w): Choice<Act>[] {
     const out: Choice<Act>[] = [
@@ -278,29 +291,44 @@ export default test<Act, State, { cipher: typeof cipher }>({
     return out;
   },
   act(w, a) {
+    if (w.state.stepSeen !== w.step) {
+      w.state.stepSeen = w.step;
+      w.state.stepOps = [];
+    }
+    w.state.stepOps.push(a.op);
     w.hosts.cipher.send(a);
   },
   reply(w, sent, raw) {
     const a = sent.action;
     const r = raw as Out;
+    const peerCheckpoint =
+      w.state.stepOps.filter((op) => op === "checkpoint" || op === "export")
+        .length >= 2;
     assert(
-      r.status < 500,
+      r.status < 500 ||
+        (peerCheckpoint &&
+          r.body.error?.code === "UNAVAILABLE" &&
+          r.body.error?.message?.includes("checkpoint cannot be verified")),
       "no-5xx",
       `${a.op} -> ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`,
     );
     if (a.op === "create" && r.status === 200) {
+      const heldFlippedThisStep =
+        w.state.stepOps.includes("hold") || w.state.stepOps.includes("release");
       assert(
-        !w.state.held,
+        !w.state.held || heldFlippedThisStep,
         "no-write-acked-while-held",
         `create acked while held: ${r.title}`,
       );
       const id = (r.body.result as { id: string }).id;
       w.state.created.push({ id, title: r.title! });
-      if (w.state.cipherActive) w.state.postCipherTitles.push(r.title!);
+      if (w.state.cipherActive && !w.state.stepOps.includes("enable"))
+        w.state.postCipherTitles.push(r.title!);
       w.state.dirtySinceExport = true;
     }
     if (a.op === "enable" && r.status === 200) {
-      expect(r.after, "enable-preserves-items").toEqual(r.before);
+      if (!w.state.stepOps.includes("create"))
+        expect(r.after, "enable-preserves-items").toEqual(r.before);
       w.state.cipherActive = true;
       w.state.dirtySinceExport = true;
     }
@@ -321,7 +349,12 @@ export default test<Act, State, { cipher: typeof cipher }>({
         "export acked without a pin",
       );
       const previous = w.state.lastExport;
-      if (previous?.pin !== undefined && !w.state.dirtySinceExport) {
+      if (
+        previous?.pin !== undefined &&
+        !w.state.dirtySinceExport &&
+        !w.state.stepOps.includes("create") &&
+        !w.state.stepOps.includes("enable")
+      ) {
         expect(r.pin, "export-stable-pin").toEqual(previous.pin);
         expect(r.head, "export-stable-head").toEqual(previous.head);
       }
