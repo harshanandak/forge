@@ -72,6 +72,7 @@ async function main() {
   writeFileSync(join(project, ".forge/config.yaml"), workConfig);
   writeFileSync(empty, "");
   const baseEnv = { ...process.env, FORGE_DEVICE_ROOT: device };
+  delete baseEnv.FORGE_DAEMON;
   const created = await run(
     process.execPath,
     [
@@ -111,7 +112,6 @@ async function main() {
     FORGE_NATIVE_PACKAGE: packageRoot,
   };
   const directEnv = { ...baseEnv };
-  delete directEnv.FORGE_DAEMON;
   const argv = ["issue", "show", id, "--json"];
   const lanes = [
     {

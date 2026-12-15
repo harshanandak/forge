@@ -27,7 +27,10 @@ fn main() {
 }
 
 fn run() -> i32 {
-    let argv: Vec<String> = env::args().skip(1).collect();
+    let argv: Vec<String> = env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     if env::var("FORGE_DAEMON").ok().as_deref() == Some("1")
         && argv.first().map(String::as_str) != Some("--mcp")
         && argv.first().map(String::as_str) != Some("--hook")
