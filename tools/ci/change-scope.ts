@@ -587,11 +587,12 @@ if (import.meta.main) {
         {
           event: process.env.EVENT ?? "",
           testedSha: tested ?? "",
-          baseSha: process.env.BASE_SHA,
-          headSha: process.env.HEAD_SHA,
-          commentGuardPaths: process.env.COMMENT_GUARD_PATHS?.trim()
-            .split(/\s+/)
-            .filter(Boolean),
+          baseSha: process.env.BASE_SHA ?? "",
+          headSha: process.env.HEAD_SHA ?? "",
+          commentGuardPaths:
+            process.env.COMMENT_GUARD_PATHS?.trim()
+              .split(/\s+/)
+              .filter(Boolean) ?? [],
         },
         cwd,
       );
