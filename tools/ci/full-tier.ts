@@ -26,4 +26,5 @@ export const fullTierJobNames = [
   "Comment guard (windows-latest, Node 24)",
   "Native client (ubuntu-latest)",
   "Native client (macos-latest)",
+  "Native client (windows-latest)",
 ] as const;

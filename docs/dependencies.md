@@ -197,6 +197,16 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Trust:** the Rust project's canonical libc binding, with exact versions and checksums in `native/client/Cargo.lock`.
 - **Swap proof:** key mode, folder mode, ownership, link-count and symlink integration tests exercise the same file metadata contract the binding exposes.
 
+### windows-sys
+
+- **Saves:** the console-control, process, thread and job-object FFI declarations needed for the Windows launcher, without maintaining kernel ABI definitions by hand.
+- **Maintenance:** maintained by Microsoft in the windows-rs project and pinned exactly at 0.61.2; the lockfile records its integrity.
+- **Transitive packages:** `windows-link`, recorded with its checksum in `native/client/Cargo.lock`.
+- **Fit:** Windows-only target dependency used only by the native client; it is not installed or loaded by the Node package.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** Microsoft's canonical Rust Windows API binding, with exact versions and checksums in `native/client/Cargo.lock`.
+- **Swap proof:** Windows integration tests run the real launcher against real Node for argument passing, stream inheritance, exit codes, console control, job cleanup, detached breakaway and missing-program cases.
+
 ## Cloud dependencies
 
 ### @cloudflare/workers-oauth-provider

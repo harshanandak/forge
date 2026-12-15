@@ -591,7 +591,7 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
   );
 }, 1_000);
 
-test("Native client CI covers Linux and macOS with the Rust checks", () => {
+test("Native client CI covers Linux, macOS and Windows with the Rust checks", () => {
   const native = jobs.native!;
   assert.equal(native.needs, "changes");
   assert.equal(
@@ -599,7 +599,7 @@ test("Native client CI covers Linux and macOS with the Rust checks", () => {
     `needs.changes.outputs.native == 'true' && ${outsideQuick}`,
   );
   assert.deepEqual(native.strategy?.matrix, {
-    os: ["ubuntu-latest", "macos-latest"],
+    os: ["ubuntu-latest", "macos-latest", "windows-latest"],
   });
   assert.equal(native.steps[0]?.uses?.split("@")[0], "actions/checkout");
   assert.equal(native.steps[0]?.with?.ref, "${{ env.CI_HEAD }}");
@@ -625,6 +625,10 @@ test("Native client CI covers Linux and macOS with the Rust checks", () => {
   assert.equal(
     native.steps[2]?.with?.["bun-version"],
     "${{ env.BUN_VERSION }}",
+  );
+  assert.equal(
+    native.steps.find((step) => step.name === "Node daemon parity")?.if,
+    "matrix.os != 'windows-latest'",
   );
   assert.deepEqual(
     native.steps
