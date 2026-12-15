@@ -106,3 +106,21 @@ test(
   },
   timeout,
 );
+
+test(
+  "a portable restore without a local pages table still reseals its commits",
+  () => {
+    const { sqlite, db } = setup();
+    try {
+      db.exec(`DROP TABLE ${PAGES}`);
+      db.run(`INSERT INTO ${COMMITS} VALUES (1, ?, ?)`, ["commit", "mac"]);
+      expect(plaintextRowsRemain(db)).toBe(true);
+      expect(resealPlaintextRows(db)).toBe(false);
+      expect(textCount(db, COMMITS)).toBe(0);
+      expect(plaintextRowsRemain(db)).toBe(false);
+    } finally {
+      sqlite.close();
+    }
+  },
+  timeout,
+);

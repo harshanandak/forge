@@ -10,8 +10,16 @@ const TABLES = [
   { table: COMMITS, key: "sequence", kind: "commit" },
 ] as const;
 
+const localTables = (db: SqlDatabase) =>
+  TABLES.filter(
+    ({ table }) =>
+      db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", [
+        table,
+      ]) !== undefined,
+  );
+
 export function plaintextRowsRemain(db: SqlDatabase): boolean {
-  return TABLES.some(
+  return localTables(db).some(
     ({ table }) =>
       db.get(`SELECT 1 FROM ${table} WHERE typeof(body)='text' LIMIT 1`) !==
       undefined,
@@ -22,7 +30,7 @@ export function resealPlaintextRows(db: SqlDatabase): boolean {
   return db.transaction(() => {
     let bytes = 0;
     let picked = 0;
-    for (const { table, key, kind } of TABLES) {
+    for (const { table, key, kind } of localTables(db)) {
       const rows = db.all(
         `SELECT ${key} AS key, length(CAST(body AS BLOB)) AS bytes FROM ${table} WHERE typeof(body)='text' ORDER BY ${key} LIMIT ?`,
         [RESEAL_ROW_LIMIT - picked],
