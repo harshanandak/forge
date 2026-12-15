@@ -20,6 +20,7 @@ export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "invites/revoke",
   "members/revoke",
   "provision",
+  "hold",
 ]);
 
 export const LEASE_ROUTES: ReadonlySet<string> = new Set([
