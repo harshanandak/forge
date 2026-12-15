@@ -29,7 +29,8 @@ if (serverUrl === undefined || protocolUrl === undefined)
   throw new Error("fixture module arguments missing");
 const { startDaemonServer } = (await import(serverUrl)) as ServerModule;
 const protocol = (await import(protocolUrl)) as ProtocolModule;
-const root = mkdtempSync(join(tmpdir(), "fd-close-race-"));
+const shortRoot = process.platform === "win32" ? tmpdir() : "/tmp";
+const root = mkdtempSync(join(shortRoot, "fd-close-race-"));
 const key = Buffer.alloc(32, 7);
 const address = protocol.daemonEndpoint(root, "probe").address;
 const runs: string[] = [];
