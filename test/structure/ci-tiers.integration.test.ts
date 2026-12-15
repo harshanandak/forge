@@ -209,6 +209,8 @@ test("Changes preserves the diff, outputs and setup steps", () => {
       "actions/checkout",
       "oven-sh/setup-bun",
       "diff",
+      "manifest-precheck",
+      "merge-check",
       "main-jobs",
       "manifest-cache",
       "source-manifest",
@@ -335,25 +337,40 @@ test("CI loads local actions from the workflow commit", () => {
   assert.deepEqual(failures, []);
 }, 1_000);
 
-test("Structure checks merges from main on pull requests after the Quick checks", () => {
-  const steps = jobs.structure!.steps;
+test("Changes validates the tested merge manifest before any install on pull requests", () => {
+  const steps = jobs.changes!.steps;
+  const precheck = steps.find((step) => step.id === "manifest-precheck");
+  assert.equal(precheck?.if, "github.event_name == 'pull_request'");
+  assert.deepEqual(precheck?.env, {
+    EVENT: "${{ github.event_name }}",
+    BASE_SHA: "${{ github.event.pull_request.base.sha }}",
+    HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
+  });
+  assert.equal(
+    precheck?.run?.trim(),
+    "bun tools/ci/change-scope.ts --precheck",
+  );
+  const diffIndex = steps.findIndex((step) => step.id === "diff");
+  const cacheIndex = steps.findIndex((step) => step.id === "manifest-cache");
+  assert.ok(diffIndex >= 0 && diffIndex < steps.indexOf(precheck!));
+  assert.ok(steps.indexOf(precheck!) < cacheIndex);
+  for (const step of steps.slice(0, steps.indexOf(precheck!)))
+    assert.doesNotMatch(step.run ?? "", /^\s*bun install\b/m);
+}, 1_000);
+
+test("Changes checks merges from main on pull requests before installs and heavy jobs", () => {
+  const steps = jobs.changes!.steps;
   const checkout = steps.find((step) =>
     step.uses?.startsWith("actions/checkout@"),
   );
-  assert.deepEqual(checkout?.with, {
-    ref: "${{ env.CI_HEAD }}",
-    "fetch-depth": 0,
-  });
-  const quick = steps.findIndex(
-    (step) => step.name === "Quick lint, format and typecheck",
-  );
-  assert.ok(quick >= 0, "Quick checks must precede the merge check");
-  const mergeCheck = steps[quick + 1];
+  assert.deepEqual(checkout?.with, { "fetch-depth": 0 });
+  const mergeCheck = steps.find((step) => step.id === "merge-check");
   assert.deepEqual(
     mergeCheck,
     {
+      id: "merge-check",
       name: "Check merges from main",
-      if: "${{ !cancelled() && github.event_name == 'pull_request' }}",
+      if: "github.event_name == 'pull_request'",
       env: {
         BASE_SHA: "${{ github.event.pull_request.base.sha }}",
         HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
@@ -371,7 +388,7 @@ test("Structure checks merges from main on pull requests after the Quick checks"
         "",
       ].join("\n"),
     },
-    "Missing pull-request merge check after Quick",
+    "Missing pull-request merge check in Changes",
   );
   assert.ok(mergeCheck?.run);
   assert.match(mergeCheck.run, /"refs\/remotes\/origin\/\$BASE_REF"/);
@@ -379,7 +396,16 @@ test("Structure checks merges from main on pull requests after the Quick checks"
     mergeCheck.run,
     /^\s*bun\s+(?:\.\/)?tools\/ci\/merge-from-main\.ts(?:\s|$)/m,
   );
-  assert.equal(steps[quick + 2]?.if, "always()");
+  const cacheIndex = steps.findIndex((step) => step.id === "manifest-cache");
+  assert.ok(steps.indexOf(mergeCheck!) < cacheIndex);
+  for (const step of steps.slice(0, steps.indexOf(mergeCheck!)))
+    assert.doesNotMatch(step.run ?? "", /^\s*bun install\b/m);
+  for (const step of jobs.structure!.steps)
+    assert.doesNotMatch(step.run ?? "", /merge-from-main\.ts/);
+  const quick = jobs.structure!.steps.findIndex(
+    (step) => step.name === "Quick lint, format and typecheck",
+  );
+  assert.equal(jobs.structure!.steps[quick + 1]?.if, "always()");
 }, 1_000);
 
 test("CI_HEAD uses the queued commit and Speed compares its base", () => {

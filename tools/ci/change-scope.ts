@@ -579,6 +579,38 @@ export function classifyChange(
 if (import.meta.main) {
   if (process.argv[2] === "--self-test") {
     selfTest();
+  } else if (process.argv[2] === "--precheck") {
+    const cwd = process.cwd();
+    const tested = process.env.CI_BUILD_SHA;
+    try {
+      classifyChangeManifest(
+        {
+          event: process.env.EVENT ?? "",
+          testedSha: tested ?? "",
+          baseSha: process.env.BASE_SHA,
+          headSha: process.env.HEAD_SHA,
+          commentGuardPaths: process.env.COMMENT_GUARD_PATHS?.trim()
+            .split(/\s+/)
+            .filter(Boolean),
+        },
+        cwd,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (
+        process.env.EVENT === "pull_request" &&
+        message === "Tested merge does not match the event base and head" &&
+        tested &&
+        tested !== process.env.HEAD_SHA
+      ) {
+        console.error(
+          `::error::Stale PR merge ref: tested merge commit ${tested} does not match event base ${process.env.BASE_SHA ?? ""} and head ${process.env.HEAD_SHA ?? ""}. Refresh and re-run CI so the merge ref is recreated for the exact head; do not debug install steps.`,
+        );
+      } else {
+        console.error(`::error::${message}`);
+      }
+      process.exitCode = 1;
+    }
   } else {
     const cwd = process.cwd();
     const tested = process.env.CI_BUILD_SHA;
