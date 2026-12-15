@@ -811,7 +811,7 @@ jobs:
         run: |
           root="native/client/target/${{ matrix.rust }}/package-smoke"
           mkdir -p "$root"
-          tar -xzf "$NATIVE_TARBALL" -C "$root"
+          tar -xz -C "$root" < "$NATIVE_TARBALL"
           expected="$(node dist/bin/forge.js --version)"
           actual="$("$root/package/${{ matrix.executable }}" --version)"
           if [ "$actual" != "$expected" ]; then

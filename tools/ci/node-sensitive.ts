@@ -207,6 +207,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to check the sandbox subprocess wrapper.",
   "test/spawn-budget.test.ts":
     "Conservatively retains Node command literals passed to a fake spawn.",
+  "test/structure/ci-full-tier.integration.test.ts":
+    "Imports the native package table from the tool that runs npm pack.",
   "test/structure/ci-tiers.integration.test.ts":
     "Checks the workflow command that launches the Node parity script.",
   "test/structure/ci-selection.integration.test.ts":
@@ -283,6 +285,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for signals coverage.",
   "test/structure/release.test.ts":
     "Pins the exact Node release gate command so shell comments or swallowed failures are refused.",
+  "test/tools/release/native-packages.test.ts":
+    "Imports the native package checks from the tool that runs npm pack.",
   "test/tools/release/journeys.integration.test.ts":
     "Launches selected Node and real Bun tests to refuse missing, failed and skipped release journeys.",
   "test/tools/source-selection.test.ts":

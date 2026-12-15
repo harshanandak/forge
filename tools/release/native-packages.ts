@@ -1,18 +1,15 @@
-import { execFileSync } from "node:child_process";
+import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  rmSync,
-  lstatSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 type Os = "linux" | "darwin" | "win32";
 type Cpu = "x64" | "arm64";
@@ -112,13 +109,16 @@ export function packNative(
   );
   const output = resolve(destination);
   mkdirSync(output, { recursive: true });
-  execFileSync(
-    process.platform === "win32" ? "npm.cmd" : "npm",
-    ["pack", "--ignore-scripts", "--pack-destination", output],
-    { cwd: folder, stdio: "pipe", windowsHide: true },
-  );
-  const tarball = join(output, `${spec.package}-${rootPackage.version}.tgz`);
-  if (!existsSync(tarball)) invalid(`npm pack did not write ${tarball}`);
+  execSync("npm pack --ignore-scripts", {
+    cwd: folder,
+    stdio: "pipe",
+    windowsHide: true,
+  });
+  const name = `${spec.package}-${rootPackage.version}.tgz`;
+  if (!existsSync(join(folder, name)))
+    invalid(`npm pack did not write ${name}`);
+  const tarball = join(output, name);
+  copyFileSync(join(folder, name), tarball);
   return tarball;
 }
 
@@ -158,72 +158,75 @@ function single(value: unknown, wanted: string): boolean {
   return Array.isArray(value) && value.length === 1 && value[0] === wanted;
 }
 
+type Entry = { mode: number; data: Buffer };
+function entries(tarball: Buffer): Map<string, Entry> {
+  const tar = gunzipSync(tarball);
+  const found = new Map<string, Entry>();
+  for (let offset = 0; offset + 512 <= tar.length && tar[offset] !== 0;) {
+    const header = tar.subarray(offset, offset + 512);
+    const text = (from: number, to: number) =>
+      header.toString("utf8", from, to).split("\0")[0]!.trim();
+    const name = text(0, 100);
+    const size = Number.parseInt(text(124, 136), 8);
+    const start = offset + 512;
+    if (text(156, 157) !== "0" || text(345, 500) !== "")
+      invalid(`${name} is not a regular file`);
+    if (found.has(name)) invalid(`duplicate file: ${name}`);
+    if (!(size >= 0) || start + size > tar.length)
+      invalid(`${name} is truncated`);
+    found.set(name, {
+      mode: Number.parseInt(text(100, 108), 8),
+      data: tar.subarray(start, start + size),
+    });
+    offset = start + Math.ceil(size / 512) * 512;
+  }
+  return found;
+}
+
 export function checkNative(key: string, tarball: string): string {
   const spec = nativeTarget(key);
   const bytes = readFileSync(tarball);
-  const listing = execFileSync("tar", ["-tzf", tarball], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-  });
-  const expected = [
-    "package/LICENSE",
-    "package/package.json",
-    `package/${spec.executable}`,
-  ].sort();
-  const names = listing.split("\n").filter(Boolean).sort();
+  const files = entries(bytes);
+  const packed = files.get("package/package.json");
+  const binary = files.get(`package/${spec.executable}`);
   if (
-    names.length !== expected.length ||
-    names.some((name, index) => name !== expected[index])
+    files.size !== 3 ||
+    !files.has("package/LICENSE") ||
+    packed === undefined ||
+    binary === undefined
   )
-    invalid(`unexpected file list: ${names.join(", ")}`);
-  const directory = mkdtempSync(join(tmpdir(), "forge-native-package-"));
+    invalid(`unexpected file list: ${[...files.keys()].join(", ")}`);
+  let manifest: unknown;
   try {
-    execFileSync("tar", ["-xzpf", tarball, "-C", directory], {
-      stdio: "pipe",
-      windowsHide: true,
-    });
-    const root = join(directory, "package");
-    let manifest: unknown;
-    try {
-      manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    } catch {
-      invalid("package.json is not JSON");
-    }
-    if (!manifest || typeof manifest !== "object" || Array.isArray(manifest))
-      invalid("package.json is not an object");
-    const json = manifest as Record<string, unknown>;
-    if (json.name !== spec.package) invalid("package name does not match");
-    if (json.version !== rootPackage.version) invalid("version does not match");
-    if (!single(json.os, spec.os) || !single(json.cpu, spec.cpu))
-      invalid("os or cpu does not match");
-    if (!single(json.files, spec.executable)) invalid("files does not match");
-    const allowed = new Set([
-      "name",
-      "version",
-      "description",
-      "license",
-      "repository",
-      "os",
-      "cpu",
-      "files",
-    ]);
-    for (const field of Object.keys(json))
-      if (!allowed.has(field)) invalid(`forbidden package field: ${field}`);
-    const binaryPath = join(root, spec.executable);
-    for (const file of ["LICENSE", "package.json", spec.executable])
-      if (!lstatSync(join(root, file)).isFile())
-        invalid(`${file} is not a regular file`);
-    const stat = lstatSync(binaryPath);
-    if (spec.os !== "win32" && (stat.mode & 0o777) !== 0o755)
-      invalid("Unix binary is not mode 0755");
-    const binary = readFileSync(binaryPath);
-    if (spec.format === "elf") elf(binary, spec.machine);
-    if (spec.format === "macho") macho(binary, spec.machine);
-    if (spec.format === "pe") pe(binary, spec.machine);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
+    manifest = JSON.parse(packed.data.toString("utf8"));
+  } catch {
+    invalid("package.json is not JSON");
   }
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest))
+    invalid("package.json is not an object");
+  const json = manifest as Record<string, unknown>;
+  if (json.name !== spec.package) invalid("package name does not match");
+  if (json.version !== rootPackage.version) invalid("version does not match");
+  if (!single(json.os, spec.os) || !single(json.cpu, spec.cpu))
+    invalid("os or cpu does not match");
+  if (!single(json.files, spec.executable)) invalid("files does not match");
+  const allowed = new Set([
+    "name",
+    "version",
+    "description",
+    "license",
+    "repository",
+    "os",
+    "cpu",
+    "files",
+  ]);
+  for (const field of Object.keys(json))
+    if (!allowed.has(field)) invalid(`forbidden package field: ${field}`);
+  if (spec.os !== "win32" && (binary.mode & 0o777) !== 0o755)
+    invalid("Unix binary is not mode 0755");
+  if (spec.format === "elf") elf(binary.data, spec.machine);
+  if (spec.format === "macho") macho(binary.data, spec.machine);
+  if (spec.format === "pe") pe(binary.data, spec.machine);
   return createHash("sha256").update(bytes).digest("hex");
 }
 

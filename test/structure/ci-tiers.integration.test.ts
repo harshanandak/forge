@@ -707,7 +707,7 @@ test("Native package CI builds, packs, checks, runs and uploads every table targ
   const smoke = job.steps.find((step) => step.name === "Run the packed binary");
   assert.equal(smoke?.if, "runner.arch == matrix.execute_arch");
   assert.match(smoke?.run ?? "", /node dist\/bin\/forge\.js --version/);
-  assert.match(smoke?.run ?? "", /tar -xzf "\$NATIVE_TARBALL"/);
+  assert.match(smoke?.run ?? "", /tar -xz -C "\$root" < "\$NATIVE_TARBALL"/);
   const upload = job.steps.at(-1);
   assert.match(upload?.uses ?? "", /^actions\/upload-artifact@[a-f0-9]{40}/);
   assert.equal(upload?.with?.name, "native-package-${{ matrix.key }}");

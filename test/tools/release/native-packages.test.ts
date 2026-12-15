@@ -115,35 +115,67 @@ test("check accepts a valid linux x64 package", () => {
   );
 });
 
-const cases: [string, () => Entry[]][] = [
-  ["a wrong name", () => validEntries({ name: `${spec.package}-wrong` })],
+const cases: [string, string, () => Entry[]][] = [
+  [
+    "a wrong name",
+    "package name does not match",
+    () => validEntries({ name: `${spec.package}-wrong` }),
+  ],
   [
     "a wrong version",
+    "version does not match",
     () => validEntries({ version: `${rootPackage.version}-wrong` }),
   ],
-  ["a wrong os", () => validEntries({ os: ["darwin"] })],
-  ["a wrong cpu", () => validEntries({ cpu: ["arm64"] })],
+  [
+    "a wrong os",
+    "os or cpu does not match",
+    () => validEntries({ os: ["darwin"] }),
+  ],
+  [
+    "a wrong cpu",
+    "os or cpu does not match",
+    () => validEntries({ cpu: ["arm64"] }),
+  ],
   [
     "an extra file",
+    "unexpected file list",
     () =>
       validEntries({}, elf(62), 0o755, [
         { name: "package/extra", mode: 0o644, data: Buffer.from("x") },
       ]),
   ],
-  ["a missing binary", () => validEntries({}, elf(62), 0o755, [], true)],
+  [
+    "a missing binary",
+    "unexpected file list",
+    () => validEntries({}, elf(62), 0o755, [], true),
+  ],
   [
     "a postinstall script",
+    "forbidden package field: scripts",
     () => validEntries({ scripts: { postinstall: "true" } }),
   ],
   [
     "a dependency field",
+    "forbidden package field: dependencies",
     () => validEntries({ dependencies: { leftpad: "1.0.0" } }),
   ],
-  ["a non-executable Unix binary", () => validEntries({}, elf(62), 0o644)],
-  ["a binary for the wrong CPU", () => validEntries({}, elf(183))],
-  ["a dynamically linked Linux binary", () => validEntries({}, elf(62, true))],
+  [
+    "a non-executable Unix binary",
+    "Unix binary is not mode 0755",
+    () => validEntries({}, elf(62), 0o644),
+  ],
+  [
+    "a binary for the wrong CPU",
+    "binary CPU does not match",
+    () => validEntries({}, elf(183)),
+  ],
+  [
+    "a dynamically linked Linux binary",
+    "Linux binary is dynamically linked",
+    () => validEntries({}, elf(62, true)),
+  ],
 ];
-for (const [name, entries] of cases)
+for (const [name, message, entries] of cases)
   test(`check rejects ${name}`, () => {
-    expect(reject(entries())).toThrow("native package:");
+    expect(reject(entries())).toThrow(`native package: ${message}`);
   });

@@ -72,6 +72,7 @@ export function nativeScope(paths: readonly string[] | null): boolean {
     (path) =>
       path === "native" ||
       path.startsWith("native/") ||
+      path === "tools/release/native-packages.ts" ||
       nativeDaemon.test(path) ||
       path === "src/version.ts" ||
       path === "bin/forge.ts" ||
