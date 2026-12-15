@@ -15,15 +15,18 @@ import {
 import { ForgeFailure } from "../contract/failure.ts";
 import type { SyncSocketFactoryPort } from "../ports/sync-socket.ts";
 import type { ReplyCache, ReplyCacheKey } from "../ports/reply-cache.ts";
+import type { ProcessPort } from "../ports/process.ts";
+import type { ForgeHandleStore } from "../ports/secret-provider.ts";
+import type { Unavailable } from "../generated/types.ts";
 import {
   MAX_BOUND_PROJECTS,
-  credentialStore,
   openCloudFiles,
   type CredentialStore,
 } from "./cloud-profile.ts";
+import { cloudCredentialStore } from "./cloud-credential-store.ts";
 import {
   createCloudLeaseClient,
-  requireCredential,
+  resolveCredential,
 } from "./cloud-state-client.ts";
 import { cloudReplyCacheSecurity } from "./cloud-replica.ts";
 import { CLOUD_REPLY_CACHED_READS } from "./cloud-reply-reads.ts";
@@ -212,6 +215,8 @@ export async function runCloudReplyRefresherProcess(
     readonly fetch?: CloudFetch;
     readonly socketFactory?: SyncSocketFactoryPort;
     readonly syncTimers?: SyncSocketTimers;
+    readonly process?: ProcessPort;
+    readonly handles?: ForgeHandleStore | Unavailable;
   } = {},
 ): Promise<CloudReplyRefresherProcessResult> {
   const parsed = readCloudReplyRefresherConfig(env);
@@ -240,7 +245,13 @@ export async function runCloudReplyRefresherProcess(
   let capacity: CloudReplyRefreshCapacity;
   let hub: SyncSocketHub;
   try {
-    credentials = credentialStore(openCloudFiles(config.home));
+    credentials = cloudCredentialStore(openCloudFiles(config.home), {
+      root: process.cwd(),
+      home: config.home,
+      env,
+      ...(options.process === undefined ? {} : { process: options.process }),
+      ...(options.handles === undefined ? {} : { handles: options.handles }),
+    });
     capacity = createCloudReplyRefreshCapacity(CLOUD_REPLY_REFRESH_HOT_LIMIT);
     hub = createSyncSocketHub({
       socketFactory: options.socketFactory ?? createNodeSyncSocketFactory(),
@@ -275,7 +286,7 @@ export async function runCloudReplyRefresherProcess(
 
   async function openProject(key: ReplyCacheKey): Promise<OpenProjectResult> {
     try {
-      requireCredential(credentials, key, now());
+      await resolveCredential(credentials, key, now());
     } catch {
       return "credentials";
     }
@@ -314,11 +325,13 @@ export async function runCloudReplyRefresherProcess(
     };
   }
 
-  function startActive(runtime: ManagedProject): "started" | WorkerOutcome {
+  async function startActive(
+    runtime: ManagedProject,
+  ): Promise<"started" | WorkerOutcome> {
     const { key, cache } = runtime;
     let sync: { dispose(): void } | undefined;
     try {
-      requireCredential(credentials, key, now());
+      await resolveCredential(credentials, key, now());
       const client = createCloudLeaseClient({
         key,
         credentials,
@@ -359,7 +372,18 @@ export async function runCloudReplyRefresherProcess(
       sync = hub.acquire({
         origin: config.origin,
         project: key.project,
-        credential: () => credentials.lookup(key, now())?.token,
+        credential: async () => {
+          try {
+            return (await resolveCredential(credentials, key, now())).token;
+          } catch (error) {
+            if (
+              error instanceof ForgeFailure &&
+              error.error.code === "AUTH_REQUIRED"
+            )
+              return undefined;
+            throw error;
+          }
+        },
         selected: () => true,
         onChanged: (change) => {
           const targets = cloudReplyChangedTargets(
@@ -535,7 +559,7 @@ export async function runCloudReplyRefresherProcess(
         !shouldServe(runtime)
       )
         continue;
-      const started = startActive(runtime);
+      const started = await startActive(runtime);
       if (started === "started") continue;
       if (started === "credentials") setup.credentials = true;
       else setup.failed = true;

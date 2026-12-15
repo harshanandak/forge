@@ -18,6 +18,8 @@ import { MAX_FANOUT_PROJECTS } from "../contract/fanout.ts";
 import { isLoginSession } from "../contract/login-session.ts";
 import { removeConflict } from "../core/config/files.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
+import type { ForgeHandleStore } from "../ports/secret-provider.ts";
+import type { Unavailable } from "../generated/types.ts";
 import { PROJECT_ID_PATTERN } from "./project-manifest.ts";
 
 export const CREDENTIAL_FILE = "credentials.json";
@@ -59,6 +61,7 @@ export interface CloudBinding {
 type Guard = () => import("../ports/store.ts").StoreGuardExit;
 type BindingWrite = () => "created" | "unchanged";
 export interface CredentialStore {
+  readonly handles?: ForgeHandleStore | Unavailable;
   lookup(key: CredentialKey, nowMs: number): DeviceCredential | undefined;
   associations(identity: string): readonly CredentialKey[];
   boundForOrigin(origin: string): readonly CredentialKey[];
@@ -102,6 +105,7 @@ export interface CredentialStoreOptions {
   /** Pauses between attempts to take the file lock. */
   readonly wait?: (ms: number) => Promise<void>;
   readonly attempts?: number;
+  readonly handles?: ForgeHandleStore | Unavailable;
 }
 type PrivateChecks = {
   directory(path: string, created?: boolean): void;
@@ -117,6 +121,29 @@ const TOKEN_ID = /^[0-9a-f]{16}$/;
 const TOKEN = /^fct_([0-9a-f]{16})\.[A-Za-z0-9_-]{43}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const FORMAT = "forge/device-credential/1";
+const HANDLE_HEAD = "forge-handle/1/";
+
+export function cloudTokenHandle(id: string): string {
+  return `cloud-token/${id}`;
+}
+
+export function cloudTokenReference(id: string): string {
+  return `${HANDLE_HEAD}${cloudTokenHandle(id)}`;
+}
+
+export function credentialTokenHandle(
+  token: string,
+  id: string,
+): string | undefined {
+  return token === cloudTokenReference(id) ? cloudTokenHandle(id) : undefined;
+}
+
+export function inlineCloudToken(token: string, id: string): boolean {
+  return TOKEN.exec(token)?.[1] === id;
+}
+
+const storedCloudToken = (token: string, id: string): boolean =>
+  inlineCloudToken(token, id) || credentialTokenHandle(token, id) !== undefined;
 
 const integrity = (): ForgeFailure =>
   new ForgeFailure({
@@ -353,7 +380,7 @@ function parseProjectEntry(key: string, value: unknown): ProjectEntry {
       typeof id !== "string" ||
       !TOKEN_ID.test(id) ||
       typeof token !== "string" ||
-      TOKEN.exec(token)?.[1] !== id ||
+      !storedCloudToken(token, id) ||
       typeof expiresAt !== "string" ||
       isoMs(expiresAt) === undefined ||
       (session !== undefined && !isLoginSession(session)) ||
@@ -441,7 +468,7 @@ function parseEntry(key: string, value: unknown): CredentialEntry {
       typeof id !== "string" ||
       !TOKEN_ID.test(id) ||
       typeof token !== "string" ||
-      TOKEN.exec(token)?.[1] !== id ||
+      !storedCloudToken(token, id) ||
       typeof expiresAt !== "string" ||
       isoMs(expiresAt) === undefined ||
       (session !== undefined && !isLoginSession(session)) ||
@@ -522,6 +549,7 @@ export function credentialStore(
   }
 
   return {
+    ...(options.handles === undefined ? {} : { handles: options.handles }),
     lookup(key, nowMs) {
       const found = load()[keyOf(key)];
       if (found === undefined || Date.parse(found.expiresAt) <= nowMs)

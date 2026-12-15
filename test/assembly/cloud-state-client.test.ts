@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { parseStateInput } from "../../cloud/src/state-input.ts";
 import {
@@ -17,10 +18,14 @@ import {
 import { wireDeviceId } from "../../src/assembly/cloud-login.ts";
 import {
   CREDENTIAL_FILE,
+  cloudTokenHandle,
+  cloudTokenReference,
   credentialStore,
   type CredentialEntry,
   type CredentialKey,
+  type CredentialStore,
 } from "../../src/assembly/cloud-profile.ts";
+import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import type { LeaseRecord } from "../../src/generated/types.ts";
@@ -92,6 +97,36 @@ const ops: [string, Run, unknown[]][] = [
   ["command", (c) => c.command(cmd, () => true), [TOKEN, wireCmd, undefined]],
 ];
 
+function memoryHandles() {
+  const values = new Map<string, string>();
+  const store: ForgeHandleStore = {
+    backend: "memory",
+    get: (name) => Promise.resolve(values.get(name)),
+    set: (name, value) => {
+      values.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete: (name) => {
+      values.delete(name);
+      return Promise.resolve(true);
+    },
+  };
+  return { store, values };
+}
+
+function generatedToken(id: string) {
+  return `fct_${id}.${randomBytes(32).toString("base64url")}`;
+}
+
+function referencedEntry() {
+  const id = randomBytes(8).toString("hex");
+  return {
+    id,
+    token: generatedToken(id),
+    entry: entry(NOW, { id, token: cloudTokenReference(id) }),
+  };
+}
+
 let touched = 0;
 const never = (): never => {
   touched++;
@@ -119,6 +154,7 @@ function rig(
     bound?: Partial<CredentialKey>;
     answer?: LeaseResult | CommandResult | Error;
     signal?: AbortSignal;
+    handles?: CredentialStore["handles"];
   } = {},
 ) {
   const calls: unknown[][] = [];
@@ -139,6 +175,7 @@ function rig(
   };
   const credentials = credentialStore(
     filesWith(options.entries ?? [entry(NOW)], options.text),
+    options.handles === undefined ? {} : { handles: options.handles },
   );
   const client = createCloudLeaseClient({
     key,
@@ -169,6 +206,106 @@ for (const [name, run, sent] of ops)
     expect(await run(client)).toEqual(LEASE);
     expect(calls).toEqual([sent]);
   }, 10_000);
+
+test("a reference-backed credential sends the handle value and never the file reference", async () => {
+  const referenced = referencedEntry();
+  const handles = memoryHandles();
+  await handles.store.set(cloudTokenHandle(referenced.id), referenced.token);
+  const { client, calls } = rig({
+    entries: [referenced.entry],
+    handles: handles.store,
+  });
+  expect(await client.claim(claim)).toEqual(LEASE);
+  expect(calls).toEqual([[referenced.token, "claim", claim, undefined]]);
+  expect(JSON.stringify(calls)).not.toContain(
+    cloudTokenReference(referenced.id),
+  );
+}, 10_000);
+
+test("an inline credential still resolves when the handle store is unavailable", async () => {
+  const id = randomBytes(8).toString("hex");
+  const token = generatedToken(id);
+  const locked = {
+    kind: "unavailable" as const,
+    reason: "the test store is locked",
+    remedy: "unlock the test store or log in again",
+  };
+  const { client, calls } = rig({
+    entries: [entry(NOW, { id, token })],
+    handles: locked,
+  });
+  expect(await client.holder(SUBJECT)).toEqual(LEASE);
+  expect(calls).toEqual([[token, SUBJECT, undefined]]);
+}, 10_000);
+
+test("a reference with an unavailable store is a typed failure before any request", async () => {
+  const referenced = referencedEntry();
+  const locked = {
+    kind: "unavailable" as const,
+    reason: "the test store is locked",
+    remedy: "unlock the test store or log in again",
+  };
+  const { client, calls } = rig({
+    entries: [referenced.entry],
+    handles: locked,
+  });
+  const failed = await failureOf(() => client.claim(claim));
+  expect(failed.error.code).toBe("UNAVAILABLE");
+  expect(failed.error.message).toBe("the test store is locked");
+  expect(failed.error.repair).toBe("unlock the test store or log in again");
+  expect(calls).toEqual([]);
+}, 10_000);
+
+test("a missing handle is AUTH_REQUIRED and a malformed handle value is UNAVAILABLE before any request", async () => {
+  const missing = referencedEntry();
+  const emptyHandles = memoryHandles();
+  const missingRun = rig({
+    entries: [missing.entry],
+    handles: emptyHandles.store,
+  });
+  expect(
+    (await failureOf(() => missingRun.client.claim(claim))).error.code,
+  ).toBe("AUTH_REQUIRED");
+  expect(missingRun.calls).toEqual([]);
+
+  const malformed = referencedEntry();
+  const wrongHandles = memoryHandles();
+  await wrongHandles.store.set(
+    cloudTokenHandle(malformed.id),
+    generatedToken(randomBytes(8).toString("hex")),
+  );
+  const wrongRun = rig({
+    entries: [malformed.entry],
+    handles: wrongHandles.store,
+  });
+  expect((await failureOf(() => wrongRun.client.claim(claim))).error.code).toBe(
+    "UNAVAILABLE",
+  );
+  expect(wrongRun.calls).toEqual([]);
+}, 10_000);
+
+test("a handle read failure keeps the store's unavailable remedy and sends no request", async () => {
+  const referenced = referencedEntry();
+  const handles = memoryHandles();
+  const refusing: ForgeHandleStore = {
+    ...handles.store,
+    get: () =>
+      Promise.resolve({
+        kind: "unavailable",
+        reason: "the test store refused the read",
+        remedy: "unlock the test store or log in again",
+      }),
+  };
+  const { client, calls } = rig({
+    entries: [referenced.entry],
+    handles: refusing,
+  });
+  const failed = await failureOf(() => client.holder(SUBJECT));
+  expect(failed.error.code).toBe("UNAVAILABLE");
+  expect(failed.error.message).toBe("the test store refused the read");
+  expect(failed.error.repair).toBe("unlock the test store or log in again");
+  expect(calls).toEqual([]);
+}, 10_000);
 
 test("opted-in delivery policy is checked separately from the declared links output", async () => {
   const call = {
