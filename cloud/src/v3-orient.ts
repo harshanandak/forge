@@ -16,9 +16,11 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const size = (value: unknown): number =>
   encoder.encode(JSON.stringify(value)).length;
-// eslint-disable-next-line no-control-regex
 const oneLine = (value: unknown): string =>
-  String(value).replace(/[\u0000-\u001f\u007f]+/g, " ");
+  Array.from(String(value), (char) => {
+    const code = char.charCodeAt(0);
+    return code < 0x20 || code === 0x7f ? " " : char;
+  }).join("");
 
 function version(text: string): string {
   let hash = 0x811c9dc5;
