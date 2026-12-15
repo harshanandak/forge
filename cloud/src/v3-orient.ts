@@ -13,7 +13,7 @@ const SECTIONS = ["links", "body", "comments"] as const;
 type Section = (typeof SECTIONS)[number];
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const size = (value: unknown): number =>
   encoder.encode(JSON.stringify(value)).length;
 const oneLine = (value: unknown): string =>
@@ -163,6 +163,8 @@ function page(
   const bytes = encoder.encode(text);
   if (offset >= bytes.length)
     throw fail("INPUT_INVALID", "cursor is past the end of the section");
+  if (boundary(bytes, offset) !== offset)
+    throw fail("INPUT_INVALID", "cursor offset splits a character");
   const heading = `# ${id}: ${section} from byte ${offset}\n${UNTRUSTED}\n\n`;
   let end = bytes.length;
   const build = (): Orient => {

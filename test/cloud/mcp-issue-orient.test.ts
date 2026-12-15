@@ -261,3 +261,25 @@ test("long titles and labels keep the claim and untrusted notice in the facts", 
   expect(orient.pack).toContain("Project context: not served");
   expect(orient.pack).toContain("Untrusted");
 });
+
+test("overflow refuses a cursor offset inside a character", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: "Wide",
+      body: "é".repeat(3000),
+    }),
+  );
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  const first = orient.omitted!.find((item) => item.section === "body")!.cursor;
+  const [name, , hash] = first.split(":");
+  const split = await mcp(other, "issue.orient", {
+    id: "forge-1",
+    cursor: `${name}:27:${hash}`,
+  });
+  expect((split.body as { error: { code: string } }).error.code).toBe(
+    "INPUT_INVALID",
+  );
+});
