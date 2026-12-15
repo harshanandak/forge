@@ -187,8 +187,6 @@ export function exportV3Stream(
   );
   const tombstoneDigest = tombstoneDigestOf(verified.image);
   releaseV3ImageMemory(verified.image);
-  if (projectIdentity !== undefined)
-    bindProjectIdentity(db, seal, source, projectIdentity);
   const manifest =
     projectIdentity === undefined
       ? signManifest(seal, unsigned)
@@ -208,6 +206,8 @@ export function exportV3Stream(
       : digestBytes(canonicalJson(manifest));
   if (portableBytes(manifest, [], pin) + pagesJsonBytes >= EXPORT_BYTES)
     throw unavailable();
+  if (projectIdentity !== undefined)
+    bindProjectIdentity(db, seal, source, projectIdentity);
   const rootHash = digestBytes(canonicalJson(root));
   const pages: Iterable<PortablePage> = {
     *[Symbol.iterator]() {

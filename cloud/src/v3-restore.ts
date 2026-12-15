@@ -592,12 +592,7 @@ export function restoreV3Object(
       transcriptPages,
     );
     if (portable.manifest.projectIdentity !== undefined)
-      bindProjectIdentity(
-        db,
-        seal,
-        project,
-        portable.manifest.projectIdentity,
-      );
+      bindProjectIdentity(db, seal, project, portable.manifest.projectIdentity);
     const sql = watch(db);
     try {
       activateV3(

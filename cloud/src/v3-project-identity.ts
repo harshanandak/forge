@@ -21,7 +21,8 @@ const WRITE = `INSERT INTO ${PROJECT_IDENTITY_TABLE} VALUES (1, ?, ?)`;
 
 const failure = (code: string, message: string) =>
   new ForgeFailure({ code, message, retry: "never" });
-const unavailable = () => failure("UNAVAILABLE", "Cloud v3 root is unavailable");
+const unavailable = () =>
+  failure("UNAVAILABLE", "Cloud v3 root is unavailable");
 
 export function provisionIdentityOf(
   input: Record<string, unknown>,

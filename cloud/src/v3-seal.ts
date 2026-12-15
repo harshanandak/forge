@@ -256,7 +256,8 @@ export function issueManifest(
     transcript: transcripts[0]!,
     transcripts: Object.freeze(transcripts),
     ...(tombstoneDigest === undefined ? {} : { tombstoneDigest }),
-    ...(typeof snapshot.projectIdentity === "string"
+    ...(snapshot.format === "forge-portable/6" &&
+    typeof snapshot.projectIdentity === "string"
       ? { projectIdentity: snapshot.projectIdentity }
       : {}),
   }) as unknown as VerifiedManifest;
