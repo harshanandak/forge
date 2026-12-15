@@ -84,8 +84,9 @@ restart keeps the epoch.
 - `POST /p/<projectId>/restore/promote` and `POST /p/<projectId>/restore/resume`
   are admin-only. The exact body is `{ "activationDigest": "<sha256:...>" }`
   from `GET /p/<projectId>/restore/verify`. Wrong, stale or pre-promotion use
-  is `409 INPUT_CONFLICT` with no writes; same-digest retries replay. Device
-  tokens are refused, and the Cloud Worker does not mount these routes.
+  is `409 INPUT_CONFLICT` with no writes. Same-digest retries replay for ten
+  minutes; expired retries conflict, but the committed transition stands.
+  Device tokens are refused, and the Cloud Worker does not mount these routes.
 - `test-v3/*` probe routes answer only when the host was started with
   `testV3` and the bearer is the admin token; otherwise project names
   cannot be squatted by unauthenticated probe provisioning.

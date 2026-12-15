@@ -47,10 +47,10 @@ const PROMOTION_INPUT = "promotion";
 const RESUME_INPUT = "resume";
 
 export const SERVE_ADMIN_APPROVER = digestValue(["forge-serve", "admin"]);
-const SERVE_ADMIN_PRINCIPAL: ReceiptPrincipal = [
+const serveAdminPrincipal = (incarnation: unknown): ReceiptPrincipal => [
   "owner",
   "forge-serve-admin",
-  "forge-serve-admin",
+  String(incarnation),
 ];
 
 export interface LifecycleApproval {
@@ -186,7 +186,7 @@ export function serveAdminPromotionMatches(
 ): boolean {
   const receipt = prepareReceipt(
     "command",
-    SERVE_ADMIN_PRINCIPAL,
+    serveAdminPrincipal(image.root.incarnation),
     PROMOTION_INPUT,
     activationDigest,
   );
@@ -214,7 +214,7 @@ export function promoteV3(call: PromoteV3Call) {
   const principal: ReceiptPrincipal =
     call.authority === undefined
       ? ["token", call.token.id, call.token.device]
-      : SERVE_ADMIN_PRINCIPAL;
+      : serveAdminPrincipal(image.root.incarnation);
   return db.transaction(() => {
     const prior = readV3Value(
       db,
@@ -342,7 +342,7 @@ export function resumeV3(call: ResumeV3Call) {
   const principal: ReceiptPrincipal =
     call.authority === undefined
       ? ["token", call.token.id, call.token.device]
-      : SERVE_ADMIN_PRINCIPAL;
+      : serveAdminPrincipal(image.root.incarnation);
   return db.transaction(() => {
     const prior = readV3Value(
       db,

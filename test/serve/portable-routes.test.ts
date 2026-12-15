@@ -12,6 +12,7 @@ const timeout = 30_000;
 const identity = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d";
 const sourceSeal = "A".repeat(43);
 const targetSeal = "B".repeat(43);
+const secondSeal = "C".repeat(43);
 type Host = ReturnType<typeof createV3Host>;
 type Page = { id: string; body: string };
 type Exported = { manifest: Portable6; pin: string; pages: Page[] };
@@ -68,19 +69,16 @@ async function populatedSource(host: Host, db: TestDatabase) {
     presented: issued.token,
   });
   expect(reply.status).toBe(200);
-  for (let i = 0; i < 8; i++) {
-    const checkpoint = await host.handler(
-      admin(db, sourceSeal, "test-v3/checkpoint", "POST", "{}"),
-    );
-    expect(checkpoint.status).toBe(200);
-    if (!(checkpoint.body as { value: { more: boolean } }).value.more) break;
-  }
+  await checkpointed(host, db, sourceSeal);
 }
 
-async function exported(host: Host, db: TestDatabase, body: string) {
-  const reply = await host.handler(
-    admin(db, sourceSeal, "export", "POST", body),
-  );
+async function exported(
+  host: Host,
+  db: TestDatabase,
+  body: string,
+  seal = sourceSeal,
+) {
+  const reply = await host.handler(admin(db, seal, "export", "POST", body));
   expect(reply.status).toBe(200);
   return (reply.body as { value: Exported }).value;
 }
@@ -92,9 +90,10 @@ async function lifecycle(
   db: TestDatabase,
   route: string,
   activationDigest: string,
+  seal = targetSeal,
 ): Promise<LifecycleReply> {
   return host.handler(
-    admin(db, targetSeal, route, "POST", JSON.stringify({ activationDigest })),
+    admin(db, seal, route, "POST", JSON.stringify({ activationDigest })),
   );
 }
 
@@ -124,15 +123,11 @@ async function deviceCommand(
   db: TestDatabase,
   token: string,
   body: Record<string, unknown>,
+  seal = targetSeal,
 ) {
-  const identity = await host.tokens.authorize(
-    db,
-    targetSeal,
-    token,
-    Date.now(),
-  );
+  const identity = await host.tokens.authorize(db, seal, token, Date.now());
   return host.handler({
-    ...admin(db, targetSeal, "command", "POST", JSON.stringify(body)),
+    ...admin(db, seal, "command", "POST", JSON.stringify(body)),
     auth: {
       kind: "device",
       tokenId: identity.tokenId,
@@ -144,13 +139,18 @@ async function deviceCommand(
   });
 }
 
-async function restore(host: Host, db: TestDatabase, archive: Exported) {
+async function restore(
+  host: Host,
+  db: TestDatabase,
+  archive: Exported,
+  seal = targetSeal,
+) {
   let last: Awaited<ReturnType<Host["handler"]>> | undefined;
   for (const [page, member] of archive.pages.entries()) {
     last = await host.handler(
       admin(
         db,
-        targetSeal,
+        seal,
         "restore",
         "POST",
         JSON.stringify({
@@ -164,6 +164,27 @@ async function restore(host: Host, db: TestDatabase, archive: Exported) {
     if (last.status !== 200) break;
   }
   return last!;
+}
+
+async function checkpointed(host: Host, db: TestDatabase, seal: string) {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const checkpoint = await host.handler(
+      admin(db, seal, "test-v3/checkpoint", "POST", "{}"),
+    );
+    expect(checkpoint.status).toBe(200);
+    if ((checkpoint.body as { value: { more: unknown } }).value.more !== true)
+      return;
+  }
+  throw new Error("checkpoint did not finish");
+}
+
+async function verifiedActivation(host: Host, db: TestDatabase, seal: string) {
+  const verify = await host.handler(admin(db, seal, "restore/verify", "GET"));
+  expect(verify.status).toBe(200);
+  return String(
+    (verify.body as { value: { activationDigest: unknown } }).value
+      .activationDigest,
+  );
 }
 
 test(
@@ -297,14 +318,7 @@ test(
         operationDigest: digestValue(["restore.promote", activationDigest]),
       });
 
-      for (let i = 0; i < 8; i++) {
-        const checkpoint = await host.handler(
-          admin(target, targetSeal, "test-v3/checkpoint", "POST", "{}"),
-        );
-        expect(checkpoint.status).toBe(200);
-        if (!(checkpoint.body as { value: { more: boolean } }).value.more)
-          break;
-      }
+      await checkpointed(host, target, targetSeal);
 
       const resumed = await lifecycle(
         host,
@@ -379,6 +393,142 @@ test(
       await host.close();
       source.close();
       if (targetOpen) target.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  timeout,
+);
+
+test(
+  "a re-restored serve project promotes and resumes with its own lifecycle identity",
+  async () => {
+    const firstHost = createV3Host();
+    const secondHost = createV3Host();
+    const source = makeDatabase();
+    const first = makeDatabase();
+    const dir = mkdtempSync(join(tmpdir(), "forge-serve-repromote-"));
+    const secondPath = join(dir, "second.sqlite");
+    const second = makeDatabase(secondPath);
+    let secondOpen = true;
+    try {
+      await populatedSource(firstHost, source);
+      const initial = await exported(
+        firstHost,
+        source,
+        JSON.stringify({ projectIdentity: identity }),
+      );
+      expect((await restore(firstHost, first, initial)).status).toBe(200);
+      const firstActivation = await verifiedActivation(
+        firstHost,
+        first,
+        targetSeal,
+      );
+      const firstPromoted = await lifecycle(
+        firstHost,
+        first,
+        "restore/promote",
+        firstActivation,
+      );
+      expect(firstPromoted.status).toBe(200);
+      const firstResumed = await lifecycle(
+        firstHost,
+        first,
+        "restore/resume",
+        firstActivation,
+      );
+      expect(firstResumed.status).toBe(200);
+      await checkpointed(firstHost, first, targetSeal);
+      const reexported = await exported(
+        firstHost,
+        first,
+        JSON.stringify({ projectIdentity: identity }),
+        targetSeal,
+      );
+
+      expect(
+        (await restore(secondHost, second, reexported, secondSeal)).status,
+      ).toBe(200);
+      const secondActivation = await verifiedActivation(
+        secondHost,
+        second,
+        secondSeal,
+      );
+      expect(secondActivation).not.toBe(firstActivation);
+      const secondPromoted = await lifecycle(
+        secondHost,
+        second,
+        "restore/promote",
+        secondActivation,
+        secondSeal,
+      );
+      expect(secondPromoted.status).toBe(200);
+      expect(
+        (secondPromoted.body as { value: { state: unknown } }).value.state,
+      ).toBe("promoted");
+      const secondResumed = await lifecycle(
+        secondHost,
+        second,
+        "restore/resume",
+        secondActivation,
+        secondSeal,
+      );
+      expect(secondResumed.status).toBe(200);
+      expect(
+        (secondResumed.body as { value: { state: unknown } }).value.state,
+      ).toBe("resumed");
+
+      const device = await secondHost.tokens.issue(
+        second,
+        secondSeal,
+        { device: "laptop", session: "s2", ttlMs: 3_600_000 },
+        Date.now(),
+      );
+      const created = await deviceCommand(
+        secondHost,
+        second,
+        device.token,
+        {
+          requestId: "re-restored-create",
+          op: "issue.create",
+          input: { title: "After re-restore resume" },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        },
+        secondSeal,
+      );
+      expect(created.status).toBe(200);
+      const createdId = (created.body as { result: { id: string } }).result.id;
+      second.close();
+      secondOpen = false;
+
+      const reopened = makeDatabase(secondPath);
+      const coldHost = createV3Host();
+      try {
+        const shown = await deviceCommand(
+          coldHost,
+          reopened,
+          device.token,
+          {
+            requestId: "re-restored-show",
+            op: "issue.show",
+            input: { id: createdId },
+            context: { actor: { kind: "agent", id: "agent-1" } },
+          },
+          secondSeal,
+        );
+        expect(shown.status).toBe(200);
+        expect((shown.body as { result: { title: string } }).result.title).toBe(
+          "After re-restore resume",
+        );
+      } finally {
+        await coldHost.close();
+        reopened.close();
+      }
+    } finally {
+      await firstHost.close();
+      await secondHost.close();
+      source.close();
+      first.close();
+      if (secondOpen) second.close();
       rmSync(dir, { recursive: true, force: true });
     }
   },
