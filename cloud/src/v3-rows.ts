@@ -66,13 +66,13 @@ export function storageRowCipher(
   return storageCiphers.get(storage);
 }
 
-const expired = (cipher: RowCipher): boolean =>
+export const rowCipherExpired = (cipher: RowCipher): boolean =>
   !cipher.kekId.startsWith("kek-") &&
   (cipher.cacheDeadline === undefined || cipher.cacheDeadline <= Date.now());
 
 export function hasStorageRowCipher(storage: object): boolean {
   const cipher = storageRowCipher(storage);
-  return cipher !== undefined && cipher !== null && !expired(cipher);
+  return cipher !== undefined && cipher !== null && !rowCipherExpired(cipher);
 }
 
 function cipherOf(db: SqlDatabase): RowCipher | null | undefined {
@@ -123,7 +123,7 @@ export function sealBody(
     if (hasDekRow(db)) throw kmsUnavailable();
     return text;
   }
-  if (expired(cipher)) throw kmsUnavailable();
+  if (rowCipherExpired(cipher)) throw kmsUnavailable();
   if (!cipher.kekId.startsWith("kek-")) {
     const active = activeDekBinding(db);
     if (active?.version !== cipher.version || active.kekId !== cipher.kekId)
@@ -155,7 +155,7 @@ export function openBody(
 ): string {
   if (typeof stored === "string") {
     const bound = cipherOf(db);
-    if (bound !== undefined && bound !== null && expired(bound))
+    if (bound !== undefined && bound !== null && rowCipherExpired(bound))
       throw kmsUnavailable();
     return stored;
   }
@@ -164,7 +164,7 @@ export function openBody(
     throw integrity();
   const cipher = cipherOf(db);
   if (cipher === undefined || cipher === null) throw kmsUnavailable();
-  if (expired(cipher)) throw kmsUnavailable();
+  if (rowCipherExpired(cipher)) throw kmsUnavailable();
   const version = Buffer.from(stored.subarray(1, 5)).readUInt32BE(0);
   if (version !== cipher.version) throw kmsUnavailable();
   const salt = stored.subarray(5, 37);

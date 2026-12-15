@@ -10,7 +10,12 @@ import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { projectKeyWrap, type KmsFetcher } from "./customer-key-wrap.ts";
 import { contextOf, type DekScope, type KeyWrapPort } from "./v3-dek.ts";
 import { PORTABLE_MAX_BYTES } from "./v3-restore.ts";
-import { kmsUnavailable, storageRowCipher, type RowCipher } from "./v3-rows.ts";
+import {
+  kmsUnavailable,
+  rowCipherExpired,
+  storageRowCipher,
+  type RowCipher,
+} from "./v3-rows.ts";
 import type { PortableObjectStore } from "./v3-store.ts";
 
 interface PortableBinding {
@@ -216,7 +221,7 @@ async function openObject(
 ): Promise<Uint8Array> {
   const parsed = parseObject(stored);
   let plaintext: Uint8Array | undefined;
-  if (cipher && cipher.version === parsed.version)
+  if (cipher?.version === parsed.version && !rowCipherExpired(cipher))
     plaintext = decryptObject(parsed, scope, name, cipher.key);
   if (plaintext === undefined) {
     const wrap = projectKeyWrap(envOf(env), scope.project, fetcher);

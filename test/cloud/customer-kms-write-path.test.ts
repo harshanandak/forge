@@ -455,3 +455,37 @@ test(
   },
   timeout,
 );
+
+test(
+  "an expired customer key cannot open a portable object after revocation",
+  async () => {
+    const kms = fakeKms();
+    const r2 = fakeR2();
+    const env = mappedEnv(newKey(), { FORGE_V3_PORTABLE_R2: r2 });
+    const f = await provisioned(env, kms);
+    try {
+      expect((await writeIssue(f, "portable-expiry")).status).toBe(200);
+      await checkpointed(f);
+      const exported = await f.send("export", { projectIdentity: identity });
+      expect(exported.status).toBe(200);
+      const key = (exported.body as { value: { r2Key: string } }).value.r2Key;
+      const reader = portableObjectStore(
+        env,
+        f.context.storage,
+        () => ({ project, scope: String(f.context.id) }),
+        kms.fetcher,
+      )!;
+      kms.revoke();
+      expect(await reader.get(key)).not.toBeNull();
+      setSystemTime(time + 300_001);
+      const failure: unknown = await reader.get(key).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toMatchObject({ error: { code: "KMS_UNAVAILABLE" } });
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
