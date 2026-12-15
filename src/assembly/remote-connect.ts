@@ -18,6 +18,7 @@ import {
 } from "../adapters/http/origin.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import { isLoginSession } from "../contract/login-session.ts";
 import { validateWithSchema } from "../contract/schema.ts";
 import type { CloudFetch } from "../adapters/http/index.ts";
 import type {
@@ -50,6 +51,7 @@ import {
   removeMigrationJournal,
 } from "./remote-migrate-journal.ts";
 import { mintServeDevice } from "./serve-device.ts";
+import { sessionIdentity } from "./identity.ts";
 import { readProjectManifest } from "./project-manifest.ts";
 import { wireDeviceId } from "./wire-device.ts";
 
@@ -1624,6 +1626,11 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       readonly targetAdminTokenFile: string;
       readonly insecure?: boolean;
     };
+    const session = sessionIdentity(deps.env, "local-cli");
+    if (!isLoginSession(session))
+      throw invalidInput(
+        "FORGE_SESSION must be a nonsecret ASCII identifier of up to 200 characters.",
+      );
     const manifest = readProjectManifest(deps.root);
     if (manifest === undefined)
       throw failed(
@@ -1711,6 +1718,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       const credential = await mintServeDevice(
         { ...target, adminToken: targetAdminToken },
         device,
+        session,
         fetcher,
         deps.signal,
       ).catch(localFailure);
@@ -1719,11 +1727,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           {
             ...target,
             localDevice: local,
-            id: credential.id,
-            token: credential.token,
-            device,
-            expiresAt: credential.expiresAt,
-            session: credential.session,
+            ...credential,
           },
           () => writeTunnelBinding(deps.root, { schema: 1, ...target }, true),
           () => authority.enter(checkSource),

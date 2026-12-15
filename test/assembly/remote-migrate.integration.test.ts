@@ -1115,12 +1115,17 @@ function cliService(
   handles: ForgeHandleStore,
   fetcher: typeof fetch = rig.fetch,
   device = "dev-1",
+  session?: string,
 ) {
   return createCloudLogin({
     root: checkout.root,
     home: checkout.home,
     deviceRoot: checkout.deviceRoot,
-    env: { FORGE_DEVICE_ID: device, FORGE_NO_BROWSER: "1" },
+    env: {
+      FORGE_DEVICE_ID: device,
+      FORGE_NO_BROWSER: "1",
+      ...(session === undefined ? {} : { FORGE_SESSION: session }),
+    },
     signal: new AbortController().signal,
     fetch: fetcher,
     handles,
@@ -1213,6 +1218,92 @@ test(
         },
       );
       expect(write.status).toBe(409);
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
+
+for (const [name, configured, sent] of [
+  ["the default CLI session", undefined, "local-cli"],
+  ["a configured session", "lane-7", "lane-7"],
+] as const)
+  test(
+    `after remote migrate a normal command from ${name} is accepted`,
+    async () => {
+      const rig = await createRig(undefined, cliOrigins);
+      const checkout = cliCheckout();
+      try {
+        const issueId = await populate(rig.host, rig.source, rig.sourceToken);
+        const handles = memoryHandles();
+        await cliService(
+          checkout,
+          rig,
+          handles,
+          rig.fetch,
+          "dev-1",
+          configured,
+        ).remoteMigrate(cliInput);
+        const found = await resolveCredential(
+          credentialStore(openCloudFiles(checkout.home), { handles }),
+          { origin: cliOrigins.target, identity, project: "proj" },
+          Date.now(),
+        );
+        const shown = await command(
+          rig.host,
+          rig.target,
+          targetSeal,
+          found.token,
+          {
+            requestId: "cli-show",
+            op: "issue.show",
+            input: { id: issueId },
+            context: {
+              actor: { kind: "human", id: "local-cli" },
+              session: {
+                id: sent,
+                harness: "local-cli",
+                agent: "local-cli",
+              },
+            },
+          },
+        );
+        expect(shown.body).toMatchObject({ result: { title: "Portable" } });
+        expect(shown.status).toBe(200);
+      } finally {
+        await rig.close();
+        checkout.close();
+      }
+    },
+    timeout,
+  );
+
+test(
+  "remote migrate refuses an unusable session before contacting either host",
+  async () => {
+    const rig = await createRig(undefined, cliOrigins);
+    const checkout = cliCheckout();
+    try {
+      const failure = await cliService(
+        checkout,
+        rig,
+        memoryHandles(),
+        rig.fetch,
+        "dev-1",
+        "not a session",
+      )
+        .remoteMigrate(cliInput)
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      expect((failure as ForgeFailure).error.code).toBe("INPUT_INVALID");
+      expect((failure as ForgeFailure).error.message).toContain(
+        "FORGE_SESSION",
+      );
+      expect(rig.calls).toEqual([]);
     } finally {
       await rig.close();
       checkout.close();

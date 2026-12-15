@@ -37,7 +37,8 @@ connection and `forge remote disconnect` removes it and stops any tunnel supervi
 `forge remote migrate <url> --source-admin-token-file <p> --target-admin-token-file <p> [--project <name>]`
 moves the bound Forge Cloud project to an empty forge serve project. It holds the source, exports and
 restores the project, verifies the bytes, promotes and resumes the target, then mints this device a
-seven-day serve credential and replaces the local credential and binding. The minted token is never
+seven-day serve credential and replaces the local credential and binding. The credential works only
+for the session that ran the command; another session gets `AUTH_DEVICE_MISMATCH`. The minted token is never
 printed. The source stays held as the rollback snapshot; a failure that can leave it held names the
 release call. A rerun uses `.forge/remote-migrate.json`, a local file without secrets, to finish an
 interrupted promotion instead of starting over. The journal is removed when migration succeeds.
