@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import errorSchema from "../../schemas/error.json" with { type: "json" };
 import { hostRuntimeVersions } from "../adapters/process/index.ts";
@@ -24,6 +25,11 @@ import {
   requireReportSettingsRevision,
 } from "./report-settings.ts";
 import { REPORT_ACTOR } from "./reports.ts";
+import {
+  recordedPathsUnchanged,
+  SetupFileRecorder,
+  type RecordedSetup,
+} from "./setup-cache.ts";
 import { LocalState } from "./state.ts";
 
 const NAMESPACE = "~builtin/forge-report-observations-v1";
@@ -173,6 +179,7 @@ export function reportObservations(
   let revision: number | undefined;
   let snapshotRevision: number | undefined;
   let ring = emptyObservations();
+  let rememberedOff: RecordedSetup | undefined;
   function seed(owner: StateOwner | undefined, next: number | undefined) {
     if (revision === next) return true;
     const [snapshot, legacy] =
@@ -198,6 +205,21 @@ export function reportObservations(
     validate,
     async start(op, signal) {
       try {
+        if (
+          rememberedOff &&
+          recordedPathsUnchanged(
+            rememberedOff.paths,
+            rememberedOff.capturedAtNs,
+          )
+        ) {
+          seed(undefined, undefined);
+          return;
+        }
+        rememberedOff = undefined;
+        const records = join(deviceRoot, "records.sqlite");
+        const recorder = new SetupFileRecorder();
+        recorder.record(records);
+        recorder.record(`${records}-wal`);
         const reader = LocalState.deviceRecords(deviceRoot, true);
         await using _read = { [Symbol.asyncDispose]: () => reader.close() };
         const owner = await reader.open(false, signal);
@@ -206,7 +228,12 @@ export function reportObservations(
           readReportSettings(row?.value).level === "debug"
             ? row?.revision
             : undefined;
-        if (!seed(owner, setting) || !op || setting === undefined) return;
+        const seeded = seed(owner, setting);
+        if (setting === undefined) {
+          if (seeded) rememberedOff = recorder.finish();
+          return;
+        }
+        if (!seeded || !op) return;
         const capture = emptyObservations();
         const started = performance.now();
         return {

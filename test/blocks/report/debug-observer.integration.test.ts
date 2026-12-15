@@ -6,11 +6,20 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { chmodSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type * as Capture from "../../../src/assembly/capture.ts";
 import type * as Isolation from "../../../src/adapters/node-runtime/isolation.ts";
+import type * as ReportDebug from "../../../src/assembly/report-debug.ts";
+import type * as AssemblyState from "../../../src/assembly/state.ts";
 import type * as State from "../../../src/core/state/index.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { record } from "../../../src/surface/dispatch.ts";
@@ -775,5 +784,195 @@ test("forge-2366 reports on two projects preserve both snapshots across reopen",
       undefined,
       project.root,
     );
+  }
+});
+
+const cacheSettingsNamespace = "~builtin/forge-report-settings-v1";
+const cacheActor = { kind: "human", id: "report-debug-cache-fixture" } as const;
+type CacheLevel = "local" | "debug";
+
+async function writeCacheLevel(device: string, level: CacheLevel) {
+  await withDeviceReportState(device, async (state) => {
+    const owner = (await state.open(true))!;
+    const current = owner.get(cacheSettingsNamespace, "settings");
+    owner.put(
+      cacheSettingsNamespace,
+      "settings",
+      { level, links: {} },
+      cacheActor,
+      { expectRevision: current?.revision ?? 0 },
+    );
+  });
+}
+
+function cacheSignature(path: string) {
+  const stat = statSync(path, { bigint: true });
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs];
+}
+
+function ageDeviceRecords(device: string) {
+  const aged = new Date(Date.now() - 10_000);
+  for (const suffix of ["", "-wal"]) {
+    const path = join(device, `records.sqlite${suffix}`);
+    if (existsSync(path)) utimesSync(path, aged, aged);
+  }
+}
+
+function writeCacheLevelSql(db: Database, level: CacheLevel) {
+  const row = db
+    .query(
+      "SELECT revision,body FROM state_records WHERE namespace=? AND key=?",
+    )
+    .get(cacheSettingsNamespace, "settings") as
+    { revision: number; body: string } | undefined;
+  if (!row) throw new Error("report settings fixture row missing");
+  const parsed = record(JSON.parse(row.body));
+  if (!parsed) throw new Error("report settings fixture row is not an object");
+  const saved = {
+    ...parsed,
+    revision: row.revision + 1,
+    value: { level, links: {} },
+    updatedAt: new Date().toISOString(),
+    updatedBy: cacheActor,
+  };
+  db.query(
+    "UPDATE state_records SET revision=?,body=? WHERE namespace=? AND key=?",
+  ).run(
+    saved.revision,
+    JSON.stringify(saved),
+    cacheSettingsNamespace,
+    "settings",
+  );
+}
+
+function writeCacheLevelExternally(
+  root: string,
+  device: string,
+  level: CacheLevel,
+) {
+  const script = join(root, "write-report-level.mjs");
+  writeFileSync(
+    script,
+    `import { Database } from "bun:sqlite";
+const [path, level] = process.argv.slice(2);
+const namespace = "~builtin/forge-report-settings-v1";
+const db = new Database(path);
+const row = db.query("SELECT revision,body FROM state_records WHERE namespace=? AND key=?").get(namespace, "settings");
+if (!row) throw new Error("report settings fixture row missing");
+const saved = { ...JSON.parse(row.body), revision: row.revision + 1, value: { level, links: {} }, updatedAt: new Date().toISOString(), updatedBy: { kind: "human", id: "report-debug-cache-fixture" } };
+db.query("UPDATE state_records SET revision=?,body=? WHERE namespace=? AND key=?").run(saved.revision, JSON.stringify(saved), namespace, "settings");
+db.close();
+`,
+  );
+  const result = spawnSync(
+    process.execPath,
+    [script, join(device, "records.sqlite"), level],
+    { encoding: "utf8" },
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+}
+
+async function cacheObservationFactory(device: string, root: string) {
+  const reportDebug = (await import(
+    new URL("assembly/report-debug.js", sourceRoot).href
+  )) as typeof ReportDebug;
+  const assemblyState = (await import(
+    new URL("assembly/state.js", sourceRoot).href
+  )) as typeof AssemblyState;
+  return {
+    assemblyState,
+    observations: reportDebug.reportObservations(device, root),
+  };
+}
+
+test("forge-2837 a remembered local report setting skips opening the device store", async () => {
+  using f = reportFixture();
+  await writeCacheLevel(f.device, "local");
+  ageDeviceRecords(f.device);
+  const { assemblyState, observations } = await cacheObservationFactory(
+    f.device,
+    f.root,
+  );
+  const opens = spyOn(assemblyState.LocalState, "deviceRecords");
+  try {
+    expect(await observations.start(op)).toBeUndefined();
+    expect(opens).toHaveBeenCalledTimes(1);
+    opens.mockClear();
+    expect(await observations.start(op)).toBeUndefined();
+    expect(opens).toHaveBeenCalledTimes(0);
+  } finally {
+    opens.mockRestore();
+  }
+});
+
+test("forge-2837 debug written outside the process after a remembered local setting captures", async () => {
+  using f = reportFixture();
+  await writeCacheLevel(f.device, "local");
+  ageDeviceRecords(f.device);
+  const { observations } = await cacheObservationFactory(f.device, f.root);
+  expect(await observations.start(op)).toBeUndefined();
+  writeCacheLevelExternally(f.root, f.device, "debug");
+  expect(await observations.start(op)).not.toBeUndefined();
+});
+
+test("forge-2837 local and debug replacements are each seen", async () => {
+  using f = reportFixture();
+  await writeCacheLevel(f.device, "local");
+  ageDeviceRecords(f.device);
+  const { observations } = await cacheObservationFactory(f.device, f.root);
+  expect(await observations.start(op)).toBeUndefined();
+  writeCacheLevelExternally(f.root, f.device, "debug");
+  expect(await observations.start(op)).not.toBeUndefined();
+  writeCacheLevelExternally(f.root, f.device, "local");
+  expect(await observations.start(op)).toBeUndefined();
+  writeCacheLevelExternally(f.root, f.device, "debug");
+  expect(await observations.start(op)).not.toBeUndefined();
+});
+
+test("forge-2837 a device store created with debug after a remembered miss captures", async () => {
+  using f = reportFixture();
+  const { observations } = await cacheObservationFactory(f.device, f.root);
+  expect(await observations.start(op)).toBeUndefined();
+  await writeCacheLevel(f.device, "debug");
+  expect(await observations.start(op)).not.toBeUndefined();
+});
+
+test("forge-2837 a settings change held only in the write-ahead log captures", async () => {
+  using f = reportFixture();
+  await writeCacheLevel(f.device, "local");
+  const records = join(f.device, "records.sqlite");
+  const writer = new Database(records);
+  try {
+    writer.exec("PRAGMA journal_mode=WAL");
+    writeCacheLevelSql(writer, "local");
+    expect(existsSync(`${records}-wal`)).toBe(true);
+    ageDeviceRecords(f.device);
+    const { observations } = await cacheObservationFactory(f.device, f.root);
+    expect(await observations.start(op)).toBeUndefined();
+    const before = cacheSignature(records);
+    writeCacheLevelSql(writer, "debug");
+    expect(cacheSignature(records)).toEqual(before);
+    expect(await observations.start(op)).not.toBeUndefined();
+  } finally {
+    writer.close();
+  }
+});
+
+test("forge-2837 a failed device store read is not remembered", async () => {
+  using f = reportFixture();
+  await writeCacheLevel(f.device, "local");
+  writeFileSync(join(f.device, "records.sqlite"), "not a sqlite store");
+  const { assemblyState, observations } = await cacheObservationFactory(
+    f.device,
+    f.root,
+  );
+  const opens = spyOn(assemblyState.LocalState, "deviceRecords");
+  try {
+    expect(await observations.start(op)).toBeUndefined();
+    expect(await observations.start(op)).toBeUndefined();
+    expect(opens).toHaveBeenCalledTimes(2);
+  } finally {
+    opens.mockRestore();
   }
 });
