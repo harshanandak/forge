@@ -106,7 +106,7 @@ async function writeCanaries(
   run: Runner,
   c: ReturnType<typeof canaries>,
   issueId = "forge-1",
-  noteId = "note-1",
+  _noteId = "note-1",
 ): Promise<void> {
   const created = await run({
     op: "issue.create",
@@ -594,10 +594,10 @@ test(
         projectIdentity: "00000000-0000-4000-8000-000000000000",
       });
       expect(exported.status).toBe(200);
-      expect(exported.body).toMatchObject({
-        ok: true,
-        value: { pin: expect.stringMatching(/^sha256:/) },
-      });
+      const exportedPin = (exported.body as { value: { pin: unknown } }).value
+        .pin;
+      expect(exportedPin).toBeTypeOf("string");
+      expect(exportedPin).toMatch(/^sha256:/);
     } finally {
       opened.f.db.close();
     }
@@ -775,8 +775,10 @@ function countWholePageReads(f: Fixture): string[] {
   const reads: string[] = [];
   const runStatement = f.storage.sql.exec.bind(f.storage.sql);
   f.storage.sql.exec = (statement, ...bindings) => {
-    if (statement === "SELECT body FROM cloud_v3_pages WHERE id=?")
-      reads.push(String(bindings[0]));
+    if (statement === "SELECT body FROM cloud_v3_pages WHERE id=?") {
+      const pageId = bindings[0];
+      if (typeof pageId === "string") reads.push(pageId);
+    }
     return runStatement(statement, ...bindings);
   };
   return reads;

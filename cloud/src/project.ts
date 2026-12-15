@@ -271,7 +271,6 @@ import {
   bindStorageRowCipher,
   hasStorageRowCipher,
   rowCipherOf,
-  type RowCipher,
 } from "./v3-rows.ts";
 
 const portableContext = new AsyncLocalStorage<
@@ -812,7 +811,6 @@ export class Project {
   #v3Root: boolean | undefined;
   #v3Image: V3Image | undefined;
   readonly #dekCache = new DekCache();
-  #rowCipher: RowCipher | undefined;
   #rowCipherQueue: Promise<void> = Promise.resolve();
   readonly #presence = createPresence({
     ttlMs: PRESENCE_TTL_MS,
@@ -835,7 +833,9 @@ export class Project {
   >();
   #ownerApprover: Promise<string> | undefined;
   #v3Rearm = false;
-  #probe: { root: boolean; stage: boolean; backing: boolean } | undefined;
+  #probe:
+    | { root: boolean; stage: boolean; backing: boolean; dek: boolean }
+    | undefined;
   readonly #sockets: SocketHub;
   readonly #syncHistory: { head: number; issues: readonly string[] }[] = [];
   #syncHistoryFloor: number | undefined;
@@ -1099,12 +1099,10 @@ export class Project {
   }
 
   #unbindRows(): void {
-    this.#rowCipher = undefined;
     bindStorageRowCipher(this.#storage, undefined);
   }
 
   #plaintextRows(): void {
-    this.#rowCipher = undefined;
     bindStorageRowCipher(this.#storage, null);
   }
 
@@ -1127,21 +1125,21 @@ export class Project {
         "The project data key cannot be unwrapped by the configured key",
       );
     const db = writableStore(this.#storage);
-    const dekRow = hasDekRow(db);
     let wrap: ReturnType<typeof platformKeyWrap>;
     try {
-      wrap = platformKeyWrap(this.#env as Readonly<Record<string, unknown>>);
+      wrap = platformKeyWrap(this.#env);
     } catch (error) {
       this.#unbindRows();
       throw error;
     }
+    const data = this.#v3Data();
+    const dekRow = data.dek && hasDekRow(db);
     if (wrap === undefined) {
       this.#unbindRows();
       if (dekRow) throw kms();
       this.#plaintextRows();
       return;
     }
-    const data = this.#v3Data();
     if (!(dekRow || data.root || data.stage || keyRequest)) {
       this.#plaintextRows();
       return;
@@ -1156,16 +1154,19 @@ export class Project {
     if (!hasStorageRowCipher(this.#storage)) this.#unbindRows();
     try {
       const dek = await activeDek(db, wrap, this.#dekCache, scope, Date.now());
-      const cipher = rowCipherOf(scope, dek);
-      this.#rowCipher = cipher;
-      bindStorageRowCipher(this.#storage, cipher);
+      bindStorageRowCipher(this.#storage, rowCipherOf(scope, dek));
     } catch (error) {
       this.#unbindRows();
       throw error;
     }
   }
 
-  #v3Data(): { root: boolean; stage: boolean; backing: boolean } {
+  #v3Data(): {
+    root: boolean;
+    stage: boolean;
+    backing: boolean;
+    dek: boolean;
+  } {
     if (this.#probe !== undefined) return this.#probe;
     const names = writableStore(this.#storage).all(V3_DATA_PROBE);
     const root = names.some((row) => row.name === ROOT);
@@ -1174,6 +1175,7 @@ export class Project {
       root,
       stage: names.some((row) => row.name === "cloud_v3_restore"),
       backing: names.some((row) => row.name === BACKING),
+      dek: names.some((row) => row.name === "cloud_v3_dek"),
     };
     return this.#probe;
   }
@@ -1756,7 +1758,11 @@ export class Project {
       return;
     }
     const db = writableStore(this.#storage);
-    if (!hasStorageRowCipher(this.#storage) && hasDekRow(db)) {
+    if (
+      !hasStorageRowCipher(this.#storage) &&
+      this.#v3Data().dek &&
+      hasDekRow(db)
+    ) {
       closeSync(socket, "restored");
       return;
     }
