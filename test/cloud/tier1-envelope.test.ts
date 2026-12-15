@@ -185,6 +185,13 @@ const hasTable = (f: Fixture, table: (typeof bodyTables)[number]) =>
     .query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?")
     .get(table) !== null;
 
+const hasKeyTable = (f: Fixture) =>
+  f.db
+    .query(
+      "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='cloud_v3_dek'",
+    )
+    .get() !== null;
+
 function bodiesContain(body: string | Uint8Array | null, text: string) {
   if (typeof body === "string") return body.includes(text);
   if (body instanceof Uint8Array) return Buffer.from(body).includes(text);
@@ -558,7 +565,7 @@ test(
 );
 
 test(
-  "a mixed plaintext and sealed project reads checkpoints and exports",
+  "reads never mint a key, maintenance does, and a mixed project reads checkpoints and exports",
   async () => {
     const opened = await openCloud();
     try {
@@ -573,6 +580,12 @@ test(
 
       opened.f.env.CLOUD_KEK_CURRENT = newKey();
       opened.f.restart();
+      const observed = opened.f.observeEffects();
+      await readCanaries(opened.run, before);
+      expect(observed()).toEqual(noWrites);
+      expect(hasKeyTable(opened.f)).toBe(false);
+      await opened.f.alarm();
+      expect(hasKeyTable(opened.f)).toBe(true);
       const after = canaries();
       await writeCanaries(opened.run, after, "forge-2", "note-2");
       expect(
@@ -623,6 +636,8 @@ test(
       sealed = guardFixture(cloudEnv(newKey()), setup);
       cloneFixtureState(source.f, unsealed);
       cloneFixtureState(source.f, sealed);
+      await unsealed.alarm();
+      await sealed.alarm();
       await checkpointAll(unsealed);
       await checkpointAll(sealed);
       expect(

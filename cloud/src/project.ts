@@ -886,7 +886,8 @@ export class Project {
   async alarm(): Promise<void> {
     this.#probe = undefined;
     try {
-      await this.#loadRowCipher();
+      const { root, stage } = this.#v3Data();
+      await this.#loadRowCipher(root || stage);
       await this.#maintain();
     } finally {
       this.#probe = undefined;
@@ -1083,8 +1084,8 @@ export class Project {
     return project === "" || scope === "" ? undefined : { project, scope };
   }
 
-  #keyRequest(request: Request | undefined): boolean {
-    if (!this.#selection.selected || request?.method !== "POST") return false;
+  #mintsKey(request: Request): boolean {
+    if (request.method !== "POST") return false;
     const segments = new URL(request.url).pathname.split("/");
     const project = segments[1] === "p" ? segments[2] : undefined;
     if (project === undefined || !this.#ownProjects.includes(project))
@@ -1106,10 +1107,10 @@ export class Project {
     bindStorageRowCipher(this.#storage, null);
   }
 
-  async #loadRowCipher(request?: Request): Promise<void> {
-    const keyRequest = this.#keyRequest(request);
+  async #loadRowCipher(mayMint: boolean): Promise<void> {
+    if (!this.#selection.selected) return this.#unbindRows();
     const run = this.#rowCipherQueue.then(() =>
-      this.#loadRowCipherNow(keyRequest),
+      this.#loadRowCipherNow(mayMint),
     );
     this.#rowCipherQueue = run.then(
       () => undefined,
@@ -1118,7 +1119,7 @@ export class Project {
     return run;
   }
 
-  async #loadRowCipherNow(keyRequest: boolean): Promise<void> {
+  async #loadRowCipherNow(mayMint: boolean): Promise<void> {
     const kms = () =>
       fail(
         "KMS_UNAVAILABLE",
@@ -1132,15 +1133,14 @@ export class Project {
       this.#unbindRows();
       throw error;
     }
-    const data = this.#v3Data();
-    const dekRow = data.dek && hasDekRow(db);
+    const dekRow = this.#v3Data().dek && hasDekRow(db);
     if (wrap === undefined) {
       this.#unbindRows();
       if (dekRow) throw kms();
       this.#plaintextRows();
       return;
     }
-    if (!(dekRow || data.root || data.stage || keyRequest)) {
+    if (!dekRow && !mayMint) {
       this.#plaintextRows();
       return;
     }
@@ -1884,7 +1884,7 @@ export class Project {
       const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
       const sqlOnly = request.method === "GET" && routeName === "devices";
       try {
-        await this.#loadRowCipher(request);
+        await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
         const error = storageFailure(caught) ?? caught;
