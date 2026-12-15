@@ -28,7 +28,7 @@ const nativeBin = resolve(
   packageRoot,
   `native/client/target/release/forge-native${windows ? ".exe" : ""}`,
 );
-const root = realpathSync(mkdtempSync(join(tmpdir(), "fp-")));
+const root = realpathSync(mkdtempSync(join(windows ? tmpdir() : "/tmp", "fp-")));
 const device = join(root, "d");
 const project = join(root, "p");
 const emptyBin = join(root, "empty-bin");

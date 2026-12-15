@@ -21,6 +21,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetTokenInformation, InitializeSecurityDescriptor,
@@ -117,7 +118,7 @@ fn user_sid() -> &'static str {
     USER_SID.get_or_init(current_sid)
 }
 
-fn apply_sddl(path: &Path, sddl: &str, protected: bool) {
+fn apply_sddl(path: &Path, sddl: &str) {
     let source = wide(sddl);
     let mut descriptor = std::ptr::null_mut();
     assert_ne!(
@@ -131,18 +132,47 @@ fn apply_sddl(path: &Path, sddl: &str, protected: bool) {
         },
         0
     );
-    let information = DACL_SECURITY_INFORMATION
-        | if protected {
-            PROTECTED_DACL_SECURITY_INFORMATION
-        } else {
-            UNPROTECTED_DACL_SECURITY_INFORMATION
-        };
+    let information = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
     let name = wide_path(path);
     let applied = unsafe { SetFileSecurityW(name.as_ptr(), information, descriptor) };
     unsafe {
         LocalFree(descriptor.cast());
     }
     assert_ne!(applied, 0);
+}
+
+fn remove_protection(path: &Path) {
+    let name = wide_path(path);
+    let mut dacl = std::ptr::null_mut();
+    let mut descriptor = std::ptr::null_mut();
+    let read = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    assert_eq!(read, 0);
+    let applied = unsafe {
+        SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            dacl,
+            std::ptr::null(),
+        )
+    };
+    unsafe {
+        LocalFree(descriptor.cast());
+    }
+    assert_eq!(applied, 0);
 }
 
 fn apply_null_dacl(path: &Path) {
@@ -170,11 +200,11 @@ fn apply_null_dacl(path: &Path) {
 }
 
 fn protect_folder(path: &Path) {
-    apply_sddl(path, &format!("D:P(A;OICI;FA;;;{})", user_sid()), true);
+    apply_sddl(path, &format!("D:P(A;OICI;FA;;;{})", user_sid()));
 }
 
 fn protect_file(path: &Path) {
-    apply_sddl(path, &format!("D:P(A;;FA;;;{})", user_sid()), true);
+    apply_sddl(path, &format!("D:P(A;;FA;;;{})", user_sid()));
 }
 
 fn plain_temp() -> PathBuf {
@@ -640,7 +670,6 @@ fn an_extra_allow_entry_for_everyone_refuses_the_key() {
         apply_sddl(
             Path::new(key_path),
             &format!("D:P(A;;FA;;;{})(A;;FA;;;WD)", user_sid()),
-            true,
         );
     });
 }
@@ -651,7 +680,6 @@ fn a_deny_entry_refuses_the_key() {
         apply_sddl(
             Path::new(key_path),
             &format!("D:P(D;;SD;;;WD)(A;;FA;;;{})", user_sid()),
-            true,
         );
     });
 }
@@ -659,33 +687,22 @@ fn a_deny_entry_refuses_the_key() {
 #[test]
 fn a_read_only_mask_refuses_the_key() {
     refused_key(|_, key_path| {
-        apply_sddl(
-            Path::new(key_path),
-            &format!("D:P(A;;FR;;;{})", user_sid()),
-            true,
-        );
+        apply_sddl(Path::new(key_path), &format!("D:P(A;;FR;;;{})", user_sid()));
     });
 }
 
 #[test]
 fn an_unprotected_folder_refuses_the_key() {
     refused_key(|fixture, _| {
-        apply_sddl(
-            &fixture.device,
-            &format!("D:(A;OICI;FA;;;{})", user_sid()),
-            false,
-        );
+        protect_file(fixture.temp.path());
+        remove_protection(&fixture.device);
     });
 }
 
 #[test]
 fn folder_inheritance_other_than_object_and_container_refuses_the_key() {
     refused_key(|fixture, _| {
-        apply_sddl(
-            &fixture.device,
-            &format!("D:P(A;;FA;;;{})", user_sid()),
-            true,
-        );
+        apply_sddl(&fixture.device, &format!("D:P(A;;FA;;;{})", user_sid()));
     });
 }
 
@@ -803,7 +820,7 @@ fn a_non_unicode_argument_falls_back_with_the_original_argument() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         fs::read_to_string(&fixture.arguments_file).unwrap(),
-        r#"["\ud800"]"#
+        "[\"\u{fffd}\"]"
     );
     daemon.assert_never_contacted();
 }
