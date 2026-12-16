@@ -65,7 +65,8 @@ function gitFake(options: {
           });
         if (args[0] === "rev-parse")
           return Promise.resolve(completed(options.shallow ?? "false\n"));
-        if (args[0] === "diff")
+        if (args[0] === "check-attr") return Promise.resolve(completed(""));
+        if (args[0] === "diff-index")
           return Promise.resolve(completed(options.diff ?? ""));
         if (args[0] === "log")
           return Promise.resolve(completed(options.log ?? ""));
@@ -406,7 +407,7 @@ test("recheckRecords ignores a tracked file whose last change predates the recor
 
 test("recheckRecords reports an uncommitted change or deletion without a date", async () => {
   const fake = gitFake({
-    diff: "src/a.ts\0",
+    diff: "1\t0\tsrc/a.ts\0",
     log: logOutput([["2026-01-01T00:00:00+00:00", ["src/a.ts"]]]),
   });
   const outcome = await recheckRecords({

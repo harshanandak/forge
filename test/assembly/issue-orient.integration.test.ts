@@ -447,7 +447,12 @@ test("issue orient still returns its packet when git log uses up the recheck bud
         run: async (executable, args, options) => {
           const slowLog = args[0] === "log";
           const shallowRead = args.includes("--is-shallow-repository");
-          if (!slowLog && !shallowRead && args[0] !== "diff")
+          if (
+            !slowLog &&
+            !shallowRead &&
+            args[0] !== "check-attr" &&
+            args[0] !== "diff-index"
+          )
             return real.run(executable, args, options);
           if (slowLog) await Bun.sleep(options.timeoutMs);
           return {
