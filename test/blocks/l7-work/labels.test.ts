@@ -122,6 +122,29 @@ test("issue.list reports truncation after 1000 of 1005 matches", () => {
   expect(result.items).toHaveLength(1000);
   expect(result.truncated).toBe(true);
 });
+test("issue lists stop at a page the runtime can return and report the rest", () => {
+  const runtimeBytes = 1_048_576;
+  const bodies = Array.from({ length: 60 }, (_, i) => ({
+    id: `big-${i}`,
+    labels: [i === 59 ? "p0" : "p1"],
+    dependsOn: [],
+    body: "é".repeat(20_000),
+  }));
+  for (const op of ["issue.list", "issue.ready"]) {
+    const result = operations[op]!({
+      input: {},
+      config: { labelOrder: ["p0", "p1"] },
+      services: services(bodies),
+    });
+    const size = Buffer.byteLength(JSON.stringify(result));
+    expect(size).toBeLessThan(runtimeBytes);
+    expect(size).toBeGreaterThan(runtimeBytes / 2);
+    expect(result.truncated).toBe(true);
+    expect(result.items[0]?.id).toBe(op === "issue.ready" ? "big-59" : "big-0");
+  }
+  const one = listed([{ ...bodies[0]!, id: "only" }, ...bodies], { limit: 1 });
+  expect(one.items.map((item) => item.id)).toEqual(["only"]);
+});
 test("issue.list filters createdSince inclusively before limiting", () => {
   const result = listed(dated, { createdSince: dated[1000]!.createdAt });
   expect(result.items.map((item) => item.id)).toEqual(
