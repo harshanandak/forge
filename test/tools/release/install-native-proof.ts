@@ -22,6 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { readCmdShimTarget } from "../../../bin/install-native.ts";
+import { powerShellArgs } from "../../powershell.ts";
 import { nativeTarget } from "../../../tools/release/native-packages.ts";
 import { addPackedManifest } from "../../../tools/release/packed-manifest.ts";
 
@@ -46,7 +47,7 @@ if (!key || !platformTarball) {
   console.error("usage: install-native-proof.ts <target> <platform tarball>");
   process.exit(1);
 }
-const target = nativeTarget(key!);
+const target = nativeTarget(key);
 const work = mkdtempSync(join(tmpdir(), "forge-native-install-proof-"));
 const manifest = JSON.parse(
   readFileSync(join(process.cwd(), "package.json"), "utf8"),
@@ -82,22 +83,6 @@ function run(
     ...(result.error ? { error: result.error } : {}),
   };
 }
-function must(
-  label: string,
-  command: string,
-  args: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv = {},
-  timeout = 30_000,
-): Result {
-  const result = run(command, args, cwd, env, timeout);
-  assert(
-    !result.error && result.status === 0,
-    `${label} failed with status ${result.error?.message ?? result.status}`,
-  );
-  return result;
-}
-
 function runAsync(
   command: string,
   args: string[],
@@ -441,7 +426,7 @@ function driverFor(
   shell: "sh" | "cmd" | "ps1",
   entry: string,
   args: string[],
-): { file: string; command: string; commandArgs: string[] } {
+): { command: string; commandArgs: string[] } {
   const folder = join(work, "drivers");
   mkdirSync(folder, { recursive: true });
   const stamp = `${shell}-${Math.random().toString(36).slice(2)}`;
@@ -449,18 +434,13 @@ function driverFor(
     const file = join(folder, `${stamp}.cmd`);
     const line = `"${entry}" ${args.map((arg) => `"${arg}"`).join(" ")}`;
     writeFileSync(file, `@echo off\r\n${line}\r\n`);
-    return { file, command: "cmd.exe", commandArgs: ["/d", "/s", "/c", file] };
+    return { command: "cmd.exe", commandArgs: ["/d", "/s", "/c", file] };
   }
   if (shell === "ps1") {
-    const file = join(folder, `${stamp}.ps1`);
-    writeFileSync(
-      file,
-      `& ${powerQuote(entry)} ${args.map(powerQuote).join(" ")}\nexit $LASTEXITCODE\n`,
-    );
+    const commandLine = `& ${powerQuote(entry)} ${args.map(powerQuote).join(" ")}; exit $LASTEXITCODE`;
     return {
-      file,
       command: "powershell.exe",
-      commandArgs: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file],
+      commandArgs: powerShellArgs(commandLine),
     };
   }
   const file = join(folder, `${stamp}.sh`);
@@ -471,7 +451,6 @@ function driverFor(
   );
   chmodSync(file, 0o755);
   return {
-    file,
     command: isWindows ? "bash" : "sh",
     commandArgs: [file],
   };

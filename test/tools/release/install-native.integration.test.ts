@@ -56,6 +56,20 @@ function fixture(options: {
     join(import.meta.dirname, "../../../bin/install-native.ts"),
     join(bin, "install-native.ts"),
   );
+  mkdirSync(join(packageRoot, "dist", "src", "adapters", "process"), {
+    recursive: true,
+  });
+  copyFileSync(
+    join(import.meta.dirname, "../../../src/adapters/process/probe.ts"),
+    join(packageRoot, "dist", "src", "adapters", "process", "probe.ts"),
+  );
+  mkdirSync(join(packageRoot, "dist", "src", "assembly"), {
+    recursive: true,
+  });
+  copyFileSync(
+    join(import.meta.dirname, "../../../src/assembly/install-native.ts"),
+    join(packageRoot, "dist", "src", "assembly", "install-native.ts"),
+  );
   writeFileSync(
     join(packageRoot, "package.json"),
     `${JSON.stringify({ name: "forge-workflow", version })}\n`,

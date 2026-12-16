@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -14,7 +13,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,23 +41,12 @@ function ownPackage(): Package | undefined {
   return { root, version: manifest.version };
 }
 
-function platformBinary(version: string): string | undefined {
-  try {
-    const name = `forge-workflow-${process.platform}-${process.arch}`;
-    const require = createRequire(import.meta.url);
-    const manifest = require.resolve(`${name}/package.json`);
-    const root = dirname(manifest);
-    if (json(manifest)?.version !== version) return undefined;
-    return join(
-      root,
-      process.platform === "win32" ? "forge-native.exe" : "forge-native",
-    );
-  } catch {
-    return undefined;
-  }
-}
-
-function placeBinary(source: string, target: string, version: string): boolean {
+function placeBinary(
+  source: string,
+  target: string,
+  version: string,
+  works: (target: string, version: string) => boolean,
+): boolean {
   const folder = dirname(target);
   const temporary = join(folder, `.${basename(target)}-${process.pid}.new`);
   const backup = join(folder, `.${basename(target)}-${process.pid}.old`);
@@ -83,21 +70,20 @@ function placeBinary(source: string, target: string, version: string): boolean {
     if (backedUp)
       try {
         renameSync(backup, target);
-      } catch {}
+      } catch {
+        return false;
+      }
     return false;
   }
-  const run = spawnSync(target, ["--version"], {
-    encoding: "utf8",
-    timeout: 5_000,
-    windowsHide: true,
-  });
-  const good = !run.error && run.status === 0 && run.stdout.trim() === version;
+  const good = works(target, version);
   if (!good) {
     rmSync(target, { force: true });
     if (backedUp)
       try {
         renameSync(backup, target);
-      } catch {}
+      } catch {
+        return false;
+      }
   } else rmSync(backup, { force: true });
   return good;
 }
@@ -227,11 +213,17 @@ function retargetWindows(entry: string, root: string): void {
   }
 }
 
-function install(): void {
+async function install(): Promise<void> {
   try {
     const own = ownPackage();
     if (!own) return;
-    const source = platformBinary(own.version);
+    const { installedNativeFiles, nativeBinaryWorks } =
+      await import("../src/assembly/install-native.ts");
+    const installed = installedNativeFiles(import.meta.url);
+    const source =
+      installed && json(installed.manifest)?.version === own.version
+        ? installed.binary
+        : undefined;
     if (!source || !existsSync(source)) return;
     const native = join(
       own.root,
@@ -239,12 +231,14 @@ function install(): void {
       "bin",
       process.platform === "win32" ? "forge-native.exe" : "forge-native",
     );
-    if (!placeBinary(source, native, own.version)) return;
+    if (!placeBinary(source, native, own.version, nativeBinaryWorks)) return;
     for (const entry of candidates(own.root)) {
       if (process.platform === "win32") retargetWindows(entry, own.root);
       else retargetUnix(entry, own.root, native);
     }
-  } catch {}
+  } catch {
+    return;
+  }
 }
 
-if (import.meta.main) install();
+if (import.meta.main) await install();

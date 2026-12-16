@@ -71,7 +71,7 @@ test.each([
   "bin/forge.ts",
   "bin/install-native.ts",
   "test/tools/release/install-native-proof.ts",
-  "test/tools/release/install-native.test.ts",
+  "test/tools/release/install-native.integration.test.ts",
   "schemas/example.json",
   "examples/hello-block/README.md",
   "migrations/example.md",
@@ -150,7 +150,7 @@ test.each([
   "bin/forge.ts",
   "bin/install-native.ts",
   "test/tools/release/install-native-proof.ts",
-  "test/tools/release/install-native.test.ts",
+  "test/tools/release/install-native.integration.test.ts",
   ".github/workflows/ci.yml",
 ])(
   "native input %s selects the native job",

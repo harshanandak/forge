@@ -289,6 +289,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Imports the packed manifest checks from the tool chain that runs npm pack.",
   "test/tools/release/packed-manifest.integration.test.ts":
     "Launches Node, npm, Bun and pnpm against a loopback registry for install coverage.",
+  "test/tools/release/install-native.integration.test.ts":
+    "Launches the installer copy through the current runtime for retarget coverage.",
+  "test/tools/release/install-native-proof.ts":
+    "Launches Node and real npm against a loopback registry for native install proof.",
   "test/tools/release/journeys.integration.test.ts":
     "Launches selected Node and real Bun tests to refuse missing, failed and skipped release journeys.",
   "test/tools/source-selection.test.ts":
