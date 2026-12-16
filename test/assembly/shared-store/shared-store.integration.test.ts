@@ -450,6 +450,7 @@ test("overlapping catalog creates retain the origin prefix under supervisor cont
 }, 60_000);
 
 test("zero process capacity cannot be mistaken for an absent origin", async () => {
+  await git(main, "config", "extensions.noop", "true");
   await expect(
     idPrefixObservation(main, main, {
       supervision: {

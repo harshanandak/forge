@@ -103,6 +103,7 @@ async function buildBaseline(): Promise<string> {
       "origin",
       "https://example.invalid/team/Alpha.git",
     ]);
+    runGit(root, env, ["config", "extensions.noop", "true"]);
     const builtins = join(base, "builtins");
     stageBlock("memory", builtins);
     const source = fileURLToPath(firstPartyBlocks["forge/work"]!);

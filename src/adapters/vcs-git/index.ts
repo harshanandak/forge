@@ -395,6 +395,92 @@ export async function checkoutScopeRoot(
   return checkout && mainCheckoutPath(checkout.root, options);
 }
 
+const ORIGIN_CONFIG_LIMIT_BYTES = 1_048_576;
+
+function plainConfigText(path: string): string | undefined {
+  const entry = metadataEntry(path);
+  if (!entry?.isFile() || entry.size > ORIGIN_CONFIG_LIMIT_BYTES)
+    return undefined;
+  return readFileSync(path, "utf8");
+}
+
+function ownedByUser(path: string): boolean {
+  const user = process.geteuid?.();
+  return user === undefined || metadataEntry(path)?.uid === user;
+}
+
+function plainOriginUrl(text: string, common: string): string | undefined {
+  let section = "";
+  let url: string | undefined;
+  for (const row of text.split(/\r?\n/)) {
+    const line = row.trim();
+    if (line === "" || /^[;#]/.test(line)) continue;
+    const header = /^\[([a-z][a-z0-9-]*)(?:[ \t]+"([^"\\]*)")?\]$/i.exec(line);
+    if (header) {
+      const name = header[1]!.toLowerCase();
+      if (name === "extensions" || name === "includeif") return undefined;
+      section = header[2] === undefined ? name : name + "." + header[2];
+      continue;
+    }
+    const setting = /^([a-z][a-z0-9-]*)[ \t]*(?:=[ \t]*(.*))?$/i.exec(line);
+    if (!setting || section === "" || /\\$|\r/.test(line)) return undefined;
+    const key = setting[1]!.toLowerCase();
+    const value = setting[2] ?? "";
+    if (key === "repositoryformatversion" && value !== "0") return undefined;
+    if (section === "include") {
+      if (line !== 'path = "forge/accounts.gitconfig"') return undefined;
+      const accounts = plainConfigText(
+        join(common, "forge/accounts.gitconfig"),
+      );
+      if (accounts === undefined || /\[\s*(?:remote|include)/i.test(accounts))
+        return undefined;
+    }
+    if (section !== "remote.origin" || key !== "url") continue;
+    if (!/^[\x21-\x7e]+$/.test(value) || /["\\;#]/.test(value))
+      return undefined;
+    url = value;
+  }
+  return url;
+}
+
+function originUrlSettledByRepositoryConfig(
+  root: string,
+  env: Readonly<Record<string, string>>,
+): string | undefined {
+  if (
+    Object.keys(env).some((name) =>
+      /^GIT_CONFIG(?:$|_(?:COUNT|PARAMETERS)$)/i.test(name),
+    )
+  )
+    return undefined;
+  try {
+    const dotGit = join(root, ".git");
+    let admin = dotGit;
+    if (metadataEntry(dotGit)?.isFile()) {
+      const pointer = plainConfigText(dotGit);
+      if (!pointer?.startsWith("gitdir: ")) return undefined;
+      admin = metadataPath(root, pointer.slice("gitdir: ".length));
+    }
+    const shared = plainConfigText(join(admin, "commondir"));
+    const common = shared === undefined ? admin : metadataPath(admin, shared);
+    if (
+      !repositoryDir(common) ||
+      !metadataEntry(join(admin, "HEAD"))?.isFile() ||
+      ![root, dotGit, admin].every(ownedByUser)
+    )
+      return undefined;
+    const text = plainConfigText(join(common, "config"));
+    return text === undefined ? undefined : plainOriginUrl(text, common);
+  } catch {
+    return undefined;
+  }
+}
+
+function lastPathSegment(url: string): string | undefined {
+  const withoutGitDirectory = url.replace(/[/\\]\.git[/\\]*$/, "");
+  return /([^/\\:]+?)(?:\.git)?[/\\]*$/.exec(withoutGitDirectory)?.[1];
+}
+
 /**
  * The repository's name as its `origin` remote names it (`forge` for `.../forge.git`), so every
  * clone and worktree of one repository agrees whatever its folder is called. Undefined outside a
@@ -405,10 +491,14 @@ export async function originRepositoryName(
   options: VcsAdapterOptions,
   abort?: AbortSignal,
 ): Promise<string | undefined> {
-  if (nearestGitEntry(dir) === undefined) return undefined;
+  const entry = nearestGitEntry(dir);
+  if (entry === undefined) return undefined;
   const env = gitEnvironment(options.env);
   const found = options.process.resolve("git", env);
   if (found.kind === "unavailable") return undefined;
+  const configured = originUrlSettledByRepositoryConfig(entry.root, env);
+  const known = configured && lastPathSegment(configured);
+  if (known) return known;
   try {
     const result = await options.process.run(
       found,
@@ -428,12 +518,9 @@ export async function originRepositoryName(
     if (status !== 0 && !missing)
       throw new GitCommandError("GIT_FAILED", detail, status);
     if (missing) return undefined;
-    // A local checkout remote may point at its Git directory rather than its repository folder.
-    const origin = firstLine(result.stdout).replace(/[/\\]\.git[/\\]*$/, "");
-    // The last path segment of an https, ssh or scp-style URL, or of a local path.
-    const name = /([^/\\:]+?)(?:\.git)?[/\\]*$/.exec(origin);
+    const name = lastPathSegment(firstLine(stdout));
     if (!name) throw new GitCommandError("GIT_FAILED", detail, 0);
-    return name?.[1];
+    return name;
   } catch (error) {
     if (error instanceof Error && error.name === "ProcessSpawnError")
       throw new GitCommandError("GIT_FAILED", error.message, null);
