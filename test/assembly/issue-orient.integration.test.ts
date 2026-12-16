@@ -7,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
@@ -227,6 +228,7 @@ test("issue orient omits the docs section and the claim line when none apply", a
   expect(pack).not.toContain("Claim:");
   expect(pack).not.toContain("Orient packet for");
   expect(pack).not.toContain("No linked context docs");
+  expect(pack).not.toContain("## Recheck");
 }, 60_000);
 
 test("issue orient refuses an unknown issue with NOT_FOUND", async () => {
@@ -345,4 +347,38 @@ test("issue orient enforces its configured timeout across both reads", async () 
   } finally {
     writeFileSync(configPath, original);
   }
+}, 60_000);
+
+test("issue orient appends a recheck hint for a cited tracked file changed after the doc date", async () => {
+  const git = (args: readonly string[], extraEnv: Record<string, string> = {}) => {
+    const result = spawnSync("git", ["-C", root, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, ...extraEnv },
+    });
+    expect(result.status).toBe(0);
+    return result;
+  };
+  git(["init", "--quiet"]);
+  git(["config", "user.email", "orient@example.test"]);
+  git(["config", "user.name", "Orient Test"]);
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "cited.ts"), "export const cited = 1;\n");
+  git(["add", "--", "src/cited.ts"]);
+  git(["commit", "--quiet", "-m", "cite"], {
+    GIT_AUTHOR_DATE: "2026-12-12T00:00:00Z",
+    GIT_COMMITTER_DATE: "2026-12-12T00:00:00Z",
+  });
+  const id = await created({ title: "Recheck orient" });
+  mkdirSync(join(root, "docs", "context"), { recursive: true });
+  writeFileSync(
+    join(root, "docs", "context", "recheck-guide.md"),
+    `${docText("recheck-guide", "doc", id)}\nSee \`src/cited.ts\`.\n`,
+  );
+  const orient = await forge(["issue", "orient", id]);
+  expect(orient.ok).toBe(true);
+  const pack = orient.result?.pack as string;
+  expect(pack).toContain("## Recheck");
+  expect(pack).toContain(
+    "recheck-guide — src/cited.ts — changed 2026-12-12T00:00:00+00:00 — record 2026-12-11",
+  );
 }, 60_000);
