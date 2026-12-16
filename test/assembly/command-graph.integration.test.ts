@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { removeQuietly } from "../spawn-budget.ts";
@@ -462,6 +468,47 @@ test("forge why finds the issue that links a PR when the commit names none", () 
   } finally {
     removeQuietly(root);
     removeQuietly(device);
+  }
+}, 60_000);
+
+test("forge why traces a file when the checkout is reached through a link", () => {
+  const { root, env } = project();
+  const links = mkdtempSync(join(tmpdir(), "forge-why-link-"));
+  const link = join(links, "checkout");
+  env.FORGE_DEVICE_ROOT = join(links, "device");
+  const git = (...args: string[]) =>
+    expect(spawnSync("git", args, { cwd: root, env }).status).toBe(0);
+  try {
+    git("init", "--quiet");
+    git("config", "user.email", "why@example.test");
+    git("config", "user.name", "Why Test");
+    writeFileSync(join(root, "traced.txt"), "traced\n");
+    git("add", "--", "traced.txt");
+    git("commit", "--quiet", "-m", "feat: trace (#3)");
+    symlinkSync(root, link, "junction");
+    const linked = join(link, "traced.txt");
+    for (const [cwd, file] of [
+      [link, "traced.txt"],
+      [link, linked],
+      [root, linked],
+    ] as const) {
+      const traced = spawnSync(node, [bin, "why", `${file}:1`], {
+        cwd,
+        env,
+        encoding: "utf8",
+      });
+      expect(JSON.parse(traced.stdout)).toMatchObject({
+        ok: true,
+        result: {
+          target: { file: "traced.txt", line: 1 },
+          commit: { status: "found" },
+        },
+      });
+    }
+  } finally {
+    removeQuietly(link);
+    removeQuietly(links);
+    removeQuietly(root);
   }
 }, 60_000);
 

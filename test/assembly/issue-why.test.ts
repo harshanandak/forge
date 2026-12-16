@@ -17,7 +17,6 @@ type GitCall = { readonly args: readonly string[]; readonly cwd?: string };
 type Overrides = {
   readonly target?: string;
   readonly file?: string;
-  readonly cwd?: string;
   readonly shallow?: boolean;
   readonly filter?: string;
   readonly repository?: boolean;
@@ -33,6 +32,7 @@ type Overrides = {
   readonly evidence?: readonly string[];
   readonly authorTime?: number;
   readonly origin?: string;
+  readonly prefix?: string;
   readonly links?: (url: string) => unknown;
 };
 
@@ -73,7 +73,7 @@ async function trace(overrides: Overrides = {}) {
       return reply("", 128, "fatal: not a git repository");
     if (command === "rev-parse")
       return reply(
-        `${repo}\n${overrides.shallow === true ? "true" : "false"}\n`,
+        `${repo}\n${overrides.shallow === true ? "true" : "false"}\n${overrides.prefix ?? ""}\n`,
       );
     if (command === "ls-files") {
       if (overrides.tracked === false)
@@ -110,7 +110,7 @@ async function trace(overrides: Overrides = {}) {
     { target: overrides.target ?? `${file}:1` },
     {
       cloudBound: overrides.cloudBound === true,
-      ...(overrides.cwd === undefined ? {} : { cwd: overrides.cwd }),
+      realPath: (path) => path.replace("linked-checkout", "repo"),
       runGit: (args, cwd) => Promise.resolve(answerGit(args, cwd)),
       issueShow: async (id) => {
         nested.issueShow += 1;
@@ -298,7 +298,7 @@ test("a shallow boundary commit is not presented as the introducing commit", asy
 
 test("a relative target is resolved from the invocation subfolder then confined to the repository", async () => {
   const { result, calls } = await trace({
-    cwd: `${repo}/sub`,
+    prefix: "sub/",
     target: "file.txt:1",
     file: "sub/file.txt",
   });
@@ -306,6 +306,40 @@ test("a relative target is resolved from the invocation subfolder then confined 
   const blame = calls.find((entry) => entry.args[0] === "blame");
   expect(blame?.cwd).toBe(repo);
   expect(blame?.args.at(-1)).toBe("sub/file.txt");
+});
+
+test.each([`${repo}/sub/file.txt`, "/linked-checkout/sub/file.txt"])(
+  "a full path to a repository file is accepted: %s",
+  async (target) => {
+    const { result } = await trace({
+      prefix: "sub/",
+      target: `${target}:1`,
+      file: "sub/file.txt",
+    });
+    expect(object(result.target)).toMatchObject({ file: "sub/file.txt" });
+  },
+);
+
+test.each(["../../outside.txt", "/elsewhere/outside.txt", "/repo-next/x.txt"])(
+  "a path outside the repository is refused: %s",
+  async (target) => {
+    let code = "";
+    try {
+      await trace({ prefix: "sub/", target: `${target}:1` });
+    } catch (error) {
+      if (error instanceof ForgeFailure) code = error.error.code;
+    }
+    expect(code).toBe("INPUT_INVALID");
+  },
+);
+
+test("a subfolder name containing a newline is kept whole", async () => {
+  const { result } = await trace({
+    prefix: "sub\npart/",
+    target: "file.txt:1",
+    file: "sub\npart/file.txt",
+  });
+  expect(object(result.target)).toMatchObject({ file: "sub\npart/file.txt" });
 });
 
 test("a commit without a squash PR reports the missing PR explicitly", async () => {

@@ -1,7 +1,7 @@
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { Buffer } from "node:buffer";
@@ -3344,9 +3344,16 @@ async function assemble(
             { now: Date.now },
           );
           advisory.remaining();
-          const currentId = async (spelling: string) =>
-            orientItemFromShow(await nested("issue.show", spelling, advisory))
-              ?.id;
+          const currentIds = new Map<string, Promise<string | undefined>>();
+          const currentId = (spelling: string) => {
+            const asked =
+              currentIds.get(spelling) ??
+              nested("issue.show", spelling, advisory).then(
+                (shown) => orientItemFromShow(shown)?.id,
+              );
+            currentIds.set(spelling, asked);
+            return asked;
+          };
           const inDocs = await spellingsOf(
             [id, item.id],
             contextIssueIds(root),
@@ -3488,7 +3495,7 @@ async function assemble(
             {
               cloudBound:
                 cloudBinding(root, home, undefined, stateRoot).kind === "bound",
-              cwd: root,
+              realPath: realpathSync.native,
               runGit,
               issueShow: (id: string) => nested(`${noun}.show`, { id }),
               issueLinks: (url: string) => nested(`${noun}.links`, { url }),

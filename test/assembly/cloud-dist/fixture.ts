@@ -297,7 +297,7 @@ export async function cloudRig(
             ? {}
             : { cloud: { source: { builtin: "forge/cloud" } } }),
         },
-        mcp: { expose: ["lane", "issue"] },
+        mcp: { expose: ["lane.show", "lane.status", "issue"] },
       }),
     );
     if (identity === undefined && setup !== "unbound") {

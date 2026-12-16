@@ -220,7 +220,9 @@ assert.deepEqual(npm.cli(["check", "list"]).result.commands, ["test"]);
 assert.equal(npm.cli(["issue", "list"]).ok, true);
 const activeIssueVerbs = npm
   .cli(["catalog", "list"])
-  .result.filter((entry) => entry.op.startsWith("issue."));
+  .result.filter((entry) =>
+    (entry.declaration?.cli ?? entry.op).startsWith("issue."),
+  );
 assert.ok(activeIssueVerbs.length > 0);
 const bareIssue = npm.cli(["issue", "--json"]);
 assert.equal(bareIssue.ok, true);
