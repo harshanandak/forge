@@ -152,7 +152,7 @@ async function leased() {
       JSON.stringify({ ...body, context: { actor, session } }),
       {
         project: "a",
-        device: "owner",
+        device: "laptop",
         principal: ["owner", "owner", "owner"],
         prefix: "forge",
         expiresAt: now + 3_600_000,
