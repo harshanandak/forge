@@ -21,6 +21,7 @@ import {
   type McpToolAnnotations,
 } from "./mcp-annotations.ts";
 import { BLOCK_TOOLS } from "./mcp-blocks.ts";
+import { splitLeaseGeneration, withLeaseGeneration } from "./mcp-lease.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 
@@ -262,11 +263,11 @@ export const MCP_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
   const name = mcpToolName(tool.op);
   return declaration?.callers.includes("agent") === true && name !== undefined
     ? [
-        {
+        withLeaseGeneration({
           ...tool,
           name,
           inputSchema: publishedSchema(declaration.input),
-        },
+        }),
       ]
     : [];
 });
@@ -287,7 +288,7 @@ export const LIST_PROJECTS_TOOL: McpTool = {
 const PROJECT_PROPERTY = {
   type: "string",
   description:
-    "Project name from list_projects. Required when the caller is authorized for more than one project; omit only when exactly one project is authorized.",
+    "Project name from list_projects; required when you are authorized for more than one.",
 } as const;
 
 export function withProjectParameter(tool: McpTool): McpTool {
@@ -319,11 +320,13 @@ export function mcpCommandBody(
   actorId: string,
   requestId: string = `mcp-${crypto.randomUUID()}`,
 ): string {
+  const call = splitLeaseGeneration(op, input);
   return JSON.stringify({
     requestId,
     op,
-    input,
+    input: call.input,
     context: {
+      ...call.context,
       actor: { kind: "agent", id: actorId },
       session: { id: actorId },
     },

@@ -18,12 +18,14 @@ export const RETENTION_MS = 24 * 60 * 60 * 1000;
 // Imported audit bytes retain their original expiry; old live rows use the new deadline too.
 const DEADLINE = `CASE WHEN imported=0 THEN min(expires_at, created_at+${RETENTION_MS}) ELSE expires_at END`;
 const RETRY_UNTIL = `CASE WHEN outcome='refused' THEN expires_at ELSE ${DEADLINE} END`;
+export const REMAINS_REFUSED_MESSAGE =
+  "Request ID remains refused; use a fresh request ID";
+export const REPLAY_ENDED_MESSAGE =
+  "Request replay window ended; use a fresh request ID";
 export function expiredReplay(refused: boolean): never {
   throw new ForgeFailure({
     code: "INPUT_CONFLICT",
-    message: refused
-      ? "Request ID remains refused; use a fresh request ID"
-      : "Request replay window ended; use a fresh request ID",
+    message: refused ? REMAINS_REFUSED_MESSAGE : REPLAY_ENDED_MESSAGE,
     retry: "never",
   });
 }

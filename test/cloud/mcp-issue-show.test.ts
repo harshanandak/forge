@@ -11,6 +11,7 @@ import { LIST_PROJECTS_TOOL, MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
+import { mcpCommandBody } from "../../cloud/src/mcp-read.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -45,15 +46,9 @@ async function openProject() {
     sequence += 1;
     return f.send(
       "mcp",
-      {
-        op,
-        requestId: `mcp-show-${sequence}`,
-        input,
-        context: {
-          actor: { kind: "agent", id: owner },
-          session: { id: owner },
-        },
-      },
+      JSON.parse(
+        mcpCommandBody(op, input, owner, `mcp-show-${sequence}`),
+      ) as object,
       {
         "X-Forge-Owner": owner,
         "X-Forge-Owner-Expires": String(Date.now() + 60_000),
@@ -145,7 +140,9 @@ test("MCP issue_list rows carry compact lease state until release", async () => 
     expired: false,
   });
   expect(held.get("forge-2")).toBeUndefined();
-  resultOf(await mcp(holder, "issue.release", { id: "forge-1" }));
+  resultOf(
+    await mcp(holder, "issue.release", { id: "forge-1", leaseGeneration: 1 }),
+  );
   const released = byId(resultOf<Listed>(await mcp(other, "issue.list", {})));
   expect(released.get("forge-1")).toBeUndefined();
   const shown = resultOf<Shown>(

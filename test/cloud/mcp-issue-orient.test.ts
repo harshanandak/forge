@@ -274,24 +274,26 @@ test("a member comment added after an orient read is still proven", async () => 
   }
 });
 
-test("a repeated comment that replaces an expired receipt is still proven", async () => {
+test("a comment repeated after its replay window is refused and the first stays proven", async () => {
   const mcp = await openProject();
   resultOf(await mcp(holder, "issue.create", { title: "Repeat comment" }));
-  for (const n of [1, 2]) {
-    resultOf(
-      await mcp(
-        holder,
-        "issue.comment",
-        { id: "forge-1", body: "same note" },
-        "repeated-intent",
-      ),
+  const comment = () =>
+    mcp(
+      holder,
+      "issue.comment",
+      { id: "forge-1", body: "same note" },
+      "repeated-intent",
     );
-    const orient = resultOf<Orient>(
-      await mcp(other, "issue.orient", { id: "forge-1" }),
-    );
-    expect(orient.pack).toContain(`- [member] comment:work-1:${n} `);
-    setSystemTime(Date.now() + 8 * 86_400_000);
-  }
+  resultOf(await comment());
+  setSystemTime(Date.now() + 8 * 86_400_000);
+  expect((await comment()).body).toMatchObject({
+    error: { code: "INPUT_CONFLICT" },
+  });
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  expect(orient.pack).toContain("- [member] comment:work-1:1 ");
+  expect(orient.pack).not.toContain("comment:work-1:2");
 });
 
 test("issue_orient keeps multibyte comment text intact under its trust label", async () => {

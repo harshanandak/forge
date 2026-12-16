@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
 import { resolveIntent } from "../../cloud/src/mcp-idempotency.ts";
+import { mcpCommandBody } from "../../cloud/src/mcp-read.ts";
 import { approverOf } from "../../cloud/src/tokens.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";
@@ -134,10 +135,10 @@ test("tools/list shows the six write tools with input schemas", async () => {
   ).toEqual(["id", "ttlSeconds", "intent_id"]);
   expect(
     Object.keys(byName.get("issue_release")!.inputSchema.properties),
-  ).toEqual(["id", "intent_id"]);
+  ).toEqual(["id", "leaseGeneration", "intent_id"]);
   expect(
     Object.keys(byName.get("issue_close")!.inputSchema.properties),
-  ).toEqual(["id", "reason", "withoutReceipt", "intent_id"]);
+  ).toEqual(["id", "reason", "withoutReceipt", "leaseGeneration", "intent_id"]);
   expect(
     Object.keys(byName.get("issue_update")!.inputSchema.properties),
   ).toEqual([
@@ -290,15 +291,9 @@ async function openProject() {
     sequence += 1;
     return f.send(
       "mcp",
-      {
-        op,
-        requestId: requestId ?? `mcp-write-${sequence}`,
-        input,
-        context: {
-          actor: { kind: "agent", id: owner },
-          session: { id: owner },
-        },
-      },
+      JSON.parse(
+        mcpCommandBody(op, input, owner, requestId ?? `mcp-write-${sequence}`),
+      ) as object,
       {
         "X-Forge-Owner": owner,
         "X-Forge-Owner-Expires": String(time + 60_000),
@@ -363,12 +358,16 @@ test("MCP claim refuses a second claimer and a non-holder release", async () => 
   );
   const foreignRelease = await mcp(secondOwner, "issue.release", {
     id: "forge-1",
+    leaseGeneration: 1,
   });
   expect(foreignRelease.status).toBeGreaterThanOrEqual(400);
   expect((foreignRelease.body as { error: { code: string } }).error.code).toBe(
     "LEASE_NOT_HELD",
   );
-  const released = await mcp(firstOwner, "issue.release", { id: "forge-1" });
+  const released = await mcp(firstOwner, "issue.release", {
+    id: "forge-1",
+    leaseGeneration: 1,
+  });
   expect(released.status).toBe(200);
   const reclaimed = await mcp(secondOwner, "issue.claim", {
     id: "forge-1",

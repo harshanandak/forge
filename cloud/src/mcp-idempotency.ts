@@ -1,3 +1,7 @@
+import {
+  REMAINS_REFUSED_MESSAGE,
+  REPLAY_ENDED_MESSAGE,
+} from "./issue-receipts.ts";
 import type { McpTool } from "./mcp-read.ts";
 
 export const INTENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -86,6 +90,15 @@ const RECEIPT_CONFLICT_MESSAGE = "Request ID belongs to a different input";
 export const INTENT_CONFLICT_MESSAGE =
   "intent_id was already used with different arguments; reuse the original arguments to replay it, or send a new intent_id";
 
+export const INTENT_EXPIRED_MESSAGE =
+  "intent_id was first used more than 24 hours ago, so its result can no longer be replayed and nothing was written; check whether the earlier write happened, then send a new intent_id if it is still needed";
+
+const INTENT_MESSAGES: ReadonlyMap<unknown, string> = new Map([
+  [RECEIPT_CONFLICT_MESSAGE, INTENT_CONFLICT_MESSAGE],
+  [REPLAY_ENDED_MESSAGE, INTENT_EXPIRED_MESSAGE],
+  [REMAINS_REFUSED_MESSAGE, INTENT_EXPIRED_MESSAGE],
+]);
+
 export async function explainIntentConflict(
   response: Response,
 ): Promise<Response> {
@@ -95,16 +108,17 @@ export async function explainIntentConflict(
     .json()
     .catch(() => undefined)) as
     { ok?: unknown; error?: { code?: unknown; message?: unknown } } | undefined;
+  const message = INTENT_MESSAGES.get(body?.error?.message);
   if (
     body?.ok !== false ||
     body.error?.code !== "INPUT_CONFLICT" ||
-    body.error.message !== RECEIPT_CONFLICT_MESSAGE
+    message === undefined
   )
     return response;
   return Response.json(
     {
       ...body,
-      error: { ...body.error, message: INTENT_CONFLICT_MESSAGE },
+      error: { ...body.error, message },
     },
     { status: response.status },
   );
