@@ -1753,9 +1753,12 @@ async function assemble(
             );
           const taken =
             !path.includes(".") &&
-            [...CORE_NOUNS, ...SURFACE_NOUNS, ...nounOwners.keys()].includes(
+            ([...CORE_NOUNS, ...SURFACE_NOUNS, ...nounOwners.keys()].includes(
               path,
-            );
+            ) ||
+              [...cliOwners.keys()].some((other) =>
+                other.startsWith(`${path}.`),
+              ));
           if (taken)
             refuse(
               "INPUT_INVALID",
@@ -3481,6 +3484,7 @@ async function assemble(
             },
           );
           checkCancellation(signal);
+          deadline.remaining();
           if (!block.validate(operation.declaration.output, result))
             refuse("OUTPUT_INVALID", "Invalid issue.why result.");
           return success(request.op, result);

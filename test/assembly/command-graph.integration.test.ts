@@ -32,8 +32,11 @@ function project(document = config) {
   mkdirSync(join(root, ".forge"));
   writeFileSync(join(root, ".forge/config.yaml"), document);
   writeFileSync(join(root, "gitconfig"), "");
+  const inherited: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)),
+  );
   const env = {
-    ...process.env,
+    ...inherited,
     FORGE_DEVICE_ROOT: join(root, "device"),
     FORGE_DEVICE_ID: "graph",
     FORGE_SESSION: "graph",

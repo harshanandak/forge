@@ -29,6 +29,8 @@ type Overrides = {
   readonly boundary?: boolean;
   readonly cloudBound?: boolean;
   readonly show?: (id: string) => unknown;
+  readonly evidence?: readonly string[];
+  readonly authorTime?: number;
 };
 
 const reply = (stdout: string, exitCode = 0, stderr = ""): WhyGitResult => ({
@@ -39,11 +41,16 @@ const reply = (stdout: string, exitCode = 0, stderr = ""): WhyGitResult => ({
   truncated: false,
 });
 
-function blameText(commit = sha, summary = subject, boundary = false): string {
+function blameText(
+  commit = sha,
+  summary = subject,
+  boundary = false,
+  authorTime = 1700000000,
+): string {
   return [
     `${commit} 1 1 1`,
     "author Ada Lovelace",
-    "author-time 1700000000",
+    `author-time ${authorTime}`,
     `summary ${summary}`,
     ...(boundary ? ["boundary"] : []),
     "filename src/file.txt",
@@ -75,7 +82,14 @@ async function trace(overrides: Overrides = {}) {
     if (command === "blame")
       return (
         overrides.blame ??
-        reply(blameText(sha, overrides.subject ?? subject, overrides.boundary))
+        reply(
+          blameText(
+            sha,
+            overrides.subject ?? subject,
+            overrides.boundary,
+            overrides.authorTime,
+          ),
+        )
       );
     if (command === "grep")
       return overrides.binary === true ? reply("", 1) : reply("");
@@ -109,7 +123,7 @@ async function trace(overrides: Overrides = {}) {
               id: "decision-1",
               status: "adopted",
               title: { text: "Trace through the issue" },
-              evidence: ["forge-12"],
+              evidence: overrides.evidence ?? ["forge-12"],
             },
           ],
         });
@@ -336,6 +350,70 @@ test("issues are not reported as found when every named id is absent", async () 
     },
   });
   expect(object(result.issues).status).toBe("missing");
+});
+
+test("an author date JavaScript cannot represent is an unavailable commit", async () => {
+  const { result } = await trace({ authorTime: 9_000_000_000_000 });
+  expect(result.commit).toEqual({
+    status: "unavailable",
+    reason: "blame output unreadable",
+  });
+});
+
+test.each(["3d-tools-12", "123-12"])(
+  "a digit-leading prefix names an issue and its decision: %s",
+  async (id) => {
+    const { result } = await trace({
+      subject: `Land ${id}-fix (#34)`,
+      body: "Released 2026-01-05",
+      evidence: [id],
+    });
+    expect(object(result.issues).items).toMatchObject([
+      { id, status: "found" },
+    ]);
+    expect(object(result.decisions).status).toBe("found");
+  },
+);
+
+test.each([
+  ["work-12", "forge-12", "found"],
+  ["forge-12", "work-12", "found"],
+  ["forge-12", "other-12", "missing"],
+  ["forge-12", "work-13", "missing"],
+])(
+  "a commit naming %s and a decision naming %s: %s",
+  async (commit, evidence, status) => {
+    const { result } = await trace({
+      subject: "Trace (#34)",
+      body: `${commit} and ${commit.toUpperCase()}`,
+      evidence: [evidence],
+      show: (id) => {
+        if (!/^(?:forge|work)-/.test(id)) throw refusal("INPUT_INVALID");
+        return {
+          id: id.replace("work-", "forge-"),
+          title: "Trace",
+          status: "open",
+        };
+      },
+    });
+    expect(object(result.issues).items).toMatchObject([{ id: "forge-12" }]);
+    expect(object(result.decisions).status).toBe(status);
+  },
+);
+
+test("two spellings of one issue are listed once", async () => {
+  const { result } = await trace({
+    body: "work-12 forge-12",
+    show: () => ({ id: "forge-12", title: "Trace", status: "open" }),
+  });
+  expect(object(result.issues).items).toHaveLength(1);
+});
+
+test("a long run of hyphenated words is scanned in linear time", async () => {
+  const run = `${"a-".repeat(30_000)}x`;
+  const started = performance.now();
+  await trace({ body: run, evidence: [run] });
+  expect(performance.now() - started).toBeLessThan(1000);
 });
 
 test("issue reads stop at twenty and the result says it was truncated", async () => {
