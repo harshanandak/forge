@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -10,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -231,6 +233,11 @@ async function startRegistry(servePlatform: boolean): Promise<Registry> {
       response.end(bytes);
       return;
     }
+    if (!servePlatform && parts[0] === target.package) {
+      response.writeHead(404, { "content-type": "text/plain" });
+      response.end("not found");
+      return;
+    }
     const upstream = await fetch(
       `https://registry.npmjs.org${request.url ?? "/"}`,
     );
@@ -354,12 +361,47 @@ async function installOne(
 function extractTarget(entry: string, text: string): string | undefined {
   return readCmdShimTarget(entry, text);
 }
+function fastPathTarget(entry: string, text: string): string | undefined {
+  const match = /[.]cmd$/.test(entry)
+    ? /@IF EXIST "%~dp0([^"]+?)" GOTO forge_native/.exec(text)
+    : /[.]ps1$/.test(entry)
+      ? /[$]forge_native=Join-Path [$]forge_dir '([^']+)'/.exec(text)
+      : /forge_native="[$]forge_dir\/([^"]+)"/.exec(text);
+  return match?.[1];
+}
 function assertWindowsTarget(entry: string, packageRoot: string): void {
   const text = readFileSync(entry, "utf8");
   assert(
     text.includes("forge-native.exe"),
     `${entryKind(entry)} has no native fast path`,
   );
+  const fastTarget = fastPathTarget(entry, text);
+  assert(fastTarget, `${entryKind(entry)} fast path has no target`);
+  const native = win32.resolve(packageRoot, "dist", "bin", "forge-native.exe");
+  assert(
+    win32.resolve(win32.dirname(entry), fastTarget!).toLowerCase() ===
+      native.toLowerCase(),
+    `${entryKind(entry)} fast path does not reach the native binary`,
+  );
+  assert(existsSync(native), `${entryKind(entry)} native binary is missing`);
+  if (entry.endsWith(".cmd"))
+    assert(
+      text.includes('exe" %*\r\n@EXIT /B %ERRORLEVEL%'),
+      "cmd shim does not forward arguments and exit status",
+    );
+  else if (entry.endsWith(".ps1"))
+    assert(
+      text.includes("$input | & $forge_native $args") &&
+        text.includes("exit $LASTEXITCODE"),
+      "PowerShell shim does not forward input, arguments and exit status",
+    );
+  else
+    assert(
+      text.includes(
+        'if [ -f "$forge_native" ]; then\n  exec "$forge_native" "$@"',
+      ),
+      "sh entry does not exec the native binary with every argument",
+    );
   const target = extractTarget(entry, text);
   assert(target, `${entryKind(entry)} has no readable target`);
   assert(
@@ -391,7 +433,33 @@ function assertNativeEntry(layout: Layout): void {
       );
     }
   }
-  say(`${layout.name} entry reaches the native binary`);
+  if (!isWindows) say(`${layout.name} entry reaches the native binary`);
+}
+function assertWindowsNativeBranch(layout: Layout): void {
+  if (!isWindows) return;
+  const binary = join(layout.packageRoot, "dist", "bin", executable);
+  const aside = join(dirname(binary), `.forge-native-proof-${process.pid}`);
+  renameSync(binary, aside);
+  try {
+    copyFileSync(node, binary);
+    const nodeVersion = run(node, ["--version"], layout.installFolder).stdout;
+    for (const shell of ["cmd", "ps1", "sh"] as const) {
+      const result = invoke(layout, shell, ["--version"]);
+      assert(
+        !result.error && result.status === 0,
+        `${layout.name} ${shell} native branch failed with status ${result.status}`,
+      );
+      assert(
+        result.stdout.trim() === nodeVersion.trim() &&
+          result.stdout.trim() !== version,
+        `${layout.name} ${shell} did not run the native branch`,
+      );
+    }
+    say(`${layout.name} entry reaches the native binary`);
+  } finally {
+    rmSync(binary, { force: true });
+    renameSync(aside, binary);
+  }
 }
 function assertNodeEntry(layout: Layout): void {
   for (const entry of layout.entries.values()) {
@@ -547,6 +615,7 @@ async function installSet(
   for (const layout of [globalLayout, localLayout]) {
     assertNativeEntry(layout);
     assertShells(layout);
+    assertWindowsNativeBranch(layout);
     await installOne(layout, workflowTarball, env, false);
     assertNativeEntry(layout);
   }

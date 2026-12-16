@@ -17,6 +17,7 @@ import { basename, dirname, join, relative, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 type Package = { root: string; version: string };
+type NativeInstall = { manifest: string; binary: string };
 
 function json(file: string): Record<string, unknown> | undefined {
   try {
@@ -27,6 +28,25 @@ function json(file: string): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
+}
+
+function installedNativeFiles(root: string): NativeInstall | undefined {
+  const name = `forge-workflow-${process.platform}-${process.arch}`;
+  const manifests = [join(root, "node_modules", name, "package.json")];
+  for (let folder = dirname(root); ; folder = dirname(folder)) {
+    if (basename(folder) === "node_modules")
+      manifests.push(join(folder, name, "package.json"));
+    if (dirname(folder) === folder) break;
+  }
+  const manifest = manifests.find((candidate) => existsSync(candidate));
+  if (!manifest) return undefined;
+  return {
+    manifest,
+    binary: join(
+      dirname(manifest),
+      process.platform === "win32" ? "forge-native.exe" : "forge-native",
+    ),
+  };
 }
 
 function ownPackage(): Package | undefined {
@@ -217,9 +237,10 @@ async function install(): Promise<void> {
   try {
     const own = ownPackage();
     if (!own) return;
-    const { installedNativeFiles, nativeBinaryWorks } =
+    const { nativeBinaryWorks, stockInstallScript } =
       await import("../src/assembly/install-native.ts");
-    const installed = installedNativeFiles(import.meta.url);
+    if (!stockInstallScript(process.env)) return;
+    const installed = installedNativeFiles(own.root);
     const source =
       installed && json(installed.manifest)?.version === own.version
         ? installed.binary

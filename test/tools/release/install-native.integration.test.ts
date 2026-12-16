@@ -44,6 +44,7 @@ function fixture(options: {
   binary?: "matching" | "wrong-version" | "failing";
   global?: "npm" | "other" | "none";
   local?: "npm" | "pnpm" | "none";
+  nestedPlatform?: boolean;
 }): Fixture {
   const folder = mkdtempSync(join(root, "install-"));
   const modules = join(folder, "prefix", "lib", "node_modules");
@@ -70,6 +71,23 @@ function fixture(options: {
     join(import.meta.dirname, "../../../src/assembly/install-native.ts"),
     join(packageRoot, "dist", "src", "assembly", "install-native.ts"),
   );
+  mkdirSync(join(packageRoot, "dist", "src", "adapters", "package-manager"), {
+    recursive: true,
+  });
+  copyFileSync(
+    join(
+      import.meta.dirname,
+      "../../../src/adapters/package-manager/install-script.ts",
+    ),
+    join(
+      packageRoot,
+      "dist",
+      "src",
+      "adapters",
+      "package-manager",
+      "install-script.ts",
+    ),
+  );
   writeFileSync(
     join(packageRoot, "package.json"),
     `${JSON.stringify({ name: "forge-workflow", version })}\n`,
@@ -79,7 +97,7 @@ function fixture(options: {
   chmodSync(nodeEntry, 0o755);
   if (options.platform !== "missing") {
     const platform = join(
-      modules,
+      options.nestedPlatform ? join(packageRoot, "node_modules") : modules,
       `forge-workflow-${process.platform}-${process.arch}`,
     );
     mkdirSync(platform, { recursive: true });
@@ -126,9 +144,10 @@ function fixture(options: {
   };
 }
 
-function install(run: Fixture): void {
+function install(run: Fixture, agent = "npm/11.0.0 node/v24 test"): void {
   const result = spawnSync(process.execPath, [run.script], {
     encoding: "utf8",
+    env: { ...process.env, npm_config_user_agent: agent },
     windowsHide: true,
   });
   expect(result.status).toBe(0);
@@ -182,6 +201,27 @@ unixOnly("retargets npm symlinks to the native binary", () => {
   });
   expect(result.status).toBe(0);
   expect(result.stdout).toBe(`${version}\n`);
+});
+
+unixOnly(
+  "retargets through a platform package nested in forge-workflow",
+  () => {
+    const run = unixFixture({ nestedPlatform: true });
+    expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nativeTarget));
+  },
+);
+
+unixOnly("leaves npm-shaped entries alone for a non-npm installer", () => {
+  const run = fixture({
+    platform: "matching",
+    binary: "matching",
+    global: "npm",
+    local: "npm",
+  });
+  install(run, "yarn/1.22.22 npm/? node/v24 test");
+  expect(existsSync(run.nativeTarget)).toBe(false);
+  expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nodeEntry));
+  expect(realpathSync(run.localEntry)).toBe(realpathSync(run.nodeEntry));
 });
 
 unixOnly("leaves an entry that is not ours alone", () => {
