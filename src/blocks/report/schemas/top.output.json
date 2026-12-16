@@ -19,7 +19,9 @@
           },
           "op": { "type": "string", "maxLength": 43 },
           "code": { "type": "string", "maxLength": 64 },
-          "kind": { "enum": ["bug", "wrong", "suggest", "missing"] },
+          "kind": {
+            "enum": ["bug", "wrong", "suggest", "missing", "friction"]
+          },
           "lastSeen": { "type": "string", "format": "date-time" }
         },
         "required": ["fingerprint", "count", "op", "code", "kind", "lastSeen"],

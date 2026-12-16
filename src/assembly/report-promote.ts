@@ -29,6 +29,8 @@ export async function promoteReport(
   if (!saved) refuse("NOT_FOUND", "Device report was not found.");
   const report = reportFields(saved.value, fingerprint);
   if (!report) refuse("UNAVAILABLE", "Stored report is invalid.");
+  if (report.kind === "friction")
+    refuse("INPUT_INVALID", "Friction reports stay on the device.");
   const linked: string | undefined = settings.links[fingerprint];
   const verify = () => {
     if (reportSettings.reportSettingsRecord(owner)?.revision !== revision)

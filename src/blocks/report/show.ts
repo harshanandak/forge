@@ -44,7 +44,9 @@ export function reportFields(
   if (
     positive(count) &&
     validSummary(summary) &&
-    ["bug", "wrong", "suggest", "missing"].includes(kind as string) &&
+    ["bug", "wrong", "suggest", "missing", "friction"].includes(
+      kind as string,
+    ) &&
     validateTimestamp(firstSeen).ok &&
     validateTimestamp(lastSeen).ok
   )

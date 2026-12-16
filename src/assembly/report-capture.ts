@@ -143,6 +143,7 @@ export function createReportCapture(options: {
   return {
     capture(failure, harness) {
       const eligible =
+        failure.kind === "friction" ||
         (failure.kind === "bug" && failure.code === "INTERNAL") ||
         (failure.kind === "missing" && failure.code === "UNKNOWN_COMMAND");
       if (!eligible || failure.op.startsWith("report.") || closed || capturing)

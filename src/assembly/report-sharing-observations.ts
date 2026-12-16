@@ -9,6 +9,7 @@ import {
   publicContext,
   type FieldReportRow,
 } from "../../field-reports/src/contract.ts";
+import type { ReportKind } from "../blocks/report/fingerprint.ts";
 import { redactReport } from "../blocks/report/redact.ts";
 import type { ReportHost } from "../blocks/report/types.ts";
 import type { StateOwner } from "../core/state/index.ts";
@@ -234,7 +235,7 @@ export function observeSharing(
   dnt: SharingSuppression,
   host: ReportHost,
   fingerprint: string,
-  kind: FieldReportRow["kind"],
+  kind: ReportKind,
   expectedRevision?: number,
 ): void {
   try {
@@ -252,7 +253,8 @@ export function observeSharing(
         (expectedRevision !== undefined && revision !== expectedRevision)
       )
         return;
-      if (redactReport(kind, host.labels) !== kind) return;
+      if (kind === "friction" || redactReport(kind, host.labels) !== kind)
+        return;
       const previous = days.at(-1);
       const closed = days.filter((entry) => eligibleClosedDay(entry.day, day));
       const hasToday = previous?.day === day;
