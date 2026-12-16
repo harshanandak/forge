@@ -410,7 +410,7 @@ type WorkOperations = TrackerOperations<"issue"> & {
   readonly "issue.dep": readonly [DepInput, TrackerItem];
   readonly "issue.link": readonly [LinkInput, StateRecord];
   readonly "issue.links": readonly [
-    ItemRef,
+    { readonly id: string } | { readonly url: string },
     { records: readonly StateRecord[] },
   ];
   readonly "issue.tree": readonly [
@@ -7490,6 +7490,17 @@ const operations: Operations<WorkOperations> = {
     return appendNext(state, `link:${id}:`, { ...input, id }, key(id));
   },
   "issue.links": ({ input, services, config }) => {
+    if ("url" in input) {
+      const { state, ids } = bind(services, config);
+      return {
+        records: state.list("link:").flatMap((record) => {
+          const link = record.value as LinkInput;
+          return link.url === input.url
+            ? [{ ...record, value: { ...link, id: ids.shown(link.id) } }]
+            : [];
+        }),
+      };
+    }
     const { state, id } = existingIssue(services, config, input.id);
     return { records: appended(state, `link:${id}:`) };
   },

@@ -18,6 +18,7 @@ export interface IssueWhyDeps {
     cwd?: string,
   ) => Promise<WhyGitResult>;
   readonly issueShow?: (id: string) => Promise<unknown>;
+  readonly issueLinks?: (url: string) => Promise<unknown>;
   readonly decisionList?: (input: {
     readonly status: "adopted";
   }) => Promise<unknown>;
@@ -124,6 +125,49 @@ function finish(result: Record<string, unknown>, truncated: boolean) {
     }
   }
   return result;
+}
+
+export function pullRequestUrl(
+  origin: string,
+  number: number,
+): string | undefined {
+  const match =
+    /^(?:https?|ssh):\/\/(?:[^@/\s]+@)?([^@/:\s]+)(?::\d+)?\/([^/\s]+)\/([^/\s]+)$/.exec(
+      origin,
+    ) ?? /^(?:[^@/:\s]+@)?([^@/:\s]+):([^/\s]+)\/([^/\s]+)$/.exec(origin);
+  const repository = match?.[3]?.replace(/\.git$/, "");
+  return match === null || repository === undefined || repository === ""
+    ? undefined
+    : `https://${match[1]}/${match[2]}/${repository}/pull/${number}`;
+}
+
+async function linkedIssues(
+  deps: IssueWhyDeps,
+  git: (args: readonly string[]) => Promise<WhyGitResult>,
+  pr: number | undefined,
+): Promise<{ readonly ids: readonly string[]; readonly available: boolean }> {
+  const none = { ids: [], available: true };
+  if (pr === undefined || deps.cloudBound || deps.issueLinks === undefined)
+    return none;
+  const origin = await git(["config", "--get", "remote.origin.url"]);
+  const url =
+    failed(origin) || origin.truncated
+      ? undefined
+      : pullRequestUrl(origin.stdout.trim().replace(/\/$/, ""), pr);
+  if (url === undefined) return none;
+  try {
+    const records = obj(await deps.issueLinks(url))?.records;
+    if (!Array.isArray(records)) return { ids: [], available: false };
+    return {
+      ids: records.flatMap((record) => {
+        const id = obj(obj(record)?.value)?.id;
+        return typeof id === "string" ? [id] : [];
+      }),
+      available: true,
+    };
+  } catch {
+    return { ids: [], available: false };
+  }
 }
 
 const failed = (result: WhyGitResult) =>
@@ -384,7 +428,9 @@ export async function runIssueWhy(
     return reads.get(id);
   };
   const byId = new Map<string, Rec>();
-  for (const id of issueIds(`${blamed.subject}\n${shown.stdout}`)) {
+  const linked = await linkedIssues(deps, git, pr);
+  const named = issueIds(`${blamed.subject}\n${shown.stdout}`);
+  for (const id of new Set([...named, ...linked.ids])) {
     const item = await read(id);
     if (item !== undefined) byId.set(String(item.id), item);
   }
@@ -394,8 +440,14 @@ export async function runIssueWhy(
       items.some((item) => item.status === value),
     ) ?? "missing";
   result.issues = {
-    status,
-    ...(items.length > 0 ? {} : { reason: "commit message names no issue" }),
+    status: items.length > 0 || linked.available ? status : "unavailable",
+    ...(items.length > 0
+      ? {}
+      : {
+          reason: linked.available
+            ? "commit message names no issue"
+            : "commit message names no issue; PR links unavailable",
+        }),
     items,
   };
   result.decisions = await readDecisions(deps, flags, [...byId.keys()], read);

@@ -305,7 +305,7 @@
       "args": ["id"]
     },
     "issue.links": {
-      "input": "schemas/ItemRef.json",
+      "input": "schemas/links.input.json",
       "output": "schemas/records.json",
       "context": "project",
       "timeoutMs": 5000,
