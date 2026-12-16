@@ -136,10 +136,18 @@ test("tally-bound-evicts-old-counters-without-throwing", () => {
 test("tally-eviction-does-not-emit-twice-for-one-op", () => {
   const tracker = createFrictionTracker(1);
   const input = { value: "same" };
-  for (let count = 0; count < 3; count += 1)
-    tracker.observe("sample.echo", input, failed("INPUT_INVALID"));
-  for (let count = 0; count < 3; count += 1)
-    tracker.observe("sample.other", input, failed("INPUT_INVALID"));
+  const first = Array.from({ length: 3 }, () =>
+    tracker.observe("sample.echo", input, failed("INPUT_INVALID")),
+  );
+  const second = Array.from({ length: 3 }, () =>
+    tracker.observe("sample.other", input, failed("INPUT_INVALID")),
+  );
+  expect(first[2]).toEqual([
+    expect.objectContaining({ op: "sample.echo", kind: "friction" }),
+  ]);
+  expect(second[2]).toEqual([
+    expect.objectContaining({ op: "sample.other", kind: "friction" }),
+  ]);
   for (let count = 0; count < 3; count += 1)
     expect(
       tracker.observe("sample.echo", input, failed("INPUT_INVALID")),
