@@ -364,7 +364,14 @@ test("issue orient appends a recheck hint for a cited tracked file changed after
   ) => {
     const result = spawnSync("git", ["-C", root, ...args], {
       encoding: "utf8",
-      env: { ...process.env, ...extraEnv },
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(
+            ([name]) => !name.startsWith("GIT_"),
+          ),
+        ),
+        ...extraEnv,
+      },
     });
     expect(result.status).toBe(0);
     return result;
@@ -394,8 +401,31 @@ test("issue orient appends a recheck hint for a cited tracked file changed after
   );
 }, 60_000);
 
+test("issue orient says recheck is unavailable when the memory block cannot load", async () => {
+  const id = await created({ title: "Broken memory orient" });
+  const configPath = join(root, ".forge", "config.yaml");
+  const original = readFileSync(configPath, "utf8");
+  const config = JSON.parse(original) as { blocks: Record<string, unknown> };
+  config.blocks.memory = {
+    source: { builtin: "forge/memory" },
+    bind: { state: "core" },
+    config: { decisions: { highest: -1 } },
+  };
+  writeFileSync(configPath, JSON.stringify(config));
+  try {
+    const orient = await forge(["issue", "orient", id]);
+    expect(orient.ok).toBe(true);
+    expect(orient.result?.pack).toContain(
+      "Recheck unavailable: project decisions are unavailable",
+    );
+  } finally {
+    writeFileSync(configPath, original);
+  }
+}, 60_000);
+
 test("issue orient still returns its packet when git log uses up the recheck budget", async () => {
   const id = await created({ title: "Slow git orient" });
+  mkdirSync(join(root, "docs", "context"), { recursive: true });
   writeFileSync(
     join(root, "docs", "context", "slow-guide.md"),
     `${docText("slow-guide", "doc", id)}\nSee \`src/cited.ts\`.\n`,
@@ -415,16 +445,19 @@ test("issue orient still returns its packet when git log uses up the recheck bud
       processPort: {
         ...real,
         run: async (executable, args, options) => {
-          if (args[0] !== "log") return real.run(executable, args, options);
-          await Bun.sleep(options.timeoutMs);
+          const slowLog = args[0] === "log";
+          const shallowRead = args.includes("--is-shallow-repository");
+          if (!slowLog && !shallowRead && args[0] !== "diff")
+            return real.run(executable, args, options);
+          if (slowLog) await Bun.sleep(options.timeoutMs);
           return {
-            exitCode: null,
+            exitCode: slowLog ? null : 0,
             signal: null,
-            stdout: "",
+            stdout: shallowRead ? "false\n" : "",
             stderr: "",
-            timedOut: true,
+            timedOut: slowLog,
             truncated: false,
-            durationMs: options.timeoutMs,
+            durationMs: slowLog ? options.timeoutMs : 0,
           };
         },
       },

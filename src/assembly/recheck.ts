@@ -40,14 +40,16 @@ const strings = (value: unknown): readonly string[] =>
   typeof value === "string"
     ? [value]
     : Object.values(object(value) ?? {}).flatMap(strings);
-function cleanCitation(raw: string): string | undefined {
-  const target = raw.trim().replace(/^<(.+)>$/, "$1");
-  let value = (target.split("#", 1)[0] ?? "").replace(/:\d+(?::\d+)?$/, "");
+const LINE_SUFFIX = /(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/;
+function linkTarget(raw: string): string {
+  const target = raw.replace(/^<(.+)>$/, "$1").split("#", 1)[0] ?? "";
   try {
-    value = decodeURIComponent(value);
+    return decodeURIComponent(target.replace(LINE_SUFFIX, ""));
   } catch {
-    return undefined;
+    return "";
   }
+}
+function citedPath(value: string): string | undefined {
   const rejected =
     /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/|\\\\)|\p{Cc}|(?:^|[\\/])\.\.(?:[\\/]|$)/u;
   if (value === "" || rejected.test(value)) return undefined;
@@ -55,13 +57,16 @@ function cleanCitation(raw: string): string | undefined {
   return normal === "." || normal.endsWith("/") ? undefined : normal;
 }
 export function extractCitedPaths(text: string): readonly string[] {
-  const found: string[] = [];
-  const citation = /`([^`\r\n]+)`|\[[^\]\r\n]*\]\((<[^>\r\n]+>|[^)\s]+)\)/g;
+  const found = new Set<string>();
+  const citation =
+    /`([^`\r\n]+)`|\[[^[\]\r\n]*\]\((<[^<>\r\n]+>|[^()\s]+)(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t]*\)/g;
   for (const match of text.matchAll(citation)) {
-    const value = cleanCitation(match[1] ?? match[2] ?? "");
-    if (value !== undefined && !found.includes(value)) found.push(value);
+    const value = citedPath(
+      match[1]?.trim().replace(LINE_SUFFIX, "") ?? linkTarget(match[2] ?? ""),
+    );
+    if (value !== undefined) found.add(value);
   }
-  return found;
+  return [...found];
 }
 export function contextRecheckRecords(
   projectRoot: string,
@@ -156,6 +161,9 @@ export async function recheckRecords(input: {
   env.GIT_NO_LAZY_FETCH = "1";
   env.GIT_TERMINAL_PROMPT = "0";
   env.GIT_OPTIONAL_LOCKS = "0";
+  env.GIT_CONFIG_COUNT = "1";
+  env.GIT_CONFIG_KEY_0 = "core.fsmonitor";
+  env.GIT_CONFIG_VALUE_0 = "false";
   const fail = (reason: string): never => {
     throw new Error(reason);
   };

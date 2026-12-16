@@ -3315,7 +3315,10 @@ async function assemble(
             )
             .map((candidate) => candidate.op);
           const decisions: import("./recheck.ts").RecheckRecord[] = [];
-          let decisionsUnavailable = false;
+          let decisionsUnavailable = current.unavailable.some(
+            ({ source }) =>
+              "builtin" in source && source.builtin === "forge/memory",
+          );
           for (const opName of decisionOperations) {
             try {
               const page = await invokeNested(

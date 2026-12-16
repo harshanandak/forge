@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
@@ -8,11 +14,14 @@ import { recheckRecords } from "../../src/assembly/recheck.ts";
 
 test("recheckRecords reads real git for accented names, merge resolutions and nested projects", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-recheck-git-"));
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+  ) as Record<string, string>;
   const git = (date: string, ...args: string[]) =>
     spawnSync("git", ["-C", root, ...args], {
       encoding: "utf8",
       env: {
-        ...process.env,
+        ...env,
         GIT_AUTHOR_DATE: date,
         GIT_COMMITTER_DATE: date,
       },
@@ -49,7 +58,6 @@ test("recheckRecords reads real git for accented names, merge resolutions and ne
         maxConcurrent: 1,
       },
     });
-    const env = process.env as Record<string, string>;
     const recheck = (folder: string, paths: readonly string[]) =>
       recheckRecords({
         root: folder,
@@ -74,11 +82,17 @@ test("recheckRecords reads real git for accented names, merge resolutions and ne
       kind: "hints",
       hints: [{ path: "inner.ts" }],
     });
+    const monitor = join(root, "monitor.sh");
+    writeFileSync(monitor, "#!/bin/sh\ntouch monitor-ran\n", { mode: 0o755 });
+    git(after, "config", "core.fsmonitor", "./monitor.sh");
     writeFileSync(join(project, "inner.ts"), "edited");
     expect(await recheck(project, ["inner.ts"])).toMatchObject({
       kind: "hints",
       hints: [{ path: "inner.ts", changedAt: "in uncommitted work" }],
     });
+    expect(existsSync(join(root, "monitor-ran"))).toBe(false);
+    git(after, "diff", "--name-only", "HEAD");
+    expect(existsSync(join(root, "monitor-ran"))).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

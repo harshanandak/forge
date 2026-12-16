@@ -102,6 +102,29 @@ test("extractCitedPaths accepts markdown and inline-code citations and ignores b
   ]);
 });
 
+test("extractCitedPaths keeps inline-code names literal and accepts titled links", () => {
+  expect(
+    extractCitedPaths(
+      "`src/a%20b.ts` `src/a#b.ts#L4-L9` [b](src/b.ts \"Source\") [c](<src/c d.ts> 'C') [d](src/d.ts )",
+    ),
+  ).toEqual([
+    "src/a%20b.ts",
+    "src/a#b.ts",
+    "src/b.ts",
+    "src/c d.ts",
+    "src/d.ts",
+  ]);
+});
+
+test("extractCitedPaths scans a megabyte of unclosed links in one pass", () => {
+  const started = performance.now();
+  for (const unclosed of ["[", "[a](b", "[a](<b", '[a](b "', "[a](b '"])
+    expect(
+      extractCitedPaths(unclosed.repeat(1_048_576 / unclosed.length)),
+    ).toEqual([]);
+  expect(performance.now() - started).toBeLessThan(5_000);
+});
+
 test("extractCitedPaths spells paths the way git prints them", () => {
   expect(
     extractCitedPaths(

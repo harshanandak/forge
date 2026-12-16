@@ -97,9 +97,9 @@ test("formatIssueOrientPack appends a recheck section after the existing record 
   expect(orientAt).toBeGreaterThanOrEqual(0);
   expect(recheckAt).toBeGreaterThan(orientAt);
   expect(pack.endsWith(recheck)).toBe(true);
-  expect(pack.indexOf("[Guide A](forge-context://doc/guide-a)")).toBeLessThan(
-    recheckAt,
-  );
+  const linkAt = pack.indexOf("[Guide A](forge-context://doc/guide-a)");
+  expect(linkAt).toBeGreaterThanOrEqual(0);
+  expect(linkAt).toBeLessThan(recheckAt);
 });
 
 test("orientItemFromShow reads the claim owner from session agent, then actor id", () => {
