@@ -285,6 +285,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Pins the exact Node release gate command so shell comments or swallowed failures are refused.",
   "test/tools/release/native-packages.test.ts":
     "Imports the native package checks from the tool that runs npm pack.",
+  "test/tools/release/packed-manifest.test.ts":
+    "Imports the packed manifest checks from the tool chain that runs npm pack.",
+  "test/tools/release/packed-manifest.integration.test.ts":
+    "Launches Node, npm, Bun and pnpm against a loopback registry for install coverage.",
   "test/tools/release/journeys.integration.test.ts":
     "Launches selected Node and real Bun tests to refuse missing, failed and skipped release journeys.",
   "test/tools/source-selection.test.ts":
