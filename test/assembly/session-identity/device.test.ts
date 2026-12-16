@@ -135,7 +135,6 @@ test("a copied root shares its device and claims until device-id is removed or F
           subject: "item",
           holder: original,
           generation: 1,
-          acquiredAt: "2026-01-01T00:00:00.000Z",
           expiresAt: "2026-01-01T00:01:00.000Z",
         },
         {
