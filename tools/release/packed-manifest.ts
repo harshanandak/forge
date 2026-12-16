@@ -9,7 +9,8 @@ import {
 const prefix = "native package: packed manifest";
 const exactVersion =
   /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-const installScripts = ["preinstall", "install", "postinstall", "prepare"];
+const installScripts = ["preinstall", "install", "prepare"];
+const packedPostinstall = "node dist/bin/install-native.js";
 const forbiddenDependencyFields = [
   "peerDependencies",
   "bundledDependencies",
@@ -54,10 +55,20 @@ export function addPackedManifest(file: string): void {
   const manifest = manifestObject(readFileSync(file, "utf8"));
   if ("optionalDependencies" in manifest)
     invalid("optionalDependencies already exists");
+  const current = manifest.scripts;
+  if (
+    current !== undefined &&
+    (!current || typeof current !== "object" || Array.isArray(current))
+  )
+    invalid("scripts is not an object");
+  const scripts = {
+    ...(current as Record<string, unknown> | undefined),
+    postinstall: packedPostinstall,
+  };
   const optionalDependencies = packedOptionalDependencies(exact(manifest));
   writeFileSync(
     file,
-    `${JSON.stringify({ ...manifest, optionalDependencies }, null, 2)}\n`,
+    `${JSON.stringify({ ...manifest, scripts, optionalDependencies }, null, 2)}\n`,
   );
 }
 
@@ -90,10 +101,13 @@ export function checkPackedManifest(tarball: string): void {
     if (!Object.hasOwn(expected, name))
       invalid(`optionalDependencies has unexpected package ${name}`);
   const scripts = manifest.scripts;
-  if (scripts && typeof scripts === "object" && !Array.isArray(scripts)) {
-    for (const script of installScripts)
-      if (script in scripts) invalid(`install script is forbidden: ${script}`);
-  }
+  if (!scripts || typeof scripts !== "object" || Array.isArray(scripts))
+    invalid("scripts is missing");
+  const entries = scripts as Record<string, unknown>;
+  for (const script of installScripts)
+    if (script in entries) invalid(`install script is forbidden: ${script}`);
+  if (entries.postinstall !== packedPostinstall)
+    invalid("postinstall does not exactly run install-native.js");
   for (const field of forbiddenDependencyFields)
     if (field in manifest) invalid(`dependency field is forbidden: ${field}`);
 }

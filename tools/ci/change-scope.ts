@@ -77,6 +77,9 @@ export function nativeScope(paths: readonly string[] | null): boolean {
       nativeDaemon.test(path) ||
       path === "src/version.ts" ||
       path === "bin/forge.ts" ||
+      path === "bin/install-native.ts" ||
+      path === "test/tools/release/install-native-proof.ts" ||
+      path === "test/tools/release/install-native.test.ts" ||
       path === ".github/workflows/ci.yml",
   );
 }

@@ -1,0 +1,279 @@
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, win32 } from "node:path";
+import {
+  patchWindowsShim,
+  readCmdShimTarget,
+} from "../../../bin/install-native.ts";
+
+setDefaultTimeout(5_000);
+
+const root = mkdtempSync(join(tmpdir(), "forge-install-native-test-"));
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+const version = "1.2.3";
+const unixOnly = test.skipIf(process.platform === "win32");
+
+type Fixture = {
+  packageRoot: string;
+  script: string;
+  nativeTarget: string;
+  globalEntry: string;
+  localEntry: string;
+  nodeEntry: string;
+};
+function fixture(options: {
+  platform?: "missing" | "matching" | "other-version";
+  binary?: "matching" | "wrong-version" | "failing";
+  global?: "npm" | "other" | "none";
+  local?: "npm" | "pnpm" | "none";
+}): Fixture {
+  const folder = mkdtempSync(join(root, "install-"));
+  const modules = join(folder, "prefix", "lib", "node_modules");
+  const packageRoot = join(modules, "forge-workflow");
+  const bin = join(packageRoot, "dist", "bin");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(folder, "prefix", "bin"), { recursive: true });
+  mkdirSync(join(modules, ".bin"), { recursive: true });
+  copyFileSync(
+    join(import.meta.dirname, "../../../bin/install-native.ts"),
+    join(bin, "install-native.ts"),
+  );
+  writeFileSync(
+    join(packageRoot, "package.json"),
+    `${JSON.stringify({ name: "forge-workflow", version })}\n`,
+  );
+  const nodeEntry = join(bin, "forge.js");
+  writeFileSync(nodeEntry, '#!/usr/bin/env node\nconsole.log("node-entry")\n');
+  chmodSync(nodeEntry, 0o755);
+  if (options.platform !== "missing") {
+    const platform = join(
+      modules,
+      `forge-workflow-${process.platform}-${process.arch}`,
+    );
+    mkdirSync(platform, { recursive: true });
+    writeFileSync(
+      join(platform, "package.json"),
+      `${JSON.stringify({
+        name: `forge-workflow-${process.platform}-${process.arch}`,
+        version: options.platform === "other-version" ? "1.2.4" : version,
+      })}\n`,
+    );
+    const behavior = options.binary ?? "matching";
+    const text =
+      behavior === "failing"
+        ? "#!/bin/sh\nexit 1\n"
+        : `#!/bin/sh\nprintf '%s\\n' '${behavior === "wrong-version" ? "1.2.4" : version}'\n`;
+    const binary = join(platform, "forge-native");
+    writeFileSync(binary, text);
+    chmodSync(binary, 0o755);
+  }
+  const globalEntry = join(folder, "prefix", "bin", "forge");
+  const localEntry = join(modules, ".bin", "forge");
+  const link = (entry: string, target: string) => {
+    symlinkSync(relative(dirname(entry), target), entry);
+  };
+  if (options.global === "npm") link(globalEntry, nodeEntry);
+  if (options.global === "other") {
+    const other = join(folder, "other.js");
+    writeFileSync(other, "");
+    link(globalEntry, other);
+  }
+  if (options.local === "npm") link(localEntry, nodeEntry);
+  if (options.local === "pnpm")
+    writeFileSync(
+      localEntry,
+      '#!/bin/sh\nexec node "$basedir/../forge-workflow/dist/bin/forge.js" "$@"\n',
+    );
+  return {
+    packageRoot,
+    script: join(bin, "install-native.ts"),
+    nativeTarget: join(bin, "forge-native"),
+    globalEntry,
+    localEntry,
+    nodeEntry,
+  };
+}
+
+function install(run: Fixture): void {
+  const result = spawnSync(process.execPath, [run.script], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toBe("");
+}
+
+function unixFixture(options: Parameters<typeof fixture>[0]): Fixture {
+  const run = fixture({
+    platform: "matching",
+    binary: "matching",
+    global: "npm",
+    local: "npm",
+    ...options,
+  });
+  install(run);
+  return run;
+}
+
+unixOnly("leaves the Node entry when the platform package is missing", () => {
+  const run = unixFixture({ platform: "missing" });
+  expect(existsSync(run.nativeTarget)).toBe(false);
+  expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nodeEntry));
+});
+
+unixOnly(
+  "leaves the Node entry when the platform package has another version",
+  () => {
+    const run = unixFixture({ platform: "other-version" });
+    expect(existsSync(run.nativeTarget)).toBe(false);
+    expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nodeEntry));
+  },
+);
+
+unixOnly("leaves the Node entry when the binary fails", () => {
+  const run = unixFixture({ binary: "failing" });
+  expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nodeEntry));
+});
+
+unixOnly("leaves the Node entry when the binary prints another version", () => {
+  const run = unixFixture({ binary: "wrong-version" });
+  expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nodeEntry));
+});
+
+unixOnly("retargets npm symlinks to the native binary", () => {
+  const run = unixFixture({});
+  for (const entry of [run.globalEntry, run.localEntry])
+    expect(realpathSync(entry)).toBe(realpathSync(run.nativeTarget));
+  const result = spawnSync(run.globalEntry, ["--version"], {
+    encoding: "utf8",
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe(`${version}\n`);
+});
+
+unixOnly("leaves an entry that is not ours alone", () => {
+  const run = unixFixture({ global: "other", local: "none" });
+  expect(realpathSync(run.globalEntry)).not.toBe(
+    realpathSync(run.nativeTarget),
+  );
+  expect(lstatSync(run.globalEntry).isSymbolicLink()).toBe(true);
+});
+
+unixOnly("leaves a pnpm-style shim alone", () => {
+  const run = unixFixture({ global: "none", local: "pnpm" });
+  expect(lstatSync(run.localEntry).isSymbolicLink()).toBe(false);
+  expect(readFileSync(run.localEntry, "utf8")).toContain("dist/bin/forge.js");
+});
+
+unixOnly("a second run changes nothing", () => {
+  const run = unixFixture({});
+  const before = lstatSync(run.globalEntry).ino;
+  const target = readlinkSync(run.globalEntry);
+  install(run);
+  expect(lstatSync(run.globalEntry).ino).toBe(before);
+  expect(readlinkSync(run.globalEntry)).toBe(target);
+});
+
+unixOnly("a validation failure half way leaves a working Node entry", () => {
+  const run = unixFixture({ binary: "failing", local: "none" });
+  expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nodeEntry));
+  const result = spawnSync(run.globalEntry, [], { encoding: "utf8" });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe("node-entry\n");
+});
+
+function stockSh(target: string): string {
+  return `#!/bin/sh\nbasedir=$(dirname "$(echo "$0" | sed -e 's,\\\\,/,g')")\n\ncase \`uname\` in\n    *CYGWIN*|*MINGW*|*MSYS*)\n        if command -v cygpath > /dev/null 2>&1; then\n            basedir=\`cygpath -w "$basedir"\`\n        fi\n    ;;\nesac\n\nif [ -x "$basedir/node" ]; then\n  exec "$basedir/node"  "$basedir/${target}" "$@"\nelse \n  exec node  "$basedir/${target}" "$@"\nfi\n`;
+}
+function stockCmd(target: string): string {
+  return `@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${target}" %*\r\n`;
+}
+function stockPs1(target: string): string {
+  return `#!/usr/bin/env pwsh\n$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n\n$exe=""\nif ($PSVersionTable.PSVersion -lt "6.0" -or $IsWindows) {\n  $exe=".exe"\n}\n$ret=0\nif (Test-Path "$basedir/node$exe") {\n  if ($MyInvocation.ExpectingInput) {\n    $input | & "$basedir/node$exe"  "$basedir/${target}" $args\n  } else {\n    & "$basedir/node$exe"  "$basedir/${target}" $args\n  }\n  $ret=$LASTEXITCODE\n} else {\n  if ($MyInvocation.ExpectingInput) {\n    $input | & "node$exe"  "$basedir/${target}" $args\n  } else {\n    & "node$exe"  "$basedir/${target}" $args\n  }\n  $ret=$LASTEXITCODE\n}\nexit $ret\n`;
+}
+
+const layouts = [
+  {
+    name: "local",
+    root: "C:\\project\\node_modules\\forge-workflow",
+    shim: "C:\\project\\node_modules\\.bin\\forge",
+    forward: "../forge-workflow/dist/bin/forge.js",
+    backward: "..\\forge-workflow\\dist\\bin\\forge.js",
+  },
+  {
+    name: "global",
+    root: "C:\\npm\\node_modules\\forge-workflow",
+    shim: "C:\\npm\\forge",
+    forward: "node_modules/forge-workflow/dist/bin/forge.js",
+    backward: "node_modules\\forge-workflow\\dist\\bin\\forge.js",
+  },
+];
+
+for (const layout of layouts) {
+  test(`patched ${layout.name} Windows shims still read inside our package`, () => {
+    const stocks = [
+      ["", stockSh(layout.forward)],
+      [".cmd", stockCmd(layout.backward)],
+      [".ps1", stockPs1(layout.forward)],
+    ] as const;
+    for (const [extension, stock] of stocks) {
+      const file = `${layout.shim}${extension}`;
+      const patched = patchWindowsShim(file, stock, layout.root);
+      expect(patched).toBeDefined();
+      expect(patched).not.toBe(stock);
+      const target = readCmdShimTarget(file, patched!);
+      expect(target).toBeDefined();
+      expect(win32.resolve(win32.dirname(file), target!).toLowerCase()).toBe(
+        win32.resolve(layout.root, "dist", "bin", "forge.js").toLowerCase(),
+      );
+      expect(patched).toContain("forge-native.exe");
+      expect(patchWindowsShim(file, patched!, layout.root)).toBe(patched);
+    }
+  });
+}
+
+test("the Windows fast paths keep shell, cmd and PowerShell argument and exit handling", () => {
+  const layout = layouts[0]!;
+  const sh = patchWindowsShim(
+    layout.shim,
+    stockSh(layout.forward),
+    layout.root,
+  )!;
+  expect(sh).toContain('exec "$forge_native" "$@"');
+  const fast = sh.slice(0, sh.indexOf("basedir=$(dirname"));
+  for (const external of ["dirname", "sed", "uname", "cygpath"])
+    expect(fast).not.toContain(external);
+  const cmd = patchWindowsShim(
+    `${layout.shim}.cmd`,
+    stockCmd(layout.backward),
+    layout.root,
+  )!;
+  expect(cmd).toContain('exe" %*\r\n@EXIT /B %ERRORLEVEL%');
+  expect(cmd.split(":forge_stock")[0]).not.toContain("(");
+  const ps1 = patchWindowsShim(
+    `${layout.shim}.ps1`,
+    stockPs1(layout.forward),
+    layout.root,
+  )!;
+  expect(ps1).toContain("$input | & $forge_native $args");
+  expect(ps1).toContain("exit $LASTEXITCODE");
+});
