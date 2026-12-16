@@ -140,6 +140,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
 
 test.each([
   "native/client/src/main.rs",
+  "tools/release/native-packages.ts",
   "src/assembly/daemon-client.ts",
   "src/version.ts",
   "bin/forge.ts",

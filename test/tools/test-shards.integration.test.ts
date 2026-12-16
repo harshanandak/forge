@@ -1319,6 +1319,7 @@ test.each(
     expect(gate.needs).toContain("verify");
     expect(gate.needs).toContain("speed");
     expect(gate.needs).toContain("native");
+    expect(gate.needs).toContain("native-packages");
     const subsystemChanged = String(
       event !== "pull_request" || scope !== "docs",
     );
@@ -1341,6 +1342,7 @@ test.each(
         VERIFY_MAIN: verifyMain,
         VERIFY_NODE26: node26,
         NATIVE: event === "pull_request" ? "skipped" : "success",
+        NATIVE_PACKAGES: event === "pull_request" ? "skipped" : "success",
         WINDOWS_CHANGED: String(windowsChanged),
         GUARD_CHANGED: guardChanged,
         CLOUD_CHANGED: subsystemChanged,

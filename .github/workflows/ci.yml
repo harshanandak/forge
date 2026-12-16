@@ -768,6 +768,87 @@ jobs:
       - name: Node daemon parity
         run: node native/client/tests/parity.mjs
 
+  native-packages:
+    name: Native packages (${{ matrix.key }})
+    needs: changes
+    if: (needs.changes.outputs.native == 'true' && needs.changes.outputs.tier != 'quick') || github.event_name == 'push'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      RUST_VERSION: "1.100.1"
+      RUSTFLAGS: ${{ matrix.key == 'win32-x64' && '-C target-feature=+crt-static' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {
+              key: linux-x64,
+              runner: ubuntu-latest,
+              rust: x86_64-unknown-linux-musl,
+            }
+          - {
+              key: linux-arm64,
+              runner: ubuntu-24.04-arm,
+              rust: aarch64-unknown-linux-musl,
+            }
+          - {
+              key: darwin-arm64,
+              runner: macos-latest,
+              rust: aarch64-apple-darwin,
+            }
+          - { key: darwin-x64, runner: macos-latest, rust: x86_64-apple-darwin }
+          - {
+              key: win32-x64,
+              runner: windows-latest,
+              rust: x86_64-pc-windows-msvc,
+            }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CI_HEAD }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - *exclude-workflow-actions
+      - *checkout-workflow-actions
+      - uses: ./.workflow-actions/.github/actions/bun-cache
+      - run: bun install --frozen-lockfile && bun run build
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustup target add "${{ matrix.rust }}"
+      - name: Release build
+        working-directory: native/client
+        run: cargo build --locked --release --target "${{ matrix.rust }}"
+      - name: Pack
+        run: |
+          binary="native/client/target/${{ matrix.rust }}/release/forge-native${{ runner.os == 'Windows' && '.exe' || '' }}"
+          tarball=$(bun tools/release/native-packages.ts pack "${{ matrix.key }}" "$binary" "$RUNNER_TEMP/native-package" "$RUNNER_TEMP/native-packages")
+          echo "NATIVE_TARBALL=$tarball" >> "$GITHUB_ENV"
+      - name: Check
+        run: bun tools/release/native-packages.ts check "${{ matrix.key }}" "$NATIVE_TARBALL"
+      - name: Run the packed binary
+        if: matrix.key != 'darwin-x64'
+        run: |
+          root="native/client/target/${{ matrix.rust }}/package-smoke"
+          mkdir -p "$root"
+          tar -xz -C "$root" < "$NATIVE_TARBALL"
+          expected="$(node dist/bin/forge.js --version)"
+          actual="$("$root/package/forge-native" --version)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::native --version '$actual' differs from Node '$expected'"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-package-${{ matrix.key }}
+          path: ${{ runner.temp }}/native-packages/
+          if-no-files-found: error
+
   ci-gate:
     name: CI Gate
     if: always()
@@ -787,6 +868,7 @@ jobs:
         verify-main,
         verify-node26,
         native,
+        native-packages,
         comment-guard,
       ]
     runs-on: ubuntu-latest
@@ -811,6 +893,7 @@ jobs:
           VERIFY_MAIN: ${{ needs.verify-main.result }}
           VERIFY_NODE26: ${{ needs.verify-node26.result }}
           NATIVE: ${{ needs.native.result }}
+          NATIVE_PACKAGES: ${{ needs.native-packages.result }}
           COMMENT_GUARD: ${{ needs.comment-guard.result }}
           WINDOWS_CHANGED: ${{ needs.changes.outputs.windows }}
           GUARD_CHANGED: ${{ needs.changes.outputs.comment_guard }}
@@ -909,5 +992,6 @@ jobs:
           if [ "$heavy" = success ] && [ "$NATIVE_CHANGED" = true ]; then native=success; fi
           if [ "$EVENT" = push ] || [ "$EVENT" = schedule ]; then native=success; fi
           require "native" "$NATIVE" "$native"
+          require "native-packages" "$NATIVE_PACKAGES" "$native"
           require "comment-guard" "$COMMENT_GUARD" "$admission"
           [ "$ok" = "1" ]

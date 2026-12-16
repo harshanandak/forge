@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { parse } from "yaml";
+import { nativeTargets } from "../../tools/release/native-packages.ts";
 
 setDefaultTimeout(1_000);
 
@@ -43,6 +44,7 @@ type Job = {
   "runs-on"?: string;
   "timeout-minutes"?: number;
   defaults?: RunDefaults;
+  env?: Record<string, string>;
   outputs?: Record<string, string>;
   strategy?: { matrix: { include?: unknown[]; os?: string[] } };
   steps: Step[];
@@ -674,6 +676,61 @@ test("Native client CI covers Linux, macOS and Windows with the Rust checks", ()
   );
 }, 1_000);
 
+test("Native package CI builds, packs, checks, runs and uploads every table target", () => {
+  const job = jobs["native-packages"]!;
+  assert.equal(job.needs, "changes");
+  assert.equal(
+    job.if,
+    `(needs.changes.outputs.native == 'true' && ${outsideQuick}) || github.event_name == 'push'`,
+  );
+  const { include: rows = [] } = job.strategy?.matrix as {
+    include?: Record<string, string>[];
+  };
+  assert.deepEqual(
+    rows.map(({ key, rust }) => [key, rust]),
+    Object.entries(nativeTargets).map(([key, [rust]]) => [key, rust]),
+  );
+  assert.deepEqual(
+    rows.map(({ runner }) => runner),
+    [
+      "ubuntu-latest",
+      "ubuntu-24.04-arm",
+      "macos-latest",
+      "macos-latest",
+      "windows-latest",
+    ],
+  );
+  assert.equal(
+    job.env?.RUSTFLAGS,
+    "${{ matrix.key == 'win32-x64' && '-C target-feature=+crt-static' || '' }}",
+  );
+  assert.match(job.env?.RUST_VERSION ?? "", /^\d+\.\d+\.\d+$/);
+  const build = job.steps.find((step) => step.name === "Release build");
+  assert.equal(build?.["working-directory"], "native/client");
+  assert.equal(
+    build?.run,
+    'cargo build --locked --release --target "${{ matrix.rust }}"',
+  );
+  const pack = job.steps.find((step) => step.name === "Pack");
+  assert.match(
+    pack?.run ?? "",
+    /native-packages\.ts pack "\$\{\{ matrix\.key \}\}"/,
+  );
+  const check = job.steps.find((step) => step.name === "Check");
+  assert.equal(
+    check?.run,
+    'bun tools/release/native-packages.ts check "${{ matrix.key }}" "$NATIVE_TARBALL"',
+  );
+  const smoke = job.steps.find((step) => step.name === "Run the packed binary");
+  assert.equal(smoke?.if, "matrix.key != 'darwin-x64'");
+  assert.match(smoke?.run ?? "", /node dist\/bin\/forge\.js --version/);
+  assert.match(smoke?.run ?? "", /tar -xz -C "\$root" < "\$NATIVE_TARBALL"/);
+  const upload = job.steps.at(-1);
+  assert.match(upload?.uses ?? "", /^actions\/upload-artifact@[a-f0-9]{40}/);
+  assert.equal(upload?.with?.name, "native-package-${{ matrix.key }}");
+  assert.equal(upload?.with?.["if-no-files-found"], "error");
+}, 1_000);
+
 test("additive PR verification transfers one manifest to both Linux shards without Pack", () => {
   const steps = jobs.changes!.steps;
   const producer = steps.find((step) => step.id === "source-manifest");
@@ -779,7 +836,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
-  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE COMMENT_GUARD";
+  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE NATIVE_PACKAGES COMMENT_GUARD";
 const subsystemFlags = ["CLOUD_CHANGED", "TEAM_CHANGED"] as const;
 const skippedSubsystems = {
   CLOUD_CHANGED: "false",
@@ -813,7 +870,7 @@ const full = {
 };
 const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
 const fullJobs =
-  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE COMMENT_GUARD";
+  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE NATIVE_PACKAGES COMMENT_GUARD";
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
 const mergeJobs =
   "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED VERIFY";
@@ -870,13 +927,17 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     `${ready} ${mainJobs}`,
     { MAIN_JOBS: "true" },
   ],
-  ["native-change PR", `${ready} NATIVE`, { NATIVE_CHANGED: "true" }],
+  [
+    "native-change PR",
+    `${ready} NATIVE NATIVE_PACKAGES`,
+    { NATIVE_CHANGED: "true" },
+  ],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
   ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
   ["merge group", mergeJobs, mergeGroup],
   [
     "native merge group",
-    `${mergeJobs} NATIVE`,
+    `${mergeJobs} NATIVE NATIVE_PACKAGES`,
     { ...mergeGroup, NATIVE_CHANGED: "true" },
   ],
   [
