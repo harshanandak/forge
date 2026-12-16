@@ -89,14 +89,17 @@ test("formatIssueOrientPack strips line breaks from single-line fields", () => {
 });
 
 test("formatIssueOrientPack appends a recheck section after the existing record sections", () => {
-  const recheck = "## Recheck\n\n- guide-a — src/a.ts — changed 2026-01-02T00:00:00+00:00 — record 2026-01-01\n";
+  const recheck =
+    "## Recheck\n\n- guide-a — src/a.ts — changed 2026-01-02T00:00:00+00:00 — record 2026-01-01\n";
   const pack = formatIssueOrientPack(fullItem, [], packet, recheck);
   const orientAt = pack.indexOf("# Orient packet for forge-1");
   const recheckAt = pack.indexOf("## Recheck");
   expect(orientAt).toBeGreaterThanOrEqual(0);
   expect(recheckAt).toBeGreaterThan(orientAt);
   expect(pack.endsWith(recheck)).toBe(true);
-  expect(pack.indexOf("[Guide A](forge-context://doc/guide-a)")).toBeLessThan(recheckAt);
+  expect(pack.indexOf("[Guide A](forge-context://doc/guide-a)")).toBeLessThan(
+    recheckAt,
+  );
 });
 
 test("orientItemFromShow reads the claim owner from session agent, then actor id", () => {

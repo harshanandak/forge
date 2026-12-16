@@ -353,7 +353,10 @@ test("issue orient enforces its configured timeout across both reads", async () 
 }, 60_000);
 
 test("issue orient appends a recheck hint for a cited tracked file changed after the doc date", async () => {
-  const git = (args: readonly string[], extraEnv: Record<string, string> = {}) => {
+  const git = (
+    args: readonly string[],
+    extraEnv: Record<string, string> = {},
+  ) => {
     const result = spawnSync("git", ["-C", root, ...args], {
       encoding: "utf8",
       env: { ...process.env, ...extraEnv },
