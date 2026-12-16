@@ -390,6 +390,29 @@ test("issue orient appends a recheck hint for a cited tracked file changed after
   );
 }, 60_000);
 
+test("issue orient rechecks citations from the checkout root when run in a subfolder", async () => {
+  const id = await created({ title: "Nested orient" });
+  writeFileSync(
+    join(root, "docs", "context", "nested-guide.md"),
+    `${docText("nested-guide", "doc", id)}\nSee \`src/cited.ts\`.\n`,
+  );
+  const nested = await createAssembly({
+    root: join(root, "src"),
+    deviceRoot: device,
+  });
+  const response = await runCli(
+    nested.catalog,
+    ["issue", "orient", id],
+    localCall(nested),
+  );
+  await nested.close();
+  const orient = JSON.parse(response.stdout) as Envelope;
+  expect(orient.ok).toBe(true);
+  expect(orient.result?.pack).toContain(
+    "nested-guide — src/cited.ts — changed",
+  );
+}, 60_000);
+
 test("issue orient still returns its packet when git log uses up the recheck budget", async () => {
   const id = await created({ title: "Slow git orient" });
   writeFileSync(

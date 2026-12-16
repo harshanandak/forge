@@ -123,8 +123,8 @@ test("decisionRecheckRecords keeps adopted decisions naming the issue and inline
             source: "decision:D-001",
             text: "Use files",
           },
-          evidence: ["forge-1", "see `src/a.ts`"],
-          rawTrail: ["issue forge-1", "see `dir with space/file one.ts`"],
+          evidence: ["Issue:\nforge-1\nsee `src/a.ts`"],
+          rawTrail: ["see `dir with space/file one.ts`"],
         },
         {
           id: "D-002",

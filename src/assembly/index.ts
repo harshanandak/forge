@@ -3338,8 +3338,11 @@ async function assemble(
                   reason: "project decisions are unavailable",
                 }
               : await recheckRecords({
-                  root,
-                  records: [...contextRecheckRecords(root, id), ...decisions],
+                  root: manifestRoot,
+                  records: [
+                    ...contextRecheckRecords(manifestRoot, id),
+                    ...decisions,
+                  ],
                   process: providers.processPort,
                   executable: providers.processPort.resolve("git", env),
                   env,

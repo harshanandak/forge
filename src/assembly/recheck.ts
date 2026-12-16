@@ -36,6 +36,10 @@ const unavailable = (reason: string): RecheckOutcome => ({
 });
 const text = (value: unknown) =>
   typeof value === "string" ? value : undefined;
+const strings = (value: unknown): readonly string[] =>
+  typeof value === "string"
+    ? [value]
+    : Object.values(object(value) ?? {}).flatMap(strings);
 function cleanCitation(raw: string): string | undefined {
   let value = raw.trim().replace(/^<(.+)>$/, "$1");
   try {
@@ -98,9 +102,9 @@ export function decisionRecheckRecords(
       updatedAt === undefined
     )
       return [];
-    const serialized = JSON.stringify(decision);
-    const paths = extractCitedPaths(serialized);
-    if (paths.length === 0 || !namesIssue(serialized, issue)) return [];
+    const prose = strings(decision).join("\n");
+    const paths = extractCitedPaths(prose);
+    if (paths.length === 0 || !namesIssue(prose, issue)) return [];
     const recordDate = text(decision.adoptedAt) ?? updatedAt;
     return [{ name: id, recordDate, paths }];
   });
