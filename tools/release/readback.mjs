@@ -41,7 +41,7 @@ assert.equal(
   `${platform.version} ${platform.integrity} ${platform.resolved}`,
   `${version} ${platformIntegrity} https://registry.npmjs.org/${platformName}/-/${platformFile}`,
 );
-const modules = join(dirname(lockFile), "node_modules");
+const modules = resolve(dirname(bin), "../../..");
 assert.ok(existsSync(join(modules, platformName)));
 for (const file of files)
   if (file !== platformFile)

@@ -494,7 +494,7 @@ test("release validates live main before both approved registry mutations", () =
         ? "bun tools/release/platform-packages.ts publish platform-packed"
         : "bun tools/release/platform-packages.ts promote platform-packed";
     expect(step?.run).toContain(
-      `bun tools/release/source.ts\nunset GH_TOKEN\n${platform} \"$PLATFORM_DIGEST\"\n${mutation}`,
+      `bun tools/release/source.ts\nunset GH_TOKEN\n${platform} "$PLATFORM_DIGEST"\n${mutation}`,
     );
     expect(job.permissions?.actions).toBe("read");
     expect(

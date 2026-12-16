@@ -24,6 +24,8 @@ const dir = mkdtempSync(join(tmpdir(), "forge-release-readback-"));
 const repository = "https://github.com/harshanandak/forge";
 const commit = "b".repeat(40);
 const tarball = join(dir, "candidate.tgz");
+const installedModules = join(dir, "bun-smoke", "node_modules");
+const installedDist = join(installedModules, "forge-workflow", "dist");
 const integrity = "sha512-" + hash("sha512", "reviewed archive", "base64");
 const targetKeys = [
   "linux-x64",
@@ -68,7 +70,6 @@ beforeAll(() => {
     else foreignCertificate = made;
   }
   writeFileSync(tarball, "reviewed archive");
-  mkdirSync(join(dir, "bin"));
   for (const parent of [platformDir, join(registryCwd, "platform-packed")]) {
     mkdirSync(parent, { recursive: true });
     for (const key of targetKeys) {
@@ -601,7 +602,7 @@ const rows: [string, (f: Fixture) => void, string?][] = [
   [
     "missing installed platform package",
     () =>
-      rmSync(join(dir, "node_modules", platformName), {
+      rmSync(join(installedModules, platformName), {
         recursive: true,
         force: true,
       }),
@@ -609,7 +610,7 @@ const rows: [string, (f: Fixture) => void, string?][] = [
   [
     "unexpected installed platform package",
     () =>
-      mkdirSync(join(dir, "node_modules", foreignPlatformName), {
+      mkdirSync(join(installedModules, foreignPlatformName), {
         recursive: true,
       }),
   ],
@@ -738,11 +739,13 @@ for (const [name, change, expectedCommit] of rows)
     const marker = join(dir, "executed");
     rmSync(marker, { force: true });
     const f = fixture();
-    rmSync(join(dir, "node_modules"), { recursive: true, force: true });
+    rmSync(installedModules, { recursive: true, force: true });
+    mkdirSync(join(installedModules, platformName), { recursive: true });
+    mkdirSync(join(installedDist, "bin"), { recursive: true });
+    writeFileSync(join(installedDist, "package.json"), '{"type":"module"}');
     mkdirSync(join(dir, "node_modules", platformName), { recursive: true });
     change(f);
-    const recordPath = join(dir, "build.json");
-    rmSync(recordPath, { force: true });
+    const recordPath = join(installedDist, "build.json");
     if (f.record) writeFileSync(recordPath, JSON.stringify(f.record));
     f.bundle.bundle.dsseEnvelope.payload = Buffer.from(
       JSON.stringify(f.statement),
@@ -751,10 +754,10 @@ for (const [name, change, expectedCommit] of rows)
       JSON.stringify(f.platformStatement),
     ).toString("base64");
     const paths = [f.identity, f.audit, f.lock].map((value, index) => {
-      const path = join(
-        dir,
-        index === 0 ? "bin/identity.mjs" : `${index}.json`,
-      );
+      const path =
+        index === 0
+          ? join(installedDist, "bin", "forge.js")
+          : join(dir, `${index}.json`);
       writeFileSync(
         path,
         index === 0

@@ -25,9 +25,9 @@ const posixRelease = test.skipIf(process.platform === "win32");
 
 type Entry = { name: string; mode: number; data: Buffer };
 const root = mkdtempSync(join(tmpdir(), "forge-platform-release-test-"));
-const version = JSON.parse(
+const { version } = JSON.parse(
   readFileSync(new URL("../../../package.json", import.meta.url), "utf8"),
-).version as string;
+) as { version: string };
 const keys = Object.keys(nativeTargets);
 const folder = join(root, "artifacts");
 const mainTarball = join(root, "forge-workflow.tgz");
