@@ -252,9 +252,11 @@ test("parseGitLogDates reads the newest date for paths with spaces and leading d
         "2026-01-02T00:00:00+00:00",
         ["dir with space/file one.ts", "new.ts", "old.ts"],
       ],
-      ["2026-01-01T00:00:00+00:00", ["-leading.ts", "old.ts"]],
+      ["2026-01-01T00:00:00+00:00", ["-leading.ts", "old.ts", "skewed.ts"]],
+      ["2026-01-04T00:00:00+00:00", ["skewed.ts"]],
     ]),
   );
+  expect(parsed?.get("skewed.ts")).toBe("2026-01-04T00:00:00+00:00");
   expect(parsed?.get("dir with space/file one.ts")).toBe(
     "2026-01-02T00:00:00+00:00",
   );

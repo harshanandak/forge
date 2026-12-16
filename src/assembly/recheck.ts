@@ -120,7 +120,9 @@ export function parseGitLogDates(
     const date = parts[index] ?? "";
     if (Number.isNaN(Date.parse(date))) return undefined;
     for (const path of (parts[index + 1] ?? "").split(/[\0\n]/)) {
-      if (path !== "" && !dates.has(path)) dates.set(path, date);
+      const seen = dates.get(path);
+      if (path !== "" && (!seen || Date.parse(date) > Date.parse(seen)))
+        dates.set(path, date);
     }
   }
   return dates;
