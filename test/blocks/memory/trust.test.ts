@@ -86,7 +86,12 @@ test("search hits and shown notes carry owner agent or unreviewed trust", async 
 
   const shownOwner = await show(entry, services, { id: "device/note-1" });
   expect(shownOwner.note?.trust).toBe("owner");
-  expect(blockSchema("memory", "show.output.json")(shownOwner)).toEqual([]);
+  expect(
+    blockSchema(
+      "memory",
+      "show.output.json",
+    )(JSON.parse(JSON.stringify(shownOwner))),
+  ).toEqual([]);
   const shownAgent = await show(entry, services, { id: "device/note-2" });
   expect(shownAgent.note?.trust).toBe("agent");
   const shownLegacy = await show(entry, services, { id: "device/note-3" });
@@ -95,7 +100,12 @@ test("search hits and shown notes carry owner agent or unreviewed trust", async 
   expect(pending.note?.trust).toBe("owner");
 
   const found = await search(entry, services, { query: "alpha", limit: 50 });
-  expect(blockSchema("memory", "search.output.json")(found)).toEqual([]);
+  expect(
+    blockSchema(
+      "memory",
+      "search.output.json",
+    )(JSON.parse(JSON.stringify(found))),
+  ).toEqual([]);
   expect(
     Object.fromEntries(found.hits.map((hit) => [hit.id, hit.trust])),
   ).toEqual({
