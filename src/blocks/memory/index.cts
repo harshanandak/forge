@@ -115,6 +115,7 @@ interface Proposal {
 type Approval =
   | { readonly by: "owner"; readonly quote: string }
   | { readonly by: "agent"; readonly reason: string };
+type Trust = "owner" | "agent" | "unreviewed";
 interface NoteFields {
   readonly text: string;
   /** On an edit, null clears the scope and absent keeps it. */
@@ -878,6 +879,31 @@ function versionsOf(
     },
   ];
 }
+function trustOf(
+  record: StateRecord,
+  value: NoteValue,
+  revision?: number,
+): Trust {
+  if (value.status !== undefined) return "unreviewed";
+  const current =
+    revision === undefined ||
+    (revision === record.revision &&
+      !value.previous.some((entry) => entry.revision === revision)) ||
+    revision === value.textRevision;
+  const approval = current
+    ? value.versionApproval
+    : value.previous.find((entry) => entry.revision === revision)?.approval;
+  return approval?.by ?? "unreviewed";
+}
+function searchText(
+  { record, value }: { record: StateRecord; value: NoteValue },
+  wanted: readonly string[],
+): { text: string; trust: Trust } {
+  return value.proposal !== undefined &&
+    !terms(value.text).some((term) => wanted.includes(stem(term)))
+    ? { text: value.proposal.text, trust: "unreviewed" }
+    : { text: value.text, trust: trustOf(record, value) };
+}
 function present(
   source: Source,
   id: string,
@@ -887,12 +913,14 @@ function present(
   versions = shown(source.state, record, value),
   movedFrom?: string,
   replacedBy: string[] = [],
+  servedRevision?: number,
 ) {
   return {
     id,
     ...(replacedBy.length ? { replacedBy } : {}),
     ...label(source),
     revision: record.revision,
+    trust: trustOf(record, value, servedRevision),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
     ...(value.kind === undefined ? {} : { kind: value.kind }),
     ...(value.date === undefined ? {} : { date: value.date }),
@@ -2205,6 +2233,7 @@ module.exports = {
       projects?: readonly string[];
       scope?: string;
       tag?: string;
+      trust?: Trust;
       limit?: number;
       cursor?: string;
     };
@@ -2278,7 +2307,9 @@ module.exports = {
               note.value.proposal?.scope === input.scope) &&
             (input.tag === undefined ||
               note.value.tags.includes(input.tag) ||
-              note.value.proposal?.tags.includes(input.tag) === true),
+              note.value.proposal?.tags.includes(input.tag) === true) &&
+            (input.trust === undefined ||
+              searchText(note, wanted).trust === input.trust),
         )
         .map((note) => {
           return {
@@ -2324,11 +2355,13 @@ module.exports = {
     return {
       hits: hits.map(({ document, score }) => {
         const { note, source } = document;
+        const served = searchText(note, wanted);
         return {
           id: note.id,
           ...label(source),
           score: Math.round(score * 1000) / 1000,
           revision: note.record.revision,
+          trust: served.trust,
           ...(note.value.scope === undefined
             ? {}
             : { scope: note.value.scope }),
@@ -2343,15 +2376,7 @@ module.exports = {
             ? {}
             : { pendingProposal: true as const }),
           snippet: fence(
-            snippet(
-              note.value.proposal !== undefined &&
-                !terms(note.value.text).some((term) =>
-                  wanted.includes(stem(term)),
-                )
-                ? note.value.proposal.text
-                : note.value.text,
-              wanted,
-            ),
+            snippet(served.text, wanted),
             `memory:${note.id}`,
             note.record.updatedAt,
           ),
@@ -2437,6 +2462,7 @@ module.exports = {
         shown(source.state, record, value),
         movedFrom,
         replacedBy,
+        input.revision,
       ),
     };
   },
