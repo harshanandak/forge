@@ -1,0 +1,142 @@
+import type { SchemaObject } from "../../contract/schema.ts";
+
+const HARNESSES = "claude codex opencode antigravity pi hermes t3".split(" ");
+const FILE = {
+  type: "string",
+  maxLength: 256,
+  pattern: "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*$",
+};
+const NAME = { type: "string", pattern: "^[a-z0-9][a-z0-9-]*$", maxLength: 64 };
+const BYTES = { type: "integer", minimum: 1, maximum: 1_048_576 };
+const TEXTS = { type: "object", additionalProperties: { type: "string" } };
+const FLAGS = {
+  disableBuiltinMemory: { type: "boolean" },
+  enableCodeMode: { type: "boolean" },
+  enableToolSearch: { type: "boolean" },
+};
+
+function list(items: SchemaObject, minItems = 0): SchemaObject {
+  return { type: "array", items, minItems, uniqueItems: true };
+}
+
+function closed(
+  properties: SchemaObject,
+  required: readonly string[] = [],
+): SchemaObject {
+  return { type: "object", additionalProperties: false, required, properties };
+}
+
+export const MANIFEST_SCHEMA: SchemaObject = closed(
+  {
+    schemaVersion: { const: "forge.agent-config/1" },
+    profile: {
+      ...closed(
+        {
+          name: NAME,
+          dataRule: { enum: ["zdr", "discount"] },
+          deniedProviders: list({ type: "string", minLength: 1 }, 1),
+          harnesses: list({ enum: HARNESSES }, 1),
+          instructions: list(FILE),
+          routing: FILE,
+          skills: list({
+            type: "string",
+            pattern: "^skills/(?:\\*|[a-z0-9][a-z0-9-]*)$",
+          }),
+          mcp: FILE,
+          workflows: list(FILE),
+          hooks: list(FILE),
+          delivery: { const: ["fs"] },
+          secretBlock: {
+            ...closed(
+              {
+                provider: { enum: ["doppler", "deadbolt"] },
+                project: NAME,
+                experimental: { const: true },
+              },
+              ["provider"],
+            ),
+            if: { properties: { provider: { const: "deadbolt" } } },
+            then: { required: ["experimental"] },
+          },
+        },
+        ["name", "dataRule", "harnesses"],
+      ),
+      if: { properties: { dataRule: { const: "zdr" } } },
+      then: { required: ["deniedProviders"] },
+    },
+    budgets: closed({
+      codexAgentsMaxBytes: BYTES,
+      antigravityAgentsMaxBytes: BYTES,
+    }),
+    harnessHygiene: closed({
+      ...FLAGS,
+      overrides: {
+        type: "object",
+        propertyNames: { enum: [...HARNESSES, "gemini"] },
+        additionalProperties: closed(FLAGS),
+      },
+    }),
+  },
+  ["schemaVersion", "profile"],
+);
+
+export const ROUTING_SCHEMA: SchemaObject = {
+  type: "object",
+  required: ["schemaVersion", "roles", "providers"],
+  properties: {
+    schemaVersion: { const: "forge.routing-policy/2" },
+    roles: { type: "object" },
+    providers: { type: "object" },
+  },
+};
+
+export const MCP_SCHEMA: SchemaObject = closed(
+  {
+    mcpServers: {
+      type: "object",
+      propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$" },
+      additionalProperties: {
+        anyOf: [
+          closed(
+            {
+              command: { type: "string", minLength: 1 },
+              args: { type: "array", items: { type: "string" } },
+              env: TEXTS,
+            },
+            ["command"],
+          ),
+          closed(
+            {
+              url: { type: "string", pattern: "^https?://" },
+              headers: TEXTS,
+            },
+            ["url"],
+          ),
+        ],
+      },
+    },
+  },
+  ["mcpServers"],
+);
+
+export function skillSchema(name: string): SchemaObject {
+  return {
+    type: "object",
+    required: ["name", "description"],
+    properties: {
+      name: { const: name },
+      description: { type: "string", minLength: 1 },
+    },
+  };
+}
+
+export const SECRETS_SCHEMA: SchemaObject = closed(
+  {
+    variables: {
+      type: "object",
+      propertyNames: { pattern: "^[A-Z][A-Z0-9_]*$" },
+      additionalProperties: { type: "string", pattern: "^secret://" },
+    },
+  },
+  ["variables"],
+);

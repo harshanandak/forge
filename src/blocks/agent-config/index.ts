@@ -1,0 +1,188 @@
+import type { JsonSchema } from "../../contract/schema.ts";
+import { digestBytes, digestValue } from "../../core/config/pointer.ts";
+import type { ConfigCodecPort } from "../../ports/config-codec.ts";
+import {
+  MANIFEST_SCHEMA,
+  MCP_SCHEMA,
+  ROUTING_SCHEMA,
+  SECRETS_SCHEMA,
+  skillSchema,
+} from "./schemas.ts";
+import { checkReferences, type ConfigProblem } from "./secrets.ts";
+import {
+  deniedProviderUses,
+  parseSource,
+  PIN_PATH,
+  readSources,
+} from "./source.ts";
+
+const MANIFEST_PATH = "agent-config.yaml";
+const EXTERNAL_SKILLS_PATH = "skills/external.json";
+const SECRETS_PATH = "secrets/schema.json";
+const OPTIONAL_ROUTING = ["routing/data-policy.json", "routing/objective.json"];
+
+export interface AgentConfigManifest {
+  readonly schemaVersion: "forge.agent-config/1";
+  readonly profile: {
+    readonly name: string;
+    readonly dataRule: "zdr" | "discount";
+    readonly deniedProviders?: readonly string[];
+    readonly harnesses: readonly string[];
+    readonly instructions?: readonly string[];
+    readonly routing?: string;
+    readonly skills?: readonly string[];
+    readonly mcp?: string;
+    readonly workflows?: readonly string[];
+    readonly hooks?: readonly string[];
+    readonly secretBlock?: {
+      readonly provider: "doppler" | "deadbolt";
+      readonly project?: string;
+    };
+  };
+  readonly budgets?: Readonly<Record<string, number>>;
+  readonly harnessHygiene?: Readonly<Record<string, unknown>>;
+}
+
+export interface BundleFile {
+  readonly path: string;
+  readonly digest: string;
+  readonly content: Uint8Array;
+}
+
+export interface BundleSkill {
+  readonly name: string;
+  readonly description: string;
+  readonly files: readonly BundleFile[];
+}
+
+export interface CompiledSystemBundle {
+  readonly manifest: AgentConfigManifest;
+  readonly routing: readonly BundleFile[];
+  readonly instructions: readonly BundleFile[];
+  readonly skills: readonly BundleSkill[];
+  readonly externalSkills: readonly BundleFile[];
+  readonly mcp: readonly BundleFile[];
+  readonly workflows: readonly BundleFile[];
+  readonly hooks: readonly BundleFile[];
+  readonly secrets: readonly BundleFile[];
+  readonly secretRefs: readonly string[];
+  readonly bundleDigest: string;
+}
+
+export type CompileResult =
+  | { readonly ok: true; readonly bundle: CompiledSystemBundle }
+  | { readonly ok: false; readonly problems: readonly ConfigProblem[] };
+
+export function compileBundle(
+  files: ReadonlyMap<string, Uint8Array>,
+  codec: ConfigCodecPort,
+): CompileResult {
+  const { sources, problems: found } = readSources(files);
+  if (found.length > 0) return { ok: false, problems: found };
+  const problems: ConfigProblem[] = [];
+  const parse = (
+    path: string,
+    schema: JsonSchema,
+    text = sources.get(path)?.text,
+  ): unknown => {
+    const parsed = parseSource(path, text, schema, codec);
+    if (parsed.ok) return parsed.value;
+    problems.push(...parsed.problems);
+    return undefined;
+  };
+
+  const decoded = parse(MANIFEST_PATH, MANIFEST_SCHEMA);
+  if (decoded === undefined) return { ok: false, problems };
+  const manifest = decoded as AgentConfigManifest;
+  const { profile } = manifest;
+  const refs = new Set<string>();
+
+  const take = (paths: readonly string[]): BundleFile[] =>
+    paths.flatMap((path) => {
+      const content =
+        path === PIN_PATH ? undefined : sources.get(path)?.content;
+      if (content) return [{ path, digest: digestBytes(content), content }];
+      const message = "The manifest names a missing file.";
+      problems.push({ code: "FILE_MISSING", path, at: "", message });
+      return [];
+    });
+  const present = (path: string): string[] => (sources.has(path) ? [path] : []);
+  const structured = (
+    paths: readonly string[],
+    schema: JsonSchema,
+  ): BundleFile[] => {
+    for (const path of paths.flatMap(present)) {
+      const value = parse(path, schema);
+      problems.push(...checkReferences(path, value, profile.name, refs));
+      if (path === profile.routing)
+        problems.push(
+          ...deniedProviderUses(path, value, profile.deniedProviders ?? []),
+        );
+    }
+    return take(paths);
+  };
+
+  const readSkill = (folder: string): BundleSkill => {
+    const main = `${folder}/SKILL.md`;
+    const name = folder.slice("skills/".length);
+    const text = sources.get(main)?.text ?? "";
+    const header = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text)?.[1] ?? "";
+    const fields = parse(main, skillSchema(name), header);
+    const { description } = (fields ?? {}) as { description?: string };
+    const inside = [...sources.keys()].filter((path) =>
+      path.startsWith(`${folder}/`),
+    );
+    return { name, description: description ?? "", files: take(inside.sort()) };
+  };
+  const folders = new Set(
+    (profile.skills ?? []).flatMap((entry) =>
+      entry === "skills/*"
+        ? [...sources.keys()].flatMap(
+            (path) => /^skills\/[^/]+(?=\/)/.exec(path) ?? [],
+          )
+        : [entry],
+    ),
+  );
+
+  problems.push(
+    ...checkReferences(MANIFEST_PATH, manifest, profile.name, refs),
+  );
+  const contents = {
+    routing: [
+      ...structured(profile.routing ? [profile.routing] : [], ROUTING_SCHEMA),
+      ...structured(OPTIONAL_ROUTING.flatMap(present), true),
+    ],
+    instructions: take([
+      ...(profile.instructions ?? []),
+      ...profile.harnesses.flatMap((harness) =>
+        present(`instructions/harnesses/${harness}.md`),
+      ),
+    ]),
+    skills: [...folders].sort().map(readSkill),
+    externalSkills: structured(present(EXTERNAL_SKILLS_PATH), true),
+    mcp: structured(profile.mcp ? [profile.mcp] : [], MCP_SCHEMA),
+    workflows: take(profile.workflows ?? []),
+    hooks: take(profile.hooks ?? []),
+    secrets: structured(present(SECRETS_PATH), SECRETS_SCHEMA),
+  };
+  if (problems.length > 0) return { ok: false, problems };
+
+  const sections = Object.entries(contents).map(([name, section]) => [
+    name,
+    section.map((item) =>
+      ("files" in item ? item.files : [item]).map(({ path, digest }) => [
+        path,
+        digest,
+      ]),
+    ),
+  ]);
+  return {
+    ok: true,
+    bundle: {
+      manifest,
+      ...contents,
+      secretRefs: [...refs].sort(),
+      bundleDigest: digestValue({ manifest, sections }),
+    },
+  };
+}
