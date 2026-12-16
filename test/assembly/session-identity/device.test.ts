@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -95,6 +96,69 @@ test("a competing publisher wins exclusively; failed publication refuses without
     expect(readFileSync(join(f.device, "device-id"), "utf8")).toBe(
       "/private/home\n",
     );
+  } finally {
+    f.cleanup();
+  }
+}, 10000);
+
+test("a persisted root keeps its device id on a host with another name", () => {
+  const f = fixture();
+  const path = join(f.device, "device-id");
+  const earlier = "earlier-host-00000000-0000-4000-8000-000000000000\n";
+  try {
+    nodeDeviceIdentity(f.device).acquire();
+    writeFileSync(path, earlier);
+    expect(nodeDeviceIdentity(f.device).read()).toBe(earlier.trim());
+    expect(nodeDeviceIdentity(f.device).acquire()).toBe(earlier.trim());
+    expect(readFileSync(path, "utf8")).toBe(earlier);
+  } finally {
+    f.cleanup();
+  }
+}, 10000);
+
+test("a copied root shares its device and claims until device-id is removed or FORGE_DEVICE_ID is set", () => {
+  const f = fixture();
+  const clone = join(f.root, "clone");
+  const holder = (root: string, override?: string) => {
+    const resolved = localIdentityResolver(
+      root,
+      { FORGE_SESSION: "shared", FORGE_DEVICE_ID: override },
+      false,
+    )(declaration, context);
+    return { actor: resolved.actor!, session: resolved.session! };
+  };
+  try {
+    const original = holder(f.device);
+    const useClaim = (caller: ReturnType<typeof holder>) =>
+      decideLease(
+        {
+          subject: "item",
+          holder: original,
+          generation: 1,
+          expiresAt: "2026-01-01T00:01:00.000Z",
+        },
+        {
+          mode: "held",
+          subject: "item",
+          holder: caller,
+          generation: 1,
+          nowMs: Date.parse("2026-01-01T00:00:01.000Z"),
+        },
+      );
+    const refused = { ok: false, error: { code: "LEASE_NOT_HELD" } };
+    cpSync(f.device, clone, { recursive: true });
+    expect(holder(clone).session.device).toBe(original.session.device);
+    expect(useClaim(holder(clone))).toMatchObject({ ok: true });
+
+    const named = holder(clone, "clone-a");
+    expect(named.session.device).toBe("clone-a");
+    expect(useClaim(named)).toMatchObject(refused);
+
+    rmSync(join(clone, "device-id"));
+    const separate = holder(clone);
+    expect(separate.session.device).not.toBe(original.session.device);
+    expect(useClaim(separate)).toMatchObject(refused);
+    expect(holder(f.device)).toEqual(original);
   } finally {
     f.cleanup();
   }
