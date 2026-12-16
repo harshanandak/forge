@@ -83,6 +83,10 @@ function headItems(label: string, values: readonly string[] | undefined) {
   ];
 }
 
+const NESTED_FILE = /\/[^/]*\.[A-Za-z][A-Za-z0-9]*$/;
+const ROOT_FILE =
+  /^[^/]+\.(?:md|txt|jsonc?|ya?ml|toml|lock|[cm]?[jt]sx?|py|rs|go|sh|sql|html|css)$/i;
+
 function citedPath(raw: string): string | undefined {
   let value = raw.trim();
   if (value.startsWith("<") && value.endsWith(">")) value = value.slice(1, -1);
@@ -94,25 +98,14 @@ function citedPath(raw: string): string | undefined {
   }
   value = value.replace(/:\d+(?::\d+)?$/, "");
   while (value.startsWith("./")) value = value.slice(2);
-  if (value === "") return undefined;
-  if (
+  const refused =
     /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) ||
-    value.startsWith("/") ||
-    value.startsWith("\\") ||
-    value.split(/[\\/]/).includes("..")
-  )
-    return undefined;
-  for (const char of value) {
-    const code = char.charCodeAt(0);
-    if (
-      code < 0x20 ||
-      (code >= 0x7f && code <= 0x9f) ||
-      code === 0x2028 ||
-      code === 0x2029
-    )
-      return undefined;
-  }
-  return value;
+    /^[\\/]/.test(value) ||
+    /[\s\p{Cc}]/u.test(value) ||
+    value.split(/[\\/]/).includes("..");
+  return !refused && (NESTED_FILE.test(value) || ROOT_FILE.test(value))
+    ? value
+    : undefined;
 }
 
 function citedPaths(head: HeadValue): readonly string[] {

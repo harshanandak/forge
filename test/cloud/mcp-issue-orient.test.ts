@@ -442,6 +442,16 @@ test("urls absolute paths and traversal are not recheck paths", async () => {
   expect(line).toBe(`Files: src/ok.ts; recheck if changed since ${headDate}`);
 });
 
+test("commands operation names versions and folders are not recheck paths", async () => {
+  const { orient } = await orientWithHead({
+    current:
+      "`bun test src/a.ts` `npm test` `issue.why` `v0.0.18` `src/blocks/` `main` `and/or` `README.md`",
+  });
+  expect(headSection(orient.pack).split("\n").at(-1)).toBe(
+    `Files: README.md; recheck if changed since ${headDate}`,
+  );
+});
+
 test("encoded newlines are rejected and markup cannot add lines to a recheck hint", async () => {
   const { orient } = await orientWithHead({
     current:
