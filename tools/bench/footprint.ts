@@ -560,8 +560,8 @@ try {
         `${mark("block capture starts")} found = captureBlock(resolveConfiguredBlock(root, source), blockCapture, undefined, "builtin" in source); ${mark("block capture ends")}`,
       ],
       [
-        "async invoke(request, signal) {",
-        `async invoke(request, signal) { ${mark("invoke starts")}`,
+        "const foreground = !mcp && consumeDirectRequest(request);",
+        `${mark("invoke starts")} const foreground = !mcp && consumeDirectRequest(request);`,
       ],
       [
         "derived.push(...(await pending));",
