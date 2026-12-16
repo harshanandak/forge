@@ -83,25 +83,79 @@ function headItems(label: string, values: readonly string[] | undefined) {
   ];
 }
 
+function citedPath(raw: string): string | undefined {
+  let value = raw.trim();
+  if (value.startsWith("<") && value.endsWith(">")) value = value.slice(1, -1);
+  try {
+    value = decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
+  value = (value.split("#", 1)[0] ?? "").replace(/:\d+(?::\d+)?$/, "");
+  while (value.startsWith("./")) value = value.slice(2);
+  if (value === "") return undefined;
+  if (
+    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) ||
+    value.startsWith("/") ||
+    value.startsWith("\\") ||
+    value.split(/[\\/]/).includes("..")
+  )
+    return undefined;
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f) return undefined;
+  }
+  return value;
+}
+
+function citedPaths(head: HeadValue): readonly string[] {
+  const text = [
+    head.current,
+    head.why,
+    head.next,
+    ...(head.evidence ?? []),
+    ...(head.fails ?? []),
+    ...(head.unclear ?? []),
+  ]
+    .filter((value): value is string => typeof value === "string")
+    .join("\n");
+  const found: string[] = [];
+  const citation = /`([^`\r\n]+)`|\[[^\]\r\n]*\]\((<[^>\r\n]+>|[^)\s]+)\)/g;
+  for (const match of text.matchAll(citation)) {
+    const value = citedPath(match[1] ?? match[2] ?? "");
+    if (value !== undefined && !found.includes(value)) found.push(value);
+  }
+  return found;
+}
+
+function recheckLine(head: HeadValue): string | undefined {
+  const paths = citedPaths(head);
+  if (paths.length === 0) return undefined;
+  const shown = paths
+    .slice(0, HEAD_ITEMS)
+    .map((path) => clip(oneLine(path), 160));
+  const more = paths.length - shown.length;
+  return `Files: ${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}; recheck if changed since ${oneLine(head.updatedAt)}`;
+}
+
 function renderHead(head: HeadValue | undefined): string {
   if (head === undefined) return "";
   const unclear = head.unclear?.length ?? 0;
-  return clip(
-    [
-      `## Issue HEAD (untrusted, revision ${head.revision}, ${unclear > 0 ? "unclear" : "clear"})`,
-      `Current: ${clip(oneLine(head.current), 360)}`,
-      ...(head.why === undefined
-        ? []
-        : [`Why: ${clip(oneLine(head.why), 200)}`]),
-      ...(head.next === undefined
-        ? []
-        : [`Next: ${clip(oneLine(head.next), 200)}`]),
-      ...headItems("Unclear", head.unclear),
-      ...headItems("Open fails", head.fails),
-      ...headItems("Evidence", head.evidence),
-    ].join("\n"),
-    HEAD_MAX_BYTES,
-  );
+  const text = [
+    `## Issue HEAD (untrusted, revision ${head.revision}, ${unclear > 0 ? "unclear" : "clear"})`,
+    `Current: ${clip(oneLine(head.current), 360)}`,
+    ...(head.why === undefined ? [] : [`Why: ${clip(oneLine(head.why), 200)}`]),
+    ...(head.next === undefined
+      ? []
+      : [`Next: ${clip(oneLine(head.next), 200)}`]),
+    ...headItems("Unclear", head.unclear),
+    ...headItems("Open fails", head.fails),
+    ...headItems("Evidence", head.evidence),
+  ].join("\n");
+  const recheck = recheckLine(head);
+  if (recheck === undefined) return clip(text, HEAD_MAX_BYTES);
+  const room = HEAD_MAX_BYTES - encoder.encode(recheck).length - 1;
+  return `${clip(text, room)}\n${recheck}`;
 }
 
 function headFact(head: HeadValue | undefined): string {
