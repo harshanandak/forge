@@ -286,9 +286,11 @@ jobs:
         id: pack
         run: |
           bun run build
+          bun tools/release/packed-manifest.ts add package.json
           node -p '"version=" + require("./package.json").version' >> "$GITHUB_OUTPUT"
           tarball=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP")
           mv "$RUNNER_TEMP/$tarball" "$RUNNER_TEMP/forge-workflow.tgz"
+          bun tools/release/packed-manifest.ts check "$RUNNER_TEMP/forge-workflow.tgz"
           cd "$RUNNER_TEMP"
           digest=$(sha256sum forge-workflow.tgz | cut -d' ' -f1)
           printf '%s  forge-workflow.tgz\n' "$digest" | tee forge-workflow.tgz.sha256

@@ -175,7 +175,11 @@ export function tarEntries(tarball: Buffer): Map<string, TarEntry> {
   return found;
 }
 
-export function checkNative(key: string, tarball: string): string {
+export function checkNative(
+  key: string,
+  tarball: string,
+  wantedVersion = rootPackage.version,
+): string {
   const spec = nativeTarget(key);
   const bytes = readFileSync(tarball);
   const files = tarEntries(bytes);
@@ -198,7 +202,7 @@ export function checkNative(key: string, tarball: string): string {
     invalid("package.json is not an object");
   const json = manifest as Record<string, unknown>;
   if (json.name !== spec.package) invalid("package name does not match");
-  if (json.version !== rootPackage.version) invalid("version does not match");
+  if (json.version !== wantedVersion) invalid("version does not match");
   if (!single(json.os, spec.os) || !single(json.cpu, spec.cpu))
     invalid("os or cpu does not match");
   if (!single(json.files, spec.executable)) invalid("files does not match");
