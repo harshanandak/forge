@@ -60,6 +60,16 @@ test("a duplicate JSON key cannot hide a literal", () => {
   expect(parseSource("a.json", text, true, yamlConfigCodec).ok).toBe(false);
 });
 
+test("deeply nested JSON is refused instead of crashing later checks", () => {
+  const nested = (depth: number) => "[".repeat(depth) + "]".repeat(depth);
+  expect(parseSource("a.json", nested(64), true, yamlConfigCodec).ok).toBe(
+    true,
+  );
+  expect(parseSource("a.json", nested(10_000), true, yamlConfigCodec).ok).toBe(
+    false,
+  );
+});
+
 test("no diagnostic repeats a path or token used as an object key", () => {
   const folder = "/home/Alice Smith/private";
   const token = "gh" + "p_" + "a1B2".repeat(9);

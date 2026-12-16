@@ -1,6 +1,9 @@
 import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
 import { validateWithSchema, type JsonSchema } from "../../contract/schema.ts";
-import { DEFAULT_PARSE_LIMITS } from "../../contract/untrusted.ts";
+import {
+  DEFAULT_PARSE_LIMITS,
+  parseUntrustedJson,
+} from "../../contract/untrusted.ts";
 import type { ConfigCodecPort } from "../../ports/config-codec.ts";
 import { below, scanText, secretShape, type ConfigProblem } from "./secrets.ts";
 
@@ -91,12 +94,12 @@ export function parseSource(
     };
   let value: unknown;
   try {
-    if (path.endsWith(".json")) value = parseJsonWithUniqueNames(text);
-    else {
-      const decoded = codec.decode(text, DEFAULT_PARSE_LIMITS);
-      if (!decoded.ok) throw new Error(decoded.error.code);
-      value = decoded.value;
-    }
+    const json = path.endsWith(".json");
+    const decoded = json
+      ? parseUntrustedJson(text)
+      : codec.decode(text, DEFAULT_PARSE_LIMITS);
+    if (!decoded.ok) throw new Error(decoded.error.code);
+    value = json ? parseJsonWithUniqueNames(text) : decoded.value;
   } catch {
     return {
       ok: false,
