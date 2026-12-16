@@ -295,6 +295,7 @@ Track issues, acquire and renew leases, and record delivery lane progress and at
 - `forge/work` / `issue.stale` · CLI `forge issue stale` · MCP conditional `issue_stale`
 - `forge/work` / `issue.tree` · CLI `forge issue tree` · MCP conditional `issue_tree`
 - `forge/work` / `issue.update` · CLI `forge issue update` · MCP conditional `issue_update`
+- `forge/work` / `issue.why` · CLI `forge why` · MCP conditional `issue_why`
 - `forge/work` / `lane.attempt` · CLI `forge lane attempt` · MCP conditional `lane_attempt`
 - `forge/work` / `lane.close` · CLI `forge lane close` · MCP conditional `lane_close`
 - `forge/work` / `lane.control` · CLI `forge lane control` · MCP conditional `lane_control`

@@ -232,9 +232,9 @@ export async function runCli(
       tokens.push(token);
     }
     const first = tokens.shift();
-    const verb =
+    let verb =
       first === undefined || first.includes(".") ? undefined : tokens.shift();
-    const initialOp =
+    let initialOp =
       first === undefined
         ? undefined
         : first.includes(".")
@@ -266,6 +266,11 @@ export async function runCli(
       ...builtins,
       ...commands.map((command) => command.op),
     ]);
+    if (first !== undefined && !first.includes(".") && names.has(first)) {
+      if (verb !== undefined) tokens.unshift(verb);
+      verb = undefined;
+      initialOp = op = first;
+    }
     while (op !== undefined && !names.has(op)) {
       const prefix = op.endsWith(".") ? op : `${op}.`;
       const word = tokens[0];

@@ -48,7 +48,11 @@ function nounLines(
     (noun) =>
       `  ${noun.padEnd(14)} ${groups
         .get(noun)!
-        .map((entry) => entry.op.split(".").slice(1).join(" "))
+        .map(
+          (entry) =>
+            entry.op.split(".").slice(1).join(" ") ||
+            (entry.declaration.args ?? []).map((arg) => `<${arg}>`).join(" "),
+        )
         .join(", ")}`,
   );
 }

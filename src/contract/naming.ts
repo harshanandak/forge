@@ -122,17 +122,17 @@ export function operationFromMcpToolName(
 
 export function cliWords(
   op: string,
-): readonly [string, string, ...string[]] | undefined {
+): readonly [string, ...string[]] | undefined {
   const [noun, verb, ...rest] = op.split(".");
   if (
     noun === undefined ||
-    verb === undefined ||
-    !validateOperationName(`${noun}.${verb}`).ok ||
+    !validateNoun(noun).ok ||
     op.length > 43 ||
+    (verb !== undefined && !validateOperationName(`${noun}.${verb}`).ok) ||
     rest.some((word) => !validateOperationName(`a.${word}`).ok)
   )
     return undefined;
-  return [noun, verb, ...rest];
+  return verb === undefined ? [noun] : [noun, verb, ...rest];
 }
 
 /** The CLI flag for an input property: `preRelease` maps to `pre-release`. */

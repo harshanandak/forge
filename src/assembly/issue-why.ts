@@ -1,0 +1,403 @@
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { ForgeFailure } from "../contract/failure.ts";
+import { fenceUntrusted } from "../contract/untrusted.ts";
+import type { UntrustedContent } from "../generated/types.ts";
+import type { ProcessResult } from "../ports/process.ts";
+import { filterAttributeArgs, filteredPaths } from "./local-git.ts";
+
+export type WhyGitResult = Pick<
+  ProcessResult,
+  "exitCode" | "stdout" | "stderr" | "timedOut" | "truncated"
+>;
+
+export interface IssueWhyDeps {
+  readonly cloudBound: boolean;
+  readonly cwd?: string;
+  readonly runGit: (
+    args: readonly string[],
+    cwd?: string,
+  ) => Promise<WhyGitResult>;
+  readonly issueShow?: (id: string) => Promise<unknown>;
+  readonly decisionList?: (input: {
+    readonly status: "adopted";
+  }) => Promise<unknown>;
+}
+
+type Rec = Readonly<Record<string, unknown>>;
+type Status = "found" | "missing" | "unavailable";
+type Flags = { truncated: boolean };
+
+const shaPattern = /^[0-9a-f]{40}$/;
+const zeroSha = "0".repeat(40);
+const outputBytes = 4096;
+const issueReads = 20;
+const idCharacters = 49;
+const encoder = new TextEncoder();
+
+const obj = (value: unknown): Rec | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Rec)
+    : undefined;
+const numberOf = (id: string) => id.slice(id.lastIndexOf("-") + 1);
+
+function issueIds(text: string): Set<string> {
+  const ids = new Set<string>();
+  for (const word of text.toLowerCase().match(/[\w-]+/g) ?? []) {
+    const parts = word.split("-");
+    while (parts.length > 0 && !/^[1-9][0-9]*$/.test(parts.at(-1)!))
+      parts.pop();
+    const id = parts.join("-");
+    if (
+      parts.length > 1 &&
+      id.length <= idCharacters &&
+      parts.every((part) => /^[a-z0-9]+$/.test(part))
+    )
+      ids.add(id);
+  }
+  return ids;
+}
+const invalid = (message: string): never => {
+  throw new ForgeFailure({ code: "INPUT_INVALID", message, retry: "never" });
+};
+
+export function parseWhyTarget(
+  target: string,
+): { readonly file: string; readonly line: number } | undefined {
+  const match = /^(.*):([0-9]+)$/s.exec(target);
+  if (match === null) return undefined;
+  const file = match[1] ?? "";
+  const line = Number(match[2]);
+  return file === "" ||
+    file.length > 4096 ||
+    file.includes("\0") ||
+    !Number.isSafeInteger(line) ||
+    line < 1 ||
+    line > 1_000_000
+    ? undefined
+    : { file, line };
+}
+function untrusted(
+  flags: Flags,
+  text: string,
+  source: string,
+  max: number,
+): UntrustedContent {
+  const clean = text
+    .replace(/\p{Cc}/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  flags.truncated ||= [...clean].length > max;
+  return fenceUntrusted([...clean].slice(0, max).join(""), source);
+}
+
+function confined(repo: string, file: string, cwd: string): string {
+  const root = resolve(repo);
+  const absolute = resolve(isAbsolute(file) ? file : resolve(cwd, file));
+  const raw = relative(root, absolute);
+  const path = raw.split(sep).join("/");
+  if (isAbsolute(raw) || path === "" || path === ".." || path.startsWith("../"))
+    invalid("path is outside the repository");
+  return path;
+}
+
+function base(file: string, line: number): Record<string, unknown> {
+  const reason = "no commit traced";
+  const characters = [...file];
+  return {
+    target: { file: characters.slice(0, 180).join(""), line },
+    commit: { status: "unavailable", reason: "commit not traced" },
+    pullRequest: { status: "unavailable", reason },
+    issues: { status: "unavailable", reason, items: [] },
+    decisions: { status: "unavailable", reason, items: [] },
+    truncated: characters.length > 180,
+  };
+}
+
+function finish(result: Record<string, unknown>, truncated: boolean) {
+  result.truncated ||= truncated;
+  const size = () => encoder.encode(JSON.stringify(result)).length;
+  for (const key of ["decisions", "issues"]) {
+    const items = obj(result[key])?.items;
+    while (size() > outputBytes && Array.isArray(items) && items.length > 0) {
+      items.pop();
+      result.truncated = true;
+    }
+  }
+  return result;
+}
+
+const failed = (result: WhyGitResult) =>
+  result.exitCode !== 0 || result.timedOut;
+
+function parseBlame(stdout: string) {
+  const sha = stdout.split(/\s+/, 1)[0] ?? "";
+  if (!shaPattern.test(sha) && sha !== zeroSha) return undefined;
+  let author: string | undefined;
+  let seconds = Number.NaN;
+  let subject: string | undefined;
+  let boundary = false;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line.startsWith("author ")) author = line.slice(7);
+    else if (line.startsWith("author-time ")) seconds = Number(line.slice(12));
+    else if (line.startsWith("summary ")) subject = line.slice(8);
+    else if (line === "boundary") boundary = true;
+  }
+  const date = new Date(seconds * 1000);
+  if (
+    author === undefined ||
+    subject === undefined ||
+    Number.isNaN(date.getTime())
+  )
+    return undefined;
+  return {
+    sha,
+    author,
+    subject,
+    boundary,
+    date: date.toISOString(),
+  };
+}
+
+async function readIssue(
+  deps: IssueWhyDeps,
+  flags: Flags,
+  id: string,
+): Promise<Rec | undefined> {
+  const absent = (status: Status, reason: string): Rec => ({
+    id,
+    status,
+    reason,
+    head: { status, reason },
+  });
+  if (deps.cloudBound || deps.issueShow === undefined)
+    return absent(
+      "unavailable",
+      deps.cloudBound
+        ? "cloud-bound: no network call"
+        : "issue read not assembled",
+    );
+  let shown: Rec | undefined;
+  try {
+    shown = obj(await deps.issueShow(id));
+  } catch (error) {
+    const code = error instanceof ForgeFailure ? error.error.code : undefined;
+    if (code === "INPUT_INVALID") return undefined;
+    return code === "NOT_FOUND"
+      ? absent("missing", "not in local store")
+      : absent("unavailable", "issue read unavailable");
+  }
+  if (shown === undefined)
+    return absent("unavailable", "issue record unreadable");
+  const title = String(shown.title);
+  const issueStatus = String(shown.status);
+  return {
+    id: typeof shown.id === "string" ? shown.id : id,
+    status: "found",
+    title: untrusted(flags, title, `issue ${id} title`, 100),
+    issueStatus: [...issueStatus].slice(0, 40).join(""),
+    head: {
+      status: "missing",
+      reason: "local record stores no Issue HEAD",
+    },
+  };
+}
+
+async function readDecisions(
+  deps: IssueWhyDeps,
+  flags: Flags,
+  ids: readonly string[],
+  read: (id: string) => Promise<Rec | undefined>,
+): Promise<Rec> {
+  const empty = (status: Status, reason: string): Rec => ({
+    status,
+    reason,
+    items: [],
+  });
+  if (ids.length === 0) return empty("missing", "no issue id to match");
+  if (deps.cloudBound || deps.decisionList === undefined)
+    return empty(
+      "unavailable",
+      deps.cloudBound
+        ? "cloud-bound: no network call"
+        : "decisions not assembled",
+    );
+  let answer: Rec | undefined;
+  try {
+    answer = obj(await deps.decisionList({ status: "adopted" }));
+  } catch {
+    return empty("unavailable", "decision list unavailable");
+  }
+  if (!Array.isArray(answer?.decisions))
+    return empty("unavailable", "decision list unreadable");
+  const namesIssue = async (text: string) => {
+    for (const named of issueIds(text)) {
+      if (ids.includes(named)) return true;
+      if (!ids.some((id) => numberOf(id) === numberOf(named))) continue;
+      const resolved = (await read(named))?.id;
+      if (ids.some((id) => id === resolved)) return true;
+    }
+    return false;
+  };
+  const found: Rec[] = [];
+  for (const row of answer.decisions) {
+    const decision = obj(row);
+    if (decision?.status !== "adopted" || typeof decision.id !== "string")
+      continue;
+    const list = (value: unknown) =>
+      Array.isArray(value) ? (value as unknown[]) : [];
+    const text = [...list(decision.evidence), ...list(decision.rawTrail)];
+    if (!(await namesIssue(text.join(" ")))) continue;
+    const title = obj(decision.title)?.text;
+    const name = typeof title === "string" ? title : decision.id;
+    found.push({
+      id: decision.id,
+      status: "adopted",
+      title: untrusted(flags, name, `decision ${decision.id}`, 100),
+    });
+  }
+  if (answer.truncated === true) flags.truncated = true;
+  if (found.length > 0) return { status: "found", items: found };
+  return answer.truncated === true
+    ? empty("unavailable", "decision list truncated before a match")
+    : empty("missing", "no adopted decision names it");
+}
+
+export async function runIssueWhy(
+  input: { target: string },
+  deps: IssueWhyDeps,
+): Promise<Record<string, unknown>> {
+  const target = parseWhyTarget(input.target);
+  if (target === undefined)
+    throw new ForgeFailure({
+      code: "INPUT_INVALID",
+      message: "target must be <file>:<line>",
+      retry: "never",
+    });
+  const stop = (file: string, reason: string, status: Status) => {
+    const result = base(file, target.line);
+    result.commit = { status, reason };
+    return finish(result, false);
+  };
+  const top = await deps.runGit([
+    "rev-parse",
+    "--show-toplevel",
+    "--is-shallow-repository",
+  ]);
+  const [repository = "", shallowText = ""] = top.stdout.split(/\r?\n/);
+  if (failed(top) || top.truncated || repository.trim() === "")
+    return stop(
+      target.file.split(/[\\/]/).at(-1) ?? "",
+      "repository unavailable",
+      "unavailable",
+    );
+  const repo = repository.trim();
+  const shallow = shallowText.trim() === "true";
+  const path = confined(repo, target.file, deps.cwd ?? repo);
+  const missing = (reason: string) => stop(path, reason, "missing");
+  const unavailable = (reason: string) => stop(path, reason, "unavailable");
+  const git = (args: readonly string[]) => deps.runGit(args, repo);
+  const tracked = await git(["ls-files", "-z", "--error-unmatch", "--", path]);
+  if (
+    failed(tracked) ||
+    tracked.truncated ||
+    !tracked.stdout.split("\0").includes(path)
+  )
+    return missing("file is untracked or absent from HEAD");
+  const attributes = await git(filterAttributeArgs([path]));
+  if (failed(attributes) || attributes.truncated)
+    return unavailable("git attributes unavailable");
+  if (filteredPaths(attributes.stdout).size > 0)
+    return unavailable("file uses a git content filter");
+  const range = `${target.line},${target.line}`;
+  const blame = await git([
+    "blame",
+    "--no-textconv",
+    "--porcelain",
+    "-L",
+    range,
+    "--",
+    path,
+  ]);
+  if (failed(blame) || blame.truncated) {
+    const stderr = blame.stderr.toLowerCase();
+    if (/has only [0-9]+ lines?|invalid line/.test(stderr))
+      return missing("line past end of file");
+    if (/directory/.test(stderr)) return missing("not a regular file");
+    if (/no such path|not in head|cannot stat|did not match/.test(stderr))
+      return missing("file is untracked or absent from HEAD");
+    return stop(
+      path,
+      shallow ? "shallow clone: blame unavailable" : "git blame unavailable",
+      shallow ? "missing" : "unavailable",
+    );
+  }
+  const blamed = parseBlame(blame.stdout);
+  if (blamed === undefined) return unavailable("blame output unreadable");
+  if (blamed.sha === zeroSha) return missing("line is uncommitted");
+  if (shallow && blamed.boundary) return missing("shallow clone boundary");
+  const binary = await git([
+    "grep",
+    "-q",
+    "-I",
+    "-z",
+    "-e",
+    "",
+    "HEAD",
+    "--",
+    path,
+  ]);
+  if (binary.exitCode === 1 && binary.stderr === "")
+    return missing("file is binary");
+  if (failed(binary) || binary.truncated)
+    return unavailable("file type unavailable");
+  const shown = await git(["log", "-1", "--format=%B", blamed.sha]);
+  if (failed(shown) || shown.truncated)
+    return stop(
+      path,
+      shallow ? "shallow clone: commit unavailable" : "commit unavailable",
+      shallow ? "missing" : "unavailable",
+    );
+  const flags: Flags = { truncated: false };
+  const prText = /(?:^|\s)\(#([1-9][0-9]*)\)\s*$/.exec(blamed.subject)?.[1];
+  const pr = prText === undefined ? undefined : Number(prText);
+  const result = base(path, target.line);
+  result.commit = {
+    status: "found",
+    sha: blamed.sha,
+    date: blamed.date,
+    author: untrusted(flags, blamed.author, `git ${blamed.sha} author`, 80),
+    subject: untrusted(flags, blamed.subject, `git ${blamed.sha} subject`, 180),
+  };
+  result.pullRequest =
+    pr === undefined
+      ? { status: "missing", reason: "no PR number in subject" }
+      : { status: "found", number: pr };
+  const reads = new Map<string, Rec | undefined>();
+  const read = async (id: string) => {
+    if (!reads.has(id)) {
+      if (reads.size >= issueReads) {
+        flags.truncated = true;
+        return undefined;
+      }
+      reads.set(id, await readIssue(deps, flags, id));
+    }
+    return reads.get(id);
+  };
+  const byId = new Map<string, Rec>();
+  for (const id of issueIds(`${blamed.subject}\n${shown.stdout}`)) {
+    const item = await read(id);
+    if (item !== undefined) byId.set(String(item.id), item);
+  }
+  const items = [...byId.values()];
+  const status =
+    (["found", "unavailable"] as const).find((value) =>
+      items.some((item) => item.status === value),
+    ) ?? "missing";
+  result.issues = {
+    status,
+    ...(items.length > 0 ? {} : { reason: "commit message names no issue" }),
+    items,
+  };
+  result.decisions = await readDecisions(deps, flags, [...byId.keys()], read);
+  return finish(result, flags.truncated);
+}

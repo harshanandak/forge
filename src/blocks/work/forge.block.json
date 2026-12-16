@@ -87,6 +87,18 @@
       "stability": "experimental",
       "args": ["id"]
     },
+    "issue.why": {
+      "input": "schemas/why.input.json",
+      "output": "schemas/why.output.json",
+      "context": "project",
+      "timeoutMs": 10000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental",
+      "args": ["target"],
+      "cli": "why"
+    },
     "issue.list": {
       "input": "schemas/ListItemsInput.json",
       "output": "schemas/ListItemsOutput.json",

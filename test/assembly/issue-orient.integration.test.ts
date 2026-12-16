@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -284,10 +285,10 @@ test("issue orient is exposed as an MCP tool like other issue ops", async () => 
   });
   const calledPack = (called?.result as { pack?: string } | undefined)?.pack;
   expect(calledPack).toContain(`# ${id}: MCP orient`);
-  const readOnly = handlers(["issue.orient"], true);
-  expect(readOnly.listTools().map((tool) => tool.name)).toContain(
-    "issue_orient",
-  );
+  const readOnly = handlers(["issue.orient", "issue.why"], true);
+  const readOnlyNames = readOnly.listTools().map((tool) => tool.name);
+  for (const name of ["issue_orient", "issue_why"])
+    expect(readOnlyNames).toContain(name);
   const hidden = handlers([]);
   expect(hidden.listTools().map((tool) => tool.name)).not.toContain(
     "issue_orient",
@@ -401,6 +402,61 @@ test("issue orient appends a recheck hint for a cited tracked file changed after
   );
 }, 60_000);
 
+test("forge why traces a committed line without running programs named in git config", async () => {
+  const id = await created({ title: "Why trace" });
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+  );
+  const git = (...args: string[]) =>
+    expect(spawnSync("git", ["-C", root, ...args], { env }).status).toBe(0);
+  const marker = join(root, "program-ran");
+  writeFileSync(
+    join(root, "program.sh"),
+    '#!/bin/sh\ntouch program-ran\ncat "$1"\n',
+    {
+      mode: 0o755,
+    },
+  );
+  git("init", "--quiet");
+  git("config", "user.email", "orient@example.test");
+  git("config", "user.name", "Orient Test");
+  writeFileSync(join(root, ".gitattributes"), "why.txt diff=why\n");
+  writeFileSync(join(root, "why.txt"), "traced\n");
+  git("add", "--", ".gitattributes", "why.txt");
+  git("commit", "--quiet", "-m", `feat: trace ${id} in utf-8 (#34)`);
+  writeFileSync(join(root, "filtered.txt"), "kept\n");
+  writeFileSync(
+    join(root, ".git", "info", "attributes"),
+    "filtered.txt filter=why\n",
+  );
+  git("add", "--", "filtered.txt");
+  git("commit", "--quiet", "-m", "feat: add filtered");
+  git("config", "diff.why.textconv", "./program.sh");
+  git("config", "core.fsmonitor", "./program.sh");
+  git("config", "filter.why.clean", "./program.sh");
+  writeFileSync(join(root, "filtered.txt"), "kept\n");
+  try {
+    expect((await forge(["why", "filtered.txt:1"])).result).toMatchObject({
+      commit: {
+        status: "unavailable",
+        reason: "file uses a git content filter",
+      },
+    });
+    const answer = await forge(["why", "why.txt:1"]);
+    expect(answer.ok).toBe(true);
+    expect(answer.result).toMatchObject({
+      commit: { status: "found" },
+      pullRequest: { status: "found", number: 34 },
+      issues: { status: "found", items: [{ id, status: "found" }] },
+    });
+    expect(existsSync(marker)).toBe(false);
+    git("blame", "--", "why.txt");
+    expect(existsSync(marker)).toBe(true);
+  } finally {
+    git("config", "--unset", "core.fsmonitor");
+  }
+}, 60_000);
+
 test("issue orient says recheck is unavailable when the memory block cannot load", async () => {
   const id = await created({ title: "Broken memory orient" });
   const configPath = join(root, ".forge", "config.yaml");
@@ -408,7 +464,6 @@ test("issue orient says recheck is unavailable when the memory block cannot load
   const config = JSON.parse(original) as { blocks: Record<string, unknown> };
   config.blocks.memory = {
     source: { builtin: "forge/memory" },
-    bind: { state: "core" },
     config: { decisions: { highest: -1 } },
   };
   writeFileSync(configPath, JSON.stringify(config));

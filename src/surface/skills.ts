@@ -1,12 +1,14 @@
 // The skills surface: one SKILL.md per block noun, generated from catalog metadata only, next to
 // the generated CLI and MCP surfaces. The lint (D9) keeps any skill honest against the catalog.
 import {
+  cliOperation,
   isAgentCallable,
   renamedOperation,
   type McpCandidate,
 } from "../contract/mcp.ts";
 import {
   CORE_NOUNS,
+  cliWords,
   mcpToolName,
   parseOperationName,
 } from "../contract/naming.ts";
@@ -62,6 +64,7 @@ function section(
     declaration.effects.length === 0
       ? "none (read-only)"
       : declaration.effects.map((e) => `\`${e}\``).join(", ");
+  const command = cliOperation(candidate);
   const declared = declaration.deprecated?.use;
   const deprecated =
     declared === undefined
@@ -73,6 +76,11 @@ function section(
     ...(deprecated === undefined ? [] : [`Deprecated: use \`${deprecated}\`.`]),
     docs.summary,
     "",
+    ...(command === op
+      ? []
+      : [
+          `- CLI: \`forge ${(cliWords(command) ?? [command]).join(" ")} --input '<json>'\``,
+        ]),
     ...(mcpToolName(op, prefix) === undefined ? ["- MCP: `catalog_call`"] : []),
     `- Input: ${fields(candidate.argumentSchema ?? candidate.inputSchema)}`,
     `- Effects: ${effects}; ${declaration.idempotent ? "idempotent" : "not idempotent"}`,

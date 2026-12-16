@@ -318,6 +318,12 @@
         },
         {
           "blockId": "forge/work",
+          "declaredOp": "issue.why",
+          "cli": "forge why",
+          "mcp": { "exposure": "conditional", "name": "issue_why" }
+        },
+        {
+          "blockId": "forge/work",
           "declaredOp": "issue.list",
           "cli": "forge issue list",
           "mcp": { "exposure": "conditional", "name": "issue_list" }
