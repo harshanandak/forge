@@ -6,6 +6,7 @@ import {
   createContextDocReader,
   liveContextDoc,
 } from "./context-resources.ts";
+import { issueIds } from "./issue-ids.ts";
 import {
   filterAttributeArgs,
   filteredPaths,
@@ -71,34 +72,54 @@ export function extractCitedPaths(text: string): readonly string[] {
   }
   return [...found];
 }
+export const contextIssueIds = (projectRoot: string): readonly string[] => [
+  ...scanContextDocs(
+    createContextDocReader(projectRoot),
+    CONTEXT_DOCS_ROOT,
+  ).byLink.keys(),
+];
+export const decisionIssueIds = (result: unknown): ReadonlySet<string> =>
+  issueIds(strings(object(result)?.decisions).join("\n"));
 export function contextRecheckRecords(
   projectRoot: string,
-  issue: string,
+  issue: string | readonly string[],
 ): readonly RecheckRecord[] {
   const reader = createContextDocReader(projectRoot);
   const index = scanContextDocs(reader, CONTEXT_DOCS_ROOT);
-  return (index.byLink.get(issue) ?? []).flatMap((doc) => {
-    const live = liveContextDoc(reader, `${CONTEXT_DOCS_ROOT}/${doc.path}`);
-    if (live === undefined) return [];
-    if (live.parsed.id !== doc.id || live.parsed.kind !== doc.kind) return [];
-    const paths = extractCitedPaths(live.parsed.body);
-    if (paths.length === 0) return [];
-    const recordDate = live.parsed.updated;
-    return [{ name: doc.id, recordDate, paths }];
-  });
+  const linked = new Map<string, (typeof index.docs)[number]>();
+  for (const target of typeof issue === "string" ? [issue] : issue)
+    for (const doc of index.byLink.get(target) ?? [])
+      if (!linked.has(doc.id)) linked.set(doc.id, doc);
+  return [...linked.values()]
+    .sort(
+      (a, b) =>
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) ||
+        (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    )
+    .flatMap((doc) => {
+      const live = liveContextDoc(reader, `${CONTEXT_DOCS_ROOT}/${doc.path}`);
+      if (live === undefined) return [];
+      if (live.parsed.id !== doc.id || live.parsed.kind !== doc.kind) return [];
+      const paths = extractCitedPaths(live.parsed.body);
+      if (paths.length === 0) return [];
+      const recordDate = live.parsed.updated;
+      return [{ name: doc.id, recordDate, paths }];
+    });
 }
 function namesIssue(text: string, issue: string): boolean {
   const escaped = issue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[^A-Za-z0-9._-])${escaped}([^A-Za-z0-9._-]|$)`).test(
-    text,
-  );
+  return new RegExp(
+    `(^|[^A-Za-z0-9._-])${escaped}([^A-Za-z0-9._-]|$)`,
+    "i",
+  ).test(text);
 }
 export function decisionRecheckRecords(
   result: unknown,
-  issue: string,
+  issue: string | readonly string[],
 ): readonly RecheckRecord[] {
   const rows = object(result)?.decisions;
   if (!Array.isArray(rows)) return [];
+  const issues = typeof issue === "string" ? [issue] : issue;
   return rows.flatMap((row) => {
     const decision = object(row);
     const id = text(decision?.id);
@@ -112,7 +133,11 @@ export function decisionRecheckRecords(
       return [];
     const prose = strings(decision).join("\n");
     const paths = extractCitedPaths(prose);
-    if (paths.length === 0 || !namesIssue(prose, issue)) return [];
+    if (
+      paths.length === 0 ||
+      !issues.some((target) => namesIssue(prose, target))
+    )
+      return [];
     const recordDate = text(decision.adoptedAt) ?? updatedAt;
     return [{ name: id, recordDate, paths }];
   });

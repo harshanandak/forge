@@ -25,6 +25,7 @@ import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
 import { relay } from "../fixtures/owner-approval.ts";
+import { stageBlock } from "../blocks/memory/lib.ts";
 
 let assembly: Assembly;
 let root: string;
@@ -70,6 +71,104 @@ async function created(input: object): Promise<string> {
   return issue.result?.id as string;
 }
 
+function idWithPrefix(id: string, prefix: string): string {
+  return `${prefix}-${id.slice(id.lastIndexOf("-") + 1)}`;
+}
+
+function occurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
+function projectPath(path: string): string {
+  return join(root, ...path.split("/"));
+}
+
+function writeProjectFile(path: string, text: string): void {
+  mkdirSync(join(root, ...path.split("/").slice(0, -1)), {
+    recursive: true,
+  });
+  writeFileSync(projectPath(path), text);
+}
+
+function runGit(
+  args: readonly string[],
+  extraEnv: Record<string, string> = {},
+): void {
+  const result = spawnSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(
+          ([name]) => !name.startsWith("GIT_"),
+        ),
+      ),
+      ...extraEnv,
+    },
+  });
+  expect(result.status).toBe(0);
+}
+
+function trackCited(path: string, marker: string): void {
+  runGit(["init", "--quiet"]);
+  runGit(["config", "user.email", "orient@example.test"]);
+  runGit(["config", "user.name", "Orient Test"]);
+  writeProjectFile(path, `export const cited = ${JSON.stringify(marker)};\n`);
+  runGit(["add", "--", path]);
+  runGit(["commit", "--quiet", "-m", `cite ${marker}`], {
+    GIT_AUTHOR_DATE: "2026-12-12T00:00:00Z",
+    GIT_COMMITTER_DATE: "2026-12-12T00:00:00Z",
+  });
+}
+
+async function adoptedDecision(input: {
+  readonly title: string;
+  readonly text: string;
+  readonly evidence: readonly string[];
+}): Promise<string> {
+  const proposed = await dispatch(
+    assembly.catalog,
+    "decision.propose",
+    input,
+    localCall(assembly),
+  );
+  const result = proposed.result as { id?: unknown } | undefined;
+  if (!proposed.ok || typeof result?.id !== "string")
+    throw new Error(`decision proposal failed: ${JSON.stringify(proposed)}`);
+  const adopted = await dispatch(
+    assembly.catalog,
+    "decision.adopt",
+    {
+      id: result.id,
+      approval: { by: "agent", reason: "orient fixture" },
+    },
+    localCall(assembly),
+  );
+  if (!adopted.ok)
+    throw new Error(`decision adoption failed: ${JSON.stringify(adopted)}`);
+  return result.id;
+}
+
+async function withWorkPrefix(
+  prefix: string,
+  run: () => Promise<void>,
+): Promise<void> {
+  const configPath = join(root, ".forge", "config.yaml");
+  const original = readFileSync(configPath, "utf8");
+  try {
+    const config = JSON.parse(original) as {
+      blocks: { work: { config?: Record<string, unknown> } };
+    };
+    config.blocks.work.config = {
+      ...config.blocks.work.config,
+      idPrefix: prefix,
+    };
+    writeFileSync(configPath, JSON.stringify(config));
+    await run();
+  } finally {
+    writeFileSync(configPath, original);
+  }
+}
+
 const repo = resolve(import.meta.dirname, "../..");
 
 beforeAll(async () => {
@@ -96,6 +195,7 @@ beforeAll(async () => {
   await stageWork("work");
   await stageWork("work-alpha");
   await stageWork("work-beta");
+  stageBlock("memory", join(root, "blocks"));
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge", "config.yaml"),
@@ -105,6 +205,15 @@ beforeAll(async () => {
         work: {
           source: { path: "./blocks/work" },
           bind: { state: "core" },
+          config: { idPrefix: "old" },
+        },
+        memory: {
+          source: { path: "./blocks/memory" },
+          bind: { state: "core" },
+          config: {
+            decisions: { idPattern: "D-NNN" },
+            approval: { adopt: "agent" },
+          },
         },
         alpha: {
           source: { path: "./blocks/work-alpha" },
@@ -154,6 +263,16 @@ beforeAll(async () => {
     ],
   });
   expect(granted.ok).toBe(true);
+  const memoryDigest = (await forge(["block", "check", "./blocks/memory"]))
+    .result?.digest as string;
+  expect((await approve("block.admit", { digest: memoryDigest })).ok).toBe(
+    true,
+  );
+  const memoryGranted = await approve("config.grant", {
+    digest: memoryDigest,
+    effects: ["memory:write", "decision:write"],
+  });
+  expect(memoryGranted.ok).toBe(true);
 }, 60_000);
 
 afterAll(async () => {
@@ -312,22 +431,19 @@ test("issue orient reads from the same work instance it was invoked on", async (
   expect(orient.result?.pack).toContain("beta-guide");
 }, 60_000);
 
-test("issue orient looks docs up by the requested id and returns the current id", async () => {
+test("issue orient finds docs across accepted ids and returns the current id", async () => {
   const id = await created({ title: "Alias orient" });
   mkdirSync(join(root, "docs", "context"), { recursive: true });
   writeFileSync(
     join(root, "docs", "context", "alias-guide.md"),
     docText("alias-guide", "doc", id),
   );
-  const configPath = join(root, ".forge", "config.yaml");
-  const original = readFileSync(configPath, "utf8");
-  try {
-    const config = JSON.parse(original) as {
-      blocks: { work: { config?: object } };
-    };
-    config.blocks.work.config = { idPrefix: "renamed" };
-    writeFileSync(configPath, JSON.stringify(config));
-    const orient = await forge(["issue", "orient", id]);
+  await withWorkPrefix("renamed", async () => {
+    const orient = await forge([
+      "issue",
+      "orient",
+      idWithPrefix(id, "renamed"),
+    ]);
     expect(orient.ok).toBe(true);
     expect(orient.result?.id).not.toBe(id);
     expect(orient.result?.id).toMatch(/^renamed-\d+$/);
@@ -335,9 +451,100 @@ test("issue orient looks docs up by the requested id and returns the current id"
       `# ${orient.result?.id}: Alias orient`,
     );
     expect(orient.result?.pack).toContain("alias-guide");
-  } finally {
-    writeFileSync(configPath, original);
-  }
+  });
+}, 60_000);
+
+test("issue orient finds earlier-id docs and decisions when the current id is typed", async () => {
+  const id = await created({ title: "Earlier alias orient" });
+  const current = idWithPrefix(id, "renamed");
+  const path = `src/orient-earlier-${id.slice(id.lastIndexOf("-") + 1)}.ts`;
+  trackCited(path, "earlier");
+  const decisionId = await adoptedDecision({
+    title: "Earlier alias in capitals",
+    text: `${id.toUpperCase()} keeps its earlier context.`,
+    evidence: [`${id.toUpperCase()} cites \`${path}\`.`],
+  });
+  const bothDecisionId = await adoptedDecision({
+    title: `Both aliases ${id}`,
+    text: `${id} and ${current} name one issue.`,
+    evidence: [`${id} and ${current} cite \`${path}\`.`],
+  });
+  writeProjectFile(
+    "docs/context/earlier-alias-guide.md",
+    `${docText("earlier-alias-guide", "doc", id)}\nSee \`${path}\`.\n`,
+  );
+  writeProjectFile(
+    "docs/context/earlier-both-guide.md",
+    `${docText("earlier-both-guide", "doc", `${id}, ${current}`)}\nSee \`${path}\`.\n`,
+  );
+  writeProjectFile(path, "export const cited = 'earlier changed';\n");
+  await withWorkPrefix("renamed", async () => {
+    const orient = await forge(["issue", "orient", current]);
+    expect(orient.ok).toBe(true);
+    expect(orient.result?.id).toBe(current);
+    const pack = orient.result?.pack as string;
+    expect(pack).toContain("forge-context://doc/earlier-alias-guide");
+    expect(pack).toContain("## Recheck");
+    expect(pack).toContain(`earlier-alias-guide — ${path}`);
+    expect(pack).toContain(`${decisionId} — ${path}`);
+    expect(occurrences(pack, "forge-context://doc/earlier-both-guide")).toBe(1);
+    expect(occurrences(pack, `- ${bothDecisionId} — `)).toBe(1);
+  });
+}, 60_000);
+
+test("issue orient finds current-id docs and decisions when an earlier id is typed and matches whole ids", async () => {
+  const id = await created({ title: "Current alias orient" });
+  const number = id.slice(id.lastIndexOf("-") + 1);
+  const current = idWithPrefix(id, "renamed");
+  const path = `src/orient-current-${number}.ts`;
+  trackCited(path, "current");
+  const decisionId = await adoptedDecision({
+    title: `Current alias ${current}`,
+    text: `${current} keeps its current context.`,
+    evidence: [`${current} cites \`${path}\`.`],
+  });
+  const bothDecisionId = await adoptedDecision({
+    title: `Reverse aliases ${current}`,
+    text: `${current} and ${id} name one issue.`,
+    evidence: [`${current} and ${id} cite \`${path}\`.`],
+  });
+  const nearDecisionId = await adoptedDecision({
+    title: "Near alias lookalikes",
+    text: `bold-${number} and ${current}1 are not this issue.`,
+    evidence: [`bold-${number} and ${current}1 cite \`${path}\`.`],
+  });
+  writeProjectFile(
+    "docs/context/current-alias-guide.md",
+    `${docText("current-alias-guide", "doc", current)}\nSee \`${path}\`.\n`,
+  );
+  writeProjectFile(
+    "docs/context/current-both-guide.md",
+    `${docText("current-both-guide", "doc", `${id}, ${current}`)}\nSee \`${path}\`.\n`,
+  );
+  writeProjectFile(
+    "docs/context/current-near-number-guide.md",
+    `${docText("current-near-number-guide", "doc", `${current}1`)}\nSee \`${path}\`.\n`,
+  );
+  writeProjectFile(
+    "docs/context/current-embedded-prefix-guide.md",
+    `${docText("current-embedded-prefix-guide", "doc", `bold-${number}`)}\nSee \`${path}\`.\n`,
+  );
+  writeProjectFile(path, "export const cited = 'current changed';\n");
+  await withWorkPrefix("renamed", async () => {
+    const orient = await forge(["issue", "orient", id]);
+    expect(orient.ok).toBe(true);
+    expect(orient.result?.id).toBe(current);
+    const pack = orient.result?.pack as string;
+    expect(pack).toContain("forge-context://doc/current-alias-guide");
+    expect(pack).toContain("## Recheck");
+    expect(pack).toContain(`current-alias-guide — ${path}`);
+    expect(pack).toContain(`${decisionId} — ${path}`);
+    expect(occurrences(pack, "forge-context://doc/current-both-guide")).toBe(1);
+    expect(occurrences(pack, `- ${bothDecisionId} — `)).toBe(1);
+    expect(pack).not.toContain("current-near-number-guide");
+    expect(pack).not.toContain("current-embedded-prefix-guide");
+    expect(pack).not.toContain(nearDecisionId);
+  });
 }, 60_000);
 
 test("issue orient enforces its configured timeout across both reads", async () => {
