@@ -452,7 +452,7 @@ function driverFor(
   chmodSync(file, 0o755);
   return {
     command: isWindows ? "bash" : "sh",
-    commandArgs: [file],
+    commandArgs: [isWindows ? msysPath(file) : file],
   };
 }
 function invoke(
