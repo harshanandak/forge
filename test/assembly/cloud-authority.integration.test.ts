@@ -295,7 +295,7 @@ const COORDINATED = [
   "close",
   "release",
 ].map((verb) => `lane.${verb}`);
-const LOCAL = ["issue.orient"];
+const LOCAL = ["issue.orient", "issue.why"];
 const DECLARED = MANIFEST_OPS.filter(
   (op) =>
     !SERVED.includes(op) && !COORDINATED.includes(op) && !LOCAL.includes(op),

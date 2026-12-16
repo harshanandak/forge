@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import {
+  cliOperation,
   isAgentCallable,
   renamedOperation,
   type McpCandidate,
@@ -180,14 +181,14 @@ test("shared call rules and exceptions resolve every operation, renamed deprecat
         )) {
           const calls = skillCalls(skill.text, entry.op);
           expect(calls.cli).toBe(
-            `forge ${cliWords(entry.op)!.join(" ")} --input '<json>'`,
+            `forge ${cliWords(cliOperation(entry))!.join(" ")} --input '<json>'`,
           );
           expect(calls.mcp).toBe(
             mcpToolName(entry.op, prefix) ?? "catalog_call",
           );
-          expect(operationSection(skill.text, entry.op)).not.toContain(
-            "- CLI:",
-          );
+          expect(
+            operationSection(skill.text, entry.op).includes("- CLI:"),
+          ).toBe(cliOperation(entry) !== entry.op);
           if (mcpToolName(entry.op, prefix) !== undefined)
             expect(operationSection(skill.text, entry.op)).not.toContain(
               "- MCP:",

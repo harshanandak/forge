@@ -232,19 +232,12 @@ export async function runCli(
       tokens.push(token);
     }
     const first = tokens.shift();
-    const oneWord =
-      first !== undefined &&
-      !first.includes(".") &&
-      (builtins.includes(first) ||
-        catalog.list().some((entry) => cliOperation(entry) === first));
-    const verb =
-      first === undefined || first.includes(".") || oneWord
-        ? undefined
-        : tokens.shift();
-    const initialOp =
+    let verb =
+      first === undefined || first.includes(".") ? undefined : tokens.shift();
+    let initialOp =
       first === undefined
         ? undefined
-        : first.includes(".") || oneWord
+        : first.includes(".")
           ? first
           : `${first}.${verb ?? ""}`;
     let op = initialOp;
@@ -273,6 +266,11 @@ export async function runCli(
       ...builtins,
       ...commands.map((command) => command.op),
     ]);
+    if (first !== undefined && !first.includes(".") && names.has(first)) {
+      if (verb !== undefined) tokens.unshift(verb);
+      verb = undefined;
+      initialOp = op = first;
+    }
     while (op !== undefined && !names.has(op)) {
       const prefix = op.endsWith(".") ? op : `${op}.`;
       const word = tokens[0];
