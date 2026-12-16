@@ -50,12 +50,19 @@ if (!key || !platformTarball) {
   process.exit(1);
 }
 const target = nativeTarget(key);
-const work = mkdtempSync(join(tmpdir(), "forge-native-install-proof-"));
+const isWindows = process.platform === "win32";
+const ciWindowsOsDiskFlushCostTemp = "RUNNER_TEMP";
+const work = mkdtempSync(
+  join(
+    (isWindows ? process.env[ciWindowsOsDiskFlushCostTemp] : undefined) ||
+      tmpdir(),
+    "forge-native-install-proof-",
+  ),
+);
 const manifest = JSON.parse(
   readFileSync(join(process.cwd(), "package.json"), "utf8"),
 ) as { version: string };
 const version = manifest.version;
-const isWindows = process.platform === "win32";
 const executable = isWindows ? "forge-native.exe" : "forge-native";
 
 function assert(value: unknown, message: string): asserts value {
@@ -132,7 +139,9 @@ async function mustAsync(
   const code =
     result.error && "code" in result.error ? result.error.code : undefined;
   const detail =
-    typeof code === "string" ? code : (result.status ?? "spawn failure");
+    typeof code === "string"
+      ? code
+      : (result.status ?? `no exit status (limit ${timeout} ms)`);
   assert(
     !result.error && result.status === 0,
     `${label} failed with ${detail}`,
