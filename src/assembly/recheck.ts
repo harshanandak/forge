@@ -115,7 +115,7 @@ export function parseGitLogDates(
   for (let index = 0; index < parts.length; index += 2) {
     const date = parts[index] ?? "";
     if (Number.isNaN(Date.parse(date))) return undefined;
-    for (const path of (parts[index + 1] ?? "").split("\n")) {
+    for (const path of (parts[index + 1] ?? "").split(/[\0\n]/)) {
       if (path !== "" && !dates.has(path)) dates.set(path, date);
     }
   }
@@ -189,7 +189,7 @@ export async function recheckRecords(input: {
     );
     const log = await git(
       "log",
-      "log --format=%x1e%cI%x1e --name-only --no-renames --"
+      "log -c -z --format=%x1e%cI%x1e --name-only --no-renames --"
         .split(" ")
         .concat(paths),
     );

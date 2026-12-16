@@ -396,7 +396,14 @@ test("issue orient still returns its packet when git log uses up the recheck bud
     join(root, "docs", "context", "slow-guide.md"),
     `${docText("slow-guide", "doc", id)}\nSee \`src/cited.ts\`.\n`,
   );
-  const real = createProcessPort();
+  const real = createProcessPort({
+    supervision: {
+      cleanupTimeoutMs: 1_000,
+      pollIntervalMs: 25,
+      drainTimeoutMs: 1_000,
+      maxConcurrent: 1,
+    },
+  });
   const slow = await createAssembly({
     root,
     deviceRoot: device,
