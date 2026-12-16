@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
 import { recheckRecords } from "../../src/assembly/recheck.ts";
 
-test("recheckRecords reads real git for non-ASCII names and merge resolutions", async () => {
+test("recheckRecords reads real git for accented names, merge resolutions and nested projects", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-recheck-git-"));
   const git = (date: string, ...args: string[]) =>
     spawnSync("git", ["-C", root, ...args], {
@@ -37,6 +37,8 @@ test("recheckRecords reads real git for non-ASCII names and merge resolutions", 
     expect(git(after, "merge", "-q", "side").status).toBe(1);
     commit(after, "resolved");
     writeFileSync(join(root, "café.ts"), "new");
+    mkdirSync(join(root, "app"));
+    writeFileSync(join(root, "app", "inner.ts"), "new");
     git(after, "add", ".");
     expect(git(after, "commit", "-qm", "accent").status).toBe(0);
     const port = createProcessPort({
@@ -48,23 +50,34 @@ test("recheckRecords reads real git for non-ASCII names and merge resolutions", 
       },
     });
     const env = process.env as Record<string, string>;
-    const outcome = await recheckRecords({
-      root,
-      records: [
-        {
-          name: "guide-a",
-          recordDate: "2026-01-02T00:00:00Z",
-          paths: ["merged.ts", "café.ts"],
-        },
-      ],
-      process: port,
-      executable: port.resolve("git", env),
-      env,
-      remainingMs: () => 20_000,
-    });
-    expect(outcome).toMatchObject({
+    const recheck = (folder: string, paths: readonly string[]) =>
+      recheckRecords({
+        root: folder,
+        records: [
+          {
+            name: "guide-a",
+            recordDate: "2026-01-02T00:00:00Z",
+            paths,
+          },
+        ],
+        process: port,
+        executable: port.resolve("git", env),
+        env,
+        remainingMs: () => 20_000,
+      });
+    expect(await recheck(root, ["merged.ts", "café.ts"])).toMatchObject({
       kind: "hints",
       hints: [{ path: "merged.ts" }, { path: "café.ts" }],
+    });
+    const project = join(root, "app");
+    expect(await recheck(project, ["inner.ts"])).toMatchObject({
+      kind: "hints",
+      hints: [{ path: "inner.ts", changedAt: expect.stringContaining("2026") }],
+    });
+    writeFileSync(join(project, "inner.ts"), "edited");
+    expect(await recheck(project, ["inner.ts"])).toMatchObject({
+      kind: "hints",
+      hints: [{ path: "inner.ts", changedAt: "in uncommitted work" }],
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

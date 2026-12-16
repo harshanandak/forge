@@ -297,6 +297,7 @@ test("recheckRecords runs one bounded literal git log with the remaining deadlin
     "-z",
     "--format=%x1e%cI%x1e",
     "--name-only",
+    "--relative",
     "--no-renames",
     "--",
     "-leading.ts",

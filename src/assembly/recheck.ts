@@ -191,11 +191,13 @@ export async function recheckRecords(input: {
       return unavailable("the clone depth is unknown");
     const diff = await git(
       "diff",
-      "diff --name-only -z --no-renames HEAD --".split(" ").concat(paths),
+      "diff --name-only -z --relative --no-renames HEAD --"
+        .split(" ")
+        .concat(paths),
     );
     const log = await git(
       "log",
-      "log -c -z --format=%x1e%cI%x1e --name-only --no-renames --"
+      "log -c -z --format=%x1e%cI%x1e --name-only --relative --no-renames --"
         .split(" ")
         .concat(paths),
     );
