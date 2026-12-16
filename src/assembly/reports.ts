@@ -16,6 +16,20 @@ export const REPORT_ACTOR: Actor = Object.freeze({
 });
 export const REPORT_WRITE_BUSY_TIMEOUT_MS = 0;
 
+export function belongsToReport(
+  catalog: { list(requestedOp?: string): readonly McpCandidate[] },
+  op: string,
+): boolean {
+  return catalog
+    .list(op)
+    .some(
+      (entry) =>
+        entry.op === op &&
+        entry.builtin === true &&
+        entry.blockId === REPORT_SOURCE.builtin,
+    );
+}
+
 export function isReportFiling(
   entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
 ): boolean {

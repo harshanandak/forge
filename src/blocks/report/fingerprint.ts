@@ -1,4 +1,4 @@
-export type ReportKind = "bug" | "wrong" | "suggest" | "missing";
+export type ReportKind = "bug" | "wrong" | "suggest" | "missing" | "friction";
 
 export const FINGERPRINT_VERSION = "fp1";
 

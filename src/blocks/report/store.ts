@@ -11,6 +11,7 @@ const OS = /^(linux|darwin|win32|freebsd|aix|openbsd|sunos|android)$/;
 const HARNESS = /^(cli|mcp)$/;
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 const OPERATION_NAME_LIMIT = 43;
+const ERROR_CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
 const OPERATION_NAME =
   /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const CORE_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -103,7 +104,11 @@ function prepareOccurrence(
       ? input.op
       : UNKNOWN;
   const code =
-    input.code !== undefined && CORE_ERROR_CODES.has(input.code)
+    input.code !== undefined &&
+    (CORE_ERROR_CODES.has(input.code) ||
+      (kind === "friction" &&
+        input.code.length <= 64 &&
+        ERROR_CODE.test(input.code)))
       ? input.code
       : UNKNOWN;
   const redacted = redactReport(input.message, labels);

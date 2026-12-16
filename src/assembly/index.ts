@@ -107,6 +107,7 @@ import {
   isReportTop,
   privateReportResult,
   REPORT_ACTOR,
+  belongsToReport,
   REPORT_OP,
   REPORT_SOURCE,
   REPORT_WRITE_BUSY_TIMEOUT_MS,
@@ -4473,8 +4474,10 @@ export function localCall(
         return Promise.resolve(false);
       return typedConfirmation(op);
     },
-    onReportFailure: (failure) =>
-      assembly.reportCapture.capture(failure, "cli"),
+    onReportFailure: (failure) => {
+      if (!belongsToReport(assembly.catalog, failure.op))
+        assembly.reportCapture.capture(failure, "cli");
+    },
     captureSilentNouns: [REPORT_OP.split(".")[0]!],
     context: localContext(
       assembly,
