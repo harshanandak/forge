@@ -19,7 +19,10 @@ import type {
 
 setDefaultTimeout(30_000);
 
-const completed = (stdout: string, exitCode: number | null = 0): ProcessResult => ({
+const completed = (
+  stdout: string,
+  exitCode: number | null = 0,
+): ProcessResult => ({
   exitCode,
   signal: null,
   stdout,
@@ -55,7 +58,11 @@ function gitFake(options: {
       run: (_executable, args, spawnOptions) => {
         calls.push({ args: [...args], options: spawnOptions });
         if (options.timedOut === args[0])
-          return Promise.resolve({ ...completed(""), timedOut: true, exitCode: null });
+          return Promise.resolve({
+            ...completed(""),
+            timedOut: true,
+            exitCode: null,
+          });
         if (args[0] === "rev-parse")
           return Promise.resolve(completed(options.shallow ?? "false\n"));
         if (args[0] === "diff")
@@ -73,7 +80,9 @@ const environment = { PATH: "/fake" };
 const remainingMs = () => 4_000;
 const statNever = () => undefined;
 
-function logOutput(entries: readonly (readonly [string, readonly string[]])[]): string {
+function logOutput(
+  entries: readonly (readonly [string, readonly string[]])[],
+): string {
   return entries
     .map(([date, paths]) => `\x1e${date}\x1e\n\n${paths.join("\n")}\n`)
     .join("");
@@ -102,7 +111,11 @@ test("decisionRecheckRecords keeps adopted decisions naming the issue and struct
           id: "D-001",
           status: "adopted",
           updatedAt: "2026-01-02T00:00:00.000Z",
-          title: { kind: "untrusted", source: "decision:D-001", text: "Use files" },
+          title: {
+            kind: "untrusted",
+            source: "decision:D-001",
+            text: "Use files",
+          },
           evidence: ["forge-1", "src/a.ts"],
           rawTrail: ["issue forge-1", "see `dir with space/file one.ts`"],
         },
@@ -110,13 +123,21 @@ test("decisionRecheckRecords keeps adopted decisions naming the issue and struct
           id: "D-002",
           status: "proposed",
           updatedAt: "2026-01-02T00:00:00.000Z",
-          title: { kind: "untrusted", source: "decision:D-002", text: "forge-1 `src/proposed.ts`" },
+          title: {
+            kind: "untrusted",
+            source: "decision:D-002",
+            text: "forge-1 `src/proposed.ts`",
+          },
         },
         {
           id: "D-003",
           status: "adopted",
           updatedAt: "2026-01-02T00:00:00.000Z",
-          title: { kind: "untrusted", source: "decision:D-003", text: "forge-2 `src/other.ts`" },
+          title: {
+            kind: "untrusted",
+            source: "decision:D-003",
+            text: "forge-2 `src/other.ts`",
+          },
         },
       ],
     },
@@ -140,7 +161,11 @@ test("decisionRecheckRecords prefers a verified date over the updated date", () 
           status: "adopted",
           updatedAt: "2026-01-02T00:00:00.000Z",
           verified: "2026-01-03T00:00:00.000Z",
-          title: { kind: "untrusted", source: "decision:D-001", text: "forge-1" },
+          title: {
+            kind: "untrusted",
+            source: "decision:D-001",
+            text: "forge-1",
+          },
           evidence: ["src/a.ts"],
         },
       ],
@@ -217,11 +242,16 @@ test("parseGitLogDates reads the newest date for paths with spaces and leading d
   const parsed = parseGitLogDates(
     logOutput([
       ["2026-01-03T00:00:00+00:00", ["new.ts"]],
-      ["2026-01-02T00:00:00+00:00", ["dir with space/file one.ts", "new.ts", "old.ts"]],
+      [
+        "2026-01-02T00:00:00+00:00",
+        ["dir with space/file one.ts", "new.ts", "old.ts"],
+      ],
       ["2026-01-01T00:00:00+00:00", ["-leading.ts", "old.ts"]],
     ]),
   );
-  expect(parsed?.get("dir with space/file one.ts")).toBe("2026-01-02T00:00:00+00:00");
+  expect(parsed?.get("dir with space/file one.ts")).toBe(
+    "2026-01-02T00:00:00+00:00",
+  );
   expect(parsed?.get("-leading.ts")).toBe("2026-01-01T00:00:00+00:00");
   expect(parsed?.get("new.ts")).toBe("2026-01-03T00:00:00+00:00");
   expect(parsed?.get("old.ts")).toBe("2026-01-02T00:00:00+00:00");
@@ -230,7 +260,10 @@ test("parseGitLogDates reads the newest date for paths with spaces and leading d
 test("recheckRecords runs one bounded literal git log with the remaining deadline", async () => {
   const fake = gitFake({
     log: logOutput([
-      ["2026-01-02T00:00:00+00:00", ["dir with space/file one.ts", "-leading.ts"]],
+      [
+        "2026-01-02T00:00:00+00:00",
+        ["dir with space/file one.ts", "-leading.ts"],
+      ],
     ]),
   });
   const outcome = await recheckRecords({
@@ -271,7 +304,13 @@ test("recheckRecords hints when a committed file changed after the record date",
   });
   const outcome = await recheckRecords({
     root: "/project",
-    records: [{ name: "guide-a", recordDate: "2026-01-01T00:00:00.000Z", paths: ["src/a.ts"] }],
+    records: [
+      {
+        name: "guide-a",
+        recordDate: "2026-01-01T00:00:00.000Z",
+        paths: ["src/a.ts"],
+      },
+    ],
     process: fake.port,
     executable,
     env: environment,
@@ -297,7 +336,13 @@ test("recheckRecords treats a change in the record's second as suspect", async (
   });
   const outcome = await recheckRecords({
     root: "/project",
-    records: [{ name: "guide-a", recordDate: "2026-01-02T00:00:00.999Z", paths: ["src/a.ts"] }],
+    records: [
+      {
+        name: "guide-a",
+        recordDate: "2026-01-02T00:00:00.999Z",
+        paths: ["src/a.ts"],
+      },
+    ],
     process: fake.port,
     executable,
     env: environment,
@@ -313,7 +358,13 @@ test("recheckRecords ignores a tracked file whose last change predates the recor
   });
   const outcome = await recheckRecords({
     root: "/project",
-    records: [{ name: "guide-a", recordDate: "2026-01-02T00:00:00.000Z", paths: ["src/a.ts"] }],
+    records: [
+      {
+        name: "guide-a",
+        recordDate: "2026-01-02T00:00:00.000Z",
+        paths: ["src/a.ts"],
+      },
+    ],
     process: fake.port,
     executable,
     env: environment,
@@ -330,12 +381,19 @@ test("recheckRecords uses a dirty file's modification time for an uncommitted ch
   });
   const outcome = await recheckRecords({
     root: "/project",
-    records: [{ name: "guide-a", recordDate: "2026-01-02T00:00:00.000Z", paths: ["src/a.ts"] }],
+    records: [
+      {
+        name: "guide-a",
+        recordDate: "2026-01-02T00:00:00.000Z",
+        paths: ["src/a.ts"],
+      },
+    ],
     process: fake.port,
     executable,
     env: environment,
     remainingMs,
-    stat: (path) => (path === "src/a.ts" ? Date.parse("2026-01-03T04:05:06.000Z") : undefined),
+    stat: (path) =>
+      path === "src/a.ts" ? Date.parse("2026-01-03T04:05:06.000Z") : undefined,
   });
   expect(outcome).toMatchObject({
     kind: "hints",
@@ -353,8 +411,16 @@ test("recheckRecords reports rename and deletion commits for the cited path spel
   const outcome = await recheckRecords({
     root: "/project",
     records: [
-      { name: "old", recordDate: "2026-01-01T00:00:00.000Z", paths: ["old.ts"] },
-      { name: "new", recordDate: "2026-01-01T00:00:00.000Z", paths: ["new.ts"] },
+      {
+        name: "old",
+        recordDate: "2026-01-01T00:00:00.000Z",
+        paths: ["old.ts"],
+      },
+      {
+        name: "new",
+        recordDate: "2026-01-01T00:00:00.000Z",
+        paths: ["new.ts"],
+      },
     ],
     process: fake.port,
     executable,
@@ -364,7 +430,9 @@ test("recheckRecords reports rename and deletion commits for the cited path spel
   });
   expect(outcome.kind).toBe("hints");
   if (outcome.kind !== "hints") throw new Error("expected hints");
-  expect(outcome.hints.map((hint) => [hint.record, hint.path, hint.changedAt])).toEqual([
+  expect(
+    outcome.hints.map((hint) => [hint.record, hint.path, hint.changedAt]),
+  ).toEqual([
     ["old", "old.ts", "2026-01-02T00:00:00+00:00"],
     ["new", "new.ts", "2026-01-03T00:00:00+00:00"],
   ]);
@@ -374,7 +442,13 @@ test("recheckRecords ignores cited text that git has never tracked", async () =>
   const fake = gitFake({ log: "" });
   const outcome = await recheckRecords({
     root: "/project",
-    records: [{ name: "guide-a", recordDate: "2026-01-01T00:00:00.000Z", paths: ["src/untracked.ts"] }],
+    records: [
+      {
+        name: "guide-a",
+        recordDate: "2026-01-01T00:00:00.000Z",
+        paths: ["src/untracked.ts"],
+      },
+    ],
     process: fake.port,
     executable,
     env: environment,
@@ -388,14 +462,27 @@ test("recheckRecords says unavailable without running git when the executable is
   const fake = gitFake({});
   const outcome = await recheckRecords({
     root: "/project",
-    records: [{ name: "guide-a", recordDate: "2026-01-01T00:00:00.000Z", paths: ["src/a.ts"] }],
+    records: [
+      {
+        name: "guide-a",
+        recordDate: "2026-01-01T00:00:00.000Z",
+        paths: ["src/a.ts"],
+      },
+    ],
     process: fake.port,
-    executable: { kind: "unavailable", reason: "missing", remedy: "install git" },
+    executable: {
+      kind: "unavailable",
+      reason: "missing",
+      remedy: "install git",
+    },
     env: environment,
     remainingMs,
     stat: statNever,
   });
-  expect(outcome).toEqual({ kind: "unavailable", reason: "git executable is unavailable" });
+  expect(outcome).toEqual({
+    kind: "unavailable",
+    reason: "git executable is unavailable",
+  });
   expect(fake.calls).toHaveLength(0);
 });
 
@@ -403,14 +490,23 @@ test("recheckRecords says unavailable for a shallow clone before any git log", a
   const fake = gitFake({ shallow: "true\n" });
   const outcome = await recheckRecords({
     root: "/project",
-    records: [{ name: "guide-a", recordDate: "2026-01-01T00:00:00.000Z", paths: ["src/a.ts"] }],
+    records: [
+      {
+        name: "guide-a",
+        recordDate: "2026-01-01T00:00:00.000Z",
+        paths: ["src/a.ts"],
+      },
+    ],
     process: fake.port,
     executable,
     env: environment,
     remainingMs,
     stat: statNever,
   });
-  expect(outcome).toEqual({ kind: "unavailable", reason: "the clone is shallow" });
+  expect(outcome).toEqual({
+    kind: "unavailable",
+    reason: "the clone is shallow",
+  });
   expect(fake.calls.map((call) => call.args[0])).toEqual(["rev-parse"]);
 });
 
@@ -421,7 +517,13 @@ test("recheckRecords says unavailable when git times out", async () => {
   });
   const outcome = await recheckRecords({
     root: "/project",
-    records: [{ name: "guide-a", recordDate: "2026-01-01T00:00:00.000Z", paths: ["src/a.ts"] }],
+    records: [
+      {
+        name: "guide-a",
+        recordDate: "2026-01-01T00:00:00.000Z",
+        paths: ["src/a.ts"],
+      },
+    ],
     process: fake.port,
     executable,
     env: environment,
@@ -444,7 +546,9 @@ test("formatRecheckSection shows at most five one-line hints and counts the rest
   expect(lines[0]).toBe("## Recheck");
   expect(lines.filter((line) => line.startsWith("- "))).toHaveLength(5);
   expect(lines.every((line) => !line.includes("\r"))).toBe(true);
-  expect(section).toContain("D-1 — src/file 1.ts — changed 2026-01-02T00:00:00+00:00 — record 2026-01-01");
+  expect(section).toContain(
+    "D-1 — src/file 1.ts — changed 2026-01-02T00:00:00+00:00 — record 2026-01-01",
+  );
   expect(section).toContain("_2 more recheck hints are not shown._");
 });
 
@@ -453,7 +557,10 @@ test("formatRecheckSection distinguishes no citations, no changes and unavailabl
   expect(formatRecheckSection({ kind: "unchanged" })).toBe(
     "## Recheck\n\n- No cited tracked files changed after their record dates.\n",
   );
-  expect(formatRecheckSection({ kind: "unavailable", reason: "the clone is shallow" })).toBe(
-    "## Recheck\n\n- Recheck unavailable: the clone is shallow.\n",
-  );
+  expect(
+    formatRecheckSection({
+      kind: "unavailable",
+      reason: "the clone is shallow",
+    }),
+  ).toBe("## Recheck\n\n- Recheck unavailable: the clone is shallow.\n");
 });

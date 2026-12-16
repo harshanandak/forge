@@ -3299,81 +3299,64 @@ async function assemble(
               resolved.operation.declaredOp === "decision.list"
             );
           });
-          const decisions = [];
+          const decisions = [...decisionRecheckRecords(undefined, id)];
+          const decisionPage = async (
+            opName: string,
+            after?: number,
+          ): Promise<void> => {
+            const page = await invokeNested(opName, {
+              status: "adopted",
+              ...(after === undefined ? {} : { after }),
+            });
+            decisions.push(...decisionRecheckRecords(page, id));
+            const pageRecord = record(page);
+            if (
+              pageRecord?.truncated === true &&
+              typeof pageRecord.next === "number" &&
+              pageRecord.next !== after
+            )
+              await decisionPage(opName, pageRecord.next);
+          };
           let decisionsUnavailable = false;
-          for (const opName of decisionOperations) {
-            let after: number | undefined;
-            for (;;) {
-              let page: unknown;
-              try {
-                page = await invokeNested(opName, {
-                  status: "adopted",
-                  ...(after === undefined ? {} : { after }),
-                });
-              } catch {
-                decisionsUnavailable = true;
-                break;
-              }
-              decisions.push(...decisionRecheckRecords(page, id));
-              const pageRecord = record(page);
-              if (
-                pageRecord?.truncated !== true ||
-                typeof pageRecord.next !== "number" ||
-                pageRecord.next === after
-              )
-                break;
-              after = pageRecord.next;
-              deadline.remaining();
-            }
-            if (decisionsUnavailable) break;
+          try {
+            for (const opName of decisionOperations) await decisionPage(opName);
+          } catch {
+            decisionsUnavailable = true;
           }
-          const recheck = decisionsUnavailable
-            ? formatRecheckSection({
-                kind: "unavailable",
-                reason: "project decisions are unavailable",
-              })
-            : await (async () => {
-                const remaining = deadline.remaining();
-                const serviceSignal =
-                  signal ?? new AbortController().signal;
-                const scope = {
-                  op: request.op,
-                  effects: target.declaration.effects,
+          const remaining = deadline.remaining();
+          const serviceSignal = signal ?? new AbortController().signal;
+          const scope = {
+            op: request.op,
+            effects: target.declaration.effects,
+            signal: serviceSignal,
+            deadline: Date.now() + remaining,
+            deadlineNow: Date.now,
+            processContainment: "supervised" as const,
+          };
+          const environment = providers
+            .environment(scope)
+            .select(
+              "PATH PATHEXT SystemRoot WINDIR ComSpec TEMP TMP TMPDIR HOME USERPROFILE APPDATA LOCALAPPDATA".split(
+                " ",
+              ),
+            );
+          const process = providers.process(scope);
+          const recheck = formatRecheckSection(
+            decisionsUnavailable
+              ? {
+                  kind: "unavailable",
+                  reason: "project decisions are unavailable",
+                }
+              : await recheckRecords({
+                  root,
+                  records: [...contextRecheckRecords(root, id), ...decisions],
+                  process,
+                  executable: process.resolve("git", environment),
+                  env: environment,
+                  remainingMs: () => deadline.remaining(),
                   signal: serviceSignal,
-                  deadline: Date.now() + remaining,
-                  deadlineNow: Date.now,
-                  processContainment: "supervised" as const,
-                };
-                const environment = providers.environment(scope).select([
-                  "PATH",
-                  "PATHEXT",
-                  "SystemRoot",
-                  "WINDIR",
-                  "ComSpec",
-                  "TEMP",
-                  "TMP",
-                  "TMPDIR",
-                  "HOME",
-                  "USERPROFILE",
-                  "APPDATA",
-                  "LOCALAPPDATA",
-                ]);
-                const process = providers.process(scope);
-                return formatRecheckSection(
-                  await recheckRecords({
-                    root,
-                    records: [
-                      ...contextRecheckRecords(root, id),
-                      ...decisions,
-                    ],
-                    process,
-                    executable: process.resolve("git", environment),
-                    env: environment,
-                    remainingMs: () => deadline.remaining(),
-                    signal: serviceSignal,
-                  }),
-                );
-              })();
+                }),
+          );
           deadline.remaining();
           const pack = formatIssueOrientPack(
             item,
