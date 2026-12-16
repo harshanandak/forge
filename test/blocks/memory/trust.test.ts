@@ -109,6 +109,33 @@ test("search hits and shown notes carry owner agent or unreviewed trust", async 
   });
 });
 
+test("a hit that serves pending proposal text is unreviewed, not the accepted tier", async () => {
+  const { entry, state, services } = setup();
+  state.put(
+    key(1),
+    note("alpha accepted", owner, {
+      proposal: {
+        text: "bravo waiting",
+        tags: [],
+        links: [],
+        at: "2026-10-18T00:00:00.000Z",
+      },
+    }),
+    { expectRevision: 0 },
+  );
+  for (const [query, trust, text] of [
+    ["bravo", "unreviewed", "bravo waiting"],
+    ["alpha", "owner", "alpha accepted"],
+  ] as const) {
+    const found = await search(entry, services, { query });
+    expect(found.hits).toMatchObject([{ trust, snippet: { text } }]);
+    expect((await search(entry, services, { query, trust })).matched).toBe(1);
+  }
+  expect(
+    (await search(entry, services, { query: "bravo", trust: "owner" })).matched,
+  ).toBe(0);
+});
+
 test("proposed rejected and withdrawn notes are unreviewed even when approval fields exist", async () => {
   const { entry, state, services } = setup();
   for (const [number, status, approval] of [

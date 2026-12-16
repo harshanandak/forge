@@ -895,6 +895,15 @@ function trustOf(
     : value.previous.find((entry) => entry.revision === revision)?.approval;
   return approval?.by ?? "unreviewed";
 }
+function searchText(
+  { record, value }: { record: StateRecord; value: NoteValue },
+  wanted: readonly string[],
+): { text: string; trust: Trust } {
+  return value.proposal !== undefined &&
+    !terms(value.text).some((term) => wanted.includes(stem(term)))
+    ? { text: value.proposal.text, trust: "unreviewed" }
+    : { text: value.text, trust: trustOf(record, value) };
+}
 function present(
   source: Source,
   id: string,
@@ -2300,7 +2309,7 @@ module.exports = {
               note.value.tags.includes(input.tag) ||
               note.value.proposal?.tags.includes(input.tag) === true) &&
             (input.trust === undefined ||
-              trustOf(note.record, note.value) === input.trust),
+              searchText(note, wanted).trust === input.trust),
         )
         .map((note) => {
           return {
@@ -2346,12 +2355,13 @@ module.exports = {
     return {
       hits: hits.map(({ document, score }) => {
         const { note, source } = document;
+        const served = searchText(note, wanted);
         return {
           id: note.id,
           ...label(source),
           score: Math.round(score * 1000) / 1000,
           revision: note.record.revision,
-          trust: trustOf(note.record, note.value),
+          trust: served.trust,
           ...(note.value.scope === undefined
             ? {}
             : { scope: note.value.scope }),
@@ -2366,15 +2376,7 @@ module.exports = {
             ? {}
             : { pendingProposal: true as const }),
           snippet: fence(
-            snippet(
-              note.value.proposal !== undefined &&
-                !terms(note.value.text).some((term) =>
-                  wanted.includes(stem(term)),
-                )
-                ? note.value.proposal.text
-                : note.value.text,
-              wanted,
-            ),
+            snippet(served.text, wanted),
             `memory:${note.id}`,
             note.record.updatedAt,
           ),
