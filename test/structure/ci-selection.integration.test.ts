@@ -299,6 +299,68 @@ test("the change-scope CLI warns when a missing merge-group base uses full verif
   });
 }, 10_000);
 
+test("the change-scope precheck classifies a stale PR merge ref", async () => {
+  await withRepo(({ cwd, git, write, commit, ancestor }) => {
+    git("checkout", "-qb", "head");
+    write("docs/guide.md");
+    const head = commit("PR documentation");
+
+    git("checkout", "-q", "base");
+    write("docs/base.md");
+    const base = commit("base change");
+    git("merge", "-q", "--no-ff", "-m", "merge the PR into the base", head);
+    const tested = git("rev-parse", "HEAD");
+    const stale = git(
+      "commit-tree",
+      `${tested}^{tree}`,
+      "-p",
+      base,
+      "-p",
+      ancestor,
+      "-m",
+      "stale tested merge",
+    );
+
+    const runPrecheck = (testedSha: string) =>
+      spawnSync(
+        process.execPath,
+        [
+          join(import.meta.dirname, "../../tools/ci/change-scope.ts"),
+          "--precheck",
+        ],
+        {
+          cwd,
+          env: {
+            PATH: process.env.PATH,
+            PATHEXT: process.env.PATHEXT,
+            SystemRoot: process.env.SystemRoot,
+            EVENT: "pull_request",
+            BASE_SHA: base,
+            HEAD_SHA: head,
+            CI_BUILD_SHA: testedSha,
+            COMMENT_GUARD_PATHS: eventOnlyTarget,
+          },
+          encoding: "utf8",
+          timeout: 10_000,
+          windowsHide: true,
+        },
+      );
+
+    git("checkout", "-q", "--detach", stale);
+    const rejected = runPrecheck(stale);
+    expect(rejected.status).toBe(1);
+    expect(rejected.stderr).toContain(
+      `::error::Stale PR merge ref: tested merge commit ${stale}`,
+    );
+    expect(rejected.stderr).toContain(`event base ${base} and head ${head}`);
+    expect(rejected.stderr).toContain("exact head");
+
+    git("checkout", "-q", "--detach", tested);
+    const accepted = runPrecheck(tested);
+    expect(accepted.status, accepted.stderr).toBe(0);
+  });
+}, 10_000);
+
 test("runs a selected cross-block test and keeps a consumer removed by the tested merge after the base moved", async () => {
   await withRepo(async ({ cwd, git, write, commit, ancestor, manifest }) => {
     git("checkout", "-qb", "head");
