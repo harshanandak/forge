@@ -127,9 +127,13 @@ async function mustAsync(
   timeout: number,
 ): Promise<Result> {
   const result = await runAsync(command, args, cwd, env, timeout);
+  const code =
+    result.error && "code" in result.error ? result.error.code : undefined;
+  const detail =
+    typeof code === "string" ? code : (result.status ?? "spawn failure");
   assert(
     !result.error && result.status === 0,
-    `${label} failed with status ${result.error?.message ?? result.status}`,
+    `${label} failed with ${detail}`,
   );
   return result;
 }
