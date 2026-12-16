@@ -82,6 +82,10 @@
       "additionalProperties": false,
       "required": ["revision", "at"]
     },
+    "Trust": {
+      "enum": ["owner", "agent", "unreviewed"],
+      "description": "owner or agent only when that approval covers the served text; unreviewed otherwise."
+    },
     "NoteStatus": {
       "enum": ["proposed", "rejected", "withdrawn"],
       "description": "Absent on an accepted note. proposed: a new note with an owner tag that waits for the owner and is never served as a rule. rejected: the owner declined it; it stays readable. withdrawn: an agent took the proposal back; it stays readable and is never served."
@@ -131,6 +135,7 @@
           "$ref": "defs.json#/$defs/NoteId"
         },
         "status": { "$ref": "defs.json#/$defs/NoteStatus" },
+        "trust": { "$ref": "defs.json#/$defs/Trust" },
         "proposal": { "$ref": "defs.json#/$defs/Proposal" },
         "rejectedProposals": {
           "type": "array",
@@ -216,6 +221,7 @@
         "level",
         "origin",
         "revision",
+        "trust",
         "tags",
         "links",
         "text",
