@@ -103,7 +103,7 @@ test("extractCitedPaths accepts markdown and inline-code citations and ignores b
   ]);
 });
 
-test("decisionRecheckRecords keeps adopted decisions naming the issue and structured file citations", () => {
+test("decisionRecheckRecords keeps adopted decisions naming the issue and inline file citations", () => {
   const records = decisionRecheckRecords(
     {
       decisions: [
@@ -116,7 +116,7 @@ test("decisionRecheckRecords keeps adopted decisions naming the issue and struct
             source: "decision:D-001",
             text: "Use files",
           },
-          evidence: ["forge-1", "src/a.ts"],
+          evidence: ["forge-1", "see `src/a.ts`"],
           rawTrail: ["issue forge-1", "see `dir with space/file one.ts`"],
         },
         {
@@ -152,7 +152,7 @@ test("decisionRecheckRecords keeps adopted decisions naming the issue and struct
   ]);
 });
 
-test("decisionRecheckRecords prefers a verified date over the updated date", () => {
+test("decisionRecheckRecords prefers an adopted date over the updated date", () => {
   const records = decisionRecheckRecords(
     {
       decisions: [
@@ -160,13 +160,13 @@ test("decisionRecheckRecords prefers a verified date over the updated date", () 
           id: "D-001",
           status: "adopted",
           updatedAt: "2026-01-02T00:00:00.000Z",
-          verified: "2026-01-03T00:00:00.000Z",
+          adoptedAt: "2026-01-03T00:00:00.000Z",
           title: {
             kind: "untrusted",
             source: "decision:D-001",
             text: "forge-1",
           },
-          evidence: ["src/a.ts"],
+          evidence: ["see `src/a.ts`"],
         },
       ],
     },
@@ -175,7 +175,7 @@ test("decisionRecheckRecords prefers a verified date over the updated date", () 
   expect(records[0]?.recordDate).toBe("2026-01-03T00:00:00.000Z");
 });
 
-test("contextRecheckRecords reads linked live docs, prefers verified and skips unlinked or denied docs", () => {
+test("contextRecheckRecords reads linked live docs and skips unlinked or denied docs", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-recheck-context-"));
   try {
     mkdirSync(join(root, "docs", "context"), { recursive: true });
@@ -189,7 +189,6 @@ test("contextRecheckRecords reads linked live docs, prefers verified and skips u
         "status: active",
         "links: [forge-1]",
         "updated: 2026-01-01",
-        "verified: 2026-01-03",
         "---",
         "See `src/a.ts`.",
         "",
@@ -229,7 +228,7 @@ test("contextRecheckRecords reads linked live docs, prefers verified and skips u
     expect(contextRecheckRecords(root, "forge-1")).toEqual([
       {
         name: "guide-a",
-        recordDate: "2026-01-03",
+        recordDate: "2026-01-01",
         paths: ["src/a.ts"],
       },
     ]);

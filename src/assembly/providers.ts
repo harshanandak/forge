@@ -182,6 +182,7 @@ export interface ProviderOptions {
   readonly processPort?: ProcessPort;
 }
 export interface AssemblyProviders {
+  readonly processPort: ProcessPort;
   deviceFiles?(scope: ServiceScope): DeviceFiles;
   cloudLogin?(scope: ServiceScope): CloudLogin;
   process(scope: ServiceScope): ProcessService;
@@ -753,6 +754,7 @@ export function createAssemblyProviders(
       supervision: options.supervision ?? CLEANUP,
     });
   const providers: InternalProviders = {
+    processPort: port,
     deviceFiles(scope) {
       const home = env.HOME ?? env.USERPROFILE;
       if (!home)

@@ -81,7 +81,7 @@
       "output": "schemas/orient.output.json",
       "context": "project",
       "timeoutMs": 5000,
-      "effects": ["environment:read", "external:process"],
+      "effects": ["external:process"],
       "idempotent": true,
       "callers": ["agent", "human"],
       "stability": "experimental",

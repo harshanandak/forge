@@ -23,10 +23,8 @@ export type RecheckOutcome =
   | { readonly kind: "unchanged" }
   | { readonly kind: "hints"; readonly hints: readonly RecheckHint[] }
   | { readonly kind: "unavailable"; readonly reason: string };
-type Executable = ReturnType<ProcessPort["resolve"]>;
-const MAX_GIT_OUTPUT_BYTES = 1_048_576;
-const DATE_PATTERN =
-  /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+const SAFE_ENV =
+  /^(PATH|PATHEXT|SystemRoot|WINDIR|ComSpec|TEMP|TMP|TMPDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA)$/i;
 const object = (value: unknown) =>
   typeof value === "object" && value !== null
     ? (value as Readonly<Record<string, unknown>>)
@@ -38,15 +36,6 @@ const unavailable = (reason: string): RecheckOutcome => ({
 });
 const text = (value: unknown) =>
   typeof value === "string" ? value : undefined;
-const strings = (value: unknown): readonly string[] =>
-  Array.isArray(value)
-    ? value.filter((entry): entry is string => typeof entry === "string")
-    : [];
-const recheckRecord = (
-  name: string,
-  recordDate: string,
-  paths: readonly string[],
-): RecheckRecord => ({ name, recordDate, paths });
 function cleanCitation(raw: string): string | undefined {
   let value = raw.trim().replace(/^<(.+)>$/, "$1");
   try {
@@ -68,38 +57,20 @@ export function extractCitedPaths(text: string): readonly string[] {
   }
   return found;
 }
-function verifiedDate(text: string): string | undefined {
-  const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
-  const value = /^verified:\s*(.+?)\s*$/m.exec(header ?? "")?.[1];
-  const date = value?.replace(/^['"]|['"]$/g, "");
-  return date !== undefined && DATE_PATTERN.test(date) ? date : undefined;
-}
 export function contextRecheckRecords(
   projectRoot: string,
   issue: string,
 ): readonly RecheckRecord[] {
   const reader = createContextDocReader(projectRoot);
-  const index = scanContextDocs(reader, CONTEXT_DOCS_ROOT, {
-    maxFileBytes: 1_048_576,
-  });
+  const index = scanContextDocs(reader, CONTEXT_DOCS_ROOT);
   return (index.byLink.get(issue) ?? []).flatMap((doc) => {
     const live = liveContextDoc(reader, `${CONTEXT_DOCS_ROOT}/${doc.path}`);
-    if (
-      live === undefined ||
-      live.parsed.id !== doc.id ||
-      live.parsed.kind !== doc.kind
-    )
-      return [];
+    if (live === undefined) return [];
+    if (live.parsed.id !== doc.id || live.parsed.kind !== doc.kind) return [];
     const paths = extractCitedPaths(live.parsed.body);
-    return paths.length === 0
-      ? []
-      : [
-          recheckRecord(
-            doc.id,
-            verifiedDate(live.text) ?? live.parsed.updated,
-            paths,
-          ),
-        ];
+    if (paths.length === 0) return [];
+    const recordDate = live.parsed.updated;
+    return [{ name: doc.id, recordDate, paths }];
   });
 }
 function namesIssue(text: string, issue: string): boolean {
@@ -116,27 +87,20 @@ export function decisionRecheckRecords(
   if (!Array.isArray(rows)) return [];
   return rows.flatMap((row) => {
     const decision = object(row);
+    const id = text(decision?.id);
+    const updatedAt = text(decision?.updatedAt);
     if (
       decision === undefined ||
       decision.status !== "adopted" ||
-      typeof decision.id !== "string" ||
-      typeof decision.updatedAt !== "string"
+      id === undefined ||
+      updatedAt === undefined
     )
       return [];
-    const direct = strings(decision.evidence).flatMap((entry) => {
-      const path = cleanCitation(entry);
-      return path !== undefined && /[/.]/.test(path) ? [path] : [];
-    });
-    const paths = [
-      ...new Set([...direct, ...extractCitedPaths(JSON.stringify(decision))]),
-    ];
-    if (paths.length === 0 || !namesIssue(JSON.stringify(decision), issue))
-      return [];
-    const verified =
-      text(decision.verified) ??
-      text(decision.adoptedAt) ??
-      text(object(decision.approval)?.at);
-    return [recheckRecord(decision.id, verified ?? decision.updatedAt, paths)];
+    const serialized = JSON.stringify(decision);
+    const paths = extractCitedPaths(serialized);
+    if (paths.length === 0 || !namesIssue(serialized, issue)) return [];
+    const recordDate = text(decision.adoptedAt) ?? updatedAt;
+    return [{ name: id, recordDate, paths }];
   });
 }
 export function parseGitLogDates(
@@ -145,7 +109,7 @@ export function parseGitLogDates(
   const dates = new Map<string, string>();
   if (output.trim() === "") return dates;
   const parts = output.split("\x1e").slice(1);
-  if (parts.length === 0 || parts.length % 2 !== 0) return undefined;
+  if (parts.length % 2 !== 0 || !output.startsWith("\x1e")) return undefined;
   for (let index = 0; index < parts.length; index += 2) {
     const date = parts[index] ?? "";
     if (Number.isNaN(Date.parse(date))) return undefined;
@@ -162,6 +126,7 @@ function parseDateMs(value: string): number {
       : value,
   );
 }
+const seconds = (ms: number) => Math.floor(ms / 1000);
 const fileMtime = (root: string, path: string) => {
   try {
     return statSync(join(root, path)).mtimeMs;
@@ -173,7 +138,7 @@ export async function recheckRecords(input: {
   readonly root: string;
   readonly records: readonly RecheckRecord[];
   readonly process: Pick<ProcessPort, "run">;
-  readonly executable: Executable;
+  readonly executable: ReturnType<ProcessPort["resolve"]>;
   readonly env: Readonly<Record<string, string>>;
   readonly remainingMs: () => number;
   readonly stat?: (path: string) => number | undefined;
@@ -183,18 +148,18 @@ export async function recheckRecords(input: {
   if (records.length === 0) return { kind: "empty" };
   if (input.executable.kind !== "resolved")
     return unavailable("git executable is unavailable");
+  const executable = input.executable;
   const env = Object.fromEntries(
-    Object.entries(input.env).filter(([name]) => !/^GIT_/i.test(name)),
+    Object.entries(input.env).filter(([name]) => SAFE_ENV.test(name)),
   );
   env.GIT_LITERAL_PATHSPECS = "1";
   env.GIT_TERMINAL_PROMPT = "0";
   env.GIT_OPTIONAL_LOCKS = "0";
-  const executable = input.executable;
   const fail = (reason: string): never => {
     throw new Error(reason);
   };
   const git = async (
-    label: "rev-parse" | "diff" | "log",
+    label: string,
     args: readonly string[],
   ): Promise<string> => {
     const remaining = Math.floor(input.remainingMs());
@@ -204,7 +169,7 @@ export async function recheckRecords(input: {
         cwd: input.root,
         env,
         timeoutMs: remaining,
-        maxOutputBytes: MAX_GIT_OUTPUT_BYTES,
+        maxOutputBytes: 1_048_576,
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       })
       .catch(() => fail(`git ${label} is unavailable`));
@@ -214,69 +179,51 @@ export async function recheckRecords(input: {
     return result.stdout;
   };
   try {
-    const paths = [
-      ...new Set(records.flatMap((record) => record.paths)),
-    ].sort();
-    const shallow = await git("rev-parse", [
+    const cited = records.flatMap((record) => record.paths);
+    const paths = [...new Set(cited)].sort();
+    const shallow = await git(
       "rev-parse",
-      "--is-shallow-repository",
-    ]);
+      "rev-parse --is-shallow-repository".split(" "),
+    );
     if (shallow.trim() === "true") return unavailable("the clone is shallow");
     if (shallow.trim() !== "false")
       return unavailable("the clone depth is unknown");
-    const spec = ["--", ...paths];
-    const diff = await git("diff", [
+    const diff = await git(
       "diff",
-      "--name-only",
-      "-z",
-      "--no-renames",
-      "HEAD",
-      ...spec,
-    ]);
-    const log = await git("log", [
+      "diff --name-only -z --no-renames HEAD --".split(" ").concat(paths),
+    );
+    const log = await git(
       "log",
-      "--format=%x1e%cI%x1e",
-      "--name-only",
-      "--no-renames",
-      ...spec,
-    ]);
+      "log --format=%x1e%cI%x1e --name-only --no-renames --"
+        .split(" ")
+        .concat(paths),
+    );
     const dates = parseGitLogDates(log);
     if (dates === undefined) return unavailable("git log output is unreadable");
     const dirty = new Set(diff.split("\0").filter((path) => path !== ""));
     const stat = input.stat ?? ((path: string) => fileMtime(input.root, path));
     const hints: RecheckHint[] = [];
     for (const record of records) {
-      const recordMs = parseDateMs(record.recordDate);
+      const recordSeconds = seconds(parseDateMs(record.recordDate) || 0);
+      const recordDate = record.recordDate;
       for (const path of record.paths) {
         let changedAt = dates.get(path);
-        let changedMs =
-          changedAt === undefined ? undefined : Date.parse(changedAt);
+        let changedMs = changedAt === undefined ? 0 : Date.parse(changedAt);
         if (dirty.has(path)) {
           const modified = stat(path);
           if (modified === undefined)
             return unavailable("uncommitted file metadata is unavailable");
-          if (changedMs === undefined || modified > changedMs) {
+          if (changedMs === 0 || modified > changedMs) {
             changedMs = modified;
             changedAt = new Date(modified).toISOString();
           }
         }
-        if (
-          changedAt !== undefined &&
-          changedMs !== undefined &&
-          Math.floor(changedMs / 1000) >=
-            Math.floor((Number.isNaN(recordMs) ? 0 : recordMs) / 1000)
-        )
-          hints.push({
-            record: record.name,
-            path,
-            changedAt,
-            recordDate: record.recordDate,
-          });
+        if (changedAt !== undefined && seconds(changedMs) >= recordSeconds)
+          hints.push({ record: record.name, path, changedAt, recordDate });
       }
     }
-    return hints.length === 0
-      ? { kind: "unchanged" }
-      : { kind: "hints", hints };
+    if (hints.length === 0) return { kind: "unchanged" };
+    return { kind: "hints", hints };
   } catch (error) {
     return unavailable(
       error instanceof Error ? error.message : "git evidence is unavailable",

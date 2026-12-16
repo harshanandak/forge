@@ -498,7 +498,8 @@ async function assemble(
   const manifestRoot = projectManifestRoot(root);
   const deviceState = LocalState.deviceRecords(deviceRoot);
   const observations = reportObservations(deviceRoot, root);
-  const env = options.providers?.env ?? process.env;
+  const env =
+    options.providers?.env ?? (process.env as Readonly<Record<string, string>>);
   const senderHook = options.reportSender;
   const internalSender = senderHook && { ...senderHook, disabled: true };
   const reportSender = createReportSendRequester({
@@ -3272,7 +3273,22 @@ async function assemble(
             });
             if (!opName)
               refuse("UNKNOWN_COMMAND", "Issue read is not assembled.");
-            return invokeNested(opName, { id });
+            const timeout = AbortSignal.timeout(deadline.remaining());
+            let answer: Awaited<ReturnType<(typeof catalog)["invoke"]>>;
+            try {
+              answer = await (mcp ? mcpCatalog : catalog).invoke(
+                { ...request, op: opName, input: { id } },
+                signal === undefined
+                  ? timeout
+                  : AbortSignal.any([signal, timeout]),
+              );
+            } catch (error) {
+              deadline.remaining();
+              throw error;
+            }
+            deadline.remaining();
+            if (!answer.ok) throw new ForgeFailure(answer.error);
+            return answer.result;
           };
           const {
             formatIssueOrientPack,
@@ -3292,55 +3308,26 @@ async function assemble(
             formatRecheckSection,
             recheckRecords,
           } = await loadRecheck();
-          const decisionOperations = current.catalog.list().filter((name) => {
-            const resolved = current.catalog.resolve(name);
-            return (
-              resolved.operation.blockId === "forge/memory" &&
-              resolved.operation.declaredOp === "decision.list"
-            );
-          });
-          const decisions = [...decisionRecheckRecords(undefined, id)];
-          const decisionPage = async (
-            opName: string,
-            after?: number,
-          ): Promise<void> => {
-            const page = await invokeNested(opName, {
-              status: "adopted",
-              ...(after === undefined ? {} : { after }),
-            });
-            decisions.push(...decisionRecheckRecords(page, id));
-            const pageRecord = record(page);
-            if (
-              pageRecord?.truncated === true &&
-              typeof pageRecord.next === "number" &&
-              pageRecord.next !== after
+          const decisionOperations = current.candidates
+            .filter(
+              (candidate) =>
+                candidate.blockId === "forge/memory" &&
+                candidate.declaredOp === "decision.list",
             )
-              await decisionPage(opName, pageRecord.next);
-          };
+            .map((candidate) => candidate.op);
+          const decisions = [...decisionRecheckRecords(undefined, id)];
           let decisionsUnavailable = false;
-          try {
-            for (const opName of decisionOperations) await decisionPage(opName);
-          } catch {
-            decisionsUnavailable = true;
+          for (const opName of decisionOperations) {
+            try {
+              const page = await invokeNested(opName, { status: "adopted" });
+              if (record(page)?.truncated === true)
+                throw new Error("truncated");
+              decisions.push(...decisionRecheckRecords(page, id));
+            } catch {
+              decisionsUnavailable = true;
+              break;
+            }
           }
-          const remaining = deadline.remaining();
-          const serviceSignal = signal ?? new AbortController().signal;
-          const scope = {
-            op: request.op,
-            effects: target.declaration.effects,
-            signal: serviceSignal,
-            deadline: Date.now() + remaining,
-            deadlineNow: Date.now,
-            processContainment: "supervised" as const,
-          };
-          const environment = providers
-            .environment(scope)
-            .select(
-              "PATH PATHEXT SystemRoot WINDIR ComSpec TEMP TMP TMPDIR HOME USERPROFILE APPDATA LOCALAPPDATA".split(
-                " ",
-              ),
-            );
-          const process = providers.process(scope);
           const recheck = formatRecheckSection(
             decisionsUnavailable
               ? {
@@ -3350,11 +3337,11 @@ async function assemble(
               : await recheckRecords({
                   root,
                   records: [...contextRecheckRecords(root, id), ...decisions],
-                  process,
-                  executable: process.resolve("git", environment),
-                  env: environment,
+                  process: providers.processPort,
+                  executable: providers.processPort.resolve("git", env),
+                  env,
                   remainingMs: () => deadline.remaining(),
-                  signal: serviceSignal,
+                  ...(signal === undefined ? {} : { signal }),
                 }),
           );
           deadline.remaining();
