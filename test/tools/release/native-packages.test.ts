@@ -5,10 +5,21 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   checkNative,
+  failureText,
   nativeTarget,
+  packNative,
 } from "../../../tools/release/native-packages.ts";
 
 setDefaultTimeout(5_000);
+
+const failure = (run: () => unknown): string => {
+  try {
+    run();
+  } catch (error) {
+    return failureText(error);
+  }
+  throw new Error("expected a failure");
+};
 
 type Entry = { name: string; mode: number; data: Buffer };
 const spec = nativeTarget("linux-x64");
@@ -179,3 +190,21 @@ for (const [name, message, entries] of cases)
   test(`check rejects ${name}`, () => {
     expect(reject(entries())).toThrow(`native package: ${message}`);
   });
+
+test("failures name the problem without any absolute path", () => {
+  const missing = join(directory, "no such file");
+  const binary = join(directory, "present binary");
+  writeFileSync(binary, "x");
+  expect(
+    failure(() => packNative("linux-x64", missing, missing, missing)),
+  ).toBe("native package: missing binary");
+  expect(
+    failure(() => packNative("linux-x64", binary, directory, missing)),
+  ).toBe("native package: package folder already exists");
+  expect(failure(() => checkNative("linux-x64", missing))).toBe(
+    "native package: ENOENT",
+  );
+  expect(failureText(new Error(`Command failed in ${directory}`))).toBe(
+    "native package: command failed",
+  );
+});

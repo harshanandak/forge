@@ -43,6 +43,15 @@ const rootPackage = JSON.parse(
 function invalid(message: string): never {
   throw new Error(`native package: ${message}`);
 }
+export function failureText(error: unknown): string {
+  const { message = "", code = "command failed" } = error as {
+    message?: string;
+    code?: string;
+  };
+  return message.startsWith("native package: ")
+    ? message
+    : `native package: ${code}`;
+}
 export function nativeTarget(key: string): Target {
   const row = nativeTargets[key as keyof typeof nativeTargets];
   const parts = /^(linux|darwin|win32)-(x64|arm64)$/.exec(key);
@@ -66,8 +75,8 @@ export function packNative(
   destination: string,
 ): string {
   const spec = nativeTarget(key);
-  if (!existsSync(binary)) invalid(`missing binary ${binary}`);
-  if (existsSync(folder)) invalid(`package folder already exists: ${folder}`);
+  if (!existsSync(binary)) invalid("missing binary");
+  if (existsSync(folder)) invalid("package folder already exists");
   mkdirSync(folder, { recursive: true });
   copyFileSync(
     new URL("../../LICENSE", import.meta.url),
@@ -221,12 +230,12 @@ if (import.meta.main) {
     } else if (action === "check" && key && input) {
       console.log(`sha256=${checkNative(key, input)}`);
     } else {
-      throw new Error(
+      invalid(
         "usage: native-packages.ts pack <target> <binary> <folder> <destination> | check <target> <tarball>",
       );
     }
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(failureText(error));
     process.exitCode = 1;
   }
 }
