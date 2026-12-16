@@ -156,7 +156,12 @@ restore it from backup. See the [local release runbook][release] and
   project folder, and the device store at `~/.forge` by default
   (`%USERPROFILE%\.forge` on Windows; override with `FORGE_DEVICE_ROOT`). The
   device store holds device identity, sessions, claims, device memory and
-  reports. Do not commit either store.
+  reports. Do not commit either store. In containers and cloud machines, put
+  `FORGE_DEVICE_ROOT` on a disk that survives restarts; otherwise each restart
+  becomes a new device that cannot renew or release its earlier claims. Leave
+  `device-id` out of images and snapshots: clones that share it count as one
+  device, and with the same session they can release each other's claims. If a
+  clone must keep the file, give each machine its own `FORGE_DEVICE_ID`.
 
 ### Generated files: what to commit and what to ignore
 
