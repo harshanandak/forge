@@ -654,7 +654,7 @@ test("Native client CI covers Linux, macOS and Windows with the Rust checks", ()
   );
   assert.equal(
     native.steps.find((step) => step.name === "Node daemon parity")?.if,
-    "matrix.os != 'windows-latest'",
+    undefined,
   );
   assert.deepEqual(
     native.steps

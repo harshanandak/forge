@@ -1,14 +1,25 @@
+#[cfg(windows)]
+use crate::windows_key::read_key;
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::{
     collections::BTreeMap, env, ffi::OsString, path::Path, sync::mpsc, thread, time::Duration,
 };
+#[cfg(windows)]
+use windows_sys::Win32::Security::Cryptography as crypto;
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(unix)]
 const UNIX_PATH_LIMIT: usize = 100;
 const REPLY_DEADLINE: Duration = Duration::from_secs(30);
 type HmacSha256 = Hmac<Sha256>;
@@ -32,12 +43,18 @@ fn prepare(package: &Path, arguments: &[OsString]) -> Option<Prepared> {
         .collect::<Option<Vec<_>>>()?;
     let mut environment = BTreeMap::new();
     for (name, value) in env::vars_os() {
-        environment.insert(name.to_str()?.to_owned(), value.to_str()?.to_owned());
+        let name = name.to_str()?.to_owned();
+        #[cfg(windows)]
+        if name.starts_with('=') {
+            continue;
+        }
+        environment.insert(name, value.to_str()?.to_owned());
     }
     let cwd = env::current_dir().ok()?.as_os_str().to_str()?.to_owned();
     let root = device_root(&environment, &cwd)?;
     let build = build_identity(package)?;
     let (address, key_path) = endpoint(&root, &build);
+    #[cfg(unix)]
     (address.len() <= UNIX_PATH_LIMIT).then_some(())?;
     let key = read_key(Path::new(&root), Path::new(&key_path))?;
     let request = Request {
@@ -47,6 +64,7 @@ fn prepare(package: &Path, arguments: &[OsString]) -> Option<Prepared> {
     };
     Some((address, key, request))
 }
+#[cfg(unix)]
 fn device_root(environment: &BTreeMap<String, String>, cwd: &str) -> Option<String> {
     let input = environment.get("FORGE_DEVICE_ROOT").cloned().or_else(|| {
         let home = environment.get("HOME")?;
@@ -57,6 +75,7 @@ fn device_root(environment: &BTreeMap<String, String>, cwd: &str) -> Option<Stri
     })?;
     Some(resolve_path(&input, cwd))
 }
+#[cfg(unix)]
 fn resolve_path(path: &str, cwd: &str) -> String {
     let mut parts = Vec::new();
     for part in [cwd, path]
@@ -71,6 +90,23 @@ fn resolve_path(path: &str, cwd: &str) -> String {
         }
     }
     format!("/{}", parts.join("/"))
+}
+#[cfg(windows)]
+fn device_root(_environment: &BTreeMap<String, String>, _cwd: &str) -> Option<String> {
+    let path = env::var("FORGE_DEVICE_ROOT")
+        .or_else(|_| env::var("USERPROFILE").map(|home| format!("{home}\\.forge")))
+        .ok()?;
+    let bytes = path.as_bytes();
+    let plain = bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+        && !path.ends_with('\\')
+        && !path.contains('/')
+        && path[3..]
+            .split('\\')
+            .all(|part| !part.is_empty() && part != "." && part != "..");
+    plain.then_some(path)
 }
 fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
@@ -94,13 +130,20 @@ fn recorded_build(package: &Path) -> Option<(String, String, bool)> {
     (commit == "unknown" || lower_hex(commit, 40))
         .then(|| (version.to_owned(), commit.to_owned(), dirty))
 }
+#[cfg(unix)]
 fn build_modified(package: &Path) -> String {
     let Ok(metadata) = fs::metadata(package.join("dist/src/version.js")) else {
         return "0".to_owned();
     };
-    let milliseconds =
-        metadata.mtime() as f64 * 1000.0 + metadata.mtime_nsec() as f64 / 1_000_000.0;
-    format!("{milliseconds}")
+    (i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec())).to_string()
+}
+#[cfg(windows)]
+fn build_modified(package: &Path) -> String {
+    use std::os::windows::fs::MetadataExt;
+    let Ok(metadata) = fs::metadata(package.join("dist/src/version.js")) else {
+        return "0".to_owned();
+    };
+    (i128::from(metadata.last_write_time()) * 100 - 11_644_473_600_000_000_000).to_string()
 }
 fn build_identity(package: &Path) -> Option<String> {
     let (version, commit, dirty) =
@@ -116,9 +159,16 @@ fn hex_lower(bytes: &[u8]) -> String {
 fn endpoint(root: &str, build: &str) -> (String, String) {
     let digest = Sha256::digest(format!("{root}\0{build}").as_bytes());
     let id = hex_lower(&digest[..12]);
+    if cfg!(windows) {
+        return (
+            format!("\\\\.\\pipe\\forge-daemon-{id}"),
+            format!("{root}\\daemon-{id}.key"),
+        );
+    }
     let base = format!("{}/daemon-{id}", root.trim_end_matches('/'));
     (format!("{base}.sock"), format!("{base}.key"))
 }
+#[cfg(unix)]
 fn read_key(root: &Path, path: &Path) -> Option<Vec<u8>> {
     let uid = unsafe { libc::geteuid() };
     let parent = fs::symlink_metadata(root).ok()?;
@@ -140,7 +190,7 @@ fn read_key(root: &Path, path: &Path) -> Option<Vec<u8>> {
     file.take(metadata.len()).read_to_string(&mut text).ok()?;
     decode_key(&text)
 }
-fn decode_key(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_key(text: &str) -> Option<Vec<u8>> {
     lower_hex(text, 64).then_some(())?;
     (0..32)
         .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok())
@@ -162,6 +212,7 @@ fn proof_matches(key: &[u8], role: &str, nonce: &str, supplied: &str) -> bool {
         .fold(0u8, |difference, (left, right)| difference | (left ^ right))
         == 0
 }
+#[cfg(unix)]
 fn random_nonce() -> Option<String> {
     let mut bytes = [0u8; 16];
     File::open("/dev/urandom")
@@ -170,14 +221,27 @@ fn random_nonce() -> Option<String> {
         .ok()?;
     Some(hex_lower(&bytes))
 }
-fn write_frame(stream: &mut UnixStream, value: &Value) -> Option<()> {
+#[cfg(windows)]
+fn random_nonce() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    let status = unsafe {
+        crypto::BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            crypto::BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    (status == 0).then(|| hex_lower(&bytes))
+}
+fn write_frame(stream: &mut impl Write, value: &Value) -> Option<()> {
     let body = serde_json::to_vec(value).ok()?;
     (body.len() <= MAX_FRAME_BYTES).then_some(())?;
     let mut frame = (body.len() as u32).to_le_bytes().to_vec();
     frame.extend_from_slice(&body);
     stream.write_all(&frame).ok()
 }
-fn read_frame(stream: &mut UnixStream) -> Option<Value> {
+fn read_frame(stream: &mut impl Read) -> Option<Value> {
     let mut header = [0u8; 4];
     stream.read_exact(&mut header).ok()?;
     let length = u32::from_le_bytes(header) as usize;
@@ -190,9 +254,22 @@ fn valid_message(value: &Value, kind: &str) -> bool {
     value.get("v").and_then(Value::as_u64) == Some(1)
         && value.get("kind").and_then(Value::as_str) == Some(kind)
 }
+#[cfg(unix)]
+fn connect(address: &str) -> Option<UnixStream> {
+    UnixStream::connect(address).ok()
+}
+#[cfg(windows)]
+fn connect(address: &str) -> Option<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(address)
+        .ok()
+}
 fn round_trip(address: &str, key: &[u8], request: Request) -> Option<Done> {
     let client_nonce = random_nonce()?;
-    let mut stream = UnixStream::connect(address).ok()?;
+    let mut stream = connect(address)?;
     write_frame(
         &mut stream,
         &json!({"v": 1, "kind": "hello", "nonce": client_nonce}),
@@ -231,7 +308,7 @@ fn exchange_with_deadline(prepared: Prepared, deadline: Duration) -> Option<Done
     });
     receiver.recv_timeout(deadline).ok().flatten()
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;

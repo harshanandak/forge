@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { daemonEndpoint } from "../../../dist/src/assembly/daemon-protocol.js";
@@ -17,6 +18,7 @@ import {
 } from "../../../dist/src/assembly/daemon-server.js";
 import { createForgeEngine } from "../../../dist/src/assembly/engine.js";
 
+const windows = process.platform === "win32";
 const packageRoot = resolve(
   fileURLToPath(new URL(".", import.meta.url)),
   "../../..",
@@ -24,9 +26,11 @@ const packageRoot = resolve(
 const nodeBin = resolve(packageRoot, "dist/bin/forge.js");
 const nativeBin = resolve(
   packageRoot,
-  "native/client/target/release/forge-native",
+  `native/client/target/release/forge-native${windows ? ".exe" : ""}`,
 );
-const root = realpathSync(mkdtempSync("/tmp/fp-"));
+const root = realpathSync(
+  mkdtempSync(join(windows ? tmpdir() : "/tmp", "fp-")),
+);
 const device = join(root, "d");
 const project = join(root, "p");
 const emptyBin = join(root, "empty-bin");
@@ -67,8 +71,10 @@ function assertStatusZero(result, label) {
 let server;
 let engine;
 try {
-  mkdirSync(device);
-  chmodSync(device, 0o700);
+  if (!windows) {
+    mkdirSync(device);
+    chmodSync(device, 0o700);
+  }
   mkdirSync(join(project, ".forge"), { recursive: true });
   mkdirSync(emptyBin);
   writeFileSync(join(project, ".forge/config.yaml"), workConfig);
