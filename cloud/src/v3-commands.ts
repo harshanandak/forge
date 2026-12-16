@@ -113,6 +113,7 @@ import {
   headEffect,
   headSlotKey,
   headSlotValid,
+  headWriter,
   HEAD_KIND,
   revisionOf,
   validateHeadInput,
@@ -257,6 +258,8 @@ const commands: Readonly<Record<string, Command>> = {
     write(state) {
       const { image, call, prefix, now } = state;
       store.countWork(image, "decisions.typed");
+      if (call.context.variant !== "project")
+        throw store.fail("INTERNAL", `${call.op} needs a project context`);
       const input = validateHeadInput(call.input);
       if (input === undefined)
         throw store.fail("INPUT_INVALID", HEAD_WRITE_INVALID);
@@ -294,6 +297,9 @@ const commands: Readonly<Record<string, Command>> = {
         prefix,
         expectRevision: input.expectRevision,
         fields: input.fields,
+        writtenBy: headWriter(call.context.actor, call.writerSession),
+        leaseGeneration: input.leaseGeneration,
+        lease: store.readV3Value(state.db, image, "lease", `issue:${id}`),
         time: now,
         existing,
       });

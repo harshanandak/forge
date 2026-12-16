@@ -10,9 +10,47 @@
     "evidence": { "type": "array", "items": { "type": "string" } },
     "fails": { "type": "array", "items": { "type": "string" } },
     "unclear": { "type": "array", "items": { "type": "string" } },
+    "writtenBy": { "$ref": "#/$defs/Writer" },
+    "leaseGeneration": { "type": "integer", "minimum": 1 },
+    "supersedes": {
+      "type": "object",
+      "properties": {
+        "holder": { "$ref": "#/$defs/Writer" },
+        "generation": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["holder", "generation"],
+      "additionalProperties": false
+    },
     "createdAt": { "type": "string" },
     "updatedAt": { "type": "string" }
   },
   "required": ["id", "revision"],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "Writer": {
+      "type": "object",
+      "properties": {
+        "actor": {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string" },
+            "id": { "type": "string" }
+          },
+          "required": ["kind", "id"],
+          "additionalProperties": false
+        },
+        "session": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string" },
+            "device": { "type": "string" }
+          },
+          "required": ["id"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["actor"],
+      "additionalProperties": false
+    }
+  }
 }

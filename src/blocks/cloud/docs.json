@@ -120,7 +120,7 @@
     },
     "cloud.head-write": {
       "title": "Write an issue's HEAD record",
-      "summary": "Replace an issue's HEAD through the MCP head_write tool: current truth, why, next, evidence, open failures, explicit unclear list. expectRevision is required (0 first); a stale one is refused with the current HEAD in observed. issue_orient reads it. Local handler unavailable by design.",
+      "summary": "Replace an issue's HEAD through the MCP head_write tool. expectRevision is required (0 first); a stale one is refused with the current HEAD in observed. leaseGeneration writes under your claim; without it, the HEAD records whose live claim it overrode. Local handler unavailable by design.",
       "examples": [
         {
           "input": {

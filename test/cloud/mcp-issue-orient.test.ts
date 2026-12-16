@@ -390,7 +390,7 @@ test("a head without cited paths keeps its exact head section", async () => {
     next: "Merge after CI",
   });
   expect(headSection(orient.pack)).toBe(
-    "## Issue HEAD (untrusted, revision 1, clear)\nCurrent: Retry path fixed, CI pending\nNext: Merge after CI",
+    "## Issue HEAD (untrusted, revision 1, clear)\nCurrent: Retry path fixed, CI pending\nWriter: oauth-owner:first\nNext: Merge after CI",
   );
   expect(orient.pack).not.toContain("recheck if changed since");
 });

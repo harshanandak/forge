@@ -3,6 +3,7 @@
   "properties": {
     "id": { "type": "string", "description": "Issue" },
     "expectRevision": { "type": "integer", "description": "Rev" },
+    "leaseGeneration": { "type": "integer", "description": "Claim" },
     "current": { "type": "string", "description": "Now" },
     "why": { "type": "string", "description": "Why" },
     "next": { "type": "string", "description": "Next" },
