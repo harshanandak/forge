@@ -255,6 +255,7 @@ import {
 // Only skills.sync writes skill files, so no other command loads the writer.
 const loadLaneCoordinator = lazy(() => import("./cloud-lane-coordinator.ts"));
 const loadIssueOrient = lazy(() => import("./issue-orient.ts"));
+const loadRecheck = lazy(() => import("./recheck.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const advisoryMs = 5000;
@@ -3243,21 +3244,12 @@ async function assemble(
           );
           deadline.remaining();
           checkCancellation(signal);
-          const nested = async (declaredOp: string) => {
-            const opName = current.catalog.list().find((name) => {
-              const resolved = current.catalog.resolve(name);
-              return (
-                resolved.operation.instance === operation.instance &&
-                resolved.operation.declaredOp === declaredOp
-              );
-            });
-            if (!opName)
-              refuse("UNKNOWN_COMMAND", "Issue read is not assembled.");
+          const invokeNested = async (opName: string, input: unknown) => {
             const timeout = AbortSignal.timeout(deadline.remaining());
             let answer: Awaited<ReturnType<(typeof catalog)["invoke"]>>;
             try {
               answer = await (mcp ? mcpCatalog : catalog).invoke(
-                { ...request, op: opName, input: { id } },
+                { ...request, op: opName, input },
                 signal === undefined
                   ? timeout
                   : AbortSignal.any([signal, timeout]),
@@ -3269,6 +3261,18 @@ async function assemble(
             deadline.remaining();
             if (!answer.ok) throw new ForgeFailure(answer.error);
             return answer.result;
+          };
+          const nested = async (declaredOp: string) => {
+            const opName = current.catalog.list().find((name) => {
+              const resolved = current.catalog.resolve(name);
+              return (
+                resolved.operation.instance === operation.instance &&
+                resolved.operation.declaredOp === declaredOp
+              );
+            });
+            if (!opName)
+              refuse("UNKNOWN_COMMAND", "Issue read is not assembled.");
+            return invokeNested(opName, { id });
           };
           const {
             formatIssueOrientPack,
@@ -3282,10 +3286,100 @@ async function assemble(
           const links = orientLinksFromRecords(await nested("issue.links"));
           checkCancellation(signal);
           deadline.remaining();
+          const {
+            contextRecheckRecords,
+            decisionRecheckRecords,
+            formatRecheckSection,
+            recheckRecords,
+          } = await loadRecheck();
+          const decisionOperations = current.catalog.list().filter((name) => {
+            const resolved = current.catalog.resolve(name);
+            return (
+              resolved.operation.blockId === "forge/memory" &&
+              resolved.operation.declaredOp === "decision.list"
+            );
+          });
+          const decisions = [];
+          let decisionsUnavailable = false;
+          for (const opName of decisionOperations) {
+            let after: number | undefined;
+            for (;;) {
+              let page: unknown;
+              try {
+                page = await invokeNested(opName, {
+                  status: "adopted",
+                  ...(after === undefined ? {} : { after }),
+                });
+              } catch {
+                decisionsUnavailable = true;
+                break;
+              }
+              decisions.push(...decisionRecheckRecords(page, id));
+              const pageRecord = record(page);
+              if (
+                pageRecord?.truncated !== true ||
+                typeof pageRecord.next !== "number" ||
+                pageRecord.next === after
+              )
+                break;
+              after = pageRecord.next;
+              deadline.remaining();
+            }
+            if (decisionsUnavailable) break;
+          }
+          const recheck = decisionsUnavailable
+            ? formatRecheckSection({
+                kind: "unavailable",
+                reason: "project decisions are unavailable",
+              })
+            : await (async () => {
+                const remaining = deadline.remaining();
+                const serviceSignal =
+                  signal ?? new AbortController().signal;
+                const scope = {
+                  op: request.op,
+                  effects: target.declaration.effects,
+                  signal: serviceSignal,
+                  deadline: Date.now() + remaining,
+                  deadlineNow: Date.now,
+                  processContainment: "supervised" as const,
+                };
+                const environment = providers.environment(scope).select([
+                  "PATH",
+                  "PATHEXT",
+                  "SystemRoot",
+                  "WINDIR",
+                  "ComSpec",
+                  "TEMP",
+                  "TMP",
+                  "TMPDIR",
+                  "HOME",
+                  "USERPROFILE",
+                  "APPDATA",
+                  "LOCALAPPDATA",
+                ]);
+                const process = providers.process(scope);
+                return formatRecheckSection(
+                  await recheckRecords({
+                    root,
+                    records: [
+                      ...contextRecheckRecords(root, id),
+                      ...decisions,
+                    ],
+                    process,
+                    executable: process.resolve("git", environment),
+                    env: environment,
+                    remainingMs: () => deadline.remaining(),
+                    signal: serviceSignal,
+                  }),
+                );
+              })();
+          deadline.remaining();
           const pack = formatIssueOrientPack(
             item,
             links,
             projectOrientPacket(root, id),
+            recheck,
           );
           deadline.remaining();
           const result = { id: item.id, pack };

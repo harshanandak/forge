@@ -26,6 +26,7 @@ import { relay } from "../fixtures/owner-approval.ts";
 
 let assembly: Assembly;
 let root: string;
+let device: string;
 
 type Envelope = {
   ok: boolean;
@@ -71,6 +72,7 @@ const repo = resolve(import.meta.dirname, "../..");
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "forge-issue-orient-"));
+  device = mkdtempSync(join(tmpdir(), "forge-issue-orient-device-"));
   const stageWork = async (folder: string) => {
     const block = join(root, "blocks", folder);
     cpSync(join(repo, "src/blocks/work"), block, {
@@ -128,7 +130,7 @@ beforeAll(async () => {
   );
   assembly = await createAssembly({
     root,
-    deviceRoot: join(root, "device"),
+    deviceRoot: device,
   });
   const digest = (await forge(["block", "check", "./blocks/work"])).result
     ?.digest as string;
@@ -155,6 +157,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await assembly.close();
   rmSync(root, { recursive: true, force: true });
+  rmSync(device, { recursive: true, force: true });
 }, 30_000);
 
 test("issue orient returns title, status, kind, labels, dependsOn, links, claim and linked docs", async () => {
