@@ -1,0 +1,72 @@
+import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createProcessPort } from "../../src/adapters/process/index.ts";
+import { recheckRecords } from "../../src/assembly/recheck.ts";
+
+test("recheckRecords reads real git for non-ASCII names and merge resolutions", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-recheck-git-"));
+  const git = (date: string, ...args: string[]) =>
+    spawnSync("git", ["-C", root, ...args], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_DATE: date,
+        GIT_COMMITTER_DATE: date,
+      },
+    });
+  const commit = (date: string, text: string) => {
+    writeFileSync(join(root, "merged.ts"), text);
+    expect(git(date, "commit", "-qam", text).status).toBe(0);
+  };
+  const before = "2026-01-01T00:00:00Z";
+  const after = "2026-01-03T00:00:00Z";
+  try {
+    git(before, "init", "-q", "-b", "main");
+    git(before, "config", "user.email", "recheck@example.test");
+    git(before, "config", "user.name", "Recheck Test");
+    writeFileSync(join(root, "merged.ts"), "base");
+    git(before, "add", ".");
+    git(before, "commit", "-qm", "base");
+    git(before, "switch", "-qc", "side");
+    commit(before, "side");
+    git(before, "switch", "-q", "main");
+    commit(before, "main");
+    expect(git(after, "merge", "-q", "side").status).toBe(1);
+    commit(after, "resolved");
+    writeFileSync(join(root, "café.ts"), "new");
+    git(after, "add", ".");
+    expect(git(after, "commit", "-qm", "accent").status).toBe(0);
+    const port = createProcessPort({
+      supervision: {
+        cleanupTimeoutMs: 1_000,
+        pollIntervalMs: 25,
+        drainTimeoutMs: 1_000,
+        maxConcurrent: 1,
+      },
+    });
+    const env = process.env as Record<string, string>;
+    const outcome = await recheckRecords({
+      root,
+      records: [
+        {
+          name: "guide-a",
+          recordDate: "2026-01-02T00:00:00Z",
+          paths: ["merged.ts", "café.ts"],
+        },
+      ],
+      process: port,
+      executable: port.resolve("git", env),
+      env,
+      remainingMs: () => 20_000,
+    });
+    expect(outcome).toMatchObject({
+      kind: "hints",
+      hints: [{ path: "merged.ts" }, { path: "café.ts" }],
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);

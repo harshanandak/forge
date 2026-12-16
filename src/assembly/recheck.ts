@@ -41,13 +41,13 @@ const strings = (value: unknown): readonly string[] =>
     ? [value]
     : Object.values(object(value) ?? {}).flatMap(strings);
 function cleanCitation(raw: string): string | undefined {
-  let value = raw.trim().replace(/^<(.+)>$/, "$1");
+  const target = raw.trim().replace(/^<(.+)>$/, "$1");
+  let value = (target.split("#", 1)[0] ?? "").replace(/:\d+(?::\d+)?$/, "");
   try {
     value = decodeURIComponent(value);
   } catch {
     return undefined;
   }
-  value = (value.split("#", 1)[0] ?? "").replace(/:\d+(?::\d+)?$/, "");
   const rejected =
     /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/|\\\\)|\p{Cc}|(?:^|[\\/])\.\.(?:[\\/]|$)/u;
   if (value === "" || rejected.test(value)) return undefined;
