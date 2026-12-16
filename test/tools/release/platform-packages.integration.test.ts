@@ -133,6 +133,7 @@ function writeMain(): void {
   const manifest = {
     name: "forge-workflow",
     version,
+    scripts: { postinstall: "node dist/bin/install-native.js" },
     optionalDependencies: packedOptionalDependencies(version),
   };
   writeFileSync(
