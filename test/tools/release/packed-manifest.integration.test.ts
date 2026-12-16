@@ -131,6 +131,8 @@ beforeAll(async () => {
   const bin = join(standin, "bin.js");
   writeFileSync(bin, '#!/usr/bin/env node\nconsole.log("standin-ran")\n');
   chmodSync(bin, 0o755);
+  mkdirSync(join(standin, "dist", "bin"), { recursive: true });
+  writeFileSync(join(standin, "dist", "bin", "install-native.js"), "");
   addPackedManifest(join(standin, "package.json"));
   standinTarball = await pack(standin, `${standinName}-${version}.tgz`);
 
