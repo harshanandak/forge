@@ -379,7 +379,7 @@ function assertWindowsTarget(entry: string, packageRoot: string): void {
   assert(fastTarget, `${entryKind(entry)} fast path has no target`);
   const native = win32.resolve(packageRoot, "dist", "bin", "forge-native.exe");
   assert(
-    win32.resolve(win32.dirname(entry), fastTarget!).toLowerCase() ===
+    win32.resolve(win32.dirname(entry), fastTarget).toLowerCase() ===
       native.toLowerCase(),
     `${entryKind(entry)} fast path does not reach the native binary`,
   );
