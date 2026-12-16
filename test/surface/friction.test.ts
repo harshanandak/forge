@@ -1,0 +1,143 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import type { ResultEnvelope } from "../../src/generated/types.ts";
+import {
+  createFrictionTracker,
+  FRICTION_CURSOR_CODE,
+} from "../../src/surface/friction.ts";
+
+setDefaultTimeout(30_000);
+
+const ok: ResultEnvelope = {
+  ok: true,
+  op: "sample.echo",
+  status: "OK",
+  result: {},
+  warnings: [],
+};
+
+function failed(code: string): ResultEnvelope {
+  return {
+    ok: false,
+    op: "sample.echo",
+    status: "FAIL",
+    error: { code, message: `${code} fixture`, retry: "safe" },
+    warnings: [],
+  };
+}
+
+test("revision-conflict-and-lease-held-emit-immediate-friction", () => {
+  const tracker = createFrictionTracker();
+  for (const code of ["REVISION_CONFLICT", "LEASE_HELD"] as const) {
+    expect(
+      tracker.observe("sample.echo", { value: "x" }, failed(code)),
+    ).toEqual([
+      {
+        op: "sample.echo",
+        code,
+        kind: "friction",
+        message: `FRICTION sample.echo: ${code}`,
+      },
+    ]);
+  }
+});
+
+test("same-input-failure-emits-once-at-third-failure", () => {
+  const tracker = createFrictionTracker();
+  const input = { value: "secret input", count: 2 };
+  expect(
+    tracker.observe("sample.echo", input, failed("INPUT_INVALID")),
+  ).toEqual([]);
+  expect(
+    tracker.observe("sample.echo", input, failed("INPUT_INVALID")),
+  ).toEqual([]);
+  expect(
+    tracker.observe(
+      "sample.echo",
+      { count: 2, value: "secret input" },
+      failed("INPUT_INVALID"),
+    ),
+  ).toEqual([
+    {
+      op: "sample.echo",
+      code: "INPUT_INVALID",
+      kind: "friction",
+      message: "FRICTION repeated failure sample.echo: INPUT_INVALID",
+    },
+  ]);
+  expect(
+    tracker.observe("sample.echo", input, failed("INPUT_INVALID")),
+  ).toEqual([]);
+  expect(
+    tracker.observe("sample.echo", { value: "other" }, failed("INPUT_INVALID")),
+  ).toEqual([]);
+  expect(
+    tracker.observe("sample.echo", { value: "other" }, failed("INPUT_INVALID")),
+  ).toEqual([]);
+  expect(
+    tracker.observe("sample.echo", { value: "other" }, failed("INPUT_INVALID")),
+  ).toEqual([]);
+});
+
+test("three-cursor-continuations-emit-once-per-op", () => {
+  const tracker = createFrictionTracker();
+  const input = (cursor: string) => ({ cursor, value: "private id" });
+  expect(tracker.observe("sample.echo", input("1"), ok)).toEqual([]);
+  expect(tracker.observe("sample.echo", input("2"), ok)).toEqual([]);
+  expect(tracker.observe("sample.echo", input("3"), ok)).toEqual([
+    {
+      op: "sample.echo",
+      code: FRICTION_CURSOR_CODE,
+      kind: "friction",
+      message: `FRICTION cursor continuations sample.echo: ${FRICTION_CURSOR_CODE}`,
+    },
+  ]);
+  expect(tracker.observe("sample.echo", input("4"), ok)).toEqual([]);
+  expect(tracker.observe("sample.other", input("1"), ok)).toEqual([]);
+});
+
+test("tally-bound-evicts-old-counters-without-throwing", () => {
+  const tracker = createFrictionTracker(1);
+  const first = { value: "first" };
+  const second = { value: "second" };
+  expect(
+    tracker.observe("sample.echo", first, failed("INPUT_INVALID")),
+  ).toEqual([]);
+  expect(
+    tracker.observe("sample.echo", second, failed("INPUT_INVALID")),
+  ).toEqual([]);
+  expect(
+    tracker.observe("sample.echo", first, failed("INPUT_INVALID")),
+  ).toEqual([]);
+  expect(
+    tracker.observe("sample.echo", second, failed("INPUT_INVALID")),
+  ).toEqual([]);
+  expect(
+    tracker.observe("sample.echo", second, failed("INPUT_INVALID")),
+  ).toEqual([]);
+  expect(
+    tracker.observe("sample.echo", second, failed("INPUT_INVALID")),
+  ).toEqual([
+    expect.objectContaining({ kind: "friction", code: "INPUT_INVALID" }),
+  ]);
+});
+
+test("report-and-catalog-operations-never-self-report-friction", () => {
+  const tracker = createFrictionTracker();
+  for (const op of ["report.top", "catalog.call"] as const) {
+    for (let count = 0; count < 3; count += 1)
+      expect(
+        tracker.observe(op, { value: "x" }, failed("REVISION_CONFLICT")),
+      ).toEqual([]);
+    expect(tracker.observe(op, { cursor: "1" }, ok)).toEqual([]);
+  }
+});
+
+test("unknown-commands-and-successful-calls-do-not-count-as-retries", () => {
+  const tracker = createFrictionTracker();
+  for (let count = 0; count < 3; count += 1) {
+    expect(
+      tracker.observe("sample.echo", { value: "x" }, failed("UNKNOWN_COMMAND")),
+    ).toEqual([]);
+    expect(tracker.observe("sample.echo", { value: "x" }, ok)).toEqual([]);
+  }
+});

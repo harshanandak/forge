@@ -14,11 +14,12 @@ import type { SurfaceCatalog } from "./catalog.ts";
 import { displayEnvelope, failure } from "./result.ts";
 import { discoveryOperations } from "./discovery.ts";
 import { validateInvocationRequest } from "../generated/validators.ts";
+import { observeFriction } from "./friction.ts";
 
 export interface ReportFailure {
   readonly op: string;
   readonly code: string;
-  readonly kind: "bug" | "missing";
+  readonly kind: "bug" | "missing" | "friction";
   readonly message: string;
 }
 
@@ -100,7 +101,14 @@ export async function dispatch(
   input: unknown,
   options: CallOptions,
 ): Promise<ResultEnvelope> {
-  return displayEnvelope(await dispatchRaw(catalog, op, input, options));
+  const result = await dispatchRaw(catalog, op, input, options);
+  if (
+    options.dryRun !== true &&
+    !options.captureSilentNouns?.includes(op.split(".")[0]!)
+  )
+    for (const friction of observeFriction(op, input, result))
+      notifyReportFailure(options, friction);
+  return displayEnvelope(result);
 }
 
 async function dispatchRaw(

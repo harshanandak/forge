@@ -60,7 +60,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
       const onReportFailure: NonNullable<CallOptions["onReportFailure"]> = (
         failure,
       ) => {
-        if (failure.kind === "bug")
+        if (failure.kind === "bug" || failure.kind === "friction")
           assembly.reportCapture.capture(failure, "mcp");
       };
       const request = () => {

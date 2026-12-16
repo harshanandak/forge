@@ -27,10 +27,9 @@ module.exports = {
       { ...call.input, op: "report.create" },
       call.services,
     );
-    call.services.state.host.observe?.(
-      result.fingerprint,
-      call.input.kind ?? "bug",
-    );
+    const kind = call.input.kind ?? "bug";
+    if (kind !== "friction")
+      call.services.state.host.observe?.(result.fingerprint, kind);
     return result;
   },
   "report.configure": ({ services }: { services: ReportConfigureServices }) =>
