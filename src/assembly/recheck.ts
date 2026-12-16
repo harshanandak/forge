@@ -1,5 +1,4 @@
-import { statSync } from "node:fs";
-import { join } from "node:path";
+import { posix } from "node:path";
 import { scanContextDocs } from "../blocks/work/context-docs/index.ts";
 import type { ProcessPort } from "../ports/process.ts";
 import {
@@ -23,6 +22,7 @@ export type RecheckOutcome =
   | { readonly kind: "unchanged" }
   | { readonly kind: "hints"; readonly hints: readonly RecheckHint[] }
   | { readonly kind: "unavailable"; readonly reason: string };
+const UNCOMMITTED = "in uncommitted work";
 const SAFE_ENV =
   /^(PATH|PATHEXT|SystemRoot|WINDIR|ComSpec|TEMP|TMP|TMPDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA)$/i;
 const object = (value: unknown) =>
@@ -45,8 +45,10 @@ function cleanCitation(raw: string): string | undefined {
   }
   value = (value.split("#", 1)[0] ?? "").replace(/:\d+(?::\d+)?$/, "");
   const rejected =
-    /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/|\\\\)|[\0-\x1f\x7f]|(?:^|[\\/])\.\.(?:[\\/]|$)/;
-  return value === "" || rejected.test(value) ? undefined : value;
+    /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/|\\\\)|\p{Cc}|(?:^|[\\/])\.\.(?:[\\/]|$)/u;
+  if (value === "" || rejected.test(value)) return undefined;
+  const normal = posix.normalize(value);
+  return normal === "." || normal.endsWith("/") ? undefined : normal;
 }
 export function extractCitedPaths(text: string): readonly string[] {
   const found: string[] = [];
@@ -127,13 +129,6 @@ function parseDateMs(value: string): number {
   );
 }
 const seconds = (ms: number) => Math.floor(ms / 1000);
-const fileMtime = (root: string, path: string) => {
-  try {
-    return statSync(join(root, path)).mtimeMs;
-  } catch {
-    return undefined;
-  }
-};
 export async function recheckRecords(input: {
   readonly root: string;
   readonly records: readonly RecheckRecord[];
@@ -141,7 +136,6 @@ export async function recheckRecords(input: {
   readonly executable: ReturnType<ProcessPort["resolve"]>;
   readonly env: Readonly<Record<string, string>>;
   readonly remainingMs: () => number;
-  readonly stat?: (path: string) => number | undefined;
   readonly signal?: AbortSignal;
 }): Promise<RecheckOutcome> {
   const records = input.records.filter((record) => record.paths.length > 0);
@@ -201,24 +195,18 @@ export async function recheckRecords(input: {
     const dates = parseGitLogDates(log);
     if (dates === undefined) return unavailable("git log output is unreadable");
     const dirty = new Set(diff.split("\0").filter((path) => path !== ""));
-    const stat = input.stat ?? ((path: string) => fileMtime(input.root, path));
     const hints: RecheckHint[] = [];
     for (const record of records) {
       const recordSeconds = seconds(parseDateMs(record.recordDate) || 0);
       const recordDate = record.recordDate;
       for (const path of record.paths) {
-        let changedAt = dates.get(path);
-        let changedMs = changedAt === undefined ? 0 : Date.parse(changedAt);
-        if (dirty.has(path)) {
-          const modified = stat(path);
-          if (modified === undefined)
-            return unavailable("uncommitted file metadata is unavailable");
-          if (changedMs === 0 || modified > changedMs) {
-            changedMs = modified;
-            changedAt = new Date(modified).toISOString();
-          }
-        }
-        if (changedAt !== undefined && seconds(changedMs) >= recordSeconds)
+        const committed = dates.get(path);
+        const changedAt = dirty.has(path) ? UNCOMMITTED : committed;
+        if (
+          changedAt === UNCOMMITTED ||
+          (changedAt !== undefined &&
+            seconds(Date.parse(changedAt)) >= recordSeconds)
+        )
           hints.push({ record: record.name, path, changedAt, recordDate });
       }
     }

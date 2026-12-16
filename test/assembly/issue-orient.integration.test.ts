@@ -22,6 +22,7 @@ import { createProjectContextResources } from "../../src/assembly/context-resour
 import { runCli } from "../../src/surface/cli.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
+import { createProcessPort } from "../../src/adapters/process/index.ts";
 import { relay } from "../fixtures/owner-approval.ts";
 
 let assembly: Assembly;
@@ -386,5 +387,48 @@ test("issue orient appends a recheck hint for a cited tracked file changed after
   expect(pack).toContain("## Recheck");
   expect(pack).toContain(
     "recheck-guide — src/cited.ts — changed 2026-12-12T00:00:00+00:00 — record 2026-12-11",
+  );
+}, 60_000);
+
+test("issue orient still returns its packet when git log uses up the recheck budget", async () => {
+  const id = await created({ title: "Slow git orient" });
+  writeFileSync(
+    join(root, "docs", "context", "slow-guide.md"),
+    `${docText("slow-guide", "doc", id)}\nSee \`src/cited.ts\`.\n`,
+  );
+  const real = createProcessPort();
+  const slow = await createAssembly({
+    root,
+    deviceRoot: device,
+    providers: {
+      processPort: {
+        ...real,
+        run: async (executable, args, options) => {
+          if (args[0] !== "log") return real.run(executable, args, options);
+          await Bun.sleep(options.timeoutMs);
+          return {
+            exitCode: null,
+            signal: null,
+            stdout: "",
+            stderr: "",
+            timedOut: true,
+            truncated: false,
+            durationMs: options.timeoutMs,
+          };
+        },
+      },
+    },
+  });
+  const response = await runCli(
+    slow.catalog,
+    ["issue", "orient", id],
+    localCall(slow),
+  );
+  await slow.close();
+  const orient = JSON.parse(response.stdout) as Envelope;
+  expect(orient.ok).toBe(true);
+  expect(orient.result?.pack).toContain(`# ${id}: Slow git orient`);
+  expect(orient.result?.pack).toContain(
+    "Recheck unavailable: git log timed out",
   );
 }, 60_000);

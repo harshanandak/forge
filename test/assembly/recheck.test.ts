@@ -78,7 +78,6 @@ function gitFake(options: {
 const executable = { kind: "resolved" as const, path: "/fake/git" };
 const environment = { PATH: "/fake" };
 const remainingMs = () => 4_000;
-const statNever = () => undefined;
 
 function logOutput(
   entries: readonly (readonly [string, readonly string[]])[],
@@ -101,6 +100,12 @@ test("extractCitedPaths accepts markdown and inline-code citations and ignores b
     "-leading.ts",
     "dir with space/encoded.ts",
   ]);
+});
+
+test("extractCitedPaths spells paths the way git prints them", () => {
+  expect(
+    extractCitedPaths("`./src/a.ts` `src//a.ts` [b](./src/./b.ts) `./`"),
+  ).toEqual(["src/a.ts", "src/b.ts"]);
 });
 
 test("decisionRecheckRecords keeps adopted decisions naming the issue and inline file citations", () => {
@@ -278,7 +283,6 @@ test("recheckRecords runs one bounded literal git log with the remaining deadlin
     executable,
     env: environment,
     remainingMs,
-    stat: statNever,
   });
   expect(outcome.kind).toBe("hints");
   const logCalls = fake.calls.filter((call) => call.args[0] === "log");
@@ -314,7 +318,6 @@ test("recheckRecords hints when a committed file changed after the record date",
     executable,
     env: environment,
     remainingMs,
-    stat: statNever,
   });
   expect(outcome).toEqual({
     kind: "hints",
@@ -346,7 +349,6 @@ test("recheckRecords treats a change in the record's second as suspect", async (
     executable,
     env: environment,
     remainingMs,
-    stat: statNever,
   });
   expect(outcome.kind).toBe("hints");
 });
@@ -368,14 +370,13 @@ test("recheckRecords ignores a tracked file whose last change predates the recor
     executable,
     env: environment,
     remainingMs,
-    stat: statNever,
   });
   expect(outcome).toEqual({ kind: "unchanged" });
 });
 
-test("recheckRecords uses a dirty file's modification time for an uncommitted change", async () => {
+test("recheckRecords reports an uncommitted change or deletion without a date", async () => {
   const fake = gitFake({
-    diff: "M\0src/a.ts\0",
+    diff: "src/a.ts\0",
     log: logOutput([["2026-01-01T00:00:00+00:00", ["src/a.ts"]]]),
   });
   const outcome = await recheckRecords({
@@ -391,12 +392,10 @@ test("recheckRecords uses a dirty file's modification time for an uncommitted ch
     executable,
     env: environment,
     remainingMs,
-    stat: (path) =>
-      path === "src/a.ts" ? Date.parse("2026-01-03T04:05:06.000Z") : undefined,
   });
   expect(outcome).toMatchObject({
     kind: "hints",
-    hints: [{ changedAt: "2026-01-03T04:05:06.000Z" }],
+    hints: [{ path: "src/a.ts", changedAt: "in uncommitted work" }],
   });
 });
 
@@ -425,7 +424,6 @@ test("recheckRecords reports rename and deletion commits for the cited path spel
     executable,
     env: environment,
     remainingMs,
-    stat: statNever,
   });
   expect(outcome.kind).toBe("hints");
   if (outcome.kind !== "hints") throw new Error("expected hints");
@@ -452,7 +450,6 @@ test("recheckRecords ignores cited text that git has never tracked", async () =>
     executable,
     env: environment,
     remainingMs,
-    stat: statNever,
   });
   expect(outcome).toEqual({ kind: "unchanged" });
 });
@@ -476,7 +473,6 @@ test("recheckRecords says unavailable without running git when the executable is
     },
     env: environment,
     remainingMs,
-    stat: statNever,
   });
   expect(outcome).toEqual({
     kind: "unavailable",
@@ -500,7 +496,6 @@ test("recheckRecords says unavailable for a shallow clone before any git log", a
     executable,
     env: environment,
     remainingMs,
-    stat: statNever,
   });
   expect(outcome).toEqual({
     kind: "unavailable",
@@ -527,7 +522,6 @@ test("recheckRecords says unavailable when git times out", async () => {
     executable,
     env: environment,
     remainingMs,
-    stat: statNever,
   });
   expect(outcome).toEqual({ kind: "unavailable", reason: "git log timed out" });
 });

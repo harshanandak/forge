@@ -3245,8 +3245,12 @@ async function assemble(
           );
           deadline.remaining();
           checkCancellation(signal);
-          const invokeNested = async (opName: string, input: unknown) => {
-            const timeout = AbortSignal.timeout(deadline.remaining());
+          const invokeNested = async (
+            opName: string,
+            input: unknown,
+            budget: Pick<typeof deadline, "remaining"> = deadline,
+          ) => {
+            const timeout = AbortSignal.timeout(budget.remaining());
             let answer: Awaited<ReturnType<(typeof catalog)["invoke"]>>;
             try {
               answer = await (mcp ? mcpCatalog : catalog).invoke(
@@ -3256,10 +3260,10 @@ async function assemble(
                   : AbortSignal.any([signal, timeout]),
               );
             } catch (error) {
-              deadline.remaining();
+              budget.remaining();
               throw error;
             }
-            deadline.remaining();
+            budget.remaining();
             if (!answer.ok) throw new ForgeFailure(answer.error);
             return answer.result;
           };
@@ -3273,22 +3277,7 @@ async function assemble(
             });
             if (!opName)
               refuse("UNKNOWN_COMMAND", "Issue read is not assembled.");
-            const timeout = AbortSignal.timeout(deadline.remaining());
-            let answer: Awaited<ReturnType<(typeof catalog)["invoke"]>>;
-            try {
-              answer = await (mcp ? mcpCatalog : catalog).invoke(
-                { ...request, op: opName, input: { id } },
-                signal === undefined
-                  ? timeout
-                  : AbortSignal.any([signal, timeout]),
-              );
-            } catch (error) {
-              deadline.remaining();
-              throw error;
-            }
-            deadline.remaining();
-            if (!answer.ok) throw new ForgeFailure(answer.error);
-            return answer.result;
+            return invokeNested(opName, { id });
           };
           const {
             formatIssueOrientPack,
@@ -3308,6 +3297,16 @@ async function assemble(
             formatRecheckSection,
             recheckRecords,
           } = await loadRecheck();
+          const advisory = invocationDeadline(
+            {
+              declared: Math.ceil(deadline.remaining() / 2),
+              configured: undefined,
+              host: undefined,
+              embedding: undefined,
+            },
+            { now: Date.now },
+          );
+          advisory.remaining();
           const decisionOperations = current.candidates
             .filter(
               (candidate) =>
@@ -3319,7 +3318,11 @@ async function assemble(
           let decisionsUnavailable = false;
           for (const opName of decisionOperations) {
             try {
-              const page = await invokeNested(opName, { status: "adopted" });
+              const page = await invokeNested(
+                opName,
+                { status: "adopted" },
+                advisory,
+              );
               if (record(page)?.truncated === true)
                 throw new Error("truncated");
               decisions.push(...decisionRecheckRecords(page, id));
@@ -3340,7 +3343,7 @@ async function assemble(
                   process: providers.processPort,
                   executable: providers.processPort.resolve("git", env),
                   env,
-                  remainingMs: () => deadline.remaining(),
+                  remainingMs: () => advisory.remaining(),
                   ...(signal === undefined ? {} : { signal }),
                 }),
           );
