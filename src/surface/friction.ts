@@ -4,6 +4,7 @@ import type { ResultEnvelope } from "../generated/types.ts";
 export const FRICTION_CURSOR_CODE = "CURSOR_CONTINUED";
 
 const DEFAULT_BOUND = 256;
+const EMITTED_BOUND = 4096;
 const THRESHOLD = 3;
 const OPERATION =
   /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -77,8 +78,8 @@ function increment(
   return next;
 }
 
-function markOnce(set: Set<string>, key: string): boolean {
-  if (set.has(key)) return false;
+function markOnce(set: Set<string>, key: string, bound: number): boolean {
+  if (set.has(key) || set.size >= bound) return false;
   set.add(key);
   return true;
 }
@@ -132,7 +133,7 @@ export function createFrictionTracker(
         const key = `${op}\0${inputDigest(input)}`;
         if (
           increment(failures, key, limit) >= THRESHOLD &&
-          markOnce(emitted, `failure\0${op}`)
+          markOnce(emitted, `failure\0${op}`, EMITTED_BOUND)
         )
           found.push(signal("failure", op, code));
       }
@@ -145,7 +146,7 @@ export function createFrictionTracker(
         typeof fields?.cursor === "string" &&
         fields.cursor.length > 0 &&
         increment(cursors, op, limit) >= THRESHOLD &&
-        markOnce(emitted, `cursor\0${op}`)
+        markOnce(emitted, `cursor\0${op}`, EMITTED_BOUND)
       )
         found.push(signal("cursor", op, FRICTION_CURSOR_CODE));
       return found;

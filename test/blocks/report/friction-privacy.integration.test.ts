@@ -2,7 +2,9 @@ import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
 import { AGENT_MARKERS } from "../../../src/assembly/identity.ts";
+import { observeSharing } from "../../../src/assembly/report-sharing-observations.ts";
 import { dispatch } from "../../../src/surface/dispatch.ts";
+import { version } from "../../../src/version.ts";
 import { failure } from "../../../src/surface/result.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
 import { candidate, fakeCatalog } from "../../surface/fixtures/catalog.ts";
@@ -86,7 +88,7 @@ test("friction-rows-stay-out-of-the-shared-batch", async () => {
   const clock = spyOn(Date, "now").mockReturnValue(start);
   try {
     const op = "sharefriction.write";
-    await captureFriction(f, op);
+    const frictionFingerprint = await captureFriction(f, op);
     await f.withAssembly(async ({ cli, options }) => {
       const consent = await person(() => cli(["report", "share", "on"]));
       expect(ok(consent.envelope).enabled).toBe(true);
@@ -99,6 +101,20 @@ test("friction-rows-stay-out-of-the-shared-batch", async () => {
       expect(result).toMatchObject({ ok: false });
       const filed = await cli(["report", "create", "Ordinary sharing report"]);
       expect(filed.envelope).toMatchObject({ ok: true });
+      await withDeviceReportState(f.device, async (state) => {
+        const owner = await state.open(true);
+        observeSharing(
+          owner!,
+          undefined,
+          {
+            labels: [],
+            context: { forgeVersion: version, os: "linux", harness: "cli" },
+            now: Date.now,
+          },
+          frictionFingerprint,
+          "friction",
+        );
+      });
       clock.mockReturnValue(start + dayMs);
       const preview = ok((await cli(["report", "preview"])).envelope);
       expect(typeof preview.body).toBe("string");
