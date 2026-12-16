@@ -228,7 +228,7 @@ async function startRegistry(serveMatching: boolean): Promise<Registry> {
 }
 
 function consumer(port: number): string {
-  const folder = mkdtempSync(join(tmpdir(), "forge-packed-install-consumer-"));
+  const folder = mkdtempSync(join(root, "consumer-"));
   writeFileSync(
     join(folder, "package.json"),
     `${JSON.stringify({ name: "consumer", version: "0.0.0", private: true })}\n`,
