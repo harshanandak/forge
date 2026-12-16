@@ -19,10 +19,7 @@ const claimsOwner = (updatedBy: unknown): updatedBy is { id: string } =>
   typeof updatedBy.id === "string" &&
   updatedBy.id.startsWith("oauth-owner:");
 
-const scans = new WeakMap<
-  V3Image,
-  { outcomes: number; proofs: AuthorProofs }
->();
+const scans = new WeakMap<V3Image, { head: number; proofs: AuthorProofs }>();
 
 function scanProofs(db: SqlDatabase, image: V3Image): AuthorProofs {
   const proofs = new Map<string, string | null>();
@@ -47,16 +44,15 @@ export function commentAuthorProofs(
 ): AuthorProofs {
   const wanted = comments.filter((entry) => claimsOwner(entry.updatedBy));
   if (wanted.length === 0) return new Map();
-  const outcomes = image.entries.outcome.size;
   const prior = scans.get(image);
   if (
     prior !== undefined &&
-    (prior.outcomes === outcomes ||
+    (prior.head === image.head ||
       wanted.every((entry) => prior.proofs.has(String(entry.commentId))))
   )
     return prior.proofs;
   const proofs = scanProofs(db, image);
-  scans.set(image, { outcomes, proofs });
+  scans.set(image, { head: image.head, proofs });
   return proofs;
 }
 
