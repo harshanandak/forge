@@ -228,6 +228,17 @@ test("an absolute target outside any repository is reported by file name only", 
   }
 });
 
+test("a long path stays within the byte cap when the trace stops early", async () => {
+  const file = `${"ф".repeat(3_900)}.txt`;
+  for (const stopped of [{ tracked: false }, { repository: false }]) {
+    const { result } = await trace({ file, ...stopped });
+    expect(result.truncated).toBe(true);
+    expect(
+      new TextEncoder().encode(JSON.stringify(result)).length,
+    ).toBeLessThanOrEqual(4096);
+  }
+});
+
 test("an untracked file is an explicit missing link", async () => {
   const { result } = await trace({ tracked: false });
   expect(result.commit).toEqual({

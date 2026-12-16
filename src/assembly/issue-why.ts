@@ -84,18 +84,19 @@ function confined(repo: string, file: string, cwd: string): string {
 
 function base(file: string, line: number): Record<string, unknown> {
   const reason = "no commit traced";
+  const characters = [...file];
   return {
-    target: { file, line },
+    target: { file: characters.slice(0, 180).join(""), line },
     commit: { status: "unavailable", reason: "commit not traced" },
     pullRequest: { status: "unavailable", reason },
     issues: { status: "unavailable", reason, items: [] },
     decisions: { status: "unavailable", reason, items: [] },
-    truncated: false,
+    truncated: characters.length > 180,
   };
 }
 
 function finish(result: Record<string, unknown>, truncated: boolean) {
-  result.truncated = truncated;
+  result.truncated ||= truncated;
   const size = () => encoder.encode(JSON.stringify(result)).length;
   for (const key of ["decisions", "issues"]) {
     const items = obj(result[key])?.items;
@@ -331,9 +332,7 @@ export async function runIssueWhy(
   const flags: Flags = { truncated: false };
   const prText = /(?:^|\s)\(#([1-9][0-9]*)\)\s*$/.exec(blamed.subject)?.[1];
   const pr = prText === undefined ? undefined : Number(prText);
-  const file = [...path].slice(0, 180).join("");
-  if (file.length !== path.length) flags.truncated = true;
-  const result = base(file, target.line);
+  const result = base(path, target.line);
   result.commit = {
     status: "found",
     sha: blamed.sha,
