@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ResultEnvelope } from "../generated/types.ts";
 
-export const FRICTION_CURSOR_CODE = "LIMIT_EXCEEDED";
+export const FRICTION_CURSOR_CODE = "CURSOR_CONTINUED";
 
 const DEFAULT_BOUND = 256;
 const THRESHOLD = 3;
@@ -77,14 +77,9 @@ function increment(
   return next;
 }
 
-function markOnce(set: Map<string, true>, key: string, bound: number): boolean {
+function markOnce(set: Set<string>, key: string): boolean {
   if (set.has(key)) return false;
-  while (set.size >= bound) {
-    const oldest = set.keys().next().value;
-    if (oldest === undefined) break;
-    set.delete(oldest);
-  }
-  set.set(key, true);
+  set.add(key);
   return true;
 }
 
@@ -125,15 +120,10 @@ export function createFrictionTracker(
       : DEFAULT_BOUND;
   const failures = new Map<string, number>();
   const cursors = new Map<string, number>();
-  const emitted = new Map<string, true>();
+  const emitted = new Set<string>();
   return {
     observe(op: string, input: unknown, result: ResultEnvelope) {
-      if (
-        !OPERATION.test(op) ||
-        op.startsWith("report.") ||
-        op.startsWith("catalog.")
-      )
-        return [];
+      if (!OPERATION.test(op) || op.startsWith("catalog.")) return [];
       const found: FrictionSignal[] = [];
       const code = result.ok ? undefined : result.error.code;
       if (code === "REVISION_CONFLICT" || code === "LEASE_HELD")
@@ -142,7 +132,7 @@ export function createFrictionTracker(
         const key = `${op}\0${inputDigest(input)}`;
         if (
           increment(failures, key, limit) >= THRESHOLD &&
-          markOnce(emitted, `failure\0${op}`, limit)
+          markOnce(emitted, `failure\0${op}`)
         )
           found.push(signal("failure", op, code));
       }
@@ -151,10 +141,11 @@ export function createFrictionTracker(
           ? (input as Readonly<Record<string, unknown>>)
           : undefined;
       if (
+        result.ok &&
         typeof fields?.cursor === "string" &&
         fields.cursor.length > 0 &&
         increment(cursors, op, limit) >= THRESHOLD &&
-        markOnce(emitted, `cursor\0${op}`, limit)
+        markOnce(emitted, `cursor\0${op}`)
       )
         found.push(signal("cursor", op, FRICTION_CURSOR_CODE));
       return found;
