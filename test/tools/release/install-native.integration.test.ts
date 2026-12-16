@@ -144,10 +144,18 @@ function fixture(options: {
   };
 }
 
-function install(run: Fixture, agent = "npm/11.0.0 node/v24 test"): void {
+function install(
+  run: Fixture,
+  agent = "npm/11.0.0 node/v24 test",
+  runtime?: "node",
+): void {
   const result = spawnSync(process.execPath, [run.script], {
     encoding: "utf8",
-    env: { ...process.env, npm_config_user_agent: agent },
+    env: {
+      ...process.env,
+      npm_config_user_agent: agent,
+      FORGE_RUNTIME: runtime,
+    },
     windowsHide: true,
   });
   expect(result.status).toBe(0);
@@ -223,6 +231,19 @@ unixOnly("leaves npm-shaped entries alone for a non-npm installer", () => {
   expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nodeEntry));
   expect(realpathSync(run.localEntry)).toBe(realpathSync(run.nodeEntry));
 });
+
+unixOnly(
+  "FORGE_RUNTIME=node keeps the Node entry beside a working binary",
+  () => {
+    const run = fixture({ global: "npm", local: "npm" });
+    install(run, undefined, "node");
+    expect(existsSync(run.nativeTarget)).toBe(false);
+    for (const entry of [run.globalEntry, run.localEntry])
+      expect(realpathSync(entry)).toBe(realpathSync(run.nodeEntry));
+    install(run);
+    expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nativeTarget));
+  },
+);
 
 unixOnly("leaves an entry that is not ours alone", () => {
   const run = unixFixture({ global: "other", local: "none" });

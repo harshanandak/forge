@@ -240,6 +240,7 @@ async function install(): Promise<void> {
     const { nativeBinaryWorks, stockInstallScript } =
       await import("../src/assembly/install-native.ts");
     if (!stockInstallScript(process.env)) return;
+    if (process.env.FORGE_RUNTIME === "node") return;
     const installed = installedNativeFiles(own.root);
     const source =
       installed && json(installed.manifest)?.version === own.version
