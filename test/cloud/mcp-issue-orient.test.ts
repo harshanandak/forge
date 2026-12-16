@@ -103,6 +103,31 @@ type Orient = {
 const bytes = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value)).length;
 const long = (word: string, count: number) => `${word} `.repeat(count).trim();
+const textBytes = (value: string) => new TextEncoder().encode(value).length;
+const headSection = (pack: string) => pack.slice(pack.indexOf("## Issue HEAD"));
+const headDate = "2026-11-20T12:00:00.000Z";
+
+type Mcp = Awaited<ReturnType<typeof openProject>>;
+
+async function writeHead(mcp: Mcp, fields: Record<string, unknown>) {
+  return resultOf(
+    await mcp(holder, "cloud.head-write", {
+      id: "forge-1",
+      expectRevision: 0,
+      ...fields,
+    }),
+  );
+}
+
+async function orientWithHead(fields: Record<string, unknown>) {
+  const mcp = await openProject();
+  resultOf(await mcp(holder, "issue.create", { title: "Recheck" }));
+  await writeHead(mcp, fields);
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  return { mcp, orient };
+}
 
 test("issue_orient serves facts, links, body and comments under 4 KB with an untrusted label", async () => {
   const mcp = await openProject();
@@ -355,6 +380,180 @@ test("a multibyte body never splits a character across overflow pages", async ()
   }
   expect(text).toBe(`## Issue body (untrusted)\n${body}`);
   expect(text).not.toContain("�");
+});
+
+test("a head without cited paths keeps its exact head section", async () => {
+  const { orient } = await orientWithHead({
+    current: "Retry path fixed, CI pending",
+    next: "Merge after CI",
+  });
+  expect(headSection(orient.pack)).toBe(
+    "## Issue HEAD (untrusted, revision 1, clear)\nCurrent: Retry path fixed, CI pending\nNext: Merge after CI",
+  );
+  expect(orient.pack).not.toContain("recheck if changed since");
+});
+
+test("issue_orient ends a cited head with the paths and date to recheck from", async () => {
+  const { orient } = await orientWithHead({
+    current: "See `src/a.ts` and [the test](test/a.test.ts).",
+    evidence: ["No file cited here"],
+  });
+  expect(
+    headSection(orient.pack).endsWith(
+      `Files: src/a.ts, test/a.test.ts; recheck if changed since ${headDate}`,
+    ),
+  ).toBe(true);
+});
+
+test("a head recheck line names at most three distinct paths", async () => {
+  const { orient } = await orientWithHead({
+    current: "`src/a.ts` `src/b.ts` `src/c.ts` `src/d.ts`",
+  });
+  const line = headSection(orient.pack).split("\n").at(-1);
+  expect(line).toBe(
+    `Files: src/a.ts, src/b.ts, src/c.ts (+1 more); recheck if changed since ${headDate}`,
+  );
+  expect(line).not.toContain("src/d.ts");
+});
+
+test("duplicate citations and a leading dot are one recheck path", async () => {
+  const { orient } = await orientWithHead({
+    current: "`src/a.ts` `./src/a.ts` [again](./src/a.ts) `src/b.ts`",
+  });
+  expect(headSection(orient.pack).split("\n").at(-1)).toBe(
+    `Files: src/a.ts, src/b.ts; recheck if changed since ${headDate}`,
+  );
+});
+
+test("urls absolute paths and traversal are not recheck paths", async () => {
+  const { orient } = await orientWithHead({
+    current: [
+      "`https://example.test/src/url.ts`",
+      "[repo](https://example.test/a/blob/main/src/a.ts)",
+      "`/absolute/src/a.ts`",
+      "`../outside.ts`",
+      "`src/../outside.ts`",
+      "`C:/windows.ts`",
+      "`\\\\server\\share.ts`",
+      "`src/ok.ts`",
+    ].join(" "),
+  });
+  const line = headSection(orient.pack).split("\n").at(-1);
+  expect(line).toBe(`Files: src/ok.ts; recheck if changed since ${headDate}`);
+});
+
+test("commands operation names versions and folders are not recheck paths", async () => {
+  const { orient } = await orientWithHead({
+    current:
+      "`bun test src/a.ts` `npm test` `issue.why` `v0.0.18` `src/blocks/` `main` `and/or` `README.md`",
+  });
+  expect(headSection(orient.pack).split("\n").at(-1)).toBe(
+    `Files: README.md; recheck if changed since ${headDate}`,
+  );
+});
+
+test("encoded newlines are rejected and markup cannot add lines to a recheck hint", async () => {
+  const { orient } = await orientWithHead({
+    current:
+      "`src/evil%0A%23%20injected.ts` `src/evil%E2%80%A8file.ts` `src/bracket%5Dfile.ts`",
+  });
+  const lines = headSection(orient.pack).split("\n");
+  const rechecks = lines.filter((line) =>
+    line.includes("recheck if changed since"),
+  );
+  expect(rechecks).toEqual([
+    `Files: src/bracket]file.ts; recheck if changed since ${headDate}`,
+  ]);
+  expect(orient.pack).not.toContain("# injected");
+});
+
+test("a cited head full of JSON-escaped characters keeps its recheck line inside 4 KB", async () => {
+  const quoted = (text: string) => text.repeat(300);
+  const { orient } = await orientWithHead({
+    current: `See \`src/capped.ts\` ${quoted('"')}`.slice(0, 1000),
+    why: quoted("\\").slice(0, 1000),
+    next: quoted('"').slice(0, 500),
+    unclear: ["a", "b", "c"].map((x) => quoted(`"${x}`).slice(0, 300)),
+  });
+  expect(bytes(orient)).toBeLessThanOrEqual(4096);
+  expect(
+    headSection(orient.pack).endsWith(
+      `Files: src/capped.ts; recheck if changed since ${headDate}`,
+    ),
+  ).toBe(true);
+});
+
+const cappedHeadFields = (fill: string) => ({
+  current: `See \`src/capped.ts\` ${fill.repeat(1000)}`.slice(0, 1000),
+  why: fill.repeat(1000),
+  next: fill.repeat(500),
+  evidence: ["a", "b", "c"].map((x) => x + fill.repeat(299)),
+  fails: ["d", "e", "f"].map((x) => x + fill.repeat(299)),
+  unclear: ["g", "h", "i"].map((x) => x + fill.repeat(299)),
+});
+
+test("escaped facts and a cited head keep the recheck line inside 4 KB", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: '"'.repeat(500),
+      labels: Array.from({ length: 12 }, (_, n) => '"'.repeat(79) + n),
+    }),
+  );
+  await writeHead(mcp, cappedHeadFields('"'));
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  expect(bytes(orient)).toBeLessThanOrEqual(4096);
+  expect(
+    headSection(orient.pack).endsWith(
+      `Files: src/capped.ts; recheck if changed since ${headDate}`,
+    ),
+  ).toBe(true);
+});
+
+test("a capped head gives way to its recheck line inside the 1500-byte cap", async () => {
+  const { orient } = await orientWithHead(cappedHeadFields("c"));
+  const section = headSection(orient.pack);
+  expect(textBytes(section)).toBe(1500);
+  expect(
+    section.endsWith(
+      `Files: src/capped.ts; recheck if changed since ${headDate}`,
+    ),
+  ).toBe(true);
+  expect(bytes(orient)).toBeLessThanOrEqual(4096);
+});
+
+test("multibyte head text at the recheck cut is never split", async () => {
+  for (const extra of ["", "x"]) {
+    const fields = cappedHeadFields("é");
+    fields.current = `${fields.current.slice(0, 999)}${extra}`;
+    const { orient } = await orientWithHead(fields);
+    const section = headSection(orient.pack);
+    expect(textBytes(section)).toBeLessThanOrEqual(1500);
+    expect(section).not.toContain("�");
+    expect(
+      section.endsWith(
+        `Files: src/capped.ts; recheck if changed since ${headDate}`,
+      ),
+    ).toBe(true);
+  }
+});
+
+test("a capped cited head reads back exactly once through its section cursor", async () => {
+  const { mcp, orient } = await orientWithHead(cappedHeadFields("c"));
+  const section = headSection(orient.pack);
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(section))
+    hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  const page = resultOf<Orient>(
+    await mcp(other, "issue.orient", {
+      id: "forge-1",
+      cursor: `head:0:${hash.toString(16).padStart(8, "0")}`,
+    }),
+  );
+  expect(page.pack.split("\n\n").slice(1).join("\n\n")).toBe(section);
+  expect(page.cursor).toBeUndefined();
 });
 
 test("the cloud tool list and the orient output stay inside their recorded budgets", () => {
