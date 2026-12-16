@@ -1,5 +1,5 @@
 import { expect, mock, setDefaultTimeout, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { escapeHtml, errorPage } from "../../../cloud/src/web/shell.ts";
 
@@ -91,9 +91,10 @@ test("every command on the landing page is a real forge command", async () => {
   expect(Object.keys(pkg.bin)).toEqual(["forge"]);
   expect(html).toContain(`npm i -g ${pkg.name}`);
   const declared = [
-    ...readdirSync(root + "src/blocks").map((block) =>
-      read(`src/blocks/${block}/forge.block.json`),
-    ),
+    ...readdirSync(root + "src/blocks")
+      .map((block) => `src/blocks/${block}/forge.block.json`)
+      .filter((manifest) => existsSync(root + manifest))
+      .map(read),
     read("src/core/config/operations.json"),
     read("src/core/catalog/operations.ts"),
   ].join("\n");

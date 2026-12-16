@@ -22,12 +22,19 @@ test("references to this profile are collected from settings, flags and headers"
     references({
       Authorization: "Bearer secret://personal/docs",
       args: ["--api-key", "secret://personal/local", "--verbose"],
+      inline: ["--token=secret://personal/flag"],
+      container: ["-e", "API_KEY=secret://personal/variable"],
       LOG_LEVEL: "info",
       url: "https://example.test",
       maxTokens: 10,
     }),
   ).toEqual({
-    refs: ["secret://personal/docs", "secret://personal/local"],
+    refs: [
+      "secret://personal/docs",
+      "secret://personal/local",
+      "secret://personal/flag",
+      "secret://personal/variable",
+    ],
     at: [],
   });
 });
@@ -38,7 +45,8 @@ test.each([
   ["another profile", "secret://work/docs"],
   ["an extra path level", "secret://personal/a/b"],
   ["no name", "secret://personal/"],
-  ["text around the reference", "key=secret://personal/docs"],
+  ["text around the reference", "see secret://personal/docs"],
+  ["another profile in an inline setting", "API_KEY=secret://work/docs"],
 ])("a setting refuses %s", (_name, setting) => {
   expect(references({ setting })).toEqual({ refs: [], at: ["/setting"] });
 });
