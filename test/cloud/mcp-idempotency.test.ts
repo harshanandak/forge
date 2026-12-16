@@ -178,9 +178,9 @@ for (const [op, input] of heldCalls)
     const { f, mcp } = await leased();
     using _db = f.db;
     const call = { op, requestId: "keyed", input };
-    const first = await mcp(call, time);
+    const first = mcp(call, time);
     expect(first.status).toBe(200);
-    const replay = await mcp(call, expired);
+    const replay = mcp(call, expired);
     expect(replay.status).toBe(200);
     expect(await bodyText(replay)).toBe(await bodyText(first));
   });
@@ -188,7 +188,7 @@ for (const [op, input] of heldCalls)
 test("a keyed replay with different arguments is still refused after the lease is gone", async () => {
   const { f, mcp } = await leased();
   using _db = f.db;
-  const first = await mcp(
+  const first = mcp(
     {
       op: "issue.update",
       requestId: "keyed",

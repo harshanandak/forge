@@ -997,7 +997,7 @@ export function commandV3(
         "This caller cannot hold a lease: its device or owner label is empty or too long",
       );
   }
-  const { op, requestId, input, context } = call;
+  const { op, requestId, input } = call;
   const { now, expiresAt, prefix, principal } = host;
   const settled = <T>(value: T): T => JSON.parse(canonicalJson(value)) as T;
   const respond = (value: unknown, ordered = false) => {
