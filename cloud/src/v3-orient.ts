@@ -4,7 +4,7 @@ import { fail, storedId } from "./issue-read.ts";
 import type { HeadValue } from "./v3-issue-head.ts";
 import { readIssueHead } from "./v3-issue-head-reads.ts";
 import { minted } from "./v3-refusals.ts";
-import { commentsV3, linksV3 } from "./v3-reads.ts";
+import { linksV3, showMcpV3Issue } from "./v3-reads.ts";
 import type * as store from "./v3-store.ts";
 import {
   AUTHOR_TRUST_RANK,
@@ -118,16 +118,20 @@ type OrientComment = {
   updatedBy: unknown;
 };
 type CommentLine = { tier: AuthorTrust; text: string };
-type CommentText = { full: string; lines: CommentLine[] };
+type CommentText = { full: string; lines: CommentLine[]; suffix: string };
 
-const renderComments = (lines: readonly CommentLine[]): string =>
+const renderComments = (
+  lines: readonly CommentLine[],
+  suffix: string,
+): string =>
   lines.length === 0
     ? ""
-    : `## Comments (untrusted, oldest first)\n${lines.map((line) => line.text).join("\n")}`;
+    : `## Comments (untrusted, oldest first)\n${lines.map((line) => line.text).join("\n")}${suffix === "" ? "" : `\n${suffix}`}`;
 
 function commentText(
   items: readonly OrientComment[],
   proofs: AuthorProofs,
+  suffix: string,
 ): CommentText {
   const lines = items.map((entry) => {
     const tier = commentAuthorTrust(entry.commentId, entry.updatedBy, proofs);
@@ -136,14 +140,13 @@ function commentText(
       text: `- [${tier}] ${oneLine(entry.commentId)} ${oneLine(entry.updatedAt)}: ${String(entry.body)}`,
     };
   });
-  return { full: renderComments(lines), lines };
+  return { full: renderComments(lines, suffix), lines, suffix };
 }
 
 function sections(
   item: Record<string, unknown>,
   links: readonly Record<string, unknown>[],
   head: HeadValue | undefined,
-  commentItems: readonly OrientComment[],
   proofs: AuthorProofs,
 ): {
   facts: string;
@@ -168,7 +171,22 @@ function sections(
     ].join("\n"),
     FACTS_MAX_BYTES,
   );
-  const comments = commentText(commentItems, proofs);
+  const shown = isObject(item.comments) ? item.comments : {};
+  const shownItems = Array.isArray(shown.items) ? shown.items : [];
+  const commentItems: OrientComment[] = shownItems.map((entry) => {
+    const value = isObject(entry) ? entry : {};
+    return {
+      commentId: value.commentId,
+      body: value.body,
+      updatedAt: value.updatedAt,
+      updatedBy: value.updatedBy,
+    };
+  });
+  const suffix =
+    shown.truncated === true
+      ? `(${shownItems.length} of ${String(shown.total)} comments shown)`
+      : "";
+  const comments = commentText(commentItems, proofs, suffix);
   return {
     facts,
     comments,
@@ -214,7 +232,7 @@ function packet(
   let droppedBytes = 0;
   for (const name of SECTIONS) if (texts[name] !== "") included.push(name);
   const syncComments = () => {
-    texts.comments = renderComments(remaining);
+    texts.comments = renderComments(remaining, commentSection.suffix);
     if (texts.comments !== "") return;
     const at = included.indexOf("comments");
     if (at >= 0) included.splice(at, 1);
@@ -345,27 +363,11 @@ export function orientMcpV3Issue(
   const links = linksV3(db, image, { id: given }, now, prefix).records.map(
     (record) => (isObject(record.value) ? record.value : {}),
   );
-  const commentItems = commentsV3(
-    db,
-    image,
-    { id: given },
-    now,
-    prefix,
-  ).records.map((record) => {
-    const value = isObject(record.value) ? record.value : {};
-    return {
-      commentId: record.key,
-      body: value.body,
-      updatedAt: record.updatedAt,
-      updatedBy: record.updatedBy,
-    };
-  });
   const number = storedId(String(item.id), prefix, minted(image)).slice(5);
   const { facts, texts, comments } = sections(
     item,
     links,
     readIssueHead(db, image, number),
-    commentItems,
     commentAuthorProofs(db, image),
   );
   const id = String(item.id);

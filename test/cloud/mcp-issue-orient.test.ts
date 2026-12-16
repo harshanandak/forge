@@ -211,6 +211,20 @@ test("claimed comments drop before member comments over budget and remain readab
   expect(text).toContain("- [member] ");
 });
 
+test("issue_orient keeps multibyte comment text intact under its trust label", async () => {
+  const mcp = await openProject();
+  resultOf(await mcp(holder, "issue.create", { title: "Wide comment" }));
+  const body = "é".repeat(1200);
+  resultOf(await mcp(holder, "issue.comment", { id: "forge-1", body }));
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  expect(bytes(orient)).toBeLessThanOrEqual(4096);
+  expect(orient.pack).toContain("- [member] comment:work-1:1 ");
+  expect(orient.pack).toContain(body);
+  expect(orient.pack).not.toContain("�");
+});
+
 test("issue_orient lists omitted sections with cursors and the overflow reads back whole", async () => {
   const mcp = await openProject();
   const body = long("bodyword", 1500);

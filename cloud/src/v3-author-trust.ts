@@ -12,28 +12,23 @@ export const AUTHOR_TRUST_RANK: Readonly<Record<AuthorTrust, number>> = {
 };
 
 const ownerProof = (id: string): string => digestValue(["owner", id, id]);
-const proofsByImage = new WeakMap<
-  V3Image,
-  { head: number; proofs: AuthorProofs }
->();
 
 export function commentAuthorProofs(
   db: SqlDatabase,
   image: V3Image,
 ): AuthorProofs {
-  const cached = proofsByImage.get(image);
-  if (cached?.head === image.head) return cached.proofs;
   const proofs = new Map<string, string | null>();
   for (const key of image.entries.outcome.keys()) {
     const outcome = readV3Value(db, image, "outcome", key)?.outcome;
-    if (outcome?.status !== "ok" || outcome.scope.family !== "command")
+    if (outcome?.status !== "ok" || outcome.scope?.family !== "command")
       continue;
+    const principal = outcome.scope?.principal;
+    if (typeof principal !== "string") continue;
     const result = outcome.result;
     if (!isObject(result) || typeof result.commentId !== "string") continue;
     if (proofs.has(result.commentId)) proofs.set(result.commentId, null);
-    else proofs.set(result.commentId, outcome.scope.principal);
+    else proofs.set(result.commentId, principal);
   }
-  proofsByImage.set(image, { head: image.head, proofs });
   return proofs;
 }
 
