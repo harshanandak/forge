@@ -116,6 +116,7 @@ export function formatIssueOrientPack(
   item: OrientItem,
   links: readonly OrientLink[],
   packet: OrientPacket | undefined,
+  recheck?: string,
 ): string {
   const lines: string[] = [
     `# ${oneLine(item.id)}: ${oneLine(item.title)}`,
@@ -139,5 +140,6 @@ export function formatIssueOrientPack(
   let pack = `${lines.join("\n")}\n`;
   if (packet !== undefined && packet.entries.length > 0)
     pack += `\n${formatOrientPacket(packet)}`;
+  if (recheck !== undefined) pack += `\n${recheck}`;
   return pack;
 }

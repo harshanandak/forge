@@ -256,6 +256,7 @@ import {
 // Only skills.sync writes skill files, so no other command loads the writer.
 const loadLaneCoordinator = lazy(() => import("./cloud-lane-coordinator.ts"));
 const loadIssueOrient = lazy(() => import("./issue-orient.ts"));
+const loadRecheck = lazy(() => import("./recheck.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const advisoryMs = 5000;
@@ -498,7 +499,8 @@ async function assemble(
   const manifestRoot = projectManifestRoot(root);
   const deviceState = LocalState.deviceRecords(deviceRoot);
   const observations = reportObservations(deviceRoot, root);
-  const env = options.providers?.env ?? process.env;
+  const env =
+    options.providers?.env ?? (process.env as Readonly<Record<string, string>>);
   const senderHook = options.reportSender;
   const internalSender = senderHook && { ...senderHook, disabled: true };
   const reportSender = createReportSendRequester({
@@ -3244,6 +3246,28 @@ async function assemble(
           );
           deadline.remaining();
           checkCancellation(signal);
+          const invokeNested = async (
+            opName: string,
+            input: unknown,
+            budget: Pick<typeof deadline, "remaining"> = deadline,
+          ) => {
+            const timeout = AbortSignal.timeout(budget.remaining());
+            let answer: Awaited<ReturnType<(typeof catalog)["invoke"]>>;
+            try {
+              answer = await (mcp ? mcpCatalog : catalog).invoke(
+                { ...request, op: opName, input },
+                signal === undefined
+                  ? timeout
+                  : AbortSignal.any([signal, timeout]),
+              );
+            } catch (error) {
+              budget.remaining();
+              throw error;
+            }
+            budget.remaining();
+            if (!answer.ok) throw new ForgeFailure(answer.error);
+            return answer.result;
+          };
           const nested = async (declaredOp: string) => {
             const opName = current.catalog.list().find((name) => {
               const resolved = current.catalog.resolve(name);
@@ -3254,22 +3278,7 @@ async function assemble(
             });
             if (!opName)
               refuse("UNKNOWN_COMMAND", "Issue read is not assembled.");
-            const timeout = AbortSignal.timeout(deadline.remaining());
-            let answer: Awaited<ReturnType<(typeof catalog)["invoke"]>>;
-            try {
-              answer = await (mcp ? mcpCatalog : catalog).invoke(
-                { ...request, op: opName, input: { id } },
-                signal === undefined
-                  ? timeout
-                  : AbortSignal.any([signal, timeout]),
-              );
-            } catch (error) {
-              deadline.remaining();
-              throw error;
-            }
-            deadline.remaining();
-            if (!answer.ok) throw new ForgeFailure(answer.error);
-            return answer.result;
+            return invokeNested(opName, { id });
           };
           const {
             formatIssueOrientPack,
@@ -3283,10 +3292,72 @@ async function assemble(
           const links = orientLinksFromRecords(await nested("issue.links"));
           checkCancellation(signal);
           deadline.remaining();
+          const {
+            contextRecheckRecords,
+            decisionRecheckRecords,
+            formatRecheckSection,
+            recheckRecords,
+          } = await loadRecheck();
+          const advisory = invocationDeadline(
+            {
+              declared: Math.ceil(deadline.remaining() / 2),
+              configured: undefined,
+              host: undefined,
+              embedding: undefined,
+            },
+            { now: Date.now },
+          );
+          advisory.remaining();
+          const decisionOperations = current.candidates
+            .filter(
+              (candidate) =>
+                candidate.blockId === "forge/memory" &&
+                candidate.declaredOp === "decision.list",
+            )
+            .map((candidate) => candidate.op);
+          const decisions: import("./recheck.ts").RecheckRecord[] = [];
+          let decisionsUnavailable = current.unavailable.some(
+            ({ source }) =>
+              "builtin" in source && source.builtin === "forge/memory",
+          );
+          for (const opName of decisionOperations) {
+            try {
+              const page = await invokeNested(
+                opName,
+                { status: "adopted" },
+                advisory,
+              );
+              if (record(page)?.truncated === true)
+                throw new Error("truncated");
+              decisions.push(...decisionRecheckRecords(page, id));
+            } catch {
+              decisionsUnavailable = true;
+              break;
+            }
+          }
+          const recheck = formatRecheckSection(
+            decisionsUnavailable
+              ? {
+                  kind: "unavailable",
+                  reason: "project decisions are unavailable",
+                }
+              : await recheckRecords({
+                  root,
+                  records: [...contextRecheckRecords(root, id), ...decisions],
+                  process: providers.processPort,
+                  executable: providers.processPort.resolve("git", env),
+                  env,
+                  remainingMs: () => advisory.remaining(),
+                  ...(signal === undefined ? {} : { signal }),
+                }),
+          );
+          checkCancellation(signal);
+          deadline.remaining();
           const pack = formatIssueOrientPack(
             item,
             links,
             projectOrientPacket(root, id),
+            recheck,
           );
           deadline.remaining();
           const result = { id: item.id, pack };

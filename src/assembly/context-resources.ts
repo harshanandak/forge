@@ -12,6 +12,7 @@ import {
   parseContextUri,
   scanContextDocs,
   type ContextDocReader,
+  type ContextFrontmatter,
   type ContextIndex,
   type OrientPacket,
 } from "../blocks/work/context-docs/index.ts";
@@ -71,7 +72,10 @@ export function createContextDocReader(
   };
 }
 
-function liveContextDoc(reader: ContextDocReader, path: string) {
+export function liveContextDoc(
+  reader: ContextDocReader,
+  path: string,
+): { readonly text: string; readonly parsed: ContextFrontmatter } | undefined {
   try {
     if (reader.isSymlink(path)) return undefined;
   } catch {

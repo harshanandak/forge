@@ -7,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
@@ -21,10 +22,12 @@ import { createProjectContextResources } from "../../src/assembly/context-resour
 import { runCli } from "../../src/surface/cli.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
+import { createProcessPort } from "../../src/adapters/process/index.ts";
 import { relay } from "../fixtures/owner-approval.ts";
 
 let assembly: Assembly;
 let root: string;
+let device: string;
 
 type Envelope = {
   ok: boolean;
@@ -70,6 +73,7 @@ const repo = resolve(import.meta.dirname, "../..");
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "forge-issue-orient-"));
+  device = mkdtempSync(join(tmpdir(), "forge-issue-orient-device-"));
   const stageWork = async (folder: string) => {
     const block = join(root, "blocks", folder);
     cpSync(join(repo, "src/blocks/work"), block, {
@@ -127,7 +131,7 @@ beforeAll(async () => {
   );
   assembly = await createAssembly({
     root,
-    deviceRoot: join(root, "device"),
+    deviceRoot: device,
   });
   const digest = (await forge(["block", "check", "./blocks/work"])).result
     ?.digest as string;
@@ -154,6 +158,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await assembly.close();
   rmSync(root, { recursive: true, force: true });
+  rmSync(device, { recursive: true, force: true });
 }, 30_000);
 
 test("issue orient returns title, status, kind, labels, dependsOn, links, claim and linked docs", async () => {
@@ -227,6 +232,7 @@ test("issue orient omits the docs section and the claim line when none apply", a
   expect(pack).not.toContain("Claim:");
   expect(pack).not.toContain("Orient packet for");
   expect(pack).not.toContain("No linked context docs");
+  expect(pack).not.toContain("## Recheck");
 }, 60_000);
 
 test("issue orient refuses an unknown issue with NOT_FOUND", async () => {
@@ -250,10 +256,10 @@ test("issue orient refuses a malformed id with INPUT_INVALID", async () => {
 
 test("issue orient is exposed as an MCP tool like other issue ops", async () => {
   const id = await created({ title: "MCP orient" });
-  const handlers = (expose: readonly string[]) =>
+  const handlers = (expose: readonly string[], readOnly = false) =>
     createMcpHandlers(
       assembly.catalog,
-      { expose: [...expose] },
+      { expose: [...expose], readOnly },
       {
         context: localContext(
           assembly,
@@ -278,6 +284,10 @@ test("issue orient is exposed as an MCP tool like other issue ops", async () => 
   });
   const calledPack = (called?.result as { pack?: string } | undefined)?.pack;
   expect(calledPack).toContain(`# ${id}: MCP orient`);
+  const readOnly = handlers(["issue.orient"], true);
+  expect(readOnly.listTools().map((tool) => tool.name)).toContain(
+    "issue_orient",
+  );
   const hidden = handlers([]);
   expect(hidden.listTools().map((tool) => tool.name)).not.toContain(
     "issue_orient",
@@ -345,4 +355,124 @@ test("issue orient enforces its configured timeout across both reads", async () 
   } finally {
     writeFileSync(configPath, original);
   }
+}, 60_000);
+
+test("issue orient appends a recheck hint for a cited tracked file changed after the doc date", async () => {
+  const git = (
+    args: readonly string[],
+    extraEnv: Record<string, string> = {},
+  ) => {
+    const result = spawnSync("git", ["-C", root, ...args], {
+      encoding: "utf8",
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(
+            ([name]) => !name.startsWith("GIT_"),
+          ),
+        ),
+        ...extraEnv,
+      },
+    });
+    expect(result.status).toBe(0);
+    return result;
+  };
+  git(["init", "--quiet"]);
+  git(["config", "user.email", "orient@example.test"]);
+  git(["config", "user.name", "Orient Test"]);
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "cited.ts"), "export const cited = 1;\n");
+  git(["add", "--", "src/cited.ts"]);
+  git(["commit", "--quiet", "-m", "cite"], {
+    GIT_AUTHOR_DATE: "2026-12-12T00:00:00Z",
+    GIT_COMMITTER_DATE: "2026-12-12T00:00:00Z",
+  });
+  const id = await created({ title: "Recheck orient" });
+  mkdirSync(join(root, "docs", "context"), { recursive: true });
+  writeFileSync(
+    join(root, "docs", "context", "recheck-guide.md"),
+    `${docText("recheck-guide", "doc", id)}\nSee \`src/cited.ts\`.\n`,
+  );
+  const orient = await forge(["issue", "orient", id]);
+  expect(orient.ok).toBe(true);
+  const pack = orient.result?.pack as string;
+  expect(pack).toContain("## Recheck");
+  expect(pack).toMatch(
+    /recheck-guide — src\/cited\.ts — changed 2026-12-12T00:00:00(?:Z|\+00:00) — record 2026-12-11/,
+  );
+}, 60_000);
+
+test("issue orient says recheck is unavailable when the memory block cannot load", async () => {
+  const id = await created({ title: "Broken memory orient" });
+  const configPath = join(root, ".forge", "config.yaml");
+  const original = readFileSync(configPath, "utf8");
+  const config = JSON.parse(original) as { blocks: Record<string, unknown> };
+  config.blocks.memory = {
+    source: { builtin: "forge/memory" },
+    bind: { state: "core" },
+    config: { decisions: { highest: -1 } },
+  };
+  writeFileSync(configPath, JSON.stringify(config));
+  try {
+    const orient = await forge(["issue", "orient", id]);
+    expect(orient.ok).toBe(true);
+    expect(orient.result?.pack).toContain(
+      "Recheck unavailable: project decisions are unavailable",
+    );
+  } finally {
+    writeFileSync(configPath, original);
+  }
+}, 60_000);
+
+test("issue orient still returns its packet when git log uses up the recheck budget", async () => {
+  const id = await created({ title: "Slow git orient" });
+  mkdirSync(join(root, "docs", "context"), { recursive: true });
+  writeFileSync(
+    join(root, "docs", "context", "slow-guide.md"),
+    `${docText("slow-guide", "doc", id)}\nSee \`src/cited.ts\`.\n`,
+  );
+  const real = createProcessPort({
+    supervision: {
+      cleanupTimeoutMs: 1_000,
+      pollIntervalMs: 25,
+      drainTimeoutMs: 1_000,
+      maxConcurrent: 1,
+    },
+  });
+  const slow = await createAssembly({
+    root,
+    deviceRoot: device,
+    providers: {
+      processPort: {
+        ...real,
+        run: async (executable, args, options) => {
+          const slowLog = args[0] === "log";
+          const shallowRead = args.includes("--is-shallow-repository");
+          if (!slowLog && !shallowRead && args[0] !== "diff")
+            return real.run(executable, args, options);
+          if (slowLog) await Bun.sleep(options.timeoutMs);
+          return {
+            exitCode: slowLog ? null : 0,
+            signal: null,
+            stdout: shallowRead ? "false\n" : "",
+            stderr: "",
+            timedOut: slowLog,
+            truncated: false,
+            durationMs: slowLog ? options.timeoutMs : 0,
+          };
+        },
+      },
+    },
+  });
+  const response = await runCli(
+    slow.catalog,
+    ["issue", "orient", id],
+    localCall(slow),
+  );
+  await slow.close();
+  const orient = JSON.parse(response.stdout) as Envelope;
+  expect(orient.ok).toBe(true);
+  expect(orient.result?.pack).toContain(`# ${id}: Slow git orient`);
+  expect(orient.result?.pack).toContain(
+    "Recheck unavailable: git log timed out",
+  );
 }, 60_000);
