@@ -179,15 +179,29 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     };
     await select();
     await wait(300);
-    const before = f.requests.length;
+    const requestsBy = (id: string) =>
+      f.requests.filter(
+        (call) =>
+          (call.body as { context?: { actor?: { id?: string } } })?.context
+            ?.actor?.id === id,
+      ).length;
+    const before = requestsBy("measure-read");
     const durations: number[] = [];
     for (let n = 0; n < 100; n += 1) {
       const started = performance.now();
       await select();
       durations.push(performance.now() - started);
     }
-    const foregroundDuringWarmReads = f.requests.length - before;
-    await wait(2_200);
+    const foreground = requestsBy("measure-read");
+    const foregroundDuringWarmReads = foreground - before;
+    const refreshDeadline = performance.now() + 30_000;
+    while (
+      requestsBy(CLOUD_REPLY_REFRESH_ACTOR) === 0 &&
+      performance.now() < refreshDeadline
+    ) {
+      await select();
+      await wait(50);
+    }
     const pid = children.at(-1)?.process.pid;
     const stats =
       pid === undefined ? { rssBytes: -1, threads: -1 } : linuxStats(pid);
@@ -197,16 +211,7 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
       project: fx.PROJECT,
     };
     const diskBytes = cacheBytes(replyCachePath(String(f.env.HOME), key));
-    const foreground = f.requests.filter(
-      (call) =>
-        (call.body as { context?: { actor?: { id?: string } } })?.context?.actor
-          ?.id === "measure-read",
-    ).length;
-    const background = f.requests.filter(
-      (call) =>
-        (call.body as { context?: { actor?: { id?: string } } })?.context?.actor
-          ?.id === CLOUD_REPLY_REFRESH_ACTOR,
-    ).length;
+    const background = requestsBy(CLOUD_REPLY_REFRESH_ACTOR);
     const cache = await openReplyCache(String(f.env.HOME), key);
     if (cache === undefined) throw new Error("reply cache did not open");
     const rowReads: number[] = [];
