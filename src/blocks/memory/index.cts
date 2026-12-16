@@ -115,6 +115,7 @@ interface Proposal {
 type Approval =
   | { readonly by: "owner"; readonly quote: string }
   | { readonly by: "agent"; readonly reason: string };
+type Trust = "owner" | "agent" | "unreviewed";
 interface NoteFields {
   readonly text: string;
   /** On an edit, null clears the scope and absent keeps it. */
@@ -878,6 +879,22 @@ function versionsOf(
     },
   ];
 }
+function trustOf(
+  record: StateRecord,
+  value: NoteValue,
+  revision?: number,
+): Trust {
+  if (value.status !== undefined) return "unreviewed";
+  const current =
+    revision === undefined ||
+    (revision === record.revision &&
+      !value.previous.some((entry) => entry.revision === revision)) ||
+    revision === value.textRevision;
+  const approval = current
+    ? value.versionApproval
+    : value.previous.find((entry) => entry.revision === revision)?.approval;
+  return approval?.by ?? "unreviewed";
+}
 function present(
   source: Source,
   id: string,
@@ -887,12 +904,14 @@ function present(
   versions = shown(source.state, record, value),
   movedFrom?: string,
   replacedBy: string[] = [],
+  servedRevision?: number,
 ) {
   return {
     id,
     ...(replacedBy.length ? { replacedBy } : {}),
     ...label(source),
     revision: record.revision,
+    trust: trustOf(record, value, servedRevision),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
     ...(value.kind === undefined ? {} : { kind: value.kind }),
     ...(value.date === undefined ? {} : { date: value.date }),
@@ -2205,6 +2224,7 @@ module.exports = {
       projects?: readonly string[];
       scope?: string;
       tag?: string;
+      trust?: Trust;
       limit?: number;
       cursor?: string;
     };
@@ -2278,7 +2298,9 @@ module.exports = {
               note.value.proposal?.scope === input.scope) &&
             (input.tag === undefined ||
               note.value.tags.includes(input.tag) ||
-              note.value.proposal?.tags.includes(input.tag) === true),
+              note.value.proposal?.tags.includes(input.tag) === true) &&
+            (input.trust === undefined ||
+              trustOf(note.record, note.value) === input.trust),
         )
         .map((note) => {
           return {
@@ -2329,6 +2351,7 @@ module.exports = {
           ...label(source),
           score: Math.round(score * 1000) / 1000,
           revision: note.record.revision,
+          trust: trustOf(note.record, note.value),
           ...(note.value.scope === undefined
             ? {}
             : { scope: note.value.scope }),
@@ -2437,6 +2460,7 @@ module.exports = {
         shown(source.state, record, value),
         movedFrom,
         replacedBy,
+        input.revision,
       ),
     };
   },

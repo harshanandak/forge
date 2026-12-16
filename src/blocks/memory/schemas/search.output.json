@@ -35,6 +35,7 @@
             "type": "integer",
             "minimum": 1
           },
+          "trust": { "$ref": "defs.json#/$defs/Trust" },
           "scope": {
             "$ref": "defs.json#/$defs/Scope"
           },
@@ -62,6 +63,7 @@
           "origin",
           "score",
           "revision",
+          "trust",
           "tags",
           "snippet",
           "updatedAt"

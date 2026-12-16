@@ -27,6 +27,10 @@
     "tag": {
       "$ref": "defs.json#/$defs/Tag"
     },
+    "trust": {
+      "$ref": "defs.json#/$defs/Trust",
+      "description": "Only hits whose served text has this review tier. Filtering happens before limit and paging."
+    },
     "limit": {
       "type": "integer",
       "minimum": 1,
