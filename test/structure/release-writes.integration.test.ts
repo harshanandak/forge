@@ -20,6 +20,11 @@ bun() {
     printf 'main proof\n'
     return "$proof_status"
   fi
+  if [[ "$1" == tools/release/platform-packages.ts ]]; then
+    [[ -z "$GH_TOKEN" ]] || return 91
+    printf 'platform %s\n' "$2"
+    return "$platform_status"
+  fi
   [[ "$1 $2" == 'run -' ]] || return 90
   [[ -z "$GH_TOKEN" ]] || return 91
   cat >/dev/null
@@ -37,6 +42,7 @@ function executeWrite(
   mutation: string,
   before: number,
   after: number,
+  platform = 0,
 ) {
   const step = jobs[job]!.steps.find((s) => s.run?.includes(mutation))!;
   const result = Bun.spawnSync(
@@ -47,7 +53,7 @@ function executeWrite(
       "-eo",
       "pipefail",
       "-c",
-      `proof_status=${before}\nafter_registry=${after}\n${stubCommands}\n${step.run}`,
+      `proof_status=${before}\nafter_registry=${after}\nplatform_status=${platform}\n${stubCommands}\n${step.run}`,
     ],
     {
       env: {
@@ -69,7 +75,18 @@ test("publish refuses an expired main proof before npm writes", () => {
   const rejected = executeWrite("publish", "npm publish", 1, 1);
   expect(rejected).toEqual({ exit: 1, log: "main proof\n" });
   const accepted = executeWrite("publish", "npm publish", 0, 0);
-  expect(accepted).toEqual({ exit: 0, log: "main proof\nregistry write\n" });
+  expect(accepted).toEqual({
+    exit: 0,
+    log: "main proof\nplatform publish\nregistry write\n",
+  });
+}, 10_000);
+
+test("a failed platform publish leaves forge-workflow unpublished", () => {
+  const rejected = executeWrite("publish", "npm publish", 0, 0, 1);
+  expect(rejected).toEqual({
+    exit: 1,
+    log: "main proof\nplatform publish\n",
+  });
 }, 10_000);
 
 test("promotion refuses main advancing during the registry preflight", () => {
@@ -79,6 +96,6 @@ test("promotion refuses main advancing during the registry preflight", () => {
   const accepted = executeWrite("promote", "npm dist-tag add", 0, 0);
   expect(accepted.exit).toBe(0);
   expect(accepted.log).toMatch(
-    /registry before\n[^]*main proof\nregistry write\nregistry after\n$/,
+    /registry before\n[^]*main proof\nplatform promote\nregistry write\nregistry after\n$/,
   );
 }, 10_000);

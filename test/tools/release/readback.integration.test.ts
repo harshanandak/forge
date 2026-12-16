@@ -25,6 +25,25 @@ const repository = "https://github.com/harshanandak/forge";
 const commit = "b".repeat(40);
 const tarball = join(dir, "candidate.tgz");
 const integrity = "sha512-" + hash("sha512", "reviewed archive", "base64");
+const targetKeys = [
+  "linux-x64",
+  "linux-arm64",
+  "darwin-arm64",
+  "darwin-x64",
+  "win32-x64",
+] as const;
+const platformPackage = (key: string) => `forge-workflow-${key}`;
+const platformKey = `${process.platform}-${process.arch}`;
+const platformName = platformPackage(platformKey);
+const platformFile = `${platformName}-${version}.tgz`;
+const platformBytes = Buffer.from(`reviewed platform ${platformName}`);
+const platformDigest = hash("sha512", platformBytes);
+const platformIntegrity = "sha512-" + hash("sha512", platformBytes, "base64");
+const platformDir = join(dir, "platform-artifacts");
+const registryCwd = join(dir, "registry-cwd");
+const foreignPlatformName = platformPackage(
+  targetKeys.find((key) => key !== platformKey)!,
+);
 let certificate = "";
 let foreignCertificate = "";
 beforeAll(() => {
@@ -50,6 +69,16 @@ beforeAll(() => {
   }
   writeFileSync(tarball, "reviewed archive");
   mkdirSync(join(dir, "bin"));
+  for (const parent of [platformDir, join(registryCwd, "platform-packed")]) {
+    mkdirSync(parent, { recursive: true });
+    for (const key of targetKeys) {
+      const name = platformPackage(key);
+      writeFileSync(
+        join(parent, `${name}-${version}.tgz`),
+        `reviewed platform ${name}`,
+      );
+    }
+  }
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -233,13 +262,19 @@ const registryStep = (job: string) =>
 
 const registryTransport = `
   import { hash as fixtureHash } from 'node:crypto';
+  import { readdirSync as fixtureReaddir, readFileSync as fixtureRead } from 'node:fs';
+  const artifactSuffix = '-' + process.env.VERSION + '.tgz';
+  const artifacts = new Map([['forge-workflow', fixtureRead(process.env.TARBALL)]]);
+  for (const file of fixtureReaddir('platform-packed'))
+    artifacts.set(file.slice(0, -artifactSuffix.length), fixtureRead('platform-packed/' + file));
   let elapsed = 0, versions = 0, tags = 0;
   Object.defineProperty(performance, 'now', { value: () => elapsed });
   globalThis.setTimeout = (resolve, delay) => { elapsed += delay; resolve(); };
   globalThis.fetch = async (url) => {
     const path = new URL(url).pathname;
+    const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
     const headers = { 'CF-Cache-Status': 'DYNAMIC' };
-    if (path === '/-/package/forge-workflow/dist-tags') {
+    if (parts[0] === '-' && parts[1] === 'package') {
       tags++;
       if (fault === 'tag 404') return new Response(null, { status: 404 });
       return Response.json({ next: fault === 'next' ? '0.0.0' : process.env.VERSION }, { headers });
@@ -248,9 +283,10 @@ const registryTransport = `
     if (fault === 'cached 404') return new Response(null, { status: 404, headers: { 'CF-Cache-Status': 'HIT' } });
     if (fault === 'version 503') return new Response(null, { status: 503 });
     if (elapsed < visibleAt) return new Response(null, { status: 404 });
+    const name = parts[0];
     return Response.json({
-      name: 'forge-workflow', version: fault === 'version' ? '0.0.0' : process.env.VERSION,
-      dist: { integrity: fault === 'integrity' ? 'wrong' : 'sha512-' + fixtureHash('sha512', 'reviewed archive', 'base64'),
+      name, version: fault === 'version' ? '0.0.0' : process.env.VERSION,
+      dist: { integrity: fault === 'integrity' ? 'wrong' : 'sha512-' + fixtureHash('sha512', artifacts.get(name), 'base64'),
               attestations: fault === 'provenance' ? {} : { provenance: { predicateType: 'fixture' } } },
     }, { headers });
   };
@@ -258,7 +294,7 @@ const registryTransport = `
 `;
 
 for (const [job, fault, visibleAt, elapsed, versions, tags, error] of [
-  ["registry-visibility", "", 360_000, 360_000, 37, 1, ""],
+  ["registry-visibility", "", 360_000, 360_000, 42, 6, ""],
   [
     "registry-visibility",
     "",
@@ -329,6 +365,7 @@ for (const [job, fault, visibleAt, elapsed, versions, tags, error] of [
     const output = Bun.spawnSync([process.execPath, "run", "-"], {
       stdin: Buffer.from(input + registryTransport + script),
       env: { ...process.env, ...step.env, VERSION: version, TARBALL: tarball },
+      cwd: registryCwd,
       timeout: 2_000,
     });
     const stderr = output.stderr.toString();
@@ -346,6 +383,11 @@ test("inline readback sends unique nonces and rejects unverifiable HTTP 200s", (
   const transport = `
     import assert from 'node:assert/strict';
     import { hash as fixtureHash } from 'node:crypto';
+    import { readdirSync as fixtureReaddir, readFileSync as fixtureRead } from 'node:fs';
+    const artifactSuffix = '-' + process.env.VERSION + '.tgz';
+    const artifacts = new Map([['forge-workflow', fixtureRead(process.env.TARBALL)]]);
+    for (const file of fixtureReaddir('platform-packed'))
+      artifacts.set(file.slice(0, -artifactSuffix.length), fixtureRead('platform-packed/' + file));
     const seen = new Set();
     globalThis.fetch = async (url, options) => {
       const parsed = new URL(url);
@@ -359,9 +401,10 @@ test("inline readback sends unique nonces and rejects unverifiable HTTP 200s", (
       const headers = new Headers();
       if (cacheStatus !== '-') headers.set('CF-Cache-Status', cacheStatus);
       if (age !== '-') headers.set('Age', age);
+      const name = parsed.pathname.split('/').filter(Boolean).map(decodeURIComponent)[parsed.pathname.includes('/-/package/') ? 2 : 0];
       return Response.json(parsed.pathname.endsWith('/dist-tags') ? { next: process.env.VERSION } : {
-        name: 'forge-workflow', version: process.env.VERSION,
-        dist: { integrity: 'sha512-' + fixtureHash('sha512', 'reviewed archive', 'base64'),
+        name, version: process.env.VERSION,
+        dist: { integrity: 'sha512-' + fixtureHash('sha512', artifacts.get(name), 'base64'),
                 attestations: { provenance: { predicateType: 'fixture' } } },
       }, { headers });
     };
@@ -384,6 +427,7 @@ test("inline readback sends unique nonces and rejects unverifiable HTTP 200s", (
     const output = Bun.spawnSync([process.execPath, "run", "-"], {
       stdin: Buffer.from(input + transport + script),
       env: { ...process.env, VERSION: version, TARBALL: tarball },
+      cwd: registryCwd,
       timeout: 2_000,
     });
     const stderr = output.stderr.toString();
@@ -429,6 +473,14 @@ function fixture() {
       },
     },
   };
+  const platformStatement = structuredClone(statement);
+  platformStatement.subject = [
+    {
+      name: `pkg:npm/${platformName}@${version}`,
+      digest: { sha512: platformDigest },
+    },
+  ];
+  const platformBundle = structuredClone(bundle);
   const audit = {
     invalid: [] as unknown[],
     missing: [] as unknown[],
@@ -438,6 +490,12 @@ function fixture() {
         version,
         registry: "https://registry.npmjs.org",
         attestationBundles: [bundle],
+      },
+      {
+        name: platformName,
+        version,
+        registry: "https://registry.npmjs.org",
+        attestationBundles: [platformBundle],
       },
     ],
   };
@@ -449,10 +507,24 @@ function fixture() {
         integrity,
         resolved: `https://registry.npmjs.org/forge-workflow/-/forge-workflow-${version}.tgz`,
       },
+      [`node_modules/${platformName}`]: {
+        version,
+        integrity: platformIntegrity,
+        resolved: `https://registry.npmjs.org/${platformName}/-/${platformFile}`,
+      },
     },
   };
   const record = { ...identity, runId: "12345" };
-  return { statement, bundle, audit, identity, lock, record };
+  return {
+    statement,
+    bundle,
+    platformStatement,
+    platformBundle,
+    audit,
+    identity,
+    lock,
+    record,
+  };
 }
 type Fixture = ReturnType<typeof fixture>;
 const workflow = (f: Fixture) =>
@@ -518,6 +590,79 @@ const rows: [string, (f: Fixture) => void, string?][] = [
       Object.assign(f.lock.packages["node_modules/forge-workflow"], {
         integrity: "sha512-other",
       }),
+  ],
+  [
+    "substituted installed platform archive",
+    (f) =>
+      Object.assign(f.lock.packages[`node_modules/${platformName}`]!, {
+        integrity: "sha512-other",
+      }),
+  ],
+  [
+    "missing installed platform package",
+    () =>
+      rmSync(join(dir, "node_modules", platformName), {
+        recursive: true,
+        force: true,
+      }),
+  ],
+  [
+    "unexpected installed platform package",
+    () =>
+      mkdirSync(join(dir, "node_modules", foreignPlatformName), {
+        recursive: true,
+      }),
+  ],
+  [
+    "missing platform lock entry",
+    (f) =>
+      Reflect.deleteProperty(f.lock.packages, `node_modules/${platformName}`),
+  ],
+  [
+    "missing platform provenance",
+    (f) => {
+      f.audit.verified = f.audit.verified.filter(
+        (entry) => entry.name === "forge-workflow",
+      );
+    },
+  ],
+  [
+    "foreign platform version",
+    (f) => Object.assign(f.audit.verified[1]!, { version: "other" }),
+  ],
+  [
+    "substituted platform attested archive",
+    (f) => {
+      f.platformStatement.subject[0]!.digest.sha512 = "c".repeat(128);
+    },
+  ],
+  [
+    "foreign platform subject",
+    (f) =>
+      Object.assign(f.platformStatement.subject[0]!, {
+        name: "pkg:npm/other@1.0.0",
+      }),
+  ],
+  [
+    "foreign platform build commit",
+    (f) => {
+      f.platformStatement.predicate.buildDefinition.resolvedDependencies[0]!.digest.gitCommit =
+        "c".repeat(40);
+    },
+  ],
+  [
+    "foreign platform signer with matching payload",
+    (f) => {
+      f.platformBundle.bundle.verificationMaterial.x509CertificateChain.certificates[0]!.rawBytes =
+        foreignCertificate;
+    },
+  ],
+  [
+    "missing platform signing certificate",
+    (f) => {
+      f.platformBundle.bundle.verificationMaterial.x509CertificateChain.certificates =
+        [];
+    },
   ],
   ["missing provenance", (f) => Object.assign(f.audit, { verified: [] })],
   [
@@ -593,12 +738,17 @@ for (const [name, change, expectedCommit] of rows)
     const marker = join(dir, "executed");
     rmSync(marker, { force: true });
     const f = fixture();
+    rmSync(join(dir, "node_modules"), { recursive: true, force: true });
+    mkdirSync(join(dir, "node_modules", platformName), { recursive: true });
     change(f);
     const recordPath = join(dir, "build.json");
     rmSync(recordPath, { force: true });
     if (f.record) writeFileSync(recordPath, JSON.stringify(f.record));
     f.bundle.bundle.dsseEnvelope.payload = Buffer.from(
       JSON.stringify(f.statement),
+    ).toString("base64");
+    f.platformBundle.bundle.dsseEnvelope.payload = Buffer.from(
+      JSON.stringify(f.platformStatement),
     ).toString("base64");
     const paths = [f.identity, f.audit, f.lock].map((value, index) => {
       const path = join(
@@ -620,6 +770,7 @@ for (const [name, change, expectedCommit] of rows)
         bun,
         resolve(import.meta.dirname, "../../../tools/release/readback.mjs"),
         ...paths,
+        platformDir,
       ],
       {
         env: {
@@ -668,7 +819,7 @@ for (const [name, change, expectedCommit] of rows)
       expect(removed).not.toBe(source);
       const mutant = join(dir, "guard-removed.mjs");
       writeFileSync(mutant, removed);
-      const unguarded = Bun.spawnSync([bun, mutant, ...paths], {
+      const unguarded = Bun.spawnSync([bun, mutant, ...paths, platformDir], {
         env: {
           ...process.env,
           VERSION: version,

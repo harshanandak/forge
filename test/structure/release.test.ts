@@ -276,6 +276,7 @@ test("promotion requires the installed registry journey and exact identity/prove
   const runs = job.steps.map((step) => step.run ?? "").join("\n");
   expect(runs).toContain("--include-attestations");
   expect(runs).toContain("tools/release/readback.mjs");
+  expect(runs.match(/readback\.mjs[^\n]*platform-packed/g)).toHaveLength(2);
   const proof = new URL("../../tools/release/readback.mjs", import.meta.url);
   expect(readFileSync(proof, "utf8")).toContain('"--version", "--json"');
   const journeys = new URL("../../tools/release/journeys.mjs", import.meta.url);
@@ -404,6 +405,68 @@ for (const change of [
   }, 1000);
 }
 
+test("verify approves one digest for the five downloaded platform artifacts", () => {
+  const { jobs } = workflow();
+  expect(jobs.verify?.outputs?.platform_digest).toBe(
+    "${{ steps.platform.outputs.digest }}",
+  );
+  const downloads = Object.entries(jobs).map(([name, job]) => ({
+    name,
+    found: job.steps.filter((step) =>
+      step.with?.pattern?.startsWith("native-package-"),
+    ),
+  }));
+  for (const { name, found } of downloads) {
+    expect(found, name).toHaveLength(1);
+    expect(found[0]?.with).toMatchObject({
+      pattern: "native-package-*",
+      path: "platform-packed",
+      "merge-multiple": true,
+      "run-id": "${{ inputs.run_id }}",
+      "github-token": "${{ github.token }}",
+    });
+  }
+  const platform = jobs.verify?.steps.find((step) => step.id === "platform");
+  expect(platform?.run?.trim()).toBe(
+    'digest=$(bun tools/release/platform-packages.ts verify platform-packed "$TARBALL")\necho "digest=$digest" >> "$GITHUB_OUTPUT"',
+  );
+  const check = jobs.verify?.steps.findIndex((step) => step.id === "check");
+  const approved = jobs.verify?.steps.findIndex(
+    (step) => step.id === "platform",
+  );
+  expect(check).toBeGreaterThanOrEqual(0);
+  expect(approved).toBeGreaterThan(check!);
+}, 1000);
+
+test("platform writes precede the forge-workflow publish and tag write", () => {
+  const { jobs } = workflow();
+  const publish = jobs.publish?.steps.find((step) =>
+    step.run?.includes("npm publish"),
+  )?.run;
+  const promote = jobs.promote?.steps.find((step) =>
+    step.run?.includes("npm dist-tag add"),
+  )?.run;
+  expect(publish).toMatch(
+    /platform-packages\.ts publish[^\n]*\nnpm publish "\$TARBALL"/,
+  );
+  expect(promote).toMatch(
+    /platform-packages\.ts promote[^\n]*\nnpm dist-tag add "forge-workflow@\$VERSION"/,
+  );
+}, 1000);
+
+test("readback-only recovery never publishes or moves tags", () => {
+  const { jobs } = workflow();
+  const recovery = jobs.publish?.steps.find((step) =>
+    step.run?.includes(recoverySummary),
+  );
+  expect(recovery?.if).toBe(recoveryCondition);
+  expect(recovery?.run).not.toContain("platform-packages.ts publish");
+  expect(recovery?.run).not.toContain("npm publish");
+  expect(
+    jobs.promote?.steps.some((step) => step.run?.includes(recoverySummary)),
+  ).toBe(false);
+}, 1000);
+
 test("release validates live main before both approved registry mutations", () => {
   const { jobs } = workflow();
   expect(jobs.verify?.outputs?.main_sha).toBe(
@@ -426,8 +489,12 @@ test("release validates live main before both approved registry mutations", () =
     });
     expect(step?.if).toBe(name === "publish" ? publishCondition : undefined);
     expect(step?.["continue-on-error"]).toBeUndefined();
+    const platform =
+      name === "publish"
+        ? "bun tools/release/platform-packages.ts publish platform-packed"
+        : "bun tools/release/platform-packages.ts promote platform-packed";
     expect(step?.run).toContain(
-      `bun tools/release/source.ts\nunset GH_TOKEN\n${mutation}`,
+      `bun tools/release/source.ts\nunset GH_TOKEN\n${platform} \"$PLATFORM_DIGEST\"\n${mutation}`,
     );
     expect(job.permissions?.actions).toBe("read");
     expect(

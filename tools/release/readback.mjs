@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { hash, X509Certificate } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
-const [bin, auditFile, lockFile] = process.argv.slice(2);
+const [bin, auditFile, lockFile, platformDir] = process.argv.slice(2);
 const {
   VERSION: version,
   EXPECTED_COMMIT: commit = process.env.GITHUB_SHA,
@@ -13,15 +13,39 @@ const {
   CI_RUN: runId,
 } = process.env;
 assert.match(commit ?? "", /^[a-f0-9]{40}$/);
+assert.ok(platformDir);
 const digest = hash("sha512", readFileSync(tarball));
 const integrity = "sha512-" + Buffer.from(digest, "hex").toString("base64");
-const installed = read(lockFile).packages["node_modules/forge-workflow"];
+const suffix = `-${version}.tgz`;
+const files = readdirSync(platformDir).sort();
+assert.ok(files.length === 5 && files.every((file) => file.endsWith(suffix)));
+const platformFile = `forge-workflow-${process.platform}-${process.arch}${suffix}`;
+assert.ok(files.includes(platformFile));
+const platformName = platformFile.slice(0, -suffix.length);
+const platformDigest = hash(
+  "sha512",
+  readFileSync(join(platformDir, platformFile)),
+);
+const platformIntegrity =
+  "sha512-" + Buffer.from(platformDigest, "hex").toString("base64");
+const lockPackages = read(lockFile).packages;
+const installed = lockPackages["node_modules/forge-workflow"];
 assert.equal(installed.version, version);
 assert.equal(installed.integrity, integrity);
 assert.equal(
   installed.resolved,
   `https://registry.npmjs.org/forge-workflow/-/forge-workflow-${version}.tgz`,
 );
+const platform = lockPackages[`node_modules/${platformName}`];
+assert.equal(
+  `${platform.version} ${platform.integrity} ${platform.resolved}`,
+  `${version} ${platformIntegrity} https://registry.npmjs.org/${platformName}/-/${platformFile}`,
+);
+const modules = join(dirname(lockFile), "node_modules");
+assert.ok(existsSync(join(modules, platformName)));
+for (const file of files)
+  if (file !== platformFile)
+    assert.ok(!existsSync(join(modules, file.slice(0, -suffix.length))));
 const audit = read(auditFile);
 assert.deepEqual(audit.invalid, []);
 assert.deepEqual(audit.missing, []);
@@ -57,6 +81,33 @@ const { certificate, x509CertificateChain } = bundle.verificationMaterial;
 const der = (certificate ?? x509CertificateChain.certificates[0]).rawBytes;
 const signer = new X509Certificate(Buffer.from(der, "base64")).subjectAltName;
 assert.equal(signer, `URI:${repo}/${path}@${ref}`);
+const pv = audit.verified.filter((p) => p.name === platformName);
+assert.equal(pv.length, 1);
+assert.equal(pv[0].version, version);
+assert.equal(new URL(pv[0].registry).href, "https://registry.npmjs.org/");
+const pb = pv[0].attestationBundles.filter((b) => b.predicateType === type);
+assert.equal(pb.length, 1);
+const ps = JSON.parse(
+  Buffer.from(pb[0].bundle.dsseEnvelope.payload, "base64").toString("utf8"),
+);
+assert.equal(ps._type, "https://in-toto.io/Statement/v1");
+assert.equal(ps.predicateType, type);
+assert.deepEqual(ps.subject, [
+  {
+    name: `pkg:npm/${platformName}@${encodeURIComponent(version)}`,
+    digest: { sha512: platformDigest },
+  },
+]);
+assert.deepEqual(
+  ps.predicate.buildDefinition,
+  statement.predicate.buildDefinition,
+);
+const pm = pb[0].bundle.verificationMaterial;
+const pd = (pm.certificate ?? pm.x509CertificateChain.certificates[0]).rawBytes;
+assert.equal(
+  new X509Certificate(Buffer.from(pd, "base64")).subjectAltName,
+  signer,
+);
 assert.deepEqual(
   read(resolve(dirname(bin), "../build.json")),
   { version, commit, dirty: false, runId },
@@ -72,6 +123,8 @@ console.log(
     ...identity,
     runId,
     integrity,
+    platform: platformName,
+    platformIntegrity,
     node: process.version,
     bin: resolve(bin),
   }),

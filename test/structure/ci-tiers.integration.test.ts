@@ -461,6 +461,23 @@ test("packed CI builds and tests share the event commit", () => {
   }
 }, 1_000);
 
+test("pack builds before adding the manifest and checks before hashing", () => {
+  const step = jobs.pack?.steps.find((row) => row.id === "pack");
+  const run = step?.run ?? "";
+  const positions = [
+    "bun run build",
+    "bun tools/release/packed-manifest.ts add package.json",
+    "tarball=$(npm pack --ignore-scripts",
+    'bun tools/release/packed-manifest.ts check "$RUNNER_TEMP/forge-workflow.tgz"',
+    "digest=$(sha256sum forge-workflow.tgz",
+  ].map((token) => run.indexOf(token));
+  assert.ok(positions.every((position) => position >= 0));
+  assert.deepEqual(
+    positions,
+    [...positions].sort((left, right) => left - right),
+  );
+}, 1_000);
+
 test("CI restores Bun's package cache before each job's first install", () => {
   for (const [id, job] of Object.entries(jobs)) {
     const install = job.steps.findIndex((step) =>
