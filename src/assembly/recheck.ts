@@ -147,6 +147,7 @@ export async function recheckRecords(input: {
     Object.entries(input.env).filter(([name]) => SAFE_ENV.test(name)),
   );
   env.GIT_LITERAL_PATHSPECS = "1";
+  env.GIT_NO_LAZY_FETCH = "1";
   env.GIT_TERMINAL_PROMPT = "0";
   env.GIT_OPTIONAL_LOCKS = "0";
   const fail = (reason: string): never => {

@@ -385,8 +385,8 @@ test("issue orient appends a recheck hint for a cited tracked file changed after
   expect(orient.ok).toBe(true);
   const pack = orient.result?.pack as string;
   expect(pack).toContain("## Recheck");
-  expect(pack).toContain(
-    "recheck-guide — src/cited.ts — changed 2026-12-12T00:00:00+00:00 — record 2026-12-11",
+  expect(pack).toMatch(
+    /recheck-guide — src\/cited\.ts — changed 2026-12-12T00:00:00(?:Z|\+00:00) — record 2026-12-11/,
   );
 }, 60_000);
 
