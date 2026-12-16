@@ -1,4 +1,11 @@
-import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { timingSafeEqual } from "node:crypto";
+import {
+  afterEach,
+  expect,
+  setDefaultTimeout,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { commandV3 } from "../../cloud/src/v3-commands.ts";
@@ -17,6 +24,13 @@ import {
 import { MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: timingSafeEqual,
+  });
+
+afterEach(() => setSystemTime());
 
 setDefaultTimeout(30_000);
 
