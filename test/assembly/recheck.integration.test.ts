@@ -85,13 +85,24 @@ test("recheckRecords reads real git for accented names, merge resolutions and ne
     const monitor = join(root, "monitor.sh");
     writeFileSync(monitor, "#!/bin/sh\ntouch monitor-ran\n", { mode: 0o755 });
     git(after, "config", "core.fsmonitor", "./monitor.sh");
+    const clean = join(root, "clean.sh");
+    writeFileSync(clean, "#!/bin/sh\ntouch filter-ran\ncat\n", { mode: 0o755 });
+    git(after, "config", "filter.probe.clean", "./clean.sh");
+    writeFileSync(join(root, ".gitattributes"), "caf* filter=probe\n");
+    writeFileSync(join(root, "café.ts"), "new");
     writeFileSync(join(project, "inner.ts"), "edited");
     expect(await recheck(project, ["inner.ts"])).toMatchObject({
       kind: "hints",
       hints: [{ path: "inner.ts", changedAt: "in uncommitted work" }],
     });
+    expect(await recheck(root, ["café.ts"])).toMatchObject({
+      kind: "hints",
+      hints: [{ path: "café.ts" }],
+    });
+    expect(existsSync(join(root, "filter-ran"))).toBe(false);
     expect(existsSync(join(root, "monitor-ran"))).toBe(false);
     git(after, "diff", "--name-only", "HEAD");
+    expect(existsSync(join(root, "filter-ran"))).toBe(true);
     expect(existsSync(join(root, "monitor-ran"))).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });

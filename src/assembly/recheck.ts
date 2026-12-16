@@ -6,6 +6,11 @@ import {
   createContextDocReader,
   liveContextDoc,
 } from "./context-resources.ts";
+import {
+  filterAttributeArgs,
+  filteredPaths,
+  localGitEnv,
+} from "./local-git.ts";
 export interface RecheckRecord {
   readonly name: string;
   readonly recordDate: string;
@@ -23,8 +28,6 @@ export type RecheckOutcome =
   | { readonly kind: "hints"; readonly hints: readonly RecheckHint[] }
   | { readonly kind: "unavailable"; readonly reason: string };
 const UNCOMMITTED = "in uncommitted work";
-const SAFE_ENV =
-  /^(PATH|PATHEXT|SystemRoot|WINDIR|ComSpec|TEMP|TMP|TMPDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA)$/i;
 const object = (value: unknown) =>
   typeof value === "object" && value !== null
     ? (value as Readonly<Record<string, unknown>>)
@@ -154,16 +157,7 @@ export async function recheckRecords(input: {
   if (input.executable.kind !== "resolved")
     return unavailable("git executable is unavailable");
   const executable = input.executable;
-  const env = Object.fromEntries(
-    Object.entries(input.env).filter(([name]) => SAFE_ENV.test(name)),
-  );
-  env.GIT_LITERAL_PATHSPECS = "1";
-  env.GIT_NO_LAZY_FETCH = "1";
-  env.GIT_TERMINAL_PROMPT = "0";
-  env.GIT_OPTIONAL_LOCKS = "0";
-  env.GIT_CONFIG_COUNT = "1";
-  env.GIT_CONFIG_KEY_0 = "core.fsmonitor";
-  env.GIT_CONFIG_VALUE_0 = "false";
+  const env = localGitEnv(input.env);
   const fail = (reason: string): never => {
     throw new Error(reason);
   };
@@ -197,12 +191,19 @@ export async function recheckRecords(input: {
     if (shallow.trim() === "true") return unavailable("the clone is shallow");
     if (shallow.trim() !== "false")
       return unavailable("the clone depth is unknown");
-    const diff = await git(
-      "diff",
-      "diff --name-only -z --relative --no-renames HEAD --"
-        .split(" ")
-        .concat(paths),
+    const filtered = filteredPaths(
+      await git("check-attr", filterAttributeArgs(paths)),
     );
+    const comparable = paths.filter((path) => !filtered.has(path));
+    const diff =
+      comparable.length === 0
+        ? ""
+        : await git(
+            "diff-index",
+            "diff-index --numstat -z --relative --no-renames --no-ext-diff --no-textconv --ignore-submodules=dirty HEAD --"
+              .split(" ")
+              .concat(comparable),
+          );
     const log = await git(
       "log",
       "log -c -z --format=%x1e%cI%x1e --name-only --relative --no-renames --"
@@ -211,7 +212,9 @@ export async function recheckRecords(input: {
     );
     const dates = parseGitLogDates(log);
     if (dates === undefined) return unavailable("git log output is unreadable");
-    const dirty = new Set(diff.split("\0").filter((path) => path !== ""));
+    const dirty = new Set(
+      diff.split("\0").map((row) => row.split("\t").slice(2).join("\t")),
+    );
     const hints: RecheckHint[] = [];
     for (const record of records) {
       const recordSeconds = seconds(parseDateMs(record.recordDate) || 0);
