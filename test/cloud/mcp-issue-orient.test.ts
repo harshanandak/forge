@@ -49,13 +49,14 @@ async function openProjectFixture() {
     owner: string,
     op: string,
     input: object,
+    requestId?: string,
   ): Promise<Reply> => {
     sequence += 1;
     return f.send(
       "mcp",
       {
         op,
-        requestId: `mcp-show-${sequence}`,
+        requestId: requestId ?? `mcp-show-${sequence}`,
         input,
         context: {
           actor: { kind: "agent", id: owner },
@@ -253,7 +254,12 @@ test("a repeated comment that replaces an expired receipt is still proven", asyn
   resultOf(await mcp(holder, "issue.create", { title: "Repeat comment" }));
   for (const n of [1, 2]) {
     resultOf(
-      await mcp(holder, "issue.comment", { id: "forge-1", body: "same note" }),
+      await mcp(
+        holder,
+        "issue.comment",
+        { id: "forge-1", body: "same note" },
+        "repeated-intent",
+      ),
     );
     const orient = resultOf<Orient>(
       await mcp(other, "issue.orient", { id: "forge-1" }),
