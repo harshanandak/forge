@@ -470,6 +470,41 @@ test("a repeated HEAD write returns its first result after the claim was release
   );
 });
 
+test("another session of one device cannot repeat a HEAD write as its own", async () => {
+  const { f, mcp } = await openProject();
+  resultOf(await mcp(owner, "issue.create", { title: "Handoff" }));
+  const writerFor = async (session: string) => {
+    const issued = await f.send("devices", {
+      device: "laptop",
+      session,
+      ttlMs: 3_600_000,
+    });
+    const { token } = (issued.body as { value: { token: string } }).value;
+    return () =>
+      f.send(
+        "command",
+        {
+          op: "cloud.head-write",
+          requestId: "device-head",
+          input: { id: "forge-1", expectRevision: 0, current: "now" },
+          context: {
+            actor: { kind: "agent", id: "fixture" },
+            session: { id: session },
+          },
+        },
+        { authorization: `Bearer ${token}` },
+      );
+  };
+  const one = await writerFor("one");
+  const two = await writerFor("two");
+  const first = resultOf<Head>(await one());
+  expect(first.writtenBy).toMatchObject({ session: { id: "one" } });
+  expect((await two()).body).toMatchObject({
+    error: { code: "REVISION_CONFLICT" },
+  });
+  expect(resultOf<Head>(await one())).toEqual(first);
+});
+
 test("replay accepts a HEAD stored before writers and refuses a changed writer claim", () => {
   const lease: LeaseRecord = {
     subject: "issue:work-1",
