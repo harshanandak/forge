@@ -240,6 +240,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "memory_list",
     "decision_show",
     "head_write",
+    "orient_and_claim",
     "submit_feedback",
   ]);
   const read = {
@@ -275,6 +276,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     read,
     read,
     read,
+    write,
     write,
     write,
   ]);

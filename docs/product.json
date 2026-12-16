@@ -741,6 +741,15 @@
         },
         {
           "blockId": "forge/cloud",
+          "declaredOp": "cloud.orient-and-claim",
+          "cli": "forge cloud orient-and-claim",
+          "mcp": {
+            "exposure": "conditional",
+            "name": "cloud_orient-and-claim"
+          }
+        },
+        {
+          "blockId": "forge/cloud",
           "declaredOp": "cloud.block-invoke",
           "cli": "forge cloud block-invoke",
           "mcp": { "exposure": "conditional", "name": "cloud_block-invoke" }

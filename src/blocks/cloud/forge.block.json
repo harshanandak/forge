@@ -158,6 +158,18 @@
       "callers": ["agent", "human"],
       "stability": "experimental"
     },
+    "cloud.orient-and-claim": {
+      "cli": "cloud.orient-and-claim",
+      "input": "schemas/orient-and-claim.input.json",
+      "output": "schemas/orient-and-claim.output.json",
+      "context": "leased",
+      "leaseMode": "acquire",
+      "timeoutMs": 15000,
+      "effects": ["issue:write"],
+      "idempotent": false,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
     "cloud.block-invoke": {
       "cli": "cloud.block-invoke",
       "input": "schemas/block-invoke.input.json",

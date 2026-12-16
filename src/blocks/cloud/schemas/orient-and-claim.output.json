@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["id", "pack", "claimed"],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "pack": {
+      "type": "string",
+      "minLength": 1
+    },
+    "omitted": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": ["section", "bytes", "cursor"],
+        "properties": {
+          "section": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "partial": {
+            "const": true
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "claimed": {
+      "type": "boolean"
+    },
+    "lease": {
+      "type": "object",
+      "required": ["generation", "expiresAt"],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "holder": {
+          "type": "object",
+          "required": ["actor", "session"],
+          "properties": {
+            "actor": {
+              "type": "object"
+            },
+            "session": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expiresAt": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "refusal": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": ["LEASE_HELD", "CLAIM_BLOCKED"]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "if": {
+    "properties": {
+      "claimed": {
+        "const": true
+      }
+    }
+  },
+  "then": {
+    "required": ["lease"]
+  },
+  "else": {
+    "required": ["refusal"]
+  },
+  "additionalProperties": false
+}

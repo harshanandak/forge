@@ -142,6 +142,11 @@
         }
       ]
     },
+    "cloud.orient-and-claim": {
+      "title": "Orient on an issue and claim it",
+      "summary": "Read an issue's orientation packet and claim it in one call through the MCP orient_and_claim tool. When someone holds the issue or a blocker, claimed is false with the reason and any holder. Local handler unavailable by design.",
+      "examples": [{ "input": { "id": "forge-1", "ttlSeconds": 3600 } }]
+    },
     "cloud.block-invoke": {
       "title": "Invoke a custom block operation",
       "summary": "Custom block operations run locally with the block installed (forge <op> locally). On the pinned MCP endpoint the cloud verifies the block and operation are registered, then returns a local-only refusal naming the block and digest instead of executing it.",

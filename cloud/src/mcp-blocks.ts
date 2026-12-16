@@ -2,6 +2,7 @@ import BlockListInput from "../../src/blocks/cloud/schemas/block-list.input.json
 import BlockRegisterInput from "../../src/blocks/cloud/schemas/block-register.input.json" with { type: "json" };
 import BlockShowInput from "../../src/blocks/cloud/schemas/block-show.input.json" with { type: "json" };
 import HeadWriteInput from "../../src/blocks/cloud/schemas/head-write.input.json" with { type: "json" };
+import OrientAndClaimInput from "../../src/blocks/cloud/schemas/orient-and-claim.input.json" with { type: "json" };
 import DecisionShowInput from "../../src/blocks/cloud/schemas/decision-show.input.json" with { type: "json" };
 import MemoryListInput from "../../src/blocks/cloud/schemas/memory-list.input.json" with { type: "json" };
 import type { BlockValue } from "./v3-block.ts";
@@ -12,6 +13,8 @@ import {
   UNKNOWN_WRITE_TOOL_ANNOTATIONS,
 } from "./mcp-annotations.ts";
 import type { McpTool } from "./mcp-read.ts";
+
+export const ORIENT_AND_CLAIM_OP = "cloud.orient-and-claim";
 
 export const BLOCK_TOOLS: readonly McpTool[] = [
   {
@@ -60,6 +63,14 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
     description:
       "Replace issue HEAD; omitted fields clear. Send leaseGeneration if you hold the claim.",
     inputSchema: HeadWriteInput,
+    annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
+  },
+  {
+    op: ORIENT_AND_CLAIM_OP,
+    name: "orient_and_claim",
+    description:
+      "Start work on an issue in one call: the issue_orient packet as it stood before the claim, plus the claim. When someone holds the issue or a blocker, claimed is false with the reason and any holder; retry later with a new intent_id.",
+    inputSchema: OrientAndClaimInput,
     annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   },
 ];

@@ -60,6 +60,11 @@ module.exports = {
       "UNAVAILABLE",
       "Issue HEAD is read on Forge Cloud; call issue_orient on the unified /mcp endpoint",
     ),
+  "cloud.orient-and-claim": () =>
+    fail(
+      "UNAVAILABLE",
+      "Issues on Forge Cloud are claimed there; call orient_and_claim on the unified /mcp endpoint",
+    ),
   "cloud.block-invoke": () =>
     fail(
       "UNAVAILABLE",
