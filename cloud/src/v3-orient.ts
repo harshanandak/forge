@@ -147,7 +147,7 @@ function sections(
   item: Record<string, unknown>,
   links: readonly Record<string, unknown>[],
   head: HeadValue | undefined,
-  proofs: AuthorProofs,
+  proofsFor: (comments: readonly OrientComment[]) => AuthorProofs,
 ): {
   facts: string;
   texts: Record<Section, string>;
@@ -186,7 +186,7 @@ function sections(
     shown.truncated === true
       ? `(${shownItems.length} of ${String(shown.total)} comments shown)`
       : "";
-  const comments = commentText(commentItems, proofs, suffix);
+  const comments = commentText(commentItems, proofsFor(commentItems), suffix);
   return {
     facts,
     comments,
@@ -234,10 +234,8 @@ function packet(
   const syncComments = () => {
     texts.comments = renderComments(remaining, commentSection.suffix);
     if (texts.comments !== "") return;
-    const at = included.indexOf("comments");
-    if (at >= 0) included.splice(at, 1);
-    if (given.comments !== "" && !omittedSections.includes("comments"))
-      omittedSections.push("comments");
+    included.splice(included.indexOf("comments"), 1);
+    omittedSections.push("comments");
   };
   const omissions = (): NonNullable<Orient["omitted"]> => {
     const entries: NonNullable<Orient["omitted"]> = [];
@@ -271,10 +269,16 @@ function packet(
     };
   };
   while (size(build()) > ORIENT_MAX_BYTES) {
-    const lowest = Math.min(
-      ...remaining.map((line) => AUTHOR_TRUST_RANK[line.tier]),
-    );
-    if (lowest < AUTHOR_TRUST_RANK.member) {
+    const candidates = included.filter((name) => name !== "head");
+    if (candidates.length === 0) break;
+    const drop = candidates.toSorted(
+      (a, b) =>
+        encoder.encode(texts[b]).length - encoder.encode(texts[a]).length,
+    )[0]!;
+    if (drop === "comments") {
+      const lowest = Math.min(
+        ...remaining.map((line) => AUTHOR_TRUST_RANK[line.tier]),
+      );
       const at = remaining.findIndex(
         (line) => AUTHOR_TRUST_RANK[line.tier] === lowest,
       );
@@ -284,15 +288,8 @@ function packet(
       syncComments();
       continue;
     }
-    const candidates = included.filter((name) => name !== "head");
-    if (candidates.length === 0) break;
-    const drop = candidates.toSorted(
-      (a, b) =>
-        encoder.encode(texts[b]).length - encoder.encode(texts[a]).length,
-    )[0]!;
     included.splice(included.indexOf(drop), 1);
-    if (!omittedSections.includes(drop)) omittedSections.push(drop);
-    if (drop === "comments") remaining.length = 0;
+    omittedSections.push(drop);
   }
   while (
     size(build()) > ORIENT_MAX_BYTES &&
@@ -368,7 +365,7 @@ export function orientMcpV3Issue(
     item,
     links,
     readIssueHead(db, image, number),
-    commentAuthorProofs(db, image),
+    (shown) => commentAuthorProofs(db, image, shown),
   );
   const id = String(item.id);
   if (cursor === undefined) return packet(id, facts, texts, comments);

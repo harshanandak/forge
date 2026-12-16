@@ -211,6 +211,43 @@ test("claimed comments drop before member comments over budget and remain readab
   expect(text).toContain("- [member] ");
 });
 
+test("a long issue body is omitted before short claimed comments", async () => {
+  const { f, mcp } = await openProjectFixture();
+  const device = await deviceCommands(f);
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: "Long body",
+      body: "b".repeat(6000),
+    }),
+  );
+  const written = await device({
+    op: "issue.comment",
+    requestId: "short-claimed",
+    input: { id: "forge-1", body: "short claimed note" },
+    context: { actor: { kind: "agent", id: "worker" } },
+  });
+  expect(written.status).toBe(200);
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  expect(orient.pack).toContain("short claimed note");
+  expect(orient.omitted!.map((item) => item.section)).toEqual(["body"]);
+});
+
+test("a member comment added after an orient read is still proven", async () => {
+  const mcp = await openProject();
+  resultOf(await mcp(holder, "issue.create", { title: "Later comment" }));
+  for (const n of [1, 2]) {
+    resultOf(
+      await mcp(holder, "issue.comment", { id: "forge-1", body: `note ${n}` }),
+    );
+    const orient = resultOf<Orient>(
+      await mcp(other, "issue.orient", { id: "forge-1" }),
+    );
+    expect(orient.pack).toContain(`- [member] comment:work-1:${n} `);
+  }
+});
+
 test("issue_orient keeps multibyte comment text intact under its trust label", async () => {
   const mcp = await openProject();
   resultOf(await mcp(holder, "issue.create", { title: "Wide comment" }));
