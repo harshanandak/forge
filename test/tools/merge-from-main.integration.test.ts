@@ -33,57 +33,164 @@ function createHistory(cwd: string) {
   const git = (...args: string[]) =>
     execFileSync(executable, args, { ...options, env }).trim();
   git("init", "-q", "-b", "main");
-  const tree = git("write-tree");
-  const commit = (message: string, ...parents: string[]) => {
-    const flags = parents.flatMap((sha) => ["-p", sha]);
-    return git("commit-tree", tree, "-m", message, ...flags);
+  const shas = new Map<string, string>();
+  let stamp = 1_700_000_000;
+  const importCommits = (
+    commits: readonly {
+      name: string;
+      message: string;
+      parents: readonly string[];
+    }[],
+    parentRef: (parent: string, markOf: ReadonlyMap<string, number>) => string,
+  ) => {
+    const markOf = new Map<string, number>();
+    const lines: string[] = [];
+    for (const [index, commit] of commits.entries()) {
+      markOf.set(commit.name, index + 1);
+      lines.push(
+        "commit refs/heads/main",
+        `mark :${index + 1}`,
+        `committer Forge Test <forge-test@example.com> ${stamp} +0000`,
+        `data ${Buffer.byteLength(commit.message, "utf8")}`,
+        commit.message,
+      );
+      stamp += 1;
+      commit.parents.forEach((parent, position) => {
+        lines.push(
+          `${position === 0 ? "from" : "merge"} ${parentRef(parent, markOf)}`,
+        );
+      });
+      lines.push("");
+    }
+    const marksFile = join(cwd, `fast-import-marks-${shas.size}`);
+    const result = spawnSync(
+      executable,
+      ["fast-import", "--quiet", "--force", `--export-marks=${marksFile}`],
+      { ...options, env, input: lines.join("\n") },
+    );
+    if (result.error) throw result.error;
+    if (result.status !== 0)
+      throw new Error(String(result.stderr ?? "fast-import failed"));
+    const exported = readFileSync(marksFile, "utf8");
+    rmSync(marksFile, { force: true });
+    for (const line of exported.split("\n")) {
+      const match = /^:(\d+) ([0-9a-f]+)$/u.exec(line);
+      if (!match) continue;
+      const name = [...markOf.entries()].find(
+        ([, mark]) => mark === Number(match[1]),
+      )?.[0];
+      if (name) shas.set(name, match[2]!);
+    }
   };
-  const root = commit("root");
-  const olderBase = commit("older main", root);
-  const base = commit("latest main", olderBase);
-  const topic = commit("PR head", root);
-  const feature = commit("other feature", root);
-  git("switch", "-q", "--detach", commit("Synthetic merge", base, topic));
-
-  const merge = commit("Merge main\n\n::error::x", topic, base);
-  const newerBase = commit("newer main", base);
-  git("update-ref", "refs/remotes/origin/main", newerBase);
-  const newerMerge = commit("Merge newer main", topic, newerBase);
-  const featureWithMain = commit("feature based on newer main", newerBase);
-  const followUp = (line: string) => commit(line, merge);
-
-  const linear = [
-    topic,
-    commit("Squash main", topic),
-    commit("Rebase PR onto main", base),
-  ];
+  const shaOf = (name: string) => shas.get(name)!;
+  const specs: {
+    name: string;
+    message: string;
+    parents: readonly string[];
+  }[] = [];
+  const spec = (name: string, message: string, ...parents: string[]) =>
+    specs.push({ name, message, parents });
+  spec("root", "root");
+  spec("olderBase", "older main", "root");
+  spec("base", "latest main", "olderBase");
+  spec("topic", "PR head", "root");
+  spec("feature", "other feature", "root");
+  spec("synthetic", "Synthetic merge", "base", "topic");
+  spec("merge", "Merge main\n\n::error::x", "topic", "base");
+  spec("newerBase", "newer main", "base");
+  spec("newerMerge", "Merge newer main", "topic", "newerBase");
+  spec("featureWithMain", "feature based on newer main", "newerBase");
+  spec("squashMain", "Squash main", "topic");
+  spec("rebasePr", "Rebase PR onto main", "base");
+  spec("mergeFeature", "Merge feature", "topic", "feature");
+  spec("alreadyBased", "PR already based on the tip", "base");
+  spec("noopMerge", "No-op merge", "alreadyBased", "base");
+  spec(
+    "mergeFeatureMain",
+    "Merge feature containing main",
+    "topic",
+    "featureWithMain",
+  );
+  spec("excusedConflict", `Merge main\n\n${reasons[0]}`, "topic", "base");
+  spec("excusedQueue", `Merge main\n\n${reasons[1]}`, "topic", "base");
+  spec("excusedCr", `Merge main\n\n${conflict}\r`, "topic", "base");
+  spec("reverseMerge", "Reverse merge", "base", "topic");
+  spec("olderMerge", "Merge older main", "topic", "olderBase");
+  spec("octopus", "Octopus merge", "topic", "feature", "base");
+  spec("untagged", conflict, "merge");
+  spec(
+    "badConflictCase",
+    "Merge main\n\nmerge-reason: Conflict",
+    "topic",
+    "base",
+  );
+  spec(
+    "badQueueCase",
+    "Merge main\n\nMerge-reason: queue rejection",
+    "topic",
+    "base",
+  );
+  importCommits(specs, (parent, markOf) => `:${markOf.get(parent)!}`);
+  importCommits(
+    [
+      {
+        name: "excusedFollow",
+        message: `${conflict} ${shaOf("merge").slice(0, 7)}`,
+        parents: ["merge"],
+      },
+      {
+        name: "badFollow",
+        message: `${conflict} ${shaOf("base")}`,
+        parents: ["merge"],
+      },
+    ],
+    (parent) => shaOf(parent),
+  );
+  const base = shaOf("base");
+  const topic = shaOf("topic");
+  const merge = shaOf("merge");
+  const untagged = shaOf("untagged");
+  const newerMerge = shaOf("newerMerge");
+  const shallow = join(cwd, "shallow");
+  const refUpdates = [
+    `update refs/heads/base ${base}`,
+    `update refs/heads/topic ${untagged}`,
+    `update refs/remotes/origin/main ${shaOf("newerBase")}`,
+    `update refs/heads/main ${shaOf("synthetic")}`,
+  ].join("\n");
+  const updateRefs = spawnSync(executable, ["update-ref", "--stdin"], {
+    ...options,
+    env,
+    input: `${refUpdates}\n`,
+  });
+  if (updateRefs.error) throw updateRefs.error;
+  if (updateRefs.status !== 0)
+    throw new Error(String(updateRefs.stderr ?? "update-ref failed"));
+  const source = pathToFileURL(cwd).href;
+  git("clone", "-q", "--depth=1", "--no-single-branch", source, shallow);
+  const linear = [topic, shaOf("squashMain"), shaOf("rebasePr")];
   const unrelated = [
-    commit("Merge feature", topic, feature),
-    commit("No-op merge", commit("PR already based on the tip", base), base),
-    commit("Merge feature containing main", topic, featureWithMain),
+    shaOf("mergeFeature"),
+    shaOf("noopMerge"),
+    shaOf("mergeFeatureMain"),
   ];
   const excused = [
-    ...reasons.map((line) => commit(`Merge main\n\n${line}`, topic, base)),
-    commit(`Merge main\n\n${conflict}\r`, topic, base),
-    followUp(`${conflict} ${merge.slice(0, 7)}`),
+    shaOf("excusedConflict"),
+    shaOf("excusedQueue"),
+    shaOf("excusedCr"),
+    shaOf("excusedFollow"),
   ];
   const unexcused = [
     merge,
-    commit("Reverse merge", base, topic),
-    commit("Merge older main", topic, olderBase),
-    commit("Octopus merge", topic, feature, base),
+    shaOf("reverseMerge"),
+    shaOf("olderMerge"),
+    shaOf("octopus"),
   ];
-  const untagged = followUp(conflict);
-  const shallow = join(cwd, "shallow");
-  git("branch", "base", base);
-  git("branch", "topic", untagged);
-  const source = pathToFileURL(cwd).href;
-  git("clone", "-q", "--depth=1", "--no-single-branch", source, shallow);
   const badReasons: [head: string, mergeSha?: string][] = [
-    [commit("Merge main\n\nmerge-reason: Conflict", topic, base)],
-    [commit("Merge main\n\nMerge-reason: queue rejection", topic, base)],
+    [shaOf("badConflictCase")],
+    [shaOf("badQueueCase")],
     [untagged, merge],
-    [followUp(`${conflict} ${base}`), merge],
+    [shaOf("badFollow"), merge],
   ];
 
   const run = (
