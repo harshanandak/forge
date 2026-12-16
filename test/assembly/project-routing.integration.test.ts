@@ -1,5 +1,5 @@
 // [integration] Real package entry, Git projects and a linked checkout use isolated stores.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -65,8 +65,28 @@ function baselineRepo(origin: string): string {
   baselineRepos.set(origin, root);
   return root;
 }
+let install = "";
+let bin = "";
+beforeAll(() => {
+  install = mkdtempSync(join(tmpdir(), "forge-project-routing-install-"));
+  for (const folder of ["dist", "templates"])
+    cpSync(join(repo, folder), join(install, folder), { recursive: true });
+  cpSync(join(repo, "package.json"), join(install, "package.json"));
+  symlinkSync(
+    join(repo, "node_modules"),
+    join(install, "node_modules"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const manifest = JSON.parse(
+    readFileSync(join(install, "package.json"), "utf8"),
+  ) as {
+    bin: { forge: string };
+  };
+  bin = join(install, manifest.bin.forge);
+}, 60_000);
 afterAll(() => {
   if (baselineDir !== undefined) removeQuietly(baselineDir);
+  if (install !== "") removeQuietly(install);
 });
 
 function fixture() {
@@ -81,7 +101,6 @@ function fixture() {
   env.FORGE_DEVICE_ROOT = join(sandbox, "device");
   const a = join(sandbox, "project-a");
   const b = join(sandbox, "project-b");
-  const install = join(sandbox, "installed");
   function git(cwd: string, ...args: string[]) {
     return budget.run("git " + args.join(" "), "git", args, { cwd, env }, 0);
   }
@@ -92,23 +111,6 @@ function fixture() {
   try {
     project(a, "acme");
     project(b, "beta");
-    // The executable and its assets live outside either caller's project.
-    cpSync(join(repo, "dist"), join(install, "dist"), { recursive: true });
-    cpSync(join(repo, "templates"), join(install, "templates"), {
-      recursive: true,
-    });
-    cpSync(join(repo, "package.json"), join(install, "package.json"));
-    symlinkSync(
-      join(repo, "node_modules"),
-      join(install, "node_modules"),
-      process.platform === "win32" ? "junction" : "dir",
-    );
-    const manifest = JSON.parse(
-      readFileSync(join(install, "package.json"), "utf8"),
-    ) as {
-      bin: { forge: string };
-    };
-    const bin = join(install, manifest.bin.forge);
     function call(cwd: string, args: string[], status = 0): ResultEnvelope {
       const reply = budget.run(
         "forge " + args.join(" "),
@@ -125,7 +127,7 @@ function fixture() {
     const create = (cwd: string, title: string) =>
       call(cwd, ["issue", "create", "--title", title]);
     const list = (cwd: string) => call(cwd, ["issue", "list"]);
-    return { sandbox, a, b, install, env, git, project, call, create, list };
+    return { sandbox, a, b, env, git, project, call, create, list };
   } catch (error) {
     removeQuietly(sandbox);
     throw error;
@@ -192,7 +194,7 @@ test("the shipped bin keeps A and B isolated from its install location and an un
   try {
     seed(f);
     expectIssues(f);
-    expect(existsSync(join(f.install, ".forge"))).toBe(false);
+    expect(existsSync(join(install, ".forge"))).toBe(false);
   } finally {
     removeQuietly(f.sandbox);
   }
@@ -261,7 +263,7 @@ for (const fault of ["config", "store"] as const) {
       );
       expect(snapshot(f)).toEqual(before);
       expectIssues(f);
-      expect(existsSync(join(f.install, ".forge"))).toBe(false);
+      expect(existsSync(join(install, ".forge"))).toBe(false);
       if (fault === "config")
         expect(existsSync(join(broken, ".forge/state.sqlite"))).toBe(false);
       expect(refused).toMatchObject({
