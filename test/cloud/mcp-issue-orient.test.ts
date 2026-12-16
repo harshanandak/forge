@@ -444,7 +444,8 @@ test("urls absolute paths and traversal are not recheck paths", async () => {
 
 test("encoded newlines are rejected and markup cannot add lines to a recheck hint", async () => {
   const { orient } = await orientWithHead({
-    current: "`src/evil%0A%23%20injected.ts` `src/bracket%5Dfile.ts`",
+    current:
+      "`src/evil%0A%23%20injected.ts` `src/evil%E2%80%A8file.ts` `src/bracket%5Dfile.ts`",
   });
   const lines = headSection(orient.pack).split("\n");
   const rechecks = lines.filter((line) =>
@@ -456,6 +457,22 @@ test("encoded newlines are rejected and markup cannot add lines to a recheck hin
   expect(orient.pack).not.toContain("# injected");
 });
 
+test("a cited head full of JSON-escaped characters keeps its recheck line inside 4 KB", async () => {
+  const quoted = (text: string) => text.repeat(300);
+  const { orient } = await orientWithHead({
+    current: `See \`src/capped.ts\` ${quoted('"')}`.slice(0, 1000),
+    why: quoted("\\").slice(0, 1000),
+    next: quoted('"').slice(0, 500),
+    unclear: ["a", "b", "c"].map((x) => quoted(`"${x}`).slice(0, 300)),
+  });
+  expect(bytes(orient)).toBeLessThanOrEqual(4096);
+  expect(
+    headSection(orient.pack).endsWith(
+      `Files: src/capped.ts; recheck if changed since ${headDate}`,
+    ),
+  ).toBe(true);
+});
+
 const cappedHeadFields = (fill: string) => ({
   current: `See \`src/capped.ts\` ${fill.repeat(1000)}`.slice(0, 1000),
   why: fill.repeat(1000),
@@ -463,6 +480,26 @@ const cappedHeadFields = (fill: string) => ({
   evidence: ["a", "b", "c"].map((x) => x + fill.repeat(299)),
   fails: ["d", "e", "f"].map((x) => x + fill.repeat(299)),
   unclear: ["g", "h", "i"].map((x) => x + fill.repeat(299)),
+});
+
+test("escaped facts and a cited head keep the recheck line inside 4 KB", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: '"'.repeat(500),
+      labels: Array.from({ length: 12 }, (_, n) => '"'.repeat(79) + n),
+    }),
+  );
+  await writeHead(mcp, cappedHeadFields('"'));
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  expect(bytes(orient)).toBeLessThanOrEqual(4096);
+  expect(
+    headSection(orient.pack).endsWith(
+      `Files: src/capped.ts; recheck if changed since ${headDate}`,
+    ),
+  ).toBe(true);
 });
 
 test("a capped head gives way to its recheck line inside the 1500-byte cap", async () => {

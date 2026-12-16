@@ -86,12 +86,13 @@ function headItems(label: string, values: readonly string[] | undefined) {
 function citedPath(raw: string): string | undefined {
   let value = raw.trim();
   if (value.startsWith("<") && value.endsWith(">")) value = value.slice(1, -1);
+  value = value.split("#", 1)[0] ?? "";
   try {
     value = decodeURIComponent(value);
   } catch {
     return undefined;
   }
-  value = (value.split("#", 1)[0] ?? "").replace(/:\d+(?::\d+)?$/, "");
+  value = value.replace(/:\d+(?::\d+)?$/, "");
   while (value.startsWith("./")) value = value.slice(2);
   if (value === "") return undefined;
   if (
@@ -103,7 +104,13 @@ function citedPath(raw: string): string | undefined {
     return undefined;
   for (const char of value) {
     const code = char.charCodeAt(0);
-    if (code < 0x20 || code === 0x7f) return undefined;
+    if (
+      code < 0x20 ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    )
+      return undefined;
   }
   return value;
 }
