@@ -149,7 +149,7 @@ test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "8c8de56b066e2ac87343504c426d35d38229e631af313b5b311fe3c6d04f009a",
+      "0ffa58c87562d9e765333d0395b7e3a4dcf2776ee6446970372de51749cffa81",
     );
   } finally {
     removeQuietly(root);
@@ -424,6 +424,46 @@ test("Board is opt-in and its enabled operation is foreground-only", () => {
     removeQuietly(root);
   }
 }, 30_000);
+
+test("forge why finds the issue that links a PR when the commit names none", () => {
+  const { root, env, cli } = project();
+  const device = mkdtempSync(join(tmpdir(), "forge-why-device-"));
+  env.FORGE_DEVICE_ROOT = device;
+  const git = (...args: string[]) =>
+    expect(spawnSync("git", args, { cwd: root, env }).status).toBe(0);
+  try {
+    git("init", "--quiet");
+    git("remote", "add", "origin", "git@github.com:acme/demo.git");
+    const created = JSON.parse(
+      cli(["issue", "create", "--title", "Linked"]),
+    ) as { result: { id: string } };
+    const { id } = created.result;
+    cli(["issue", "claim", id]);
+    for (const number of [3, 30])
+      cli([
+        "issue",
+        "link",
+        "--input",
+        JSON.stringify({
+          id,
+          relation: "pr",
+          url: `https://github.com/acme/demo/pull/${number}`,
+        }),
+      ]);
+    git("config", "user.email", "why@example.test");
+    git("config", "user.name", "Why Test");
+    writeFileSync(join(root, "traced.txt"), "traced\n");
+    git("add", "--", "traced.txt");
+    git("commit", "--quiet", "-m", "feat: trace (#3)");
+    expect(JSON.parse(cli(["why", "traced.txt:1"]))).toMatchObject({
+      ok: true,
+      result: { issues: { status: "found", items: [{ id }] } },
+    });
+  } finally {
+    removeQuietly(root);
+    removeQuietly(device);
+  }
+}, 60_000);
 
 test("forge why reads decisions when the memory block renames its nouns", () => {
   const renamed = config.replace(

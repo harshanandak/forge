@@ -3460,6 +3460,7 @@ async function assemble(
               cwd: root,
               runGit,
               issueShow: (id: string) => nested(`${noun}.show`, { id }),
+              issueLinks: (url: string) => nested(`${noun}.links`, { url }),
               ...(decisionLists.length === 0 && !memoryUnavailable
                 ? {}
                 : {

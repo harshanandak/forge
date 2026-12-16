@@ -236,7 +236,7 @@
     },
     "issue.why": {
       "title": "Why",
-      "summary": "Trace a file line to its commit, squash PR, the issues its message names and adopted decisions naming them. Read-only, local git only, no network; missing links are explicit statuses. Commit and issue text is marked untrusted; output capped at 4 KB.",
+      "summary": "Trace a file line to its commit, squash PR, the issues its message names or that link the PR, and adopted decisions naming them. Read-only, local git only, no network; missing links are explicit statuses. Commit and issue text is marked untrusted; output capped at 4 KB.",
       "examples": [{ "input": { "target": "src/index.ts:42" } }]
     },
     "issue.list": {
@@ -425,11 +425,16 @@
     },
     "issue.links": {
       "title": "Links",
-      "summary": "Read issue links.",
+      "summary": "Read one issue's links by id, or every issue's links to one exact url. Records found by url name issues by their current id. Cloud-bound projects accept id only.",
       "examples": [
         {
           "input": {
             "id": "demo-1"
+          }
+        },
+        {
+          "input": {
+            "url": "https://github.com/acme/demo/pull/7"
           }
         }
       ]

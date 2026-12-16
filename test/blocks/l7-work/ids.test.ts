@@ -253,6 +253,14 @@ test("every operation that takes an id accepts an alias and answers with the cur
     records: unknown[];
   };
   expect(links.records).toHaveLength(1);
+  const linkedTo = (url: string) =>
+    (
+      call("issue.links", { url }, acme) as unknown as {
+        records: { value: { id: string } }[];
+      }
+    ).records.map((record) => record.value.id);
+  expect(linkedTo("https://x.example/1")).toEqual(["acme-1"]);
+  expect(linkedTo("https://x.example/10")).toEqual([]);
   const listed = call("issue.list", {}, acme) as unknown as {
     items: Item[];
   };

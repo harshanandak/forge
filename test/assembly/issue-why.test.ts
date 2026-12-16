@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   parseWhyTarget,
+  pullRequestUrl,
   runIssueWhy,
   type WhyGitResult,
 } from "../../src/assembly/issue-why.ts";
@@ -31,6 +32,8 @@ type Overrides = {
   readonly show?: (id: string) => unknown;
   readonly evidence?: readonly string[];
   readonly authorTime?: number;
+  readonly origin?: string;
+  readonly links?: (url: string) => unknown;
 };
 
 const reply = (stdout: string, exitCode = 0, stderr = ""): WhyGitResult => ({
@@ -62,7 +65,7 @@ function blameText(
 async function trace(overrides: Overrides = {}) {
   const file = overrides.file ?? "src/file.txt";
   const calls: GitCall[] = [];
-  const nested = { issueShow: 0, decisionList: 0 };
+  const nested = { issueShow: 0, issueLinks: 0, decisionList: 0 };
   const answerGit = (args: readonly string[], cwd?: string): WhyGitResult => {
     calls.push({ args: [...args], ...(cwd === undefined ? {} : { cwd }) });
     const command = args[0];
@@ -91,6 +94,10 @@ async function trace(overrides: Overrides = {}) {
           ),
         )
       );
+    if (command === "config")
+      return overrides.origin === undefined
+        ? reply("", 1)
+        : reply(`${overrides.origin}\n`);
     if (command === "grep")
       return overrides.binary === true ? reply("", 1) : reply("");
     if (command === "log") {
@@ -113,6 +120,10 @@ async function trace(overrides: Overrides = {}) {
           title: `Title for ${id}`,
           status: "open",
         };
+      },
+      issueLinks: async (url) => {
+        nested.issueLinks += 1;
+        return (await overrides.links?.(url)) ?? { records: [] };
       },
       decisionList: () => {
         nested.decisionList += 1;
@@ -181,6 +192,7 @@ test("forge why traces a line to commit, PR, issues, Issue HEAD and adopted deci
   ).toBeLessThanOrEqual(4096);
   expect(nested).toEqual({
     issueShow: 1,
+    issueLinks: 0,
     decisionList: 1,
   });
   const ls = calls.find((call) => call.args[0] === "ls-files");
@@ -416,6 +428,70 @@ test("a long run of hyphenated words is scanned in linear time", async () => {
   expect(performance.now() - started).toBeLessThan(1000);
 });
 
+const linkTo = (...ids: string[]) => ({
+  records: ids.map((id) => ({ value: { id, relation: "pr" } })),
+});
+
+test("a line whose commit names no issue lists the issues that link its PR", async () => {
+  const urls: string[] = [];
+  const { result, nested } = await trace({
+    subject: "Land the trace (#34)",
+    body: "no id here",
+    origin: "git@github.com:acme/demo.git",
+    links: (url) => {
+      urls.push(url);
+      return linkTo("forge-12", "forge-12", "forge-14");
+    },
+  });
+  expect(urls).toEqual(["https://github.com/acme/demo/pull/34"]);
+  expect(object(result.issues)).toMatchObject({
+    status: "found",
+    items: [{ id: "forge-12" }, { id: "forge-14" }],
+  });
+  expect(object(result.decisions).status).toBe("found");
+  expect(nested.issueLinks).toBe(1);
+});
+
+test("an issue named in the message and linked to the PR is listed once", async () => {
+  const { result } = await trace({
+    origin: "https://github.com/acme/demo",
+    links: () => linkTo("forge-12"),
+  });
+  expect(object(result.issues).items).toHaveLength(1);
+});
+
+test("failed link reads are reported when the message names no issue", async () => {
+  const { result } = await trace({
+    subject: "Land the trace (#34)",
+    body: "no id here",
+    origin: "https://github.com/acme/demo",
+    links: () => Promise.reject(new Error("store busy")),
+  });
+  expect(result.issues).toEqual({
+    status: "unavailable",
+    reason: "commit message names no issue; PR links unavailable",
+    items: [],
+  });
+});
+
+test.each([
+  ["https://github.com/acme/demo.git", "https://github.com/acme/demo/pull/7"],
+  [
+    "https://user:pass@github.com/acme/demo",
+    "https://github.com/acme/demo/pull/7",
+  ],
+  [
+    "ssh://git@github.com:22/acme/demo.git",
+    "https://github.com/acme/demo/pull/7",
+  ],
+  ["git@github.com:acme/demo.git", "https://github.com/acme/demo/pull/7"],
+  ["C:/work/demo", undefined],
+  ["/srv/git/demo.git", undefined],
+  ["", undefined],
+])("the PR address for origin %s", (origin, expected) => {
+  expect(pullRequestUrl(origin, 7)).toBe(expected);
+});
+
 test("issue reads stop at twenty and the result says it was truncated", async () => {
   const { result, nested } = await trace({
     body: Array.from({ length: 60 }, (_, at) => `forge-${at + 100}`).join(" "),
@@ -440,6 +516,7 @@ test("a cloud-bound project avoids local stand-ins for cloud state", async () =>
   });
   expect(nested).toEqual({
     issueShow: 0,
+    issueLinks: 0,
     decisionList: 0,
   });
 });
