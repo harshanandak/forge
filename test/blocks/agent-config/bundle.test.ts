@@ -226,3 +226,9 @@ test("literals in a declared file and secrets in any file stop the bundle", () =
     codes({ "notes/unselected.md": ["-----BEGIN", "PRIVATE KEY"].join(" ") }),
   ).toEqual(["SECRET_FOUND"]);
 });
+
+test("a token written with YAML escapes in a skill header is refused", () => {
+  const token = "\\x67hp_" + "a1B2".repeat(9);
+  const text = `---\nname: review\ndescription: "Uses ${token}"\n---\n`;
+  expect(codes({ "skills/review/SKILL.md": text })).toEqual(["SECRET_FOUND"]);
+});

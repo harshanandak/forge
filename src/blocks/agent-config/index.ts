@@ -8,7 +8,7 @@ import {
   SECRETS_SCHEMA,
   skillSchema,
 } from "./schemas.ts";
-import { checkReferences, type ConfigProblem } from "./secrets.ts";
+import { checkReferences, scanText, type ConfigProblem } from "./secrets.ts";
 import {
   deniedProviderUses,
   parseSource,
@@ -121,18 +121,18 @@ export function compileBundle(
     }
     return take(paths);
   };
-
   const readSkill = (folder: string): BundleSkill => {
     const main = `${folder}/SKILL.md`;
     const name = folder.slice("skills/".length);
     const text = sources.get(main)?.text ?? "";
     const header = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text)?.[1] ?? "";
-    const fields = parse(main, skillSchema(name), header);
-    const { description } = (fields ?? {}) as { description?: string };
+    const fields = parse(main, skillSchema(name), header) ?? {};
+    problems.push(...scanText(main, JSON.stringify(fields), true));
+    const { description = "" } = fields as { description?: string };
     const inside = [...sources.keys()].filter((path) =>
       path.startsWith(`${folder}/`),
     );
-    return { name, description: description ?? "", files: take(inside.sort()) };
+    return { name, description, files: take(inside.sort()) };
   };
   const folders = new Set(
     (profile.skills ?? []).flatMap((entry) =>
