@@ -50,64 +50,43 @@ const audit = read(auditFile);
 assert.deepEqual(audit.invalid, []);
 assert.deepEqual(audit.missing, []);
 // npm supplies these bundles only after cryptographic signature/attestation verification.
-const verified = audit.verified.filter((p) => p.name === "forge-workflow");
-assert.equal(verified.length, 1);
-assert.equal(verified[0].version, version);
-assert.equal(new URL(verified[0].registry).href, "https://registry.npmjs.org/");
-const type = "https://slsa.dev/provenance/v1";
-const attestations = verified[0].attestationBundles;
-const bundles = attestations.filter((b) => b.predicateType === type);
-assert.equal(bundles.length, 1);
-const { bundle } = bundles[0];
-const payload = bundle.dsseEnvelope.payload;
-const statement = JSON.parse(Buffer.from(payload, "base64").toString("utf8"));
-assert.equal(statement._type, "https://in-toto.io/Statement/v1");
-assert.equal(statement.predicateType, type);
-const purl = `pkg:npm/forge-workflow@${encodeURIComponent(version)}`;
-const subject = { name: purl, digest: { sha512: digest } };
-assert.deepEqual(statement.subject, [subject]);
-const repo = "https://github.com/harshanandak/forge";
-const path = ".github/workflows/release.yml",
-  ref = "refs/heads/main";
-const definition = statement.predicate.buildDefinition;
-assert.deepEqual(definition.externalParameters.workflow, {
-  repository: repo,
-  path,
-  ref,
-});
-const source = { uri: `git+${repo}@${ref}`, digest: { gitCommit: commit } };
-assert.deepEqual(definition.resolvedDependencies, [source]);
-const { certificate, x509CertificateChain } = bundle.verificationMaterial;
-const der = (certificate ?? x509CertificateChain.certificates[0]).rawBytes;
-const signer = new X509Certificate(Buffer.from(der, "base64")).subjectAltName;
-assert.equal(signer, `URI:${repo}/${path}@${ref}`);
-const pv = audit.verified.filter((p) => p.name === platformName);
-assert.equal(pv.length, 1);
-assert.equal(pv[0].version, version);
-assert.equal(new URL(pv[0].registry).href, "https://registry.npmjs.org/");
-const pb = pv[0].attestationBundles.filter((b) => b.predicateType === type);
-assert.equal(pb.length, 1);
-const ps = JSON.parse(
-  Buffer.from(pb[0].bundle.dsseEnvelope.payload, "base64").toString("utf8"),
-);
-assert.equal(ps._type, "https://in-toto.io/Statement/v1");
-assert.equal(ps.predicateType, type);
-assert.deepEqual(ps.subject, [
-  {
-    name: `pkg:npm/${platformName}@${encodeURIComponent(version)}`,
-    digest: { sha512: platformDigest },
-  },
-]);
-assert.deepEqual(
-  ps.predicate.buildDefinition,
-  statement.predicate.buildDefinition,
-);
-const pm = pb[0].bundle.verificationMaterial;
-const pd = (pm.certificate ?? pm.x509CertificateChain.certificates[0]).rawBytes;
-assert.equal(
-  new X509Certificate(Buffer.from(pd, "base64")).subjectAltName,
-  signer,
-);
+function assertAttested(name, sha512) {
+  const verified = audit.verified.filter((p) => p.name === name);
+  assert.equal(verified.length, 1);
+  assert.equal(verified[0].version, version);
+  assert.equal(
+    new URL(verified[0].registry).href,
+    "https://registry.npmjs.org/",
+  );
+  const type = "https://slsa.dev/provenance/v1";
+  const attestations = verified[0].attestationBundles;
+  const bundles = attestations.filter((b) => b.predicateType === type);
+  assert.equal(bundles.length, 1);
+  const { bundle } = bundles[0];
+  const payload = bundle.dsseEnvelope.payload;
+  const statement = JSON.parse(Buffer.from(payload, "base64").toString("utf8"));
+  assert.equal(statement._type, "https://in-toto.io/Statement/v1");
+  assert.equal(statement.predicateType, type);
+  const purl = `pkg:npm/${name}@${encodeURIComponent(version)}`;
+  assert.deepEqual(statement.subject, [{ name: purl, digest: { sha512 } }]);
+  const repo = "https://github.com/harshanandak/forge";
+  const path = ".github/workflows/release.yml",
+    ref = "refs/heads/main";
+  const definition = statement.predicate.buildDefinition;
+  assert.deepEqual(definition.externalParameters.workflow, {
+    repository: repo,
+    path,
+    ref,
+  });
+  const source = { uri: `git+${repo}@${ref}`, digest: { gitCommit: commit } };
+  assert.deepEqual(definition.resolvedDependencies, [source]);
+  const { certificate, x509CertificateChain } = bundle.verificationMaterial;
+  const der = (certificate ?? x509CertificateChain.certificates[0]).rawBytes;
+  const signer = new X509Certificate(Buffer.from(der, "base64")).subjectAltName;
+  assert.equal(signer, `URI:${repo}/${path}@${ref}`);
+}
+assertAttested("forge-workflow", digest);
+assertAttested(platformName, platformDigest);
 assert.deepEqual(
   read(resolve(dirname(bin), "../build.json")),
   { version, commit, dirty: false, runId },

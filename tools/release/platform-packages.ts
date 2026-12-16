@@ -106,8 +106,10 @@ function npm(args: string[], name: string, action: string): void {
       stdio: "pipe",
       windowsHide: true,
     });
-  } catch {
-    invalid(`${action} failed for ${name}`);
+  } catch (error) {
+    const { stderr } = error as { stderr?: Buffer };
+    const code = /^npm error code (E[A-Z0-9]+)$/m.exec(String(stderr))?.[1];
+    invalid(`${action} failed for ${name}: ${code ?? "no npm error code"}`);
   }
 }
 async function exact(row: CheckedRow): Promise<string | undefined> {

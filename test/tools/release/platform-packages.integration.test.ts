@@ -498,6 +498,28 @@ posixRelease(
   },
 );
 
+posixRelease(
+  "a failed publish stops the rest and names npm's error code without its output",
+  async () => {
+    await withRegistry(async (server, bin) => {
+      writeFileSync(
+        join(bin, "npm"),
+        `#!/bin/sh
+printf '%s\\n' "$*" >> "$NPM_LOG"
+printf 'npm error code E404\\nnpm error 404 %s\\n' "$PWD" >&2
+exit 1
+`,
+      );
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toBe(
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: E404\n`,
+      );
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
+
 posixRelease("publish refuses an unexpected registry status", async () => {
   await withRegistry(async (server, bin) => {
     server.status = 503;
