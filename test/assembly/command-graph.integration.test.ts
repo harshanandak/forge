@@ -155,7 +155,7 @@ test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "9f5c9f7052b563bce8a952e21dba94c888a5c0c4f88d80f94379bd480e8d9a4e",
+      "3989599bef83045fa66664c24f6e51c9790c3ec9ac4c155dc14fd3dcd460beba",
     );
   } finally {
     removeQuietly(root);
@@ -256,12 +256,27 @@ test("lane evidence help explains and illustrates both transitions", () => {
   }
 }, 30_000);
 
+test("the default command list fits in 12 KB and names every command", () => {
+  const { root, cli } = project(boardConfig);
+  try {
+    const compact = cli(["catalog", "list"]);
+    expect(Buffer.byteLength(compact)).toBeLessThan(12 * 1024);
+    const ops = (json: string) =>
+      (JSON.parse(json) as { result: { op: string }[] }).result.map(
+        (entry) => entry.op,
+      );
+    expect(ops(compact)).toEqual(ops(cli(["catalog", "list", "--full"])));
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
 test("the MCP tool listing keeps its default contract and respects explicit exposure", async () => {
   const { root, env } = project(boardConfig);
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "3a1449dce3f64b8495cc3f93dbc24ba3a26774935ecbfb9ba0e642b2837459a5",
+      "87d6f0c39c5ad8c070b681dd5a4377826624dcd3fda664a8e72e085c522baa34",
     );
 
     const listed = (json: string) =>

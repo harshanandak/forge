@@ -148,7 +148,7 @@ for (const ecosystem of ["pnpm", "npm"]) {
       `/blocks/project/detected/${ecosystem === "npm" ? "node/testRunners/vitest" : `hooks/managers/${manager}`}`,
     ),
   );
-  const catalog = cli(["catalog", "list"]);
+  const catalog = cli(["catalog", "list", "--full"]);
   assert.deepEqual([...new Set(catalog.map(({ blockId }) => blockId))].sort(), [
     "forge/memory",
     "forge/report",

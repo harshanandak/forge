@@ -1,1 +1,18 @@
-{ "type": "array", "items": { "$ref": "describe.output.schema.json" } }
+{
+  "type": "array",
+  "items": {
+    "anyOf": [
+      {
+        "type": "object",
+        "required": ["op", "summary"],
+        "properties": {
+          "op": { "type": "string" },
+          "declaredOp": { "type": "string" },
+          "summary": { "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      { "$ref": "describe.output.schema.json" }
+    ]
+  }
+}

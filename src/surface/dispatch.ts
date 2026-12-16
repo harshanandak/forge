@@ -83,6 +83,19 @@ function publicEntry(entry: McpCandidate): McpCandidate {
   return shown;
 }
 
+function compactEntry({ op, declaredOp, docs }: McpCandidate): {
+  op: string;
+  declaredOp?: string;
+  summary: string;
+} {
+  const firstSentence = /^.*?[.!?](?=\s|$)/s.exec(docs.summary)?.[0];
+  return {
+    op,
+    ...(declaredOp !== undefined && declaredOp !== op ? { declaredOp } : {}),
+    summary: firstSentence ?? docs.summary,
+  };
+}
+
 export function suggestions(
   name: string,
   catalog: SurfaceCatalog,
@@ -172,11 +185,15 @@ async function dispatchRaw(
         warnings: [],
       };
   }
-  if (op === "catalog.list")
+  if (op === "catalog.list") {
+    const entries = visible(catalog, options.caller, options.readOnly);
     return success(
       op,
-      visible(catalog, options.caller, options.readOnly).map(publicEntry),
+      record(input)?.full === true
+        ? entries.map(publicEntry)
+        : entries.map(compactEntry),
     );
+  }
   if (op === "catalog.describe") {
     const { op: name } = input as { op: string };
     const entry = visible(catalog, options.caller, options.readOnly, name).find(

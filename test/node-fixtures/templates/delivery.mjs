@@ -219,7 +219,7 @@ assert.match(
 assert.deepEqual(npm.cli(["check", "list"]).result.commands, ["test"]);
 assert.equal(npm.cli(["issue", "list"]).ok, true);
 const activeIssueVerbs = npm
-  .cli(["catalog", "list"])
+  .cli(["catalog", "list", "--full"])
   .result.filter((entry) =>
     (entry.declaration?.cli ?? entry.op).startsWith("issue."),
   );
