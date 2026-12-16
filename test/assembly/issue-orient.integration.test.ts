@@ -256,10 +256,10 @@ test("issue orient refuses a malformed id with INPUT_INVALID", async () => {
 
 test("issue orient is exposed as an MCP tool like other issue ops", async () => {
   const id = await created({ title: "MCP orient" });
-  const handlers = (expose: readonly string[]) =>
+  const handlers = (expose: readonly string[], readOnly = false) =>
     createMcpHandlers(
       assembly.catalog,
-      { expose: [...expose] },
+      { expose: [...expose], readOnly },
       {
         context: localContext(
           assembly,
@@ -284,6 +284,10 @@ test("issue orient is exposed as an MCP tool like other issue ops", async () => 
   });
   const calledPack = (called?.result as { pack?: string } | undefined)?.pack;
   expect(calledPack).toContain(`# ${id}: MCP orient`);
+  const readOnly = handlers(["issue.orient"], true);
+  expect(readOnly.listTools().map((tool) => tool.name)).toContain(
+    "issue_orient",
+  );
   const hidden = handlers([]);
   expect(hidden.listTools().map((tool) => tool.name)).not.toContain(
     "issue_orient",
