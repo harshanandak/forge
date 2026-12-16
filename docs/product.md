@@ -18,7 +18,7 @@ Forge is a vendor-agnostic authority layer for coding agents and their owners. I
 
 ## Release and support
 
-Version `0.0.17`.
+Version `0.0.18`.
 
 v0.0.17 (npm latest) supports local project storage only. Cloud projects and the paused Hub are outside this support boundary; commands marked unreleased on main are not in v0.0.17.
 

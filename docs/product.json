@@ -1095,7 +1095,7 @@
     }
   ],
   "release": {
-    "version": "0.0.17",
+    "version": "0.0.18",
     "support": "v0.0.17 (npm latest) supports local project storage only. Cloud projects and the paused Hub are outside this support boundary; commands marked unreleased on main are not in v0.0.17."
   }
 }
