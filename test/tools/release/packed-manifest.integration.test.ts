@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   nativeTarget,
   nativeTargets,
@@ -26,7 +26,7 @@ type Result = {
   code: number | null;
   stdout: string;
   stderr: string;
-  error?: Error;
+  error?: NodeJS.ErrnoException;
 };
 function run(
   command: string,
@@ -67,10 +67,18 @@ async function must(
   env: NodeJS.ProcessEnv = {},
 ): Promise<Result> {
   const result = await run(command, args, cwd, env);
-  if (result.code !== 0)
-    throw new Error(
-      `${command} ${args.join(" ")} failed: ${result.error?.message ?? String(result.code)}\n${result.stdout}\n${result.stderr}`,
+  if (result.code !== 0) {
+    const codes = `${result.stdout}\n${result.stderr}`.match(
+      /\bE(?:RR_[A-Z0-9_]+|[A-Z0-9]{3,})\b/g,
     );
+    throw new Error(
+      [
+        ...[command, ...args].map((part) => basename(part)),
+        `failed: ${result.error?.code ?? String(result.code)}`,
+        ...new Set(codes),
+      ].join(" "),
+    );
+  }
   return result;
 }
 
@@ -303,6 +311,18 @@ async function installProof(
     await registry.close();
   }
 }
+
+test("a failed subprocess reports names and error codes without absolute paths", async () => {
+  const script = join(root, "fails.cjs");
+  writeFileSync(
+    script,
+    'console.error("npm error code E404 in " + __filename); process.exit(3);\n',
+  );
+  const failure = await must(node, [script], root).catch(
+    (error: Error) => error.message,
+  );
+  expect(failure).toBe(`${basename(node)} fails.cjs failed: 3 E404`);
+});
 
 for (const manager of ["npm", "bun", "pnpm"] as const)
   test(`missing platform packages do not break the ${manager} install and its bin runs`, async () => {

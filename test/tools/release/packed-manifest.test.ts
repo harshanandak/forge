@@ -109,17 +109,6 @@ test("add pins exactly the native target packages and preserves the existing key
   );
 });
 
-test("add keeps a compact manifest compact", () => {
-  const path = manifestFile('{"version":"1.2.3","bin":{"standin":"bin.js"}}\n');
-  addPackedManifest(path);
-  const rows = Object.keys(nativeTargets).map(
-    (key) => `${JSON.stringify(nativeTarget(key).package)}:"1.2.3"`,
-  );
-  expect(readFileSync(path, "utf8")).toBe(
-    `{"version":"1.2.3","bin":{"standin":"bin.js"},"optionalDependencies":{${rows.join(",")}}}\n`,
-  );
-});
-
 test("add refuses an existing optionalDependencies field without rewriting the file", () => {
   const before =
     '{\n  "name": "standin",\n  "version": "1.2.3",\n  "optionalDependencies": {}\n}\n';

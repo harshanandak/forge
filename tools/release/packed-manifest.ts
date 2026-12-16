@@ -51,41 +51,13 @@ export function packedOptionalDependencies(
 }
 
 export function addPackedManifest(file: string): void {
-  const text = readFileSync(file, "utf8");
-  const manifest = manifestObject(text);
+  const manifest = manifestObject(readFileSync(file, "utf8"));
   if ("optionalDependencies" in manifest)
     invalid("optionalDependencies already exists");
-  const version = exact(manifest);
-  const newline = text.includes("\r\n") ? "\r\n" : "\n";
-  const indent = /(?:\r?\n)([ \t]+)"[^"\r\n]+"\s*:/.exec(text)?.[1] ?? "  ";
-  const close = text.search(/\}\s*$/);
-  if (close < 0) invalid("package.json does not end with an object");
-  const beforeClose = text.slice(0, close);
-  const trailing = /\s*$/.exec(beforeClose)?.[0] ?? "";
-  const content = beforeClose.slice(0, beforeClose.length - trailing.length);
-  const entries = Object.entries(packedOptionalDependencies(version)).map(
-    ([name, pinned], index, all) =>
-      `${indent}${indent}${JSON.stringify(name)}: ${JSON.stringify(pinned)}${index + 1 === all.length ? "" : ","}`,
-  );
-  const comma = content.trimEnd().endsWith("{") ? "" : ",";
-  if (!/\r|\n/.test(content)) {
-    const compact = Object.entries(packedOptionalDependencies(version)).map(
-      ([name, pinned]) => `${JSON.stringify(name)}:${JSON.stringify(pinned)}`,
-    );
-    writeFileSync(
-      file,
-      `${content}${comma}"optionalDependencies":{${compact.join(",")}}${trailing}${text.slice(close)}`,
-    );
-    return;
-  }
-  const inserted = [
-    `${indent}"optionalDependencies": {`,
-    ...entries,
-    `${indent}}`,
-  ];
+  const optionalDependencies = packedOptionalDependencies(exact(manifest));
   writeFileSync(
     file,
-    `${content}${comma}${newline}${inserted.join(newline)}${trailing}${text.slice(close)}`,
+    `${JSON.stringify({ ...manifest, optionalDependencies }, null, 2)}\n`,
   );
 }
 
@@ -108,17 +80,14 @@ export function checkPackedManifest(tarball: string): void {
     invalid("package name does not match");
   const version = exact(manifest);
   const optional = objectField(manifest, "optionalDependencies");
-  for (const key of Object.keys(nativeTargets)) {
-    const name = nativeTarget(key).package;
+  const expected = packedOptionalDependencies(version);
+  for (const name of Object.keys(expected)) {
     if (!(name in optional)) invalid(`optionalDependencies is missing ${name}`);
     if (optional[name] !== version)
       invalid(`optionalDependencies does not exactly pin ${name}`);
   }
-  const expected = new Set(
-    Object.keys(nativeTargets).map((key) => nativeTarget(key).package),
-  );
   for (const name of Object.keys(optional))
-    if (!expected.has(name))
+    if (!Object.hasOwn(expected, name))
       invalid(`optionalDependencies has unexpected package ${name}`);
   const scripts = manifest.scripts;
   if (scripts && typeof scripts === "object" && !Array.isArray(scripts)) {
