@@ -95,6 +95,11 @@ test.each([
   ["the last of two URLs", alpha + origin("git@example.invalid:o/B.git"), "B"],
   ["a mixed-case section", alpha.replace("remote", "ReMote"), "Alpha"],
   ["other sections", `# note\n${alpha}; end\n[gc]\n\tauto\n`, "Alpha"],
+  [
+    "quoted and escaped values of other settings",
+    `${alpha}[user]\n\tname = "A \\"B\\" ; C" d\n[gc]\n\tlog = C:\\\\logs\n`,
+    "Alpha",
+  ],
   ["Windows line ends", alpha.replaceAll("\n", "\r\n"), "Alpha"],
 ])("%s is read without starting git", async (_, text, name) => {
   writeFileSync(config, initial + text);
@@ -127,6 +132,34 @@ test.each([
   );
   writeFileSync(config, initial + text);
   expect(await compare(repo)).toEqual({ name, asked: true });
+});
+
+test.each(['"unterminated', "bad\\escape"])(
+  "a config git cannot read stays an error: %s",
+  async (value) => {
+    const accounts = join(repo, ".git/forge/accounts.gitconfig");
+    mkdirSync(join(repo, ".git/forge"), { recursive: true });
+    const broken = `[user]\n\tname = ${value}\n`;
+    writeFileSync(config, initial + alpha + broken);
+    await expect(compare(repo)).rejects.toMatchObject({ exitCode: 128 });
+    writeFileSync(accounts, broken);
+    writeFileSync(
+      config,
+      `${initial}${alpha}[include]\n\tpath = "forge/accounts.gitconfig"\n`,
+    );
+    await expect(compare(repo)).rejects.toMatchObject({ exitCode: 128 });
+  },
+);
+
+test("a nested repository git does not recognize leaves the outer one's name", async () => {
+  writeFileSync(config, initial + alpha);
+  const inner = join(repo, "inner");
+  mkdirSync(inner);
+  must(inner, "init", "--quiet");
+  must(inner, "remote", "add", "origin", "https://example.invalid/o/Inner.git");
+  expect(await compare(inner)).toEqual({ name: "Inner", asked: false });
+  writeFileSync(join(inner, ".git/HEAD"), "");
+  expect(await compare(inner)).toEqual({ name: "Alpha", asked: true });
 });
 
 test("settings passed through the environment are left to git", async () => {

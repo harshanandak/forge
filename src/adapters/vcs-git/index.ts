@@ -409,7 +409,13 @@ function ownedByUser(path: string): boolean {
   return user === undefined || metadataEntry(path)?.uid === user;
 }
 
-function plainOriginUrl(text: string, common: string): string | undefined {
+const GIT_CONFIG_VALUE = /^(?:[^"\\]|\\["\\ntb]|"(?:[^"\\]|\\["\\ntb])*")*$/;
+const GIT_HEAD = /^(?:ref: refs\/\S+|[0-9a-f]{40}(?:[0-9a-f]{24})?)\s*$/;
+
+function plainOrigin(
+  text: string,
+  common: string | undefined,
+): { readonly url?: string } | undefined {
   let section = "";
   let url: string | undefined;
   for (const row of text.split(/\r?\n/)) {
@@ -423,16 +429,25 @@ function plainOriginUrl(text: string, common: string): string | undefined {
       continue;
     }
     const setting = /^([a-z][a-z0-9-]*)[ \t]*(?:=[ \t]*(.*))?$/i.exec(line);
-    if (!setting || section === "" || /\\$|\r/.test(line)) return undefined;
+    const value = setting?.[2] ?? "";
+    if (
+      !setting ||
+      section === "" ||
+      line.includes("\r") ||
+      !GIT_CONFIG_VALUE.test(value)
+    )
+      return undefined;
     const key = setting[1]!.toLowerCase();
-    const value = setting[2] ?? "";
     if (key === "repositoryformatversion" && value !== "0") return undefined;
     if (section === "include") {
-      if (line !== 'path = "forge/accounts.gitconfig"') return undefined;
+      if (common === undefined || line !== 'path = "forge/accounts.gitconfig"')
+        return undefined;
       const accounts = plainConfigText(
         join(common, "forge/accounts.gitconfig"),
       );
-      if (accounts === undefined || /\[\s*(?:remote|include)/i.test(accounts))
+      const included =
+        accounts === undefined ? undefined : plainOrigin(accounts, undefined);
+      if (included === undefined || included.url !== undefined)
         return undefined;
     }
     if (section !== "remote.origin" || key !== "url") continue;
@@ -440,7 +455,7 @@ function plainOriginUrl(text: string, common: string): string | undefined {
       return undefined;
     url = value;
   }
-  return url;
+  return url === undefined ? {} : { url };
 }
 
 function originUrlSettledByRepositoryConfig(
@@ -465,12 +480,13 @@ function originUrlSettledByRepositoryConfig(
     const common = shared === undefined ? admin : metadataPath(admin, shared);
     if (
       !repositoryDir(common) ||
-      !metadataEntry(join(admin, "HEAD"))?.isFile() ||
+      !GIT_HEAD.test(plainConfigText(join(common, "HEAD")) ?? "") ||
+      !GIT_HEAD.test(plainConfigText(join(admin, "HEAD")) ?? "") ||
       ![root, dotGit, admin].every(ownedByUser)
     )
       return undefined;
     const text = plainConfigText(join(common, "config"));
-    return text === undefined ? undefined : plainOriginUrl(text, common);
+    return text === undefined ? undefined : plainOrigin(text, common)?.url;
   } catch {
     return undefined;
   }

@@ -100,6 +100,7 @@ test("a failed holder read marks the successful claim incomplete", async () => {
 
 test("advisory authority reads do not repeat prefix discovery per issue", async () => {
   await project(async ({ good }, repo, root) => {
+    laneGit(["config", "extensions.noop", "true"], repo);
     await good("issue.create", planned);
     const { LocalState } = (await import(
       new URL("../../../dist/src/assembly/state.js", import.meta.url).href
