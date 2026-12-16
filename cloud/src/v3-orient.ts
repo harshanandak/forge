@@ -1,7 +1,7 @@
 import { isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail, storedId } from "./issue-read.ts";
-import type { HeadValue } from "./v3-issue-head.ts";
+import type { HeadValue, HeadWriter } from "./v3-issue-head.ts";
 import { readIssueHead } from "./v3-issue-head-reads.ts";
 import { minted } from "./v3-refusals.ts";
 import { linksV3, showMcpV3Issue } from "./v3-reads.ts";
@@ -138,12 +138,37 @@ function recheckLine(head: HeadValue): string | undefined {
   return `Files: ${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}; recheck if changed since ${oneLine(head.updatedAt)}`;
 }
 
+function writerName({ actor, session }: HeadWriter): string {
+  const parts = [clip(oneLine(actor.id), 80)];
+  if (session !== undefined && session.id !== actor.id)
+    parts.push(`session ${clip(oneLine(session.id), 60)}`);
+  if (session?.device !== undefined && session.device !== actor.id)
+    parts.push(`device ${clip(oneLine(session.device), 60)}`);
+  return parts.join(", ");
+}
+
+function writerLine(head: HeadValue): string[] {
+  const { writtenBy, leaseGeneration, supersedes } = head;
+  if (writtenBy === undefined) return [];
+  const name = writerName(writtenBy);
+  if (supersedes !== undefined)
+    return [
+      `Writer: ${name}; wrote without the claim, over ${writerName(supersedes.holder)} (generation ${supersedes.generation})`,
+    ];
+  return [
+    leaseGeneration === undefined
+      ? `Writer: ${name}`
+      : `Writer: ${name} (claim generation ${leaseGeneration})`,
+  ];
+}
+
 function renderHead(head: HeadValue | undefined): string {
   if (head === undefined) return "";
   const unclear = head.unclear?.length ?? 0;
   const text = [
     `## Issue HEAD (untrusted, revision ${head.revision}, ${unclear > 0 ? "unclear" : "clear"})`,
     `Current: ${clip(oneLine(head.current), 360)}`,
+    ...writerLine(head),
     ...(head.why === undefined ? [] : [`Why: ${clip(oneLine(head.why), 200)}`]),
     ...(head.next === undefined
       ? []

@@ -3,7 +3,7 @@ import {
   digestValue,
   isObject,
 } from "../../src/core/config/pointer.ts";
-import type { Actor } from "../../src/generated/types.ts";
+import type { Actor, LeaseRecord } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import { validateActor } from "../../src/generated/validators.ts";
 import { configured, shownId, shownItem } from "./issue-read.ts";
@@ -669,11 +669,18 @@ export function verifyRecordFrame(
     if (existing !== undefined && !headSlotValid(key, existing)) throw refuse();
     if (revisionOf(existing as HeadValue | undefined) !== parsed.expectRevision)
       throw refuse();
-    const effect = headEffect({
-      ...parsed,
-      time: frame.time,
-      existing: existing as HeadValue | undefined,
-    });
+    let effect: ReturnType<typeof headEffect>;
+    try {
+      effect = headEffect({
+        ...parsed,
+        lease: load("lease", `issue:work-${parsed.number}`) as
+          LeaseRecord | undefined,
+        time: frame.time,
+        existing: existing as HeadValue | undefined,
+      });
+    } catch {
+      throw refuse();
+    }
     if (
       canonicalJson(frame.events) !== canonicalJson(effect.events) ||
       !resultMatches(frame.outcome, effect.result)

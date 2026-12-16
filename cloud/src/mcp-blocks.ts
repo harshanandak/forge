@@ -57,7 +57,8 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
   {
     op: "cloud.head-write",
     name: "head_write",
-    description: "Replace issue HEAD; omitted fields clear.",
+    description:
+      "Replace issue HEAD; omitted fields clear. Send leaseGeneration if you hold the claim.",
     inputSchema: HeadWriteInput,
     annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   },

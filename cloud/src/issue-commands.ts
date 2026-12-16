@@ -14,6 +14,7 @@ import type {
   ForgeError,
   OperationDeclaration,
   ResultEnvelope,
+  Session,
 } from "../../src/generated/types.ts";
 import {
   validateAmbientContext,
@@ -150,6 +151,7 @@ export interface PreparedCommand {
   readonly input: unknown;
   readonly context: BoundContext;
   readonly dispatchSession?: string;
+  readonly writerSession?: Session;
   readonly dryRun?: true;
   readonly closeRevision?: WriteCall["closeRevision"];
   readonly includeDeliveryPolicy?: true;
@@ -264,6 +266,9 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     context: bound.context,
     ...(op === "lane.dispatch" && session !== undefined
       ? { dispatchSession: session.id }
+      : {}),
+    ...(op === "cloud.head-write" && session !== undefined
+      ? { writerSession: { ...session, device: host.device } }
       : {}),
     ...(call.dryRun === true ? { dryRun: true as const } : {}),
     ...(closeRevision === undefined ? {} : { closeRevision }),

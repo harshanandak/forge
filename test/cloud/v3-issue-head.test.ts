@@ -7,6 +7,14 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
+import {
+  headEffect,
+  headEvent,
+  headSlotValid,
+} from "../../cloud/src/v3-issue-head.ts";
+import { verifyRecordFrame } from "../../cloud/src/v3-record-transitions.ts";
+import type { Frame } from "../../cloud/src/v3-store.ts";
+import type { LeaseRecord } from "../../src/generated/types.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -34,6 +42,9 @@ type Head = {
   revision: number;
   current: string;
   unclear?: string[];
+  writtenBy?: unknown;
+  leaseGeneration?: number;
+  supersedes?: unknown;
   createdAt: string;
   updatedAt: string;
 };
@@ -56,17 +67,20 @@ async function openProject() {
     caller: string,
     op: string,
     input: object,
+    requestId?: string,
+    leaseGeneration?: number,
   ): Promise<Reply> => {
     sequence += 1;
     return f.send(
       "mcp",
       {
         op,
-        requestId: `mcp-head-${sequence}`,
+        requestId: requestId ?? `mcp-head-${sequence}`,
         input,
         context: {
           actor: { kind: "agent", id: caller },
           session: { id: caller },
+          ...(leaseGeneration === undefined ? {} : { leaseGeneration }),
         },
       },
       {
@@ -327,5 +341,203 @@ test("invalid input, an unknown issue and a caller-supplied revision type are re
   ).toBe("INPUT_INVALID");
   expect(await code({ id: "forge-99", expectRevision: 0, current: "x" })).toBe(
     "NOT_FOUND",
+  );
+});
+
+const writer = (id: string) => ({
+  actor: { kind: "agent", id },
+  session: { id, device: id },
+});
+
+async function claimedIssue() {
+  const opened = await openProject();
+  resultOf(await opened.mcp(owner, "issue.create", { title: "Handoff" }));
+  const { generation } = resultOf<{ generation: number }>(
+    await opened.mcp(owner, "issue.claim", { id: "forge-1" }),
+  );
+  const write = (
+    caller: string,
+    expectRevision: number,
+    extra: object = {},
+    requestId?: string,
+  ) =>
+    opened.mcp(
+      caller,
+      "cloud.head-write",
+      { id: "forge-1", expectRevision, current: "now", ...extra },
+      requestId,
+    );
+  const orient = async () =>
+    resultOf<Orient>(await opened.mcp(other, "issue.orient", { id: "forge-1" }))
+      .pack;
+  const release = async () =>
+    resultOf(
+      await opened.mcp(
+        owner,
+        "issue.release",
+        { id: "forge-1" },
+        undefined,
+        generation,
+      ),
+    );
+  return { ...opened, generation, write, orient, release };
+}
+
+test("a HEAD on an unclaimed issue names its writer and supersedes nobody", async () => {
+  const { mcp } = await openProject();
+  resultOf(await mcp(owner, "issue.create", { title: "Handoff" }));
+  const head = resultOf<Head>(
+    await mcp(other, "cloud.head-write", {
+      id: "forge-1",
+      expectRevision: 0,
+      current: "now",
+    }),
+  );
+  expect(head.writtenBy).toEqual(writer(other));
+  expect(head.leaseGeneration).toBeUndefined();
+  expect(head.supersedes).toBeUndefined();
+});
+
+test("a HEAD written with the live claim generation records that claim", async () => {
+  const { write, generation, orient } = await claimedIssue();
+  const head = resultOf<Head>(
+    await write(owner, 0, { leaseGeneration: generation }),
+  );
+  expect(head.writtenBy).toEqual(writer(owner));
+  expect(head.leaseGeneration).toBe(generation);
+  expect(head.supersedes).toBeUndefined();
+  expect(await orient()).toContain(
+    `Writer: ${owner} (claim generation ${generation})`,
+  );
+});
+
+test("a HEAD written without the claim names the live claim it overrode, also after a restart", async () => {
+  const { f, write, generation, orient } = await claimedIssue();
+  const head = resultOf<Head>(await write(other, 0));
+  expect(head.writtenBy).toEqual(writer(other));
+  expect(head.supersedes).toEqual({ holder: writer(owner), generation });
+  const line = `Writer: ${other}; wrote without the claim, over ${owner} (generation ${generation})`;
+  expect(await orient()).toContain(line);
+  f.restart();
+  expect(await orient()).toContain(line);
+  const own = resultOf<Head>(await write(owner, 1));
+  expect(own.supersedes).toEqual({ holder: writer(owner), generation });
+});
+
+test("a HEAD with a wrong, foreign or expired claim generation is refused and writes nothing", async () => {
+  const { mcp, write, generation } = await claimedIssue();
+  const refused = async (caller: string, leaseGeneration: unknown) => {
+    const reply = await write(caller, 0, { leaseGeneration });
+    expect(reply.status).not.toBe(200);
+    return (reply.body as Failure).error.code;
+  };
+  expect(await refused(owner, generation + 1)).toBe("LEASE_STALE");
+  expect(await refused(other, generation)).toBe("LEASE_NOT_HELD");
+  expect(await refused(owner, 0)).toBe("INPUT_INVALID");
+  expect(await refused(owner, "1")).toBe("INPUT_INVALID");
+  setSystemTime(time + 25 * 60 * 60_000);
+  expect(await refused(owner, generation)).toBe("LEASE_EXPIRED");
+  const next = resultOf<{ generation: number }>(
+    await mcp(other, "issue.claim", { id: "forge-1" }),
+  );
+  expect(await refused(owner, generation)).toBe("LEASE_STALE");
+  expect(next.generation).toBe(generation + 1);
+  const head = resultOf<Head>(await write(owner, 0));
+  expect(head.revision).toBe(1);
+});
+
+test("a released claim no longer backs a HEAD write and is not superseded", async () => {
+  const { write, generation, release } = await claimedIssue();
+  await release();
+  const refused = await write(owner, 0, { leaseGeneration: generation });
+  expect((refused.body as Failure).error.code).toBe("LEASE_NOT_HELD");
+  expect(resultOf<Head>(await write(other, 0)).supersedes).toBeUndefined();
+});
+
+test("an expired claim is not superseded", async () => {
+  const { write } = await claimedIssue();
+  setSystemTime(time + 25 * 60 * 60_000);
+  expect(resultOf<Head>(await write(other, 0)).supersedes).toBeUndefined();
+});
+
+test("a repeated HEAD write returns its first result after the claim was released", async () => {
+  const { write, generation, release } = await claimedIssue();
+  const input = { leaseGeneration: generation };
+  const first = resultOf<Head>(await write(owner, 0, input, "repeat-head"));
+  await release();
+  expect(resultOf<Head>(await write(owner, 0, input, "repeat-head"))).toEqual(
+    first,
+  );
+});
+
+test("replay accepts a HEAD stored before writers and refuses a changed writer claim", () => {
+  const lease: LeaseRecord = {
+    subject: "issue:work-1",
+    holder: {
+      actor: { kind: "agent", id: owner },
+      session: { id: owner, device: owner, agent: "first" },
+    },
+    generation: 3,
+    expiresAt: new Date(time + 60_000).toJSON(),
+  };
+  const write = {
+    number: "1",
+    prefix: "forge",
+    expectRevision: 0,
+    fields: { current: "now" },
+    leaseGeneration: undefined,
+    lease,
+    time,
+    existing: undefined,
+  };
+  const verify = (effect: ReturnType<typeof headEffect>, events: unknown[]) =>
+    verifyRecordFrame(
+      {
+        operation: "cloud.head-write",
+        time,
+        events,
+        outcome: { status: "ok", result: effect.result },
+      } as unknown as Frame,
+      1,
+      () => ({ revision: 1 }),
+      () => new Error("refused"),
+      (collection: string) => (collection === "lease" ? lease : undefined),
+    ).heads;
+  const before = headEffect({ ...write, writtenBy: undefined });
+  expect(before.events[0]).toEqual({
+    key: "head:1",
+    id: "work-1",
+    prefix: "forge",
+    expectRevision: 0,
+    current: "now",
+  });
+  expect(verify(before, before.events)).toEqual(before.writes);
+  const after = headEffect({
+    ...write,
+    writtenBy: {
+      actor: { kind: "agent", id: other },
+      session: { id: other, device: other },
+    },
+  });
+  expect(after.writes[0]?.value.supersedes).toEqual({
+    holder: {
+      actor: { kind: "agent", id: owner },
+      session: { id: owner, device: owner },
+    },
+    generation: 3,
+  });
+  expect(verify(after, after.events)).toEqual(after.writes);
+  const [event] = after.events;
+  const { supersedes: _supersedes, ...hidden } = event!;
+  expect(() => verify(after, [hidden])).toThrow("refused");
+  expect(() => verify(after, [{ ...hidden, leaseGeneration: 3 }])).toThrow(
+    "refused",
+  );
+  expect(headEvent({ ...event, writtenBy: undefined })).toBeUndefined();
+  const { value } = after.writes[0]!;
+  expect(headSlotValid("h1", value)).toBe(true);
+  expect(headSlotValid("h1", { ...value, leaseGeneration: 3 })).toBe(false);
+  expect(headSlotValid("h1", { ...value, writtenBy: { actor: {} } })).toBe(
+    false,
   );
 });
