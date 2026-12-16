@@ -259,6 +259,7 @@ import {
 const loadLaneCoordinator = lazy(() => import("./cloud-lane-coordinator.ts"));
 const loadIssueOrient = lazy(() => import("./issue-orient.ts"));
 const loadRecheck = lazy(() => import("./recheck.ts"));
+const loadIssueIds = lazy(() => import("./issue-ids.ts"));
 const loadIssueWhy = lazy(() => import("./issue-why.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
@@ -3296,7 +3297,11 @@ async function assemble(
             if (!answer.ok) throw new ForgeFailure(answer.error);
             return answer.result;
           };
-          const nested = async (declaredOp: string) => {
+          const nested = async (
+            declaredOp: string,
+            target = id,
+            budget: Pick<typeof deadline, "remaining"> = deadline,
+          ) => {
             const opName = current.catalog.list().find((name) => {
               const resolved = current.catalog.resolve(name);
               return (
@@ -3306,7 +3311,7 @@ async function assemble(
             });
             if (!opName)
               refuse("UNKNOWN_COMMAND", "Issue read is not assembled.");
-            return invokeNested(opName, { id });
+            return invokeNested(opName, { id: target }, budget);
           };
           const {
             formatIssueOrientPack,
@@ -3320,8 +3325,11 @@ async function assemble(
           const links = orientLinksFromRecords(await nested("issue.links"));
           checkCancellation(signal);
           deadline.remaining();
+          const { spellingsOf } = await loadIssueIds();
           const {
+            contextIssueIds,
             contextRecheckRecords,
+            decisionIssueIds,
             decisionRecheckRecords,
             formatRecheckSection,
             recheckRecords,
@@ -3336,8 +3344,16 @@ async function assemble(
             { now: Date.now },
           );
           advisory.remaining();
+          const currentId = async (spelling: string) =>
+            orientItemFromShow(await nested("issue.show", spelling, advisory))
+              ?.id;
+          const inDocs = await spellingsOf(
+            [id, item.id],
+            contextIssueIds(root),
+            currentId,
+          );
           const decisionOperations = memoryDecisionLists(current.candidates);
-          const decisions: import("./recheck.ts").RecheckRecord[] = [];
+          const pages: unknown[] = [];
           let decisionsUnavailable = current.unavailable.some(isMemoryBlock);
           for (const opName of decisionOperations) {
             try {
@@ -3348,34 +3364,49 @@ async function assemble(
               );
               if (record(page)?.truncated === true)
                 throw new Error("truncated");
-              decisions.push(...decisionRecheckRecords(page, id));
+              pages.push(page);
             } catch {
               decisionsUnavailable = true;
               break;
             }
           }
+          const spellings = await spellingsOf(
+            inDocs.ids,
+            pages.flatMap((page) => [...decisionIssueIds(page)]),
+            currentId,
+          );
           const recheck = formatRecheckSection(
-            decisionsUnavailable
+            !inDocs.complete || !spellings.complete
               ? {
                   kind: "unavailable",
-                  reason: "project decisions are unavailable",
+                  reason: "earlier issue ids could not all be checked",
                 }
-              : await recheckRecords({
-                  root,
-                  records: [...contextRecheckRecords(root, id), ...decisions],
-                  process: providers.processPort,
-                  executable: providers.processPort.resolve("git", env),
-                  env,
-                  remainingMs: () => advisory.remaining(),
-                  ...(signal === undefined ? {} : { signal }),
-                }),
+              : decisionsUnavailable
+                ? {
+                    kind: "unavailable",
+                    reason: "project decisions are unavailable",
+                  }
+                : await recheckRecords({
+                    root,
+                    records: [
+                      ...contextRecheckRecords(root, spellings.ids),
+                      ...pages.flatMap((page) =>
+                        decisionRecheckRecords(page, spellings.ids),
+                      ),
+                    ],
+                    process: providers.processPort,
+                    executable: providers.processPort.resolve("git", env),
+                    env,
+                    remainingMs: () => advisory.remaining(),
+                    ...(signal === undefined ? {} : { signal }),
+                  }),
           );
           checkCancellation(signal);
           deadline.remaining();
           const pack = formatIssueOrientPack(
             item,
             links,
-            projectOrientPacket(root, id),
+            projectOrientPacket(root, id, spellings.ids),
             recheck,
           );
           deadline.remaining();

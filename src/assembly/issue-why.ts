@@ -3,6 +3,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { fenceUntrusted } from "../contract/untrusted.ts";
 import type { UntrustedContent } from "../generated/types.ts";
 import type { ProcessResult } from "../ports/process.ts";
+import { issueIds, numberOf } from "./issue-ids.ts";
 import { filterAttributeArgs, filteredPaths } from "./local-git.ts";
 
 export type WhyGitResult = Pick<
@@ -31,31 +32,12 @@ const shaPattern = /^[0-9a-f]{40}$/;
 const zeroSha = "0".repeat(40);
 const outputBytes = 4096;
 const issueReads = 20;
-const idCharacters = 49;
 const encoder = new TextEncoder();
 
 const obj = (value: unknown): Rec | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Rec)
     : undefined;
-const numberOf = (id: string) => id.slice(id.lastIndexOf("-") + 1);
-
-function issueIds(text: string): Set<string> {
-  const ids = new Set<string>();
-  for (const word of text.toLowerCase().match(/[\w-]+/g) ?? []) {
-    const parts = word.split("-");
-    while (parts.length > 0 && !/^[1-9][0-9]*$/.test(parts.at(-1)!))
-      parts.pop();
-    const id = parts.join("-");
-    if (
-      parts.length > 1 &&
-      id.length <= idCharacters &&
-      parts.every((part) => /^[a-z0-9]+$/.test(part))
-    )
-      ids.add(id);
-  }
-  return ids;
-}
 const invalid = (message: string): never => {
   throw new ForgeFailure({ code: "INPUT_INVALID", message, retry: "never" });
 };

@@ -69,7 +69,9 @@ reports the rest. Line endings may be LF or CRLF.
   beside `skill://` resources: `resources/list` and `resources/read`
   expose each indexed doc, `resources/templates/list` advertises
   `forge-context://orient/{issue}`, reading it returns the orient packet
-  for that item, and a `secret-denied` doc never appears.
+  for that item, and a `secret-denied` doc never appears. This resource reads
+  files only, so it matches just the id spelling in its address;
+  `forge issue orient` also finds docs that use an earlier prefix.
 
 Diagnostics (`missing-frontmatter`, `invalid-frontmatter`,
 `duplicate-id`, `secret-denied`, `unreadable`, `too-large`, `scan-limit`)

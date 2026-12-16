@@ -28,8 +28,9 @@ export interface OrientLink {
 export function projectOrientPacket(
   projectRoot: string,
   target: string,
+  accepted: readonly string[],
 ): OrientPacket {
-  return buildProjectOrientPacket(projectRoot, target);
+  return buildProjectOrientPacket(projectRoot, target, accepted);
 }
 
 function oneLine(value: string): string {
