@@ -866,12 +866,73 @@ const HELD_LEASE_MCP_OPS: ReadonlySet<string> = new Set([
   "issue.update",
 ]);
 
+const MAX_REPLAY_GENERATIONS = 64;
+
+function receiptPayload(call: api.PreparedCommand, host: Host) {
+  return {
+    op: call.op,
+    input: call.input,
+    context: call.context,
+    device: host.device,
+    ...(call.op === "issue.close" && typeof call.closeRevision === "number"
+      ? { closeRevision: call.closeRevision }
+      : {}),
+  };
+}
+
+function recordedGeneration(
+  db: SqlDatabase,
+  image: store.V3Image,
+  text: string,
+  value: Record<string, unknown>,
+  input: Record<string, unknown>,
+  host: Host,
+): number | undefined {
+  const { requestId } = value;
+  if (typeof requestId !== "string" || carriesToken(requestId))
+    return undefined;
+  try {
+    const identity = prepareReceipt("command", host.principal, requestId, null);
+    const prior = store.readV3Value(db, image, "outcome", identity.requestId);
+    if (!prior || host.now >= prior.outcome.retryUntil) return undefined;
+    const id = storedId(String(input.id), host.prefix, minted(image));
+    const lease = store.readV3Value(db, image, "lease", `issue:${id}`);
+    const newest = isObject(lease) ? lease.generation : undefined;
+    if (typeof newest !== "number") return undefined;
+    for (
+      let generation = newest;
+      generation >= Math.max(1, newest - MAX_REPLAY_GENERATIONS);
+      generation--
+    ) {
+      const candidate = api.parseCommand(
+        JSON.stringify({
+          ...value,
+          context: {
+            ...(value.context as Record<string, unknown>),
+            leaseGeneration: generation,
+          },
+        }),
+        host,
+      );
+      const { fingerprint } = prepareReceipt(
+        "command",
+        host.principal,
+        requestId,
+        receiptPayload(candidate, host),
+      );
+      if (fingerprint === prior.outcome.fingerprint) return generation;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function filledHeldLease(
   db: SqlDatabase,
   image: store.V3Image,
   text: string,
-  now: number,
-  prefix: string,
+  host: Host,
 ): string {
   const parsed = parseUntrustedJson(text, api.LIMITS);
   if (
@@ -889,13 +950,26 @@ function filledHeldLease(
     !isObject(input)
   )
     return text;
-  let generation: number | undefined;
-  try {
-    generation = showV3Issue(db, image, { id: input.id }, now, prefix).lease
-      ?.generation;
-  } catch {
-    return text;
-  }
+  let generation = recordedGeneration(
+    db,
+    image,
+    text,
+    parsed.value,
+    input,
+    host,
+  );
+  if (generation === undefined)
+    try {
+      generation = showV3Issue(
+        db,
+        image,
+        { id: input.id },
+        host.now,
+        host.prefix,
+      ).lease?.generation;
+    } catch {
+      return text;
+    }
   return generation === undefined
     ? text
     : JSON.stringify({
@@ -912,9 +986,7 @@ export function commandV3(
   host: Host,
 ) {
   const call = api.parseCommand(
-    host.fillHeldLease === true
-      ? filledHeldLease(db, image, text, host.now, host.prefix)
-      : text,
+    host.fillHeldLease === true ? filledHeldLease(db, image, text, host) : text,
     host,
   );
   if (call.context.variant === "leased") {
@@ -925,8 +997,8 @@ export function commandV3(
         "This caller cannot hold a lease: its device or owner label is empty or too long",
       );
   }
-  const { op, requestId, input, context } = call;
-  const { device, now, expiresAt, prefix, principal } = host;
+  const { op, requestId, input } = call;
+  const { now, expiresAt, prefix, principal } = host;
   const settled = <T>(value: T): T => JSON.parse(canonicalJson(value)) as T;
   const respond = (value: unknown, ordered = false) => {
     const result = ordered ? value : settled(value);
@@ -991,15 +1063,7 @@ export function commandV3(
     "command",
     principal,
     requestId,
-    {
-      op,
-      input,
-      context,
-      device,
-      ...(op === "issue.close" && typeof call.closeRevision === "number"
-        ? { closeRevision: call.closeRevision }
-        : {}),
-    },
+    receiptPayload(call, host),
   );
   const state = { ...host, db, image, call, outcomeId: id };
   const prior = store.readV3Value(db, image, "outcome", id);
@@ -1010,7 +1074,8 @@ export function commandV3(
     if (status !== "ok") throw replyFailure(settled(result as ForgeError));
     if (isPromoteResult(result) || isResumedResult(result))
       throw requestConflict();
-    command.replay?.(state, result);
+    if (host.fillHeldLease !== true || !HELD_LEASE_MCP_OPS.has(op))
+      command.replay?.(state, result);
     return respond(result);
   }
   let effect: Effect;

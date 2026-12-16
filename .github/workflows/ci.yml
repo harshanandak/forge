@@ -833,6 +833,9 @@ jobs:
           echo "NATIVE_TARBALL=$tarball" >> "$GITHUB_ENV"
       - name: Check
         run: bun tools/release/native-packages.ts check "${{ matrix.key }}" "$NATIVE_TARBALL"
+      - name: Installed launcher proof (darwin-x64 skipped because this runner cannot run that binary)
+        if: matrix.key != 'darwin-x64'
+        run: bun test/tools/release/install-native-proof.ts "${{ matrix.key }}" "$NATIVE_TARBALL"
       - name: Run the packed binary
         if: matrix.key != 'darwin-x64'
         run: |

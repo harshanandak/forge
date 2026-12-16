@@ -738,6 +738,15 @@ test("Native package CI builds, packs, checks, runs and uploads every table targ
     check?.run,
     'bun tools/release/native-packages.ts check "${{ matrix.key }}" "$NATIVE_TARBALL"',
   );
+  const proof = job.steps.find((step) =>
+    step.name?.startsWith("Installed launcher proof"),
+  );
+  assert.equal(proof?.if, "matrix.key != 'darwin-x64'");
+  assert.equal(
+    proof?.run,
+    'bun test/tools/release/install-native-proof.ts "${{ matrix.key }}" "$NATIVE_TARBALL"',
+  );
+  assert.match(proof?.name ?? "", /darwin-x64 skipped because/);
   const smoke = job.steps.find((step) => step.name === "Run the packed binary");
   assert.equal(smoke?.if, "matrix.key != 'darwin-x64'");
   assert.match(smoke?.run ?? "", /node dist\/bin\/forge\.js --version/);

@@ -84,6 +84,7 @@ function validManifest(patch: Record<string, unknown> = {}): string {
   return JSON.stringify({
     name: "forge-workflow",
     version: "1.2.3",
+    scripts: { postinstall: "node dist/bin/install-native.js" },
     optionalDependencies: packedOptionalDependencies("1.2.3"),
     ...patch,
   });
@@ -105,7 +106,7 @@ test("add pins exactly the native target packages and preserves the existing key
     return `    ${JSON.stringify(nativeTarget(key).package)}: "1.2.3"${comma}`;
   });
   expect(readFileSync(path, "utf8")).toBe(
-    `{\n  "name": "standin",\n  "version": "1.2.3",\n  "bin": {\n    "standin": "bin.js"\n  },\n  "optionalDependencies": {\n${rows.join("\n")}\n  }\n}\n`,
+    `{\n  "name": "standin",\n  "version": "1.2.3",\n  "bin": {\n    "standin": "bin.js"\n  },\n  "scripts": {\n    "postinstall": "node dist/bin/install-native.js"\n  },\n  "optionalDependencies": {\n${rows.join("\n")}\n  }\n}\n`,
   );
 });
 
@@ -217,7 +218,7 @@ test("check rejects an unexpected optional package by name", () => {
   );
 });
 
-for (const script of ["preinstall", "install", "postinstall", "prepare"])
+for (const script of ["preinstall", "install", "prepare"])
   test(`check rejects the ${script} script`, () => {
     const tarball = manifestTar(
       validManifest({ scripts: { [script]: "true" } }),
@@ -226,6 +227,22 @@ for (const script of ["preinstall", "install", "postinstall", "prepare"])
       `native package: packed manifest: install script is forbidden: ${script}`,
     );
   });
+
+test("check rejects a missing scripts object", () => {
+  const tarball = manifestTar(validManifest({ scripts: undefined }));
+  expect(failure(() => checkPackedManifest(tarball))).toBe(
+    "native package: packed manifest: scripts is missing",
+  );
+});
+
+test("check rejects a postinstall that does not exactly run install-native.js", () => {
+  const tarball = manifestTar(
+    validManifest({ scripts: { postinstall: "node install-native.js" } }),
+  );
+  expect(failure(() => checkPackedManifest(tarball))).toBe(
+    "native package: packed manifest: postinstall does not exactly run install-native.js",
+  );
+});
 
 for (const field of [
   "peerDependencies",
