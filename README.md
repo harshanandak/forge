@@ -246,7 +246,7 @@ still accept their original actor and session.
 
 ## Install and network
 
-When npm runs the install lifecycle, Forge uses one postinstall hook that copies its matching native client into place and repoints only stock npm-shaped `forge` entries after that binary runs. Install with `npm i -g forge-workflow --ignore-scripts` to keep it off; Forge then runs on Node.
+When npm runs the install lifecycle, Forge uses one postinstall hook that copies its matching native client into place and repoints only stock npm-shaped `forge` entries after that binary runs. To keep Forge on Node, set `FORGE_RUNTIME=node` while installing, or install with `npm i -g forge-workflow --omit=optional` so the native client is never downloaded. Both are install-time choices: reinstall to change them.
 Its native dependency `koffi` runs an install script that tries a prebuilt binary and falls back to building from source.
 
 Local issue reads and memory searches read local state without sending it
