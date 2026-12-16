@@ -883,6 +883,7 @@ function atomicRuntime<Input, Output>(
   };
 }
 const MAX_OUTPUT_BYTES = 1_048_576;
+const MAX_LIST_BYTES = (MAX_OUTPUT_BYTES * 7) / 8;
 function boundedItem(
   state: LeaseStateClient,
   value: object,
@@ -1292,12 +1293,15 @@ function list(
     records = records.toSorted(
       (a, b) => rank(order, stored(a)) - rank(order, stored(b)),
     );
-  return {
-    truncated: records.length > (input.limit ?? 1000),
-    items: records
-      .slice(0, input.limit ?? 1000)
-      .map((record) => item(state, record, ids)),
-  };
+  const items: TrackerItem[] = [];
+  let bytes = 0;
+  for (const record of records.slice(0, input.limit ?? 1000)) {
+    const shown = item(state, record, ids);
+    bytes += jsonBytes(shown) + 1;
+    if (items.length && bytes > MAX_LIST_BYTES) break;
+    items.push(shown);
+  }
+  return { truncated: records.length > items.length, items };
 }
 /** `id` and `dependsOn` are stored ids; `given` is the id as the caller wrote it. */
 function update(
