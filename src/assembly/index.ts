@@ -3468,7 +3468,9 @@ async function assemble(
                         pages.push(record(await nested(opName, input)));
                       return {
                         decisions: pages.flatMap((page) =>
-                          Array.isArray(page?.decisions) ? page.decisions : [],
+                          Array.isArray(page?.decisions)
+                            ? (page.decisions as unknown[])
+                            : [],
                         ),
                         truncated: pages.some(
                           (page) => page?.truncated === true,

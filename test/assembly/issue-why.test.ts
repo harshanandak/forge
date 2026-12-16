@@ -28,7 +28,7 @@ type Overrides = {
   readonly subject?: string;
   readonly boundary?: boolean;
   readonly cloudBound?: boolean;
-  readonly show?: (id: string) => Promise<unknown>;
+  readonly show?: (id: string) => unknown;
 };
 
 const reply = (stdout: string, exitCode = 0, stderr = ""): WhyGitResult => ({
@@ -56,10 +56,7 @@ async function trace(overrides: Overrides = {}) {
   const file = overrides.file ?? "src/file.txt";
   const calls: GitCall[] = [];
   const nested = { issueShow: 0, decisionList: 0 };
-  const runGit = async (
-    args: readonly string[],
-    cwd?: string,
-  ): Promise<WhyGitResult> => {
+  const answerGit = (args: readonly string[], cwd?: string): WhyGitResult => {
     calls.push({ args: [...args], ...(cwd === undefined ? {} : { cwd }) });
     const command = args[0];
     if (command === "rev-parse" && overrides.repository === false)
@@ -93,19 +90,19 @@ async function trace(overrides: Overrides = {}) {
     {
       cloudBound: overrides.cloudBound === true,
       ...(overrides.cwd === undefined ? {} : { cwd: overrides.cwd }),
-      runGit,
+      runGit: (args, cwd) => Promise.resolve(answerGit(args, cwd)),
       issueShow: async (id) => {
         nested.issueShow += 1;
-        if (overrides.show) return overrides.show(id);
+        if (overrides.show) return await overrides.show(id);
         return {
           id,
           title: `Title for ${id}`,
           status: "open",
         };
       },
-      decisionList: async () => {
+      decisionList: () => {
         nested.decisionList += 1;
-        return {
+        return Promise.resolve({
           truncated: false,
           decisions: [
             {
@@ -115,7 +112,7 @@ async function trace(overrides: Overrides = {}) {
               evidence: ["forge-12"],
             },
           ],
-        };
+        });
       },
     },
   );
@@ -318,7 +315,7 @@ test("words shaped like ids are dropped when the project does not use their pref
   const { result } = await trace({
     subject: "Read utf-8 and sha-256 (#34)",
     body: "forge-12 and forge-99",
-    show: async (id) => {
+    show: (id) => {
       if (!id.startsWith("forge-")) throw refusal("INPUT_INVALID");
       if (id === "forge-99") throw refusal("NOT_FOUND");
       return { id, title: "Trace", status: "open" };
@@ -334,7 +331,7 @@ test("words shaped like ids are dropped when the project does not use their pref
 
 test("issues are not reported as found when every named id is absent", async () => {
   const { result } = await trace({
-    show: async () => {
+    show: () => {
       throw refusal("NOT_FOUND");
     },
   });

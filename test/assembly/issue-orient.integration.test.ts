@@ -286,9 +286,9 @@ test("issue orient is exposed as an MCP tool like other issue ops", async () => 
   const calledPack = (called?.result as { pack?: string } | undefined)?.pack;
   expect(calledPack).toContain(`# ${id}: MCP orient`);
   const readOnly = handlers(["issue.orient", "issue.why"], true);
-  expect(readOnly.listTools().map((tool) => tool.name)).toEqual(
-    expect.arrayContaining(["issue_orient", "issue_why"]),
-  );
+  const readOnlyNames = readOnly.listTools().map((tool) => tool.name);
+  for (const name of ["issue_orient", "issue_why"])
+    expect(readOnlyNames).toContain(name);
   const hidden = handlers([]);
   expect(hidden.listTools().map((tool) => tool.name)).not.toContain(
     "issue_orient",

@@ -214,10 +214,13 @@ async function readDecisions(
     const decision = obj(row);
     if (decision?.status !== "adopted" || typeof decision.id !== "string")
       continue;
-    const evidence = Array.isArray(decision.evidence) ? decision.evidence : [];
-    const trail = Array.isArray(decision.rawTrail) ? decision.rawTrail : [];
+    const list = (value: unknown) =>
+      Array.isArray(value) ? (value as unknown[]) : [];
     const named =
-      [...evidence, ...trail].join(" ").toLowerCase().match(idPattern) ?? [];
+      [...list(decision.evidence), ...list(decision.rawTrail)]
+        .join(" ")
+        .toLowerCase()
+        .match(idPattern) ?? [];
     if (!named.some((id) => ids.includes(id))) continue;
     const title = obj(decision.title)?.text;
     const name = typeof title === "string" ? title : decision.id;

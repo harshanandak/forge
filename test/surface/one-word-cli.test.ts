@@ -19,10 +19,9 @@ test("a declared one-word CLI spelling invokes its operation generically", async
     op: "issue.trace",
     result: { target: "src/file.txt:4" },
   });
-  expect(catalog.calls).toEqual([
-    expect.objectContaining({
-      op: "issue.trace",
-      input: { target: "src/file.txt:4" },
-    }),
-  ]);
+  expect(catalog.calls).toHaveLength(1);
+  expect(catalog.calls[0]).toMatchObject({
+    op: "issue.trace",
+    input: { target: "src/file.txt:4" },
+  });
 }, 30_000);
