@@ -23,6 +23,25 @@ test("only ids with the issue's number are read, and only confirmed ones are kep
   expect(read).toEqual(["work-12", "utf-12", "lost-12"]);
 });
 
+test("ids are read together, not one after another", async () => {
+  let started = 0;
+  let release = () => {};
+  const all = new Promise<void>((done) => {
+    release = done;
+  });
+  const answer = await spellingsOf(
+    ["forge-12"],
+    ["work-12", "old-12", "first-12"],
+    async () => {
+      started += 1;
+      if (started === 3) release();
+      await all;
+      return "forge-12";
+    },
+  );
+  expect(answer.ids).toEqual(["forge-12", "work-12", "old-12", "first-12"]);
+});
+
 test("a failed read keeps the confirmed ids and reports the answer incomplete", async () => {
   const answer = await spellingsOf(["forge-12"], ["work-12", "old-12"], (id) =>
     id === "work-12"

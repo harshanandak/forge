@@ -1,4 +1,12 @@
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { ForgeFailure } from "../contract/failure.ts";
 import { fenceUntrusted } from "../contract/untrusted.ts";
 import type { UntrustedContent } from "../generated/types.ts";
@@ -13,7 +21,7 @@ export type WhyGitResult = Pick<
 
 export interface IssueWhyDeps {
   readonly cloudBound: boolean;
-  readonly cwd?: string;
+  readonly realPath: (path: string) => string;
   readonly runGit: (
     args: readonly string[],
     cwd?: string,
@@ -73,14 +81,41 @@ function untrusted(
   return fenceUntrusted([...clean].slice(0, max).join(""), source);
 }
 
-function confined(repo: string, file: string, cwd: string): string {
-  const root = resolve(repo);
-  const absolute = resolve(isAbsolute(file) ? file : resolve(cwd, file));
-  const raw = relative(root, absolute);
+function below(root: string, file: string): string | undefined {
+  const raw = relative(root, file);
   const path = raw.split(sep).join("/");
-  if (isAbsolute(raw) || path === "" || path === ".." || path.startsWith("../"))
-    invalid("path is outside the repository");
-  return path;
+  return isAbsolute(raw) ||
+    path === "" ||
+    path === ".." ||
+    path.startsWith("../")
+    ? undefined
+    : path;
+}
+
+function throughLinks(
+  file: string,
+  realPath: IssueWhyDeps["realPath"],
+): string | undefined {
+  try {
+    return join(realPath(dirname(file)), basename(file));
+  } catch {
+    return undefined;
+  }
+}
+
+function confined(
+  repo: string,
+  prefix: string,
+  file: string,
+  realPath: IssueWhyDeps["realPath"],
+): string {
+  const inside = below(repo, resolve(repo, prefix, file));
+  if (inside !== undefined) return inside;
+  const real = isAbsolute(file) ? throughLinks(file, realPath) : undefined;
+  return (
+    (real === undefined ? undefined : below(repo, real)) ??
+    invalid("path is outside the repository")
+  );
 }
 
 function base(file: string, line: number): Record<string, unknown> {
@@ -308,8 +343,10 @@ export async function runIssueWhy(
     "rev-parse",
     "--show-toplevel",
     "--is-shallow-repository",
+    "--show-prefix",
   ]);
-  const [repository = "", shallowText = ""] = top.stdout.split(/\r?\n/);
+  const [repository = "", shallowText = "", ...prefixLines] =
+    top.stdout.split(/\r?\n/);
   if (failed(top) || top.truncated || repository.trim() === "")
     return stop(
       target.file.split(/[\\/]/).at(-1) ?? "",
@@ -317,8 +354,9 @@ export async function runIssueWhy(
       "unavailable",
     );
   const repo = repository.trim();
+  const prefix = prefixLines.join("\n").replace(/\n$/, "");
   const shallow = shallowText.trim() === "true";
-  const path = confined(repo, target.file, deps.cwd ?? repo);
+  const path = confined(repo, prefix, target.file, deps.realPath);
   const missing = (reason: string) => stop(path, reason, "missing");
   const unavailable = (reason: string) => stop(path, reason, "unavailable");
   const git = (args: readonly string[]) => deps.runGit(args, repo);

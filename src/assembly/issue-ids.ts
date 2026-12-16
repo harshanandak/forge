@@ -28,21 +28,26 @@ export async function spellingsOf(
   candidates: Iterable<string>,
   currentId: (id: string) => Promise<string | undefined>,
 ): Promise<{ readonly ids: readonly string[]; readonly complete: boolean }> {
-  const ids = new Set(known);
   const numbers = new Set(known.map(numberOf));
-  let reads = 0;
-  for (const candidate of new Set(candidates)) {
-    if (ids.has(candidate) || !numbers.has(numberOf(candidate))) continue;
-    if (reads === spellingReads) return { ids: [...ids], complete: false };
-    reads += 1;
-    try {
-      const current = await currentId(candidate);
-      if (current !== undefined && known.includes(current)) ids.add(candidate);
-    } catch (error) {
-      const code = error instanceof ForgeFailure ? error.error.code : undefined;
-      if (code !== "INPUT_INVALID" && code !== "NOT_FOUND")
-        return { ids: [...ids], complete: false };
-    }
-  }
-  return { ids: [...ids], complete: true };
+  const unknown = [...new Set(candidates)].filter(
+    (id) => !known.includes(id) && numbers.has(numberOf(id)),
+  );
+  const matched = new Set(known);
+  let complete = unknown.length <= spellingReads;
+  await Promise.all(
+    unknown.slice(0, spellingReads).map(async (id) => {
+      try {
+        const current = await currentId(id);
+        if (current !== undefined && known.includes(current)) matched.add(id);
+      } catch (error) {
+        const code =
+          error instanceof ForgeFailure ? error.error.code : undefined;
+        if (code !== "INPUT_INVALID" && code !== "NOT_FOUND") complete = false;
+      }
+    }),
+  );
+  return {
+    ids: [...new Set([...known, ...unknown])].filter((id) => matched.has(id)),
+    complete,
+  };
 }
