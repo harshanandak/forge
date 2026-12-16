@@ -561,6 +561,118 @@ test("lease_holder_aborts_busy_step_when_ownership_stays_busy", async () => {
     });
   });
 }, 30_000);
+test("busy_first_candidate_retries_to_a_session", async () => {
+  await clocked(async () => {
+    await withConsent(async (_s, o) => {
+      file(o, start, 1);
+      const now = start + dayMs;
+      const originalRetirement = o.namespaceRetirement.bind(o);
+      let busyLeft = 3;
+      const busy = () =>
+        Object.assign(new Error("database is locked"), {
+          code: "SQLITE_BUSY",
+        });
+      const retirementSpy = spyOn(o, "namespaceRetirement").mockImplementation(
+        (...args: Parameters<typeof originalRetirement>) => {
+          if (busyLeft > 0) {
+            busyLeft -= 1;
+            throw busy();
+          }
+          return originalRetirement(...args);
+        },
+      );
+      try {
+        const session = await send(o, now);
+        expect(busyLeft).toBe(0);
+        expect(session).toBeDefined();
+        expect(reserveAttempt(o, session!, now)).toBe(true);
+        releaseOk(o, session!);
+      } finally {
+        retirementSpy.mockRestore();
+      }
+    });
+  });
+}, 30_000);
+test("busy_lease_acquire_retries_to_a_session", async () => {
+  await clocked(async () => {
+    await withConsent(async (_s, o) => {
+      file(o, start, 1);
+      const now = start + dayMs;
+      const originalAcquire = o.acquire.bind(o);
+      let busyLeft = 2;
+      const busy = () =>
+        Object.assign(new Error("database is locked"), {
+          code: "SQLITE_BUSY",
+        });
+      const acquireSpy = spyOn(o, "acquire").mockImplementation(
+        (...args: Parameters<typeof originalAcquire>) => {
+          if (busyLeft > 0) {
+            busyLeft -= 1;
+            throw busy();
+          }
+          return originalAcquire(...args);
+        },
+      );
+      try {
+        const session = await send(o, now);
+        expect(busyLeft).toBe(0);
+        expect(session).toBeDefined();
+        expect(leaseOf(o)?.generation).toBe(session!.lease.generation);
+        expect(reserveAttempt(o, session!, now)).toBe(true);
+        releaseOk(o, session!);
+      } finally {
+        acquireSpy.mockRestore();
+      }
+    });
+  });
+}, 30_000);
+test("busy_admit_read_retries_put_many_to_a_session", async () => {
+  await clocked(async () => {
+    await withConsent(async (_s, o) => {
+      file(o, start, 1);
+      const now = start + dayMs;
+      const originalGet = o.get.bind(o);
+      const originalPutMany = o.putMany.bind(o);
+      let admitBusyArmed = false;
+      let admitBusyInjected = false;
+      const busy = () =>
+        Object.assign(new Error("database is locked"), {
+          code: "SQLITE_BUSY",
+        });
+      const getSpy = spyOn(o, "get").mockImplementation((ns, key) => {
+        if (admitBusyArmed && !admitBusyInjected) {
+          admitBusyInjected = true;
+          throw busy();
+        }
+        return originalGet(ns, key);
+      });
+      const putSpy = spyOn(o, "putMany").mockImplementationOnce(
+        (ns, entries, actorArg, opts) =>
+          originalPutMany(ns, entries, actorArg, {
+            ...opts,
+            admit: (records, events) => {
+              admitBusyArmed = true;
+              try {
+                opts?.admit?.(records, events);
+              } finally {
+                admitBusyArmed = false;
+              }
+            },
+          }),
+      );
+      try {
+        const session = await send(o, now);
+        expect(admitBusyInjected).toBe(true);
+        expect(session).toBeDefined();
+        expect(reserveAttempt(o, session!, now)).toBe(true);
+        releaseOk(o, session!);
+      } finally {
+        putSpy.mockRestore();
+        getSpy.mockRestore();
+      }
+    });
+  });
+}, 30_000);
 test("delivery_transitions_retry_busy_reads", async () => {
   await clocked(async () => {
     await withConsent(async (_s, o) => {

@@ -271,14 +271,18 @@ export async function prepareSendSession(
   const frozenFor = ({ slot, snapshot, entry, sender }: Gate) =>
     reusableFrozen(slot, snapshot.revision, entry.day, sender, now);
   try {
-    const first = noWait(() => candidate(owner, dnt, now));
+    const first = await retryBusyStep(() =>
+      noWait(() => candidate(owner, dnt, now, true)),
+    );
     if (!first) return undefined;
     const existing = await noWait(() => frozenFor(first));
     if (existing === null || (!existing && dispatched(first))) return;
     const revision = first.snapshot.revision;
     const readSet = [{ key: "policy", expectRevision: revision }];
-    const lease = noWait(() =>
-      owner.acquire(NS, SEND_SUBJECT, holder, 30_000, requestId, { readSet }),
+    const lease = await retryBusyStep(() =>
+      noWait(() =>
+        owner.acquire(NS, SEND_SUBJECT, holder, 30_000, requestId, { readSet }),
+      ),
     );
     const release = () => {
       releaseLease(owner, lease);
@@ -303,7 +307,7 @@ export async function prepareSendSession(
         ]);
       const input = inputOf(gate.snapshot);
       const admit = () => {
-        const current = candidate(owner, dnt, now);
+        const current = candidate(owner, dnt, now, true);
         if (!current || inputOf(current.snapshot) !== input)
           throw new Error("report sender input changed");
       };
