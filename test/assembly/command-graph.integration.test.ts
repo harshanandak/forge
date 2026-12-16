@@ -135,7 +135,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "67794c1a02640a6f36e955343da3494afb8054e5bfee0541586e71a32ccd98ed",
+      "8156d3b7d5cc35a5227c473008bb6fb5d233e46e467737b8706eb142f2884472",
     );
   } finally {
     removeQuietly(root);
@@ -146,7 +146,7 @@ test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "508aa7f13dff03a07ba0a59210118fe107c17993d51f508acddb996e00cdea5e",
+      "8c8de56b066e2ac87343504c426d35d38229e631af313b5b311fe3c6d04f009a",
     );
   } finally {
     removeQuietly(root);
@@ -252,7 +252,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "98387471591ff4f7d265f078defdb71b4c58d3974b525ac99b158d777c8f6cf4",
+      "3a1449dce3f64b8495cc3f93dbc24ba3a26774935ecbfb9ba0e642b2837459a5",
     );
 
     const listed = (json: string) =>
@@ -421,3 +421,39 @@ test("Board is opt-in and its enabled operation is foreground-only", () => {
     removeQuietly(root);
   }
 }, 30_000);
+
+test("forge why reads decisions when the memory block renames its nouns", () => {
+  const renamed = config.replace(
+    "      builtin: forge/memory\n",
+    "      builtin: forge/memory\n    rename:\n      memory: note\n      decision: ruling\n",
+  );
+  const { root, env, cli } = project(renamed);
+  const device = mkdtempSync(join(tmpdir(), "forge-why-device-"));
+  env.FORGE_DEVICE_ROOT = device;
+  const git = (...args: string[]) =>
+    expect(spawnSync("git", args, { cwd: root, env }).status).toBe(0);
+  const idOf = (output: string) =>
+    (JSON.parse(output) as { result: { id: string } }).result.id;
+  try {
+    const issue = idOf(cli(["issue", "create", "--title", "Trace"]));
+    git("init", "--quiet");
+    git("config", "user.email", "why@example.test");
+    git("config", "user.name", "Why Test");
+    writeFileSync(join(root, "traced.txt"), "traced\n");
+    git("add", "--", "traced.txt");
+    git("commit", "--quiet", "-m", `feat: trace ${issue} (#3)`);
+    expect(JSON.parse(cli(["why", "traced.txt:1"]))).toMatchObject({
+      ok: true,
+      result: {
+        issues: { status: "found", items: [{ id: issue }] },
+        decisions: {
+          status: "missing",
+          reason: "no adopted decision names it",
+        },
+      },
+    });
+  } finally {
+    removeQuietly(root);
+    removeQuietly(device);
+  }
+}, 60_000);

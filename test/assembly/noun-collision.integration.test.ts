@@ -516,3 +516,36 @@ test("every owner of a colliding nested path is rejected in either load order", 
     await f.close();
   }
 });
+
+test("a one-word CLI spelling that takes an operation noun rejects only its owner", async () => {
+  const names = ["alpha", "bravo"];
+  const read = {
+    input: "value.json",
+    output: "value.json",
+    context: "stateless",
+    timeoutMs: 1000,
+    effects: [],
+    idempotent: true,
+    callers: ["human"],
+    stability: "experimental",
+  } as const;
+  const f = await fixture(names, {
+    alpha: { operations: { "alpha.read": { ...read, cli: "shared" } } },
+    bravo: { operations: { "shared.read": read } },
+  });
+  try {
+    f.configure(names);
+    const unavailable = f.assembly.catalog.unavailable();
+    expect(unavailable.map((block) => block.name)).toEqual(["alpha"]);
+    expect(unavailable[0]?.error.code).toBe("INPUT_INVALID");
+    expect(unavailable[0]?.reason).toContain(
+      'CLI path "shared" collides with an operation noun',
+    );
+    expect(await f.call("shared.read", "shared")).toMatchObject({
+      ok: true,
+      result: "shared",
+    });
+  } finally {
+    await f.close();
+  }
+});

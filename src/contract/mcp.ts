@@ -83,7 +83,7 @@ export function cliOperation(
   if (!command || entry.op === (entry.declaredOp ?? entry.op))
     return command ?? entry.op;
   const words = command.split(".");
-  if (words.length === 2) return entry.op;
+  if (words.length <= 2) return entry.op;
   return [entry.op.split(".")[0], ...words.slice(1)].join(".");
 }
 

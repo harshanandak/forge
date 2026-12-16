@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "target",
+    "commit",
+    "pullRequest",
+    "issues",
+    "decisions",
+    "truncated"
+  ],
+  "properties": {
+    "target": { "$ref": "#/$defs/Target" },
+    "commit": { "$ref": "#/$defs/Status" },
+    "pullRequest": { "$ref": "#/$defs/Status" },
+    "issues": { "$ref": "#/$defs/Collection" },
+    "decisions": { "$ref": "#/$defs/Collection" },
+    "truncated": { "type": "boolean" }
+  },
+  "$defs": {
+    "Target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "line"],
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "Status": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["found", "missing", "unavailable"] },
+        "reason": { "type": "string" }
+      }
+    },
+    "Collection": {
+      "type": "object",
+      "required": ["status", "items"],
+      "properties": {
+        "status": { "enum": ["found", "missing", "unavailable"] },
+        "reason": { "type": "string" },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/Entry" } }
+      }
+    },
+    "Entry": {
+      "type": "object",
+      "required": ["id", "status"],
+      "properties": {
+        "id": { "type": "string" },
+        "status": { "enum": ["found", "missing", "unavailable", "adopted"] }
+      }
+    }
+  }
+}

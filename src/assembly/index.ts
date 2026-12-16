@@ -58,9 +58,11 @@ import {
 } from "../contract/input-error.ts";
 import {
   cliWords,
+  CORE_NOUNS,
   nounCollisions,
   nounRefusal,
   parseOperationName,
+  SURFACE_NOUNS,
 } from "../contract/naming.ts";
 import { checkBlockDocs } from "./block-docs.ts";
 import { validateConfiguration } from "../blocks/check/budget.ts";
@@ -257,9 +259,22 @@ import {
 const loadLaneCoordinator = lazy(() => import("./cloud-lane-coordinator.ts"));
 const loadIssueOrient = lazy(() => import("./issue-orient.ts"));
 const loadRecheck = lazy(() => import("./recheck.ts"));
+const loadIssueWhy = lazy(() => import("./issue-why.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const advisoryMs = 5000;
+const isMemoryBlock = ({ source }: Pick<UnavailableBlock, "source">) =>
+  "builtin" in source && source.builtin === "forge/memory";
+const memoryDecisionLists = (
+  candidates: readonly Pick<McpCandidate, "op" | "blockId" | "declaredOp">[],
+) =>
+  candidates
+    .filter(
+      (candidate) =>
+        candidate.blockId === "forge/memory" &&
+        candidate.declaredOp === "decision.list",
+    )
+    .map((candidate) => candidate.op);
 function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
   const expiresAt = Date.parse(typeof expiry === "string" ? expiry : "");
   if (!Number.isFinite(expiresAt)) return "claim expiry unavailable";
@@ -1735,6 +1750,16 @@ async function assemble(
             refuse(
               "INPUT_INVALID",
               `CLI path "${path}" collides between blocks ${JSON.stringify([...new Set(owners)].sort())}`,
+            );
+          const taken =
+            !path.includes(".") &&
+            [...CORE_NOUNS, ...SURFACE_NOUNS, ...nounOwners.keys()].includes(
+              path,
+            );
+          if (taken)
+            refuse(
+              "INPUT_INVALID",
+              `CLI path "${path}" collides with an operation noun`,
             );
         }
         if (
@@ -3308,18 +3333,9 @@ async function assemble(
             { now: Date.now },
           );
           advisory.remaining();
-          const decisionOperations = current.candidates
-            .filter(
-              (candidate) =>
-                candidate.blockId === "forge/memory" &&
-                candidate.declaredOp === "decision.list",
-            )
-            .map((candidate) => candidate.op);
+          const decisionOperations = memoryDecisionLists(current.candidates);
           const decisions: import("./recheck.ts").RecheckRecord[] = [];
-          let decisionsUnavailable = current.unavailable.some(
-            ({ source }) =>
-              "builtin" in source && source.builtin === "forge/memory",
-          );
+          let decisionsUnavailable = current.unavailable.some(isMemoryBlock);
           for (const opName of decisionOperations) {
             try {
               const page = await invokeNested(
@@ -3363,6 +3379,108 @@ async function assemble(
           const result = { id: item.id, pack };
           if (!block.validate(operation.declaration.output, result))
             refuse("OUTPUT_INVALID", "Invalid issue.orient result.");
+          return success(request.op, result);
+        }
+        if (
+          target?.admitted === true &&
+          target.blockId === "forge/work" &&
+          target.declaredOp === "issue.why"
+        ) {
+          if (!target.declaration.callers.includes(request.caller))
+            refuse(
+              "ADMISSION_REQUIRED",
+              `${request.op} not callable by ${request.caller}`,
+            );
+          const bound = bindContext(target.declaration, request.context);
+          if (!bound.ok) throw new ForgeFailure(bound.error);
+          ownContext(bound.context);
+          const { block, operation } = current.catalog.resolve(request.op);
+          if (!block.validate(operation.declaration.input, request.input))
+            refuse("INPUT_INVALID", `Invalid ${request.op} input`);
+          const targetText = record(request.input)?.target as string;
+          const configured =
+            current.document.blocks[operation.instance]?.operationTimeouts?.[
+              operation.declaredOp
+            ];
+          const budgets = {
+            declared: target.declaration.timeoutMs,
+            configured,
+            host: current.document.runtime?.timeoutMs,
+            embedding: undefined,
+          };
+          const deadline = invocationDeadline(budgets, { now: Date.now });
+          const noun = parseOperationName(request.op)?.noun ?? "issue";
+          const nested = async (opName: string, input: unknown) => {
+            const timeout = AbortSignal.timeout(deadline.remaining());
+            const answer = await (mcp ? mcpCatalog : catalog).invoke(
+              { ...request, op: opName, input },
+              signal === undefined
+                ? timeout
+                : AbortSignal.any([signal, timeout]),
+            );
+            deadline.remaining();
+            if (!answer.ok) throw new ForgeFailure(answer.error);
+            return answer.result;
+          };
+          const { runIssueWhy } = await loadIssueWhy();
+          const { localGitEnv } = await import("./local-git.ts");
+          const gitEnv = localGitEnv(env);
+          const exe = providers.processPort.resolve("git", gitEnv);
+          const runGit = async (args: readonly string[], cwd = root) => {
+            const unavailable = {
+              exitCode: 1,
+              stdout: "",
+              stderr: "git unavailable",
+              timedOut: false,
+              truncated: false,
+            };
+            if (exe.kind !== "resolved") return unavailable;
+            try {
+              return await providers.processPort.run(exe, args, {
+                cwd,
+                env: gitEnv,
+                timeoutMs: deadline.remaining(),
+                maxOutputBytes: 65536,
+                ...(signal === undefined ? {} : { signal }),
+              });
+            } catch {
+              return unavailable;
+            }
+          };
+          const decisionLists = memoryDecisionLists(current.candidates);
+          const memoryUnavailable = current.unavailable.some(isMemoryBlock);
+          const result = await runIssueWhy(
+            { target: targetText },
+            {
+              cloudBound:
+                cloudBinding(root, home, undefined, stateRoot).kind === "bound",
+              cwd: root,
+              runGit,
+              issueShow: (id: string) => nested(`${noun}.show`, { id }),
+              ...(decisionLists.length === 0 && !memoryUnavailable
+                ? {}
+                : {
+                    decisionList: async (input: { status: "adopted" }) => {
+                      if (memoryUnavailable)
+                        throw new Error("memory block unavailable");
+                      const pages: ReturnType<typeof record>[] = [];
+                      for (const opName of decisionLists)
+                        pages.push(record(await nested(opName, input)));
+                      return {
+                        decisions: pages.flatMap((page) =>
+                          Array.isArray(page?.decisions) ? page.decisions : [],
+                        ),
+                        truncated: pages.some(
+                          (page) => page?.truncated === true,
+                        ),
+                      };
+                    },
+                  }),
+            },
+          );
+          checkCancellation(signal);
+          if (!block.validate(operation.declaration.output, result))
+            refuse("OUTPUT_INVALID", "Invalid issue.why result.");
           return success(request.op, result);
         }
         const validationTarget = current.candidates.find(

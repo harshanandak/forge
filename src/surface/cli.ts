@@ -232,12 +232,19 @@ export async function runCli(
       tokens.push(token);
     }
     const first = tokens.shift();
+    const oneWord =
+      first !== undefined &&
+      !first.includes(".") &&
+      (builtins.includes(first) ||
+        catalog.list().some((entry) => cliOperation(entry) === first));
     const verb =
-      first === undefined || first.includes(".") ? undefined : tokens.shift();
+      first === undefined || first.includes(".") || oneWord
+        ? undefined
+        : tokens.shift();
     const initialOp =
       first === undefined
         ? undefined
-        : first.includes(".")
+        : first.includes(".") || oneWord
           ? first
           : `${first}.${verb ?? ""}`;
     let op = initialOp;
