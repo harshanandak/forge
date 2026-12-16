@@ -262,7 +262,7 @@ for (const command of [["auth", "login"], ["auth.login"]]) {
       op: "cloud.login",
     });
     expect(catalog.calls.map((call) => call.op)).toEqual(["cloud.login"]);
-    const listing = await runCli(catalog, ["catalog", "list"]);
+    const listing = await runCli(catalog, ["catalog", "list", "--full"]);
     expect(
       (JSON.parse(listing.stdout) as { result: unknown }).result,
     ).toContainEqual(catalog.list()[0]);

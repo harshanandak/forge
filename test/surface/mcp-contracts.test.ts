@@ -180,7 +180,7 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
       for (const [name, input] of [
         ["catalog_describe", { op: "sample.dated" }],
         ["catalog_describe", { op: "sample.text" }],
-        ["catalog_list", {}],
+        ["catalog_list", { full: true }],
       ] as const) {
         const envelope = (await call(name, input)) as { result: unknown };
         expect(envelope, name).toMatchObject({ ok: true, status: "OK" });
@@ -198,6 +198,14 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
           op,
         ).toEqual([builtin, builtin]);
       }
+      const compact = (await call("catalog_list", {})) as { result: unknown };
+      expect(offline(tool("catalog_list").outputSchema)(compact)).toMatchObject(
+        { valid: true },
+      );
+      expect(compact.result).toContainEqual({
+        op: "sample.text",
+        summary: expect.any(String) as string,
+      });
     });
   });
 }

@@ -34,8 +34,12 @@ test("catalog_call enforces exposure filters without blocking budget overflow", 
       "sample_hidden",
     );
     const listed = await handlers.callTool("catalog_list", {});
-    expect(listed?.ok).toBe(true);
-    expect(listed?.ok ? listed.result : undefined).toContainEqual(
+    expect(listed?.ok ? listed.result : undefined).toContainEqual({
+      op: "sample.hidden",
+      summary: "Run sample.hidden",
+    });
+    const full = await handlers.callTool("catalog_list", { full: true });
+    expect(full?.ok ? full.result : undefined).toContainEqual(
       candidate("sample.hidden"),
     );
     expect(

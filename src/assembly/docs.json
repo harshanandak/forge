@@ -27,7 +27,8 @@
     },
     "catalog.list": {
       "title": "List commands",
-      "summary": "List the available command contracts."
+      "summary": "List the available commands with a one-sentence summary each. Use catalog.describe for one command's full contract, or full for all of them.",
+      "examples": [{ "input": {} }, { "input": { "full": true } }]
     },
     "catalog.call": {
       "title": "Call a command",
