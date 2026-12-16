@@ -6,6 +6,7 @@ export const FRICTION_CURSOR_CODE = "CURSOR_CONTINUED";
 const DEFAULT_BOUND = 256;
 const EMITTED_BOUND = 4096;
 const THRESHOLD = 3;
+const MAX_INPUT_DEPTH = 64;
 const OPERATION =
   /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
@@ -25,38 +26,26 @@ export interface FrictionTracker {
   ): readonly FrictionSignal[];
 }
 
-function canonical(value: unknown, seen: Set<object>, depth: number): string {
-  if (Array.isArray(value)) {
-    if (seen.has(value) || depth > 16) return "null";
-    seen.add(value);
-    const text = `[${value.map((item) => canonical(item, seen, depth + 1)).join(",")}]`;
-    seen.delete(value);
-    return text;
-  }
-  if (typeof value === "object" && value !== null) {
-    if (seen.has(value) || depth > 16) return "null";
-    seen.add(value);
-    const fields = value as Record<string, unknown>;
-    const text = `{${Object.keys(fields)
-      .sort()
-      .map(
-        (key) =>
-          `${JSON.stringify(key)}:${canonical(fields[key], seen, depth + 1)}`,
-      )
-      .join(",")}}`;
-    seen.delete(value);
-    return text;
-  }
-  return JSON.stringify(value) ?? "null";
+function canonical(value: unknown, depth = 0): string {
+  if (typeof value !== "object" || value === null)
+    return JSON.stringify(value) ?? "null";
+  if (depth > MAX_INPUT_DEPTH) throw new Error("Input is too deep to compare");
+  if (Array.isArray(value))
+    return `[${value.map((item) => canonical(item, depth + 1)).join(",")}]`;
+  const fields = value as Record<string, unknown>;
+  const pairs = Object.keys(fields)
+    .sort()
+    .map(
+      (key) => `${JSON.stringify(key)}:${canonical(fields[key], depth + 1)}`,
+    );
+  return `{${pairs.join(",")}}`;
 }
 
-function inputDigest(input: unknown): string {
+function inputDigest(input: unknown): string | undefined {
   try {
-    return createHash("sha256")
-      .update(canonical(input, new Set(), 0))
-      .digest("hex");
+    return createHash("sha256").update(canonical(input)).digest("hex");
   } catch {
-    return "unserializable";
+    return undefined;
   }
 }
 
@@ -130,9 +119,10 @@ export function createFrictionTracker(
       if (code === "REVISION_CONFLICT" || code === "LEASE_HELD")
         found.push(signal("direct", op, code));
       if (!result.ok && validCode(code) && code !== "UNKNOWN_COMMAND") {
-        const key = `${op}\0${inputDigest(input)}`;
+        const digest = inputDigest(input);
         if (
-          increment(failures, key, limit) >= THRESHOLD &&
+          digest !== undefined &&
+          increment(failures, `${op}\0${digest}`, limit) >= THRESHOLD &&
           markOnce(emitted, `failure\0${op}`, EMITTED_BOUND)
         )
           found.push(signal("failure", op, code));

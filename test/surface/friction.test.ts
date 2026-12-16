@@ -176,3 +176,24 @@ test("unknown-commands-and-successful-calls-do-not-count-as-retries", () => {
     expect(tracker.observe("sample.echo", { value: "x" }, ok)).toEqual([]);
   }
 });
+
+test("deep-inputs-keep-their-own-identity-and-too-deep-inputs-are-not-counted", () => {
+  const nested = (depth: number, leaf: string) => {
+    let value: unknown = leaf;
+    for (let level = 0; level < depth; level += 1) value = [value];
+    return { value };
+  };
+  const observe = (depth: number, leaves: readonly string[]) => {
+    const tracker = createFrictionTracker();
+    return leaves.flatMap((leaf) =>
+      tracker.observe(
+        "sample.echo",
+        nested(depth, leaf),
+        failed("INPUT_INVALID"),
+      ),
+    );
+  };
+  expect(observe(18, ["a", "b", "c"])).toEqual([]);
+  expect(observe(18, ["a", "a", "a"])).toHaveLength(1);
+  expect(observe(200, ["a", "a", "a"])).toEqual([]);
+});

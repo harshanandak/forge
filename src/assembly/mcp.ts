@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { localContext, localSession } from "./index.ts";
 import { StateUnavailable } from "./state.ts";
 import { localIdentityResolver } from "./identity.ts";
-import { isReportFiling, REPORT_OP } from "./reports.ts";
+import { belongsToReport, isReportFiling, REPORT_OP } from "./reports.ts";
 import { createProjectContextResources } from "./context-resources.ts";
 
 /** Hidden, unadmitted names still reach the same runtime refusal through direct MCP calls. */
@@ -60,7 +60,10 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
       const onReportFailure: NonNullable<CallOptions["onReportFailure"]> = (
         failure,
       ) => {
-        if (failure.kind === "bug" || failure.kind === "friction")
+        if (
+          failure.kind !== "missing" &&
+          !belongsToReport(assembly.mcpCatalog, failure.op)
+        )
           assembly.reportCapture.capture(failure, "mcp");
       };
       const request = () => {

@@ -322,3 +322,26 @@ test("capture-store-busy-never-changes-or-delays-the-original-result", async () 
   });
   expect(await reportRows(f.device)).toEqual([]);
 });
+
+test("a-renamed-report-block-never-reports-on-itself", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  f.configure({
+    report: {
+      source: { builtin: "forge/report" },
+      rename: { report: "feedback" },
+    },
+  });
+  await f.withAssembly(async ({ assembly, options }) => {
+    for (let count = 0; count < 3; count += 1)
+      expect(
+        await dispatch(
+          assembly.catalog,
+          "feedback.create",
+          { unexpected: true },
+          options,
+        ),
+      ).toMatchObject({ ok: false, error: { code: "INPUT_INVALID" } });
+  });
+  expect(await reportRows(f.device)).toEqual([]);
+});
