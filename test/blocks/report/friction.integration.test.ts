@@ -158,9 +158,9 @@ test("three-cursor-continuations-record-one-overflow-friction-report", async () 
     {
       kind: "friction",
       op,
-      code: "LIMIT_EXCEEDED",
+      code: "CURSOR_CONTINUED",
       count: 1,
-      summary: `FRICTION cursor continuations ${op}: LIMIT_EXCEEDED`,
+      summary: `FRICTION cursor continuations ${op}: CURSOR_CONTINUED`,
     },
   ]);
   expect(JSON.stringify(rows)).not.toContain(secret);
@@ -193,6 +193,26 @@ test("long-running-mcp-process-emits-a-session-retry-signal-once", async () => {
       count: 1,
     },
   ]);
+});
+
+test("report-operations-never-self-report-friction", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  await f.withAssembly(async ({ assembly, options }) => {
+    for (let count = 0; count < 3; count += 1) {
+      const result = await dispatch(
+        assembly.catalog,
+        "report.top",
+        { unexpected: true },
+        options,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_INVALID" },
+      });
+    }
+  });
+  expect(await reportRows(f.device)).toEqual([]);
 });
 
 test("silenced-nouns-record-no-friction-signal", async () => {
@@ -232,6 +252,12 @@ test("read-only-exposure-does-not-turn-hidden-write-retries-into-friction", asyn
   });
   expect(await reportRows(f.device)).toEqual([]);
 });
+
+async function initializeReportStore(device: string) {
+  await withDeviceReportState(device, async (state) => {
+    expect(await state.open(true)).toBeDefined();
+  });
+}
 
 async function withHeldReportStore(device: string, run: () => Promise<void>) {
   const holderPath = join(device, "hold-report-lock.mjs");
@@ -285,6 +311,7 @@ test("capture-store-busy-never-changes-or-delays-the-original-result", async () 
   const op = "busyfriction.write";
   const answer = failure("REVISION_CONFLICT", "busy store fixture");
   const catalog = catalogAnswering({ [op]: answer });
+  await initializeReportStore(f.device);
   await withHeldReportStore(f.device, async () => {
     await f.withAssembly(async ({ options }) => {
       const started = Date.now();
