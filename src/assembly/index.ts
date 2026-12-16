@@ -3315,7 +3315,7 @@ async function assemble(
                 candidate.declaredOp === "decision.list",
             )
             .map((candidate) => candidate.op);
-          const decisions = [...decisionRecheckRecords(undefined, id)];
+          const decisions: import("./recheck.ts").RecheckRecord[] = [];
           let decisionsUnavailable = false;
           for (const opName of decisionOperations) {
             try {
@@ -3344,6 +3344,7 @@ async function assemble(
                   ...(signal === undefined ? {} : { signal }),
                 }),
           );
+          checkCancellation(signal);
           deadline.remaining();
           const pack = formatIssueOrientPack(
             item,
