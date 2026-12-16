@@ -309,10 +309,18 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
   expect(typed("issue_claim", "ttlSeconds")?.type).toBe("integer");
   expect(
     Object.keys(byName.get("issue_close")!.inputSchema.properties),
-  ).toEqual(["id", "reason", "withoutReceipt", "intent_id", "project"]);
+  ).toEqual([
+    "id",
+    "reason",
+    "withoutReceipt",
+    "leaseGeneration",
+    "intent_id",
+    "project",
+  ]);
   expect(byName.get("issue_close")!.inputSchema.required).toEqual([
     "id",
     "withoutReceipt",
+    "leaseGeneration",
   ]);
   expect(
     Object.keys(byName.get("issue_update")!.inputSchema.properties),
@@ -451,7 +459,14 @@ test("an agent updates and closes a held issue through unified /mcp", async () =
     }),
   ).toMatchObject({ title: "After", status: "open" });
   const missingResponse = await f.call(
-    post(token, callTool("issue_close", { project: "a", id: created.id })),
+    post(
+      token,
+      callTool("issue_close", {
+        project: "a",
+        id: created.id,
+        leaseGeneration: claimed.generation,
+      }),
+    ),
   );
   expect(missingResponse.status).toBe(200);
   const missing = (await missingResponse.json()) as Reply;
@@ -466,6 +481,7 @@ test("an agent updates and closes a held issue through unified /mcp", async () =
       project: "a",
       id: created.id,
       withoutReceipt: "manual close",
+      leaseGeneration: claimed.generation,
     },
   );
   expect(closed).toMatchObject({

@@ -41,6 +41,7 @@ import { receiptScope, type ReceiptPrincipal } from "./issue-request-id.ts";
 import { checkedUpdateInput, fence } from "./issue-update.ts";
 import { checkFileDeclarationBudget } from "./issue-write.ts";
 import { NAMESPACE, requestConflict } from "./lease-command.ts";
+import { requireLeaseGeneration } from "./mcp-lease.ts";
 import { readMergePolicyEntry } from "./merge-policy.ts";
 import { carriesToken } from "./tokens.ts";
 import {
@@ -943,6 +944,7 @@ function filledHeldLease(
   )
     return text;
   const context = parsed.value.context;
+  requireLeaseGeneration(parsed.value.op, context);
   const input = parsed.value.input;
   if (
     !isObject(context) ||
@@ -1067,9 +1069,10 @@ export function commandV3(
   );
   const state = { ...host, db, image, call, outcomeId: id };
   const prior = store.readV3Value(db, image, "outcome", id);
-  if (prior && now < prior.outcome.retryUntil) {
-    const { result, status } = prior.outcome;
-    if (now >= prior.time + RETENTION_MS) expiredReplay(status !== "ok");
+  if (prior && (host.mcp === true || now < prior.outcome.retryUntil)) {
+    const { result, retryUntil, status } = prior.outcome;
+    if (now >= Math.min(retryUntil, prior.time + RETENTION_MS))
+      expiredReplay(status !== "ok");
     if (prior.outcome.fingerprint !== fingerprint) throw requestConflict();
     if (status !== "ok") throw replyFailure(settled(result as ForgeError));
     if (isPromoteResult(result) || isResumedResult(result))
