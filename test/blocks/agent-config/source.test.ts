@@ -49,6 +49,7 @@ test.each([
   ["an inline flag", ["--token=short"], "/0"],
   ["a container variable", ["-e", "API_KEY=short"], "/1"],
   ["an authorization header", { Authorization: "Basic a" }, "/Authorization"],
+  ["a numeric credential", { password: 123456 }, "/password"],
   ["a nested credential", { secret: { value: "short" } }, "/secret/value"],
 ])("a literal in %s is refused", (_name, value, at) => {
   expect(references(value)).toEqual({ refs: [], at: [at] });
@@ -57,6 +58,34 @@ test.each([
 test("a duplicate JSON key cannot hide a literal", () => {
   const text = '{"API_KEY":"short","API_KEY":"secret://personal/a"}';
   expect(parseSource("a.json", text, true, yamlConfigCodec).ok).toBe(false);
+});
+
+test("no diagnostic repeats a path or token used as an object key", () => {
+  const folder = "/home/Alice Smith/private";
+  const token = "gh" + "p_" + "a1B2".repeat(9);
+  expect(references({ [folder]: { password: "short" } }).at).toEqual([
+    "/[redacted]/password",
+  ]);
+  expect(references({ [token]: "plain" }).at).toEqual(["/[redacted]"]);
+  expect(
+    deniedProviderUses("a.json", { [folder]: "pi" }, ["pi"]).map(
+      ({ at }) => at,
+    ),
+  ).toEqual(["/[redacted]"]);
+  const invalid = parseSource(
+    "a.json",
+    JSON.stringify({ [folder]: 1, known: { [folder]: 1 } }),
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        known: { type: "object", additionalProperties: { type: "string" } },
+      },
+    },
+    yamlConfigCodec,
+  );
+  expect(invalid.ok).toBe(false);
+  expect(JSON.stringify(invalid)).not.toContain("Alice");
 });
 
 test("JSON escapes cannot hide a token", () => {

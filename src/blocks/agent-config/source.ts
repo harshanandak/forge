@@ -2,7 +2,7 @@ import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
 import { validateWithSchema, type JsonSchema } from "../../contract/schema.ts";
 import { DEFAULT_PARSE_LIMITS } from "../../contract/untrusted.ts";
 import type { ConfigCodecPort } from "../../ports/config-codec.ts";
-import { scanText, secretShape, type ConfigProblem } from "./secrets.ts";
+import { below, scanText, secretShape, type ConfigProblem } from "./secrets.ts";
 
 export const PIN_PATH = "bundle.pin.json";
 
@@ -130,7 +130,7 @@ export function deniedProviderUses(
     } else if (typeof value === "object" && value !== null) {
       for (const [key, child] of Object.entries(value))
         if (key !== "deniedProviders" && key !== "disabled")
-          visit(child, `${at}/${key}`);
+          visit(child, below(at, key));
     }
   };
   visit(policy, "");

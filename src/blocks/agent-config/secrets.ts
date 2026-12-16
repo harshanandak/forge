@@ -87,6 +87,11 @@ function isCredentialName(name: string): boolean {
   return CREDENTIAL_NAME.test(name.toLowerCase().replace(/[^a-z\d]/g, ""));
 }
 
+export function below(at: string, key: string): string {
+  const plain = /^[\w.-]{1,64}$/.test(key) && secretShape(key) === undefined;
+  return `${at}/${plain ? key : "[redacted]"}`;
+}
+
 export function checkReferences(
   path: string,
   root: unknown,
@@ -94,6 +99,10 @@ export function checkReferences(
   refs: Set<string>,
 ): ConfigProblem[] {
   const problems: ConfigProblem[] = [];
+  const refuse = (at: string) => {
+    const message = `Use secret://${profile}/<name> here.`;
+    problems.push({ code: "SECRET_REFERENCE", path, at, message });
+  };
   const visit = (value: unknown, at: string, credential: boolean): void => {
     if (typeof value === "string") {
       const ref = SECRET_REF.exec(value);
@@ -107,12 +116,9 @@ export function checkReferences(
         value.includes("secret://") ||
         (scheme !== undefined && !PLAIN_SCHEMES.includes(scheme))
       )
-        problems.push({
-          code: "SECRET_REFERENCE",
-          path,
-          at,
-          message: `Use secret://${profile}/<name> here.`,
-        });
+        refuse(at);
+    } else if (typeof value === "number") {
+      if (credential) refuse(at);
     } else if (Array.isArray(value)) {
       const items: unknown[] = value;
       for (const [index, child] of items.entries()) {
@@ -124,8 +130,10 @@ export function checkReferences(
         visit(child, `${at}/${index}`, credential || named);
       }
     } else if (typeof value === "object" && value !== null) {
-      for (const [key, child] of Object.entries(value))
-        visit(child, `${at}/${key}`, credential || isCredentialName(key));
+      for (const [key, child] of Object.entries(value)) {
+        if (secretShape(key) !== undefined) refuse(below(at, key));
+        visit(child, below(at, key), credential || isCredentialName(key));
+      }
     }
   };
   visit(root, "", false);
