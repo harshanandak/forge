@@ -150,10 +150,10 @@ function single(value: unknown, wanted: string): boolean {
   return Array.isArray(value) && value.length === 1 && value[0] === wanted;
 }
 
-type Entry = { mode: number; data: Buffer };
-function entries(tarball: Buffer): Map<string, Entry> {
+export type TarEntry = { mode: number; data: Buffer };
+export function tarEntries(tarball: Buffer): Map<string, TarEntry> {
   const tar = gunzipSync(tarball);
-  const found = new Map<string, Entry>();
+  const found = new Map<string, TarEntry>();
   for (let offset = 0; offset + 512 <= tar.length && tar[offset] !== 0;) {
     const header = tar.subarray(offset, offset + 512);
     const text = (from: number, to: number) =>
@@ -178,7 +178,7 @@ function entries(tarball: Buffer): Map<string, Entry> {
 export function checkNative(key: string, tarball: string): string {
   const spec = nativeTarget(key);
   const bytes = readFileSync(tarball);
-  const files = entries(bytes);
+  const files = tarEntries(bytes);
   const packed = files.get("package/package.json");
   const binary = files.get(`package/${spec.executable}`);
   if (

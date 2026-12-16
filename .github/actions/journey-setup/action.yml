@@ -90,6 +90,11 @@ runs:
       run: npm install --prefix "$RUNNER_TEMP/comment-lint" --ignore-scripts --no-save "${{ steps.lint-runtime.outputs.package }}"
     - shell: bash
       run: node tools/ci/preserve-lint-runtime.ts
+    - if: inputs.mode == 'ci'
+      shell: bash
+      run: |
+        npm install --prefix "$RUNNER_TEMP/ci-tools" --ignore-scripts --no-audit --no-fund pnpm@10.28.2
+        echo "FORGE_PNPM_CLI=$RUNNER_TEMP/ci-tools/node_modules/pnpm/bin/pnpm.cjs" >> "$GITHUB_ENV"
     - if: inputs.mode == 'release'
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
       with: { python-version: "3.12" }
@@ -117,4 +122,5 @@ runs:
         make --version
         printf '%s\n' "VERSION=$VERSION" "FORGE_PACK_EXPECTED_RUN_ID=$CI_RUN" "FORGE_RELEASE_READBACK_ROOT=$readback_root" \
           "FORGE_DEVICE_ROOT=$readback_root/release-forge" \
-          "CHECK_ECOSYSTEM_TOOLS=$CHECK_ECOSYSTEM_TOOLS" "CHECK_PYTHON_PACKAGES=$CHECK_PYTHON_PACKAGES" >> "$GITHUB_ENV"
+          "CHECK_ECOSYSTEM_TOOLS=$CHECK_ECOSYSTEM_TOOLS" "CHECK_PYTHON_PACKAGES=$CHECK_PYTHON_PACKAGES" \
+          "FORGE_PNPM_CLI=$CHECK_ECOSYSTEM_TOOLS/node_modules/pnpm/bin/pnpm.cjs" >> "$GITHUB_ENV"
