@@ -83,12 +83,17 @@ function publicEntry(entry: McpCandidate): McpCandidate {
   return shown;
 }
 
-function compactEntry({ op, docs }: McpCandidate): {
+function compactEntry({ op, declaredOp, docs }: McpCandidate): {
   op: string;
+  declaredOp?: string;
   summary: string;
 } {
   const firstSentence = /^.*?[.!?](?=\s|$)/s.exec(docs.summary)?.[0];
-  return { op, summary: firstSentence ?? docs.summary };
+  return {
+    op,
+    ...(declaredOp !== undefined && declaredOp !== op ? { declaredOp } : {}),
+    summary: firstSentence ?? docs.summary,
+  };
 }
 
 export function suggestions(
