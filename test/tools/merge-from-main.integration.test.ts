@@ -126,7 +126,7 @@ function createHistory(cwd: string) {
   );
   spec(
     "badQueueCase",
-    "Merge main\n\nmerge-reason: queue rejection",
+    "Merge main\n\nMerge-reason: queue rejection",
     "topic",
     "base",
   );
