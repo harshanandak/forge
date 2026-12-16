@@ -29,7 +29,7 @@ const SHAPES: readonly (readonly [name: string, shape: RegExp])[] = [
 const IN_QUERY =
   /[?&](?:api[_-]?key|key|(?:access[_-]?)?token|secret|password)=[^&\s"'`$<{]{8}/i;
 const IN_ENVIRONMENT =
-  /\b[A-Z][A-Z\d_]{0,60}(?:TOKEN|SECRET|PASSWORD|KEY)=(?=[A-Za-z+/_.-]{0,256}\d)[\w+/.-]{12}/;
+  /\b[A-Z\d_]{0,60}(?:TOKEN|SECRET|PASSWORD|KEY)=(?=[A-Za-z+/_.-]{0,256}\d)[\w+/.-]{12}/;
 const ASSIGNED =
   /(?:api[_-]?key|access[_-]?key|private[_-]?key|token|secret|passw(?:or)?d)["']?\s{0,9}[:=]\s{0,9}(["'])(?=[^"'\s\d]{0,256}\d)[\w.~+/=!@#%^&*-]{16,512}\1/i;
 const CANDIDATE = /[A-Za-z0-9+_-]{24,}/g;

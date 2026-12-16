@@ -129,7 +129,9 @@ test.each([
   "a./b",
   "a//b",
   "a\nb",
-])("the file name %j is refused", (path) => {
+])("the file name %j is refused and not repeated", (path) => {
   const { problems } = readSources(new Map([[path, encode("text")]]));
-  expect(problems.map(({ code }) => code)).toEqual(["PATH_UNSAFE"]);
+  expect(problems.map(({ code, path }) => [code, path])).toEqual([
+    ["PATH_UNSAFE", "[redacted]"],
+  ]);
 });

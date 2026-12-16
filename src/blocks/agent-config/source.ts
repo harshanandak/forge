@@ -42,7 +42,7 @@ function nameProblem(path: string): ConfigProblem | undefined {
   return unsafe
     ? {
         code: "PATH_UNSAFE",
-        path,
+        path: "[redacted]",
         at,
         message: "Use portable file names inside the config folder.",
       }

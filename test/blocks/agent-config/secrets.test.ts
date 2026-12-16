@@ -33,6 +33,7 @@ const shapes: readonly (readonly [string, string])[] = [
   ["a quoted credential", `api_key = "${random(20).toLowerCase()}7"`],
   ["an unknown random value", random(40)],
   ["a token in a URL", "https://a.test/mcp?api" + "Key=abcdefgh"],
+  ["a bare environment name", "PASSWORD=" + random(14).toLowerCase() + "7"],
   ["an environment line", "export A_TOKEN=" + random(14).toLowerCase() + "7"],
 ];
 
