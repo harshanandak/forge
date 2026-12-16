@@ -41,6 +41,12 @@ const names = [
   "Comment guard (windows-latest, Node 24)",
   "Native client (ubuntu-latest)",
   "Native client (macos-latest)",
+  "Native client (windows-latest)",
+  "Native packages (linux-x64)",
+  "Native packages (linux-arm64)",
+  "Native packages (darwin-arm64)",
+  "Native packages (darwin-x64)",
+  "Native packages (win32-x64)",
 ];
 
 const run = {

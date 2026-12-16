@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "projectIdentity",
+    "sourceProject",
+    "targetProject",
+    "envelopeDigest",
+    "activationDigest",
+    "pages",
+    "origin",
+    "project",
+    "device",
+    "tokenId",
+    "expiresAt",
+    "binding",
+    "transport"
+  ],
+  "properties": {
+    "status": { "enum": ["migrated"] },
+    "projectIdentity": { "type": "string" },
+    "sourceProject": { "type": "string" },
+    "targetProject": { "type": "string" },
+    "envelopeDigest": { "type": "string" },
+    "activationDigest": { "type": "string" },
+    "pages": { "type": "integer" },
+    "origin": { "type": "string" },
+    "project": { "type": "string" },
+    "device": { "type": "string" },
+    "tokenId": { "type": "string" },
+    "expiresAt": { "type": "string" },
+    "binding": { "enum": ["created", "unchanged"] },
+    "transport": { "enum": ["direct", "tailscale"] }
+  }
+}

@@ -176,6 +176,7 @@ export function fixture(
   before?: (sql: string) => void,
   env?: unknown,
   setup: SealSetup = {},
+  parts: Partial<DurableState> = {},
 ) {
   const {
     key = newKey(),
@@ -249,6 +250,7 @@ export function fixture(
     socketResponse: (socket) =>
       ({ status: 101, webSocket: socket }) as unknown as Response,
     ...(id === null ? {} : { id: { toString: () => id } }),
+    ...parts,
   };
   let project = new Project(context, sealed);
   const seal = () => sealOf(sealed, context.id);
@@ -322,7 +324,11 @@ export function fixture(
   };
 }
 
-export function guardFixture(env?: unknown, setup?: SealSetup) {
+export function guardFixture(
+  env?: unknown,
+  setup?: SealSetup,
+  parts?: Partial<DurableState>,
+) {
   let sqlWriteAttempts = 0;
   const f = fixture(
     (sql) => {
@@ -330,6 +336,7 @@ export function guardFixture(env?: unknown, setup?: SealSetup) {
     },
     env,
     setup,
+    parts,
   );
   return {
     ...f,

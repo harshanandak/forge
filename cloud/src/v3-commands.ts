@@ -54,6 +54,7 @@ import {
   LINK_REFUSALS,
   CLOSE_REFUSALS,
   BLOCK_REFUSALS,
+  HEAD_REFUSALS,
   MEMORY_REFUSALS,
 } from "./v3-authority.ts";
 import {
@@ -107,6 +108,18 @@ import {
   staleV3Issues,
 } from "./v3-reads.ts";
 import {
+  assertExpectedRevision,
+  headEffect,
+  headSlotKey,
+  headSlotValid,
+  HEAD_KIND,
+  revisionOf,
+  validateHeadInput,
+  type HeadValue,
+} from "./v3-issue-head.ts";
+import { showV3IssueHead } from "./v3-issue-head-reads.ts";
+import { orientMcpV3Issue } from "./v3-orient.ts";
+import {
   closeEffect,
   commentEffect,
   linkEffect,
@@ -118,6 +131,7 @@ import {
   BLOCK_REGISTER_INVALID,
   BLOCK_REGISTRY_FULL,
   DECISION_PROPOSE_INVALID,
+  HEAD_WRITE_INVALID,
   MEMORY_ADD_INVALID,
   MEMORY_FORGET_INVALID,
   LINK_INVALID,
@@ -234,6 +248,54 @@ const commands: Readonly<Record<string, Command>> = {
       if (!registryAccepts(state.image.entries.block.size, false))
         throw store.fail("INPUT_INVALID", BLOCK_REGISTRY_FULL);
       const effect = blockEffect(manifest, state.now);
+      return { events: effect.events, result: effect.result };
+    },
+  },
+  "cloud.head-write": {
+    refusalCodes: HEAD_REFUSALS,
+    write(state) {
+      const { image, call, prefix, now } = state;
+      store.countWork(image, "decisions.typed");
+      const input = validateHeadInput(call.input);
+      if (input === undefined)
+        throw store.fail("INPUT_INVALID", HEAD_WRITE_INVALID);
+      let id: string;
+      try {
+        id = storedId(input.id, prefix, minted(image));
+      } catch (error) {
+        if (
+          error instanceof ForgeFailure &&
+          error.error.code === "INPUT_INVALID" &&
+          error.error.message === UNKNOWN_PREFIX
+        )
+          throw new CommandRefusal(error.error, { stage: "input" }, false);
+        throw error;
+      }
+      const number = id.slice(5);
+      if (image.load("record", `r${number}`) === undefined)
+        throw store.fail("NOT_FOUND", "Issue was not found");
+      const key = headSlotKey(number);
+      const stored = image.load("issuehead", key);
+      if (stored !== undefined && !headSlotValid(key, stored))
+        throw store.unavailable();
+      const existing = stored as HeadValue | undefined;
+      assertExpectedRevision(
+        {
+          kind: HEAD_KIND,
+          key: shownId(id, prefix),
+          revision: revisionOf(existing),
+        },
+        input.expectRevision,
+        existing && { ...existing, id: shownId(existing.id, prefix) },
+      );
+      const effect = headEffect({
+        number,
+        prefix,
+        expectRevision: input.expectRevision,
+        fields: input.fields,
+        time: now,
+        existing,
+      });
       return { events: effect.events, result: effect.result };
     },
   },
@@ -767,6 +829,7 @@ const reads: Readonly<
   >
 > = {
   "issue.show": showV3Issue,
+  "issue.orient": orientMcpV3Issue,
   "issue.comments": commentsV3,
   "issue.links": linksV3,
   "issue.list": listV3Issues,
@@ -781,6 +844,7 @@ const reads: Readonly<
   "cloud.block-list": listV3Blocks,
   "cloud.block-show": showV3Block,
   "cloud.block-invoke": invokeV3Block,
+  "cloud.head-show": showV3IssueHead,
 };
 
 const mcpReads: typeof reads = {

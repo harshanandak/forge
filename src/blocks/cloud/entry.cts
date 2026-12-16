@@ -9,6 +9,7 @@ interface CloudCall {
       remoteConnect(input: unknown): Promise<unknown>;
       remoteStatus(input: unknown): Promise<unknown>;
       remoteDisconnect(input: unknown): Promise<unknown>;
+      remoteMigrate(input: unknown): Promise<unknown>;
     };
   };
 }
@@ -22,6 +23,8 @@ module.exports = {
     call.services.cloud.remoteStatus(call.input),
   "cloud.remote-disconnect": (call: CloudCall) =>
     call.services.cloud.remoteDisconnect(call.input),
+  "cloud.remote-migrate": (call: CloudCall) =>
+    call.services.cloud.remoteMigrate(call.input),
   "cloud.block-register": () =>
     fail(
       "UNAVAILABLE",
@@ -46,6 +49,16 @@ module.exports = {
     fail(
       "UNAVAILABLE",
       "Cloud decisions are read on Forge Cloud; call decision_show on the unified /mcp endpoint",
+    ),
+  "cloud.head-write": () =>
+    fail(
+      "UNAVAILABLE",
+      "Issue HEAD is written on Forge Cloud; call head_write on the unified /mcp endpoint",
+    ),
+  "cloud.head-show": () =>
+    fail(
+      "UNAVAILABLE",
+      "Issue HEAD is read on Forge Cloud; call issue_orient on the unified /mcp endpoint",
     ),
   "cloud.block-invoke": () =>
     fail(

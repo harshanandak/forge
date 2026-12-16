@@ -59,6 +59,15 @@
         }
       ]
     },
+    "cloud.remote-migrate": {
+      "title": "Migrate from Forge Cloud to a forge serve",
+      "summary": "Hold the Forge Cloud project, export, restore and verify it on an empty forge serve project, mint this device a seven-day credential, then switch this checkout. The source stays held; failure output names the release call. Admin tokens come from private files; the device token is never printed.",
+      "examples": [
+        {
+          "command": "forge remote migrate http://192.168.1.10:8787 --source-admin-token-file ./source-admin.txt --target-admin-token-file ./target-admin.txt --project my-project"
+        }
+      ]
+    },
     "cloud.block-register": {
       "title": "Sync a custom block manifest to Forge Cloud",
       "summary": "Register a declarative block manifest in the project cloud registry via the MCP block_register tool; the local handler is unavailable by design. The server validates it, digests it, and stores that version; a changed manifest needs a version bump. Execution stays local.",
@@ -108,6 +117,30 @@
     "cloud.decision-show": {
       "title": "Show a cloud decision",
       "summary": "Show one decision in the project by id through the MCP decision_show tool, including its full text and reasoning chain. The local handler is unavailable by design."
+    },
+    "cloud.head-write": {
+      "title": "Write an issue's HEAD record",
+      "summary": "Replace an issue's HEAD through the MCP head_write tool: current truth, why, next, evidence, open failures, explicit unclear list. expectRevision is required (0 first); a stale one is refused with the current HEAD in observed. issue_orient reads it. Local handler unavailable by design.",
+      "examples": [
+        {
+          "input": {
+            "id": "forge-1",
+            "expectRevision": 0,
+            "current": "Retry path fixed; CI pending",
+            "next": "Merge after CI",
+            "unclear": ["Whether the flake predates this change"]
+          }
+        }
+      ]
+    },
+    "cloud.head-show": {
+      "title": "Show an issue's HEAD record",
+      "summary": "Read the issue's HEAD record and its revision, or revision 0 when none exists. The local handler is unavailable by design.",
+      "examples": [
+        {
+          "input": { "id": "forge-1" }
+        }
+      ]
     },
     "cloud.block-invoke": {
       "title": "Invoke a custom block operation",

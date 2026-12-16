@@ -69,6 +69,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "cloud.remote-migrate": {
+      "cli": "remote.migrate",
+      "args": ["url"],
+      "input": "schemas/remote-migrate-input.json",
+      "output": "schemas/remote-migrate-output.json",
+      "context": "device",
+      "timeoutMs": 600000,
+      "effects": ["files:write", "external:process", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "cloud.block-register": {
       "cli": "cloud.block-register",
       "input": "schemas/block-register.input.json",
@@ -117,6 +129,28 @@
       "cli": "cloud.decision-show",
       "input": "schemas/decision-show.input.json",
       "output": "schemas/decision-show.output.json",
+      "context": "project",
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "cloud.head-write": {
+      "cli": "cloud.head-write",
+      "input": "schemas/head-write.input.json",
+      "output": "schemas/head-write.output.json",
+      "context": "project",
+      "timeoutMs": 15000,
+      "effects": ["head:write"],
+      "idempotent": false,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "cloud.head-show": {
+      "cli": "cloud.head-show",
+      "input": "schemas/head-show.input.json",
+      "output": "schemas/head-show.output.json",
       "context": "project",
       "timeoutMs": 5000,
       "effects": [],

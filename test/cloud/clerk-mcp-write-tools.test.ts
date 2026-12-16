@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
+import { resolveIntent } from "../../cloud/src/mcp-idempotency.ts";
 import { approverOf } from "../../cloud/src/tokens.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";
@@ -127,16 +128,16 @@ test("tools/list shows the six write tools with input schemas", async () => {
   ).toContain("title");
   expect(
     Object.keys(byName.get("issue_comment")!.inputSchema.properties),
-  ).toEqual(["id", "body"]);
+  ).toEqual(["id", "body", "intent_id"]);
   expect(
     Object.keys(byName.get("issue_claim")!.inputSchema.properties),
-  ).toEqual(["id", "ttlSeconds"]);
+  ).toEqual(["id", "ttlSeconds", "intent_id"]);
   expect(
     Object.keys(byName.get("issue_release")!.inputSchema.properties),
-  ).toEqual(["id"]);
+  ).toEqual(["id", "intent_id"]);
   expect(
     Object.keys(byName.get("issue_close")!.inputSchema.properties),
-  ).toEqual(["id", "reason", "withoutReceipt"]);
+  ).toEqual(["id", "reason", "withoutReceipt", "intent_id"]);
   expect(
     Object.keys(byName.get("issue_update")!.inputSchema.properties),
   ).toEqual([
@@ -148,6 +149,7 @@ test("tools/list shows the six write tools with input schemas", async () => {
     "expectedFiles",
     "actualFiles",
     "filesAt",
+    "intent_id",
   ]);
   expect(byName.get("block_register")!.annotations.readOnlyHint).toBe(false);
   const blockRegisterProps = Object.keys(
@@ -162,6 +164,7 @@ test("tools/list shows the six write tools with input schemas", async () => {
   ).toEqual([
     "issue_list",
     "issue_show",
+    "issue_orient",
     "memory_search",
     "memory_show",
     "decision_list",
@@ -278,13 +281,18 @@ async function openProject() {
   );
   expect(created.status).toBe(200);
   let sequence = 0;
-  const mcp = (owner: string, op: string, input: object) => {
+  const mcp = (
+    owner: string,
+    op: string,
+    input: object,
+    requestId?: string,
+  ) => {
     sequence += 1;
     return f.send(
       "mcp",
       {
         op,
-        requestId: `mcp-write-${sequence}`,
+        requestId: requestId ?? `mcp-write-${sequence}`,
         input,
         context: {
           actor: { kind: "agent", id: owner },
@@ -369,4 +377,106 @@ test("MCP claim refuses a second claimer and a non-holder release", async () => 
   expect(
     (reclaimed.body as { result: { generation: number } }).result.generation,
   ).toBe(2);
+}, 30_000);
+
+async function callWrite(
+  f: Awaited<ReturnType<typeof setupWorker>>,
+  args: Record<string, unknown>,
+) {
+  const response = await f.call(
+    post(
+      "a",
+      await f.token("a"),
+      rpc("tools/call", { name: "issue_create", arguments: args }),
+    ),
+  );
+  expect(response.status).toBe(200);
+  return (await response.json()) as {
+    result: { isError: boolean; content: { text: string }[] };
+  };
+}
+
+test("a write with intent_id forwards a keyed request id and no intent_id field", async () => {
+  const f = await setupWorker();
+  await callWrite(f, { title: "T", intent_id: "retry-1" });
+  await callWrite(f, { title: "T", intent_id: "retry-1" });
+  const keyed = await resolveIntent("a", "issue.create", {
+    title: "T",
+    intent_id: "retry-1",
+  });
+  if (keyed.kind !== "keyed") throw new Error("expected a keyed intent");
+  const bodies = f.objectBodies.map(
+    (text) => JSON.parse(text) as { requestId: string; input: unknown },
+  );
+  expect(bodies.map((body) => body.requestId)).toEqual([
+    keyed.requestId,
+    keyed.requestId,
+  ]);
+  expect(bodies[0]!.input).toEqual({ title: "T" });
+}, 30_000);
+
+test("a write without intent_id keeps a fresh request id per call", async () => {
+  const f = await setupWorker();
+  await callWrite(f, { title: "T" });
+  await callWrite(f, { title: "T" });
+  const bodies = f.objectBodies.map(
+    (text) => JSON.parse(text) as { requestId: string; input: unknown },
+  );
+  expect(bodies[0]!.requestId).toMatch(/^mcp-[0-9a-f-]{36}$/);
+  expect(bodies[0]!.requestId).not.toBe(bodies[1]!.requestId);
+  expect(bodies[0]!.input).toEqual({ title: "T" });
+}, 30_000);
+
+test("an invalid intent_id is refused before reaching the project", async () => {
+  const f = await setupWorker();
+  const answer = await callWrite(f, { title: "T", intent_id: "has space" });
+  expect(answer.result.isError).toBe(true);
+  expect(answer.result.content[0]!.text).toContain("INPUT_INVALID");
+  expect(f.objectCalls).toHaveLength(0);
+}, 30_000);
+
+test("an identical retry replays the first write and a changed payload is refused", async () => {
+  const { mcp } = await openProject();
+  const intent = async (input: Record<string, unknown>) => {
+    const keyed = await resolveIntent("a", "issue.create", {
+      ...input,
+      intent_id: "once",
+    });
+    if (keyed.kind !== "keyed") throw new Error("expected a keyed intent");
+    return keyed;
+  };
+  const first = await intent({ title: "Once" });
+  const created = await mcp(
+    firstOwner,
+    "issue.create",
+    first.input,
+    first.requestId,
+  );
+  expect(created.status).toBe(200);
+  const retried = await mcp(
+    firstOwner,
+    "issue.create",
+    first.input,
+    first.requestId,
+  );
+  expect(retried.status).toBe(200);
+  expect((retried.body as { result: unknown }).result).toEqual(
+    (created.body as { result: unknown }).result,
+  );
+  const changed = await intent({ title: "Different" });
+  const refused = await mcp(
+    firstOwner,
+    "issue.create",
+    changed.input,
+    changed.requestId,
+  );
+  expect(refused.status).toBeGreaterThanOrEqual(400);
+  expect((refused.body as { error: { code: string } }).error.code).toBe(
+    "INPUT_CONFLICT",
+  );
+  const listed = await mcp(firstOwner, "issue.list", {});
+  const titles = (
+    listed.body as { result: { items: { title: string }[] } }
+  ).result.items.map((item) => item.title);
+  expect([...titles].sort()).toEqual(["Once", "Seeded"]);
 }, 30_000);

@@ -704,7 +704,7 @@ test("diverged histories retain a source patch shared by the base tip and PR hea
   }
 }, 30_000);
 
-test("CI cancels superseded main pushes and supersedes only runs for the same PR", () => {
+test("CI finishes a running main verification and cancels only superseded runs", () => {
   const { concurrency } = parse(
     readFileSync(resolve(".github/workflows/ci.yml"), "utf8"),
   ) as {
@@ -714,7 +714,7 @@ test("CI cancels superseded main pushes and supersedes only runs for the same PR
     "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
   );
   expect(concurrency["cancel-in-progress"]).toBe(
-    "${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
+    "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
   );
 }, 1000);
 
@@ -1319,6 +1319,7 @@ test.each(
     expect(gate.needs).toContain("verify");
     expect(gate.needs).toContain("speed");
     expect(gate.needs).toContain("native");
+    expect(gate.needs).toContain("native-packages");
     const subsystemChanged = String(
       event !== "pull_request" || scope !== "docs",
     );
@@ -1341,6 +1342,7 @@ test.each(
         VERIFY_MAIN: verifyMain,
         VERIFY_NODE26: node26,
         NATIVE: event === "pull_request" ? "skipped" : "success",
+        NATIVE_PACKAGES: event === "pull_request" ? "skipped" : "success",
         WINDOWS_CHANGED: String(windowsChanged),
         GUARD_CHANGED: guardChanged,
         CLOUD_CHANGED: subsystemChanged,

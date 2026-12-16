@@ -214,7 +214,7 @@ test("the object sees no client credentials and a server-built owner identity", 
   });
 }, 30_000);
 
-test("the tool list is the eight MCP issue tools, the memory and block tools plus submit_feedback", async () => {
+test("the tool list is the nine MCP issue tools, the memory and block tools plus submit_feedback", async () => {
   const f = await setup();
   const response = await f.call(
     post("a", await f.token("a"), rpc("tools/list")),
@@ -235,6 +235,7 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
     mcpToolName("issue.list")!,
     mcpToolName("issue.show")!,
+    mcpToolName("issue.orient")!,
     mcpToolName("issue.create")!,
     mcpToolName("issue.comment")!,
     mcpToolName("issue.claim")!,
@@ -252,11 +253,13 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
     "block_show",
     "memory_list",
     "decision_show",
+    "head_write",
     "submit_feedback",
   ]);
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
     "issue_list",
     "issue_show",
+    "issue_orient",
     "issue_create",
     "issue_comment",
     "issue_claim",
@@ -274,6 +277,7 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
     "block_show",
     "memory_list",
     "decision_show",
+    "head_write",
     "submit_feedback",
   ]);
   const read = {
@@ -290,6 +294,7 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
   expect(body.result.tools.map((tool) => tool.annotations)).toEqual([
     read,
     read,
+    read,
     write,
     write,
     write,
@@ -307,6 +312,7 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
     read,
     read,
     read,
+    write,
     write,
   ]);
   expect(Object.keys(body.result.tools[0]!.inputSchema.properties)).toEqual([
@@ -327,6 +333,7 @@ test("the tool list is the eight MCP issue tools, the memory and block tools plu
   expect(MCP_TOOLS.map((tool) => tool.op)).toEqual([
     "issue.list",
     "issue.show",
+    "issue.orient",
     "issue.create",
     "issue.comment",
     "issue.claim",

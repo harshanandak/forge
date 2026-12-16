@@ -1,10 +1,12 @@
 import BlockListInput from "../../src/blocks/cloud/schemas/block-list.input.json" with { type: "json" };
 import BlockRegisterInput from "../../src/blocks/cloud/schemas/block-register.input.json" with { type: "json" };
 import BlockShowInput from "../../src/blocks/cloud/schemas/block-show.input.json" with { type: "json" };
+import HeadWriteInput from "../../src/blocks/cloud/schemas/head-write.input.json" with { type: "json" };
 import DecisionShowInput from "../../src/blocks/cloud/schemas/decision-show.input.json" with { type: "json" };
 import MemoryListInput from "../../src/blocks/cloud/schemas/memory-list.input.json" with { type: "json" };
 import type { BlockValue } from "./v3-block.ts";
 import {
+  ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   READ_ONLY_TOOL_ANNOTATIONS,
   UNKNOWN_WRITE_TOOL_ANNOTATIONS,
@@ -51,6 +53,13 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
       "Show one decision in the project by id, including its full text and reasoning chain.",
     inputSchema: DecisionShowInput,
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
+  },
+  {
+    op: "cloud.head-write",
+    name: "head_write",
+    description: "Replace issue HEAD; omitted fields clear.",
+    inputSchema: HeadWriteInput,
+    annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   },
 ];
 

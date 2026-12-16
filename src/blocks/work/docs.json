@@ -225,7 +225,7 @@
     },
     "issue.orient": {
       "title": "Orient",
-      "summary": "One local Markdown pack: title, status, kind, labels, dependsOn, typed links, live claim, linked Context Docs. Read-only; no network; secret-denied docs excluded.",
+      "summary": "One Markdown pack: title, status, kind, labels, dependsOn, typed links, live claim; locally also linked Context Docs (secret-denied excluded). Read-only. Cloud /mcp serves issue_orient capped at 4 KB with issue text marked untrusted, listing omitted sections with cursors.",
       "examples": [
         {
           "input": {

@@ -243,6 +243,7 @@ test("memory tools combine the memory block catalog with cloud reads", async () 
   const forgetTool = byName.get("memory_propose-forget")!;
   expect(Object.keys(forgetTool.inputSchema.properties).sort()).toEqual([
     "id",
+    "intent_id",
     "project",
     "withdraw",
   ]);

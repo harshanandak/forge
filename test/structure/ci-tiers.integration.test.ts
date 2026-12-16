@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { parse } from "yaml";
+import { nativeTargets } from "../../tools/release/native-packages.ts";
 
 setDefaultTimeout(1_000);
 
@@ -30,6 +31,8 @@ type Step = {
     "sparse-checkout"?: string;
     "artifact-ids"?: string;
     "if-no-files-found"?: string;
+    "node-version"?: string;
+    "bun-version"?: string;
   };
 };
 type RunDefaults = { run?: { shell?: string } };
@@ -41,6 +44,7 @@ type Job = {
   "runs-on"?: string;
   "timeout-minutes"?: number;
   defaults?: RunDefaults;
+  env?: Record<string, string>;
   outputs?: Record<string, string>;
   strategy?: { matrix: { include?: unknown[]; os?: string[] } };
   steps: Step[];
@@ -207,6 +211,8 @@ test("Changes preserves the diff, outputs and setup steps", () => {
       "actions/checkout",
       "oven-sh/setup-bun",
       "diff",
+      "manifest-precheck",
+      "merge-check",
       "main-jobs",
       "manifest-cache",
       "source-manifest",
@@ -333,25 +339,40 @@ test("CI loads local actions from the workflow commit", () => {
   assert.deepEqual(failures, []);
 }, 1_000);
 
-test("Structure checks merges from main on pull requests after the Quick checks", () => {
-  const steps = jobs.structure!.steps;
+test("Changes validates the tested merge manifest before any install on pull requests", () => {
+  const steps = jobs.changes!.steps;
+  const precheck = steps.find((step) => step.id === "manifest-precheck");
+  assert.equal(precheck?.if, "github.event_name == 'pull_request'");
+  assert.deepEqual(precheck?.env, {
+    EVENT: "${{ github.event_name }}",
+    BASE_SHA: "${{ github.event.pull_request.base.sha }}",
+    HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
+  });
+  assert.equal(
+    precheck?.run?.trim(),
+    "bun tools/ci/change-scope.ts --precheck",
+  );
+  const diffIndex = steps.findIndex((step) => step.id === "diff");
+  const cacheIndex = steps.findIndex((step) => step.id === "manifest-cache");
+  assert.ok(diffIndex >= 0 && diffIndex < steps.indexOf(precheck));
+  assert.ok(steps.indexOf(precheck) < cacheIndex);
+  for (const step of steps.slice(0, steps.indexOf(precheck)))
+    assert.doesNotMatch(step.run ?? "", /^\s*bun install\b/m);
+}, 1_000);
+
+test("Changes checks merges from main on pull requests before installs and heavy jobs", () => {
+  const steps = jobs.changes!.steps;
   const checkout = steps.find((step) =>
     step.uses?.startsWith("actions/checkout@"),
   );
-  assert.deepEqual(checkout?.with, {
-    ref: "${{ env.CI_HEAD }}",
-    "fetch-depth": 0,
-  });
-  const quick = steps.findIndex(
-    (step) => step.name === "Quick lint, format and typecheck",
-  );
-  assert.ok(quick >= 0, "Quick checks must precede the merge check");
-  const mergeCheck = steps[quick + 1];
+  assert.deepEqual(checkout?.with, { "fetch-depth": 0 });
+  const mergeCheck = steps.find((step) => step.id === "merge-check");
   assert.deepEqual(
     mergeCheck,
     {
+      id: "merge-check",
       name: "Check merges from main",
-      if: "${{ !cancelled() && github.event_name == 'pull_request' }}",
+      if: "github.event_name == 'pull_request'",
       env: {
         BASE_SHA: "${{ github.event.pull_request.base.sha }}",
         HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
@@ -369,7 +390,7 @@ test("Structure checks merges from main on pull requests after the Quick checks"
         "",
       ].join("\n"),
     },
-    "Missing pull-request merge check after Quick",
+    "Missing pull-request merge check in Changes",
   );
   assert.ok(mergeCheck?.run);
   assert.match(mergeCheck.run, /"refs\/remotes\/origin\/\$BASE_REF"/);
@@ -377,7 +398,16 @@ test("Structure checks merges from main on pull requests after the Quick checks"
     mergeCheck.run,
     /^\s*bun\s+(?:\.\/)?tools\/ci\/merge-from-main\.ts(?:\s|$)/m,
   );
-  assert.equal(steps[quick + 2]?.if, "always()");
+  const cacheIndex = steps.findIndex((step) => step.id === "manifest-cache");
+  assert.ok(steps.indexOf(mergeCheck) < cacheIndex);
+  for (const step of steps.slice(0, steps.indexOf(mergeCheck)))
+    assert.doesNotMatch(step.run ?? "", /^\s*bun install\b/m);
+  for (const step of jobs.structure!.steps)
+    assert.doesNotMatch(step.run ?? "", /merge-from-main\.ts/);
+  const quick = jobs.structure!.steps.findIndex(
+    (step) => step.name === "Quick lint, format and typecheck",
+  );
+  assert.equal(jobs.structure!.steps[quick + 1]?.if, "always()");
 }, 1_000);
 
 test("CI_HEAD uses the queued commit and Speed compares its base", () => {
@@ -589,7 +619,7 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
   );
 }, 1_000);
 
-test("Native client CI covers Linux and macOS with the Rust checks", () => {
+test("Native client CI covers Linux, macOS and Windows with the Rust checks", () => {
   const native = jobs.native!;
   assert.equal(native.needs, "changes");
   assert.equal(
@@ -597,13 +627,40 @@ test("Native client CI covers Linux and macOS with the Rust checks", () => {
     `needs.changes.outputs.native == 'true' && ${outsideQuick}`,
   );
   assert.deepEqual(native.strategy?.matrix, {
-    os: ["ubuntu-latest", "macos-latest"],
+    os: ["ubuntu-latest", "macos-latest", "windows-latest"],
   });
   assert.equal(native.steps[0]?.uses?.split("@")[0], "actions/checkout");
   assert.equal(native.steps[0]?.with?.ref, "${{ env.CI_HEAD }}");
   assert.deepEqual(
     native.steps
-      .slice(1)
+      .slice(1, 7)
+      .map((step) => step.uses?.split("@")[0] ?? step.run),
+    [
+      "actions/setup-node",
+      "oven-sh/setup-bun",
+      [
+        "exclude=$(git rev-parse --git-path info/exclude)",
+        'mkdir -p "$(dirname "$exclude")"',
+        "printf '\\n%s\\n' '/.workflow-actions/' >> \"$exclude\"",
+        "",
+      ].join("\n"),
+      "actions/checkout",
+      "./.workflow-actions/.github/actions/bun-cache",
+      "bun install --frozen-lockfile && bun run build",
+    ],
+  );
+  assert.equal(native.steps[1]?.with?.["node-version"], "24");
+  assert.equal(
+    native.steps[2]?.with?.["bun-version"],
+    "${{ env.BUN_VERSION }}",
+  );
+  assert.equal(
+    native.steps.find((step) => step.name === "Node daemon parity")?.if,
+    undefined,
+  );
+  assert.deepEqual(
+    native.steps
+      .slice(7)
       .map((step) => [step.name, step["working-directory"], step.run]),
     [
       ["Format", "native/client", "cargo fmt --check"],
@@ -614,8 +671,64 @@ test("Native client CI covers Linux and macOS with the Rust checks", () => {
       ],
       ["Release build", "native/client", "cargo build --locked --release"],
       ["Tests", "native/client", "cargo test --locked --release"],
+      ["Node daemon parity", undefined, "node native/client/tests/parity.mjs"],
     ],
   );
+}, 1_000);
+
+test("Native package CI builds, packs, checks, runs and uploads every table target", () => {
+  const job = jobs["native-packages"]!;
+  assert.equal(job.needs, "changes");
+  assert.equal(
+    job.if,
+    `(needs.changes.outputs.native == 'true' && ${outsideQuick}) || github.event_name == 'push'`,
+  );
+  const { include: rows = [] } = job.strategy?.matrix as {
+    include?: Record<string, string>[];
+  };
+  assert.deepEqual(
+    rows.map(({ key, rust }) => [key, rust]),
+    Object.entries(nativeTargets).map(([key, [rust]]) => [key, rust]),
+  );
+  assert.deepEqual(
+    rows.map(({ runner }) => runner),
+    [
+      "ubuntu-latest",
+      "ubuntu-24.04-arm",
+      "macos-latest",
+      "macos-latest",
+      "windows-latest",
+    ],
+  );
+  assert.equal(
+    job.env?.RUSTFLAGS,
+    "${{ matrix.key == 'win32-x64' && '-C target-feature=+crt-static' || '' }}",
+  );
+  assert.match(job.env?.RUST_VERSION ?? "", /^\d+\.\d+\.\d+$/);
+  const build = job.steps.find((step) => step.name === "Release build");
+  assert.equal(build?.["working-directory"], "native/client");
+  assert.equal(
+    build?.run,
+    'cargo build --locked --release --target "${{ matrix.rust }}"',
+  );
+  const pack = job.steps.find((step) => step.name === "Pack");
+  assert.match(
+    pack?.run ?? "",
+    /native-packages\.ts pack "\$\{\{ matrix\.key \}\}"/,
+  );
+  const check = job.steps.find((step) => step.name === "Check");
+  assert.equal(
+    check?.run,
+    'bun tools/release/native-packages.ts check "${{ matrix.key }}" "$NATIVE_TARBALL"',
+  );
+  const smoke = job.steps.find((step) => step.name === "Run the packed binary");
+  assert.equal(smoke?.if, "matrix.key != 'darwin-x64'");
+  assert.match(smoke?.run ?? "", /node dist\/bin\/forge\.js --version/);
+  assert.match(smoke?.run ?? "", /tar -xz -C "\$root" < "\$NATIVE_TARBALL"/);
+  const upload = job.steps.at(-1);
+  assert.match(upload?.uses ?? "", /^actions\/upload-artifact@[a-f0-9]{40}/);
+  assert.equal(upload?.with?.name, "native-package-${{ matrix.key }}");
+  assert.equal(upload?.with?.["if-no-files-found"], "error");
 }, 1_000);
 
 test("additive PR verification transfers one manifest to both Linux shards without Pack", () => {
@@ -723,7 +836,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
-  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE COMMENT_GUARD";
+  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE NATIVE_PACKAGES COMMENT_GUARD";
 const subsystemFlags = ["CLOUD_CHANGED", "TEAM_CHANGED"] as const;
 const skippedSubsystems = {
   CLOUD_CHANGED: "false",
@@ -757,7 +870,7 @@ const full = {
 };
 const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
 const fullJobs =
-  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE COMMENT_GUARD";
+  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE NATIVE_PACKAGES COMMENT_GUARD";
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
 const mergeJobs =
   "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED VERIFY";
@@ -814,13 +927,17 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     `${ready} ${mainJobs}`,
     { MAIN_JOBS: "true" },
   ],
-  ["native-change PR", `${ready} NATIVE`, { NATIVE_CHANGED: "true" }],
+  [
+    "native-change PR",
+    `${ready} NATIVE NATIVE_PACKAGES`,
+    { NATIVE_CHANGED: "true" },
+  ],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
   ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
   ["merge group", mergeJobs, mergeGroup],
   [
     "native merge group",
-    `${mergeJobs} NATIVE`,
+    `${mergeJobs} NATIVE NATIVE_PACKAGES`,
     { ...mergeGroup, NATIVE_CHANGED: "true" },
   ],
   [

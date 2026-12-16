@@ -78,6 +78,7 @@ export const LIMITS = {
 // declaration, so there is no second catalog.
 const EXPOSED: readonly string[] = [
   "issue.show",
+  "issue.orient",
   "issue.comments",
   "issue.links",
   "issue.list",
@@ -100,6 +101,8 @@ const EXPOSED: readonly string[] = [
   "cloud.block-list",
   "cloud.block-show",
   "cloud.block-invoke",
+  "cloud.head-write",
+  "cloud.head-show",
 ];
 const operations = manifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>

@@ -1,10 +1,12 @@
 # Dependency ledger
 
-A dependency is acceptable when it adds real value we would otherwise build and maintain, its project is active and well run, and it fits the Bun-first build without forcing a user's toolchain. There is no numeric ceiling. Every dependency has an entry below, and every runtime dependency sits behind exactly one adapter in `src/adapters/<name>/` (declared in that folder's `adapter.json`). `test/structure/dependency-ledger.test.ts` and `test/structure/dependency-boundary.test.ts` fail on a dependency with no entry, no adapter, or an import outside its adapter.
+A dependency is acceptable when it adds real value we would otherwise build and maintain, its project is active and well run, and it fits the Bun-first build without forcing a user's toolchain. There is no numeric ceiling. Every dependency has an entry below, and every runtime dependency sits behind exactly one adapter in `src/adapters/<name>/` (declared in that folder's `adapter.json`). `test/structure/dependency-ledger.test.ts` and `test/structure/dependency-boundary.test.ts` fail on a dependency with no entry, no adapter, or an import outside its adapter. Packing adds exactly pinned optional platform packages to the released manifest, and `tools/release/packed-manifest.ts` checks them.
 
 Each entry is a `### <package>` heading with these fields: **Saves** (what we would otherwise build), **Maintenance**, **Transitive packages**, **Fit** (Node 24/26 and Bun), **Licence**, **Trust**, **Swap proof**, and for runtime dependencies **Adapter**. Every `overrides` entry gets a `### override: <package>` entry with **Issue** and **Expires** (`YYYY-MM-DD`); an expired override fails the test.
 
 Entries above `## Cloud dependencies` belong to root `package.json`. The Cloud dependencies section belongs to `cloud/package.json`. Both packages use the same required fields, stale-entry refusals and override rules. Cloud runtime packages have exactly one adapter under `cloud/src/adapters/<name>/`; only that folder imports them. Core `src/` and `bin/` cannot import cloud-only packages or cloud code. Cloud code reaches root runtime packages through their root adapters under the existing ownership rules. Cloud manifests may not declare `imports`, and cloud files may not use `#` import aliases. Relative imports from `cloud/src/` into other `cloud/` directories are refused; imports into root `src/` retain their existing checks.
+
+A `## Native dependencies` section is added only when `native/*/Cargo.toml` manifests declare crates; it belongs to those direct Rust dependencies, all non-runtime, so crate entries use the same required fields without **Adapter**.
 
 Not npm dependencies, so not entries here: Bun itself is pinned by `packageManager` (`bun fmt` is stable in 1.4.4; CI's static job keeps canary for `bun lint`; the scripts fail fast on a Bun without the built-in), and `git` is the only external tool the shipped package may require.
 
@@ -153,6 +155,58 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Swap proof:** runtime acceptance injects the evaluator through L1 LifetimeProvider; admission, output limits and owned-service cleanup stay in core.
 - **Adapter:** src/adapters/node-runtime/ implements runtime-local RunIsolationPort using src/ports/lifetime.ts; no L1 contract change.
 
+## Native dependencies
+
+### serde_json
+
+- **Saves:** exact JSON serialization and parsing for the daemon's framed protocol, including escaped Unicode output, without maintaining a JSON implementation.
+- **Maintenance:** maintained by the Serde project and pinned exactly at 1.0.157; the lockfile records its integrity.
+- **Transitive packages:** `itoa`, `memchr`, `serde`, `serde_core` and `zmij`; the locked serde chain also uses `serde_derive`, `proc-macro2`, `quote`, `syn` and `unicode-ident` at build time.
+- **Fit:** pure Rust used by the native client daemon protocol; it is not installed or loaded by the Node package.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** widely deployed Rust JSON implementation from its long-standing project, with exact versions and checksums in `native/client/Cargo.lock`.
+- **Swap proof:** `native/client/tests/daemon.rs` drives valid, invalid and oversized JSON protocol cases against a real Unix socket; a replacement must pass the same contract.
+
+### hmac
+
+- **Saves:** the HMAC construction over SHA-256 used for daemon proof verification, security-critical code we should not assemble by hand.
+- **Maintenance:** maintained in the RustCrypto project and pinned exactly at 0.12.1; the lockfile records its integrity.
+- **Transitive packages:** `digest`, with the shared `block-buffer`, `crypto-common`, `generic-array`, `typenum`, `version_check` and `subtle` graph in `native/client/Cargo.lock`.
+- **Fit:** pure Rust used by the native client daemon protocol; it is not installed or loaded by the Node package.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** RustCrypto's long-standing authentication crate, with exact versions and checksums in `native/client/Cargo.lock`.
+- **Swap proof:** wrong-proof and uppercase-proof integration tests prove authentication failure, while the done and decline cases prove the exact HMAC wire contract.
+
+### sha2
+
+- **Saves:** the SHA-256 endpoint fingerprint and HMAC digest primitive without maintaining a hash implementation.
+- **Maintenance:** maintained in the RustCrypto project and pinned exactly at 0.10.9; the lockfile records its integrity.
+- **Transitive packages:** `cfg-if`, `cpufeatures` and `digest`, plus the shared `block-buffer`, `crypto-common`, `generic-array`, `typenum`, `version_check` and `subtle` graph in `native/client/Cargo.lock`.
+- **Fit:** pure Rust with platform acceleration selected at compile or runtime; used by the native client daemon protocol.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** RustCrypto's long-standing hash crate, with exact versions and checksums in `native/client/Cargo.lock`.
+- **Swap proof:** every fake-daemon integration case connects at the hash-derived endpoint, and the parity script proves the endpoint matches the real Node daemon on Linux and macOS.
+
+### libc
+
+- **Saves:** exact Unix flag, ownership and identity constants for the private-key check without maintaining per-platform FFI declarations.
+- **Maintenance:** maintained by the Rust libc project and pinned exactly at 0.2.191; the lockfile records its integrity.
+- **Transitive packages:** none as a direct leaf; `cpufeatures` also uses it in the locked SHA-2 graph.
+- **Fit:** Unix-only target dependency matching the native client's Linux and macOS scope; it is not installed or loaded by the Node package.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** the Rust project's canonical libc binding, with exact versions and checksums in `native/client/Cargo.lock`.
+- **Swap proof:** key mode, folder mode, ownership, link-count and symlink integration tests exercise the same file metadata contract the binding exposes.
+
+### windows-sys
+
+- **Saves:** the console-control, process, thread, job-object, named-pipe, randomness and security FFI declarations needed for the Windows launcher and daemon call, without maintaining those definitions by hand.
+- **Maintenance:** maintained by Microsoft in the windows-rs project and pinned exactly at 0.61.2; the lockfile records its integrity.
+- **Transitive packages:** `windows-link`, recorded with its checksum in `native/client/Cargo.lock`.
+- **Fit:** Windows-only target dependency used only by the native client; it is not installed or loaded by the Node package.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** Microsoft's canonical Rust Windows API binding, with exact versions and checksums in `native/client/Cargo.lock`.
+- **Swap proof:** Windows integration tests run the real launcher against real Node for argument passing, stream inheritance, exit codes, console control, job cleanup, detached breakaway and missing-program cases.
+
 ## Cloud dependencies
 
 ### @cloudflare/workers-oauth-provider
@@ -165,6 +219,17 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Trust:** official Cloudflare package, pinned exactly in `cloud/package.json` with integrity in `cloud/bun.lock`. Source inspected at registry gitHead `b4cec3173079b42e3df2cb9f16a8ff13653709d0`; protocol behavior and registration policy remain forge-1105 work.
 - **Swap proof:** `OAuthAdapter` and `OAuthOptions` describe the request/response boundary. The adapter's type-only provider import derives the string token/resource parameters from `validateToken`; callers import only the adapter surface. Structure guards verify package ownership in this foundation. Protocol implementation and the fake-upstream flow contract are deferred to forge-1105; no runtime swap or OAuth behavior is proven here.
 - **Adapter:** `cloud/src/adapters/workers-oauth/`, declaring its provider-neutral `OAuthAdapter` surface. Only that folder imports the provider.
+
+### aws4fetch
+
+- **Saves:** AWS Signature Version 4 request signing with WebCrypto in the Worker. Node and Workers provide fetch and crypto primitives, not SigV4 canonicalization, signing-key derivation or authorization headers.
+- **Maintenance:** small single-maintainer package at [mhart/aws4fetch](https://github.com/mhart/aws4fetch); exact 1.0.20 is its last release and was published in August 2024, so the maintenance risk is explicit and upstream inactivity must be reconsidered before wider AWS use.
+- **Transitive packages:** 0 runtime dependencies in the pinned package.
+- **Fit:** pure JavaScript using fetch and WebCrypto, matching Cloudflare Workers and Node 24/26. It declares no preinstall, install or postinstall script; its development `prepare` script does not run for the pinned registry dependency. The adapter uses `AwsClient.sign` only and sends the signed request through the injected fetcher with the operation timeout owned by `cloud/src/customer-key-wrap.ts`.
+- **Licence:** MIT.
+- **Trust:** long-standing AWS signing package by Michael Hart, exact version and integrity pinned in `cloud/bun.lock`; about 64 KiB unpacked, with the stale August 2024 release state disclosed above.
+- **Swap proof:** only `cloud/src/adapters/aws-kms/` imports it. That adapter supplies a signer factory to the provider-neutral `projectKeyWrap`; tests drive KMS through a fake fetcher with no network, so another signer replaces only that adapter folder.
+- **Adapter:** `cloud/src/adapters/aws-kms/` (`cloud/src/v3-dek.ts#KeyWrapPort`).
 
 ### wrangler
 

@@ -221,6 +221,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "list_projects",
     "issue_list",
     "issue_show",
+    "issue_orient",
     "issue_create",
     "issue_comment",
     "issue_claim",
@@ -238,6 +239,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "block_show",
     "memory_list",
     "decision_show",
+    "head_write",
     "submit_feedback",
   ]);
   const read = {
@@ -255,6 +257,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     read,
     read,
     read,
+    read,
     write,
     write,
     write,
@@ -272,6 +275,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     read,
     read,
     read,
+    write,
     write,
   ]);
   expect(body.result.tools[0]!.inputSchema.properties).toEqual({});
@@ -305,7 +309,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
   expect(typed("issue_claim", "ttlSeconds")?.type).toBe("integer");
   expect(
     Object.keys(byName.get("issue_close")!.inputSchema.properties),
-  ).toEqual(["id", "reason", "withoutReceipt", "project"]);
+  ).toEqual(["id", "reason", "withoutReceipt", "intent_id", "project"]);
   expect(byName.get("issue_close")!.inputSchema.required).toEqual([
     "id",
     "withoutReceipt",
@@ -321,6 +325,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "expectedFiles",
     "actualFiles",
     "filesAt",
+    "intent_id",
     "project",
   ]);
   expect(JSON.stringify(body.result.tools)).not.toContain("$ref");

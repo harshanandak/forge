@@ -12,11 +12,14 @@ const CI_SEED = "1";
 const MODELS = [
   "v3-issues",
   "v3-retry",
+  "v3-propose-forget",
   "v3-capacity",
+  "v3-cipher",
   "reply-cache",
   "state-owner",
   "state-leases",
   "serve-auth",
+  "daemon-ipc",
 ] as const;
 
 for (const model of MODELS)

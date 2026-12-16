@@ -18,6 +18,11 @@ import {
   customBlockTools,
   type CustomBlockTarget,
 } from "./mcp-blocks.ts";
+import {
+  explainIntentConflict,
+  resolveIntent,
+  withIntentId,
+} from "./mcp-idempotency.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { compareVersions, type BlockValue } from "./v3-block.ts";
 import { mcpRpc, type McpRun, type McpToolPolicy } from "./mcp-rpc.ts";
@@ -110,11 +115,15 @@ export function isClerkMcpRoute(request: Request): boolean {
   );
 }
 
+const PINNED_TOOLS: readonly McpTool[] = [
+  ...MCP_TOOLS,
+  ...MEMORY_TOOLS,
+  ...BLOCK_TOOLS,
+].map(withIntentId);
+
 const UNIFIED_TOOLS: readonly McpTool[] = [
   LIST_PROJECTS_TOOL,
-  ...MCP_TOOLS.map(withProjectParameter),
-  ...MEMORY_TOOLS.map(withProjectParameter),
-  ...BLOCK_TOOLS.map(withProjectParameter),
+  ...PINNED_TOOLS.map(withProjectParameter),
   withProjectParameter(FEEDBACK_TOOL),
 ];
 
@@ -131,6 +140,7 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "list_projects",
   "issue_list",
   "issue_show",
+  "issue_orient",
   "issue_create",
   "issue_comment",
   "issue_claim",
@@ -148,6 +158,7 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "block_register",
   "block_list",
   "block_show",
+  "head_write",
   "submit_feedback",
 ]);
 
@@ -390,6 +401,7 @@ export async function clerkMcpRoute(
     targetProject: string,
     op: string,
     input: unknown,
+    requestId?: string,
   ): Promise<Response> => {
     const projects = projectsOf(env);
     if (projects === undefined)
@@ -402,8 +414,21 @@ export async function clerkMcpRoute(
           "X-Forge-Owner": owner,
           "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
         },
-        body: mcpCommandBody(op, input, owner),
+        body: mcpCommandBody(op, input, owner, requestId),
       }),
+    );
+  };
+  const forwardIntent = async (
+    targetProject: string,
+    op: string,
+    input: Record<string, unknown>,
+  ): Promise<Response> => {
+    const intent = await resolveIntent(targetProject, op, input);
+    if (intent.kind === "invalid")
+      return toolError(400, "INPUT_INVALID", intent.message);
+    if (intent.kind === "none") return forward(targetProject, op, input);
+    return explainIntentConflict(
+      await forward(targetProject, op, intent.input, intent.requestId),
     );
   };
   const submit = (targetProject: string, input: unknown): Promise<Response> =>
@@ -573,7 +598,7 @@ export async function clerkMcpRoute(
       if ("error" in resolved) return Promise.resolve(resolved.error);
       return op === FEEDBACK_TOOL.op
         ? submit(resolved.project, withoutProject(input))
-        : forward(resolved.project, op, withoutProject(input));
+        : forwardIntent(resolved.project, op, withoutProject(input));
     };
     return mcpRpc(request, run, policy, { tools: UNIFIED_TOOLS });
   }
@@ -587,22 +612,11 @@ export async function clerkMcpRoute(
     }
     return op === FEEDBACK_TOOL.op
       ? submit(pinnedProject, input)
-      : forward(pinnedProject, op, input);
+      : isObject(input)
+        ? forwardIntent(pinnedProject, op, input)
+        : forward(pinnedProject, op, input);
   };
-  return mcpRpc(
-    request,
-    run,
-    policy,
-    customTools.length > 0
-      ? {
-          tools: [
-            ...MCP_TOOLS,
-            ...MEMORY_TOOLS,
-            ...BLOCK_TOOLS,
-            FEEDBACK_TOOL,
-            ...customTools,
-          ],
-        }
-      : undefined,
-  );
+  return mcpRpc(request, run, policy, {
+    tools: [...PINNED_TOOLS, FEEDBACK_TOOL, ...customTools],
+  });
 }
