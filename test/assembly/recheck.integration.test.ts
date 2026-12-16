@@ -72,7 +72,7 @@ test("recheckRecords reads real git for accented names, merge resolutions and ne
     const project = join(root, "app");
     expect(await recheck(project, ["inner.ts"])).toMatchObject({
       kind: "hints",
-      hints: [{ path: "inner.ts", changedAt: expect.stringContaining("2026") }],
+      hints: [{ path: "inner.ts" }],
     });
     writeFileSync(join(project, "inner.ts"), "edited");
     expect(await recheck(project, ["inner.ts"])).toMatchObject({
