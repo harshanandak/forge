@@ -193,6 +193,7 @@ import {
 } from "./auth/promote-browser.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
+import { mcpCommandV3 } from "./v3-orient-claim.ts";
 import { composeGithub } from "./github-compose.ts";
 import {
   V3_ARM_FLOOR_MS,
@@ -3418,7 +3419,7 @@ export class Project {
       const image = this.#image(db, seal);
       const head = image.head;
       try {
-        return commandV3(db, seal, image, body, {
+        return await mcpCommandV3(db, seal, image, body, {
           project,
           device: owner,
           principal: ["owner", owner, owner],

@@ -90,6 +90,7 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.login` · CLI `forge auth login` · MCP human-only
 - `forge/cloud` / `cloud.logout` · CLI `forge auth logout` · MCP human-only
 - `forge/cloud` / `cloud.memory-list` · CLI `forge cloud memory-list` · MCP conditional `cloud_memory-list`
+- `forge/cloud` / `cloud.orient-and-claim` · CLI `forge cloud orient-and-claim` · MCP conditional `cloud_orient-and-claim`
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
 - `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
 - `forge/cloud` / `cloud.remote-migrate` · CLI `forge remote migrate` · MCP human-only
