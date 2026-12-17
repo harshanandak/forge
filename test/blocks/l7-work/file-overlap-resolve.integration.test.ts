@@ -98,8 +98,11 @@ test("a failed holder read marks the successful claim incomplete", async () => {
   });
 }, 30_000);
 
+const ONLY_GIT_READS_THIS_CONFIG = ["extensions.forgeTest", "true"];
+
 test("advisory authority reads do not repeat prefix discovery per issue", async () => {
   await project(async ({ good }, repo, root) => {
+    laneGit(["config", ...ONLY_GIT_READS_THIS_CONFIG], repo);
     await good("issue.create", planned);
     const { LocalState } = (await import(
       new URL("../../../dist/src/assembly/state.js", import.meta.url).href
