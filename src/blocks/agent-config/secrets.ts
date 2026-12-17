@@ -38,7 +38,7 @@ const KNOWN_IDENTIFIER =
 const RANDOM_BITS_PER_CHARACTER = 4.1;
 const CREDENTIAL_NAME =
   /(?:token|secret|password|passwd|passphrase|apikey|accesskey|privatekey|secretkey|credentials?|authorization|cookie)$/;
-export const SECRET_REF =
+export const SECRET_REF: RegExp =
   /^(?:Bearer |-{0,2}[A-Za-z][\w-]*=)?(secret:\/\/([a-z\d][a-z\d-]*)\/[A-Za-z\d][A-Za-z\d_-]*)$/;
 const INLINE_SETTING = /^-{0,2}([A-Za-z][\w-]*)=./;
 const URI_SCHEME = /^([a-z][a-z\d+.-]*):\/\//i;
