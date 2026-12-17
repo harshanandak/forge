@@ -75,8 +75,11 @@ let registry: SchemaRegistry | undefined;
 /** The declared schemas, built once: the shared documents and the list input. */
 export const schemas = (): SchemaRegistry =>
   (registry ??= new SchemaRegistry([...SCHEMA_DOCUMENTS, ListItemsInput]));
+const { leaseGeneration: _namedInContext, ...closeProperties } =
+  CloseInput.properties;
+const CommandCloseInput = { ...CloseInput, properties: closeProperties };
 export const validateCloseInput = (input: unknown) =>
-  validateWithSchema(CloseInput, input);
+  validateWithSchema(CommandCloseInput, input);
 export const fail = (code: string, message: string): ForgeFailure =>
   new ForgeFailure({ code, message, retry: "never" });
 export const invalid = () => fail("INTERNAL", "Stored issue is not valid");
