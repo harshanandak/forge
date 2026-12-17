@@ -477,13 +477,16 @@ export class SchemaRegistry {
   readonly #resolved = new Map<string, string>();
   readonly #located = new Map<string, Located | undefined>();
   readonly #base: string;
+  readonly #buildChecked: (uri: string) => SchemaObject | undefined;
 
   /** `base` resolves short references such as `block.json#/$defs/X` given to `validator`. */
   constructor(
     documents: ReadonlyArray<SchemaObject>,
     base = "urn:forge:inline",
+    buildChecked: (uri: string) => SchemaObject | undefined = () => undefined,
   ) {
     this.#base = base;
+    this.#buildChecked = buildChecked;
     for (const document of documents) {
       const id = document.$id;
       const uri = typeof id === "string" ? documentUri(id) : base;
@@ -711,9 +714,17 @@ export class SchemaRegistry {
     return found;
   }
 
+  #document(uri: string): SchemaObject | undefined {
+    const known = this.#documents.get(uri);
+    if (known !== undefined) return known;
+    const supplied = this.#buildChecked(uri);
+    if (supplied !== undefined) this.#documents.set(uri, supplied);
+    return supplied;
+  }
+
   #find(uri: string): Located | undefined {
     const base = documentUri(uri);
-    const document = this.#documents.get(base);
+    const document = this.#document(base);
     if (document === undefined) return undefined;
     const hash = uri.indexOf("#");
     const segments = pointerFragment(hash === -1 ? "" : uri.slice(hash + 1));

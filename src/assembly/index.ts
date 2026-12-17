@@ -161,7 +161,11 @@ import {
   resolveConfiguredBlock,
   sourceFor,
 } from "./capture.ts";
-import { firstPartyBlocks, foregroundBlocks } from "./first-party.ts";
+import {
+  buildCheckedBlocks,
+  firstPartyBlocks,
+  foregroundBlocks,
+} from "./first-party.ts";
 import {
   declaredCommands,
   readDeclaredManifest,
@@ -902,6 +906,7 @@ async function assemble(
               blockCapture,
               undefined,
               "builtin" in source,
+              "builtin" in source ? buildCheckedBlocks() : undefined,
             );
             reusable?.set(key, found);
           } catch (error) {

@@ -93,6 +93,7 @@ export class CapturedBlock {
     manifest: BlockManifest,
     byteDigest?: string,
     shipped = false,
+    buildChecked = false,
   ) {
     this.manifest = freeze(structuredClone(manifest));
     this.shipped = shipped;
@@ -105,6 +106,11 @@ export class CapturedBlock {
         ),
       );
     this.#base = "https://captured.invalid/";
+    if (buildChecked) {
+      this.#registry = this.#buildCheckedRegistry();
+      Object.freeze(this);
+      return;
+    }
     const schemaPaths = new Set(
       Object.values(manifest.operations).flatMap((op) => [op.input, op.output]),
     );
@@ -126,13 +132,7 @@ export class CapturedBlock {
     const register = (name: string): void => {
       const uri = capturedUri(name, this.#base);
       if (documents.has(uri)) return;
-      const schema: unknown = JSON.parse(this.text(name));
-      if (!isSchemaObject(schema) && typeof schema !== "boolean")
-        refuse("INPUT_INVALID", "schema must be an object or boolean");
-      const document = {
-        ...(typeof schema === "boolean" ? { allOf: [schema] } : schema),
-        $id: uri,
-      };
+      const { schema, document } = this.#schemaDocument(name, uri);
       documents.set(uri, document);
       const visit = (node: unknown, level: number): void => {
         spend(level);
@@ -176,6 +176,38 @@ export class CapturedBlock {
       this.#registry.validator(capturedUri(op.output, this.#base));
     }
     Object.freeze(this);
+  }
+
+  #schemaDocument(
+    name: string,
+    uri: string,
+  ): { readonly schema: JsonSchema; readonly document: SchemaObject } {
+    const schema: unknown = JSON.parse(this.text(name));
+    if (!isSchemaObject(schema) && typeof schema !== "boolean")
+      refuse("INPUT_INVALID", "schema must be an object or boolean");
+    return {
+      schema,
+      document: {
+        ...(typeof schema === "boolean" ? { allOf: [schema] } : schema),
+        $id: uri,
+      },
+    };
+  }
+
+  #buildCheckedRegistry(): SchemaRegistry {
+    let names: ReadonlyMap<string, string> | undefined;
+    return new SchemaRegistry(SCHEMA_DOCUMENTS, this.#base, (uri) => {
+      names ??= new Map(
+        [...this.#files.keys()].map((name) => [
+          capturedUri(name, this.#base),
+          name,
+        ]),
+      );
+      const name = names.get(uri);
+      return name === undefined
+        ? undefined
+        : this.#schemaDocument(name, uri).document;
+    });
   }
 
   text(path: string): string {
@@ -293,12 +325,15 @@ function requiredOf(
     : undefined;
 }
 
+const NOTHING_CHECKED: ReadonlySet<string> = new Set();
+
 /** Reads bounded regular files contained in one root; discovery executes no module. */
 export function captureBlock(
   rootPath: string,
   capture: FileCapturePort,
   limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
   shipped = false,
+  buildChecked: ReadonlySet<string> = NOTHING_CHECKED,
 ): CapturedBlock {
   const source = capture.open(rootPath, shipped).value;
   let bytes = 0;
@@ -318,7 +353,9 @@ export function captureBlock(
   };
   const parsed = parseUntrustedJson(read("block.json"), limits.parse);
   if (!parsed.ok) refuse(parsed.error.code, parsed.error.message);
-  const checked = validateBlockManifest(parsed.value);
+  const checked = buildChecked.has(hashes.get("block.json")!)
+    ? { ok: true as const, value: parsed.value as BlockManifest }
+    : validateBlockManifest(parsed.value);
   if (!checked.ok)
     throw new ForgeFailure(
       inputError(
@@ -357,23 +394,20 @@ export function captureBlock(
     ]),
   ]);
   if (manifest.configSchema !== undefined) paths.add(manifest.configSchema);
-  for (const path of paths) {
-    const text = read(path);
-    if (path !== manifest.entry && path.endsWith(".json")) {
-      const result = parseUntrustedJson(text, limits.parse);
-      if (!result.ok) refuse(result.error.code, result.error.message);
-    }
-  }
-  return new CapturedBlock(
-    files,
-    manifest,
-    digest(
-      JSON.stringify(
-        [...hashes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-      ),
+  for (const path of paths) read(path);
+  const blockDigest = digest(
+    JSON.stringify(
+      [...hashes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
     ),
-    shipped,
   );
+  const unchanged = buildChecked.has(blockDigest);
+  if (!unchanged)
+    for (const path of paths)
+      if (path !== manifest.entry && path.endsWith(".json")) {
+        const result = parseUntrustedJson(read(path), limits.parse);
+        if (!result.ok) refuse(result.error.code, result.error.message);
+      }
+  return new CapturedBlock(files, manifest, blockDigest, shipped, unchanged);
 }
 
 type HostInterfaces = readonly string[];
