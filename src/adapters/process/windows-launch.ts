@@ -14,6 +14,8 @@ const PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000d;
 const EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
 const CREATE_UNICODE_ENVIRONMENT = 0x00000400;
 const CREATE_NO_WINDOW = 0x08000000;
+const DETACHED_PROCESS = 0x00000008;
+const CREATE_NEW_PROCESS_GROUP = 0x00000200;
 const STARTF_USESHOWWINDOW = 0x00000001;
 const STARTF_USESTDHANDLES = 0x00000100;
 const SW_HIDE = 0;
@@ -499,8 +501,12 @@ function startFailure(error: number): ProcessSpawnError {
   );
 }
 
-function probeAttributeListSize(api: LaunchApi, sizeSlot: bigint): number {
-  api.initializeAttributeList(null, 2, 0, sizeSlot);
+function probeAttributeListSize(
+  api: LaunchApi,
+  count: number,
+  sizeSlot: bigint,
+): number {
+  api.initializeAttributeList(null, count, 0, sizeSlot);
   const needed = Number(api.koffi.decode(sizeSlot, "uintptr_t"));
   if (!Number.isSafeInteger(needed) || needed <= 0)
     throw new ProcessSpawnError(
@@ -534,8 +540,8 @@ function markStdioInheritableForCreateProcess(
       );
 }
 
-function terminateUnreturnedJob(job: WindowsJob): void {
-  void job.stop().catch(() => undefined);
+function terminateUnreturnedJob(job: WindowsJob | undefined): void {
+  void job?.stop().catch(() => undefined);
 }
 
 function releaseLaunch(
@@ -564,6 +570,23 @@ export function launchInJob(
   job: WindowsJob,
   options: LaunchOptions,
 ): LaunchedProcess {
+  return launch(plan, options, job);
+}
+
+export function launchDetached(
+  plan: SpawnPlan,
+  options: LaunchOptions,
+): number {
+  const launched = launch(plan, options);
+  closeLaunchedProcess(launched);
+  return launched.pid;
+}
+
+function launch(
+  plan: SpawnPlan,
+  options: LaunchOptions,
+  job?: WindowsJob,
+): LaunchedProcess {
   if (process.platform !== "win32")
     throw new ProcessSpawnError(
       "CONTAINMENT_UNAVAILABLE",
@@ -582,7 +605,7 @@ export function launchInJob(
     );
   if (options.cwd.includes("\0")) refuse("The working directory holds a NUL.");
   const environment = buildWindowsEnvironmentBlock(options.env);
-  const jobHandle = windowsJobHandle(job);
+  const jobHandle = job && windowsJobHandle(job);
   let api: LaunchApi;
   try {
     api = loadLaunchApi();
@@ -609,10 +632,11 @@ export function launchInJob(
       );
     const sizeSlot = koffi.alloc("uintptr_t", 1);
     pinnedAllocations.push(sizeSlot);
-    const needed = probeAttributeListSize(api, sizeSlot);
+    const attributeCount = jobHandle === undefined ? 1 : 2;
+    const needed = probeAttributeListSize(api, attributeCount, sizeSlot);
     const list = koffi.alloc("uint8_t", needed);
     pinnedAllocations.push(list);
-    if (api.initializeAttributeList(list, 2, 0, sizeSlot) === 0)
+    if (api.initializeAttributeList(list, attributeCount, 0, sizeSlot) === 0)
       throw new ProcessSpawnError(
         "SPAWN_FAILED",
         "Could not initialize the process attribute list.",
@@ -621,22 +645,25 @@ export function launchInJob(
         ),
       );
     attributeList = list;
-    const jobSlot = koffi.alloc("void *", 1);
-    pinnedAllocations.push(jobSlot);
     const handleSlots = koffi.alloc("void *", stdioHandles.length);
     pinnedAllocations.push(handleSlots);
-    koffi.encode(jobSlot, 0, "void *", jobHandle);
     stdioHandles.forEach((handle, index) =>
       koffi.encode(handleSlots, index * size, "void *", handle),
     );
-    for (const [attribute, value, bytes] of [
-      [PROC_THREAD_ATTRIBUTE_JOB_LIST, jobSlot, size],
+    const attributes: [number, bigint, number][] = [
       [
         PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
         handleSlots,
         size * stdioHandles.length,
       ],
-    ] as const) {
+    ];
+    if (jobHandle !== undefined) {
+      const jobSlot = koffi.alloc("void *", 1);
+      pinnedAllocations.push(jobSlot);
+      koffi.encode(jobSlot, 0, "void *", jobHandle);
+      attributes.push([PROC_THREAD_ATTRIBUTE_JOB_LIST, jobSlot, size]);
+    }
+    for (const [attribute, value, bytes] of attributes) {
       if (
         api.updateAttribute(list, 0, attribute, value, bytes, null, null) === 0
       )
@@ -681,7 +708,11 @@ export function launchInJob(
       1,
       EXTENDED_STARTUPINFO_PRESENT |
         CREATE_UNICODE_ENVIRONMENT |
-        (hide ? CREATE_NO_WINDOW : 0),
+        (job === undefined
+          ? DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+          : hide
+            ? CREATE_NO_WINDOW
+            : 0),
       environment,
       win32.resolve(options.cwd),
       startup,
