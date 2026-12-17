@@ -18,7 +18,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 
-const NODE_SCRIPT: &str = "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$FORGE_FAKE_NODE_ARGS\"\n";
+const NODE_SCRIPT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/fake-node-arguments"
+);
 const KEY: [u8; 32] = [7; 32];
 const DONE_TEXT: &str = "done héllo  💥\n";
 
@@ -62,11 +65,9 @@ fn write_package(package: &Path) {
 
 fn copy_executable(source: impl AsRef<Path>, target: &Path) {
     if fs::hard_link(&source, target).is_err() {
-        fs::write(target, fs::read(source).unwrap()).unwrap();
+        let copy = Command::new("cp").arg(source.as_ref()).arg(target).status();
+        assert!(copy.unwrap().success());
     }
-    let mut permissions = fs::metadata(target).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(target, permissions).unwrap();
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -130,10 +131,7 @@ impl Fixture {
         let node_directory = temp.path().join("n");
         fs::create_dir(&node_directory).unwrap();
         let node = node_directory.join("node");
-        fs::write(&node, NODE_SCRIPT).unwrap();
-        let mut permissions = fs::metadata(&node).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&node, permissions).unwrap();
+        symlink(NODE_SCRIPT, &node).unwrap();
         let device = temp.path().join("d");
         fs::create_dir(&device).unwrap();
         fs::set_permissions(&device, fs::Permissions::from_mode(0o700)).unwrap();

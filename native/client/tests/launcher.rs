@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 
-const NODE_SCRIPT: &str = "#!/bin/sh\ncase \"$FORGE_FAKE_NODE_MODE\" in\nargs)\nprintf '%s\\0' \"$@\" > \"$FORGE_FAKE_NODE_ARGS\"\n;;\nio)\ncat > \"$FORGE_FAKE_NODE_STDIN\"\nprintf 'stdout-text'\nprintf 'stderr-text' >&2\nexit 7\n;;\nsignal)\necho $$\nexec sleep 1000\n;;\nesac\n";
+const NODE_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-node");
 
 struct TempDirectory(PathBuf);
 
@@ -79,10 +79,7 @@ impl Fixture {
         let node_directory = temp.path().join("node-bin");
         fs::create_dir(&node_directory).unwrap();
         let node = node_directory.join("node");
-        fs::write(&node, NODE_SCRIPT).unwrap();
-        let mut permissions = fs::metadata(&node).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&node, permissions).unwrap();
+        symlink(NODE_SCRIPT, &node).unwrap();
         let arguments_file = temp.path().join("arguments");
         let stdin_file = temp.path().join("stdin");
         Self {
@@ -130,11 +127,9 @@ impl Fixture {
 
 fn copy_executable(source: impl AsRef<Path>, target: &Path) {
     if fs::hard_link(&source, target).is_err() {
-        fs::write(target, fs::read(source).unwrap()).unwrap();
+        let copy = Command::new("cp").arg(source.as_ref()).arg(target).status();
+        assert!(copy.unwrap().success());
     }
-    let mut permissions = fs::metadata(target).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(target, permissions).unwrap();
 }
 
 fn bytes(arguments: &[&str]) -> Vec<Vec<u8>> {
