@@ -276,6 +276,18 @@ export const MATRIX: readonly Step[] = [
     expect: { includes: { id: "note-1", status: "proposed" } },
   },
   {
+    name: "add a note at a level",
+    op: "memory.add",
+    input: { text: "second note", level: "project" },
+    expect: { includes: { id: "note-2" } },
+    differs: {
+      hosted: {
+        reason: "Hosted memory belongs to one project and has no levels",
+        expect: { code: "INPUT_INVALID" },
+      },
+    },
+  },
+  {
     name: "propose a decision",
     op: "decision.propose",
     input: { title: "T", text: "why" },
@@ -297,6 +309,30 @@ export const MATRIX: readonly Step[] = [
           },
         ],
         truncated: false,
+      },
+    },
+  },
+  {
+    name: "create with a dependency",
+    op: "issue.create",
+    input: { title: "Beta", dependsOn: ["a-1"] },
+    expect: {
+      result: {
+        dependsOn: ["a-1"],
+        id: "a-2",
+        labels: [],
+        status: "open",
+        title: "Beta",
+        revision: 1,
+      },
+    },
+    differs: {
+      hosted: {
+        reason: "Hosted issues do not support dependencies yet",
+        expect: {
+          code: "INPUT_INVALID",
+          message: "Parent and dependencies are not supported in cloud yet",
+        },
       },
     },
   },
