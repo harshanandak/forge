@@ -305,14 +305,17 @@ export function readReplayStart(
   db: SqlDatabase,
   pageSize: number,
   checkpointCapable: boolean,
+  hasRequestAge = false,
 ): {
   readonly checkpoint: CheckpointSeed | undefined;
   readonly receipts: readonly SqlRow[];
 } {
   if (!Number.isSafeInteger(pageSize) || pageSize < 1)
     invalid("Invalid checkpoint page size");
-  const receiptPage =
-    "SELECT namespace,request_id,fingerprint,result FROM state_requests ORDER BY namespace,request_id LIMIT ?";
+  const columns = hasRequestAge
+    ? "namespace,request_id,fingerprint,result,created_at"
+    : "namespace,request_id,fingerprint,result";
+  const receiptPage = `SELECT ${columns} FROM state_requests ORDER BY namespace,request_id LIMIT ?`;
   if (!checkpointCapable)
     return { checkpoint: undefined, receipts: db.all(receiptPage, [pageSize]) };
   const firstPage = db.all(
@@ -320,7 +323,7 @@ export function readReplayStart(
       .map((table) => `EXISTS(SELECT 1 FROM ${table})`)
       .join(
         " OR ",
-      )}) AS checkpoint_entries FROM (SELECT 1) LEFT JOIN (SELECT namespace,request_id,fingerprint,result,1 AS checkpoint_request FROM state_requests ORDER BY namespace,request_id LIMIT ?) AS receipts ON 1 LEFT JOIN state_checkpoint_header AS header ON header.id=1 ORDER BY namespace,request_id LIMIT ?`,
+      )}) AS checkpoint_entries FROM (SELECT 1) LEFT JOIN (SELECT ${columns},1 AS checkpoint_request FROM state_requests ORDER BY namespace,request_id LIMIT ?) AS receipts ON 1 LEFT JOIN state_checkpoint_header AS header ON header.id=1 ORDER BY namespace,request_id LIMIT ?`,
     [pageSize, pageSize],
   );
   const first = firstPage[0];

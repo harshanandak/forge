@@ -3850,9 +3850,8 @@ async function assemble(
                 }
                 const storage =
                   context.variant === "device" ? deviceState : projectState;
-                const noun = current.catalog
-                  .resolve(scope.op)
-                  .operation.declaredOp.split(".")[0]!;
+                const operation = current.catalog.resolve(scope.op).operation;
+                const noun = operation.declaredOp.split(".")[0]!;
                 const deadlineNow = scope.deadlineNow;
                 const lease = await storage.acquire(
                   scope.effects.includes(`${noun}:write`),
@@ -3933,9 +3932,10 @@ async function assemble(
                   requestId: filing
                     ? providers.crypto(scope).randomUUID()
                     : request.requestId,
-                  ...(isIntentRequest(request.requestId) && {
-                    retryInput: request.input,
-                  }),
+                  ...(operation.declaration.retryKey === true &&
+                    isIntentRequest(request.requestId) && {
+                      retryInput: request.input,
+                    }),
                   onCommitted: () => {
                     call.didCommit = true;
                   },

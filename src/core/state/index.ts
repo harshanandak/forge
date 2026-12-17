@@ -399,6 +399,7 @@ interface ReceiptPlan {
   fence: Fence | null;
   durationMs: number | undefined;
   numbered: Record<string, unknown> | undefined;
+  createdAt: number | undefined;
 }
 function digest(value: unknown): string {
   return createHash("sha256").update(json(value)).digest("hex");
@@ -450,6 +451,12 @@ function receiptPlan(row: SqlRow): ReceiptPlan {
     durationMs:
       typeof input.durationMs === "number" ? input.durationMs : undefined,
     numbered: input.kind === "putNext" ? input : undefined,
+    createdAt:
+      (typeof row.created_at === "number" ||
+        typeof row.created_at === "bigint") &&
+      Number.isSafeInteger(Number(row.created_at))
+        ? Number(row.created_at)
+        : undefined,
   };
 }
 
@@ -553,6 +560,7 @@ function validateReceipt(
       !/^[1-9]\d*$/.test(event.key.slice(input.prefix.length)) ||
       typeof input.input !== "string" ||
       !/^[0-9a-f]{64}$/.test(input.input) ||
+      events.plan.createdAt !== Date.parse(event.at) ||
       json(input) !==
         json({
           kind: "putNext",
@@ -789,10 +797,14 @@ export function verifyEventDerivedState(
       startAfter,
       firstPage,
     );
+  const hasRequestAge = candidate
+    .all("PRAGMA table_info(state_requests)")
+    .some((column) => column.name === "created_at");
   const { checkpoint, receipts } = readReplayStart(
     candidate,
     pageSize,
     checkpointCapable,
+    hasRequestAge,
   );
   const compacted = (checkpoint?.archiveThrough ?? 0) > 0;
   if (numbered !== undefined && checkpoint !== undefined)
@@ -849,7 +861,9 @@ export function verifyEventDerivedState(
   // Read only receipt constraints and digests before replay, never retain their value bodies.
   for (const row of rows(
     "state_requests",
-    "namespace,request_id,fingerprint,result",
+    hasRequestAge
+      ? "namespace,request_id,fingerprint,result,created_at"
+      : "namespace,request_id,fingerprint,result",
     ["namespace", "request_id"],
     undefined,
     receipts,
@@ -2105,11 +2119,12 @@ export class StateOwner {
     namespace: string,
     requestId: string | undefined,
     input: unknown,
-    work: () => T,
+    work: (now: number) => T,
     replayMs = Infinity,
   ): T {
     const fingerprint = json(input);
-    if (requestId === undefined) return work();
+    const now = this.#now();
+    if (requestId === undefined) return work(now);
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId))
       invalid("Invalid request ID");
     const prior = this.#db.get(
@@ -2117,7 +2132,7 @@ export class StateOwner {
       [namespace, requestId],
     );
     if (prior) {
-      if (this.#now() - Number(prior.created_at) >= replayMs)
+      if (now - Number(prior.created_at) >= replayMs)
         throw new ForgeFailure({
           code: "INPUT_CONFLICT",
           message: REPLAY_ENDED_MESSAGE,
@@ -2131,10 +2146,10 @@ export class StateOwner {
         });
       return JSON.parse(String(prior.result)) as T;
     }
-    const result = work();
+    const result = work(now);
     this.#db.run(
       "INSERT INTO state_requests(namespace,request_id,fingerprint,result,created_at) VALUES (?,?,?,?,?)",
-      [namespace, requestId, fingerprint, json(result), this.#now()],
+      [namespace, requestId, fingerprint, json(result), now],
     );
     return result;
   }
@@ -2472,8 +2487,7 @@ export class StateOwner {
     wellFormedText(prefix, "Prefix");
     if (!validateActor(actor).ok) invalid("Invalid actor");
     const { request } = options;
-    const write = (): StateRecord => {
-      const now = this.#now();
+    const write = (now: number): StateRecord => {
       if (options.fence) this.#held(namespace, options.fence, now);
       const last =
         this.#floor(namespace, floorKey, prefix) ??
@@ -2528,7 +2542,7 @@ export class StateOwner {
     };
     return this.#transaction(() =>
       request === undefined
-        ? write()
+        ? write(this.#now())
         : this.#request(
             namespace,
             request.id,

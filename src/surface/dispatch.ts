@@ -7,6 +7,7 @@ import {
   INTENT_INVALID_MESSAGE,
   intentMessage,
   intentRequestId,
+  withIntentField,
 } from "../contract/retry-key.ts";
 import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
 import type {
@@ -84,8 +85,13 @@ export function visible(
 
 /** Core entries carry their block and operation for admission only; their public listing shows neither, as before. */
 function publicEntry(entry: McpCandidate): McpCandidate {
-  if (entry.declaration.retryKey === true && entry.argumentSchema)
-    return { ...entry, inputSchema: entry.argumentSchema };
+  if (entry.declaration.retryKey === true)
+    return {
+      ...entry,
+      inputSchema: entry.projectSchema
+        ? entry.projectSchema("input")
+        : withIntentField(entry.inputSchema),
+    };
   if (!discoveryOperations.includes(entry)) return entry;
   const { blockId: _block, declaredOp: _declared, ...shown } = entry;
   return shown;
@@ -139,11 +145,8 @@ async function dispatchKeyed(
   options: CallOptions,
 ): Promise<ResultEnvelope> {
   const { intent_id: intentId, ...rest } = record(input) ?? {};
-  if (
-    intentId === undefined ||
-    catalog.list(op).find((entry) => entry.op === op)?.declaration.retryKey !==
-      true
-  )
+  const entry = catalog.list(op).find((candidate) => candidate.op === op);
+  if (intentId === undefined || entry?.declaration.retryKey !== true)
     return dispatchRaw(catalog, op, input, options);
   if (typeof intentId !== "string" || !INTENT_ID_PATTERN.test(intentId))
     return failure("INPUT_INVALID", INTENT_INVALID_MESSAGE);
@@ -151,7 +154,9 @@ async function dispatchKeyed(
     ...options,
     requestId: intentRequestId(
       createHash("sha256")
-        .update(JSON.stringify(["forge-intent", 1, op, intentId]))
+        .update(
+          JSON.stringify(["forge-intent", 1, entry.declaredOp ?? op, intentId]),
+        )
         .digest("hex"),
     ),
   });

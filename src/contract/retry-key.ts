@@ -46,27 +46,44 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 export function withIntentField(schema: SchemaObject): SchemaObject {
-  const { $ref, ...own } = schema;
-  const name =
-    typeof $ref === "string" ? /^#\/\$defs\/(.+)$/.exec($ref)?.[1] : undefined;
-  const target =
-    name !== undefined && isRecord(schema.$defs) ? schema.$defs[name] : {};
-  const base = isRecord(target) ? target : {};
-  const inherited = isRecord(base.properties) ? base.properties : {};
-  const declared = isRecord(own.properties) ? own.properties : {};
-  const merged = Object.entries(declared).map(([key, value]) => {
-    const below = inherited[key];
-    return [
-      key,
-      isRecord(below) && isRecord(value) ? { ...below, ...value } : value,
-    ];
-  });
+  const defs = isRecord(schema.$defs) ? schema.$defs : undefined;
+  const seen = new Set<string>();
+  const layers: Record<string, unknown>[] = [];
+  let current: Record<string, unknown> = schema;
+  while (true) {
+    const { $ref, ...rest } = current;
+    layers.push(rest);
+    if (typeof $ref !== "string") break;
+    const name = /^#\/\$defs\/(.+)$/.exec($ref)?.[1];
+    if (name === undefined || seen.has(name) || !defs || !isRecord(defs[name]))
+      break;
+    seen.add(name);
+    current = defs[name];
+  }
+  let composed: Record<string, unknown> = {};
+  let properties: Record<string, unknown> = {};
+  const required: string[] = [];
+  for (const layer of layers.reverse()) {
+    if (Array.isArray(layer.required))
+      for (const name of layer.required)
+        if (typeof name === "string" && !required.includes(name))
+          required.push(name);
+    if (isRecord(layer.properties))
+      for (const [key, value] of Object.entries(layer.properties)) {
+        const below = properties[key];
+        properties = {
+          ...properties,
+          [key]:
+            isRecord(below) && isRecord(value) ? { ...below, ...value } : value,
+        };
+      }
+    composed = { ...composed, ...layer };
+  }
   return {
-    ...base,
-    ...own,
+    ...composed,
+    ...(required.length > 0 ? { required } : {}),
     properties: {
-      ...inherited,
-      ...Object.fromEntries(merged),
+      ...properties,
       intent_id: INTENT_ID_PROPERTY,
     },
   };

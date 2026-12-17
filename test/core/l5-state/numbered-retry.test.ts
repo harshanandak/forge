@@ -106,7 +106,15 @@ test(
   "a restore keeps the request, and refuses one that does not match its event",
   run(async ({ owner, db, add }) => {
     const first = add("A");
-    const restored = async () => {
+    const restoreOnly = async () => {
+      const target = await open();
+      try {
+        target.owner.restore(owner.export());
+      } finally {
+        await target.close();
+      }
+    };
+    const replayed = async () => {
       const target = await open();
       try {
         target.owner.restore(owner.export());
@@ -115,10 +123,10 @@ test(
         await target.close();
       }
     };
-    expect(await restored()).toEqual(first);
-    const saved = String(
-      db.get("SELECT fingerprint FROM state_requests")!.fingerprint,
-    );
+    expect(await replayed()).toEqual(first);
+    const saved = db.get("SELECT fingerprint, created_at FROM state_requests")!;
+    const fingerprint = String(saved.fingerprint);
+    const createdAt = Number(saved.created_at);
     for (const changed of [
       { prefix: "item:y-" },
       { prefix: "item:x-1" },
@@ -126,11 +134,17 @@ test(
       { input: "A" },
       { extra: true },
     ]) {
-      db.run("UPDATE state_requests SET fingerprint=?", [
-        JSON.stringify({ ...JSON.parse(saved), ...changed }),
+      db.run("UPDATE state_requests SET fingerprint=?, created_at=?", [
+        JSON.stringify({ ...JSON.parse(fingerprint), ...changed }),
+        createdAt,
       ]);
-      await expect(restored()).rejects.toThrow();
+      await expect(restoreOnly()).rejects.toThrow();
     }
+    db.run("UPDATE state_requests SET fingerprint=?, created_at=?", [
+      fingerprint,
+      createdAt + 1_000,
+    ]);
+    await expect(restoreOnly()).rejects.toThrow();
   }),
   60_000,
 );
