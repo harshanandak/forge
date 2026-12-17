@@ -89,6 +89,8 @@ function runGit(
 let baselineDir: string | undefined;
 let baselineBuild: Promise<string> | undefined;
 
+const ONLY_GIT_READS_THIS_CONFIG = ["extensions.forgeTest", "true"];
+
 async function buildBaseline(): Promise<string> {
   const base = mkdtempSync(join(tmpdir(), "forge-prefix-baseline-"));
   baselineDir = base;
@@ -103,6 +105,7 @@ async function buildBaseline(): Promise<string> {
       "origin",
       "https://example.invalid/team/Alpha.git",
     ]);
+    runGit(root, env, ["config", ...ONLY_GIT_READS_THIS_CONFIG]);
     const builtins = join(base, "builtins");
     stageBlock("memory", builtins);
     const source = fileURLToPath(firstPartyBlocks["forge/work"]!);
