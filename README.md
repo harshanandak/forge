@@ -316,12 +316,12 @@ one. See the [memory scope guide][memory] for how Forge finds notes.
 
 Unreleased on main, two reads join search: `forge memory list` lists notes
 (newest first, with kind, scope, and tag filters), and `forge decision show <id>`
-prints one decision with its full text and reasoning chain. The same two reads
-exist for hosted projects (`forge cloud memory-list`, `forge cloud
-decision-show`, and the `memory_list` and `decision_show` MCP tools), so a
-note or decision can be listed, searched, and shown the same way locally and
-in the cloud. Cloud notes always belong to the project — the `level` is fixed
-to `project` there; device notes stay on the machine that wrote them.
+prints one decision with its full text and reasoning chain. For hosted
+projects the same reads are the `memory_list` and `decision_show` MCP tools
+(the matching `forge cloud …` commands refuse with `UNAVAILABLE` and point
+there), so a hosted note or decision is listed and shown over MCP. Cloud
+notes always belong to the project — the `level` is fixed to `project`
+there; device notes stay on the machine that wrote them.
 
 ## Device reports
 

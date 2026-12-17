@@ -60,8 +60,10 @@ parameter:
   `memory_list`, `decision_propose`, `decision_list`, and `decision_show`.
   `memory_list` lists a project's notes newest first with kind, scope, and
   tag filters; `decision_show` prints one decision with its full text and
-  reasoning chain. The local CLI mirrors both reads: `forge memory list` and
-  `forge decision show <id>`.
+  reasoning chain. The local CLI has the same reads for the local store
+  (`forge memory list`, `forge decision show <id>`); hosted notes and
+  decisions are read through these MCP tools — the matching `forge cloud …`
+  commands refuse with `UNAVAILABLE` and point here.
 - **Memory levels:** local notes can be `device` or `project`; cloud notes
   always belong to the project, so `level` is fixed to `project` on hosted
   calls. Device notes stay on the machine that wrote them and do not sync.
