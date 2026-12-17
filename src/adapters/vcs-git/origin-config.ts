@@ -1,8 +1,64 @@
 const HEADER = /^\[([a-z][a-z0-9-]*)(?:[ \t]+"([^"\\]*)")?\]$/i;
-const SETTING =
-  /^([a-z][a-z0-9-]*)[ \t]*(?:=[ \t]*((?:[^"\\;#]|\\["\\ntb]|"(?:[^"\\]|\\["\\ntb])*")*)(?:[;#].*)?)?$/i;
+const KEY = /^([a-z][a-z0-9-]*)/i;
 const UNUSUAL_TEXT = /[\0\uFFFD]|\r(?!\n)/;
 const ACCOUNTS_INCLUDE = "forge/accounts.gitconfig";
+
+function trimAsciiSpace(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && (text[start] === " " || text[start] === "\t"))
+    start += 1;
+  while (end > start && (text[end - 1] === " " || text[end - 1] === "\t"))
+    end -= 1;
+  return text.slice(start, end);
+}
+
+function parseSetting(
+  line: string,
+): { readonly name: string; readonly value: string } | undefined {
+  const key = KEY.exec(line);
+  if (key === null) return undefined;
+  let index = key[1]!.length;
+  while (index < line.length && (line[index] === " " || line[index] === "\t"))
+    index += 1;
+  if (index === line.length || line[index] === "#" || line[index] === ";")
+    return { name: key[1]!.toLowerCase(), value: "" };
+  if (line[index] !== "=") return undefined;
+  index += 1;
+  while (index < line.length && (line[index] === " " || line[index] === "\t"))
+    index += 1;
+  const start = index;
+  let end = index;
+  let quoted = false;
+  while (index < line.length) {
+    const ch = line[index]!;
+    if (ch === "\\") {
+      const next = line[index + 1];
+      if (
+        next !== '"' &&
+        next !== "\\" &&
+        next !== "n" &&
+        next !== "t" &&
+        next !== "b"
+      )
+        return undefined;
+      index += 2;
+      end = index;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = !quoted;
+      index += 1;
+      end = index;
+      continue;
+    }
+    if (!quoted && (ch === "#" || ch === ";")) break;
+    index += 1;
+    if (quoted || (ch !== " " && ch !== "\t")) end = index;
+  }
+  if (quoted) return undefined;
+  return { name: key[1]!.toLowerCase(), value: line.slice(start, end) };
+}
 
 export function plainOriginUrl(
   config: string,
@@ -13,7 +69,7 @@ export function plainOriginUrl(
     if (UNUSUAL_TEXT.test(text)) return false;
     let section = "";
     for (const row of text.split(/\r?\n/)) {
-      const line = row.replace(/^[ \t]+|[ \t]+$/g, "");
+      const line = trimAsciiSpace(row);
       if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
       const header = HEADER.exec(line);
       if (header !== null) {
@@ -22,16 +78,19 @@ export function plainOriginUrl(
         section = header[2] === undefined ? name : `${name}.${header[2]}`;
         continue;
       }
-      const setting = SETTING.exec(line);
-      if (setting === null) return false;
-      const key = `${section}.${setting[1]!.toLowerCase()}`;
-      const value = setting[2]?.trimEnd() ?? "";
+      const setting = parseSetting(line);
+      if (setting === undefined) return false;
+      const key = `${section}.${setting.name}`;
+      const value = setting.value;
       if (key === "core.repositoryformatversion" && !/^[01]$/.test(value))
         return false;
       if (key === "core.bare" && !/^(?:true|false)$/i.test(value)) return false;
       if (key === "core.worktree") return false;
       if (key === "include.path") {
-        if (nested || value.replaceAll('"', "") !== ACCOUNTS_INCLUDE)
+        if (
+          nested ||
+          (value !== ACCOUNTS_INCLUDE && value !== `"${ACCOUNTS_INCLUDE}"`)
+        )
           return false;
         if (!readable(readIncluded(ACCOUNTS_INCLUDE), true)) return false;
       }

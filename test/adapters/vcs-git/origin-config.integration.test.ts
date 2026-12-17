@@ -225,3 +225,27 @@ test("git is asked when discovery crosses a nested bare repository", async () =>
   expect(await nameOf(nested)).toBe(ASKED);
   expect(await nameOf(join(nested, "refs"))).toBe(ASKED);
 });
+
+test("git is asked when commondir is a directory instead of absent", async () => {
+  const root = repository(remote("/r/one"));
+  mkdirSync(join(root, ".git/commondir"));
+  expect(await nameOf(root)).toBe(ASKED);
+});
+
+test("git is asked when include.path has trailing non-ASCII whitespace", async () => {
+  const root = repository(
+    `${remote("/r/one")}[include]\n\tpath = forge/accounts.gitconfig\u00A0\n`,
+  );
+  mkdirSync(join(root, ".git/forge"));
+  writeFileSync(join(root, ".git/forge/accounts.gitconfig"), remote("/r/two"));
+  expect(await nameOf(root)).toBe(ASKED);
+});
+
+test("long whitespace runs in comments and malformed settings finish quickly", async () => {
+  const commentConfig = `# ${" ".repeat(65_536)}z\n${remote("/r/one")}`;
+  const malformedConfig = `${remote("/r/one")}[user]\n\ta=${" ".repeat(65_536)}"x\n`;
+  const started = performance.now();
+  expect(await nameOf(repository(commentConfig))).toBe("one");
+  expect(await nameOf(repository(malformedConfig))).toBe(ASKED);
+  expect(performance.now() - started).toBeLessThan(2000);
+});

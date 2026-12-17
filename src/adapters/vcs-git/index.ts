@@ -438,9 +438,13 @@ function recordedOrigin(
       if (!pointer?.startsWith("gitdir: ")) return undefined;
       admin = metadataPath(entry.root, pointer.slice("gitdir: ".length));
     }
-    const commondir = plainMetadataFile(join(admin, "commondir"));
-    const shared =
-      commondir === undefined ? admin : metadataPath(admin, commondir);
+    const commondirPath = join(admin, "commondir");
+    let shared = admin;
+    if (metadataEntry(commondirPath) !== undefined) {
+      const commondir = plainMetadataFile(commondirPath);
+      if (commondir === undefined) return undefined;
+      shared = metadataPath(admin, commondir);
+    }
     if (
       !repositoryDir(shared) ||
       !GIT_HEAD.test(plainMetadataFile(join(admin, "HEAD")) ?? "") ||
