@@ -203,7 +203,7 @@ test.each(names)(
         };
       },
     };
-    const packed = captureShippedBlock(
+    const loaded = captureShippedBlock(
       installed,
       counting,
       undefined,
@@ -211,10 +211,10 @@ test.each(names)(
       recorded,
     );
     expect(reads).toEqual(["block.json", checked.manifest.entry]);
-    expect(packed.shipped).toBe(true);
-    expect(packed.digest).toBe(checked.digest);
-    expect(packed.manifest).toEqual(checked.manifest);
-    expect(packed.text(checked.manifest.entry)).toBe(
+    expect(loaded.shipped).toBe(true);
+    expect(loaded.digest).toBe(checked.digest);
+    expect(loaded.manifest).toEqual(checked.manifest);
+    expect(loaded.text(checked.manifest.entry)).toBe(
       checked.text(checked.manifest.entry),
     );
     const { operations, configSchema } = checked.manifest;
@@ -224,10 +224,10 @@ test.each(names)(
     ]);
     if (configSchema !== undefined) paths.push(configSchema);
     for (const path of paths) {
-      expect(packed.resolvedSchema(path)).toEqual(checked.resolvedSchema(path));
-      expect(packed.mcpSchema(path)).toEqual(checked.mcpSchema(path));
+      expect(loaded.resolvedSchema(path)).toEqual(checked.resolvedSchema(path));
+      expect(loaded.mcpSchema(path)).toEqual(checked.mcpSchema(path));
       for (const value of [{}, { unexpected: 1 }, [], null, "text"])
-        expect(packed.problems(path, value, true)).toEqual(
+        expect(loaded.problems(path, value, true)).toEqual(
           checked.problems(path, value, true),
         );
     }
