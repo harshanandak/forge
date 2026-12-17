@@ -1,26 +1,38 @@
 ---
 title: "Limitations and roadmap"
-description: "Honest limits of the 0.0.17 release: local projects only, an owner-only cloud pilot, no memory sync, and Hub approvals paused."
+description: "What published Forge releases support today, and what current main (18 Dec 2026) adds: the on-by-default daemon, pure-Node installs, memory and decision reads, hosted dependencies, and unified hosted MCP."
 ---
 
 This page states the current limits plainly. When these pages and a linked reference disagree, the linked reference wins.
 
-## Local projects only in 0.0.17
+## Published releases: local projects only
 
-Forge 0.0.17 supports local projects only. The project store and device store live on your machine, and cloud projects are outside this release's support boundary. See the [release support statement](https://github.com/harshanandak/forge/blob/main/docs/product.md#release-and-support) and the [local release runbook](https://github.com/harshanandak/forge/blob/main/docs/release.md).
+The last published npm release, 0.0.17 under the old `forge-workflow` name, supports local projects only. The project store and device store live on your machine. The package is now `@southbrick/forge` (the command stays `forge`); see [Introduction](/introduction) for the migration steps. See the [release support statement](https://github.com/harshanandak/forge/blob/main/docs/product.md#release-and-support) and the [local release runbook](https://github.com/harshanandak/forge/blob/main/docs/release.md).
+
+## Current main: hosted pilot features
+
+`main` through 18 Dec 2026 adds, ahead of the next npm release:
+
+- **Local daemon on by default** for read commands (`FORGE_DAEMON=0` opts out) and a **pure-Node install path** (`FORGE_RUNTIME=node` or `--omit=optional`) with no native binary.
+- **Memory and decision reads everywhere:** `forge memory list` and `forge decision show` locally, mirrored by `memory_list` and `decision_show` on hosted MCP.
+- **Hosted issue dependencies:** a hosted `issue_create` can name a `parent` and `dependsOn`; dependencies are then edited only under a held claim.
+- **Safe hosted retries:** write tools accept an `intent_id`, so a repeated write with the same arguments replays the original result instead of repeating the effect.
+- **Unified hosted `/mcp`:** one endpoint for every authorized project (`list_projects` plus a per-call `project`), alongside the per-project `/p/<project>/mcp` routes. See [Cloud and hosted MCP](/cloud-and-hosted-mcp).
+
+These hosted features are a pilot, not the stable release boundary: a deployment admits the projects it is configured for, and cloud projects remain outside the published local-release support statement until a release promotes them.
 
 ## Cloud is an owner-only pilot
 
-The cloud work is an owner-only pilot with no team access. It runs on a single named project, is meant for fresh throwaway projects on owner-controlled machines, and has no v2-to-v3 migration. Start a fresh project for v3. See [Forge cloud](https://github.com/harshanandak/forge/blob/main/docs/reference/cloud.md).
+The cloud work is an owner-only pilot with no team access. It runs on admitted projects, is meant for fresh throwaway projects on owner-controlled machines, and has no v2-to-v3 migration. Start a fresh project for v3. See [Forge cloud](https://github.com/harshanandak/forge/blob/main/docs/reference/cloud.md).
 
-## Memory does not sync
+## Device memory does not sync
 
-Memory does not sync through `forge serve`. Device notes are found by search on the machine that wrote them; a second machine does not see them, and project-level memory writes in a cloud-bound project are unavailable.
+Device notes stay on the machine that wrote them; a second machine does not see them. Project notes in a hosted project live in that project and are read back over its MCP endpoint, but they do not sync through the self-hosted `forge serve` host's state routes (not mounted there).
 
 ## Hub approvals are paused
 
-The Hub, including its Slack, Telegram, and T3 reply work, is paused until after the cloud launch. Do not plan a workflow around phone approvals from chat apps in 0.0.17. The [product record](https://github.com/harshanandak/forge/blob/main/docs/product.md) tracks this status.
+The Hub, including its Slack, Telegram, and T3 reply work, is paused until after the cloud launch. Do not plan a workflow around phone approvals from chat apps in the published release. The [product record](https://github.com/harshanandak/forge/blob/main/docs/product.md) tracks this status.
 
 ## Roadmap
 
-There is no dated roadmap on this site. The supported boundary above is the contract for 0.0.17; movement on cloud, sync, and Hub approvals lands in the [product record](https://github.com/harshanandak/forge/blob/main/docs/product.json) and the linked references first, and these pages follow.
+There is no dated roadmap on this site. The supported boundary above is the contract for published releases; movement on cloud, sync, and Hub approvals lands in the [product record](https://github.com/harshanandak/forge/blob/main/docs/product.json) and the linked references first, and these pages follow.

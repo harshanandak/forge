@@ -13,6 +13,55 @@ Provision once with the admin `devices` route. Run `forge auth login --origin <h
 
 After a temporary 503, keep the credential. For a replay-safe call, back off and use the same request ID. Start a new login after a login interruption. Check the prior outcome before resending other operations marked `reconcile_first`.
 
+## Hosted MCP: the unified `/mcp` endpoint
+
+A hosted project serves MCP over HTTPS alongside the typed command routes
+below. Two shapes exist per Worker:
+
+- **Per-project:** `POST /p/<project>/mcp`, with OAuth protected-resource
+  metadata at `/.well-known/oauth-protected-resource/p/<project>/mcp`.
+- **Unified:** `POST /mcp`, with metadata at
+  `/.well-known/oauth-protected-resource/mcp`. One endpoint serves every
+  project the deployment admits and the caller is authorized for. The
+  `list_projects` tool returns those projects; every other unified tool
+  takes a `project` parameter (omittable only when the caller is authorized
+  for exactly one project, otherwise `PROJECT_REQUIRED` lists them;
+  unadmitted is `PROJECT_NOT_FOUND`, unauthorized is `PROJECT_FORBIDDEN`).
+
+Point a remote-MCP client at either endpoint and complete its OAuth flow;
+no local Forge install is needed for hosted tools. The self-hosted
+`forge serve` host ([serve.md](../serve.md)) mounts the same v3 engine
+without Clerk, OAuth, or the browser login routes.
+
+Hosted tools, and their local counterparts:
+
+| Hosted MCP tool                                                                | Local CLI                                                  | Notes                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `issue_list`, `issue_show`, `issue_orient`                                     | `forge issue list` / `show` / `orient`                     | `issue_orient` caps its packet and pages overflow with a `cursor`.                                                                                                                                                                                                          |
+| `issue_create`                                                                 | `forge issue create`                                       | Accepts `parent` and `dependsOn` (each must exist, else `NOT_FOUND` and nothing is recorded, so the same `requestId` works once the issue exists). Dependencies then change only through `issue_dep` under a held claim; `issue_update` still refuses `parent`/`dependsOn`. |
+| `issue_comment`, `issue_claim`, `issue_release`, `issue_close`, `issue_update` | matching `forge issue …` commands                          | Close on cloud requires `withoutReceipt`; updates need `expectRevision` and the held lease.                                                                                                                                                                                 |
+| `orient_and_claim`                                                             | `forge cloud orient-and-claim`                             | One call: orient packet as it stood before the claim, plus the claim (or `claimed: false` with reason and holder).                                                                                                                                                          |
+| `memory_add`, `memory_search`, `memory_show`, `memory_list`                    | `forge memory add` / `search` / `show` / `list`            | `memory_list` is newest-first with kind, scope, and tag filters. Cloud notes are always `level: project`; device notes never reach the cloud.                                                                                                                               |
+| `decision_propose`, `decision_list`, `decision_show`                           | `forge decision propose` / `list` / `show`                 | `decision_show` returns one decision with full text and reasoning chain.                                                                                                                                                                                                    |
+| `block_register`, `block_list`, `block_show`                                   | `forge cloud block-register` / `block-list` / `block-show` | Syncs a block manifest to the project registry; execution stays local.                                                                                                                                                                                                      |
+| `head_write`, `submit_feedback`                                                | `forge cloud head-write`; `forge report create`            |                                                                                                                                                                                                                                                                             |
+
+**Safe retries with `intent_id`.** Every hosted write tool accepts an
+optional `intent_id` (1–128 characters: letters, digits, `.`, `_`, `:`, or
+`-`, starting with a letter or digit). Repeating the write with the same
+`intent_id` and the same arguments returns the original result without
+repeating the effect; the same `intent_id` with different arguments is
+refused (`intent_id was already used with different arguments`). A result
+first used more than 24 hours ago can no longer be replayed: check whether
+the earlier write happened, then send a new `intent_id`. Typed `command`
+calls keep their separate `requestId` receipt rules (see [Routes](#routes)).
+
+Forge coexists with GitHub Issues, Linear, Jira, T3 Code, Claude Code,
+Codex, and Cursor: hosted Forge is the shared claims/checks/memory layer
+those tools call, not a replacement tracker. The public Mintlify page
+[Cloud and hosted MCP](../../docs-site/cloud-and-hosted-mcp.mdx) summarizes
+this surface for client setup.
+
 ## Installed release and two-machine proof
 
 Keep three separate results: hosted packed acceptance, live candidate-tarball acceptance and live public-registry acceptance. Missing stages are INCOMPLETE/2. CI fixtures establish installed wiring and real Project authority behavior locally; they do not establish physical-machine, deployed restore or owner identity acceptance. Execute this supplement only under separate authorization for disposable resources; it authorizes no deployment, cutover or publication.

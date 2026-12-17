@@ -23,3 +23,5 @@ Importing adds the delivery blocks to the project configuration. Syncing writes 
 ## Writing your own block
 
 Blocks are the extension point: declare operations once, and the CLI, skills, and MCP surfaces follow. Follow [Writing a block](https://github.com/harshanandak/forge/blob/main/docs/writing-a-block.md) and the [hello block example](https://github.com/harshanandak/forge/tree/main/examples/hello-block) to build a first block. Forge exports ESM JavaScript and TypeScript declarations for `node16` and `bundler` resolution; CommonJS consumers use dynamic `import()`.
+
+Built-in blocks ship packed: their metadata and schemas travel in one bundled file inside `@southbrick/forge`, and Forge validates those shipped schemas once at build time rather than on every start. Your own blocks still go through `forge block check` before admission.

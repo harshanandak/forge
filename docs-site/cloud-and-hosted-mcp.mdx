@@ -1,0 +1,88 @@
+---
+title: "Cloud and hosted MCP"
+description: "Use hosted Forge projects over HTTPS: one unified /mcp endpoint for every authorized project, with issue, memory, decision, and block tools."
+---
+
+Forge can run against a hosted project instead of a local store. The same
+issues, claims, checks, memory, and decisions work over HTTPS, so an agent
+harness can share one work ledger across machines without a local checkout
+per project. Local Forge and hosted Forge expose the same operations; the
+[Forge cloud reference](https://github.com/harshanandak/forge/blob/main/docs/reference/cloud.md)
+states admission limits, routes, and the deployment runbook.
+
+Forge coexists with GitHub Issues, Linear, Jira, T3 Code, Claude Code, Codex,
+and Cursor: it is the claims, checks, memory, and receipts layer those tools
+can share, not a replacement tracker your existing data must move into.
+
+## Connect an MCP client to the unified endpoint
+
+Hosted MCP is served from one unified endpoint per Forge cloud origin:
+
+- **Endpoint:** `POST https://<forge-cloud-origin>/mcp`
+- **Discovery:** `GET /.well-known/oauth-protected-resource/mcp` returns the
+  OAuth authorization server for your MCP client to complete sign-in.
+- **Per-project endpoints** remain available at `POST /p/<project>/mcp`, with
+  discovery at `/.well-known/oauth-protected-resource/p/<project>/mcp`.
+
+Point a remote-MCP-capable client (for example Claude Code, Codex, Cursor, or
+T3 Code) at the unified endpoint and finish its OAuth flow. No local Forge
+install is required on the client machine for hosted tools. The CLI path is
+unchanged: `forge auth login --origin <origin> --project <project>` binds a
+checkout, and `forge remote connect` binds a self-hosted `forge serve` host.
+See [Forge serve](https://github.com/harshanandak/forge/blob/main/docs/serve.md)
+for the self-hosted counterpart.
+
+## Many projects, one endpoint
+
+Every unified-endpoint tool call names its project with a `project`
+parameter:
+
+- `list_projects` returns the projects this caller is authorized to use.
+- A call naming a project that is not admitted returns `PROJECT_NOT_FOUND`;
+  one the caller may not use returns `PROJECT_FORBIDDEN`.
+- When the caller is authorized for exactly one project, `project` may be
+  omitted. With several authorized projects and no `project`, the call is
+  refused with `PROJECT_REQUIRED` and lists the authorized projects.
+
+## Tools
+
+- **Issues:** `issue_list`, `issue_show`, `issue_orient`, `issue_create`,
+  `issue_comment`, `issue_claim`, `orient_and_claim`, `issue_release`,
+  `issue_close`, and `issue_update`. `issue_create` accepts `parent` and
+  `dependsOn`, so a hosted issue can be created under a parent and behind
+  dependencies in one call; dependencies then change only through
+  `issue_dep` under a held claim. `orient_and_claim` returns the orient
+  packet as it stood before the claim, plus the claim — or `claimed: false`
+  with the reason and holder when work cannot start yet.
+- **Memory and decisions:** `memory_add`, `memory_search`, `memory_show`,
+  `memory_list`, `decision_propose`, `decision_list`, and `decision_show`.
+  `memory_list` lists a project's notes newest first with kind, scope, and
+  tag filters; `decision_show` prints one decision with its full text and
+  reasoning chain. The local CLI mirrors both reads: `forge memory list` and
+  `forge decision show <id>`.
+- **Memory levels:** local notes can be `device` or `project`; cloud notes
+  always belong to the project, so `level` is fixed to `project` on hosted
+  calls. Device notes stay on the machine that wrote them and do not sync.
+- **Custom blocks:** `block_register`, `block_list`, and `block_show` sync a
+  block manifest into the project registry. Execution stays local: the cloud
+  holds the manifest, local Forge runs the block.
+- **Feedback:** `submit_feedback` files a report from the hosted surface.
+
+## Retry writes safely with intent_id
+
+Every hosted write tool accepts an optional `intent_id` (1–128 characters:
+letters, digits, `.`, `_`, `:`, or `-`, starting with a letter or digit).
+Repeat a write with the same `intent_id` and the same arguments after a lost
+reply and you get the original result without repeating the effect; the same
+`intent_id` with different arguments is refused. Use a new `intent_id` for a
+genuinely new write. Results can be replayed for 24 hours; after that, check
+state before resending.
+
+## Limits
+
+Hosted Forge is a pilot, not the stable local release: see
+[Limitations and roadmap](/limitations-and-roadmap) for what published
+releases support today, and the
+[cloud reference](https://github.com/harshanandak/forge/blob/main/docs/reference/cloud.md)
+for per-deployment admission (which projects a Worker admits, token types,
+and route rules).

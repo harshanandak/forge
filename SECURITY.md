@@ -44,4 +44,10 @@ administrator is trusted and can take ownership of local files.
 ## Official sources
 
 The only official sources are [@southbrick/forge on npm](https://www.npmjs.com/package/@southbrick/forge)
+— including its five `@southbrick/forge-<platform>-<arch>` platform packages
+(`@southbrick/forge-linux-x64`, `@southbrick/forge-linux-arm64`,
+`@southbrick/forge-darwin-arm64`, `@southbrick/forge-darwin-x64`,
+`@southbrick/forge-win32-x64`), which npm installs as optional dependencies —
 and the [Forge repository on GitHub](https://github.com/harshanandak/forge).
+Older `forge-workflow` releases predate the rename; do not install copies of
+Forge from anywhere else.
