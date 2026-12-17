@@ -183,7 +183,7 @@ test("the build packed every shipped block into one file", () => {
 });
 
 test.each(names)(
-  "the packed %s block reads only its entry from disk and matches full capture",
+  "the packed %s block reads only its manifest and entry from disk and matches full capture",
   (name) => {
     const installed = join(built, name);
     const checked = captureBlock(installed, blockCapture);
@@ -210,7 +210,7 @@ test.each(names)(
       packedBuilt,
       recorded,
     );
-    expect(reads).toEqual([checked.manifest.entry]);
+    expect(reads).toEqual(["block.json", checked.manifest.entry]);
     expect(packed.shipped).toBe(true);
     expect(packed.digest).toBe(checked.digest);
     expect(packed.manifest).toEqual(checked.manifest);
@@ -312,6 +312,29 @@ test.each([
   },
 );
 
+test("a modified manifest on disk falls back and is refused", () => {
+  const { blocks, folder, manifest } = copyOfServe("packed-changed-manifest");
+  const { digests, packed } = packShippedBlocks(blocks);
+  const checked = new Set(digests);
+  const map = new Map([[folder, packed.blocks.serve!]]);
+  writeFileSync(
+    join(folder, "forge.block.json"),
+    JSON.stringify({ ...manifest, surprise: true }),
+  );
+  expect(
+    capturePackedBlock(
+      folder,
+      packed.blocks.serve!,
+      blockCapture,
+      undefined,
+      checked,
+    ),
+  ).toBeUndefined();
+  expect(() =>
+    captureShippedBlock(folder, blockCapture, undefined, map, checked),
+  ).toThrow();
+});
+
 test.each([
   ["absent", undefined],
   ["cut short", '{"schemaVersion":1'],
@@ -319,19 +342,11 @@ test.each([
   ["non-object blocks", '{"schemaVersion":1,"blocks":[]}'],
   [
     "traversal block name",
-    '{"schemaVersion":1,"blocks":{"../serve":{"digest":"a","entry":"entry.cjs","files":{"block.json":"{}"}}}}',
-  ],
-  [
-    "traversal entry path",
-    '{"schemaVersion":1,"blocks":{"serve":{"digest":"a","entry":"../entry.cjs","files":{"block.json":"{}"}}}}',
-  ],
-  [
-    "missing block.json",
-    '{"schemaVersion":1,"blocks":{"serve":{"digest":"a","entry":"entry.cjs","files":{}}}}',
+    '{"schemaVersion":1,"blocks":{"../serve":{"digest":"a","files":{}}}}',
   ],
   [
     "non-string file entry",
-    '{"schemaVersion":1,"blocks":{"serve":{"digest":"a","entry":"entry.cjs","files":{"block.json":"{}","a.json":1}}}}',
+    '{"schemaVersion":1,"blocks":{"serve":{"digest":"a","files":{"a.json":1}}}}',
   ],
 ])("a packed file that is %s proves nothing", (name, content) => {
   const file = join(base, `packed-${name}.json`);
@@ -345,18 +360,21 @@ test("packed metadata that exhausts the byte budget falls back to the intact dis
   const checked = new Set(digests);
   const valid = packed.blocks.serve!;
   const schemaPath = Object.values(manifest.operations)[0]!.input;
-  const nonEntryBytes = Object.values(valid.files).reduce(
+  const manifestBytes = readFileSync(
+    join(folder, "forge.block.json"),
+  ).byteLength;
+  const entryBytes = readFileSync(join(folder, manifest.entry)).byteLength;
+  const packedBytes = Object.values(valid.files).reduce(
     (sum, text) => sum + Buffer.byteLength(text),
     0,
   );
-  const entryBytes = readFileSync(join(folder, manifest.entry)).byteLength;
-  const maxBytes = nonEntryBytes + entryBytes + 64;
+  const totalBytes = manifestBytes + entryBytes + packedBytes;
+  const maxBytes = totalBytes + 64;
   const padded: PackedBlock = {
     ...valid,
     files: {
       ...valid.files,
-      [schemaPath]:
-        valid.files[schemaPath]! + " ".repeat(maxBytes - nonEntryBytes),
+      [schemaPath]: valid.files[schemaPath]! + " ".repeat(maxBytes),
     },
   };
   const limits = { ...DEFAULT_CAPTURE_LIMITS, maxBytes };
@@ -373,7 +391,7 @@ test("packed metadata that exhausts the byte budget falls back to the intact dis
   expect(recovered.digest).toBe(valid.digest);
   const tooSmall = {
     ...DEFAULT_CAPTURE_LIMITS,
-    maxBytes: nonEntryBytes + Math.max(0, entryBytes - 1),
+    maxBytes: totalBytes - 1,
   };
   expect(() =>
     captureShippedBlock(
@@ -392,9 +410,8 @@ test("malformed packed block entries fail closed and fall back", () => {
   const checked = new Set(digests);
   const valid = packed.blocks.serve!;
   const cases: PackedBlock[] = [
-    { ...valid, files: { ...valid.files, "block.json": "{bad" } },
-    { ...valid, entry: "other.cjs" },
-    { ...valid, files: { "block.json": valid.files["block.json"]! } },
+    { ...valid, files: {} },
+    { ...valid, files: { ...valid.files, "block.json": "{}" } },
   ];
   for (const broken of cases)
     expect(

@@ -65,24 +65,14 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function parsePackedBlock(value: unknown): PackedBlock | undefined {
   if (!isPlainRecord(value)) return undefined;
-  const { digest, entry, files } = value;
-  if (
-    typeof digest !== "string" ||
-    typeof entry !== "string" ||
-    entry.length === 0 ||
-    isAbsolute(entry) ||
-    entry.split(/[\\/]/).includes("..") ||
-    !isPlainRecord(files) ||
-    !Object.hasOwn(files, "block.json") ||
-    typeof files["block.json"] !== "string"
-  )
-    return undefined;
+  const { digest, files } = value;
+  if (typeof digest !== "string" || !isPlainRecord(files)) return undefined;
   const clean = Object.create(null) as Record<string, string>;
   for (const [name, content] of Object.entries(files)) {
     if (typeof content !== "string") return undefined;
     clean[name] = content;
   }
-  return { digest, entry, files: clean };
+  return { digest, files: clean };
 }
 
 export function readPackedBlocks(file: URL): ReadonlyMap<string, PackedBlock> {

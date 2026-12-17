@@ -342,7 +342,6 @@ export function captureBlock(
 
 export interface PackedBlock {
   readonly digest: string;
-  readonly entry: string;
   readonly files: Readonly<Record<string, string>>;
 }
 
@@ -451,12 +450,12 @@ export function packBlock(
   const entry = block.manifest.entry;
   const packedFiles: Record<string, string> = {};
   for (const name of [...files.keys()].sort())
-    if (name !== entry) packedFiles[name] = files.get(name)!;
+    if (name !== "block.json" && name !== entry)
+      packedFiles[name] = files.get(name)!;
   return {
     manifestDigest: hashes.get("block.json")!,
     packed: {
       digest: block.digest,
-      entry,
       files: packedFiles,
     },
   };
@@ -464,28 +463,27 @@ export function packBlock(
 
 function requiredPackedPaths(
   manifest: Record<string, unknown>,
-  entry: string,
-): readonly string[] | undefined {
+): { readonly entry: string; readonly paths: readonly string[] } | undefined {
   if (
     typeof manifest.entry !== "string" ||
-    manifest.entry !== entry ||
+    manifest.entry.length === 0 ||
     typeof manifest.docs !== "string" ||
     typeof manifest.operations !== "object" ||
     manifest.operations === null ||
     Array.isArray(manifest.operations)
   )
     return undefined;
-  const required: string[] = [manifest.docs];
+  const paths: string[] = [manifest.docs];
   if (manifest.files !== undefined) {
     if (!Array.isArray(manifest.files)) return undefined;
     for (const path of manifest.files) {
       if (typeof path !== "string") return undefined;
-      required.push(path);
+      paths.push(path);
     }
   }
   if (manifest.configSchema !== undefined) {
     if (typeof manifest.configSchema !== "string") return undefined;
-    required.push(manifest.configSchema);
+    paths.push(manifest.configSchema);
   }
   for (const op of Object.values(
     manifest.operations as Record<string, unknown>,
@@ -495,9 +493,9 @@ function requiredPackedPaths(
     const { input, output } = op as Record<string, unknown>;
     if (typeof input !== "string" || typeof output !== "string")
       return undefined;
-    required.push(input, output);
+    paths.push(input, output);
   }
-  return required;
+  return { entry: manifest.entry, paths };
 }
 
 export function capturePackedBlock(
@@ -508,43 +506,61 @@ export function capturePackedBlock(
   buildChecked: ReadonlySet<string> = NOTHING_CHECKED,
 ): CapturedBlock | undefined {
   if (!buildChecked.has(packed.digest)) return undefined;
-  let bytes = 0;
-  const files = new Map<string, string>();
-  const hashes = new Map<string, string>();
-  for (const [name, text] of Object.entries(packed.files)) {
-    if (name === packed.entry) return undefined;
-    bytes += Buffer.byteLength(text);
-    if (bytes > limits.maxBytes) return undefined;
-    files.set(name, text);
-    hashes.set(name, digest(text));
+  const source = capture.open(rootPath, true).value;
+  let manifestData: Uint8Array;
+  try {
+    manifestData = source.read("block.json", limits.maxBytes);
+  } catch {
+    return undefined;
   }
-  const manifestText = files.get("block.json");
-  if (manifestText === undefined) return undefined;
+  let bytes = manifestData.byteLength;
+  if (bytes > limits.maxBytes) return undefined;
+  const manifestDigest = digest(manifestData);
+  if (!buildChecked.has(manifestDigest)) return undefined;
+  let manifestText: string;
   let parsed: unknown;
   try {
+    manifestText = new TextDecoder("utf-8", { fatal: true }).decode(
+      manifestData,
+    );
     parsed = JSON.parse(manifestText);
   } catch {
     return undefined;
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     return undefined;
-  const required = requiredPackedPaths(
-    parsed as Record<string, unknown>,
-    packed.entry,
-  );
+  const required = requiredPackedPaths(parsed as Record<string, unknown>);
   if (required === undefined) return undefined;
-  for (const path of required)
-    if (path !== packed.entry && !files.has(path)) return undefined;
-  const source = capture.open(rootPath, true).value;
   let entryData: Uint8Array;
   try {
-    entryData = source.read(packed.entry, limits.maxBytes - bytes);
+    entryData = source.read(required.entry, limits.maxBytes - bytes);
   } catch {
     return undefined;
   }
   bytes += entryData.byteLength;
   if (bytes > limits.maxBytes) return undefined;
-  hashes.set(packed.entry, digest(entryData));
+  let entryText: string;
+  try {
+    entryText = new TextDecoder("utf-8", { fatal: true }).decode(entryData);
+  } catch {
+    return undefined;
+  }
+  const files = new Map<string, string>([
+    ["block.json", manifestText],
+    [required.entry, entryText],
+  ]);
+  const hashes = new Map<string, string>([
+    ["block.json", manifestDigest],
+    [required.entry, digest(entryData)],
+  ]);
+  for (const [name, text] of Object.entries(packed.files)) {
+    if (name === "block.json" || name === required.entry) return undefined;
+    bytes += Buffer.byteLength(text);
+    if (bytes > limits.maxBytes) return undefined;
+    files.set(name, text);
+    hashes.set(name, digest(text));
+  }
+  for (const path of required.paths) if (!files.has(path)) return undefined;
   const blockDigest = digest(
     JSON.stringify(
       [...hashes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
@@ -552,8 +568,6 @@ export function capturePackedBlock(
   );
   if (blockDigest !== packed.digest || !buildChecked.has(blockDigest))
     return undefined;
-  const entryText = new TextDecoder("utf-8", { fatal: true }).decode(entryData);
-  files.set(packed.entry, entryText);
   return new CapturedBlock(
     files,
     parsed as BlockManifest,
