@@ -179,40 +179,83 @@ const published = (device: string): boolean =>
   existsSync(device) &&
   readdirSync(device).some((name) => /^daemon-[0-9a-f]+\.key$/.test(name));
 
-export async function nativeCli(): Promise<Surface> {
+const requireWarmRead = `import { registerHooks } from "node:module";
+  registerHooks({ load(url, context, next) {
+    if (url.endsWith("/assembly/command.js") || url.endsWith("/assembly/cli-command.js"))
+      throw new Error("Node CLI fell back to local execution for a warm read");
+    return next(url, context);
+  } });`;
+const warmReadArgs = [
+  "--import",
+  `data:text/javascript,${encodeURIComponent(requireWarmRead)}`,
+];
+
+export async function warmCli(runtime: "native" | "node"): Promise<Surface> {
   const local = localProject();
-  await run("node", [FORGE, ...argvFor("issue.create", { title: "First" })], {
-    cwd: local.sibling,
-    env: { ...local.env("first"), FORGE_DAEMON: "0" },
-  });
-  const daemon = spawn("node", [DAEMON], {
-    env: local.env("first"),
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  const exited = once(daemon, "close");
-  while (!published(local.device)) {
-    if (daemon.exitCode !== null || daemon.signalCode !== null)
-      throw new Error("The warm daemon did not start");
-    await setTimeout(20);
-  }
-  return {
-    call: (op, input, actor) =>
-      run(NATIVE, argvFor(op, input), {
-        cwd: local.project,
-        env: {
-          ...local.env(actor),
-          ...(servesWarm(declarations[op]!)
-            ? { PATH: local.empty, Path: local.empty }
-            : {}),
-        },
-      }),
-    close: async () => {
-      daemon.kill();
-      await exited;
+  let daemon: ChildProcess | undefined;
+  const close = async () => {
+    try {
+      if (
+        daemon?.pid !== undefined &&
+        daemon.exitCode === null &&
+        daemon.signalCode === null
+      ) {
+        const exited = once(daemon, "close");
+        daemon.kill();
+        await exited;
+      }
+    } finally {
       local.remove();
-    },
+    }
   };
+  try {
+    const seed = await run(
+      "node",
+      [FORGE, ...argvFor("issue.create", { title: "First" })],
+      {
+        cwd: local.sibling,
+        env: { ...local.env("first"), FORGE_DAEMON: "0" },
+      },
+    );
+    if (!seed.ok) throw new Error(seed.message);
+    daemon = spawn("node", [DAEMON], {
+      env: local.env("first"),
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    await once(daemon, "spawn");
+    const deadline = performance.now() + 30_000;
+    while (!published(local.device)) {
+      if (
+        daemon.exitCode !== null ||
+        daemon.signalCode !== null ||
+        performance.now() >= deadline
+      )
+        throw new Error("The warm daemon did not start");
+      await setTimeout(20);
+    }
+    return {
+      call: (op, input, actor) => {
+        const warm = servesWarm(declarations[op]!);
+        const argv = argvFor(op, input);
+        const cwd = local.project;
+        const env = local.env(actor);
+        if (runtime === "node")
+          return run("node", [...(warm ? warmReadArgs : []), FORGE, ...argv], {
+            cwd,
+            env: { ...env, FORGE_DAEMON: "1" },
+          });
+        return run(NATIVE, argv, {
+          cwd,
+          env: warm ? { ...env, PATH: local.empty, Path: local.empty } : env,
+        });
+      },
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 interface RpcReply {
