@@ -1,5 +1,5 @@
-import { createRequire } from "node:module";
 import { ProcessSpawnError } from "./errors.ts";
+import { loadWindowsNative } from "./windows-native.ts";
 
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
 const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1;
@@ -142,8 +142,7 @@ let nativeApi: NativeApi | undefined;
 
 function loadNativeApi(): NativeApi {
   if (nativeApi !== undefined) return nativeApi;
-  const require = createRequire(import.meta.url);
-  const koffi = asKoffi(require("koffi") as unknown);
+  const koffi = asKoffi(loadWindowsNative());
   const kernel32 = asLibrary(koffi.load("kernel32.dll"));
   const handle = koffi.pointer(koffi.opaque());
   const basicLimit = koffi.struct({

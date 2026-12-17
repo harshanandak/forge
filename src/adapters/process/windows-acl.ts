@@ -1,5 +1,5 @@
 import { inspectWindowsDirectory } from "./windows-folder.ts";
-import { createRequire } from "node:module";
+import { loadWindowsNative } from "./windows-native.ts";
 import {
   PrivateFilesUnavailable,
   type PrivateFiles,
@@ -36,9 +36,7 @@ const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
 /** Reuse the process adapter's native Windows dependency; never launch a shell. */
 export function windowsPrivateFiles(native?: Native): PrivateFiles {
   try {
-    return initializePrivateFiles(
-      native ?? (createRequire(import.meta.url)("koffi") as Native),
-    );
+    return initializePrivateFiles(native ?? (loadWindowsNative() as Native));
   } catch (cause) {
     throw new PrivateFilesUnavailable(cause);
   }
