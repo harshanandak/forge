@@ -51,6 +51,11 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
               {
                 provider: { enum: ["doppler", "deadbolt"] },
                 project: NAME,
+                config: {
+                  type: "string",
+                  pattern: "^[a-z0-9][a-z0-9_-]*$",
+                  maxLength: 64,
+                },
                 experimental: { const: true },
               },
               ["provider"],
