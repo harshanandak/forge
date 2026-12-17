@@ -18,7 +18,10 @@ import {
 } from "../../node-fixtures/state/counterfactuals.ts";
 import { providerCounterfactuals } from "../../node-fixtures/assembly-providers/counterfactuals.ts";
 import { runFixtures } from "../../integration/fixtures/run.ts";
-import { packedConsumer } from "../../integration/packed-consumer.ts";
+import {
+  packedConsumer,
+  runSeparateModules,
+} from "../../integration/packed-consumer.ts";
 import { environmentWithoutBun } from "../../../tools/pack-smoke/environment.ts";
 
 const root = resolve(import.meta.dirname, "../../..");
@@ -112,6 +115,7 @@ test("packed stock providers: declared capabilities, generated CLI/MCP, bounded 
       recursive: true,
       filter: (file) => !file.endsWith(".map") && !file.endsWith(".ts"),
     });
+    runSeparateModules(isolated);
     for (const file of ["journey.mjs", "entry.cjs"])
       stageOwnerApprovalFixture(
         join(root, "test/node-fixtures/assembly-providers", file),

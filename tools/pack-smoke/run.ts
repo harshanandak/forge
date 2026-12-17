@@ -73,7 +73,10 @@ async function main(): Promise<void> {
   const trustedSha256 = process.env.FORGE_PACK_EXPECTED_SHA256;
   let tarball = packInput(process.env.FORGE_PACK_INPUT, trustedSha256);
   const bun = resolveBun();
-  if (tarball === undefined) ok(run(bun, ["run", "build"], root, process.env));
+  if (tarball === undefined) {
+    ok(run(bun, ["run", "build"], root, process.env));
+    ok(run(bun, ["tools/bundle-cli.ts"], root, process.env));
+  }
   const expected =
     process.env.FORGE_PACK_EXPECTED_VERSION ??
     (

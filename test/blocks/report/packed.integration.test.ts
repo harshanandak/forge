@@ -225,6 +225,7 @@ globalThis.reportHit = (name) => process.getBuiltinModule("fs").appendFileSync($
 globalThis.fetch = () => reportHit("fetch");
 registerHooks({load(url, context, next) {
   const loaded = next(url, context);
+  if (url.endsWith("/dist/bin/forge.js")) return {...loaded, source: Buffer.from(loaded.source).toString().replaceAll("/src/assembly/cli-", "/src/assembly/")};
   if (!url.endsWith("/assembly/providers.js")) return loaded;
   return {...loaded, source: (${replaceOnce.toString()})(Buffer.from(loaded.source).toString(), "return providers;",
     'reportHit("loaded"); return new Proxy(providers,{get(target,key){if(["process","environment","openFiles","deviceFiles","runnerOutput","cloudLogin"].includes(key)) reportHit(key); return target[key];}});')};

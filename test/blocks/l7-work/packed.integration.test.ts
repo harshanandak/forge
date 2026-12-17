@@ -14,7 +14,10 @@ import {
   selectShard,
 } from "../../node-fixtures/state/counterfactuals.ts";
 import { runFixtures } from "../../integration/fixtures/run.ts";
-import { packedConsumer } from "../../integration/packed-consumer.ts";
+import {
+  packedConsumer,
+  runSeparateModules,
+} from "../../integration/packed-consumer.ts";
 import { environmentWithoutBun } from "../../../tools/pack-smoke/environment.ts";
 
 const root = resolve(import.meta.dirname, "../../..");
@@ -126,6 +129,7 @@ test("installed work block: CLI readback, lease fixtures and remove-the-fix chec
         filter: (path) => !path.endsWith(".map"),
       }),
     );
+    runSeparateModules(isolated);
     const selected = selectShard(counterfactuals, coverage.shard);
     timed("mutations", () => {
       for (const [index, mutation] of selected.entries()) {

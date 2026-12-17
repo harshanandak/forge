@@ -18,7 +18,7 @@ import {
 } from "../node-fixtures/state/counterfactuals.ts";
 import { firstSliceMutations } from "./counterfactuals.ts";
 import { runFixtures } from "./fixtures/run.ts";
-import { packedConsumer } from "./packed-consumer.ts";
+import { packedConsumer, runSeparateModules } from "./packed-consumer.ts";
 import { environmentWithoutBun } from "../../tools/pack-smoke/environment.ts";
 
 function timed<T>(label: string, action: () => T): T {
@@ -113,6 +113,7 @@ test("packed first slice: npm detection, human admission, CLI/MCP parity and com
         filter: (path) => !path.endsWith(".map") && !path.endsWith(".ts"),
       }),
     );
+    runSeparateModules(isolated);
     // Package self-references resolve from each fixture's location. Keep fixtures
     // inside the private copy so imports, CLI and writer children load that copy.
     for (const name of fixtures)
@@ -123,6 +124,8 @@ test("packed first slice: npm detection, human admission, CLI/MCP parity and com
 
     for (const mutation of mutations) {
       const path = join(isolated, "dist", mutation.file);
+      const published = join(installed, "dist", mutation.file);
+      const untouched = readFileSync(published, "utf8");
       const original = readFileSync(path, "utf8");
       expect(original).toContain(mutation.from);
       try {
@@ -171,9 +174,7 @@ test("packed first slice: npm detection, human admission, CLI/MCP parity and com
           ),
           `child must load the mutated ${mutation.file}`,
         ).toBe(true);
-        expect(
-          readFileSync(join(installed, "dist", mutation.file), "utf8"),
-        ).toBe(original);
+        expect(readFileSync(published, "utf8")).toBe(untouched);
         expect(
           result.status,
           `${mutation.fixture ?? "journey"}:${mutation.mode} must detect the mutation in ${mutation.file}`,

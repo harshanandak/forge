@@ -9,7 +9,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { packedConsumer } from "../../integration/packed-consumer.ts";
+import {
+  packedConsumer,
+  runSeparateModules,
+} from "../../integration/packed-consumer.ts";
 import { assertCounterfactualResult } from "../../integration/counterfactual-result.ts";
 import { cleanupAttribution } from "../../tools/cleanup-attribution.ts";
 import {
@@ -138,6 +141,7 @@ test("integration: packed state journeys and targeted remove-the-fix checks", as
           recursive: true,
           filter: (path) => !path.endsWith(".map") && !path.endsWith(".ts"),
         });
+        runSeparateModules(isolated);
         for (const { mutation, runtimes: mutationRuntimes } of scheduled.filter(
           (_, index) => index % 4 === worker,
         )) {

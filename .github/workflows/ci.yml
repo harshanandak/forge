@@ -286,6 +286,7 @@ jobs:
         id: pack
         run: |
           bun run build
+          bun tools/bundle-cli.ts
           bun tools/release/packed-manifest.ts add package.json
           node -p '"version=" + require("./package.json").version' >> "$GITHUB_OUTPUT"
           tarball=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP")

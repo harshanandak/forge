@@ -21,7 +21,10 @@ import {
 } from "../../node-fixtures/state/counterfactuals.ts";
 import { asyncCounterfactuals } from "../../node-fixtures/async-handlers/counterfactuals.ts";
 import { runFixtures } from "../../integration/fixtures/run.ts";
-import { packedConsumer } from "../../integration/packed-consumer.ts";
+import {
+  packedConsumer,
+  runSeparateModules,
+} from "../../integration/packed-consumer.ts";
 import { environmentWithoutBun } from "../../../tools/pack-smoke/environment.ts";
 import { assertCounterfactualResult } from "../../integration/counterfactual-result.ts";
 const root = resolve(import.meta.dirname, "../../..");
@@ -114,6 +117,7 @@ test("installed async ABI: supervised cleanup, strict containment, service revoc
     for (const output of outputs)
       expect(output).toContain("PASS async-handlers all");
     phase("positives");
+    runSeparateModules(privateCopy);
     for (const mutation of selectShard(
       asyncCounterfactuals(process.platform),
       packedCoverage(process.env.STATE_NODE_LEG).shard,

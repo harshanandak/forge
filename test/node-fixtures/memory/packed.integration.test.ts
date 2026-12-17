@@ -9,7 +9,10 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { runBounded, runFixtures } from "../../integration/fixtures/run.ts";
-import { packedConsumer } from "../../integration/packed-consumer.ts";
+import {
+  packedConsumer,
+  runSeparateModules,
+} from "../../integration/packed-consumer.ts";
 import { packedCoverage, selectShard } from "../state/counterfactuals.ts";
 import { counterfactuals } from "./counterfactuals.ts";
 
@@ -126,6 +129,7 @@ test("integration: packed memory journeys, each failing with its fix removed", a
           recursive: true,
           filter: (path) => !path.endsWith(".map") && !path.endsWith(".ts"),
         });
+        runSeparateModules(isolated);
         return {
           cwd,
           isolated,
