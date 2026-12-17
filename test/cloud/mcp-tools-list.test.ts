@@ -110,7 +110,13 @@ test("If-None-Match uses weak comparison across strong, star and list forms", as
     const repeat = await list({}, { "if-none-match": header });
     expect(repeat.status).toBe(304);
   }
-  for (const header of [`W/"${"0".repeat(64)}"`, "not-an-etag", "W/"]) {
+  for (const header of [
+    `W/"${"0".repeat(64)}"`,
+    "not-an-etag",
+    "W/",
+    `"x,*,y"`,
+    `"a,${opaque.slice(1)}`,
+  ]) {
     const repeat = await list({}, { "if-none-match": header });
     expect(repeat.status).toBe(200);
     expect(((await repeat.json()) as ListReply).result?.tools.length).toBe(
