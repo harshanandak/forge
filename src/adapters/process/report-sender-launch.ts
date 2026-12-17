@@ -1,11 +1,4 @@
-import {
-  basename,
-  dirname,
-  extname,
-  isAbsolute,
-  join,
-  resolve,
-} from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedExecutable } from "../../ports/process.ts";
 import { realFileProbe } from "./resolve.ts";
@@ -39,9 +32,10 @@ export function prepareReportSenderCommand(
   if (!senderRuntimeSupported(runtime) || !isAbsolute(runtime.execPath)) return;
 
   try {
-    const adapter = fileURLToPath(moduleUrl);
-    const dist = resolve(dirname(adapter), "../../..");
-    if (extname(adapter) !== ".js" || basename(dist) !== "dist") return;
+    const dist = /^(.*[\\/]dist)[\\/]src[\\/].*\.js$/.exec(
+      fileURLToPath(moduleUrl),
+    )?.[1];
+    if (dist === undefined) return;
     const senderModule = join(
       realFileProbe.realpath(dist),
       "bin",

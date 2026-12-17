@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { prepareReportSenderCommand } from "../../src/adapters/process/report-sender-launch.ts";
 import { originalFrame } from "../../src/assembly/bundled-frame.ts";
 import { bundleCli } from "../../tools/bundle-cli.ts";
 import { runSeparateModules } from "../integration/packed-consumer.ts";
@@ -119,7 +120,37 @@ test("source maps name each module once and hold no source text", async () => {
       "../core/runtime/index.js",
     ])
       expect(sources.filter((source) => source === module)).toHaveLength(1);
+    const readsItsOwnPlace = sources.filter(
+      (source) =>
+        source.startsWith("../") &&
+        readFileSync(join(assembly, source), "utf8").includes(
+          "import.meta.url",
+        ),
+    );
+    expect([...new Set(readsItsOwnPlace)].sort()).toEqual([
+      "../adapters/config-yaml/yaml.js",
+      "../adapters/process/report-sender-launch.js",
+      "../adapters/process/windows-acl.js",
+      "../adapters/process/windows-job.js",
+    ]);
   });
+}, 60_000);
+
+test("the report sender is found from its own module and from the bundle", () => {
+  const runtime = {
+    execPath: Bun.which("node")!,
+    versions: { node: "24.15.0" },
+  };
+  const senders = [
+    "adapters/process/report-sender-launch.js",
+    "assembly/cli-a.js",
+  ]
+    .map((path) => pathToFileURL(join(root, "dist/src", path)))
+    .map((url) => prepareReportSenderCommand(runtime, url)?.senderModule);
+  const sender = realpathSync.native(
+    join(root, "dist/bin/forge-report-sender.js"),
+  );
+  expect(senders).toEqual([sender, sender]);
 }, 60_000);
 
 test("a crash position in the bundle leads back to its module and line", async () => {

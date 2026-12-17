@@ -1,5 +1,9 @@
-import { readFileSync } from "node:fs";
 import { SourceMap, type SourceMapPayload } from "node:module";
+import { basename, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { nodeProjectFiles } from "../adapters/fs/project-files.ts";
+
+const MAP_BYTES = 16 * 1_048_576;
 
 export function originalFrame(
   url: string,
@@ -7,10 +11,13 @@ export function originalFrame(
   column: number,
 ): { url: string; line: number; column: number } | undefined {
   try {
+    const path = fileURLToPath(`${url}.map`);
+    const bytes = nodeProjectFiles(dirname(path)).read(
+      basename(path),
+      MAP_BYTES,
+    );
     const map = new SourceMap(
-      JSON.parse(
-        readFileSync(new URL(`${url}.map`), "utf8"),
-      ) as SourceMapPayload,
+      JSON.parse(new TextDecoder().decode(bytes)) as SourceMapPayload,
     );
     const entry = map.findEntry(line - 1, column - 1);
     if (!("originalSource" in entry)) return;

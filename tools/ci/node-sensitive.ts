@@ -249,6 +249,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for skills coverage.",
   "test/templates/delivery/thread-helpers.integration.test.ts":
     "Launches selected Node for thread helpers coverage.",
+  "test/tools/bundle-cli.integration.test.ts":
+    "Launches selected Node for the separate and bundled command line.",
   "test/tools/check-admit.integration.test.ts":
     "Launches selected Node for check admit coverage.",
   "test/tools/ci-windows-time/first-slice.integration.test.ts":
