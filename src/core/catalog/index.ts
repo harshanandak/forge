@@ -328,6 +328,18 @@ function requiredOf(
 
 const NOTHING_CHECKED: ReadonlySet<string> = new Set();
 
+/** Reads bounded regular files contained in one root; discovery executes no module. */
+export function captureBlock(
+  rootPath: string,
+  capture: FileCapturePort,
+  limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
+  shipped = false,
+  buildChecked: ReadonlySet<string> = NOTHING_CHECKED,
+): CapturedBlock {
+  return captureDetailed(rootPath, capture, limits, shipped, buildChecked)
+    .block;
+}
+
 export interface PackedBlock {
   readonly digest: string;
   readonly entry: string;
@@ -423,18 +435,6 @@ function captureDetailed(
     files,
     hashes,
   };
-}
-
-/** Reads bounded regular files contained in one root; discovery executes no module. */
-export function captureBlock(
-  rootPath: string,
-  capture: FileCapturePort,
-  limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
-  shipped = false,
-  buildChecked: ReadonlySet<string> = NOTHING_CHECKED,
-): CapturedBlock {
-  return captureDetailed(rootPath, capture, limits, shipped, buildChecked)
-    .block;
 }
 
 export function packBlock(
