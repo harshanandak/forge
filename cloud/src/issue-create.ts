@@ -29,17 +29,22 @@ interface Fields {
   body?: string;
   kind?: string;
   labels?: string[];
+  parent?: string;
+  dependsOn?: string[];
   expectedFiles?: readonly string[];
 }
 
-// Parent and dependencies are refused by name, never dropped: the graph arrives in a later slice.
-export function checked(input: unknown): Fields {
+function withoutGraph(input: unknown): Fields {
   if (
     typeof input === "object" &&
     input !== null &&
     ("parent" in input || "dependsOn" in input)
   )
     throw fail("INPUT_INVALID", CREATE_GRAPH);
+  return checked(input);
+}
+
+export function checked(input: unknown): Fields {
   if (schemas().validate(CreateItemInput.$ref, input).length > 0)
     throw fail("INPUT_INVALID", CREATE_SCHEMA);
   const fields = input as Fields;
@@ -61,7 +66,7 @@ export function createIssue(
     owner,
     "issue.create",
     call,
-    checked,
+    withoutGraph,
     (fields, actor, prefix) => {
       const now = Date.now();
       const written = owner.putNext(

@@ -277,7 +277,6 @@ const conflict = (n: number) => ({
 });
 const E = {
   graph: bad("Kind, parent and dependencies are not supported in cloud yet"),
-  crtGraph: bad("Parent and dependencies are not supported in cloud yet"),
   updSchema: bad("input must be a valid issue.update input"),
   crtSchema: bad("input must be a valid issue.create input"),
   badKind: bad("kind must be one of task, bug, feature, epic"),
@@ -407,13 +406,6 @@ const kinds: Kind[] = [
     E.held,
     cb("forge-1"),
     leasedIssue,
-  ],
-  [
-    "create graph field",
-    crt({ title: "x", parent: "f-1" }),
-    400,
-    E.crtGraph,
-    IN,
   ],
   ["create schema violation", crt({}), 400, E.crtSchema, IN],
   [
@@ -857,7 +849,7 @@ for (const [label, name, edit, extra] of stateEdits)
     test(`v3 refuses ${label} edited in the ${place} path`, () =>
       tampered(name, edit, place, extra));
 for (const name of [
-  "create graph field",
+  "create schema violation",
   "update schema violation",
   "claim invalid input",
 ])
@@ -941,7 +933,7 @@ const noBasis = "Refusing a v3 frame with an invalid basis";
 const noRefusal = "Refusing a v3 frame with an invalid refusal";
 
 for (const [op, name] of [
-  ["create", "create graph field"],
+  ["create", "create schema violation"],
   ["update", "update not found"],
   ["claim", "claim not found"],
 ] as const) {

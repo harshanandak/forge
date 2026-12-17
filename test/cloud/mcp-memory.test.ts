@@ -267,9 +267,9 @@ test("memory tools combine the memory block catalog with cloud reads", async () 
     "withdraw",
   ]);
   expect(byName.get("decision_show")!.inputSchema.required).toEqual(["id"]);
-  expect(
-    Object.keys(byName.get("memory_add")!.inputSchema.properties),
-  ).not.toContain("level");
+  expect(byName.get("memory_add")!.inputSchema.properties.level).toMatchObject({
+    enum: ["project"],
+  });
   expect(
     Object.keys(byName.get("memory_show")!.inputSchema.properties),
   ).not.toContain("revision");

@@ -35,6 +35,7 @@ import {
   closeEffect,
   commentEffect,
   linkEffect,
+  shownLinks,
 } from "../cloud/src/v3-record-transitions.ts";
 import {
   v3ImportBundleSha256,
@@ -303,8 +304,21 @@ export function buildFrames(projection: V3LocalProjection) {
     const iso = new Date(time).toISOString();
     if (issue.value.createdAt !== iso) invalid();
     const { id: _id, prefix: _prefix, ...item } = value;
+    if (
+      !Array.isArray(value.dependsOn) ||
+      !value.dependsOn.every((id): id is string => typeof id === "string") ||
+      (value.parent !== undefined && typeof value.parent !== "string")
+    )
+      invalid();
     const shown = {
       ...item,
+      ...shownLinks(
+        {
+          dependsOn: value.dependsOn,
+          ...(value.parent === undefined ? {} : { parent: value.parent }),
+        },
+        projection.prefix,
+      ),
       id: `${projection.prefix}-${n}`,
       revision: 1,
       updatedAt: iso,

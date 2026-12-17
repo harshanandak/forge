@@ -296,6 +296,7 @@ test(
       ),
       "memory.add": list(
         "input must be { text, kind?, date?, scope?, tags?, links?, rawTrail? } with a valid note",
+        "Cloud memory belongs to the project, so level can only be project",
       ),
       "memory.propose-forget": list(
         "input must be { id, withdraw? } with a valid note id",

@@ -13,6 +13,7 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
   digestBytes,
+  digestValue,
   isObject,
 } from "../../src/core/config/pointer.ts";
 import type { AdmitLeaseRequest } from "../../cloud/src/lease-command.ts";
@@ -29,6 +30,7 @@ import {
   v3ImportBundleSha256,
   type V3ImportBundle,
 } from "../../cloud/src/v3-import.ts";
+import { verifyRecordFrame } from "../../cloud/src/v3-record-transitions.ts";
 import { signManifest, type Seal } from "../../cloud/src/v3-seal.ts";
 import {
   bucketAdmissionBytes,
@@ -82,6 +84,7 @@ interface SeedEdit {
   unknownTable?: boolean;
   count?: number;
   titlePrefix?: string;
+  forwardLinks?: boolean;
   prefix?: (n: number) => string | undefined;
 }
 
@@ -109,8 +112,17 @@ function seed(edit: SeedEdit = {}) {
           kind: "task",
           status: closed ? "closed" : "open",
           labels: n % 10 === 0 ? ["seeded"] : [],
-          dependsOn: n > 2 && n % 25 === 0 ? [`work-${n - 1}`] : [],
-          ...(n % 25 === 0 && n > 1 ? { parent: "work-1" } : {}),
+          dependsOn:
+            edit.forwardLinks && n === 1
+              ? ["work-2"]
+              : n > 2 && n % 25 === 0
+                ? [`work-${n - 1}`]
+                : [],
+          ...(edit.forwardLinks && n === 1
+            ? { parent: "work-3" }
+            : n % 25 === 0 && n > 1
+              ? { parent: "work-1" }
+              : {}),
           ...(n === count && closed ? { receipt: "receipt-300" } : {}),
           createdAt: iso(n),
         },
@@ -1161,4 +1173,77 @@ test("buildFrames refuses an issue floor beyond transcript capacity", () => {
     message = error.error.message;
   }
   expect(message).toMatch(/transcript capacity/);
+});
+
+test("replays previously imported create frames whose outcome digest kept internal work ids", async () => {
+  const s = seed({ count: 51 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "legacy-outcome-links");
+  const pages = bundle.pages.map((page) => {
+    const frames = JSON.parse(page) as Record<string, unknown>[];
+    for (const frame of frames) {
+      if (frame.operation !== "issue.create") continue;
+      const [event] = frame.events as [
+        { key: string; value: Record<string, unknown> },
+      ];
+      const { id: _id, prefix, ...item } = event.value;
+      const number = Number(event.key.slice(1));
+      const legacyShown = {
+        ...item,
+        id: `${String(prefix)}-${number}`,
+        revision: 1,
+        updatedAt: new Date(Number(frame.time)).toISOString(),
+      };
+      (frame.outcome as Record<string, unknown>).resultDigest =
+        digestValue(legacyShown);
+    }
+    return canonicalJson(frames);
+  });
+  const unsigned = {
+    format: bundle.format,
+    source: bundle.source,
+    prefix: bundle.prefix,
+    pages,
+    pageSha256: pages.map((page) => digestBytes(page).slice("sha256:".length)),
+    counts: bundle.counts,
+    leftBehind: bundle.leftBehind,
+  };
+  const legacyBundle: V3ImportBundle = {
+    ...unsigned,
+    bundleSha256: v3ImportBundleSha256(unsigned),
+  };
+  await expectRoundTripParity(s, legacyBundle, "forge");
+});
+
+test("forward dependencies in local state round trip through import while live creates still refuse them", async () => {
+  const s = seed({ count: 51, forwardLinks: true });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "forward-links");
+  await expectRoundTripParity(s, bundle, "forge", (read) => {
+    const r1 = read("record", "r1");
+    expect(isObject(r1)).toBe(true);
+    if (isObject(r1)) {
+      expect(r1.dependsOn).toEqual(["work-2"]);
+      expect(r1.parent).toBe("work-3");
+    }
+  });
+  const firstFrame = (
+    JSON.parse(bundle.pages[0]!) as Record<string, unknown>[]
+  )[0]!;
+  const liveFrame = {
+    ...firstFrame,
+    outcome: {
+      ...(firstFrame.outcome as Record<string, unknown>),
+      id: "c2:" + "a".repeat(64),
+    },
+  };
+  expect(() =>
+    verifyRecordFrame(
+      liveFrame as never,
+      0,
+      () => undefined,
+      unavailable,
+      () => undefined,
+    ),
+  ).toThrow("Cloud v3 root is unavailable");
 });

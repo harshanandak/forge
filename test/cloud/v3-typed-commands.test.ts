@@ -376,8 +376,8 @@ test.each(modes)(
     }
     const invalid = {
       ...create,
-      requestId: "graph",
-      input: { ...create.input, dependsOn: ["forge-1"] },
+      requestId: "kind",
+      input: { ...create.input, kind: "chore" },
     };
     const denied = await oneRow(f, () => send(f, invalid), 400);
     expect(frames(f).at(-1)).toMatchObject({
@@ -1490,11 +1490,6 @@ test.each(modes)(
     await enroll(f, mode);
     const seen: Seen = [];
     for (const [name, input, message] of [
-      [
-        "graph",
-        { title: "Before", parent: "forge-1" },
-        "Parent and dependencies are not supported in cloud yet",
-      ],
       ["schema", {}, "input must be a valid issue.create input"],
       [
         "kind",
@@ -1513,6 +1508,53 @@ test.each(modes)(
     }
     expect(record(f)).toEqual({ revision: undefined, value: undefined });
     await replayed(f, seen);
+  },
+  timeout,
+);
+
+test.each(modes)(
+  "v3 typed create links earlier issues and records nothing for a missing one (%s)",
+  async (mode) => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    await enroll(f, mode);
+    await oneRow(f, () => send(f, create));
+    const linked = (requestId: string, input: object) => ({
+      ...create,
+      requestId,
+      input: { title: "After", ...input },
+    });
+    for (const [input, code, message, status] of [
+      [
+        { dependsOn: ["forge-9"] },
+        "NOT_FOUND",
+        "Issue forge-9 was not found",
+        404,
+      ],
+      [{ parent: "forge-9" }, "NOT_FOUND", "Issue forge-9 was not found", 404],
+      [{ parent: "forge-2" }, "NOT_FOUND", "Issue forge-2 was not found", 404],
+      [{ parent: "other-1" }, "INPUT_INVALID", "Unknown issue id prefix", 400],
+    ] as const) {
+      const before = frames(f).length;
+      const reply = await send(f, linked("linked", input));
+      expect([reply.status, wire(reply)]).toEqual([
+        status,
+        never(code, message),
+      ]);
+      expect(frames(f)).toHaveLength(before);
+    }
+    const body = linked("linked", {
+      dependsOn: ["forge-1", "FORGE-1"],
+      parent: "forge-1",
+    });
+    const reply = await oneRow(f, () => send(f, body));
+    expect((reply.body as { result: unknown }).result).toMatchObject({
+      id: "forge-2",
+      dependsOn: ["forge-1"],
+      parent: "forge-1",
+    });
+    await replayed(f, [[body, undefined, reply]]);
   },
   timeout,
 );

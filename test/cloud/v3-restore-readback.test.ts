@@ -62,7 +62,7 @@ const create = {
 const refusedCreate = {
   ...create,
   requestId: "refused-create",
-  input: { ...create.input, dependsOn: ["forge-1"] },
+  input: { ...create.input, kind: "chore" },
 };
 const claim = {
   op: "issue.claim",
