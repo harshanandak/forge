@@ -175,7 +175,10 @@ test(
   run(async ({ owner, db }) => {
     addBatch(owner, 1);
     const row = db.get("SELECT fingerprint FROM state_requests")!;
-    const fingerprint = JSON.parse(String(row.fingerprint));
+    const fingerprint = JSON.parse(String(row.fingerprint)) as Record<
+      string,
+      unknown
+    >;
     db.run("UPDATE state_requests SET fingerprint=?", [
       JSON.stringify({ ...fingerprint, prefix: "note/0" }),
     ]);
