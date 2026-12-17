@@ -1,9 +1,22 @@
+import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
 import { entryKind, nodeConfigFiles } from "./index.ts";
 
 const MAX_FILES = 2_000;
 const MAX_FILE_BYTES = 1_048_576;
 const MAX_TOTAL_BYTES = 32 * MAX_FILE_BYTES;
+
+function refuseUnnamed(top: string, error: unknown): never {
+  if (error instanceof ForgeFailure && error.error.code === "LIMIT_EXCEEDED")
+    refuse(
+      "LIMIT_EXCEEDED",
+      `${top} goes over a limit: 1 MB for one file, 2,000 files or 32 MB in all.`,
+    );
+  return refuse(
+    "INPUT_INVALID",
+    `Replace every link, special file or unreadable file under ${top} with a regular file.`,
+  );
+}
 
 export function readNamedFiles(
   root: string,
@@ -15,37 +28,33 @@ export function readNamedFiles(
   const project = nodeConfigFiles(root, { strict: true });
   const files = new Map<string, Uint8Array>();
   let total = 0;
-  const read = (path: string): void => {
-    const bytes = project.read(path, MAX_FILE_BYTES);
-    if (bytes === undefined)
-      return refuse("INPUT_INVALID", `${path} was removed during the read.`);
+  const visit = (path: string, kind: string): void => {
+    if (kind === "directory") {
+      for (const name of project.list(path, MAX_FILES))
+        visit(`${path}/${name}`, entryKind(root, `${path}/${name}`));
+      return;
+    }
+    const bytes = kind === "file" && project.read(path, MAX_FILE_BYTES);
+    if (!bytes) throw new Error("not a readable regular file");
     total += bytes.byteLength;
     if (files.size >= MAX_FILES || total > MAX_TOTAL_BYTES)
-      refuse("LIMIT_EXCEEDED", "This folder holds too many files or bytes.");
+      refuse("LIMIT_EXCEEDED", "Too many files or bytes.");
     files.set(path, bytes);
   };
-  const visit = (folder: string, top: string): void => {
-    for (const name of project.list(folder, MAX_FILES)) {
-      const path = `${folder}/${name}`;
-      const kind = entryKind(root, path);
-      if (kind === "directory") visit(path, top);
-      else if (kind === "file") read(path);
-      else
-        refuse(
-          "INPUT_INVALID",
-          `Replace the link or special file under ${top} with a regular file.`,
-        );
+  for (const [group, expected] of [
+    [names.folders, "directory"],
+    [names.files, "file"],
+  ] as const)
+    for (const top of group) {
+      const kind = entryKind(root, top);
+      if (kind === "missing") continue;
+      if (kind !== expected)
+        refuse("INPUT_INVALID", `${top} must be a regular ${expected}.`);
+      try {
+        visit(top, kind);
+      } catch (error) {
+        refuseUnnamed(top, error);
+      }
     }
-  };
-  const present = (name: string, expected: "file" | "directory"): boolean => {
-    const kind = entryKind(root, name);
-    if (kind === "missing") return false;
-    if (kind !== expected)
-      refuse("INPUT_INVALID", `${name} must be a regular ${expected}.`);
-    return true;
-  };
-  for (const name of names.folders)
-    if (present(name, "directory")) visit(name, name);
-  for (const name of names.files) if (present(name, "file")) read(name);
   return files;
 }

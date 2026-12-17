@@ -170,7 +170,7 @@ test("the pin file cannot be part of the bundle it signs", () => {
       ...manifest("hooks/guard.js", "bundle.pin.json"),
       "bundle.pin.json": "{}",
     }),
-  ).toEqual(["FILE_MISSING"]);
+  ).toEqual(["FILE_INVALID"]);
 });
 
 test("a zero-retention profile refuses every use of a denied provider", () => {

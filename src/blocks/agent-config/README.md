@@ -23,6 +23,8 @@ profile:
   mcp: mcp/servers.json
 ```
 
+Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `routing/`, `workflows/`, `hooks/` and `secrets/`.
+
 `forge setup check` checks the folder and compares the result with your home folder. It writes nothing.
 
 - `files` lists each instruction file. Your copy is `missing`, `same`, `different` or `unreadable`. A linked file counts as unreadable.

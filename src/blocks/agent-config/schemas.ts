@@ -1,11 +1,11 @@
 import type { SchemaObject } from "../../contract/schema.ts";
 
 const HARNESSES = "claude codex opencode antigravity pi hermes t3".split(" ");
-const FILE = {
+const fileIn = (folder: string): SchemaObject => ({
   type: "string",
   maxLength: 256,
-  pattern: "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*$",
-};
+  pattern: `^${folder}(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$`,
+});
 const NAME = { type: "string", pattern: "^[a-z0-9][a-z0-9-]*$", maxLength: 64 };
 const BYTES = { type: "integer", minimum: 1, maximum: 1_048_576 };
 const TEXTS = { type: "object", additionalProperties: { type: "string" } };
@@ -36,15 +36,15 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
           dataRule: { enum: ["zdr", "discount"] },
           deniedProviders: list({ type: "string", minLength: 1 }, 1),
           harnesses: list({ enum: HARNESSES }, 1),
-          instructions: list(FILE),
-          routing: FILE,
+          instructions: list(fileIn("instructions")),
+          routing: fileIn("routing"),
           skills: list({
             type: "string",
             pattern: "^skills/(?:\\*|[a-z0-9][a-z0-9-]*)$",
           }),
-          mcp: FILE,
-          workflows: list(FILE),
-          hooks: list(FILE),
+          mcp: fileIn("mcp"),
+          workflows: list(fileIn("workflows")),
+          hooks: list(fileIn("hooks")),
           delivery: { const: ["fs"] },
           secretBlock: {
             ...closed(

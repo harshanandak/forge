@@ -168,6 +168,35 @@ test("setup check fails on a secret and does not print it", () => {
   expect(text).not.toContain(secret);
 }, 60_000);
 
+test("setup check never prints a secret in the name of a file it cannot read", () => {
+  using f = fixture();
+  const secret = `ghp_${"a1B2".repeat(9)}`;
+  f.config(`hooks/${secret}.js`, "x".repeat(1_048_577));
+  const { text, envelope } = f.check();
+  expect(envelope).toMatchObject({
+    ok: false,
+    error: { code: "LIMIT_EXCEEDED" },
+  });
+  expect(text).not.toContain(secret);
+}, 60_000);
+
+test("setup check asks for each kind of file in its own folder", () => {
+  using f = fixture();
+  f.config("AGENTS.md", "Be direct.\n");
+  f.config(
+    "agent-config.yaml",
+    MANIFEST.replace("instructions/shared/behavior.md", "AGENTS.md"),
+  );
+  expect(f.check().envelope).toMatchObject({
+    ok: false,
+    error: {
+      observed: {
+        problems: [{ code: "FILE_INVALID", at: "/profile/instructions/0" }],
+      },
+    },
+  });
+}, 60_000);
+
 test("setup check refuses a link inside the configuration folder", () => {
   using f = fixture();
   symlinkSync(

@@ -9,12 +9,7 @@ import {
   skillSchema,
 } from "./schemas.ts";
 import { checkReferences, scanText, type ConfigProblem } from "./secrets.ts";
-import {
-  deniedProviderUses,
-  parseSource,
-  PIN_PATH,
-  readSources,
-} from "./source.ts";
+import { deniedProviderUses, parseSource, readSources } from "./source.ts";
 
 const MANIFEST_PATH = "agent-config.yaml";
 const EXTERNAL_SKILLS_PATH = "skills/external.json";
@@ -114,8 +109,7 @@ export function compileBundle(
 
   const take = (paths: readonly string[]): BundleFile[] =>
     paths.flatMap((path) => {
-      const content =
-        path === PIN_PATH ? undefined : sources.get(path)?.content;
+      const content = sources.get(path)?.content;
       if (content) return [{ path, digest: digestBytes(content), content }];
       const message = "The manifest names a missing file.";
       problems.push({ code: "FILE_MISSING", path, at: "", message });
