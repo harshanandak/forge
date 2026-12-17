@@ -65,14 +65,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function parsePackedBlock(value: unknown): PackedBlock | undefined {
   if (!isPlainRecord(value)) return undefined;
-  const { digest, entry, entryDigest, files } = value;
+  const { digest, entry, files } = value;
   if (
     typeof digest !== "string" ||
     typeof entry !== "string" ||
     entry.length === 0 ||
     isAbsolute(entry) ||
     entry.split(/[\\/]/).includes("..") ||
-    typeof entryDigest !== "string" ||
     !isPlainRecord(files) ||
     !Object.hasOwn(files, "block.json") ||
     typeof files["block.json"] !== "string"
@@ -83,7 +82,7 @@ function parsePackedBlock(value: unknown): PackedBlock | undefined {
     if (typeof content !== "string") return undefined;
     clean[name] = content;
   }
-  return { digest, entry, entryDigest, files: clean };
+  return { digest, entry, files: clean };
 }
 
 export function readPackedBlocks(file: URL): ReadonlyMap<string, PackedBlock> {
@@ -129,18 +128,19 @@ export function captureShippedBlock(
   packed?: ReadonlyMap<string, PackedBlock>,
   checked?: ReadonlySet<string>,
 ): CapturedBlock {
+  const buildChecked = checked ?? buildCheckedBlocks();
   const entry = (packed ?? packedShippedBlocks()).get(resolve(folder));
   if (entry !== undefined) {
-    const captured = capturePackedBlock(folder, entry, capture, limits);
+    const captured = capturePackedBlock(
+      folder,
+      entry,
+      capture,
+      limits,
+      buildChecked,
+    );
     if (captured !== undefined) return captured;
   }
-  return captureBlock(
-    folder,
-    capture,
-    limits,
-    true,
-    checked ?? buildCheckedBlocks(),
-  );
+  return captureBlock(folder, capture, limits, true, buildChecked);
 }
 
 export function resolveConfiguredBlock(

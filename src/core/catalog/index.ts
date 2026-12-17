@@ -343,7 +343,6 @@ export function captureBlock(
 export interface PackedBlock {
   readonly digest: string;
   readonly entry: string;
-  readonly entryDigest: string;
   readonly files: Readonly<Record<string, string>>;
 }
 
@@ -458,7 +457,6 @@ export function packBlock(
     packed: {
       digest: block.digest,
       entry,
-      entryDigest: hashes.get(entry)!,
       files: packedFiles,
     },
   };
@@ -507,14 +505,18 @@ export function capturePackedBlock(
   packed: PackedBlock,
   capture: FileCapturePort,
   limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
+  buildChecked: ReadonlySet<string> = NOTHING_CHECKED,
 ): CapturedBlock | undefined {
+  if (!buildChecked.has(packed.digest)) return undefined;
   let bytes = 0;
   const files = new Map<string, string>();
+  const hashes = new Map<string, string>();
   for (const [name, text] of Object.entries(packed.files)) {
     if (name === packed.entry) return undefined;
     bytes += Buffer.byteLength(text);
     if (bytes > limits.maxBytes) return undefined;
     files.set(name, text);
+    hashes.set(name, digest(text));
   }
   const manifestText = files.get("block.json");
   if (manifestText === undefined) return undefined;
@@ -538,13 +540,20 @@ export function capturePackedBlock(
   bytes += entryData.byteLength;
   if (bytes > limits.maxBytes)
     refuse("LIMIT_EXCEEDED", "capture exceeds maxBytes");
-  if (digest(entryData) !== packed.entryDigest) return undefined;
+  hashes.set(packed.entry, digest(entryData));
+  const blockDigest = digest(
+    JSON.stringify(
+      [...hashes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    ),
+  );
+  if (blockDigest !== packed.digest || !buildChecked.has(blockDigest))
+    return undefined;
   const entryText = new TextDecoder("utf-8", { fatal: true }).decode(entryData);
   files.set(packed.entry, entryText);
   return new CapturedBlock(
     files,
     parsed as BlockManifest,
-    packed.digest,
+    blockDigest,
     true,
     true,
   );
