@@ -37,7 +37,6 @@ const targetKeys = [
 const platformPackage = (key: string) => `@southbrick/forge-${key}`;
 const platformKey = `${process.platform}-${process.arch}`;
 const platformName = platformPackage(platformKey);
-const platformFile = `southbrick-forge-${platformKey}-${version}.tgz`;
 const platformBytes = Buffer.from(`reviewed platform ${platformName}`);
 const platformDigest = hash("sha512", platformBytes);
 const platformIntegrity = "sha512-" + hash("sha512", platformBytes, "base64");
