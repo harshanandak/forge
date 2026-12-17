@@ -74,7 +74,6 @@ test("installed async ABI: supervised cleanup, strict containment, service revoc
       recursive: true,
       filter: (path) => !path.endsWith(".map") && !path.endsWith(".ts"),
     });
-    runSeparateModules(privateCopy);
     symlinkSync(
       resolve(consumer, "node_modules"),
       join(work, "node_modules"),
@@ -118,6 +117,7 @@ test("installed async ABI: supervised cleanup, strict containment, service revoc
     for (const output of outputs)
       expect(output).toContain("PASS async-handlers all");
     phase("positives");
+    runSeparateModules(privateCopy);
     for (const mutation of selectShard(
       asyncCounterfactuals(process.platform),
       packedCoverage(process.env.STATE_NODE_LEG).shard,
