@@ -46,6 +46,7 @@ const env = Object.fromEntries(
     ),
   ),
 );
+env.FORGE_DAEMON = "0";
 const device = join(root, "device");
 const supervision = {
   cleanupTimeoutMs: 5000,

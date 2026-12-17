@@ -148,6 +148,7 @@ function fixture(
         ),
       ),
     );
+    env.FORGE_DAEMON = "0";
     env.FORGE_DEVICE_ROOT = join(sandbox, "device");
     const cli = (args: string[], bin = branchBin, session?: string) =>
       spawnSync(Bun.which("node")!, [bin, ...args], {
@@ -174,6 +175,7 @@ function fixture(
       ),
     ),
   );
+  env.FORGE_DAEMON = "0";
   env.FORGE_DEVICE_ROOT = join(sandbox, "device");
   const cli = (args: string[], bin = branchBin, session?: string) =>
     spawnSync(Bun.which("node")!, [bin, ...args], {
@@ -223,6 +225,7 @@ beforeAll(() => {
       ),
     ),
   );
+  env.FORGE_DAEMON = "0";
   env.FORGE_DEVICE_ROOT = join(sandbox, "device");
   const cli = (args: string[]) =>
     spawnSync(Bun.which("node")!, [branchBin, ...args], {
@@ -347,6 +350,7 @@ function seededEnv(root: string) {
       ),
     ),
   );
+  baseEnv.FORGE_DAEMON = "0";
   baseEnv.FORGE_DEVICE_ROOT = deviceRoot;
   return { deviceRoot, baseEnv };
 }
@@ -723,6 +727,7 @@ test("this repository's copied config syncs the current delivery skills", () => 
       ),
     ),
   );
+  env.FORGE_DAEMON = "0";
   env.FORGE_DEVICE_ROOT = join(root, "device");
   try {
     mkdirSync(join(root, ".forge"));
@@ -780,6 +785,7 @@ test("built delivery import syncs linted router and intake and retires generated
       ),
     ),
   );
+  env.FORGE_DAEMON = "0";
   env.FORGE_DEVICE_ROOT = join(root, "device");
   const run = (args: string[]) => {
     const result = spawnSync(Bun.which("node")!, [bin, ...args], {

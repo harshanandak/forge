@@ -70,6 +70,7 @@ function fixture(
     GH_CONFIG_DIR: root,
     GH_TEST_ROOT: root,
     GH_TOKEN: "not-a-real-token",
+    FORGE_DAEMON: "0",
     FORGE_DEVICE_ROOT: join(root, "device"),
   });
   const preload = join(root, "preload.mjs");

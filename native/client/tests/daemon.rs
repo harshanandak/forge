@@ -155,7 +155,6 @@ impl Fixture {
             .env_clear()
             .env("PATH", &self.node_directory)
             .env("HOME", &self.home)
-            .env("FORGE_DAEMON", "1")
             .env("FORGE_DEVICE_ROOT", &self.device)
             .env("FORGE_FAKE_NODE_ARGS", &self.arguments_file);
         command
@@ -571,10 +570,29 @@ fn mcp_hook_and_version_arguments_fall_back_with_the_original_arguments() {
 }
 
 #[test]
-fn forge_daemon_unset_or_true_falls_back_with_the_original_arguments() {
-    for value in [None, Some("true")] {
-        let fixture = Fixture::new();
-        fixture.publish_key();
+fn forge_daemon_zero_falls_back_without_contacting_the_daemon() {
+    let fixture = Fixture::new();
+    fixture.publish_key();
+    let (address, _) = fixture.endpoint();
+    let listener = UnixListener::bind(&address).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let output = fixture
+        .command()
+        .env("FORGE_DAEMON", "0")
+        .args(["issue", "list"])
+        .output()
+        .unwrap();
+    assert_fallback(&fixture, &output, &["issue", "list"]);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn forge_daemon_unset_or_non_zero_uses_the_daemon() {
+    for value in [None, Some("1"), Some("true")] {
+        let (fixture, daemon) = served_fixture(Behavior::Done);
         let mut command = fixture.command();
         if let Some(value) = value {
             command.env("FORGE_DAEMON", value);
@@ -582,7 +600,10 @@ fn forge_daemon_unset_or_true_falls_back_with_the_original_arguments() {
             command.env_remove("FORGE_DAEMON");
         }
         let output = command.args(["issue", "list"]).output().unwrap();
-        assert_fallback(&fixture, &output, &["issue", "list"]);
+        assert_eq!(output.status.code(), Some(73));
+        assert_eq!(output.stdout, DONE_TEXT.as_bytes());
+        assert!(!fixture.arguments_file.exists());
+        assert_eq!(daemon.join(), vec!["hello", "cli"]);
     }
 }
 

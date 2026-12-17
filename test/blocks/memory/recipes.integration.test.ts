@@ -38,6 +38,7 @@ function fixture(source: string, run: (root: string, hook: string) => void) {
 }
 function start(root: string, hook: string, project?: string) {
   const env: Record<string, string> = {
+    FORGE_DAEMON: "0",
     FORGE_DEVICE_ROOT: join(root, "device"),
   };
   for (const key of ["PATH", "Path", "PATHEXT", "SystemRoot", "TEMP", "TMP"])

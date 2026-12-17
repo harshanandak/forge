@@ -347,7 +347,7 @@ impl Fixture {
     fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         command
-            .env("FORGE_DAEMON", "1")
+            .env_remove("FORGE_DAEMON")
             .env("FORGE_DEVICE_ROOT", self.device_text())
             .env("FORGE_FAKE_NODE_ARGS", &self.arguments_file);
         command
@@ -610,7 +610,7 @@ fn a_device_root_name_in_another_case_still_selects_that_device() {
     let (fixture, daemon) = served_fixture(Behavior::Done, true);
     let mut command = Command::new(&fixture.program);
     command
-        .env("FORGE_DAEMON", "1")
+        .env_remove("FORGE_DAEMON")
         .env("forge_device_root", fixture.device_text())
         .env("FORGE_FAKE_NODE_ARGS", &fixture.arguments_file);
     let output = output_with_limit(command.args(["issue", "list"]));
@@ -813,8 +813,18 @@ fn mcp_hook_and_version_arguments_fall_back_with_the_original_arguments() {
 }
 
 #[test]
-fn forge_daemon_unset_or_true_falls_back_with_the_original_arguments() {
-    for value in [None, Some("true")] {
+fn forge_daemon_zero_falls_back_with_the_original_arguments() {
+    let (fixture, daemon) = served_fixture(Behavior::Done, true);
+    let mut command = fixture.command();
+    command.env("FORGE_DAEMON", "0");
+    let output = output_with_limit(command.args(["issue", "list"]));
+    assert_fallback(&fixture, &output, &["issue", "list"]);
+    daemon.assert_never_contacted();
+}
+
+#[test]
+fn forge_daemon_unset_or_non_zero_uses_the_daemon() {
+    for value in [None, Some("1"), Some("true")] {
         let (fixture, daemon) = served_fixture(Behavior::Done, true);
         let mut command = fixture.command();
         if let Some(value) = value {
@@ -823,8 +833,10 @@ fn forge_daemon_unset_or_true_falls_back_with_the_original_arguments() {
             command.env_remove("FORGE_DAEMON");
         }
         let output = output_with_limit(command.args(["issue", "list"]));
-        assert_fallback(&fixture, &output, &["issue", "list"]);
-        daemon.assert_never_contacted();
+        assert_eq!(output.status.code(), Some(73));
+        assert_eq!(output.stdout, DONE_TEXT.as_bytes());
+        assert!(!fixture.arguments_file.exists());
+        assert_eq!(daemon.kinds(), vec!["hello", "cli"]);
     }
 }
 

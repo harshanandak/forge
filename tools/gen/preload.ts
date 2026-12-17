@@ -7,4 +7,5 @@ export async function preload(root: string = repoRoot): Promise<void> {
   writeCoreManifest(root);
 }
 
+process.env.FORGE_DAEMON ??= "0";
 await preload();

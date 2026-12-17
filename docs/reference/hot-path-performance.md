@@ -111,9 +111,10 @@ that grows with the project. forge-2798 holds the plan: per-image-generation rea
 inverted index for memory search, a cached `/mcp` token and membership check, and checkpointed cold
 starts.
 
-## Warm daemon (opt-in)
+## Warm daemon
 
-`FORGE_DAEMON=1 forge <command>` first asks a per-user daemon for the answer. The daemon is one
+`forge <command>` first asks a per-user daemon for the answer by default (set `FORGE_DAEMON=0` to
+disable it and run every command in-process). The daemon is one
 Node process per device root and build (`\\.\pipe\forge-daemon-<hash>` on Windows,
 `<device root>/daemon-<hash>.sock` elsewhere). Each message is a 4-byte little-endian length and a
 JSON body; the client exits on the reply frame, not on end-of-stream. Before the request (and the
@@ -139,7 +140,7 @@ against 810–910 ms in-process; the daemon's own share is 95–180 ms per call.
 
 1. Benchmark harness and this baseline.
 2. Resolve config once per command and trim the invoke path.
-3. A warm, opt-in local daemon (`FORGE_DAEMON=1`, exits after 10 idle minutes) around one engine
+3. A warm local daemon (on by default, opt out with `FORGE_DAEMON=0`, exits after 10 idle minutes) around one engine
    per workspace that keeps the snapshot, store and read indexes. It answers typed operations over
    framed named-pipe or Unix-socket messages and refreshes on writes or revision changes.
 4. A thin `bin/forge.js` client, a `forge mcp` bridge to the same daemon, then a native client to

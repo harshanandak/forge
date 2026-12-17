@@ -5,7 +5,7 @@ mod windows;
 mod windows_key;
 
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -44,7 +44,7 @@ fn main() {
 
 fn use_daemon(arguments: &[OsString]) -> bool {
     let first = arguments.first().map(|a| a.as_encoded_bytes());
-    env::var_os("FORGE_DAEMON").is_some_and(|value| value == "1")
+    env::var_os("FORGE_DAEMON").as_deref() != Some(OsStr::new("0"))
         && !matches!(first, Some(b"--mcp" | b"--hook" | b"--version" | b"-v"))
 }
 

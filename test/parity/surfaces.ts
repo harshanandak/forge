@@ -164,7 +164,7 @@ export function nodeCli(): Promise<Surface> {
     call: (op, input, actor) =>
       run("node", [FORGE, ...argvFor(op, input)], {
         cwd: local.project,
-        env: local.env(actor),
+        env: { ...local.env(actor), FORGE_DAEMON: "0" },
       }),
     close: () => Promise.resolve(local.remove()),
   });
@@ -183,7 +183,7 @@ export async function nativeCli(): Promise<Surface> {
   const local = localProject();
   await run("node", [FORGE, ...argvFor("issue.create", { title: "First" })], {
     cwd: local.sibling,
-    env: local.env("first"),
+    env: { ...local.env("first"), FORGE_DAEMON: "0" },
   });
   const daemon = spawn("node", [DAEMON], {
     env: local.env("first"),
@@ -202,7 +202,6 @@ export async function nativeCli(): Promise<Surface> {
         cwd: local.project,
         env: {
           ...local.env(actor),
-          FORGE_DAEMON: "1",
           ...(servesWarm(declarations[op]!)
             ? { PATH: local.empty, Path: local.empty }
             : {}),

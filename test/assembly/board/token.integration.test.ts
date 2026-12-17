@@ -63,6 +63,7 @@ function projectFixture(root: string) {
         PATH: process.env.PATH,
         SystemRoot: process.env.SystemRoot,
         WINDIR: process.env.WINDIR,
+        FORGE_DAEMON: "0",
         FORGE_DEVICE_ROOT: device,
         HOME: root,
         USERPROFILE: root,
