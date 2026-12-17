@@ -19,6 +19,7 @@ import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { SchemaRegistry } from "../../../src/contract/schema.ts";
 import { SCHEMA_DOCUMENTS } from "../../../src/generated/schemas.ts";
 import { discoveryOperations } from "../../../src/surface/discovery.ts";
+import { reportFixture } from "../../blocks/report/fixtures.ts";
 
 test("read-only MCP exposure refuses effectful core and block operations", async () => {
   const calls: string[] = [];
@@ -281,3 +282,31 @@ test("captured schema filenames preserve reserved characters and separate refere
   assert.equal(block.validate("schemas/a%23b?.json", 42), true);
   assert.equal(block.validate("schemas/a%23b?.json", "wrong"), false);
 }, 5000);
+
+test("catalog.describe and the full list advertise the retry key a write accepts", async () => {
+  using f = reportFixture();
+  f.configure({ work: { source: { builtin: "forge/work" } } });
+  await f.withAssembly(async ({ call }) => {
+    const listed = await call("catalog.list", { full: true });
+    assert.ok(listed.ok);
+    for (const [op, accepts] of [
+      ["issue.create", true],
+      ["issue.comment", true],
+      ["issue.show", false],
+    ] as const) {
+      const described = await call("catalog.describe", { op });
+      assert.ok(described.ok);
+      for (const entry of [
+        described.result,
+        (listed.result as { op: string }[]).find((each) => each.op === op),
+      ])
+        assert.equal(
+          JSON.stringify(
+            (entry as { inputSchema: object }).inputSchema,
+          ).includes('"intent_id"'),
+          accepts,
+          op,
+        );
+    }
+  });
+}, 60_000);
