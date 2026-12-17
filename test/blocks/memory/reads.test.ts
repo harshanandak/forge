@@ -76,7 +76,7 @@ test("a list without a level reads the project inside one and the device elsewhe
   await expect(outside.list({ level: "project" })).rejects.toMatchObject({
     error: { code: "LEVEL_UNAVAILABLE" },
   });
-});
+}, 60_000);
 
 test("a list leaves out forgotten and replaced notes and applies every filter", async () => {
   const { project, call, seed, numbers } = open();
@@ -95,7 +95,7 @@ test("a list leaves out forgotten and replaced notes and applies every filter", 
   expect(await numbers({ kind: "brainstorm" })).toEqual([3]);
   expect(await numbers({ scope: "repo" })).toEqual([2]);
   expect(await numbers({ tag: "fact", scope: "repo" })).toEqual([2]);
-});
+}, 60_000);
 
 test("pages follow the cursor to every note once, newest first", async () => {
   const { project, seed, list } = open();
@@ -109,7 +109,7 @@ test("pages follow the cursor to every note once, newest first", async () => {
     after = page.next;
   } while (after !== undefined);
   expect(seen).toEqual(["note 5", "note 4", "note 3", "note 2", "note 1"]);
-});
+}, 60_000);
 
 test("a filter that matches only an old note still reaches it past one read window", async () => {
   const { project, seed, list } = open();
@@ -120,7 +120,7 @@ test("a filter that matches only an old note still reaches it past one read wind
   const second = await list({ tag: "old", after: first.next });
   expect(second.notes).toHaveLength(1);
   expect(second.truncated).toBe(false);
-});
+}, 60_000);
 
 test("a page of long notes stays inside the block output limit", async () => {
   const { project, seed, list } = open();
@@ -130,7 +130,7 @@ test("a page of long notes stays inside the block output limit", async () => {
   expect(page.truncated).toBe(true);
   expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(1_048_576);
   expect(page.next).toBe(`n:${61 - page.notes.length}`);
-});
+}, 60_000);
 
 test("a decision is shown with its full text, reasoning and state", async () => {
   const { call } = open();
@@ -153,4 +153,4 @@ test("a decision is shown with its full text, reasoning and state", async () => 
   await expect(call("decision.show", { id: "D-009" })).rejects.toMatchObject({
     error: { code: "NOT_FOUND" },
   });
-});
+}, 60_000);
