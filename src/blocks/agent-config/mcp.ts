@@ -7,6 +7,9 @@ type Entry = Readonly<Record<string, unknown>>;
 type Stdio = Extract<McpServer, { readonly command: string }>;
 type Http = Extract<McpServer, { readonly url: string }>;
 
+const LOGIN_VARIABLE = "DOPPLER_TOKEN";
+const usesDoppler = ({ command }: Stdio): boolean => command === "doppler";
+
 interface SecretHeader {
   readonly name: string;
   readonly prefix: string;
@@ -70,7 +73,10 @@ const TARGETS: Readonly<Record<string, Target>> = {
   codex: {
     path: ".codex/config.toml",
     key: ["mcp_servers"],
-    stdio: (server) => ({ ...server }),
+    stdio: (server) => ({
+      ...server,
+      env_vars: usesDoppler(server) ? [LOGIN_VARIABLE] : [],
+    }),
     http: codexHttp,
   },
   opencode: {
@@ -105,7 +111,15 @@ const TARGETS: Readonly<Record<string, Target>> = {
   hermes: {
     path: ".hermes/config.yaml",
     key: ["mcp_servers"],
-    stdio: (server) => ({ ...server }),
+    stdio: (server) => ({
+      ...server,
+      env: {
+        ...(usesDoppler(server) && {
+          [LOGIN_VARIABLE]: `\${${LOGIN_VARIABLE}}`,
+        }),
+        ...server.env,
+      },
+    }),
     http: (remote) => ({ url: remote.url, headers: headers(remote, "${") }),
   },
 };

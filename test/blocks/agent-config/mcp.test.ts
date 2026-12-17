@@ -140,7 +140,7 @@ test("a local server gets only its own secrets, through Doppler", () => {
     },
     plain: { command: "files" },
   };
-  const { claude, opencode } = byHarness(servers);
+  const { claude, codex, hermes, opencode } = byHarness(servers);
   const args = [
     ...["run", "--project", "agents", "--config", "dev_personal"],
     ...["--only-secrets", "DOCS_VALUE", "--", "npx", "docs", "--verbose"],
@@ -153,6 +153,23 @@ test("a local server gets only its own secrets, through Doppler", () => {
     type: "local",
     command: ["doppler", ...args],
     environment: { MODE: "ro" },
+  });
+  expect(codex).toEqual({
+    docs: {
+      command: "doppler",
+      args,
+      env: { MODE: "ro" },
+      env_vars: ["DOPPLER_TOKEN"],
+    },
+    plain: { command: "files" },
+  });
+  expect(hermes).toEqual({
+    docs: {
+      command: "doppler",
+      args,
+      env: { DOPPLER_TOKEN: "${DOPPLER_TOKEN}", MODE: "ro" },
+    },
+    plain: { command: "files" },
   });
 });
 
