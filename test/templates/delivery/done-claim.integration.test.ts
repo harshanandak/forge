@@ -29,6 +29,7 @@ const env = Object.fromEntries(
   ),
 );
 env.FORGE_DEVICE_ROOT = join(root, "device");
+env.FORGE_DAEMON = "0";
 const node = Bun.which("node")!;
 const CONCURRENCY = 3;
 function rawHook(input: string) {
