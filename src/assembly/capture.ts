@@ -1,4 +1,4 @@
-﻿import { existsSync, realpathSync } from "node:fs";
+﻿import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { nodeFileCapture } from "../adapters/node-runtime/capture.ts";
@@ -35,6 +35,23 @@ export const blockCapture: FileCapturePort = {
     };
   },
 };
+
+export function readCheckedDigests(file: URL): ReadonlySet<string> {
+  try {
+    const digests: unknown = JSON.parse(readFileSync(file, "utf8"));
+    return new Set(Array.isArray(digests) ? (digests as string[]) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+let buildChecked: ReadonlySet<string> | undefined;
+export function buildCheckedBlocks(): ReadonlySet<string> {
+  return (buildChecked ??= readCheckedDigests(
+    new URL("../blocks/checked.json", import.meta.url),
+  ));
+}
+
 export function resolveConfiguredBlock(
   root: string,
   source: BlockSource,

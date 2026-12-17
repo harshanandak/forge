@@ -10,7 +10,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blockCapture } from "../../../src/assembly/capture.ts";
+import { pathToFileURL } from "node:url";
+import {
+  blockCapture,
+  readCheckedDigests,
+} from "../../../src/assembly/capture.ts";
 import { captureBlock } from "../../../src/core/catalog/index.ts";
 import { checkShippedBlocks } from "../../../tools/check-shipped-blocks.ts";
 
@@ -45,9 +49,9 @@ test("the build recorded exactly the blocks it ships", () => {
 test.each(names)(
   "the shipped %s block answers the same as when every schema is checked first",
   (name) => {
-    const folder = join(built, name);
-    const checked = captureBlock(folder, blockCapture);
-    const shipped = startup(folder);
+    const installed = join(built, name);
+    const checked = captureBlock(installed, blockCapture);
+    const shipped = startup(installed);
     expect(recorded.has(shipped.digest)).toBe(true);
     expect(shipped.digest).toBe(checked.digest);
     expect(shipped.manifest).toEqual(checked.manifest);
@@ -142,6 +146,16 @@ test.each(["bad manifest", "missing file"])(
     expect(cause).toBeUndefined();
   },
 );
+
+test.each([
+  ["absent", undefined],
+  ["cut short", '["sha256:'],
+  ["not a list", "{}"],
+])("a digest list that is %s proves nothing", (name, content) => {
+  const file = join(base, `${name}.json`);
+  if (content !== undefined) writeFileSync(file, content);
+  expect(readCheckedDigests(pathToFileURL(file)).size).toBe(0);
+});
 
 test("a build with no blocks to check is refused", () => {
   const empty = mkdtempSync(join(base, "empty-"));

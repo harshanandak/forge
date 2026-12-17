@@ -157,15 +157,12 @@ import {
 } from "../adapters/process/index.ts";
 import {
   blockCapture,
+  buildCheckedBlocks,
   resolveBlock,
   resolveConfiguredBlock,
   sourceFor,
 } from "./capture.ts";
-import {
-  buildCheckedBlocks,
-  firstPartyBlocks,
-  foregroundBlocks,
-} from "./first-party.ts";
+import { firstPartyBlocks, foregroundBlocks } from "./first-party.ts";
 import {
   declaredCommands,
   readDeclaredManifest,
