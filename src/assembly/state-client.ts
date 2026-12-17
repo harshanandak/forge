@@ -27,7 +27,10 @@ import { formatComment } from "../blocks/work/comment.ts";
 
 type ClientPutOptions = PutOptions &
   Pick<WriteOptions, "readSet"> & { readonly subject?: string };
-type ClientBatchOptions = BatchOptions & { readonly subject?: string };
+type ClientBatchOptions = BatchOptions & {
+  readonly subject?: string;
+  readonly receiptKey?: string;
+};
 type Removal = { readonly key: string; readonly expectRevision: number };
 type ClientDeleteOptions = DeleteOptions & {
   readonly subject?: string;
@@ -89,6 +92,15 @@ export interface LeaseStateClient extends DeletableStateClient {
   ): ReturnType<ExtendedStateClient["putMany"]>;
 }
 
+export interface RetryStateClient extends ExtendedStateClient {
+  readonly keyed: boolean;
+  prior?(prefix: string): StateRecord | undefined;
+  putMany(
+    entries: readonly BatchEntry[],
+    options?: BatchOptions & { readonly receiptKey?: string },
+  ): ReturnType<ExtendedStateClient["putMany"]>;
+}
+
 export interface RemovingStateClient {
   putManyRemoving(
     entries: readonly BatchEntry[],
@@ -106,8 +118,12 @@ export function createStateClient(options: {
   readonly retryInput?: unknown;
   readonly allocated?: (key: string) => undefined;
   readonly onCommitted?: () => void;
-}): LeaseStateClient & RemovingStateClient {
+}): LeaseStateClient & RemovingStateClient & RetryStateClient {
   const { owner, namespace, context, write, requestId, onCommitted } = options;
+  const request =
+    "retryInput" in options
+      ? { id: requestId, input: options.retryInput }
+      : undefined;
   const acquired = new Map<string, LeaseRecord>();
   function writable(): StateOwner {
     if (!write)
@@ -184,10 +200,19 @@ export function createStateClient(options: {
         ...(context.variant === "leased" && batch?.subject !== undefined
           ? { fence: fence(batch.subject) }
           : {}),
+        ...(request &&
+          batch?.receiptKey !== undefined && {
+            receipt: { ...request, key: batch.receiptKey },
+          }),
       },
     );
   }
   return Object.freeze({
+    keyed: request !== undefined,
+    prior: (prefix: string) =>
+      request && owner && context.variant !== "stateless"
+        ? owner.priorNumbered(namespace, prefix, context.actor, request)
+        : undefined,
     heldGeneration: (subject: string) => fence(subject).generation,
     holder() {
       if (context.variant !== "leased")
@@ -353,9 +378,7 @@ export function createStateClient(options: {
         context.actor,
         {
           ...(options.allocated && { allocated: options.allocated }),
-          ...("retryInput" in options && {
-            request: { id: requestId, input: options.retryInput },
-          }),
+          ...(request && { request }),
           ...(context.variant === "leased" && next?.subject !== undefined
             ? { fence: fence(next.subject) }
             : {}),

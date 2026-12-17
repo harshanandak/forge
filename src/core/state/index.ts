@@ -107,6 +107,7 @@ export interface BatchWriteOptions {
     records: readonly StateRecord[],
     events: readonly StateEvent[],
   ) => void;
+  readonly receipt?: RetryRequest & { readonly key: string };
 }
 export interface RemovingBatch {
   putManyRemoving(
@@ -124,10 +125,14 @@ export interface NumberedBuild {
   readonly value: unknown;
   readonly readSet?: WriteOptions["readSet"];
 }
+interface RetryRequest {
+  readonly id: string;
+  readonly input: unknown;
+}
 export interface NumberedOptions {
   readonly fence?: Fence;
   readonly allocated?: (key: string) => undefined;
-  readonly request?: { readonly id: string; readonly input: unknown };
+  readonly request?: RetryRequest;
   /** With no floor, refuse with this message when live keys or record history exist, instead of backfilling. */
   readonly refuseMissing?: string;
 }
@@ -394,7 +399,7 @@ function changedLeaseEvent(
 interface ReceiptPlan {
   fingerprint: string;
   result: string;
-  kind: "put" | "putNext" | "acquire";
+  kind: "put" | "putNext" | "putMany" | "acquire";
   readSet: WriteOptions["readSet"];
   fence: Fence | null;
   durationMs: number | undefined;
@@ -404,6 +409,18 @@ interface ReceiptPlan {
 function digest(value: unknown): string {
   return createHash("sha256").update(json(value)).digest("hex");
 }
+function batchPrefix(key: string): string | undefined {
+  const digits = /\d+$/.exec(key)?.[0];
+  return digits && /[1-9]/.test(digits)
+    ? key.slice(0, -digits.length)
+    : undefined;
+}
+const batchInput = (prefix: string, actor: Actor, input: unknown) => ({
+  kind: "putMany",
+  prefix,
+  actor,
+  input: digest(input),
+});
 const eventRecord = (event: StateEvent): StateRecord => ({
   namespace: event.namespace,
   key: event.key,
@@ -424,6 +441,7 @@ function receiptPlan(row: SqlRow): ReceiptPlan {
     json(input) !== row.fingerprint ||
     (input.kind !== "put" &&
       input.kind !== "putNext" &&
+      input.kind !== "putMany" &&
       input.kind !== "acquire")
   )
     invalid("Invalid imported request JSON");
@@ -450,7 +468,8 @@ function receiptPlan(row: SqlRow): ReceiptPlan {
     fence,
     durationMs:
       typeof input.durationMs === "number" ? input.durationMs : undefined,
-    numbered: input.kind === "putNext" ? input : undefined,
+    numbered:
+      input.kind === "putNext" || input.kind === "putMany" ? input : undefined,
     createdAt:
       (typeof row.created_at === "number" ||
         typeof row.created_at === "bigint") &&
@@ -548,7 +567,7 @@ function validateReceipt(
       )
         invalid("Imported request fence does not match its lease");
     }
-  } else if (input.kind === "putNext") {
+  } else if (input.kind === "putNext" || input.kind === "putMany") {
     const record = result as StateRecord;
     if (
       !validateStateRecord(record).ok ||
@@ -557,13 +576,15 @@ function validateReceipt(
       json(record) !== json(eventRecord(event)) ||
       typeof input.prefix !== "string" ||
       !event.key.startsWith(input.prefix) ||
-      !/^[1-9]\d*$/.test(event.key.slice(input.prefix.length)) ||
+      (input.kind === "putNext"
+        ? !/^[1-9]\d*$/.test(event.key.slice(input.prefix.length))
+        : batchPrefix(event.key) !== input.prefix) ||
       typeof input.input !== "string" ||
       !/^[0-9a-f]{64}$/.test(input.input) ||
       events.plan.createdAt !== Date.parse(event.at) ||
       json(input) !==
         json({
-          kind: "putNext",
+          kind: input.kind,
           prefix: input.prefix,
           actor: event.actor,
           input: input.input,
@@ -2111,6 +2132,49 @@ export class StateOwner {
     if (!decision.ok) throw new ForgeFailure(decision.error);
     return current!;
   }
+  #prior(
+    namespace: string,
+    requestId: string,
+    fingerprint: string,
+    replayMs: number,
+    now: number,
+  ): { readonly result: unknown } | undefined {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId))
+      invalid("Invalid request ID");
+    const prior = this.#db.get(
+      "SELECT fingerprint,result,created_at FROM state_requests WHERE namespace=? AND request_id=?",
+      [namespace, requestId],
+    );
+    if (!prior) return undefined;
+    if (now - Number(prior.created_at) >= replayMs)
+      throw new ForgeFailure({
+        code: "INPUT_CONFLICT",
+        message: REPLAY_ENDED_MESSAGE,
+        retry: "never",
+      });
+    if (prior.fingerprint !== fingerprint)
+      throw new ForgeFailure({
+        code: "INPUT_CONFLICT",
+        message: RECEIPT_CONFLICT_MESSAGE,
+        retry: "reconcile_first",
+      });
+    return { result: JSON.parse(String(prior.result)) as unknown };
+  }
+  priorNumbered(
+    namespace: string,
+    prefix: string,
+    actor: Actor,
+    request: RetryRequest,
+  ): StateRecord | undefined {
+    namespaceValid(namespace);
+    return this.#prior(
+      namespace,
+      request.id,
+      json(batchInput(prefix, actor, request.input)),
+      REPLAY_WINDOW_MS,
+      this.#now(),
+    )?.result as StateRecord | undefined;
+  }
   #request<T>(
     namespace: string,
     requestId: string | undefined,
@@ -2121,33 +2185,23 @@ export class StateOwner {
     const fingerprint = json(input);
     const now = this.#now();
     if (requestId === undefined) return work(now);
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId))
-      invalid("Invalid request ID");
-    const prior = this.#db.get(
-      "SELECT fingerprint,result,created_at FROM state_requests WHERE namespace=? AND request_id=?",
-      [namespace, requestId],
-    );
-    if (prior) {
-      if (now - Number(prior.created_at) >= replayMs)
-        throw new ForgeFailure({
-          code: "INPUT_CONFLICT",
-          message: REPLAY_ENDED_MESSAGE,
-          retry: "never",
-        });
-      if (prior.fingerprint !== fingerprint)
-        throw new ForgeFailure({
-          code: "INPUT_CONFLICT",
-          message: RECEIPT_CONFLICT_MESSAGE,
-          retry: "reconcile_first",
-        });
-      return JSON.parse(String(prior.result)) as T;
-    }
+    const prior = this.#prior(namespace, requestId, fingerprint, replayMs, now);
+    if (prior) return prior.result as T;
     const result = work(now);
+    this.#remember(namespace, requestId, fingerprint, result, now);
+    return result;
+  }
+  #remember(
+    namespace: string,
+    requestId: string,
+    fingerprint: string,
+    result: unknown,
+    now: number,
+  ): void {
     this.#db.run(
       "INSERT INTO state_requests(namespace,request_id,fingerprint,result,created_at) VALUES (?,?,?,?,?)",
       [namespace, requestId, fingerprint, json(result), now],
     );
-    return result;
   }
 
   put(
@@ -2384,6 +2438,16 @@ export class StateOwner {
       keys.add(removal.key);
       return { key: removal.key, expectRevision: removal.expectRevision };
     });
+    const { receipt } = options;
+    const prefix = receipt && batchPrefix(receipt.key);
+    if (
+      receipt &&
+      (prefix === undefined ||
+        !prepared.some(
+          (entry) => entry.key === receipt.key && entry.expectRevision === 0,
+        ))
+    )
+      invalid("A batch receipt names one new numbered entry");
     const privateKeys = new Set<string>();
     const privateWrites = (options.private ?? []).map(
       ({ key, epoch, value }) => {
@@ -2406,6 +2470,20 @@ export class StateOwner {
     return this.#transaction(() => {
       const now = this.#now();
       if (options.fence) this.#held(namespace, options.fence, now);
+      const fingerprint =
+        receipt && prefix !== undefined
+          ? json(batchInput(prefix, actor, receipt.input))
+          : undefined;
+      if (
+        receipt &&
+        fingerprint !== undefined &&
+        this.#prior(namespace, receipt.id, fingerprint, REPLAY_WINDOW_MS, now)
+      )
+        throw new ForgeFailure({
+          code: "REVISION_CONFLICT",
+          message: "This request already wrote its record",
+          retry: "reconcile_first",
+        });
       const batch = options.appendEntries
         ? [...prepared, ...options.appendEntries().map(prepare)]
         : prepared;
@@ -2434,8 +2512,24 @@ export class StateOwner {
         );
       }
       const records = batch.map((entry) =>
-        this.#apply(namespace, entry.key, entry.stored, actor, now, undefined),
+        this.#apply(
+          namespace,
+          entry.key,
+          entry.stored,
+          actor,
+          now,
+          entry.key === receipt?.key ? receipt.id : undefined,
+        ),
       );
+      if (receipt && fingerprint !== undefined) {
+        this.#remember(
+          namespace,
+          receipt.id,
+          fingerprint,
+          records.find(({ key }) => key === receipt.key),
+          now,
+        );
+      }
       for (const removal of removals)
         this.#removeRecord(
           {

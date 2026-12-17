@@ -58,7 +58,8 @@ into a digest before executing code.
 - `effects: []` declares no external effects; admission alone grants no effects.
 - `idempotent: true` says repeating the operation has the same effect.
 - `retryKey: true` (optional) lets a caller send `intent_id`, so a retry within 24
-  hours returns the first result. Use it only when one `putNext` makes the whole effect.
+  hours returns the first result. Use it only when one `putNext` makes the whole effect. Built-in blocks
+  that number their own records can name one with `receiptKey` in `putMany`.
 - `callers: [human, agent]` allows both caller kinds to invoke it.
 - `stability: stable` marks the public operation contract stable.
 

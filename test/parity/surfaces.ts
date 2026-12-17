@@ -289,7 +289,16 @@ export async function stdioMcp(): Promise<Surface> {
     first: stdioClient(local.project, local.env("first")),
     second: stdioClient(local.project, local.env("second")),
   };
-  await Promise.all([clients.first.opened, clients.second.opened]);
+  const close = async () => {
+    await Promise.all([clients.first.close(), clients.second.close()]);
+    local.remove();
+  };
+  try {
+    await Promise.all([clients.first.opened, clients.second.opened]);
+  } catch (error) {
+    await close();
+    throw error;
+  }
   return {
     call: async (op, input, actor) =>
       outcome(
@@ -297,10 +306,7 @@ export async function stdioMcp(): Promise<Surface> {
           .structuredContent as Envelope,
       ),
     tools: async () => toolNames(await clients.first.send("tools/list", {})),
-    close: async () => {
-      await Promise.all([clients.first.close(), clients.second.close()]);
-      local.remove();
-    },
+    close,
   };
 }
 

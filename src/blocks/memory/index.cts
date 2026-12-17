@@ -17,6 +17,7 @@ import type {
   ProjectIdentity,
   StoreLevels,
 } from "../../assembly/levels.ts";
+import type { RetryStateClient } from "../../assembly/state-client.ts";
 
 declare const fail: (code: string, message: string) => never;
 
@@ -413,6 +414,8 @@ function conflict(error: unknown): boolean {
   const detail = (error as { error?: { code?: unknown } }).error;
   return detail?.code === "REVISION_CONFLICT";
 }
+const retrying = (state: StateClient): RetryStateClient =>
+  state as RetryStateClient;
 /** The counter's last issued number and the revision to write it at. */
 function readCounter(
   state: StateClient,
@@ -1100,6 +1103,20 @@ function scoreDocuments<T extends DocumentTerms>(
       return { document, score };
     })
     .filter((entry) => entry.score > 0);
+}
+function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
+  const { id, value } = noteOf(source, record);
+  const tag = ownerTag(value.tags, config);
+  return {
+    status: "added" as const,
+    id,
+    note: present(source, id, record, value, value.text),
+    ...(tag === undefined
+      ? {}
+      : {
+          notice: `${id} has the owner tag ${tag}, so it waits for the owner and is not served yet. Owner tags are for directional choices only; settled implementation facts and procedures use the tag fact, procedure or reference and apply at once. Withdraw a duplicate with memory.withdraw. The owner accepts with memory.accept: copy id, revision and text from memory.show ${id}, then follow the approval request.`,
+        }),
+  };
 }
 function checkNewNote(
   source: Source,
@@ -1984,6 +2001,11 @@ module.exports = {
       );
     if (input.id !== undefined && input.replaces !== undefined)
       fail("INPUT_INVALID", "Only a new note can replace other notes");
+    if (input.id !== undefined && retrying(services.state).keyed)
+      fail(
+        "INPUT_INVALID",
+        "Only a new note can take intent_id; send expectRevision to repeat an edit safely",
+      );
     if (
       input.id !== undefined &&
       (input.coexistsWith !== undefined || input.reason !== undefined)
@@ -2205,6 +2227,8 @@ module.exports = {
     );
     // The number and the note it numbers commit together.
     return committed(() => {
+      const prior = retrying(target.state).prior?.(NOTE_PREFIX);
+      if (prior) return addedNote(target, prior, config);
       const counter = readCounter(target.state, NOTE_COUNTER);
       const number = counter.last + 1;
       const value = fields(
@@ -2216,7 +2240,14 @@ module.exports = {
       );
       // An owner tag never reaches the served rules on an agent's say-so: the note starts proposed
       // and only the owner's relayed memory.accept activates it, whatever approval the add carries.
-      const readSet = checkNewNote(target, value, config, input);
+      let readSet: ReturnType<typeof checkNewNote>;
+      try {
+        readSet = checkNewNote(target, value, config, input);
+      } catch (error) {
+        const concurrent = retrying(target.state).prior?.(NOTE_PREFIX);
+        if (concurrent) return addedNote(target, concurrent, config);
+        throw error;
+      }
       const targets = new Map<number, number>();
       if ((input.replaces?.length ?? 0) > 8)
         fail("INPUT_INVALID", "A note can replace at most eight notes");
@@ -2261,7 +2292,10 @@ module.exports = {
         entries.push({ key, value: number, expectRevision: 0 });
         readSet.push({ key: noteKey(n), expectRevision });
       }
-      const [, record] = target.state.putMany(entries, { readSet });
+      const [, record] = retrying(target.state).putMany(entries, {
+        readSet,
+        receiptKey: noteKey(number),
+      });
       const read = target.state.get(noteKey(number));
       if (
         !record ||
@@ -2272,23 +2306,7 @@ module.exports = {
           "INTERNAL",
           "memory.add write did not match its readback; reconcile with memory.show before retrying",
         );
-      const id = idIn(target, number);
-      return {
-        status: "added" as const,
-        id,
-        note: present(
-          target,
-          id,
-          record,
-          record.value as NoteValue,
-          input.text,
-        ),
-        ...(tag === undefined
-          ? {}
-          : {
-              notice: `${id} has the owner tag ${tag}, so it waits for the owner and is not served yet. Owner tags are for directional choices only; settled implementation facts and procedures use the tag fact, procedure or reference and apply at once. Withdraw a duplicate with memory.withdraw. The owner accepts with memory.accept: copy id, revision and text from memory.show ${id}, then follow the approval request.`,
-            }),
-      };
+      return addedNote(target, record, config);
     });
   },
 
@@ -3858,7 +3876,9 @@ module.exports = {
       };
     const { state } = services;
     // The number, the record and the lookup by project id commit together.
-    const { id, value, record } = committed(() => {
+    const record = committed(() => {
+      const prior = retrying(state).prior?.(DECISION_PREFIX);
+      if (prior) return prior;
       const counter = readCounter(state, DECISION_COUNTER);
       const number = Math.max(counter.last, format.highest ?? 0) + 1;
       const id = formatId(format.idPattern as string, number);
@@ -3893,22 +3913,28 @@ module.exports = {
             "The rendered decision file exceeds the 262144-character runtime limit; shorten the reasoning fields and retry",
           );
       }
-      const [, record] = state.putMany([
-        {
-          key: DECISION_COUNTER,
-          value: { last: number },
-          expectRevision: counter.revision,
-        },
-        { key: numberKey(DECISION_PREFIX, number), value, expectRevision: 0 },
-        {
-          key: `${DECISION_ID_PREFIX}${id}`,
-          value: { number },
-          expectRevision: 0,
-        },
-      ]);
+      const receiptKey = numberKey(DECISION_PREFIX, number);
+      const [, record] = retrying(state).putMany(
+        [
+          {
+            key: DECISION_COUNTER,
+            value: { last: number },
+            expectRevision: counter.revision,
+          },
+          { key: receiptKey, value, expectRevision: 0 },
+          {
+            key: `${DECISION_ID_PREFIX}${id}`,
+            value: { number },
+            expectRevision: 0,
+          },
+        ],
+        { receiptKey },
+      );
       if (!record) throw new Error("decision was not written");
-      return { id, value, record };
+      return record;
     });
+    const value = decisionOf(record);
+    const { id } = value;
     const rendered =
       format.path === undefined || format.layout === undefined
         ? undefined

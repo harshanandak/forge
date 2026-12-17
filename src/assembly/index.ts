@@ -3796,11 +3796,14 @@ async function assemble(
                 const projectLevels =
                   asyncLevels ||
                   interfaceSatisfies(PROJECT_STATE, binding.interface);
-                const projectWrite =
-                  context.variant !== "device" &&
-                  scope.effects.includes(
-                    `${current.catalog.resolve(scope.op).operation.declaredOp.split(".")[0]!}:write`,
-                  );
+                const operation = current.catalog.resolve(scope.op).operation;
+                const noun = operation.declaredOp.split(".")[0]!;
+                const write = scope.effects.includes(`${noun}:write`);
+                const projectWrite = context.variant !== "device" && write;
+                const retryInput = operation.declaration.retryKey === true &&
+                  isIntentRequest(request.requestId) && {
+                    retryInput: request.input,
+                  };
                 if (projectLevels || projectWrite) {
                   if (context.variant === "stateless")
                     refuse(
@@ -3822,13 +3825,12 @@ async function assemble(
                     warnings: call.warnings,
                     // The authenticated caller, never the actor kind a caller put in its context.
                     caller: request.caller,
-                    write: scope.effects.includes(
-                      `${current.catalog.resolve(scope.op).operation.declaredOp.split(".")[0]!}:write`,
-                    ),
+                    write,
                     ...(scope.checking === true
                       ? { checking: beforeProjectWrite }
                       : {}),
                     requestId: request.requestId,
+                    ...retryInput,
                     onCommitted: () => {
                       call.didCommit = true;
                     },
@@ -3850,11 +3852,9 @@ async function assemble(
                 }
                 const storage =
                   context.variant === "device" ? deviceState : projectState;
-                const operation = current.catalog.resolve(scope.op).operation;
-                const noun = operation.declaredOp.split(".")[0]!;
                 const deadlineNow = scope.deadlineNow;
                 const lease = await storage.acquire(
-                  scope.effects.includes(`${noun}:write`),
+                  write,
                   scope.signal,
                   deadlineNow &&
                     (() => {
@@ -3928,14 +3928,11 @@ async function assemble(
                     filing && context.variant === "device"
                       ? { ...context, actor: REPORT_ACTOR }
                       : context,
-                  write: scope.effects.includes(`${noun}:write`),
+                  write,
                   requestId: filing
                     ? providers.crypto(scope).randomUUID()
                     : request.requestId,
-                  ...(operation.declaration.retryKey === true &&
-                    isIntentRequest(request.requestId) && {
-                      retryInput: request.input,
-                    }),
+                  ...retryInput,
                   onCommitted: () => {
                     call.didCommit = true;
                   },

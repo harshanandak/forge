@@ -273,10 +273,28 @@ export const MATRIX: readonly Step[] = [
     expect: { includes: { id: "note-1", status: "proposed" } },
   },
   {
+    name: "add a note with an intent_id",
+    op: "memory.add",
+    input: { text: "kept once", level: "project", intent_id: "note-1" },
+    expect: { includes: { id: "note-2" } },
+  },
+  {
+    name: "replay the intent_id of a note",
+    op: "memory.add",
+    input: { text: "kept once", level: "project", intent_id: "note-1" },
+    expect: { includes: { id: "note-2" } },
+  },
+  {
+    name: "reuse the intent_id of a note with other text",
+    op: "memory.add",
+    input: { text: "something else", level: "project", intent_id: "note-1" },
+    expect: { code: "INPUT_CONFLICT" },
+  },
+  {
     name: "add a note without a level",
     op: "memory.add",
     input: { text: "second note" },
-    expect: { includes: { id: "note-2" } },
+    expect: { includes: { id: "note-3" } },
     differs: {
       local: {
         reason:
@@ -327,7 +345,13 @@ export const MATRIX: readonly Step[] = [
   {
     name: "propose a decision",
     op: "decision.propose",
-    input: { title: "T", text: "why" },
+    input: { title: "T", text: "why", intent_id: "decision-1" },
+    expect: { includes: { id: "ADR-001", revision: 1, status: "proposed" } },
+  },
+  {
+    name: "replay the intent_id of a decision",
+    op: "decision.propose",
+    input: { title: "T", text: "why", intent_id: "decision-1" },
     expect: { includes: { id: "ADR-001", revision: 1, status: "proposed" } },
   },
   {

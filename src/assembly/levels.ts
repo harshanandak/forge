@@ -259,6 +259,7 @@ export function openLevels(options: {
   readonly verifyOwner?: (owner: StateOwner | undefined) => void;
   readonly onCommitted?: () => void;
   readonly requestId: string;
+  readonly retryInput?: unknown;
   readonly warnings?: readonly Warning[];
   /** Only the explicit recovery invocation replaces registrations for this root. */
   readonly replaceRegistration?: boolean;
@@ -421,6 +422,7 @@ export function openLevels(options: {
         context: context(root),
         write: options.write,
         requestId,
+        ...("retryInput" in options && { retryInput: options.retryInput }),
         ...(options.write && options.onCommitted
           ? { onCommitted: options.onCommitted }
           : {}),
