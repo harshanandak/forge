@@ -49,16 +49,21 @@ async function packaged(body: (copy: string) => Promise<void>): Promise<void> {
   }
 }
 
-function run(copy: string) {
+function run(
+  copy: string,
+  command: readonly string[] = [
+    join(copy, "dist/bin/forge.js"),
+    "--help",
+    "--json",
+  ],
+) {
   const node = Bun.which("node");
   if (!node) throw new Error("Node is required");
   const { exitCode, stdout, stderr } = Bun.spawnSync(
     [
       node,
       `--import=${pathToFileURL(join(copy, "recorder.mjs")).href}`,
-      join(copy, "dist/bin/forge.js"),
-      "--help",
-      "--json",
+      ...command,
     ],
     {
       cwd: copy,
@@ -109,7 +114,9 @@ test("source maps name each module once and hold no source text", async () => {
     await bundleCli(join(copy, "dist"));
     const assembly = join(copy, "dist/src/assembly");
     const sources = readdirSync(assembly)
-      .filter((name) => /^cli-.*\.js$/.test(name))
+      .filter(
+        (name) => /^cli-.*\.js$/.test(name) && name !== "cli-daemon-client.js",
+      )
       .flatMap((name) => {
         const map = JSON.parse(
           readFileSync(join(assembly, `${name}.map`), "utf8"),
@@ -157,6 +164,30 @@ test("the report sender is found from its own module and from the bundle", () =>
     join(root, "dist/bin/forge-report-sender.js"),
   );
   expect(senders).toEqual([sender, sender]);
+}, 60_000);
+
+test("the daemon client loads one file besides the version", async () => {
+  await packaged(async (copy) => {
+    await bundleCli(join(copy, "dist"));
+    const client = run(copy, [
+      "--input-type=module",
+      "--eval",
+      `await import(${JSON.stringify(
+        pathToFileURL(join(copy, "dist/src/assembly/cli-daemon-client.js"))
+          .href,
+      )}).then(({ readDaemonKey }) =>
+        readDaemonKey(${JSON.stringify(copy)}, ${JSON.stringify(
+          join(copy, "absent.key"),
+        )}),
+      ).then((key) => console.log(key));`,
+    ]);
+    expect(client.exitCode).toBe(0);
+    expect(["absent", "untrusted"]).toContain(client.stdout.trim());
+    expect(client.modules.sort()).toEqual([
+      "src/assembly/cli-daemon-client.js",
+      "src/version.js",
+    ]);
+  });
 }, 60_000);
 
 test("a crash position in the bundle leads back to its module and line", async () => {

@@ -3,16 +3,15 @@ import { basename, dirname, join, resolve } from "node:path";
 import { writeGenerated } from "./gen/write.ts";
 
 const PREFIX = "cli-";
-const ENTRIES = ["daemon-client", "daemon-launch", "command", "index"];
+const SINGLE_FILE_ENTRIES = ["daemon-client"];
+const SPLIT_ENTRIES = ["daemon-launch", "command", "index"];
+const ENTRIES = [...SINGLE_FILE_ENTRIES, ...SPLIT_ENTRIES];
 const SHARED_WITH_SERVE_BRIDGE = [
   "../contract/failure.js",
   "../ports/identity-mint.js",
 ];
-const KEPT_APART = [
-  "../version.js",
-  "../../bin/forge.js",
-  ...SHARED_WITH_SERVE_BRIDGE,
-];
+const VERSION = "../version.js";
+const KEPT_APART = [VERSION, "../../bin/forge.js", ...SHARED_WITH_SERVE_BRIDGE];
 
 export async function bundleCli(dist: string): Promise<readonly string[]> {
   const assembly = join(dist, "src/assembly");
@@ -24,42 +23,53 @@ export async function bundleCli(dist: string): Promise<readonly string[]> {
       throw new Error(`Expected one import of ${specifier} in bin/forge.js`);
     bin = bin.replace(specifier, `"../src/assembly/${PREFIX}${entry}.js"`);
   }
-  const built = await Bun.build({
-    entrypoints: ENTRIES.map((entry) => join(assembly, `${entry}.js`)),
-    outdir: assembly,
-    root: assembly,
-    target: "node",
-    format: "esm",
-    splitting: true,
-    packages: "external",
-    sourcemap: "external",
-    naming: {
-      entry: `${PREFIX}[name].[ext]`,
-      chunk: `${PREFIX}[name]-[hash].[ext]`,
-    },
-    plugins: [
-      {
-        name: "one-instance",
-        setup(build) {
-          build.onResolve(
-            { filter: /^\.\.?\/.*\.js$/ },
-            ({ path, importer }) => {
-              const target = resolve(dirname(importer), path);
-              const kept = KEPT_APART.find(
-                (name) => resolve(assembly, name) === target,
-              );
-              return kept === undefined
-                ? undefined
-                : { path: kept, external: true };
-            },
-          );
-        },
+  const build = (
+    entries: readonly string[],
+    splitting: boolean,
+    keptApart: readonly string[],
+  ) =>
+    Bun.build({
+      entrypoints: entries.map((entry) => join(assembly, `${entry}.js`)),
+      outdir: assembly,
+      root: assembly,
+      target: "node",
+      format: "esm",
+      splitting,
+      packages: "external",
+      sourcemap: "external",
+      naming: {
+        entry: `${PREFIX}[name].[ext]`,
+        chunk: `${PREFIX}[name]-[hash].[ext]`,
       },
-    ],
-  });
-  if (!built.success)
-    throw new AggregateError(built.logs, "bundling the CLI failed");
-  const written = new Set(built.outputs.map(({ path }) => basename(path)));
+      plugins: [
+        {
+          name: "one-instance",
+          setup(build) {
+            build.onResolve(
+              { filter: /^\.\.?\/.*\.js$/ },
+              ({ path, importer }) => {
+                const target = resolve(dirname(importer), path);
+                const kept = keptApart.find(
+                  (name) => resolve(assembly, name) === target,
+                );
+                return kept === undefined
+                  ? undefined
+                  : { path: kept, external: true };
+              },
+            );
+          },
+        },
+      ],
+    });
+  const builds = [
+    await build(SPLIT_ENTRIES, true, KEPT_APART),
+    await build(SINGLE_FILE_ENTRIES, false, [VERSION]),
+  ];
+  for (const { success, logs } of builds)
+    if (!success) throw new AggregateError(logs, "bundling the CLI failed");
+  const written = new Set(
+    builds.flatMap(({ outputs }) => outputs.map(({ path }) => basename(path))),
+  );
   for (const name of readdirSync(assembly))
     if (name.startsWith(PREFIX) && !written.has(name))
       rmSync(join(assembly, name));
