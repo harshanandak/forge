@@ -424,6 +424,12 @@ function recordedOrigin(
     return undefined;
   const entry = nearestGitEntry(dir);
   if (entry === undefined) return undefined;
+  for (let current = dir; ; current = dirname(current)) {
+    if (repositoryDir(current)) return undefined;
+    if (current === entry.root) break;
+    const parent = dirname(current);
+    if (parent === current) break;
+  }
   try {
     const dotGit = join(entry.root, ".git");
     let admin = dotGit;

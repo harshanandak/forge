@@ -215,3 +215,13 @@ test("a directory symlink resolves to the target repository's origin", async () 
   );
   expect(await nameOf(linkedOutside)).toBeUndefined();
 });
+
+test("git is asked when discovery crosses a nested bare repository", async () => {
+  const outer = repository(remote("/r/alpha"));
+  const nested = join(outer, "nested.git");
+  mkdirSync(nested);
+  git(nested, "init", "--bare", "-q");
+  git(nested, "remote", "add", "origin", "/r/beta.git");
+  expect(await nameOf(nested)).toBe(ASKED);
+  expect(await nameOf(join(nested, "refs"))).toBe(ASKED);
+});
