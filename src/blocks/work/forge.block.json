@@ -157,7 +157,7 @@
       "args": ["id"]
     },
     "issue.release": {
-      "input": "schemas/ItemRef.json",
+      "input": "schemas/ReleaseInput.json",
       "output": "schemas/ItemRef.json",
       "context": "leased",
       "timeoutMs": 15000,

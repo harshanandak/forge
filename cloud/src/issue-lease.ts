@@ -25,7 +25,7 @@ const { "issue.renew": renew, "issue.release": release } = manifest.operations;
 if (
   renew.input !== "schemas/ClaimInput.json" ||
   renew.output !== "schemas/LeaseGrant.json" ||
-  release.input !== "schemas/ItemRef.json" ||
+  release.input !== "schemas/ReleaseInput.json" ||
   release.output !== "schemas/ItemRef.json"
 )
   throw new Error(

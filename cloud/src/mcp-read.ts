@@ -6,6 +6,7 @@ import CreateItemInput from "../../src/blocks/work/schemas/CreateItemInput.json"
 import ItemRef from "../../src/blocks/work/schemas/ItemRef.json" with { type: "json" };
 import ListItemsInput from "../../src/blocks/work/schemas/ListItemsInput.json" with { type: "json" };
 import OrientInput from "../../src/blocks/work/schemas/OrientInput.json" with { type: "json" };
+import ReleaseInput from "../../src/blocks/work/schemas/ReleaseInput.json" with { type: "json" };
 import UpdateItemInput from "../../src/blocks/work/schemas/UpdateItemInput.json" with { type: "json" };
 import { mcpToolName } from "../../src/contract/naming.ts";
 import { bundleSchema } from "../../src/contract/schema-bundle.ts";
@@ -21,7 +22,7 @@ import {
   type McpToolAnnotations,
 } from "./mcp-annotations.ts";
 import { BLOCK_TOOLS } from "./mcp-blocks.ts";
-import { splitLeaseGeneration, withLeaseGeneration } from "./mcp-lease.ts";
+import { splitLeaseGeneration, requiringLeaseGeneration } from "./mcp-lease.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 
@@ -53,6 +54,7 @@ const INPUTS: Readonly<Record<string, SchemaObject>> = {
   "schemas/CommentInput.json": CommentInput,
   "schemas/claim.input.json": ClaimInput,
   "schemas/CloseInput.json": CloseInput,
+  "schemas/ReleaseInput.json": ReleaseInput,
   "schemas/UpdateItemInput.json": UpdateItemInput,
 };
 
@@ -263,7 +265,7 @@ export const MCP_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
   const name = mcpToolName(tool.op);
   return declaration?.callers.includes("agent") === true && name !== undefined
     ? [
-        withLeaseGeneration({
+        requiringLeaseGeneration({
           ...tool,
           name,
           inputSchema: publishedSchema(declaration.input),

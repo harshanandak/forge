@@ -34,19 +34,6 @@ const issue = (fields: object) => ({
 
 const lease = (generation: number) => ({ generation, subject: "issue:work-1" });
 
-const namesLease = (generation: number) => ({
-  hosted: {
-    reason: "A hosted caller has no session store, so it names its lease",
-    add: { leaseGeneration: generation },
-  },
-});
-
-const unnamedLease: Difference = {
-  reason:
-    "A local caller cannot name a generation, so a lost lease belongs to its new holder",
-  expect: { code: "LEASE_NOT_HELD" },
-};
-
 const noRetryKey: Difference = {
   reason: "Local issue commands do not take intent_id yet",
   expect: { code: "INPUT_INVALID" },
@@ -166,10 +153,9 @@ export const MATRIX: readonly Step[] = [
   {
     name: "release another session's claim",
     op: "issue.release",
-    input: { id: "a-1" },
+    input: { id: "a-1", leaseGeneration: 1 },
     as: "second",
     expect: { code: "LEASE_NOT_HELD" },
-    differs: namesLease(1),
   },
   {
     name: "orient on the claimed issue",
@@ -185,11 +171,28 @@ export const MATRIX: readonly Step[] = [
     },
   },
   {
-    name: "release the claim",
+    name: "release with a malformed generation",
+    op: "issue.release",
+    input: { id: "a-1", leaseGeneration: 0 },
+    expect: { code: "INPUT_INVALID" },
+    differs: {
+      hosted: {
+        reason: "A hosted caller always names its lease",
+        expect: { code: "CONTEXT_MISSING" },
+      },
+    },
+  },
+  {
+    name: "release without naming the lease",
     op: "issue.release",
     input: { id: "a-1" },
     expect: { result: { id: "a-1" } },
-    differs: namesLease(1),
+    differs: {
+      hosted: {
+        reason: "A hosted caller has no session store, so it names its lease",
+        add: { leaseGeneration: 1 },
+      },
+    },
   },
   {
     name: "claim again from another session",
@@ -201,14 +204,13 @@ export const MATRIX: readonly Step[] = [
   {
     name: "close with a stale lease",
     op: "issue.close",
-    input: { id: "a-1", withoutReceipt: "done" },
+    input: { id: "a-1", withoutReceipt: "done", leaseGeneration: 1 },
     expect: { code: "LEASE_STALE" },
-    differs: { ...namesLease(1), local: unnamedLease },
   },
   {
     name: "close with the current lease",
     op: "issue.close",
-    input: { id: "a-1", withoutReceipt: "done" },
+    input: { id: "a-1", withoutReceipt: "done", leaseGeneration: 2 },
     as: "second",
     expect: {
       result: issue({
@@ -219,7 +221,6 @@ export const MATRIX: readonly Step[] = [
         lease: lease(2),
       }),
     },
-    differs: namesLease(2),
   },
   {
     name: "claim a closed issue",

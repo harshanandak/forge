@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "required": ["id"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "leaseGeneration": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The generation your issue_claim returned."
+    }
+  },
+  "additionalProperties": false
+}

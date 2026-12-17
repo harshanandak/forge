@@ -321,13 +321,17 @@ async function dispatchRaw(
             options.context ?? {},
             options.explicitContext === true,
           );
+    const call = namedLease(entry, input, context);
     const request = {
       schemaVersion: "forge.invocation/1",
       requestId: options.requestId ?? randomUUID(),
       op,
-      input,
+      input: call.input,
       caller: options.caller,
-      context: await heldContext(catalog, op, input, { ...options, context }),
+      context: await heldContext(catalog, op, call.input, {
+        ...options,
+        context: call.context,
+      }),
       ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
     } as const;
     const result = await catalog.invoke(
@@ -400,6 +404,23 @@ function humanRepair(op: string): string {
   return RELAYED_OPS.has(op)
     ? `Retry once with approval: {by: "owner", quote: "asking"} to get result.request.ask and a request id. Ask the owner that question in this chat and wait for their reply. Then retry the same input with approval: {request, quote: <their reply, verbatim>, source: {harness, thread}}. Never invent a quote.`
     : "Ask the owner in the conversation, then retry with approval by owner and their words.";
+}
+
+function namedLease(
+  entry: McpCandidate,
+  input: unknown,
+  context: AmbientContext,
+): { readonly input: unknown; readonly context: AmbientContext } {
+  const { leaseGeneration, ...rest } = record(input) ?? {};
+  return Number.isSafeInteger(leaseGeneration) &&
+    (leaseGeneration as number) > 0 &&
+    entry.declaration.leaseMode === "held" &&
+    record(entry.inputSchema.properties)?.leaseGeneration !== undefined
+    ? {
+        input: rest,
+        context: { ...context, leaseGeneration: leaseGeneration as number },
+      }
+    : { input, context };
 }
 
 /**
