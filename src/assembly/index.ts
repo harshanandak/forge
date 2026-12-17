@@ -157,6 +157,7 @@ import {
 } from "../adapters/process/index.ts";
 import {
   blockCapture,
+  buildCheckedBlocks,
   resolveBlock,
   resolveConfiguredBlock,
   sourceFor,
@@ -902,6 +903,7 @@ async function assemble(
               blockCapture,
               undefined,
               "builtin" in source,
+              "builtin" in source ? buildCheckedBlocks() : undefined,
             );
             reusable?.set(key, found);
           } catch (error) {
