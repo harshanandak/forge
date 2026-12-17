@@ -12,6 +12,7 @@ import {
 import type { Unavailable } from "../../generated/types.ts";
 import type { ProcessPort, ProcessResult } from "../../ports/process.ts";
 import type { VcsPort, WorkingTreeStatus } from "../../ports/vcs.ts";
+import { plainOriginUrl } from "./origin-config.ts";
 
 export type GitErrorCode =
   "GIT_UNAVAILABLE" | "GIT_FAILED" | "GIT_OUTPUT_LIMIT";
@@ -395,6 +396,46 @@ export async function checkoutScopeRoot(
   return checkout && mainCheckoutPath(checkout.root, options);
 }
 
+const CONFIG_OVERRIDES = new Set([
+  "GIT_CONFIG",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+]);
+
+function recordedOrigin(
+  dir: string,
+  env: Readonly<Record<string, string>>,
+): string | undefined {
+  if (Object.keys(env).some((name) => CONFIG_OVERRIDES.has(name.toUpperCase())))
+    return undefined;
+  const entry = nearestGitEntry(dir);
+  if (entry === undefined) return undefined;
+  const read = (folder: string, name: string) =>
+    readFileSync(join(folder, name), "utf8");
+  try {
+    let admin = join(entry.root, ".git");
+    if (entry.kind === "file") {
+      const pointer = readFileSync(admin, "utf8");
+      if (!pointer.startsWith("gitdir: ")) return undefined;
+      admin = metadataPath(entry.root, pointer.slice("gitdir: ".length));
+    }
+    if (!metadataEntry(join(admin, "HEAD"))?.isFile()) return undefined;
+    const shared = metadataEntry(join(admin, "commondir"))
+      ? metadataPath(admin, read(admin, "commondir"))
+      : admin;
+    if (!repositoryDir(shared)) return undefined;
+    return plainOriginUrl(read(shared, "config"), (path) => read(shared, path));
+  } catch {
+    return undefined;
+  }
+}
+
+function repositoryNameOf(url: string): string | undefined {
+  const repositoryFolder = url.replace(/[/\\]\.git[/\\]*$/, "");
+  const lastSegment = /([^/\\:]+?)(?:\.git)?[/\\]*$/.exec(repositoryFolder);
+  return lastSegment?.[1];
+}
+
 /**
  * The repository's name as its `origin` remote names it (`forge` for `.../forge.git`), so every
  * clone and worktree of one repository agrees whatever its folder is called. Undefined outside a
@@ -407,6 +448,9 @@ export async function originRepositoryName(
 ): Promise<string | undefined> {
   if (nearestGitEntry(dir) === undefined) return undefined;
   const env = gitEnvironment(options.env);
+  const recorded = recordedOrigin(dir, env);
+  const known = recorded && repositoryNameOf(recorded);
+  if (known) return known;
   const found = options.process.resolve("git", env);
   if (found.kind === "unavailable") return undefined;
   try {
@@ -428,12 +472,9 @@ export async function originRepositoryName(
     if (status !== 0 && !missing)
       throw new GitCommandError("GIT_FAILED", detail, status);
     if (missing) return undefined;
-    // A local checkout remote may point at its Git directory rather than its repository folder.
-    const origin = firstLine(result.stdout).replace(/[/\\]\.git[/\\]*$/, "");
-    // The last path segment of an https, ssh or scp-style URL, or of a local path.
-    const name = /([^/\\:]+?)(?:\.git)?[/\\]*$/.exec(origin);
+    const name = repositoryNameOf(firstLine(result.stdout));
     if (!name) throw new GitCommandError("GIT_FAILED", detail, 0);
-    return name?.[1];
+    return name;
   } catch (error) {
     if (error instanceof Error && error.name === "ProcessSpawnError")
       throw new GitCommandError("GIT_FAILED", error.message, null);
