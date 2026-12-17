@@ -1007,6 +1007,27 @@
       }
     },
     {
+      "id": "forge.agent-config",
+      "title": "Agent configuration",
+      "summary": "Check one folder of agent instructions, skills and MCP servers, and compare it with the files each agent has.",
+      "status": "beta",
+      "docs": ["src/blocks/agent-config/README.md"],
+      "operations": [
+        {
+          "blockId": "forge/agent-config",
+          "declaredOp": "setup.check",
+          "cli": "forge setup check",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "94b93fdbf4607183611efdc18fb6a6e92b7efa33",
+        "sourcePaths": ["src/blocks/agent-config/index.ts"],
+        "testPaths": ["test/blocks/agent-config/bundle.test.ts"],
+        "supportLimitation": "Opt-in block. Outside the supported release."
+      }
+    },
+    {
       "id": "forge.board",
       "title": "Board foreground command",
       "summary": "Run the foreground Board command when the Board block is enabled.",
