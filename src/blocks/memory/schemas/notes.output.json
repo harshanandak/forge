@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "notes": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "defs.json#/$defs/NoteId"
+          },
+          "level": {
+            "$ref": "defs.json#/$defs/Level"
+          },
+          "origin": {
+            "$ref": "defs.json#/$defs/Origin"
+          },
+          "readOnly": {
+            "$ref": "defs.json#/$defs/ReadOnly"
+          },
+          "proposedForget": {
+            "$ref": "defs.json#/$defs/ProposedForget"
+          },
+          "status": {
+            "$ref": "defs.json#/$defs/NoteStatus"
+          },
+          "pendingProposal": {
+            "const": true,
+            "description": "An edit of this accepted note waits for the owner; show returns it."
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "trust": {
+            "$ref": "defs.json#/$defs/Trust"
+          },
+          "scope": {
+            "$ref": "defs.json#/$defs/Scope"
+          },
+          "tags": {
+            "$ref": "defs.json#/$defs/Tags"
+          },
+          "updatedAt": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "createdAt": {
+            "$ref": "defs.json#/$defs/Note/properties/createdAt"
+          },
+          "createdAtApprox": {
+            "$ref": "defs.json#/$defs/Note/properties/createdAtApprox"
+          },
+          "kind": {
+            "$ref": "defs.json#/$defs/Note/properties/kind"
+          },
+          "text": {
+            "$ref": "defs.json#/$defs/Untrusted"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "level",
+          "origin",
+          "revision",
+          "trust",
+          "tags",
+          "text",
+          "updatedAt"
+        ]
+      }
+    },
+    "truncated": {
+      "type": "boolean",
+      "description": "More notes follow; pass next as after to read them."
+    },
+    "next": {
+      "type": "string",
+      "pattern": "^n:[1-9][0-9]{0,8}$"
+    }
+  },
+  "additionalProperties": false,
+  "required": ["notes", "truncated"]
+}

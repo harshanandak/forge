@@ -859,6 +859,12 @@
         },
         {
           "blockId": "forge/memory",
+          "declaredOp": "memory.list",
+          "cli": "forge memory list",
+          "mcp": { "exposure": "tool", "name": "memory_list" }
+        },
+        {
+          "blockId": "forge/memory",
           "declaredOp": "memory.show",
           "cli": "forge memory show",
           "mcp": { "exposure": "tool", "name": "memory_show" }
@@ -928,6 +934,12 @@
           "declaredOp": "decision.adopt",
           "cli": "forge decision adopt",
           "mcp": { "exposure": "tool", "name": "decision_adopt" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "decision.show",
+          "cli": "forge decision show",
+          "mcp": { "exposure": "tool", "name": "decision_show" }
         },
         {
           "blockId": "forge/memory",

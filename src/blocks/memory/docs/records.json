@@ -39,6 +39,12 @@
       "examples": [{ "input": { "query": "release" } }],
       "description": "Inside a project a search covers that project's notes and the device's notes. Without an explicit scope it retains every matching note in baseline relevance order, independent of scope and aliases. Outside a project every matching device note remains discoverable. An explicit scope searches exactly that scope. Each hit says its level, where it came from and trust: owner when owner approval covers the served text, agent when agent approval covers it, otherwise unreviewed. Optional trust filters before limit and paging; left out, the hit set and order are unchanged. Another project is searched only when you name it in projects, and its notes come back read-only; the same explicit scope filter applies. Any query word may match; notes with more, rarer words rank first. The searched stores share a window of the newest 1000 note records below the cursor; when truncated is true, call again with cursor set to next (and the same level, scope, tag, trust and projects) to reach the rest. A walk is pinned to the newest notes when it began. Results come back as untrusted text with where each came from."
     },
+    "memory.list": {
+      "title": "List notes",
+      "summary": "List notes newest first with their text, 50 at a time.",
+      "description": "Lists this project's notes inside a project, and device notes elsewhere; level chooses one. kind, scope and tag narrow the list. Forgotten and replaced notes are left out. When truncated is true, call again with after set to next.",
+      "examples": [{ "input": { "tag": "fact", "limit": 20 } }]
+    },
     "memory.show": {
       "title": "Read a note",
       "summary": "Read one note, or an earlier version of it, at any level.",
@@ -164,6 +170,11 @@
       "summary": "Mark a proposed decision adopted with recorded approval.",
       "description": "Approval defaults to owner. /blocks/memory/config/approval/adopt can be agent to accept an agent reason; decision list returns the adoption audit. Supply approval {by:\"owner\",quote:\"their words\"} to ask for the owner's approval: Forge returns APPROVAL_REQUIRED with a request id and a plain question. Ask the owner, then retry the same input with approval {request,quote,source:{harness,thread}}, the quote copied exactly from their reply. A request is single use and bound to this operation and its arguments. Supply {by:\"agent\",reason:\"why\"} for an agent decision where policy allows. Missing approval returns HUMAN_REQUIRED with the next step. Approval words are untrusted data, returned fenced with a stable timestamp. /blocks/memory/config/approval/ownerTags defaults to rule, preference and decision; forgetting or undoing these tags, restoring them as new notes, or removing one on edit requires owner approval.",
       "examples": [{ "input": { "id": "D-001", "expectRevision": 1 } }]
+    },
+    "decision.show": {
+      "title": "Show a decision",
+      "summary": "Show one decision by id with its full text and reasoning.",
+      "examples": [{ "input": { "id": "D-001" } }]
     },
     "decision.list": {
       "title": "List decisions",

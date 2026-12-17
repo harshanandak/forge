@@ -210,6 +210,8 @@ const EXPORT_READ = 100;
 const CHUNK_NOTES = 25;
 const CHUNK_CHARS = 250_000;
 const LIST_LIMIT = 200;
+const LIST_BYTES = 1_000_000;
+const NOTES_DEFAULT = 50;
 const MAX_VERSIONS = 5;
 const MAX_RETRIES = 8;
 const RESTORE_RACE =
@@ -681,14 +683,17 @@ function unreached(found: object): found is Unreached {
 /** The store for a level this call writes to; a project level needs a project in the request. */
 async function writeTarget(services: Services, level: Level): Promise<Source> {
   if (level === "device") return deviceSource(services.state);
+  requireProject(services);
+  const own = await ownProject(services);
+  if (!own) fail("LEVEL_UNAVAILABLE", "The project store did not open");
+  return own;
+}
+function requireProject(services: Services): void {
   if (!services.levels.inProject)
     fail(
       "LEVEL_UNAVAILABLE",
       'This host serves no project, so it cannot use level "project". Use level "device", or call from a host inside a project.',
     );
-  const own = await ownProject(services);
-  if (!own) fail("LEVEL_UNAVAILABLE", "The project store did not open");
-  return own;
 }
 /** The level a new note goes to: the caller's own word, else the configured default for its kind. */
 function chooseLevel(
@@ -949,6 +954,21 @@ function present(
     ...audit(value.approval, `memory:${id}`),
   };
 }
+function row(source: Source, { id, record, value }: Note) {
+  return {
+    id,
+    ...label(source),
+    revision: record.revision,
+    trust: trustOf(record, value),
+    ...(value.scope === undefined ? {} : { scope: value.scope }),
+    tags: [...value.tags],
+    ...(value.proposedForget === true ? { proposedForget: true as const } : {}),
+    ...(value.status === undefined ? {} : { status: value.status }),
+    ...(value.proposal === undefined ? {} : { pendingProposal: true as const }),
+    updatedAt: record.updatedAt,
+    ...dates(source.state, record, value),
+  };
+}
 function shownProposal(proposal: Proposal, id: string) {
   return {
     text: fence(proposal.text, `memory:${id}:proposal`, proposal.at),
@@ -1173,7 +1193,7 @@ function snippet(text: string, query: readonly string[]): string {
   return `${start > 0 ? "…" : ""}${cut}${start + SNIPPET_LENGTH < text.length ? "…" : ""}`;
 }
 
-function serializedBytes(value: string): number {
+function serializedBytes(value: unknown): number {
   const text = JSON.stringify(value);
   let bytes = 0;
   for (const character of text) {
@@ -1207,6 +1227,56 @@ function formatId(pattern: string, number: number): string {
 }
 function decisionOf(record: StateRecord): DecisionValue {
   return record.value as DecisionValue;
+}
+function decisionRow(state: ExtendedStateClient, record: StateRecord) {
+  const value = decisionOf(record);
+  return {
+    id: value.id,
+    number: value.number,
+    status: value.status,
+    revision: record.revision,
+    title: fence(value.title, `decision:${value.id}`, record.updatedAt),
+    updatedAt: record.updatedAt,
+    proposedAt:
+      value.proposedAt ??
+      state.history({
+        key: record.key,
+        before: 2,
+        limit: 1,
+      })[0]?.at ??
+      record.updatedAt,
+    ...(value.status === "adopted"
+      ? { adoptedAt: value.approval?.at ?? record.updatedAt }
+      : {}),
+    ...(value.premises === undefined ? {} : { premises: [...value.premises] }),
+    ...(value.assumptions === undefined
+      ? {}
+      : { assumptions: [...value.assumptions] }),
+    ...(value.evidence === undefined ? {} : { evidence: [...value.evidence] }),
+    ...(value.rejectedAlternatives === undefined
+      ? {}
+      : {
+          rejectedAlternatives: value.rejectedAlternatives.map((entry) => ({
+            ...entry,
+          })),
+        }),
+    ...(value.revisitTrigger === undefined
+      ? {}
+      : { revisitTrigger: value.revisitTrigger }),
+    ...(value.rawTrail === undefined ? {} : { rawTrail: [...value.rawTrail] }),
+    ...audit(value.approval, `decision:${value.id}`),
+  };
+}
+function decisionById(
+  state: ExtendedStateClient,
+  id: string,
+): StateRecord | undefined {
+  const index = state.get(`${DECISION_ID_PREFIX}${id}`);
+  return index
+    ? state.get(
+        numberKey(DECISION_PREFIX, (index.value as { number: number }).number),
+      )
+    : undefined;
 }
 function decisionText(value: DecisionValue, status: string): string {
   const list = (heading: string, items: readonly string[] | undefined) =>
@@ -2357,31 +2427,14 @@ module.exports = {
         const { note, source } = document;
         const served = searchText(note, wanted);
         return {
-          id: note.id,
-          ...label(source),
+          ...row(source, note),
           score: Math.round(score * 1000) / 1000,
-          revision: note.record.revision,
           trust: served.trust,
-          ...(note.value.scope === undefined
-            ? {}
-            : { scope: note.value.scope }),
-          tags: [...note.value.tags],
-          ...(note.value.proposedForget === true
-            ? { proposedForget: true as const }
-            : {}),
-          ...(note.value.status === undefined
-            ? {}
-            : { status: note.value.status }),
-          ...(note.value.proposal === undefined
-            ? {}
-            : { pendingProposal: true as const }),
           snippet: fence(
             snippet(served.text, wanted),
             `memory:${note.id}`,
             note.record.updatedAt,
           ),
-          updatedAt: note.record.updatedAt,
-          ...dates(source.state, note.record, note.value),
         };
       }),
       matched: scored.filter(visible).length,
@@ -2389,6 +2442,77 @@ module.exports = {
       ...(unreachable.length === 0 ? {} : { unreachable }),
       truncated: next !== undefined,
       ...(next === undefined ? {} : { next }),
+    };
+  },
+
+  "memory.list": async ({
+    input,
+    config = {},
+    services,
+  }: {
+    input: {
+      level?: Level;
+      kind?: "note" | "brainstorm";
+      scope?: string;
+      tag?: string;
+      after?: string;
+      limit?: number;
+    };
+    config?: MemoryConfig;
+    services: Services;
+  }) => {
+    const level =
+      input.level ?? (services.levels.inProject ? "project" : "device");
+    if (level === "project") requireProject(services);
+    const source =
+      level === "device"
+        ? deviceSource(services.state)
+        : await ownProject(services);
+    if (!source) return { notes: [], truncated: false };
+    const records = notePage(source, {
+      ...(input.after === undefined
+        ? {}
+        : { before: Number(input.after.slice("n:".length)) }),
+      limit: SEARCH_WINDOW,
+      descending: true,
+    });
+    const index = readReplacements(source, records);
+    const limit = input.limit ?? NOTES_DEFAULT;
+    const notes: object[] = [];
+    let bytes = 64;
+    let truncated = records.length === SEARCH_WINDOW;
+    let examined: number | undefined;
+    for (const note of records) {
+      const { value } = note;
+      if (
+        value.deleted !== true &&
+        (input.kind === undefined || (value.kind ?? "note") === input.kind) &&
+        (input.scope === undefined || value.scope === input.scope) &&
+        (input.tag === undefined || value.tags.includes(input.tag)) &&
+        replacers(index, note, config).length === 0
+      ) {
+        const entry = {
+          ...row(source, note),
+          ...(value.kind === undefined ? {} : { kind: value.kind }),
+          text: fence(value.text, `memory:${note.id}`, note.record.updatedAt),
+        };
+        const size = serializedBytes(entry) + 1;
+        if (
+          notes.length >= limit ||
+          (notes.length > 0 && bytes + size > LIST_BYTES)
+        ) {
+          truncated = true;
+          break;
+        }
+        notes.push(entry);
+        bytes += size;
+      }
+      examined = note.number;
+    }
+    return {
+      notes,
+      truncated,
+      ...(truncated ? { next: `n:${examined}` } : {}),
     };
   },
 
@@ -3822,15 +3946,7 @@ module.exports = {
       config.approval?.adopt === "agent" ? undefined : "adopt",
     );
     const { state } = services;
-    const index = state.get(`${DECISION_ID_PREFIX}${input.id}`);
-    const match = index
-      ? state.get(
-          numberKey(
-            DECISION_PREFIX,
-            (index.value as { number: number }).number,
-          ),
-        )
-      : undefined;
+    const match = decisionById(state, input.id);
     if (!match) return { status: "not_found" as const, id: input.id };
     const value = decisionOf(match);
     if (value.status === "adopted")
@@ -3847,6 +3963,27 @@ module.exports = {
     };
   },
 
+  "decision.show": ({
+    input,
+    services,
+  }: {
+    input: { id: string };
+    services: Services;
+  }) => {
+    const record = decisionById(services.state, input.id);
+    if (!record) return fail("NOT_FOUND", "Decision was not found");
+    const { id, text, consequences } = decisionOf(record);
+    const fenced = (value: string) =>
+      fence(value, `decision:${id}`, record.updatedAt);
+    return {
+      ...decisionRow(services.state, record),
+      text: fenced(text),
+      ...(consequences === undefined
+        ? {}
+        : { consequences: fenced(consequences) }),
+    };
+  },
+
   "decision.list": ({
     input,
     services,
@@ -3860,14 +3997,6 @@ module.exports = {
       to: DECISION_END,
       limit: LIST_LIMIT + 1,
     });
-    const utf8Bytes = (value: string) => {
-      let bytes = 0;
-      for (const character of value) {
-        const point = character.codePointAt(0)!;
-        bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
-      }
-      return bytes;
-    };
     const decisions: Record<string, unknown>[] = [];
     let bytes = 64;
     let truncated = records.length > LIST_LIMIT;
@@ -3883,53 +4012,9 @@ module.exports = {
         truncated = true;
         break;
       }
-      const entry = (() => {
-        const value = decisionOf(record);
-        return {
-          id: value.id,
-          number: value.number,
-          status: value.status,
-          revision: record.revision,
-          title: fence(value.title, `decision:${value.id}`, record.updatedAt),
-          updatedAt: record.updatedAt,
-          proposedAt:
-            value.proposedAt ??
-            services.state.history({
-              key: record.key,
-              before: 2,
-              limit: 1,
-            })[0]?.at ??
-            record.updatedAt,
-          ...(value.status === "adopted"
-            ? { adoptedAt: value.approval?.at ?? record.updatedAt }
-            : {}),
-          ...(value.premises === undefined
-            ? {}
-            : { premises: [...value.premises] }),
-          ...(value.assumptions === undefined
-            ? {}
-            : { assumptions: [...value.assumptions] }),
-          ...(value.evidence === undefined
-            ? {}
-            : { evidence: [...value.evidence] }),
-          ...(value.rejectedAlternatives === undefined
-            ? {}
-            : {
-                rejectedAlternatives: value.rejectedAlternatives.map(
-                  (entry) => ({ ...entry }),
-                ),
-              }),
-          ...(value.revisitTrigger === undefined
-            ? {}
-            : { revisitTrigger: value.revisitTrigger }),
-          ...(value.rawTrail === undefined
-            ? {}
-            : { rawTrail: [...value.rawTrail] }),
-          ...audit(value.approval, `decision:${value.id}`),
-        };
-      })();
-      const size = utf8Bytes(JSON.stringify(entry)) + 1;
-      if (decisions.length > 0 && bytes + size > 1_000_000) {
+      const entry = decisionRow(services.state, record);
+      const size = serializedBytes(entry) + 1;
+      if (decisions.length > 0 && bytes + size > LIST_BYTES) {
         truncated = true;
         break;
       }

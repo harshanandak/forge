@@ -60,6 +60,16 @@
       "stability": "stable",
       "timeoutMs": 5000
     },
+    "memory.list": {
+      "input": "schemas/notes.input.json",
+      "output": "schemas/notes.output.json",
+      "context": "device",
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
     "memory.show": {
       "input": "schemas/show.input.json",
       "output": "schemas/show.output.json",
@@ -186,6 +196,17 @@
       "callers": ["agent", "human"],
       "stability": "stable",
       "timeoutMs": 15000
+    },
+    "decision.show": {
+      "input": "schemas/decision.input.json",
+      "output": "schemas/decision.output.json",
+      "context": "project",
+      "effects": [],
+      "args": ["id"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
     },
     "decision.list": {
       "input": "schemas/list.input.json",
