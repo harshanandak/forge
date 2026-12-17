@@ -47,7 +47,7 @@ function alive(pid: number): boolean {
 
 test.skipIf(process.platform !== "win32").each([
   ["node", node, [launcher]],
-  ["cmd", "cmd.exe", ["/d", "/c", node, launcher]],
+  ["cmd", "cmd.exe", ["/d", "/c", "call", node, launcher]],
   ["PowerShell", "powershell.exe", powerShellArgs(`& "${node}" "${launcher}"`)],
 ])(
   "output captured through %s closes while the background process still runs",
@@ -61,11 +61,11 @@ test.skipIf(process.platform !== "win32").each([
     child.stdout.on("data", (data) => (stdout += data));
     child.stderr.on("data", (data) => (stderr += data));
     await once(child, "close");
+    expect(stderr).toBe("");
     const pid = Number(stdout.trim());
+    expect(pid).toBeGreaterThan(0);
     const stillRunning = alive(pid);
     if (stillRunning) process.kill(pid);
-    expect(stderr).toBe("");
-    expect(pid).toBeGreaterThan(0);
     expect(stillRunning).toBe(true);
   },
 );
