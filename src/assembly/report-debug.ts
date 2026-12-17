@@ -17,6 +17,7 @@ import type { ResultEnvelope } from "../generated/types.ts";
 import { validateTimestamp } from "../generated/validators.ts";
 import { record } from "../surface/dispatch.ts";
 import { buildIdentity } from "../version.ts";
+import { originalFrame } from "./bundled-frame.ts";
 import { firstPartyBlocks } from "./first-party.ts";
 import { readDeclaredManifest } from "./report-reservation.ts";
 import {
@@ -58,6 +59,7 @@ const FRAME_FILES = new Map(
     ),
   ),
 );
+const BUNDLE = new URL("./cli-", import.meta.url).href;
 const natural = (n: unknown): n is number =>
   typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 const positive = (n: unknown): n is number => natural(n) && n > 0;
@@ -70,9 +72,17 @@ function captureFrames(error: unknown, observed: Observations, op: string) {
   for (const line of lines.slice(1)) {
     const match = /^\s*at (?:.*? \()?(.+):(\d+):(\d+)\)?\s*$/.exec(line);
     if (!match) continue;
-    const module = FRAME_FILES.get(match[1]!);
-    const row = Number(match[2]);
-    const column = Number(match[3]);
+    const at = {
+      url: match[1]!,
+      line: Number(match[2]),
+      column: Number(match[3]),
+    };
+    const from = at.url.startsWith(BUNDLE)
+      ? originalFrame(at.url, at.line, at.column)
+      : at;
+    if (!from) continue;
+    const module = FRAME_FILES.get(from.url);
+    const { line: row, column } = from;
     if (!module || !positive(row) || !positive(column)) continue;
     if (frames.length < FRAME_LIMIT)
       frames.push({ module, symbol: UNAVAILABLE, line: row, column });

@@ -21,7 +21,10 @@ import {
 } from "../../node-fixtures/state/counterfactuals.ts";
 import { asyncCounterfactuals } from "../../node-fixtures/async-handlers/counterfactuals.ts";
 import { runFixtures } from "../../integration/fixtures/run.ts";
-import { packedConsumer } from "../../integration/packed-consumer.ts";
+import {
+  packedConsumer,
+  runSeparateModules,
+} from "../../integration/packed-consumer.ts";
 import { environmentWithoutBun } from "../../../tools/pack-smoke/environment.ts";
 import { assertCounterfactualResult } from "../../integration/counterfactual-result.ts";
 const root = resolve(import.meta.dirname, "../../..");
@@ -71,6 +74,7 @@ test("installed async ABI: supervised cleanup, strict containment, service revoc
       recursive: true,
       filter: (path) => !path.endsWith(".map") && !path.endsWith(".ts"),
     });
+    runSeparateModules(privateCopy);
     symlinkSync(
       resolve(consumer, "node_modules"),
       join(work, "node_modules"),

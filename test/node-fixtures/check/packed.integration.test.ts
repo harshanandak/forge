@@ -11,7 +11,10 @@ import {
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { counterfactuals } from "./counterfactuals.ts";
-import { packedConsumer } from "../../integration/packed-consumer.ts";
+import {
+  packedConsumer,
+  runSeparateModules,
+} from "../../integration/packed-consumer.ts";
 import { environmentWithoutBun } from "../../../tools/pack-smoke/environment.ts";
 
 let ecosystems: string[] = [];
@@ -115,6 +118,7 @@ test("packed Node check journeys and sharded remove-the-fix proofs", () => {
       recursive: true,
       filter: (path) => !path.endsWith(".map") && !path.endsWith(".ts"),
     });
+    runSeparateModules(isolated);
     symlinkSync(
       join(consumer, "node_modules"),
       join(isolated, "node_modules"),

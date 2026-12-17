@@ -18,7 +18,7 @@ import {
 } from "../node-fixtures/state/counterfactuals.ts";
 import { firstSliceMutations } from "./counterfactuals.ts";
 import { runFixtures } from "./fixtures/run.ts";
-import { packedConsumer } from "./packed-consumer.ts";
+import { packedConsumer, runSeparateModules } from "./packed-consumer.ts";
 import { environmentWithoutBun } from "../../tools/pack-smoke/environment.ts";
 
 function timed<T>(label: string, action: () => T): T {
@@ -113,6 +113,7 @@ test("packed first slice: npm detection, human admission, CLI/MCP parity and com
         filter: (path) => !path.endsWith(".map") && !path.endsWith(".ts"),
       }),
     );
+    runSeparateModules(isolated);
     // Package self-references resolve from each fixture's location. Keep fixtures
     // inside the private copy so imports, CLI and writer children load that copy.
     for (const name of fixtures)
