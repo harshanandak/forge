@@ -572,7 +572,11 @@ fn a_missing_package_reports_the_reinstall_remedy() {
         stderr(&output),
         "forge-native: the @southbrick/forge package is missing; reinstall @southbrick/forge\n"
     );
-    assert!(!stderr(&output).contains('/'));
+    assert!(
+        !stderr(&output)
+            .replace("@southbrick/forge", "")
+            .contains('/')
+    );
     assert!(!stderr(&output).contains('\\'));
 }
 
