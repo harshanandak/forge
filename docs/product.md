@@ -37,6 +37,16 @@ Plan and record an approved repository account binding and check outgoing commit
 - `forge/accounts` / `accounts.plan` · CLI `forge accounts plan` · MCP conditional `accounts_plan`
 - `forge/accounts` / `accounts.use` · CLI `forge accounts use` · MCP conditional `accounts_use`
 
+### Agent configuration
+
+Check one folder of agent instructions, skills and MCP servers, and compare it with the files each agent has.
+
+- ID `forge.agent-config`
+- Support limitation: Opt-in block. Outside the supported release.
+- Main witness `94b93fdbf4607183611efdc18fb6a6e92b7efa33` · source `src/blocks/agent-config/index.ts` · tests `test/blocks/agent-config/bundle.test.ts`
+- Docs `src/blocks/agent-config/README.md`
+- `forge/agent-config` / `setup.check` · CLI `forge setup check` · MCP human-only
+
 ### Board foreground command
 
 Run the foreground Board command when the Board block is enabled.

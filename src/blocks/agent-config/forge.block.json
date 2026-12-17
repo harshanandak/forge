@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "forge/agent-config",
+  "version": "0.1.0",
+  "authorAbi": "forge.author/v2",
+  "profile": "trusted-action/v2",
+  "entry": "entry.cjs",
+  "requires": [],
+  "operations": {
+    "setup.check": {
+      "input": "schemas/check-input.json",
+      "output": "schemas/check-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 15000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    }
+  },
+  "docs": "docs.json"
+}

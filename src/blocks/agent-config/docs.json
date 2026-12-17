@@ -1,0 +1,8 @@
+{
+  "operations": {
+    "setup.check": {
+      "title": "Check agent configuration",
+      "summary": "Check this folder's agent configuration and compare it with the files in your home folder. Writes nothing."
+    }
+  }
+}
