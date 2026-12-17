@@ -13,10 +13,20 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   blockCapture,
+  captureShippedBlock,
   readCheckedDigests,
+  readPackedBlocks,
 } from "../../../src/assembly/capture.ts";
-import { captureBlock } from "../../../src/core/catalog/index.ts";
-import { checkShippedBlocks } from "../../../tools/check-shipped-blocks.ts";
+import {
+  captureBlock,
+  capturePackedBlock,
+  type FileCapturePort,
+  type PackedBlock,
+} from "../../../src/core/catalog/index.ts";
+import {
+  checkShippedBlocks,
+  packShippedBlocks,
+} from "../../../tools/check-shipped-blocks.ts";
 
 setDefaultTimeout(30_000);
 
@@ -26,6 +36,8 @@ afterAll(() => rmSync(base, { recursive: true, force: true }));
 const recorded = new Set(
   JSON.parse(readFileSync(join(built, "checked.json"), "utf8")) as string[],
 );
+const packedFile = pathToFileURL(join(built, "packed.json"));
+const packedBuilt = readPackedBlocks(packedFile);
 const names = readdirSync(built).filter((name) =>
   existsSync(join(built, name, "forge.block.json")),
 );
@@ -160,4 +172,140 @@ test.each([
 test("a build with no blocks to check is refused", () => {
   const empty = mkdtempSync(join(base, "empty-"));
   expect(() => checkShippedBlocks(empty)).toThrow(/no blocks to check/);
+});
+
+test("the build packed every shipped block into one file", () => {
+  expect(packedBuilt.size).toBe(names.length);
+  expect(JSON.parse(readFileSync(join(built, "packed.json"), "utf8"))).toEqual(
+    packShippedBlocks(built).packed,
+  );
+});
+
+test.each(names)(
+  "the packed %s block reads only its entry from disk and matches full capture",
+  (name) => {
+    const installed = join(built, name);
+    const checked = captureBlock(installed, blockCapture);
+    const reads: string[] = [];
+    const counting: FileCapturePort = {
+      open(root, shipped) {
+        const handle = blockCapture.open(root, shipped);
+        return {
+          ...handle,
+          value: {
+            ...handle.value,
+            read(file, budget) {
+              reads.push(file);
+              return handle.value.read(file, budget);
+            },
+          },
+        };
+      },
+    };
+    const packed = captureShippedBlock(
+      installed,
+      counting,
+      undefined,
+      packedBuilt,
+      new Set(),
+    );
+    expect(reads).toEqual([checked.manifest.entry]);
+    expect(packed.shipped).toBe(true);
+    expect(packed.digest).toBe(checked.digest);
+    expect(packed.manifest).toEqual(checked.manifest);
+    expect(packed.text(checked.manifest.entry)).toBe(
+      checked.text(checked.manifest.entry),
+    );
+    const { operations, configSchema } = checked.manifest;
+    const paths = Object.values(operations).flatMap((op) => [
+      op.input,
+      op.output,
+    ]);
+    if (configSchema !== undefined) paths.push(configSchema);
+    for (const path of paths) {
+      expect(packed.resolvedSchema(path)).toEqual(checked.resolvedSchema(path));
+      expect(packed.mcpSchema(path)).toEqual(checked.mcpSchema(path));
+      for (const value of [{}, { unexpected: 1 }, [], null, "text"])
+        expect(packed.problems(path, value, true)).toEqual(
+          checked.problems(path, value, true),
+        );
+    }
+  },
+);
+
+test("a missing entry file is still refused when packed metadata exists", () => {
+  const { blocks, folder, manifest } = copyOfServe("packed-missing-entry");
+  const { packed } = packShippedBlocks(blocks);
+  const packedPath = join(blocks, "packed.json");
+  writeFileSync(packedPath, JSON.stringify(packed));
+  const map = readPackedBlocks(pathToFileURL(packedPath));
+  rmSync(join(folder, manifest.entry));
+  expect(() =>
+    captureShippedBlock(folder, blockCapture, undefined, map, new Set()),
+  ).toThrow();
+});
+
+test("a modified entry file falls back to full capture from disk", () => {
+  const { blocks, folder, manifest, input } = copyOfServe(
+    "packed-changed-entry",
+  );
+  const { packed } = packShippedBlocks(blocks);
+  const packedPath = join(blocks, "packed.json");
+  writeFileSync(packedPath, JSON.stringify(packed));
+  const map = readPackedBlocks(pathToFileURL(packedPath));
+  const entry = map.get(folder)!;
+  const entryPath = join(folder, manifest.entry);
+  writeFileSync(entryPath, readFileSync(entryPath, "utf8") + "\n");
+  expect(capturePackedBlock(folder, entry, blockCapture)).toBeUndefined();
+  const recaptured = captureShippedBlock(
+    folder,
+    blockCapture,
+    undefined,
+    map,
+    new Set(),
+  );
+  expect(recaptured.digest).not.toBe(entry.digest);
+  writeFileSync(input, '{ "type": "object", "surprise": true }');
+  expect(() =>
+    captureShippedBlock(folder, blockCapture, undefined, map, new Set()),
+  ).toThrow();
+});
+
+test.each([
+  ["absent", undefined],
+  ["cut short", '{"schemaVersion":1'],
+  ["wrong version", '{"schemaVersion":2,"blocks":{}}'],
+  ["non-object blocks", '{"schemaVersion":1,"blocks":[]}'],
+  [
+    "traversal block name",
+    '{"schemaVersion":1,"blocks":{"../serve":{"digest":"a","entry":"entry.cjs","entryDigest":"b","files":{"block.json":"{}"}}}}',
+  ],
+  [
+    "traversal entry path",
+    '{"schemaVersion":1,"blocks":{"serve":{"digest":"a","entry":"../entry.cjs","entryDigest":"b","files":{"block.json":"{}"}}}}',
+  ],
+  [
+    "missing block.json",
+    '{"schemaVersion":1,"blocks":{"serve":{"digest":"a","entry":"entry.cjs","entryDigest":"b","files":{}}}}',
+  ],
+  [
+    "non-string file entry",
+    '{"schemaVersion":1,"blocks":{"serve":{"digest":"a","entry":"entry.cjs","entryDigest":"b","files":{"block.json":"{}","a.json":1}}}}',
+  ],
+])("a packed file that is %s proves nothing", (name, content) => {
+  const file = join(base, `packed-${name}.json`);
+  if (content !== undefined) writeFileSync(file, content);
+  expect(readPackedBlocks(pathToFileURL(file)).size).toBe(0);
+});
+
+test("malformed packed block entries fail closed and fall back", () => {
+  const { blocks, folder } = copyOfServe("packed-malformed");
+  const valid = packShippedBlocks(blocks).packed.blocks.serve!;
+  const cases: PackedBlock[] = [
+    { ...valid, files: { ...valid.files, "block.json": "{bad" } },
+    { ...valid, entry: "other.cjs" },
+    { ...valid, files: { "block.json": valid.files["block.json"]! } },
+  ];
+  for (const broken of cases)
+    expect(capturePackedBlock(folder, broken, blockCapture)).toBeUndefined();
 });

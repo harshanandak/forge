@@ -157,7 +157,7 @@ import {
 } from "../adapters/process/index.ts";
 import {
   blockCapture,
-  buildCheckedBlocks,
+  captureShippedBlock,
   resolveBlock,
   resolveConfiguredBlock,
   sourceFor,
@@ -898,13 +898,16 @@ async function assemble(
         if (found === undefined) {
           try {
             // Only a builtin source reads the installed package's own block folder (resolveBlock).
-            found = captureBlock(
-              resolveConfiguredBlock(root, source),
-              blockCapture,
-              undefined,
-              "builtin" in source,
-              "builtin" in source ? buildCheckedBlocks() : undefined,
-            );
+            found =
+              "builtin" in source
+                ? captureShippedBlock(
+                    resolveConfiguredBlock(root, source),
+                    blockCapture,
+                  )
+                : captureBlock(
+                    resolveConfiguredBlock(root, source),
+                    blockCapture,
+                  );
             reusable?.set(key, found);
           } catch (error) {
             found = {

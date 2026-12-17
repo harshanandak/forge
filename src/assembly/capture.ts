@@ -1,8 +1,15 @@
 ﻿import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { nodeFileCapture } from "../adapters/node-runtime/capture.ts";
-import type { FileCapturePort } from "../core/catalog/index.ts";
+import {
+  captureBlock,
+  capturePackedBlock,
+  type CaptureLimits,
+  type CapturedBlock,
+  type FileCapturePort,
+  type PackedBlock,
+} from "../core/catalog/index.ts";
 import type { BlockSource } from "../generated/types.ts";
 import { refuse } from "../core/trust/index.ts";
 import { fileURLToPath } from "node:url";
@@ -50,6 +57,90 @@ export function buildCheckedBlocks(): ReadonlySet<string> {
   return (buildChecked ??= readCheckedDigests(
     new URL("../blocks/checked.json", import.meta.url),
   ));
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parsePackedBlock(value: unknown): PackedBlock | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const { digest, entry, entryDigest, files } = value;
+  if (
+    typeof digest !== "string" ||
+    typeof entry !== "string" ||
+    entry.length === 0 ||
+    isAbsolute(entry) ||
+    entry.split(/[\\/]/).includes("..") ||
+    typeof entryDigest !== "string" ||
+    !isPlainRecord(files) ||
+    !Object.hasOwn(files, "block.json") ||
+    typeof files["block.json"] !== "string"
+  )
+    return undefined;
+  const clean = Object.create(null) as Record<string, string>;
+  for (const [name, content] of Object.entries(files)) {
+    if (typeof content !== "string") return undefined;
+    clean[name] = content;
+  }
+  return { digest, entry, entryDigest, files: clean };
+}
+
+export function readPackedBlocks(file: URL): ReadonlyMap<string, PackedBlock> {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (
+      !isPlainRecord(parsed) ||
+      parsed.schemaVersion !== 1 ||
+      !isPlainRecord(parsed.blocks)
+    )
+      return new Map();
+    const blocksDir = dirname(fileURLToPath(file));
+    const result = new Map<string, PackedBlock>();
+    for (const [name, value] of Object.entries(parsed.blocks)) {
+      if (
+        name.length === 0 ||
+        name === "." ||
+        name === ".." ||
+        /[\\/]/.test(name)
+      )
+        return new Map();
+      const packed = parsePackedBlock(value);
+      if (packed === undefined) return new Map();
+      result.set(resolve(blocksDir, name), packed);
+    }
+    return result;
+  } catch {
+    return new Map();
+  }
+}
+
+let packedShipped: ReadonlyMap<string, PackedBlock> | undefined;
+export function packedShippedBlocks(): ReadonlyMap<string, PackedBlock> {
+  return (packedShipped ??= readPackedBlocks(
+    new URL("../blocks/packed.json", import.meta.url),
+  ));
+}
+
+export function captureShippedBlock(
+  folder: string,
+  capture: FileCapturePort = blockCapture,
+  limits?: CaptureLimits,
+  packed?: ReadonlyMap<string, PackedBlock>,
+  checked?: ReadonlySet<string>,
+): CapturedBlock {
+  const entry = (packed ?? packedShippedBlocks()).get(resolve(folder));
+  if (entry !== undefined) {
+    const captured = capturePackedBlock(folder, entry, capture, limits);
+    if (captured !== undefined) return captured;
+  }
+  return captureBlock(
+    folder,
+    capture,
+    limits,
+    true,
+    checked ?? buildCheckedBlocks(),
+  );
 }
 
 export function resolveConfiguredBlock(

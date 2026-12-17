@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import type { BorrowedHandle } from "../../ports/lifetime.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { inputError } from "../../contract/input-error.ts";
@@ -327,14 +328,24 @@ function requiredOf(
 
 const NOTHING_CHECKED: ReadonlySet<string> = new Set();
 
-/** Reads bounded regular files contained in one root; discovery executes no module. */
-export function captureBlock(
+export interface PackedBlock {
+  readonly digest: string;
+  readonly entry: string;
+  readonly entryDigest: string;
+  readonly files: Readonly<Record<string, string>>;
+}
+
+function captureDetailed(
   rootPath: string,
   capture: FileCapturePort,
   limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
   shipped = false,
   buildChecked: ReadonlySet<string> = NOTHING_CHECKED,
-): CapturedBlock {
+): {
+  readonly block: CapturedBlock;
+  readonly files: ReadonlyMap<string, string>;
+  readonly hashes: ReadonlyMap<string, string>;
+} {
   const source = capture.open(rootPath, shipped).value;
   let bytes = 0;
   const files = new Map<string, string>();
@@ -407,7 +418,136 @@ export function captureBlock(
         const result = parseUntrustedJson(read(path), limits.parse);
         if (!result.ok) refuse(result.error.code, result.error.message);
       }
-  return new CapturedBlock(files, manifest, blockDigest, shipped, unchanged);
+  return {
+    block: new CapturedBlock(files, manifest, blockDigest, shipped, unchanged),
+    files,
+    hashes,
+  };
+}
+
+/** Reads bounded regular files contained in one root; discovery executes no module. */
+export function captureBlock(
+  rootPath: string,
+  capture: FileCapturePort,
+  limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
+  shipped = false,
+  buildChecked: ReadonlySet<string> = NOTHING_CHECKED,
+): CapturedBlock {
+  return captureDetailed(rootPath, capture, limits, shipped, buildChecked)
+    .block;
+}
+
+export function packBlock(
+  rootPath: string,
+  capture: FileCapturePort,
+  limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
+): { readonly packed: PackedBlock; readonly manifestDigest: string } {
+  const { block, files, hashes } = captureDetailed(
+    rootPath,
+    capture,
+    limits,
+    false,
+    NOTHING_CHECKED,
+  );
+  const entry = block.manifest.entry;
+  const packedFiles: Record<string, string> = {};
+  for (const name of [...files.keys()].sort())
+    if (name !== entry) packedFiles[name] = files.get(name)!;
+  return {
+    manifestDigest: hashes.get("block.json")!,
+    packed: {
+      digest: block.digest,
+      entry,
+      entryDigest: hashes.get(entry)!,
+      files: packedFiles,
+    },
+  };
+}
+
+function requiredPackedPaths(
+  manifest: Record<string, unknown>,
+  entry: string,
+): readonly string[] | undefined {
+  if (
+    typeof manifest.entry !== "string" ||
+    manifest.entry !== entry ||
+    typeof manifest.docs !== "string" ||
+    typeof manifest.operations !== "object" ||
+    manifest.operations === null ||
+    Array.isArray(manifest.operations)
+  )
+    return undefined;
+  const required: string[] = [manifest.docs];
+  if (manifest.files !== undefined) {
+    if (!Array.isArray(manifest.files)) return undefined;
+    for (const path of manifest.files) {
+      if (typeof path !== "string") return undefined;
+      required.push(path);
+    }
+  }
+  if (manifest.configSchema !== undefined) {
+    if (typeof manifest.configSchema !== "string") return undefined;
+    required.push(manifest.configSchema);
+  }
+  for (const op of Object.values(
+    manifest.operations as Record<string, unknown>,
+  )) {
+    if (typeof op !== "object" || op === null || Array.isArray(op))
+      return undefined;
+    const { input, output } = op as Record<string, unknown>;
+    if (typeof input !== "string" || typeof output !== "string")
+      return undefined;
+    required.push(input, output);
+  }
+  return required;
+}
+
+export function capturePackedBlock(
+  rootPath: string,
+  packed: PackedBlock,
+  capture: FileCapturePort,
+  limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
+): CapturedBlock | undefined {
+  let bytes = 0;
+  const files = new Map<string, string>();
+  for (const [name, text] of Object.entries(packed.files)) {
+    if (name === packed.entry) return undefined;
+    bytes += Buffer.byteLength(text);
+    if (bytes > limits.maxBytes) return undefined;
+    files.set(name, text);
+  }
+  const manifestText = files.get("block.json");
+  if (manifestText === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(manifestText);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    return undefined;
+  const required = requiredPackedPaths(
+    parsed as Record<string, unknown>,
+    packed.entry,
+  );
+  if (required === undefined) return undefined;
+  for (const path of required)
+    if (path !== packed.entry && !files.has(path)) return undefined;
+  const source = capture.open(rootPath, true).value;
+  const entryData = source.read(packed.entry, limits.maxBytes - bytes);
+  bytes += entryData.byteLength;
+  if (bytes > limits.maxBytes)
+    refuse("LIMIT_EXCEEDED", "capture exceeds maxBytes");
+  if (digest(entryData) !== packed.entryDigest) return undefined;
+  const entryText = new TextDecoder("utf-8", { fatal: true }).decode(entryData);
+  files.set(packed.entry, entryText);
+  return new CapturedBlock(
+    files,
+    parsed as BlockManifest,
+    packed.digest,
+    true,
+    true,
+  );
 }
 
 type HostInterfaces = readonly string[];
