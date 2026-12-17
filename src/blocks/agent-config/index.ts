@@ -37,6 +37,7 @@ export interface AgentConfigManifest {
     readonly secretBlock?: {
       readonly provider: "doppler" | "deadbolt";
       readonly project?: string;
+      readonly config?: string;
     };
   };
   readonly budgets?: Readonly<Record<string, number>>;
@@ -55,6 +56,17 @@ export interface BundleSkill {
   readonly files: readonly BundleFile[];
 }
 
+export type McpServer =
+  | {
+      readonly command: string;
+      readonly args?: readonly string[];
+      readonly env?: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly url: string;
+      readonly headers?: Readonly<Record<string, string>>;
+    };
+
 export interface CompiledSystemBundle {
   readonly manifest: AgentConfigManifest;
   readonly routing: readonly BundleFile[];
@@ -65,6 +77,8 @@ export interface CompiledSystemBundle {
   readonly workflows: readonly BundleFile[];
   readonly hooks: readonly BundleFile[];
   readonly secrets: readonly BundleFile[];
+  readonly mcpServers: Readonly<Record<string, McpServer>>;
+  readonly secretVariables: Readonly<Record<string, string>>;
   readonly secretRefs: readonly string[];
   readonly bundleDigest: string;
 }
@@ -96,6 +110,7 @@ export function compileBundle(
   const manifest = decoded as AgentConfigManifest;
   const { profile } = manifest;
   const refs = new Set<string>();
+  const values = new Map<string, unknown>();
 
   const take = (paths: readonly string[]): BundleFile[] =>
     paths.flatMap((path) => {
@@ -113,6 +128,7 @@ export function compileBundle(
   ): BundleFile[] => {
     for (const path of paths.flatMap(present)) {
       const value = parse(path, schema);
+      values.set(path, value);
       problems.push(...checkReferences(path, value, profile.name, refs));
       if (path === profile.routing)
         problems.push(
@@ -167,6 +183,12 @@ export function compileBundle(
   };
   if (problems.length > 0) return { ok: false, problems };
 
+  const { mcpServers = {} } = (values.get(profile.mcp ?? "") ?? {}) as {
+    mcpServers?: CompiledSystemBundle["mcpServers"];
+  };
+  const { variables = {} } = (values.get(SECRETS_PATH) ?? {}) as {
+    variables?: CompiledSystemBundle["secretVariables"];
+  };
   const sections = Object.entries(contents).map(([name, section]) => [
     name,
     section.map((item) =>
@@ -181,6 +203,8 @@ export function compileBundle(
     bundle: {
       manifest,
       ...contents,
+      mcpServers,
+      secretVariables: variables,
       secretRefs: [...refs].sort(),
       bundleDigest: digestValue({ manifest, sections }),
     },

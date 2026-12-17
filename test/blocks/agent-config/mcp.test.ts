@@ -1,0 +1,269 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { yamlConfigCodec } from "../../../src/adapters/config-yaml/index.ts";
+import { compileBundle } from "../../../src/blocks/agent-config/index.ts";
+import { renderMcp } from "../../../src/blocks/agent-config/mcp.ts";
+
+setDefaultTimeout(30_000);
+
+const ALL = "[claude, codex, opencode, antigravity, pi, hermes, t3]";
+const READS_HEADERS = "[claude, codex, opencode, pi, hermes]";
+const DOPPLER = "{ provider: doppler, project: agents, config: dev_personal }";
+const DOCS_REF = "secret://personal/docs";
+const VARIABLES = { DOCS_VALUE: DOCS_REF };
+
+function render(
+  mcpServers: Record<string, unknown>,
+  { harnesses = ALL, secretBlock = DOPPLER, variables = VARIABLES } = {},
+) {
+  const files = {
+    "agent-config.yaml": `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: ${harnesses}
+  mcp: mcp/servers.json
+${secretBlock && `  secretBlock: ${secretBlock}`}
+`,
+    "mcp/servers.json": JSON.stringify({ mcpServers }),
+    "secrets/schema.json": JSON.stringify({ variables }),
+  };
+  const encoder = new TextEncoder();
+  const result = compileBundle(
+    new Map(
+      Object.entries(files).map(([path, text]) => [path, encoder.encode(text)]),
+    ),
+    yamlConfigCodec,
+  );
+  if (!result.ok) throw new Error(JSON.stringify(result.problems));
+  return renderMcp(result.bundle);
+}
+
+function rendered(...args: Parameters<typeof render>) {
+  const result = render(...args);
+  if (!result.ok) throw new Error(JSON.stringify(result.problems));
+  return result;
+}
+
+function byHarness(...args: Parameters<typeof render>) {
+  return Object.fromEntries(
+    rendered(...args).rendered.map(({ harness, servers }) => [
+      harness,
+      servers,
+    ]),
+  );
+}
+
+function refusals(...args: Parameters<typeof render>) {
+  const result = render(...args);
+  return result.ok ? [] : result.problems.map(({ code, at }) => [code, at]);
+}
+
+test("a server without secrets is written in each agent's own format", () => {
+  const local = { command: "npx", args: ["-y", "files"], env: { MODE: "ro" } };
+  const hosted = {
+    url: "https://docs.example/mcp",
+    headers: { Accept: "text/plain" },
+  };
+  const result = rendered({ local, hosted });
+  expect(result.rendered).toEqual([
+    {
+      harness: "claude",
+      path: ".claude.json",
+      key: ["mcpServers"],
+      servers: {
+        local: { type: "stdio", ...local },
+        hosted: { type: "http", ...hosted },
+      },
+    },
+    {
+      harness: "codex",
+      path: ".codex/config.toml",
+      key: ["mcp_servers"],
+      servers: {
+        local,
+        hosted: { url: hosted.url, http_headers: hosted.headers },
+      },
+    },
+    {
+      harness: "opencode",
+      path: ".config/opencode/opencode.json",
+      key: ["mcp", "servers"],
+      servers: {
+        local: {
+          type: "local",
+          command: ["npx", "-y", "files"],
+          environment: local.env,
+        },
+        hosted: { type: "remote", ...hosted },
+      },
+    },
+    {
+      harness: "antigravity",
+      path: ".gemini/config/mcp_config.json",
+      key: ["mcpServers"],
+      servers: {
+        local,
+        hosted: { serverUrl: hosted.url, headers: hosted.headers },
+      },
+    },
+    {
+      harness: "pi",
+      path: ".pi/agent/mcp.json",
+      key: ["mcpServers"],
+      servers: { local, hosted },
+    },
+    {
+      harness: "hermes",
+      path: ".hermes/config.yaml",
+      key: ["mcp_servers"],
+      servers: { local, hosted },
+    },
+  ]);
+  expect(result.unsupported).toEqual(["t3"]);
+  expect(result.variables).toEqual([]);
+});
+
+test("empty settings are left out", () => {
+  const bare = { command: "files", args: [], env: {} };
+  expect(byHarness({ bare }, { harnesses: "[codex, opencode]" })).toEqual({
+    codex: { bare: { command: "files" } },
+    opencode: { bare: { type: "local", command: ["files"] } },
+  });
+});
+
+test("a local server gets only its own secrets, through Doppler", () => {
+  const servers = {
+    docs: {
+      command: "npx",
+      args: ["docs", "--verbose"],
+      env: { DOCS_VALUE: DOCS_REF, MODE: "ro" },
+    },
+    plain: { command: "files" },
+  };
+  const { claude, opencode } = byHarness(servers);
+  const args = [
+    ...["run", "--project", "agents", "--config", "dev_personal"],
+    ...["--only-secrets", "DOCS_VALUE", "--", "npx", "docs", "--verbose"],
+  ];
+  expect(claude).toEqual({
+    docs: { type: "stdio", command: "doppler", args, env: { MODE: "ro" } },
+    plain: { type: "stdio", command: "files" },
+  });
+  expect(opencode?.["docs"]).toEqual({
+    type: "local",
+    command: ["doppler", ...args],
+    environment: { MODE: "ro" },
+  });
+});
+
+test("a local server's secret is refused when nothing can supply it", () => {
+  const docs = { command: "docs", env: { DOCS_VALUE: DOCS_REF } };
+  const refused = [["SECRET_PROVIDER", "/mcpServers/docs"]];
+  for (const secretBlock of [
+    "",
+    "{ provider: doppler, project: agents }",
+    "{ provider: deadbolt, experimental: true }",
+  ])
+    expect(refusals({ docs }, { secretBlock })).toEqual(refused);
+});
+
+test("a secret on a command line is refused", () => {
+  const docs = { command: "docs", args: ["--key", `--token=${DOCS_REF}`] };
+  expect(refusals({ docs })).toEqual([
+    ["SECRET_IN_ARGUMENT", "/mcpServers/docs/args/1"],
+  ]);
+});
+
+test("a secret needs a variable declared with the same reference", () => {
+  const local = { command: "docs", env: { OTHER_NAME: DOCS_REF } };
+  const prefixed = {
+    command: "docs",
+    env: { DOCS_VALUE: `Bearer ${DOCS_REF}` },
+  };
+  const hosted = {
+    url: "https://docs.example/mcp",
+    headers: { "X-Docs": "secret://personal/unknown" },
+  };
+  expect(
+    refusals({ local, prefixed, hosted }, { harnesses: READS_HEADERS }),
+  ).toEqual([
+    ["SECRET_UNDECLARED", "/mcpServers/local/env/OTHER_NAME"],
+    ["SECRET_UNDECLARED", "/mcpServers/prefixed/env/DOCS_VALUE"],
+    ["SECRET_UNDECLARED", "/mcpServers/hosted/headers/X-Docs"],
+  ]);
+});
+
+test("a secret header names the variable the agent must read", () => {
+  const url = "https://docs.example/mcp";
+  const headers = {
+    Accept: "text/plain",
+    Authorization: `Bearer ${DOCS_REF}`,
+    "X-Docs": DOCS_REF,
+  };
+  const options = { harnesses: READS_HEADERS, secretBlock: "" };
+  const inline = (value: string) => ({
+    Accept: "text/plain",
+    Authorization: `Bearer ${value}`,
+    "X-Docs": value,
+  });
+  expect(byHarness({ docs: { url, headers } }, options)).toEqual({
+    claude: {
+      docs: { type: "http", url, headers: inline("${DOCS_VALUE}") },
+    },
+    codex: {
+      docs: {
+        url,
+        http_headers: { Accept: "text/plain" },
+        env_http_headers: { "X-Docs": "DOCS_VALUE" },
+        bearer_token_env_var: "DOCS_VALUE",
+      },
+    },
+    opencode: {
+      docs: { type: "remote", url, headers: inline("{env:DOCS_VALUE}") },
+    },
+    pi: { docs: { url, headers: inline("${DOCS_VALUE}") } },
+    hermes: { docs: { url, headers: inline("${DOCS_VALUE}") } },
+  });
+  expect(rendered({ docs: { url, headers } }, options).variables).toEqual([
+    "DOCS_VALUE",
+  ]);
+});
+
+test("a secret header is refused where the agent would send it unread", () => {
+  const url = "https://docs.example/mcp";
+  const refused = [["SECRET_HEADER_UNSUPPORTED", "/mcpServers/docs"]];
+  const bearer = { url, headers: { Authorization: `Bearer ${DOCS_REF}` } };
+  expect(refusals({ docs: bearer })).toEqual(refused);
+  for (const headers of [
+    { Authorization: `Token=${DOCS_REF}` },
+    { "X-Docs": `Bearer ${DOCS_REF}` },
+  ])
+    expect(
+      refusals({ docs: { url, headers } }, { harnesses: "[codex]" }),
+    ).toEqual(refused);
+});
+
+test("a value only some agents expand or run is refused", () => {
+  const local = {
+    command: "${HOME}/bin/docs",
+    args: ["{file:notes}"],
+    env: { PLACE: "{env:HOME}", RUN: "!whoami" },
+  };
+  const hosted = { url: "https://docs.example/${TEAM}" };
+  expect(refusals({ local, hosted })).toEqual([
+    ["VALUE_EXPANDS", "/mcpServers/local/command"],
+    ["VALUE_EXPANDS", "/mcpServers/local/args/0"],
+    ["VALUE_EXPANDS", "/mcpServers/local/env/PLACE"],
+    ["VALUE_EXPANDS", "/mcpServers/local/env/RUN"],
+    ["VALUE_EXPANDS", "/mcpServers/hosted/url"],
+  ]);
+});
+
+test("no servers means nothing to write", () => {
+  expect(rendered({})).toEqual({
+    ok: true,
+    rendered: [],
+    unsupported: [],
+    variables: [],
+  });
+});
