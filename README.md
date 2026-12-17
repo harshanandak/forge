@@ -56,11 +56,13 @@ Two runtime choices are worth knowing about (unreleased on main):
   serves reads only, exits after 10 idle minutes, and every operation it
   declines still runs in-process. See
   [docs/reference/hot-path-performance.md](docs/reference/hot-path-performance.md).
-- **Pure-Node install.** To keep the `forge` command on Node with no native
-  binary at all, install with `FORGE_RUNTIME=node` in the environment or add
-  `--omit=optional` (`npm i -g @southbrick/forge --omit=optional`). The
-  platform packages are then never downloaded. Both are install-time choices:
-  reinstall to change them.
+- **Pure-Node install.** Two install-time choices, reinstall to change them:
+  `FORGE_RUNTIME=node` keeps the `forge` command on Node — the postinstall
+  step then skips copying the native client and repointing the command, but
+  npm still downloads the matching platform package. To download no native
+  binary at all, add `--omit=optional`
+  (`npm i -g @southbrick/forge --omit=optional`) so the platform packages are
+  never fetched.
 
 ## First run
 
@@ -289,7 +291,7 @@ still accept their original actor and session.
 
 ## Install and network
 
-When npm runs the install lifecycle, Forge uses one postinstall hook that copies its matching native client into place and repoints only stock npm-shaped `forge` entries after that binary runs. To keep Forge on Node, set `FORGE_RUNTIME=node` while installing, or install with `npm i -g @southbrick/forge --omit=optional` so the native client is never downloaded. Both are install-time choices: reinstall to change them.
+When npm runs the install lifecycle, Forge uses one postinstall hook that copies its matching native client into place and repoints only stock npm-shaped `forge` entries after that binary runs. To keep Forge on Node, set `FORGE_RUNTIME=node` while installing: the hook then skips the copy and repoint, although npm still downloads the platform package. To download no native binary at all, install with `npm i -g @southbrick/forge --omit=optional`. Both are install-time choices: reinstall to change them.
 Its native dependency `koffi` runs an install script that tries a prebuilt binary and falls back to building from source.
 
 After installation, `forge <command>` asks the per-user local daemon first
@@ -375,10 +377,13 @@ every project the caller is authorized for:
   `memory_search`, `memory_show`, `memory_list`, `decision_propose`,
   `decision_list`, `decision_show`), the custom-block registry (`block_register`,
   `block_list`, `block_show`), and `submit_feedback`.
-- **Safe retries:** a write tool may carry an `intent_id`. Repeating the write
+- **Safe retries:** most write tools may carry an `intent_id` (custom-block
+  invocations and `submit_feedback` do not accept one). Repeating the write
   with the same `intent_id` and the same arguments returns the original result
   without repeating the effect; the same `intent_id` with different arguments
-  is refused. Send a new `intent_id` to make a genuinely new write.
+  is refused. Send a new `intent_id` to make a genuinely new write — and check
+  state before repeating a `submit_feedback` call after a lost reply, since
+  it can record a second report.
 
 Point any MCP client that supports remote servers at the unified endpoint and
 complete its OAuth flow; no Forge install is needed on the client machine for

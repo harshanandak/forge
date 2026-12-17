@@ -46,15 +46,20 @@ Hosted tools, and their local counterparts:
 | `block_register`, `block_list`, `block_show`                                   | `forge cloud block-register` / `block-list` / `block-show` | Syncs a block manifest to the project registry; execution stays local.                                                                                                                                                                                                      |
 | `head_write`, `submit_feedback`                                                | `forge cloud head-write`; `forge report create`            |                                                                                                                                                                                                                                                                             |
 
-**Safe retries with `intent_id`.** Every hosted write tool accepts an
+**Safe retries with `intent_id`.** Most hosted write tools accept an
 optional `intent_id` (1–128 characters: letters, digits, `.`, `_`, `:`, or
-`-`, starting with a letter or digit). Repeating the write with the same
-`intent_id` and the same arguments returns the original result without
-repeating the effect; the same `intent_id` with different arguments is
-refused (`intent_id was already used with different arguments`). A result
-first used more than 24 hours ago can no longer be replayed: check whether
-the earlier write happened, then send a new `intent_id`. Typed `command`
-calls keep their separate `requestId` receipt rules (see [Routes](#routes)).
+`-`, starting with a letter or digit). Read-only tools never take one, and
+the two non-idempotent writes — `cloud.block-invoke` (custom block tools)
+and `feedback.submit` (`submit_feedback`) — are excluded: their schemas
+carry no `intent_id`, and a repeated `submit_feedback` after a lost reply
+records a second report instead of replaying the first. For every tool that
+does accept one, repeating the write with the same `intent_id` and the same
+arguments returns the original result without repeating the effect; the
+same `intent_id` with different arguments is refused (`intent_id was
+already used with different arguments`). A result first used more than 24
+hours ago can no longer be replayed: check whether the earlier write
+happened, then send a new `intent_id`. Typed `command` calls keep their
+separate `requestId` receipt rules (see [Routes](#routes)).
 
 Forge coexists with GitHub Issues, Linear, Jira, T3 Code, Claude Code,
 Codex, and Cursor: hosted Forge is the shared claims/checks/memory layer

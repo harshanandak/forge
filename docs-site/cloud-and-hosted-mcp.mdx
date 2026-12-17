@@ -70,13 +70,18 @@ parameter:
 
 ## Retry writes safely with intent_id
 
-Every hosted write tool accepts an optional `intent_id` (1–128 characters:
+Most hosted write tools accept an optional `intent_id` (1–128 characters:
 letters, digits, `.`, `_`, `:`, or `-`, starting with a letter or digit).
 Repeat a write with the same `intent_id` and the same arguments after a lost
 reply and you get the original result without repeating the effect; the same
 `intent_id` with different arguments is refused. Use a new `intent_id` for a
 genuinely new write. Results can be replayed for 24 hours; after that, check
 state before resending.
+
+Two writes do **not** accept `intent_id`: custom-block invocations (their
+effects are unknown to the server) and `submit_feedback`. For those, check
+state after a lost reply before repeating the call — a repeated
+`submit_feedback` records a second report rather than replaying the first.
 
 ## Limits
 

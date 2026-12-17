@@ -23,7 +23,7 @@ The package was renamed from `forge-workflow` to `@southbrick/forge`; the comman
 Two current-main runtime choices (not yet in the last published release):
 
 - **Local daemon on by default.** Repeated `forge` commands ask a per-user local daemon for read answers. Set `FORGE_DAEMON=0` to opt out and run in-process.
-- **Pure-Node install.** `FORGE_RUNTIME=node npm i -g @southbrick/forge`, or add `--omit=optional`, keeps `forge` entirely on Node with no native binary downloaded.
+- **Pure-Node install.** `FORGE_RUNTIME=node npm i -g @southbrick/forge` keeps the `forge` command on Node (the platform package still downloads). Add `--omit=optional` to download no native binary at all.
 
 ## Your first win
 
