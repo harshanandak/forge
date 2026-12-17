@@ -7,6 +7,7 @@ import {
   failureText,
   nativeTarget,
   nativeTargets,
+  packBasename,
   tarEntries,
 } from "./native-packages.ts";
 import { checkPackedManifest } from "./packed-manifest.ts";
@@ -30,7 +31,9 @@ function rows(folder: string) {
   const found = targetKeys.map((key) => {
     const spec = nativeTarget(key);
     const matches = names.filter(
-      (name) => name.startsWith(`${spec.package}-`) && name.endsWith(".tgz"),
+      (name) =>
+        name.startsWith(`${packBasename(spec.package)}-`) &&
+        name.endsWith(".tgz"),
     );
     if (matches.length !== 1)
       invalid(`expected one tarball for ${spec.package}`);
@@ -114,7 +117,10 @@ function npm(args: string[], name: string, action: string): void {
 }
 async function exact(row: CheckedRow): Promise<string | undefined> {
   const version = encodeURIComponent(row.version);
-  const response = await get(`/${row.name}/${version}`, row.name);
+  const response = await get(
+    `/${encodeURIComponent(row.name)}/${version}`,
+    row.name,
+  );
   if (response.status === 404) return undefined;
   if (response.status !== 200)
     invalid(`registry HTTP ${response.status} for ${row.name}`);
@@ -140,7 +146,10 @@ export async function publishPlatformPackages(
   }
 }
 async function tags(name: string): Promise<Record<string, unknown>> {
-  const response = await get(`/-/package/${name}/dist-tags`, name);
+  const response = await get(
+    `/-/package/${encodeURIComponent(name)}/dist-tags`,
+    name,
+  );
   const cache = response.headers.get("cf-cache-status");
   const age = response.headers.get("age");
   if (response.status !== 200)

@@ -31,7 +31,7 @@ function json(file: string): Record<string, unknown> | undefined {
 }
 
 function installedNativeFiles(root: string): NativeInstall | undefined {
-  const name = `forge-workflow-${process.platform}-${process.arch}`;
+  const name = `@southbrick/forge-${process.platform}-${process.arch}`;
   const manifests = [join(root, "node_modules", name, "package.json")];
   for (let folder = dirname(root); ; folder = dirname(folder)) {
     if (basename(folder) === "node_modules")
@@ -53,7 +53,7 @@ function ownPackage(): Package | undefined {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
   const manifest = json(join(root, "package.json"));
   if (
-    manifest?.name !== "forge-workflow" ||
+    manifest?.name !== "@southbrick/forge" ||
     typeof manifest.version !== "string" ||
     !existsSync(join(root, "dist", "bin", "forge.js"))
   )
@@ -109,7 +109,8 @@ function placeBinary(
 }
 
 function candidates(root: string): string[] {
-  const modules = dirname(root);
+  const parent = dirname(root);
+  const modules = basename(parent).startsWith("@") ? dirname(parent) : parent;
   const bin = join(modules, ".bin");
   const found = [join(bin, "forge")];
   if (process.platform === "win32") {

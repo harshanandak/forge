@@ -7,7 +7,7 @@ import { trackerRig } from "../tracker.fixture.ts";
 
 test("installed tracker persists writes, fences sessions and refuses unavailable or revoked authority", async () => {
   const rig = await trackerRig(
-    join(packedConsumer(), "node_modules/forge-workflow/dist/bin/forge.js"),
+    join(packedConsumer(), "node_modules/@southbrick/forge/dist/bin/forge.js"),
   );
   const clients = rig.clients;
   const call = async (
@@ -144,7 +144,7 @@ test("installed tracker persists writes, fences sessions and refuses unavailable
 
 test("installed lane dispatch records one intent under shared control and a live lease", async () => {
   const rig = await trackerRig(
-    join(packedConsumer(), "node_modules/forge-workflow/dist/bin/forge.js"),
+    join(packedConsumer(), "node_modules/@southbrick/forge/dist/bin/forge.js"),
     { devices: ["laptop", "desktop"], guardProjectOwner: true },
   );
   const [holder, peer] = [rig.clients[0]!, rig.clients[1]!];

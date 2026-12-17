@@ -9,7 +9,7 @@ decisions, and record check receipts before changes land. The same block
 definitions supply the CLI commands, generated agent skills and the tools an
 MCP client can call.
 
-> **Which version is this page about?** `npm i -g forge-workflow` installs
+> **Which version is this page about?** `npm i -g @southbrick/forge` installs
 > **v0.0.17 (npm latest)**, the local-project release. Anything marked
 > **unreleased on main** below exists only in this repository's `main` branch
 > and is not in v0.0.17.
@@ -20,7 +20,7 @@ Install Git and Node.js 24.15 or later in the 24.x series, or Node.js 26 and lat
 npm comes with Node.js. Run this in a terminal.
 
 ```sh
-npm i -g forge-workflow
+npm i -g @southbrick/forge
 forge --help
 ```
 
@@ -246,7 +246,7 @@ still accept their original actor and session.
 
 ## Install and network
 
-When npm runs the install lifecycle, Forge uses one postinstall hook that copies its matching native client into place and repoints only stock npm-shaped `forge` entries after that binary runs. To keep Forge on Node, set `FORGE_RUNTIME=node` while installing, or install with `npm i -g forge-workflow --omit=optional` so the native client is never downloaded. Both are install-time choices: reinstall to change them.
+When npm runs the install lifecycle, Forge uses one postinstall hook that copies its matching native client into place and repoints only stock npm-shaped `forge` entries after that binary runs. To keep Forge on Node, set `FORGE_RUNTIME=node` while installing, or install with `npm i -g @southbrick/forge --omit=optional` so the native client is never downloaded. Both are install-time choices: reinstall to change them.
 Its native dependency `koffi` runs an install script that tries a prebuilt binary and falls back to building from source.
 
 Local issue reads and memory searches read local state without sending it

@@ -25,7 +25,7 @@ const repository = "https://github.com/harshanandak/forge";
 const commit = "b".repeat(40);
 const tarball = join(dir, "candidate.tgz");
 const installedModules = join(dir, "bun-smoke", "node_modules");
-const installedDist = join(installedModules, "forge-workflow", "dist");
+const installedDist = join(installedModules, "@southbrick", "forge", "dist");
 const integrity = "sha512-" + hash("sha512", "reviewed archive", "base64");
 const targetKeys = [
   "linux-x64",
@@ -34,10 +34,9 @@ const targetKeys = [
   "darwin-x64",
   "win32-x64",
 ] as const;
-const platformPackage = (key: string) => `forge-workflow-${key}`;
+const platformPackage = (key: string) => `@southbrick/forge-${key}`;
 const platformKey = `${process.platform}-${process.arch}`;
 const platformName = platformPackage(platformKey);
-const platformFile = `${platformName}-${version}.tgz`;
 const platformBytes = Buffer.from(`reviewed platform ${platformName}`);
 const platformDigest = hash("sha512", platformBytes);
 const platformIntegrity = "sha512-" + hash("sha512", platformBytes, "base64");
@@ -75,7 +74,7 @@ beforeAll(() => {
     for (const key of targetKeys) {
       const name = platformPackage(key);
       writeFileSync(
-        join(parent, `${name}-${version}.tgz`),
+        join(parent, `southbrick-forge-${key}-${version}.tgz`),
         `reviewed platform ${name}`,
       );
     }
@@ -265,9 +264,9 @@ const registryTransport = `
   import { hash as fixtureHash } from 'node:crypto';
   import { readdirSync as fixtureReaddir, readFileSync as fixtureRead } from 'node:fs';
   const artifactSuffix = '-' + process.env.VERSION + '.tgz';
-  const artifacts = new Map([['forge-workflow', fixtureRead(process.env.TARBALL)]]);
+  const artifacts = new Map([['@southbrick/forge', fixtureRead(process.env.TARBALL)]]);
   for (const file of fixtureReaddir('platform-packed'))
-    artifacts.set(file.slice(0, -artifactSuffix.length), fixtureRead('platform-packed/' + file));
+    artifacts.set('@southbrick/' + file.slice('southbrick-'.length, -artifactSuffix.length), fixtureRead('platform-packed/' + file));
   let elapsed = 0, versions = 0, tags = 0;
   Object.defineProperty(performance, 'now', { value: () => elapsed });
   globalThis.setTimeout = (resolve, delay) => { elapsed += delay; resolve(); };
@@ -386,9 +385,9 @@ test("inline readback sends unique nonces and rejects unverifiable HTTP 200s", (
     import { hash as fixtureHash } from 'node:crypto';
     import { readdirSync as fixtureReaddir, readFileSync as fixtureRead } from 'node:fs';
     const artifactSuffix = '-' + process.env.VERSION + '.tgz';
-    const artifacts = new Map([['forge-workflow', fixtureRead(process.env.TARBALL)]]);
+    const artifacts = new Map([['@southbrick/forge', fixtureRead(process.env.TARBALL)]]);
     for (const file of fixtureReaddir('platform-packed'))
-      artifacts.set(file.slice(0, -artifactSuffix.length), fixtureRead('platform-packed/' + file));
+      artifacts.set('@southbrick/' + file.slice('southbrick-'.length, -artifactSuffix.length), fixtureRead('platform-packed/' + file));
     const seen = new Set();
     globalThis.fetch = async (url, options) => {
       const parsed = new URL(url);
@@ -443,7 +442,7 @@ function fixture() {
     predicateType: "https://slsa.dev/provenance/v1",
     subject: [
       {
-        name: `pkg:npm/forge-workflow@${version}`,
+        name: `pkg:npm/%40southbrick/forge@${version}`,
         digest: { sha512: hash("sha512", "reviewed archive") },
       },
     ],
@@ -477,7 +476,7 @@ function fixture() {
   const platformStatement = structuredClone(statement);
   platformStatement.subject = [
     {
-      name: `pkg:npm/${platformName}@${version}`,
+      name: `pkg:npm/${platformName.replace(/^@/, "%40")}@${version}`,
       digest: { sha512: platformDigest },
     },
   ];
@@ -487,7 +486,7 @@ function fixture() {
     missing: [] as unknown[],
     verified: [
       {
-        name: "forge-workflow",
+        name: "@southbrick/forge",
         version,
         registry: "https://registry.npmjs.org",
         attestationBundles: [bundle],
@@ -503,15 +502,15 @@ function fixture() {
   const identity = { version, commit, dirty: false };
   const lock = {
     packages: {
-      "node_modules/forge-workflow": {
+      "node_modules/@southbrick/forge": {
         version,
         integrity,
-        resolved: `https://registry.npmjs.org/forge-workflow/-/forge-workflow-${version}.tgz`,
+        resolved: `https://registry.npmjs.org/@southbrick/forge/-/forge-${version}.tgz`,
       },
       [`node_modules/${platformName}`]: {
         version,
         integrity: platformIntegrity,
-        resolved: `https://registry.npmjs.org/${platformName}/-/${platformFile}`,
+        resolved: `https://registry.npmjs.org/${platformName}/-/forge-${platformKey}-${version}.tgz`,
       },
     },
   };
@@ -557,7 +556,7 @@ const rows: [string, (f: Fixture) => void, string?][] = [
   [
     "local archive",
     (f) => {
-      f.lock.packages["node_modules/forge-workflow"].resolved =
+      f.lock.packages["node_modules/@southbrick/forge"].resolved =
         "file:candidate.tgz";
     },
   ],
@@ -588,7 +587,7 @@ const rows: [string, (f: Fixture) => void, string?][] = [
   [
     "substituted installed archive",
     (f) =>
-      Object.assign(f.lock.packages["node_modules/forge-workflow"], {
+      Object.assign(f.lock.packages["node_modules/@southbrick/forge"], {
         integrity: "sha512-other",
       }),
   ],
@@ -623,7 +622,7 @@ const rows: [string, (f: Fixture) => void, string?][] = [
     "missing platform provenance",
     (f) => {
       f.audit.verified = f.audit.verified.filter(
-        (entry) => entry.name === "forge-workflow",
+        (entry) => entry.name === "@southbrick/forge",
       );
     },
   ],
@@ -680,7 +679,7 @@ const rows: [string, (f: Fixture) => void, string?][] = [
   ],
   [
     "missing signature",
-    (f) => f.audit.missing.push({ name: "forge-workflow" }),
+    (f) => f.audit.missing.push({ name: "@southbrick/forge" }),
   ],
   [
     "foreign predicate",

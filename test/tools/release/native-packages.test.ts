@@ -99,6 +99,7 @@ function validEntries(
     description: rootPackage.description,
     license: rootPackage.license,
     repository: rootPackage.repository,
+    publishConfig: { access: "public" },
     os: [spec.os],
     cpu: [spec.cpu],
     files: [spec.executable],
@@ -159,6 +160,11 @@ const cases: [string, string, () => Entry[]][] = [
     "a missing binary",
     "unexpected file list",
     () => validEntries({}, elf(62), 0o755, [], true),
+  ],
+  [
+    "a non-public publishConfig",
+    "publishConfig must set public access",
+    () => validEntries({ publishConfig: { access: "restricted" } }),
   ],
   [
     "a postinstall script",

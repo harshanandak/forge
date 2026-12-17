@@ -19,13 +19,13 @@ import {
   createAssembly,
   SNAPSHOT_TIMEOUT_MS,
   SNAPSHOT_OPERATION_TIMEOUT_MS,
-} from "forge-workflow/runtime";
+} from "@southbrick/forge/runtime";
 // Cleanup may settle while a stopped member is still an unreaped zombie, which
 // answers kill(pid, 0) on every POSIX platform. This probe reads its state.
 import { isRunning as alive } from "./liveness.mjs";
 
 const mode = process.argv[2] ?? "all";
-const packageUrl = import.meta.resolve("forge-workflow/package.json");
+const packageUrl = import.meta.resolve("@southbrick/forge/package.json");
 const bin = fileURLToPath(new URL("dist/bin/forge.js", packageUrl));
 const root = mkdtempSync(join(process.cwd(), "ap-"));
 const device = `${root}-device`;

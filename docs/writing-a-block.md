@@ -1,6 +1,6 @@
 # Writing a block
 
-Start with `examples/hello-block/`, also included in the `forge-workflow` npm
+Start with `examples/hello-block/`, also included in the `@southbrick/forge` npm
 package. It has five files and no dependencies:
 
 - `forge.block.json` declares the block and its operations.
@@ -127,8 +127,8 @@ Free-text error messages are omitted because they may contain credentials or pri
 ## Check, add, admit, use
 
 Use Node 24.15+ in the 24.x line, or Node 26+, and Git. In a scratch Git project,
-install locally with `npm install forge-workflow` (or `npm install <tarball>`).
-Copy `node_modules/forge-workflow/examples/hello-block` to `./hello-block`.
+install locally with `npm install @southbrick/forge` (or `npm install <tarball>`).
+Copy `node_modules/@southbrick/forge/examples/hello-block` to `./hello-block`.
 Run the following from that project. `npx` uses the locally installed executable.
 With a global installation, the equivalent commands start with `forge`.
 

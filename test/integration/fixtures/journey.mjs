@@ -11,15 +11,15 @@ import {
   rmSync,
 } from "node:fs";
 import { join } from "node:path";
-import { StateOwner } from "forge-workflow/state";
-import { sqliteStore } from "forge-workflow/adapters/sqlite";
+import { StateOwner } from "@southbrick/forge/state";
+import { sqliteStore } from "@southbrick/forge/adapters/sqlite";
 
 const consumer = process.cwd();
 const mode = process.argv[2] ?? "all";
 const bin = fileURLToPath(
   new URL(
     "dist/bin/forge.js",
-    import.meta.resolve("forge-workflow/package.json"),
+    import.meta.resolve("@southbrick/forge/package.json"),
   ),
 );
 const root = mkdtempSync(join(consumer, "project-"));

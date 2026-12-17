@@ -39,11 +39,11 @@ writeFileSync(
 
 const installedRoot = [
   dirname(dirname(dirname(realpathSync(forgeBin)))),
-  join(dirname(forgeBin), "..", "forge-workflow"),
+  join(dirname(forgeBin), "..", "@southbrick", "forge"),
 ].find((candidate) => existsSync(join(candidate, "package.json")));
 if (installedRoot === undefined)
   throw new Error(
-    "installed forge-workflow package.json not found next to FORGE_BIN",
+    "installed @southbrick/forge package.json not found next to FORGE_BIN",
   );
 
 function runtimeTargets(value: unknown, typesOnly = false): string[] {

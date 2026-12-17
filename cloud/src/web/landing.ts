@@ -1,7 +1,7 @@
 import { escapeHtml, page } from "./shell.ts";
 
 const esc = escapeHtml;
-const INSTALL = "npm i -g forge-workflow";
+const INSTALL = "npm i -g @southbrick/forge";
 const REPOSITORY = "https://github.com/harshanandak/forge";
 const copyKey = (target: string) =>
   `<button class="key" type="button" data-copy="${esc(target)}"><span>Copy</span></button>`;

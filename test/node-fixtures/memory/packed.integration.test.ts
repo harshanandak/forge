@@ -103,7 +103,7 @@ test("integration: packed memory journeys, each failing with its fix removed", a
   const work = mkdtempSync(join(consumer, "forge-packed-memory-"));
   try {
     const node = nodeBinary();
-    const installed = join(consumer, "node_modules/forge-workflow");
+    const installed = join(consumer, "node_modules/@southbrick/forge");
     const positives = JOURNEYS.map((journey) => ({
       label: journey,
       command: node,

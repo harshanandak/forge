@@ -48,7 +48,7 @@ test("packed Node check journeys and sharded remove-the-fix proofs", () => {
     const node = Bun.which("node");
     if (!node) throw new Error("Node runtime required");
     const consumer = packedConsumer();
-    const installed = join(consumer, "node_modules/forge-workflow");
+    const installed = join(consumer, "node_modules/@southbrick/forge");
     const artifactEnv = environmentWithoutBun(node);
     // Node cannot strip TypeScript here, so the journeys get the shared
     // state-aware probe as plain JS.

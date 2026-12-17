@@ -144,7 +144,7 @@ async function main(): Promise<void> {
     );
     console.log("- installed the tarball with npm");
 
-    const installedDir = join(consumer, "node_modules", "forge-workflow");
+    const installedDir = join(consumer, "node_modules", "@southbrick", "forge");
     const files = readdirSync(installedDir, {
       recursive: true,
       encoding: "utf8",
@@ -203,7 +203,7 @@ async function main(): Promise<void> {
           node([
             "--input-type=module",
             "-e",
-            "import { version } from 'forge-workflow'; console.log(version);",
+            "import { version } from '@southbrick/forge'; console.log(version);",
           ]),
         ),
       ],

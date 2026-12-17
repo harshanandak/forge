@@ -23,10 +23,10 @@ import {
   TrustStore,
   captureBlock,
   nodeFileCapture,
-} from "forge-workflow/runtime";
-import { StateOwner } from "forge-workflow/state";
-import { sqliteStore } from "forge-workflow/adapters/sqlite";
-const packageUrl = import.meta.resolve("forge-workflow/package.json");
+} from "@southbrick/forge/runtime";
+import { StateOwner } from "@southbrick/forge/state";
+import { sqliteStore } from "@southbrick/forge/adapters/sqlite";
+const packageUrl = import.meta.resolve("@southbrick/forge/package.json");
 const { LocalState } = await import(
   new URL("dist/src/assembly/state.js", packageUrl)
 );

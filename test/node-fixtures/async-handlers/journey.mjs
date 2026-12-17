@@ -24,8 +24,8 @@ import {
   captureBlock,
   nodeFileCapture,
   nodeRunIsolation,
-} from "forge-workflow/runtime";
-const packageUrl = import.meta.resolve("forge-workflow/package.json");
+} from "@southbrick/forge/runtime";
+const packageUrl = import.meta.resolve("@southbrick/forge/package.json");
 const { createProcessPort } = await import(
   new URL("dist/src/adapters/process/index.js", packageUrl)
 );
@@ -567,12 +567,12 @@ try {
     }
   }
   if (["all", "leased"].includes(mode)) {
-    const { createAssembly } = await import("forge-workflow/runtime");
+    const { createAssembly } = await import("@southbrick/forge/runtime");
     const { createStateClient } = await import(
       new URL("dist/src/assembly/state-client.js", packageUrl)
     );
-    const { StateOwner } = await import("forge-workflow/state");
-    const { sqliteStore } = await import("forge-workflow/adapters/sqlite");
+    const { StateOwner } = await import("@southbrick/forge/state");
+    const { sqliteStore } = await import("@southbrick/forge/adapters/sqlite");
     const database = await sqliteStore.open({
       path: join(root, "leased.sqlite"),
       readOnly: false,

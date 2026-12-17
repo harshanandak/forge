@@ -38,7 +38,7 @@ function runNode(args: string[]): string {
 }
 beforeAll(() => {
   consumer = packedConsumer();
-  installed = join(consumer, "node_modules", "forge-workflow");
+  installed = join(consumer, "node_modules", "@southbrick", "forge");
   build = JSON.parse(
     readFileSync(join(installed, "dist/build.json"), "utf8"),
   ) as typeof build;

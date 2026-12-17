@@ -12,14 +12,14 @@ import {
   existsSync,
 } from "node:fs";
 import { join } from "node:path";
-import { createAssembly } from "forge-workflow/runtime";
+import { createAssembly } from "@southbrick/forge/runtime";
 
 assert.equal(process.versions.bun, undefined);
 const mode = process.argv[2] ?? "all";
 const bin = fileURLToPath(
   new URL(
     "dist/bin/forge.js",
-    import.meta.resolve("forge-workflow/package.json"),
+    import.meta.resolve("@southbrick/forge/package.json"),
   ),
 );
 const work = mkdtempSync(join(process.cwd(), "review-"));

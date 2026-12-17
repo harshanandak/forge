@@ -13,7 +13,7 @@ test("focused packed review proofs run only their relevant surface operations", 
     const node = Bun.which("node");
     if (!node) throw new Error("Node runtime required");
     const consumer = packedConsumer();
-    const installed = join(consumer, "node_modules/forge-workflow");
+    const installed = join(consumer, "node_modules/@southbrick/forge");
     const preload = join(work, "trace.mjs");
     const trace = join(work, "launches.jsonl");
     writeFileSync(

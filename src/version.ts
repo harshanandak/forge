@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const PACKAGE_NAME = "forge-workflow";
+const PACKAGE_NAME = "@southbrick/forge";
 export interface BuildIdentity {
   readonly version: string;
   readonly commit: string | null;

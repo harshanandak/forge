@@ -23,7 +23,10 @@ type Target = {
   package: string;
 };
 
-const packagePrefix = "forge-workflow";
+const packagePrefix = "@southbrick/forge";
+export function packBasename(name: string): string {
+  return name.replace(/^@/, "").replace("/", "-");
+}
 export const nativeTargets = {
   "linux-x64": ["x86_64-unknown-linux-musl", 62],
   "linux-arm64": ["aarch64-unknown-linux-musl", 183],
@@ -91,6 +94,7 @@ export function packNative(
     description: rootPackage.description,
     license: rootPackage.license,
     repository: rootPackage.repository,
+    publishConfig: { access: "public" },
     os: [spec.os],
     cpu: [spec.cpu],
     files: [spec.executable],
@@ -106,7 +110,7 @@ export function packNative(
     stdio: "pipe",
     windowsHide: true,
   });
-  const name = `${spec.package}-${rootPackage.version}.tgz`;
+  const name = `${packBasename(spec.package)}-${rootPackage.version}.tgz`;
   if (!existsSync(join(folder, name)))
     invalid(`npm pack did not write ${name}`);
   const tarball = join(output, name);
@@ -206,12 +210,22 @@ export function checkNative(
   if (!single(json.os, spec.os) || !single(json.cpu, spec.cpu))
     invalid("os or cpu does not match");
   if (!single(json.files, spec.executable)) invalid("files does not match");
+  const publishConfig = json.publishConfig;
+  if (
+    !publishConfig ||
+    typeof publishConfig !== "object" ||
+    Array.isArray(publishConfig) ||
+    Object.keys(publishConfig).length !== 1 ||
+    (publishConfig as Record<string, unknown>).access !== "public"
+  )
+    invalid("publishConfig must set public access");
   const allowed = new Set([
     "name",
     "version",
     "description",
     "license",
     "repository",
+    "publishConfig",
     "os",
     "cpu",
     "files",

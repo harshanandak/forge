@@ -234,7 +234,13 @@ test("source repair keeps shell syntax in cwd data and emits a fixed command", (
       command: "bun install --frozen-lockfile && bun run build",
     });
     expect(repair.command).not.toContain("$(calc)");
-    const local = join(root, "consumer", "node_modules", "forge-workflow");
+    const local = join(
+      root,
+      "consumer",
+      "node_modules",
+      "@southbrick",
+      "forge",
+    );
     for (const [candidate, tag] of [
       [version, version.includes("-") ? "beta" : "latest"],
       ["1.0.0", "latest"],
@@ -242,13 +248,13 @@ test("source repair keeps shell syntax in cwd data and emits a fixed command", (
     ])
       expect(localUpgradeCommand(pathToFileURL(local), candidate!)).toEqual({
         cwd: join(root, "consumer"),
-        command: `npm install --save-dev forge-workflow@${tag}`,
+        command: `npm install --save-dev @southbrick/forge@${tag}`,
       });
     expect(
       localUpgradeCommand(pathToFileURL(join(root, "installed")), "1.0.0"),
     ).toEqual({
       cwd: null,
-      command: "npm install --global forge-workflow@latest",
+      command: "npm install --global @southbrick/forge@latest",
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -540,7 +546,7 @@ test("packaged builds keep their identity and offer a package upgrade without ru
           running: { version, commit, dirty },
           required: expect.stringContaining("check.future") as unknown,
           cwd: null,
-          command: `npm install --global forge-workflow@${version.includes("-") ? "beta" : "latest"}`,
+          command: `npm install --global @southbrick/forge@${version.includes("-") ? "beta" : "latest"}`,
         },
       },
     });

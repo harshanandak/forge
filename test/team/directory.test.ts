@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isVerifiedIdentity } from "forge-workflow/identity";
+import { isVerifiedIdentity } from "@southbrick/forge/identity";
 import type { VerifiedIdentity } from "../../src/ports/identity.ts";
 import { PersonDirectory } from "../../team/identity.ts";
 import {

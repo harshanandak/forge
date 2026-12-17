@@ -43,7 +43,7 @@ test("a new user's first run works end to end from the packed package", () => {
       root,
       "test/integration/first-run/fixtures/default-off.mjs",
     );
-    const installed = join(consumer, "node_modules/forge-workflow");
+    const installed = join(consumer, "node_modules/@southbrick/forge");
     const injected = spawnSync(
       node,
       [defaultOff, installed, "--write-fixture"],
@@ -85,7 +85,7 @@ test("a new user's first run works end to end from the packed package", () => {
       node,
       [
         join(root, "test/node-fixtures/first-run/journey.mjs"),
-        join(consumer, "node_modules/forge-workflow"),
+        join(consumer, "node_modules/@southbrick/forge"),
       ],
       projects,
       120000,

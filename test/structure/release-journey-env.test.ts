@@ -124,7 +124,7 @@ describe("Accidental packed journey environment drift between CI and Release. Co
       node: "${{ matrix.node }}",
       shard: "${{ matrix.shard || matrix.suite }}",
       artifact:
-        "${{ matrix.suite != 'tests' && format('{0}/packed/forge-workflow.tgz', runner.temp) || '' }}",
+        "${{ matrix.suite != 'tests' && format('{0}/packed/southbrick-forge.tgz', runner.temp) || '' }}",
       sha256: "${{ needs.pack.outputs.sha256 }}",
       version: "${{ needs.pack.outputs.version }}",
     });

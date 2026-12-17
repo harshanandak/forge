@@ -21,10 +21,10 @@ const selected = process.argv[3] ?? "all";
 const load = (path) => import(pathToFileURL(join(root, "dist/src", path)).href);
 const consumer = createRequire(join(root, "package.json"));
 const { sqliteStore, createSqliteStore } = await import(
-  pathToFileURL(consumer.resolve("forge-workflow/adapters/sqlite")).href
+  pathToFileURL(consumer.resolve("@southbrick/forge/adapters/sqlite")).href
 );
 const { StateOwner, withState } = await import(
-  pathToFileURL(consumer.resolve("forge-workflow/state")).href
+  pathToFileURL(consumer.resolve("@southbrick/forge/state")).href
 );
 const { baseline, migrate, stateMigrations, execMigrationStatement } =
   await load("core/state/migrations.js");

@@ -1,6 +1,9 @@
 {
-  "name": "forge-workflow",
+  "name": "@southbrick/forge",
   "version": "0.0.18",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "local-first toolkit for coding agents to coordinate tasks, save decisions and verify changes",
   "keywords": [
     "local-first",

@@ -36,7 +36,7 @@ export const inviteSuccess = () =>
   page({
     title: "You're in · Forge",
     description: "Your Forge Cloud membership is active.",
-    main: `<section class="device"><h1 class="h-lg">You're in</h1><p class="lede">Your Forge Cloud membership is active. Install Forge on your machine, then sign in.</p><div class="pill"><code id="install">npm i -g forge-workflow</code>${copyKey("install")}</div><p class="note">Then sign in:</p><div class="pill"><code id="login">forge auth login</code>${copyKey("login")}</div><p class="note">If login asks for your cloud origin or project, use the values from the project that invited you.</p></section>`,
+    main: `<section class="device"><h1 class="h-lg">You're in</h1><p class="lede">Your Forge Cloud membership is active. Install Forge on your machine, then sign in.</p><div class="pill"><code id="install">npm i -g @southbrick/forge</code>${copyKey("install")}</div><p class="note">Then sign in:</p><div class="pill"><code id="login">forge auth login</code>${copyKey("login")}</div><p class="note">If login asks for your cloud origin or project, use the values from the project that invited you.</p></section>`,
   });
 
 export const inviteRefusal = (reason: string) => uninvited(reason);

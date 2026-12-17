@@ -81,7 +81,7 @@ test("publish refuses an expired main proof before npm writes", () => {
   });
 }, 10_000);
 
-test("a failed platform publish leaves forge-workflow unpublished", () => {
+test("a failed platform publish leaves @southbrick/forge unpublished", () => {
   const rejected = executeWrite("publish", "npm publish", 0, 0, 1);
   expect(rejected).toEqual({
     exit: 1,

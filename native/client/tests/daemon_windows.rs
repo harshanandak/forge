@@ -266,7 +266,7 @@ fn write_package(package: &Path) {
     fs::create_dir_all(package.join("dist/src")).unwrap();
     fs::write(
         package.join("package.json"),
-        r#"{"name":"forge-workflow","version":"0.0.0","type":"module"}"#,
+        r#"{"name":"@southbrick/forge","version":"0.0.0","type":"module"}"#,
     )
     .unwrap();
     fs::write(package.join("dist/bin/forge.js"), NODE_SCRIPT).unwrap();

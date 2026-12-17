@@ -33,10 +33,10 @@ gh run view "$CI_RUN" --repo harshanandak/forge --json headSha,headBranch,event,
 gh run download "$CI_RUN" --repo harshanandak/forge --name packed-package --dir "$ARTIFACT_DIR"
 printf '%s  %s\n' "$ARTIFACT_SHA256" "$TARBALL" | sha256sum -c -
 npm install --prefix "$PREFIX" --cache "$CACHE" --ignore-scripts "$TARBALL"
-BIN="$PREFIX/node_modules/forge-workflow/dist/bin/forge.js"
+BIN="$PREFIX/node_modules/@southbrick/forge/dist/bin/forge.js"
 node --version
 node "$BIN" --version --json
-node --input-type=module -e 'import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; import {hash} from "node:crypto"; const p=process.env; const build=JSON.parse(readFileSync(p.PREFIX+"/node_modules/forge-workflow/dist/build.json","utf8")); assert.deepEqual(build,{version:p.VERSION,commit:p.RELEASE_SHA,dirty:false,runId:p.CI_RUN}); console.log(JSON.stringify({build,integrity:"sha512-"+hash("sha512",readFileSync(p.TARBALL),"base64")}));'
+node --input-type=module -e 'import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; import {hash} from "node:crypto"; const p=process.env; const build=JSON.parse(readFileSync(p.PREFIX+"/node_modules/@southbrick/forge/dist/build.json","utf8")); assert.deepEqual(build,{version:p.VERSION,commit:p.RELEASE_SHA,dirty:false,runId:p.CI_RUN}); console.log(JSON.stringify({build,integrity:"sha512-"+hash("sha512",readFileSync(p.TARBALL),"base64")}));'
 ```
 
 Export the named nonsecret ledger variables before these commands. Run every command in the no-Bun consumer environment and keep the local-owner sentinel of the installed acceptance fixture (both described below). Every subsequent command uses `node "$BIN"`; prepare each checkout with the setup operations below, then initiate `node "$BIN" auth login --origin "$ORIGIN" --project "$PROJECT"`. The agent runs setup, login initiation and command work; the owner personally approves each matching device code in the Clerk browser. Transfer only the committed nonsecret binding between machines, never credentials. Login cannot create a missing project identity or replace an established binding.
@@ -138,15 +138,15 @@ Record ResultEnvelope status and CLI exit separately from HTTP and dispatch read
 After owner publication, install only the exact public version on both machines with fresh caches/prefixes and save registry metadata and npm-verified signatures/provenance. Compare registry integrity to the same reviewed archive, installed build commit/run/version to the ledger, and signer/source/workflow to release policy. Repeat the complete live proof in fresh projects; re-fetch registry metadata and both installed identities before acceptance. These read-only commands do not authorize publishing:
 
 ```sh
-npm view "forge-workflow@$VERSION" version dist.integrity dist.attestations --json
-npm view forge-workflow dist-tags --json
-npm install --prefix "$REGISTRY_PREFIX" --cache "$REGISTRY_CACHE" --ignore-scripts "forge-workflow@$VERSION"
+npm view "@southbrick/forge@$VERSION" version dist.integrity dist.attestations --json
+npm view @southbrick/forge dist-tags --json
+npm install --prefix "$REGISTRY_PREFIX" --cache "$REGISTRY_CACHE" --ignore-scripts "@southbrick/forge@$VERSION"
 npm audit signatures --prefix "$REGISTRY_PREFIX" --json --include-attestations > "$PRIVATE_AUDIT"
 ```
 
 **Registry repeat.** Repeat every phase of the table with these replacements, and reuse nothing from the candidate run except the ledger's reviewed values:
 
-- Install with the commands above, then set `BIN="$REGISTRY_PREFIX/node_modules/forge-workflow/dist/bin/forge.js"` and run the `build.json` check from the first block again with `PREFIX="$REGISTRY_PREFIX"`, the same `TARBALL` and the ledger's `VERSION`, `RELEASE_SHA` and `CI_RUN`. It prints the integrity of the reviewed archive; compare that with the `dist.integrity` from `npm view`.
+- Install with the commands above, then set `BIN="$REGISTRY_PREFIX/node_modules/@southbrick/forge/dist/bin/forge.js"` and run the `build.json` check from the first block again with `PREFIX="$REGISTRY_PREFIX"`, the same `TARBALL` and the ledger's `VERSION`, `RELEASE_SHA` and `CI_RUN`. It prints the integrity of the reviewed archive; compare that with the `dist.integrity` from `npm view`.
 - Save the `npm view` output and `$PRIVATE_AUDIT` in the ledger, and check signer, source and workflow against release policy by hand. No command here does that.
 - Use new project names, new isolated Workers (each admits one project), new admin token files, new checkouts with new project identities, new prefixes and caches, and fresh logins and approvals on A and B. A binding or credential from the candidate run is never reused.
 - Record the `RELEASE_RUN` the owner supplies. Agents never create it.

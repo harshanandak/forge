@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 defaults: { run: { shell: bash } }
 env:
-  TARBALL: ${{ github.workspace }}/packed/forge-workflow.tgz
+  TARBALL: ${{ github.workspace }}/packed/southbrick-forge.tgz
   NPM_CONFIG_REGISTRY: https://registry.npmjs.org
 jobs:
   verify:
@@ -144,10 +144,10 @@ jobs:
           const suffix = `-${version}.tgz`;
           const files = readdirSync('platform-packed').sort();
           if (files.length !== 5) throw Error('platform artifact count mismatch');
-          const packages = [['forge-workflow', tarball]];
+          const packages = [['@southbrick/forge', tarball]];
           for (const file of files) {
-            if (!file.endsWith(suffix)) throw Error('platform artifact filename mismatch');
-            packages.push([file.slice(0, -suffix.length), `platform-packed/${file}`]);
+            if (!file.startsWith('southbrick-forge-') || !file.endsWith(suffix)) throw Error('platform artifact filename mismatch');
+            packages.push([`@southbrick/${file.slice('southbrick-'.length, -suffix.length)}`, `platform-packed/${file}`]);
           }
           if (new Set(packages.map(([name]) => name)).size !== 6) throw Error('platform artifact names mismatch');
           const registry = 'https://registry.npmjs.org';
@@ -175,7 +175,7 @@ jobs:
               const remaining = Math.ceil(deadline - performance.now());
               if (remaining <= 0) throw unavailable();
               const signal = AbortSignal.timeout(Math.min(requestMs, remaining));
-              const response = await read(`/${name}/${encodeURIComponent(version)}`, signal);
+              const response = await read(`/${encodeURIComponent(name)}/${encodeURIComponent(version)}`, signal);
               if (response.status === 404) {
                 const sleepMs = Math.min(pollMs, deadline - performance.now());
                 if (wait !== 'true' || sleepMs <= 0) throw unavailable();
@@ -187,7 +187,7 @@ jobs:
                 throw Error('registry package/version mismatch');
               if (manifest.dist?.integrity !== integrity) throw Error('registry integrity mismatch');
               if (!manifest.dist?.attestations?.provenance?.predicateType) throw Error('registry provenance missing');
-              const tagResponse = await read(`/-/package/${name}/dist-tags`, signal);
+              const tagResponse = await read(`/-/package/${encodeURIComponent(name)}/dist-tags`, signal);
               if (tagResponse.status !== 200) throw Error(`registry dist-tags HTTP ${tagResponse.status}`);
               const tags = await tagResponse.json();
               if (tags?.next !== version) throw Error('registry next tag mismatch');
@@ -239,15 +239,15 @@ jobs:
           mkdir -p "$FORGE_RELEASE_READBACK_ROOT/npm-smoke" "$FORGE_RELEASE_READBACK_ROOT/bun-smoke"
           cd "$FORGE_RELEASE_READBACK_ROOT/npm-smoke"
           npm init -y
-          npm install --ignore-scripts "forge-workflow@$VERSION"
+          npm install --ignore-scripts "@southbrick/forge@$VERSION"
           npm audit signatures --json --include-attestations > audit.json
-          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/forge-workflow/dist/bin/forge.js audit.json package-lock.json "$GITHUB_WORKSPACE/platform-packed"
-          npx --yes "forge-workflow@$VERSION" --version
-          npx --yes "forge-workflow@$VERSION" help
+          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/@southbrick/forge/dist/bin/forge.js audit.json package-lock.json "$GITHUB_WORKSPACE/platform-packed"
+          npx --yes "@southbrick/forge@$VERSION" --version
+          npx --yes "@southbrick/forge@$VERSION" help
           cd "$FORGE_RELEASE_READBACK_ROOT/bun-smoke"
           bun init -y
-          bun add --ignore-scripts "forge-workflow@$VERSION"
-          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/forge-workflow/dist/bin/forge.js "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/audit.json" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/package-lock.json" "$GITHUB_WORKSPACE/platform-packed"
+          bun add --ignore-scripts "@southbrick/forge@$VERSION"
+          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/@southbrick/forge/dist/bin/forge.js "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/audit.json" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/package-lock.json" "$GITHUB_WORKSPACE/platform-packed"
           bun run forge --version
           bun run forge help
       - name: Required registry journeys
@@ -280,7 +280,7 @@ jobs:
           read_tag() {
             GH_TOKEN= TAG="$TAG" READ_MODE="$1" bun run - <<'JS'
           const {TAG: tag, VERSION: version, READ_MODE: mode} = process.env;
-          const url = `https://registry.npmjs.org/-/package/forge-workflow/dist-tags?nocache=${crypto.randomUUID()}`;
+          const url = `https://registry.npmjs.org/-/package/${encodeURIComponent('@southbrick/forge')}/dist-tags?nocache=${crypto.randomUUID()}`;
           const response = await fetch(url, {
             cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10000), headers: {'Cache-Control': 'no-cache'},
           });
@@ -300,5 +300,5 @@ jobs:
           bun tools/release/source.ts
           unset GH_TOKEN
           bun tools/release/platform-packages.ts promote platform-packed "$PLATFORM_DIGEST"
-          npm dist-tag add "forge-workflow@$VERSION" "$TAG"
+          npm dist-tag add "@southbrick/forge@$VERSION" "$TAG"
           read_tag after

@@ -1,8 +1,8 @@
 ﻿import assert from "node:assert/strict";
 import { join } from "node:path";
-import { createAssembly, localContext } from "forge-workflow/runtime";
-import { StateOwner } from "forge-workflow/state";
-import { sqliteStore } from "forge-workflow/adapters/sqlite";
+import { createAssembly, localContext } from "@southbrick/forge/runtime";
+import { StateOwner } from "@southbrick/forge/state";
+import { sqliteStore } from "@southbrick/forge/adapters/sqlite";
 const [root, deviceRoot] = process.argv.slice(2);
 assert.equal(process.versions.bun, undefined);
 const actor = { kind: "agent", id: "writer" };

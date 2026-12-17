@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 
 assert.equal(process.versions.bun, undefined);
 const consumer = process.argv[2];
-const installed = join(consumer, "node_modules/forge-workflow");
+const installed = join(consumer, "node_modules/@southbrick/forge");
 const root = join(process.cwd(), "project");
 mkdirSync(root);
 const npmRoot = process.env.FORGE_AUTHOR_NPM_ROOT ?? dirname(process.execPath);

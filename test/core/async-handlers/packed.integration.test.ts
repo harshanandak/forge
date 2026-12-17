@@ -66,7 +66,7 @@ test("installed async ABI: supervised cleanup, strict containment, service revoc
       "packed async scratch must stay outside the repository",
     ).toBe(true);
     const consumer = packedConsumer();
-    const installed = join(consumer, "node_modules/forge-workflow");
+    const installed = join(consumer, "node_modules/@southbrick/forge");
     // Package self-references resolve here; dependency lookup borrows the install.
     // All fixture files and mutations stay inside this suite's private workspace.
     const privateCopy = join(work, "package");
