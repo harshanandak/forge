@@ -450,6 +450,8 @@ test("overlapping catalog creates retain the origin prefix under supervisor cont
 }, 60_000);
 
 test("zero process capacity cannot be mistaken for an absent origin", async () => {
+  const onlyGitReadsThisConfig = "extensions.forgeTest";
+  await git(main, "config", onlyGitReadsThisConfig, "true");
   await expect(
     idPrefixObservation(main, main, {
       supervision: {
@@ -463,6 +465,7 @@ test("zero process capacity cannot be mistaken for an absent origin", async () =
     error: { code: "PROCESS_LIMIT_EXCEEDED" },
   });
   expect(await idPrefixObservation(main, main)).toHaveLength(1);
+  await git(main, "config", "--unset", onlyGitReadsThisConfig);
 }, 60_000);
 
 test("a project outside git keeps its store in its own folder", async () => {
