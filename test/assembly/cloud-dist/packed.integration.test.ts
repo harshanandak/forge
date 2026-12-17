@@ -16,7 +16,7 @@ import {
 setDefaultTimeout(60_000);
 
 const install = () =>
-  join(packedConsumer(), "node_modules/forge-workflow/dist/bin/forge.js");
+  join(packedConsumer(), "node_modules/@southbrick/forge/dist/bin/forge.js");
 const closed = () => ({
   status: 503,
   body: {
@@ -121,7 +121,7 @@ test("the unbound installed CLI and MCP still create and read local issues", asy
 test("the installed package answers issue show for a bound project from the cloud, on Node with no Bun", async () => {
   const bin = join(
     packedConsumer(),
-    "node_modules/forge-workflow/dist/bin/forge.js",
+    "node_modules/@southbrick/forge/dist/bin/forge.js",
   );
   const f = await cloudRig(bin);
   try {
@@ -138,7 +138,7 @@ test("the installed package answers issue show for a bound project from the clou
 test("installed CLI and MCP read device attachments without acquiring a local project owner", async () => {
   const bin = join(
     packedConsumer(),
-    "node_modules/forge-workflow/dist/bin/forge.js",
+    "node_modules/@southbrick/forge/dist/bin/forge.js",
   );
   const f = await cloudRig(
     bin,

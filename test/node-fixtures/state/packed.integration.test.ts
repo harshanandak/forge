@@ -79,7 +79,7 @@ test("integration: packed state journeys and targeted remove-the-fix checks", as
     const node = Bun.which("node");
     if (!node) throw new Error("Node runtime required for packed integration");
     const consumer = packedConsumer();
-    const installed = join(consumer, "node_modules/forge-workflow");
+    const installed = join(consumer, "node_modules/@southbrick/forge");
     phase("install");
     const runtimes = [
       ...new Set(

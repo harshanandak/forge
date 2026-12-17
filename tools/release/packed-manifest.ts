@@ -87,7 +87,7 @@ export function checkPackedManifest(tarball: string): void {
   const packed = tarEntries(readFileSync(tarball)).get("package/package.json");
   if (!packed) invalid("missing package/package.json");
   const manifest = manifestObject(packed.data.toString("utf8"));
-  if (manifest.name !== "forge-workflow")
+  if (manifest.name !== "@southbrick/forge")
     invalid("package name does not match");
   const version = exact(manifest);
   const optional = objectField(manifest, "optionalDependencies");
@@ -108,6 +108,9 @@ export function checkPackedManifest(tarball: string): void {
     if (script in entries) invalid(`install script is forbidden: ${script}`);
   if (entries.postinstall !== packedPostinstall)
     invalid("postinstall does not exactly run install-native.js");
+  const publishConfig = objectField(manifest, "publishConfig");
+  if (publishConfig.access !== "public")
+    invalid("publishConfig must set public access");
   for (const field of forbiddenDependencyFields)
     if (field in manifest) invalid(`dependency field is forbidden: ${field}`);
 }

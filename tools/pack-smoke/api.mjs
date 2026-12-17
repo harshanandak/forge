@@ -5,16 +5,16 @@ import {
   createConfigOperations,
   nodeConfigFiles,
   yamlConfigCodec,
-} from "forge-workflow/config";
-import { createNodeBlockCatalog } from "forge-workflow/runtime";
-import { StateOwner } from "forge-workflow/state";
-import { sqliteStore } from "forge-workflow/adapters/sqlite";
+} from "@southbrick/forge/config";
+import { createNodeBlockCatalog } from "@southbrick/forge/runtime";
+import { StateOwner } from "@southbrick/forge/state";
+import { sqliteStore } from "@southbrick/forge/adapters/sqlite";
 assert.equal(process.versions.bun, undefined);
 // Resolve asset URLs from the public package root; no developer checkout participates.
 const asset = (path) =>
   JSON.parse(
     readFileSync(
-      new URL(path, import.meta.resolve("forge-workflow/package.json")),
+      new URL(path, import.meta.resolve("@southbrick/forge/package.json")),
       "utf8",
     ),
   );
@@ -86,7 +86,7 @@ try {
 } finally {
   await opened.handle.close();
 }
-await assert.rejects(import("forge-workflow/dist/src/core/state/index.js"), {
+await assert.rejects(import("@southbrick/forge/dist/src/core/state/index.js"), {
   code: "ERR_PACKAGE_PATH_NOT_EXPORTED",
 });
 console.log(

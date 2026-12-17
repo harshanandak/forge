@@ -28,7 +28,7 @@ for (const shell of ["POSIX", ...(windows ? ["PowerShell 5.1"] : [])]) {
     const root = mkdtempSync(join(tmpdir(), "forge-fresh-import-"));
     const bin = join(
       packedConsumer(),
-      "node_modules/forge-workflow/dist/bin/forge.js",
+      "node_modules/@southbrick/forge/dist/bin/forge.js",
     );
     const env = { ...process.env, FORGE_DEVICE_ROOT: join(root, "device") };
     const cli = (args: string[], status = 0) => {

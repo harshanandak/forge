@@ -106,7 +106,7 @@ test("packed stock providers: declared capabilities, generated CLI/MCP, bounded 
       expect(output).toContain("PASS assembly-providers all");
     phase("positive fixtures");
 
-    const installed = join(shared, "node_modules/forge-workflow");
+    const installed = join(shared, "node_modules/@southbrick/forge");
     const isolated = join(
       consumer,
       "node_modules/forge-provider-counterfactual",

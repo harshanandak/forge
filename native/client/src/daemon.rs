@@ -113,7 +113,7 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 fn package_version(package: &Path) -> Option<String> {
     let value = read_json(&package.join("package.json"))?;
-    (value.get("name")?.as_str()? == "forge-workflow").then_some(())?;
+    (value.get("name")?.as_str()? == "@southbrick/forge").then_some(())?;
     Some(value.get("version")?.as_str()?.to_owned())
 }
 fn lower_hex(text: &str, len: usize) -> bool {

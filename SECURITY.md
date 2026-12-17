@@ -43,5 +43,5 @@ administrator is trusted and can take ownership of local files.
 
 ## Official sources
 
-The only official sources are [forge-workflow on npm](https://www.npmjs.com/package/forge-workflow)
+The only official sources are [@southbrick/forge on npm](https://www.npmjs.com/package/@southbrick/forge)
 and the [Forge repository on GitHub](https://github.com/harshanandak/forge).

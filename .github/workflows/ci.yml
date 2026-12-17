@@ -290,19 +290,19 @@ jobs:
           bun tools/release/packed-manifest.ts add package.json
           node -p '"version=" + require("./package.json").version' >> "$GITHUB_OUTPUT"
           tarball=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP")
-          mv "$RUNNER_TEMP/$tarball" "$RUNNER_TEMP/forge-workflow.tgz"
-          bun tools/release/packed-manifest.ts check "$RUNNER_TEMP/forge-workflow.tgz"
+          mv "$RUNNER_TEMP/$tarball" "$RUNNER_TEMP/southbrick-forge.tgz"
+          bun tools/release/packed-manifest.ts check "$RUNNER_TEMP/southbrick-forge.tgz"
           cd "$RUNNER_TEMP"
-          digest=$(sha256sum forge-workflow.tgz | cut -d' ' -f1)
-          printf '%s  forge-workflow.tgz\n' "$digest" | tee forge-workflow.tgz.sha256
+          digest=$(sha256sum southbrick-forge.tgz | cut -d' ' -f1)
+          printf '%s  southbrick-forge.tgz\n' "$digest" | tee southbrick-forge.tgz.sha256
           echo "sha256=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packed-package
-          path: ${{ runner.temp }}/forge-workflow.tgz*
+          path: ${{ runner.temp }}/southbrick-forge.tgz*
           if-no-files-found: error
       - name: Packed type resolutions
-        run: bun run check:attw "$RUNNER_TEMP/forge-workflow.tgz"
+        run: bun run check:attw "$RUNNER_TEMP/southbrick-forge.tgz"
 
   serve-conformance:
     name: Serve conformance (packed)
@@ -330,7 +330,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/consumer"
           cd "$RUNNER_TEMP/consumer"
           printf '{"name":"consumer","version":"0.0.0","private":true}\n' > package.json
-          npm install "$RUNNER_TEMP/packed/forge-workflow.tgz" --ignore-scripts --no-audit --no-fund
+          npm install "$RUNNER_TEMP/packed/southbrick-forge.tgz" --ignore-scripts --no-audit --no-fund
       - name: Serve conformance against the packed forge
         env:
           FORGE_BIN: ${{ runner.temp }}/consumer/node_modules/.bin/forge
@@ -511,7 +511,7 @@ jobs:
           mode: ci
           node: ${{ matrix.node }}
           shard: ${{ matrix.shard || matrix.suite }}
-          artifact: ${{ matrix.suite != 'tests' && format('{0}/packed/forge-workflow.tgz', runner.temp) || '' }}
+          artifact: ${{ matrix.suite != 'tests' && format('{0}/packed/southbrick-forge.tgz', runner.temp) || '' }}
           sha256: ${{ needs.pack.outputs.sha256 }}
           version: ${{ needs.pack.outputs.version }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

@@ -17,6 +17,7 @@ import { basename, dirname, join } from "node:path";
 import {
   nativeTarget,
   nativeTargets,
+  packBasename,
 } from "../../../tools/release/native-packages.ts";
 import { addPackedManifest } from "../../../tools/release/packed-manifest.ts";
 
@@ -145,7 +146,7 @@ beforeAll(async () => {
   writeFileSync(join(platform, "marker"), matchingKey);
   const platformTarball = await pack(
     platform,
-    `${matching.package}-${version}.tgz`,
+    `${packBasename(matching.package)}-${version}.tgz`,
   );
   platformBytes = readFileSync(platformTarball);
   platformIntegrity = `sha512-${createHash("sha512").update(platformBytes).digest("base64")}`;
@@ -175,7 +176,19 @@ async function startRegistry(serveMatching: boolean): Promise<Registry> {
       .map((part) => decodeURIComponent(part));
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
-    if (serveMatching && parts.length === 1 && parts[0] === matching.package) {
+    const requestedPackage =
+      parts.length === 1
+        ? parts[0]
+        : parts.length === 2
+          ? `${parts[0]}/${parts[1]}`
+          : undefined;
+    const tarballPackage =
+      parts.length >= 3 &&
+      parts.at(-2) === "-" &&
+      parts.at(-1) === "platform.tgz"
+        ? parts.slice(0, -2).join("/")
+        : undefined;
+    if (serveMatching && requestedPackage === matching.package) {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(
         JSON.stringify({
@@ -197,13 +210,7 @@ async function startRegistry(serveMatching: boolean): Promise<Registry> {
       );
       return;
     }
-    if (
-      serveMatching &&
-      parts.length === 3 &&
-      parts[0] === matching.package &&
-      parts[1] === "-" &&
-      parts[2] === "platform.tgz"
-    ) {
+    if (serveMatching && tarballPackage === matching.package) {
       response.writeHead(200, { "content-type": "application/octet-stream" });
       response.end(platformBytes);
       return;
@@ -257,8 +264,11 @@ function installEnv(registryPort: number, folder: string): NodeJS.ProcessEnv {
 
 function expectAllPlatformMetadataRequests(requests: string[]): void {
   const wanted = platformNames.map((name) => `/${name}`).sort();
+  const normalized = requests.map((request) =>
+    decodeURIComponent(request.split("?")[0]!),
+  );
   const seen = [
-    ...new Set(requests.filter((request) => wanted.includes(request))),
+    ...new Set(normalized.filter((request) => wanted.includes(request))),
   ].sort();
   expect(seen).toEqual(wanted);
 }

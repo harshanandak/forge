@@ -54,7 +54,7 @@ test("installed work block: CLI readback, lease fixtures and remove-the-fix chec
   try {
     const node = Bun.which("node");
     if (!node) throw new Error("Node is required");
-    const installed = join(consumer, "node_modules/forge-workflow");
+    const installed = join(consumer, "node_modules/@southbrick/forge");
     const env = environmentWithoutBun(node);
     const coverage = packedCoverage(process.env.STATE_NODE_LEG);
     const nodes = [

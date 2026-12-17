@@ -48,7 +48,7 @@ function fixture(options: {
 }): Fixture {
   const folder = mkdtempSync(join(root, "install-"));
   const modules = join(folder, "prefix", "lib", "node_modules");
-  const packageRoot = join(modules, "forge-workflow");
+  const packageRoot = join(modules, "@southbrick", "forge");
   const bin = join(packageRoot, "dist", "bin");
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(folder, "prefix", "bin"), { recursive: true });
@@ -90,7 +90,7 @@ function fixture(options: {
   );
   writeFileSync(
     join(packageRoot, "package.json"),
-    `${JSON.stringify({ name: "forge-workflow", version })}\n`,
+    `${JSON.stringify({ name: "@southbrick/forge", version })}\n`,
   );
   const nodeEntry = join(bin, "forge.js");
   writeFileSync(nodeEntry, '#!/usr/bin/env node\nconsole.log("node-entry")\n');
@@ -98,13 +98,13 @@ function fixture(options: {
   if (options.platform !== "missing") {
     const platform = join(
       options.nestedPlatform ? join(packageRoot, "node_modules") : modules,
-      `forge-workflow-${process.platform}-${process.arch}`,
+      `@southbrick/forge-${process.platform}-${process.arch}`,
     );
     mkdirSync(platform, { recursive: true });
     writeFileSync(
       join(platform, "package.json"),
       `${JSON.stringify({
-        name: `forge-workflow-${process.platform}-${process.arch}`,
+        name: `@southbrick/forge-${process.platform}-${process.arch}`,
         version: options.platform === "other-version" ? "1.2.4" : version,
       })}\n`,
     );
@@ -132,7 +132,7 @@ function fixture(options: {
   if (options.local === "pnpm")
     writeFileSync(
       localEntry,
-      '#!/bin/sh\nexec node "$basedir/../forge-workflow/dist/bin/forge.js" "$@"\n',
+      '#!/bin/sh\nexec node "$basedir/../@southbrick/forge/dist/bin/forge.js" "$@"\n',
     );
   return {
     packageRoot,
@@ -212,7 +212,7 @@ unixOnly("retargets npm symlinks to the native binary", () => {
 });
 
 unixOnly(
-  "retargets through a platform package nested in forge-workflow",
+  "retargets through a platform package nested in @southbrick/forge",
   () => {
     const run = unixFixture({ nestedPlatform: true });
     expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nativeTarget));
@@ -289,17 +289,17 @@ function stockPs1(target: string): string {
 const layouts = [
   {
     name: "local",
-    root: "C:\\project\\node_modules\\forge-workflow",
+    root: "C:\\project\\node_modules\\@southbrick\\forge",
     shim: "C:\\project\\node_modules\\.bin\\forge",
-    forward: "../forge-workflow/dist/bin/forge.js",
-    backward: "..\\forge-workflow\\dist\\bin\\forge.js",
+    forward: "../@southbrick/forge/dist/bin/forge.js",
+    backward: "..\\@southbrick\\forge\\dist\\bin\\forge.js",
   },
   {
     name: "global",
-    root: "C:\\npm\\node_modules\\forge-workflow",
+    root: "C:\\npm\\node_modules\\@southbrick\\forge",
     shim: "C:\\npm\\forge",
-    forward: "node_modules/forge-workflow/dist/bin/forge.js",
-    backward: "node_modules\\forge-workflow\\dist\\bin\\forge.js",
+    forward: "node_modules/@southbrick/forge/dist/bin/forge.js",
+    backward: "node_modules\\@southbrick\\forge\\dist\\bin\\forge.js",
   },
 ];
 

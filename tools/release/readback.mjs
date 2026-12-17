@@ -19,9 +19,15 @@ const integrity = "sha512-" + Buffer.from(digest, "hex").toString("base64");
 const suffix = `-${version}.tgz`;
 const files = readdirSync(platformDir).sort();
 assert.ok(files.length === 5 && files.every((file) => file.endsWith(suffix)));
-const platformFile = `forge-workflow-${process.platform}-${process.arch}${suffix}`;
+const packageName = "@southbrick/forge";
+const platformSuffix = `${process.platform}-${process.arch}`;
+const platformName = `${packageName}-${platformSuffix}`;
+const platformFile = `southbrick-forge-${platformSuffix}${suffix}`;
+const packageNameForFile = (file) => {
+  assert.ok(file.startsWith("southbrick-forge-") && file.endsWith(suffix));
+  return `@southbrick/${file.slice("southbrick-".length, -suffix.length)}`;
+};
 assert.ok(files.includes(platformFile));
-const platformName = platformFile.slice(0, -suffix.length);
 const platformDigest = hash(
   "sha512",
   readFileSync(join(platformDir, platformFile)),
@@ -29,23 +35,23 @@ const platformDigest = hash(
 const platformIntegrity =
   "sha512-" + Buffer.from(platformDigest, "hex").toString("base64");
 const lockPackages = read(lockFile).packages;
-const installed = lockPackages["node_modules/forge-workflow"];
+const installed = lockPackages[`node_modules/${packageName}`];
 assert.equal(installed.version, version);
 assert.equal(installed.integrity, integrity);
 assert.equal(
   installed.resolved,
-  `https://registry.npmjs.org/forge-workflow/-/forge-workflow-${version}.tgz`,
+  `https://registry.npmjs.org/${packageName}/-/forge-${version}.tgz`,
 );
 const platform = lockPackages[`node_modules/${platformName}`];
 assert.equal(
   `${platform.version} ${platform.integrity} ${platform.resolved}`,
-  `${version} ${platformIntegrity} https://registry.npmjs.org/${platformName}/-/${platformFile}`,
+  `${version} ${platformIntegrity} https://registry.npmjs.org/${platformName}/-/forge-${platformSuffix}-${version}.tgz`,
 );
-const modules = resolve(dirname(bin), "../../..");
+const modules = resolve(dirname(bin), "../../../..");
 assert.ok(existsSync(join(modules, platformName)));
 for (const file of files)
   if (file !== platformFile)
-    assert.ok(!existsSync(join(modules, file.slice(0, -suffix.length))));
+    assert.ok(!existsSync(join(modules, packageNameForFile(file))));
 const audit = read(auditFile);
 assert.deepEqual(audit.invalid, []);
 assert.deepEqual(audit.missing, []);
@@ -67,7 +73,7 @@ function assertAttested(name, sha512) {
   const statement = JSON.parse(Buffer.from(payload, "base64").toString("utf8"));
   assert.equal(statement._type, "https://in-toto.io/Statement/v1");
   assert.equal(statement.predicateType, type);
-  const purl = `pkg:npm/${name}@${encodeURIComponent(version)}`;
+  const purl = `pkg:npm/${name.split("/").map(encodeURIComponent).join("/")}@${encodeURIComponent(version)}`;
   assert.deepEqual(statement.subject, [{ name: purl, digest: { sha512 } }]);
   const repo = "https://github.com/harshanandak/forge";
   const path = ".github/workflows/release.yml",
@@ -85,7 +91,7 @@ function assertAttested(name, sha512) {
   const signer = new X509Certificate(Buffer.from(der, "base64")).subjectAltName;
   assert.equal(signer, `URI:${repo}/${path}@${ref}`);
 }
-assertAttested("forge-workflow", digest);
+assertAttested(packageName, digest);
 assertAttested(platformName, platformDigest);
 assert.deepEqual(
   read(resolve(dirname(bin), "../build.json")),

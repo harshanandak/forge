@@ -187,7 +187,7 @@ if (a[0] === 'api') {
   chmodSync(gh, 0o700);
   const forge = join(
     packedConsumer(),
-    "node_modules/forge-workflow/dist/bin/forge.js",
+    "node_modules/@southbrick/forge/dist/bin/forge.js",
   );
   function run(command: string, args: string[], cwd: string, extra = {}) {
     const started = performance.now();

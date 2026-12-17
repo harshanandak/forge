@@ -30,7 +30,7 @@ test("the installed check adds no parser dependency and runs the selected lint r
     if (!lint) throw new Error("FORGE_LINT_BUN must select the CI canary");
     const pkg = JSON.parse(
       readFileSync(
-        join(packedConsumer(), "node_modules/forge-workflow/package.json"),
+        join(packedConsumer(), "node_modules/@southbrick/forge/package.json"),
         "utf8",
       ),
     ) as { dependencies: Record<string, string> };
@@ -46,7 +46,7 @@ test("the installed check adds no parser dependency and runs the selected lint r
         [
           "--input-type=module",
           "--eval",
-          `import plugin, { main } from 'forge-workflow/checks/no-comments'; if (!plugin.rules['no-comments']) throw new Error('Missing rule'); process.chdir(${JSON.stringify(root)}); main(['--base', 'baseline', '--bun', ${JSON.stringify(runtime)}]);`,
+          `import plugin, { main } from '@southbrick/forge/checks/no-comments'; if (!plugin.rules['no-comments']) throw new Error('Missing rule'); process.chdir(${JSON.stringify(root)}); main(['--base', 'baseline', '--bun', ${JSON.stringify(runtime)}]);`,
         ],
         {
           cwd: packedConsumer(),

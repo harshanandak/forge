@@ -44,7 +44,7 @@ fn write_package(package: &Path) {
     fs::create_dir_all(&entry).unwrap();
     fs::write(
         package.join("package.json"),
-        r#"{"name":"forge-workflow","version":"0.0.0"}"#,
+        r#"{"name":"@southbrick/forge","version":"0.0.0"}"#,
     )
     .unwrap();
     fs::write(entry.join("forge.js"), "").unwrap();
@@ -263,7 +263,7 @@ fn a_missing_package_reports_the_reinstall_remedy() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         stderr(&output),
-        "forge-native: the forge-workflow package is missing; reinstall forge-workflow\n"
+        "forge-native: the @southbrick/forge package is missing; reinstall @southbrick/forge\n"
     );
     assert!(!stderr(&output).contains('/'));
 }

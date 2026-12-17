@@ -102,7 +102,7 @@ test("packed first slice: npm detection, human admission, CLI/MCP parity and com
     console.log(
       `Packed first slice positive fixtures: ${Math.round(performance.now() - positiveStarted)} ms`,
     );
-    const installed = join(shared, "node_modules/forge-workflow");
+    const installed = join(shared, "node_modules/@southbrick/forge");
     const isolated = join(
       consumer,
       "node_modules/forge-first-slice-counterfactual",

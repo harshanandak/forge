@@ -16,6 +16,7 @@ import {
   failureText,
   nativeTarget,
   nativeTargets,
+  packBasename,
 } from "../../../tools/release/native-packages.ts";
 import { packedOptionalDependencies } from "../../../tools/release/packed-manifest.ts";
 import { verifyPlatformPackages } from "../../../tools/release/platform-packages.ts";
@@ -30,7 +31,7 @@ const { version } = JSON.parse(
 ) as { version: string };
 const keys = Object.keys(nativeTargets);
 const folder = join(root, "artifacts");
-const mainTarball = join(root, "forge-workflow.tgz");
+const mainTarball = join(root, "southbrick-forge.tgz");
 let digest = "";
 const rows = new Map<string, { bytes: Buffer; integrity: string }>();
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -100,6 +101,7 @@ function platformTar(key: string, packageVersion = version): Buffer {
     description: "fixture",
     license: "MIT",
     repository: { type: "git", url: "https://example.invalid/repo.git" },
+    publishConfig: { access: "public" },
     os: [spec.os],
     cpu: [spec.cpu],
     files: [spec.executable],
@@ -121,7 +123,10 @@ function platformTar(key: string, packageVersion = version): Buffer {
 function writePlatformTar(key: string, packageVersion = version): string {
   const spec = nativeTarget(key);
   const bytes = platformTar(key, packageVersion);
-  const file = join(folder, `${spec.package}-${packageVersion}.tgz`);
+  const file = join(
+    folder,
+    `${packBasename(spec.package)}-${packageVersion}.tgz`,
+  );
   writeFileSync(file, bytes);
   rows.set(spec.package, {
     bytes,
@@ -131,8 +136,9 @@ function writePlatformTar(key: string, packageVersion = version): string {
 }
 function writeMain(): void {
   const manifest = {
-    name: "forge-workflow",
+    name: "@southbrick/forge",
     version,
+    publishConfig: { access: "public" },
     scripts: { postinstall: "node dist/bin/install-native.js" },
     optionalDependencies: packedOptionalDependencies(version),
   };
@@ -167,7 +173,7 @@ function independentDigest(): string {
   const hash = createHash("sha256");
   for (const key of keys) {
     const name = nativeTarget(key).package;
-    const file = `${name}-${version}.tgz`;
+    const file = `${packBasename(name)}-${version}.tgz`;
     const sha256 = createHash("sha256")
       .update(readFileSync(join(folder, file)))
       .digest("hex");
@@ -188,7 +194,10 @@ posixRelease("verify refuses a missing platform tarball", () => {
   try {
     for (const key of keys.slice(1))
       writeFileSync(
-        join(broken, `${nativeTarget(key).package}-${version}.tgz`),
+        join(
+          broken,
+          `${packBasename(nativeTarget(key).package)}-${version}.tgz`,
+        ),
         platformTar(key),
       );
     expect(failure(() => verifyPlatformPackages(broken, mainTarball))).toBe(
@@ -205,12 +214,15 @@ posixRelease("verify refuses a duplicate platform tarball", () => {
   try {
     for (const key of keys)
       writeFileSync(
-        join(broken, `${nativeTarget(key).package}-${version}.tgz`),
+        join(
+          broken,
+          `${packBasename(nativeTarget(key).package)}-${version}.tgz`,
+        ),
         platformTar(key),
       );
     const first = nativeTarget(keys[0]!).package;
     writeFileSync(
-      join(broken, `${first}-duplicate.tgz`),
+      join(broken, `${packBasename(first)}-duplicate.tgz`),
       platformTar(keys[0]!),
     );
     expect(failure(() => verifyPlatformPackages(broken, mainTarball))).toBe(
@@ -227,7 +239,10 @@ posixRelease("verify refuses an extra artifact file", () => {
   try {
     for (const key of keys)
       writeFileSync(
-        join(broken, `${nativeTarget(key).package}-${version}.tgz`),
+        join(
+          broken,
+          `${packBasename(nativeTarget(key).package)}-${version}.tgz`,
+        ),
         platformTar(key),
       );
     writeFileSync(join(broken, "unexpected"), "x");
@@ -240,7 +255,7 @@ posixRelease("verify refuses an extra artifact file", () => {
 });
 
 posixRelease(
-  "verify refuses a platform version different from forge-workflow",
+  "verify refuses a platform version different from @southbrick/forge",
   () => {
     const broken = join(root, "wrong-version-artifacts");
     mkdirSync(broken);
@@ -249,7 +264,7 @@ posixRelease(
         writeFileSync(
           join(
             broken,
-            `${nativeTarget(key).package}-${key === keys[0] ? "9.9.9" : version}.tgz`,
+            `${packBasename(nativeTarget(key).package)}-${key === keys[0] ? "9.9.9" : version}.tgz`,
           ),
           platformTar(key, key === keys[0] ? "9.9.9" : version),
         );
@@ -427,7 +442,7 @@ posixRelease(
       expect(result.calls).toEqual(
         keys.map(
           (key) =>
-            `publish ${join(folder, `${nativeTarget(key).package}-${version}.tgz`)} --provenance --tag next --access public --ignore-scripts`,
+            `publish ${join(folder, `${packBasename(nativeTarget(key).package)}-${version}.tgz`)} --provenance --tag next --access public --ignore-scripts`,
         ),
       );
     });
@@ -440,7 +455,7 @@ posixRelease(
     await withRegistry(async (server, bin) => {
       const file = join(
         folder,
-        `${nativeTarget(keys[0]!).package}-${version}.tgz`,
+        `${packBasename(nativeTarget(keys[0]!).package)}-${version}.tgz`,
       );
       const before = readFileSync(file);
       writeFileSync(file, Buffer.concat([before, Buffer.from("x")]));
@@ -478,7 +493,9 @@ posixRelease(
         "publish",
         "publish",
       ]);
-      expect(result.calls[0]).toContain(nativeTarget(keys[2]!).package);
+      expect(result.calls[0]).toContain(
+        packBasename(nativeTarget(keys[2]!).package),
+      );
     });
   },
 );

@@ -75,7 +75,7 @@ function noLoaders(value: unknown): void {
 function requiredReadback(w: ReturnType<typeof workflow>) {
   assert.deepEqual(w.defaults, { run: { shell: "bash" } });
   assert.deepEqual(w.env, {
-    TARBALL: "${{ github.workspace }}/packed/forge-workflow.tgz",
+    TARBALL: "${{ github.workspace }}/packed/southbrick-forge.tgz",
     NPM_CONFIG_REGISTRY: "https://registry.npmjs.org",
   });
   const version = { VERSION: "${{ needs.verify.outputs.version }}" };
@@ -260,7 +260,7 @@ test("promotion derives the channel and verifies tags around the write", () => {
   expect(run).toMatch(
     /if \[\[ "\$VERSION" == \*-\* \]\]; then\s+TAG=beta\s+else\s+TAG=latest\s+fi/,
   );
-  expect(run).toContain('npm dist-tag add "forge-workflow@$VERSION" "$TAG"');
+  expect(run).toContain('npm dist-tag add "@southbrick/forge@$VERSION" "$TAG"');
   assert.match(run, /dist-tags\?nocache=\$\{crypto\.randomUUID\(\)\}/);
   assert.match(run, /'Cache-Control': 'no-cache'/);
   expect(run).toContain("Bun.semver.order(current, version) > 0)");
@@ -438,7 +438,7 @@ test("verify approves one digest for the five downloaded platform artifacts", ()
   expect(approved).toBeGreaterThan(check!);
 }, 1000);
 
-test("platform writes precede the forge-workflow publish and tag write", () => {
+test("platform writes precede the @southbrick/forge publish and tag write", () => {
   const { jobs } = workflow();
   const publish = jobs.publish?.steps.find((step) =>
     step.run?.includes("npm publish"),
@@ -450,7 +450,7 @@ test("platform writes precede the forge-workflow publish and tag write", () => {
     /platform-packages\.ts publish[^\n]*\nnpm publish "\$TARBALL"/,
   );
   expect(promote).toMatch(
-    /platform-packages\.ts promote[^\n]*\nnpm dist-tag add "forge-workflow@\$VERSION"/,
+    /platform-packages\.ts promote[^\n]*\nnpm dist-tag add "@southbrick\/forge@\$VERSION"/,
   );
 }, 1000);
 

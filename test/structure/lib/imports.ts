@@ -6,7 +6,7 @@ import type { SourceFile, Violation } from "./repo.ts";
 import { CODE_FILE, DETECTOR_MODULE, isTestFile } from "./repo.ts";
 import { findWords } from "./words.ts";
 
-export const PACKAGE_NAME = "forge-workflow";
+export const PACKAGE_NAME = "@southbrick/forge";
 
 export interface PackageJson {
   readonly name?: string;

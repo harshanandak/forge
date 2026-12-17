@@ -12,7 +12,7 @@
   "barrel entry": "export * from './bridge.ts';",
   "barrel bridge": "export * from '../../team/secret.ts';",
   "package imports alias": "import { secret } from '#private/secret';",
-  "package exports alias": "export { secret } from 'forge-workflow/private/secret';",
+  "package exports alias": "export { secret } from '@southbrick/forge/private/secret';",
   "Windows case": "require('../Team/secret.cjs');",
   "Windows backslash": "require('..\\\\team\\\\secret.cjs');",
   "createRequire alias": "import { createRequire as loader } from 'node:module';",

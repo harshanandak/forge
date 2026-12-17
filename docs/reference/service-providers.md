@@ -19,7 +19,7 @@ providers are mechanisms shared by blocks, with no command or account policy.
 
 Bind explicitly with `bind: { process: core, files: core, environment: core, crypto: core, output: core }`
 when a composition has competing providers. Ordinary imports use the exported types
-from `forge-workflow/runtime`; captured entry files use type-only imports.
+from `@southbrick/forge/runtime`; captured entry files use type-only imports.
 
 ## Supplied output
 

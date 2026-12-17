@@ -12,7 +12,7 @@ test("packed unscoped slow finalization returns the durable receipt", () => {
     const node = Bun.which("node");
     if (!node) throw new Error("Node runtime required");
     const consumer = packedConsumer();
-    const installed = join(consumer, "node_modules/forge-workflow");
+    const installed = join(consumer, "node_modules/@southbrick/forge");
     const env = environmentWithoutBun(node, {
       ...process.env,
       FORGE_DEVICE_ROOT: join(work, "device"),

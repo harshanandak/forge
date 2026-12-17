@@ -1,6 +1,6 @@
 # Forge
 
-Forge (`forge-workflow`, command `forge`) builds CLI and MCP tools from block operations. Core knows no workflow; stages, TDD and pull requests belong in blocks/templates. Consumers need npm and Node 24.15+ in 24.x or Node 26+ (not 25).
+Forge (`@southbrick/forge`, command `forge`) builds CLI and MCP tools from block operations. Core knows no workflow; stages, TDD and pull requests belong in blocks/templates. Consumers need npm and Node 24.15+ in 24.x or Node 26+ (not 25).
 
 Commands: `package.json`. Guards: `test/structure`.
 Agents: use `forge <noun> <verb> --help --json` or `forge catalog describe <noun.verb>` for the full JSON contract.

@@ -17,7 +17,9 @@ use std::process::exit;
 fn main() {
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
     let Some(package) = find_package() else {
-        eprintln!("forge-native: the forge-workflow package is missing; reinstall forge-workflow");
+        eprintln!(
+            "forge-native: the @southbrick/forge package is missing; reinstall @southbrick/forge"
+        );
         exit(1);
     };
     if use_daemon(&arguments)

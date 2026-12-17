@@ -1,4 +1,4 @@
-import { isVerifiedIdentity } from "forge-workflow/identity";
+import { isVerifiedIdentity } from "@southbrick/forge/identity";
 export interface Person {
   readonly id: string;
 }

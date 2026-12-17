@@ -15,7 +15,12 @@ const envelope = (text: string) => JSON.parse(text) as ResultEnvelope;
 const maxBuffer = 1_000_000;
 
 export function packedReportFixture() {
-  const installed = join(packedConsumer(), "node_modules", "forge-workflow");
+  const installed = join(
+    packedConsumer(),
+    "node_modules",
+    "@southbrick",
+    "forge",
+  );
   const selected = Bun.which("node");
   if (!selected) throw new Error("Packed report tests need Node");
   const node = bunFreeNodeExecutable(selected);

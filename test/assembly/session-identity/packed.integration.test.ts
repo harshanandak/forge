@@ -18,7 +18,7 @@ const consumer = process.env.FORGE_PACKED_CONSUMER
   ? packedConsumer()
   : undefined;
 const repo = consumer
-  ? join(consumer, "node_modules/forge-workflow")
+  ? join(consumer, "node_modules/@southbrick/forge")
   : resolve(import.meta.dirname, "../../..");
 const bin = join(repo, "dist/bin/forge.js");
 type Session = {

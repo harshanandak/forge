@@ -209,7 +209,19 @@ async function startRegistry(servePlatform: boolean): Promise<Registry> {
       .map((part) => decodeURIComponent(part));
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
-    if (servePlatform && parts.length === 1 && parts[0] === target.package) {
+    const requestedPackage =
+      parts.length === 1
+        ? parts[0]
+        : parts.length === 2
+          ? `${parts[0]}/${parts[1]}`
+          : undefined;
+    const tarballPackage =
+      parts.length >= 3 &&
+      parts.at(-2) === "-" &&
+      parts.at(-1) === "platform.tgz"
+        ? parts.slice(0, -2).join("/")
+        : undefined;
+    if (servePlatform && requestedPackage === target.package) {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(
         JSON.stringify({
@@ -231,18 +243,15 @@ async function startRegistry(servePlatform: boolean): Promise<Registry> {
       );
       return;
     }
-    if (
-      servePlatform &&
-      parts.length === 3 &&
-      parts[0] === target.package &&
-      parts[1] === "-" &&
-      parts[2] === "platform.tgz"
-    ) {
+    if (servePlatform && tarballPackage === target.package) {
       response.writeHead(200, { "content-type": "application/octet-stream" });
       response.end(bytes);
       return;
     }
-    if (!servePlatform && parts[0] === target.package) {
+    if (
+      !servePlatform &&
+      (requestedPackage === target.package || tarballPackage === target.package)
+    ) {
       response.writeHead(404, { "content-type": "text/plain" });
       response.end("not found");
       return;
@@ -291,22 +300,23 @@ async function packWorkflow(registry: NodeJS.ProcessEnv): Promise<string> {
     copyInto(join(process.cwd(), path), join(copy, path));
   addPackedManifest(join(copy, "package.json"));
   await npmRun(
-    "pack forge-workflow",
+    "pack @southbrick/forge",
     ["pack", "--ignore-scripts", "--pack-destination", work],
     copy,
     registry,
   );
-  const tarball = join(work, `forge-workflow-${version}.tgz`);
-  assert(existsSync(tarball), "packed forge-workflow tarball is missing");
-  say("packed forge-workflow with the packed manifest");
+  const tarball = join(work, `southbrick-forge-${version}.tgz`);
+  assert(existsSync(tarball), "packed @southbrick/forge tarball is missing");
+  say("packed @southbrick/forge with the packed manifest");
   return tarball;
 }
 
 function makeLayout(name: "global" | "local", folder: string): Layout {
   if (name === "global") {
-    const packageRoot = isWindows
-      ? join(folder, "node_modules", "forge-workflow")
-      : join(folder, "lib", "node_modules", "forge-workflow");
+    const modules = isWindows
+      ? join(folder, "node_modules")
+      : join(folder, "lib", "node_modules");
+    const packageRoot = join(modules, "@southbrick", "forge");
     const entries = new Map<"sh" | "cmd" | "ps1", string>();
     if (isWindows) {
       entries.set("sh", join(folder, "forge"));
@@ -317,7 +327,7 @@ function makeLayout(name: "global" | "local", folder: string): Layout {
       name,
       installFolder: folder,
       packageRoot,
-      platformRoot: join(dirname(packageRoot), target.package),
+      platformRoot: join(modules, target.package),
       entries,
       cleanRoot: folder,
     };
@@ -327,7 +337,7 @@ function makeLayout(name: "global" | "local", folder: string): Layout {
     join(folder, "package.json"),
     `${JSON.stringify({ name: "native-install-consumer", version: "0.0.0", private: true })}\n`,
   );
-  const packageRoot = join(folder, "node_modules", "forge-workflow");
+  const packageRoot = join(folder, "node_modules", "@southbrick", "forge");
   const entries = new Map<"sh" | "cmd" | "ps1", string>();
   const bin = join(folder, "node_modules", ".bin");
   entries.set("sh", join(bin, "forge"));
@@ -416,7 +426,7 @@ function assertWindowsTarget(entry: string, packageRoot: string): void {
   assert(
     win32.resolve(win32.dirname(entry), target).toLowerCase() ===
       win32.resolve(packageRoot, "dist", "bin", "forge.js").toLowerCase(),
-    `${entryKind(entry)} does not read inside forge-workflow`,
+    `${entryKind(entry)} does not read inside @southbrick/forge`,
   );
 }
 function entryKind(entry: string): string {
@@ -634,7 +644,7 @@ async function installSet(
     [
       "uninstall",
       "-g",
-      "forge-workflow",
+      "@southbrick/forge",
       "--prefix",
       globalLayout.installFolder,
     ],
@@ -644,7 +654,7 @@ async function installSet(
   assertUninstalled(globalLayout);
   await npmRun(
     "local uninstall",
-    ["uninstall", "forge-workflow"],
+    ["uninstall", "@southbrick/forge"],
     localLayout.installFolder,
     env,
   );

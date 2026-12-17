@@ -82,8 +82,9 @@ function manifestTar(manifest: string | null): string {
 }
 function validManifest(patch: Record<string, unknown> = {}): string {
   return JSON.stringify({
-    name: "forge-workflow",
+    name: "@southbrick/forge",
     version: "1.2.3",
+    publishConfig: { access: "public" },
     scripts: { postinstall: "node dist/bin/install-native.js" },
     optionalDependencies: packedOptionalDependencies("1.2.3"),
     ...patch,
@@ -153,7 +154,9 @@ const rejections: [string, string, string][] = [
   [
     "missing optionalDependencies",
     "optionalDependencies is missing",
-    manifestTar(JSON.stringify({ name: "forge-workflow", version: "1.2.3" })),
+    manifestTar(
+      JSON.stringify({ name: "@southbrick/forge", version: "1.2.3" }),
+    ),
   ],
   [
     "non-object optionalDependencies",
@@ -241,6 +244,15 @@ test("check rejects a postinstall that does not exactly run install-native.js", 
   );
   expect(failure(() => checkPackedManifest(tarball))).toBe(
     "native package: packed manifest: postinstall does not exactly run install-native.js",
+  );
+});
+
+test("check rejects a non-public publishConfig", () => {
+  const tarball = manifestTar(
+    validManifest({ publishConfig: { access: "restricted" } }),
+  );
+  expect(failure(() => checkPackedManifest(tarball))).toBe(
+    "native package: packed manifest: publishConfig must set public access",
   );
 });
 

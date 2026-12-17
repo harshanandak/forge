@@ -19,8 +19,9 @@ export function localUpgradeCommand(
       command: "bun install --frozen-lockfile && bun run build",
     };
   }
-  const target = `forge-workflow@${version.includes("-") ? "beta" : "latest"}`;
-  const modules = dirname(root);
+  const target = `@southbrick/forge@${version.includes("-") ? "beta" : "latest"}`;
+  const parent = dirname(root);
+  const modules = basename(parent).startsWith("@") ? dirname(parent) : parent;
   if (
     basename(modules) === "node_modules" &&
     dirname(modules).split(/[\\/]/).at(-1) !== "lib" &&

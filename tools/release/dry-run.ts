@@ -30,13 +30,13 @@ export async function dryRun(
     ),
   ) as { name: string; version: string };
   if (
-    pkg.name !== "forge-workflow" ||
+    pkg.name !== "@southbrick/forge" ||
     !/^\d+\.\d+\.\d+(?:-[\da-zA-Z.-]+)?$/.test(pkg.version)
   )
-    throw new Error("release: invalid forge-workflow package/version");
+    throw new Error("release: invalid @southbrick/forge package/version");
   const response = await io
     .fetch(
-      `https://registry.npmjs.org/forge-workflow/${encodeURIComponent(pkg.version)}`,
+      `https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/${encodeURIComponent(pkg.version)}`,
     )
     .catch((error: unknown) => {
       if (io.requireRegistry || io.readbackOnly) throw error;

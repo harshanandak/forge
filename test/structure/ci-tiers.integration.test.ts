@@ -468,8 +468,8 @@ test("pack builds before adding the manifest and checks before hashing", () => {
     "bun run build",
     "bun tools/release/packed-manifest.ts add package.json",
     "tarball=$(npm pack --ignore-scripts",
-    'bun tools/release/packed-manifest.ts check "$RUNNER_TEMP/forge-workflow.tgz"',
-    "digest=$(sha256sum forge-workflow.tgz",
+    'bun tools/release/packed-manifest.ts check "$RUNNER_TEMP/southbrick-forge.tgz"',
+    "digest=$(sha256sum southbrick-forge.tgz",
   ].map((token) => run.indexOf(token));
   assert.ok(positions.every((position) => position >= 0));
   assert.deepEqual(

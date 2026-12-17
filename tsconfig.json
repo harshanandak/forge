@@ -17,7 +17,7 @@
     "noEmit": true,
     "types": ["bun", "node"],
     "paths": {
-      "forge-workflow/identity": ["./src/ports/identity.ts"]
+      "@southbrick/forge/identity": ["./src/ports/identity.ts"]
     }
   },
   "include": ["bin", "cloud", "field-reports", "src", "team", "test", "tools"]

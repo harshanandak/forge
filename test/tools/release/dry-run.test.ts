@@ -17,7 +17,10 @@ function fixture(mismatch = false) {
   const run = (args: string[], input?: Uint8Array) => {
     calls.push(args);
     if (input) stdin.push(input);
-    return JSON.stringify({ name: "forge-workflow", version: "0.1.0-dev.0" });
+    return JSON.stringify({
+      name: "@southbrick/forge",
+      version: "0.1.0-dev.0",
+    });
   };
   return {
     tarball,

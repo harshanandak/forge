@@ -30,7 +30,7 @@ test("the delivery template ships in the npm package and runs the project's own 
   try {
     const node = Bun.which("node");
     if (!node) throw new Error("Node runtime required");
-    const installed = join(packedConsumer(), "node_modules/forge-workflow");
+    const installed = join(packedConsumer(), "node_modules/@southbrick/forge");
     for (const file of [
       "forge.template.json",
       "agents/t3.yaml",
@@ -60,7 +60,7 @@ test("the packed delivery workflow recovers its checkpoint in a new session", ()
   try {
     const node = Bun.which("node");
     if (!node) throw new Error("Node runtime required");
-    const installed = join(packedConsumer(), "node_modules/forge-workflow");
+    const installed = join(packedConsumer(), "node_modules/@southbrick/forge");
     const project = join(work, "project");
     mkdirSync(project);
     const output = run(

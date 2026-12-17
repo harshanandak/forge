@@ -243,7 +243,7 @@ test("an invite signs in through Clerk and makes the tester a member", async () 
     const done = await flow.done();
     expect(done.status).toBe(200);
     expect(done.text).toContain("You're in");
-    expect(done.text).toContain("npm i -g forge-workflow");
+    expect(done.text).toContain("npm i -g @southbrick/forge");
     expect(done.text).toContain("forge auth login");
     expect(f.seen.verified.map((call) => call.verifier)).toEqual([
       f.seen.begun[0]!.verifier,
