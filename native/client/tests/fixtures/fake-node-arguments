@@ -1,0 +1,2 @@
+#!/bin/sh
+printf '%s\0' "$@" > "$FORGE_FAKE_NODE_ARGS"

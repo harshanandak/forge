@@ -1,0 +1,16 @@
+#!/bin/sh
+case "$FORGE_FAKE_NODE_MODE" in
+args)
+printf '%s\0' "$@" > "$FORGE_FAKE_NODE_ARGS"
+;;
+io)
+cat > "$FORGE_FAKE_NODE_STDIN"
+printf 'stdout-text'
+printf 'stderr-text' >&2
+exit 7
+;;
+signal)
+echo $$
+exec sleep 1000
+;;
+esac
