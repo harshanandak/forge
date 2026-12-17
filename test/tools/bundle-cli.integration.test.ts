@@ -87,8 +87,10 @@ test("the bundled CLI answers as the separate modules do, from few files", async
     expect(separate.modules.length).toBeGreaterThan(100);
     expect(bundled.modules.length).toBeLessThan(40);
     expect(
-      bundled.modules.filter((path) => !path.startsWith("src/assembly/cli-")),
-    ).toEqual(["bin/forge.js", "src/version.js"]);
+      bundled.modules
+        .filter((path) => !path.startsWith("src/assembly/cli-"))
+        .sort(),
+    ).toEqual(["bin/forge.js", "src/contract/failure.js", "src/version.js"]);
     runSeparateModules(copy);
     expect(run(copy).modules).toEqual(separate.modules);
   });
@@ -120,6 +122,11 @@ test("source maps name each module once and hold no source text", async () => {
       "../core/runtime/index.js",
     ])
       expect(sources.filter((source) => source === module)).toHaveLength(1);
+    for (const shared of [
+      "../contract/failure.js",
+      "../ports/identity-mint.js",
+    ])
+      expect(sources).not.toContain(shared);
     const readsItsOwnPlace = sources.filter(
       (source) =>
         source.startsWith("../") &&
@@ -158,8 +165,8 @@ test("a crash position in the bundle leads back to its module and line", async (
     await bundleCli(join(copy, "dist"));
     const module = join(copy, "dist/src/core/runtime/index.js");
     const lines = readFileSync(module, "utf8").split("\n");
-    const line = lines.findIndex((text) => /^ +throw new \w+\(/.test(text));
-    const thrown = lines[line]!.trim();
+    const thrown = "(bound.error);";
+    const line = lines.findIndex((text) => text.endsWith(thrown));
     const assembly = join(copy, "dist/src/assembly");
     const found = readdirSync(assembly)
       .filter((name) => /^cli-.*\.js$/.test(name))

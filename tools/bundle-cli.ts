@@ -4,7 +4,15 @@ import { writeGenerated } from "./gen/write.ts";
 
 const PREFIX = "cli-";
 const ENTRIES = ["daemon-client", "daemon-launch", "command", "index"];
-const KEPT_APART = ["../version.js", "../../bin/forge.js"];
+const SHARED_WITH_SERVE_BRIDGE = [
+  "../contract/failure.js",
+  "../ports/identity-mint.js",
+];
+const KEPT_APART = [
+  "../version.js",
+  "../../bin/forge.js",
+  ...SHARED_WITH_SERVE_BRIDGE,
+];
 
 export async function bundleCli(dist: string): Promise<readonly string[]> {
   const assembly = join(dist, "src/assembly");
