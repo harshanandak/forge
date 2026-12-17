@@ -401,6 +401,20 @@ const CONFIG_OVERRIDES = new Set([
   "GIT_CONFIG_COUNT",
   "GIT_CONFIG_PARAMETERS",
 ]);
+const ORIGIN_CONFIG_LIMIT_BYTES = 1_048_576;
+const GIT_HEAD = /^(?:ref: refs\/\S+|[0-9a-f]{40}(?:[0-9a-f]{24})?)\s*$/;
+
+function plainMetadataFile(path: string): string | undefined {
+  const stat = metadataEntry(path);
+  if (!stat?.isFile() || stat.size > ORIGIN_CONFIG_LIMIT_BYTES)
+    return undefined;
+  return readFileSync(path, "utf8");
+}
+
+function ownedByCurrentUser(path: string): boolean {
+  const user = process.geteuid?.();
+  return user === undefined || metadataEntry(path)?.uid === user;
+}
 
 function recordedOrigin(
   dir: string,
@@ -410,21 +424,31 @@ function recordedOrigin(
     return undefined;
   const entry = nearestGitEntry(dir);
   if (entry === undefined) return undefined;
-  const read = (folder: string, name: string) =>
-    readFileSync(join(folder, name), "utf8");
   try {
-    let admin = join(entry.root, ".git");
+    const dotGit = join(entry.root, ".git");
+    let admin = dotGit;
     if (entry.kind === "file") {
-      const pointer = readFileSync(admin, "utf8");
-      if (!pointer.startsWith("gitdir: ")) return undefined;
+      const pointer = plainMetadataFile(admin);
+      if (!pointer?.startsWith("gitdir: ")) return undefined;
       admin = metadataPath(entry.root, pointer.slice("gitdir: ".length));
     }
-    if (!metadataEntry(join(admin, "HEAD"))?.isFile()) return undefined;
-    const shared = metadataEntry(join(admin, "commondir"))
-      ? metadataPath(admin, read(admin, "commondir"))
-      : admin;
-    if (!repositoryDir(shared)) return undefined;
-    return plainOriginUrl(read(shared, "config"), (path) => read(shared, path));
+    const commondir = plainMetadataFile(join(admin, "commondir"));
+    const shared =
+      commondir === undefined ? admin : metadataPath(admin, commondir);
+    if (
+      !repositoryDir(shared) ||
+      !GIT_HEAD.test(plainMetadataFile(join(admin, "HEAD")) ?? "") ||
+      !GIT_HEAD.test(plainMetadataFile(join(shared, "HEAD")) ?? "") ||
+      ![entry.root, dotGit, admin, shared].every(ownedByCurrentUser)
+    )
+      return undefined;
+    const config = plainMetadataFile(join(shared, "config"));
+    if (config === undefined) return undefined;
+    return plainOriginUrl(config, (path) => {
+      const included = plainMetadataFile(join(shared, path));
+      if (included === undefined) throw new Error("unreadable include");
+      return included;
+    });
   } catch {
     return undefined;
   }

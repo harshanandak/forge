@@ -158,6 +158,20 @@ test("git is asked when the folder is not a whole repository", async () => {
   expect(await nameOf(root)).toBe(ASKED);
 });
 
+test.each([
+  ["empty", ""],
+  ["malformed", "not-a-ref\n"],
+])("git is asked when HEAD is %s", async (_, content) => {
+  const root = repository(remote("/r/one"));
+  writeFileSync(join(root, ".git/HEAD"), content);
+  expect(await nameOf(root)).toBe(ASKED);
+});
+
+test("git is asked when the config exceeds the plain read limit", async () => {
+  const root = repository(remote("/r/one") + `# ${"x".repeat(1_048_600)}\n`);
+  expect(await nameOf(root)).toBe(ASKED);
+});
+
 test("git is asked about a config format it may refuse", async () => {
   const root = repository(remote("/r/one"));
   const path = join(root, ".git/config");
