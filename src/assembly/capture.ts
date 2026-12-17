@@ -16,8 +16,8 @@ const shown = (s: string) =>
 
 /** The plan's authoring filename is mapped at capture, before any code is loaded. */
 export const blockCapture: FileCapturePort = {
-  open(root) {
-    const handle = nodeFileCapture.open(root);
+  open(root, shipped) {
+    const handle = nodeFileCapture.open(root, shipped);
     const manifestPath = existsSync(join(root, "forge.block.json"))
       ? "forge.block.json"
       : "block.json";

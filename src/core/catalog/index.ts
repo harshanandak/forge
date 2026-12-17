@@ -48,7 +48,7 @@ export interface CaptureFiles {
 }
 
 export interface FileCapturePort {
-  open(root: string): BorrowedHandle<CaptureFiles>;
+  open(root: string, shipped?: boolean): BorrowedHandle<CaptureFiles>;
 }
 
 export interface CaptureLimits {
@@ -300,7 +300,7 @@ export function captureBlock(
   limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
   shipped = false,
 ): CapturedBlock {
-  const source = capture.open(rootPath).value;
+  const source = capture.open(rootPath, shipped).value;
   let bytes = 0;
   const files = new Map<string, string>();
   const hashes = new Map<string, string>();
