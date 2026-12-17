@@ -2830,7 +2830,7 @@ const createBody = {
 const invalidCreate = {
   ...createBody,
   requestId: "invalid-create",
-  input: { title: "A", dependsOn: ["forge-1"] },
+  input: { title: "A", kind: "chore" },
 };
 const grantedUpdate = {
   ...missingUpdate,

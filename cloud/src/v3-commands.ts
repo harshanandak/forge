@@ -122,6 +122,8 @@ import {
 import { showV3IssueHead } from "./v3-issue-head-reads.ts";
 import { orientMcpV3Issue } from "./v3-orient.ts";
 import {
+  type Links,
+  shownLinks,
   closeEffect,
   commentEffect,
   linkEffect,
@@ -135,6 +137,7 @@ import {
   DECISION_PROPOSE_INVALID,
   HEAD_WRITE_INVALID,
   MEMORY_ADD_INVALID,
+  MEMORY_DEVICE_LEVEL,
   MEMORY_FORGET_INVALID,
   LINK_INVALID,
   LINK_URL_INVALID,
@@ -208,6 +211,31 @@ function updateLease(state: Call, id: string, normalize = false) {
     code: "LEASE_STALE",
     message: `Request no longer matches the current lease on ${held.subject}`,
   });
+}
+
+function existingLinks(
+  image: store.V3Image,
+  prefix: string,
+  dependsOn: readonly string[],
+  parent: string | undefined,
+): Links {
+  const stored = (given: string): string => {
+    try {
+      const id = storedId(given, prefix, minted(image));
+      if (image.load("record", `r${id.slice(5)}`) !== undefined) return id;
+      throw store.fail(
+        "NOT_FOUND",
+        `Issue ${shownId(id, prefix)} was not found`,
+      );
+    } catch (error) {
+      if (!(error instanceof ForgeFailure)) throw error;
+      throw new CommandRefusal(error.error, { stage: "input" }, false);
+    }
+  };
+  return {
+    dependsOn: [...new Set(dependsOn.map(stored))],
+    ...(parent === undefined ? {} : { parent: stored(parent) }),
+  };
 }
 
 function memoryFloor(state: Call, key: "notes" | "decisions"): number {
@@ -310,7 +338,10 @@ const commands: Readonly<Record<string, Command>> = {
     refusalCodes: MEMORY_REFUSALS,
     write(state) {
       store.countWork(state.image, "decisions.typed");
-      const fields = validateNoteInput(state.call.input, state.now);
+      const { input } = state.call;
+      if (isObject(input) && input.level === "device")
+        throw store.fail("INPUT_INVALID", MEMORY_DEVICE_LEVEL);
+      const fields = validateNoteInput(input, state.now);
       if (fields === undefined)
         throw store.fail("INPUT_INVALID", MEMORY_ADD_INVALID);
       const effect = noteEffect({
@@ -594,19 +625,26 @@ const commands: Readonly<Record<string, Command>> = {
       const key = `r${number}`;
       const revision = 1;
       const updatedAt = new Date(now).toISOString();
+      const { parent, dependsOn = [], ...fields } = checked(call.input);
+      const graph = existingLinks(image, prefix, dependsOn, parent);
       const item = {
         status: "open",
         labels: [],
-        dependsOn: [],
         createdAt: updatedAt,
-        ...checked(call.input),
+        ...fields,
       };
-      const value = { ...item, id, prefix };
+      const value = { ...item, ...graph, id, prefix };
       checkFileDeclarationBudget(value);
       return {
         events: [{ key, revision, value }],
         changes: [{ key, value: { revision, value, updatedAt } }],
-        result: { ...item, id: shownId(id, prefix), revision, updatedAt },
+        result: {
+          ...item,
+          ...shownLinks(graph, prefix),
+          id: shownId(id, prefix),
+          revision,
+          updatedAt,
+        },
       };
     },
   },

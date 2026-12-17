@@ -116,6 +116,7 @@ export function validateNoteInput(
   if (
     !keysWithin(input, [
       "text",
+      "level",
       "kind",
       "date",
       "scope",
@@ -125,6 +126,7 @@ export function validateNoteInput(
     ])
   )
     return undefined;
+  if (input.level !== undefined && input.level !== "project") return undefined;
   if (!text(input.text, 1, 8000)) return undefined;
   const kind = input.kind === undefined ? "note" : input.kind;
   if (kind !== "note" && kind !== "brainstorm") return undefined;

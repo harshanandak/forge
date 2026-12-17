@@ -44,14 +44,9 @@ const unusableGeneration: Difference = {
   expect: { code: "CONTEXT_MISSING" },
 };
 
-const projectNote: Difference = {
-  reason: "Local memory has a device level as well, so the caller picks one",
-  add: { level: "project" },
-};
-
 const onceIssue = {
   dependsOn: [],
-  id: "a-2",
+  id: "a-4",
   labels: [],
   status: "open",
   title: "Once",
@@ -241,9 +236,8 @@ export const MATRIX: readonly Step[] = [
   {
     name: "add a note",
     op: "memory.add",
-    input: { text: "hello world", tags: ["fact"] },
+    input: { text: "hello world", level: "project", tags: ["fact"] },
     expect: { includes: { id: "note-1" } },
-    differs: { local: projectNote },
   },
   {
     name: "add a note without text",
@@ -284,14 +278,31 @@ export const MATRIX: readonly Step[] = [
     expect: { includes: { id: "note-1", status: "proposed" } },
   },
   {
-    name: "add a note at a level",
+    name: "add a note without a level",
     op: "memory.add",
-    input: { text: "second note", level: "project" },
+    input: { text: "second note" },
     expect: { includes: { id: "note-2" } },
     differs: {
+      local: {
+        reason:
+          "Local memory has a device level as well, so the caller picks one",
+        expect: { code: "LEVEL_REQUIRED" },
+      },
+    },
+  },
+  {
+    name: "add a note at the device level",
+    op: "memory.add",
+    input: { text: "device note", level: "device" },
+    expect: { includes: { id: "device/note-1" } },
+    differs: {
       hosted: {
-        reason: "Hosted memory belongs to one project and has no levels",
-        expect: { code: "INPUT_INVALID" },
+        reason: "Hosted memory belongs to one project",
+        expect: {
+          code: "INPUT_INVALID",
+          message:
+            "Cloud memory belongs to the project, so level can only be project",
+        },
       },
     },
   },
@@ -365,12 +376,25 @@ export const MATRIX: readonly Step[] = [
     },
   },
   {
-    name: "create with a dependency",
+    name: "create with a missing dependency",
     op: "issue.create",
-    input: { title: "Beta", dependsOn: ["a-1"] },
+    input: { title: "Beta", dependsOn: ["a-99"] },
+    expect: { code: "NOT_FOUND", message: "Issue a-99 was not found" },
+  },
+  {
+    name: "create under a missing parent",
+    op: "issue.create",
+    input: { title: "Beta", parent: "a-99" },
+    expect: { code: "NOT_FOUND", message: "Issue a-99 was not found" },
+  },
+  {
+    name: "create with a dependency and a parent",
+    op: "issue.create",
+    input: { title: "Beta", dependsOn: ["a-1"], parent: "a-1" },
     expect: {
       result: {
         dependsOn: ["a-1"],
+        parent: "a-1",
         id: "a-2",
         labels: [],
         status: "open",
@@ -378,15 +402,18 @@ export const MATRIX: readonly Step[] = [
         revision: 1,
       },
     },
-    differs: {
-      hosted: {
-        reason: "Hosted issues do not support dependencies yet",
-        expect: {
-          code: "INPUT_INVALID",
-          message: "Parent and dependencies are not supported in cloud yet",
-        },
-      },
-    },
+  },
+  {
+    name: "create behind open work",
+    op: "issue.create",
+    input: { title: "Gamma", dependsOn: ["a-2"] },
+    expect: { includes: { id: "a-3", dependsOn: ["a-2"] } },
+  },
+  {
+    name: "claim an issue behind open work",
+    op: "issue.claim",
+    input: { id: "a-3" },
+    expect: { code: "CLAIM_BLOCKED" },
   },
   {
     name: "create with an intent_id",

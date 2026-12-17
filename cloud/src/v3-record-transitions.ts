@@ -86,19 +86,43 @@ export function recordNumber(key: string): number {
   return isNat(number) && key === `r${number}` ? number : 0;
 }
 
+export interface Links {
+  dependsOn: string[];
+  parent?: string;
+}
+
+export const shownLinks = (
+  { dependsOn, parent }: Links,
+  prefix: string,
+): Links => ({
+  dependsOn: dependsOn.map((id) => shownId(id, prefix)),
+  ...(parent === undefined ? {} : { parent: shownId(parent, prefix) }),
+});
+
+function linksEarlier({ dependsOn, parent }: Links, number: number): boolean {
+  const links = parent === undefined ? dependsOn : [...dependsOn, parent];
+  return links.every((id) => {
+    const linked = recordNumber(`r${id.slice(5)}`);
+    return id === `work-${linked}` && linked > 0 && linked < number;
+  });
+}
+
 function created(frame: Frame, number: number, input: unknown) {
   if (!isObject(input) || !frame.outcome) return undefined;
   const { id, prefix, ...item } = input as Record<string, string>;
+  const links = input as unknown as Links;
   const updatedAt = new Date(frame.time).toJSON();
   try {
     const shown = {
       ...item,
+      ...shownLinks(links, prefix!),
       id: `${prefix}-${number}`,
       revision: 1,
       updatedAt,
     };
     return id === `work-${number}` &&
       item.createdAt === updatedAt &&
+      linksEarlier(links, number) &&
       resultMatches(frame.outcome, shown) &&
       trackerValid(shown)
       ? shown

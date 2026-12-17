@@ -108,7 +108,16 @@ const DECLARED: readonly {
     description:
       "Add a note to the project's cloud memory. A brainstorm note is a dated compression of a raw trail: pass kind brainstorm with its date and the raw trail it rests on.",
     annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
-    fields: ["text", "kind", "date", "scope", "tags", "links", "rawTrail"],
+    fields: [
+      "text",
+      "level",
+      "kind",
+      "date",
+      "scope",
+      "tags",
+      "links",
+      "rawTrail",
+    ],
   },
   {
     op: "memory.search",
@@ -164,6 +173,10 @@ const CLOUD_FIELDS: Readonly<
   Record<string, Readonly<Record<string, Readonly<Record<string, unknown>>>>>
 > = {
   "memory.add": {
+    level: {
+      enum: ["project"],
+      description: "Cloud notes always belong to the project.",
+    },
     scope: {
       description:
         "A label that groups notes, for example repo:forge. Leave it out or send null for an unscoped note.",
