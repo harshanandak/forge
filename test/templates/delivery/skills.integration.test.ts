@@ -143,7 +143,7 @@ function fixture(
     const root = join(sandbox, "project");
     const env = Object.fromEntries(
       Object.entries(process.env).filter(([name]) =>
-        /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
+        /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
           name,
         ),
       ),
@@ -169,7 +169,7 @@ function fixture(
   const root = join(sandbox, "project");
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
         name,
       ),
     ),
@@ -218,7 +218,7 @@ beforeAll(() => {
   const root = join(sandbox, "project");
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
         name,
       ),
     ),
@@ -342,7 +342,7 @@ function seededEnv(root: string) {
   const deviceRoot = join(root, "..", "device");
   const baseEnv: Record<string, string | undefined> = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
         name,
       ),
     ),
@@ -718,7 +718,7 @@ test("this repository's copied config syncs the current delivery skills", () => 
   const repo = resolve(import.meta.dirname, "../../..");
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
         name,
       ),
     ),
@@ -775,7 +775,7 @@ test("built delivery import syncs linted router and intake and retires generated
   const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
         name,
       ),
     ),

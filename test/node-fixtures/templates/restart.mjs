@@ -40,6 +40,7 @@ if (process.argv[2] === "--gh") {
     ),
   );
   env.PATH = [fake, process.env.PATH ?? process.env.Path ?? ""].join(delimiter);
+  env.FORGE_DAEMON = "0";
   env.FORGE_DEVICE_ROOT = `${root}-device`;
   if (phase) env.FORGE_SESSION = phase;
 

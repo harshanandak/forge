@@ -45,6 +45,7 @@ const env: NodeJS.ProcessEnv = Object.fromEntries(
   ),
 );
 env.PATH = `${fake}${delimiter}${process.env.PATH ?? ""}`;
+env.FORGE_DAEMON = "0";
 env.FORGE_DEVICE_ROOT = join(sandbox, "device");
 const initialized = spawnSync(git, ["init", "--quiet", root], {
   env,

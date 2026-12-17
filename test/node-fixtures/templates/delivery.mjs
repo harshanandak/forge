@@ -301,6 +301,7 @@ const hookEnv = Object.fromEntries(
     /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(name),
   ),
 );
+hookEnv.FORGE_DAEMON = "0";
 hookEnv.FORGE_DEVICE_ROOT = npm.device;
 for (const id of ["claude", "codex"]) {
   const rendered = npm.cli(["agent", "guard", id]).result;
