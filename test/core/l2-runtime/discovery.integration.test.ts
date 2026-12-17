@@ -356,4 +356,4 @@ test("withIntentField resolves chained root refs and unions required fields", ()
   );
   assert.ok(registry.validate(id, { b: "2", intent_id: "k" }).length > 0);
   assert.ok(registry.validate(id, { a: "1", intent_id: "k" }).length > 0);
-});
+}, 5000);
