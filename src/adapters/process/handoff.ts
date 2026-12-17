@@ -14,9 +14,27 @@ type StartChild = (
   },
 ) => Pick<EventEmitter, "once"> & { unref(): void };
 
+const windowsHandoff: ProcessHandoffPort = {
+  async start(executable, argv, options) {
+    const { launchDetached } = await import("./windows-launch.ts");
+    if (options.signal?.aborted) throw new Error("Cancelled");
+    const pid = launchDetached(
+      { file: executable.path, args: argv, windowsVerbatimArguments: false },
+      { cwd: options.cwd, env: { ...options.env } },
+    );
+    options.onStarted?.(pid);
+  },
+};
+
 export function createProcessHandoff(
-  spawnChild: StartChild = spawn,
+  spawnChild?: StartChild,
 ): ProcessHandoffPort {
+  if (spawnChild === undefined && process.platform === "win32")
+    return windowsHandoff;
+  return spawnHandoff(spawnChild ?? spawn);
+}
+
+function spawnHandoff(spawnChild: StartChild): ProcessHandoffPort {
   return {
     start(executable, argv, options) {
       return new Promise<void>((resolve, reject) => {
