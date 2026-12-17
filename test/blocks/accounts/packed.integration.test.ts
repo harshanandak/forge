@@ -120,6 +120,7 @@ function setup() {
     PATH: bin + delimiter + (process.env.PATH ?? process.env.Path ?? ""),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+    FORGE_DAEMON: "0",
     FORGE_DEVICE_ROOT: join(home, "device"),
     FORGE_SESSION: "accounts-fixture",
   };

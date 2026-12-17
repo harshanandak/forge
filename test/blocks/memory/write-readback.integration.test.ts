@@ -33,6 +33,7 @@ function envFor(root: string) {
     ...(process.env.PATHEXT === undefined
       ? {}
       : { PATHEXT: process.env.PATHEXT }),
+    FORGE_DAEMON: "0",
     FORGE_DEVICE_ROOT: join(root, "device"),
     FORGE_DEVICE_ID: "memory-readback-test",
     FORGE_SESSION: "memory-readback-test",

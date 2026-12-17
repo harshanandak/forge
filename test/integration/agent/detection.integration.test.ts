@@ -24,6 +24,7 @@ const env: NodeJS.ProcessEnv = Object.fromEntries(
     /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(name),
   ),
 );
+env.FORGE_DAEMON = "0";
 env.FORGE_DEVICE_ROOT = join(root, "device");
 type WaitResult = { kind: string; steps: string[]; then: string };
 type GuardResult = {

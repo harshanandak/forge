@@ -9,7 +9,15 @@ import { runLocalCli } from "../local-cli.ts";
 
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 const inherited: Record<string, string> = {};
-for (const name of ["PATH", "Path", "PATHEXT", "SystemRoot", "TEMP", "TMP"])
+for (const name of [
+  "PATH",
+  "Path",
+  "PATHEXT",
+  "SystemRoot",
+  "TEMP",
+  "TMP",
+  "FORGE_DAEMON",
+])
   if (process.env[name] !== undefined) inherited[name] = process.env[name]!;
 
 let sharedFixture:
