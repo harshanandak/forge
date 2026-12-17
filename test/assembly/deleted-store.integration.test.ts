@@ -19,16 +19,8 @@ import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { runLocalCli } from "../local-cli.ts";
 
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
-const inherited: Record<string, string> = {};
-for (const name of [
-  "PATH",
-  "Path",
-  "PATHEXT",
-  "SystemRoot",
-  "TEMP",
-  "TMP",
-  "FORGE_DAEMON",
-])
+const inherited: Record<string, string> = { FORGE_DAEMON: "0" };
+for (const name of ["PATH", "Path", "PATHEXT", "SystemRoot", "TEMP", "TMP"])
   if (process.env[name] !== undefined) inherited[name] = process.env[name]!;
 
 function project() {

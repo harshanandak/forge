@@ -143,11 +143,12 @@ function fixture(
     const root = join(sandbox, "project");
     const env = Object.fromEntries(
       Object.entries(process.env).filter(([name]) =>
-        /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
+        /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
           name,
         ),
       ),
     );
+    env.FORGE_DAEMON = "0";
     env.FORGE_DEVICE_ROOT = join(sandbox, "device");
     const cli = (args: string[], bin = branchBin, session?: string) =>
       spawnSync(Bun.which("node")!, [bin, ...args], {
@@ -169,11 +170,12 @@ function fixture(
   const root = join(sandbox, "project");
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
         name,
       ),
     ),
   );
+  env.FORGE_DAEMON = "0";
   env.FORGE_DEVICE_ROOT = join(sandbox, "device");
   const cli = (args: string[], bin = branchBin, session?: string) =>
     spawnSync(Bun.which("node")!, [bin, ...args], {
@@ -218,11 +220,12 @@ beforeAll(() => {
   const root = join(sandbox, "project");
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
         name,
       ),
     ),
   );
+  env.FORGE_DAEMON = "0";
   env.FORGE_DEVICE_ROOT = join(sandbox, "device");
   const cli = (args: string[]) =>
     spawnSync(Bun.which("node")!, [branchBin, ...args], {
@@ -342,11 +345,12 @@ function seededEnv(root: string) {
   const deviceRoot = join(root, "..", "device");
   const baseEnv: Record<string, string | undefined> = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
         name,
       ),
     ),
   );
+  baseEnv.FORGE_DAEMON = "0";
   baseEnv.FORGE_DEVICE_ROOT = deviceRoot;
   return { deviceRoot, baseEnv };
 }
@@ -718,11 +722,12 @@ test("this repository's copied config syncs the current delivery skills", () => 
   const repo = resolve(import.meta.dirname, "../../..");
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
         name,
       ),
     ),
   );
+  env.FORGE_DAEMON = "0";
   env.FORGE_DEVICE_ROOT = join(root, "device");
   try {
     mkdirSync(join(root, ".forge"));
@@ -775,11 +780,12 @@ test("built delivery import syncs linted router and intake and retires generated
   const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|FORGE_DAEMON)$/i.test(
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
         name,
       ),
     ),
   );
+  env.FORGE_DAEMON = "0";
   env.FORGE_DEVICE_ROOT = join(root, "device");
   const run = (args: string[]) => {
     const result = spawnSync(Bun.which("node")!, [bin, ...args], {
