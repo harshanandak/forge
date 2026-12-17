@@ -102,6 +102,93 @@ test(
   60_000,
 );
 
+const addBatch = (
+  owner: StateOwner,
+  number: number,
+  input: unknown = { title: "A" },
+) =>
+  owner.putMany(
+    ns,
+    [
+      { key: "meta/last", value: number, expectRevision: number - 1 },
+      { key: `note/00${number}`, value: { number }, expectRevision: 0 },
+    ],
+    actor,
+    { receipt: { id: "once", input, key: `note/00${number}` } },
+  );
+const prior = (owner: StateOwner, input: unknown = { title: "A" }) =>
+  owner.priorNumbered(ns, "note/", actor, { id: "once", input });
+
+test(
+  "a batch receipt returns its numbered record and lets no second batch through",
+  run(({ owner, clock }) => {
+    expect(prior(owner)).toBeUndefined();
+    const [, first] = addBatch(owner, 1);
+    expect(prior(owner)).toEqual(first);
+    const events = owner.events(ns).length;
+    expect(() => addBatch(owner, 2)).toThrow("already wrote its record");
+    expect(() => addBatch(owner, 2, { title: "B" })).toThrow(
+      RECEIPT_CONFLICT_MESSAGE,
+    );
+    expect(() => prior(owner, { title: "B" })).toThrow(
+      RECEIPT_CONFLICT_MESSAGE,
+    );
+    expect(owner.events(ns)).toHaveLength(events);
+    clock.now = START + REPLAY_WINDOW_MS;
+    expect(() => prior(owner)).toThrow(REPLAY_ENDED_MESSAGE);
+  }),
+  60_000,
+);
+
+test(
+  "a batch receipt must name a new numbered entry and survives a restore",
+  run(async ({ owner }) => {
+    for (const key of ["meta/last", "note/009", "note/000"])
+      expect(() =>
+        owner.putMany(
+          ns,
+          [
+            {
+              key: key === "note/000" ? key : "meta/last",
+              value: 1,
+              expectRevision: 0,
+            },
+          ],
+          actor,
+          { receipt: { id: "once", input: {}, key } },
+        ),
+      ).toThrow("one new numbered entry");
+    const [, first] = addBatch(owner, 1);
+    const target = await open();
+    try {
+      target.owner.restore(owner.export());
+      expect(prior(target.owner)).toEqual(first);
+    } finally {
+      await target.close();
+    }
+  }),
+  60_000,
+);
+
+test(
+  "a batch receipt cannot shift a leading zero into its prefix on restore",
+  run(async ({ owner, db }) => {
+    addBatch(owner, 1);
+    const row = db.get("SELECT fingerprint FROM state_requests")!;
+    const fingerprint = JSON.parse(String(row.fingerprint));
+    db.run("UPDATE state_requests SET fingerprint=?", [
+      JSON.stringify({ ...fingerprint, prefix: "note/0" }),
+    ]);
+    const target = await open();
+    try {
+      expect(() => target.owner.restore(owner.export())).toThrow();
+    } finally {
+      await target.close();
+    }
+  }),
+  60_000,
+);
+
 test(
   "a restore keeps the request, and refuses one that does not match its event",
   run(async ({ owner, db, add }) => {

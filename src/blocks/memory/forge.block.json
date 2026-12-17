@@ -45,6 +45,7 @@
       "effects": ["memory:write"],
       "args": ["text"],
       "idempotent": false,
+      "retryKey": true,
       "callers": ["agent", "human"],
       "stability": "stable",
       "timeoutMs": 15000
@@ -182,6 +183,7 @@
       "effects": ["decision:write"],
       "args": ["title", "text"],
       "idempotent": false,
+      "retryKey": true,
       "callers": ["agent", "human"],
       "stability": "stable",
       "timeoutMs": 15000
