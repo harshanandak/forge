@@ -112,6 +112,7 @@ writeFileSync(
 );
 
 const env: Record<string, string> = {
+  FORGE_DAEMON: "0",
   FORGE_DEVICE_ROOT: join(folder, "device"),
   FORGE_DEVICE_ID: "bench",
   FORGE_SESSION: "bench",

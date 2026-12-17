@@ -117,19 +117,25 @@ async function occupy(address: string): Promise<void> {
   );
 }
 
+function withoutDaemonEnv(
+  extra: Readonly<Record<string, string>>,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  delete env.FORGE_DAEMON;
+  return env;
+}
+
 function daemonProbe(root: string, device: string) {
   const probeLog = join(root, "daemon-probes.log");
   const recorder =
     'import{appendFileSync}from"node:fs";if((process.argv[1]??"").includes("forge-daemon"))appendFileSync(process.env.FORGE_DAEMON_PROBE_LOG??"","x");';
   return {
     probeLog,
-    env: {
-      ...process.env,
-      FORGE_DAEMON: "1",
+    env: withoutDaemonEnv({
       FORGE_DEVICE_ROOT: device,
       FORGE_DAEMON_PROBE_LOG: probeLog,
       NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(recorder)}`,
-    },
+    }),
   };
 }
 
@@ -399,12 +405,14 @@ test("integration: the forge bin prints the daemon reply and falls back in-proce
     onIdle: () => undefined,
   });
   cleanups.push(() => server.close());
-  const run = () =>
+  const run = (daemonEnv?: string) =>
     new Promise<{ stdout: string; stderr: string; status: number | null }>(
       (done, failed) => {
+        const env = withoutDaemonEnv({ FORGE_DEVICE_ROOT: device });
+        if (daemonEnv !== undefined) env.FORGE_DAEMON = daemonEnv;
         const child = spawn(node, [bin, "issue", "list", "--json"], {
           cwd: alpha,
-          env: { ...process.env, FORGE_DAEMON: "1", FORGE_DEVICE_ROOT: device },
+          env,
         });
         let stdout = "";
         let stderr = "";
@@ -421,6 +429,9 @@ test("integration: the forge bin prints the daemon reply and falls back in-proce
   const served = await run();
   expect(served.stdout).toBe("from-daemon\n");
   expect(served.status).toBe(3);
+  const disabled = await run("0");
+  expect(disabled.status, disabled.stdout + disabled.stderr).toBe(0);
+  expect(titles(disabled.stdout)).toEqual(["a1"]);
   decline = true;
   const fallback = await run();
   expect(fallback.status, fallback.stdout + fallback.stderr).toBe(0);
@@ -490,6 +501,20 @@ test("integration: an unwritable launch marker serves in-process without a daemo
   mkdirSync(daemonLaunchMarkerPath(keyPath));
   const probe = daemonProbe(root, device);
   const result = runCatalog(root, probe.env);
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain('"ok":true');
+  await Bun.sleep(250);
+  expect(existsSync(probe.probeLog)).toBe(false);
+}, 120_000);
+
+test("integration: FORGE_DAEMON=0 runs in-process without launching a daemon", async () => {
+  const { root, device } = fixture();
+  await createDevice(root, device);
+  const { address } = protocol.daemonEndpoint(device);
+  await occupy(address);
+  const probe = daemonProbe(root, device);
+  const result = runCatalog(root, { ...probe.env, FORGE_DAEMON: "0" });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toContain('"ok":true');

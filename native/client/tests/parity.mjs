@@ -78,8 +78,11 @@ try {
   mkdirSync(join(project, ".forge"), { recursive: true });
   mkdirSync(emptyBin);
   writeFileSync(join(project, ".forge/config.yaml"), workConfig);
-  const baseEnv = { ...process.env, FORGE_DEVICE_ROOT: device };
-  delete baseEnv.FORGE_DAEMON;
+  const baseEnv = {
+    ...process.env,
+    FORGE_DAEMON: "0",
+    FORGE_DEVICE_ROOT: device,
+  };
   const created = await run(
     process.execPath,
     [
@@ -114,10 +117,10 @@ try {
   publishDaemonKey(keyPath, key);
   const env = {
     ...process.env,
-    FORGE_DAEMON: "1",
     FORGE_DEVICE_ROOT: device,
     PATH: emptyBin,
   };
+  delete env.FORGE_DAEMON;
   const missing = `${id.replace(/-\d+$/, "")}-missing`;
   const cases = [
     ["issue", "list", "--json"],
