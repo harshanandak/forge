@@ -206,11 +206,17 @@ windowsTest(
     const errors = pathToFileURL(
       resolve(import.meta.dirname, "../../../src/adapters/process/errors.ts"),
     ).href;
+    const loader = pathToFileURL(
+      resolve(
+        import.meta.dirname,
+        "../../../src/adapters/process/windows-native.ts",
+      ),
+    ).href;
     const output = runNode(`
-      import { createRequire } from "node:module";
       import { openWindowsJob } from ${JSON.stringify(entry)};
+      import { loadWindowsNative } from ${JSON.stringify(loader)};
       import { ProcessSpawnError } from ${JSON.stringify(errors)};
-      const koffi = createRequire(import.meta.url)("koffi");
+      const koffi = loadWindowsNative();
       const load = koffi.load;
       let closes = 0;
       koffi.load = (...args) => {

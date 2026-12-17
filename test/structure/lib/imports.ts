@@ -246,8 +246,7 @@ function aliasTargets(specifier: string, pkg: PackageJson): string[] {
 
 const TEAM_LOADING_SITES: Readonly<Record<string, string>> = {
   "src/adapters/store-sqlite/index.ts": "Selects Bun or Node SQLite.",
-  "src/adapters/process/windows-acl.ts": "Loads the koffi ACL binding.",
-  "src/adapters/process/windows-job.ts": "Loads the koffi job binding.",
+  "src/adapters/process/windows-native.ts": "Loads the koffi binding.",
   "src/assembly/capture.ts": "Resolves installed package roots.",
 };
 

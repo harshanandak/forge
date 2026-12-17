@@ -137,8 +137,7 @@ test("source maps name each module once and hold no source text", async () => {
     expect([...new Set(readsItsOwnPlace)].sort()).toEqual([
       "../adapters/config-yaml/yaml.js",
       "../adapters/process/report-sender-launch.js",
-      "../adapters/process/windows-acl.js",
-      "../adapters/process/windows-job.js",
+      "../adapters/process/windows-native.js",
     ]);
   });
 }, 60_000);
