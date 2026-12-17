@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "level": {
+      "$ref": "defs.json#/$defs/Level",
+      "description": "Left out, this project's notes inside a project and device notes elsewhere."
+    },
+    "kind": {
+      "enum": ["note", "brainstorm"],
+      "description": "Only notes of this kind."
+    },
+    "scope": {
+      "$ref": "defs.json#/$defs/Scope",
+      "description": "Only notes in exactly this scope."
+    },
+    "tag": {
+      "$ref": "defs.json#/$defs/Tag",
+      "description": "Only notes that carry this tag."
+    },
+    "after": {
+      "type": "string",
+      "pattern": "^n:[1-9][0-9]{0,8}$",
+      "description": "Continue from the previous result: its next value, with the same filters."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000,
+      "description": "At most this many notes; 50 when absent."
+    }
+  },
+  "additionalProperties": false
+}

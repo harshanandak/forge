@@ -51,6 +51,7 @@ const operations = {
   "memory.add": { effects: ["memory:write"], humanOnly: false },
   "memory.search": { effects: [], humanOnly: false },
   "memory.rules": { effects: [], humanOnly: false },
+  "memory.list": { effects: [], humanOnly: false },
   "memory.show": { effects: [], humanOnly: false },
   "memory.propose-forget": { effects: ["memory:write"], humanOnly: false },
   "memory.forget": { effects: ["memory:write"], humanOnly: false },
@@ -62,6 +63,7 @@ const operations = {
   "memory.proposals": { effects: [], humanOnly: false },
   "decision.propose": { effects: ["decision:write"], humanOnly: false },
   "decision.adopt": { effects: ["decision:write"], humanOnly: false },
+  "decision.show": { effects: [], humanOnly: false },
   "decision.list": { effects: [], humanOnly: false },
 } as const;
 

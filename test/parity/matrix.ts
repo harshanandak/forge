@@ -296,10 +296,54 @@ export const MATRIX: readonly Step[] = [
     },
   },
   {
+    name: "list notes a page at a time",
+    op: "memory.list",
+    input: { tag: "fact", limit: 1 },
+    expect: {
+      includes: {
+        notes: [{ id: "note-1", tags: ["fact"], text: "hello world" }],
+        truncated: false,
+      },
+    },
+  },
+  {
+    name: "list notes after a cursor",
+    op: "memory.list",
+    input: { after: "n:1" },
+    expect: { result: { notes: [], truncated: false } },
+  },
+  {
+    name: "list notes after a malformed cursor",
+    op: "memory.list",
+    input: { after: "1" },
+    expect: { code: "INPUT_INVALID" },
+  },
+  {
     name: "propose a decision",
     op: "decision.propose",
     input: { title: "T", text: "why" },
     expect: { includes: { id: "ADR-001", revision: 1, status: "proposed" } },
+  },
+  {
+    name: "show a decision",
+    op: "decision.show",
+    input: { id: "ADR-001" },
+    expect: {
+      includes: {
+        id: "ADR-001",
+        number: 1,
+        revision: 1,
+        status: "proposed",
+        title: "T",
+        text: "why",
+      },
+    },
+  },
+  {
+    name: "show an unknown decision",
+    op: "decision.show",
+    input: { id: "ADR-099" },
+    expect: { code: "NOT_FOUND" },
   },
   {
     name: "list decisions",
@@ -394,10 +438,6 @@ export const ONLY: Readonly<
     {
       reason: "Issue HEAD is stored by the hosted authority",
       tools: ["head_write", "orient_and_claim"],
-    },
-    {
-      reason: "Hosted reads without a local command yet",
-      tools: ["memory_list", "decision_show"],
     },
     { reason: "Sends hosted feedback", tools: ["submit_feedback"] },
   ],
