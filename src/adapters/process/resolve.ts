@@ -362,6 +362,10 @@ async function readManagedFile(path: string, max: number) {
   }
 }
 
+export function canProveAdvisoryGit(platform: NodeJS.Platform): boolean {
+  return platform === "linux";
+}
+
 export async function proveAdvisoryGit(
   executable: ResolvedExecutable,
   platform: NodeJS.Platform,
@@ -369,7 +373,7 @@ export async function proveAdvisoryGit(
 ): Promise<
   { executable: ResolvedExecutable; unchanged(): boolean } | undefined
 > {
-  if (platform !== "linux" || executable.path !== systemGit) return;
+  if (!canProveAdvisoryGit(platform) || executable.path !== systemGit) return;
   try {
     for (const path of [
       "/usr",

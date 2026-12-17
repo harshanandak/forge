@@ -17,6 +17,7 @@ function claimPreload(mode: string, report: string) {
   const resolver = built("adapters/process/resolve");
   const proof = dataModule(`
     export * from ${JSON.stringify(resolver)};
+    export const canProveAdvisoryGit = () => ${mode !== "cannot run here"};
     export async function proveAdvisoryGit(executable) {
       if (${JSON.stringify(mode)} === "throws") throw new Error("Advisory failed");
       if (${stalls || backward || chunkExpiry || mode === "finishes across a wall-clock step" || mode === "malformed registry"})
@@ -226,6 +227,7 @@ function claimPreload(mode: string, report: string) {
       if (request.op === "issue.claim" && result.ok) {
         globalThis.claimed = true;
         elapsed = mode === "too late to launch" ? 4999
+          : mode === "cannot run here" ? 5001
           : ${backward || chunkExpiry || mode === "malformed registry"} || mode === "finishes across a wall-clock step" ? 1000 : 4000;
       }
       if (mode === "finishes across a wall-clock step" && request.op === "issue.links" && result.ok) {
@@ -243,6 +245,7 @@ for (const [mode, reason] of [
   ["kill throws late", "read timed out"],
   ["too late to launch", "read timed out"],
   ["finishes", "advisory Git process cost unavailable"],
+  ["cannot run here", "advisory Git process cost unavailable"],
   ["malformed registry", null],
   ["throws", "read unavailable"],
   ["finishes across a wall-clock step", null],
