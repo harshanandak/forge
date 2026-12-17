@@ -34,11 +34,6 @@ const issue = (fields: object) => ({
 
 const lease = (generation: number) => ({ generation, subject: "issue:work-1" });
 
-const noRetryKey: Difference = {
-  reason: "Local issue commands do not take intent_id yet",
-  expect: { code: "INPUT_INVALID" },
-};
-
 const unusableGeneration: Difference = {
   reason: "A hosted caller always names its lease",
   expect: { code: "CONTEXT_MISSING" },
@@ -420,21 +415,30 @@ export const MATRIX: readonly Step[] = [
     op: "issue.create",
     input: { title: "Once", intent_id: "retry-1" },
     expect: { result: onceIssue },
-    differs: { local: noRetryKey },
   },
   {
     name: "replay the same intent_id",
     op: "issue.create",
     input: { title: "Once", intent_id: "retry-1" },
     expect: { result: onceIssue },
-    differs: { local: noRetryKey },
   },
   {
     name: "reuse the intent_id with other arguments",
     op: "issue.create",
     input: { title: "Twice", intent_id: "retry-1" },
     expect: { code: "INPUT_CONFLICT" },
-    differs: { local: noRetryKey },
+  },
+  {
+    name: "reuse the intent_id of a create for a comment",
+    op: "issue.comment",
+    input: { id: "a-4", body: "Seen", intent_id: "retry-1" },
+    expect: { includes: { id: "a-4" } },
+  },
+  {
+    name: "send a malformed intent_id",
+    op: "issue.create",
+    input: { title: "Once", intent_id: "-" },
+    expect: { code: "INPUT_INVALID" },
   },
   {
     name: "replay the intent_id after it expired",
@@ -446,7 +450,12 @@ export const MATRIX: readonly Step[] = [
       message:
         "intent_id was first used more than 24 hours ago, so its result can no longer be replayed and nothing was written; check whether the earlier write happened, then send a new intent_id if it is still needed",
     },
-    differs: { local: noRetryKey },
+    differs: {
+      local: {
+        reason: "The local process keeps real time, so the key is still live",
+        expect: { result: onceIssue },
+      },
+    },
   },
 ];
 

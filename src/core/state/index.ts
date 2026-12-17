@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { decideLease } from "../../contract/lease.ts";
 import {
+  RECEIPT_CONFLICT_MESSAGE,
+  REPLAY_ENDED_MESSAGE,
+  REPLAY_WINDOW_MS,
+} from "../../contract/retry-key.ts";
+import {
   validateActor,
   validateLeaseRecord,
   validateLeaseHolder,
@@ -122,6 +127,7 @@ export interface NumberedBuild {
 export interface NumberedOptions {
   readonly fence?: Fence;
   readonly allocated?: (key: string) => undefined;
+  readonly request?: { readonly id: string; readonly input: unknown };
   /** With no floor, refuse with this message when live keys or record history exist, instead of backfilling. */
   readonly refuseMissing?: string;
 }
@@ -388,14 +394,23 @@ function changedLeaseEvent(
 interface ReceiptPlan {
   fingerprint: string;
   result: string;
-  kind: "put" | "acquire";
+  kind: "put" | "putNext" | "acquire";
   readSet: WriteOptions["readSet"];
   fence: Fence | null;
   durationMs: number | undefined;
+  numbered: Record<string, unknown> | undefined;
 }
 function digest(value: unknown): string {
   return createHash("sha256").update(json(value)).digest("hex");
 }
+const eventRecord = (event: StateEvent): StateRecord => ({
+  namespace: event.namespace,
+  key: event.key,
+  revision: event.revision,
+  value: event.data,
+  updatedAt: event.at,
+  updatedBy: event.actor,
+});
 function receiptPlan(row: SqlRow): ReceiptPlan {
   const input = parseRestoreJson(String(row.fingerprint)) as Record<
     string,
@@ -406,7 +421,9 @@ function receiptPlan(row: SqlRow): ReceiptPlan {
     !input ||
     Array.isArray(input) ||
     json(input) !== row.fingerprint ||
-    (input.kind !== "put" && input.kind !== "acquire")
+    (input.kind !== "put" &&
+      input.kind !== "putNext" &&
+      input.kind !== "acquire")
   )
     invalid("Invalid imported request JSON");
   const fence = input.kind === "put" ? (input.fence as Fence | null) : null;
@@ -432,6 +449,7 @@ function receiptPlan(row: SqlRow): ReceiptPlan {
     fence,
     durationMs:
       typeof input.durationMs === "number" ? input.durationMs : undefined,
+    numbered: input.kind === "putNext" ? input : undefined,
   };
 }
 
@@ -477,15 +495,7 @@ function validateReceipt(
       !validateStateRecord(record).ok ||
       !Number.isSafeInteger(record.revision) ||
       event.type !== `${event.namespace}:record.updated@1` ||
-      json(record) !==
-        json({
-          namespace: event.namespace,
-          key: event.key,
-          revision: event.revision,
-          value: event.data,
-          updatedAt: event.at,
-          updatedBy: event.actor,
-        }) ||
+      json(record) !== json(eventRecord(event)) ||
       json(input) !==
         json({
           kind: "put",
@@ -531,6 +541,27 @@ function validateReceipt(
       )
         invalid("Imported request fence does not match its lease");
     }
+  } else if (input.kind === "putNext") {
+    const record = result as StateRecord;
+    if (
+      !validateStateRecord(record).ok ||
+      record.revision !== 1 ||
+      event.type !== `${event.namespace}:record.updated@1` ||
+      json(record) !== json(eventRecord(event)) ||
+      typeof input.prefix !== "string" ||
+      !event.key.startsWith(input.prefix) ||
+      !/^[1-9]\d*$/.test(event.key.slice(input.prefix.length)) ||
+      typeof input.input !== "string" ||
+      !/^[0-9a-f]{64}$/.test(input.input) ||
+      json(input) !==
+        json({
+          kind: "putNext",
+          prefix: input.prefix,
+          actor: event.actor,
+          input: input.input,
+        })
+    )
+      invalid("Imported numbered receipt does not match its operation");
   } else if (input.kind === "acquire") {
     const lease = result as LeaseRecord;
     const data = event.data as {
@@ -966,21 +997,15 @@ export function verifyEventDerivedState(
           try {
             const priorRecords = coveredEvent ? historical : records;
             const result =
-              plan.kind === "put"
-                ? {
-                    namespace: event.namespace,
-                    key: event.key,
-                    revision: event.revision,
-                    value: event.data,
-                    updatedAt: event.at,
-                    updatedBy: event.actor,
-                  }
-                : (event.data as { lease: LeaseRecord }).lease;
+              plan.kind === "acquire"
+                ? (event.data as { lease: LeaseRecord }).lease
+                : eventRecord(event);
             const options = (
               event.data as { options?: AcquireOptions } | undefined
             )?.options;
             const input =
-              plan.kind === "put"
+              plan.numbered ??
+              (plan.kind === "put"
                 ? {
                     kind: "put",
                     key: event.key,
@@ -998,7 +1023,7 @@ export function verifyEventDerivedState(
                     holder: (result as LeaseRecord).holder,
                     durationMs: plan.durationMs,
                     ...acquisitionInput(options),
-                  };
+                  });
             const row = {
               namespace: event.namespace,
               request_id: event.requestId,
@@ -2081,20 +2106,27 @@ export class StateOwner {
     requestId: string | undefined,
     input: unknown,
     work: () => T,
+    replayMs = Infinity,
   ): T {
     const fingerprint = json(input);
     if (requestId === undefined) return work();
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId))
       invalid("Invalid request ID");
     const prior = this.#db.get(
-      "SELECT fingerprint,result FROM state_requests WHERE namespace=? AND request_id=?",
+      "SELECT fingerprint,result,created_at FROM state_requests WHERE namespace=? AND request_id=?",
       [namespace, requestId],
     );
     if (prior) {
+      if (this.#now() - Number(prior.created_at) >= replayMs)
+        throw new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          message: REPLAY_ENDED_MESSAGE,
+          retry: "never",
+        });
       if (prior.fingerprint !== fingerprint)
         throw new ForgeFailure({
           code: "INPUT_CONFLICT",
-          message: "Request ID belongs to a different input",
+          message: RECEIPT_CONFLICT_MESSAGE,
           retry: "reconcile_first",
         });
       return JSON.parse(String(prior.result)) as T;
@@ -2439,7 +2471,8 @@ export class StateOwner {
     this.#families.assertKey(namespace, floorKey);
     wellFormedText(prefix, "Prefix");
     if (!validateActor(actor).ok) invalid("Invalid actor");
-    return this.#transaction(() => {
+    const { request } = options;
+    const write = (): StateRecord => {
       const now = this.#now();
       if (options.fence) this.#held(namespace, options.fence, now);
       const last =
@@ -2479,7 +2512,7 @@ export class StateOwner {
         stored,
         actor,
         now,
-        undefined,
+        request?.id,
         true,
       );
       this.#apply(
@@ -2492,7 +2525,18 @@ export class StateOwner {
         true,
       );
       return record;
-    });
+    };
+    return this.#transaction(() =>
+      request === undefined
+        ? write()
+        : this.#request(
+            namespace,
+            request.id,
+            { kind: "putNext", prefix, actor, input: digest(request.input) },
+            write,
+            REPLAY_WINDOW_MS,
+          ),
+    );
   }
 
   /**

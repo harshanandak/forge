@@ -57,6 +57,8 @@ into a digest before executing code.
 - `timeoutMs: 1000` declares a one-second handler budget, adjustable in config.
 - `effects: []` declares no external effects; admission alone grants no effects.
 - `idempotent: true` says repeating the operation has the same effect.
+- `retryKey: true` (optional) lets a caller send `intent_id`, so a retry within 24
+  hours returns the first result. Use it only when one `putNext` makes the whole effect.
 - `callers: [human, agent]` allows both caller kinds to invoke it.
 - `stability: stable` marks the public operation contract stable.
 

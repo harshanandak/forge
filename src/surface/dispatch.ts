@@ -1,7 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import { closestNames, SchemaRegistry } from "../contract/schema.ts";
 import { inputError } from "../contract/input-error.ts";
+import {
+  INTENT_ID_PATTERN,
+  INTENT_INVALID_MESSAGE,
+  intentMessage,
+  intentRequestId,
+} from "../contract/retry-key.ts";
 import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
 import type {
   AmbientContext,
@@ -114,7 +120,7 @@ export async function dispatch(
   input: unknown,
   options: CallOptions,
 ): Promise<ResultEnvelope> {
-  const result = await dispatchRaw(catalog, op, input, options);
+  const result = await dispatchKeyed(catalog, op, input, options);
   if (
     options.dryRun !== true &&
     !options.captureSilentNouns?.includes(op.split(".")[0]!)
@@ -122,6 +128,35 @@ export async function dispatch(
     for (const friction of observeFriction(op, input, result))
       notifyReportFailure(options, friction);
   return displayEnvelope(result);
+}
+
+async function dispatchKeyed(
+  catalog: SurfaceCatalog,
+  op: string,
+  input: unknown,
+  options: CallOptions,
+): Promise<ResultEnvelope> {
+  const { intent_id: intentId, ...rest } = record(input) ?? {};
+  if (
+    intentId === undefined ||
+    catalog.list(op).find((entry) => entry.op === op)?.declaration.retryKey !==
+      true
+  )
+    return dispatchRaw(catalog, op, input, options);
+  if (typeof intentId !== "string" || !INTENT_ID_PATTERN.test(intentId))
+    return failure("INPUT_INVALID", INTENT_INVALID_MESSAGE);
+  const result = await dispatchRaw(catalog, op, rest, {
+    ...options,
+    requestId: intentRequestId(
+      createHash("sha256")
+        .update(JSON.stringify(["forge-intent", 1, op, intentId]))
+        .digest("hex"),
+    ),
+  });
+  const message = result.ok ? undefined : intentMessage(result.error.message);
+  return result.ok || message === undefined
+    ? result
+    : { ...result, error: { ...result.error, message } };
 }
 
 async function dispatchRaw(

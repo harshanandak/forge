@@ -62,6 +62,10 @@
     },
     "destructive": { "type": "boolean" },
     "idempotent": { "type": "boolean" },
+    "retryKey": {
+      "description": "Callers may send intent_id, so a repeated call returns the first result instead of repeating the effect. The operation must make its effect with one numbered write.",
+      "type": "boolean"
+    },
     "callers": {
       "type": "array",
       "minItems": 1,
