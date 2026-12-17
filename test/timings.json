@@ -385,6 +385,7 @@
     "test/integration/pr-state/pr-state.integration.test.ts": 43993,
     "test/integration/team-build.integration.test.ts": 488,
     "test/node-fixtures/async-handlers/cleanup.integration.test.ts": 13148,
+    "test/parity/surface-parity.integration.test.ts": 42000,
     "test/project/block.test.ts": 94,
     "test/project/fixtures.test.ts": 215,
     "test/spawn-budget.test.ts": 56,
