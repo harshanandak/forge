@@ -23,6 +23,11 @@ import {
   resolveIntent,
   withIntentId,
 } from "./mcp-idempotency.ts";
+import {
+  ifNoneMatchMatches,
+  notModifiedResponse,
+  weakEtag,
+} from "./mcp-etag.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { compareVersions, type BlockValue } from "./v3-block.ts";
 import { mcpRpc, type McpRun, type McpToolPolicy } from "./mcp-rpc.ts";
@@ -303,20 +308,25 @@ export async function clerkMcpRoute(
       return json({ error: "method_not_allowed" }, 405, {
         Allow: "GET, OPTIONS",
       });
-    return json(
-      {
-        resource,
-        authorization_servers: [config.frontendApiUrl],
-        bearer_methods_supported: ["header"],
-      },
-      200,
-      {
-        "Cache-Control": "max-age=3600",
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, OPTIONS",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type",
-      },
-    );
+    const body = {
+      resource,
+      authorization_servers: [config.frontendApiUrl],
+      bearer_methods_supported: ["header"],
+    };
+    const etag = weakEtag(body);
+    const headers = {
+      "Cache-Control": "max-age=3600",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type",
+      ETag: etag,
+    };
+    if (
+      request.method === "GET" &&
+      ifNoneMatchMatches(request.headers.get("if-none-match"), etag)
+    )
+      return notModifiedResponse(etag, headers);
+    return json(body, 200, headers);
   }
   if (request.method !== "POST")
     return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });
