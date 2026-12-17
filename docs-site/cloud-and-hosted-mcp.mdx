@@ -50,8 +50,10 @@ parameter:
   `issue_comment`, `issue_claim`, `orient_and_claim`, `issue_release`,
   `issue_close`, and `issue_update`. `issue_create` accepts `parent` and
   `dependsOn`, so a hosted issue can be created under a parent and behind
-  dependencies in one call; dependencies then change only through
-  `issue_dep` under a held claim. `orient_and_claim` returns the orient
+  dependencies in one call. There is no `issue_dep` MCP tool: to change
+  dependencies afterwards, run `forge issue dep` from a cloud-bound checkout
+  or use the typed `issue.dep` command route, under a held claim.
+  `orient_and_claim` returns the orient
   packet as it stood before the claim, plus the claim — or `claimed: false`
   with the reason and holder when work cannot start yet.
 - **Memory and decisions:** `memory_add`, `memory_search`, `memory_show`,
