@@ -8,6 +8,11 @@ import * as validators from "../../src/generated/validators.ts";
 import { validateActor } from "../../src/generated/validators.ts";
 import { configured, shownId, shownItem } from "./issue-read.ts";
 import {
+  receiptScope,
+  scopeRequestId,
+  type ReceiptPrincipal,
+} from "./issue-request-id.ts";
+import {
   decodeEvidence,
   deliveryMatches,
   evidenceEligible,
@@ -99,11 +104,40 @@ export const shownLinks = (
   ...(parent === undefined ? {} : { parent: shownId(parent, prefix) }),
 });
 
-function linksEarlier({ dependsOn, parent }: Links, number: number): boolean {
+const IMPORT_PRINCIPAL: ReceiptPrincipal = ["owner", "laptop", "v3-import"];
+const IMPORT_SCOPE = receiptScope(IMPORT_PRINCIPAL);
+
+function isImportCreate(
+  outcome: NonNullable<Frame["outcome"]>,
+  number: number,
+): boolean {
+  const raw = `import-create-${number}`;
+  return (
+    outcome.id === scopeRequestId("command", IMPORT_PRINCIPAL, raw) &&
+    outcome.fingerprint ===
+      canonicalJson({
+        scope: IMPORT_SCOPE,
+        input: digestValue({ op: raw, input: {} }),
+      }) &&
+    outcome.scope.family === "command" &&
+    outcome.scope.version === IMPORT_SCOPE.version &&
+    outcome.scope.principal === IMPORT_SCOPE.principal
+  );
+}
+
+function linksValid(
+  { dependsOn, parent }: Links,
+  number: number,
+  imported: boolean,
+): boolean {
   const links = parent === undefined ? dependsOn : [...dependsOn, parent];
   return links.every((id) => {
     const linked = recordNumber(`r${id.slice(5)}`);
-    return id === `work-${linked}` && linked > 0 && linked < number;
+    return (
+      id === `work-${linked}` &&
+      linked > 0 &&
+      (imported ? linked !== number : linked < number)
+    );
   });
 }
 
@@ -112,6 +146,7 @@ function created(frame: Frame, number: number, input: unknown) {
   const { id, prefix, ...item } = input as Record<string, string>;
   const links = input as unknown as Links;
   const updatedAt = new Date(frame.time).toJSON();
+  const imported = isImportCreate(frame.outcome, number);
   try {
     const shown = {
       ...item,
@@ -120,12 +155,21 @@ function created(frame: Frame, number: number, input: unknown) {
       revision: 1,
       updatedAt,
     };
+    const legacy = imported
+      ? { ...item, id: `${prefix}-${number}`, revision: 1, updatedAt }
+      : undefined;
+    const matched = resultMatches(frame.outcome, shown)
+      ? shown
+      : legacy !== undefined && resultMatches(frame.outcome, legacy)
+        ? legacy
+        : undefined;
     return id === `work-${number}` &&
       item.createdAt === updatedAt &&
-      linksEarlier(links, number) &&
-      resultMatches(frame.outcome, shown) &&
-      trackerValid(shown)
-      ? shown
+      linksValid(links, number, imported) &&
+      matched !== undefined &&
+      trackerValid(shown) &&
+      trackerValid(matched)
+      ? matched
       : undefined;
   } catch {
     return undefined;
