@@ -132,7 +132,9 @@ async function project(
 }
 
 test("aborting a fixture invocation stops its child and releases its supervisor slot before the next launch", async () => {
-  await advisoryProject(brief, async ({ call, dispose }, _repo, dir) => {
+  const onlyGitReadsThisConfig = "extensions.forgeTest";
+  await advisoryProject(brief, async ({ call, dispose }, repo, dir) => {
+    laneGit(["config", onlyGitReadsThisConfig, "true"], repo);
     const marker = join(dir, "child.pid");
     const emergency = new AbortController();
     let next: (() => ReturnType<typeof runProcess>) | undefined;
