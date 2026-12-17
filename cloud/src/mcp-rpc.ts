@@ -1,5 +1,10 @@
 import { FEEDBACK_TOOL } from "./mcp-feedback.ts";
 import { BLOCK_TOOLS } from "./mcp-blocks.ts";
+import {
+  ifNoneMatchMatches,
+  notModifiedResponse,
+  weakEtag,
+} from "./mcp-etag.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { MCP_TOOLS, type McpTool } from "./mcp-read.ts";
 
@@ -27,8 +32,16 @@ export interface McpToolPolicy {
   called(name: string, allowed: boolean): void | Promise<void>;
 }
 
-const reply = (id: Id, body: Record<string, unknown>, status = 200): Response =>
-  Response.json({ jsonrpc: "2.0", id, ...body }, { status });
+const reply = (
+  id: Id,
+  body: Record<string, unknown>,
+  status = 200,
+  headers?: Readonly<Record<string, string>>,
+): Response =>
+  Response.json(
+    { jsonrpc: "2.0", id, ...body },
+    { status, ...(headers === undefined ? {} : { headers }) },
+  );
 
 const failure = (
   id: Id,
@@ -130,6 +143,103 @@ async function callTool(
   });
 }
 
+const MAX_LIST_LIMIT = 100;
+
+const encodeCursor = (offset: number): string =>
+  btoa(`v1:${offset}`)
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+
+function decodeCursor(value: unknown): number | undefined {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value))
+    return undefined;
+  let decoded: string;
+  try {
+    const standard = value.replaceAll("-", "+").replaceAll("_", "/");
+    decoded = atob(standard + "=".repeat((4 - (standard.length % 4)) % 4));
+  } catch {
+    return undefined;
+  }
+  const match = /^v1:(0|[1-9][0-9]*)$/.exec(decoded);
+  if (match === null) return undefined;
+  const offset = Number(match[1]);
+  return Number.isSafeInteger(offset) ? offset : undefined;
+}
+
+function inputKeysOf(tool: McpTool): readonly string[] {
+  const properties = tool.inputSchema.properties;
+  return isObject(properties) ? Object.keys(properties) : [];
+}
+
+function listTools(
+  request: Request,
+  id: Id,
+  params: unknown,
+  tools: readonly McpTool[],
+  policy?: McpToolPolicy,
+): Response {
+  if (params !== undefined && !isObject(params))
+    return failure(id, -32602, "Invalid params");
+  const input = params ?? {};
+  const mode = input.mode === undefined ? "full" : input.mode;
+  if (mode !== "full" && mode !== "compact")
+    return failure(id, -32602, "Invalid params");
+  const limit = input.limit;
+  if (
+    limit !== undefined &&
+    (typeof limit !== "number" ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_LIST_LIMIT)
+  )
+    return failure(id, -32602, "Invalid params");
+  let offset = 0;
+  if (input.cursor !== undefined) {
+    const decoded = decodeCursor(input.cursor);
+    if (decoded === undefined) return failure(id, -32602, "Invalid cursor");
+    offset = decoded;
+  }
+  const visible = tools.filter((tool) => policy?.allows(tool.name) ?? true);
+  if (offset > visible.length) return failure(id, -32602, "Invalid cursor");
+  const projected = visible.map((tool) =>
+    mode === "compact"
+      ? {
+          name: tool.name,
+          description: tool.description,
+          inputKeys: inputKeysOf(tool),
+        }
+      : {
+          name: tool.name,
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+          annotations: tool.annotations,
+        },
+  );
+  const page =
+    limit === undefined
+      ? projected.slice(offset)
+      : projected.slice(offset, offset + limit);
+  const nextOffset = offset + page.length;
+  const nextCursor =
+    nextOffset < projected.length ? encodeCursor(nextOffset) : undefined;
+  const etag = weakEtag({ mode, tools: page, nextCursor: nextCursor ?? null });
+  const headers = { ETag: etag, "Cache-Control": "no-store" };
+  if (ifNoneMatchMatches(request.headers.get("if-none-match"), etag))
+    return notModifiedResponse(etag, headers);
+  return reply(
+    id,
+    {
+      result: {
+        tools: page,
+        ...(nextCursor === undefined ? {} : { nextCursor }),
+      },
+    },
+    200,
+    headers,
+  );
+}
+
 export async function mcpRpc(
   request: Request,
   run: McpRun,
@@ -174,18 +284,7 @@ export async function mcpRpc(
   }
   if (method === "ping") return reply(answerId, { result: {} });
   if (method === "tools/list")
-    return reply(answerId, {
-      result: {
-        tools: tools
-          .filter((tool) => policy?.allows(tool.name) ?? true)
-          .map((tool) => ({
-            name: tool.name,
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-            annotations: tool.annotations,
-          })),
-      },
-    });
+    return listTools(request, answerId, params, tools, policy);
   if (method === "tools/call")
     return callTool(answerId, params, run, tools, policy);
   return failure(answerId, -32601, "Method not found");
