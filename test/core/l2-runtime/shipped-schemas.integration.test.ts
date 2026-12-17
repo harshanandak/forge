@@ -20,6 +20,7 @@ import {
 import {
   captureBlock,
   capturePackedBlock,
+  DEFAULT_CAPTURE_LIMITS,
   type FileCapturePort,
   type PackedBlock,
 } from "../../../src/core/catalog/index.ts";
@@ -336,6 +337,53 @@ test.each([
   const file = join(base, `packed-${name}.json`);
   if (content !== undefined) writeFileSync(file, content);
   expect(readPackedBlocks(pathToFileURL(file)).size).toBe(0);
+});
+
+test("packed metadata that exhausts the byte budget falls back to the intact disk files", () => {
+  const { blocks, folder, manifest } = copyOfServe("packed-budget-exhausted");
+  const { digests, packed } = packShippedBlocks(blocks);
+  const checked = new Set(digests);
+  const valid = packed.blocks.serve!;
+  const schemaPath = Object.values(manifest.operations)[0]!.input;
+  const nonEntryBytes = Object.values(valid.files).reduce(
+    (sum, text) => sum + Buffer.byteLength(text),
+    0,
+  );
+  const entryBytes = readFileSync(join(folder, manifest.entry)).byteLength;
+  const maxBytes = nonEntryBytes + entryBytes + 64;
+  const padded: PackedBlock = {
+    ...valid,
+    files: {
+      ...valid.files,
+      [schemaPath]:
+        valid.files[schemaPath]! + " ".repeat(maxBytes - nonEntryBytes),
+    },
+  };
+  const limits = { ...DEFAULT_CAPTURE_LIMITS, maxBytes };
+  expect(
+    capturePackedBlock(folder, padded, blockCapture, limits, checked),
+  ).toBeUndefined();
+  const recovered = captureShippedBlock(
+    folder,
+    blockCapture,
+    limits,
+    new Map([[folder, padded]]),
+    checked,
+  );
+  expect(recovered.digest).toBe(valid.digest);
+  const tooSmall = {
+    ...DEFAULT_CAPTURE_LIMITS,
+    maxBytes: nonEntryBytes + Math.max(0, entryBytes - 1),
+  };
+  expect(() =>
+    captureShippedBlock(
+      folder,
+      blockCapture,
+      tooSmall,
+      new Map([[folder, valid]]),
+      checked,
+    ),
+  ).toThrow(/maxBytes/);
 });
 
 test("malformed packed block entries fail closed and fall back", () => {

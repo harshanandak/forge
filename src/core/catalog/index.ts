@@ -536,10 +536,14 @@ export function capturePackedBlock(
   for (const path of required)
     if (path !== packed.entry && !files.has(path)) return undefined;
   const source = capture.open(rootPath, true).value;
-  const entryData = source.read(packed.entry, limits.maxBytes - bytes);
+  let entryData: Uint8Array;
+  try {
+    entryData = source.read(packed.entry, limits.maxBytes - bytes);
+  } catch {
+    return undefined;
+  }
   bytes += entryData.byteLength;
-  if (bytes > limits.maxBytes)
-    refuse("LIMIT_EXCEEDED", "capture exceeds maxBytes");
+  if (bytes > limits.maxBytes) return undefined;
   hashes.set(packed.entry, digest(entryData));
   const blockDigest = digest(
     JSON.stringify(
