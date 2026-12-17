@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -183,4 +184,34 @@ test("git is asked about a config format it may refuse", async () => {
     ),
   );
   expect(await nameOf(root)).toBe(ASKED);
+});
+
+test.each([
+  ["an invalid core.bare value", "[core]\n\tbare = nonsense\n"],
+  ["a core.worktree setting", "[core]\n\tworktree = sub\n"],
+])("git is asked when the config has %s", async (_, setting) => {
+  expect(await nameOf(repository(remote("/r/one") + setting))).toBe(ASKED);
+});
+
+test("a directory symlink resolves to the target repository's origin", async () => {
+  const alpha = repository(remote("/r/alpha"));
+  const beta = repository(remote("/r/beta"));
+  const target = join(beta, "sub");
+  mkdirSync(target);
+  const linked = join(alpha, "linked");
+  symlinkSync(
+    target,
+    linked,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  expect(await nameOf(linked)).toBe("beta");
+  const outside = join(base, "outside-target");
+  mkdirSync(outside);
+  const linkedOutside = join(alpha, "linked-outside");
+  symlinkSync(
+    outside,
+    linkedOutside,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  expect(await nameOf(linkedOutside)).toBeUndefined();
 });

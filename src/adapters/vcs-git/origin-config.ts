@@ -28,6 +28,8 @@ export function plainOriginUrl(
       const value = setting[2]?.trimEnd() ?? "";
       if (key === "core.repositoryformatversion" && !/^[01]$/.test(value))
         return false;
+      if (key === "core.bare" && !/^(?:true|false)$/i.test(value)) return false;
+      if (key === "core.worktree") return false;
       if (key === "include.path") {
         if (nested || value.replaceAll('"', "") !== ACCOUNTS_INCLUDE)
           return false;

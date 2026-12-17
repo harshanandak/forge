@@ -454,6 +454,14 @@ function recordedOrigin(
   }
 }
 
+function canonicalDir(dir: string): string | undefined {
+  try {
+    return realpathSync.native(resolvePath(dir));
+  } catch {
+    return undefined;
+  }
+}
+
 function repositoryNameOf(url: string): string | undefined {
   const repositoryFolder = url.replace(/[/\\]\.git[/\\]*$/, "");
   const lastSegment = /([^/\\:]+?)(?:\.git)?[/\\]*$/.exec(repositoryFolder);
@@ -470,9 +478,11 @@ export async function originRepositoryName(
   options: VcsAdapterOptions,
   abort?: AbortSignal,
 ): Promise<string | undefined> {
-  if (nearestGitEntry(dir) === undefined) return undefined;
+  const canonical = canonicalDir(dir);
+  if (nearestGitEntry(canonical ?? dir) === undefined) return undefined;
   const env = gitEnvironment(options.env);
-  const recorded = recordedOrigin(dir, env);
+  const recorded =
+    canonical === undefined ? undefined : recordedOrigin(canonical, env);
   const known = recorded && repositoryNameOf(recorded);
   if (known) return known;
   const found = options.process.resolve("git", env);
