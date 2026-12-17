@@ -305,27 +305,43 @@ export function readReplayStart(
   db: SqlDatabase,
   pageSize: number,
   checkpointCapable: boolean,
-  hasRequestAge = false,
 ): {
   readonly checkpoint: CheckpointSeed | undefined;
   readonly receipts: readonly SqlRow[];
+  readonly hasRequestAge: boolean;
 } {
   if (!Number.isSafeInteger(pageSize) || pageSize < 1)
     invalid("Invalid checkpoint page size");
-  const columns = hasRequestAge
-    ? "namespace,request_id,fingerprint,result,created_at"
-    : "namespace,request_id,fingerprint,result";
-  const receiptPage = `SELECT ${columns} FROM state_requests ORDER BY namespace,request_id LIMIT ?`;
+  const receiptPage =
+    "SELECT namespace,request_id,fingerprint,result FROM state_requests ORDER BY namespace,request_id LIMIT ?";
   if (!checkpointCapable)
-    return { checkpoint: undefined, receipts: db.all(receiptPage, [pageSize]) };
-  const firstPage = db.all(
-    `SELECT receipts.*,header.*,(${Object.keys(checkpointTables)
-      .map((table) => `EXISTS(SELECT 1 FROM ${table})`)
-      .join(
-        " OR ",
-      )}) AS checkpoint_entries FROM (SELECT 1) LEFT JOIN (SELECT ${columns},1 AS checkpoint_request FROM state_requests ORDER BY namespace,request_id LIMIT ?) AS receipts ON 1 LEFT JOIN state_checkpoint_header AS header ON header.id=1 ORDER BY namespace,request_id LIMIT ?`,
-    [pageSize, pageSize],
-  );
+    return {
+      checkpoint: undefined,
+      receipts: db.all(receiptPage, [pageSize]),
+      hasRequestAge: false,
+    };
+  const readFirst = (columns: string) =>
+    db.all(
+      `SELECT receipts.*,header.*,(${Object.keys(checkpointTables)
+        .map((table) => `EXISTS(SELECT 1 FROM ${table})`)
+        .join(
+          " OR ",
+        )}) AS checkpoint_entries FROM (SELECT 1) LEFT JOIN (SELECT ${columns},1 AS checkpoint_request FROM state_requests ORDER BY namespace,request_id LIMIT ?) AS receipts ON 1 LEFT JOIN state_checkpoint_header AS header ON header.id=1 ORDER BY namespace,request_id LIMIT ?`,
+      [pageSize, pageSize],
+    );
+  let hasRequestAge = true;
+  let firstPage: readonly SqlRow[];
+  try {
+    firstPage = readFirst("namespace,request_id,fingerprint,result,created_at");
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !/no such column:\s*created_at/i.test(error.message)
+    )
+      throw error;
+    hasRequestAge = false;
+    firstPage = readFirst("namespace,request_id,fingerprint,result");
+  }
   const first = firstPage[0];
   if (!first) invalid("Invalid checkpoint inspection");
   const receipts = first.checkpoint_request === null ? [] : firstPage;
@@ -333,7 +349,7 @@ export function readReplayStart(
   if (!header) {
     if (Number(first.checkpoint_entries) !== 0)
       invalid("Checkpoint entries require a header");
-    return { checkpoint: undefined, receipts };
+    return { checkpoint: undefined, receipts, hasRequestAge };
   }
   checkpointFormat(header.format_version);
   if (header.commitment && Number(header.archive_through) === 0)
@@ -521,6 +537,7 @@ export function readReplayStart(
       leases: checkpoint.leases,
     },
     receipts,
+    hasRequestAge,
   };
 }
 

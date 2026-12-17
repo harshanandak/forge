@@ -797,14 +797,10 @@ export function verifyEventDerivedState(
       startAfter,
       firstPage,
     );
-  const hasRequestAge = candidate
-    .all("PRAGMA table_info(state_requests)")
-    .some((column) => column.name === "created_at");
-  const { checkpoint, receipts } = readReplayStart(
+  const { checkpoint, receipts, hasRequestAge } = readReplayStart(
     candidate,
     pageSize,
     checkpointCapable,
-    hasRequestAge,
   );
   const compacted = (checkpoint?.archiveThrough ?? 0) > 0;
   if (numbered !== undefined && checkpoint !== undefined)
