@@ -92,6 +92,57 @@ test("the build and startup both refuse a bad manifest", () => {
   expect(() => startup(folder)).toThrow();
 });
 
+test("a manifest changed after its check is not recorded as checked", () => {
+  const { blocks, folder, manifest } = copyOfServe("changed-after-check");
+  const path = join(folder, "forge.block.json");
+  const expected = checkShippedBlocks(blocks);
+  const changed = JSON.stringify({ ...manifest, surprise: true });
+  const changing: typeof blockCapture = {
+    open(root, shipped) {
+      const handle = blockCapture.open(root, shipped);
+      return {
+        ...handle,
+        value: {
+          ...handle.value,
+          read(name, budget) {
+            const bytes = handle.value.read(name, budget);
+            if (name === "block.json") writeFileSync(path, changed);
+            return bytes;
+          },
+        },
+      };
+    },
+  };
+  expect(checkShippedBlocks(blocks, changing)).toEqual(expected);
+  expect(readFileSync(path, "utf8")).toBe(changed);
+  expect(() => startup(folder)).toThrow();
+});
+
+test.each(["bad manifest", "missing file"])(
+  "a build error for a %s names the block and no checkout path",
+  (kind) => {
+    const { blocks, folder, manifest, input } = copyOfServe(`path-${kind}`);
+    if (kind === "missing file") rmSync(input);
+    else
+      writeFileSync(
+        join(folder, "forge.block.json"),
+        JSON.stringify({ ...manifest, surprise: true }),
+      );
+    let failure: unknown;
+    try {
+      checkShippedBlocks(blocks);
+    } catch (error) {
+      failure = error;
+    }
+    const { message, cause } = failure as Error;
+    expect(message).toStartWith("shipped block serve failed its schema check");
+    expect(message.replaceAll("\\", "/")).not.toContain(
+      base.replaceAll("\\", "/"),
+    );
+    expect(cause).toBeUndefined();
+  },
+);
+
 test("a build with no blocks to check is refused", () => {
   const empty = mkdtempSync(join(base, "empty-"));
   expect(() => checkShippedBlocks(empty)).toThrow(/no blocks to check/);
