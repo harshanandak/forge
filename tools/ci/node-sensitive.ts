@@ -195,6 +195,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for pr state coverage.",
   "test/node-fixtures/async-handlers/cleanup.integration.test.ts":
     "Launches selected Node for cleanup coverage.",
+  "test/parity/surface-parity.integration.test.ts":
+    "Launches the Node CLI, stdio MCP server and daemon on selected Node.",
   "test/sandbox/manifest.integration.test.ts":
     "Launches selected Node for sandbox manifest and file safety checks.",
   "test/sandbox/preflight.integration.test.ts":

@@ -689,8 +689,19 @@ test("Native client CI covers Linux, macOS and Windows with the Rust checks", ()
       ["Release build", "native/client", "cargo build --locked --release"],
       ["Tests", "native/client", "cargo test --locked --release"],
       ["Node daemon parity", undefined, "node native/client/tests/parity.mjs"],
+      [
+        "Install Cloud dependencies",
+        "cloud",
+        "bun install --frozen-lockfile --ignore-scripts --production",
+      ],
+      [
+        "Surface parity",
+        undefined,
+        'bun test --timeout 30000 test/parity -t "native CLI"',
+      ],
     ],
   );
+  assert.deepEqual(native.steps.at(-1)?.env, { FORGE_PARITY_NATIVE: "1" });
 }, 1_000);
 
 test("Native package CI builds, packs, checks, runs and uploads every table target", () => {

@@ -8,6 +8,7 @@ const roots = {
     "test/cloud",
     "test/adapters/clerk",
     "test/adapters/workers-oauth",
+    "test/parity",
   ],
   team: ["team", "test/team", teamBuildTest],
 } as const;
@@ -39,6 +40,7 @@ const cloudSpecific = [
   "test/cloud/",
   "test/adapters/clerk/",
   "test/adapters/workers-oauth/",
+  "test/parity/",
   "schemas/",
   "tools/gen/",
   "src/blocks/",

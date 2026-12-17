@@ -769,6 +769,13 @@ jobs:
         run: cargo test --locked --release
       - name: Node daemon parity
         run: node native/client/tests/parity.mjs
+      - name: Install Cloud dependencies
+        run: bun install --frozen-lockfile --ignore-scripts --production
+        working-directory: cloud
+      - name: Surface parity
+        env:
+          FORGE_PARITY_NATIVE: "1"
+        run: bun test --timeout 30000 test/parity -t "native CLI"
 
   native-packages:
     name: Native packages (${{ matrix.key }})

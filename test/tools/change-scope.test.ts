@@ -149,6 +149,7 @@ test.each([
   "tools/release/native-packages.ts",
   "tools/release/packed-manifest.ts",
   "src/assembly/daemon-client.ts",
+  "test/parity/matrix.ts",
   "src/version.ts",
   "bin/forge.ts",
   "bin/install-native.ts",
