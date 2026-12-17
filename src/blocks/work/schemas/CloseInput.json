@@ -30,6 +30,7 @@
     "leaseGeneration": {
       "type": "integer",
       "minimum": 1,
+      "maximum": 9007199254740991,
       "description": "The generation your issue_claim returned."
     }
   },

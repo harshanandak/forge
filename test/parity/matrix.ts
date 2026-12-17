@@ -39,6 +39,11 @@ const noRetryKey: Difference = {
   expect: { code: "INPUT_INVALID" },
 };
 
+const unusableGeneration: Difference = {
+  reason: "A hosted caller always names its lease",
+  expect: { code: "CONTEXT_MISSING" },
+};
+
 const projectNote: Difference = {
   reason: "Local memory has a device level as well, so the caller picks one",
   add: { level: "project" },
@@ -175,12 +180,14 @@ export const MATRIX: readonly Step[] = [
     op: "issue.release",
     input: { id: "a-1", leaseGeneration: 0 },
     expect: { code: "INPUT_INVALID" },
-    differs: {
-      hosted: {
-        reason: "A hosted caller always names its lease",
-        expect: { code: "CONTEXT_MISSING" },
-      },
-    },
+    differs: { hosted: unusableGeneration },
+  },
+  {
+    name: "release with a generation past the safe integers",
+    op: "issue.release",
+    input: { id: "a-1", leaseGeneration: 2 ** 53 },
+    expect: { code: "INPUT_INVALID" },
+    differs: { hosted: unusableGeneration },
   },
   {
     name: "release without naming the lease",
