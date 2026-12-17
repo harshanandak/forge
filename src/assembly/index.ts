@@ -51,6 +51,7 @@ import { invocationDeadline } from "../core/runtime/deadline.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
 import { bindContext } from "../contract/context.ts";
+import { isIntentRequest, withIntentField } from "../contract/retry-key.ts";
 import { jsonEqual, validateWithSchema } from "../contract/schema.ts";
 import {
   inputError,
@@ -307,6 +308,11 @@ function deviceMemoryRequest(op: string, input: unknown): boolean {
     !(Array.isArray(fields?.projects) && fields.projects.length > 0)
   );
 }
+const withRetryKey = (
+  { retryKey }: McpCandidate["declaration"],
+  schema: McpCandidate["inputSchema"],
+): McpCandidate["inputSchema"] =>
+  retryKey === true ? withIntentField(schema) : schema;
 function privateInput(entry: McpCandidate, input: unknown): boolean {
   return (
     (entry.builtin === true &&
@@ -1831,13 +1837,21 @@ async function assemble(
               admitted,
               docs: docs.operations[operation.declaredOp]!,
               inputSchema: described.inputSchema as McpCandidate["inputSchema"],
-              argumentSchema: captured.resolvedSchema(
-                operation.declaration.input,
-              ) as McpCandidate["inputSchema"],
+              argumentSchema: withRetryKey(
+                operation.declaration,
+                captured.resolvedSchema(
+                  operation.declaration.input,
+                ) as McpCandidate["inputSchema"],
+              ),
               outputSchema:
                 described.outputSchema as McpCandidate["inputSchema"],
               projectSchema: (side: "input" | "output") =>
-                captured.mcpSchema(operation.declaration[side]),
+                side === "input"
+                  ? withRetryKey(
+                      operation.declaration,
+                      captured.mcpSchema(operation.declaration.input),
+                    )
+                  : captured.mcpSchema(operation.declaration.output),
             };
           });
         blocks.set(name, block);
@@ -3836,9 +3850,8 @@ async function assemble(
                 }
                 const storage =
                   context.variant === "device" ? deviceState : projectState;
-                const noun = current.catalog
-                  .resolve(scope.op)
-                  .operation.declaredOp.split(".")[0]!;
+                const operation = current.catalog.resolve(scope.op).operation;
+                const noun = operation.declaredOp.split(".")[0]!;
                 const deadlineNow = scope.deadlineNow;
                 const lease = await storage.acquire(
                   scope.effects.includes(`${noun}:write`),
@@ -3919,6 +3932,10 @@ async function assemble(
                   requestId: filing
                     ? providers.crypto(scope).randomUUID()
                     : request.requestId,
+                  ...(operation.declaration.retryKey === true &&
+                    isIntentRequest(request.requestId) && {
+                      retryInput: request.input,
+                    }),
                   onCommitted: () => {
                     call.didCommit = true;
                   },

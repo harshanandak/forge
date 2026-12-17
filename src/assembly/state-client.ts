@@ -103,6 +103,7 @@ export function createStateClient(options: {
   readonly context: BoundContext;
   readonly write: boolean;
   readonly requestId: string;
+  readonly retryInput?: unknown;
   readonly allocated?: (key: string) => undefined;
   readonly onCommitted?: () => void;
 }): LeaseStateClient & RemovingStateClient {
@@ -352,6 +353,9 @@ export function createStateClient(options: {
         context.actor,
         {
           ...(options.allocated && { allocated: options.allocated }),
+          ...("retryInput" in options && {
+            request: { id: requestId, input: options.retryInput },
+          }),
           ...(context.variant === "leased" && next?.subject !== undefined
             ? { fence: fence(next.subject) }
             : {}),

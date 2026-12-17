@@ -929,6 +929,13 @@ function checked(state: LeaseStateClient, written: StateRecord): StateRecord {
     );
   return written;
 }
+function checkedNext(
+  state: LeaseStateClient,
+  written: StateRecord,
+): StateRecord {
+  const replayed = (state.get(written.key)?.revision ?? 0) > written.revision;
+  return replayed ? written : checked(state, written);
+}
 /** Appends under a numbered prefix: the owner picks the number and advances its floor in the write's own transaction. */
 function appendNext(
   state: LeaseStateClient,
@@ -936,7 +943,7 @@ function appendNext(
   value: unknown,
   subject?: string,
 ): StateRecord {
-  return checked(
+  return checkedNext(
     state,
     state.putNext(
       prefix,
@@ -6567,7 +6574,7 @@ const operations: Operations<WorkOperations> = {
       boundedItem(state, value, 1, ids);
       return { value, readSet };
     });
-    return item(state, checked(state, written), ids);
+    return item(state, checkedNext(state, written), ids);
   },
   "issue.show": ({ input, services, config }) => {
     const { state, ids, id } = issueTarget(services, config, input.id),

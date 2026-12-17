@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { decideLease } from "../../contract/lease.ts";
 import {
+  RECEIPT_CONFLICT_MESSAGE,
+  REPLAY_ENDED_MESSAGE,
+  REPLAY_WINDOW_MS,
+} from "../../contract/retry-key.ts";
+import {
   validateActor,
   validateLeaseRecord,
   validateLeaseHolder,
@@ -122,6 +127,7 @@ export interface NumberedBuild {
 export interface NumberedOptions {
   readonly fence?: Fence;
   readonly allocated?: (key: string) => undefined;
+  readonly request?: { readonly id: string; readonly input: unknown };
   /** With no floor, refuse with this message when live keys or record history exist, instead of backfilling. */
   readonly refuseMissing?: string;
 }
@@ -388,14 +394,24 @@ function changedLeaseEvent(
 interface ReceiptPlan {
   fingerprint: string;
   result: string;
-  kind: "put" | "acquire";
+  kind: "put" | "putNext" | "acquire";
   readSet: WriteOptions["readSet"];
   fence: Fence | null;
   durationMs: number | undefined;
+  numbered: Record<string, unknown> | undefined;
+  createdAt: number | undefined;
 }
 function digest(value: unknown): string {
   return createHash("sha256").update(json(value)).digest("hex");
 }
+const eventRecord = (event: StateEvent): StateRecord => ({
+  namespace: event.namespace,
+  key: event.key,
+  revision: event.revision,
+  value: event.data,
+  updatedAt: event.at,
+  updatedBy: event.actor,
+});
 function receiptPlan(row: SqlRow): ReceiptPlan {
   const input = parseRestoreJson(String(row.fingerprint)) as Record<
     string,
@@ -406,7 +422,9 @@ function receiptPlan(row: SqlRow): ReceiptPlan {
     !input ||
     Array.isArray(input) ||
     json(input) !== row.fingerprint ||
-    (input.kind !== "put" && input.kind !== "acquire")
+    (input.kind !== "put" &&
+      input.kind !== "putNext" &&
+      input.kind !== "acquire")
   )
     invalid("Invalid imported request JSON");
   const fence = input.kind === "put" ? (input.fence as Fence | null) : null;
@@ -432,6 +450,13 @@ function receiptPlan(row: SqlRow): ReceiptPlan {
     fence,
     durationMs:
       typeof input.durationMs === "number" ? input.durationMs : undefined,
+    numbered: input.kind === "putNext" ? input : undefined,
+    createdAt:
+      (typeof row.created_at === "number" ||
+        typeof row.created_at === "bigint") &&
+      Number.isSafeInteger(Number(row.created_at))
+        ? Number(row.created_at)
+        : undefined,
   };
 }
 
@@ -477,15 +502,7 @@ function validateReceipt(
       !validateStateRecord(record).ok ||
       !Number.isSafeInteger(record.revision) ||
       event.type !== `${event.namespace}:record.updated@1` ||
-      json(record) !==
-        json({
-          namespace: event.namespace,
-          key: event.key,
-          revision: event.revision,
-          value: event.data,
-          updatedAt: event.at,
-          updatedBy: event.actor,
-        }) ||
+      json(record) !== json(eventRecord(event)) ||
       json(input) !==
         json({
           kind: "put",
@@ -531,6 +548,28 @@ function validateReceipt(
       )
         invalid("Imported request fence does not match its lease");
     }
+  } else if (input.kind === "putNext") {
+    const record = result as StateRecord;
+    if (
+      !validateStateRecord(record).ok ||
+      record.revision !== 1 ||
+      event.type !== `${event.namespace}:record.updated@1` ||
+      json(record) !== json(eventRecord(event)) ||
+      typeof input.prefix !== "string" ||
+      !event.key.startsWith(input.prefix) ||
+      !/^[1-9]\d*$/.test(event.key.slice(input.prefix.length)) ||
+      typeof input.input !== "string" ||
+      !/^[0-9a-f]{64}$/.test(input.input) ||
+      events.plan.createdAt !== Date.parse(event.at) ||
+      json(input) !==
+        json({
+          kind: "putNext",
+          prefix: input.prefix,
+          actor: event.actor,
+          input: input.input,
+        })
+    )
+      invalid("Imported numbered receipt does not match its operation");
   } else if (input.kind === "acquire") {
     const lease = result as LeaseRecord;
     const data = event.data as {
@@ -758,7 +797,7 @@ export function verifyEventDerivedState(
       startAfter,
       firstPage,
     );
-  const { checkpoint, receipts } = readReplayStart(
+  const { checkpoint, receipts, hasRequestAge } = readReplayStart(
     candidate,
     pageSize,
     checkpointCapable,
@@ -818,7 +857,9 @@ export function verifyEventDerivedState(
   // Read only receipt constraints and digests before replay, never retain their value bodies.
   for (const row of rows(
     "state_requests",
-    "namespace,request_id,fingerprint,result",
+    hasRequestAge
+      ? "namespace,request_id,fingerprint,result,created_at"
+      : "namespace,request_id,fingerprint,result",
     ["namespace", "request_id"],
     undefined,
     receipts,
@@ -966,21 +1007,15 @@ export function verifyEventDerivedState(
           try {
             const priorRecords = coveredEvent ? historical : records;
             const result =
-              plan.kind === "put"
-                ? {
-                    namespace: event.namespace,
-                    key: event.key,
-                    revision: event.revision,
-                    value: event.data,
-                    updatedAt: event.at,
-                    updatedBy: event.actor,
-                  }
-                : (event.data as { lease: LeaseRecord }).lease;
+              plan.kind === "acquire"
+                ? (event.data as { lease: LeaseRecord }).lease
+                : eventRecord(event);
             const options = (
               event.data as { options?: AcquireOptions } | undefined
             )?.options;
             const input =
-              plan.kind === "put"
+              plan.numbered ??
+              (plan.kind === "put"
                 ? {
                     kind: "put",
                     key: event.key,
@@ -998,7 +1033,7 @@ export function verifyEventDerivedState(
                     holder: (result as LeaseRecord).holder,
                     durationMs: plan.durationMs,
                     ...acquisitionInput(options),
-                  };
+                  });
             const row = {
               namespace: event.namespace,
               request_id: event.requestId,
@@ -2080,29 +2115,37 @@ export class StateOwner {
     namespace: string,
     requestId: string | undefined,
     input: unknown,
-    work: () => T,
+    work: (now: number) => T,
+    replayMs = Infinity,
   ): T {
     const fingerprint = json(input);
-    if (requestId === undefined) return work();
+    const now = this.#now();
+    if (requestId === undefined) return work(now);
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId))
       invalid("Invalid request ID");
     const prior = this.#db.get(
-      "SELECT fingerprint,result FROM state_requests WHERE namespace=? AND request_id=?",
+      "SELECT fingerprint,result,created_at FROM state_requests WHERE namespace=? AND request_id=?",
       [namespace, requestId],
     );
     if (prior) {
+      if (now - Number(prior.created_at) >= replayMs)
+        throw new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          message: REPLAY_ENDED_MESSAGE,
+          retry: "never",
+        });
       if (prior.fingerprint !== fingerprint)
         throw new ForgeFailure({
           code: "INPUT_CONFLICT",
-          message: "Request ID belongs to a different input",
+          message: RECEIPT_CONFLICT_MESSAGE,
           retry: "reconcile_first",
         });
       return JSON.parse(String(prior.result)) as T;
     }
-    const result = work();
+    const result = work(now);
     this.#db.run(
       "INSERT INTO state_requests(namespace,request_id,fingerprint,result,created_at) VALUES (?,?,?,?,?)",
-      [namespace, requestId, fingerprint, json(result), this.#now()],
+      [namespace, requestId, fingerprint, json(result), now],
     );
     return result;
   }
@@ -2439,8 +2482,8 @@ export class StateOwner {
     this.#families.assertKey(namespace, floorKey);
     wellFormedText(prefix, "Prefix");
     if (!validateActor(actor).ok) invalid("Invalid actor");
-    return this.#transaction(() => {
-      const now = this.#now();
+    const { request } = options;
+    const write = (now: number): StateRecord => {
       if (options.fence) this.#held(namespace, options.fence, now);
       const last =
         this.#floor(namespace, floorKey, prefix) ??
@@ -2479,7 +2522,7 @@ export class StateOwner {
         stored,
         actor,
         now,
-        undefined,
+        request?.id,
         true,
       );
       this.#apply(
@@ -2492,7 +2535,18 @@ export class StateOwner {
         true,
       );
       return record;
-    });
+    };
+    return this.#transaction(() =>
+      request === undefined
+        ? write(this.#now())
+        : this.#request(
+            namespace,
+            request.id,
+            { kind: "putNext", prefix, actor, input: digest(request.input) },
+            write,
+            REPLAY_WINDOW_MS,
+          ),
+    );
   }
 
   /**

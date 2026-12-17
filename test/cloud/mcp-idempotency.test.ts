@@ -17,16 +17,16 @@ import {
 } from "./v3-project.fixture.ts";
 import {
   explainIntentConflict,
-  INTENT_CONFLICT_MESSAGE,
-  INTENT_EXPIRED_MESSAGE,
   resolveIntent,
   withIntentId,
 } from "../../cloud/src/mcp-idempotency.ts";
 import { MAX_LEASE_MS } from "../../cloud/src/lease-ttl.ts";
 import {
+  INTENT_CONFLICT_MESSAGE,
+  INTENT_EXPIRED_MESSAGE,
   REMAINS_REFUSED_MESSAGE,
   REPLAY_ENDED_MESSAGE,
-} from "../../cloud/src/issue-receipts.ts";
+} from "../../src/contract/retry-key.ts";
 import { MCP_TOOLS, mcpCommandBody } from "../../cloud/src/mcp-read.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";

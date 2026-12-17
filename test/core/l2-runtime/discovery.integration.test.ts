@@ -17,8 +17,10 @@ import type { SurfaceCatalog } from "../../../src/surface/catalog.ts";
 import type { BlockManifest } from "../../../src/generated/types.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { SchemaRegistry } from "../../../src/contract/schema.ts";
+import { withIntentField } from "../../../src/contract/retry-key.ts";
 import { SCHEMA_DOCUMENTS } from "../../../src/generated/schemas.ts";
 import { discoveryOperations } from "../../../src/surface/discovery.ts";
+import { reportFixture } from "../../blocks/report/fixtures.ts";
 
 test("read-only MCP exposure refuses effectful core and block operations", async () => {
   const calls: string[] = [];
@@ -280,4 +282,78 @@ test("captured schema filenames preserve reserved characters and separate refere
   assert.equal(block.validate("schemas/a#b.json", "wrong"), false);
   assert.equal(block.validate("schemas/a%23b?.json", 42), true);
   assert.equal(block.validate("schemas/a%23b?.json", "wrong"), false);
+}, 5000);
+
+test("catalog.describe and the full list advertise the retry key a write accepts", async () => {
+  using f = reportFixture();
+  f.configure({ work: { source: { builtin: "forge/work" } } });
+  await f.withAssembly(async ({ call }) => {
+    const listed = await call("catalog.list", { full: true });
+    assert.ok(listed.ok);
+    for (const [op, accepts] of [
+      ["issue.create", true],
+      ["issue.comment", true],
+      ["issue.show", false],
+    ] as const) {
+      const described = await call("catalog.describe", { op });
+      assert.ok(described.ok);
+      const entries: readonly unknown[] = [
+        described.result,
+        (listed.result as { op: string }[]).find((each) => each.op === op),
+      ];
+      for (const entry of entries) {
+        const schema = (entry as { inputSchema: Record<string, unknown> })
+          .inputSchema;
+        assert.equal(
+          JSON.stringify(schema).includes('"intent_id"'),
+          accepts,
+          op,
+        );
+        if (op === "issue.create") {
+          const id = "https://describe.invalid/issue-create";
+          const registry = new SchemaRegistry([{ $id: id, ...schema }]);
+          assert.deepEqual(
+            registry.validate(id, {
+              title: "A",
+              dependsOn: ["work-1"],
+              intent_id: "k1",
+            }),
+            [],
+          );
+          assert.ok(
+            registry.validate(id, {
+              title: "A",
+              dependsOn: [""],
+              intent_id: "k1",
+            }).length > 0,
+          );
+        }
+      }
+    }
+  });
+}, 60_000);
+
+test("withIntentField resolves chained root refs and unions required fields", () => {
+  const schema = withIntentField({
+    $ref: "#/$defs/A",
+    required: ["b"],
+    properties: { b: { type: "string" } },
+    $defs: {
+      A: { $ref: "#/$defs/B" },
+      B: {
+        type: "object",
+        additionalProperties: false,
+        required: ["a"],
+        properties: { a: { type: "string" } },
+      },
+    },
+  });
+  const id = "https://retry.invalid/chained";
+  const registry = new SchemaRegistry([{ $id: id, ...schema }]);
+  assert.deepEqual(
+    registry.validate(id, { a: "1", b: "2", intent_id: "k" }),
+    [],
+  );
+  assert.ok(registry.validate(id, { b: "2", intent_id: "k" }).length > 0);
+  assert.ok(registry.validate(id, { a: "1", intent_id: "k" }).length > 0);
 }, 5000);

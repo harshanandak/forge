@@ -1,7 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import { closestNames, SchemaRegistry } from "../contract/schema.ts";
 import { inputError } from "../contract/input-error.ts";
+import {
+  INTENT_ID_PATTERN,
+  INTENT_INVALID_MESSAGE,
+  intentMessage,
+  intentRequestId,
+  withIntentField,
+} from "../contract/retry-key.ts";
 import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
 import type {
   AmbientContext,
@@ -78,6 +85,13 @@ export function visible(
 
 /** Core entries carry their block and operation for admission only; their public listing shows neither, as before. */
 function publicEntry(entry: McpCandidate): McpCandidate {
+  if (entry.declaration.retryKey === true)
+    return {
+      ...entry,
+      inputSchema: entry.projectSchema
+        ? entry.projectSchema("input")
+        : withIntentField(entry.inputSchema),
+    };
   if (!discoveryOperations.includes(entry)) return entry;
   const { blockId: _block, declaredOp: _declared, ...shown } = entry;
   return shown;
@@ -114,7 +128,7 @@ export async function dispatch(
   input: unknown,
   options: CallOptions,
 ): Promise<ResultEnvelope> {
-  const result = await dispatchRaw(catalog, op, input, options);
+  const result = await dispatchKeyed(catalog, op, input, options);
   if (
     options.dryRun !== true &&
     !options.captureSilentNouns?.includes(op.split(".")[0]!)
@@ -122,6 +136,34 @@ export async function dispatch(
     for (const friction of observeFriction(op, input, result))
       notifyReportFailure(options, friction);
   return displayEnvelope(result);
+}
+
+async function dispatchKeyed(
+  catalog: SurfaceCatalog,
+  op: string,
+  input: unknown,
+  options: CallOptions,
+): Promise<ResultEnvelope> {
+  const { intent_id: intentId, ...rest } = record(input) ?? {};
+  const entry = catalog.list(op).find((candidate) => candidate.op === op);
+  if (intentId === undefined || entry?.declaration.retryKey !== true)
+    return dispatchRaw(catalog, op, input, options);
+  if (typeof intentId !== "string" || !INTENT_ID_PATTERN.test(intentId))
+    return failure("INPUT_INVALID", INTENT_INVALID_MESSAGE);
+  const result = await dispatchRaw(catalog, op, rest, {
+    ...options,
+    requestId: intentRequestId(
+      createHash("sha256")
+        .update(
+          JSON.stringify(["forge-intent", 1, entry.declaredOp ?? op, intentId]),
+        )
+        .digest("hex"),
+    ),
+  });
+  const message = result.ok ? undefined : intentMessage(result.error.message);
+  return result.ok || message === undefined
+    ? result
+    : { ...result, error: { ...result.error, message } };
 }
 
 async function dispatchRaw(
