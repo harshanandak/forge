@@ -124,6 +124,8 @@ test("packed first slice: npm detection, human admission, CLI/MCP parity and com
 
     for (const mutation of mutations) {
       const path = join(isolated, "dist", mutation.file);
+      const published = join(installed, "dist", mutation.file);
+      const untouched = readFileSync(published, "utf8");
       const original = readFileSync(path, "utf8");
       expect(original).toContain(mutation.from);
       try {
@@ -172,9 +174,7 @@ test("packed first slice: npm detection, human admission, CLI/MCP parity and com
           ),
           `child must load the mutated ${mutation.file}`,
         ).toBe(true);
-        expect(
-          readFileSync(join(installed, "dist", mutation.file), "utf8"),
-        ).toBe(original);
+        expect(readFileSync(published, "utf8")).toBe(untouched);
         expect(
           result.status,
           `${mutation.fixture ?? "journey"}:${mutation.mode} must detect the mutation in ${mutation.file}`,
