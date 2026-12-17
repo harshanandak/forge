@@ -300,6 +300,10 @@ const plainCases: [string, object][] = [
   ["no-proof", { id: "forge-1" }],
   ["reason-only", { id: "forge-1", reason: "why" }],
   ["bad-shape", { id: "forge-1", extra: true }],
+  [
+    "generation-in-input",
+    { id: "forge-1", withoutReceipt: "manual", leaseGeneration: 2 },
+  ],
   ["bad-id", { id: "bad", withoutReceipt: "manual" }],
   ["unknown-prefix", { id: "zzz-1", withoutReceipt: "manual" }],
   ["missing", { id: "forge-99", withoutReceipt: "manual" }],

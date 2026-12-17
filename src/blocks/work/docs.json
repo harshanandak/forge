@@ -296,7 +296,7 @@
     },
     "issue.release": {
       "title": "Release",
-      "summary": "This session's lease.",
+      "summary": "This session's lease; leaseGeneration refuses a claim you have since lost.",
       "examples": [
         {
           "input": {
@@ -308,7 +308,7 @@
     "issue.close": {
       "title": "Close",
       "summary": "Held lease; cloud verifies pr, local verifies receipt, or written withoutReceipt reason.",
-      "description": "On a cloud-bound project, use --pr <number> to verify and close in one command. pr excludes receipt and withoutReceipt, and is INPUT_INVALID on an unbound project. Local receipt close retains PR_UNLINKED and PR_NOT_FOUND repair instructions; cloud refuses local receipt IDs.",
+      "description": "On a cloud-bound project, use --pr <number> to verify and close in one command. pr excludes receipt and withoutReceipt, and is INPUT_INVALID on an unbound project. Local receipt close retains PR_UNLINKED and PR_NOT_FOUND repair instructions; cloud refuses local receipt IDs. Pass leaseGeneration to refuse with LEASE_STALE when the claim has moved on; without it the current lease is used.",
       "examples": [
         {
           "input": {

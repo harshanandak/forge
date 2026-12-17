@@ -6,26 +6,16 @@ const EXPLICIT_LEASE_OPS: ReadonlySet<string> = new Set([
   "issue.release",
 ]);
 
-const LEASE_GENERATION_PROPERTY = {
-  type: "integer",
-  minimum: 1,
-  description: "The generation your issue_claim returned.",
-} as const;
-
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-export function withLeaseGeneration(tool: McpTool): McpTool {
+export function requiringLeaseGeneration(tool: McpTool): McpTool {
   if (!EXPLICIT_LEASE_OPS.has(tool.op)) return tool;
-  const { properties, required } = tool.inputSchema;
+  const { required } = tool.inputSchema;
   return {
     ...tool,
     inputSchema: {
       ...tool.inputSchema,
-      properties: {
-        ...(isRecord(properties) ? properties : {}),
-        leaseGeneration: LEASE_GENERATION_PROPERTY,
-      },
       required: [
         ...(Array.isArray(required) ? (required as unknown[]) : []),
         "leaseGeneration",
