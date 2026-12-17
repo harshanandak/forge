@@ -151,6 +151,7 @@ import {
   createProcessPort,
   immediateProcessAbort,
   ProcessSpawnError,
+  canProveAdvisoryGit,
   proveAdvisoryGit,
   hostRuntimeVersions,
 } from "../adapters/process/index.ts";
@@ -264,6 +265,7 @@ const loadIssueWhy = lazy(() => import("./issue-why.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const advisoryMs = 5000;
+const ADVISORY_GIT_UNPROVED = "advisory Git process cost unavailable";
 const isMemoryBlock = ({ source }: Pick<UnavailableBlock, "source">) =>
   "builtin" in source && source.builtin === "forge/memory";
 const memoryDecisionLists = (
@@ -1254,7 +1256,7 @@ async function assemble(
       return unavailableMap("advisory Git executable unavailable");
     const gitPin = await proveAdvisoryGit(gitExecutable, platform, signal);
     signal.throwIfAborted();
-    if (!gitPin) return unavailableMap("advisory Git process cost unavailable");
+    if (!gitPin) return unavailableMap(ADVISORY_GIT_UNPROVED);
     const run = { cwd: stateRoot, env, signal, timeoutMs: advisoryMs };
     let bytes: number = WORK_MAP_LIMITS.outputBytes;
     const charge = (size: number) => {
@@ -4273,11 +4275,14 @@ async function assemble(
           };
           const remainingMs = () =>
             Math.floor(deadline.expiresAt - deadline.now());
+          const lateReason = canProveAdvisoryGit(process.platform)
+            ? "read timed out"
+            : ADVISORY_GIT_UNPROVED;
           if (skip) call.workMap = unavailableMap(skip);
           else if (typeof id !== "string")
             call.workMap = unavailableMap("candidate unavailable");
           else if (remainingMs() <= 0)
-            call.workMap = unavailableMap("read timed out");
+            call.workMap = unavailableMap(lateReason);
           else if (signal?.aborted)
             call.workMap = unavailableMap("read unavailable");
           else {
@@ -4376,7 +4381,7 @@ async function assemble(
                   advisoryIssues = undefined;
                 }
               };
-              const timedOut = unavailableMap("read timed out");
+              const timedOut = unavailableMap(lateReason);
               const remaining = remainingMs();
               if (remaining <= 0) throw new Error("Work map deadline exceeded");
               const map = await Promise.race([
@@ -4401,7 +4406,7 @@ async function assemble(
               call.workMap = remainingMs() <= 0 ? timedOut : map;
             } catch {
               call.workMap = unavailableMap(
-                remainingMs() <= 0 ? "read timed out" : "read unavailable",
+                remainingMs() <= 0 ? lateReason : "read unavailable",
               );
             } finally {
               cancel();

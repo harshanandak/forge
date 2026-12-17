@@ -28,6 +28,7 @@ export {
 } from "./report-sender-launch.ts";
 export type { FileProbe } from "./resolve.ts";
 export {
+  canProveAdvisoryGit,
   outsideRepository,
   processStartTime,
   processCommandLine,

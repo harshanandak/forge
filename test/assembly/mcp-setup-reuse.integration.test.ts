@@ -522,12 +522,17 @@ test("MCP write overlapping a read cannot leave pre-write setup cached", async (
     },
   });
   const firstPrefixHeld = defer();
+  const readStarted = defer();
   const releaseFirstPrefix = defer();
   const releaseSecondPrefix = defer();
   let prefixCalls = 0;
   let controlPrefixes = false;
   const processPort: ProcessPort = {
     ...realProcess,
+    resolve(name, env) {
+      if (prefixCalls === 1) readStarted.resolve();
+      return realProcess.resolve(name, env);
+    },
     run(executable, args, options) {
       const run = () => realProcess.run(executable, args, options);
       if (
@@ -568,6 +573,7 @@ test("MCP write overlapping a read cannot leave pre-write setup cached", async (
               name: "issue_list",
               arguments: {},
             });
+            await readStarted.promise;
             releaseFirstPrefix.resolve();
             await entered.promise;
             releaseSecondPrefix.resolve();
