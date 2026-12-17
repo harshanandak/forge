@@ -277,7 +277,7 @@ export function resolveLayers(
   });
   entries.sort(
     (a, b) =>
-      a.pointer.localeCompare(b.pointer) ||
+      Number(a.pointer > b.pointer) - Number(a.pointer < b.pointer) ||
       LAYER_RANK[b.layer] - LAYER_RANK[a.layer],
   );
   return { entries, effective };

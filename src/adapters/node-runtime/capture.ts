@@ -1,5 +1,6 @@
 import {
   openSync,
+  readFileSync,
   readSync,
   closeSync,
   fstatSync,
@@ -7,9 +8,30 @@ import {
   statSync,
   constants,
 } from "node:fs";
-import { resolve, relative, isAbsolute, sep } from "node:path";
-import type { FileCapturePort } from "../../core/catalog/index.ts";
+import { join, resolve, relative, isAbsolute, sep } from "node:path";
+import type {
+  CaptureFiles,
+  FileCapturePort,
+} from "../../core/catalog/index.ts";
 import { refuse } from "../../core/trust/index.ts";
+
+function shippedFiles(root: string): CaptureFiles {
+  return {
+    read(name, maxBytes) {
+      if (isAbsolute(name) || name.split(/[\\/]/).includes(".."))
+        refuse("INPUT_INVALID", "capture path leaves its root");
+      const descriptor = openSync(join(root, name), constants.O_RDONLY);
+      try {
+        const { size } = fstatSync(descriptor);
+        if (size > maxBytes)
+          refuse("LIMIT_EXCEEDED", `capture exceeds maxBytes ${maxBytes}`);
+        return readFileSync(descriptor);
+      } finally {
+        closeSync(descriptor);
+      }
+    },
+  };
+}
 
 /**
  * Each read closes its descriptor before returning immutable captured bytes.
@@ -27,7 +49,9 @@ export function createNodeFileCapture(
 ): FileCapturePort {
   let chosen: ((path: string) => string) | undefined;
   return {
-    open(rootPath) {
+    open(rootPath, shipped = false) {
+      if (shipped)
+        return { ownership: "borrowed", value: shippedFiles(rootPath) };
       let root: string;
       if (chosen === undefined) {
         try {
