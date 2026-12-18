@@ -1,0 +1,188 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { spawn, type ChildProcess } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  watch,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
+import { powerShellArgs } from "../../powershell.ts";
+import { installNpmEntryShims } from "./npm-entry-shims.ts";
+
+setDefaultTimeout(60_000);
+
+const CLI_ARGS = ["catalog", "list", "--json"] as const;
+
+function msysPath(input: string): string {
+  return input
+    .replace(/\\/g, "/")
+    .replace(/^([A-Za-z]):\//, (_, letter) => `/${letter.toLowerCase()}/`);
+}
+
+function shellQuote(input: string): string {
+  return `'${input.replaceAll("'", `'\\''`)}'`;
+}
+
+function powerQuote(input: string): string {
+  return `'${input.replaceAll("'", "''")}'`;
+}
+
+interface Driver {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+function driverFor(
+  shell: "sh" | "cmd" | "ps1",
+  entry: string,
+  root: string,
+): Driver {
+  if (shell === "cmd") {
+    const file = join(root, "run.cmd");
+    writeFileSync(file, `@echo off\r\n"${entry}" ${CLI_ARGS.join(" ")}\r\n`);
+    return { command: "cmd.exe", args: ["/d", "/s", "/c", file] };
+  }
+  if (shell === "sh") {
+    const file = join(root, "run.sh");
+    writeFileSync(
+      file,
+      `${shellQuote(msysPath(entry))} ${CLI_ARGS.map(shellQuote).join(" ")}\n`,
+    );
+    return { command: "bash", args: [msysPath(file)] };
+  }
+  const command = `& ${powerQuote(entry)} ${CLI_ARGS.map(powerQuote).join(" ")}; exit $LASTEXITCODE`;
+  return { command: "powershell.exe", args: powerShellArgs(command) };
+}
+
+function timestamped(
+  child: ChildProcess,
+  event: "exit" | "close",
+): Promise<number> {
+  return new Promise((resolve) => {
+    child.once(event, () => resolve(performance.now()));
+  });
+}
+
+function alive(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
+
+interface OutputRun {
+  readonly expired: boolean;
+  readonly deltaMs: number;
+  readonly child: ChildProcess;
+}
+
+async function runCaptured(
+  driver: Driver,
+  env: NodeJS.ProcessEnv,
+): Promise<OutputRun> {
+  const child = spawn(driver.command, [...driver.args], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  child.stdout?.resume();
+  child.stderr?.resume();
+  const exitAt = timestamped(child, "exit");
+  const closeAt = timestamped(child, "close");
+  const failed = new Promise<never>((_resolve, reject) =>
+    child.once("error", reject),
+  );
+  failed.catch(() => undefined);
+  const exited = await Promise.race([exitAt, failed]);
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<"open">((resolvePromise) => {
+    timer = setTimeout(() => resolvePromise("open"), 2_000);
+  });
+  const outcome = await Promise.race([
+    closeAt.then((at) => ({ state: "closed" as const, at })),
+    expired.then((state) => ({ state, at: Number.NaN })),
+  ]);
+  if (timer) clearTimeout(timer);
+  return {
+    expired: outcome.state === "open",
+    deltaMs:
+      outcome.state === "closed"
+        ? Math.max(0, outcome.at - exited)
+        : Number.POSITIVE_INFINITY,
+    child,
+  };
+}
+
+async function fileAppears(path: string, timeoutMs: number): Promise<boolean> {
+  if (existsSync(path)) return true;
+  return await new Promise((resolvePromise) => {
+    let settled = false;
+    const finish = (result: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      watcher.close();
+      resolvePromise(result);
+    };
+    const watcher = watch(dirname(path), () => {
+      if (existsSync(path)) finish(true);
+    });
+    watcher.on("error", () => finish(false));
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    timer.unref();
+    if (existsSync(path)) finish(true);
+  });
+}
+
+test.skipIf(process.platform !== "win32").each([
+  ["powershell.exe", "ps1"],
+  ["cmd.exe", "cmd"],
+  ["bash", "sh"],
+] as const)(
+  "a cold daemon launched through the npm %s entry releases captured output within two seconds",
+  async (_name, shell) => {
+    const root = mkdtempSync(join(tmpdir(), "forge-daemon-shim-"));
+    const device = join(root, "d");
+    mkdirSync(device, { recursive: true });
+    const probeLog = join(root, "daemon-pids.log");
+    const recorder =
+      'import{appendFileSync}from"node:fs";if((process.argv[1]??"").includes("forge-daemon"))appendFileSync(process.env.FORGE_DAEMON_PROBE_LOG??"",String(process.pid)+"\\n");';
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      FORGE_DEVICE_ROOT: device,
+      FORGE_DAEMON_PROBE_LOG: probeLog,
+      NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(recorder)}`,
+    };
+    delete env.FORGE_DAEMON;
+    try {
+      const packageRoot = resolve(import.meta.dirname, "..", "..", "..");
+      const shims = installNpmEntryShims(root, packageRoot);
+      const entry =
+        shell === "ps1" ? shims.ps1 : shell === "cmd" ? shims.cmd : shims.sh;
+      const run = await runCaptured(driverFor(shell, entry, root), env);
+      const sawDaemon = await fileAppears(probeLog, 5_000);
+      const pid = sawDaemon
+        ? Number.parseInt(readFileSync(probeLog, "utf8"), 10)
+        : Number.NaN;
+      const daemonRunning = Number.isFinite(pid) && alive(pid);
+      if (daemonRunning) process.kill(pid);
+      if (run.expired) {
+        run.child.stdout?.destroy();
+        run.child.stderr?.destroy();
+      }
+      expect(sawDaemon).toBe(true);
+      expect(daemonRunning).toBe(true);
+      expect(run.expired).toBe(false);
+      if (!run.expired) expect(run.deltaMs).toBeLessThan(2_000);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  },
+);
