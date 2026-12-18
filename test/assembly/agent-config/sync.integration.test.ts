@@ -164,7 +164,7 @@ function world() {
       const node = Bun.which("node");
       if (!node) throw new Error("Node is required");
       const { exitCode, stdout } = Bun.spawnSync(
-        [node, bin, "setup", "apply", "--json"],
+        [node, bin, "setup", "apply", "--non-interactive", "--json"],
         {
           cwd: root,
           env: {

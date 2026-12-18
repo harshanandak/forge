@@ -14,7 +14,10 @@ import {
   renderInstructions,
   type RenderedFile,
 } from "../../blocks/agent-config/instructions.ts";
-import { renderMcp } from "../../blocks/agent-config/mcp.ts";
+import {
+  renderedHttpVariables,
+  renderMcp,
+} from "../../blocks/agent-config/mcp.ts";
 import {
   APPLIED_SCHEMA_VERSION,
   buildApplyJournal,
@@ -304,40 +307,137 @@ function trustErrorCode(code: TrustFailureCode): string {
   return "APPROVAL_REQUIRED";
 }
 
-function apply(
+function environmentPresent(): Set<string> {
+  return new Set(
+    Object.entries(process.env).flatMap(([name, value]) =>
+      value !== undefined && value.length > 0 ? [name] : [],
+    ),
+  );
+}
+
+function missingHttpVariables(
+  rendered: Parameters<typeof renderedHttpVariables>[0],
+  declared: readonly string[],
+  envPresent: ReadonlySet<string>,
+): string[] {
+  return [...new Set([...declared, ...renderedHttpVariables(rendered)])]
+    .filter((name) => !envPresent.has(name))
+    .sort();
+}
+
+function refuseMissingHttpVariables(missing: readonly string[]): never {
+  throw new ForgeFailure({
+    code: "INPUT_CONFLICT",
+    message: `Refused to apply agent configuration: ${missing.length} required HTTP MCP environment variable(s) are not set.`,
+    observed: { missing: [...missing] },
+    retry: "never",
+  });
+}
+
+function refuseNonInteractiveTrust(): never {
+  refuse(
+    "INPUT_CONFLICT",
+    "Non-interactive apply requires this exact bundle digest to be trusted on this device; run `forge setup trust` in an attended terminal first.",
+  );
+}
+
+async function apply(
   root: string,
   deviceRoot: string,
   args: Record<string, unknown>,
+  approve: AttendedApproval,
+  signal?: AbortSignal,
 ): Promise<object> {
-  return withAgentConfigLock(deviceRoot, () => {
-    const { files, bundle, instructions, mcp } = loadAndRender(root);
-    const profile = bundle.manifest.profile.name;
-    if (typeof args.profile === "string" && args.profile !== profile)
-      refuse(
-        "INPUT_CONFLICT",
-        "Requested profile does not match the configuration folder.",
+  return withAgentConfigLock(deviceRoot, async () => {
+    const nonInteractive = args.nonInteractive === true;
+    const prepare = () => {
+      const { files, bundle, instructions, mcp } = loadAndRender(root);
+      const profile = bundle.manifest.profile.name;
+      if (typeof args.profile === "string" && args.profile !== profile)
+        refuse(
+          "INPUT_CONFLICT",
+          "Requested profile does not match the configuration folder.",
+        );
+      const pendingJournal = readApplyJournal(deviceRoot);
+      if (pendingJournal?.status === "pending")
+        refuse(
+          "ACCOUNT_INTEGRITY",
+          "Previous apply did not finish cleanly; recover from agent-config-journal.json before applying again.",
+        );
+      const applied = readAppliedState(deviceRoot);
+      if (applied && applied.profile !== profile)
+        refuse(
+          "INPUT_CONFLICT",
+          "Device applied state belongs to a different profile.",
+        );
+      const trust = readDeviceTrust(deviceRoot);
+      if (
+        nonInteractive &&
+        (!trust ||
+          trust.profile !== profile ||
+          trust.pinnedDigest !== bundle.bundleDigest ||
+          trust.revision < Math.max(1, applied?.revision ?? 0))
+      )
+        refuseNonInteractiveTrust();
+      const verified = verifyBundleTrust({
+        trust,
+        profile,
+        bundleDigest: bundle.bundleDigest,
+        pinBytes: nonInteractive ? undefined : files.get(PIN_PATH),
+        appliedRevision: applied?.revision,
+      });
+      if (!verified.ok) {
+        if (nonInteractive) refuseNonInteractiveTrust();
+        refuse(trustErrorCode(verified.code), verified.message);
+      }
+      const envPresent = environmentPresent();
+      const missing = missingHttpVariables(
+        mcp.rendered,
+        mcp.variables,
+        envPresent,
       );
-    const pendingJournal = readApplyJournal(deviceRoot);
-    if (pendingJournal?.status === "pending")
-      refuse(
-        "ACCOUNT_INTEGRITY",
-        "Previous apply did not finish cleanly; recover from agent-config-journal.json before applying again.",
-      );
-    const applied = readAppliedState(deviceRoot);
-    if (applied && applied.profile !== profile)
-      refuse(
-        "INPUT_CONFLICT",
-        "Device applied state belongs to a different profile.",
-      );
-    const verified = verifyBundleTrust({
-      trust: readDeviceTrust(deviceRoot),
-      profile,
-      bundleDigest: bundle.bundleDigest,
-      pinBytes: files.get(PIN_PATH),
-      appliedRevision: applied?.revision,
-    });
-    if (!verified.ok) refuse(trustErrorCode(verified.code), verified.message);
+      if (missing.length > 0) refuseMissingHttpVariables(missing);
+      return {
+        bundle,
+        instructions,
+        mcp,
+        applied,
+        verified,
+        envPresent,
+        profile,
+      };
+    };
 
+    let prepared = prepare();
+    if (!nonInteractive) {
+      await requireApproval(
+        approve,
+        `Apply agent-config profile "${prepared.profile}" at revision ${prepared.verified.revision} with digest ${prepared.verified.digest}.`,
+        "forge setup apply",
+      );
+      signal?.throwIfAborted();
+      const approved = prepared.verified;
+      prepared = prepare();
+      if (
+        prepared.verified.digest !== approved.digest ||
+        prepared.verified.revision !== approved.revision ||
+        prepared.verified.source !== approved.source
+      )
+        refuse(
+          "INPUT_CONFLICT",
+          "The configuration folder changed during approval.",
+        );
+    }
+
+    const {
+      bundle,
+      instructions,
+      mcp,
+      applied,
+      verified,
+      envPresent,
+      profile,
+    } = prepared;
     const homeFiles = nodeConfigFiles(homedir(), { strict: true });
     const existing = new Map<string, Uint8Array | "unreadable">();
     for (const path of planTargetPaths(
@@ -353,11 +453,6 @@ function apply(
         existing.set(path, "unreadable");
       }
     }
-    const envPresent = new Set(
-      Object.entries(process.env).flatMap(([name, value]) =>
-        value !== undefined && value.length > 0 ? [name] : [],
-      ),
-    );
     const plan = planApply({
       bundle,
       instructions: instructions.files,
@@ -635,7 +730,9 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["setup.trust", handler(trust)],
   [
     "setup.apply",
-    handler((root, deviceRoot, args) => apply(root, deviceRoot, args)),
+    handler((root, deviceRoot, args, approve, signal) =>
+      apply(root, deviceRoot, args, approve, signal),
+    ),
   ],
   [
     "setup.pull",

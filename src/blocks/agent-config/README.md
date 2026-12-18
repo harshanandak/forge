@@ -40,6 +40,8 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 
 `forge setup apply` acquires `<FORGE_DEVICE_ROOT>/agent-config.lock`, verifies the whole-bundle digest and monotonic revision on every run, refuses missing HTTP MCP environment variables or unowned local edits (`DRIFT_LOCAL_EDIT`), writes a pre-write journal under `FORGE_DEVICE_ROOT`, atomically updates targets, verifies post-write digests, and returns `agent-config.changed`.
 
+`forge setup apply --non-interactive` skips attended approval only when the current whole-bundle digest exactly matches this device's trusted digest and the trusted revision is not lower than the last applied revision. It never trusts or pins a bundle. If the bundle is not already trusted in this way, it refuses with `INPUT_CONFLICT`; run `forge setup trust` in an attended terminal first.
+
 Keep the folder in a private git repository to sync it between devices. Both sync operations run `git` through the process port (the `process` slot, `external:process`), resolve `git` from your `PATH`, and pass your environment through untouched, so your existing SSH agent, credential helper and `GIT_SSH_COMMAND` keep working. Forge never stores keys.
 
 `forge setup pull` runs `git fetch` and `git merge --ff-only @{upstream}` in the folder. It only updates the folder: it never touches trust, applied state, the apply journal or your harness files, so you still run `forge setup trust` and `forge setup apply` yourself afterwards. It refuses a dirty working tree, a missing upstream and diverged history, and reports the `before` and `after` commit ids with `changed`.
