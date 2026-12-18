@@ -4,9 +4,9 @@ import { MATRIX, NOTE, ONLY, type Step } from "./matrix.ts";
 import {
   hostedMcp,
   nativeBuilt,
-  nativeCli,
   nodeCli,
   stdioMcp,
+  warmCli,
   type Group,
   type Surface,
 } from "./surfaces.ts";
@@ -101,6 +101,14 @@ test(
 );
 
 test(
+  "the Node CLI passes the parity matrix through a warm daemon",
+  async () => {
+    await passes(() => warmCli("node"), "local");
+  },
+  TIMEOUT,
+);
+
+test(
   "local stdio MCP passes the parity matrix",
   async () => {
     await passes(stdioMcp, "local");
@@ -119,7 +127,7 @@ test(
 test.skipIf(!nativeBuilt() && process.env.FORGE_PARITY_NATIVE !== "1")(
   "the native CLI passes the parity matrix through a warm daemon",
   async () => {
-    await passes(nativeCli, "local");
+    await passes(() => warmCli("native"), "local");
   },
   TIMEOUT,
 );
