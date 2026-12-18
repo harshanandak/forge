@@ -37,8 +37,8 @@ const { ForgeFailure } = (await import(
 )) as typeof import("../../../src/contract/failure.ts");
 
 const schemas: Readonly<Record<string, SchemaObject>> = {
-  "setup.check": checkInput as SchemaObject,
-  "setup.init": initInput as SchemaObject,
+  "setup.check": checkInput,
+  "setup.init": initInput,
 };
 
 const MANIFEST = `schemaVersion: forge.agent-config/1
