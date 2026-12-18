@@ -515,7 +515,16 @@ async function pull(
   mustSucceed("fetch", await git.run("fetch", ["fetch"]));
   const mergeStep = "merge --ff-only";
   const merge = await git.run(mergeStep, ["merge", "--ff-only", "@{upstream}"]);
-  if (merge.timedOut || merge.exitCode !== 0)
+  if (merge.timedOut || merge.exitCode === null) {
+    const after = await headSha(gitRunner(root, 10_000));
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: `git ${mergeStep} was interrupted; HEAD is ${after === before ? "unchanged" : "moved"}.`,
+      observed: { before, after, changed: before !== after },
+      retry: "never",
+    });
+  }
+  if (merge.exitCode !== 0)
     refuse(
       "INPUT_CONFLICT",
       "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
