@@ -288,3 +288,140 @@ test("parseAppliedState and parseApplyJournal reject corrupt or duplicate-key pa
     ),
   ).toBeUndefined();
 });
+
+test("planApply refuses unowned TOML mcp_servers tables outside the managed block", () => {
+  const { bundle, instructions, mcp } = buildFixture();
+  const result = planApply({
+    bundle,
+    instructions,
+    mcp: mcp.rendered,
+    requiredVariables: mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: new Map([
+      [
+        ".codex/config.toml",
+        encode(
+          'model = "gpt-6"\n\n[mcp_servers.docs]\nurl = "https://other.test"\n',
+        ),
+      ],
+    ]),
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(result.ok).toBe(false);
+  if (result.ok) return;
+  expect(result.refusals).toEqual([
+    expect.objectContaining({
+      code: "DRIFT_LOCAL_EDIT",
+      path: ".codex/config.toml",
+    }),
+  ]);
+});
+
+test("planApply clears previously owned MCP targets when mcpServers becomes empty and refuses unowned edits", () => {
+  const v1 = buildFixture();
+  const initial = planApply({
+    bundle: v1.bundle,
+    instructions: v1.instructions,
+    mcp: v1.mcp.rendered,
+    requiredVariables: v1.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: new Map([
+      [".claude.json", encode('{"theme":"dark"}\n')],
+      [".codex/config.toml", encode('model = "gpt-6"\n')],
+      [".hermes/config.yaml", encode("theme: dark\n")],
+    ]),
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(initial.ok).toBe(true);
+  if (!initial.ok) return;
+
+  const applied: AppliedStateRecord = {
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: v1.bundle.bundleDigest,
+    sections: initial.sections,
+    files: initial.ownership,
+    updatedAt: "2026-12-18T00:00:00.000Z",
+  };
+  const disk = new Map<string, Uint8Array | "unreadable">(
+    initial.writes.map((w) => [w.path, w.content]),
+  );
+
+  const v2 = buildFixture({
+    "mcp/servers.json": JSON.stringify({ mcpServers: {} }),
+  });
+  expect(
+    planTargetPaths(v2.bundle, v2.instructions, v2.mcp.rendered, applied),
+  ).toEqual(
+    expect.arrayContaining([
+      ".claude.json",
+      ".codex/config.toml",
+      ".config/opencode/opencode.json",
+      ".hermes/config.yaml",
+    ]),
+  );
+
+  const cleared = planApply({
+    bundle: v2.bundle,
+    instructions: v2.instructions,
+    mcp: v2.mcp.rendered,
+    requiredVariables: v2.mcp.variables,
+    envPresent: new Set(),
+    existing: disk,
+    previous: applied,
+    codec: yamlConfigCodec,
+  });
+  expect(cleared.ok).toBe(true);
+  if (!cleared.ok) return;
+  expect(cleared.changedSections).toEqual(["mcp"]);
+  expect(cleared.ownership[".claude.json"]).toBeUndefined();
+  expect(cleared.ownership[".codex/config.toml"]).toBeUndefined();
+
+  const claudeCleared = cleared.writes.find((w) => w.path === ".claude.json")!;
+  expect(claudeCleared.changed).toBe(true);
+  expect(JSON.parse(new TextDecoder().decode(claudeCleared.content))).toEqual({
+    theme: "dark",
+  });
+  const codexCleared = cleared.writes.find(
+    (w) => w.path === ".codex/config.toml",
+  )!;
+  expect(new TextDecoder().decode(codexCleared.content)).toBe(
+    'model = "gpt-6"\n',
+  );
+  const hermesCleared = cleared.writes.find(
+    (w) => w.path === ".hermes/config.yaml",
+  )!;
+  expect(new TextDecoder().decode(hermesCleared.content)).toContain(
+    "theme: dark",
+  );
+  expect(new TextDecoder().decode(hermesCleared.content)).not.toContain("docs");
+
+  const editedDisk = new Map(disk);
+  editedDisk.set(
+    ".claude.json",
+    encode(
+      '{"theme":"dark","mcpServers":{"custom":{"url":"https://x.test"}}}\n',
+    ),
+  );
+  const refused = planApply({
+    bundle: v2.bundle,
+    instructions: v2.instructions,
+    mcp: v2.mcp.rendered,
+    requiredVariables: v2.mcp.variables,
+    envPresent: new Set(),
+    existing: editedDisk,
+    previous: applied,
+    codec: yamlConfigCodec,
+  });
+  expect(refused.ok).toBe(false);
+  if (refused.ok) return;
+  expect(refused.refusals).toEqual([
+    expect.objectContaining({
+      code: "DRIFT_LOCAL_EDIT",
+      path: ".claude.json",
+    }),
+  ]);
+});

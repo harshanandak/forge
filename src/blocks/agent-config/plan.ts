@@ -293,14 +293,78 @@ export function planTargetPaths(
   bundle: CompiledSystemBundle,
   instructions: readonly RenderedFile[],
   mcp: readonly RenderedServers[],
+  previous?: AppliedStateRecord,
 ): string[] {
+  const prevMcp = Object.keys(previous?.files ?? {}).filter(
+    (path) => path in MCP_KEY_BY_PATH,
+  );
   return [
     ...new Set([
       ...instructions.map(({ path }) => path),
       ...bundleStandaloneTargets(bundle).map(({ path }) => path),
       ...mcp.map(({ path }) => path),
+      ...prevMcp,
     ]),
   ].sort();
+}
+
+const MCP_KEY_BY_PATH: Readonly<Record<string, readonly string[]>> = {
+  ".claude.json": ["mcpServers"],
+  ".codex/config.toml": ["mcp_servers"],
+  ".config/opencode/opencode.json": ["mcp", "servers"],
+  ".gemini/config/mcp_config.json": ["mcpServers"],
+  ".pi/agent/mcp.json": ["mcpServers"],
+  ".hermes/config.yaml": ["mcp_servers"],
+};
+
+const TOML_MCP_TABLE =
+  /^\s*\[{1,2}\s*(?:"mcp_servers"|'mcp_servers'|mcp_servers)(?:\s*\.|\s*\])/;
+const TOML_MCP_KEY =
+  /^\s*(?:"mcp_servers"|'mcp_servers'|mcp_servers)\s*(?:\.|=)/;
+
+function hasUnownedTomlMcp(
+  text: string | undefined,
+  found: { readonly from: number; readonly to: number } | undefined,
+): boolean {
+  if (!text) return false;
+  const outside = found
+    ? `${text.slice(0, found.from)}\n${text.slice(found.to)}`
+    : text;
+  return outside
+    .split(/\r?\n/)
+    .some((line) => TOML_MCP_TABLE.test(line) || TOML_MCP_KEY.test(line));
+}
+
+function removeManagedBlock(
+  text: string,
+  found: { readonly from: number; readonly to: number },
+): string {
+  const before = text.slice(0, found.from).replace(/\n+$/, "");
+  const after = text.slice(found.to).replace(/^\n+/, "");
+  if (!before && !after) return "";
+  if (!before) return `${after.trimEnd()}\n`;
+  if (!after) return `${before}\n`;
+  return `${before}\n\n${after.trimEnd()}\n`;
+}
+
+function deleteNestedKey(
+  root: Record<string, unknown>,
+  key: readonly string[],
+): Record<string, unknown> {
+  const [head, ...rest] = key;
+  if (head === undefined || !(head in root)) return root;
+  if (rest.length === 0) {
+    const copy = { ...root };
+    delete copy[head];
+    return copy;
+  }
+  const child = root[head];
+  if (typeof child !== "object" || child === null || Array.isArray(child))
+    return root;
+  return {
+    ...root,
+    [head]: deleteNestedKey(child as Record<string, unknown>, rest),
+  };
 }
 
 export function planApply(options: {
@@ -379,6 +443,7 @@ export function planApply(options: {
     blockContent: string,
     start: string,
     end: string,
+    checkTomlMcp = false,
   ): void => {
     const cur = readEntry(path);
     if (!cur.ok) return;
@@ -396,6 +461,17 @@ export function planApply(options: {
         "FILE_INVALID",
         path,
         "Shared target file contains malformed managed markers.",
+      );
+      return;
+    }
+    if (
+      checkTomlMcp &&
+      hasUnownedTomlMcp(text, match.kind === "found" ? match : undefined)
+    ) {
+      refuse(
+        "DRIFT_LOCAL_EDIT",
+        path,
+        "Existing TOML file defines mcp_servers outside the managed block.",
       );
       return;
     }
@@ -456,6 +532,7 @@ export function planApply(options: {
         renderTomlServers(entry.servers),
         TOML_BLOCK_START,
         TOML_BLOCK_END,
+        true,
       );
       continue;
     }
@@ -511,6 +588,81 @@ export function planApply(options: {
       beforeSha256,
       afterSha256: digestBytes(nextBytes),
       ownershipDigest: nextOwned,
+      content: nextBytes,
+    });
+  }
+
+  const activeMcpPaths = new Set(mcp.map(({ path }) => path));
+  for (const [path, prevOwned] of Object.entries(previous?.files ?? {})) {
+    const key = MCP_KEY_BY_PATH[path];
+    if (!key || activeMcpPaths.has(path)) continue;
+    const cur = readEntry(path);
+    if (!cur.ok || cur.bytes === undefined) continue;
+    const text = decodeUtf8(cur.bytes);
+    if (text === undefined) {
+      refuse("FILE_INVALID", path, "MCP settings must be valid UTF-8.");
+      continue;
+    }
+    const beforeSha256 = digestBytes(cur.bytes);
+    if (path.endsWith(".toml")) {
+      const match = findManagedBlock(text, TOML_BLOCK_START, TOML_BLOCK_END);
+      if (match.kind === "invalid") {
+        refuse("FILE_INVALID", path, "TOML file contains malformed markers.");
+        continue;
+      }
+      if (match.kind === "absent") continue;
+      if (digestBytes(encoder.encode(match.block)) !== prevOwned) {
+        refuse(
+          "DRIFT_LOCAL_EDIT",
+          path,
+          "Managed block has unowned edits; reconcile before removing.",
+        );
+        continue;
+      }
+      const nextBytes = encoder.encode(removeManagedBlock(text, match));
+      const afterSha256 = digestBytes(nextBytes);
+      writes.push({
+        path,
+        kind: "block",
+        changed: beforeSha256 !== afterSha256,
+        beforeSha256,
+        afterSha256,
+        ownershipDigest: afterSha256,
+        content: nextBytes,
+      });
+      continue;
+    }
+    const isYaml = path.endsWith(".yaml");
+    const doc = parseSettingsDoc(text, isYaml, codec);
+    const nested = doc ? readNestedKey(doc, key) : undefined;
+    if (!doc || !nested?.ok) {
+      refuse("FILE_INVALID", path, "MCP settings could not be parsed.");
+      continue;
+    }
+    if (nested.value === undefined) continue;
+    if (digestValue(nested.value) !== prevOwned) {
+      refuse(
+        "DRIFT_LOCAL_EDIT",
+        path,
+        "MCP settings section has unowned edits; reconcile before removing.",
+      );
+      continue;
+    }
+    const nextDoc = deleteNestedKey(doc, key);
+    const nextText = isYaml
+      ? codec.edit
+        ? codec.edit(text, [{ path: key }]).text
+        : codec.encode(nextDoc)
+      : `${JSON.stringify(nextDoc, null, 2)}\n`;
+    const nextBytes = encoder.encode(nextText);
+    const afterSha256 = digestBytes(nextBytes);
+    writes.push({
+      path,
+      kind: isYaml ? "yaml-keys" : "json-keys",
+      changed: beforeSha256 !== afterSha256,
+      beforeSha256,
+      afterSha256,
+      ownershipDigest: afterSha256,
       content: nextBytes,
     });
   }
