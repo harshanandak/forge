@@ -35,6 +35,13 @@ const filled = (input: Input, key: string): string | undefined => {
   return typeof value === "string" && value !== "" ? value : undefined;
 };
 
+const optionalApprover = (value: unknown): string | undefined | null => {
+  if (value === undefined) return undefined;
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
+    ? value
+    : null;
+};
+
 export class Directory {
   readonly #storage: DurableStorage;
   #created = false;
@@ -64,31 +71,43 @@ export class Directory {
       if (route === "POST /invites") {
         const project = filled(input, "project"),
           role = filled(input, "role"),
-          ttlMs = input.ttlMs ?? DEFAULT_INVITE_TTL_MS;
+          ttlMs = input.ttlMs ?? DEFAULT_INVITE_TTL_MS,
+          actorApprover = optionalApprover(input.actorApprover);
         if (
           project === undefined ||
           !isMemberRole(role) ||
           typeof ttlMs !== "number" ||
           !Number.isSafeInteger(ttlMs) ||
           ttlMs <= 0 ||
-          ttlMs > MAX_INVITE_TTL_MS
+          ttlMs > MAX_INVITE_TTL_MS ||
+          actorApprover === null
         )
           return refused(
             "INPUT_INVALID",
             "An invite needs a valid role and a lifetime within 30 days",
           );
         return ok(
-          await mintInvite(this.#db(), project, role, ttlMs, Date.now()),
+          await mintInvite(
+            this.#db(),
+            project,
+            role,
+            ttlMs,
+            Date.now(),
+            actorApprover,
+          ),
         );
       }
       if (route === "GET /invites" || route === "GET /members") {
-        const project = url.searchParams.get("project");
-        if (project === null || project === "")
+        const project = url.searchParams.get("project"),
+          actorApprover = optionalApprover(
+            url.searchParams.get("actorApprover") ?? undefined,
+          );
+        if (project === null || project === "" || actorApprover === null)
           return refused("INPUT_INVALID", "project is required");
         return ok(
           route === "GET /invites"
-            ? listInvites(this.#db(), project)
-            : listMembers(this.#db(), project),
+            ? listInvites(this.#db(), project, actorApprover)
+            : listMembers(this.#db(), project, actorApprover),
         );
       }
       if (route === "GET /member") {
@@ -126,11 +145,11 @@ export class Directory {
       if (route === "POST /invites/revoke") {
         const project = filled(input, "project"),
           inviteId = filled(input, "inviteId"),
-          actorRole = input.actorRole;
+          actorApprover = optionalApprover(input.actorApprover);
         if (
           project === undefined ||
           inviteId === undefined ||
-          (actorRole !== undefined && !isMemberRole(actorRole))
+          actorApprover === null
         )
           return refused("INPUT_INVALID", "project and inviteId are required");
         return ok({
@@ -139,7 +158,7 @@ export class Directory {
             project,
             inviteId,
             Date.now(),
-            actorRole,
+            actorApprover,
           ),
         });
       }
@@ -147,12 +166,12 @@ export class Directory {
         const project = filled(input, "project"),
           issuer = filled(input, "issuer"),
           subject = filled(input, "subject"),
-          actorRole = input.actorRole;
+          actorApprover = optionalApprover(input.actorApprover);
         if (
           project === undefined ||
           issuer === undefined ||
           subject === undefined ||
-          (actorRole !== undefined && !isMemberRole(actorRole))
+          actorApprover === null
         )
           return refused(
             "INPUT_INVALID",
@@ -164,7 +183,7 @@ export class Directory {
           issuer,
           subject,
           Date.now(),
-          actorRole,
+          actorApprover,
         );
         return member === undefined
           ? refused("NOT_FOUND", "No such member", 404)

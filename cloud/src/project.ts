@@ -1329,10 +1329,14 @@ export class Project {
   async #memberAdmin(
     request: Request,
     project: string,
-  ): Promise<{ readonly role: MemberRole; readonly recheck: () => void }> {
+  ): Promise<{
+    readonly role: MemberRole;
+    readonly approver: string | undefined;
+    readonly recheck: () => void;
+  }> {
     const presented = bearer(request);
     if (presented === undefined || !wellFormed(presented))
-      return { role: "owner", recheck: () => undefined };
+      return { role: "owner", approver: undefined, recheck: () => undefined };
     const parts = await tokenParts(presented);
     const v3 = this.#selection.selected && this.#hasV3Root();
     const verify = () => {
@@ -1359,7 +1363,7 @@ export class Project {
     );
     if (role === undefined || !roleAllows(role, "manage_members"))
       throw fail("AUTH_FORBIDDEN", "Owner or admin role is required");
-    return { role, recheck: () => void verify() };
+    return { role, approver: checked.approver, recheck: () => void verify() };
   }
 
   async #revokeDevices(
@@ -2880,12 +2884,22 @@ export class Project {
         if (request.method === "GET" && subroute === "members")
           return Response.json({
             ok: true,
-            value: { members: await this.#directory().listMembers(project) },
+            value: {
+              members: await this.#directory().listMembers(
+                project,
+                admin.approver,
+              ),
+            },
           });
         if (request.method === "GET")
           return Response.json({
             ok: true,
-            value: { invites: await this.#directory().listInvites(project) },
+            value: {
+              invites: await this.#directory().listInvites(
+                project,
+                admin.approver,
+              ),
+            },
           });
         if (request.method === "POST" && subroute === "invites") {
           const { role, ttlMs } = admitInviteInput(
@@ -2897,6 +2911,7 @@ export class Project {
             project,
             role,
             ttlMs,
+            admin.approver,
           );
           return Response.json(
             {
@@ -2922,7 +2937,7 @@ export class Project {
             revoked: await this.#directory().revokeInvite(
               project,
               inviteId,
-              admin.role,
+              admin.approver,
             ),
           },
         });
@@ -2938,7 +2953,7 @@ export class Project {
           project,
           issuer,
           subject,
-          admin.role,
+          admin.approver,
         );
         this.#memberCache.delete(`${project}\0${member.approver}`);
         return Response.json({

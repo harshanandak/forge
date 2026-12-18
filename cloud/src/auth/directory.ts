@@ -234,6 +234,7 @@ export async function mintInvite(
   role: MemberRole,
   ttlMs: number,
   now: number,
+  actorApprover?: string,
 ): Promise<MintedInvite> {
   if (!isMemberRole(role))
     throw failure("INPUT_INVALID", "Invalid member role");
@@ -242,20 +243,47 @@ export async function mintInvite(
   );
   const inviteId = await sha256(secret);
   const expiresAt = now + ttlMs;
-  db.run(
-    `INSERT INTO ${INVITES} (hash, project, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
-    [inviteId, project, role, now, expiresAt],
-  );
+  db.transaction(() => {
+    if (actorApprover !== undefined) {
+      const actorRole = requireActorRole(db, project, actorApprover);
+      if (!canAssignRole(actorRole, role))
+        throw failure("AUTH_FORBIDDEN", "Role cannot mint this invite role");
+    }
+    db.run(
+      `INSERT INTO ${INVITES} (hash, project, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+      [inviteId, project, role, now, expiresAt],
+    );
+  });
   return { inviteId, secret, expiresAt };
 }
 
-export function listInvites(db: SqlDatabase, project: string): Invite[] {
-  return db
-    .all(`SELECT * FROM ${INVITES} WHERE project=? ORDER BY created_at, hash`, [
-      project,
-    ])
-    .map(inviteOf);
+export function listInvites(
+  db: SqlDatabase,
+  project: string,
+  actorApprover?: string,
+): Invite[] {
+  return db.transaction(() => {
+    if (actorApprover !== undefined)
+      requireActorRole(db, project, actorApprover);
+    return db
+      .all(
+        `SELECT * FROM ${INVITES} WHERE project=? ORDER BY created_at, hash`,
+        [project],
+      )
+      .map(inviteOf);
+  });
 }
+
+const requireActorRole = (
+  db: SqlDatabase,
+  project: string,
+  actorApprover: string,
+): MemberRole => {
+  const role = approverRole(db, project, actorApprover);
+  if (role === undefined || !roleAllows(role, "manage_members"))
+    throw failure("AUTH_FORBIDDEN", "Owner or admin role is required");
+  return role;
+};
 
 const assertCanRevoke = (
   actorRole: MemberRole | undefined,
@@ -273,9 +301,13 @@ export function revokeInvite(
   project: string,
   inviteId: string,
   now: number,
-  actorRole?: MemberRole,
+  actorApprover?: string,
 ): boolean {
   return db.transaction(() => {
+    const actorRole =
+      actorApprover === undefined
+        ? undefined
+        : requireActorRole(db, project, actorApprover);
     const row = db.get(
       `SELECT hash, role FROM ${INVITES} WHERE hash=? AND project=? AND used_at IS NULL AND revoked_at IS NULL`,
       [inviteId, project],
@@ -392,13 +424,21 @@ export const isApproverMember = (
   approver: string,
 ): boolean => approverRole(db, project, approver) !== undefined;
 
-export function listMembers(db: SqlDatabase, project: string): Member[] {
-  return db
-    .all(
-      `SELECT * FROM ${MEMBERS} WHERE project=? ORDER BY added_at, issuer, subject`,
-      [project],
-    )
-    .map(memberOf);
+export function listMembers(
+  db: SqlDatabase,
+  project: string,
+  actorApprover?: string,
+): Member[] {
+  return db.transaction(() => {
+    if (actorApprover !== undefined)
+      requireActorRole(db, project, actorApprover);
+    return db
+      .all(
+        `SELECT * FROM ${MEMBERS} WHERE project=? ORDER BY added_at, issuer, subject`,
+        [project],
+      )
+      .map(memberOf);
+  });
 }
 
 export function revokeMember(
@@ -407,9 +447,13 @@ export function revokeMember(
   issuer: string,
   subject: string,
   now: number,
-  actorRole?: MemberRole,
+  actorApprover?: string,
 ): { approver: string } | undefined {
   return db.transaction(() => {
+    const actorRole =
+      actorApprover === undefined
+        ? undefined
+        : requireActorRole(db, project, actorApprover);
     const row = db.get(
       `SELECT approver, role FROM ${MEMBERS} WHERE project=? AND issuer=? AND subject=?`,
       [project, issuer, subject],
@@ -449,12 +493,16 @@ export interface DirectoryPort {
     project: string,
     role: MemberRole,
     ttlMs?: number,
+    actorApprover?: string,
   ): Promise<MintedInvite>;
-  listInvites(project: string): Promise<readonly Invite[]>;
+  listInvites(
+    project: string,
+    actorApprover?: string,
+  ): Promise<readonly Invite[]>;
   revokeInvite(
     project: string,
     inviteId: string,
-    actorRole?: MemberRole,
+    actorApprover?: string,
   ): Promise<boolean>;
   redeemInvite(
     secret: string,
@@ -471,12 +519,15 @@ export interface DirectoryPort {
     project: string,
     approver: string,
   ): Promise<MemberRole | undefined>;
-  listMembers(project: string): Promise<readonly Member[]>;
+  listMembers(
+    project: string,
+    actorApprover?: string,
+  ): Promise<readonly Member[]>;
   revokeMember(
     project: string,
     issuer: string,
     subject: string,
-    actorRole?: MemberRole,
+    actorApprover?: string,
   ): Promise<{ approver: string }>;
 }
 
@@ -538,20 +589,27 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
         ? MEMBER_ROLE
         : parseRole(role);
   return {
-    mintInvite: async (project, role, ttlMs) =>
+    mintInvite: async (project, role, ttlMs, actorApprover) =>
       (await call("/invites", "POST", {
         project,
         role,
         ...(ttlMs === undefined ? {} : { ttlMs }),
+        ...(actorApprover === undefined ? {} : { actorApprover }),
       })) as MintedInvite,
-    listInvites: async (project) =>
-      (await call(withQuery("/invites", { project }), "GET")) as Invite[],
-    revokeInvite: async (project, inviteId, actorRole) =>
+    listInvites: async (project, actorApprover) =>
+      (await call(
+        withQuery("/invites", {
+          project,
+          ...(actorApprover === undefined ? {} : { actorApprover }),
+        }),
+        "GET",
+      )) as Invite[],
+    revokeInvite: async (project, inviteId, actorApprover) =>
       (
         (await call("/invites/revoke", "POST", {
           project,
           inviteId,
-          ...(actorRole === undefined ? {} : { actorRole }),
+          ...(actorApprover === undefined ? {} : { actorApprover }),
         })) as {
           revoked: boolean;
         }
@@ -575,14 +633,20 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       (await lookup("/approver-member", { project, approver })).active === true,
     approverRole: async (project, approver) =>
       roleOf(await lookup("/approver-member", { project, approver })),
-    listMembers: async (project) =>
-      (await call(withQuery("/members", { project }), "GET")) as Member[],
-    revokeMember: async (project, issuer, subject, actorRole) =>
+    listMembers: async (project, actorApprover) =>
+      (await call(
+        withQuery("/members", {
+          project,
+          ...(actorApprover === undefined ? {} : { actorApprover }),
+        }),
+        "GET",
+      )) as Member[],
+    revokeMember: async (project, issuer, subject, actorApprover) =>
       (await call("/members/revoke", "POST", {
         project,
         issuer,
         subject,
-        ...(actorRole === undefined ? {} : { actorRole }),
+        ...(actorApprover === undefined ? {} : { actorApprover }),
       })) as { approver: string },
   };
 }

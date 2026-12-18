@@ -531,3 +531,46 @@ test("agent role is refused on browser device approval while member succeeds", a
     f.close();
   }
 }, 30_000);
+
+test("directory mutations revalidate actor membership atomically when revoked before device revocation", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const owner = await f.enroll("user_AtomicOwner", "owner");
+    const admin = await f.enroll("user_AtomicAdmin", "admin");
+    const member = await f.enroll("user_AtomicMember", "member");
+    const existingInvite = await f.directory.mintInvite(
+      "p",
+      "member",
+      undefined,
+      admin.approver,
+    );
+
+    await f.directory.revokeMember("p", ISSUER, admin.subject, owner.approver);
+
+    await expect(
+      f.directory.mintInvite("p", "member", undefined, admin.approver),
+    ).rejects.toThrow("AUTH_FORBIDDEN");
+    await expect(f.directory.listInvites("p", admin.approver)).rejects.toThrow(
+      "AUTH_FORBIDDEN",
+    );
+    await expect(f.directory.listMembers("p", admin.approver)).rejects.toThrow(
+      "AUTH_FORBIDDEN",
+    );
+    await expect(
+      f.directory.revokeInvite("p", existingInvite.inviteId, admin.approver),
+    ).rejects.toThrow("AUTH_FORBIDDEN");
+    await expect(
+      f.directory.revokeMember("p", ISSUER, member.subject, admin.approver),
+    ).rejects.toThrow("AUTH_FORBIDDEN");
+
+    const mintRes = await f.send("/p/p/invites", {
+      token: admin.token,
+      json: { role: "member" },
+    });
+    expect(mintRes.status).toBe(403);
+    expect(f.jsonOf(mintRes.text).error?.code).toBe("AUTH_FORBIDDEN");
+  } finally {
+    f.close();
+  }
+}, 30_000);
