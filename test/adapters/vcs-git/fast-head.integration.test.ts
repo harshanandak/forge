@@ -50,8 +50,8 @@ let counter = 0;
 function countingProcess(): ProcessPort & { readonly calls: string[][] } {
   const calls: string[][] = [];
   return {
+    ...realProcess,
     calls,
-    resolve: (...args) => realProcess.resolve(...args),
     run(executable, args, options) {
       calls.push([...args]);
       return realProcess.run(executable, args, options);
@@ -247,21 +247,9 @@ test("reftable markers fall back to git instead of reading plain refs", async ()
     "[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = reftable\n",
   );
 
-  const calls: string[][] = [];
-  const fakeGit: ProcessPort = {
-    resolve: () => ({ kind: "resolved", path: "git" }),
-    async run(_exe, args) {
-      calls.push([...args]);
-      return {
-        exitCode: 0,
-        signal: null,
-        stdout: "refs/heads/reftable-branch\n",
-        stderr: "",
-        timedOut: false,
-        truncated: false,
-      };
-    },
-  };
+  const fakeGit = fakeProcess(["git"], () => ({
+    stdout: "refs/heads/reftable-branch\n",
+  }));
   const vcs = createVcsPort({
     process: fakeGit,
     env: baseEnv,
@@ -269,5 +257,7 @@ test("reftable markers fall back to git instead of reading plain refs", async ()
     maxOutputBytes: 1000,
   });
   expect(await vcs.currentBranch(repo)).toBe("reftable-branch");
-  expect(calls).toEqual([["symbolic-ref", "--quiet", "HEAD"]]);
+  expect(fakeGit.runs.map((run) => [...run.args])).toEqual([
+    ["symbolic-ref", "--quiet", "HEAD"],
+  ]);
 });
