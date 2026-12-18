@@ -42,6 +42,8 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 
 `forge setup apply --non-interactive` skips attended approval only when the current whole-bundle digest exactly matches this device's trusted digest and the trusted revision is not lower than the last applied revision. It never trusts or pins a bundle. If the bundle is not already trusted in this way, it refuses with `INPUT_CONFLICT`; run `forge setup trust` in an attended terminal first.
 
+Before changing a target, apply copies every file it will replace into `<FORGE_DEVICE_ROOT>/agent-config-backups/<backupId>/` with owner-only permissions and records the backup id, patched keys and digests in the same apply journal. The backup folder is device state, never the synchronized configuration folder.
+
 ## Harness hygiene
 
 `harnessHygiene` projects documented harness settings into the same plan, journal and ownership digest flow as instructions and MCP servers. Global flags apply to every profile harness; a flag inside `overrides.<harness>` replaces only that flag for that harness. Omitting a flag leaves it unmanaged. A `true` flag writes the documented opt-in or opt-out value. A `false` flag writes the documented inverse value where one exists; for Pi it appends the documented negative modifier so an explicit replacement selection keeps its baseline. Unrelated keys are preserved, malformed JSON or YAML refuses the whole apply, and a local edit to an owned key refuses as drift.

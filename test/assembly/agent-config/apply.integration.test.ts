@@ -394,9 +394,35 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(soul).toContain("Be direct.");
   const journal = JSON.parse(
     readFileSync(join(f.deviceRoot, "agent-config-journal.json"), "utf8"),
-  ) as { status: string; entries: unknown[] };
+  ) as {
+    status: string;
+    backupId: string;
+    entries: {
+      path: string;
+      backupFile?: string;
+      keysPatched?: string[][];
+    }[];
+  };
   expect(journal.status).toBe("committed");
   expect(journal.entries.length).toBeGreaterThan(0);
+  expect(applied).toMatchObject({ result: { backupId: journal.backupId } });
+  const backupDir = join(
+    f.deviceRoot,
+    "agent-config-backups",
+    journal.backupId,
+  );
+  expect(existsSync(backupDir)).toBe(true);
+  const settingsEntry = journal.entries.find(
+    (entry) => entry.path === ".claude.json",
+  );
+  expect(settingsEntry?.keysPatched).toEqual([["mcpServers"]]);
+  expect(settingsEntry?.backupFile).toBeDefined();
+  const settingsBackup = join(backupDir, settingsEntry!.backupFile!);
+  expect(readFileSync(settingsBackup, "utf8")).toBe('{"theme":"dark"}\n');
+  if (process.platform !== "win32") {
+    expect(statSync(backupDir).mode & 0o777).toBe(0o700);
+    expect(statSync(settingsBackup).mode & 0o777).toBe(0o600);
+  }
 
   const signedOnly = f.cli(["setup", "apply", "--non-interactive", "--json"], {
     DOCS_TOKEN: "ok",

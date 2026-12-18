@@ -86,6 +86,12 @@ const APPLIED_STATE_SCHEMA: SchemaObject = {
   },
 };
 
+const JOURNAL_KEY_SCHEMA: SchemaObject = {
+  type: "array",
+  items: { type: "string", minLength: 1, maxLength: 128 },
+  minItems: 1,
+  maxItems: 8,
+};
 const JOURNAL_SCHEMA: SchemaObject = {
   type: "object",
   additionalProperties: false,
@@ -95,6 +101,7 @@ const JOURNAL_SCHEMA: SchemaObject = {
     "profile",
     "revision",
     "bundleDigest",
+    "backupId",
     "entries",
     "startedAt",
   ],
@@ -104,6 +111,11 @@ const JOURNAL_SCHEMA: SchemaObject = {
     profile: PROFILE_SCHEMA,
     revision: { type: "integer", minimum: 1, maximum: 1_000_000_000 },
     bundleDigest: { type: "string", pattern: DIGEST_RE },
+    backupId: {
+      type: "string",
+      pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    },
+    previousApplied: APPLIED_STATE_SCHEMA,
     entries: {
       type: "array",
       items: {
@@ -113,8 +125,15 @@ const JOURNAL_SCHEMA: SchemaObject = {
         properties: {
           path: { type: "string", minLength: 1, maxLength: 512 },
           kind: { enum: ["standalone", "block", "json-keys", "yaml-keys"] },
+          keysPatched: {
+            type: "array",
+            items: JOURNAL_KEY_SCHEMA,
+            minItems: 1,
+            maxItems: 32,
+          },
           beforeSha256: { type: "string", pattern: DIGEST_RE },
           expectedAfterSha256: { type: "string", pattern: DIGEST_RE },
+          backupFile: { type: "string", pattern: "^file-[0-9]+$" },
         },
       },
     },
@@ -132,11 +151,19 @@ export interface AppliedStateRecord {
   readonly updatedAt: string;
 }
 
+export interface JournalKeyValue {
+  readonly key: readonly string[];
+  readonly present: boolean;
+  readonly value: unknown;
+}
+
 export interface JournalEntry {
   readonly path: string;
   readonly kind: WriteKind;
+  readonly keysPatched?: readonly (readonly string[])[];
   readonly beforeSha256?: string;
   readonly expectedAfterSha256: string;
+  readonly backupFile?: string;
 }
 
 export interface ApplyJournalRecord {
@@ -145,6 +172,8 @@ export interface ApplyJournalRecord {
   readonly profile: string;
   readonly revision: number;
   readonly bundleDigest: string;
+  readonly backupId: string;
+  readonly previousApplied?: AppliedStateRecord;
   readonly entries: readonly JournalEntry[];
   readonly startedAt: string;
 }
@@ -212,27 +241,53 @@ export const parseApplyJournal = (
 ): ApplyJournalRecord | undefined =>
   parseClosedJson<ApplyJournalRecord>(text, JOURNAL_SCHEMA);
 
+export function digestJournalKeys(states: readonly JournalKeyValue[]): string {
+  return digestValue(
+    states.map(({ key, present, value }) => ({ key, present, value })),
+  );
+}
+
 export function buildApplyJournal(options: {
   readonly profile: string;
   readonly revision: number;
   readonly bundleDigest: string;
+  readonly backupId: string;
+  readonly backupFiles: ReadonlyMap<string, string>;
+  readonly keyStates: ReadonlyMap<string, readonly JournalKeyValue[]>;
+  readonly previousApplied: AppliedStateRecord | undefined;
   readonly writes: readonly PlannedWrite[];
   readonly startedAt: string;
 }): ApplyJournalRecord {
+  const entries = options.writes
+    .filter((write) => write.changed)
+    .map((write) => {
+      const states = options.keyStates.get(write.path) ?? [];
+      const backupFile = options.backupFiles.get(write.path);
+      return {
+        path: write.path,
+        kind: write.kind,
+        ...(states.length > 0
+          ? { keysPatched: states.map(({ key }) => key) }
+          : {}),
+        ...(write.beforeSha256 !== undefined
+          ? { beforeSha256: write.beforeSha256 }
+          : {}),
+        expectedAfterSha256:
+          states.length > 0 ? digestJournalKeys(states) : write.afterSha256,
+        ...(backupFile !== undefined ? { backupFile } : {}),
+      };
+    });
   return {
     schemaVersion: JOURNAL_SCHEMA_VERSION,
     status: "pending",
     profile: options.profile,
     revision: options.revision,
     bundleDigest: options.bundleDigest,
-    entries: options.writes
-      .filter((write) => write.changed)
-      .map(({ path, kind, beforeSha256, afterSha256 }) => ({
-        path,
-        kind,
-        ...(beforeSha256 !== undefined ? { beforeSha256 } : {}),
-        expectedAfterSha256: afterSha256,
-      })),
+    backupId: options.backupId,
+    ...(options.previousApplied !== undefined
+      ? { previousApplied: options.previousApplied }
+      : {}),
+    entries,
     startedAt: options.startedAt,
   };
 }
@@ -326,7 +381,7 @@ export function planTargetPaths(
   ].sort();
 }
 
-const MCP_KEY_BY_PATH: Readonly<Record<string, readonly string[]>> = {
+export const MCP_KEY_BY_PATH: Readonly<Record<string, readonly string[]>> = {
   ".claude.json": ["mcpServers"],
   ".codex/config.toml": ["mcp_servers"],
   ".config/opencode/opencode.json": ["mcp", "servers"],
@@ -383,6 +438,60 @@ function deleteNestedKey(
     ...root,
     [head]: deleteNestedKey(child as Record<string, unknown>, rest),
   };
+}
+
+export function planKeyStates(options: {
+  readonly bundle: CompiledSystemBundle;
+  readonly mcp: readonly RenderedServers[];
+  readonly previous: AppliedStateRecord | undefined;
+  readonly writes: readonly PlannedWrite[];
+  readonly codec: ConfigCodecPort;
+}): ReadonlyMap<string, readonly JournalKeyValue[]> {
+  const roots = new Map<string, Map<string, readonly string[]>>();
+  const add = (path: string, key: readonly string[]) => {
+    const forPath = roots.get(path) ?? new Map<string, readonly string[]>();
+    forPath.set(JSON.stringify(key), key);
+    roots.set(path, forPath);
+  };
+  for (const entry of options.mcp) add(entry.path, entry.key);
+  for (const patch of renderHygiene(options.bundle).patches)
+    add(patch.path, patch.key);
+  const active = new Set(options.mcp.map(({ path }) => path));
+  for (const [path, key] of Object.entries(MCP_KEY_BY_PATH))
+    if (!active.has(path) && options.previous?.files[path] !== undefined)
+      add(path, key);
+  const result = new Map<string, readonly JournalKeyValue[]>();
+  for (const write of options.writes) {
+    if (write.kind !== "json-keys" && write.kind !== "yaml-keys") continue;
+    const keys = [...(roots.get(write.path)?.values() ?? [])];
+    const afterText = decodeUtf8(write.content);
+    const afterDoc =
+      afterText === undefined
+        ? undefined
+        : parseSettingsDoc(
+            afterText,
+            write.kind === "yaml-keys",
+            options.codec,
+          );
+    if (keys.length === 0 || !afterDoc) continue;
+    const states = keys.flatMap((key) => {
+      const after = readNestedKey(afterDoc, key);
+      return after.ok
+        ? [
+            {
+              key,
+              present: after.value !== undefined,
+              value: after.value ?? null,
+            },
+          ]
+        : [];
+    });
+    states.sort((a, b) =>
+      JSON.stringify(a.key).localeCompare(JSON.stringify(b.key)),
+    );
+    if (states.length > 0) result.set(write.path, states);
+  }
+  return result;
 }
 
 export function planApply(options: {
