@@ -32,3 +32,37 @@ test("a declared value output prints JSON, suppresses null, and preserves failur
   const body: unknown = JSON.parse(response.stdout);
   expect(body).toMatchObject({ error: { message: "read failed" } });
 }, 30_000);
+
+test("pretty value output uses two-space JSON", async () => {
+  const entry = {
+    ...candidate(),
+    outputSchema: {
+      "x-cli-output": "pretty",
+      type: "object" as const,
+      properties: {
+        role: { type: "string" as const },
+        model: { type: "string" as const },
+      },
+    },
+  };
+  const result = {
+    role: "build",
+    model: "fixture-model",
+  };
+  const answer = {
+    ok: true as const,
+    op: entry.op,
+    status: "OK" as const,
+    result,
+    warnings: [],
+  };
+  const response = await runCli(fakeCatalog([entry], answer), [
+    "sample",
+    "echo",
+    "hello",
+  ]);
+  expect(response.stdout).toBe(
+    `${JSON.stringify({ role: "build", model: "fixture-model" }, null, 2)}\n`,
+  );
+  expect(response.envelope).toEqual(answer);
+}, 30_000);

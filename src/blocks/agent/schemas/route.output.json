@@ -1,0 +1,44 @@
+{
+  "x-cli-output": "pretty",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "role",
+    "providerInstanceId",
+    "model",
+    "options",
+    "fallbacks",
+    "modelRules",
+    "policyHash",
+    "catalogHash"
+  ],
+  "properties": {
+    "role": {
+      "type": "string",
+      "minLength": 1
+    },
+    "providerInstanceId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "options": {
+      "type": "object"
+    },
+    "fallbacks": {
+      "type": "array"
+    },
+    "modelRules": {},
+    "policyHash": {
+      "type": "string",
+      "minLength": 1
+    },
+    "catalogHash": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

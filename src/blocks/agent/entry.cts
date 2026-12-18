@@ -1,4 +1,10 @@
-declare const fail: (code: string, message: string) => never;
+import type { ProcessPort } from "../../ports/process.ts";
+
+declare const fail: (
+  code: string,
+  message: string,
+  details?: { observed?: unknown; repair?: string },
+) => never;
 
 interface Adapter {
   readonly id: string;
@@ -50,6 +56,123 @@ function detected({ config, services }: DetectCall): Adapter | undefined {
     .find((adapter) => adapter !== undefined);
   return { ...fallback, ...winner };
 }
+const ROUTE_ENV = [
+  "PATH",
+  "PATHEXT",
+  "SystemRoot",
+  "windir",
+  "ComSpec",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "HOME",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "FORGE_MODELS_MJS",
+];
+const DEFAULT_MODELS_MJS = "E:/Personal-Projects/tools/automation/models.mjs";
+const ROUTE_TIMEOUT_MS = 4000;
+const ROUTE_OUTPUT_BYTES = 65536;
+
+type RouteCall = DetectCall & {
+  readonly input: {
+    readonly role: string;
+    readonly project: string;
+    readonly size?: "small" | "normal" | "hard";
+  };
+  readonly services: DetectCall["services"] & {
+    readonly process: ProcessPort & { readonly cwd: string };
+  };
+  readonly signal?: AbortSignal;
+};
+
+type RouteResult = Readonly<Record<string, unknown>>;
+
+function routeFailure(
+  code: "ROUTE_UNAVAILABLE" | "ROUTE_INVALID",
+  message: string,
+  observed: Readonly<Record<string, unknown>>,
+): never {
+  fail(code, message, { observed });
+}
+
+function processError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function routeGet({ input, services, signal }: RouteCall) {
+  const env = services.environment.select(ROUTE_ENV);
+  const models =
+    env.FORGE_MODELS_MJS === undefined || env.FORGE_MODELS_MJS.length === 0
+      ? DEFAULT_MODELS_MJS
+      : env.FORGE_MODELS_MJS;
+  const node = services.process.resolve("node", env);
+  if (node.kind !== "resolved")
+    routeFailure("ROUTE_UNAVAILABLE", "Node.js is unavailable for routing", {
+      stderr: "",
+      reason: node.reason,
+      remedy: node.remedy,
+    });
+  const args = [
+    models,
+    "route",
+    input.role,
+    "--project",
+    input.project,
+    ...(input.size === undefined ? [] : ["--size", input.size]),
+    "--json",
+  ];
+  let ran: Awaited<ReturnType<ProcessPort["run"]>>;
+  try {
+    ran = await services.process.run(node, args, {
+      cwd: services.process.cwd,
+      env,
+      timeoutMs: ROUTE_TIMEOUT_MS,
+      maxOutputBytes: ROUTE_OUTPUT_BYTES,
+      ...(signal === undefined ? {} : { signal }),
+    });
+  } catch (error) {
+    routeFailure("ROUTE_UNAVAILABLE", "models.mjs could not be started", {
+      stderr: "",
+      error: processError(error),
+    });
+  }
+  const observed = {
+    stderr: ran.stderr,
+    exitCode: ran.exitCode,
+    signal: ran.signal,
+    timedOut: ran.timedOut,
+    truncated: ran.truncated,
+  };
+  if (
+    ran.exitCode !== 0 ||
+    ran.signal !== null ||
+    ran.timedOut ||
+    ran.truncated
+  )
+    routeFailure(
+      "ROUTE_UNAVAILABLE",
+      "models.mjs route did not complete successfully",
+      observed,
+    );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(ran.stdout);
+  } catch {
+    routeFailure("ROUTE_INVALID", "models.mjs stdout is not valid JSON", {
+      ...observed,
+      stdout: ran.stdout,
+    });
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
+    routeFailure("ROUTE_INVALID", "models.mjs stdout is not a JSON object", {
+      ...observed,
+      stdout: ran.stdout,
+    });
+  return parsed as RouteResult;
+}
+
 type AgentCall = DetectCall & {
   readonly input: {
     readonly pr?: number;
@@ -61,6 +184,7 @@ type AgentCall = DetectCall & {
 };
 
 module.exports = {
+  "route.get": routeGet,
   "agent.wait"(call: AgentCall) {
     const { input } = call;
     const watch = !input.fallback && detected(call)?.prWatch;
