@@ -565,17 +565,19 @@ async function assemble(
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
   const manifestRoot = projectManifestRoot(root);
   const deviceState = LocalState.deviceRecords(deviceRoot);
-  let loadedObservations:
-    ReturnType<typeof ReportDebug.reportObservations> | undefined;
-  const getObservations = async () =>
-    (loadedObservations ??= (await loadReportDebug()).reportObservations(
+  let observationsInitialized = false;
+  const getObservations = lazy(async () => {
+    const instance = (await loadReportDebug()).reportObservations(
       deviceRoot,
       root,
-    ));
+    );
+    observationsInitialized = true;
+    return instance;
+  });
   const observations = {
     async start(op: string, signal?: AbortSignal) {
       if (
-        loadedObservations === undefined &&
+        !observationsInitialized &&
         !existsSync(join(deviceRoot, "records.sqlite"))
       )
         return undefined;
@@ -595,7 +597,29 @@ async function assemble(
       (suppressors.DO_NOT_TRACK === "1" ||
         suppressors.FORGE_REPORTS_DEBUG === "1" ||
         suppressors.FORGE_NO_TELEMETRY === "1"));
-  let loadedSender: ReportSendRequester | undefined;
+  const getSender = lazy(async () =>
+    (await loadReportSendRequest()).createReportSendRequester({
+      deviceRoot,
+      env: senderHook?.env ?? env,
+      ...(senderHook?.launch === undefined
+        ? {}
+        : { launch: senderHook.launch }),
+      ...(senderHook?.sendable === undefined
+        ? {}
+        : { sendable: senderHook.sendable }),
+      ...(senderHook?.monotonic === undefined
+        ? {}
+        : { monotonic: senderHook.monotonic }),
+      ...(senderHook?.now === undefined ? {} : { now: senderHook.now }),
+      ...(senderHook?.platform === undefined
+        ? {}
+        : { platform: senderHook.platform }),
+      ...(senderHook?.supported === undefined
+        ? {}
+        : { supported: senderHook.supported }),
+      disabled: false,
+    }),
+  );
   const reportSender: ReportSendRequester = {
     async request(input: ReportSendRequestInput): Promise<void> {
       if (
@@ -606,42 +630,22 @@ async function assemble(
         input.dryRun === true
       )
         return;
-      loadedSender ??= (
-        await loadReportSendRequest()
-      ).createReportSendRequester({
-        deviceRoot,
-        env: senderHook?.env ?? env,
-        ...(senderHook?.launch === undefined
-          ? {}
-          : { launch: senderHook.launch }),
-        ...(senderHook?.sendable === undefined
-          ? {}
-          : { sendable: senderHook.sendable }),
-        ...(senderHook?.monotonic === undefined
-          ? {}
-          : { monotonic: senderHook.monotonic }),
-        ...(senderHook?.now === undefined ? {} : { now: senderHook.now }),
-        ...(senderHook?.platform === undefined
-          ? {}
-          : { platform: senderHook.platform }),
-        ...(senderHook?.supported === undefined
-          ? {}
-          : { supported: senderHook.supported }),
-        disabled: false,
-      });
-      return loadedSender.request(input);
+      return (await getSender()).request(input);
     },
   };
   let loadedCapture: ReportCapture | undefined;
   let captureQueue: Promise<void> = Promise.resolve();
   let captureClosed = false;
-  const ensureCapture = async () =>
-    (loadedCapture ??= (await loadReportCapture()).createReportCapture({
+  const ensureCapture = lazy(async () => {
+    const capture = (await loadReportCapture()).createReportCapture({
       deviceRoot,
       manifestRoot,
       scopeRoot,
       home,
-    }));
+    });
+    loadedCapture = capture;
+    return capture;
+  });
   const reportCapture: ReportCapture = {
     capture(failure, harness) {
       const eligible =
@@ -656,9 +660,9 @@ async function assemble(
     },
     async ingest(harness = "cli") {
       if (captureClosed) return;
+      await captureQueue;
       if (loadedCapture === undefined && !hasPendingReportFallback(deviceRoot))
         return;
-      await captureQueue;
       return (await ensureCapture()).ingest(harness);
     },
     async close() {
