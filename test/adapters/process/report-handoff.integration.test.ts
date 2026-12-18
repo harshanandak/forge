@@ -1,19 +1,15 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   recordAndLaunch,
   releaseAndRecord,
   type session,
-  waitForFile,
+  waitForSignal,
 } from "./report-handoff.fixture.ts";
 
 const fixture = join(import.meta.dirname, "report-handoff.fixture.ts");
@@ -90,15 +86,30 @@ test("handoff_does_not_start_the_child_while_the_parent_record_is_pending", asyn
 test.skipIf(process.platform === "win32")(
   "handoff_fixture_outlives_parent_with_exact_argv",
   async () => {
-    const root = mkdtempSync(join(tmpdir(), "forge-handoff-"));
+    const root = mkdtempSync("/tmp/forge-handoff-");
+    const connected = Promise.withResolvers<Socket>();
+    let child: Socket | undefined;
+    const server = createServer((socket) => {
+      child = socket;
+      connected.resolve(socket);
+    });
     try {
+      server.listen(join(root, "control"));
+      await once(server, "listening");
       const argv = ["with spaces", "café 例", "$HOME; | & * ' \""];
       const parent = run(root, "parent", argv);
       expect(parent).toMatchObject({ exit: 0, stderr: "" });
-      expect(existsSync(join(root, "marker"))).toBe(false);
-      await releaseAndRecord(waitForFile(root, "marker"), () =>
-        writeFileSync(join(root, "release"), ""),
+      const signal = AbortSignal.timeout(5_000);
+      signal.addEventListener(
+        "abort",
+        () => connected.reject(new Error("Missing detached child")),
+        { once: true },
       );
+      const socket = await connected.promise;
+      expect(existsSync(join(root, "marker"))).toBe(false);
+      await releaseAndRecord(waitForSignal(socket, "M", signal), () => {
+        socket.write("R");
+      });
       type ProcessSession = Awaited<ReturnType<typeof session>>;
       const before = JSON.parse(parent.stdout) as ProcessSession;
       const after = JSON.parse(
@@ -113,6 +124,8 @@ test.skipIf(process.platform === "win32")(
       expect(typeof after.session).toBe("string");
       expect(after.session).not.toBe(before.session);
     } finally {
+      child?.destroy();
+      server.close();
       rmSync(root, { force: true, recursive: true });
     }
   },
