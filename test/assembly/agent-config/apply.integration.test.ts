@@ -207,7 +207,7 @@ profile:
       [applyDriver, JSON.stringify({ root, deviceRoot, input, holdApproval })],
       {
         cwd: root,
-        env: env as Record<string, string>,
+        env,
         stdio: ["ignore", "pipe", "pipe", "ipc"],
         windowsHide: true,
       },
