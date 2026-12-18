@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { powerShellArgs } from "../../powershell.ts";
+import { cleanupAttribution } from "../../tools/cleanup-attribution.ts";
 import { installNpmEntryShims } from "./npm-entry-shims.ts";
 
 setDefaultTimeout(60_000);
@@ -193,7 +194,9 @@ test.skipIf(process.platform !== "win32").each([
       failure = error instanceof Error ? error : new Error(String(error));
     }
     try {
-      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+      cleanupAttribution(root, () =>
+        rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+      );
     } catch (error) {
       failure ??= error instanceof Error ? error : new Error(String(error));
     }
