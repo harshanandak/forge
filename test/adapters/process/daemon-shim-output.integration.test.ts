@@ -5,11 +5,10 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  watch,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { powerShellArgs } from "../../powershell.ts";
@@ -138,27 +137,12 @@ async function pidRecorded(
   path: string,
   timeoutMs: number,
 ): Promise<number | undefined> {
-  const ready = recordedPid(path);
-  if (ready !== undefined) return ready;
-  return await new Promise((resolvePromise) => {
-    let settled = false;
-    const finish = (result: number | undefined) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      watcher.close();
-      resolvePromise(result);
-    };
-    const check = () => {
-      const pid = recordedPid(path);
-      if (pid !== undefined) finish(pid);
-    };
-    const watcher = watch(dirname(path), check);
-    watcher.on("error", () => finish(undefined));
-    const timer = setTimeout(() => finish(recordedPid(path)), timeoutMs);
-    timer.unref();
-    check();
-  });
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    const pid = recordedPid(path);
+    if (pid !== undefined || performance.now() >= deadline) return pid;
+    await new Promise((wake) => setTimeout(wake, 20));
+  }
 }
 
 test.skipIf(process.platform !== "win32").each([
