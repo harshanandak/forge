@@ -103,7 +103,7 @@ test("promotion refuses main advancing during the registry preflight", () => {
 test("tagging checks the remote, refuses collisions and verifies a new ref", () => {
   const source = "a".repeat(40);
   const expected = "commit:" + source;
-  const run = jobs.tag!.steps[0]!.run!;
+  const run = jobs.tag!.steps.find((s) => s.env?.TAG_MODE === "create")!.run!;
   const execute = (mode: string, current: string, after = expected) => {
     const result = Bun.spawnSync(
       [

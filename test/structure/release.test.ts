@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import assert from "node:assert/strict";
+import { nativeTargets } from "../../tools/release/native-packages.ts";
 
 const journeySetup = "./.github/actions/journey-setup";
 const publishCondition = "inputs.readback_only != true";
@@ -195,8 +196,21 @@ test("release approvals, dependency chain and OIDC cannot be bypassed", () => {
   expect(w.jobs.promote?.needs).toEqual(["verify", "readback"]);
   const tag = w.jobs.tag!;
   expect(tag.needs).toEqual(["verify", "promote"]);
-  expect(tag.permissions).toEqual({ contents: "write" });
-  expect(tag.steps).toHaveLength(1);
+  expect(tag.permissions).toEqual({ contents: "write", actions: "read" });
+  expect(tag.steps).toHaveLength(3);
+  const [download, digest, create] = tag.steps;
+  expect(download?.uses).toStartWith("actions/download-artifact@");
+  expect(digest?.env).toEqual({
+    VERSION: "${{ needs.verify.outputs.version }}",
+    PLATFORM_DIGEST: "${{ needs.verify.outputs.platform_digest }}",
+  });
+  expect(digest?.run?.trim()).toBe(
+    [
+      "cd platform-packed",
+      `digest=$(sha256sum --text -- southbrick-forge-{${Object.keys(nativeTargets).join(",")}}-"$VERSION".tgz | sha256sum)`,
+      '[[ "${digest%% *}" == "$PLATFORM_DIGEST" ]]',
+    ].join("\n"),
+  );
   const preflight = w.jobs.verify!.steps.find(
     (step) => step.env?.TAG_MODE === "check",
   );
@@ -204,12 +218,12 @@ test("release approvals, dependency chain and OIDC cannot be bypassed", () => {
     VERSION: "${{ steps.check.outputs.version }}",
     SOURCE_SHA: "${{ steps.source.outputs.source_sha }}",
   });
-  expect(tag.steps[0]?.env).toMatchObject({
+  expect(create?.env).toMatchObject({
     TAG_MODE: "create",
     VERSION: "${{ needs.verify.outputs.version }}",
     SOURCE_SHA: "${{ needs.verify.outputs.source_sha }}",
   });
-  expect(tag.steps[0]?.run).toBe(preflight?.run);
+  expect(create?.run).toBe(preflight?.run);
   const steps = w.jobs.publish!.steps;
   const publish = steps.filter((step) => step.run?.includes("npm publish"));
   const hash = steps.find((s) => s.run?.includes("process.env.EXPECTED"));
