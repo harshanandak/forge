@@ -4,16 +4,18 @@ export type BoundedStdin =
   { readonly kind: "ok"; readonly text: string } | { readonly kind: "limit" };
 
 export async function readBoundedUtf8(
-  input: AsyncIterable<Uint8Array>,
+  input: AsyncIterable<Uint8Array | string>,
   maxBytes: number = INPUT_STDIN_MAX_BYTES,
 ): Promise<BoundedStdin> {
   let bytes = 0;
   let text = "";
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   for await (const chunk of input) {
-    bytes += chunk.byteLength;
+    const encoded = typeof chunk === "string" ? encoder.encode(chunk) : chunk;
+    bytes += encoded.byteLength;
     if (bytes > maxBytes) return { kind: "limit" };
-    text += decoder.decode(chunk, { stream: true });
+    text += decoder.decode(encoded, { stream: true });
   }
   text += decoder.decode();
   return { kind: "ok", text };
@@ -40,7 +42,7 @@ export type InputStdinSubstitution =
 
 export async function substituteInputStdin(
   argv: readonly string[],
-  input: AsyncIterable<Uint8Array>,
+  input: AsyncIterable<Uint8Array | string>,
   maxBytes: number = INPUT_STDIN_MAX_BYTES,
 ): Promise<InputStdinSubstitution> {
   const index = inputStdinIndex(argv);

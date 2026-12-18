@@ -446,6 +446,7 @@ test("integration: the forge bin substitutes input stdin before a daemon call", 
   const { device, project } = fixture();
   const alpha = await project("alpha", []);
   const { address, keyPath } = protocol.daemonEndpoint(device);
+  mkdirSync(device, { recursive: true });
   publishDaemonKey(keyPath, key);
   const seen: string[][] = [];
   const server = await startDaemonServer({
