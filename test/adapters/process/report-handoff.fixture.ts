@@ -1,32 +1,34 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
-  existsSync,
   fstatSync,
   renameSync,
   statSync,
-  watch,
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { createProcessHandoff } from "../../../src/adapters/process/handoff.ts";
 import { createDesktopLauncher } from "../../../src/adapters/process/index.ts";
-import { reportFixture } from "../../blocks/report/fixtures.ts";
 
-export function waitForFile(root: string, name: string): Promise<void> {
+export function waitForSignal(
+  socket: Socket,
+  expected: "R" | "M",
+  signal: AbortSignal,
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const signal = AbortSignal.timeout(5_000);
-    const watcher = watch(root, { signal }, check);
-    const missing = new Error(`Missing ${name}`);
-    signal.addEventListener("abort", () => reject(missing), { once: true });
-    watcher.on("error", reject);
-    check();
-    function check() {
-      if (!existsSync(join(root, name))) return;
-      watcher.close();
-      resolve();
-    }
+    signal.throwIfAborted();
+    const phase = expected === "R" ? "parent release" : "child marker";
+    const missing = () => reject(new Error(`Missing ${phase}`));
+    signal.addEventListener("abort", missing, { once: true });
+    socket.once("error", reject);
+    socket.once("close", missing);
+    socket.once("data", (data: Buffer) => {
+      signal.removeEventListener("abort", missing);
+      if (data.toString() === expected) resolve();
+      else missing();
+    });
   });
 }
 
@@ -67,6 +69,7 @@ export async function session(pid = process.pid) {
 }
 
 async function reportReply(root: string, mode: string) {
+  const { reportFixture } = await import("../../blocks/report/fixtures.ts");
   let reports = 0;
   let starts = 0;
   let unrefs = 0;
@@ -137,17 +140,24 @@ if (import.meta.main) {
     }
     await new Promise<void>((resolve) => setImmediate(resolve));
   } else if (mode === "child") {
-    await waitForFile(root, "release");
-    const devNull = statSync("/dev/null");
-    const stdio = [0, 1, 2].map((fd) => {
-      const actual = fstatSync(fd);
-      return actual.isCharacterDevice() && actual.rdev === devNull.rdev;
-    });
-    writeFileSync(
-      join(root, "writing"),
-      JSON.stringify({ argv, stdio, ...(await session()) }),
-    );
-    renameSync(join(root, "writing"), join(root, "marker"));
+    const socket = createConnection(join(root, "control"));
+    try {
+      await waitForSignal(socket, "R", AbortSignal.timeout(5_000));
+      const devNull = statSync("/dev/null");
+      const stdio = [0, 1, 2].map((fd) => {
+        const actual = fstatSync(fd);
+        return actual.isCharacterDevice() && actual.rdev === devNull.rdev;
+      });
+      writeFileSync(
+        join(root, "writing"),
+        JSON.stringify({ argv, stdio, ...(await session()) }),
+      );
+      renameSync(join(root, "writing"), join(root, "marker"));
+      socket.end("M");
+    } catch (error) {
+      socket.destroy();
+      throw error;
+    }
   } else {
     await reportReply(root, mode);
   }
