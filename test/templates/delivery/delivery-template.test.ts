@@ -28,6 +28,7 @@ const SKILLS = [
   "forge-land",
   "forge-review",
   "forge-cut",
+  "forge-agent-config-start",
 ] as const;
 const rendered = (name: string): string => `.agents/skills/${name}/SKILL.md`;
 
@@ -493,7 +494,7 @@ test("forge-cut replaces marked slice copies while keeping user notes in both ad
   });
 }, 30_000);
 
-test("the delivery template renders all six skills: linted, at most 4 KB, values filled in", async () => {
+test("the delivery template renders all seven skills: linted, at most 4 KB, values filled in", async () => {
   await withDelivery(async (root, call, lint) => {
     const synced = await call("skills.sync");
     expect(synced).toMatchObject({ ok: true });
@@ -516,6 +517,40 @@ test("the delivery template renders all six skills: linted, at most 4 KB, values
       join(root, ".agents/skills/forge-build/pull-request.md"),
       "utf8",
     );
+    const start = text["forge-agent-config-start"]!;
+    const ownerStart = start.indexOf("OWNER-COMMANDS-BEGIN");
+    const ownerEnd = start.indexOf("OWNER-COMMANDS-END");
+    expect(ownerStart).toBeGreaterThanOrEqual(0);
+    expect(ownerEnd).toBeGreaterThan(ownerStart);
+    const ownerBlock = start.slice(ownerStart, ownerEnd);
+    const outsideOwnerBlock = `${start.slice(0, ownerStart)}${start.slice(ownerEnd)}`;
+    for (const command of [
+      "forge setup migrate",
+      "forge setup init",
+      "forge setup pull",
+      "forge setup trust",
+      "forge setup apply",
+      "forge setup rollback",
+      "forge setup backup-delete",
+    ])
+      expect(ownerBlock).toContain(command);
+    for (const verb of [
+      "migrate",
+      "init",
+      "pull",
+      "trust",
+      "apply",
+      "rollback",
+      "backup-delete",
+      "push",
+    ]) {
+      expect(outsideOwnerBlock).not.toContain(`forge setup ${verb}`);
+      expect(outsideOwnerBlock).not.toContain(`setup.${verb}`);
+    }
+    expect(ownerBlock).toContain(
+      `forge setup migrate --input '{"dryRun":true}' --json`,
+    );
+    expect(start).toContain("Memory migration import is not available yet");
     expect(text["forge-cut"]).toContain(
       "Route open decisions to `forge-intake`",
     );

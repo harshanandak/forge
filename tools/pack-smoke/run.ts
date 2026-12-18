@@ -162,6 +162,7 @@ async function main(): Promise<void> {
       "templates/delivery/forge.template.json",
       "templates/delivery/skills/forge-loop/SKILL.md",
       "templates/delivery/skills/forge-intake/SKILL.md",
+      "templates/delivery/skills/forge-agent-config-start/SKILL.md",
       "examples/hello-block/forge.block.json",
       "examples/hello-block/index.cjs",
       "examples/hello-block/input.schema.json",

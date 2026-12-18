@@ -189,6 +189,7 @@ for (const name of [
   "forge-loop",
   "forge-intake",
   "forge-cut",
+  "forge-agent-config-start",
 ])
   assert.ok(
     synced.written.includes(`.agents/skills/${name}/SKILL.md`),

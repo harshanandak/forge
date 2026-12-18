@@ -115,6 +115,7 @@ for (const name of [
   "forge-build",
   "forge-review",
   "forge-land",
+  "forge-agent-config-start",
 ]) {
   const file = `.agents/skills/${name}/SKILL.md`;
   assert.ok(synced.written.includes(file), `skills sync wrote ${file}`);
