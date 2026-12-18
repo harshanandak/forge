@@ -83,16 +83,19 @@ export function visible(
   );
 }
 
+export function withRetrySchema(entry: McpCandidate): McpCandidate {
+  if (entry.declaration.retryKey !== true) return entry;
+  return {
+    ...entry,
+    inputSchema: entry.projectSchema
+      ? entry.projectSchema("input")
+      : withIntentField(entry.inputSchema),
+  };
+}
+
 /** Core entries carry their block and operation for admission only; their public listing shows neither, as before. */
 function publicEntry(entry: McpCandidate): McpCandidate {
-  if (entry.declaration.retryKey === true)
-    return {
-      ...entry,
-      inputSchema: entry.projectSchema
-        ? entry.projectSchema("input")
-        : withIntentField(entry.inputSchema),
-    };
-  if (!discoveryOperations.includes(entry)) return entry;
+  if (!discoveryOperations.includes(entry)) return withRetrySchema(entry);
   const { blockId: _block, declaredOp: _declared, ...shown } = entry;
   return shown;
 }

@@ -333,6 +333,39 @@ test("catalog.describe and the full list advertise the retry key a write accepts
   });
 }, 60_000);
 
+test("bare nouns and JSON help advertise the same retry inputs as the full catalog", async () => {
+  using f = reportFixture();
+  f.configure({
+    work: { source: { builtin: "forge/work" } },
+    memory: {
+      source: { builtin: "forge/memory" },
+      config: { decisions: { idPattern: "ADR-NNN" } },
+    },
+  });
+  await f.withAssembly(async ({ cli }) => {
+    const list = await cli(["catalog", "list", "--full", "--json"]);
+    assert.equal(list.exitCode, 0);
+    const { result: entries } = JSON.parse(list.stdout) as {
+      result: { op: string }[];
+    };
+    for (const noun of ["issue", "memory", "decision"]) {
+      const expected = entries.filter(({ op }) => op.startsWith(`${noun}.`));
+      assert.ok(expected.length > 0, noun);
+      for (const args of [
+        [noun, "--json"],
+        [noun, "--help", "--json"],
+      ]) {
+        const reply = await cli(args);
+        assert.equal(reply.exitCode, 0);
+        const { result } = JSON.parse(reply.stdout) as {
+          result: { operations: unknown[] };
+        };
+        assert.deepEqual(result.operations, expected);
+      }
+    }
+  });
+}, 60_000);
+
 test("withIntentField resolves chained root refs and unions required fields", () => {
   const schema = withIntentField({
     $ref: "#/$defs/A",

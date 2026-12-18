@@ -10,6 +10,7 @@ import {
   record,
   success,
   visible,
+  withRetrySchema,
   type CallOptions,
 } from "./dispatch.ts";
 import { failure, respond, type SurfaceResponse } from "./result.ts";
@@ -55,6 +56,12 @@ function inputPropertyNames(schema: unknown): Set<string> {
 
 function help(catalog: SurfaceCatalog, options: CallOptions, op?: string) {
   const entries = visible(catalog, options.caller);
+  const operations =
+    op === undefined
+      ? entries
+      : entries.filter(
+          (c) => c.op === op || (op.endsWith(".") && c.op.startsWith(op)),
+        );
   return {
     usage: "forge <noun> <verb> [arguments] [--input JSON] [--text]",
     options: [
@@ -66,12 +73,7 @@ function help(catalog: SurfaceCatalog, options: CallOptions, op?: string) {
       "--hook <noun.verb> (JSON stdin)",
       "--mcp (assembled stdio transport)",
     ],
-    operations:
-      op === undefined
-        ? entries
-        : entries.filter(
-            (c) => c.op === op || (op.endsWith(".") && c.op.startsWith(op)),
-          ),
+    operations: operations.map(withRetrySchema),
   };
 }
 
@@ -380,7 +382,9 @@ export async function runCli(
         { ...catalog, list: () => commands },
         options.caller,
         options.readOnly,
-      ).filter((entry) => entry.op.startsWith(op));
+      )
+        .filter((entry) => entry.op.startsWith(op))
+        .map(withRetrySchema);
       if (operations.length > 0) {
         const response = respond(success("catalog.list", { operations }), text);
         return text
