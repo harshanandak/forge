@@ -36,4 +36,6 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 
 `forge setup init` binds this device to the folder's profile and optionally pins an Ed25519 owner public key under `FORGE_DEVICE_ROOT`. It requires attended owner confirmation and refuses cross-profile rebinding.
 
+`forge setup trust` approves the folder's whole-bundle digest at a monotonically increasing revision on this device. It requires attended owner confirmation.
+
 The check fails if a file contains a secret. Write a reference such as `secret://personal/docs` instead.

@@ -28,6 +28,17 @@
       "idempotent": false,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "setup.trust": {
+      "input": "schemas/trust-input.json",
+      "output": "schemas/trust-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
     }
   },
   "docs": "docs.json"

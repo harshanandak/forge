@@ -20,6 +20,7 @@ import type {
 import manifest from "../../../src/blocks/agent-config/forge.block.json" with { type: "json" };
 import checkInput from "../../../src/blocks/agent-config/schemas/check-input.json" with { type: "json" };
 import initInput from "../../../src/blocks/agent-config/schemas/init-input.json" with { type: "json" };
+import trustInput from "../../../src/blocks/agent-config/schemas/trust-input.json" with { type: "json" };
 import { PIN_PATH } from "../../../src/blocks/agent-config/source.ts";
 import { signBundlePin } from "../../../src/blocks/agent-config/trust.ts";
 
@@ -39,6 +40,7 @@ const { ForgeFailure } = (await import(
 const schemas: Readonly<Record<string, SchemaObject>> = {
   "setup.check": checkInput,
   "setup.init": initInput,
+  "setup.trust": trustInput,
 };
 
 const MANIFEST = `schemaVersion: forge.agent-config/1
@@ -366,5 +368,85 @@ test("setup check refuses a planted trust record inside an unhardened device fol
   expect(res.envelope).toMatchObject({
     ok: false,
     error: { code: "ACCOUNT_INTEGRITY" },
+  });
+});
+
+test("setup trust advances monotonic revision, refuses replays and mid-approval edits, and updates setup check", async () => {
+  using f = fixture();
+  const beforeInit = f.cli(["setup", "trust", "--json"]);
+  expect(beforeInit.exitCode).not.toBe(0);
+  expect(beforeInit.envelope).toMatchObject({
+    ok: false,
+    error: { code: "CONTEXT_MISSING" },
+  });
+
+  expect(
+    (
+      await f.runHandler(
+        "setup.init",
+        {},
+        { approve: () => Promise.resolve(approvalToken) },
+      )
+    ).ok,
+  ).toBe(true);
+
+  const nonInteractive = f.cli(["setup", "trust", "--json"]);
+  expect(nonInteractive.exitCode).not.toBe(0);
+  expect(nonInteractive.envelope).toMatchObject({
+    ok: false,
+    error: { code: "APPROVAL_REQUIRED" },
+  });
+
+  const approved = await f.runHandler(
+    "setup.trust",
+    {},
+    { approve: () => Promise.resolve(approvalToken) },
+  );
+  expect(approved).toMatchObject({
+    ok: true,
+    result: {
+      profile: "personal",
+      revision: 1,
+      digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) as string,
+    },
+  });
+
+  expect(
+    await f.runHandler(
+      "setup.trust",
+      { revision: 1 },
+      { approve: () => Promise.resolve(approvalToken) },
+    ),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+
+  expect(f.cli(["setup", "check", "--json"]).envelope).toMatchObject({
+    ok: true,
+    result: {
+      trust: { state: "trusted", source: "local-pin", revision: 1 },
+    },
+  });
+
+  f.config("instructions/shared/behavior.md", "Edited after trust.\n");
+  expect(f.cli(["setup", "check", "--json"]).envelope).toMatchObject({
+    ok: true,
+    result: { trust: { state: "digest_mismatch" } },
+  });
+
+  const raced = await f.runHandler(
+    "setup.trust",
+    {},
+    {
+      approve: () => {
+        f.config("instructions/shared/behavior.md", "Edited during prompt.\n");
+        return Promise.resolve(approvalToken);
+      },
+    },
+  );
+  expect(raced).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
   });
 });
