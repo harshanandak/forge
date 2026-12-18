@@ -81,6 +81,42 @@ test("packed_sender_exits_within_eight_seconds_and_never_recurses", async () => 
   const stall = senderRun(f, w, "stall", "stall");
   await seedSenderDevice(stall.device, "ready");
   const stalled = await runSenderChild(w, stall);
+  const events = jsonLines(stall.info);
+  const preload = events.find((event) => event.event === "preload");
+  const senderStart = events.find((event) => event.event === "senderStart");
+  const postAbort = events.find((event) => event.event === "postAbort");
+  const exit = events.find((event) => event.event === "exit");
+  const at = (event: Record<string, unknown> | undefined) =>
+    event === undefined ? null : Number(event.at);
+  const span = (
+    later: Record<string, unknown> | undefined,
+    earlier: Record<string, unknown> | undefined,
+  ) =>
+    later === undefined || earlier === undefined
+      ? null
+      : at(later)! - at(earlier)!;
+  console.log(
+    JSON.stringify({
+      diagnostic: "SENDER_PHASES",
+      node: process.env.TEST_NODE ?? null,
+      attempt: process.env.FORGE_SENDER_ATTEMPT ?? null,
+      spawnAt: stalled.spawnAt,
+      childTimeOrigin: preload?.timeOrigin ?? null,
+      spawnToTimeOrigin:
+        preload === undefined
+          ? null
+          : Number(preload.timeOrigin) - stalled.spawnAt,
+      timeOriginToPreload:
+        preload === undefined
+          ? null
+          : at(preload)! - Number(preload.timeOrigin),
+      preloadToSenderStart: span(senderStart, preload),
+      senderStartToAbort: span(postAbort, senderStart),
+      abortToExit: span(exit, postAbort),
+      exitToClose: exit === undefined ? null : stalled.closeAt - at(exit)!,
+      totalElapsed: stalled.elapsed,
+    }),
+  );
   expect(stalled.code).toBe(0);
   expect(stalled.elapsed).toBeLessThan(8_000);
   expect(stalled.elapsed).toBeGreaterThan(4_500);

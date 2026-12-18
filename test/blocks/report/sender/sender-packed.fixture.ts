@@ -96,9 +96,18 @@ import { EventEmitter } from "node:events";
 import { registerHooks } from "node:module";
 import { Readable } from "node:stream";
 const { FORGE_SENDER_TEST_REQUESTS: logFile, FORGE_SENDER_TEST_INFO: infoFile, FORGE_SENDER_TEST_RELEASE: releaseFile, FORGE_SENDER_TEST_MODE: mode } = process.env;
+const preloadDateNow = Date.now();
+const preloadPerf = performance.now();
+const preloadTimeOrigin = performance.timeOrigin;
+const preloadAt = preloadTimeOrigin + preloadPerf;
 const now = Number(process.env.FORGE_SENDER_TEST_NOW);
 if (now > 0) Date.now = () => now;
-if (infoFile) appendFileSync(infoFile, JSON.stringify({ argv: process.argv.slice(2), pid: process.pid, ipc: typeof process.send === "function", stdinTTY: process.stdin.isTTY ?? null, stdoutTTY: process.stdout.isTTY ?? null }) + "\\n");
+const writePhase = (event) => {
+  if (mode === "stall" && infoFile) appendFileSync(infoFile, JSON.stringify({ event, at: performance.timeOrigin + performance.now(), perf: performance.now() }) + String.fromCharCode(10));
+};
+globalThis.senderTestPhase = writePhase;
+if (mode === "stall") process.once("exit", () => writePhase("exit"));
+if (infoFile) appendFileSync(infoFile, JSON.stringify({ event: "preload", argv: process.argv.slice(2), pid: process.pid, ipc: typeof process.send === "function", stdinTTY: process.stdin.isTTY ?? null, stdoutTTY: process.stdout.isTTY ?? null, timeOrigin: preloadTimeOrigin, dateNow: preloadDateNow, perf: preloadPerf, at: preloadAt }) + "\\n");
 globalThis.senderTestHttpsRequest = (url, options, cb) => {
   const req = new EventEmitter();
   let body = "";
@@ -108,7 +117,7 @@ globalThis.senderTestHttpsRequest = (url, options, cb) => {
     const digest = createHash("sha256").update(body).digest("hex");
     if (logFile) appendFileSync(logFile, JSON.stringify({ url: String(url), method: options.method, day: parsed.day, digest }) + "\\n");
     const signal = options.signal;
-    signal?.addEventListener("abort", () => req.emit("error", new Error("aborted")), { once: true });
+    signal?.addEventListener("abort", () => { writePhase("postAbort"); req.emit("error", new Error("aborted")); }, { once: true });
     if (mode === "stall") {
       const hold = setInterval(() => undefined, 1_000);
       signal?.addEventListener("abort", () => clearInterval(hold), { once: true });
@@ -124,6 +133,13 @@ globalThis.senderTestHttpsRequest = (url, options, cb) => {
 };
 registerHooks({ load(url, context, next) {
   const loaded = next(url, context);
+  if (mode === "stall" && url.endsWith("/src/assembly/report-sender.js")) {
+    const source = Buffer.from(loaded.source).toString();
+    const needle = "export async function runReportSender(deviceRoot, options = {}) {";
+    if (!source.includes(needle)) throw new Error("sender phase hook missing sender seam");
+    const insertion = needle + String.fromCharCode(10) + "    globalThis.senderTestPhase('senderStart');";
+    return { ...loaded, source: source.replace(needle, insertion) };
+  }
   if (!url.endsWith("/adapters/http/index.js")) return loaded;
   const source = Buffer.from(loaded.source).toString();
   const needle = 'import { request as httpsRequest } from "node:https";';
@@ -225,11 +241,14 @@ export async function runSenderChild(
   run: ReturnType<typeof senderRun>,
 ) {
   const started = performance.now();
+  const spawnAt = performance.timeOrigin + started;
   return await new Promise<{
     code: number | null;
     stdout: string;
     stderr: string;
     elapsed: number;
+    spawnAt: number;
+    closeAt: number;
   }>((resolve, reject) => {
     const child = spawn(
       w.spacedNode,
@@ -247,7 +266,14 @@ export async function runSenderChild(
     });
     child.once("close", (code) => {
       clearTimeout(timer);
-      resolve({ code, stdout, stderr, elapsed: performance.now() - started });
+      resolve({
+        code,
+        stdout,
+        stderr,
+        elapsed: performance.now() - started,
+        spawnAt,
+        closeAt: performance.timeOrigin + performance.now(),
+      });
     });
   });
 }
