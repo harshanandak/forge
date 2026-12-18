@@ -31,6 +31,11 @@ export function syncEpoch(root: Readonly<Record<string, unknown>>): string {
   return digestBytes(`${incarnation}:${restoreEpoch}`);
 }
 
+const byIssueNumber = (ids: Iterable<string>): readonly string[] =>
+  [...ids].sort(
+    (a, b) => Number(a.split("-").at(-1)) - Number(b.split("-").at(-1)),
+  );
+
 export function changedIds(
   keys: Iterable<string>,
   prefix: string,
@@ -44,9 +49,19 @@ export function changedIds(
     const number = record ?? lease ?? comment ?? link;
     if (number !== undefined) ids.add(`${prefix}-${number}`);
   }
-  return [...ids].sort(
-    (a, b) => Number(a.split("-").at(-1)) - Number(b.split("-").at(-1)),
-  );
+  return byIssueNumber(ids);
+}
+
+export function changedHeads(
+  keys: Iterable<string>,
+  prefix: string,
+): readonly string[] {
+  const ids = new Set<string>();
+  for (const key of keys) {
+    const head = /^h([1-9]\d*)$/.exec(key)?.[1];
+    if (head !== undefined) ids.add(`${prefix}-${head}`);
+  }
+  return byIssueNumber(ids);
 }
 
 export type SyncInboundFrame =
@@ -97,9 +112,16 @@ export function changedFrameText(
   epoch: string,
   head: number,
   issues: readonly string[],
+  heads: readonly string[] = [],
 ): string | undefined {
-  if (issues.length > SYNC_CHANGED_MAX_ISSUES) return undefined;
-  const text = JSON.stringify({ type: "changed", epoch, head, issues });
+  if (issues.length + heads.length > SYNC_CHANGED_MAX_ISSUES) return undefined;
+  const text = JSON.stringify({
+    type: "changed",
+    epoch,
+    head,
+    issues,
+    ...(heads.length === 0 ? {} : { heads }),
+  });
   return syncFrameWithinCap(text) ? text : undefined;
 }
 

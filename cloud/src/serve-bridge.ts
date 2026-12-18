@@ -60,7 +60,7 @@ import {
   viewV3,
   type V3Image,
 } from "./v3-store.ts";
-import { changedIds, syncEpoch } from "./v3-push.ts";
+import { changedHeads, changedIds, syncEpoch } from "./v3-push.ts";
 import {
   authenticV3Token,
   authorizeV3Token,
@@ -117,6 +117,7 @@ export interface SyncPush {
   readonly epoch: string;
   readonly head: number;
   readonly issues: readonly string[];
+  readonly heads: readonly string[];
 }
 
 export interface SyncRevoke {
@@ -132,6 +133,7 @@ export type SyncCatchUp =
       readonly epoch: string;
       readonly head: number;
       readonly issues: readonly string[];
+      readonly heads: readonly string[];
     }
   | { readonly kind: "restored" }
   | { readonly kind: "bad-frame" };
@@ -180,6 +182,7 @@ type Presence = ReturnType<typeof createPresence>;
 interface SyncHistoryEvent {
   readonly head: number;
   readonly issues: readonly string[];
+  readonly heads: readonly string[];
 }
 
 interface HostState {
@@ -649,13 +652,14 @@ export function recordPush(
     if (image.changed.size === 0) return;
     const keys = [...image.changed];
     const issues = changedIssueIds(keys, context.prefix);
+    const heads = changedHeads(keys, context.prefix);
     const epoch = epochFor(state, image);
-    if (issues.length === 0) {
+    if (issues.length === 0 && heads.length === 0) {
       for (const key of keys) image.changed.delete(key);
       return;
     }
     if (state.historyFloor === undefined) state.historyFloor = head;
-    state.history.push({ head: image.head, issues });
+    state.history.push({ head: image.head, issues, heads });
     while (state.history.length > SYNC_HISTORY_CAP) {
       const evicted = state.history.shift();
       if (evicted !== undefined) state.historyFloor = evicted.head;
@@ -667,6 +671,7 @@ export function recordPush(
       epoch,
       head: image.head,
       issues,
+      heads,
     });
   } catch {
     return;
@@ -933,16 +938,20 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       const floor = state.historyFloor ?? image.head;
       if (floor <= hello.head) {
         const missed = new Set<string>();
+        const missedHeads = new Set<string>();
         for (const event of state.history)
-          if (event.head > hello.head)
+          if (event.head > hello.head) {
             for (const issue of event.issues) missed.add(issue);
+            for (const issue of event.heads) missedHeads.add(issue);
+          }
+        const byNumber = (a: string, b: string): number =>
+          Number(a.split("-").at(-1)) - Number(b.split("-").at(-1));
         return {
           kind: "changed",
           epoch,
           head: image.head,
-          issues: [...missed].sort(
-            (a, b) => Number(a.split("-").at(-1)) - Number(b.split("-").at(-1)),
-          ),
+          issues: [...missed].sort(byNumber),
+          heads: [...missedHeads].sort(byNumber),
         };
       }
       return {
@@ -956,6 +965,10 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
             ...image.entries.comment.keys(),
             ...image.entries.link.keys(),
           ],
+          prefixFor(options, project),
+        ),
+        heads: changedHeads(
+          image.entries.issuehead.keys(),
           prefixFor(options, project),
         ),
       };

@@ -1328,6 +1328,7 @@ test("a replacement socket stays registered when the old socket closes inline", 
       epoch: `sha256:${"a".repeat(64)}`,
       head: 1,
       issues: ["proj-1"],
+      heads: [],
     });
     expect(
       peers[1]?.sent.some((text) => text.includes('"changed"')),

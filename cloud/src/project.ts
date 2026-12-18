@@ -230,6 +230,7 @@ import {
 } from "./v3-selector.ts";
 import {
   changedFrameText,
+  changedHeads,
   changedIds,
   closeSync,
   parseSyncFrame,
@@ -845,7 +846,11 @@ export class Project {
     | { root: boolean; stage: boolean; backing: boolean; dek: boolean }
     | undefined;
   readonly #sockets: SocketHub;
-  readonly #syncHistory: { head: number; issues: readonly string[] }[] = [];
+  readonly #syncHistory: {
+    head: number;
+    issues: readonly string[];
+    heads: readonly string[];
+  }[] = [];
   #syncHistoryFloor: number | undefined;
   readonly #objects: PortableObjectStore | undefined;
   readonly #socketPair: () => readonly [DurableSocket, DurableSocket];
@@ -1739,17 +1744,18 @@ export class Project {
       "work";
     const epoch = syncEpoch(image.root);
     const issues = changedIds(keys, prefix);
-    if (issues.length > 0) {
+    const heads = changedHeads(keys, prefix);
+    if (issues.length > 0 || heads.length > 0) {
       if (this.#syncHistoryFloor === undefined)
         this.#syncHistoryFloor = headBefore ?? image.head;
-      this.#syncHistory.push({ head: image.head, issues });
+      this.#syncHistory.push({ head: image.head, issues, heads });
       while (this.#syncHistory.length > SYNC_HISTORY_CAP) {
         const evicted = this.#syncHistory.shift();
         if (evicted !== undefined) this.#syncHistoryFloor = evicted.head;
       }
     }
     const text =
-      changedFrameText(epoch, image.head, issues) ??
+      changedFrameText(epoch, image.head, issues, heads) ??
       syncPositionFrame("resync", epoch, image.head);
     const now = Date.now();
     for (const socket of this.#sockets.open()) {
@@ -1846,15 +1852,19 @@ export class Project {
       return;
     }
     const missed = new Set<string>();
+    const missedHeads = new Set<string>();
     for (const event of this.#syncHistory)
-      if (event.head > frame.head)
+      if (event.head > frame.head) {
         for (const issue of event.issues) missed.add(issue);
-    const issues = [...missed].sort(
-      (a, b) => Number(a.split("-").at(-1)) - Number(b.split("-").at(-1)),
-    );
+        for (const issue of event.heads) missedHeads.add(issue);
+      }
+    const byNumber = (a: string, b: string): number =>
+      Number(a.split("-").at(-1)) - Number(b.split("-").at(-1));
+    const issues = [...missed].sort(byNumber);
+    const heads = [...missedHeads].sort(byNumber);
     this.#send(
       socket,
-      changedFrameText(epoch, head, issues) ??
+      changedFrameText(epoch, head, issues, heads) ??
         syncPositionFrame("resync", epoch, head),
     );
   }

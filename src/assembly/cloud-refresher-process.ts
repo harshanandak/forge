@@ -392,7 +392,7 @@ export async function runCloudReplyRefresherProcess(
               CLOUD_REPLY_REFRESH_HOT_LIMIT,
               CLOUD_REPLY_CACHED_READS,
             ),
-            change.issues,
+            [...change.issues, ...change.heads],
           );
           void refresher.refreshNow(targets).catch(swallow);
         },

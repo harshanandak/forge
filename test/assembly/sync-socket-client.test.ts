@@ -201,6 +201,7 @@ const changed = (head = 7): SyncSocketChange => ({
   epoch: "sha256:abc",
   head,
   issues: ["forge-1"],
+  heads: [],
 });
 
 test("agents on one machine share one socket and only the last dispose closes it", async () => {
@@ -764,13 +765,13 @@ test("duplicate stale and out-of-order changed frames are applied only once", as
     }),
   );
   expect(agent.changes).toEqual([
-    { epoch: "sha256:abc", head: 7, issues: ["forge-1"] },
+    { epoch: "sha256:abc", head: 7, issues: ["forge-1"], heads: [] },
   ]);
   socket.frame(frame(9, ["forge-2"]));
   socket.frame(frame(8, ["forge-3"]));
   expect(agent.changes).toEqual([
-    { epoch: "sha256:abc", head: 7, issues: ["forge-1"] },
-    { epoch: "sha256:abc", head: 9, issues: ["forge-2"] },
+    { epoch: "sha256:abc", head: 7, issues: ["forge-1"], heads: [] },
+    { epoch: "sha256:abc", head: 9, issues: ["forge-2"], heads: [] },
   ]);
 });
 
@@ -802,7 +803,7 @@ test("resync fires once per advance and a duplicate resync is ignored", async ()
     }),
   );
   expect(agent.changes).toEqual([
-    { epoch: "sha256:abc", head: 21, issues: ["forge-4"] },
+    { epoch: "sha256:abc", head: 21, issues: ["forge-4"], heads: [] },
   ]);
 });
 
@@ -863,8 +864,8 @@ test("a live push ahead of the hello reply does not stale-drop the catch-up for 
   second.frame(frame(12, ["forge-12"]));
   second.frame(frame(11, ["forge-11"]));
   expect(agent.changes).toEqual([
-    { epoch: "sha256:abc", head: 5, issues: ["forge-5"] },
-    { epoch: "sha256:abc", head: 11, issues: ["forge-11"] },
+    { epoch: "sha256:abc", head: 5, issues: ["forge-5"], heads: [] },
+    { epoch: "sha256:abc", head: 11, issues: ["forge-11"], heads: [] },
     {
       epoch: "sha256:abc",
       head: 11,
@@ -876,8 +877,9 @@ test("a live push ahead of the hello reply does not stale-drop the catch-up for 
         "forge-10",
         "forge-11",
       ],
+      heads: [],
     },
-    { epoch: "sha256:abc", head: 12, issues: ["forge-12"] },
+    { epoch: "sha256:abc", head: 12, issues: ["forge-12"], heads: [] },
   ]);
 });
 
@@ -925,13 +927,14 @@ test("a hello hook position behind the tracked position still applies the catch-
     }),
   );
   expect(agent.changes).toEqual([
-    { epoch: "sha256:abc", head: 7, issues: ["forge-7"] },
+    { epoch: "sha256:abc", head: 7, issues: ["forge-7"], heads: [] },
     {
       epoch: "sha256:abc",
       head: 7,
       issues: ["forge-4", "forge-5", "forge-6", "forge-7"],
+      heads: [],
     },
-    { epoch: "sha256:abc", head: 8, issues: ["forge-8"] },
+    { epoch: "sha256:abc", head: 8, issues: ["forge-8"], heads: [] },
   ]);
 });
 
@@ -997,7 +1000,7 @@ test("an empty hello still applies its resync reply after a live push advances t
   );
   expect(agent.resyncs).toEqual(["resync"]);
   expect(agent.changes).toEqual([
-    { epoch: "sha256:abc", head: 11, issues: ["forge-11"] },
-    { epoch: "sha256:abc", head: 12, issues: ["forge-12"] },
+    { epoch: "sha256:abc", head: 11, issues: ["forge-11"], heads: [] },
+    { epoch: "sha256:abc", head: 12, issues: ["forge-12"], heads: [] },
   ]);
 });
