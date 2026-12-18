@@ -442,6 +442,58 @@ test("integration: the forge bin prints the daemon reply and falls back in-proce
   ]);
 }, 120_000);
 
+test("integration: the forge bin substitutes input stdin before a daemon call", async () => {
+  const { device, project } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const { address, keyPath } = protocol.daemonEndpoint(device);
+  publishDaemonKey(keyPath, key);
+  const seen: string[][] = [];
+  const server = await startDaemonServer({
+    address,
+    key,
+    engine: {
+      run(call) {
+        seen.push([...call.argv]);
+        return Promise.resolve({
+          v: 1,
+          kind: "done",
+          exitCode: 3,
+          stdout: "from-daemon\n",
+        });
+      },
+    },
+    onIdle: () => undefined,
+  });
+  cleanups.push(() => server.close());
+  const result = await new Promise<{
+    stdout: string;
+    stderr: string;
+    status: number | null;
+  }>((done, failed) => {
+    const child = spawn(
+      node,
+      [bin, "issue", "list", "--input", "-", "--json"],
+      { cwd: alpha, env: withoutDaemonEnv({ FORGE_DEVICE_ROOT: device }) },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (text: string) => {
+      stdout += text;
+    });
+    child.stderr.setEncoding("utf8").on("data", (text: string) => {
+      stderr += text;
+    });
+    child.once("error", failed);
+    child.once("close", (status) => done({ stdout, stderr, status }));
+    child.stdin.end('{"full":true}');
+  });
+  expect(result.stdout).toBe("from-daemon\n");
+  expect(result.status, result.stderr).toBe(3);
+  expect(seen).toEqual([
+    ["issue", "list", "--input", '{"full":true}', "--json"],
+  ]);
+}, 120_000);
+
 test("integration: a client sends nothing when the daemon key file is not private", async () => {
   const { device, project } = fixture();
   const alpha = await project("alpha", ["a1"]);

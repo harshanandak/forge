@@ -2,6 +2,7 @@ import { Writable } from "node:stream";
 import { checkoutLayout } from "../adapters/vcs-git/index.ts";
 import type { OperationDeclaration } from "../generated/types.ts";
 import { runCommand } from "../surface/command.ts";
+import { inputStdinIndex } from "../surface/stdin-input.ts";
 import type { SurfaceCatalog } from "../surface/catalog.ts";
 import { localCommandOptions } from "./command.ts";
 import { daemonDeviceRoot } from "./daemon-protocol.ts";
@@ -165,6 +166,8 @@ export function createForgeEngine(
   async function serve(call: EngineCall): Promise<EngineReply> {
     if (call.argv[0] === "--mcp" || call.argv[0] === "--hook")
       return { v: 1, kind: "decline", reason: "stdio" };
+    if (inputStdinIndex(call.argv) !== undefined)
+      return { v: 1, kind: "decline", reason: "stdin" };
     const command = async (assembly: Assembly): Promise<EngineReply> => {
       let declined: string | undefined;
       const decline = (reason: string): void => {

@@ -6,6 +6,7 @@ import type { SurfaceCatalog } from "./catalog.ts";
 import { runCli } from "./cli.ts";
 import type { CallOptions } from "./dispatch.ts";
 import { failure, respond } from "./result.ts";
+import { inputStdinLimitMessage, substituteInputStdin } from "./stdin-input.ts";
 
 export interface CommandOptions {
   readonly catalog: SurfaceCatalog;
@@ -80,6 +81,18 @@ export async function runCommand(
     await opened.handle.close();
     return outputFailureCode ?? 0;
   }
+  let commandArgv = argv;
+  if (argv[0] !== "--hook" && argv[0] !== "--mcp") {
+    const substituted = await substituteInputStdin(argv, input);
+    if (substituted.kind === "limit") {
+      const response = respond(
+        failure("LIMIT_EXCEEDED", inputStdinLimitMessage()),
+      );
+      output.write(escapeDisplayText(response.stdout));
+      return response.exitCode;
+    }
+    commandArgv = substituted.argv;
+  }
   const response =
     argv[0] === "--hook"
       ? argv.length === 2 && argv[1] !== undefined
@@ -89,7 +102,7 @@ export async function runCommand(
         : respond(failure("INPUT_INVALID", "Expected --hook <noun.verb>."))
       : await runCli(
           options.catalog,
-          argv,
+          commandArgv,
           options.call,
           options.coreHelpNouns,
           options.rootHelpDescription,

@@ -7,7 +7,7 @@ export function consumeDirectRequest(request: object): boolean {
 }
 
 async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
+  let argv = process.argv.slice(2);
   if (
     (argv[0] === "--version" || argv[0] === "-v") &&
     (argv.length === 1 || (argv.length === 2 && argv[1] === "--json"))
@@ -17,6 +17,21 @@ async function main(): Promise<void> {
     else process.stdout.write(`${version}\n`);
     process.exitCode = 0;
     return;
+  }
+  if (argv.includes("-") || argv.includes("--input=-")) {
+    const { inputStdinLimitMessage, substituteInputStdin } =
+      await import("../src/surface/stdin-input.ts");
+    const substituted = await substituteInputStdin(argv, process.stdin);
+    if (substituted.kind === "limit") {
+      const { failure, respond } = await import("../src/surface/result.ts");
+      const response = respond(
+        failure("LIMIT_EXCEEDED", inputStdinLimitMessage()),
+      );
+      process.stdout.write(response.stdout);
+      process.exitCode = response.exitCode;
+      return;
+    }
+    argv = [...substituted.argv];
   }
   let launch = false;
   if (
