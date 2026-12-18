@@ -444,9 +444,8 @@ test("integration: the forge bin prints the daemon reply and falls back in-proce
 
 test("integration: the forge bin substitutes input stdin before a daemon call", async () => {
   const { device, project } = fixture();
-  const alpha = await project("alpha", []);
+  const alpha = await project("alpha", ["a1"]);
   const { address, keyPath } = protocol.daemonEndpoint(device);
-  mkdirSync(device, { recursive: true, mode: 0o700 });
   publishDaemonKey(keyPath, key);
   const seen: string[][] = [];
   const server = await startDaemonServer({
