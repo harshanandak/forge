@@ -272,7 +272,7 @@ export function buildApplyJournal(options: {
           ? { beforeSha256: write.beforeSha256 }
           : {}),
         expectedAfterSha256:
-          states.length > 0 ? digestJournalKeys(states) : write.afterSha256,
+          states.length > 0 ? digestJournalKeys(states) : write.ownershipDigest,
         ...(backupFile !== undefined ? { backupFile } : {}),
       };
     });
