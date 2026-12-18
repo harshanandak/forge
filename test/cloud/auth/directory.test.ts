@@ -4,14 +4,32 @@ import { Directory } from "../../../cloud/src/adapters/workers-oauth/directory.t
 import { storageOf } from "../../../cloud/conformance/storage.ts";
 import {
   DEFAULT_INVITE_TTL_MS,
+  DIRECTORY_SCHEMA,
   MAX_INVITE_TTL_MS,
+  MEMBER_ROLES,
+  addOrgMember,
+  approverRole,
+  bindOrgProject,
+  canAssignRole,
+  canRevokeRole,
+  createOrg,
   durableDirectory,
   directoryClient,
+  listOrgMembers,
   memberAllowed,
+  memberRole,
+  memberRoleOf,
+  mintInvite,
+  redeemInvite,
+  revokeMember,
   revokeMemberEverywhere,
+  revokeOrgMember,
+  roleAllows,
   type DirectoryIdentity,
   type MemberRole,
+  type RoleAction,
 } from "../../../cloud/src/auth/directory.ts";
+import { writableStore } from "../../../cloud/src/store.ts";
 import { approverOf } from "../../../cloud/src/tokens.ts";
 
 const start = 1_800_000_000_000;
@@ -40,10 +58,11 @@ function fixture() {
     const response = await fetch(path, method, body);
     return { status: response.status, text: await response.text() };
   };
-  const mint = (role: MemberRole = "tester", ttlMs?: number) =>
+  const mint = (role: MemberRole = "member", ttlMs?: number) =>
     client.mintInvite("p", role, ttlMs);
   return {
     client,
+    storage,
     namespace,
     answer,
     mint,
@@ -61,7 +80,7 @@ function fixture() {
   };
 }
 
-test("an invite mints, redeems once and makes the tester a member", async () => {
+test("an invite mints, redeems once and makes the invitee a member", async () => {
   const f = fixture();
   const invite = await f.mint();
   expect(invite.secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -73,7 +92,7 @@ test("an invite mints, redeems once and makes the tester a member", async () => 
   expect(stored[0]).toMatchObject({
     inviteId: invite.inviteId,
     project: "p",
-    role: "tester",
+    role: "member",
     usedAt: null,
     revokedAt: null,
   });
@@ -82,12 +101,16 @@ test("an invite mints, redeems once and makes the tester a member", async () => 
     project: "p",
     issuer: ISSUER,
     subject: "user_Member1",
-    role: "tester",
+    role: "member",
     addedAt: start,
     revokedAt: null,
   });
   expect(member?.approver).toBe(await approverOf(TESTER));
   expect(await f.isMember(TESTER)).toBe(true);
+  expect(await f.client.memberRole!("p", TESTER.issuer, TESTER.subject)).toBe(
+    "member",
+  );
+  expect(await f.client.approverRole!("p", member!.approver)).toBe("member");
   expect(await f.client.listMembers("p")).toHaveLength(1);
   expect((await f.invites())[0]).toMatchObject({
     usedAt: start,
@@ -117,7 +140,7 @@ test("a spent secret answers exactly like a secret nobody minted", async () => {
 
 test("an expired or revoked invite is refused the same way", async () => {
   const f = fixture();
-  const expiring = await f.mint("tester", 1_000);
+  const expiring = await f.mint("member", 1_000);
   f.advance(1_000);
   expect(await f.redeem(expiring.secret, TESTER)).toBeUndefined();
   const revoked = await f.mint();
@@ -173,19 +196,22 @@ test("revoking an unknown member is refused", async () => {
   ).toMatchObject({ status: 404 });
 }, 30_000);
 
-test("minting keeps the tester role and a lifetime within 30 days", async () => {
+test("minting accepts the five RBAC roles, rejects legacy tester and keeps lifetime within 30 days", async () => {
   const f = fixture();
   for (const body of [
-    { project: "p", role: "owner" },
-    { project: "p", role: "tester", ttlMs: MAX_INVITE_TTL_MS + 1 },
-    { project: "", role: "tester" },
+    { project: "p", role: "tester" },
+    { project: "p", role: "superadmin" },
+    { project: "p", role: "member", ttlMs: MAX_INVITE_TTL_MS + 1 },
+    { project: "", role: "member" },
   ])
     expect(await f.answer("/invites", "POST", body)).toMatchObject({
       status: 400,
     });
-  const longest = await f.mint("tester", MAX_INVITE_TTL_MS);
-  expect(longest.expiresAt).toBe(start + MAX_INVITE_TTL_MS);
-  expect(await f.invites()).toHaveLength(1);
+  for (const role of MEMBER_ROLES) {
+    const minted = await f.mint(role, MAX_INVITE_TTL_MS);
+    expect(minted.expiresAt).toBe(start + MAX_INVITE_TTL_MS);
+  }
+  expect(await f.invites()).toHaveLength(MEMBER_ROLES.length);
 }, 30_000);
 
 test("a directory with no binding refuses members and never reads", async () => {
@@ -273,4 +299,131 @@ test("revoking everywhere needs both bindings", async () => {
     };
     expect(caught?.error?.code).toBe("AUTH_CONFIG_UNAVAILABLE");
   }
+}, 30_000);
+
+test("5-role RBAC capability and delegation matrix enforces least privilege", () => {
+  const expected: Record<MemberRole, Record<RoleAction, boolean>> = {
+    owner: {
+      read: true,
+      write: true,
+      device_approve: true,
+      manage_members: true,
+      owner_admin: true,
+    },
+    admin: {
+      read: true,
+      write: true,
+      device_approve: true,
+      manage_members: true,
+      owner_admin: false,
+    },
+    member: {
+      read: true,
+      write: true,
+      device_approve: true,
+      manage_members: false,
+      owner_admin: false,
+    },
+    agent: {
+      read: true,
+      write: true,
+      device_approve: false,
+      manage_members: false,
+      owner_admin: false,
+    },
+    viewer: {
+      read: true,
+      write: false,
+      device_approve: true,
+      manage_members: false,
+      owner_admin: false,
+    },
+  };
+  for (const role of MEMBER_ROLES) {
+    for (const [action, allowed] of Object.entries(expected[role]))
+      expect(roleAllows(role, action as RoleAction)).toBe(allowed);
+  }
+  for (const target of MEMBER_ROLES) {
+    expect(canAssignRole("owner", target)).toBe(true);
+    expect(canRevokeRole("owner", target)).toBe(true);
+    expect(canAssignRole("admin", target)).toBe(
+      target === "member" || target === "agent" || target === "viewer",
+    );
+    expect(canRevokeRole("admin", target)).toBe(
+      target === "member" || target === "agent" || target === "viewer",
+    );
+    for (const lower of ["member", "agent", "viewer"] as const) {
+      expect(canAssignRole(lower, target)).toBe(false);
+      expect(canRevokeRole(lower, target)).toBe(false);
+    }
+  }
+}, 30_000);
+
+test("org tables grant inherited roles and fail closed on project or org revocation", async () => {
+  const { storage } = storageOf(new Database(":memory:"));
+  const db = writableStore(storage);
+  for (const statement of DIRECTORY_SCHEMA) db.run(statement);
+  expect(() => createOrg(db, "Bad_Slug!", start)).toThrow("Invalid org slug");
+  const org = createOrg(db, "acme-team", start);
+  expect(org.slug).toBe("acme-team");
+  expect(() => createOrg(db, "acme-team", start)).toThrow(
+    "Org slug already exists",
+  );
+  expect(() => bindOrgProject(db, "org_missing", "p", start)).toThrow(
+    "No such org",
+  );
+  bindOrgProject(db, org.orgId, "p", start);
+  const added = await addOrgMember(db, org.orgId, TESTER, "admin", start);
+  expect(added).toMatchObject({
+    orgId: org.orgId,
+    issuer: ISSUER,
+    subject: TESTER.subject,
+    role: "admin",
+    revokedAt: null,
+  });
+  expect(listOrgMembers(db, org.orgId)).toHaveLength(1);
+  expect(memberRole(db, "p", ISSUER, TESTER.subject)).toBe("admin");
+  expect(approverRole(db, "p", added.approver)).toBe("admin");
+  expect(memberRole(db, "other-proj", ISSUER, TESTER.subject)).toBeUndefined();
+
+  const viewerInvite = await mintInvite(db, "p", "viewer", 60_000, start);
+  const directViewer = await redeemInvite(
+    db,
+    viewerInvite.secret,
+    TESTER,
+    start,
+  );
+  expect(directViewer?.role).toBe("viewer");
+  expect(memberRole(db, "p", ISSUER, TESTER.subject)).toBe("viewer");
+  expect(approverRole(db, "p", added.approver)).toBe("viewer");
+
+  revokeMember(db, "p", ISSUER, TESTER.subject, start + 1);
+  expect(memberRole(db, "p", ISSUER, TESTER.subject)).toBeUndefined();
+  expect(approverRole(db, "p", added.approver)).toBeUndefined();
+
+  const orgOnly = await addOrgMember(db, org.orgId, OTHER, "member", start);
+  expect(memberRole(db, "p", ISSUER, OTHER.subject)).toBe("member");
+  expect(approverRole(db, "p", orgOnly.approver)).toBe("member");
+  expect(
+    revokeOrgMember(db, org.orgId, ISSUER, OTHER.subject, start + 2),
+  ).toEqual({
+    approver: orgOnly.approver,
+  });
+  expect(memberRole(db, "p", ISSUER, OTHER.subject)).toBeUndefined();
+  expect(approverRole(db, "p", orgOnly.approver)).toBeUndefined();
+}, 30_000);
+
+test("memberRoleOf falls back cleanly and fails closed on corrupted stored roles", async () => {
+  const f = fixture();
+  const invite = await f.mint("viewer");
+  const redeemed = await f.redeem(invite.secret, TESTER);
+  expect(await memberRoleOf(f.client, "p", TESTER)).toBe("viewer");
+  expect(await f.client.approverRole!("p", redeemed!.approver)).toBe("viewer");
+  const db = writableStore(f.storage);
+  db.run("UPDATE domain_cloud_members SET role='corrupt' WHERE subject=?", [
+    TESTER.subject,
+  ]);
+  expect(await memberRoleOf(f.client, "p", TESTER)).toBeUndefined();
+  expect(await f.isMember(TESTER)).toBe(false);
+  expect(await f.client.approverRole!("p", redeemed!.approver)).toBeUndefined();
 }, 30_000);

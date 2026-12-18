@@ -2,18 +2,65 @@ import { ForgeFailure } from "../../../src/contract/failure.ts";
 import type { SqlDatabase, SqlRow } from "../../../src/ports/store.ts";
 import { approverOf, sha256 } from "../tokens.ts";
 
-export type MemberRole = "tester";
-export const MEMBER_ROLE: MemberRole = "tester";
+export type MemberRole = "owner" | "admin" | "member" | "agent" | "viewer";
+export const MEMBER_ROLES = [
+  "owner",
+  "admin",
+  "member",
+  "agent",
+  "viewer",
+] as const;
+export const MEMBER_ROLE: MemberRole = "member";
+export const isMemberRole = (value: unknown): value is MemberRole =>
+  typeof value === "string" &&
+  (MEMBER_ROLES as readonly string[]).includes(value);
+export type RoleAction =
+  "read" | "write" | "device_approve" | "manage_members" | "owner_admin";
+export const roleAllows = (role: MemberRole, action: RoleAction): boolean =>
+  action === "read"
+    ? true
+    : action === "write"
+      ? role !== "viewer"
+      : action === "device_approve"
+        ? role !== "agent"
+        : action === "manage_members"
+          ? role === "owner" || role === "admin"
+          : role === "owner";
+export const canAssignRole = (actor: MemberRole, target: MemberRole): boolean =>
+  actor === "owner" ||
+  (actor === "admin" &&
+    (target === "member" || target === "agent" || target === "viewer"));
+export const canRevokeRole = canAssignRole;
 export const DEFAULT_INVITE_TTL_MS = 604_800_000;
 export const MAX_INVITE_TTL_MS = 2_592_000_000;
 const SECRET_BYTES = 32;
+const ORG_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export const MEMBERS = "domain_cloud_members";
 export const INVITES = "domain_cloud_invites";
+export const ORGS = "domain_cloud_orgs";
+export const ORG_MEMBERS = "domain_cloud_org_members";
+export const ORG_PROJECTS = "domain_cloud_org_projects";
 export const DIRECTORY_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS ${MEMBERS} (project TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL, invite_hash TEXT NOT NULL, added_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (project, issuer, subject))`,
   `CREATE TABLE IF NOT EXISTS ${INVITES} (hash TEXT PRIMARY KEY, project TEXT NOT NULL, role TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, used_issuer TEXT, used_subject TEXT, revoked_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS ${ORGS} (org_id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ${ORG_MEMBERS} (org_id TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL, added_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (org_id, issuer, subject))`,
+  `CREATE TABLE IF NOT EXISTS ${ORG_PROJECTS} (project TEXT PRIMARY KEY, org_id TEXT NOT NULL, added_at INTEGER NOT NULL)`,
 ];
+
+export interface Org {
+  readonly orgId: string;
+  readonly slug: string;
+  readonly createdAt: number;
+}
+export interface OrgMember extends DirectoryIdentity {
+  readonly orgId: string;
+  readonly approver: string;
+  readonly role: MemberRole;
+  readonly addedAt: number;
+  readonly revokedAt: number | null;
+}
 
 export interface Member {
   readonly project: string;
@@ -78,6 +125,107 @@ const base64url = (bytes: Uint8Array): string =>
     .replaceAll("/", "_")
     .replaceAll("=", "");
 
+const parseRole = (value: unknown): MemberRole | undefined =>
+  isMemberRole(value) ? value : undefined;
+
+const orgMemberOf = (row: SqlRow): OrgMember => ({
+  orgId: String(row.org_id),
+  issuer: String(row.issuer),
+  subject: String(row.subject),
+  approver: String(row.approver),
+  role: String(row.role) as MemberRole,
+  addedAt: Number(row.added_at),
+  revokedAt: numberOrNull(row.revoked_at),
+});
+
+const failure = (code: string, message: string): ForgeFailure =>
+  new ForgeFailure({ code, message, retry: "never" });
+
+const requireOrg = (db: SqlDatabase, orgId: string): void => {
+  if (
+    db.get(`SELECT org_id FROM ${ORGS} WHERE org_id=?`, [orgId]) === undefined
+  )
+    throw failure("NOT_FOUND", "No such org");
+};
+
+export function createOrg(db: SqlDatabase, slug: string, now: number): Org {
+  if (!ORG_SLUG.test(slug)) throw failure("INPUT_INVALID", "Invalid org slug");
+  return db.transaction(() => {
+    if (db.get(`SELECT org_id FROM ${ORGS} WHERE slug=?`, [slug]) !== undefined)
+      throw failure("INPUT_CONFLICT", "Org slug already exists");
+    const orgId = `org_${base64url(crypto.getRandomValues(new Uint8Array(12)))}`;
+    db.run(`INSERT INTO ${ORGS} (org_id, slug, created_at) VALUES (?, ?, ?)`, [
+      orgId,
+      slug,
+      now,
+    ]);
+    return { orgId, slug, createdAt: now };
+  });
+}
+
+export function bindOrgProject(
+  db: SqlDatabase,
+  orgId: string,
+  project: string,
+  now: number,
+): void {
+  requireOrg(db, orgId);
+  db.run(
+    `INSERT INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET org_id=excluded.org_id, added_at=excluded.added_at`,
+    [project, orgId, now],
+  );
+}
+
+export async function addOrgMember(
+  db: SqlDatabase,
+  orgId: string,
+  identity: DirectoryIdentity,
+  role: MemberRole,
+  now: number,
+): Promise<OrgMember> {
+  if (!isMemberRole(role))
+    throw failure("INPUT_INVALID", "Invalid member role");
+  requireOrg(db, orgId);
+  const approver = await approverOf(identity);
+  db.run(
+    `INSERT INTO ${ORG_MEMBERS} (org_id, issuer, subject, approver, role, added_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(org_id, issuer, subject) DO UPDATE SET approver=excluded.approver, role=excluded.role, revoked_at=NULL`,
+    [orgId, identity.issuer, identity.subject, approver, role, now],
+  );
+  return orgMemberOf(
+    db.get(
+      `SELECT * FROM ${ORG_MEMBERS} WHERE org_id=? AND issuer=? AND subject=?`,
+      [orgId, identity.issuer, identity.subject],
+    )!,
+  );
+}
+
+export const listOrgMembers = (db: SqlDatabase, orgId: string): OrgMember[] =>
+  db
+    .all(
+      `SELECT * FROM ${ORG_MEMBERS} WHERE org_id=? ORDER BY added_at, issuer, subject`,
+      [orgId],
+    )
+    .map(orgMemberOf);
+
+export function revokeOrgMember(
+  db: SqlDatabase,
+  orgId: string,
+  issuer: string,
+  subject: string,
+  now: number,
+): { approver: string } | undefined {
+  const row = db.get(
+    `SELECT approver FROM ${ORG_MEMBERS} WHERE org_id=? AND issuer=? AND subject=?`,
+    [orgId, issuer, subject],
+  );
+  if (row === undefined) return undefined;
+  db.run(
+    `UPDATE ${ORG_MEMBERS} SET revoked_at=? WHERE org_id=? AND issuer=? AND subject=? AND revoked_at IS NULL`,
+    [now, orgId, issuer, subject],
+  );
+  return { approver: String(row.approver) };
+}
+
 export async function mintInvite(
   db: SqlDatabase,
   project: string,
@@ -85,6 +233,8 @@ export async function mintInvite(
   ttlMs: number,
   now: number,
 ): Promise<MintedInvite> {
+  if (!isMemberRole(role))
+    throw failure("INPUT_INVALID", "Invalid member role");
   const secret = base64url(
     crypto.getRandomValues(new Uint8Array(SECRET_BYTES)),
   );
@@ -137,6 +287,7 @@ export async function redeemInvite(
       return memberOf(existing);
     if (
       invite === undefined ||
+      !isMemberRole(invite.role) ||
       invite.used_at !== null ||
       invite.revoked_at !== null ||
       Number(invite.expires_at) <= now
@@ -169,32 +320,60 @@ export async function redeemInvite(
   });
 }
 
-export function isMember(
+const lookupRole = (
+  db: SqlDatabase,
+  project: string,
+  directWhere: string,
+  orgWhere: string,
+  params: readonly string[],
+): MemberRole | undefined => {
+  const direct = db.get(
+    `SELECT role, revoked_at FROM ${MEMBERS} WHERE project=? AND ${directWhere}`,
+    [project, ...params],
+  );
+  if (direct !== undefined)
+    return direct.revoked_at === null ? parseRole(direct.role) : undefined;
+  return parseRole(
+    db.get(
+      `SELECT m.role FROM ${ORG_PROJECTS} p JOIN ${ORG_MEMBERS} m ON m.org_id=p.org_id WHERE p.project=? AND ${orgWhere} AND m.revoked_at IS NULL`,
+      [project, ...params],
+    )?.role,
+  );
+};
+
+export const memberRole = (
   db: SqlDatabase,
   project: string,
   issuer: string,
   subject: string,
-): boolean {
-  return (
-    db.get(
-      `SELECT subject FROM ${MEMBERS} WHERE project=? AND issuer=? AND subject=? AND revoked_at IS NULL`,
-      [project, issuer, subject],
-    ) !== undefined
+): MemberRole | undefined =>
+  lookupRole(
+    db,
+    project,
+    "issuer=? AND subject=?",
+    "m.issuer=? AND m.subject=?",
+    [issuer, subject],
   );
-}
 
-export function isApproverMember(
+export const approverRole = (
   db: SqlDatabase,
   project: string,
   approver: string,
-): boolean {
-  return (
-    db.get(
-      `SELECT subject FROM ${MEMBERS} WHERE project=? AND approver=? AND revoked_at IS NULL`,
-      [project, approver],
-    ) !== undefined
-  );
-}
+): MemberRole | undefined =>
+  lookupRole(db, project, "approver=?", "m.approver=?", [approver]);
+
+export const isMember = (
+  db: SqlDatabase,
+  project: string,
+  issuer: string,
+  subject: string,
+): boolean => memberRole(db, project, issuer, subject) !== undefined;
+
+export const isApproverMember = (
+  db: SqlDatabase,
+  project: string,
+  approver: string,
+): boolean => approverRole(db, project, approver) !== undefined;
 
 export function listMembers(db: SqlDatabase, project: string): Member[] {
   return db
@@ -245,6 +424,15 @@ export interface DirectoryPort {
   ): Promise<Member | undefined>;
   isMember(project: string, issuer: string, subject: string): Promise<boolean>;
   isApproverMember?(project: string, approver: string): Promise<boolean>;
+  memberRole?(
+    project: string,
+    issuer: string,
+    subject: string,
+  ): Promise<MemberRole | undefined>;
+  approverRole?(
+    project: string,
+    approver: string,
+  ): Promise<MemberRole | undefined>;
   listMembers(project: string): Promise<readonly Member[]>;
   revokeMember(
     project: string,
@@ -285,6 +473,11 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
   }
   const withQuery = (path: string, values: Record<string, string>) =>
     `${path}?${new URLSearchParams(values)}`;
+  const lookup = (path: string, values: Record<string, string>) =>
+    call(withQuery(path, values), "GET") as Promise<{
+      active: boolean;
+      role?: unknown;
+    }>;
   return {
     mintInvite: async (project, role, ttlMs) =>
       (await call("/invites", "POST", {
@@ -312,23 +505,13 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       }
     },
     isMember: async (project, issuer, subject) =>
-      (
-        (await call(
-          withQuery("/member", { project, issuer, subject }),
-          "GET",
-        )) as {
-          active: boolean;
-        }
-      ).active === true,
+      (await lookup("/member", { project, issuer, subject })).active === true,
+    memberRole: async (project, issuer, subject) =>
+      parseRole((await lookup("/member", { project, issuer, subject })).role),
     isApproverMember: async (project, approver) =>
-      (
-        (await call(
-          withQuery("/approver-member", { project, approver }),
-          "GET",
-        )) as {
-          active: boolean;
-        }
-      ).active === true,
+      (await lookup("/approver-member", { project, approver })).active === true,
+    approverRole: async (project, approver) =>
+      parseRole((await lookup("/approver-member", { project, approver })).role),
     listMembers: async (project) =>
       (await call(withQuery("/members", { project }), "GET")) as Member[],
     revokeMember: async (project, issuer, subject) =>
@@ -353,18 +536,32 @@ export function directoryClient(env: unknown): DirectoryPort | undefined {
     : undefined;
 }
 
-export async function memberAllowed(
+const resolveMemberRole = async (
+  directory: DirectoryPort,
+  project: string,
+  identity: DirectoryIdentity,
+): Promise<MemberRole | undefined> =>
+  directory.memberRole !== undefined
+    ? await directory.memberRole(project, identity.issuer, identity.subject)
+    : (await directory.isMember(project, identity.issuer, identity.subject))
+      ? MEMBER_ROLE
+      : undefined;
+
+export const memberRoleOf = async (
   directory: DirectoryPort | undefined,
   project: string,
   identity: DirectoryIdentity,
-): Promise<boolean> {
-  if (directory === undefined) return false;
-  try {
-    return await directory.isMember(project, identity.issuer, identity.subject);
-  } catch {
-    return false;
-  }
-}
+): Promise<MemberRole | undefined> =>
+  directory === undefined
+    ? undefined
+    : resolveMemberRole(directory, project, identity).catch(() => undefined);
+
+export const memberAllowed = async (
+  directory: DirectoryPort | undefined,
+  project: string,
+  identity: DirectoryIdentity,
+): Promise<boolean> =>
+  (await memberRoleOf(directory, project, identity)) !== undefined;
 
 export interface MemberRevocation {
   readonly member: { readonly approver: string };

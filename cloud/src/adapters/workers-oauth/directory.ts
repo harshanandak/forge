@@ -1,17 +1,16 @@
 import {
   DEFAULT_INVITE_TTL_MS,
   DIRECTORY_SCHEMA,
-  MEMBER_ROLE,
-  isApproverMember,
-  isMember,
+  approverRole,
+  isMemberRole,
   listInvites,
   listMembers,
   MAX_INVITE_TTL_MS,
+  memberRole,
   mintInvite,
   redeemInvite,
   revokeInvite,
   revokeMember,
-  type MemberRole,
 } from "../../auth/directory.ts";
 import { writableStore, type DurableStorage } from "../../store.ts";
 
@@ -63,11 +62,11 @@ export class Directory {
         return refused("INPUT_INVALID", "The body must be a JSON object");
       if (route === "POST /invites") {
         const project = filled(input, "project"),
-          role = filled(input, "role") as MemberRole | undefined,
+          role = filled(input, "role"),
           ttlMs = input.ttlMs ?? DEFAULT_INVITE_TTL_MS;
         if (
           project === undefined ||
-          role !== MEMBER_ROLE ||
+          !isMemberRole(role) ||
           typeof ttlMs !== "number" ||
           !Number.isSafeInteger(ttlMs) ||
           ttlMs <= 0 ||
@@ -75,7 +74,7 @@ export class Directory {
         )
           return refused(
             "INPUT_INVALID",
-            "An invite needs the tester role and a lifetime within 30 days",
+            "An invite needs a valid role and a lifetime within 30 days",
           );
         return ok(
           await mintInvite(this.#db(), project, role, ttlMs, Date.now()),
@@ -107,7 +106,8 @@ export class Directory {
             "INPUT_INVALID",
             "project, issuer and subject are required",
           );
-        return ok({ active: isMember(this.#db(), project, issuer, subject) });
+        const role = memberRole(this.#db(), project, issuer, subject);
+        return ok({ active: role !== undefined, ...(role ? { role } : {}) });
       }
       if (route === "GET /approver-member") {
         const project = url.searchParams.get("project"),
@@ -119,9 +119,8 @@ export class Directory {
           !/^[0-9a-f]{64}$/.test(approver)
         )
           return refused("INPUT_INVALID", "project and approver are required");
-        return ok({
-          active: isApproverMember(this.#db(), project, approver),
-        });
+        const role = approverRole(this.#db(), project, approver);
+        return ok({ active: role !== undefined, ...(role ? { role } : {}) });
       }
       if (route === "POST /invites/revoke") {
         const project = filled(input, "project"),

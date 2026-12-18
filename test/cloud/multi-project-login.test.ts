@@ -250,7 +250,7 @@ function fixture(extra: readonly string[] = []) {
   const holder = (project: string, token: string) =>
     send(`/p/${project}/holder?subject=work-1`, { headers: bearer(token) });
   const admitMember = async (project: string) => {
-    const invite = await directoryPort.mintInvite(project, "tester");
+    const invite = await directoryPort.mintInvite(project, "member");
     await directoryPort.redeemInvite(invite.secret, {
       issuer: ISSUER,
       subject: MEMBER,

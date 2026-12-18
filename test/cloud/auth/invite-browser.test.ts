@@ -186,7 +186,7 @@ function fixture(env: Record<string, string> = vars) {
       cookie === undefined ? {} : { cookie },
     );
   const through = async (proof = "member", ttlMs?: number) => {
-    const invite = await directory.mintInvite("p", "tester", ttlMs);
+    const invite = await directory.mintInvite("p", "member", ttlMs);
     const posted = await post(invite.secret);
     const state = stateOf(posted);
     const bind = bindOf(posted);
@@ -256,7 +256,7 @@ test("an invite signs in through Clerk and makes the tester a member", async () 
         project: "p",
         issuer: "https://clerk.example",
         subject: MEMBER,
-        role: "tester",
+        role: "member",
         addedAt: start,
         revokedAt: null,
       },
@@ -297,7 +297,7 @@ test("a revoked invite is refused after sign-in", async () => {
   const f = fixture();
   try {
     await f.provision();
-    const invite = await f.directory.mintInvite("p", "tester");
+    const invite = await f.directory.mintInvite("p", "member");
     expect(await f.directory.revokeInvite("p", invite.inviteId)).toBe(true);
     const posted = await f.post(invite.secret);
     const done = await f.callback(
