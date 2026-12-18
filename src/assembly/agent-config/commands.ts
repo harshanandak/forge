@@ -349,6 +349,19 @@ function apply(
         retry: "never",
       });
 
+    const oversized = plan.writes.filter(
+      (write) => write.content.byteLength > INSTALLED_BYTES,
+    );
+    if (oversized.length > 0)
+      throw new ForgeFailure({
+        code: "LIMIT_EXCEEDED",
+        message: `Projected agent configuration exceeds ${INSTALLED_BYTES} bytes.`,
+        observed: {
+          paths: oversized.slice(0, SHOWN_PROBLEMS).map(({ path }) => path),
+        },
+        retry: "never",
+      });
+
     const changedWrites = plan.writes.filter((write) => write.changed);
     const unchangedState =
       changedWrites.length === 0 &&
