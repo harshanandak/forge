@@ -249,7 +249,7 @@ test("route.get matches mixed-case model overrides only on Windows", async () =>
         },
         process: {
           resolve: () => ({ kind: "resolved" }),
-          run: async (_node: unknown, args: string[]) => {
+          run: (_node: unknown, args: string[]) => {
             script = args[0];
             return {
               signal: null,
