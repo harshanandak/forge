@@ -136,6 +136,7 @@ if (process.argv[2] === "--gh") {
       "forge-review",
       "forge-land",
       "forge-loop",
+      "forge-agent-config-start",
     ])
       assert.ok(synced.written.includes(`.agents/skills/${skill}/SKILL.md`));
     commit("chore: import delivery template");
