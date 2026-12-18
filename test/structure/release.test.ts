@@ -106,6 +106,7 @@ function requiredReadback(w: ReturnType<typeof workflow>) {
     "registry-visibility",
     "readback",
     "promote",
+    "tag",
   ]) {
     const job = w.jobs[name]!;
     assert.equal(job.if, undefined, `${name} cannot be conditional`);
@@ -192,6 +193,23 @@ test("release approvals, dependency chain and OIDC cannot be bypassed", () => {
   expect(w.jobs["registry-visibility"]?.needs).toEqual(["verify", "publish"]);
   expect(w.jobs.readback?.needs).toEqual(["verify", "registry-visibility"]);
   expect(w.jobs.promote?.needs).toEqual(["verify", "readback"]);
+  const tag = w.jobs.tag!;
+  expect(tag.needs).toEqual(["verify", "promote"]);
+  expect(tag.permissions).toEqual({ contents: "write" });
+  expect(tag.steps).toHaveLength(1);
+  const preflight = w.jobs.verify!.steps.find(
+    (step) => step.env?.TAG_MODE === "check",
+  );
+  expect(preflight?.env).toMatchObject({
+    VERSION: "${{ steps.check.outputs.version }}",
+    SOURCE_SHA: "${{ steps.source.outputs.source_sha }}",
+  });
+  expect(tag.steps[0]?.env).toMatchObject({
+    TAG_MODE: "create",
+    VERSION: "${{ needs.verify.outputs.version }}",
+    SOURCE_SHA: "${{ needs.verify.outputs.source_sha }}",
+  });
+  expect(tag.steps[0]?.run).toBe(preflight?.run);
   const steps = w.jobs.publish!.steps;
   const publish = steps.filter((step) => step.run?.includes("npm publish"));
   const hash = steps.find((s) => s.run?.includes("process.env.EXPECTED"));
