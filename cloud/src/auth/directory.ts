@@ -493,6 +493,12 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       active: boolean;
       role?: unknown;
     }>;
+  const roleOf = ({ active, role }: { active: boolean; role?: unknown }) =>
+    active !== true
+      ? undefined
+      : role === undefined
+        ? MEMBER_ROLE
+        : parseRole(role);
   return {
     mintInvite: async (project, role, ttlMs) =>
       (await call("/invites", "POST", {
@@ -522,11 +528,11 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
     isMember: async (project, issuer, subject) =>
       (await lookup("/member", { project, issuer, subject })).active === true,
     memberRole: async (project, issuer, subject) =>
-      parseRole((await lookup("/member", { project, issuer, subject })).role),
+      roleOf(await lookup("/member", { project, issuer, subject })),
     isApproverMember: async (project, approver) =>
       (await lookup("/approver-member", { project, approver })).active === true,
     approverRole: async (project, approver) =>
-      parseRole((await lookup("/approver-member", { project, approver })).role),
+      roleOf(await lookup("/approver-member", { project, approver })),
     listMembers: async (project) =>
       (await call(withQuery("/members", { project }), "GET")) as Member[],
     revokeMember: async (project, issuer, subject) =>
