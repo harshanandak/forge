@@ -44,6 +44,7 @@ const CONFIGURATION = {
 };
 const INSTALLED_BYTES = 1_048_576;
 const SHOWN_PROBLEMS = 50;
+const MAX_TRUST_REVISION = 1_000_000_000;
 
 type AttendedApproval = NonNullable<
   Parameters<ForegroundHandler>[2]["attendedApproval"]
@@ -188,6 +189,70 @@ async function init(
   });
 }
 
+async function trust(
+  root: string,
+  deviceRoot: string,
+  args: Record<string, unknown>,
+  approve: AttendedApproval,
+): Promise<object> {
+  const { bundle } = loadAndRender(root);
+  const profile = bundle.manifest.profile.name;
+  const digest = bundle.bundleDigest;
+  const existing = readDeviceTrust(deviceRoot);
+  if (!existing)
+    refuse(
+      "CONTEXT_MISSING",
+      "Run `forge setup init` before trusting a bundle.",
+    );
+  if (existing.profile !== profile)
+    refuse("INPUT_CONFLICT", "This device is bound to a different profile.");
+  const revision =
+    typeof args.revision === "number" ? args.revision : existing.revision + 1;
+  if (revision <= existing.revision)
+    refuse(
+      "INPUT_CONFLICT",
+      "Trust revision must exceed the current trusted revision.",
+    );
+  if (revision > MAX_TRUST_REVISION)
+    refuse(
+      "INPUT_CONFLICT",
+      "Trust revision exceeds the maximum allowed revision.",
+    );
+  await requireApproval(
+    approve,
+    `Trust agent-config profile "${profile}" at revision ${revision} with digest ${digest}.`,
+    "forge setup trust",
+  );
+  return withAgentConfigLock(deviceRoot, () => {
+    const current = readDeviceTrust(deviceRoot);
+    if (
+      !current ||
+      current.profile !== profile ||
+      revision <= current.revision ||
+      revision > MAX_TRUST_REVISION
+    )
+      refuse("INPUT_CONFLICT", "Device trust changed during approval.");
+    const latest = loadAndRender(root).bundle;
+    if (
+      latest.manifest.profile.name !== profile ||
+      latest.bundleDigest !== digest
+    )
+      refuse(
+        "INPUT_CONFLICT",
+        "The configuration folder changed during approval.",
+      );
+    writeDeviceTrust(deviceRoot, {
+      schemaVersion: TRUST_SCHEMA_VERSION,
+      profile,
+      revision,
+      pinnedDigest: digest,
+      ...(current.publicKey ? { publicKey: current.publicKey } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    return { profile, revision, digest };
+  });
+}
+
 type Execute = (
   root: string,
   deviceRoot: string,
@@ -224,4 +289,5 @@ const handler =
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["setup.check", handler((root, deviceRoot) => check(root, deviceRoot))],
   ["setup.init", handler(init)],
+  ["setup.trust", handler(trust)],
 ]);

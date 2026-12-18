@@ -7,6 +7,10 @@
     "setup.init": {
       "title": "Bind device to agent configuration profile",
       "summary": "Bind this device to the folder's profile and optionally pin an Ed25519 owner public key. Requires attended owner approval."
+    },
+    "setup.trust": {
+      "title": "Approve current agent configuration bundle",
+      "summary": "Approve this folder's whole-bundle digest at a monotonic revision on this device. Requires attended owner approval."
     }
   }
 }
