@@ -42,6 +42,8 @@ import {
 } from "../../core/config/files.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import {
+  createPrivateDirectory,
+  createPrivateFile,
   errorCode,
   publishExclusive,
   removeDurable,
@@ -285,11 +287,10 @@ function ensureDurableParents(
     const dir = missing[i];
     if (dir === undefined) continue;
     try {
-      mkdirSync(dir);
+      createPrivateDirectory(dir);
     } catch (error) {
       if (errorCode(error) !== "EEXIST") throw error;
     }
-    syncParentDirectory(dir);
   }
   return resolveIn(root, path, linkMode);
 }
@@ -329,7 +330,7 @@ export function writeDurableIfExpected(
     `.${basename(target)}.${randomUUID()}.tmp`,
   );
   let renamed = false;
-  const fd = openSync(temporary, "wx");
+  const fd = createPrivateFile(temporary, false);
   try {
     try {
       writeFileSync(fd, bytes);
@@ -468,7 +469,7 @@ export function nodeConfigFiles(
         dirname(target),
         `.${basename(target)}.${randomUUID()}.tmp`,
       );
-      const fd = openSync(temporary, "wx");
+      const fd = createPrivateFile(temporary, false);
       try {
         try {
           writeFileSync(fd, bytes);

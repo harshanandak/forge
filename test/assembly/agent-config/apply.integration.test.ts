@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -354,6 +355,10 @@ test("writeDurableIfExpected refuses concurrent creation, modification, and dele
       { strict: true },
     );
     expect(readFileSync(join(root, ".claude/new.md"), "utf8")).toBe("first\n");
+    if (process.platform !== "win32") {
+      expect(statSync(join(root, ".claude")).mode & 0o777).toBe(0o700);
+      expect(statSync(join(root, ".claude/new.md")).mode & 0o777).toBe(0o600);
+    }
 
     expect(() =>
       writeDurableIfExpected(
