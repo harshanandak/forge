@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Readable, Writable } from "node:stream";
 import { runCommand } from "../../src/surface/command.ts";
 import { INPUT_STDIN_MAX_BYTES } from "../../src/surface/stdin-input.ts";
-import { candidate, fakeCatalog } from "./fixtures/catalog.ts";
+import { fakeCatalog } from "./fixtures/catalog.ts";
 
 async function command(argv: readonly string[], stdin: string) {
   const catalog = fakeCatalog();

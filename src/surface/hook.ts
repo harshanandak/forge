@@ -1,7 +1,7 @@
 import type { SurfaceCatalog } from "./catalog.ts";
 import { dispatch, type CallOptions } from "./dispatch.ts";
 import { failure, respond, type SurfaceResponse } from "./result.ts";
-import { readBoundedUtf8 } from "./stdin-input.ts";
+import { INPUT_STDIN_MAX_BYTES, readBoundedUtf8 } from "./stdin-input.ts";
 
 /** The host supplies the event's JSON input; operation selection remains catalog-driven. */
 export async function runHook(
@@ -9,7 +9,7 @@ export async function runHook(
   op: string,
   input: AsyncIterable<Uint8Array>,
   options: Omit<CallOptions, "caller"> = {},
-  maxBytes = 1_048_576,
+  maxBytes: number = INPUT_STDIN_MAX_BYTES,
 ): Promise<SurfaceResponse> {
   try {
     const read = await readBoundedUtf8(input, maxBytes);
