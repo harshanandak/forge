@@ -1,5 +1,6 @@
 import { entryKind } from "../../adapters/fs/index.ts";
 import { createProcessPort } from "../../adapters/process/index.ts";
+import { GIT_LOCATION_VARIABLES } from "../../adapters/vcs-git/index.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ProcessPort, ProcessResult } from "../../ports/process.ts";
@@ -20,7 +21,8 @@ export interface GitRunner {
 function userEnvironment(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env))
-    if (value !== undefined) env[name] = value;
+    if (value !== undefined && !GIT_LOCATION_VARIABLES.has(name.toUpperCase()))
+      env[name] = value;
   return env;
 }
 

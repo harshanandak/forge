@@ -483,3 +483,28 @@ test("setup push refuses a profile switched during approval and leaves no config
     git(a.root, w.gitHome, ["diff", "--cached", "--name-only"]).trim(),
   ).toBe("");
 });
+
+test("setup push ignores inherited GIT_DIR and GIT_WORK_TREE that point at another checkout", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig("instructions/shared/behavior.md", "Stay in this repo.\n");
+
+  const bHead = b.head();
+  const saved = { dir: process.env.GIT_DIR, tree: process.env.GIT_WORK_TREE };
+  process.env.GIT_DIR = join(b.root, ".git");
+  process.env.GIT_WORK_TREE = b.root;
+  try {
+    expect(
+      await a.run("setup.push", { message: "location vars" }, approve),
+    ).toMatchObject({ ok: true, result: { committed: true, pushed: true } });
+  } finally {
+    if (saved.dir === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = saved.dir;
+    if (saved.tree === undefined) delete process.env.GIT_WORK_TREE;
+    else process.env.GIT_WORK_TREE = saved.tree;
+  }
+  expect(w.headOfBare()).toBe(a.head());
+  expect(b.head()).toBe(bHead);
+});

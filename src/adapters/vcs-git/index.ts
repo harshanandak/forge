@@ -50,7 +50,7 @@ export interface VcsAdapterOptions {
  * Variables that point git somewhere other than the directory we ask about. They leak in when Forge
  * itself runs inside a git hook or a test of git, and they silently redirect every command.
  */
-const LOCATION_VARIABLES = new Set([
+export const GIT_LOCATION_VARIABLES: ReadonlySet<string> = new Set([
   "GIT_DIR",
   "GIT_WORK_TREE",
   "GIT_INDEX_FILE",
@@ -68,7 +68,7 @@ function gitEnvironment(
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(base)) {
-    if (!LOCATION_VARIABLES.has(name.toUpperCase())) env[name] = value;
+    if (!GIT_LOCATION_VARIABLES.has(name.toUpperCase())) env[name] = value;
   }
   // Reads never write: status must not refresh the index. Messages are parsed, so keep them in English.
   env["GIT_OPTIONAL_LOCKS"] = "0";
