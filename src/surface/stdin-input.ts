@@ -50,7 +50,8 @@ export async function substituteInputStdin(
   const read = await readBoundedUtf8(input, maxBytes);
   if (read.kind === "limit") return { kind: "limit" };
   const resolved = [...argv];
-  resolved[index] = read.text;
+  resolved[index] =
+    argv[index] === "--input=-" ? `--input=${read.text}` : read.text;
   return { kind: "ok", argv: resolved };
 }
 
