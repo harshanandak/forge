@@ -12,7 +12,14 @@ import {
 import type { Unavailable } from "../../generated/types.ts";
 import type { ProcessPort, ProcessResult } from "../../ports/process.ts";
 import type { VcsPort, WorkingTreeStatus } from "../../ports/vcs.ts";
-import { plainOriginUrl } from "./origin-config.ts";
+import {
+  fastCurrentBranch,
+  fastDefaultBranch,
+  fastRevision,
+  type FastRefStore,
+  type RefLocation,
+} from "./fast-head.ts";
+import { isPlainNonBareConfig, plainOriginUrl } from "./origin-config.ts";
 
 export type GitErrorCode =
   "GIT_UNAVAILABLE" | "GIT_FAILED" | "GIT_OUTPUT_LIMIT";
@@ -351,6 +358,18 @@ export async function mainCheckoutPath(
   const own = resolvePath(dir);
   if (nearestGitEntry(own)?.kind !== "file") return own;
   const env = gitEnvironment(options.env);
+  const plain = plainNonBareRepo(own, env);
+  if (plain !== undefined) {
+    if (plain.gitDir === plain.commonDir) return own;
+    const target = canonicalDir(own);
+    if (target !== undefined) {
+      const main =
+        basename(plain.commonDir) === ".git"
+          ? dirname(plain.commonDir)
+          : plain.commonDir;
+      return resolvePath(main, relative(plain.top, target));
+    }
+  }
   const found = options.process.resolve("git", env);
   if (found.kind === "unavailable") return own;
   try {
@@ -404,10 +423,12 @@ const CONFIG_OVERRIDES = new Set([
 const ORIGIN_CONFIG_LIMIT_BYTES = 1_048_576;
 const GIT_HEAD = /^(?:ref: refs\/\S+|[0-9a-f]{40}(?:[0-9a-f]{24})?)\s*$/;
 
-function plainMetadataFile(path: string): string | undefined {
+function plainMetadataFile(
+  path: string,
+  limit = ORIGIN_CONFIG_LIMIT_BYTES,
+): string | undefined {
   const stat = metadataEntry(path);
-  if (!stat?.isFile() || stat.size > ORIGIN_CONFIG_LIMIT_BYTES)
-    return undefined;
+  if (!stat?.isFile() || stat.size > limit) return undefined;
   return readFileSync(path, "utf8");
 }
 
@@ -416,15 +437,26 @@ function ownedByCurrentUser(path: string): boolean {
   return user === undefined || metadataEntry(path)?.uid === user;
 }
 
-function recordedOrigin(
+interface PlainGitRepo {
+  readonly entryRoot: string;
+  readonly top: string;
+  readonly gitDir: string;
+  readonly commonDir: string;
+  readonly adminRaw: string;
+  readonly sharedRaw: string;
+  readonly config: string;
+  readonly readInclude: (path: string) => string;
+}
+
+function plainRepoLayout(
   dir: string,
   env: Readonly<Record<string, string>>,
-): string | undefined {
+): PlainGitRepo | undefined {
   if (Object.keys(env).some((name) => CONFIG_OVERRIDES.has(name.toUpperCase())))
     return undefined;
   const entry = nearestGitEntry(dir);
   if (entry === undefined) return undefined;
-  for (let current = dir; ; current = dirname(current)) {
+  for (let current = resolvePath(dir); ; current = dirname(current)) {
     if (repositoryDir(current)) return undefined;
     if (current === entry.root) break;
     const parent = dirname(current);
@@ -452,13 +484,78 @@ function recordedOrigin(
       ![entry.root, dotGit, admin, shared].every(ownedByCurrentUser)
     )
       return undefined;
-    const config = plainMetadataFile(join(shared, "config"));
+    const top = canonicalDir(entry.root);
+    const gitDir = canonicalGitDirectory(admin);
+    const commonDir = canonicalGitDirectory(shared);
+    if (top === undefined) return undefined;
+    const config = plainMetadataFile(join(commonDir, "config"));
     if (config === undefined) return undefined;
-    return plainOriginUrl(config, (path) => {
-      const included = plainMetadataFile(join(shared, path));
+    const readInclude = (path: string) => {
+      const included = plainMetadataFile(join(commonDir, path));
       if (included === undefined) throw new Error("unreadable include");
       return included;
-    });
+    };
+    return {
+      entryRoot: entry.root,
+      top,
+      gitDir,
+      commonDir,
+      adminRaw: admin,
+      sharedRaw: shared,
+      config,
+      readInclude,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function plainNonBareRepo(
+  dir: string,
+  env: Readonly<Record<string, string>>,
+): PlainGitRepo | undefined {
+  const repo = plainRepoLayout(dir, env);
+  if (repo === undefined) return undefined;
+  if (
+    metadataEntry(join(repo.sharedRaw, "reftable")) !== undefined ||
+    metadataEntry(join(repo.adminRaw, "reftable")) !== undefined ||
+    metadataEntry(join(repo.adminRaw, "config.worktree")) !== undefined ||
+    metadataEntry(join(repo.commonDir, "commondir")) !== undefined
+  )
+    return undefined;
+  try {
+    return isPlainNonBareConfig(repo.config, repo.readInclude)
+      ? repo
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function refStoreFor(repo: PlainGitRepo): FastRefStore {
+  const targetPath = (
+    location: RefLocation,
+    segments: readonly string[],
+  ): string =>
+    join(location === "git" ? repo.gitDir : repo.commonDir, ...segments);
+  return {
+    hasEntry(location, segments) {
+      return metadataEntry(targetPath(location, segments)) !== undefined;
+    },
+    readFile(location, segments, maxBytes) {
+      return plainMetadataFile(targetPath(location, segments), maxBytes);
+    },
+  };
+}
+
+function recordedOrigin(
+  dir: string,
+  env: Readonly<Record<string, string>>,
+): string | undefined {
+  const repo = plainRepoLayout(dir, env);
+  if (repo === undefined) return undefined;
+  try {
+    return plainOriginUrl(repo.config, repo.readInclude);
   } catch {
     return undefined;
   }
@@ -601,6 +698,9 @@ export function createVcsPort(options: VcsAdapterOptions): VcsPort {
 
   return {
     async root(dir: string): Promise<string | Unavailable> {
+      const plain = plainNonBareRepo(dir, env);
+      if (plain !== undefined && plain.entryRoot === plain.top)
+        return plain.top;
       const outcome = await git(dir, ["rev-parse", "--show-toplevel"]);
       if (!outcome.ok) return outcome.unavailable;
       const { result } = outcome;
@@ -614,6 +714,11 @@ export function createVcsPort(options: VcsAdapterOptions): VcsPort {
           "the ref is empty or holds a control character",
           "Pass a branch, tag or revision name.",
         );
+      }
+      const plain = plainNonBareRepo(root, env);
+      if (plain !== undefined) {
+        const fast = fastRevision(refStoreFor(plain), ref);
+        if (fast !== undefined) return fast;
       }
       const outcome = await git(root, [
         "rev-parse",
@@ -635,6 +740,11 @@ export function createVcsPort(options: VcsAdapterOptions): VcsPort {
     },
 
     async currentBranch(root: string): Promise<string | undefined> {
+      const plain = plainNonBareRepo(root, env);
+      if (plain !== undefined) {
+        const fast = fastCurrentBranch(refStoreFor(plain));
+        if (fast !== undefined) return fast.branch;
+      }
       // exit 1 with --quiet means HEAD is detached; an unborn branch still has a name.
       const result = await mustGit(
         root,
@@ -654,6 +764,16 @@ export function createVcsPort(options: VcsAdapterOptions): VcsPort {
           `"${remote}" is not a usable remote name`,
           "Pass the remote's name, for example origin.",
         );
+      }
+      const plain = plainNonBareRepo(root, env);
+      if (plain !== undefined) {
+        const fast = fastDefaultBranch(refStoreFor(plain), remote);
+        if (fast?.kind === "branch") return fast.branch;
+        if (fast?.kind === "missing")
+          return unavailable(
+            `the default branch of "${remote}" is not recorded locally`,
+            `Fetch it, then run git remote set-head ${remote} --auto.`,
+          );
       }
       const prefix = `refs/remotes/${remote}/`;
       const outcome = await git(root, [

@@ -60,10 +60,11 @@ function parseSetting(
   return { name: key[1]!.toLowerCase(), value: line.slice(start, end) };
 }
 
-export function plainOriginUrl(
+function readPlainGitConfig(
   config: string,
   readIncluded: (path: string) => string,
-): string | undefined {
+  requireOriginUrl: boolean,
+): { readonly ok: boolean; readonly originUrl: string | undefined } {
   let url: string | undefined;
   const readable = (text: string, nested: boolean): boolean => {
     if (UNUSUAL_TEXT.test(text)) return false;
@@ -84,7 +85,10 @@ export function plainOriginUrl(
       const value = setting.value;
       if (key === "core.repositoryformatversion" && !/^[01]$/.test(value))
         return false;
-      if (key === "core.bare" && !/^(?:true|false)$/i.test(value)) return false;
+      if (key === "core.bare") {
+        if (!/^(?:true|false)$/i.test(value)) return false;
+        if (!requireOriginUrl && value.toLowerCase() === "true") return false;
+      }
       if (key === "core.worktree") return false;
       if (key === "include.path") {
         if (
@@ -94,12 +98,27 @@ export function plainOriginUrl(
           return false;
         if (!readable(readIncluded(ACCOUNTS_INCLUDE), true)) return false;
       }
-      if (key === "remote.origin.url") {
+      if (requireOriginUrl && key === "remote.origin.url") {
         if (!/^[^\s"\\]+$/.test(value)) return false;
         url = value;
       }
     }
     return true;
   };
-  return readable(config, false) ? url : undefined;
+  return { ok: readable(config, false), originUrl: url };
+}
+
+export function plainOriginUrl(
+  config: string,
+  readIncluded: (path: string) => string,
+): string | undefined {
+  const parsed = readPlainGitConfig(config, readIncluded, true);
+  return parsed.ok ? parsed.originUrl : undefined;
+}
+
+export function isPlainNonBareConfig(
+  config: string,
+  readIncluded: (path: string) => string,
+): boolean {
+  return readPlainGitConfig(config, readIncluded, false).ok;
 }
