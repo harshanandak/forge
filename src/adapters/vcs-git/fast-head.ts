@@ -7,6 +7,7 @@ export interface FastRefStore {
     segments: readonly string[],
     maxBytes?: number,
   ): string | undefined;
+  isCommit(oid: string): boolean;
 }
 
 const PACKED_REFS_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -14,12 +15,24 @@ const OID_SHA1 = /^[0-9a-f]{40}$/;
 const SYMREF = /^ref:[ \t]+(refs\/\S+)$/;
 const SIMPLE_REF_NAME = /^[A-Za-z0-9._/-]+$/;
 const HEX_ONLY = /^[0-9a-f]{4,64}$/i;
+const PRIVATE_REF_PREFIXES = [
+  "refs/worktree/",
+  "refs/bisect/",
+  "refs/rewritten/",
+];
+
+function refLocation(ref: string): RefLocation {
+  return PRIVATE_REF_PREFIXES.some((prefix) => ref.startsWith(prefix))
+    ? "git"
+    : "common";
+}
 
 function refSegments(name: string): readonly string[] | undefined {
   if (
     !SIMPLE_REF_NAME.test(name) ||
     name.startsWith("/") ||
     name.endsWith("/") ||
+    name.endsWith(".") ||
     name.includes("//") ||
     name.includes("..") ||
     name.endsWith(".lock")
@@ -27,7 +40,13 @@ function refSegments(name: string): readonly string[] | undefined {
     return undefined;
   const parts = name.split("/");
   if (
-    parts.some((part) => part === "" || part === "." || part.endsWith(".lock"))
+    parts.some(
+      (part) =>
+        part === "" ||
+        part.startsWith(".") ||
+        part.endsWith(".") ||
+        part.endsWith(".lock"),
+    )
   )
     return undefined;
   return parts;
@@ -65,14 +84,15 @@ function resolveCommitRef(
   if (store.hasEntry("common", parts)) {
     const line = store.readFile("common", parts)?.trim();
     if (line === undefined) return undefined;
-    if (OID_SHA1.test(line)) return line;
+    if (OID_SHA1.test(line)) return store.isCommit(line) ? line : undefined;
     const sym = SYMREF.exec(line);
     return sym === null
       ? undefined
       : resolveCommitRef(store, sym[1]!, depth + 1);
   }
   const packed = readPackedRefs(store);
-  return packed?.get(target);
+  const oid = packed?.get(target);
+  return oid !== undefined && store.isCommit(oid) ? oid : undefined;
 }
 
 function followSymbolicRef(
@@ -83,8 +103,9 @@ function followSymbolicRef(
   for (let depth = 0; depth <= 4; depth += 1) {
     const parts = refSegments(target);
     if (parts === undefined) return undefined;
-    if (!store.hasEntry("common", parts)) return target;
-    const line = store.readFile("common", parts)?.trim();
+    const location = refLocation(target);
+    if (!store.hasEntry(location, parts)) return target;
+    const line = store.readFile(location, parts)?.trim();
     if (line === undefined) return undefined;
     if (OID_SHA1.test(line)) return target;
     const next = SYMREF.exec(line);
@@ -149,12 +170,12 @@ export function fastRevision(
   if (ref === "HEAD") {
     const head = store.readFile("git", ["HEAD"])?.trim();
     if (head === undefined) return undefined;
-    if (OID_SHA1.test(head)) return head;
+    if (OID_SHA1.test(head)) return store.isCommit(head) ? head : undefined;
     const sym = SYMREF.exec(head);
     return sym === null ? undefined : resolveCommitRef(store, sym[1]!);
   }
   if (ref.startsWith("refs/heads/")) return resolveCommitRef(store, ref);
-  if (HEX_ONLY.test(ref)) return undefined;
+  if (ref.startsWith("main-worktree/") || HEX_ONLY.test(ref)) return undefined;
   const parts = refSegments(ref);
   if (parts === undefined || (parts.length === 1 && /HEAD$/.test(ref)))
     return undefined;

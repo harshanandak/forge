@@ -261,3 +261,88 @@ test("reftable markers fall back to git instead of reading plain refs", async ()
     ["symbolic-ref", "--quiet", "HEAD"],
   ]);
 });
+
+test("malformed ref names, main-worktree namespace, private worktree refs, missing commit objects, and invalid core booleans behave like git", async () => {
+  const repo = await createRepo("main");
+  const head = await git(repo, "rev-parse", "HEAD");
+  writeFileSync(join(repo, ".git", "refs", "heads", ".hidden"), `${head}\n`);
+  writeFileSync(join(repo, ".git", "refs", "heads", "trailing."), `${head}\n`);
+
+  const proc = countingProcess();
+  const vcs = createVcsPort({
+    process: proc,
+    env: baseEnv,
+    timeoutMs: 10_000,
+    maxOutputBytes: 1_000_000,
+  });
+  expect(await vcs.revision(repo, "refs/heads/.hidden")).toMatchObject({
+    kind: "unavailable",
+  });
+  expect(await vcs.revision(repo, "refs/heads/trailing.")).toMatchObject({
+    kind: "unavailable",
+  });
+
+  await git(repo, "branch", "main-worktree/HEAD", head);
+  writeFileSync(join(repo, "file.txt"), "two\n");
+  await git(repo, "commit", "-q", "-am", "second");
+  const second = await git(repo, "rev-parse", "HEAD");
+  expect(await vcs.revision(repo, "main-worktree/HEAD")).toBe(second);
+
+  const missingObj = join(
+    repo,
+    ".git",
+    "objects",
+    second.slice(0, 2),
+    second.slice(2),
+  );
+  rmSync(missingObj, { force: true });
+  expect(await vcs.revision(repo, "HEAD")).toMatchObject({
+    kind: "unavailable",
+  });
+
+  const linkedRepo = await createRepo("main");
+  const linkedWt = join(work, `priv-wt-${++counter}`);
+  await git(linkedRepo, "worktree", "add", "-q", "-b", "topic", linkedWt);
+  await git(
+    linkedRepo,
+    "update-ref",
+    "--no-deref",
+    "refs/worktree/branch",
+    "HEAD",
+  );
+  await git(
+    linkedRepo,
+    "symbolic-ref",
+    "refs/worktree/branch",
+    "refs/heads/main",
+  );
+  await git(
+    linkedWt,
+    "symbolic-ref",
+    "refs/worktree/branch",
+    "refs/heads/topic",
+  );
+  await git(
+    linkedWt,
+    "symbolic-ref",
+    "refs/heads/alias-private",
+    "refs/worktree/branch",
+  );
+  await git(linkedWt, "symbolic-ref", "HEAD", "refs/heads/alias-private");
+  expect(await zeroSpawnVcs().currentBranch(linkedWt)).toBe("topic");
+
+  const badBool = await createRepo("main");
+  writeFileSync(
+    join(badBool, ".git", "config"),
+    "[core]\n\trepositoryformatversion = 0\n\tignorecase = maybe\n",
+  );
+  const badProc = countingProcess();
+  const badVcs = createVcsPort({
+    process: badProc,
+    env: baseEnv,
+    timeoutMs: 10_000,
+    maxOutputBytes: 1_000_000,
+  });
+  await expect(badVcs.currentBranch(badBool)).rejects.toThrow(/bad boolean/i);
+  expect(badProc.calls.length).toBe(1);
+});

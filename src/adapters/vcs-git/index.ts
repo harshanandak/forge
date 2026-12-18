@@ -1,4 +1,5 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { inflateSync } from "node:zlib";
 import {
   basename,
   dirname,
@@ -551,6 +552,23 @@ function refStoreFor(repo: PlainGitRepo): FastRefStore {
     },
     readFile(location, segments, maxBytes) {
       return plainMetadataFile(targetPath(location, segments), maxBytes);
+    },
+    isCommit(oid) {
+      const objectPath = join(
+        repo.commonDir,
+        "objects",
+        oid.slice(0, 2),
+        oid.slice(2),
+      );
+      try {
+        const stat = metadataEntry(objectPath);
+        if (!stat?.isFile() || stat.size > ORIGIN_CONFIG_LIMIT_BYTES)
+          return false;
+        const raw = inflateSync(readFileSync(objectPath));
+        return raw.subarray(0, 7).toString("ascii") === "commit ";
+      } catch {
+        return false;
+      }
     },
   };
 }

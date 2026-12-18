@@ -2,6 +2,18 @@ const HEADER = /^\[([a-z][a-z0-9-]*)(?:[ \t]+"([^"\\]*)")?\]$/i;
 const KEY = /^([a-z][a-z0-9-]*)/i;
 const UNUSUAL_TEXT = /[\0\uFFFD]|\r(?!\n)/;
 const ACCOUNTS_INCLUDE = "forge/accounts.gitconfig";
+const GIT_BOOLEAN = /^(?:true|false|yes|no|on|off|0|1)$/i;
+const CORE_BOOLEANS = new Set([
+  "filemode",
+  "logallrefupdates",
+  "symlinks",
+  "ignorecase",
+  "precomposeunicode",
+  "protectntfs",
+  "protecthfs",
+  "fscache",
+  "longpaths",
+]);
 
 function trimAsciiSpace(text: string): string {
   let start = 0;
@@ -86,8 +98,27 @@ function readPlainGitConfig(
       if (key === "core.repositoryformatversion" && !/^[01]$/.test(value))
         return false;
       if (key === "core.bare") {
-        if (!/^(?:true|false)$/i.test(value)) return false;
-        if (!requireOriginUrl && value.toLowerCase() === "true") return false;
+        if (requireOriginUrl) {
+          if (!/^(?:true|false)$/i.test(value)) return false;
+        } else if (!/^(?:false|no|off|0)$/i.test(value)) {
+          return false;
+        }
+      }
+      if (!requireOriginUrl && section === "core") {
+        if (
+          CORE_BOOLEANS.has(setting.name) &&
+          value !== "" &&
+          !GIT_BOOLEAN.test(value)
+        )
+          return false;
+        if (
+          setting.name === "autocrlf" &&
+          value !== "" &&
+          !/^(?:true|false|yes|no|on|off|0|1|input)$/i.test(value)
+        )
+          return false;
+        if (setting.name === "abbrev" && !/^(?:auto|\d+)$/i.test(value))
+          return false;
       }
       if (key === "core.worktree") return false;
       if (key === "include.path") {
