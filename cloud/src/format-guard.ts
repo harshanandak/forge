@@ -1,7 +1,7 @@
 import { failed } from "./issue-commands.ts";
 import { isStatePath } from "./state-access.ts";
 
-export const WORKER_FORMAT_VERSION = 1;
+export const WORKER_FORMAT_VERSION = 2;
 export const MIN_FORMAT_VAR = "FORGE_CLOUD_MIN_FORMAT_VERSION";
 
 const POSITIVE_INT = /^[1-9][0-9]{0,8}$/;
