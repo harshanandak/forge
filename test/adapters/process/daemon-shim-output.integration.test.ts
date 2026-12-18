@@ -80,6 +80,11 @@ function alive(pid: number): boolean {
   }
 }
 
+async function stopDaemon(pid: number): Promise<void> {
+  process.kill(pid);
+  while (alive(pid)) await new Promise((wake) => setTimeout(wake, 20));
+}
+
 interface OutputRun {
   readonly expired: boolean;
   readonly deltaMs: number;
@@ -187,7 +192,7 @@ test.skipIf(process.platform !== "win32").each([
       const pid = await pidRecorded(probeLog, 5_000);
       const sawDaemon = pid !== undefined;
       const daemonRunning = sawDaemon && alive(pid);
-      if (daemonRunning) process.kill(pid);
+      if (daemonRunning) await stopDaemon(pid);
       if (run.expired) {
         run.child.stdout?.destroy();
         run.child.stderr?.destroy();
