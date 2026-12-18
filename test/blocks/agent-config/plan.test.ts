@@ -1,0 +1,290 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { yamlConfigCodec } from "../../../src/adapters/config-yaml/index.ts";
+import { compileBundle } from "../../../src/blocks/agent-config/index.ts";
+import { renderInstructions } from "../../../src/blocks/agent-config/instructions.ts";
+import { renderMcp } from "../../../src/blocks/agent-config/mcp.ts";
+import {
+  APPLIED_SCHEMA_VERSION,
+  buildApplyJournal,
+  parseAppliedState,
+  parseApplyJournal,
+  planApply,
+  planTargetPaths,
+  sectionDigests,
+  type AppliedStateRecord,
+} from "../../../src/blocks/agent-config/plan.ts";
+
+setDefaultTimeout(15_000);
+
+const encode = (text: string) => new TextEncoder().encode(text);
+
+function buildFixture(
+  overrides: Readonly<Record<string, string | Uint8Array>> = {},
+) {
+  const base: Record<string, string | Uint8Array> = {
+    "agent-config.yaml": `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, codex, opencode, hermes]
+  instructions: [instructions/shared/behavior.md]
+  routing: routing/policy.json
+  skills: [skills/*]
+  mcp: mcp/servers.json
+  workflows: [workflows/dispatch.ts]
+  hooks: [hooks/guard.js]
+`,
+    "instructions/shared/behavior.md": "Be direct.\n",
+    "routing/policy.json": JSON.stringify({
+      schemaVersion: "forge.routing-policy/2",
+      roles: { edit: { provider: "opencode" } },
+      providers: { opencode: { enabled: true } },
+    }),
+    "skills/review/SKILL.md":
+      "---\nname: review\ndescription: Reviews changes.\n---\nSteps.\n",
+    "skills/review/icon.bin": new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    "mcp/servers.json": JSON.stringify({
+      mcpServers: {
+        docs: {
+          url: "https://docs.example.test/mcp",
+          headers: { Authorization: "Bearer secret://personal/docs" },
+        },
+      },
+    }),
+    "secrets/schema.json": JSON.stringify({
+      variables: { DOCS_TOKEN: "secret://personal/docs" },
+    }),
+    "workflows/dispatch.ts": "export const run = true;\n",
+    "hooks/guard.js": "export const guard = true;\n",
+    ...overrides,
+  };
+  const files = new Map<string, Uint8Array>(
+    Object.entries(base).map(([k, v]) => [
+      k,
+      typeof v === "string" ? encode(v) : v,
+    ]),
+  );
+  const compiled = compileBundle(files, yamlConfigCodec);
+  if (!compiled.ok) throw new Error(JSON.stringify(compiled.problems));
+  const instructions = renderInstructions(compiled.bundle);
+  const mcp = renderMcp(compiled.bundle);
+  if (!instructions.ok || !mcp.ok) throw new Error("Render failed");
+  return { bundle: compiled.bundle, instructions: instructions.files, mcp };
+}
+
+test("planApply projects all targets, preserves user settings, and computes changedSections and journal", () => {
+  const { bundle, instructions, mcp } = buildFixture();
+  const paths = planTargetPaths(bundle, instructions, mcp.rendered);
+  expect(paths).toContain(".claude/AGENTS.md");
+  expect(paths).toContain(".claude.json");
+  expect(paths).toContain(".codex/config.toml");
+  expect(paths).toContain(".config/opencode/opencode.json");
+  expect(paths).toContain(".hermes/config.yaml");
+  expect(paths).toContain(".hermes/SOUL.md");
+  expect(paths).toContain(".agents/skills/review/SKILL.md");
+  expect(paths).toContain(".agents/skills/review/icon.bin");
+  expect(paths).toContain(".agent-state/routing-policy.json");
+  expect(paths).toContain(".t3/workflows/dispatch.ts");
+  expect(paths).toContain(".agents/hooks/guard.js");
+
+  const existing = new Map<string, Uint8Array | "unreadable">([
+    [".claude.json", encode('{"theme":"dark","custom":42}\n')],
+    [".hermes/SOUL.md", encode("Personal notes.\n")],
+    [".codex/config.toml", encode('model = "gpt-6"\n')],
+    [".hermes/config.yaml", encode("theme: dark\n")],
+  ]);
+  const plan = planApply({
+    bundle,
+    instructions,
+    mcp: mcp.rendered,
+    requiredVariables: mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing,
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(plan.ok).toBe(true);
+  if (!plan.ok) return;
+  expect(plan.changedSections).toEqual([
+    "routing",
+    "instructions",
+    "skills",
+    "mcp",
+    "workflows",
+    "hooks",
+  ]);
+
+  const claudeJson = plan.writes.find((w) => w.path === ".claude.json")!;
+  expect(
+    JSON.parse(new TextDecoder().decode(claudeJson.content)),
+  ).toMatchObject({
+    theme: "dark",
+    custom: 42,
+    mcpServers: {
+      docs: { type: "http", url: "https://docs.example.test/mcp" },
+    },
+  });
+  const soul = plan.writes.find((w) => w.path === ".hermes/SOUL.md")!;
+  const soulText = new TextDecoder().decode(soul.content);
+  expect(soulText).toContain("Personal notes.");
+  expect(soulText).toContain("<!-- BEGIN forge agent-config -->");
+  const codexToml = plan.writes.find((w) => w.path === ".codex/config.toml")!;
+  expect(new TextDecoder().decode(codexToml.content)).toContain(
+    'model = "gpt-6"',
+  );
+
+  const journal = buildApplyJournal({
+    profile: "personal",
+    revision: 1,
+    bundleDigest: bundle.bundleDigest,
+    writes: plan.writes,
+    startedAt: "2026-12-18T00:00:00.000Z",
+  });
+  expect(parseApplyJournal(JSON.stringify(journal))).toEqual(journal);
+
+  const applied: AppliedStateRecord = {
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: bundle.bundleDigest,
+    sections: plan.sections,
+    files: plan.ownership,
+    updatedAt: "2026-12-18T00:00:00.000Z",
+  };
+  expect(parseAppliedState(JSON.stringify(applied))).toEqual(applied);
+
+  const nextExisting = new Map<string, Uint8Array | "unreadable">(
+    plan.writes.map((w) => [w.path, w.content]),
+  );
+  const rerun = planApply({
+    bundle,
+    instructions,
+    mcp: mcp.rendered,
+    requiredVariables: mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: nextExisting,
+    previous: applied,
+    codec: yamlConfigCodec,
+  });
+  expect(rerun.ok).toBe(true);
+  if (!rerun.ok) return;
+  expect(rerun.changedSections).toEqual([]);
+  expect(rerun.writes.every((w) => !w.changed)).toBe(true);
+});
+
+test("planApply refuses missing HTTP MCP env vars, unreadable links, and unowned local edits", () => {
+  const { bundle, instructions, mcp } = buildFixture();
+  const existing = new Map<string, Uint8Array | "unreadable">([
+    [".claude/AGENTS.md", encode("Hand-edited instructions.\n")],
+    [".agents/hooks/guard.js", "unreadable"],
+    [
+      ".hermes/SOUL.md",
+      encode("<!-- BEGIN forge agent-config -->\nunclosed\n"),
+    ],
+    [
+      ".claude.json",
+      encode('{"mcpServers":{"other":{"url":"https://x.test"}}}\n'),
+    ],
+  ]);
+  const result = planApply({
+    bundle,
+    instructions,
+    mcp: mcp.rendered,
+    requiredVariables: mcp.variables,
+    envPresent: new Set(),
+    existing,
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(result.ok).toBe(false);
+  if (result.ok) return;
+  expect(result.refusals).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ code: "ENV_MISSING", path: "DOCS_TOKEN" }),
+      expect.objectContaining({
+        code: "DRIFT_LOCAL_EDIT",
+        path: ".claude/AGENTS.md",
+      }),
+      expect.objectContaining({
+        code: "TARGET_UNREADABLE",
+        path: ".agents/hooks/guard.js",
+      }),
+      expect.objectContaining({
+        code: "FILE_INVALID",
+        path: ".hermes/SOUL.md",
+      }),
+      expect.objectContaining({
+        code: "DRIFT_LOCAL_EDIT",
+        path: ".claude.json",
+      }),
+    ]),
+  );
+});
+
+test("planApply allows updating Forge-owned files and preserves user edits outside managed blocks", () => {
+  const v1 = buildFixture();
+  const initial = planApply({
+    bundle: v1.bundle,
+    instructions: v1.instructions,
+    mcp: v1.mcp.rendered,
+    requiredVariables: v1.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: new Map([[".hermes/SOUL.md", encode("User note v1.\n")]]),
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(initial.ok).toBe(true);
+  if (!initial.ok) return;
+
+  const applied: AppliedStateRecord = {
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: v1.bundle.bundleDigest,
+    sections: initial.sections,
+    files: initial.ownership,
+    updatedAt: "2026-12-18T00:00:00.000Z",
+  };
+  const disk = new Map<string, Uint8Array | "unreadable">(
+    initial.writes.map((w) => [w.path, w.content]),
+  );
+  const updatedSoul = new TextDecoder()
+    .decode(disk.get(".hermes/SOUL.md") as Uint8Array)
+    .replace("User note v1.", "User note v2.");
+  disk.set(".hermes/SOUL.md", encode(updatedSoul));
+
+  const v2 = buildFixture({
+    "instructions/shared/behavior.md": "Be concise.\n",
+  });
+  const upgraded = planApply({
+    bundle: v2.bundle,
+    instructions: v2.instructions,
+    mcp: v2.mcp.rendered,
+    requiredVariables: v2.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: disk,
+    previous: applied,
+    codec: yamlConfigCodec,
+  });
+  expect(upgraded.ok).toBe(true);
+  if (!upgraded.ok) return;
+  expect(upgraded.changedSections).toEqual(["instructions"]);
+  const nextSoul = new TextDecoder().decode(
+    upgraded.writes.find((w) => w.path === ".hermes/SOUL.md")!.content,
+  );
+  expect(nextSoul).toContain("User note v2.");
+  expect(nextSoul).toContain("Be concise.");
+  expect(sectionDigests(v2.bundle).instructions).not.toBe(
+    sectionDigests(v1.bundle).instructions,
+  );
+});
+
+test("parseAppliedState and parseApplyJournal reject corrupt or duplicate-key payloads", () => {
+  expect(parseAppliedState("{")).toBeUndefined();
+  expect(parseApplyJournal("{")).toBeUndefined();
+  expect(
+    parseAppliedState(
+      `{"schemaVersion":"${APPLIED_SCHEMA_VERSION}","profile":"personal","profile":"work"}`,
+    ),
+  ).toBeUndefined();
+});
