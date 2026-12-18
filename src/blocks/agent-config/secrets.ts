@@ -69,6 +69,13 @@ export function secretShape(
   return words.some(looksRandom) ? "random-looking value" : undefined;
 }
 
+export function redactPathSecrets(path: string): string {
+  return path
+    .split("/")
+    .map((part) => (secretShape(part) === undefined ? part : "[redacted]"))
+    .join("/");
+}
+
 export function scanText(
   path: string,
   text: string,

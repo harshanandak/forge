@@ -20,7 +20,8 @@
           "entries",
           "bytes",
           "secretHits",
-          "skipped"
+          "skipped",
+          "state"
         ],
         "properties": {
           "harness": {
@@ -44,6 +45,9 @@
           "skipped": {
             "type": "integer",
             "minimum": 0
+          },
+          "state": {
+            "enum": ["complete", "incomplete"]
           }
         }
       }

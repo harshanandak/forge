@@ -136,6 +136,45 @@ export function entryKind(
   }
 }
 
+export interface BoundedDirectoryEntries {
+  readonly names: readonly string[];
+  readonly truncated: boolean;
+  readonly error?: string;
+}
+
+export function listBoundedEntries(
+  root: string,
+  path: string,
+  limit: number,
+): BoundedDirectoryEntries {
+  const names: string[] = [];
+  let truncated = false;
+  let error: string | undefined;
+  try {
+    const opened = opendirSync(resolveIn(root, path, "refuse-all"));
+    try {
+      for (;;) {
+        const item = opened.readSync();
+        if (item === null) break;
+        if (names.length === limit) {
+          truncated = true;
+          break;
+        }
+        names.push(item.name);
+      }
+    } finally {
+      opened.closeSync();
+    }
+  } catch (cause) {
+    error = errorCode(cause) ?? "REFUSED";
+  }
+  return {
+    names: names.sort(),
+    truncated,
+    ...(error === undefined ? {} : { error }),
+  };
+}
+
 /** Prune only empty parents of a deleted file, through the named containing folder. */
 export function removeEmptyParents(
   root: string,

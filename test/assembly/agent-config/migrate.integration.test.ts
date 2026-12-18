@@ -18,6 +18,10 @@ import {
   type JsonSchema,
 } from "../../../src/contract/schema.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
+import {
+  auditHarnessMemory,
+  type MigrateFileAccess,
+} from "../../../src/assembly/agent-config/migrate.ts";
 
 setDefaultTimeout(60_000);
 
@@ -223,6 +227,100 @@ test("setup migrate reports secret-bearing entries as manual steps without their
           code: "MANUAL_STEP",
           harness: "claude",
           path: ".claude/projects/alpha/memory/token.md",
+        },
+      ],
+    },
+  });
+  expect(text).not.toContain(secret);
+  expect(snapshot(f.home)).toEqual(beforeHome);
+  expect(snapshot(f.deviceRoot)).toEqual(beforeDevice);
+}, 60_000);
+
+test("setup migrate marks a partially enumerated source incomplete", () => {
+  const memoryPath = ".claude/projects/alpha/memory";
+  const filePath = `${memoryPath}/entry.md`;
+  const access: MigrateFileAccess = {
+    kind(path) {
+      if (
+        path === ".claude/projects" ||
+        path === ".claude/projects/alpha" ||
+        path === memoryPath
+      )
+        return "directory";
+      return path === filePath ? "file" : "missing";
+    },
+    list(path) {
+      if (path === ".claude/projects")
+        return { names: ["alpha"], truncated: false };
+      if (path === memoryPath)
+        return { names: ["entry.md"], truncated: false, error: "EACCES" };
+      return { names: [], truncated: false };
+    },
+    size: (path) => (path === filePath ? 2 : undefined),
+    read: (path) =>
+      path === filePath ? new TextEncoder().encode("x\n") : undefined,
+  };
+  const audit = auditHarnessMemory("/unused", undefined, access);
+  expect(audit).toMatchObject({
+    truncated: false,
+    sources: [
+      {
+        path: memoryPath,
+        entries: 1,
+        bytes: 2,
+        secretHits: 0,
+        skipped: 0,
+        state: "incomplete",
+      },
+    ],
+  });
+}, 60_000);
+
+test("setup migrate reports a project-root enumeration failure", () => {
+  const access: MigrateFileAccess = {
+    kind: (path) => (path === ".claude/projects" ? "directory" : "missing"),
+    list: () => ({ names: [], truncated: false, error: "EACCES" }),
+    size: () => undefined,
+    read: () => undefined,
+  };
+  const audit = auditHarnessMemory("/unused", undefined, access);
+  expect(audit.sources).toEqual([
+    {
+      harness: "claude",
+      path: ".claude/projects",
+      entries: 0,
+      bytes: 0,
+      secretHits: 0,
+      skipped: 0,
+      state: "incomplete",
+    },
+  ]);
+}, 60_000);
+
+test("setup migrate redacts secrets from reported source and notice paths", () => {
+  using f = fixture();
+  const secret = `ghp_${"a1B2".repeat(9)}`;
+  f.write(
+    join(f.home, `.claude/projects/${secret}/memory/${secret}.md`),
+    `Use this token: ${secret}\n`,
+  );
+  const beforeHome = snapshot(f.home);
+  const beforeDevice = snapshot(f.deviceRoot);
+  const { text, parsed } = f.migrate({ dryRun: true });
+  expect(parsed.envelope).toMatchObject({
+    ok: true,
+    result: {
+      sources: [
+        {
+          path: ".claude/projects/[redacted]/memory",
+          entries: 1,
+          secretHits: 1,
+        },
+      ],
+      notices: [
+        {
+          code: "MANUAL_STEP",
+          path: ".claude/projects/[redacted]/memory/[redacted]",
         },
       ],
     },

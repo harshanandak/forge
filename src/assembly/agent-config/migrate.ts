@@ -1,10 +1,15 @@
-import { lstatSync, opendirSync } from "node:fs";
 import {
+  type BoundedDirectoryEntries,
   entryKind,
+  listBoundedEntries,
   nodeConfigFiles,
   resolveIn,
 } from "../../adapters/fs/index.ts";
-import { scanText } from "../../blocks/agent-config/secrets.ts";
+import { entryIdentity } from "../../adapters/fs/durable-io.ts";
+import {
+  redactPathSecrets,
+  scanText,
+} from "../../blocks/agent-config/secrets.ts";
 
 const MAX_SCAN_DEPTH = 5;
 const MAX_PROJECTS = 128;
@@ -27,6 +32,7 @@ export interface MigrateSourceAudit {
   readonly bytes: number;
   readonly secretHits: number;
   readonly skipped: number;
+  readonly state: "complete" | "incomplete";
 }
 
 export interface MigrateAudit {
@@ -42,48 +48,40 @@ export interface MigrateAudit {
   readonly truncated: boolean;
 }
 
-function kindAt(home: string, path: string) {
-  if (path.split("/").length > MAX_SCAN_DEPTH) return "missing" as const;
-  try {
-    return entryKind(home, path, true);
-  } catch {
-    return "missing" as const;
-  }
+type MigrateEntryKind = ReturnType<typeof entryKind>;
+
+export interface MigrateFileAccess {
+  kind(path: string): MigrateEntryKind;
+  list(path: string, limit: number): BoundedDirectoryEntries;
+  size(path: string): number | undefined;
+  read(path: string, maxBytes: number): Uint8Array | undefined;
 }
 
 function fileSize(home: string, path: string): number | undefined {
   try {
-    return lstatSync(resolveIn(home, path, "refuse-all")).size;
+    const held = entryIdentity(resolveIn(home, path, "refuse-all"));
+    return held?.isFile() ? Number(held.size) : undefined;
   } catch {
     return undefined;
   }
 }
 
-function listBounded(
-  home: string,
-  path: string,
-  limit: number,
-): { readonly names: readonly string[]; readonly truncated: boolean } {
+function nodeMemoryAccess(home: string): MigrateFileAccess {
+  const files = nodeConfigFiles(home, { strict: true });
+  return {
+    kind: (path) => entryKind(home, path, true),
+    list: (path, limit) => listBoundedEntries(home, path, limit),
+    size: (path) => fileSize(home, path),
+    read: (path, maxBytes) => files.read(path, maxBytes),
+  };
+}
+
+function kindAt(files: MigrateFileAccess, path: string): MigrateEntryKind {
+  if (path.split("/").length > MAX_SCAN_DEPTH) return "missing" as const;
   try {
-    const opened = opendirSync(resolveIn(home, path, "refuse-all"));
-    const names: string[] = [];
-    let truncated = false;
-    try {
-      for (;;) {
-        const item = opened.readSync();
-        if (item === null) break;
-        if (names.length === limit) {
-          truncated = true;
-          break;
-        }
-        names.push(item.name);
-      }
-    } finally {
-      opened.closeSync();
-    }
-    return { names: names.sort(), truncated };
+    return files.kind(path);
   } catch {
-    return { names: [], truncated: false };
+    return "missing" as const;
   }
 }
 
@@ -95,46 +93,64 @@ function decode(bytes: Uint8Array): string | undefined {
   }
 }
 
+function incompleteSource(harness: string, path: string): MigrateSourceAudit {
+  return {
+    harness,
+    path: redactPathSecrets(path),
+    entries: 0,
+    bytes: 0,
+    secretHits: 0,
+    skipped: 0,
+    state: "incomplete",
+  };
+}
+
 export function auditHarnessMemory(
   home: string,
   harnesses?: readonly string[],
+  files: MigrateFileAccess = nodeMemoryAccess(home),
 ): MigrateAudit {
   const selected = new Set(
     harnesses ?? MEMORY_LAYOUTS.map(({ harness }) => harness),
   );
-  const files = nodeConfigFiles(home, { strict: true });
   const sources: MigrateSourceAudit[] = [];
   const notices: MigrateAudit["notices"][number][] = [];
   let truncated = false;
 
   for (const layout of MEMORY_LAYOUTS) {
     if (!selected.has(layout.harness)) continue;
-    if (kindAt(home, layout.projects) !== "directory") continue;
-    const projects = listBounded(home, layout.projects, MAX_PROJECTS);
+    if (kindAt(files, layout.projects) !== "directory") continue;
+    const projects = files.list(layout.projects, MAX_PROJECTS);
     truncated ||= projects.truncated;
+    if (projects.error !== undefined)
+      sources.push(incompleteSource(layout.harness, layout.projects));
     for (const project of projects.names) {
       const projectPath = `${layout.projects}/${project}`;
-      if (kindAt(home, projectPath) !== "directory") continue;
+      if (kindAt(files, projectPath) !== "directory") continue;
       const memoryPath = `${projectPath}/${layout.memory}`;
-      if (kindAt(home, memoryPath) !== "directory") continue;
-      const listed = listBounded(home, memoryPath, MAX_SOURCE_ENTRIES);
+      if (kindAt(files, memoryPath) !== "directory") continue;
+      const listed = files.list(memoryPath, MAX_SOURCE_ENTRIES);
       truncated ||= listed.truncated;
       const source = {
         harness: layout.harness,
-        path: memoryPath,
+        path: redactPathSecrets(memoryPath),
         entries: 0,
         bytes: 0,
         secretHits: 0,
         skipped: 0,
+        state:
+          listed.error === undefined
+            ? ("complete" as const)
+            : ("incomplete" as const),
       };
       for (const name of listed.names) {
         if (!name.endsWith(layout.suffix)) continue;
         const path = `${memoryPath}/${name}`;
-        if (kindAt(home, path) !== "file") {
+        if (kindAt(files, path) !== "file") {
           source.skipped += 1;
           continue;
         }
-        const size = fileSize(home, path);
+        const size = files.size(path);
         if (size === undefined) {
           source.skipped += 1;
           continue;
@@ -162,7 +178,7 @@ export function auditHarnessMemory(
           notices.push({
             code: "MANUAL_STEP",
             harness: layout.harness,
-            path,
+            path: redactPathSecrets(path),
             instruction:
               "Redact or rotate the possible secret in this memory entry manually before importing it.",
           });
