@@ -646,35 +646,15 @@ harnessHygiene:
     notices?: { code: string; harness: string; flag: string }[];
   };
   expect(result.notices).toHaveLength(5);
-  expect(result.notices).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        code: "MANUAL_STEP",
-        harness: "codex",
-        flag: "disableBuiltinMemory",
-      }),
-      expect.objectContaining({
-        code: "MANUAL_STEP",
-        harness: "codex",
-        flag: "enableCodeMode",
-      }),
-      expect.objectContaining({
-        code: "MANUAL_STEP",
-        harness: "codex",
-        flag: "enableToolSearch",
-      }),
-      expect.objectContaining({
-        code: "MANUAL_STEP",
-        harness: "pi",
-        flag: "disableBuiltinMemory",
-      }),
-      expect.objectContaining({
-        code: "MANUAL_STEP",
-        harness: "hermes",
-        flag: "enableCodeMode",
-      }),
-    ]),
-  );
+  expect(
+    result.notices?.map(({ code, harness, flag }) => ({ code, harness, flag })),
+  ).toEqual([
+    { code: "MANUAL_STEP", harness: "codex", flag: "disableBuiltinMemory" },
+    { code: "MANUAL_STEP", harness: "codex", flag: "enableCodeMode" },
+    { code: "MANUAL_STEP", harness: "codex", flag: "enableToolSearch" },
+    { code: "MANUAL_STEP", harness: "pi", flag: "disableBuiltinMemory" },
+    { code: "MANUAL_STEP", harness: "hermes", flag: "enableCodeMode" },
+  ]);
 
   const claude = JSON.parse(
     readFileSync(join(f.home, ".claude/settings.json"), "utf8"),

@@ -736,7 +736,7 @@ export function planApply(options: {
         invalidShape = true;
         break;
       }
-      let managedPresent = false;
+      let managedPresent: boolean;
       let beforeState: unknown;
       let afterState: unknown;
       if (patch.kind === "value") {
