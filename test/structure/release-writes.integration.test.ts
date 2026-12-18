@@ -99,3 +99,52 @@ test("promotion refuses main advancing during the registry preflight", () => {
     /registry before\n[^]*main proof\nplatform promote\nregistry write\nregistry after\n$/,
   );
 }, 10_000);
+
+test("tagging checks the remote, refuses collisions and verifies a new ref", () => {
+  const source = "a".repeat(40);
+  const expected = "commit:" + source;
+  const run = jobs.tag!.steps.find((s) => s.env?.TAG_MODE === "create")!.run!;
+  const execute = (mode: string, current: string, after = expected) => {
+    const result = Bun.spawnSync(
+      [
+        "bash",
+        "--noprofile",
+        "--norc",
+        "-eo",
+        "pipefail",
+        "-c",
+        `
+        gh() {
+          if [[ "$2" == "--method" ]]; then
+            [[ "$*" == "api --method POST repos/owner/repo/git/refs -f ref=refs/tags/v1.2.3 -f sha=$SOURCE_SHA --silent" ]] || return 90
+            echo created
+            CURRENT="$AFTER"
+          else
+            [[ "$2" == "repos/owner/repo/git/matching-refs/tags/v1.2.3" ]] || return 91
+            echo "$CURRENT"
+          fi
+        }
+        ${run}`,
+      ],
+      {
+        env: {
+          PATH: process.env.PATH,
+          VERSION: "1.2.3",
+          GITHUB_REPOSITORY: "owner/repo",
+          SOURCE_SHA: source,
+          CURRENT: current,
+          AFTER: after,
+          TAG_MODE: mode,
+        },
+        timeout: 5000,
+      },
+    );
+    return [result.exitCode, result.stdout.toString().includes("created")];
+  };
+  expect(execute("check", "")).toEqual([0, false]);
+  expect(execute("check", "commit:other")).toEqual([1, false]);
+  expect(execute("create", "")).toEqual([0, true]);
+  expect(execute("create", expected)).toEqual([0, false]);
+  expect(execute("create", "commit:other")).toEqual([1, false]);
+  expect(execute("create", "", "")).toEqual([1, true]);
+}, 15_000);
