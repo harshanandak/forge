@@ -1,0 +1,78 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "dryRun", "sources", "notices", "truncated"],
+  "properties": {
+    "kind": {
+      "const": "agent-config.migrate-audit"
+    },
+    "dryRun": {
+      "const": true
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "harness",
+          "path",
+          "entries",
+          "bytes",
+          "secretHits",
+          "skipped"
+        ],
+        "properties": {
+          "harness": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "entries": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "secretHits": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "notices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "harness", "path", "instruction"],
+        "properties": {
+          "code": {
+            "const": "MANUAL_STEP"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  }
+}

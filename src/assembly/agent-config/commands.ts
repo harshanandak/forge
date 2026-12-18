@@ -53,6 +53,7 @@ import {
   unstagePaths,
   worktreeMatchesIndex,
 } from "./git-sync.ts";
+import { auditHarnessMemory } from "./migrate.ts";
 import {
   createApplyBackup,
   deleteApplyBackup,
@@ -641,6 +642,25 @@ async function rollback(
   });
 }
 
+function migrate(
+  _root: string,
+  _deviceRoot: string,
+  args: Record<string, unknown>,
+): object {
+  if (args.dryRun !== false) {
+    const harnesses = Array.isArray(args.harnesses)
+      ? args.harnesses.filter(
+          (harness): harness is string => typeof harness === "string",
+        )
+      : undefined;
+    return auditHarnessMemory(homedir(), harnesses);
+  }
+  refuse(
+    "UNAVAILABLE",
+    "Device-memory import is unavailable because foreground setup operations cannot reach the device memory service.",
+  );
+}
+
 async function backupDelete(
   _root: string,
   deviceRoot: string,
@@ -845,5 +865,6 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   ["setup.push", handler(push)],
   ["setup.rollback", handler(rollback)],
+  ["setup.migrate", handler(migrate)],
   ["setup.backup-delete", handler(backupDelete)],
 ]);
