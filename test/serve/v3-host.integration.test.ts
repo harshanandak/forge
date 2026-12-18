@@ -26,6 +26,9 @@ const { createServeV3Host } = (await import(
 const { serveStorageFor } = (await import(
   new URL("../../dist/cloud/src/serve-bridge.js", import.meta.url).href
 )) as typeof import("../../cloud/src/serve-bridge.ts");
+const { approverOf } = (await import(
+  new URL("../../dist/cloud/src/tokens.js", import.meta.url).href
+)) as typeof import("../../cloud/src/tokens.ts");
 
 interface Harness {
   readonly url: string;
@@ -417,10 +420,14 @@ test("test-v3 routes answer only with the flag and then provision, checkpoint an
 }, 30_000);
 
 test("admin devices lists bridge tokens and revoke by approver clears them", async () => {
-  const h = await harness();
+  const issuer = "https://issuer.example";
+  const subject = "user_ApproverSurvivor";
+  const approverB = await approverOf({ issuer, subject });
+  const h = await harness({
+    env: { CLERK_ISSUER: issuer, FORGE_OWNER_SUBJECT: subject },
+  });
   try {
     const approverA = "a".repeat(64);
-    const approverB = "b".repeat(64);
     const first = await adminDevice(h, "laptop", "s1", {
       approver: approverA,
     });
