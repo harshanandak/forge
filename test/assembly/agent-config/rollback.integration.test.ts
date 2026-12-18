@@ -182,7 +182,7 @@ ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
   };
 
   const operation = (
-    op: "setup.rollback" | "agent-config.backup-delete",
+    op: "setup.rollback" | "setup.backup-delete",
     input: Record<string, unknown>,
     approve = true,
   ) => {
@@ -536,14 +536,14 @@ test("backup-delete protects pending and redirected backups", async () => {
   const dir = join(backups, current.backupId);
   expect(existsSync(dir)).toBe(true);
 
-  const escaping = f.operation("agent-config.backup-delete", {
+  const escaping = f.operation("setup.backup-delete", {
     backupId: "../outside",
   });
   expect(escaping.envelope).toMatchObject({
     ok: false,
     error: { code: "INPUT_INVALID" },
   });
-  const missing = f.operation("agent-config.backup-delete", {
+  const missing = f.operation("setup.backup-delete", {
     backupId: "00000000-0000-4000-8000-000000000000",
   });
   expect(missing.envelope).toMatchObject({
@@ -554,7 +554,7 @@ test("backup-delete protects pending and redirected backups", async () => {
 
   const journalPath = join(f.deviceRoot, "agent-config-journal.json");
   writeFileSync(journalPath, JSON.stringify({ ...current, status: "pending" }));
-  const pending = f.operation("agent-config.backup-delete", {
+  const pending = f.operation("setup.backup-delete", {
     backupId: current.backupId,
   });
   expect(pending.envelope).toMatchObject({
@@ -571,7 +571,7 @@ test("backup-delete protects pending and redirected backups", async () => {
     backups,
     process.platform === "win32" ? "junction" : "dir",
   );
-  const redirected = f.operation("agent-config.backup-delete", {
+  const redirected = f.operation("setup.backup-delete", {
     backupId: current.backupId,
   });
   expect(redirected.envelope).toMatchObject({
@@ -582,7 +582,7 @@ test("backup-delete protects pending and redirected backups", async () => {
   unlinkSync(backups);
   renameSync(outside, backups);
 
-  const deleted = f.operation("agent-config.backup-delete", {
+  const deleted = f.operation("setup.backup-delete", {
     backupId: current.backupId,
   });
   expect(deleted.envelope).toMatchObject({

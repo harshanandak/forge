@@ -62,7 +62,7 @@
       "callers": ["human"],
       "stability": "experimental"
     },
-    "agent-config.backup-delete": {
+    "setup.backup-delete": {
       "input": "schemas/backup-delete-input.json",
       "output": "schemas/backup-delete-output.json",
       "context": "device",

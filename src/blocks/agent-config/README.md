@@ -46,7 +46,7 @@ Before changing a target, apply copies every file it will replace into `<FORGE_D
 
 `forge setup rollback` requires attended owner approval and undoes the latest journaled apply. JSON and YAML settings are restored key by key so unrelated keys added after apply survive; whole files restore byte-for-byte from their backup, and files created by that apply are removed. If Forge-owned content changed after apply, that entry is refused and the command exits nonzero unless `--force` is explicit. A pending journal from an interrupted apply is unwound before apply or rollback continues. Rollback never touches git history.
 
-`forge agent-config backup-delete --backup-id <id>` requires attended owner approval and permanently purges one private backup directory. Unknown ids and ids outside the backups root are refused.
+`forge setup backup-delete --backup-id <id>` requires attended owner approval and permanently purges one private backup directory. Unknown ids and ids outside the backups root are refused.
 
 ## Harness hygiene
 

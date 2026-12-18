@@ -20,7 +20,7 @@
       "title": "Roll back the last applied agent configuration",
       "summary": "Restore Forge-owned keys and files from a private journaled backup after attended owner approval. Refuses owned content changed since apply unless forced."
     },
-    "agent-config.backup-delete": {
+    "setup.backup-delete": {
       "title": "Delete a private agent configuration backup",
       "summary": "Purge one backup id under the device root after attended owner approval. Refuses unknown or escaping ids."
     },

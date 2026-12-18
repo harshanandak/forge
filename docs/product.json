@@ -1057,8 +1057,8 @@
         },
         {
           "blockId": "forge/agent-config",
-          "declaredOp": "agent-config.backup-delete",
-          "cli": "forge agent-config backup-delete",
+          "declaredOp": "setup.backup-delete",
+          "cli": "forge setup backup-delete",
           "mcp": { "exposure": "human-only" }
         },
         {

@@ -651,7 +651,7 @@ async function backupDelete(
   await requireApproval(
     approve,
     `Delete private agent-config backup ${backupId} from this device.`,
-    "forge agent-config backup-delete",
+    "forge setup backup-delete",
   );
   return withAgentConfigLock(deviceRoot, () => {
     const journal = readApplyJournal(deviceRoot);
@@ -845,5 +845,5 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   ["setup.push", handler(push)],
   ["setup.rollback", handler(rollback)],
-  ["agent-config.backup-delete", handler(backupDelete)],
+  ["setup.backup-delete", handler(backupDelete)],
 ]);
