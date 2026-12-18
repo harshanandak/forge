@@ -548,3 +548,51 @@ ${hygiene}`;
     }),
   ]);
 });
+
+test("planApply accepts an explicit negative Pi modifier that already satisfies false", () => {
+  const fixture = buildFixture({
+    "agent-config.yaml": `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [pi]
+  instructions: [instructions/shared/behavior.md]
+  routing: routing/policy.json
+  skills: [skills/*]
+  mcp: mcp/servers.json
+  workflows: [workflows/dispatch.ts]
+  hooks: [hooks/guard.js]
+harnessHygiene:
+  enableCodeMode: false
+`,
+  });
+  const existing = new Map<string, Uint8Array | "unreadable">([
+    [
+      ".pi/agent/settings.json",
+      encode('{"defaultTools":["read","-codemode"]}\n'),
+    ],
+  ]);
+  const result = planApply({
+    bundle: fixture.bundle,
+    instructions: fixture.instructions,
+    mcp: fixture.mcp.rendered,
+    requiredVariables: fixture.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing,
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const settings = result.writes.find(
+    (write) => write.path === ".pi/agent/settings.json",
+  );
+  expect(settings).toBeDefined();
+  expect(JSON.parse(new TextDecoder().decode(settings!.content))).toEqual({
+    defaultTools: ["read", "-codemode"],
+  });
+  const id = "pi.enableCodeMode.defaultTools";
+  expect(
+    result.ownership[hygieneOwnershipKey(".pi/agent/settings.json", id)],
+  ).toMatch(/^sha256:/);
+});
