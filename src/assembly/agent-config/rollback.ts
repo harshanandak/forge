@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
@@ -87,14 +86,17 @@ function backupBytes(
     return integrity(
       "Agent-config backup is missing a file named by the journal.",
     );
-  let bytes: Buffer;
+  let bytes: Uint8Array | undefined;
   try {
-    bytes = readFileSync(
-      join(backupDirectory(deviceRoot, backupId), entry.backupFile),
+    bytes = nodeConfigFiles(deviceRoot, { strict: true }).read(
+      `agent-config-backups/${backupId}/${entry.backupFile}`,
+      1_048_576,
     );
   } catch {
     return integrity("Agent-config backup file is missing or unreadable.");
   }
+  if (bytes === undefined)
+    return integrity("Agent-config backup file is missing or unreadable.");
   if (digestBytes(bytes) !== entry.beforeSha256)
     integrity("Agent-config backup file digest does not match the journal.");
   return bytes;

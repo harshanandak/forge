@@ -513,11 +513,10 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
     ok: true,
     result: { kind: "agent-config.changed" },
   });
-  expect(
-    JSON.parse(
-      readFileSync(join(f.deviceRoot, "agent-config-journal.json"), "utf8"),
-    ).status,
-  ).toBe("committed");
+  const committedJournal = JSON.parse(
+    readFileSync(join(f.deviceRoot, "agent-config-journal.json"), "utf8"),
+  ) as { status: string };
+  expect(committedJournal.status).toBe("committed");
 });
 
 test("non-interactive apply uses a locally trusted digest without an approval callback and refuses untrusted changes", async () => {
