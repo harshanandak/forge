@@ -1,4 +1,5 @@
 import type { McpCandidate } from "../contract/mcp.ts";
+import type { OwnerApproval } from "../core/trust/index.ts";
 import type { InvocationRequest, ResultEnvelope } from "../generated/types.ts";
 
 /**
@@ -40,6 +41,10 @@ export type ForegroundHandler = (
     stateRoot: string;
     manifestRoot: string;
     deviceRoot: string;
+    attendedApproval?: (
+      ask: string,
+      displayAsk?: string,
+    ) => Promise<OwnerApproval | undefined>;
   },
   signal?: AbortSignal,
 ) => Promise<ResultEnvelope>;

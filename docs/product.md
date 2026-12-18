@@ -46,6 +46,7 @@ Check one folder of agent instructions, skills and MCP servers, and compare it w
 - Main witness `94b93fdbf4607183611efdc18fb6a6e92b7efa33` · source `src/blocks/agent-config/index.ts` · tests `test/blocks/agent-config/bundle.test.ts`
 - Docs `src/blocks/agent-config/README.md`
 - `forge/agent-config` / `setup.check` · CLI `forge setup check` · MCP human-only
+- `forge/agent-config` / `setup.init` · CLI `forge setup init` · MCP human-only
 
 ### Board foreground command
 

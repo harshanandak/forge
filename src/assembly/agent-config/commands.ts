@@ -13,11 +13,22 @@ import {
 import { renderMcp } from "../../blocks/agent-config/mcp.ts";
 import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
 import { PIN_PATH } from "../../blocks/agent-config/source.ts";
+import {
+  normalizePublicKeyPem,
+  TRUST_SCHEMA_VERSION,
+  verifyBundleTrust,
+  type DeviceTrustRecord,
+} from "../../blocks/agent-config/trust.ts";
 import { bindContext } from "../../contract/context.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { validateWithSchema } from "../../contract/schema.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
+import {
+  readDeviceTrust,
+  withAgentConfigLock,
+  writeDeviceTrust,
+} from "./trust-store.ts";
 
 const CONFIGURATION = {
   folders: [
@@ -33,6 +44,10 @@ const CONFIGURATION = {
 };
 const INSTALLED_BYTES = 1_048_576;
 const SHOWN_PROBLEMS = 50;
+
+type AttendedApproval = NonNullable<
+  Parameters<ForegroundHandler>[2]["attendedApproval"]
+>;
 
 function invalid(problems: readonly ConfigProblem[]): never {
   throw new ForgeFailure({
@@ -58,11 +73,9 @@ function installedState({ path, owns, content }: RenderedFile): string {
   return text.slice(from, to) === content.trimEnd() ? "same" : "different";
 }
 
-function check(root: string): object {
-  const compiled = compileBundle(
-    readNamedFiles(root, CONFIGURATION),
-    yamlConfigCodec,
-  );
+function loadAndRender(root: string) {
+  const files = readNamedFiles(root, CONFIGURATION);
+  const compiled = compileBundle(files, yamlConfigCodec);
   if (!compiled.ok) return invalid(compiled.problems);
   const { bundle } = compiled;
   const instructions = renderInstructions(bundle);
@@ -71,6 +84,32 @@ function check(root: string): object {
     return invalid(
       [instructions, mcp].flatMap((each) => (each.ok ? [] : each.problems)),
     );
+  return { files, bundle, instructions, mcp };
+}
+
+async function requireApproval(
+  approve: AttendedApproval,
+  ask: string,
+  command: string,
+): Promise<void> {
+  if (!(await approve(ask)))
+    refuse(
+      "APPROVAL_REQUIRED",
+      `Attended owner approval is required for ${command}.`,
+      {
+        repair: `Run \`${command}\` in an attended terminal to approve.`,
+      },
+    );
+}
+
+function check(root: string, deviceRoot: string): object {
+  const { files, bundle, instructions, mcp } = loadAndRender(root);
+  const state = verifyBundleTrust({
+    trust: readDeviceTrust(deviceRoot),
+    profile: bundle.manifest.profile.name,
+    bundleDigest: bundle.bundleDigest,
+    pinBytes: files.get(PIN_PATH),
+  });
   return {
     profile: bundle.manifest.profile.name,
     digest: bundle.bundleDigest,
@@ -88,27 +127,101 @@ function check(root: string): object {
     skills: bundle.skills.map(({ name }) => name),
     variables: mcp.variables,
     unsupported: mcp.unsupported,
+    trust: state.ok
+      ? { state: "trusted", source: state.source, revision: state.revision }
+      : { state: state.code.toLowerCase(), message: state.message },
   };
 }
 
+async function init(
+  root: string,
+  deviceRoot: string,
+  args: Record<string, unknown>,
+  approve: AttendedApproval,
+): Promise<object> {
+  const rawKey =
+    typeof args.publicKey === "string" ? args.publicKey : undefined;
+  const publicKey =
+    rawKey === undefined ? undefined : normalizePublicKeyPem(rawKey);
+  if (rawKey !== undefined && publicKey === undefined)
+    refuse(
+      "INPUT_INVALID",
+      "publicKey must be an Ed25519 SPKI PEM public key.",
+    );
+  const profile = loadAndRender(root).bundle.manifest.profile.name;
+  const existing = readDeviceTrust(deviceRoot);
+  if (existing && existing.profile !== profile)
+    refuse("INPUT_CONFLICT", "This device is bound to a different profile.");
+  const suffix = publicKey
+    ? " and pin the supplied Ed25519 owner public key"
+    : "";
+  await requireApproval(
+    approve,
+    `Bind this device to agent-config profile "${profile}"${suffix}.`,
+    "forge setup init",
+  );
+  return withAgentConfigLock(deviceRoot, () => {
+    const current = readDeviceTrust(deviceRoot);
+    if (current && current.profile !== profile)
+      refuse("INPUT_CONFLICT", "This device is bound to a different profile.");
+    if (loadAndRender(root).bundle.manifest.profile.name !== profile)
+      refuse(
+        "INPUT_CONFLICT",
+        "The configuration profile changed during approval.",
+      );
+    const key = publicKey ?? current?.publicKey;
+    const record: DeviceTrustRecord = {
+      schemaVersion: TRUST_SCHEMA_VERSION,
+      profile,
+      revision: current?.revision ?? 0,
+      ...(current?.pinnedDigest ? { pinnedDigest: current.pinnedDigest } : {}),
+      ...(key ? { publicKey: key } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    writeDeviceTrust(deviceRoot, record);
+    return {
+      profile,
+      revision: record.revision,
+      hasPublicKey: record.publicKey !== undefined,
+      ...(record.pinnedDigest ? { pinnedDigest: record.pinnedDigest } : {}),
+    };
+  });
+}
+
+type Execute = (
+  root: string,
+  deviceRoot: string,
+  args: Record<string, unknown>,
+  approve: AttendedApproval,
+) => Promise<object> | object;
+
 const handler =
-  (execute: (root: string) => object): ForegroundHandler =>
-  ({ op, input, context }, target, { root }, signal) => {
+  (execute: Execute): ForegroundHandler =>
+  async ({ op, input, context, dryRun }, target, paths, signal) => {
     const bound = bindContext(target.declaration, context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
+    if (
+      bound.context.variant === "device" &&
+      bound.context.device.id !== paths.deviceRoot
+    )
+      refuse("INPUT_CONFLICT", "Setup context belongs to another device.");
+    if (dryRun && target.declaration.effects.length > 0)
+      refuse("UNAVAILABLE", "This operation has no dry-run contract.");
     if (validateWithSchema(target.inputSchema, input, "redacted").length)
       refuse("INPUT_INVALID", "Invalid agent-config arguments.");
     signal?.throwIfAborted();
-    const result = execute(root);
-    return Promise.resolve({
-      ok: true,
-      op,
-      status: "OK",
-      result,
-      warnings: [],
-    });
+    const approve =
+      paths.attendedApproval ?? (() => Promise.resolve(undefined));
+    const result = await execute(
+      paths.root,
+      paths.deviceRoot,
+      input as Record<string, unknown>,
+      approve,
+    );
+    return { ok: true, op, status: "OK", result, warnings: [] };
   };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
-  ["setup.check", handler(check)],
+  ["setup.check", handler((root, deviceRoot) => check(root, deviceRoot))],
+  ["setup.init", handler(init)],
 ]);
