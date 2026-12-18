@@ -8,6 +8,7 @@ import {
   buildApplyJournal,
   parseAppliedState,
   parseApplyJournal,
+  hygieneOwnershipKey,
   planApply,
   planTargetPaths,
   sectionDigests,
@@ -413,4 +414,185 @@ test("planApply clears previously owned MCP targets when mcpServers becomes empt
       path: ".claude.json",
     }),
   ]);
+});
+
+test("hygiene ownership admits new flags independently and refuses owned local edits", () => {
+  const manifest = (hygiene: string) => `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude]
+  instructions: [instructions/shared/behavior.md]
+  routing: routing/policy.json
+  skills: [skills/*]
+  mcp: mcp/servers.json
+  workflows: [workflows/dispatch.ts]
+  hooks: [hooks/guard.js]
+harnessHygiene:
+${hygiene}`;
+  const v1 = buildFixture({
+    "agent-config.yaml": manifest("  enableToolSearch: true"),
+  });
+  const initial = planApply({
+    bundle: v1.bundle,
+    instructions: v1.instructions,
+    mcp: v1.mcp.rendered,
+    requiredVariables: v1.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: new Map(),
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(initial.ok).toBe(true);
+  if (!initial.ok) return;
+  const id = "claude.enableToolSearch.env.ENABLE_TOOL_SEARCH";
+  expect(
+    initial.ownership[hygieneOwnershipKey(".claude/settings.json", id)],
+  ).toMatch(/^sha256:/);
+
+  const applied: AppliedStateRecord = {
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: v1.bundle.bundleDigest,
+    sections: initial.sections,
+    files: initial.ownership,
+    updatedAt: "2026-12-18T00:00:00.000Z",
+  };
+  const disk = new Map<string, Uint8Array | "unreadable">(
+    initial.writes.map((write) => [write.path, write.content]),
+  );
+  const v2 = buildFixture({
+    "agent-config.yaml": manifest(
+      "  enableToolSearch: true\n  enableCodeMode: true",
+    ),
+  });
+  const expanded = planApply({
+    bundle: v2.bundle,
+    instructions: v2.instructions,
+    mcp: v2.mcp.rendered,
+    requiredVariables: v2.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: disk,
+    previous: applied,
+    codec: yamlConfigCodec,
+  });
+  expect(expanded.ok).toBe(true);
+  if (!expanded.ok) return;
+  const settings = expanded.writes.find(
+    (write) => write.path === ".claude/settings.json",
+  );
+  expect(settings).toBeDefined();
+  expect(JSON.parse(new TextDecoder().decode(settings!.content))).toMatchObject(
+    {
+      env: {
+        ENABLE_TOOL_SEARCH: "true",
+        CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1",
+      },
+    },
+  );
+
+  const appliedV2: AppliedStateRecord = {
+    ...applied,
+    bundleDigest: v2.bundle.bundleDigest,
+    sections: expanded.sections,
+    files: expanded.ownership,
+  };
+  const deleted = new Map(disk);
+  deleted.set(
+    ".claude/settings.json",
+    encode('{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}\n'),
+  );
+  const deletion = planApply({
+    bundle: v2.bundle,
+    instructions: v2.instructions,
+    mcp: v2.mcp.rendered,
+    requiredVariables: v2.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: deleted,
+    previous: appliedV2,
+    codec: yamlConfigCodec,
+  });
+  expect(deletion.ok).toBe(false);
+  if (!deletion.ok)
+    expect(deletion.refusals).toEqual([
+      expect.objectContaining({
+        code: "DRIFT_LOCAL_EDIT",
+        path: ".claude/settings.json",
+      }),
+    ]);
+
+  const edited = new Map(disk);
+  edited.set(
+    ".claude/settings.json",
+    encode(
+      '{"env":{"ENABLE_TOOL_SEARCH":"false","CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}\n',
+    ),
+  );
+  const drift = planApply({
+    bundle: v2.bundle,
+    instructions: v2.instructions,
+    mcp: v2.mcp.rendered,
+    requiredVariables: v2.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: edited,
+    previous: appliedV2,
+    codec: yamlConfigCodec,
+  });
+  expect(drift.ok).toBe(false);
+  if (drift.ok) return;
+  expect(drift.refusals).toEqual([
+    expect.objectContaining({
+      code: "DRIFT_LOCAL_EDIT",
+      path: ".claude/settings.json",
+    }),
+  ]);
+});
+
+test("planApply accepts an explicit negative Pi modifier that already satisfies false", () => {
+  const fixture = buildFixture({
+    "agent-config.yaml": `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [pi]
+  instructions: [instructions/shared/behavior.md]
+  routing: routing/policy.json
+  skills: [skills/*]
+  mcp: mcp/servers.json
+  workflows: [workflows/dispatch.ts]
+  hooks: [hooks/guard.js]
+harnessHygiene:
+  enableCodeMode: false
+`,
+  });
+  const existing = new Map<string, Uint8Array | "unreadable">([
+    [
+      ".pi/agent/settings.json",
+      encode('{"defaultTools":["read","-codemode"]}\n'),
+    ],
+  ]);
+  const result = planApply({
+    bundle: fixture.bundle,
+    instructions: fixture.instructions,
+    mcp: fixture.mcp.rendered,
+    requiredVariables: fixture.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing,
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const settings = result.writes.find(
+    (write) => write.path === ".pi/agent/settings.json",
+  );
+  expect(settings).toBeDefined();
+  expect(JSON.parse(new TextDecoder().decode(settings!.content))).toEqual({
+    defaultTools: ["read", "-codemode"],
+  });
+  const id = "pi.enableCodeMode.defaultTools";
+  expect(
+    result.ownership[hygieneOwnershipKey(".pi/agent/settings.json", id)],
+  ).toMatch(/^sha256:/);
 });

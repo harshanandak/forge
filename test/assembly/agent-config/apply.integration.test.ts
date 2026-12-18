@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { yamlConfigCodec } from "../../../src/adapters/config-yaml/index.ts";
 import { writeDurableIfExpected } from "../../../src/adapters/fs/index.ts";
 import type { McpCandidate } from "../../../src/contract/mcp.ts";
 import type { SchemaObject } from "../../../src/contract/schema.ts";
@@ -29,6 +30,7 @@ import applyInput from "../../../src/blocks/agent-config/schemas/apply-input.jso
 import initInput from "../../../src/blocks/agent-config/schemas/init-input.json" with { type: "json" };
 import trustInput from "../../../src/blocks/agent-config/schemas/trust-input.json" with { type: "json" };
 import { PIN_PATH } from "../../../src/blocks/agent-config/source.ts";
+import { DEFAULT_PARSE_LIMITS } from "../../../src/contract/untrusted.ts";
 import { signBundlePin } from "../../../src/blocks/agent-config/trust.ts";
 
 setDefaultTimeout(60_000);
@@ -593,6 +595,224 @@ test("a stale apply lock from a dead process is reclaimed", async () => {
     result: { kind: "agent-config.changed" },
   });
   expect(existsSync(lockPath)).toBe(false);
+});
+
+test("setup apply projects documented hygiene keys, preserves user keys, reports manual steps, and is idempotent", async () => {
+  using f = fixture();
+  f.config(
+    "agent-config.yaml",
+    `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes, pi, codex]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/*]
+  mcp: mcp/servers.json
+harnessHygiene:
+  disableBuiltinMemory: true
+  enableCodeMode: true
+  enableToolSearch: true
+`,
+  );
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  f.write(
+    join(f.home, ".claude/settings.json"),
+    '{"theme":"dark","env":{"OTHER":"x"}}\n',
+  );
+  f.write(
+    join(f.home, ".pi/agent/settings.json"),
+    '{"model":"pi-test","defaultTools":["read","bash"]}\n',
+  );
+  f.write(
+    join(f.home, ".hermes/config.yaml"),
+    "theme: dark\nmemory:\n  custom: keep\n",
+  );
+
+  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(applied.exitCode).toBe(0);
+  expect(applied.envelope).toMatchObject({
+    ok: true,
+    result: {
+      kind: "agent-config.changed",
+      changedSections: ["instructions", "skills", "mcp", "hygiene"],
+    },
+  });
+  if (!applied.envelope.ok) throw new Error("apply failed");
+  const result = applied.envelope.result as {
+    notices?: { code: string; harness: string; flag: string }[];
+  };
+  expect(result.notices).toHaveLength(5);
+  expect(
+    result.notices?.map(({ code, harness, flag }) => ({ code, harness, flag })),
+  ).toEqual([
+    { code: "MANUAL_STEP", harness: "codex", flag: "disableBuiltinMemory" },
+    { code: "MANUAL_STEP", harness: "codex", flag: "enableCodeMode" },
+    { code: "MANUAL_STEP", harness: "codex", flag: "enableToolSearch" },
+    { code: "MANUAL_STEP", harness: "pi", flag: "disableBuiltinMemory" },
+    { code: "MANUAL_STEP", harness: "hermes", flag: "enableCodeMode" },
+  ]);
+
+  const claude = JSON.parse(
+    readFileSync(join(f.home, ".claude/settings.json"), "utf8"),
+  ) as {
+    theme?: string;
+    autoMemoryEnabled?: boolean;
+    env?: Record<string, string>;
+  };
+  expect(claude.theme).toBe("dark");
+  expect(claude.autoMemoryEnabled).toBe(false);
+  expect(claude.env).toMatchObject({
+    OTHER: "x",
+    CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1",
+    ENABLE_TOOL_SEARCH: "true",
+  });
+
+  const pi = JSON.parse(
+    readFileSync(join(f.home, ".pi/agent/settings.json"), "utf8"),
+  ) as { model?: string; defaultTools?: string[] };
+  expect(pi.model).toBe("pi-test");
+  expect(pi.defaultTools).toEqual([
+    "read",
+    "bash",
+    "+codemode",
+    "+tool_search",
+  ]);
+
+  const hermesText = readFileSync(join(f.home, ".hermes/config.yaml"), "utf8");
+  const decoded = yamlConfigCodec.decode(hermesText, DEFAULT_PARSE_LIMITS);
+  if (!decoded.ok) throw new Error("hermes config is invalid YAML");
+  const hermes = decoded.value as {
+    theme?: string;
+    memory?: Record<string, unknown>;
+    tools?: { tool_search?: { enabled?: string } };
+    mcp_servers?: Record<string, unknown>;
+  };
+  expect(hermes.theme).toBe("dark");
+  expect(hermes.memory).toMatchObject({
+    custom: "keep",
+    memory_enabled: false,
+    user_profile_enabled: false,
+  });
+  expect(hermes.tools?.tool_search?.enabled).toBe("on");
+  expect(hermes.mcp_servers?.docs).toBeDefined();
+
+  const codex = readFileSync(join(f.home, ".codex/config.toml"), "utf8");
+  expect(codex).toContain("[mcp_servers.docs]");
+  expect(codex).not.toContain("memories");
+  expect(codex).not.toContain("code_mode");
+
+  const rerun = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(rerun.exitCode).toBe(0);
+  expect(rerun.envelope).toMatchObject({
+    ok: true,
+    result: { changedSections: [], written: [] },
+  });
+  if (!rerun.envelope.ok) throw new Error("rerun failed");
+  expect(
+    (rerun.envelope.result as { notices?: unknown[] }).notices,
+  ).toHaveLength(5);
+});
+
+test("a harness hygiene override beats the global flag", async () => {
+  using f = fixture();
+  const manifestWithHygiene = (
+    override: boolean,
+  ) => `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes, pi]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/*]
+  mcp: mcp/servers.json
+harnessHygiene:
+  enableToolSearch: true
+${override ? "  overrides:\n    claude: { enableToolSearch: false }\n    pi: { enableToolSearch: false }\n" : ""}`;
+  f.config("agent-config.yaml", manifestWithHygiene(false));
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  const first = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(first.exitCode).toBe(0);
+  const initial = JSON.parse(
+    readFileSync(join(f.home, ".claude/settings.json"), "utf8"),
+  ) as { env?: Record<string, string> };
+  expect(initial.env?.ENABLE_TOOL_SEARCH).toBe("true");
+
+  f.config("agent-config.yaml", manifestWithHygiene(true));
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  const second = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(second.exitCode).toBe(0);
+  expect(second.envelope).toMatchObject({
+    ok: true,
+    result: { changedSections: ["hygiene"] },
+  });
+  const overridden = JSON.parse(
+    readFileSync(join(f.home, ".claude/settings.json"), "utf8"),
+  ) as { env?: Record<string, string> };
+  expect(overridden.env?.ENABLE_TOOL_SEARCH).toBe("false");
+  const pi = JSON.parse(
+    readFileSync(join(f.home, ".pi/agent/settings.json"), "utf8"),
+  ) as { defaultTools?: string[] };
+  expect(pi.defaultTools).toEqual(["+tool_search", "-tool_search"]);
+
+  const rerun = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(rerun.exitCode).toBe(0);
+  expect(rerun.envelope).toMatchObject({
+    ok: true,
+    result: { changedSections: [], written: [] },
+  });
+});
+
+test("a malformed hygiene settings file refuses the apply without partial writes", async () => {
+  using f = fixture();
+  f.config(
+    "agent-config.yaml",
+    `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/*]
+  mcp: mcp/servers.json
+harnessHygiene:
+  enableToolSearch: true
+`,
+  );
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  f.write(join(f.home, ".claude/settings.json"), "{\n");
+
+  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(applied.exitCode).not.toBe(0);
+  expect(applied.envelope).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      observed: {
+        refusals: [{ code: "FILE_INVALID", path: ".claude/settings.json" }],
+      },
+    },
+  });
+  expect(readFileSync(join(f.home, ".claude/settings.json"), "utf8")).toBe(
+    "{\n",
+  );
+  expect(existsSync(join(f.home, ".claude/AGENTS.md"))).toBe(false);
+  expect(existsSync(join(f.home, ".claude.json"))).toBe(false);
 });
 
 test("writeDurableIfExpected refuses concurrent creation, modification, and deletion after planning", () => {

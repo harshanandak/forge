@@ -16,6 +16,16 @@ const EXTERNAL_SKILLS_PATH = "skills/external.json";
 const SECRETS_PATH = "secrets/schema.json";
 const OPTIONAL_ROUTING = ["routing/data-policy.json", "routing/objective.json"];
 
+export interface HarnessHygieneFlags {
+  readonly disableBuiltinMemory?: boolean;
+  readonly enableCodeMode?: boolean;
+  readonly enableToolSearch?: boolean;
+}
+
+export type HarnessHygiene = HarnessHygieneFlags & {
+  readonly overrides?: Readonly<Record<string, HarnessHygieneFlags>>;
+};
+
 export interface AgentConfigManifest {
   readonly schemaVersion: "forge.agent-config/1";
   readonly profile: {
@@ -37,7 +47,7 @@ export interface AgentConfigManifest {
     };
   };
   readonly budgets?: Readonly<Record<string, number>>;
-  readonly harnessHygiene?: Readonly<Record<string, unknown>>;
+  readonly harnessHygiene?: HarnessHygiene;
 }
 
 export interface BundleFile {
