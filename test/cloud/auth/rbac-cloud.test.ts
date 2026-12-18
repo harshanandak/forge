@@ -624,6 +624,22 @@ test("configured FORGE_OWNER_SUBJECT manages members and invites without a direc
         })
       ).status,
     ).toBe(200);
+
+    const admin = await f.enroll("user_CannotRevokeBootstrap", "admin");
+    const lowerInvite = await f.directory.mintInvite("p", "member");
+    await f.directory.redeemInvite(lowerInvite.secret, {
+      issuer: ISSUER,
+      subject: "user_BootstrapOwner",
+    });
+    const blocked = await f.send("/p/p/members/revoke", {
+      token: admin.token,
+      json: { issuer: ISSUER, subject: "user_BootstrapOwner" },
+    });
+    expect(blocked.status).toBe(403);
+    expect(f.jsonOf(blocked.text).error?.code).toBe("AUTH_FORBIDDEN");
+    expect(
+      (await f.send("/p/p/members", { token: bootstrapToken })).status,
+    ).toBe(200);
   } finally {
     f.close();
   }

@@ -2955,6 +2955,11 @@ export class Project {
         const input = object(await bounded(request));
         const issuer = text(input, "issuer"),
           subject = text(input, "subject");
+        if (
+          admin.approver !== undefined &&
+          (await this.#isConfiguredOwner(await approverOf({ issuer, subject })))
+        )
+          throw fail("AUTH_FORBIDDEN", "Role cannot revoke this member");
         admin.recheck();
         const member = await this.#directory().revokeMember(
           project,
