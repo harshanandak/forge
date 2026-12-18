@@ -51,7 +51,7 @@
       "callers": ["human"],
       "stability": "experimental"
     },
-    "agent-config.rollback": {
+    "setup.rollback": {
       "input": "schemas/rollback-input.json",
       "output": "schemas/rollback-output.json",
       "context": "device",
