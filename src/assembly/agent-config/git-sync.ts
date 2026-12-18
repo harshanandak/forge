@@ -1,0 +1,164 @@
+import { entryKind } from "../../adapters/fs/index.ts";
+import { createProcessPort } from "../../adapters/process/index.ts";
+import { GIT_LOCATION_VARIABLES } from "../../adapters/vcs-git/index.ts";
+import { ForgeFailure } from "../../contract/failure.ts";
+import { refuse } from "../../core/trust/index.ts";
+import type { ProcessPort, ProcessResult } from "../../ports/process.ts";
+
+const SUPERVISION = {
+  cleanupTimeoutMs: 5000,
+  pollIntervalMs: 25,
+  drainTimeoutMs: 250,
+  maxConcurrent: 1,
+};
+const MAX_OUTPUT_BYTES = 65_536;
+const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+export interface GitRunner {
+  run(step: string, args: readonly string[]): Promise<ProcessResult>;
+}
+
+function userEnvironment(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env))
+    if (value !== undefined && !GIT_LOCATION_VARIABLES.has(name.toUpperCase()))
+      env[name] = value;
+  return env;
+}
+
+const BYTE_EXACT_CHECKOUT = ["-c", "core.autocrlf=false"];
+
+export function gitRunner(
+  root: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): GitRunner {
+  const env = userEnvironment();
+  const port: ProcessPort = createProcessPort({ supervision: SUPERVISION });
+  const git = port.resolve("git", env);
+  if (git.kind !== "resolved")
+    refuse("UNAVAILABLE", `git was not found on PATH: ${git.reason}`, {
+      repair: git.remedy,
+    });
+  const resolved = git;
+  return {
+    async run(step, args) {
+      try {
+        return await port.run(resolved, [...BYTE_EXACT_CHECKOUT, ...args], {
+          cwd: root,
+          env,
+          timeoutMs,
+          maxOutputBytes: MAX_OUTPUT_BYTES,
+          ...(signal ? { signal } : {}),
+        });
+      } catch {
+        throw new ForgeFailure({
+          code: "UNAVAILABLE",
+          message: `git ${step} could not start.`,
+          retry: "never",
+        });
+      }
+    },
+  };
+}
+
+export function stepFailure(step: string, result: ProcessResult): never {
+  const detail = result.timedOut
+    ? "timed out"
+    : result.exitCode === null
+      ? "was killed"
+      : `exited ${result.exitCode}`;
+  throw new ForgeFailure({
+    code: "UNAVAILABLE",
+    message: `git ${step} failed (${detail}).`,
+    retry: "never",
+  });
+}
+
+export function mustSucceed(step: string, result: ProcessResult): void {
+  if (result.timedOut || result.exitCode !== 0) stepFailure(step, result);
+}
+
+export async function headSha(git: GitRunner): Promise<string> {
+  const step = "rev-parse HEAD";
+  const result = await git.run(step, ["rev-parse", "HEAD"]);
+  mustSucceed(step, result);
+  if (result.truncated) stepFailure(step, result);
+  const sha = result.stdout.trim().split(/\r?\n/)[0] ?? "";
+  if (!COMMIT_SHA.test(sha)) stepFailure(step, result);
+  return sha;
+}
+
+export async function assertNoUnrelatedStagedPaths(
+  git: GitRunner,
+  candidates: readonly string[],
+): Promise<void> {
+  const step = "diff --cached --name-only";
+  const result = await git.run(step, [
+    "diff",
+    "--cached",
+    "--name-only",
+    "--no-renames",
+    "-z",
+  ]);
+  mustSucceed(step, result);
+  if (result.truncated) stepFailure(step, result);
+  const unrelated = result.stdout
+    .split("\0")
+    .filter((path) => path.length > 0)
+    .filter(
+      (path) =>
+        !candidates.some(
+          (candidate) => path === candidate || path.startsWith(`${candidate}/`),
+        ),
+    );
+  if (unrelated.length > 0)
+    refuse(
+      "INPUT_CONFLICT",
+      `Configuration repository has ${unrelated.length} unrelated staged file(s) outside the configuration paths; unstage them before pushing.`,
+      { observed: { unrelatedStagedCount: unrelated.length } },
+    );
+}
+
+export async function worktreeMatchesIndex(
+  git: GitRunner,
+  paths: readonly string[],
+): Promise<boolean> {
+  const step = "diff --quiet";
+  const result = await git.run(step, ["diff", "--quiet", "--", ...paths]);
+  if (result.timedOut || (result.exitCode !== 0 && result.exitCode !== 1))
+    stepFailure(step, result);
+  return result.exitCode === 0;
+}
+
+export async function unstagePaths(
+  git: GitRunner,
+  paths: readonly string[],
+): Promise<void> {
+  const step = "reset";
+  mustSucceed(step, await git.run(step, ["reset", "-q", "--", ...paths]));
+}
+
+export async function stagePaths(
+  git: GitRunner,
+  root: string,
+  candidates: readonly string[],
+): Promise<string[]> {
+  const step = "ls-files";
+  const result = await git.run(step, ["ls-files", "-z", "--", ...candidates]);
+  mustSucceed(step, result);
+  if (result.truncated) stepFailure(step, result);
+  const tracked = new Set(
+    result.stdout
+      .split("\0")
+      .flatMap((path) =>
+        candidates.filter(
+          (candidate) => path === candidate || path.startsWith(`${candidate}/`),
+        ),
+      ),
+  );
+  return candidates.filter(
+    (candidate) =>
+      tracked.has(candidate) || entryKind(root, candidate) !== "missing",
+  );
+}

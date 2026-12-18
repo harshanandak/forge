@@ -5,7 +5,7 @@
   "authorAbi": "forge.author/v2",
   "profile": "trusted-action/v2",
   "entry": "entry.cjs",
-  "requires": [],
+  "requires": [{ "slot": "process", "interface": "forge.process@1" }],
   "operations": {
     "setup.check": {
       "input": "schemas/check-input.json",
@@ -48,6 +48,28 @@
       "timeoutMs": 60000,
       "effects": ["files:write"],
       "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "setup.pull": {
+      "input": "schemas/pull-input.json",
+      "output": "schemas/pull-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write", "external:process", "external:network"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "setup.push": {
+      "input": "schemas/push-input.json",
+      "output": "schemas/push-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 120000,
+      "effects": ["files:write", "external:process", "external:network"],
+      "idempotent": false,
       "callers": ["human"],
       "stability": "experimental"
     }

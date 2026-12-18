@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["commit", "committed", "pushed"],
+  "properties": {
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "committed": {
+      "type": "boolean"
+    },
+    "pushed": {
+      "const": true
+    }
+  }
+}

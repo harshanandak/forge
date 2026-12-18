@@ -1,0 +1,571 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import type { McpCandidate } from "../../../src/contract/mcp.ts";
+import type { SchemaObject } from "../../../src/contract/schema.ts";
+import type { OwnerApproval } from "../../../src/core/trust/index.ts";
+import type {
+  InvocationRequest,
+  OperationDeclaration,
+  ResultEnvelope,
+} from "../../../src/generated/types.ts";
+import manifest from "../../../src/blocks/agent-config/forge.block.json" with { type: "json" };
+import initInput from "../../../src/blocks/agent-config/schemas/init-input.json" with { type: "json" };
+import pullInput from "../../../src/blocks/agent-config/schemas/pull-input.json" with { type: "json" };
+import pushInput from "../../../src/blocks/agent-config/schemas/push-input.json" with { type: "json" };
+import trustInput from "../../../src/blocks/agent-config/schemas/trust-input.json" with { type: "json" };
+
+setDefaultTimeout(60_000);
+
+const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
+const { foreground } = (await import(
+  new URL(
+    "../../../dist/src/assembly/agent-config/commands.js",
+    import.meta.url,
+  ).href
+)) as typeof import("../../../src/assembly/agent-config/commands.ts");
+const { ForgeFailure } = (await import(
+  new URL("../../../dist/src/contract/failure.js", import.meta.url).href
+)) as typeof import("../../../src/contract/failure.ts");
+
+const schemas: Readonly<Record<string, SchemaObject>> = {
+  "setup.init": initInput,
+  "setup.trust": trustInput,
+  "setup.pull": pullInput,
+  "setup.push": pushInput,
+};
+const approvalToken = Object.freeze({}) as OwnerApproval;
+const approve = () => Promise.resolve(approvalToken);
+
+const MANIFEST = `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude]
+  instructions: [instructions/shared/behavior.md]
+`;
+
+const targetFor = (op: string): McpCandidate => ({
+  op,
+  admitted: true,
+  declaration: manifest.operations[
+    op as keyof typeof manifest.operations
+  ] as unknown as OperationDeclaration,
+  docs: { title: op, summary: `Run ${op}` },
+  inputSchema: schemas[op]!,
+});
+
+function git(cwd: string, home: string, args: readonly string[]): string {
+  const result = Bun.spawnSync(["git", ...args], {
+    cwd,
+    env: { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
+    windowsHide: true,
+  });
+  if (result.exitCode !== 0)
+    throw new Error(
+      `git ${args.join(" ")} failed: ${result.stderr.toString()}`,
+    );
+  return result.stdout.toString();
+}
+
+function writeText(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+function world() {
+  const work = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "forge-agent-config-sync-")),
+  );
+  const gitHome = join(work, "git-home");
+  const bare = join(work, "remote.git");
+  mkdirSync(gitHome);
+  git(work, gitHome, ["init", "--bare", "-b", "main", bare]);
+  const seed = join(work, "seed");
+  mkdirSync(seed);
+  writeText(
+    join(seed, ".forge/config.yaml"),
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: {
+        "agent-config": { source: { builtin: "forge/agent-config" } },
+      },
+    }),
+  );
+  writeText(join(seed, "agent-config.yaml"), MANIFEST);
+  writeText(join(seed, "instructions/shared/behavior.md"), "Be direct.\n");
+  git(seed, gitHome, ["init", "-b", "main"]);
+  git(seed, gitHome, ["config", "user.name", "Seed"]);
+  git(seed, gitHome, ["config", "user.email", "seed@example.test"]);
+  git(seed, gitHome, ["config", "commit.gpgsign", "false"]);
+  git(seed, gitHome, ["add", "-A"]);
+  git(seed, gitHome, ["commit", "-m", "seed"]);
+  git(seed, gitHome, ["remote", "add", "origin", bare]);
+  git(seed, gitHome, ["push", "-u", "origin", "main"]);
+  const seedSha = git(seed, gitHome, ["rev-parse", "HEAD"]).trim();
+
+  const laptop = (name: string) => {
+    const root = join(work, name, "config");
+    const home = join(work, name, "home");
+    const deviceRoot = join(work, name, "device");
+    mkdirSync(home, { recursive: true });
+    git(work, gitHome, ["clone", bare, root]);
+    git(root, gitHome, ["config", "user.name", name]);
+    git(root, gitHome, ["config", "user.email", `${name}@example.test`]);
+    git(root, gitHome, ["config", "commit.gpgsign", "false"]);
+
+    const run = async (
+      op: string,
+      input: Record<string, unknown> = {},
+      approval?: () => Promise<OwnerApproval | undefined>,
+    ): Promise<ResultEnvelope> => {
+      const request: InvocationRequest = {
+        schemaVersion: "forge.invocation/1",
+        requestId: `req-${op}`,
+        op,
+        input,
+        caller: "human",
+        context: {
+          actor: { kind: "human", id: "owner" },
+          device: { id: deviceRoot },
+        },
+      };
+      try {
+        return await foreground.get(op)!(request, targetFor(op), {
+          root,
+          stateRoot: root,
+          manifestRoot: root,
+          deviceRoot,
+          ...(approval ? { attendedApproval: approval } : {}),
+        });
+      } catch (error) {
+        if (error instanceof ForgeFailure)
+          return {
+            ok: false,
+            op,
+            status: "FAIL",
+            error: error.error,
+            warnings: [],
+          };
+        throw error;
+      }
+    };
+
+    const cliApply = () => {
+      const node = Bun.which("node");
+      if (!node) throw new Error("Node is required");
+      const { exitCode, stdout } = Bun.spawnSync(
+        [node, bin, "setup", "apply", "--json"],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            HOME: home,
+            USERPROFILE: home,
+            FORGE_DEVICE_ROOT: deviceRoot,
+            FORGE_DAEMON: "0",
+          },
+          windowsHide: true,
+        },
+      );
+      return {
+        exitCode,
+        envelope: JSON.parse(stdout.toString()) as ResultEnvelope,
+      };
+    };
+
+    return {
+      root,
+      home,
+      deviceRoot,
+      run,
+      cliApply,
+      head: () => git(root, gitHome, ["rev-parse", "HEAD"]).trim(),
+      writeConfig: (path: string, text: string) =>
+        writeText(join(root, path), text),
+    };
+  };
+
+  return {
+    work,
+    gitHome,
+    seedSha,
+    laptop,
+    headOfBare: () =>
+      git(work, gitHome, [`--git-dir=${bare}`, "rev-parse", "HEAD"]).trim(),
+    [Symbol.dispose]: () => rmSync(work, { recursive: true, force: true }),
+  };
+}
+
+test("setup push then pull then trust then apply syncs between devices and pull activates nothing", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+
+  a.writeConfig("instructions/shared/behavior.md", "Be direct and brief.\n");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  const pushed = await a.run(
+    "setup.push",
+    { message: "Tighten behavior" },
+    approve,
+  );
+  expect(pushed).toMatchObject({
+    ok: true,
+    result: { commit: a.head(), committed: true, pushed: true },
+  });
+  expect(w.headOfBare()).toBe(a.head());
+
+  const repushed = await a.run(
+    "setup.push",
+    { message: "Nothing new" },
+    approve,
+  );
+  expect(repushed).toMatchObject({
+    ok: true,
+    result: { commit: a.head(), committed: false, pushed: true },
+  });
+
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  const pulled = await b.run("setup.pull");
+  expect(pulled).toMatchObject({
+    ok: true,
+    result: { before: w.seedSha, after: a.head(), changed: true },
+  });
+  expect(
+    readFileSync(join(b.root, "instructions/shared/behavior.md"), "utf8"),
+  ).toBe("Be direct and brief.\n");
+  expect(existsSync(join(b.home, ".claude/AGENTS.md"))).toBe(false);
+  expect(existsSync(join(b.deviceRoot, "agent-config-applied.json"))).toBe(
+    false,
+  );
+  expect(existsSync(join(b.deviceRoot, "agent-config-journal.json"))).toBe(
+    false,
+  );
+
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: true,
+    result: { before: a.head(), after: a.head(), changed: false },
+  });
+
+  expect((await b.run("setup.trust", {}, approve)).ok).toBe(true);
+  const applied = b.cliApply();
+  expect(applied.exitCode).toBe(0);
+  expect(applied.envelope).toMatchObject({
+    ok: true,
+    result: { kind: "agent-config.changed", profile: "personal" },
+  });
+  expect(readFileSync(join(b.home, ".claude/AGENTS.md"), "utf8")).toContain(
+    "Be direct and brief.",
+  );
+});
+
+test("setup pull refuses a dirty tree and diverged history with INPUT_CONFLICT and leaves HEAD unchanged", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+
+  a.writeConfig("instructions/shared/behavior.md", "From laptop A.\n");
+  expect((await a.run("setup.push", { message: "A change" }, approve)).ok).toBe(
+    true,
+  );
+
+  b.writeConfig("instructions/shared/behavior.md", "From laptop B.\n");
+  const dirtyHead = b.head();
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(b.head()).toBe(dirtyHead);
+
+  git(b.root, w.gitHome, ["add", "-A"]);
+  git(b.root, w.gitHome, ["commit", "-m", "B diverges"]);
+  const divergedHead = b.head();
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(b.head()).toBe(divergedHead);
+  expect(
+    readFileSync(join(b.root, "instructions/shared/behavior.md"), "utf8"),
+  ).toBe("From laptop B.\n");
+});
+
+test("setup push refuses a bundle containing a secret before creating any commit", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  const secret = `ghp_${"a1B2".repeat(9)}`;
+  a.writeConfig(
+    "instructions/shared/behavior.md",
+    `Use ${secret} carefully.\n`,
+  );
+  const aHead = a.head();
+  const bareHead = w.headOfBare();
+  const refused = await a.run("setup.push", { message: "leak" }, approve);
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_INVALID",
+      observed: {
+        problems: [
+          { code: "SECRET_FOUND", path: "instructions/shared/behavior.md" },
+        ],
+      },
+    },
+  });
+  expect(JSON.stringify(refused)).not.toContain(secret);
+  expect(a.head()).toBe(aHead);
+  expect(w.headOfBare()).toBe(bareHead);
+  expect(git(a.root, w.gitHome, ["status", "--porcelain"])).toContain(
+    "instructions/shared/behavior.md",
+  );
+});
+
+test("setup push without attended approval refuses and creates no commit", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  a.writeConfig(
+    "instructions/shared/behavior.md",
+    "Changed without approval.\n",
+  );
+  const aHead = a.head();
+  expect(await a.run("setup.push", { message: "no approval" })).toMatchObject({
+    ok: false,
+    error: { code: "APPROVAL_REQUIRED" },
+  });
+  expect(a.head()).toBe(aHead);
+  expect(w.headOfBare()).toBe(aHead);
+});
+
+test("setup pull and push refuse an unbound profile and an uninitialized device", async () => {
+  using w = world();
+  const b = w.laptop("laptop-b");
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+
+  const manifestPath = join(b.root, "agent-config.yaml");
+  writeFileSync(
+    manifestPath,
+    readFileSync(manifestPath, "utf8").replace("name: personal", "name: work"),
+  );
+  const bHead = b.head();
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(
+    await b.run("setup.push", { message: "wrong profile" }, approve),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(b.head()).toBe(bHead);
+
+  const c = w.laptop("laptop-c");
+  expect(await c.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: { code: "CONTEXT_MISSING" },
+  });
+  expect(
+    await c.run("setup.push", { message: "uninitialized" }, approve),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "CONTEXT_MISSING" },
+  });
+});
+
+test("setup push refuses unrelated staged files outside the configuration paths and leaves both heads unchanged", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  a.writeConfig("instructions/shared/behavior.md", "Be direct and brief.\n");
+  a.writeConfig("notes.txt", "Unrelated work.\n");
+  git(a.root, w.gitHome, ["add", "--", "notes.txt"]);
+  const aHead = a.head();
+  const bareHead = w.headOfBare();
+  const refused = await a.run(
+    "setup.push",
+    { message: "mixed index" },
+    approve,
+  );
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      observed: { unrelatedStagedCount: 1 },
+    },
+  });
+  expect(JSON.stringify(refused)).not.toContain("notes.txt");
+  expect(a.head()).toBe(aHead);
+  expect(w.headOfBare()).toBe(bareHead);
+  expect(git(a.root, w.gitHome, ["diff", "--cached", "--name-only"])).toContain(
+    "notes.txt",
+  );
+});
+
+test("setup push refuses an unrelated file staged during approval and leaves both heads unchanged", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  a.writeConfig("instructions/shared/behavior.md", "Be direct and brief.\n");
+  const duringApproval = () => {
+    a.writeConfig("notes.txt", "Unrelated work.\n");
+    git(a.root, w.gitHome, ["add", "--", "notes.txt"]);
+    return Promise.resolve(approvalToken);
+  };
+  const aHead = a.head();
+  const bareHead = w.headOfBare();
+  expect(
+    await a.run("setup.push", { message: "late stage" }, duringApproval),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT", observed: { unrelatedStagedCount: 1 } },
+  });
+  expect(a.head()).toBe(aHead);
+  expect(w.headOfBare()).toBe(bareHead);
+  expect(
+    git(a.root, w.gitHome, ["diff", "--cached", "--name-only"]).trim(),
+  ).toBe("notes.txt");
+});
+
+test("setup push refuses a secret written during approval, commits nothing and leaves no configuration paths staged", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  const secret = `ghp_${"a1B2".repeat(9)}`;
+  const duringApproval = () => {
+    a.writeConfig(
+      "instructions/shared/behavior.md",
+      `Use ${secret} carefully.\n`,
+    );
+    return Promise.resolve(approvalToken);
+  };
+  const aHead = a.head();
+  const bareHead = w.headOfBare();
+  const refused = await a.run(
+    "setup.push",
+    { message: "changed during approval" },
+    duringApproval,
+  );
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_INVALID",
+      observed: {
+        problems: [
+          { code: "SECRET_FOUND", path: "instructions/shared/behavior.md" },
+        ],
+      },
+    },
+  });
+  expect(JSON.stringify(refused)).not.toContain(secret);
+  expect(a.head()).toBe(aHead);
+  expect(w.headOfBare()).toBe(bareHead);
+  expect(
+    git(a.root, w.gitHome, ["diff", "--cached", "--name-only"]).trim(),
+  ).toBe("");
+});
+
+test("setup push refuses a profile switched during approval and leaves no configuration paths staged", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  const manifestPath = join(a.root, "agent-config.yaml");
+  const duringApproval = () => {
+    writeFileSync(
+      manifestPath,
+      readFileSync(manifestPath, "utf8").replace(
+        "name: personal",
+        "name: work",
+      ),
+    );
+    return Promise.resolve(approvalToken);
+  };
+  const aHead = a.head();
+  const bareHead = w.headOfBare();
+  expect(
+    await a.run("setup.push", { message: "profile switch" }, duringApproval),
+  ).toMatchObject({ ok: false, error: { code: "INPUT_CONFLICT" } });
+  expect(a.head()).toBe(aHead);
+  expect(w.headOfBare()).toBe(bareHead);
+  expect(
+    git(a.root, w.gitHome, ["diff", "--cached", "--name-only"]).trim(),
+  ).toBe("");
+});
+
+test("setup push ignores inherited GIT_DIR and GIT_WORK_TREE that point at another checkout", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig("instructions/shared/behavior.md", "Stay in this repo.\n");
+
+  const bHead = b.head();
+  const saved = { dir: process.env.GIT_DIR, tree: process.env.GIT_WORK_TREE };
+  process.env.GIT_DIR = join(b.root, ".git");
+  process.env.GIT_WORK_TREE = b.root;
+  try {
+    expect(
+      await a.run("setup.push", { message: "location vars" }, approve),
+    ).toMatchObject({ ok: true, result: { committed: true, pushed: true } });
+  } finally {
+    if (saved.dir === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = saved.dir;
+    if (saved.tree === undefined) delete process.env.GIT_WORK_TREE;
+    else process.env.GIT_WORK_TREE = saved.tree;
+  }
+  expect(w.headOfBare()).toBe(a.head());
+  expect(b.head()).toBe(bHead);
+});
+
+test("setup push reports the local commit when the push step fails and a retry uploads it", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig("instructions/shared/behavior.md", "Keep the receipt.\n");
+
+  const bareHead = w.headOfBare();
+  const origin = git(a.root, w.gitHome, ["remote", "get-url", "origin"]).trim();
+  git(a.root, w.gitHome, [
+    "remote",
+    "set-url",
+    "origin",
+    join(w.work, "missing.git"),
+  ]);
+  const failed = await a.run("setup.push", { message: "offline" }, approve);
+  expect(a.head()).not.toBe(bareHead);
+  expect(failed).toMatchObject({
+    ok: false,
+    error: {
+      code: "UNAVAILABLE",
+      observed: { commit: a.head(), committed: true, pushed: false },
+    },
+  });
+  expect(w.headOfBare()).toBe(bareHead);
+
+  git(a.root, w.gitHome, ["remote", "set-url", "origin", origin]);
+  expect(
+    await a.run("setup.push", { message: "online" }, approve),
+  ).toMatchObject({
+    ok: true,
+    result: { commit: a.head(), committed: false, pushed: true },
+  });
+  expect(w.headOfBare()).toBe(a.head());
+});
