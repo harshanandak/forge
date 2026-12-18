@@ -302,7 +302,7 @@ test("an admin token mints an invite whose secret appears only in that response"
         {
           inviteId: minted.inviteId,
           project: "p",
-          role: "tester",
+          role: "member",
           createdAt: start,
           expiresAt: start + 7 * day,
           usedAt: null,
@@ -461,7 +461,7 @@ test("a minted invite makes its redeemer a member, and revoking the member stops
       project: "p",
       issuer: CLAIMS_ISSUER,
       subject: MEMBER,
-      role: "tester",
+      role: "member",
       addedAt: start,
       revokedAt: null,
     });

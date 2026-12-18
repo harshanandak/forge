@@ -138,7 +138,7 @@ function fixture(env: Record<string, string> = vars) {
         ISSUER,
         subject,
         hexSync(JSON.stringify([ISSUER, subject])),
-        "tester",
+        "member",
         "seed",
         start,
       ],

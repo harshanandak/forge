@@ -204,7 +204,7 @@ function fixture(
     },
   };
   const admit = async () => {
-    const invite = await directory!.mintInvite("p", "tester");
+    const invite = await directory!.mintInvite("p", "member");
     return directory!.redeemInvite(invite.secret, {
       issuer: "https://clerk.example",
       subject: MEMBER,
