@@ -386,3 +386,72 @@ test("setup pull and push refuse an unbound profile and an uninitialized device"
     error: { code: "CONTEXT_MISSING" },
   });
 });
+
+test("setup push refuses unrelated staged files outside the configuration paths and leaves both heads unchanged", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  a.writeConfig("instructions/shared/behavior.md", "Be direct and brief.\n");
+  a.writeConfig("notes.txt", "Unrelated work.\n");
+  git(a.root, w.gitHome, ["add", "--", "notes.txt"]);
+  const aHead = a.head();
+  const bareHead = w.headOfBare();
+  const refused = await a.run(
+    "setup.push",
+    { message: "mixed index" },
+    approve,
+  );
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      observed: { unrelatedStagedCount: 1 },
+    },
+  });
+  expect(JSON.stringify(refused)).not.toContain("notes.txt");
+  expect(a.head()).toBe(aHead);
+  expect(w.headOfBare()).toBe(bareHead);
+  expect(git(a.root, w.gitHome, ["diff", "--cached", "--name-only"])).toContain(
+    "notes.txt",
+  );
+});
+
+test("setup push refuses a secret written during approval, commits nothing and leaves no configuration paths staged", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  const secret = `ghp_${"a1B2".repeat(9)}`;
+  const duringApproval = async () => {
+    a.writeConfig(
+      "instructions/shared/behavior.md",
+      `Use ${secret} carefully.\n`,
+    );
+    return approvalToken;
+  };
+  const aHead = a.head();
+  const bareHead = w.headOfBare();
+  const refused = await a.run(
+    "setup.push",
+    { message: "changed during approval" },
+    duringApproval,
+  );
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_INVALID",
+      observed: {
+        problems: [
+          { code: "SECRET_FOUND", path: "instructions/shared/behavior.md" },
+        ],
+      },
+    },
+  });
+  expect(JSON.stringify(refused)).not.toContain(secret);
+  expect(a.head()).toBe(aHead);
+  expect(w.headOfBare()).toBe(bareHead);
+  expect(
+    git(a.root, w.gitHome, ["diff", "--cached", "--name-only"]).trim(),
+  ).toBe("");
+});

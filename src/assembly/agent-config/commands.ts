@@ -40,11 +40,14 @@ import { digestBytes } from "../../core/config/pointer.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 import {
+  assertNoUnrelatedStagedPaths,
   gitRunner,
   headSha,
   mustSucceed,
   stagePaths,
   stepFailure,
+  unstagePaths,
+  worktreeMatchesIndex,
 } from "./git-sync.ts";
 import {
   assertPrivateRecordValid,
@@ -531,19 +534,28 @@ async function push(
       "INPUT_INVALID",
       "message is required and must be at most 200 characters.",
     );
+  const git = gitRunner(root, 110_000);
+  const candidates = [...CONFIGURATION.folders, ...CONFIGURATION.files];
+  await assertNoUnrelatedStagedPaths(git, candidates);
   await requireApproval(
     approve,
     `Push agent-config profile "${profile}" to its git upstream with commit message "${message}".`,
     "forge setup push",
   );
-  const git = gitRunner(root, 110_000);
-  const paths = await stagePaths(git, root, [
-    ...CONFIGURATION.folders,
-    ...CONFIGURATION.files,
-  ]);
+  const paths = await stagePaths(git, root, candidates);
   if (paths.length === 0)
     refuse("INPUT_INVALID", "No configuration paths exist to stage.");
   mustSucceed("add", await git.run("add", ["add", "-A", "--", ...paths]));
+  try {
+    if (!(await worktreeMatchesIndex(git, paths)))
+      refuse("INPUT_CONFLICT", "configuration changed during push; retry");
+    loadAndRender(root);
+    if (!(await worktreeMatchesIndex(git, paths)))
+      refuse("INPUT_CONFLICT", "configuration changed during push; retry");
+  } catch (error) {
+    await unstagePaths(git, paths);
+    throw error;
+  }
   const diffStep = "diff --cached --quiet";
   const staged = await git.run(diffStep, ["diff", "--cached", "--quiet"]);
   if (staged.timedOut || (staged.exitCode !== 0 && staged.exitCode !== 1))

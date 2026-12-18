@@ -80,6 +80,50 @@ export async function headSha(git: GitRunner): Promise<string> {
   return sha;
 }
 
+export async function assertNoUnrelatedStagedPaths(
+  git: GitRunner,
+  candidates: readonly string[],
+): Promise<void> {
+  const step = "diff --cached --name-only";
+  const result = await git.run(step, ["diff", "--cached", "--name-only", "-z"]);
+  mustSucceed(step, result);
+  if (result.truncated) stepFailure(step, result);
+  const unrelated = result.stdout
+    .split("\0")
+    .filter((path) => path.length > 0)
+    .filter(
+      (path) =>
+        !candidates.some(
+          (candidate) => path === candidate || path.startsWith(`${candidate}/`),
+        ),
+    );
+  if (unrelated.length > 0)
+    refuse(
+      "INPUT_CONFLICT",
+      `Configuration repository has ${unrelated.length} unrelated staged file(s) outside the configuration paths; unstage them before pushing.`,
+      { observed: { unrelatedStagedCount: unrelated.length } },
+    );
+}
+
+export async function worktreeMatchesIndex(
+  git: GitRunner,
+  paths: readonly string[],
+): Promise<boolean> {
+  const step = "diff --quiet";
+  const result = await git.run(step, ["diff", "--quiet", "--", ...paths]);
+  if (result.timedOut || (result.exitCode !== 0 && result.exitCode !== 1))
+    stepFailure(step, result);
+  return result.exitCode === 0;
+}
+
+export async function unstagePaths(
+  git: GitRunner,
+  paths: readonly string[],
+): Promise<void> {
+  const step = "reset";
+  mustSucceed(step, await git.run(step, ["reset", "-q", "--", ...paths]));
+}
+
 export async function stagePaths(
   git: GitRunner,
   root: string,
