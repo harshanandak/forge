@@ -141,8 +141,8 @@ export const counterfactuals: readonly {
     from: "this.#apply(namespace, floorKey, { prefix, number }, actor, now, undefined, true);",
     to: "/* floor write moved */",
     also: {
-      from: "const record = this.#apply(namespace, key, stored, actor, now, undefined, true);",
-      to: 'this.#apply(namespace, floorKey, { prefix, number }, actor, now, undefined, true); this.#db.run("COMMIT"); this.#db.run("BEGIN IMMEDIATE"); const record = this.#apply(namespace, key, stored, actor, now, undefined, true);',
+      from: "const record = this.#apply(namespace, key, stored,",
+      to: 'this.#apply(namespace, floorKey, { prefix, number }, actor, now, undefined, true); this.#db.run("COMMIT"); this.#db.run("BEGIN IMMEDIATE"); $&',
     },
     journey: "atomic",
     evidence: "a failed create leaves the floor unchanged",
