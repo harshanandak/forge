@@ -763,7 +763,7 @@ ${override ? "  overrides:\n    claude: { enableToolSearch: false }\n    pi: { e
   const pi = JSON.parse(
     readFileSync(join(f.home, ".pi/agent/settings.json"), "utf8"),
   ) as { defaultTools?: string[] };
-  expect(pi.defaultTools).toBeUndefined();
+  expect(pi.defaultTools).toEqual(["+tool_search", "-tool_search"]);
 
   const rerun = f.cli(["setup", "apply", "--non-interactive", "--json"], {
     DOCS_TOKEN: "ok",

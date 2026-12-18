@@ -750,10 +750,8 @@ export function planApply(options: {
           break;
         }
         managedPresent = beforeList.state.relevant;
-        beforeState = beforeList.state.relevant
-          ? beforeList.state.enabled
-          : null;
-        afterState = patch.action === "set" ? true : null;
+        beforeState = beforeList.state.enabled;
+        afterState = patch.action === "set";
       }
       const beforeOwned = digestValue(beforeState);
       const afterOwned = digestValue(afterState);
@@ -794,14 +792,9 @@ export function planApply(options: {
         patch.tool,
         patch.action === "set",
       );
-      if (nextList === undefined) {
-        nextDoc = deleteNestedKey(nextDoc, patch.key);
-        edits.push({ path: patch.key });
-      } else {
-        const value = [...nextList];
-        nextDoc = writeNestedKey(nextDoc, patch.key, value);
-        edits.push({ path: patch.key, value });
-      }
+      const value = [...nextList];
+      nextDoc = writeNestedKey(nextDoc, patch.key, value);
+      edits.push({ path: patch.key, value });
     }
     if (invalidShape) {
       refuse(

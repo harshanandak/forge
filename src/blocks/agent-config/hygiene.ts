@@ -176,6 +176,7 @@ export function hygieneTargetPaths(bundle: {
 }
 
 export interface ToolListState {
+  readonly present: boolean;
   readonly items: readonly string[];
   readonly relevant: boolean;
   readonly enabled: boolean;
@@ -184,26 +185,42 @@ export type ToolListRead =
   | { readonly kind: "state"; readonly state: ToolListState }
   | { readonly kind: "invalid" };
 
+const PI_DEFAULT_TOOLS = "read bash edit write".split(" ");
 const toolEntries = (tool: string) => [tool, `+${tool}`, `-${tool}`];
+const isModifier = (item: string) =>
+  item.startsWith("+") || item.startsWith("-");
 
 export function readToolList(value: unknown, tool: string): ToolListRead {
   if (value === undefined)
     return {
       kind: "state",
-      state: { items: [], relevant: false, enabled: false },
+      state: {
+        present: false,
+        items: [],
+        relevant: false,
+        enabled: false,
+      },
     };
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string"))
     return { kind: "invalid" };
   const items = value as readonly string[];
   const entries = toolEntries(tool);
-  const matching = items.filter((item) => entries.includes(item));
-  const last = matching[matching.length - 1];
+  const hasPlainSelection =
+    items.length === 0 || items.some((item) => !isModifier(item));
+  let enabled = hasPlainSelection
+    ? items.includes(tool)
+    : PI_DEFAULT_TOOLS.includes(tool);
+  for (const item of items) {
+    if (item === `+${tool}`) enabled = true;
+    if (item === `-${tool}`) enabled = false;
+  }
   return {
     kind: "state",
     state: {
+      present: true,
       items,
-      relevant: last !== undefined,
-      enabled: last !== undefined && last !== `-${tool}`,
+      relevant: items.some((item) => entries.includes(item)),
+      enabled,
     },
   };
 }
@@ -212,21 +229,12 @@ export function patchToolList(
   state: ToolListState,
   tool: string,
   enabled: boolean,
-): readonly string[] | undefined {
-  const entries = toolEntries(tool);
-  if (!enabled) {
-    if (!state.relevant) return state.items;
-    const next = state.items.filter((item) => !entries.includes(item));
-    return next.length === 0 ? undefined : next;
-  }
-  if (state.enabled) return state.items;
-  let replaced = false;
-  const next = state.items.flatMap((item) => {
-    if (!entries.includes(item)) return [item];
-    if (replaced) return [];
-    replaced = true;
-    return [`+${tool}`];
-  });
-  if (!replaced) next.push(`+${tool}`);
-  return next.length === 0 ? undefined : next;
+): readonly string[] {
+  if (state.enabled === enabled) return state.items;
+  if (!enabled)
+    return state.items.length === 0
+      ? state.items
+      : [...state.items, `-${tool}`];
+  if (state.items.length === 0) return state.present ? [tool] : [`+${tool}`];
+  return [...state.items, `+${tool}`];
 }
