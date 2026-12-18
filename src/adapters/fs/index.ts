@@ -345,10 +345,7 @@ export function writeDurableIfExpected(
       ? ensureDurableParents(root, path, linkMode)
       : assertExpected(root, path, linkMode, expectedBefore);
   const parentBefore = lstatSync(dirname(target), { bigint: true });
-  const temporary = join(
-    dirname(target),
-    `.${basename(target)}.${randomUUID()}.tmp`,
-  );
+  const temporary = join(dirname(target), `.${randomUUID()}.tmp`);
   let renamed = false;
   const fd = createPrivateFile(temporary, false);
   try {
