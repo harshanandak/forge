@@ -554,6 +554,7 @@ async function push(
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
     if (!(await worktreeMatchesIndex(git, paths)))
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
+    await assertNoUnrelatedStagedPaths(git, candidates);
   } catch (error) {
     await unstagePaths(git, paths);
     throw error;

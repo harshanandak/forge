@@ -417,6 +417,32 @@ test("setup push refuses unrelated staged files outside the configuration paths 
   );
 });
 
+test("setup push refuses an unrelated file staged during approval and leaves both heads unchanged", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  a.writeConfig("instructions/shared/behavior.md", "Be direct and brief.\n");
+  const duringApproval = async () => {
+    a.writeConfig("notes.txt", "Unrelated work.\n");
+    git(a.root, w.gitHome, ["add", "--", "notes.txt"]);
+    return approvalToken;
+  };
+  const aHead = a.head();
+  const bareHead = w.headOfBare();
+  expect(
+    await a.run("setup.push", { message: "late stage" }, duringApproval),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT", observed: { unrelatedStagedCount: 1 } },
+  });
+  expect(a.head()).toBe(aHead);
+  expect(w.headOfBare()).toBe(bareHead);
+  expect(
+    git(a.root, w.gitHome, ["diff", "--cached", "--name-only"]).trim(),
+  ).toBe("notes.txt");
+});
+
 test("setup push refuses a secret written during approval, commits nothing and leaves no configuration paths staged", async () => {
   using w = world();
   const a = w.laptop("laptop-a");
