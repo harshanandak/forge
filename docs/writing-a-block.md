@@ -174,3 +174,9 @@ Changing captured files changes the digest: check, add and admit again after
 reviewing the new code. Bad manifests return `INPUT_INVALID`, exit 6, the manifest
 path and one sentence per failing field, including spelling suggestions. Fix
 every reported field and rerun `check` before proceeding.
+
+Forge's own built-in blocks follow the same manifest and schema rules, but
+they are checked once, at Forge build time, and shipped packed (metadata and
+schemas in one bundled file inside the `@southbrick/forge` package) instead
+of being re-validated from disk on every start. Your blocks always go
+through `forge block check` above before admission.

@@ -72,4 +72,9 @@ files you need before closing. Close refuses ignored files other than
 
 See [the release runbook](docs/release.md) for the owner-operated publish process.
 Report vulnerabilities privately as described in the [security policy](SECURITY.md).
+
+Docs changes: keep user-facing facts in `README.md`, `docs/`, and the Mintlify
+source in `docs-site/` in step — every page named in `docs-site/docs.json`
+needs a matching `.mdx` file, and internal planning stays in the private
+knowledge base, not the public repo.
 Follow the [code of conduct](CODE_OF_CONDUCT.md).

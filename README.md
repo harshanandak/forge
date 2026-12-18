@@ -9,10 +9,19 @@ decisions, and record check receipts before changes land. The same block
 definitions supply the CLI commands, generated agent skills and the tools an
 MCP client can call.
 
-> **Which version is this page about?** `npm i -g @southbrick/forge` installs
-> **v0.0.17 (npm latest)**, the local-project release. Anything marked
-> **unreleased on main** below exists only in this repository's `main` branch
-> and is not in v0.0.17.
+Forge coexists with the tools you already use rather than replacing them: it
+records claims, checks, and receipts alongside GitHub Issues, Linear, or Jira,
+and its CLI and MCP surfaces work from T3 Code, Claude Code, Codex, Cursor, or
+any other MCP-capable agent harness. Forge is the work ledger and authority
+layer those tools can share, not a new place your existing tracker data must
+move to.
+
+> **Which version is this page about?** The package was renamed from
+> `forge-workflow` to `@southbrick/forge`; the installed command still stays
+> `forge`. **v0.0.17 (npm latest)** was the last release published under the
+> old name. Anything marked **unreleased on main** below exists only in this
+> repository's `main` branch (current through 18 Dec 2026) and is not in
+> v0.0.17, until the first release under the new name promotes it.
 
 ## Install
 
@@ -23,6 +32,37 @@ npm comes with Node.js. Run this in a terminal.
 npm i -g @southbrick/forge
 forge --help
 ```
+
+Migrating from the old name needs no other change: uninstall the old global
+package if you have it (`npm uninstall -g forge-workflow`), install
+`@southbrick/forge` as above, and keep using `forge`. Your projects, stores,
+and configuration are untouched — only the npm package name changed. Local
+imports change with it: `forge-workflow/runtime` is now
+`@southbrick/forge/runtime`, and likewise for the other `forge-workflow/*`
+entry points.
+
+Alongside the main package, Forge publishes five small platform packages —
+`@southbrick/forge-linux-x64`, `@southbrick/forge-linux-arm64`,
+`@southbrick/forge-darwin-arm64`, `@southbrick/forge-darwin-x64`, and
+`@southbrick/forge-win32-x64`. You never install those directly: npm pulls the
+one matching your platform as an optional dependency of `@southbrick/forge`,
+and the install step copies its native client into place.
+
+Two runtime choices are worth knowing about (unreleased on main):
+
+- **Local daemon on by default.** `forge <command>` first asks a per-user
+  local daemon for read answers, so repeated commands start fast. Set
+  `FORGE_DAEMON=0` to opt out and run every command in-process. The daemon
+  serves reads only, exits after 10 idle minutes, and every operation it
+  declines still runs in-process. See
+  [docs/reference/hot-path-performance.md](docs/reference/hot-path-performance.md).
+- **Pure-Node install.** Two install-time choices, reinstall to change them:
+  `FORGE_RUNTIME=node` keeps the `forge` command on Node — the postinstall
+  step then skips copying the native client and repointing the command, but
+  npm still downloads the matching platform package. To download no native
+  binary at all, add `--omit=optional`
+  (`npm i -g @southbrick/forge --omit=optional`) so the platform packages are
+  never fetched.
 
 ## First run
 
@@ -106,7 +146,10 @@ and linked Context Docs. It is read-only and makes no network calls.
 
 **Unreleased on main:** `forge issue orient` is in this repository's `main`
 branch only. It is not in v0.0.17 (npm latest), so that last command needs a
-Forge built from `main`; `issue ready` and `issue show` work in v0.0.17.
+Forge built from `main`; `issue ready` and `issue show` work in v0.0.17. The
+same applies to the other Dec 2026 additions below — the on-by-default local
+daemon, `memory list` and `decision show`, and the hosted parity features —
+which ship on `main` ahead of the next npm release.
 
 ## What you can do
 
@@ -140,10 +183,12 @@ supply CLI commands, generated agent skills and the tools an MCP client can call
 Checks run the commands declared or detected for your project. Gates can use
 those check results to decide whether a change can proceed.
 
-Forge v0.0.17 (npm latest) supports local projects only. The project store and
+The published npm releases support local projects: the project store and
 device store live on your machine. If Forge reports a missing registered store,
-restore it from backup. See the [local release runbook][release] and
-[security policy][security].
+restore it from backup. On `main` (unreleased on main), the same operations
+also run against hosted Forge projects — see [Forge cloud](docs/reference/cloud.md)
+for the hosted pilot, its unified `/mcp` endpoint, and its limits. See the
+[local release runbook][release] and [security policy][security].
 
 ### Where settings live
 
@@ -246,8 +291,12 @@ still accept their original actor and session.
 
 ## Install and network
 
-When npm runs the install lifecycle, Forge uses one postinstall hook that copies its matching native client into place and repoints only stock npm-shaped `forge` entries after that binary runs. To keep Forge on Node, set `FORGE_RUNTIME=node` while installing, or install with `npm i -g @southbrick/forge --omit=optional` so the native client is never downloaded. Both are install-time choices: reinstall to change them.
+When npm runs the install lifecycle, Forge uses one postinstall hook that copies its matching native client into place and repoints only stock npm-shaped `forge` entries after that binary runs. To keep Forge on Node, set `FORGE_RUNTIME=node` while installing: the hook then skips the copy and repoint, although npm still downloads the platform package. To download no native binary at all, install with `npm i -g @southbrick/forge --omit=optional`. Both are install-time choices: reinstall to change them.
 Its native dependency `koffi` runs an install script that tries a prebuilt binary and falls back to building from source.
+
+After installation, `forge <command>` asks the per-user local daemon first
+(unreleased on main); the daemon is local to your machine and device root, and
+`FORGE_DAEMON=0` turns it off for every command in that shell.
 
 Local issue reads and memory searches read local state without sending it
 anywhere. GitHub account setup, pull request checks and merges, and issue closes
@@ -264,6 +313,15 @@ Use `forge memory add --level device "Remember the release checklist"` to save
 a note on this machine, then `forge memory search "release checklist"` to find
 it. Device memory works without a Forge project. Project-level notes require
 one. See the [memory scope guide][memory] for how Forge finds notes.
+
+Unreleased on main, two reads join search: `forge memory list` lists notes
+(newest first, with kind, scope, and tag filters), and `forge decision show <id>`
+prints one decision with its full text and reasoning chain. For hosted
+projects the same reads are the `memory_list` and `decision_show` MCP tools
+(the matching `forge cloud …` commands refuse with `UNAVAILABLE` and point
+there), so a hosted note or decision is listed and shown over MCP. Cloud
+notes always belong to the project — the `level` is fixed to `project`
+there; device notes stay on the machine that wrote them.
 
 ## Device reports
 
@@ -300,6 +358,38 @@ Cancelling a request stops its runtime invocation and releases its slot after
 cleanup. Any writes already committed at the cancellation point remain in
 place. A command already sent to cloud authority may still run after the local
 wait ends. Check the affected state before repeating a cancelled write.
+
+### Hosted MCP (unreleased on main)
+
+A hosted Forge project also serves MCP over HTTPS, so an agent harness can
+work a cloud project without a local checkout. One unified endpoint covers
+every project the caller is authorized for:
+
+- **Unified endpoint:** `POST /mcp` on the Forge cloud origin, with OAuth
+  discovery at `/.well-known/oauth-protected-resource/mcp`. Each tool call
+  names its project with a `project` parameter; `list_projects` returns the
+  projects this caller may use. When the caller is authorized for exactly one
+  project, `project` may be omitted. Per-project endpoints remain available
+  at `/p/<project>/mcp`.
+- **Parity tools:** hosted clients get the issue tools (including `create`
+  under a `parent` and behind `dependsOn`, `orient`, and one-call
+  `orient_and_claim`), the memory and decision tools (`memory_add`,
+  `memory_search`, `memory_show`, `memory_list`, `decision_propose`,
+  `decision_list`, `decision_show`), the custom-block registry (`block_register`,
+  `block_list`, `block_show`), and `submit_feedback`.
+- **Safe retries:** most write tools may carry an `intent_id` (custom-block
+  invocations and `submit_feedback` do not accept one). Repeating the write
+  with the same `intent_id` and the same arguments returns the original result
+  without repeating the effect; the same `intent_id` with different arguments
+  is refused. Send a new `intent_id` to make a genuinely new write — and check
+  state before repeating a `submit_feedback` call after a lost reply, since
+  it can record a second report.
+
+Point any MCP client that supports remote servers at the unified endpoint and
+complete its OAuth flow; no Forge install is needed on the client machine for
+hosted tools. See [Forge cloud](docs/reference/cloud.md) for the full hosted
+reference, admission limits, and the Mintlify page
+[Cloud and hosted MCP](docs-site/cloud-and-hosted-mcp.mdx).
 
 ## Owner approval
 

@@ -15,7 +15,12 @@
         "groups": [
           {
             "group": "Getting started",
-            "pages": ["introduction", "tools-and-mcp", "workflows-and-blocks"]
+            "pages": [
+              "introduction",
+              "tools-and-mcp",
+              "cloud-and-hosted-mcp",
+              "workflows-and-blocks"
+            ]
           },
           {
             "group": "Project",

@@ -7,6 +7,8 @@ Forge is a local-first work ledger and deep memory layer for coding agents. It r
 
 Forge builds its CLI commands, generated agent skills, and optional MCP tools from the same block definitions. Core knows no workflow: stages and pull-request flow belong in blocks and templates, not in the core.
 
+Forge coexists with GitHub Issues, Linear, Jira, T3 Code, Claude Code, Codex, and Cursor rather than replacing them: it is the claims, checks, memory, and receipts layer those tools can share.
+
 ## Install
 
 You need Git and Node.js 24.15 or later in the 24.x series, or Node.js 26 or later. npm comes with Node.js.
@@ -15,6 +17,13 @@ You need Git and Node.js 24.15 or later in the 24.x series, or Node.js 26 or lat
 npm i -g @southbrick/forge
 forge --help
 ```
+
+The package was renamed from `forge-workflow` to `@southbrick/forge`; the command stays `forge`. To migrate, uninstall the old global package (`npm uninstall -g forge-workflow`), install `@southbrick/forge`, and keep working — projects and stores are untouched. npm also pulls one of five `@southbrick/forge-<platform>-<arch>` packages as an optional dependency; you never install those by hand.
+
+Two current-main runtime choices (not yet in the last published release):
+
+- **Local daemon on by default.** Repeated `forge` commands ask a per-user local daemon for read answers. Set `FORGE_DAEMON=0` to opt out and run in-process.
+- **Pure-Node install.** `FORGE_RUNTIME=node npm i -g @southbrick/forge` keeps the `forge` command on Node (the platform package still downloads). Add `--omit=optional` to download no native binary at all.
 
 ## Your first win
 
@@ -35,5 +44,6 @@ Look for `PASS` and a receipt ID in the result from `forge check run`. The recei
 ## Where to go next
 
 - [Tools and MCP](/tools-and-mcp) — the CLI surface and the optional MCP server.
+- [Cloud and hosted MCP](/cloud-and-hosted-mcp) — hosted projects over one unified `/mcp` endpoint.
 - [Workflows and blocks](/workflows-and-blocks) — how templates and blocks compose a project.
-- [Limitations and roadmap](/limitations-and-roadmap) — what 0.0.17 does not support yet, stated plainly.
+- [Limitations and roadmap](/limitations-and-roadmap) — what published releases support today, stated plainly.
