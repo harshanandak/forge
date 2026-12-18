@@ -1,7 +1,10 @@
 import { homedir } from "node:os";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import { errorCode } from "../../adapters/fs/durable-io.ts";
-import { nodeConfigFiles } from "../../adapters/fs/index.ts";
+import {
+  nodeConfigFiles,
+  writeDurableIfExpected,
+} from "../../adapters/fs/index.ts";
 import { readNamedFiles } from "../../adapters/fs/named-files.ts";
 import { nodeProjectFiles } from "../../adapters/fs/project-files.ts";
 import { compileBundle } from "../../blocks/agent-config/index.ts";
@@ -362,8 +365,16 @@ function apply(
       });
       writeApplyJournal(deviceRoot, journal);
 
-      for (const write of changedWrites)
-        homeFiles.write(write.path, write.content);
+      for (const write of changedWrites) {
+        const before = existing.get(write.path);
+        writeDurableIfExpected(
+          homedir(),
+          write.path,
+          write.content,
+          before instanceof Uint8Array ? before : undefined,
+          { strict: true },
+        );
+      }
       for (const write of changedWrites) {
         let actual: Uint8Array | undefined;
         try {

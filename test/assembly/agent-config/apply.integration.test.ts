@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { writeDurableIfExpected } from "../../../src/adapters/fs/index.ts";
 import type { McpCandidate } from "../../../src/contract/mcp.ts";
 import type { SchemaObject } from "../../../src/contract/schema.ts";
 import type { OwnerApproval } from "../../../src/core/trust/index.ts";
@@ -339,4 +340,77 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
     ok: false,
     error: { code: "ACCOUNT_INTEGRITY" },
   });
+});
+
+test("writeDurableIfExpected refuses concurrent creation, modification, and deletion after planning", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-apply-cas-")));
+  try {
+    const enc = new TextEncoder();
+    writeDurableIfExpected(
+      root,
+      ".claude/new.md",
+      enc.encode("first\n"),
+      undefined,
+      { strict: true },
+    );
+    expect(readFileSync(join(root, ".claude/new.md"), "utf8")).toBe("first\n");
+
+    expect(() =>
+      writeDurableIfExpected(
+        root,
+        ".claude/raced.md",
+        enc.encode("planned\n"),
+        undefined,
+        {
+          strict: true,
+          beforeCommit: () =>
+            writeFileSync(join(root, ".claude/raced.md"), "concurrent\n"),
+        },
+      ),
+    ).toThrow("Target file changed after planning.");
+    expect(readFileSync(join(root, ".claude/raced.md"), "utf8")).toBe(
+      "concurrent\n",
+    );
+
+    expect(() =>
+      writeDurableIfExpected(
+        root,
+        ".claude/new.md",
+        enc.encode("second\n"),
+        enc.encode("first\n"),
+        {
+          strict: true,
+          beforeCommit: () =>
+            writeFileSync(join(root, ".claude/new.md"), "edited\n"),
+        },
+      ),
+    ).toThrow("Target file changed after planning.");
+    expect(readFileSync(join(root, ".claude/new.md"), "utf8")).toBe("edited\n");
+
+    expect(() =>
+      writeDurableIfExpected(
+        root,
+        ".claude/new.md",
+        enc.encode("third\n"),
+        enc.encode("edited\n"),
+        {
+          strict: true,
+          beforeCommit: () => rmSync(join(root, ".claude/new.md")),
+        },
+      ),
+    ).toThrow("Target file changed after planning.");
+    expect(existsSync(join(root, ".claude/new.md"))).toBe(false);
+
+    writeFileSync(join(root, ".claude/ok.md"), "before\n");
+    writeDurableIfExpected(
+      root,
+      ".claude/ok.md",
+      enc.encode("after\n"),
+      enc.encode("before\n"),
+      { strict: true },
+    );
+    expect(readFileSync(join(root, ".claude/ok.md"), "utf8")).toBe("after\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

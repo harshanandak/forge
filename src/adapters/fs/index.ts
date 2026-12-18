@@ -45,6 +45,7 @@ import {
   errorCode,
   publishExclusive,
   removeDurable,
+  replaceDurable,
   sameFile,
   syncParentDirectory,
 } from "./durable-io.ts";
@@ -257,6 +258,107 @@ function holdsExpected(
   return matched && named.isFile() && sameFile(named, opened)
     ? opened
     : undefined;
+}
+
+const targetChanged = (path: string) =>
+  new ForgeFailure({
+    code: "INPUT_CONFLICT",
+    message: "Target file changed after planning.",
+    observed: { path },
+    retry: "never",
+  });
+
+function ensureDurableParents(
+  root: string,
+  path: string,
+  linkMode: FinalLink,
+): string {
+  const missing: string[] = [];
+  let cursor = dirname(resolveIn(root, path, linkMode));
+  while (!existsSync(cursor)) {
+    missing.push(cursor);
+    const up = dirname(cursor);
+    if (up === cursor) break;
+    cursor = up;
+  }
+  for (let i = missing.length - 1; i >= 0; i -= 1) {
+    const dir = missing[i];
+    if (dir === undefined) continue;
+    try {
+      mkdirSync(dir);
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
+    }
+    syncParentDirectory(dir);
+  }
+  return resolveIn(root, path, linkMode);
+}
+
+function assertExpected(
+  root: string,
+  path: string,
+  linkMode: FinalLink,
+  expected: Uint8Array,
+): string {
+  const target = resolveIn(root, path, linkMode);
+  let matched: BigIntStats | undefined;
+  try {
+    matched = holdsExpected(target, expected);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") throw targetChanged(path);
+    throw error;
+  }
+  if (matched === undefined) throw targetChanged(path);
+  return target;
+}
+
+export function writeDurableIfExpected(
+  root: string,
+  path: string,
+  bytes: Uint8Array,
+  expectedBefore: Uint8Array | undefined,
+  options: { strict?: boolean; beforeCommit?: () => void } = {},
+): void {
+  const linkMode: FinalLink = options.strict ? "refuse-all" : "refuse";
+  const target =
+    expectedBefore === undefined
+      ? ensureDurableParents(root, path, linkMode)
+      : assertExpected(root, path, linkMode, expectedBefore);
+  const temporary = join(
+    dirname(target),
+    `.${basename(target)}.${randomUUID()}.tmp`,
+  );
+  let renamed = false;
+  const fd = openSync(temporary, "wx");
+  try {
+    try {
+      writeFileSync(fd, bytes);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    options.beforeCommit?.();
+    if (expectedBefore === undefined) {
+      try {
+        publishExclusive(temporary, target);
+      } catch (error) {
+        if (errorCode(error) === "EEXIST") throw targetChanged(path);
+        throw error;
+      }
+      return;
+    }
+    assertExpected(root, path, linkMode, expectedBefore);
+    replaceDurable(temporary, target);
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      try {
+        removeDurable(temporary);
+      } catch {
+        rmSync(temporary, { force: true });
+      }
+    }
+  }
 }
 
 export function nodeConfigFiles(
