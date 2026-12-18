@@ -313,6 +313,25 @@ function assertExpected(
   return target;
 }
 
+function assertParentUnchanged(
+  root: string,
+  path: string,
+  linkMode: FinalLink,
+  target: string,
+  parentBefore: BigIntStats,
+): void {
+  if (resolveIn(root, path, linkMode) !== target) throw targetChanged(path);
+  let parentAfter: BigIntStats;
+  try {
+    parentAfter = lstatSync(dirname(target), { bigint: true });
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") throw targetChanged(path);
+    throw error;
+  }
+  if (!parentAfter.isDirectory() || !sameFile(parentAfter, parentBefore))
+    throw targetChanged(path);
+}
+
 export function writeDurableIfExpected(
   root: string,
   path: string,
@@ -325,6 +344,7 @@ export function writeDurableIfExpected(
     expectedBefore === undefined
       ? ensureDurableParents(root, path, linkMode)
       : assertExpected(root, path, linkMode, expectedBefore);
+  const parentBefore = lstatSync(dirname(target), { bigint: true });
   const temporary = join(
     dirname(target),
     `.${basename(target)}.${randomUUID()}.tmp`,
@@ -339,6 +359,7 @@ export function writeDurableIfExpected(
       closeSync(fd);
     }
     options.beforeCommit?.();
+    assertParentUnchanged(root, path, linkMode, target, parentBefore);
     if (expectedBefore === undefined) {
       try {
         publishExclusive(temporary, target);

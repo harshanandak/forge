@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -430,6 +431,24 @@ test("writeDurableIfExpected refuses concurrent creation, modification, and dele
       { strict: true },
     );
     expect(readFileSync(join(root, ".claude/ok.md"), "utf8")).toBe("after\n");
+
+    mkdirSync(join(root, ".swap"));
+    expect(() =>
+      writeDurableIfExpected(
+        root,
+        ".swap/new.md",
+        enc.encode("moved\n"),
+        undefined,
+        {
+          strict: true,
+          beforeCommit: () => {
+            renameSync(join(root, ".swap"), join(root, ".swap-moved"));
+            mkdirSync(join(root, ".swap"));
+          },
+        },
+      ),
+    ).toThrow("Target file changed after planning.");
+    expect(existsSync(join(root, ".swap/new.md"))).toBe(false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
