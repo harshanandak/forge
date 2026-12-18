@@ -574,3 +574,57 @@ test("directory mutations revalidate actor membership atomically when revoked be
     f.close();
   }
 }, 30_000);
+
+test("configured FORGE_OWNER_SUBJECT manages members and invites without a directory row", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const member = await f.enroll("user_ManagedByBootstrap", "member");
+    const bootstrapApprover = await approverOf({
+      issuer: ISSUER,
+      subject: "user_BootstrapOwner",
+    });
+    const issued = await f.send("/p/p/devices", {
+      token: ADMIN_TOKEN,
+      json: {
+        device: "dev-bootstrap-owner",
+        session: "sess-bootstrap-owner",
+        ttlMs: day,
+        approver: bootstrapApprover,
+      },
+    });
+    expect(issued.status).toBe(200);
+    const bootstrapToken = String(f.jsonOf(issued.text).value?.token);
+
+    expect(
+      (await f.send("/p/p/members", { token: bootstrapToken })).status,
+    ).toBe(200);
+    expect(
+      (await f.send("/p/p/invites", { token: bootstrapToken })).status,
+    ).toBe(200);
+    const minted = await f.send("/p/p/invites", {
+      token: bootstrapToken,
+      json: { role: "owner" },
+    });
+    expect(minted.status).toBe(201);
+    const inviteId = String(f.jsonOf(minted.text).value?.inviteId);
+    expect(
+      (
+        await f.send("/p/p/invites/revoke", {
+          token: bootstrapToken,
+          json: { inviteId },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await f.send("/p/p/members/revoke", {
+          token: bootstrapToken,
+          json: { issuer: ISSUER, subject: member.subject },
+        })
+      ).status,
+    ).toBe(200);
+  } finally {
+    f.close();
+  }
+}, 30_000);

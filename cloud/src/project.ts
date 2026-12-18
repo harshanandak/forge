@@ -1248,23 +1248,27 @@ export class Project {
     return directory;
   }
 
+  async #isConfiguredOwner(approver: string): Promise<boolean> {
+    const issuer = this.#env.CLERK_ISSUER,
+      subject = this.#env.FORGE_OWNER_SUBJECT;
+    if (
+      typeof issuer !== "string" ||
+      issuer === "" ||
+      typeof subject !== "string" ||
+      subject === ""
+    )
+      return false;
+    this.#ownerApprover ??= approverOf({ issuer, subject });
+    return same(approver, await this.#ownerApprover);
+  }
+
   async #assertApproverCurrent(
     project: string,
     approver: string | null | undefined,
     fresh = false,
   ): Promise<MemberRole | undefined> {
     if (approver === null || approver === undefined) return undefined;
-    const issuer = this.#env.CLERK_ISSUER,
-      subject = this.#env.FORGE_OWNER_SUBJECT;
-    if (
-      typeof issuer === "string" &&
-      issuer !== "" &&
-      typeof subject === "string" &&
-      subject !== ""
-    ) {
-      this.#ownerApprover ??= approverOf({ issuer, subject });
-      if (same(approver, await this.#ownerApprover)) return "owner";
-    }
+    if (await this.#isConfiguredOwner(approver)) return "owner";
     const directory = directoryClient(this.#env) ?? this.#browser.directory;
     if (directory === undefined)
       throw fail(
@@ -1356,14 +1360,17 @@ export class Project {
     const checked = verify();
     if (checked.approver === null)
       throw fail("AUTH_FORBIDDEN", "Owner or admin role is required");
-    const role = await this.#assertApproverCurrent(
-      project,
-      checked.approver,
-      true,
-    );
+    const configuredOwner = await this.#isConfiguredOwner(checked.approver);
+    const role = configuredOwner
+      ? "owner"
+      : await this.#assertApproverCurrent(project, checked.approver, true);
     if (role === undefined || !roleAllows(role, "manage_members"))
       throw fail("AUTH_FORBIDDEN", "Owner or admin role is required");
-    return { role, approver: checked.approver, recheck: () => void verify() };
+    return {
+      role,
+      approver: configuredOwner ? undefined : checked.approver,
+      recheck: () => void verify(),
+    };
   }
 
   async #revokeDevices(
