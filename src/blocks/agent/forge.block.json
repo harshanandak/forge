@@ -23,7 +23,7 @@
       "effects": ["external:process", "environment:read"],
       "idempotent": true,
       "callers": ["human", "agent"],
-      "stability": "experimental",
+      "stability": "stable",
       "args": ["role"]
     },
     "agent.wait": {
