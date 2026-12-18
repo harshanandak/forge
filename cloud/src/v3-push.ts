@@ -41,7 +41,8 @@ export function changedIds(
     const lease = /^issue:work-([1-9]\d*)$/.exec(key)?.[1];
     const comment = /^c([1-9]\d*)(?:\.\d+)?$/.exec(key)?.[1];
     const link = /^l([1-9]\d*)(?:\.\d+)?$/.exec(key)?.[1];
-    const number = record ?? lease ?? comment ?? link;
+    const head = /^h([1-9]\d*)$/.exec(key)?.[1];
+    const number = record ?? lease ?? comment ?? link ?? head;
     if (number !== undefined) ids.add(`${prefix}-${number}`);
   }
   return [...ids].sort(

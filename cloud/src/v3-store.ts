@@ -3372,7 +3372,8 @@ function apply(
       collection === "record" ||
       collection === "lease" ||
       collection === "comment" ||
-      collection === "link"
+      collection === "link" ||
+      collection === "issuehead"
     )
       image.changed.add(key);
     const replaced = collection === "outcome" && image.entries.outcome.has(key);
