@@ -2,7 +2,7 @@ const ROOTED_BOUNDARY = /(?<![^\s([<{"'=:,;`>|])/u;
 const ROOTED_SUFFIX =
   /(?:(?:[^()[\]"'`<>{}=]|\[[^\]]*\]|\([^)]*\))*[\\/])?[^\s)\]}>"'`<={]*/u;
 export function rootedPaths(suffix: RegExp = ROOTED_SUFFIX): RegExp[] {
-  return [/\.\.?[\\/]/, /~\//, /[a-z]:[\\/]/, /\\\\/, /\//].map(
+  return [/\.\.?[\\/]/, /~\//, /[a-z]:[\\/]/, /\\\\/, /\\Device\\/, /\//].map(
     (start) =>
       new RegExp(ROOTED_BOUNDARY.source + start.source + suffix.source, "giu"),
   );

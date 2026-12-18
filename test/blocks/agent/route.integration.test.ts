@@ -20,6 +20,7 @@ type Handler = (call: {
   config: { adapters: never[] };
   services: {
     environment: {
+      platform?: NodeJS.Platform;
       select(names: readonly string[]): Readonly<Record<string, string>>;
     };
     process: unknown;
@@ -233,4 +234,37 @@ test("route output schema accepts the fixture result", () => {
   expect(
     validateWithSchema(schema("route.output"), expectedPayload("small")),
   ).toEqual([]);
+});
+
+test("route.get matches mixed-case model overrides only on Windows", async () => {
+  for (const platform of ["win32", "linux"] as const) {
+    const request = call("alpha");
+    let script: string | undefined;
+    await operations["route.get"]!({
+      ...request,
+      services: {
+        environment: {
+          platform,
+          select: () => ({ Forge_Models_Mjs: fixture }),
+        },
+        process: {
+          resolve: () => ({ kind: "resolved" }),
+          run: async (_node: unknown, args: string[]) => {
+            script = args[0];
+            return {
+              signal: null,
+              exitCode: 0,
+              stdout: JSON.stringify(expectedPayload()),
+              stderr: "",
+            };
+          },
+        },
+      },
+    });
+    expect(script).toBe(
+      platform === "win32"
+        ? fixture
+        : "E:/Personal-Projects/tools/automation/models.mjs",
+    );
+  }
 });

@@ -112,10 +112,11 @@ function processError(error: unknown): string {
 
 async function routeGet({ input, services, signal }: RouteCall) {
   const env = services.environment.select(ROUTE_ENV);
+  const { envValue } =
+    require("../../contract/env-value.ts") as typeof import("../../contract/env-value.ts");
   const models =
-    env.FORGE_MODELS_MJS === undefined || env.FORGE_MODELS_MJS.length === 0
-      ? DEFAULT_MODELS_MJS
-      : env.FORGE_MODELS_MJS;
+    envValue(env, "FORGE_MODELS_MJS", services.environment.platform) ||
+    DEFAULT_MODELS_MJS;
   const node = services.process.resolve("node", env);
   if (node.kind !== "resolved")
     routeFailure("ROUTE_UNAVAILABLE", "Node.js is unavailable for routing", {
