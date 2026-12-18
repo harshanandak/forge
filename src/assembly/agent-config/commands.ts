@@ -543,7 +543,7 @@ async function push(
   const profile = loadAndRender(root).bundle.manifest.profile.name;
   requireBoundProfile(profile, deviceRoot);
   const message = typeof args.message === "string" ? args.message.trim() : "";
-  if (message.length === 0 || message.length > 200)
+  if (message.length === 0 || [...message].length > 200)
     refuse(
       "INPUT_INVALID",
       "message is required and must be at most 200 characters.",

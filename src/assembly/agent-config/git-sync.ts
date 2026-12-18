@@ -92,7 +92,13 @@ export async function assertNoUnrelatedStagedPaths(
   candidates: readonly string[],
 ): Promise<void> {
   const step = "diff --cached --name-only";
-  const result = await git.run(step, ["diff", "--cached", "--name-only", "-z"]);
+  const result = await git.run(step, [
+    "diff",
+    "--cached",
+    "--name-only",
+    "--no-renames",
+    "-z",
+  ]);
   mustSucceed(step, result);
   if (result.truncated) stepFailure(step, result);
   const unrelated = result.stdout
@@ -137,12 +143,12 @@ export async function stagePaths(
   candidates: readonly string[],
 ): Promise<string[]> {
   const step = "ls-files";
-  const result = await git.run(step, ["ls-files", "--", ...candidates]);
+  const result = await git.run(step, ["ls-files", "-z", "--", ...candidates]);
   mustSucceed(step, result);
   if (result.truncated) stepFailure(step, result);
   const tracked = new Set(
     result.stdout
-      .split(/\r?\n/)
+      .split("\0")
       .flatMap((path) =>
         candidates.filter(
           (candidate) => path === candidate || path.startsWith(`${candidate}/`),

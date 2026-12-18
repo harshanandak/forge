@@ -423,10 +423,10 @@ test("setup push refuses an unrelated file staged during approval and leaves bot
   expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
 
   a.writeConfig("instructions/shared/behavior.md", "Be direct and brief.\n");
-  const duringApproval = async () => {
+  const duringApproval = () => {
     a.writeConfig("notes.txt", "Unrelated work.\n");
     git(a.root, w.gitHome, ["add", "--", "notes.txt"]);
-    return approvalToken;
+    return Promise.resolve(approvalToken);
   };
   const aHead = a.head();
   const bareHead = w.headOfBare();
@@ -449,12 +449,12 @@ test("setup push refuses a secret written during approval, commits nothing and l
   expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
 
   const secret = `ghp_${"a1B2".repeat(9)}`;
-  const duringApproval = async () => {
+  const duringApproval = () => {
     a.writeConfig(
       "instructions/shared/behavior.md",
       `Use ${secret} carefully.\n`,
     );
-    return approvalToken;
+    return Promise.resolve(approvalToken);
   };
   const aHead = a.head();
   const bareHead = w.headOfBare();
@@ -488,7 +488,7 @@ test("setup push refuses a profile switched during approval and leaves no config
   expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
 
   const manifestPath = join(a.root, "agent-config.yaml");
-  const duringApproval = async () => {
+  const duringApproval = () => {
     writeFileSync(
       manifestPath,
       readFileSync(manifestPath, "utf8").replace(
@@ -496,7 +496,7 @@ test("setup push refuses a profile switched during approval and leaves no config
         "name: work",
       ),
     );
-    return approvalToken;
+    return Promise.resolve(approvalToken);
   };
   const aHead = a.head();
   const bareHead = w.headOfBare();
