@@ -755,11 +755,12 @@ export function planApply(options: {
       }
       const beforeOwned = digestValue(beforeState);
       const afterOwned = digestValue(afterState);
+      const previousOwned = previous?.files[hygieneOwnershipKey(path, id)];
       if (
         cur.bytes !== undefined &&
-        managedPresent &&
+        (managedPresent || previousOwned !== undefined) &&
         beforeOwned !== afterOwned &&
-        beforeOwned !== previous?.files[hygieneOwnershipKey(path, id)]
+        beforeOwned !== previousOwned
       ) {
         drifted = true;
         break;

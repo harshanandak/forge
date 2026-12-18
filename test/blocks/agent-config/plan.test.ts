@@ -498,6 +498,30 @@ ${hygiene}`;
     sections: expanded.sections,
     files: expanded.ownership,
   };
+  const deleted = new Map(disk);
+  deleted.set(
+    ".claude/settings.json",
+    encode('{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}\n'),
+  );
+  const deletion = planApply({
+    bundle: v2.bundle,
+    instructions: v2.instructions,
+    mcp: v2.mcp.rendered,
+    requiredVariables: v2.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: deleted,
+    previous: appliedV2,
+    codec: yamlConfigCodec,
+  });
+  expect(deletion.ok).toBe(false);
+  if (!deletion.ok)
+    expect(deletion.refusals).toEqual([
+      expect.objectContaining({
+        code: "DRIFT_LOCAL_EDIT",
+        path: ".claude/settings.json",
+      }),
+    ]);
+
   const edited = new Map(disk);
   edited.set(
     ".claude/settings.json",
