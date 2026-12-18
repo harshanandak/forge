@@ -525,6 +525,7 @@ test("the delivery template renders all seven skills: linted, at most 4 KB, valu
     const ownerBlock = start.slice(ownerStart, ownerEnd);
     const outsideOwnerBlock = `${start.slice(0, ownerStart)}${start.slice(ownerEnd)}`;
     for (const command of [
+      "forge setup migrate",
       "forge setup init",
       "forge setup pull",
       "forge setup trust",
@@ -534,6 +535,7 @@ test("the delivery template renders all seven skills: linted, at most 4 KB, valu
     ])
       expect(ownerBlock).toContain(command);
     for (const verb of [
+      "migrate",
       "init",
       "pull",
       "trust",
@@ -545,7 +547,7 @@ test("the delivery template renders all seven skills: linted, at most 4 KB, valu
       expect(outsideOwnerBlock).not.toContain(`forge setup ${verb}`);
       expect(outsideOwnerBlock).not.toContain(`setup.${verb}`);
     }
-    expect(start).toContain(
+    expect(ownerBlock).toContain(
       `forge setup migrate --input '{"dryRun":true}' --json`,
     );
     expect(start).toContain("Memory migration import is not available yet");
