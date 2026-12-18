@@ -1,7 +1,13 @@
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { Buffer } from "node:buffer";
@@ -37,8 +43,8 @@ import {
   type RuntimeOptions,
 } from "../core/runtime/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
-import { reportObservations, saveReportBundle } from "./report-debug.ts";
-import { postReport, type TrackerGuard } from "./report-tracker.ts";
+import type * as ReportDebug from "./report-debug.ts";
+import type { TrackerGuard } from "./report-tracker.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { discardTerminalInput } from "../adapters/process/terminal.ts";
 import { TrustStore, refuse, type TrustRecord } from "../core/trust/index.ts";
@@ -117,37 +123,18 @@ import {
   reportHost,
   reportSharingOperation,
 } from "./reports.ts";
-import {
-  createReportSendRequester,
-  type ReportSenderHookOptions,
+import type {
+  ReportSendRequestInput,
+  ReportSendRequester,
+  ReportSenderHookOptions,
 } from "./report-send-request.ts";
-import {
-  LEGACY_SHARING_NAMESPACE,
-  retireLegacySharing,
-} from "./report-sharing-migration.ts";
-import { prepareReportSharing, type ShareInput } from "./report-sharing.ts";
-import { createReportCapture, type ReportCapture } from "./report-capture.ts";
-import {
-  countSharedOpUsage,
-  sharingObserver,
-} from "./report-sharing-observations.ts";
-import { readSharing } from "./report-sharing-preview.ts";
+import type { ShareInput } from "./report-sharing.ts";
+import type { ReportCapture } from "./report-capture.ts";
 import { reportSuppressors } from "./report-suppressors.ts";
-import {
-  prepareReportSettings,
-  type ReportConfiguration,
-} from "./report-settings.ts";
+import type { ReportConfiguration } from "./report-settings.ts";
 import { version } from "../version.ts";
 import { missingOperationHint } from "./stale-build.ts";
-import { withCheckRunBudget } from "./check-budget.ts";
-import { checkResult } from "./check-result.ts";
-import { createMergeOutcome } from "./merge-outcome.ts";
-import {
-  appendWorkMapWarnings,
-  readWorkWarnings,
-  unavailableMap,
-} from "./work-map.ts";
-import { advisoryLeaseReader, WORK_MAP_LIMITS } from "./work-map-read.ts";
+import type * as WorkMap from "./work-map.ts";
 import {
   createProcessPort,
   immediateProcessAbort,
@@ -176,14 +163,8 @@ import {
   coreDocs,
   validateConfigValue,
 } from "./declarations.ts";
-import {
-  admitCloud,
-  boundMissingStoreRemedy,
-  cloudRoute,
-  refuseUnsupportedProjectWrite,
-  selectCloud,
-} from "./cloud-authority.ts";
-import { cloudBinding } from "./cloud-binding.ts";
+import type * as CloudAuthority from "./cloud-authority.ts";
+import type * as CloudBinding from "./cloud-binding.ts";
 import { LocalState, StateUnavailable } from "./state.ts";
 import {
   ApprovalRequired,
@@ -266,6 +247,64 @@ const loadIssueIds = lazy(() => import("./issue-ids.ts"));
 const loadIssueWhy = lazy(() => import("./issue-why.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
+const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
+const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
+const loadReportDebug = lazy(() => import("./report-debug.ts"));
+const loadReportTracker = lazy(() => import("./report-tracker.ts"));
+const loadReportSendRequest = lazy(() => import("./report-send-request.ts"));
+const loadReportCapture = lazy(() => import("./report-capture.ts"));
+const loadReportSharingMigration = lazy(
+  () => import("./report-sharing-migration.ts"),
+);
+const loadReportSharing = lazy(() => import("./report-sharing.ts"));
+const loadReportSharingObservations = lazy(
+  () => import("./report-sharing-observations.ts"),
+);
+const loadReportSharingPreview = lazy(
+  () => import("./report-sharing-preview.ts"),
+);
+const loadReportSettings = lazy(() => import("./report-settings.ts"));
+const loadCheckBudget = lazy(() => import("./check-budget.ts"));
+const loadCheckResult = lazy(() => import("./check-result.ts"));
+const loadMergeOutcome = lazy(() => import("./merge-outcome.ts"));
+let appendWorkMapWarningsCache:
+  typeof WorkMap.appendWorkMapWarnings | undefined;
+const loadWorkMap = lazy(async () => {
+  const mod = await import("./work-map.ts");
+  appendWorkMapWarningsCache = mod.appendWorkMapWarnings;
+  return mod;
+});
+const loadWorkMapRead = lazy(() => import("./work-map-read.ts"));
+function hasCloudProjectFiles(base: string, shared: string): boolean {
+  const has = (dir: string) =>
+    lstatSync(join(dir, ".forge", "cloud.json"), { throwIfNoEntry: false }) !==
+      undefined ||
+    lstatSync(join(dir, ".forge", "project.json"), {
+      throwIfNoEntry: false,
+    }) !== undefined;
+  try {
+    if (has(base) || (shared !== base && has(shared))) return true;
+    const roots = projectAuthorityRoots(base, shared);
+    return (
+      has(roots.checkout) ||
+      (roots.shared !== roots.checkout && has(roots.shared))
+    );
+  } catch {
+    return true;
+  }
+}
+function isRecordWithPr(input: unknown): boolean {
+  return typeof input === "object" && input !== null && "pr" in input;
+}
+function hasPendingReportFallback(deviceRoot: string): boolean {
+  try {
+    return readdirSync(deviceRoot).some((name) =>
+      name.startsWith("report-fallback.jsonl"),
+    );
+  } catch {
+    return false;
+  }
+}
 const advisoryMs = 5000;
 const ADVISORY_GIT_UNPROVED = "advisory Git process cost unavailable";
 const isMemoryBlock = ({ source }: Pick<UnavailableBlock, "source">) =>
@@ -470,6 +509,8 @@ async function retireLegacySharingForReportWrite(
   busyTimeoutMs?: number,
 ): Promise<void> {
   try {
+    const { LEGACY_SHARING_NAMESPACE, retireLegacySharing } =
+      await loadReportSharingMigration();
     const readLease = await state.acquire(false, signal);
     let live = false;
     try {
@@ -523,43 +564,152 @@ async function assemble(
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
   const manifestRoot = projectManifestRoot(root);
   const deviceState = LocalState.deviceRecords(deviceRoot);
-  const observations = reportObservations(deviceRoot, root);
+  let observationsInitialized = false;
+  const getObservations = lazy(async () => {
+    const instance = (await loadReportDebug()).reportObservations(
+      deviceRoot,
+      root,
+    );
+    observationsInitialized = true;
+    return instance;
+  });
+  const observations = {
+    async start(op: string, signal?: AbortSignal) {
+      if (
+        !observationsInitialized &&
+        !existsSync(join(deviceRoot, "records.sqlite"))
+      )
+        return undefined;
+      return (await getObservations()).start(op, signal);
+    },
+  };
   const env =
     options.providers?.env ?? (process.env as Readonly<Record<string, string>>);
   const senderHook = options.reportSender;
   const internalSender = senderHook && { ...senderHook, disabled: true };
-  const reportSender = createReportSendRequester({
-    deviceRoot,
-    env: senderHook?.env ?? env,
-    ...(senderHook?.launch === undefined ? {} : { launch: senderHook.launch }),
-    ...(senderHook?.sendable === undefined
-      ? {}
-      : { sendable: senderHook.sendable }),
-    ...(senderHook?.monotonic === undefined
-      ? {}
-      : { monotonic: senderHook.monotonic }),
-    ...(senderHook?.now === undefined ? {} : { now: senderHook.now }),
-    ...(senderHook?.platform === undefined
-      ? {}
-      : { platform: senderHook.platform }),
-    ...(senderHook?.supported === undefined
-      ? {}
-      : { supported: senderHook.supported }),
-    disabled: tracker !== undefined || senderHook?.disabled === true,
-  });
   const { suppressors, home } = assemblyEnvironment(env);
-  const reportCapture = createReportCapture({
-    deviceRoot,
-    manifestRoot,
-    scopeRoot,
-    home,
+  const senderDisabled =
+    tracker !== undefined ||
+    senderHook?.disabled === true ||
+    senderHook?.supported === false ||
+    (senderHook === undefined &&
+      (suppressors.DO_NOT_TRACK === "1" ||
+        suppressors.FORGE_REPORTS_DEBUG === "1" ||
+        suppressors.FORGE_NO_TELEMETRY === "1"));
+  const getSender = lazy(async () =>
+    (await loadReportSendRequest()).createReportSendRequester({
+      deviceRoot,
+      env: senderHook?.env ?? env,
+      ...(senderHook?.launch === undefined
+        ? {}
+        : { launch: senderHook.launch }),
+      ...(senderHook?.sendable === undefined
+        ? {}
+        : { sendable: senderHook.sendable }),
+      ...(senderHook?.monotonic === undefined
+        ? {}
+        : { monotonic: senderHook.monotonic }),
+      ...(senderHook?.now === undefined ? {} : { now: senderHook.now }),
+      ...(senderHook?.platform === undefined
+        ? {}
+        : { platform: senderHook.platform }),
+      ...(senderHook?.supported === undefined
+        ? {}
+        : { supported: senderHook.supported }),
+      disabled: false,
+    }),
+  );
+  const reportSender: ReportSendRequester = {
+    async request(input: ReportSendRequestInput): Promise<void> {
+      if (
+        senderDisabled ||
+        !input.committed ||
+        !input.ok ||
+        input.excluded ||
+        input.dryRun === true
+      )
+        return;
+      return (await getSender()).request(input);
+    },
+  };
+  let loadedCapture: ReportCapture | undefined;
+  let captureQueue: Promise<void> = Promise.resolve();
+  const pendingIngests = new Set<Promise<unknown>>();
+  let captureClosed = false;
+  const ensureCapture = lazy(async () => {
+    const capture = (await loadReportCapture()).createReportCapture({
+      deviceRoot,
+      manifestRoot,
+      scopeRoot,
+      home,
+    });
+    loadedCapture = capture;
+    return capture;
   });
+  const reportCapture: ReportCapture = {
+    capture(failure, harness) {
+      const eligible =
+        failure.kind === "friction" ||
+        (failure.kind === "bug" && failure.code === "INTERNAL") ||
+        (failure.kind === "missing" && failure.code === "UNKNOWN_COMMAND");
+      if (!eligible || failure.op.startsWith("report.") || captureClosed)
+        return;
+      captureQueue = captureQueue.then(async () => {
+        (await ensureCapture()).capture(failure, harness);
+      });
+    },
+    ingest(harness = "cli") {
+      if (captureClosed) return Promise.resolve();
+      const run = (async () => {
+        await captureQueue;
+        if (captureClosed) return;
+        if (
+          loadedCapture === undefined &&
+          !hasPendingReportFallback(deviceRoot)
+        )
+          return;
+        return (await ensureCapture()).ingest(harness);
+      })().finally(() => {
+        pendingIngests.delete(run);
+      });
+      pendingIngests.add(run);
+      return run;
+    },
+    async close() {
+      captureClosed = true;
+      await captureQueue.catch(() => undefined);
+      await Promise.allSettled([...pendingIngests]);
+      if (loadedCapture !== undefined) await loadedCapture.close();
+    },
+  };
+  let cloudAuthorityMod: typeof CloudAuthority | undefined;
+  let cloudBindingMod: typeof CloudBinding | undefined;
+  const ensureCloud = async () => {
+    const [authority, binding] = await Promise.all([
+      loadCloudAuthority(),
+      loadCloudBinding(),
+    ]);
+    cloudAuthorityMod = authority;
+    cloudBindingMod = binding;
+    return { authority, binding };
+  };
+  if (hasCloudProjectFiles(root, stateRoot)) await ensureCloud();
   if (tracker && stateRoot !== root)
     refuse("INPUT_CONFLICT", "Report tracker store changed");
   const beforeProjectWrite =
-    tracker ?? (() => refuseUnsupportedProjectWrite(root, home, stateRoot));
+    tracker ??
+    (() => {
+      if (cloudAuthorityMod !== undefined) {
+        cloudAuthorityMod.refuseUnsupportedProjectWrite(root, home, stateRoot);
+        return;
+      }
+      if (hasCloudProjectFiles(root, stateRoot))
+        refuse("UNAVAILABLE", "Cloud authority check unavailable");
+    });
   const missingStore = (path: string) =>
-    boundMissingStoreRemedy(root, home, path, stateRoot);
+    cloudAuthorityMod !== undefined
+      ? cloudAuthorityMod.boundMissingStoreRemedy(root, home, path, stateRoot)
+      : undefined;
   const openProjectAuthority = () =>
     openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared);
   const createProjectState = (device: LocalState) =>
@@ -700,7 +850,7 @@ async function assemble(
     readonly setupGeneration: number;
     warnings: Array<ResultEnvelope["warnings"][number]>;
     warningTap: ((name: string, paths: readonly string[]) => void) | undefined;
-    workMap?: Awaited<ReturnType<typeof readWorkWarnings>>;
+    workMap?: Awaited<ReturnType<typeof WorkMap.readWorkWarnings>>;
     configWarningsCollected: boolean;
     didCommit: boolean;
     senderExcluded: boolean;
@@ -1228,7 +1378,9 @@ async function assemble(
       checkGrant?: (signal: AbortSignal) => Promise<string | undefined>;
       defaultRef: string;
     },
-  ): ReturnType<typeof readWorkWarnings> {
+  ): Promise<Awaited<ReturnType<typeof WorkMap.readWorkWarnings>>> {
+    const [{ readWorkWarnings, unavailableMap }, { WORK_MAP_LIMITS }] =
+      await Promise.all([loadWorkMap(), loadWorkMapRead()]);
     if (checkGrant) {
       const skip = await checkGrant(signal);
       signal.throwIfAborted();
@@ -1295,7 +1447,7 @@ async function assemble(
       })
       .catch(() => undefined);
     signal.throwIfAborted();
-    return readWorkWarnings(
+    return await readWorkWarnings(
       {
         now: Date.now,
         process: {
@@ -1382,8 +1534,8 @@ async function assemble(
         ),
       ],
     };
-    if (envelope.ok && call.workMap)
-      envelope.warnings = appendWorkMapWarnings(
+    if (envelope.ok && call.workMap && appendWorkMapWarningsCache)
+      envelope.warnings = appendWorkMapWarningsCache(
         envelope.warnings,
         call.workMap,
       );
@@ -2006,7 +2158,45 @@ async function assemble(
     diagnostic?: { call: CallScope; current: ReturnType<typeof snapshot> },
   ): Assembly["catalog"] => ({
     admit(blockId, declaredOp, dryRun, input) {
-      admitCloud({ root, stateRoot, env }, blockId, declaredOp, dryRun, input);
+      if (cloudAuthorityMod !== undefined) {
+        cloudAuthorityMod.admitCloud(
+          { root, stateRoot, env },
+          blockId,
+          declaredOp,
+          dryRun,
+          input,
+        );
+        return;
+      }
+      if (hasCloudProjectFiles(root, stateRoot)) {
+        return ensureCloud().then(({ authority }) =>
+          authority.admitCloud(
+            { root, stateRoot, env },
+            blockId,
+            declaredOp,
+            dryRun,
+            input,
+          ),
+        );
+      }
+      if (
+        blockId === "forge/work" &&
+        declaredOp === "issue.close" &&
+        isRecordWithPr(input)
+      ) {
+        const fields = input as Record<string, unknown>;
+        if (fields.receipt !== undefined || fields.withoutReceipt !== undefined)
+          refuse(
+            "INPUT_INVALID",
+            "pr cannot be combined with receipt or withoutReceipt.",
+          );
+        refuse(
+          "INPUT_INVALID",
+          "Closing with pr requires a cloud-bound project and its GitHub verifier.",
+        );
+      }
+      if (blockId === "forge/work" && declaredOp === "lane.dispatch")
+        refuse("UNAVAILABLE", "Lane dispatch requires a cloud-bound project");
     },
     templateHint(op, caller, readOnly) {
       try {
@@ -2485,7 +2675,7 @@ async function assemble(
             );
           // Dispatch admits first; a direct invocation must not skip a bound project's refusal.
           if (entry.blockId !== undefined && entry.declaredOp !== undefined)
-            catalog.admit?.(
+            await catalog.admit?.(
               entry.blockId,
               entry.declaredOp,
               request.dryRun,
@@ -3187,14 +3377,29 @@ async function assemble(
             current.catalog.resolve(request.op).operation.declaration,
             request.op,
           );
+        if (
+          hasCloudProjectFiles(root, stateRoot) &&
+          cloudAuthorityMod === undefined
+        )
+          await ensureCloud();
         const workOperation =
           target?.builtin === true && target.blockId === "forge/work"
             ? target.declaredOp
             : undefined;
         const laneStart =
           workOperation === "lane.start" || workOperation === "lane.attempt";
-        const fromCloud = (runtime: Pick<Runtime, "preflight">) =>
-          selectCloud(
+        const cloudNeeded =
+          cloudAuthorityMod !== undefined ||
+          hasCloudProjectFiles(root, stateRoot) ||
+          workOperation === "lane.dispatch" ||
+          (workOperation === "issue.close" && isRecordWithPr(request.input)) ||
+          (target?.blockId === "forge/core" &&
+            target.declaredOp === "store.reinit");
+        const fromCloud = async (runtime: Pick<Runtime, "preflight">) => {
+          if (!cloudNeeded) return undefined;
+          const { selectCloud } =
+            cloudAuthorityMod ?? (await ensureCloud()).authority;
+          return selectCloud(
             {
               root,
               stateRoot,
@@ -3252,9 +3457,14 @@ async function assemble(
             target?.blockId,
             invoked,
           );
+        };
         const route =
-          target?.blockId === "forge/work"
-            ? cloudRoute(target.blockId, target.declaredOp ?? "")
+          cloudNeeded &&
+          (target?.blockId === "forge/work" || target?.blockId === "forge/core")
+            ? (cloudAuthorityMod ?? (await ensureCloud()).authority).cloudRoute(
+                target.blockId,
+                target.declaredOp ?? "",
+              )
             : "local";
         if (
           tracker &&
@@ -3281,7 +3491,15 @@ async function assemble(
           const id = record(request.input)?.id;
           if (typeof id !== "string" || id === "")
             refuse("INPUT_INVALID", `Invalid ${request.op} input`);
-          if (cloudBinding(root, home, undefined, stateRoot).kind === "bound")
+          if (
+            hasCloudProjectFiles(root, stateRoot) &&
+            (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
+              root,
+              home,
+              undefined,
+              stateRoot,
+            ).kind === "bound"
+          )
             refuse(
               "UNSUPPORTED",
               "issue.orient is a local-only read and is not served on cloud-bound projects",
@@ -3522,7 +3740,13 @@ async function assemble(
             { target: targetText },
             {
               cloudBound:
-                cloudBinding(root, home, undefined, stateRoot).kind === "bound",
+                hasCloudProjectFiles(root, stateRoot) &&
+                (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
+                  root,
+                  home,
+                  undefined,
+                  stateRoot,
+                ).kind === "bound",
               realPath: realpathSync.native,
               runGit,
               issueShow: (id: string) => nested(`${noun}.show`, { id }),
@@ -3610,19 +3834,27 @@ async function assemble(
               "The request to replace is not expired or used. Only a spent request is replaced; a pending one is still waiting for the owner.",
             );
         }
-        const runtimeCatalog = withCheckRunBudget(
-          current.catalog,
-          current.blocks,
-          request,
-          options.providers,
-        );
-        const mergeOutcome = createMergeOutcome(
-          runtimeCatalog,
-          request.op,
-          request.input,
-          processCleanupBudgetMs(options.providers?.supervision),
-        );
-        let debug: ReturnType<typeof saveReportBundle>;
+        const checkOp =
+          target?.blockId === "forge/check" ? target.declaredOp : undefined;
+        const runtimeCatalog =
+          checkOp === "check.run"
+            ? (await loadCheckBudget()).withCheckRunBudget(
+                current.catalog,
+                current.blocks,
+                request,
+                options.providers,
+              )
+            : current.catalog;
+        const mergeOutcome =
+          checkOp === "pr.merge"
+            ? (await loadMergeOutcome()).createMergeOutcome(
+                runtimeCatalog,
+                request.op,
+                request.input,
+                processCleanupBudgetMs(options.providers?.supervision),
+              )
+            : undefined;
+        let debug: ReturnType<typeof ReportDebug.saveReportBundle>;
         let observed: Awaited<ReturnType<typeof observations.start>>;
         let advisoryIssues:
           { op: string; leaseUnavailable: boolean } | undefined;
@@ -3634,7 +3866,10 @@ async function assemble(
         > = [
           [
             "forge.process@1.0.0",
-            (scope) => mergeOutcome.process(providers.process(scope)),
+            (scope) =>
+              mergeOutcome
+                ? mergeOutcome.process(providers.process(scope))
+                : providers.process(scope),
           ],
           [
             "forge.device-files@1.0.0",
@@ -3719,6 +3954,8 @@ async function assemble(
                           true,
                         );
                         try {
+                          const { readSharing } =
+                            await loadReportSharingPreview();
                           return await readSharing(
                             await state.open(false, scope.signal),
                             suppressors,
@@ -3877,20 +4114,16 @@ async function assemble(
                 const owner = lease.value;
                 if (showing || topping || promoting) {
                   if (showing) {
-                    const { showReport } =
-                      await import("../blocks/report/show.ts");
+                    const [{ showReport }, obs] = await Promise.all([
+                      import("../blocks/report/show.ts"),
+                      getObservations(),
+                    ]);
                     const input = request.input as Parameters<
                       typeof showReport
                     >[2];
                     const keys = Object.keys(hostRuntimeVersions());
                     const show = () =>
-                      showReport(
-                        owner,
-                        namespace!,
-                        input,
-                        keys,
-                        observations.validate,
-                      );
+                      showReport(owner, namespace!, input, keys, obs.validate);
                     clients[binding.slot] = { host: { show } };
                   } else if (topping) {
                     const { topReport } =
@@ -3947,16 +4180,27 @@ async function assemble(
                 });
                 if (filing) {
                   const host = reportHost(manifestRoot, scopeRoot, home, mcp);
+                  const [sharingObs, reportDebug, obs] = owner
+                    ? await Promise.all([
+                        loadReportSharingObservations(),
+                        loadReportDebug(),
+                        getObservations(),
+                      ])
+                    : [];
                   clients[binding.slot] = {
                     ...client,
                     host: owner
                       ? {
                           ...host,
-                          observe: sharingObserver(owner, suppressors, host),
+                          observe: sharingObs!.sharingObserver(
+                            owner,
+                            suppressors,
+                            host,
+                          ),
                           saveDebug: (
                             occurrence: import("../blocks/report/store.ts").PreparedOccurrence,
                           ) => {
-                            debug = saveReportBundle(
+                            debug = reportDebug!.saveReportBundle(
                               owner,
                               namespace!,
                               occurrence,
@@ -3965,7 +4209,7 @@ async function assemble(
                                 record(request.input) ?? {},
                                 "kind",
                               ),
-                              observations,
+                              obs!,
                             );
                             if (debug !== undefined) call.didCommit = true;
                             return debug !== undefined;
@@ -3980,7 +4224,7 @@ async function assemble(
                   namespace === "forge/work" && scope.op === scan?.op
                     ? Object.freeze({
                         ...client,
-                        lease: advisoryLeaseReader(
+                        lease: (await loadWorkMapRead()).advisoryLeaseReader(
                           (subject) => client.lease(subject),
                           () => {
                             scan.leaseUnavailable = true;
@@ -4147,14 +4391,18 @@ async function assemble(
               ? cancellation.signal
               : AbortSignal.any([signal, cancellation.signal]);
           const setting = sharingWrite
-            ? await prepareReportSharing(
+            ? await (
+                await loadReportSharing()
+              ).prepareReportSharing(
                 deviceState,
                 deviceRoot,
                 request.op,
                 input as ShareInput,
                 configureSignal,
               )
-            : await prepareReportSettings(
+            : await (
+                await loadReportSettings()
+              ).prepareReportSettings(
                 deviceRoot,
                 request.op,
                 input as ReportConfiguration,
@@ -4239,7 +4487,9 @@ async function assemble(
                 : [],
             ),
           );
-          await countSharedOpUsage(
+          await (
+            await loadReportSharingObservations()
+          ).countSharedOpUsage(
             deviceRoot,
             suppressors,
             signal,
@@ -4267,15 +4517,15 @@ async function assemble(
             guard,
           );
         if (debug)
-          await postReport(
-            { deviceState, deviceRoot, home, signal, open },
-            debug,
-          );
+          await (
+            await loadReportTracker()
+          ).postReport({ deviceState, deviceRoot, home, signal, open }, debug);
         if (
           result.ok &&
           !request.dryRun &&
           (laneStart || workOperation === "issue.claim")
         ) {
+          const { unavailableMap } = await loadWorkMap();
           const output = record(result.result);
           const id = laneStart ? output?.issue : output?.id;
           const snapshot = laneSnapshot;
@@ -4450,12 +4700,16 @@ async function assemble(
             }
           }
         }
-        return checkResult(
-          runtimeCatalog,
-          request.op,
-          result,
-          mergeOutcome.result(),
-        );
+        return checkOp === "check.run" ||
+          checkOp === "check.gate" ||
+          checkOp === "pr.merge"
+          ? (await loadCheckResult()).checkResult(
+              runtimeCatalog,
+              request.op,
+              result,
+              mergeOutcome?.result(),
+            )
+          : result;
       } catch (error) {
         if (
           request.op === "skills.sync" &&

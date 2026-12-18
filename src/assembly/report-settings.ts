@@ -7,7 +7,6 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { jsonEqual } from "../contract/schema.ts";
 import { record } from "../surface/dispatch.ts";
 import { consumeOwnerApproval } from "./approval.ts";
-import { refuseUnsupportedProjectWrite } from "./cloud-authority.ts";
 import { createConfig, yamlConfigCodec } from "./config.ts";
 import { PROJECT_ID_PATTERN, readProjectManifest } from "./project-manifest.ts";
 import { idPrefixObservation } from "./providers.ts";
@@ -142,6 +141,8 @@ export async function resolveTracker(
   try {
     if (resolveIn(root, ".", "refuse-all") !== root)
       refuse("INPUT_CONFLICT", "The registered tracker root changed.");
+    const { refuseUnsupportedProjectWrite } =
+      await import("./cloud-authority.ts");
     refuseUnsupportedProjectWrite(root, home, root);
     const state = new LocalState(
       resolveIn(root, ".forge/state.sqlite", "refuse"),

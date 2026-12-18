@@ -6,7 +6,6 @@ import { failure, respond } from "../surface/result.ts";
 import { localCall, withLocalCommandAssembly } from "./index.ts";
 import type { Assembly } from "./index.ts";
 import type { SurfaceCatalog } from "../surface/catalog.ts";
-import { assemblyMcp } from "./mcp.ts";
 
 /** Keep host bootstrap and its failures inside the CLI's response boundary. */
 export async function runLocalCommand(
@@ -36,7 +35,12 @@ export function localCommandOptions(
     coreHelpNouns: ["issue", "check", "pr", "memory"],
     rootHelpDescription:
       "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).",
-    mcp: assemblyMcp(assembly),
+    mcp: {
+      async open(transportOptions) {
+        const { assemblyMcp } = await import("./mcp.ts");
+        return assemblyMcp(assembly).open(transportOptions);
+      },
+    },
   };
 }
 
