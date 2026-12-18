@@ -13,6 +13,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   createDesktopLauncher,
   createProcessPort,
+  hostNodeExecutable,
   outsideRepository,
   processStartTime,
   ProcessSpawnError,
@@ -76,6 +77,8 @@ export interface FilesService extends CloneFilesService {
   ): Promise<{ head: string; filesDigest: string; dirtyPaths?: string[] }>;
 }
 export interface EnvironmentService {
+  readonly nodeExecutable: string | undefined;
+  isAbsolute(path: string): boolean;
   readonly platform: NodeJS.Platform;
   readonly packageRoot: string;
   inherit(): Readonly<Record<string, string>>;
@@ -989,6 +992,14 @@ export function createAssemblyProviders(
               "Inheriting the caller environment requires environment:read",
             );
           return env;
+        },
+        get nodeExecutable() {
+          active(scope);
+          return hostNodeExecutable(env);
+        },
+        isAbsolute(path: string) {
+          active(scope);
+          return isAbsolute(path);
         },
         get packageRoot(): string {
           active(scope);

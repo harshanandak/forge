@@ -31,6 +31,8 @@ interface DetectCall {
   readonly services: {
     readonly environment: {
       select(names: readonly string[]): Readonly<Record<string, string>>;
+      readonly nodeExecutable?: string;
+      isAbsolute(path: string): boolean;
       readonly packageRoot?: string;
       readonly platform?: NodeJS.Platform;
     };
@@ -117,13 +119,16 @@ async function routeGet({ input, services, signal }: RouteCall) {
   const models =
     envValue(env, "FORGE_MODELS_MJS", services.environment.platform) ||
     DEFAULT_MODELS_MJS;
-  const node = services.process.resolve("node", env);
-  if (node.kind !== "resolved")
-    routeFailure("ROUTE_UNAVAILABLE", "Node.js is unavailable for routing", {
-      stderr: "",
-      reason: node.reason,
-      remedy: node.remedy,
-    });
+  if (!services.environment.isAbsolute(models))
+    routeFailure(
+      "ROUTE_UNAVAILABLE",
+      "Catalog path must be an absolute path for this platform",
+      {},
+    );
+  const path = services.environment.nodeExecutable;
+  if (!path)
+    routeFailure("ROUTE_UNAVAILABLE", "Node.js is unavailable for routing", {});
+  const node = { kind: "resolved", path } as const;
   const args = [
     models,
     "route",

@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { createProcessPort } from "../../../src/adapters/process/index.ts";
+import { isAbsolute, posix, resolve, win32 } from "node:path";
+import {
+  createProcessPort,
+  hostNodeExecutable,
+} from "../../../src/adapters/process/index.ts";
 import type { ProcessPort } from "../../../src/ports/process.ts";
 import {
   type JsonSchema,
@@ -20,6 +23,8 @@ type Handler = (call: {
   config: { adapters: never[] };
   services: {
     environment: {
+      nodeExecutable?: string;
+      isAbsolute(path: string): boolean;
       platform?: NodeJS.Platform;
       select(names: readonly string[]): Readonly<Record<string, string>>;
     };
@@ -79,6 +84,8 @@ function call(project: string, models = fixture, size?: "small") {
     config: { adapters: [] },
     services: {
       environment: {
+        isAbsolute,
+        nodeExecutable: hostNodeExecutable(environment)!,
         select(names: readonly string[]) {
           const selected: Record<string, string> = {
             ...environment,
@@ -236,35 +243,70 @@ test("route output schema accepts the fixture result", () => {
   ).toEqual([]);
 });
 
-test("route.get matches mixed-case model overrides only on Windows", async () => {
+test("route.get refuses relative and empty POSIX overrides before launch", async () => {
+  for (const models of ["relative/models.mjs", "", "E:/catalog.mjs"]) {
+    const request = call("alpha", models);
+    let launched = false;
+    await expect(
+      operations["route.get"]!({
+        ...request,
+        services: {
+          environment: {
+            ...request.services.environment,
+            platform: "linux",
+            isAbsolute: posix.isAbsolute,
+          },
+          process: {
+            run() {
+              launched = true;
+            },
+          },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "ROUTE_UNAVAILABLE",
+      message:
+        "ROUTE_UNAVAILABLE: Catalog path must be an absolute path for this platform",
+    });
+    expect(launched).toBe(false);
+  }
+});
+
+test("route.get uses the host executable even when PATH offers a shim", async () => {
+  const request = call("alpha");
+  const nodeExecutable = "C:/trusted/node.exe";
   for (const platform of ["win32", "linux"] as const) {
-    const request = call("alpha");
-    let script: string | undefined;
-    await operations["route.get"]!({
+    const launches: unknown[] = [];
+    const result = operations["route.get"]!({
       ...request,
       services: {
         environment: {
           platform,
-          select: () => ({ Forge_Models_Mjs: fixture }),
+          nodeExecutable,
+          isAbsolute:
+            platform === "win32" ? win32.isAbsolute : posix.isAbsolute,
+          select: () => ({
+            Forge_Models_Mjs: "C:/catalog.mjs",
+            PATH: "C:/planted",
+          }),
         },
         process: {
-          resolve: () => ({ kind: "resolved" }),
-          run: (_node: unknown, args: string[]) => {
-            script = args[0];
-            return {
-              signal: null,
-              exitCode: 0,
-              stdout: JSON.stringify(expectedPayload()),
-              stderr: "",
-            };
+          resolve: () => ({ kind: "resolved", path: "C:/planted/node.cmd" }),
+          run: (node: unknown, args: string[]) => {
+            launches.push([node, args[0]]);
+            return { signal: null, exitCode: 0, stdout: "{}", stderr: "" };
           },
         },
       },
     });
-    expect(script).toBe(
-      platform === "win32"
-        ? fixture
-        : "E:/Personal-Projects/tools/automation/models.mjs",
-    );
+    if (platform === "linux") {
+      await expect(result).rejects.toMatchObject({ code: "ROUTE_UNAVAILABLE" });
+      expect(launches).toEqual([]);
+    } else {
+      await result;
+      expect(launches).toEqual([
+        [{ kind: "resolved", path: nodeExecutable }, "C:/catalog.mjs"],
+      ]);
+    }
   }
 });
