@@ -44,6 +44,7 @@ const CONFIGURATION = {
 };
 const INSTALLED_BYTES = 1_048_576;
 const SHOWN_PROBLEMS = 50;
+const MAX_TRUST_REVISION = 1_000_000_000;
 
 type AttendedApproval = NonNullable<
   Parameters<ForegroundHandler>[2]["attendedApproval"]
@@ -212,6 +213,11 @@ async function trust(
       "INPUT_CONFLICT",
       "Trust revision must exceed the current trusted revision.",
     );
+  if (revision > MAX_TRUST_REVISION)
+    refuse(
+      "INPUT_CONFLICT",
+      "Trust revision exceeds the maximum allowed revision.",
+    );
   await requireApproval(
     approve,
     `Trust agent-config profile "${profile}" at revision ${revision} with digest ${digest}.`,
@@ -219,7 +225,12 @@ async function trust(
   );
   return withAgentConfigLock(deviceRoot, () => {
     const current = readDeviceTrust(deviceRoot);
-    if (!current || current.profile !== profile || revision <= current.revision)
+    if (
+      !current ||
+      current.profile !== profile ||
+      revision <= current.revision ||
+      revision > MAX_TRUST_REVISION
+    )
       refuse("INPUT_CONFLICT", "Device trust changed during approval.");
     const latest = loadAndRender(root).bundle;
     if (

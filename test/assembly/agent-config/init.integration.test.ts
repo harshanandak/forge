@@ -449,4 +449,33 @@ test("setup trust advances monotonic revision, refuses replays and mid-approval 
     ok: false,
     error: { code: "INPUT_CONFLICT" },
   });
+
+  expect(
+    await f.runHandler(
+      "setup.trust",
+      { revision: 1_000_000_000 },
+      { approve: () => Promise.resolve(approvalToken) },
+    ),
+  ).toMatchObject({
+    ok: true,
+    result: { revision: 1_000_000_000 },
+  });
+
+  expect(
+    await f.runHandler(
+      "setup.trust",
+      {},
+      { approve: () => Promise.resolve(approvalToken) },
+    ),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+
+  expect(f.cli(["setup", "check", "--json"]).envelope).toMatchObject({
+    ok: true,
+    result: {
+      trust: { state: "trusted", source: "local-pin", revision: 1_000_000_000 },
+    },
+  });
 });
