@@ -1,3 +1,5 @@
+import { rootedPaths } from "../../contract/rooted-paths.ts";
+
 const MASK = "[redacted]";
 const CREDENTIAL =
   /(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[a-z\d_-]+/gi;
@@ -38,16 +40,7 @@ const EMAIL =
   /(?:"(?:\\.|[^"\\])*"|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+)@(?:\[[^\]\r\n]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)/gu;
 const NAMED_SECRET = new RegExp(`${NAMED_HEAD}${VALUE}`, "gi");
 const FLAG_VALUE = new RegExp(`${FLAG_HEAD}${VALUE}`, "gi");
-const ROOTED_BOUNDARY = /(?<![^\s([<{"'=:,;`>|])/u;
-const ROOTED_SUFFIX =
-  /(?:(?:[^()[\]"'`<>{}=]|\[[^\]]*\]|\([^)]*\))*[\\/])?[^\s)\]}>"'`<={]*/u;
-const ROOTED_PATHS = [/\//, /\.\.?[\\/]/, /~\//, /[a-z]:[\\/]/, /\\\\/].map(
-  (start) =>
-    new RegExp(
-      ROOTED_BOUNDARY.source + start.source + ROOTED_SUFFIX.source,
-      "giu",
-    ),
-);
+const ROOTED_PATHS = rootedPaths();
 const UNROOTED_PATH =
   /(?<![^\s"'`<>{}=])[\p{L}\p{N}_][^\s"'`<>{}=:,;]*[\\/][^\s"'`<>{}=]+/giu;
 const URI_PATH = /(?<![^\s"'`<>{}=])[a-z][a-z\d+.-]*:\/\/[^\s"'`<>{}=]+/giu;

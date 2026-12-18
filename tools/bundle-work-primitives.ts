@@ -55,6 +55,11 @@ if (import.meta.main) {
       specifier: "./store",
     },
     {
+      block: "agent",
+      module: "contract/rooted-paths.ts",
+      specifier: "../../contract/rooted-paths",
+    },
+    {
       block: "accounts",
       module: "contract/display-text.ts",
       specifier: "../../contract/display-text",

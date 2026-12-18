@@ -163,7 +163,31 @@ test("route.get refuses a missing models.mjs instead of returning a default targ
   expect(String(error.details?.observed?.stderr)).toMatch(
     /missing-models|Cannot find module/,
   );
+  expect(String(error.details?.observed?.stderr)).not.toContain(
+    "missing-models.mjs",
+  );
+  expect(String(error.details?.observed?.stderr)).not.toContain(
+    import.meta.dirname,
+  );
   expect(error.details?.observed).not.toHaveProperty("model");
+});
+
+test("route.get retains unknown role choices", async () => {
+  const request = call("alpha");
+  request.input.role = "unknown";
+  await expect(operations["route.get"]!(request)).rejects.toMatchObject({
+    details: {
+      observed: {
+        stderr: 'Unknown role "unknown". Roles: build, ops. Aliases: edit\n',
+      },
+    },
+  });
+});
+
+test("route.get redacts escaped paths in invalid JSON", async () => {
+  const error = await refusal("invalid-path");
+  expect(error.code).toBe("ROUTE_INVALID");
+  expect(error.details?.observed?.stdout).toBe('invalid "[redacted]');
 });
 
 test("route.get error text never names routing.yaml", async () => {

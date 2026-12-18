@@ -6,6 +6,18 @@ const value = (flag) => {
 const role = args[0] === "route" ? args[1] : undefined;
 const project = value("--project");
 const size = value("--size");
+if (role === "unknown") {
+  process.stderr.write(
+    'Unknown role "unknown". Roles: build, ops. Aliases: edit\n',
+  );
+  process.exit(1);
+}
+if (project === "invalid-path") {
+  process.stdout.write(
+    "invalid " + JSON.stringify("C:\\Users\\private name\\models.mjs"),
+  );
+  process.exit(0);
+}
 if (project === "fail") {
   process.stderr.write("fixture policy failure\n");
   process.exit(1);

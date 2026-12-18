@@ -94,7 +94,16 @@ function routeFailure(
   message: string,
   observed: Readonly<Record<string, unknown>>,
 ): never {
-  fail(code, message, { observed });
+  const { redactDiagnosticPaths } =
+    require("../../contract/rooted-paths.ts") as typeof import("../../contract/rooted-paths.ts");
+  fail(code, message, {
+    observed: Object.fromEntries(
+      Object.entries(observed).map(([key, value]) => [
+        key,
+        typeof value === "string" ? redactDiagnosticPaths(value) : value,
+      ]),
+    ),
+  });
 }
 
 function processError(error: unknown): string {
