@@ -156,7 +156,7 @@ test.skipIf(process.platform !== "win32").each([
     mkdirSync(device, { recursive: true });
     const probeLog = join(root, "daemon-pids.log");
     const recorder =
-      'import{appendFileSync}from"node:fs";if((process.argv[1]??"").includes("forge-daemon"))appendFileSync(process.env.FORGE_DAEMON_PROBE_LOG??"",String(process.pid)+"\\n");';
+      'import{appendFileSync}from"node:fs";if(/[\\\\/]forge-daemon\\.[cm]?js$/.test(process.argv[1]??""))appendFileSync(process.env.FORGE_DAEMON_PROBE_LOG??"",String(process.pid)+"\\n");';
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       FORGE_DEVICE_ROOT: device,
