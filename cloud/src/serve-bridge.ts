@@ -962,7 +962,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       }
       return { id };
     },
-    async authorize(db, sealText, presented, now) {
+    async authorize(db, sealText, presented, now, project) {
       const parts = await tokenParts(presented);
       const token = authorizeV3Token(
         stateFor(db).db,
@@ -970,6 +970,8 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         parts,
         now,
       );
+      if (project !== undefined)
+        await assertApproverCurrent(stateFor(db), project, token.approver);
       return {
         tokenId: token.id,
         device: token.device,
@@ -1318,7 +1320,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         now,
         admin.approver,
       );
-      if (member === undefined) throw fail("INPUT_INVALID", "Member not found");
+      if (member === undefined) throw fail("NOT_FOUND", "No such member");
       const devices = await handler({
         ...call,
         route: "revoke",

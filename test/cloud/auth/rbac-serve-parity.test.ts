@@ -1,3 +1,4 @@
+import { request as httpRequest } from "node:http";
 import { expect, mock, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Project } from "../../../cloud/src/project.ts";
@@ -9,6 +10,7 @@ import {
   createOrg,
   durableDirectory,
   redeemInvite,
+  revokeMember as revokeDirectoryMember,
   type MemberRole,
 } from "../../../cloud/src/auth/directory.ts";
 import { createV3Host } from "../../../cloud/src/serve-bridge.ts";
@@ -21,6 +23,7 @@ import {
 import { ProjectStore } from "../../../src/serve/project-store.ts";
 import { Registry } from "../../../src/serve/registry.ts";
 import { createServeServer } from "../../../src/serve/server.ts";
+import { createWsServerPort } from "../../../src/adapters/ws-server/index.ts";
 import { browserStorage } from "../browser-storage.fixture.ts";
 import { makeDatabase, makeOpener } from "../../serve/support.ts";
 
@@ -48,6 +51,8 @@ type Backend = {
   readonly send: Send;
   readonly redeem: (secret: string, subject: string) => Promise<void>;
   readonly addOrgOwner: (subject: string) => Promise<void>;
+  readonly revokeMemberDirect: (subject: string) => Promise<void>;
+  readonly sync: (token: string) => Promise<Reply>;
   readonly close: () => Promise<void> | void;
 };
 
@@ -85,8 +90,13 @@ const requestInit = (input?: {
   };
 };
 
-const codeOf = (reply: Reply): string | undefined =>
-  jsonOf(reply.text).error?.code;
+const codeOf = (reply: Reply): string | undefined => {
+  try {
+    return jsonOf(reply.text).error?.code;
+  } catch {
+    return undefined;
+  }
+};
 
 const expectDenied = (label: string, reply: Reply): void =>
   expect([label, reply.status, codeOf(reply)]).toEqual([
@@ -183,12 +193,66 @@ function cloudBackend(): Backend {
         now,
       );
     },
+    revokeMemberDirect: async (subject) => {
+      const member = await directory.revokeMember("p", ISSUER, subject);
+      expect(member.approver).not.toBe("");
+    },
+    sync: async (token) => {
+      const response = await worker.fetch(
+        new Request(`${ORIGIN}/p/p/sync`, {
+          headers: { authorization: `Bearer ${token}`, upgrade: "websocket" },
+        }),
+        vars as never,
+      );
+      return {
+        status: response.status,
+        text: await response.text(),
+        headers: response.headers,
+      };
+    },
     close: () => {
       projectDb.close();
       directoryDb.close();
     },
   };
 }
+
+const upgradeReply = (origin: string, token: string): Promise<Reply> =>
+  new Promise((resolveProbe, rejectProbe) => {
+    const probe = httpRequest(
+      new URL(`${origin}/p/p/sync`),
+      {
+        method: "GET",
+        headers: {
+          authorization: `Bearer ${token}`,
+          connection: "upgrade",
+          upgrade: "websocket",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          "sec-websocket-version": "13",
+        },
+      },
+      (response) => {
+        let text = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk) => {
+          text += chunk;
+        });
+        response.on("end", () =>
+          resolveProbe({
+            status: response.statusCode ?? 0,
+            text,
+            headers: new Headers(),
+          }),
+        );
+      },
+    );
+    probe.on("upgrade", () => {
+      resolveProbe({ status: 101, text: "", headers: new Headers() });
+      probe.destroy();
+    });
+    probe.on("error", rejectProbe);
+    probe.end();
+  });
 
 async function serveBackend(): Promise<Backend> {
   const registryDb = makeDatabase();
@@ -207,6 +271,8 @@ async function serveBackend(): Promise<Backend> {
     projects,
     handler: host.handler,
     tokens: host.tokens,
+    sync: host.sync,
+    sockets: createWsServerPort({ maxPayload: 64 * 1024 }),
     closeRegistry: () => registryDb.close(),
   });
   const { port } = await server.listen(0);
@@ -247,6 +313,17 @@ async function serveBackend(): Promise<Backend> {
         now,
       );
     },
+    revokeMemberDirect: async (subject) => {
+      const member = revokeDirectoryMember(
+        projectDb(),
+        "p",
+        ISSUER,
+        subject,
+        Date.now(),
+      );
+      expect(member).not.toBeUndefined();
+    },
+    sync: (token) => upgradeReply(origin, token),
     close: async () => {
       await server.close();
       await host.close();
@@ -262,8 +339,12 @@ const provision = async (send: Send) => {
   expect(reply.status).toBe(200);
 };
 
-const enroll = async (f: Backend, role: MemberRole): Promise<Enrolled> => {
-  const subject = `user_${role}`;
+const enroll = async (
+  f: Backend,
+  role: MemberRole,
+  label: string = role,
+): Promise<Enrolled> => {
+  const subject = `user_${label}`;
   const invite = await f.send("/p/p/invites", {
     token: ADMIN_TOKEN,
     json: { role },
@@ -517,6 +598,16 @@ for (const backend of ["cloud", "serve"] as const) {
         json: { issuer: ISSUER, subject: viewer.subject },
       });
       expect(adminRevokesViewer.status).toBe(200);
+      const revocation = jsonOf(adminRevokesViewer.text).value as {
+        readonly member?: { readonly approver?: unknown };
+        readonly devices?: {
+          readonly ok?: unknown;
+          readonly value?: { readonly revoked?: unknown };
+        };
+      };
+      expect(typeof revocation.member?.approver).toBe("string");
+      expect(revocation.devices?.ok).toBe(true);
+      expect(Array.isArray(revocation.devices?.value?.revoked)).toBe(true);
       const viewerAfterRevoke = await command(
         f.send,
         viewer,
@@ -547,6 +638,10 @@ for (const backend of ["cloud", "serve"] as const) {
         json: { issuer: ISSUER, subject: admin.subject },
       });
       expect(ownerRevokesAdmin.status).toBe(200);
+
+      const syncMember = await enroll(f, "member", "SyncMember");
+      await f.revokeMemberDirect(syncMember.subject);
+      expectDenied("sync", await f.sync(syncMember.token));
     } finally {
       await f.close();
     }
