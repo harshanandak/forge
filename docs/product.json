@@ -1051,6 +1051,18 @@
         },
         {
           "blockId": "forge/agent-config",
+          "declaredOp": "agent-config.rollback",
+          "cli": "forge agent-config rollback",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/agent-config",
+          "declaredOp": "agent-config.backup-delete",
+          "cli": "forge agent-config backup-delete",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/agent-config",
           "declaredOp": "setup.pull",
           "cli": "forge setup pull",
           "mcp": { "exposure": "human-only" }

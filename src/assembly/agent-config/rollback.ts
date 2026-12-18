@@ -1,8 +1,8 @@
-import { lstatSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import {
+  entryKind,
   nodeConfigFiles,
   writeDurableIfExpected,
 } from "../../adapters/fs/index.ts";
@@ -63,13 +63,16 @@ export function createApplyBackup(
 
 export function deleteApplyBackup(deviceRoot: string, backupId: string): void {
   const directory = backupDirectory(deviceRoot, backupId);
-  const info = lstatSync(directory, { throwIfNoEntry: false });
-  if (!info) refuse("CONTEXT_MISSING", "Unknown agent-config backup id.");
-  if (!info.isDirectory())
-    refuse(
-      "ACCOUNT_INTEGRITY",
-      "Agent-config backup path failed integrity checks.",
-    );
+  let kind: ReturnType<typeof entryKind>;
+  try {
+    kind = entryKind(deviceRoot, `agent-config-backups/${backupId}`, true);
+  } catch {
+    return integrity("Agent-config backup path failed integrity checks.");
+  }
+  if (kind === "missing")
+    refuse("CONTEXT_MISSING", "Unknown agent-config backup id.");
+  if (kind !== "directory")
+    return integrity("Agent-config backup path failed integrity checks.");
   removeDurable(directory, { recursive: true });
 }
 
@@ -99,14 +102,17 @@ function backupBytes(
     return integrity(
       "Agent-config backup is missing a file named by the journal.",
     );
-  let bytes: Buffer;
+  let bytes: Uint8Array | undefined;
   try {
-    bytes = readFileSync(
-      join(backupDirectory(deviceRoot, backupId), entry.backupFile),
+    bytes = nodeConfigFiles(deviceRoot, { strict: true }).read(
+      `agent-config-backups/${backupId}/${entry.backupFile}`,
+      1_048_576,
     );
   } catch {
     return integrity("Agent-config backup file is missing or unreadable.");
   }
+  if (bytes === undefined)
+    return integrity("Agent-config backup file is missing or unreadable.");
   if (digestBytes(bytes) !== entry.beforeSha256)
     integrity("Agent-config backup file digest does not match the journal.");
   return bytes;
