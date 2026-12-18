@@ -26,6 +26,8 @@ function userEnvironment(): Record<string, string> {
   return env;
 }
 
+const BYTE_EXACT_CHECKOUT = ["-c", "core.autocrlf=false"];
+
 export function gitRunner(
   root: string,
   timeoutMs: number,
@@ -42,7 +44,7 @@ export function gitRunner(
   return {
     async run(step, args) {
       try {
-        return await port.run(resolved, args, {
+        return await port.run(resolved, [...BYTE_EXACT_CHECKOUT, ...args], {
           cwd: root,
           env,
           timeoutMs,
