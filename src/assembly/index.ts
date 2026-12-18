@@ -73,7 +73,7 @@ import {
 } from "../contract/naming.ts";
 import { checkBlockDocs } from "./block-docs.ts";
 import { validateConfiguration } from "../blocks/check/budget.ts";
-import type { CheckConfig, MergeResult } from "../blocks/check/types.ts";
+import type { CheckConfig } from "../blocks/check/types.ts";
 import {
   validateConfigDocument,
   validateInvocationRequest,
@@ -135,7 +135,6 @@ import type { ReportConfiguration } from "./report-settings.ts";
 import { version } from "../version.ts";
 import { missingOperationHint } from "./stale-build.ts";
 import type * as WorkMap from "./work-map.ts";
-import type * as WorkMapRead from "./work-map-read.ts";
 import {
   createProcessPort,
   immediateProcessAbort,
