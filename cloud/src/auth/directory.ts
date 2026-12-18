@@ -257,19 +257,34 @@ export function listInvites(db: SqlDatabase, project: string): Invite[] {
     .map(inviteOf);
 }
 
+const assertCanRevoke = (
+  actorRole: MemberRole | undefined,
+  rawRole: unknown,
+  what: string,
+): void => {
+  if (actorRole === undefined || actorRole === "owner") return;
+  const role = parseRole(rawRole);
+  if (role === undefined || !canRevokeRole(actorRole, role))
+    throw failure("AUTH_FORBIDDEN", `Role cannot revoke this ${what}`);
+};
+
 export function revokeInvite(
   db: SqlDatabase,
   project: string,
   inviteId: string,
   now: number,
+  actorRole?: MemberRole,
 ): boolean {
-  const row = db.get(
-    `SELECT hash FROM ${INVITES} WHERE hash=? AND project=? AND used_at IS NULL AND revoked_at IS NULL`,
-    [inviteId, project],
-  );
-  if (row === undefined) return false;
-  db.run(`UPDATE ${INVITES} SET revoked_at=? WHERE hash=?`, [now, inviteId]);
-  return true;
+  return db.transaction(() => {
+    const row = db.get(
+      `SELECT hash, role FROM ${INVITES} WHERE hash=? AND project=? AND used_at IS NULL AND revoked_at IS NULL`,
+      [inviteId, project],
+    );
+    if (row === undefined) return false;
+    assertCanRevoke(actorRole, row.role, "invite");
+    db.run(`UPDATE ${INVITES} SET revoked_at=? WHERE hash=?`, [now, inviteId]);
+    return true;
+  });
 }
 
 export async function redeemInvite(
@@ -392,30 +407,34 @@ export function revokeMember(
   issuer: string,
   subject: string,
   now: number,
+  actorRole?: MemberRole,
 ): { approver: string } | undefined {
-  const row = db.get(
-    `SELECT approver FROM ${MEMBERS} WHERE project=? AND issuer=? AND subject=?`,
-    [project, issuer, subject],
-  );
-  if (row === undefined)
-    return db.transaction(() => {
-      const inherited = db.get(
-        `SELECT m.approver, m.role FROM ${ORG_PROJECTS} p JOIN ${ORG_MEMBERS} m ON m.org_id=p.org_id WHERE p.project=? AND m.issuer=? AND m.subject=? AND m.revoked_at IS NULL`,
-        [project, issuer, subject],
-      );
-      if (inherited === undefined) return undefined;
-      const approver = String(inherited.approver);
+  return db.transaction(() => {
+    const row = db.get(
+      `SELECT approver, role FROM ${MEMBERS} WHERE project=? AND issuer=? AND subject=?`,
+      [project, issuer, subject],
+    );
+    if (row !== undefined) {
+      assertCanRevoke(actorRole, row.role, "member");
       db.run(
-        `INSERT INTO ${MEMBERS} (project, issuer, subject, approver, role, invite_hash, added_at, revoked_at) VALUES (?, ?, ?, ?, ?, '', ?, ?) ON CONFLICT(project, issuer, subject) DO UPDATE SET revoked_at=COALESCE(revoked_at, excluded.revoked_at)`,
-        [project, issuer, subject, approver, String(inherited.role), now, now],
+        `UPDATE ${MEMBERS} SET revoked_at=? WHERE project=? AND issuer=? AND subject=? AND revoked_at IS NULL`,
+        [now, project, issuer, subject],
       );
-      return { approver };
-    });
-  db.run(
-    `UPDATE ${MEMBERS} SET revoked_at=? WHERE project=? AND issuer=? AND subject=? AND revoked_at IS NULL`,
-    [now, project, issuer, subject],
-  );
-  return { approver: String(row.approver) };
+      return { approver: String(row.approver) };
+    }
+    const inherited = db.get(
+      `SELECT m.approver, m.role FROM ${ORG_PROJECTS} p JOIN ${ORG_MEMBERS} m ON m.org_id=p.org_id WHERE p.project=? AND m.issuer=? AND m.subject=? AND m.revoked_at IS NULL`,
+      [project, issuer, subject],
+    );
+    if (inherited === undefined) return undefined;
+    assertCanRevoke(actorRole, inherited.role, "member");
+    const approver = String(inherited.approver);
+    db.run(
+      `INSERT INTO ${MEMBERS} (project, issuer, subject, approver, role, invite_hash, added_at, revoked_at) VALUES (?, ?, ?, ?, ?, '', ?, ?) ON CONFLICT(project, issuer, subject) DO UPDATE SET revoked_at=COALESCE(revoked_at, excluded.revoked_at)`,
+      [project, issuer, subject, approver, String(inherited.role), now, now],
+    );
+    return { approver };
+  });
 }
 
 export interface DirectoryNamespace {
@@ -432,7 +451,11 @@ export interface DirectoryPort {
     ttlMs?: number,
   ): Promise<MintedInvite>;
   listInvites(project: string): Promise<readonly Invite[]>;
-  revokeInvite(project: string, inviteId: string): Promise<boolean>;
+  revokeInvite(
+    project: string,
+    inviteId: string,
+    actorRole?: MemberRole,
+  ): Promise<boolean>;
   redeemInvite(
     secret: string,
     identity: DirectoryIdentity,
@@ -453,6 +476,7 @@ export interface DirectoryPort {
     project: string,
     issuer: string,
     subject: string,
+    actorRole?: MemberRole,
   ): Promise<{ approver: string }>;
 }
 
@@ -482,8 +506,22 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       }),
     );
     const envelope = (await response.json().catch(() => undefined)) as
-      { ok?: boolean; value?: unknown } | undefined;
-    if (envelope?.ok !== true) throw unavailable();
+      | {
+          ok?: boolean;
+          value?: unknown;
+          error?: { code?: unknown; message?: unknown };
+        }
+      | undefined;
+    if (envelope?.ok !== true) {
+      if (envelope?.error?.code === "AUTH_FORBIDDEN")
+        throw failure(
+          "AUTH_FORBIDDEN",
+          typeof envelope.error.message === "string"
+            ? envelope.error.message
+            : "Forbidden",
+        );
+      throw unavailable();
+    }
     return envelope.value;
   }
   const withQuery = (path: string, values: Record<string, string>) =>
@@ -508,9 +546,13 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       })) as MintedInvite,
     listInvites: async (project) =>
       (await call(withQuery("/invites", { project }), "GET")) as Invite[],
-    revokeInvite: async (project, inviteId) =>
+    revokeInvite: async (project, inviteId, actorRole) =>
       (
-        (await call("/invites/revoke", "POST", { project, inviteId })) as {
+        (await call("/invites/revoke", "POST", {
+          project,
+          inviteId,
+          ...(actorRole === undefined ? {} : { actorRole }),
+        })) as {
           revoked: boolean;
         }
       ).revoked,
@@ -535,11 +577,12 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       roleOf(await lookup("/approver-member", { project, approver })),
     listMembers: async (project) =>
       (await call(withQuery("/members", { project }), "GET")) as Member[],
-    revokeMember: async (project, issuer, subject) =>
+    revokeMember: async (project, issuer, subject, actorRole) =>
       (await call("/members/revoke", "POST", {
         project,
         issuer,
         subject,
+        ...(actorRole === undefined ? {} : { actorRole }),
       })) as { approver: string },
   };
 }
@@ -618,40 +661,6 @@ export function admitInviteInput(
   if (ttlMs > MAX_INVITE_TTL_MS)
     throw failure("INPUT_INVALID", "ttlDays is over 30 days");
   return { role, ttlMs };
-}
-
-export async function assertCanRevokeInvite(
-  directory: DirectoryPort,
-  project: string,
-  actorRole: MemberRole,
-  inviteId: string,
-): Promise<void> {
-  if (actorRole === "owner") return;
-  const target = (await directory.listInvites(project)).find(
-    (entry) => entry.inviteId === inviteId,
-  );
-  if (target !== undefined && !canAssignRole(actorRole, target.role))
-    throw failure("AUTH_FORBIDDEN", "Role cannot revoke this invite");
-}
-
-export async function assertCanRevokeMember(
-  directory: DirectoryPort,
-  project: string,
-  actorRole: MemberRole,
-  issuer: string,
-  subject: string,
-): Promise<void> {
-  if (actorRole === "owner") return;
-  const active = await resolveMemberRole(directory, project, {
-    issuer,
-    subject,
-  });
-  const stored = (await directory.listMembers(project)).find(
-    (entry) => entry.issuer === issuer && entry.subject === subject,
-  )?.role;
-  const targetRole = active ?? stored;
-  if (targetRole !== undefined && !canRevokeRole(actorRole, targetRole))
-    throw failure("AUTH_FORBIDDEN", "Role cannot revoke this member");
 }
 
 export const memberAllowed = async (

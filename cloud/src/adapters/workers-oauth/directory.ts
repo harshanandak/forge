@@ -1,3 +1,4 @@
+import { ForgeFailure } from "../../../../src/contract/failure.ts";
 import {
   DEFAULT_INVITE_TTL_MS,
   DIRECTORY_SCHEMA,
@@ -124,21 +125,34 @@ export class Directory {
       }
       if (route === "POST /invites/revoke") {
         const project = filled(input, "project"),
-          inviteId = filled(input, "inviteId");
-        if (project === undefined || inviteId === undefined)
+          inviteId = filled(input, "inviteId"),
+          actorRole = input.actorRole;
+        if (
+          project === undefined ||
+          inviteId === undefined ||
+          (actorRole !== undefined && !isMemberRole(actorRole))
+        )
           return refused("INPUT_INVALID", "project and inviteId are required");
         return ok({
-          revoked: revokeInvite(this.#db(), project, inviteId, Date.now()),
+          revoked: revokeInvite(
+            this.#db(),
+            project,
+            inviteId,
+            Date.now(),
+            actorRole,
+          ),
         });
       }
       if (route === "POST /members/revoke") {
         const project = filled(input, "project"),
           issuer = filled(input, "issuer"),
-          subject = filled(input, "subject");
+          subject = filled(input, "subject"),
+          actorRole = input.actorRole;
         if (
           project === undefined ||
           issuer === undefined ||
-          subject === undefined
+          subject === undefined ||
+          (actorRole !== undefined && !isMemberRole(actorRole))
         )
           return refused(
             "INPUT_INVALID",
@@ -150,6 +164,7 @@ export class Directory {
           issuer,
           subject,
           Date.now(),
+          actorRole,
         );
         return member === undefined
           ? refused("NOT_FOUND", "No such member", 404)
@@ -174,7 +189,12 @@ export class Directory {
         return member === undefined ? refuseInvite() : ok(member);
       }
       return refused("UNKNOWN_COMMAND", "No such directory route", 404);
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof ForgeFailure &&
+        error.error.code === "AUTH_FORBIDDEN"
+      )
+        return refused("AUTH_FORBIDDEN", error.error.message, 403);
       return refused("UNAVAILABLE", "The member directory is unavailable", 503);
     }
   }

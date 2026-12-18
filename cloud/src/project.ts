@@ -77,8 +77,6 @@ import {
 import * as webLogin from "./auth/login-browser.ts";
 import {
   admitInviteInput,
-  assertCanRevokeInvite,
-  assertCanRevokeMember,
   directoryClient,
   MEMBER_ROLE,
   roleAllows,
@@ -1317,6 +1315,15 @@ export class Project {
         "Membership is no longer granted for this project",
       );
     return role;
+  }
+
+  #requireRole(
+    role: MemberRole | undefined,
+    action: "write" | "owner_admin" | "manage_members",
+    message: string,
+  ): void {
+    if (role !== undefined && !roleAllows(role, action))
+      throw fail("AUTH_FORBIDDEN", message);
   }
 
   async #memberAdmin(
@@ -2908,12 +2915,16 @@ export class Project {
         const project = segments[2]!;
         const admin = await this.#memberAdmin(request, project);
         const inviteId = text(object(await bounded(request)), "inviteId");
-        const directory = this.#directory();
-        await assertCanRevokeInvite(directory, project, admin.role, inviteId);
         admin.recheck();
         return Response.json({
           ok: true,
-          value: { revoked: await directory.revokeInvite(project, inviteId) },
+          value: {
+            revoked: await this.#directory().revokeInvite(
+              project,
+              inviteId,
+              admin.role,
+            ),
+          },
         });
       }
       if (request.method === "POST" && subroute === "members/revoke") {
@@ -2922,16 +2933,13 @@ export class Project {
         const input = object(await bounded(request));
         const issuer = text(input, "issuer"),
           subject = text(input, "subject");
-        const directory = this.#directory();
-        await assertCanRevokeMember(
-          directory,
+        admin.recheck();
+        const member = await this.#directory().revokeMember(
           project,
-          admin.role,
           issuer,
           subject,
+          admin.role,
         );
-        admin.recheck();
-        const member = await directory.revokeMember(project, issuer, subject);
         this.#memberCache.delete(`${project}\0${member.approver}`);
         return Response.json({
           ok: true,
@@ -3046,8 +3054,8 @@ export class Project {
           url.pathname.split("/")[2]!,
           checkedV3.approver,
         );
-        if (!reads && roleV3 !== undefined && !roleAllows(roleV3, "write"))
-          throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
+        if (!reads)
+          this.#requireRole(roleV3, "write", "Viewer role is read-only");
         if (reads) {
           const nowV3 = Date.now();
           const tokenV3 = authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
@@ -3155,8 +3163,8 @@ export class Project {
           url.pathname.split("/")[2]!,
           checked.approver,
         );
-        if (!reads && roleV2 !== undefined && !roleAllows(roleV2, "write"))
-          throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
+        if (!reads)
+          this.#requireRole(roleV2, "write", "Viewer role is read-only");
       }
       const token =
         parts === undefined
@@ -3262,12 +3270,8 @@ export class Project {
         route.project,
         checked.approver,
       );
-      if (
-        route.kind === "commit" &&
-        stateRole !== undefined &&
-        !roleAllows(stateRole, "write")
-      )
-        throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
+      if (route.kind === "commit")
+        this.#requireRole(stateRole, "write", "Viewer role is read-only");
       const body = await bounded(
         request,
         MAX_COMMAND_BODY,
@@ -3339,12 +3343,11 @@ export class Project {
     const seal = this.#seal();
     const db = writableStore(this.#storage);
     const checked = authorizeV3Token(db, seal, parts, Date.now());
-    const approvalRole = await this.#assertApproverCurrent(
-      project,
-      checked.approver,
+    this.#requireRole(
+      await this.#assertApproverCurrent(project, checked.approver),
+      "owner_admin",
+      "Owner role is required",
     );
-    if (approvalRole !== undefined && !roleAllows(approvalRole, "owner_admin"))
-      throw fail("AUTH_FORBIDDEN", "Owner role is required");
     const body = await bounded(request);
     const now = Date.now();
     const token = authorizeV3Token(db, seal, parts, now);
@@ -3396,15 +3399,11 @@ export class Project {
     const seal = this.#seal();
     const db = writableStore(this.#storage);
     const checked = authorizeV3Token(db, seal, parts, Date.now());
-    const lifecycleRole = await this.#assertApproverCurrent(
-      project,
-      checked.approver,
+    this.#requireRole(
+      await this.#assertApproverCurrent(project, checked.approver),
+      "owner_admin",
+      "Owner role is required",
     );
-    if (
-      lifecycleRole !== undefined &&
-      !roleAllows(lifecycleRole, "owner_admin")
-    )
-      throw fail("AUTH_FORBIDDEN", "Owner role is required");
     const input = object(await bounded(request, 2048));
     if (
       Object.keys(input).length !== 1 ||
