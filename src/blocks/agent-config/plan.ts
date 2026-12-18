@@ -101,7 +101,6 @@ const JOURNAL_SCHEMA: SchemaObject = {
     "profile",
     "revision",
     "bundleDigest",
-    "backupId",
     "entries",
     "startedAt",
   ],
@@ -172,7 +171,7 @@ export interface ApplyJournalRecord {
   readonly profile: string;
   readonly revision: number;
   readonly bundleDigest: string;
-  readonly backupId: string;
+  readonly backupId?: string;
   readonly previousApplied?: AppliedStateRecord;
   readonly entries: readonly JournalEntry[];
   readonly startedAt: string;
