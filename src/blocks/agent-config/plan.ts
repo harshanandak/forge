@@ -1,0 +1,683 @@
+import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
+import {
+  validateWithSchema,
+  type SchemaObject,
+} from "../../contract/schema.ts";
+import { parseUntrustedJson } from "../../contract/untrusted.ts";
+import { digestBytes, digestValue } from "../../core/config/pointer.ts";
+import type { ConfigCodecPort } from "../../ports/config-codec.ts";
+import type { CompiledSystemBundle } from "./index.ts";
+import { BLOCK_END, BLOCK_START, type RenderedFile } from "./instructions.ts";
+import type { RenderedServers } from "./mcp.ts";
+import {
+  findManagedBlock,
+  formatSettingsDoc,
+  parseSettingsDoc,
+  readNestedKey,
+  renderTomlServers,
+  spliceManagedBlock,
+  TOML_BLOCK_END,
+  TOML_BLOCK_START,
+  writeNestedKey,
+} from "./settings.ts";
+
+export const APPLIED_SCHEMA_VERSION = "forge.agent-config-applied/1";
+export const JOURNAL_SCHEMA_VERSION = "forge.agent-config-journal/1";
+
+export const CHANGE_SECTIONS = [
+  "routing",
+  "instructions",
+  "skills",
+  "mcp",
+  "workflows",
+  "hooks",
+  "hygiene",
+] as const;
+export type ChangeSection = (typeof CHANGE_SECTIONS)[number];
+export type WriteKind = "standalone" | "block" | "json-keys" | "yaml-keys";
+
+const DIGEST_RE = "^sha256:[0-9a-f]{64}$";
+const PROFILE_SCHEMA = {
+  type: "string",
+  pattern: "^[a-z0-9][a-z0-9-]*$",
+  maxLength: 64,
+};
+const APPLIED_STATE_SCHEMA: SchemaObject = {
+  type: "object",
+  additionalProperties: false,
+  required: [
+    "schemaVersion",
+    "profile",
+    "revision",
+    "bundleDigest",
+    "sections",
+    "files",
+    "updatedAt",
+  ],
+  properties: {
+    schemaVersion: { const: APPLIED_SCHEMA_VERSION },
+    profile: PROFILE_SCHEMA,
+    revision: { type: "integer", minimum: 1, maximum: 1_000_000_000 },
+    bundleDigest: { type: "string", pattern: DIGEST_RE },
+    sections: {
+      type: "object",
+      additionalProperties: false,
+      required: [...CHANGE_SECTIONS],
+      properties: Object.fromEntries(
+        CHANGE_SECTIONS.map((name) => [
+          name,
+          { type: "string", pattern: DIGEST_RE },
+        ]),
+      ),
+    },
+    files: {
+      type: "object",
+      additionalProperties: { type: "string", pattern: DIGEST_RE },
+    },
+    updatedAt: { type: "string", minLength: 1, maxLength: 64 },
+  },
+};
+
+const JOURNAL_SCHEMA: SchemaObject = {
+  type: "object",
+  additionalProperties: false,
+  required: [
+    "schemaVersion",
+    "status",
+    "profile",
+    "revision",
+    "bundleDigest",
+    "entries",
+    "startedAt",
+  ],
+  properties: {
+    schemaVersion: { const: JOURNAL_SCHEMA_VERSION },
+    status: { enum: ["pending", "committed"] },
+    profile: PROFILE_SCHEMA,
+    revision: { type: "integer", minimum: 1, maximum: 1_000_000_000 },
+    bundleDigest: { type: "string", pattern: DIGEST_RE },
+    entries: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "kind", "expectedAfterSha256"],
+        properties: {
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          kind: { enum: ["standalone", "block", "json-keys", "yaml-keys"] },
+          beforeSha256: { type: "string", pattern: DIGEST_RE },
+          expectedAfterSha256: { type: "string", pattern: DIGEST_RE },
+        },
+      },
+    },
+    startedAt: { type: "string", minLength: 1, maxLength: 64 },
+  },
+};
+
+export interface AppliedStateRecord {
+  readonly schemaVersion: typeof APPLIED_SCHEMA_VERSION;
+  readonly profile: string;
+  readonly revision: number;
+  readonly bundleDigest: string;
+  readonly sections: Readonly<Record<ChangeSection, string>>;
+  readonly files: Readonly<Record<string, string>>;
+  readonly updatedAt: string;
+}
+
+export interface JournalEntry {
+  readonly path: string;
+  readonly kind: WriteKind;
+  readonly beforeSha256?: string;
+  readonly expectedAfterSha256: string;
+}
+
+export interface ApplyJournalRecord {
+  readonly schemaVersion: typeof JOURNAL_SCHEMA_VERSION;
+  readonly status: "pending" | "committed";
+  readonly profile: string;
+  readonly revision: number;
+  readonly bundleDigest: string;
+  readonly entries: readonly JournalEntry[];
+  readonly startedAt: string;
+}
+
+export interface PlanRefusal {
+  readonly code:
+    "ENV_MISSING" | "DRIFT_LOCAL_EDIT" | "TARGET_UNREADABLE" | "FILE_INVALID";
+  readonly path: string;
+  readonly message: string;
+}
+
+export interface PlannedWrite {
+  readonly path: string;
+  readonly kind: WriteKind;
+  readonly changed: boolean;
+  readonly beforeSha256: string | undefined;
+  readonly afterSha256: string;
+  readonly ownershipDigest: string;
+  readonly content: Uint8Array;
+}
+
+export type ApplyPlanResult =
+  | {
+      readonly ok: true;
+      readonly writes: readonly PlannedWrite[];
+      readonly sections: Readonly<Record<ChangeSection, string>>;
+      readonly changedSections: readonly ChangeSection[];
+      readonly ownership: Readonly<Record<string, string>>;
+    }
+  | { readonly ok: false; readonly refusals: readonly PlanRefusal[] };
+
+const encoder = new TextEncoder();
+const decodeUtf8 = (bytes: Uint8Array): string | undefined => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+};
+
+function parseClosedJson<T>(text: string, schema: SchemaObject): T | undefined {
+  if (!parseUntrustedJson(text).ok) return undefined;
+  let value: unknown;
+  try {
+    value = parseJsonWithUniqueNames(text);
+  } catch {
+    return undefined;
+  }
+  return validateWithSchema(schema, value, "redacted").length === 0
+    ? (value as T)
+    : undefined;
+}
+
+export const parseAppliedState = (
+  text: string,
+): AppliedStateRecord | undefined =>
+  parseClosedJson<AppliedStateRecord>(text, APPLIED_STATE_SCHEMA);
+
+export const parseApplyJournal = (
+  text: string,
+): ApplyJournalRecord | undefined =>
+  parseClosedJson<ApplyJournalRecord>(text, JOURNAL_SCHEMA);
+
+export function buildApplyJournal(options: {
+  readonly profile: string;
+  readonly revision: number;
+  readonly bundleDigest: string;
+  readonly writes: readonly PlannedWrite[];
+  readonly startedAt: string;
+}): ApplyJournalRecord {
+  return {
+    schemaVersion: JOURNAL_SCHEMA_VERSION,
+    status: "pending",
+    profile: options.profile,
+    revision: options.revision,
+    bundleDigest: options.bundleDigest,
+    entries: options.writes
+      .filter((write) => write.changed)
+      .map(({ path, kind, beforeSha256, afterSha256 }) => ({
+        path,
+        kind,
+        ...(beforeSha256 !== undefined ? { beforeSha256 } : {}),
+        expectedAfterSha256: afterSha256,
+      })),
+    startedAt: options.startedAt,
+  };
+}
+
+export function sectionDigests(
+  bundle: CompiledSystemBundle,
+): Record<ChangeSection, string> {
+  const pair = (files: readonly { path: string; digest: string }[]) =>
+    files.map(({ path, digest }) => [path, digest]);
+  return {
+    routing: digestValue(pair(bundle.routing)),
+    instructions: digestValue(pair(bundle.instructions)),
+    skills: digestValue([
+      ...bundle.skills.map(({ name, files }) => [name, pair(files)]),
+      ...pair(bundle.externalSkills),
+    ]),
+    mcp: digestValue({
+      mcp: pair(bundle.mcp),
+      secrets: pair(bundle.secrets),
+      secretBlock: bundle.manifest.profile.secretBlock ?? null,
+    }),
+    workflows: digestValue(pair(bundle.workflows)),
+    hooks: digestValue(pair(bundle.hooks)),
+    hygiene: digestValue(bundle.manifest.harnessHygiene ?? null),
+  };
+}
+
+export function computeChangedSections(
+  bundle: CompiledSystemBundle,
+  previous: Readonly<Record<string, string>> | undefined,
+  current: Readonly<Record<ChangeSection, string>>,
+): ChangeSection[] {
+  if (previous !== undefined)
+    return CHANGE_SECTIONS.filter((name) => previous[name] !== current[name]);
+  const populated: Record<ChangeSection, boolean> = {
+    routing: bundle.routing.length > 0,
+    instructions: bundle.instructions.length > 0,
+    skills: bundle.skills.length > 0 || bundle.externalSkills.length > 0,
+    mcp: bundle.mcp.length > 0 || bundle.secrets.length > 0,
+    workflows: bundle.workflows.length > 0,
+    hooks: bundle.hooks.length > 0,
+    hygiene: bundle.manifest.harnessHygiene !== undefined,
+  };
+  return CHANGE_SECTIONS.filter((name) => populated[name]);
+}
+
+function bundleStandaloneTargets(
+  bundle: CompiledSystemBundle,
+): readonly { readonly path: string; readonly content: Uint8Array }[] {
+  const targets: { path: string; content: Uint8Array }[] = [];
+  for (const skill of bundle.skills)
+    for (const file of skill.files)
+      targets.push({ path: `.agents/${file.path}`, content: file.content });
+  const routingFile = bundle.routing.find(
+    ({ path }) => path === bundle.manifest.profile.routing,
+  );
+  if (routingFile)
+    targets.push({
+      path: ".agent-state/routing-policy.json",
+      content: routingFile.content,
+    });
+  for (const file of bundle.workflows)
+    targets.push({ path: `.t3/${file.path}`, content: file.content });
+  for (const file of bundle.hooks)
+    targets.push({ path: `.agents/${file.path}`, content: file.content });
+  return targets;
+}
+
+export function planTargetPaths(
+  bundle: CompiledSystemBundle,
+  instructions: readonly RenderedFile[],
+  mcp: readonly RenderedServers[],
+  previous?: AppliedStateRecord,
+): string[] {
+  const prevMcp = Object.keys(previous?.files ?? {}).filter(
+    (path) => path in MCP_KEY_BY_PATH,
+  );
+  return [
+    ...new Set([
+      ...instructions.map(({ path }) => path),
+      ...bundleStandaloneTargets(bundle).map(({ path }) => path),
+      ...mcp.map(({ path }) => path),
+      ...prevMcp,
+    ]),
+  ].sort();
+}
+
+const MCP_KEY_BY_PATH: Readonly<Record<string, readonly string[]>> = {
+  ".claude.json": ["mcpServers"],
+  ".codex/config.toml": ["mcp_servers"],
+  ".config/opencode/opencode.json": ["mcp", "servers"],
+  ".gemini/config/mcp_config.json": ["mcpServers"],
+  ".pi/agent/mcp.json": ["mcpServers"],
+  ".hermes/config.yaml": ["mcp_servers"],
+};
+
+const TOML_MCP_TABLE =
+  /^\s*\[{1,2}\s*(?:"mcp_servers"|'mcp_servers'|mcp_servers)(?:\s*\.|\s*\])/;
+const TOML_MCP_KEY =
+  /^\s*(?:"mcp_servers"|'mcp_servers'|mcp_servers)\s*(?:\.|=)/;
+
+function hasUnownedTomlMcp(
+  text: string | undefined,
+  found: { readonly from: number; readonly to: number } | undefined,
+): boolean {
+  if (!text) return false;
+  const outside = found
+    ? `${text.slice(0, found.from)}\n${text.slice(found.to)}`
+    : text;
+  return outside
+    .split(/\r?\n/)
+    .some((line) => TOML_MCP_TABLE.test(line) || TOML_MCP_KEY.test(line));
+}
+
+function removeManagedBlock(
+  text: string,
+  found: { readonly from: number; readonly to: number },
+): string {
+  const before = text.slice(0, found.from).replace(/\n+$/, "");
+  const after = text.slice(found.to).replace(/^\n+/, "");
+  if (!before && !after) return "";
+  if (!before) return `${after.trimEnd()}\n`;
+  if (!after) return `${before}\n`;
+  return `${before}\n\n${after.trimEnd()}\n`;
+}
+
+function deleteNestedKey(
+  root: Record<string, unknown>,
+  key: readonly string[],
+): Record<string, unknown> {
+  const [head, ...rest] = key;
+  if (head === undefined || !(head in root)) return root;
+  if (rest.length === 0) {
+    const copy = { ...root };
+    delete copy[head];
+    return copy;
+  }
+  const child = root[head];
+  if (typeof child !== "object" || child === null || Array.isArray(child))
+    return root;
+  return {
+    ...root,
+    [head]: deleteNestedKey(child as Record<string, unknown>, rest),
+  };
+}
+
+export function planApply(options: {
+  readonly bundle: CompiledSystemBundle;
+  readonly instructions: readonly RenderedFile[];
+  readonly mcp: readonly RenderedServers[];
+  readonly requiredVariables: readonly string[];
+  readonly envPresent: ReadonlySet<string>;
+  readonly existing: ReadonlyMap<string, Uint8Array | "unreadable">;
+  readonly previous: AppliedStateRecord | undefined;
+  readonly codec: ConfigCodecPort;
+}): ApplyPlanResult {
+  const {
+    bundle,
+    instructions,
+    mcp,
+    requiredVariables,
+    envPresent,
+    existing,
+    previous,
+    codec,
+  } = options;
+  const refusals: PlanRefusal[] = [];
+  const writes: PlannedWrite[] = [];
+  const ownership: Record<string, string> = {};
+  const refuse = (code: PlanRefusal["code"], path: string, message: string) =>
+    refusals.push({ code, path, message });
+
+  for (const variable of requiredVariables) {
+    if (!envPresent.has(variable))
+      refuse("ENV_MISSING", variable, "Required HTTP MCP variable is not set.");
+  }
+
+  const readEntry = (path: string) => {
+    const entry = existing.get(path);
+    if (entry !== "unreadable") return { ok: true as const, bytes: entry };
+    refuse(
+      "TARGET_UNREADABLE",
+      path,
+      "Target file is a link, special file, or unreadable.",
+    );
+    return { ok: false as const };
+  };
+
+  const addStandalone = (path: string, content: Uint8Array): void => {
+    const cur = readEntry(path);
+    if (!cur.ok) return;
+    const afterSha256 = digestBytes(content);
+    const beforeSha256 = cur.bytes ? digestBytes(cur.bytes) : undefined;
+    if (
+      beforeSha256 !== undefined &&
+      beforeSha256 !== afterSha256 &&
+      beforeSha256 !== previous?.files[path]
+    ) {
+      refuse(
+        "DRIFT_LOCAL_EDIT",
+        path,
+        "Local file has unowned edits; reconcile before applying.",
+      );
+      return;
+    }
+    ownership[path] = afterSha256;
+    writes.push({
+      path,
+      kind: "standalone",
+      changed: beforeSha256 !== afterSha256,
+      beforeSha256,
+      afterSha256,
+      ownershipDigest: afterSha256,
+      content,
+    });
+  };
+
+  const addBlock = (
+    path: string,
+    blockContent: string,
+    start: string,
+    end: string,
+    checkTomlMcp = false,
+  ): void => {
+    const cur = readEntry(path);
+    if (!cur.ok) return;
+    const text = cur.bytes ? decodeUtf8(cur.bytes) : undefined;
+    if (cur.bytes !== undefined && text === undefined) {
+      refuse("FILE_INVALID", path, "Shared target file must be valid UTF-8.");
+      return;
+    }
+    const match =
+      text === undefined
+        ? ({ kind: "absent" } as const)
+        : findManagedBlock(text, start, end);
+    if (match.kind === "invalid") {
+      refuse(
+        "FILE_INVALID",
+        path,
+        "Shared target file contains malformed managed markers.",
+      );
+      return;
+    }
+    if (
+      checkTomlMcp &&
+      hasUnownedTomlMcp(text, match.kind === "found" ? match : undefined)
+    ) {
+      refuse(
+        "DRIFT_LOCAL_EDIT",
+        path,
+        "Existing TOML file defines mcp_servers outside the managed block.",
+      );
+      return;
+    }
+    const nextBlock = `${blockContent.trimEnd()}\n`;
+    const nextOwned = digestBytes(encoder.encode(nextBlock));
+    const curOwned =
+      match.kind === "found"
+        ? digestBytes(encoder.encode(match.block))
+        : undefined;
+    if (
+      curOwned !== undefined &&
+      curOwned !== nextOwned &&
+      curOwned !== previous?.files[path]
+    ) {
+      refuse(
+        "DRIFT_LOCAL_EDIT",
+        path,
+        "Managed block has unowned edits; reconcile before applying.",
+      );
+      return;
+    }
+    const changed = curOwned !== nextOwned;
+    const nextBytes =
+      changed || cur.bytes === undefined
+        ? encoder.encode(
+            spliceManagedBlock(
+              text,
+              nextBlock,
+              match.kind === "found" ? match : undefined,
+            ),
+          )
+        : cur.bytes;
+    const beforeSha256 = cur.bytes ? digestBytes(cur.bytes) : undefined;
+    ownership[path] = nextOwned;
+    writes.push({
+      path,
+      kind: "block",
+      changed,
+      beforeSha256,
+      afterSha256: digestBytes(nextBytes),
+      ownershipDigest: nextOwned,
+      content: nextBytes,
+    });
+  };
+
+  for (const file of instructions) {
+    if (file.owns === "block")
+      addBlock(file.path, file.content, BLOCK_START, BLOCK_END);
+    else addStandalone(file.path, encoder.encode(file.content));
+  }
+  for (const target of bundleStandaloneTargets(bundle))
+    addStandalone(target.path, target.content);
+
+  for (const entry of mcp) {
+    if (entry.path.endsWith(".toml")) {
+      addBlock(
+        entry.path,
+        renderTomlServers(entry.servers),
+        TOML_BLOCK_START,
+        TOML_BLOCK_END,
+        true,
+      );
+      continue;
+    }
+    const cur = readEntry(entry.path);
+    if (!cur.ok) continue;
+    const isYaml = entry.path.endsWith(".yaml");
+    const text = cur.bytes ? decodeUtf8(cur.bytes) : undefined;
+    if (cur.bytes !== undefined && text === undefined) {
+      refuse("FILE_INVALID", entry.path, "MCP settings must be valid UTF-8.");
+      continue;
+    }
+    const doc = parseSettingsDoc(text, isYaml, codec);
+    const nested = doc ? readNestedKey(doc, entry.key) : undefined;
+    if (!doc || !nested?.ok) {
+      refuse("FILE_INVALID", entry.path, "MCP settings could not be parsed.");
+      continue;
+    }
+    const nextOwned = digestValue(entry.servers);
+    const curOwned =
+      nested.value === undefined ? undefined : digestValue(nested.value);
+    if (
+      curOwned !== undefined &&
+      curOwned !== nextOwned &&
+      curOwned !== previous?.files[entry.path]
+    ) {
+      refuse(
+        "DRIFT_LOCAL_EDIT",
+        entry.path,
+        "MCP settings section has unowned edits; reconcile before applying.",
+      );
+      continue;
+    }
+    const changed = curOwned !== nextOwned;
+    const nextBytes =
+      changed || cur.bytes === undefined
+        ? encoder.encode(
+            formatSettingsDoc(
+              writeNestedKey(doc, entry.key, entry.servers),
+              text,
+              isYaml,
+              entry.key,
+              entry.servers,
+              codec,
+            ),
+          )
+        : cur.bytes;
+    const beforeSha256 = cur.bytes ? digestBytes(cur.bytes) : undefined;
+    ownership[entry.path] = nextOwned;
+    writes.push({
+      path: entry.path,
+      kind: isYaml ? "yaml-keys" : "json-keys",
+      changed,
+      beforeSha256,
+      afterSha256: digestBytes(nextBytes),
+      ownershipDigest: nextOwned,
+      content: nextBytes,
+    });
+  }
+
+  const activeMcpPaths = new Set(mcp.map(({ path }) => path));
+  for (const [path, prevOwned] of Object.entries(previous?.files ?? {})) {
+    const key = MCP_KEY_BY_PATH[path];
+    if (!key || activeMcpPaths.has(path)) continue;
+    const cur = readEntry(path);
+    if (!cur.ok || cur.bytes === undefined) continue;
+    const text = decodeUtf8(cur.bytes);
+    if (text === undefined) {
+      refuse("FILE_INVALID", path, "MCP settings must be valid UTF-8.");
+      continue;
+    }
+    const beforeSha256 = digestBytes(cur.bytes);
+    if (path.endsWith(".toml")) {
+      const match = findManagedBlock(text, TOML_BLOCK_START, TOML_BLOCK_END);
+      if (match.kind === "invalid") {
+        refuse("FILE_INVALID", path, "TOML file contains malformed markers.");
+        continue;
+      }
+      if (match.kind === "absent") continue;
+      if (digestBytes(encoder.encode(match.block)) !== prevOwned) {
+        refuse(
+          "DRIFT_LOCAL_EDIT",
+          path,
+          "Managed block has unowned edits; reconcile before removing.",
+        );
+        continue;
+      }
+      const nextBytes = encoder.encode(removeManagedBlock(text, match));
+      const afterSha256 = digestBytes(nextBytes);
+      writes.push({
+        path,
+        kind: "block",
+        changed: beforeSha256 !== afterSha256,
+        beforeSha256,
+        afterSha256,
+        ownershipDigest: afterSha256,
+        content: nextBytes,
+      });
+      continue;
+    }
+    const isYaml = path.endsWith(".yaml");
+    const doc = parseSettingsDoc(text, isYaml, codec);
+    const nested = doc ? readNestedKey(doc, key) : undefined;
+    if (!doc || !nested?.ok) {
+      refuse("FILE_INVALID", path, "MCP settings could not be parsed.");
+      continue;
+    }
+    if (nested.value === undefined) continue;
+    if (digestValue(nested.value) !== prevOwned) {
+      refuse(
+        "DRIFT_LOCAL_EDIT",
+        path,
+        "MCP settings section has unowned edits; reconcile before removing.",
+      );
+      continue;
+    }
+    const nextDoc = deleteNestedKey(doc, key);
+    const nextText = isYaml
+      ? codec.edit
+        ? codec.edit(text, [{ path: key }]).text
+        : codec.encode(nextDoc)
+      : `${JSON.stringify(nextDoc, null, 2)}\n`;
+    const nextBytes = encoder.encode(nextText);
+    const afterSha256 = digestBytes(nextBytes);
+    writes.push({
+      path,
+      kind: isYaml ? "yaml-keys" : "json-keys",
+      changed: beforeSha256 !== afterSha256,
+      beforeSha256,
+      afterSha256,
+      ownershipDigest: afterSha256,
+      content: nextBytes,
+    });
+  }
+
+  if (refusals.length > 0) return { ok: false, refusals };
+  const sections = sectionDigests(bundle);
+  return {
+    ok: true,
+    writes,
+    sections,
+    changedSections: computeChangedSections(
+      bundle,
+      previous?.sections,
+      sections,
+    ),
+    ownership,
+  };
+}
