@@ -1063,6 +1063,12 @@
         },
         {
           "blockId": "forge/agent-config",
+          "declaredOp": "setup.migrate",
+          "cli": "forge setup migrate",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/agent-config",
           "declaredOp": "setup.backup-delete",
           "cli": "forge setup backup-delete",
           "mcp": { "exposure": "human-only" }
