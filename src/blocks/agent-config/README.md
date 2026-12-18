@@ -44,6 +44,8 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 
 Before changing a target, apply copies every file it will replace into `<FORGE_DEVICE_ROOT>/agent-config-backups/<backupId>/` with owner-only permissions and records the backup id, patched keys and digests in the same apply journal. The backup folder is device state, never the synchronized configuration folder.
 
+`forge agent-config rollback` requires attended owner approval and undoes the latest journaled apply. JSON and YAML settings are restored key by key so unrelated keys added after apply survive; whole files restore byte-for-byte from their backup, and files created by that apply are removed. If Forge-owned content changed after apply, that entry is refused and the command exits nonzero unless `--force` is explicit. A pending journal from an interrupted apply is unwound before apply or rollback continues. Rollback never touches git history.
+
 ## Harness hygiene
 
 `harnessHygiene` projects documented harness settings into the same plan, journal and ownership digest flow as instructions and MCP servers. Global flags apply to every profile harness; a flag inside `overrides.<harness>` replaces only that flag for that harness. Omitting a flag leaves it unmanaged. A `true` flag writes the documented opt-in or opt-out value. A `false` flag writes the documented inverse value where one exists; for Pi it appends the documented negative modifier so an explicit replacement selection keeps its baseline. Unrelated keys are preserved, malformed JSON or YAML refuses the whole apply, and a local edit to an owned key refuses as drift.

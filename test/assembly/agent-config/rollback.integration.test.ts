@@ -1,0 +1,407 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import type { McpCandidate } from "../../../src/contract/mcp.ts";
+import type { SchemaObject } from "../../../src/contract/schema.ts";
+import type { OwnerApproval } from "../../../src/core/trust/index.ts";
+import type {
+  InvocationRequest,
+  OperationDeclaration,
+  ResultEnvelope,
+} from "../../../src/generated/types.ts";
+import manifest from "../../../src/blocks/agent-config/forge.block.json" with { type: "json" };
+import initInput from "../../../src/blocks/agent-config/schemas/init-input.json" with { type: "json" };
+import trustInput from "../../../src/blocks/agent-config/schemas/trust-input.json" with { type: "json" };
+
+setDefaultTimeout(60_000);
+
+const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
+const operationDriver = resolve(import.meta.dirname, "operation-driver.mjs");
+const { foreground } = (await import(
+  new URL(
+    "../../../dist/src/assembly/agent-config/commands.js",
+    import.meta.url,
+  ).href
+)) as typeof import("../../../src/assembly/agent-config/commands.ts");
+const { ForgeFailure } = (await import(
+  new URL("../../../dist/src/contract/failure.js", import.meta.url).href
+)) as typeof import("../../../src/contract/failure.ts");
+
+const schemas: Readonly<Record<string, SchemaObject>> = {
+  "setup.init": initInput,
+  "setup.trust": trustInput,
+};
+const approvalToken = Object.freeze({}) as OwnerApproval;
+
+const targetFor = (op: string): McpCandidate => ({
+  op,
+  admitted: true,
+  declaration: manifest.operations[
+    op as keyof typeof manifest.operations
+  ] as unknown as OperationDeclaration,
+  docs: { title: op, summary: `Run ${op}` },
+  inputSchema: schemas[op]!,
+});
+
+function fixture() {
+  const work = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "forge-agent-config-rollback-")),
+  );
+  const root = join(work, "config");
+  const home = join(work, "home");
+  const deviceRoot = join(work, "device");
+  mkdirSync(home);
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+  };
+  const config = (path: string, text: string) => write(join(root, path), text);
+  config(
+    ".forge/config.yaml",
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: {
+        "agent-config": { source: { builtin: "forge/agent-config" } },
+      },
+    }),
+  );
+  config("instructions/shared/behavior.md", "Be direct.\n");
+  config(
+    "skills/review/SKILL.md",
+    "---\nname: review\ndescription: Reviews changes.\n---\nSteps.\n",
+  );
+  config(
+    "mcp/servers.json",
+    JSON.stringify({ mcpServers: { docs: { command: "docs-server" } } }),
+  );
+  const manifestText = (options: {
+    instruction: string;
+    skill: string;
+    hygiene: boolean;
+    mcp: boolean;
+  }) => {
+    config("instructions/shared/behavior.md", `${options.instruction}\n`);
+    config(
+      "skills/review/SKILL.md",
+      `---\nname: review\ndescription: Reviews changes.\n---\n${options.skill}\n`,
+    );
+    config(
+      "agent-config.yaml",
+      `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/*]
+${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
+  enableToolSearch: ${options.hygiene}
+`,
+    );
+  };
+  manifestText({
+    instruction: "Be direct.",
+    skill: "Steps.",
+    hygiene: false,
+    mcp: false,
+  });
+
+  const runHandler = async (
+    op: string,
+    input: Record<string, unknown> = {},
+  ): Promise<ResultEnvelope> => {
+    const request: InvocationRequest = {
+      schemaVersion: "forge.invocation/1",
+      requestId: `req-${op}`,
+      op,
+      input,
+      caller: "human",
+      context: {
+        actor: { kind: "human", id: "owner" },
+        device: { id: deviceRoot },
+      },
+    };
+    try {
+      return await foreground.get(op)!(request, targetFor(op), {
+        root,
+        stateRoot: root,
+        manifestRoot: root,
+        deviceRoot,
+        attendedApproval: () => Promise.resolve(approvalToken),
+      });
+    } catch (error) {
+      if (error instanceof ForgeFailure)
+        return {
+          ok: false,
+          op,
+          status: "FAIL",
+          error: error.error,
+          warnings: [],
+        };
+      throw error;
+    }
+  };
+
+  const cli = (args: readonly string[]) => {
+    const node = Bun.which("node");
+    if (!node) throw new Error("Node is required");
+    const { exitCode, stdout, stderr } = Bun.spawnSync([node, bin, ...args], {
+      cwd: root,
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        FORGE_DEVICE_ROOT: deviceRoot,
+        FORGE_DAEMON: "0",
+      },
+      windowsHide: true,
+    });
+    const text = stdout.toString();
+    return {
+      exitCode,
+      stderr: stderr.toString(),
+      envelope: JSON.parse(text) as ResultEnvelope,
+    };
+  };
+
+  const operation = (
+    op: "agent-config.rollback",
+    input: Record<string, unknown>,
+    approve = true,
+  ) => {
+    const node = Bun.which("node");
+    if (!node) throw new Error("Node is required");
+    const schema = "src/blocks/agent-config/schemas/rollback-input.json";
+    const { exitCode, stdout, stderr } = Bun.spawnSync(
+      [
+        node,
+        operationDriver,
+        JSON.stringify({ root, deviceRoot, op, input, approve, schema }),
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          HOME: home,
+          USERPROFILE: home,
+          FORGE_DEVICE_ROOT: deviceRoot,
+          FORGE_DAEMON: "0",
+        },
+        windowsHide: true,
+      },
+    );
+    const text = stdout.toString();
+    if (text === "") throw new Error(stderr.toString() || `exit ${exitCode}`);
+    return JSON.parse(text) as { envelope: ResultEnvelope };
+  };
+
+  return {
+    work,
+    root,
+    home,
+    deviceRoot,
+    config,
+    write,
+    manifestText,
+    runHandler,
+    cli,
+    operation,
+    [Symbol.dispose]: () => rmSync(work, { recursive: true, force: true }),
+  };
+}
+
+async function applyCurrent(f: ReturnType<typeof fixture>) {
+  expect((await f.runHandler("setup.trust")).ok).toBe(true);
+  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  expect(applied.exitCode).toBe(0);
+  expect(applied.envelope).toMatchObject({
+    ok: true,
+    result: { kind: "agent-config.changed" },
+  });
+  return applied.envelope;
+}
+
+async function prepareTwoApplies(f: ReturnType<typeof fixture>) {
+  f.write(join(f.home, ".claude/settings.json"), '{"theme":"dark"}\n');
+  expect((await f.runHandler("setup.init")).ok).toBe(true);
+  await applyCurrent(f);
+  const firstApplied = readFileSync(
+    join(f.deviceRoot, "agent-config-applied.json"),
+    "utf8",
+  );
+  f.manifestText({
+    instruction: "Be exact.",
+    skill: "Changed steps.",
+    hygiene: true,
+    mcp: true,
+  });
+  await applyCurrent(f);
+  return { firstApplied };
+}
+
+function journal(deviceRoot: string) {
+  return JSON.parse(
+    readFileSync(join(deviceRoot, "agent-config-journal.json"), "utf8"),
+  ) as {
+    backupId: string;
+    status: string;
+    entries: { path: string; backupFile?: string }[];
+  };
+}
+
+test("apply then rollback restores owned keys and standalone files and deletes created files", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const before = journal(f.deviceRoot);
+  expect(before.backupId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(
+    existsSync(join(f.deviceRoot, "agent-config-backups", before.backupId)),
+  ).toBe(true);
+
+  const rolled = f.operation("agent-config.rollback", {});
+  expect(rolled.envelope).toMatchObject({
+    ok: true,
+    result: { kind: "agent-config.rolled-back", backupId: before.backupId },
+  });
+  expect(readFileSync(join(f.home, ".claude/AGENTS.md"), "utf8")).toContain(
+    "Be direct.",
+  );
+  expect(readFileSync(join(f.home, ".claude/AGENTS.md"), "utf8")).not.toContain(
+    "Be exact.",
+  );
+  expect(
+    readFileSync(join(f.home, ".agents/skills/review/SKILL.md"), "utf8"),
+  ).toContain("Steps.");
+  const settings = JSON.parse(
+    readFileSync(join(f.home, ".claude/settings.json"), "utf8"),
+  ) as { theme?: string; env?: Record<string, string> };
+  expect(settings.theme).toBe("dark");
+  expect(settings.env?.ENABLE_TOOL_SEARCH).toBe("false");
+  expect(existsSync(join(f.home, ".claude.json"))).toBe(false);
+
+  const reapplied = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  expect(reapplied.exitCode).toBe(0);
+  expect(readFileSync(join(f.home, ".claude/AGENTS.md"), "utf8")).toContain(
+    "Be exact.",
+  );
+});
+
+test("a user key added after apply survives rollback", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const path = join(f.home, ".claude/settings.json");
+  const settings = JSON.parse(readFileSync(path, "utf8")) as Record<
+    string,
+    unknown
+  >;
+  settings.userAdded = { nested: true };
+  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+
+  const rolled = f.operation("agent-config.rollback", {});
+  expect(rolled.envelope).toMatchObject({ ok: true });
+  const restored = JSON.parse(readFileSync(path, "utf8")) as {
+    userAdded?: { nested?: boolean };
+    env?: Record<string, string>;
+  };
+  expect(restored.userAdded?.nested).toBe(true);
+  expect(restored.env?.ENABLE_TOOL_SEARCH).toBe("false");
+});
+
+test("a Forge-owned key edited after apply is refused without force and restored with force", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const path = join(f.home, ".claude/settings.json");
+  const settings = JSON.parse(readFileSync(path, "utf8")) as {
+    env: Record<string, string>;
+  };
+  settings.env.ENABLE_TOOL_SEARCH = "owner-edit";
+  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+
+  const refused = f.operation("agent-config.rollback", {});
+  expect(refused.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(JSON.stringify(refused.envelope)).toContain(".claude/settings.json");
+  expect(
+    (JSON.parse(readFileSync(path, "utf8")) as { env: Record<string, string> })
+      .env.ENABLE_TOOL_SEARCH,
+  ).toBe("owner-edit");
+
+  const forced = f.operation("agent-config.rollback", { force: true });
+  expect(forced.envelope).toMatchObject({ ok: true });
+  expect(
+    (JSON.parse(readFileSync(path, "utf8")) as { env: Record<string, string> })
+      .env.ENABLE_TOOL_SEARCH,
+  ).toBe("false");
+});
+
+test("a pending apply journal is unwound before the next apply completes", async () => {
+  using f = fixture();
+  const { firstApplied } = await prepareTwoApplies(f);
+  const current = journal(f.deviceRoot);
+  const agentFile = current.entries.find(
+    (entry) => entry.path === ".claude/AGENTS.md",
+  );
+  expect(agentFile?.backupFile).toBeDefined();
+  const backup = readFileSync(
+    join(
+      f.deviceRoot,
+      "agent-config-backups",
+      current.backupId,
+      agentFile!.backupFile!,
+    ),
+  );
+  writeFileSync(join(f.home, ".claude/AGENTS.md"), backup);
+  writeFileSync(
+    join(f.deviceRoot, "agent-config-journal.json"),
+    JSON.stringify({ ...current, status: "pending" }),
+  );
+  writeFileSync(join(f.deviceRoot, "agent-config-applied.json"), firstApplied);
+
+  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  expect(applied.exitCode).toBe(0);
+  expect(applied.envelope).toMatchObject({
+    ok: true,
+    result: { kind: "agent-config.changed" },
+  });
+  expect(readFileSync(join(f.home, ".claude/AGENTS.md"), "utf8")).toContain(
+    "Be exact.",
+  );
+  expect(
+    (
+      JSON.parse(
+        readFileSync(join(f.home, ".claude/settings.json"), "utf8"),
+      ) as {
+        env: Record<string, string>;
+      }
+    ).env.ENABLE_TOOL_SEARCH,
+  ).toBe("true");
+  expect(journal(f.deviceRoot).status).toBe("committed");
+});
+
+test("rollback without approval refuses and writes nothing", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const agentPath = join(f.home, ".claude/AGENTS.md");
+  const settingsPath = join(f.home, ".claude/settings.json");
+  const agentBefore = readFileSync(agentPath, "utf8");
+  const settingsBefore = readFileSync(settingsPath, "utf8");
+
+  const refused = f.operation("agent-config.rollback", {}, false);
+  expect(refused.envelope).toMatchObject({
+    ok: false,
+    error: { code: "APPROVAL_REQUIRED" },
+  });
+  expect(readFileSync(agentPath, "utf8")).toBe(agentBefore);
+  expect(readFileSync(settingsPath, "utf8")).toBe(settingsBefore);
+});

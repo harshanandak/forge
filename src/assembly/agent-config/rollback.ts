@@ -1,10 +1,30 @@
+import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
+import {
+  nodeConfigFiles,
+  writeDurableIfExpected,
+} from "../../adapters/fs/index.ts";
 import {
   removeDurable,
   writePrivateFolder,
 } from "../../adapters/store-sqlite/file-ops.ts";
-import type { PlannedWrite } from "../../blocks/agent-config/plan.ts";
+import {
+  digestJournalKeys,
+  type ApplyJournalRecord,
+  type JournalEntry,
+  type JournalKeyValue,
+  type PlannedWrite,
+  deleteNestedKey,
+} from "../../blocks/agent-config/plan.ts";
+import {
+  parseSettingsDoc,
+  readNestedKey,
+  writeNestedKey,
+} from "../../blocks/agent-config/settings.ts";
+import { digestBytes } from "../../core/config/pointer.ts";
+import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
 
 const BACKUP_ID =
@@ -39,4 +59,212 @@ export function createApplyBackup(
     throw error;
   }
   return { backupId, files };
+}
+
+const conflict = (path: string): ForgeFailure =>
+  new ForgeFailure({
+    code: "INPUT_CONFLICT",
+    message:
+      "Agent-config rollback target changed after the apply it came from.",
+    observed: { path },
+    retry: "never",
+  });
+
+const integrity = (message: string): never => {
+  throw new ForgeFailure({
+    code: "ACCOUNT_INTEGRITY",
+    message,
+    retry: "never",
+  });
+};
+
+function backupBytes(
+  deviceRoot: string,
+  entry: JournalEntry,
+  backupId: string,
+): Uint8Array {
+  if (entry.backupFile === undefined)
+    return integrity(
+      "Agent-config backup is missing a file named by the journal.",
+    );
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(
+      join(backupDirectory(deviceRoot, backupId), entry.backupFile),
+    );
+  } catch {
+    return integrity("Agent-config backup file is missing or unreadable.");
+  }
+  if (digestBytes(bytes) !== entry.beforeSha256)
+    integrity("Agent-config backup file digest does not match the journal.");
+  return bytes;
+}
+
+function keyStates(
+  doc: Record<string, unknown>,
+  keys: readonly (readonly string[])[],
+): JournalKeyValue[] | undefined {
+  const states: JournalKeyValue[] = [];
+  for (const key of keys) {
+    const nested = readNestedKey(doc, key);
+    if (!nested.ok) return undefined;
+    states.push({
+      key,
+      present: nested.value !== undefined,
+      value: nested.value ?? null,
+    });
+  }
+  return states;
+}
+
+type RestoreAction = "restored" | "deleted" | "unchanged";
+
+interface RestoreContext {
+  readonly deviceRoot: string;
+  readonly home: string;
+  readonly homeFiles: ReturnType<typeof nodeConfigFiles>;
+  readonly journal: ApplyJournalRecord;
+  readonly force: boolean;
+}
+
+function decodeUtf8(bytes: Uint8Array): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+function restoreKeyEntry(
+  context: RestoreContext,
+  entry: JournalEntry,
+  keys: readonly (readonly string[])[],
+  current: Uint8Array | undefined,
+): RestoreAction {
+  const created = entry.backupFile === undefined;
+  if (current === undefined && created) return "unchanged";
+  if (current === undefined && !context.force) throw conflict(entry.path);
+  const text = current === undefined ? undefined : decodeUtf8(current);
+  if (current !== undefined && text === undefined) throw conflict(entry.path);
+  const isYaml = entry.kind === "yaml-keys";
+  const doc = parseSettingsDoc(text, isYaml, yamlConfigCodec);
+  const states = doc ? keyStates(doc, keys) : undefined;
+  if (!doc || !states) throw conflict(entry.path);
+
+  let beforeStates: JournalKeyValue[] | undefined;
+  if (created) {
+    beforeStates = keys.map((key) => ({ key, present: false, value: null }));
+  } else {
+    const backup = backupBytes(
+      context.deviceRoot,
+      entry,
+      context.journal.backupId,
+    );
+    const backupText = decodeUtf8(backup);
+    if (backupText === undefined)
+      return integrity("Agent-config backup file is not valid UTF-8.");
+    const backupDoc = parseSettingsDoc(backupText, isYaml, yamlConfigCodec);
+    beforeStates = backupDoc ? keyStates(backupDoc, keys) : undefined;
+    if (!beforeStates)
+      return integrity("Agent-config backup file cannot be parsed.");
+  }
+
+  const digest = digestJournalKeys(states);
+  const beforeDigest = digestJournalKeys(beforeStates);
+  if (
+    !context.force &&
+    digest !== entry.expectedAfterSha256 &&
+    digest !== beforeDigest
+  )
+    throw conflict(entry.path);
+  if (digest === beforeDigest) return "unchanged";
+  if (created) {
+    if (current !== undefined) context.homeFiles.remove(entry.path, current);
+    return "deleted";
+  }
+  let next = doc;
+  for (const state of beforeStates)
+    next = state.present
+      ? writeNestedKey(next, state.key, state.value)
+      : deleteNestedKey(next, state.key);
+  const bytes = new TextEncoder().encode(
+    isYaml
+      ? yamlConfigCodec.encode(next)
+      : `${JSON.stringify(next, null, 2)}\n`,
+  );
+  writeDurableIfExpected(context.home, entry.path, bytes, current, {
+    strict: true,
+  });
+  return "restored";
+}
+
+function restoreStandaloneEntry(
+  context: RestoreContext,
+  entry: JournalEntry,
+  current: Uint8Array | undefined,
+): RestoreAction {
+  const digest = current ? digestBytes(current) : undefined;
+  const created = entry.backupFile === undefined;
+  const matchesBefore =
+    current === undefined ? created : digest === entry.beforeSha256;
+  if (!context.force && !matchesBefore && digest !== entry.expectedAfterSha256)
+    throw conflict(entry.path);
+  if (matchesBefore) return "unchanged";
+  if (created) {
+    if (current !== undefined) context.homeFiles.remove(entry.path, current);
+    return "deleted";
+  }
+  const bytes = backupBytes(
+    context.deviceRoot,
+    entry,
+    context.journal.backupId,
+  );
+  writeDurableIfExpected(context.home, entry.path, bytes, current, {
+    strict: true,
+  });
+  return "restored";
+}
+
+export function restoreApplyJournal(options: {
+  readonly deviceRoot: string;
+  readonly home: string;
+  readonly journal: ApplyJournalRecord;
+  readonly force?: boolean;
+}): { restored: string[]; deleted: string[]; refused: string[] } {
+  const context: RestoreContext = {
+    deviceRoot: options.deviceRoot,
+    home: options.home,
+    homeFiles: nodeConfigFiles(options.home, { strict: true }),
+    journal: options.journal,
+    force: options.force === true,
+  };
+  const result = {
+    restored: [] as string[],
+    deleted: [] as string[],
+    refused: [] as string[],
+  };
+  for (const entry of options.journal.entries) {
+    let current: Uint8Array | undefined;
+    try {
+      current = context.homeFiles.read(entry.path, 1_048_576);
+    } catch {
+      result.refused.push(entry.path);
+      continue;
+    }
+    try {
+      const action =
+        entry.keysPatched === undefined
+          ? restoreStandaloneEntry(context, entry, current)
+          : restoreKeyEntry(context, entry, entry.keysPatched, current);
+      if (action !== "unchanged") result[action].push(entry.path);
+    } catch (error) {
+      if (
+        error instanceof ForgeFailure &&
+        error.error.code === "INPUT_CONFLICT"
+      )
+        result.refused.push(entry.path);
+      else throw error;
+    }
+  }
+  return result;
 }

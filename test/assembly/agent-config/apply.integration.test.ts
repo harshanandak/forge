@@ -504,15 +504,20 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
     join(f.deviceRoot, "agent-config-journal.json"),
     JSON.stringify({ ...rerunJournal, status: "pending" }),
   );
-  const pendingBlocked = f.cli(
+  const pendingRecovered = f.cli(
     ["setup", "apply", "--non-interactive", "--json"],
     { DOCS_TOKEN: "ok" },
   );
-  expect(pendingBlocked.exitCode).not.toBe(0);
-  expect(pendingBlocked.envelope).toMatchObject({
-    ok: false,
-    error: { code: "ACCOUNT_INTEGRITY" },
+  expect(pendingRecovered.exitCode).toBe(0);
+  expect(pendingRecovered.envelope).toMatchObject({
+    ok: true,
+    result: { kind: "agent-config.changed" },
   });
+  expect(
+    JSON.parse(
+      readFileSync(join(f.deviceRoot, "agent-config-journal.json"), "utf8"),
+    ).status,
+  ).toBe("committed");
 });
 
 test("non-interactive apply uses a locally trusted digest without an approval callback and refuses untrusted changes", async () => {

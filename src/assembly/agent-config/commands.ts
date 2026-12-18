@@ -53,7 +53,7 @@ import {
   unstagePaths,
   worktreeMatchesIndex,
 } from "./git-sync.ts";
-import { createApplyBackup } from "./rollback.ts";
+import { createApplyBackup, restoreApplyJournal } from "./rollback.ts";
 import {
   assertPrivateRecordValid,
   readAppliedState,
@@ -62,6 +62,7 @@ import {
   withAgentConfigLock,
   writeAppliedState,
   writeApplyJournal,
+  deleteAppliedState,
   writeDeviceTrust,
 } from "./trust-store.ts";
 
@@ -343,6 +344,25 @@ function refuseNonInteractiveTrust(): never {
   );
 }
 
+function recoverPendingApply(
+  deviceRoot: string,
+  journal: NonNullable<ReturnType<typeof readApplyJournal>>,
+): void {
+  const recovered = restoreApplyJournal({
+    deviceRoot,
+    home: homedir(),
+    journal,
+  });
+  if (recovered.refused.length > 0)
+    throw new ForgeFailure({
+      code: "INPUT_CONFLICT",
+      message: "Previous agent-config apply could not be unwound cleanly.",
+      observed: { backupId: journal.backupId, refused: recovered.refused },
+      retry: "never",
+    });
+  writeApplyJournal(deviceRoot, { ...journal, status: "committed" });
+}
+
 async function apply(
   root: string,
   deviceRoot: string,
@@ -362,10 +382,7 @@ async function apply(
         );
       const pendingJournal = readApplyJournal(deviceRoot);
       if (pendingJournal?.status === "pending")
-        refuse(
-          "ACCOUNT_INTEGRITY",
-          "Previous apply did not finish cleanly; recover from agent-config-journal.json before applying again.",
-        );
+        recoverPendingApply(deviceRoot, pendingJournal);
       const applied = readAppliedState(deviceRoot);
       if (applied && applied.profile !== profile)
         refuse(
@@ -579,6 +596,59 @@ async function apply(
   });
 }
 
+async function rollback(
+  _root: string,
+  deviceRoot: string,
+  args: Record<string, unknown>,
+  approve: AttendedApproval,
+  signal?: AbortSignal,
+): Promise<object> {
+  return withAgentConfigLock(deviceRoot, async () => {
+    const selected = readApplyJournal(deviceRoot);
+    if (!selected)
+      refuse(
+        "CONTEXT_MISSING",
+        "No agent-config apply journal exists on this device.",
+      );
+    await requireApproval(
+      approve,
+      `Roll back agent-config backup ${selected.backupId} on this device.`,
+      "forge agent-config rollback",
+    );
+    signal?.throwIfAborted();
+    if (selected.status === "pending")
+      recoverPendingApply(deviceRoot, selected);
+    const journal = readApplyJournal(deviceRoot);
+    if (!journal || journal.backupId !== selected.backupId)
+      refuse(
+        "ACCOUNT_INTEGRITY",
+        "Agent-config apply journal changed during rollback approval.",
+      );
+    const restored = restoreApplyJournal({
+      deviceRoot,
+      home: homedir(),
+      journal,
+      force: args.force === true,
+    });
+    if (restored.refused.length > 0)
+      throw new ForgeFailure({
+        code: "INPUT_CONFLICT",
+        message:
+          "Agent-config rollback refused entries whose Forge-owned content changed.",
+        observed: { backupId: journal.backupId, ...restored },
+        retry: "never",
+      });
+    if (journal.previousApplied === undefined) deleteAppliedState(deviceRoot);
+    else writeAppliedState(deviceRoot, journal.previousApplied);
+    return {
+      kind: "agent-config.rolled-back",
+      backupId: journal.backupId,
+      restored: restored.restored,
+      deleted: restored.deleted,
+    };
+  });
+}
+
 function requireBoundProfile(profile: string, deviceRoot: string): void {
   const trust = readDeviceTrust(deviceRoot);
   if (!trust)
@@ -758,4 +828,5 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     ),
   ],
   ["setup.push", handler(push)],
+  ["agent-config.rollback", handler(rollback)],
 ]);

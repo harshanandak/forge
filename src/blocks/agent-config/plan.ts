@@ -420,7 +420,7 @@ function removeManagedBlock(
   return `${before}\n\n${after.trimEnd()}\n`;
 }
 
-function deleteNestedKey(
+export function deleteNestedKey(
   root: Record<string, unknown>,
   key: readonly string[],
 ): Record<string, unknown> {
