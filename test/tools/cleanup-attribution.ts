@@ -5,6 +5,7 @@ import {
 import {
   closeSync,
   existsSync,
+  lstatSync,
   openSync,
   readdirSync,
   renameSync,
@@ -92,10 +93,10 @@ function treeEvidence(root: string) {
     return { probeFailures, scanError: String(error) };
   }
   const probed = entries.slice(0, MAX_PROBED_ENTRIES);
-  for (const entry of probed) {
-    const path = join(entry.parentPath, entry.name);
+  for (const { path, kind } of probed) {
     try {
-      if (entry.isDirectory()) statSync(path);
+      if (kind === "directory") statSync(path);
+      else if (kind === "link") lstatSync(path);
       else {
         closeSync(openSync(path, "r"));
         renameSync(path, path);
@@ -111,7 +112,7 @@ function treeEvidence(root: string) {
   }
   const remaining = entries
     .slice(0, MAX_LISTED_ENTRIES)
-    .map((entry) => relative(root, join(entry.parentPath, entry.name)));
+    .map((entry) => relative(root, entry.path));
   return {
     remainingCount: entries.length,
     remaining,
@@ -123,7 +124,24 @@ function treeEvidence(root: string) {
 }
 
 function listTree(root: string) {
-  return readdirSync(root, { recursive: true, withFileTypes: true });
+  const entries: { path: string; kind: "directory" | "link" | "file" }[] = [];
+  const pending = [root];
+  for (
+    let folder = pending.shift();
+    folder !== undefined;
+    folder = pending.shift()
+  )
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      const kind = lstatSync(path).isSymbolicLink()
+        ? "link"
+        : entry.isDirectory()
+          ? "directory"
+          : "file";
+      entries.push({ path, kind });
+      if (kind === "directory") pending.push(path);
+    }
+  return entries;
 }
 
 const clip = (value: unknown, max: number): unknown =>

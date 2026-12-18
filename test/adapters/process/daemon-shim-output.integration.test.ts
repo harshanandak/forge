@@ -10,6 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import {
+  waitForExit,
+  windowsProcessStartTime,
+} from "../../../src/adapters/process/windows-job.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { powerShellArgs } from "../../powershell.ts";
 import { cleanupAttribution } from "../../tools/cleanup-attribution.ts";
@@ -80,9 +84,17 @@ function alive(pid: number): boolean {
   }
 }
 
+const DAEMON_EXIT_DEADLINE_MS = 5_000;
+
 async function stopDaemon(pid: number): Promise<void> {
+  if (process.platform !== "win32") {
+    process.kill(pid);
+    while (alive(pid)) await new Promise((wake) => setTimeout(wake, 20));
+    return;
+  }
+  const target = { pid, started: windowsProcessStartTime(pid) };
   process.kill(pid);
-  while (alive(pid)) await new Promise((wake) => setTimeout(wake, 20));
+  await waitForExit([target], { deadlineMs: DAEMON_EXIT_DEADLINE_MS });
 }
 
 interface OutputRun {
@@ -195,7 +207,7 @@ test.skipIf(process.platform !== "win32").each([
     }
     try {
       cleanupAttribution(root, () =>
-        rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+        rmSync(root, { recursive: true, force: true }),
       );
     } catch (error) {
       failure ??= error instanceof Error ? error : new Error(String(error));
