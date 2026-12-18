@@ -344,6 +344,7 @@ function fixture() {
       afterFetch: undefined as (() => void) | undefined,
       failRevParse: false,
       failUpdateRef: false,
+      failWorktree: undefined as string | undefined,
       refuse: false,
       uuid: "11111111-2222-4333-8444-555555555555",
     };
@@ -401,7 +402,15 @@ function fixture() {
           if (hooks.failRevParse) exitCode = 1;
           stdout =
             args[2] === pinned + "^{commit}" ? "a".repeat(40) : "b".repeat(40);
-        } else if (args[0] === "worktree" && args[1] === "list")
+        } else if (args[0] === "worktree" && args[1] === hooks.failWorktree)
+          return Promise.resolve({
+            exitCode: 1,
+            stdout: "",
+            stderr: "",
+            timedOut: false,
+            truncated: false,
+          });
+        else if (args[0] === "worktree" && args[1] === "list")
           stdout = "worktree /project\0branch refs/heads/main\0\0";
         return Promise.resolve({
           exitCode,
@@ -473,8 +482,24 @@ test("a failed cleanup does not replace the original error", async () => {
   const f = fixture();
   f.hooks.failRevParse = true;
   f.hooks.failUpdateRef = true;
-  await expect(f.run()).rejects.toThrow("git rev-parse failed");
+  await expect(f.run()).rejects.toThrow("git rev-parse --verify failed: boom");
 }, 30_000);
+
+for (const [step, label] of [
+  ["list", "git worktree list --porcelain -z failed: no diagnostic"],
+  ["add", "git worktree add -b failed: no diagnostic"],
+] as const)
+  test(`a silent worktree ${step} failure names the step without paths or branch`, async () => {
+    const f = fixture();
+    f.hooks.failWorktree = step;
+    const error = await f.run().then(
+      () => undefined,
+      (caught: unknown) => String(caught),
+    );
+    expect(error).toContain(label);
+    expect(error).not.toContain("feat/test");
+    expect(error).not.toContain("/project");
+  }, 30_000);
 
 test("the next start removes a stale private ref and keeps a fresh one", async () => {
   const f = fixture(),
