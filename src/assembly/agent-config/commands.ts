@@ -18,6 +18,8 @@ import { renderMcp } from "../../blocks/agent-config/mcp.ts";
 import {
   APPLIED_SCHEMA_VERSION,
   buildApplyJournal,
+  parseAppliedState,
+  parseApplyJournal,
   planApply,
   planTargetPaths,
   type AppliedStateRecord,
@@ -38,7 +40,7 @@ import { digestBytes } from "../../core/config/pointer.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 import {
-  assertPrivateRecordFits,
+  assertPrivateRecordValid,
   readAppliedState,
   readApplyJournal,
   readDeviceTrust,
@@ -400,11 +402,16 @@ function apply(
         files: plan.ownership,
         updatedAt: now,
       };
-      assertPrivateRecordFits(
+      assertPrivateRecordValid(
         { ...journal, status: "committed" },
+        parseApplyJournal,
         "Device agent-config apply journal",
       );
-      assertPrivateRecordFits(nextApplied, "Device agent-config applied state");
+      assertPrivateRecordValid(
+        nextApplied,
+        parseAppliedState,
+        "Device agent-config applied state",
+      );
       writeApplyJournal(deviceRoot, journal);
 
       for (const write of changedWrites) {

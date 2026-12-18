@@ -78,7 +78,11 @@ function readPrivateRecord<T>(
   return parse(text) ?? refuse("ACCOUNT_INTEGRITY", `${label} is corrupt.`);
 }
 
-export function assertPrivateRecordFits(record: object, label: string): string {
+export function assertPrivateRecordValid<T>(
+  record: object,
+  parse: (text: string) => T | undefined,
+  label: string,
+): string {
   const serialized = `${JSON.stringify(record, null, 2)}\n`;
   if (Buffer.byteLength(serialized) > MAX_RECORD_BYTES)
     throw new ForgeFailure({
@@ -86,16 +90,19 @@ export function assertPrivateRecordFits(record: object, label: string): string {
       message: `${label} exceeds ${MAX_RECORD_BYTES} bytes.`,
       retry: "never",
     });
+  if (parse(serialized) === undefined)
+    refuse("INPUT_INVALID", `${label} violates the stored record schema.`);
   return serialized;
 }
 
-function writePrivateRecord(
+function writePrivateRecord<T>(
   deviceRoot: string,
   fileName: string,
   record: object,
+  parse: (text: string) => T | undefined,
   label: string,
 ): void {
-  const serialized = assertPrivateRecordFits(record, label);
+  const serialized = assertPrivateRecordValid(record, parse, label);
   secureDeviceRoot(deviceRoot);
   const filePath = join(deviceRoot, fileName);
   writePrivateTextAtomic(filePath, serialized);
@@ -125,6 +132,7 @@ export const writeDeviceTrust = (
     deviceRoot,
     TRUST_FILE,
     record,
+    parseTrustRecord,
     "Device agent-config trust record",
   );
 
@@ -146,6 +154,7 @@ export const writeAppliedState = (
     deviceRoot,
     APPLIED_FILE,
     record,
+    parseAppliedState,
     "Device agent-config applied state",
   );
 
@@ -167,6 +176,7 @@ export const writeApplyJournal = (
     deviceRoot,
     JOURNAL_FILE,
     record,
+    parseApplyJournal,
     "Device agent-config apply journal",
   );
 
