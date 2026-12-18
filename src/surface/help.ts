@@ -156,11 +156,12 @@ export function renderHelp(
   lines.push(
     "Flags:",
     "  -h, --help     Show help",
-    "  --input JSON   Pass operation arguments as JSON",
+    "  --input JSON|- Pass operation arguments as JSON or read one JSON value from stdin",
     "  --text         Render operation results as text (default: JSON)",
     "  --mcp          Start the MCP stdio server",
     "  -v, --version  Print the installed version",
     "",
+    `PowerShell stdin: '{"query":"probe"}' | forge memory search --input -`,
     "Full contract: add --json to help (forge --help --json).",
     "",
   );

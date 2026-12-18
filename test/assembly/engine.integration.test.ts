@@ -213,6 +213,11 @@ test("integration: a warm engine declines a write and runs nothing", async () =>
     kind: "decline",
     reason: "stdio",
   });
+  expect(await call(alpha, ["issue", "list", "--input", "-"])).toEqual({
+    v: 1,
+    kind: "decline",
+    reason: "stdin",
+  });
   const listed = await call(alpha, ["issue", "list", "--json"]);
   if (listed.kind !== "done") throw new Error("list was not answered");
   expect(titles(listed.stdout)).toEqual(["a1"]);

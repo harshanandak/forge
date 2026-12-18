@@ -63,12 +63,12 @@ function help(catalog: SurfaceCatalog, options: CallOptions, op?: string) {
           (c) => c.op === op || (op.endsWith(".") && c.op.startsWith(op)),
         );
   return {
-    usage: "forge <noun> <verb> [arguments] [--input JSON] [--text]",
+    usage: "forge <noun> <verb> [arguments] [--input JSON|-] [--text]",
     options: [
       "--help",
       "--json (full help contract; default for operation results)",
       "--text",
-      "--input JSON",
+      "--input JSON|-",
       "--dry-run",
       "--hook <noun.verb> (JSON stdin)",
       "--mcp (assembled stdio transport)",
