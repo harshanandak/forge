@@ -2,7 +2,6 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -12,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { LocalState } from "../../../src/assembly/state.ts";
 import { powerShellArgs } from "../../powershell.ts";
 import { installNpmEntryShims } from "./npm-entry-shims.ts";
 
@@ -165,7 +165,9 @@ test.skipIf(process.platform !== "win32").each([
   async (_name, shell) => {
     const root = mkdtempSync(join(tmpdir(), "forge-daemon-shim-"));
     const device = join(root, "d");
-    mkdirSync(device, { recursive: true });
+    const deviceState = LocalState.deviceRecords(device);
+    await deviceState.open(true);
+    await deviceState.close();
     const probeLog = join(root, "daemon-pids.log");
     const recorder =
       'import{appendFileSync}from"node:fs";if(/[\\\\/]forge-daemon\\.[cm]?js$/.test(process.argv[1]??""))appendFileSync(process.env.FORGE_DAEMON_PROBE_LOG??"",String(process.pid)+"\\n");';
