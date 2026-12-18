@@ -19,6 +19,7 @@ import {
   parseTrustRecord,
   type DeviceTrustRecord,
 } from "../../blocks/agent-config/trust.ts";
+import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
 
 const TRUST_FILE = "agent-config-trust.json";
@@ -77,15 +78,27 @@ function readPrivateRecord<T>(
   return parse(text) ?? refuse("ACCOUNT_INTEGRITY", `${label} is corrupt.`);
 }
 
+export function assertPrivateRecordFits(record: object, label: string): string {
+  const serialized = `${JSON.stringify(record, null, 2)}\n`;
+  if (Buffer.byteLength(serialized) > MAX_RECORD_BYTES)
+    throw new ForgeFailure({
+      code: "LIMIT_EXCEEDED",
+      message: `${label} exceeds ${MAX_RECORD_BYTES} bytes.`,
+      retry: "never",
+    });
+  return serialized;
+}
+
 function writePrivateRecord(
   deviceRoot: string,
   fileName: string,
   record: object,
   label: string,
 ): void {
+  const serialized = assertPrivateRecordFits(record, label);
   secureDeviceRoot(deviceRoot);
   const filePath = join(deviceRoot, fileName);
-  writePrivateTextAtomic(filePath, `${JSON.stringify(record, null, 2)}\n`);
+  writePrivateTextAtomic(filePath, serialized);
   if (process.platform !== "win32") return;
   try {
     windowsGuard(true).file(filePath);

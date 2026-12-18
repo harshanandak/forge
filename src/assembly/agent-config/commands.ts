@@ -20,6 +20,7 @@ import {
   buildApplyJournal,
   planApply,
   planTargetPaths,
+  type AppliedStateRecord,
 } from "../../blocks/agent-config/plan.ts";
 import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
 import { PIN_PATH } from "../../blocks/agent-config/source.ts";
@@ -37,6 +38,7 @@ import { digestBytes } from "../../core/config/pointer.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 import {
+  assertPrivateRecordFits,
   readAppliedState,
   readApplyJournal,
   readDeviceTrust,
@@ -223,12 +225,19 @@ async function trust(
     );
   if (existing.profile !== profile)
     refuse("INPUT_CONFLICT", "This device is bound to a different profile.");
-  const revision =
-    typeof args.revision === "number" ? args.revision : existing.revision + 1;
-  if (revision <= existing.revision)
+  const applied = readAppliedState(deviceRoot);
+  if (applied && applied.profile !== profile)
     refuse(
       "INPUT_CONFLICT",
-      "Trust revision must exceed the current trusted revision.",
+      "Device applied state belongs to a different profile.",
+    );
+  const floorRevision = Math.max(existing.revision, applied?.revision ?? 0);
+  const revision =
+    typeof args.revision === "number" ? args.revision : floorRevision + 1;
+  if (revision <= floorRevision)
+    refuse(
+      "INPUT_CONFLICT",
+      "Trust revision must exceed the current trusted and applied revision.",
     );
   if (revision > MAX_TRUST_REVISION)
     refuse(
@@ -242,10 +251,16 @@ async function trust(
   );
   return withAgentConfigLock(deviceRoot, () => {
     const current = readDeviceTrust(deviceRoot);
+    const currentApplied = readAppliedState(deviceRoot);
+    const currentFloor = Math.max(
+      current?.revision ?? 0,
+      currentApplied?.revision ?? 0,
+    );
     if (
       !current ||
       current.profile !== profile ||
-      revision <= current.revision ||
+      (currentApplied && currentApplied.profile !== profile) ||
+      revision <= currentFloor ||
       revision > MAX_TRUST_REVISION
     )
       refuse("INPUT_CONFLICT", "Device trust changed during approval.");
@@ -376,6 +391,20 @@ function apply(
         writes: plan.writes,
         startedAt: now,
       });
+      const nextApplied: AppliedStateRecord = {
+        schemaVersion: APPLIED_SCHEMA_VERSION,
+        profile,
+        revision: verified.revision,
+        bundleDigest: bundle.bundleDigest,
+        sections: plan.sections,
+        files: plan.ownership,
+        updatedAt: now,
+      };
+      assertPrivateRecordFits(
+        { ...journal, status: "committed" },
+        "Device agent-config apply journal",
+      );
+      assertPrivateRecordFits(nextApplied, "Device agent-config applied state");
       writeApplyJournal(deviceRoot, journal);
 
       for (const write of changedWrites) {
@@ -403,12 +432,7 @@ function apply(
       }
 
       writeAppliedState(deviceRoot, {
-        schemaVersion: APPLIED_SCHEMA_VERSION,
-        profile,
-        revision: verified.revision,
-        bundleDigest: bundle.bundleDigest,
-        sections: plan.sections,
-        files: plan.ownership,
+        ...nextApplied,
         updatedAt: new Date().toISOString(),
       });
       writeApplyJournal(deviceRoot, { ...journal, status: "committed" });

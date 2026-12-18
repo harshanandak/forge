@@ -324,13 +324,28 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
     error: { code: "INPUT_CONFLICT" },
   });
 
+  rmSync(join(f.root, PIN_PATH));
+  f.config("instructions/shared/behavior.md", "Be direct and brief.\n");
+  const trustedAfterSigned = await f.approveOp("setup.trust", {});
+  expect(trustedAfterSigned).toMatchObject({
+    ok: true,
+    result: { profile: "personal", revision: 3 },
+  });
+  const appliedLocal = f.cli(
+    ["setup", "apply", "--non-interactive", "--json"],
+    {
+      DOCS_TOKEN: "ok",
+    },
+  );
+  expect(appliedLocal.exitCode).toBe(0);
+  expect(appliedLocal.envelope).toMatchObject({
+    ok: true,
+    result: { revision: 3, source: "local-pin" },
+  });
+
   writeFileSync(
     join(f.deviceRoot, "agent-config-journal.json"),
     JSON.stringify({ ...rerunJournal, status: "pending" }),
-  );
-  f.config(
-    PIN_PATH,
-    JSON.stringify(signBundlePin("personal", 2, digestV1, privPem)),
   );
   const pendingBlocked = f.cli(
     ["setup", "apply", "--non-interactive", "--json"],
