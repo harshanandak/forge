@@ -183,13 +183,17 @@ test.skipIf(process.platform !== "win32").each([
       NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(recorder)}`,
     };
     delete env.FORGE_DAEMON;
+    let failure: unknown;
     try {
       const packageRoot = resolve(import.meta.dirname, "..", "..", "..");
       const shims = installNpmEntryShims(root, packageRoot);
       const entry =
         shell === "ps1" ? shims.ps1 : shell === "cmd" ? shims.cmd : shims.sh;
+      const started = performance.now();
       const run = await runCaptured(driverFor(shell, entry, root), env);
+      const exitedAt = performance.now() - started;
       const pid = await pidRecorded(probeLog, 5_000);
+      const probe = `exited after ${Math.round(exitedAt)} ms, probe ${JSON.stringify(existsSync(probeLog) ? readFileSync(probeLog, "utf8") : null)} after ${Math.round(performance.now() - started)} ms`;
       const sawDaemon = pid !== undefined;
       const daemonRunning = sawDaemon && alive(pid);
       if (daemonRunning) await stopDaemon(pid);
@@ -197,12 +201,18 @@ test.skipIf(process.platform !== "win32").each([
         run.child.stdout?.destroy();
         run.child.stderr?.destroy();
       }
-      expect(sawDaemon).toBe(true);
-      expect(daemonRunning).toBe(true);
+      expect(sawDaemon, probe).toBe(true);
+      expect(daemonRunning, probe).toBe(true);
       expect(run.expired).toBe(false);
       if (!run.expired) expect(run.deltaMs).toBeLessThan(2_000);
-    } finally {
-      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    } catch (error) {
+      failure = error;
     }
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    } catch (error) {
+      failure ??= error;
+    }
+    if (failure !== undefined) throw failure;
   },
 );
