@@ -4,6 +4,7 @@ import {
   entryIdentity,
   errorCode,
   readPrivateText,
+  removeDurable,
   writePrivateTextAtomic,
 } from "../../adapters/fs/durable-io.ts";
 import { processStartTime } from "../../adapters/process/index.ts";
@@ -161,6 +162,11 @@ export const writeAppliedState = (
     parseAppliedState,
     "Device agent-config applied state",
   );
+
+export const deleteAppliedState = (deviceRoot: string): void => {
+  if (readAppliedState(deviceRoot) === undefined) return;
+  removeDurable(join(deviceRoot, APPLIED_FILE));
+};
 
 export const readApplyJournal = (
   deviceRoot: string,

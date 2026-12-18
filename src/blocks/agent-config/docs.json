@@ -16,6 +16,10 @@
       "title": "Apply trusted agent configuration bundle",
       "summary": "Verify the trusted whole-bundle digest and monotonic revision, journal planned writes, project harness files, and verify post-write digests."
     },
+    "setup.rollback": {
+      "title": "Roll back the last applied agent configuration",
+      "summary": "Restore Forge-owned keys and files from a private journaled backup after attended owner approval. Refuses owned content changed since apply unless forced."
+    },
     "setup.pull": {
       "title": "Pull agent configuration from its git upstream",
       "summary": "Fetch and fast-forward this folder from its configured git upstream without activating anything. Refuses a dirty working tree and diverged history."

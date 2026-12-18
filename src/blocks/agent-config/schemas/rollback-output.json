@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "backupId"],
+  "properties": {
+    "kind": {
+      "const": "agent-config.rolled-back"
+    },
+    "backupId": {
+      "type": "string"
+    }
+  }
+}

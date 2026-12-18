@@ -272,7 +272,7 @@ export function buildApplyJournal(options: {
           ? { beforeSha256: write.beforeSha256 }
           : {}),
         expectedAfterSha256:
-          states.length > 0 ? digestJournalKeys(states) : write.afterSha256,
+          states.length > 0 ? digestJournalKeys(states) : write.ownershipDigest,
         ...(backupFile !== undefined ? { backupFile } : {}),
       };
     });
@@ -419,7 +419,7 @@ function removeManagedBlock(
   return `${before}\n\n${after.trimEnd()}\n`;
 }
 
-function deleteNestedKey(
+export function deleteNestedKey(
   root: Record<string, unknown>,
   key: readonly string[],
 ): Record<string, unknown> {
@@ -754,7 +754,7 @@ export function planApply(options: {
         changed: beforeSha256 !== afterSha256,
         beforeSha256,
         afterSha256,
-        ownershipDigest: afterSha256,
+        ownershipDigest: digestBytes(encoder.encode("")),
         content: nextBytes,
       });
       continue;
