@@ -5,7 +5,10 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -179,13 +182,13 @@ ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
   };
 
   const operation = (
-    op: "setup.rollback",
+    op: "setup.rollback" | "setup.backup-delete",
     input: Record<string, unknown>,
     approve = true,
   ) => {
     const node = Bun.which("node");
     if (!node) throw new Error("Node is required");
-    const schema = "src/blocks/agent-config/schemas/rollback-input.json";
+    const schema = `src/blocks/agent-config/schemas/${op === "setup.rollback" ? "rollback" : "backup-delete"}-input.json`;
     const { exitCode, stdout, stderr } = Bun.spawnSync(
       [
         node,
@@ -523,6 +526,70 @@ owner suffix
   expect(restored).toContain("Be direct.");
   expect(restored).not.toContain("Owner edit.");
   expect(restored).not.toContain("Be exact.");
+});
+
+test("backup-delete protects pending and redirected backups", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const current = journal(f.deviceRoot);
+  const backups = join(f.deviceRoot, "agent-config-backups");
+  const dir = join(backups, current.backupId);
+  expect(existsSync(dir)).toBe(true);
+
+  const escaping = f.operation("setup.backup-delete", {
+    backupId: "../outside",
+  });
+  expect(escaping.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_INVALID" },
+  });
+  const missing = f.operation("setup.backup-delete", {
+    backupId: "00000000-0000-4000-8000-000000000000",
+  });
+  expect(missing.envelope).toMatchObject({
+    ok: false,
+    error: { code: "CONTEXT_MISSING" },
+  });
+  expect(existsSync(dir)).toBe(true);
+
+  const journalPath = join(f.deviceRoot, "agent-config-journal.json");
+  writeFileSync(journalPath, JSON.stringify({ ...current, status: "pending" }));
+  const pending = f.operation("setup.backup-delete", {
+    backupId: current.backupId,
+  });
+  expect(pending.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(existsSync(dir)).toBe(true);
+  writeFileSync(journalPath, JSON.stringify(current));
+
+  const outside = join(f.work, "outside-backups");
+  renameSync(backups, outside);
+  symlinkSync(
+    outside,
+    backups,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const redirected = f.operation("setup.backup-delete", {
+    backupId: current.backupId,
+  });
+  expect(redirected.envelope).toMatchObject({
+    ok: false,
+    error: { code: "ACCOUNT_INTEGRITY" },
+  });
+  expect(existsSync(join(outside, current.backupId))).toBe(true);
+  unlinkSync(backups);
+  renameSync(outside, backups);
+
+  const deleted = f.operation("setup.backup-delete", {
+    backupId: current.backupId,
+  });
+  expect(deleted.envelope).toMatchObject({
+    ok: true,
+    result: { backupId: current.backupId, deleted: true },
+  });
+  expect(existsSync(dir)).toBe(false);
 });
 
 test("rollback without approval refuses and writes nothing", async () => {
