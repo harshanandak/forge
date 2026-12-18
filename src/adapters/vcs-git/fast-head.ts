@@ -79,6 +79,25 @@ function resolveCommitRef(
   return packed?.get(target);
 }
 
+function followSymbolicRef(
+  store: FastRefStore,
+  initial: string,
+): string | undefined {
+  let target = initial;
+  for (let depth = 0; depth <= 4; depth += 1) {
+    const parts = refSegments(target);
+    if (parts === undefined) return undefined;
+    if (!store.hasEntry("common", parts)) return target;
+    const line = store.readFile("common", parts)?.trim();
+    if (line === undefined) return undefined;
+    if (OID_SHA1.test(line)) return target;
+    const next = SYMREF.exec(line);
+    if (next === null) return undefined;
+    target = next[1]!;
+  }
+  return undefined;
+}
+
 export function fastCurrentBranch(
   store: FastRefStore,
 ): { readonly found: boolean; readonly branch?: string } | undefined {
@@ -86,8 +105,11 @@ export function fastCurrentBranch(
   if (head === undefined) return undefined;
   if (OID_SHA1.test(head)) return { found: true };
   const sym = SYMREF.exec(head);
-  if (sym === null || !sym[1]!.startsWith("refs/heads/")) return undefined;
-  return { found: true, branch: sym[1]!.slice("refs/heads/".length) };
+  if (sym === null) return undefined;
+  const resolved = followSymbolicRef(store, sym[1]!);
+  if (resolved === undefined || !resolved.startsWith("refs/heads/"))
+    return undefined;
+  return { found: true, branch: resolved.slice("refs/heads/".length) };
 }
 
 export function fastDefaultBranch(
@@ -105,10 +127,12 @@ export function fastDefaultBranch(
     if (head === undefined) return undefined;
     const sym = SYMREF.exec(head);
     if (sym === null) return undefined;
+    const resolved = followSymbolicRef(store, sym[1]!);
+    if (resolved === undefined) return undefined;
     const prefix = `refs/remotes/${remote}/`;
-    const branch = sym[1]!.startsWith(prefix)
-      ? sym[1]!.slice(prefix.length)
-      : sym[1]!;
+    const branch = resolved.startsWith(prefix)
+      ? resolved.slice(prefix.length)
+      : resolved;
     return { kind: "branch", branch };
   }
   if (!store.hasEntry("common", ["packed-refs"])) return { kind: "missing" };

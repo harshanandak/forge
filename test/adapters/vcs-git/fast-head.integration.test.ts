@@ -121,6 +121,11 @@ test("normal repository reads root, branch, detached HEAD, and commit OID withou
   await git(repo, "checkout", "-q", "--detach");
   expect(await vcs.currentBranch(repo)).toBeUndefined();
   expect(await vcs.revision(repo, "HEAD")).toBe(head);
+
+  await git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/main");
+  await git(repo, "symbolic-ref", "HEAD", "refs/heads/alias");
+  expect(await vcs.currentBranch(repo)).toBe("main");
+  expect(await vcs.revision(repo, "HEAD")).toBe(head);
 });
 
 test("unborn branch reads branch name without spawning git", async () => {
