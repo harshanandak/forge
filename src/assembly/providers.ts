@@ -1,3 +1,4 @@
+import { hostNodeExecutable } from "../adapters/process/resolve.ts";
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import {
   basename,
@@ -13,7 +14,6 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   createDesktopLauncher,
   createProcessPort,
-  hostNodeExecutable,
   outsideRepository,
   processStartTime,
   ProcessSpawnError,

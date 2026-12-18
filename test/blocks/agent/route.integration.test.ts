@@ -1,10 +1,8 @@
+import { hostNodeExecutable } from "../../../src/adapters/process/resolve.ts";
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { isAbsolute, posix, resolve, win32 } from "node:path";
-import {
-  createProcessPort,
-  hostNodeExecutable,
-} from "../../../src/adapters/process/index.ts";
+import { createProcessPort } from "../../../src/adapters/process/index.ts";
 import type { ProcessPort } from "../../../src/ports/process.ts";
 import {
   type JsonSchema,

@@ -1,6 +1,6 @@
 import type { spawn } from "node:child_process";
 import type { Unavailable } from "../../generated/types.ts";
-import { dirname, isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, relative, sep } from "node:path";
 import type { ProcessHandoffPort } from "../../ports/process-handoff.ts";
 import type {
   DesktopLauncher,
@@ -10,12 +10,7 @@ import type {
   SpawnOptions,
 } from "../../ports/process.ts";
 import type { Platform } from "./platform.ts";
-import {
-  type FileProbe,
-  outsideRepository,
-  realFileProbe,
-  resolveExecutable,
-} from "./resolve.ts";
+import { type FileProbe, realFileProbe, resolveExecutable } from "./resolve.ts";
 import {
   containmentCapability,
   type ContainmentOptions,
@@ -42,30 +37,6 @@ export {
   proveAdvisoryGit,
 } from "./resolve.ts";
 export { immediateProcessAbort } from "./process-tree.ts";
-
-export function hostNodeExecutable(
-  env: Readonly<Record<string, string>>,
-): string | undefined {
-  if (!process.versions.bun) return process.execPath;
-  const windows = process.platform === "win32";
-  const candidates = windows
-    ? ["C:\\Program Files\\nodejs\\node.exe"]
-    : ["/usr/bin/node", "/usr/local/bin/node"];
-  for (const candidate of candidates) {
-    try {
-      const path = realFileProbe.realpath(candidate);
-      if (windows && !/\.exe$/i.test(path)) continue;
-      if (
-        outsideRepository(dirname(candidate), env) &&
-        outsideRepository(dirname(path), env)
-      )
-        return path;
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
-}
 
 export function hostRuntimeVersions(): Readonly<Record<string, string>> {
   return {
