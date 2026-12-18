@@ -246,11 +246,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
     epoch: string,
     head: number,
     issues: readonly string[],
-    heads: readonly string[] = [],
   ): void => {
     let frames: readonly string[];
     try {
-      frames = changedFrames(epoch, head, issues, heads);
+      frames = changedFrames(epoch, head, issues);
     } catch {
       return;
     }
@@ -354,7 +353,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
           closeSyncSocket(record.socket, "expired");
           continue;
         }
-        sendChanged(record, push.epoch, push.head, push.issues, push.heads);
+        sendChanged(record, push.epoch, push.head, push.issues);
       }
     });
     unsubscribeRevoke = syncService.onRevoke((revoke) => {
@@ -515,13 +514,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       return;
     }
     if (result.kind === "changed")
-      sendChanged(
-        record,
-        result.epoch,
-        result.head,
-        result.issues,
-        result.heads,
-      );
+      sendChanged(record, result.epoch, result.head, result.issues);
   };
 
   const registerSyncSocket = (args: {

@@ -9,7 +9,6 @@ export interface SyncSocketChange {
   readonly epoch: string;
   readonly head: number;
   readonly issues: readonly string[];
-  readonly heads: readonly string[];
 }
 
 export type SyncSocketReloginCause =
@@ -188,17 +187,9 @@ function syncInboundFrame(data: unknown): SyncInbound | undefined {
     if (typeof issue !== "string" || issue === "") return undefined;
     issues.push(issue);
   }
-  const heads: string[] = [];
-  if (frame.heads !== undefined) {
-    if (!Array.isArray(frame.heads)) return undefined;
-    for (const head of frame.heads) {
-      if (typeof head !== "string" || head === "") return undefined;
-      heads.push(head);
-    }
-  }
   return {
     kind: "changed",
-    change: { epoch: frame.epoch, head: frame.head, issues, heads },
+    change: { epoch: frame.epoch, head: frame.head, issues },
   };
 }
 

@@ -30,7 +30,6 @@ export interface SyncPush {
   readonly epoch: string;
   readonly head: number;
   readonly issues: readonly string[];
-  readonly heads: readonly string[];
 }
 
 export interface SyncRevoke {
@@ -46,7 +45,6 @@ export type SyncCatchUp =
       readonly epoch: string;
       readonly head: number;
       readonly issues: readonly string[];
-      readonly heads: readonly string[];
     }
   | { readonly kind: "restored" }
   | { readonly kind: "bad-frame" };
