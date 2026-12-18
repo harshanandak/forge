@@ -232,12 +232,17 @@ export function sectionDigests(
     files.map(({ path, digest }) => [path, digest]);
   return {
     routing: digestValue(pair(bundle.routing)),
-    instructions: digestValue(pair(bundle.instructions)),
+    instructions: digestValue({
+      harnesses: bundle.manifest.profile.harnesses,
+      budgets: bundle.manifest.budgets ?? null,
+      files: pair(bundle.instructions),
+    }),
     skills: digestValue([
       ...bundle.skills.map(({ name, files }) => [name, pair(files)]),
       ...pair(bundle.externalSkills),
     ]),
     mcp: digestValue({
+      harnesses: bundle.manifest.profile.harnesses,
       mcp: pair(bundle.mcp),
       secrets: pair(bundle.secrets),
       secretBlock: bundle.manifest.profile.secretBlock ?? null,

@@ -11,6 +11,10 @@
     "setup.trust": {
       "title": "Approve current agent configuration bundle",
       "summary": "Approve this folder's whole-bundle digest at a monotonic revision on this device. Requires attended owner approval."
+    },
+    "setup.apply": {
+      "title": "Apply trusted agent configuration bundle",
+      "summary": "Verify the trusted whole-bundle digest and monotonic revision, journal planned writes, project harness files, and verify post-write digests."
     }
   }
 }
