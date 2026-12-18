@@ -394,9 +394,35 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(soul).toContain("Be direct.");
   const journal = JSON.parse(
     readFileSync(join(f.deviceRoot, "agent-config-journal.json"), "utf8"),
-  ) as { status: string; entries: unknown[] };
+  ) as {
+    status: string;
+    backupId: string;
+    entries: {
+      path: string;
+      backupFile?: string;
+      keysPatched?: string[][];
+    }[];
+  };
   expect(journal.status).toBe("committed");
   expect(journal.entries.length).toBeGreaterThan(0);
+  expect(applied).toMatchObject({ result: { backupId: journal.backupId } });
+  const backupDir = join(
+    f.deviceRoot,
+    "agent-config-backups",
+    journal.backupId,
+  );
+  expect(existsSync(backupDir)).toBe(true);
+  const settingsEntry = journal.entries.find(
+    (entry) => entry.path === ".claude.json",
+  );
+  expect(settingsEntry?.keysPatched).toEqual([["mcpServers"]]);
+  expect(settingsEntry?.backupFile).toBeDefined();
+  const settingsBackup = join(backupDir, settingsEntry!.backupFile!);
+  expect(readFileSync(settingsBackup, "utf8")).toBe('{"theme":"dark"}\n');
+  if (process.platform !== "win32") {
+    expect(statSync(backupDir).mode & 0o777).toBe(0o700);
+    expect(statSync(settingsBackup).mode & 0o777).toBe(0o600);
+  }
 
   const signedOnly = f.cli(["setup", "apply", "--non-interactive", "--json"], {
     DOCS_TOKEN: "ok",
@@ -486,6 +512,33 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(pendingBlocked.envelope).toMatchObject({
     ok: false,
     error: { code: "ACCOUNT_INTEGRITY" },
+  });
+});
+
+test("a committed journal without backup metadata remains readable", async () => {
+  using f = fixture();
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(applied.exitCode).toBe(0);
+  const journalPath = join(f.deviceRoot, "agent-config-journal.json");
+  const legacy = JSON.parse(readFileSync(journalPath, "utf8")) as {
+    backupId?: string;
+    entries: { backupFile?: string }[];
+  };
+  delete legacy.backupId;
+  for (const entry of legacy.entries) delete entry.backupFile;
+  writeFileSync(journalPath, JSON.stringify(legacy));
+
+  const rerun = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(rerun.exitCode).toBe(0);
+  expect(rerun.envelope).toMatchObject({
+    ok: true,
+    result: { changedSections: [], written: [] },
   });
 });
 

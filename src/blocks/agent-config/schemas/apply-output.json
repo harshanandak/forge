@@ -48,6 +48,9 @@
         "type": "string"
       }
     },
+    "backupId": {
+      "type": "string"
+    },
     "notices": {
       "type": "array",
       "items": {

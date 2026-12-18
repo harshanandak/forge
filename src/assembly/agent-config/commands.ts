@@ -24,6 +24,7 @@ import {
   parseAppliedState,
   parseApplyJournal,
   planApply,
+  planKeyStates,
   planTargetPaths,
   type AppliedStateRecord,
 } from "../../blocks/agent-config/plan.ts";
@@ -52,6 +53,7 @@ import {
   unstagePaths,
   worktreeMatchesIndex,
 } from "./git-sync.ts";
+import { createApplyBackup } from "./rollback.ts";
 import {
   assertPrivateRecordValid,
   readAppliedState,
@@ -485,16 +487,29 @@ async function apply(
       });
 
     const changedWrites = plan.writes.filter((write) => write.changed);
+    let writtenBackupId: string | undefined;
     const unchangedState =
       changedWrites.length === 0 &&
       applied?.bundleDigest === bundle.bundleDigest &&
       applied.revision === verified.revision;
     if (!unchangedState) {
       const now = new Date().toISOString();
+      const backup = createApplyBackup(deviceRoot, changedWrites, existing);
+      writtenBackupId = backup.backupId;
       const journal = buildApplyJournal({
         profile,
         revision: verified.revision,
         bundleDigest: bundle.bundleDigest,
+        backupId: backup.backupId,
+        backupFiles: backup.files,
+        previousApplied: applied,
+        keyStates: planKeyStates({
+          bundle,
+          mcp: mcp.rendered,
+          previous: applied,
+          writes: plan.writes,
+          codec: yamlConfigCodec,
+        }),
         writes: plan.writes,
         startedAt: now,
       });
@@ -508,7 +523,7 @@ async function apply(
         updatedAt: now,
       };
       assertPrivateRecordValid(
-        { ...journal, status: "committed" },
+        journal,
         parseApplyJournal,
         "Device agent-config apply journal",
       );
@@ -558,6 +573,7 @@ async function apply(
       source: verified.source,
       changedSections: plan.changedSections,
       written: changedWrites.map(({ path }) => path),
+      ...(writtenBackupId !== undefined ? { backupId: writtenBackupId } : {}),
       notices: plan.notices,
     };
   });
