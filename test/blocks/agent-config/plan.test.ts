@@ -198,27 +198,13 @@ test("planApply refuses missing HTTP MCP env vars, unreadable links, and unowned
   });
   expect(result.ok).toBe(false);
   if (result.ok) return;
-  expect(result.refusals).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ code: "ENV_MISSING", path: "DOCS_TOKEN" }),
-      expect.objectContaining({
-        code: "DRIFT_LOCAL_EDIT",
-        path: ".claude/AGENTS.md",
-      }),
-      expect.objectContaining({
-        code: "TARGET_UNREADABLE",
-        path: ".agents/hooks/guard.js",
-      }),
-      expect.objectContaining({
-        code: "FILE_INVALID",
-        path: ".hermes/SOUL.md",
-      }),
-      expect.objectContaining({
-        code: "DRIFT_LOCAL_EDIT",
-        path: ".claude.json",
-      }),
-    ]),
-  );
+  expect(result.refusals.map(({ code, path }) => ({ code, path }))).toEqual([
+    { code: "ENV_MISSING", path: "DOCS_TOKEN" },
+    { code: "DRIFT_LOCAL_EDIT", path: ".claude/AGENTS.md" },
+    { code: "FILE_INVALID", path: ".hermes/SOUL.md" },
+    { code: "TARGET_UNREADABLE", path: ".agents/hooks/guard.js" },
+    { code: "DRIFT_LOCAL_EDIT", path: ".claude.json" },
+  ]);
 });
 
 test("planApply allows updating Forge-owned files and preserves user edits outside managed blocks", () => {
@@ -353,16 +339,19 @@ test("planApply clears previously owned MCP targets when mcpServers becomes empt
   const v2 = buildFixture({
     "mcp/servers.json": JSON.stringify({ mcpServers: {} }),
   });
-  expect(
-    planTargetPaths(v2.bundle, v2.instructions, v2.mcp.rendered, applied),
-  ).toEqual(
-    expect.arrayContaining([
-      ".claude.json",
-      ".codex/config.toml",
-      ".config/opencode/opencode.json",
-      ".hermes/config.yaml",
-    ]),
+  const v2Paths = planTargetPaths(
+    v2.bundle,
+    v2.instructions,
+    v2.mcp.rendered,
+    applied,
   );
+  for (const expected of [
+    ".claude.json",
+    ".codex/config.toml",
+    ".config/opencode/opencode.json",
+    ".hermes/config.yaml",
+  ])
+    expect(v2Paths).toContain(expected);
 
   const cleared = planApply({
     bundle: v2.bundle,
