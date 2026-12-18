@@ -234,6 +234,7 @@ export async function mintInvite(
   role: MemberRole,
   ttlMs: number,
   now: number,
+  actorApprover?: string,
 ): Promise<MintedInvite> {
   if (!isMemberRole(role))
     throw failure("INPUT_INVALID", "Invalid member role");
@@ -242,34 +243,80 @@ export async function mintInvite(
   );
   const inviteId = await sha256(secret);
   const expiresAt = now + ttlMs;
-  db.run(
-    `INSERT INTO ${INVITES} (hash, project, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
-    [inviteId, project, role, now, expiresAt],
-  );
+  db.transaction(() => {
+    if (actorApprover !== undefined) {
+      const actorRole = requireActorRole(db, project, actorApprover);
+      if (!canAssignRole(actorRole, role))
+        throw failure("AUTH_FORBIDDEN", "Role cannot mint this invite role");
+    }
+    db.run(
+      `INSERT INTO ${INVITES} (hash, project, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+      [inviteId, project, role, now, expiresAt],
+    );
+  });
   return { inviteId, secret, expiresAt };
 }
 
-export function listInvites(db: SqlDatabase, project: string): Invite[] {
-  return db
-    .all(`SELECT * FROM ${INVITES} WHERE project=? ORDER BY created_at, hash`, [
-      project,
-    ])
-    .map(inviteOf);
+export function listInvites(
+  db: SqlDatabase,
+  project: string,
+  actorApprover?: string,
+): Invite[] {
+  return db.transaction(() => {
+    if (actorApprover !== undefined)
+      requireActorRole(db, project, actorApprover);
+    return db
+      .all(
+        `SELECT * FROM ${INVITES} WHERE project=? ORDER BY created_at, hash`,
+        [project],
+      )
+      .map(inviteOf);
+  });
 }
+
+const requireActorRole = (
+  db: SqlDatabase,
+  project: string,
+  actorApprover: string,
+): MemberRole => {
+  const role = approverRole(db, project, actorApprover);
+  if (role === undefined || !roleAllows(role, "manage_members"))
+    throw failure("AUTH_FORBIDDEN", "Owner or admin role is required");
+  return role;
+};
+
+const assertCanRevoke = (
+  actorRole: MemberRole | undefined,
+  rawRole: unknown,
+  what: string,
+): void => {
+  if (actorRole === undefined || actorRole === "owner") return;
+  const role = parseRole(rawRole);
+  if (role === undefined || !canRevokeRole(actorRole, role))
+    throw failure("AUTH_FORBIDDEN", `Role cannot revoke this ${what}`);
+};
 
 export function revokeInvite(
   db: SqlDatabase,
   project: string,
   inviteId: string,
   now: number,
+  actorApprover?: string,
 ): boolean {
-  const row = db.get(
-    `SELECT hash FROM ${INVITES} WHERE hash=? AND project=? AND used_at IS NULL AND revoked_at IS NULL`,
-    [inviteId, project],
-  );
-  if (row === undefined) return false;
-  db.run(`UPDATE ${INVITES} SET revoked_at=? WHERE hash=?`, [now, inviteId]);
-  return true;
+  return db.transaction(() => {
+    const actorRole =
+      actorApprover === undefined
+        ? undefined
+        : requireActorRole(db, project, actorApprover);
+    const row = db.get(
+      `SELECT hash, role FROM ${INVITES} WHERE hash=? AND project=? AND used_at IS NULL AND revoked_at IS NULL`,
+      [inviteId, project],
+    );
+    if (row === undefined) return false;
+    assertCanRevoke(actorRole, row.role, "invite");
+    db.run(`UPDATE ${INVITES} SET revoked_at=? WHERE hash=?`, [now, inviteId]);
+    return true;
+  });
 }
 
 export async function redeemInvite(
@@ -377,13 +424,21 @@ export const isApproverMember = (
   approver: string,
 ): boolean => approverRole(db, project, approver) !== undefined;
 
-export function listMembers(db: SqlDatabase, project: string): Member[] {
-  return db
-    .all(
-      `SELECT * FROM ${MEMBERS} WHERE project=? ORDER BY added_at, issuer, subject`,
-      [project],
-    )
-    .map(memberOf);
+export function listMembers(
+  db: SqlDatabase,
+  project: string,
+  actorApprover?: string,
+): Member[] {
+  return db.transaction(() => {
+    if (actorApprover !== undefined)
+      requireActorRole(db, project, actorApprover);
+    return db
+      .all(
+        `SELECT * FROM ${MEMBERS} WHERE project=? ORDER BY added_at, issuer, subject`,
+        [project],
+      )
+      .map(memberOf);
+  });
 }
 
 export function revokeMember(
@@ -392,30 +447,38 @@ export function revokeMember(
   issuer: string,
   subject: string,
   now: number,
+  actorApprover?: string,
 ): { approver: string } | undefined {
-  const row = db.get(
-    `SELECT approver FROM ${MEMBERS} WHERE project=? AND issuer=? AND subject=?`,
-    [project, issuer, subject],
-  );
-  if (row === undefined)
-    return db.transaction(() => {
-      const inherited = db.get(
-        `SELECT m.approver, m.role FROM ${ORG_PROJECTS} p JOIN ${ORG_MEMBERS} m ON m.org_id=p.org_id WHERE p.project=? AND m.issuer=? AND m.subject=? AND m.revoked_at IS NULL`,
-        [project, issuer, subject],
-      );
-      if (inherited === undefined) return undefined;
-      const approver = String(inherited.approver);
+  return db.transaction(() => {
+    const actorRole =
+      actorApprover === undefined
+        ? undefined
+        : requireActorRole(db, project, actorApprover);
+    const row = db.get(
+      `SELECT approver, role FROM ${MEMBERS} WHERE project=? AND issuer=? AND subject=?`,
+      [project, issuer, subject],
+    );
+    if (row !== undefined) {
+      assertCanRevoke(actorRole, row.role, "member");
       db.run(
-        `INSERT INTO ${MEMBERS} (project, issuer, subject, approver, role, invite_hash, added_at, revoked_at) VALUES (?, ?, ?, ?, ?, '', ?, ?) ON CONFLICT(project, issuer, subject) DO UPDATE SET revoked_at=COALESCE(revoked_at, excluded.revoked_at)`,
-        [project, issuer, subject, approver, String(inherited.role), now, now],
+        `UPDATE ${MEMBERS} SET revoked_at=? WHERE project=? AND issuer=? AND subject=? AND revoked_at IS NULL`,
+        [now, project, issuer, subject],
       );
-      return { approver };
-    });
-  db.run(
-    `UPDATE ${MEMBERS} SET revoked_at=? WHERE project=? AND issuer=? AND subject=? AND revoked_at IS NULL`,
-    [now, project, issuer, subject],
-  );
-  return { approver: String(row.approver) };
+      return { approver: String(row.approver) };
+    }
+    const inherited = db.get(
+      `SELECT m.approver, m.role FROM ${ORG_PROJECTS} p JOIN ${ORG_MEMBERS} m ON m.org_id=p.org_id WHERE p.project=? AND m.issuer=? AND m.subject=? AND m.revoked_at IS NULL`,
+      [project, issuer, subject],
+    );
+    if (inherited === undefined) return undefined;
+    assertCanRevoke(actorRole, inherited.role, "member");
+    const approver = String(inherited.approver);
+    db.run(
+      `INSERT INTO ${MEMBERS} (project, issuer, subject, approver, role, invite_hash, added_at, revoked_at) VALUES (?, ?, ?, ?, ?, '', ?, ?) ON CONFLICT(project, issuer, subject) DO UPDATE SET revoked_at=COALESCE(revoked_at, excluded.revoked_at)`,
+      [project, issuer, subject, approver, String(inherited.role), now, now],
+    );
+    return { approver };
+  });
 }
 
 export interface DirectoryNamespace {
@@ -430,9 +493,17 @@ export interface DirectoryPort {
     project: string,
     role: MemberRole,
     ttlMs?: number,
+    actorApprover?: string,
   ): Promise<MintedInvite>;
-  listInvites(project: string): Promise<readonly Invite[]>;
-  revokeInvite(project: string, inviteId: string): Promise<boolean>;
+  listInvites(
+    project: string,
+    actorApprover?: string,
+  ): Promise<readonly Invite[]>;
+  revokeInvite(
+    project: string,
+    inviteId: string,
+    actorApprover?: string,
+  ): Promise<boolean>;
   redeemInvite(
     secret: string,
     identity: DirectoryIdentity,
@@ -448,11 +519,15 @@ export interface DirectoryPort {
     project: string,
     approver: string,
   ): Promise<MemberRole | undefined>;
-  listMembers(project: string): Promise<readonly Member[]>;
+  listMembers(
+    project: string,
+    actorApprover?: string,
+  ): Promise<readonly Member[]>;
   revokeMember(
     project: string,
     issuer: string,
     subject: string,
+    actorApprover?: string,
   ): Promise<{ approver: string }>;
 }
 
@@ -482,8 +557,22 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       }),
     );
     const envelope = (await response.json().catch(() => undefined)) as
-      { ok?: boolean; value?: unknown } | undefined;
-    if (envelope?.ok !== true) throw unavailable();
+      | {
+          ok?: boolean;
+          value?: unknown;
+          error?: { code?: unknown; message?: unknown };
+        }
+      | undefined;
+    if (envelope?.ok !== true) {
+      if (envelope?.error?.code === "AUTH_FORBIDDEN")
+        throw failure(
+          "AUTH_FORBIDDEN",
+          typeof envelope.error.message === "string"
+            ? envelope.error.message
+            : "Forbidden",
+        );
+      throw unavailable();
+    }
     return envelope.value;
   }
   const withQuery = (path: string, values: Record<string, string>) =>
@@ -500,17 +589,28 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
         ? MEMBER_ROLE
         : parseRole(role);
   return {
-    mintInvite: async (project, role, ttlMs) =>
+    mintInvite: async (project, role, ttlMs, actorApprover) =>
       (await call("/invites", "POST", {
         project,
         role,
         ...(ttlMs === undefined ? {} : { ttlMs }),
+        ...(actorApprover === undefined ? {} : { actorApprover }),
       })) as MintedInvite,
-    listInvites: async (project) =>
-      (await call(withQuery("/invites", { project }), "GET")) as Invite[],
-    revokeInvite: async (project, inviteId) =>
+    listInvites: async (project, actorApprover) =>
+      (await call(
+        withQuery("/invites", {
+          project,
+          ...(actorApprover === undefined ? {} : { actorApprover }),
+        }),
+        "GET",
+      )) as Invite[],
+    revokeInvite: async (project, inviteId, actorApprover) =>
       (
-        (await call("/invites/revoke", "POST", { project, inviteId })) as {
+        (await call("/invites/revoke", "POST", {
+          project,
+          inviteId,
+          ...(actorApprover === undefined ? {} : { actorApprover }),
+        })) as {
           revoked: boolean;
         }
       ).revoked,
@@ -533,13 +633,20 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       (await lookup("/approver-member", { project, approver })).active === true,
     approverRole: async (project, approver) =>
       roleOf(await lookup("/approver-member", { project, approver })),
-    listMembers: async (project) =>
-      (await call(withQuery("/members", { project }), "GET")) as Member[],
-    revokeMember: async (project, issuer, subject) =>
+    listMembers: async (project, actorApprover) =>
+      (await call(
+        withQuery("/members", {
+          project,
+          ...(actorApprover === undefined ? {} : { actorApprover }),
+        }),
+        "GET",
+      )) as Member[],
+    revokeMember: async (project, issuer, subject, actorApprover) =>
       (await call("/members/revoke", "POST", {
         project,
         issuer,
         subject,
+        ...(actorApprover === undefined ? {} : { actorApprover }),
       })) as { approver: string },
   };
 }
@@ -576,6 +683,49 @@ export const memberRoleOf = async (
   directory === undefined
     ? undefined
     : resolveMemberRole(directory, project, identity).catch(() => undefined);
+
+export const checkDeviceApproval = async (
+  directory: DirectoryPort,
+  project: string,
+  identity: DirectoryIdentity,
+): Promise<boolean> => {
+  const role = await resolveMemberRole(directory, project, identity);
+  return role !== undefined && roleAllows(role, "device_approve");
+};
+
+export const canApproveDevice = async (
+  directory: DirectoryPort | undefined,
+  project: string,
+  identity: DirectoryIdentity,
+): Promise<boolean> =>
+  directory === undefined
+    ? false
+    : checkDeviceApproval(directory, project, identity).catch(() => false);
+
+export function admitInviteInput(
+  actorRole: MemberRole,
+  input: Record<string, unknown>,
+): { readonly role: MemberRole; readonly ttlMs: number | undefined } {
+  const role = input.role === undefined ? MEMBER_ROLE : input.role;
+  if (!isMemberRole(role))
+    throw failure(
+      "INPUT_INVALID",
+      "role must be owner, admin, member, agent or viewer",
+    );
+  if (!canAssignRole(actorRole, role))
+    throw failure("AUTH_FORBIDDEN", "Role cannot mint this invite role");
+  if (input.ttlDays === undefined) return { role, ttlMs: undefined };
+  if (
+    typeof input.ttlDays !== "number" ||
+    !Number.isSafeInteger(input.ttlDays) ||
+    input.ttlDays <= 0
+  )
+    throw failure("INPUT_INVALID", "ttlDays must be a positive safe integer");
+  const ttlMs = input.ttlDays * 86_400_000;
+  if (ttlMs > MAX_INVITE_TTL_MS)
+    throw failure("INPUT_INVALID", "ttlDays is over 30 days");
+  return { role, ttlMs };
+}
 
 export const memberAllowed = async (
   directory: DirectoryPort | undefined,

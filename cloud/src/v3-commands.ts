@@ -179,6 +179,7 @@ type Host = api.CommandHost &
     closeProof?: CloseProof;
     fillHeldLease?: true;
     mcp?: true;
+    readOnly?: boolean;
   };
 type Call = Host & {
   db: SqlDatabase;
@@ -1100,6 +1101,8 @@ export function commandV3(
         op,
       ),
     );
+  if (host.readOnly === true)
+    throw store.fail("AUTH_FORBIDDEN", "Viewer role is read-only");
   const command = Object.hasOwn(commands, op) ? commands[op] : undefined;
   if (!command) throw store.fail("UNKNOWN_COMMAND", "No such v3 command");
   if (carriesToken(requestId))

@@ -51,6 +51,12 @@ const NOT_ADMITTED: [string, string, number] = [
   "Commands are for a device token on the admitted project",
   403,
 ];
+const MEMBER_ADMIN_ROUTES = new Set([
+  "invites",
+  "members",
+  "invites/revoke",
+  "members/revoke",
+]);
 const ADMIN_ROUTES = new Set([
   "devices",
   "revoke",
@@ -387,8 +393,13 @@ const legacyWorker = {
         "AUTH_REQUIRED",
         "A bearer token is required",
       );
+    const memberAdminDevice =
+      MEMBER_ADMIN_ROUTES.has(routeName) && wellFormed(presented);
+    if (memberAdminDevice && !isAdmitted(env, project))
+      return unauthorized(request, ...NOT_ADMITTED);
     if (
       isAdminRoute(routeName) &&
+      !memberAdminDevice &&
       !(await isAdmin(presented, env.ADMIN_TOKEN))
     ) {
       const agentAccess = await agentAdminAccess(
