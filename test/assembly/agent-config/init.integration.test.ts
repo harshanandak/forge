@@ -346,3 +346,25 @@ test("setup init fails closed on secrets, private keys, wrong device context, dr
   });
   expect(prompted).toBe(false);
 });
+
+test("setup check refuses a planted trust record inside an unhardened device folder", () => {
+  using f = fixture();
+  mkdirSync(f.deviceRoot, { recursive: true, mode: 0o755 });
+  writeFileSync(
+    join(f.deviceRoot, "agent-config-trust.json"),
+    JSON.stringify({
+      schemaVersion: "forge.agent-config-trust/1",
+      profile: "personal",
+      revision: 1,
+      pinnedDigest: `sha256:${"a".repeat(64)}`,
+      updatedAt: "2026-12-18T00:00:00.000Z",
+    }),
+    { mode: 0o644 },
+  );
+  const res = f.cli(["setup", "check", "--json"]);
+  expect(res.exitCode).not.toBe(0);
+  expect(res.envelope).toMatchObject({
+    ok: false,
+    error: { code: "ACCOUNT_INTEGRITY" },
+  });
+});
