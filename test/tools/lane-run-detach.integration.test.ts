@@ -35,17 +35,38 @@ const {
 } = laneRunFixtures();
 afterEach(cleanupEach);
 afterAll(cleanupAll);
+
+function holdIssueLookup(root: string) {
+  const forge = join(root, "fake-forge.mjs");
+  const marker = join(root, "issue-started");
+  const finish = join(root, "finish-startup");
+  writeFileSync(
+    forge,
+    `import {existsSync, unwatchFile, watchFile, writeFileSync} from "node:fs";
+const finish = ${JSON.stringify(finish)};
+writeFileSync(${JSON.stringify(join(root, "startup-pid"))}, String(process.pid));
+if (!existsSync(finish)) {
+  await new Promise(resume => {
+    watchFile(finish, {interval: 20}, current => {
+      if (current.nlink === 0) {
+        writeFileSync(${JSON.stringify(marker)}, "started");
+        return;
+      }
+      unwatchFile(finish);
+      resume();
+    });
+  });
+}
+${readFileSync(forge, "utf8")}`,
+  );
+  return { marker, finish };
+}
+
 test("detach validates child issue lookup taking longer than five seconds", async () => {
   const f = autoFixture("auto-clean"),
     probe = detachProbe(f),
-    forge = join(f.root, "fake-forge.mjs"),
-    marker = join(f.root, "issue-started"),
-    finish = join(f.root, "finish-startup"),
+    { marker, finish } = holdIssueLookup(f.root),
     jobOwned = process.platform === "win32";
-  writeFileSync(
-    forge,
-    `import {existsSync,watch,writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(join(f.root, "startup-pid"))},String(process.pid));writeFileSync(${JSON.stringify(marker)},'started');await new Promise(stall=>{const watcher=watch(${JSON.stringify(f.root)},(_event,name)=>{if(name==="finish-startup"){watcher.close();stall();}});if(existsSync(${JSON.stringify(finish)})){watcher.close();stall();}});${readFileSync(forge, "utf8")}`,
-  );
   writeFileSync(
     probe.helper,
     `import {existsSync,writeFileSync} from 'node:fs';const now=Date.now;Date.now=()=>{if(!existsSync(${JSON.stringify(marker)}))return now();if(!existsSync(${JSON.stringify(finish)}))writeFileSync(${JSON.stringify(finish)},'continue');return now()+6000;};${readFileSync(probe.helper, "utf8")}`,
@@ -172,19 +193,13 @@ test("detach reclaims after parent death even when its polled PID stays alive", 
 test("detach reports a configured readiness stall and leaves the child alive", async () => {
   const f = autoFixture("auto-clean"),
     probe = detachProbe(f),
-    marker = join(f.root, "issue-started"),
-    finish = join(f.root, "finish-startup"),
-    forge = join(f.root, "fake-forge.mjs");
+    { marker, finish } = holdIssueLookup(f.root);
   writeFileSync(
     f.config,
     readFileSync(f.config, "utf8").replace(
       "  lanes:\n",
       "  lanes:\n    stallMinutes: 1\n",
     ),
-  );
-  writeFileSync(
-    forge,
-    `import {existsSync,watch,writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(join(f.root, "startup-pid"))},String(process.pid));writeFileSync(${JSON.stringify(marker)},'started');await new Promise(stall=>{const watcher=watch(${JSON.stringify(f.root)},(_event,name)=>{if(name==="finish-startup"){watcher.close();stall();}});if(existsSync(${JSON.stringify(finish)})){watcher.close();stall();}});${readFileSync(forge, "utf8")}`,
   );
   writeFileSync(
     probe.helper,
