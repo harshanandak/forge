@@ -613,7 +613,7 @@ async function rollback(
     await requireApproval(
       approve,
       `Roll back agent-config backup ${selected.backupId} on this device.`,
-      "forge agent-config rollback",
+      "forge setup rollback",
     );
     signal?.throwIfAborted();
     if (selected.status === "pending")
@@ -816,5 +816,5 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     ),
   ],
   ["setup.push", handler(push)],
-  ["agent-config.rollback", handler(rollback)],
+  ["setup.rollback", handler(rollback)],
 ]);

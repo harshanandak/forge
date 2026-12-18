@@ -179,7 +179,7 @@ ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
   };
 
   const operation = (
-    op: "agent-config.rollback",
+    op: "setup.rollback",
     input: Record<string, unknown>,
     approve = true,
   ) => {
@@ -267,7 +267,7 @@ test("apply then rollback restores owned keys and standalone files and deletes c
     existsSync(join(f.deviceRoot, "agent-config-backups", before.backupId)),
   ).toBe(true);
 
-  const rolled = f.operation("agent-config.rollback", {});
+  const rolled = f.operation("setup.rollback", {});
   expect(rolled.envelope).toMatchObject({
     ok: true,
     result: { kind: "agent-config.rolled-back", backupId: before.backupId },
@@ -306,7 +306,7 @@ test("a user key added after apply survives rollback", async () => {
   settings.userAdded = { nested: true };
   writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
 
-  const rolled = f.operation("agent-config.rollback", {});
+  const rolled = f.operation("setup.rollback", {});
   expect(rolled.envelope).toMatchObject({ ok: true });
   const restored = JSON.parse(readFileSync(path, "utf8")) as {
     userAdded?: { nested?: boolean };
@@ -326,7 +326,7 @@ test("a Forge-owned key edited after apply is refused without force and restored
   settings.env.ENABLE_TOOL_SEARCH = "owner-edit";
   writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
 
-  const refused = f.operation("agent-config.rollback", {});
+  const refused = f.operation("setup.rollback", {});
   expect(refused.envelope).toMatchObject({
     ok: false,
     error: { code: "INPUT_CONFLICT" },
@@ -337,7 +337,7 @@ test("a Forge-owned key edited after apply is refused without force and restored
       .env.ENABLE_TOOL_SEARCH,
   ).toBe("owner-edit");
 
-  const forced = f.operation("agent-config.rollback", { force: true });
+  const forced = f.operation("setup.rollback", { force: true });
   expect(forced.envelope).toMatchObject({ ok: true });
   expect(
     (JSON.parse(readFileSync(path, "utf8")) as { env: Record<string, string> })
@@ -436,7 +436,7 @@ test("rollback recognizes a managed block removed by apply", async () => {
   await applyCurrent(f);
   expect(readFileSync(path, "utf8")).not.toContain("[mcp_servers.docs]");
 
-  const rolled = f.operation("agent-config.rollback", {});
+  const rolled = f.operation("setup.rollback", {});
   expect(rolled.envelope).toMatchObject({ ok: true });
   expect(readFileSync(path, "utf8")).toContain("[mcp_servers.docs]");
 });
@@ -456,7 +456,7 @@ test("rollback preserves user keys in a settings file created by apply", async (
 `,
   );
 
-  const rolled = f.operation("agent-config.rollback", {});
+  const rolled = f.operation("setup.rollback", {});
   expect(rolled.envelope).toMatchObject({ ok: true });
   const restored = JSON.parse(readFileSync(path, "utf8")) as {
     userAdded?: { nested?: boolean };
@@ -485,7 +485,7 @@ test("forced rollback unwinds a pending journal after an owned edit", async () =
 `,
   );
 
-  const forced = f.operation("agent-config.rollback", { force: true });
+  const forced = f.operation("setup.rollback", { force: true });
   expect(forced.envelope).toMatchObject({ ok: true });
   expect(
     (JSON.parse(readFileSync(path, "utf8")) as { env: Record<string, string> })
@@ -510,12 +510,12 @@ owner suffix
 `,
   );
 
-  const refused = f.operation("agent-config.rollback", {});
+  const refused = f.operation("setup.rollback", {});
   expect(refused.envelope).toMatchObject({
     ok: false,
     error: { code: "INPUT_CONFLICT" },
   });
-  const forced = f.operation("agent-config.rollback", { force: true });
+  const forced = f.operation("setup.rollback", { force: true });
   expect(forced.envelope).toMatchObject({ ok: true });
   const restored = readFileSync(path, "utf8");
   expect(restored).toContain("owner prefix");
@@ -533,7 +533,7 @@ test("rollback without approval refuses and writes nothing", async () => {
   const agentBefore = readFileSync(agentPath, "utf8");
   const settingsBefore = readFileSync(settingsPath, "utf8");
 
-  const refused = f.operation("agent-config.rollback", {}, false);
+  const refused = f.operation("setup.rollback", {}, false);
   expect(refused.envelope).toMatchObject({
     ok: false,
     error: { code: "APPROVAL_REQUIRED" },

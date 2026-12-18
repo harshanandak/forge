@@ -44,7 +44,7 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 
 Before changing a target, apply copies every file it will replace into `<FORGE_DEVICE_ROOT>/agent-config-backups/<backupId>/` with owner-only permissions and records the backup id, patched keys and digests in the same apply journal. The backup folder is device state, never the synchronized configuration folder.
 
-`forge agent-config rollback` requires attended owner approval and undoes the latest journaled apply. JSON and YAML settings are restored key by key so unrelated keys added after apply survive; whole files restore byte-for-byte from their backup, and files created by that apply are removed. If Forge-owned content changed after apply, that entry is refused and the command exits nonzero unless `--force` is explicit. A pending journal from an interrupted apply is unwound before apply or rollback continues. Rollback never touches git history.
+`forge setup rollback` requires attended owner approval and undoes the latest journaled apply. JSON and YAML settings are restored key by key so unrelated keys added after apply survive; whole files restore byte-for-byte from their backup, and files created by that apply are removed. If Forge-owned content changed after apply, that entry is refused and the command exits nonzero unless `--force` is explicit. A pending journal from an interrupted apply is unwound before apply or rollback continues. Rollback never touches git history.
 
 ## Harness hygiene
 

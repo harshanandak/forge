@@ -1051,8 +1051,8 @@
         },
         {
           "blockId": "forge/agent-config",
-          "declaredOp": "agent-config.rollback",
-          "cli": "forge agent-config rollback",
+          "declaredOp": "setup.rollback",
+          "cli": "forge setup rollback",
           "mcp": { "exposure": "human-only" }
         },
         {
