@@ -558,6 +558,7 @@ async function apply(
       source: verified.source,
       changedSections: plan.changedSections,
       written: changedWrites.map(({ path }) => path),
+      notices: plan.notices,
     };
   });
 }

@@ -6,6 +6,14 @@ import {
 import { parseUntrustedJson } from "../../contract/untrusted.ts";
 import { digestBytes, digestValue } from "../../core/config/pointer.ts";
 import type { ConfigCodecPort } from "../../ports/config-codec.ts";
+import {
+  hygieneTargetPaths,
+  patchToolList,
+  readToolList,
+  renderHygiene,
+  type HygieneNotice,
+  type HygienePatch,
+} from "./hygiene.ts";
 import type { CompiledSystemBundle } from "./index.ts";
 import { BLOCK_END, BLOCK_START, type RenderedFile } from "./instructions.ts";
 import type { RenderedServers } from "./mcp.ts";
@@ -165,8 +173,12 @@ export type ApplyPlanResult =
       readonly sections: Readonly<Record<ChangeSection, string>>;
       readonly changedSections: readonly ChangeSection[];
       readonly ownership: Readonly<Record<string, string>>;
+      readonly notices: readonly HygieneNotice[];
     }
   | { readonly ok: false; readonly refusals: readonly PlanRefusal[] };
+
+export const hygieneOwnershipKey = (path: string, id: string): string =>
+  `${path}#harnessHygiene/${id}`;
 
 const encoder = new TextEncoder();
 const decodeUtf8 = (bytes: Uint8Array): string | undefined => {
@@ -308,6 +320,7 @@ export function planTargetPaths(
       ...instructions.map(({ path }) => path),
       ...bundleStandaloneTargets(bundle).map(({ path }) => path),
       ...mcp.map(({ path }) => path),
+      ...hygieneTargetPaths(bundle),
       ...prevMcp,
     ]),
   ].sort();
@@ -395,6 +408,7 @@ export function planApply(options: {
   const refusals: PlanRefusal[] = [];
   const writes: PlannedWrite[] = [];
   const ownership: Record<string, string> = {};
+  const hygiene = renderHygiene(bundle);
   const refuse = (code: PlanRefusal["code"], path: string, message: string) =>
     refusals.push({ code, path, message });
 
@@ -672,6 +686,174 @@ export function planApply(options: {
     });
   }
 
+  const hygieneByPath = new Map<string, HygienePatch[]>();
+  for (const patch of hygiene.patches) {
+    const group = hygieneByPath.get(patch.path) ?? [];
+    group.push(patch);
+    hygieneByPath.set(patch.path, group);
+  }
+
+  const parseHygieneDoc = (
+    path: string,
+    bytes: Uint8Array | undefined,
+    isYaml: boolean,
+  ): { text: string | undefined; doc: Record<string, unknown> } | undefined => {
+    const text = bytes ? decodeUtf8(bytes) : undefined;
+    if (bytes !== undefined && text === undefined) {
+      refuse("FILE_INVALID", path, "Hygiene settings must be valid UTF-8.");
+      return undefined;
+    }
+    const doc = parseSettingsDoc(text, isYaml, codec);
+    if (!doc) {
+      refuse("FILE_INVALID", path, "Hygiene settings could not be parsed.");
+      return undefined;
+    }
+    return { text, doc };
+  };
+
+  for (const [path, patches] of hygieneByPath) {
+    if (refusals.some((refusal) => refusal.path === path)) continue;
+    const cur = readEntry(path);
+    if (!cur.ok) continue;
+    const isYaml = path.endsWith(".yaml");
+    const original = parseHygieneDoc(path, cur.bytes, isYaml);
+    if (!original) continue;
+    const writeIndex = writes.findIndex((write) => write.path === path);
+    const planned = writeIndex >= 0 ? writes[writeIndex] : undefined;
+    const baseBytes = planned?.content ?? cur.bytes;
+    const base = parseHygieneDoc(path, baseBytes, isYaml);
+    if (!base) continue;
+
+    const ownedDigests = new Map<string, string>();
+    const edits: { path: readonly string[]; value?: unknown }[] = [];
+    let nextDoc = base.doc;
+    let invalidShape = false;
+    let drifted = false;
+    for (const patch of patches) {
+      const id = `${patch.harness}.${patch.flag}.${patch.key.join(".")}`;
+      const beforeNested = readNestedKey(original.doc, patch.key);
+      if (!beforeNested.ok) {
+        invalidShape = true;
+        break;
+      }
+      let managedPresent = false;
+      let beforeState: unknown;
+      let afterState: unknown;
+      if (patch.kind === "value") {
+        managedPresent = beforeNested.value !== undefined;
+        beforeState = managedPresent ? beforeNested.value : null;
+        afterState = patch.action === "set" ? patch.value : null;
+      } else {
+        const beforeList = readToolList(beforeNested.value, patch.tool);
+        if (beforeList.kind === "invalid") {
+          invalidShape = true;
+          break;
+        }
+        managedPresent = beforeList.state.relevant;
+        beforeState = beforeList.state.relevant
+          ? beforeList.state.enabled
+          : null;
+        afterState = patch.action === "set" ? true : null;
+      }
+      const beforeOwned = digestValue(beforeState);
+      const afterOwned = digestValue(afterState);
+      if (
+        cur.bytes !== undefined &&
+        managedPresent &&
+        beforeOwned !== afterOwned &&
+        beforeOwned !== previous?.files[hygieneOwnershipKey(path, id)]
+      ) {
+        drifted = true;
+        break;
+      }
+      ownedDigests.set(id, afterOwned);
+
+      const nested = readNestedKey(nextDoc, patch.key);
+      if (!nested.ok) {
+        invalidShape = true;
+        break;
+      }
+      if (patch.kind === "value") {
+        if (patch.action === "set") {
+          nextDoc = writeNestedKey(nextDoc, patch.key, patch.value);
+          edits.push({ path: patch.key, value: patch.value });
+        } else {
+          nextDoc = deleteNestedKey(nextDoc, patch.key);
+          edits.push({ path: patch.key });
+        }
+        continue;
+      }
+      if (patch.action === "unset" && nested.value === undefined) continue;
+      const list = readToolList(nested.value, patch.tool);
+      if (list.kind === "invalid") {
+        invalidShape = true;
+        break;
+      }
+      const nextList = patchToolList(
+        list.state,
+        patch.tool,
+        patch.action === "set",
+      );
+      if (nextList === undefined) {
+        nextDoc = deleteNestedKey(nextDoc, patch.key);
+        edits.push({ path: patch.key });
+      } else {
+        const value = [...nextList];
+        nextDoc = writeNestedKey(nextDoc, patch.key, value);
+        edits.push({ path: patch.key, value });
+      }
+    }
+    if (invalidShape) {
+      refuse(
+        "FILE_INVALID",
+        path,
+        "Hygiene settings key has an unexpected shape.",
+      );
+      continue;
+    }
+    if (drifted) {
+      refuse(
+        "DRIFT_LOCAL_EDIT",
+        path,
+        "Hygiene settings have unowned edits; reconcile before applying.",
+      );
+      continue;
+    }
+
+    const semanticChanged = digestValue(nextDoc) !== digestValue(base.doc);
+    if (baseBytes === undefined && !semanticChanged) continue;
+    let nextBytes = baseBytes;
+    if (semanticChanged || nextBytes === undefined) {
+      let nextText: string;
+      if (!isYaml) nextText = `${JSON.stringify(nextDoc, null, 2)}\n`;
+      else if (
+        base.text !== undefined &&
+        base.text.trim() !== "" &&
+        codec.edit !== undefined
+      )
+        nextText = codec.edit(base.text, edits).text;
+      else nextText = codec.encode(nextDoc);
+      nextBytes = encoder.encode(nextText);
+    }
+    if (nextBytes === undefined) continue;
+
+    const beforeSha256 = cur.bytes ? digestBytes(cur.bytes) : undefined;
+    const afterSha256 = digestBytes(nextBytes);
+    for (const [id, digest] of ownedDigests)
+      ownership[hygieneOwnershipKey(path, id)] = digest;
+    const nextWrite: PlannedWrite = {
+      path,
+      kind: planned?.kind ?? (isYaml ? "yaml-keys" : "json-keys"),
+      changed: beforeSha256 !== afterSha256,
+      beforeSha256,
+      afterSha256,
+      ownershipDigest: planned?.ownershipDigest ?? digestBytes(nextBytes),
+      content: nextBytes,
+    };
+    if (writeIndex >= 0) writes[writeIndex] = nextWrite;
+    else writes.push(nextWrite);
+  }
+
   if (refusals.length > 0) return { ok: false, refusals };
   const sections = sectionDigests(bundle);
   return {
@@ -684,5 +866,6 @@ export function planApply(options: {
       sections,
     ),
     ownership,
+    notices: hygiene.notices,
   };
 }
