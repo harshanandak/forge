@@ -6,8 +6,12 @@ import {
   readPrivateText,
   writePrivateTextAtomic,
 } from "../../adapters/fs/durable-io.ts";
+import { processStartTime } from "../../adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
-import { ensurePrivateDirectory } from "../../adapters/store-sqlite/file-ops.ts";
+import {
+  directoryEntries,
+  ensurePrivateDirectory,
+} from "../../adapters/store-sqlite/file-ops.ts";
 import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
 import {
   parseAppliedState,
@@ -180,12 +184,62 @@ export const writeApplyJournal = (
     "Device agent-config apply journal",
   );
 
+function recordLockStart(lockPath: string): void {
+  const owner = directoryEntries(lockPath).find((name) =>
+    name.startsWith(`owner-${process.pid}-`),
+  );
+  if (owner === undefined) return;
+  const marker = join(lockPath, owner);
+  let record: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(readPrivateText(lockPath, marker, 512));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+      return;
+    record = parsed as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const started = processStartTime(process.pid);
+  if (started === undefined) return;
+  writePrivateTextAtomic(
+    marker,
+    JSON.stringify({ ...record, startTime: started }),
+  );
+}
+
+function acquireAgentConfigLock(deviceRoot: string) {
+  const lockPath = join(deviceRoot, LOCK_DIR);
+  try {
+    const lock = lockDirectory(lockPath);
+    try {
+      recordLockStart(lockPath);
+    } catch (error) {
+      lock.release();
+      throw error;
+    }
+    return lock;
+  } catch (error) {
+    if (
+      error instanceof ForgeFailure &&
+      error.error.code === "INPUT_CONFLICT" &&
+      error.error.message ===
+        "Recoverable exclusion lock is held; inspect its owner before retrying"
+    )
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: "Another agent-config operation holds agent-config.lock.",
+        retry: "safe",
+      });
+    throw error;
+  }
+}
+
 export async function withAgentConfigLock<T>(
   deviceRoot: string,
   run: () => Promise<T> | T,
 ): Promise<T> {
   secureDeviceRoot(deviceRoot);
-  const lock = lockDirectory(join(deviceRoot, LOCK_DIR));
+  const lock = acquireAgentConfigLock(deviceRoot);
   try {
     return await run();
   } finally {

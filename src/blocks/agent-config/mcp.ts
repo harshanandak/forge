@@ -149,6 +149,44 @@ function withoutEmpty(entry: Entry): Entry {
   );
 }
 
+const ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+export function renderedHttpVariables(
+  rendered: readonly RenderedServers[],
+): readonly string[] {
+  const found = new Set<string>();
+  const scan = (value: unknown): void => {
+    if (typeof value !== "string") return;
+    for (const match of value.matchAll(ENV_REFERENCE)) {
+      const name = match[1];
+      if (name !== undefined) found.add(name);
+    }
+  };
+  const scanHeaders = (value: unknown): void => {
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+      return;
+    for (const [name, header] of Object.entries(value)) {
+      scan(name);
+      scan(header);
+    }
+  };
+  for (const { servers } of rendered) {
+    for (const server of Object.values(servers)) {
+      const remote =
+        typeof server.url === "string" ||
+        typeof server.serverUrl === "string" ||
+        server.type === "http" ||
+        server.type === "remote";
+      if (!remote) continue;
+      scan(server.url);
+      scan(server.serverUrl);
+      scanHeaders(server.headers);
+      scanHeaders(server.http_headers);
+    }
+  }
+  return [...found].sort();
+}
+
 export function renderMcp(bundle: CompiledSystemBundle): McpRenderResult {
   const { manifest, mcpServers, secretVariables } = bundle;
   const { harnesses, mcp = "", secretBlock } = manifest.profile;

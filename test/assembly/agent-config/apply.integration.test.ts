@@ -1,10 +1,12 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { generateKeyPairSync } from "node:crypto";
+import { spawn } from "node:child_process";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -23,6 +25,7 @@ import type {
   ResultEnvelope,
 } from "../../../src/generated/types.ts";
 import manifest from "../../../src/blocks/agent-config/forge.block.json" with { type: "json" };
+import applyInput from "../../../src/blocks/agent-config/schemas/apply-input.json" with { type: "json" };
 import initInput from "../../../src/blocks/agent-config/schemas/init-input.json" with { type: "json" };
 import trustInput from "../../../src/blocks/agent-config/schemas/trust-input.json" with { type: "json" };
 import { PIN_PATH } from "../../../src/blocks/agent-config/source.ts";
@@ -31,14 +34,19 @@ import { signBundlePin } from "../../../src/blocks/agent-config/trust.ts";
 setDefaultTimeout(60_000);
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
+const applyDriver = resolve(import.meta.dirname, "apply-driver.mjs");
 const { foreground } = (await import(
   new URL(
     "../../../dist/src/assembly/agent-config/commands.js",
     import.meta.url,
   ).href
 )) as typeof import("../../../src/assembly/agent-config/commands.ts");
+const { ForgeFailure } = (await import(
+  new URL("../../../dist/src/contract/failure.js", import.meta.url).href
+)) as typeof import("../../../src/contract/failure.ts");
 
 const schemas: Readonly<Record<string, SchemaObject>> = {
+  "setup.apply": applyInput,
   "setup.init": initInput,
   "setup.trust": trustInput,
 };
@@ -109,7 +117,13 @@ profile:
     JSON.stringify({ variables: { DOCS_TOKEN: "secret://personal/docs" } }),
   );
 
-  const approveOp = async (op: string, input: Record<string, unknown> = {}) => {
+  const runHandler = async (
+    op: string,
+    input: Record<string, unknown> = {},
+    options: {
+      approve?: (ask: string) => Promise<OwnerApproval | undefined>;
+    } = {},
+  ): Promise<ResultEnvelope> => {
     const request: InvocationRequest = {
       schemaVersion: "forge.invocation/1",
       requestId: `req-${op}`,
@@ -121,14 +135,28 @@ profile:
         device: { id: deviceRoot },
       },
     };
-    return foreground.get(op)!(request, targetFor(op), {
-      root,
-      stateRoot: root,
-      manifestRoot: root,
-      deviceRoot,
-      attendedApproval: () => Promise.resolve(approvalToken),
-    });
+    try {
+      return await foreground.get(op)!(request, targetFor(op), {
+        root,
+        stateRoot: root,
+        manifestRoot: root,
+        deviceRoot,
+        ...(options.approve ? { attendedApproval: options.approve } : {}),
+      });
+    } catch (error) {
+      if (error instanceof ForgeFailure)
+        return {
+          ok: false,
+          op,
+          status: "FAIL",
+          error: error.error,
+          warnings: [],
+        };
+      throw error;
+    }
   };
+  const approveOp = (op: string, input: Record<string, unknown> = {}) =>
+    runHandler(op, input, { approve: () => Promise.resolve(approvalToken) });
 
   const cli = (
     args: readonly string[],
@@ -157,6 +185,65 @@ profile:
     };
   };
 
+  const nodeApply = (
+    input: Record<string, unknown>,
+    extraEnv: Record<string, string | undefined> = {},
+    holdApproval = false,
+  ) => {
+    const node = Bun.which("node");
+    if (!node) throw new Error("Node is required");
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      FORGE_DEVICE_ROOT: deviceRoot,
+      FORGE_DAEMON: "0",
+      ...extraEnv,
+    };
+    for (const [k, v] of Object.entries(env))
+      if (v === undefined) delete env[k];
+    const child = spawn(
+      node,
+      [applyDriver, JSON.stringify({ root, deviceRoot, input, holdApproval })],
+      {
+        cwd: root,
+        env: env as Record<string, string>,
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        windowsHide: true,
+      },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      stdout += chunk.toString();
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr += chunk.toString();
+    });
+    const done = new Promise<{ envelope: ResultEnvelope; prompts: number }>(
+      (resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", (code) => {
+          if (code !== 0) {
+            reject(new Error(stderr || stdout));
+            return;
+          }
+          resolve(
+            JSON.parse(stdout) as { envelope: ResultEnvelope; prompts: number },
+          );
+        });
+      },
+    );
+    const prompted = new Promise<void>((resolve) => {
+      child.once("message", () => resolve());
+    });
+    return {
+      done,
+      prompted,
+      release: () => child.send("release"),
+    };
+  };
+
   return {
     work,
     root,
@@ -165,11 +252,12 @@ profile:
     config,
     write,
     approveOp,
+    runHandler,
     cli,
+    nodeApply,
     [Symbol.dispose]: () => rmSync(work, { recursive: true, force: true }),
   };
 }
-
 test("setup apply refuses uninitialized, untrusted, missing HTTP MCP env var, cross-scope, and local edits", async () => {
   using f = fixture();
   const uninit = f.cli(["setup", "apply", "--json"], { DOCS_TOKEN: "ok" });
@@ -199,7 +287,7 @@ test("setup apply refuses uninitialized, untrusted, missing HTTP MCP env var, cr
     error: { code: "INPUT_CONFLICT" },
   });
 
-  const missingEnv = f.cli(["setup", "apply", "--json"], {
+  const missingEnv = f.cli(["setup", "apply", "--non-interactive", "--json"], {
     DOCS_TOKEN: undefined,
   });
   expect(missingEnv.exitCode).not.toBe(0);
@@ -207,13 +295,32 @@ test("setup apply refuses uninitialized, untrusted, missing HTTP MCP env var, cr
     ok: false,
     error: {
       code: "INPUT_CONFLICT",
-      observed: { refusals: [{ code: "ENV_MISSING", path: "DOCS_TOKEN" }] },
+      observed: { missing: ["DOCS_TOKEN"] },
     },
   });
   expect(existsSync(join(f.home, ".claude/AGENTS.md"))).toBe(false);
 
+  const missingAttended = await f.nodeApply({}, { DOCS_TOKEN: undefined }).done;
+  expect(missingAttended.prompts).toBe(0);
+  expect(missingAttended.envelope).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      observed: { missing: ["DOCS_TOKEN"] },
+    },
+  });
+  expect(existsSync(join(f.home, ".claude/AGENTS.md"))).toBe(false);
+
+  const presentEnv = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(presentEnv.exitCode).toBe(0);
+  expect(existsSync(join(f.home, ".claude/AGENTS.md"))).toBe(true);
+
   f.write(join(f.home, ".claude/AGENTS.md"), "Hand edited.\n");
-  const drift = f.cli(["setup", "apply", "--json"], { DOCS_TOKEN: "ok" });
+  const drift = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
   expect(drift.exitCode).not.toBe(0);
   expect(drift.envelope).toMatchObject({
     ok: false,
@@ -246,17 +353,18 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   const checkV1 = f.cli(["setup", "check", "--json"]).envelope;
   if (!checkV1.ok) throw new Error("check failed");
   const digestV1 = (checkV1.result as { digest: string }).digest;
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
   f.config(
     PIN_PATH,
     JSON.stringify(signBundlePin("personal", 2, digestV1, privPem)),
   );
 
-  const applied = f.cli(
-    ["setup", "apply", "--profile", "personal", "--non-interactive", "--json"],
+  const { envelope: applied, prompts: approvalPrompts } = await f.nodeApply(
+    { profile: "personal" },
     { DOCS_TOKEN: "ok" },
-  );
-  expect(applied.exitCode).toBe(0);
-  expect(applied.envelope).toMatchObject({
+  ).done;
+  expect(approvalPrompts).toBe(1);
+  expect(applied).toMatchObject({
     ok: true,
     result: {
       kind: "agent-config.changed",
@@ -288,18 +396,37 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(journal.status).toBe("committed");
   expect(journal.entries.length).toBeGreaterThan(0);
 
+  const signedOnly = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(signedOnly.exitCode).not.toBe(0);
+  expect(signedOnly.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+
+  const trustedSame = await f.approveOp("setup.trust", {});
+  expect(trustedSame).toMatchObject({
+    ok: true,
+    result: { profile: "personal", revision: 3 },
+  });
   const rerun = f.cli(["setup", "apply", "--non-interactive", "--json"], {
     DOCS_TOKEN: "ok",
   });
   expect(rerun.exitCode).toBe(0);
   expect(rerun.envelope).toMatchObject({
     ok: true,
-    result: { changedSections: [], written: [] },
+    result: {
+      revision: 3,
+      source: "local-pin",
+      changedSections: [],
+      written: [],
+    },
   });
   const rerunJournal = JSON.parse(
     readFileSync(join(f.deviceRoot, "agent-config-journal.json"), "utf8"),
-  ) as { status: string; entries: unknown[] };
-  expect(rerunJournal.entries.length).toBe(journal.entries.length);
+  ) as { status: string };
+  expect(rerunJournal.status).toBe("committed");
 
   f.config("instructions/shared/behavior.md", "Tampered.\n");
   const tampered = f.cli(["setup", "apply", "--non-interactive", "--json"], {
@@ -308,7 +435,7 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(tampered.exitCode).not.toBe(0);
   expect(tampered.envelope).toMatchObject({
     ok: false,
-    error: { code: "APPROVAL_REQUIRED" },
+    error: { code: "INPUT_CONFLICT" },
   });
 
   f.config("instructions/shared/behavior.md", "Be direct.\n");
@@ -316,21 +443,22 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
     PIN_PATH,
     JSON.stringify(signBundlePin("personal", 1, digestV1, privPem)),
   );
-  const rollback = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
-  expect(rollback.exitCode).not.toBe(0);
-  expect(rollback.envelope).toMatchObject({
+  const { envelope: rollback, prompts: rollbackPrompts } = await f.nodeApply(
+    {},
+    { DOCS_TOKEN: "ok" },
+  ).done;
+  expect(rollback).toMatchObject({
     ok: false,
     error: { code: "INPUT_CONFLICT" },
   });
+  expect(rollbackPrompts).toBe(0);
 
   rmSync(join(f.root, PIN_PATH));
   f.config("instructions/shared/behavior.md", "Be direct and brief.\n");
   const trustedAfterSigned = await f.approveOp("setup.trust", {});
   expect(trustedAfterSigned).toMatchObject({
     ok: true,
-    result: { profile: "personal", revision: 3 },
+    result: { profile: "personal", revision: 4 },
   });
   const appliedLocal = f.cli(
     ["setup", "apply", "--non-interactive", "--json"],
@@ -341,7 +469,7 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(appliedLocal.exitCode).toBe(0);
   expect(appliedLocal.envelope).toMatchObject({
     ok: true,
-    result: { revision: 3, source: "local-pin" },
+    result: { revision: 4, source: "local-pin" },
   });
 
   writeFileSync(
@@ -357,6 +485,114 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
     ok: false,
     error: { code: "ACCOUNT_INTEGRITY" },
   });
+});
+
+test("non-interactive apply uses a locally trusted digest without an approval callback and refuses untrusted changes", async () => {
+  using f = fixture();
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+
+  const untrustedRun = await f.nodeApply(
+    { nonInteractive: true },
+    { DOCS_TOKEN: "ok" },
+  ).done;
+  expect(untrustedRun.prompts).toBe(0);
+  expect(untrustedRun.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(JSON.stringify(untrustedRun.envelope)).toContain("forge setup trust");
+  expect(readdirSync(f.home)).toEqual([]);
+
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  const appliedRun = await f.nodeApply(
+    { nonInteractive: true },
+    { DOCS_TOKEN: "ok" },
+  ).done;
+  expect(appliedRun.prompts).toBe(0);
+  expect(appliedRun.envelope).toMatchObject({
+    ok: true,
+    result: { kind: "agent-config.changed", source: "local-pin" },
+  });
+  expect(readFileSync(join(f.home, ".claude/AGENTS.md"), "utf8")).toContain(
+    "Be direct.",
+  );
+
+  f.config("instructions/shared/behavior.md", "Changed after trust.\n");
+  const changedRun = await f.nodeApply(
+    { nonInteractive: true },
+    { DOCS_TOKEN: "ok" },
+  ).done;
+  expect(changedRun.prompts).toBe(0);
+  expect(changedRun.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(JSON.stringify(changedRun.envelope)).toContain("forge setup trust");
+});
+
+test("a concurrent apply refuses UNAVAILABLE while the lock is held and the lock is released", async () => {
+  using f = fixture();
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  const first = f.nodeApply({}, { DOCS_TOKEN: "ok" }, true);
+  await first.prompted;
+
+  const lockPath = join(f.deviceRoot, "agent-config.lock");
+  expect(existsSync(lockPath)).toBe(true);
+  const names = readdirSync(lockPath);
+  expect(names).toHaveLength(1);
+  expect(names[0]?.startsWith("owner-")).toBe(true);
+  const owner = JSON.parse(readFileSync(join(lockPath, names[0]!), "utf8")) as {
+    startTime?: unknown;
+  };
+  expect(typeof owner.startTime).toBe("string");
+
+  const second = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(second.exitCode).not.toBe(0);
+  expect(second.envelope).toMatchObject({
+    ok: false,
+    error: { code: "UNAVAILABLE" },
+  });
+
+  first.release();
+  const finished = await first.done;
+  expect(finished.prompts).toBe(1);
+  expect(finished.envelope).toMatchObject({
+    ok: true,
+    result: { kind: "agent-config.changed" },
+  });
+  expect(existsSync(lockPath)).toBe(false);
+});
+
+test("a stale apply lock from a dead process is reclaimed", async () => {
+  using f = fixture();
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},10000)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  await new Promise<void>((resolve) => child.once("spawn", resolve));
+  const lockPath = join(f.deviceRoot, "agent-config.lock");
+  mkdirSync(lockPath, { recursive: true });
+  writeFileSync(
+    join(lockPath, `owner-${child.pid}-${randomUUID()}`),
+    JSON.stringify({ startTime: "stale-process-start" }),
+  );
+  child.kill();
+  await new Promise<void>((resolve) => child.once("exit", resolve));
+
+  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(applied.exitCode).toBe(0);
+  expect(applied.envelope).toMatchObject({
+    ok: true,
+    result: { kind: "agent-config.changed" },
+  });
+  expect(existsSync(lockPath)).toBe(false);
 });
 
 test("writeDurableIfExpected refuses concurrent creation, modification, and deletion after planning", () => {
