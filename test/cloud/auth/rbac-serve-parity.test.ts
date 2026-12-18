@@ -527,6 +527,43 @@ for (const backend of ["cloud", "serve"] as const) {
         expectDenied(row.role, mintInvite);
       }
 
+      for (const actor of [owner, admin]) {
+        const members = await f.send("/p/p/members", { token: actor.token });
+        expect(members.status).toBe(200);
+        const memberRows = jsonOf(members.text).value?.members as Record<
+          string,
+          unknown
+        >[];
+        expect(memberRows.length).toBe(5);
+        expect(Object.keys(memberRows[0]!).sort()).toEqual([
+          "addedAt",
+          "approver",
+          "issuer",
+          "project",
+          "revokedAt",
+          "role",
+          "subject",
+        ]);
+        const invites = await f.send("/p/p/invites", { token: actor.token });
+        expect(invites.status).toBe(200);
+        const inviteRows = jsonOf(invites.text).value?.invites as Record<
+          string,
+          unknown
+        >[];
+        expect(inviteRows.length).toBe(5);
+        expect(Object.keys(inviteRows[0]!).sort()).toEqual([
+          "createdAt",
+          "expiresAt",
+          "inviteId",
+          "project",
+          "revokedAt",
+          "role",
+          "usedAt",
+          "usedIssuer",
+          "usedSubject",
+        ]);
+      }
+
       const agentMintDevice = await f.send("/p/p/devices", {
         token: agent.token,
         json: { device: "bad", session: "s", ttlMs: day },
