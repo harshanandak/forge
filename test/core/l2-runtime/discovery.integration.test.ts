@@ -348,20 +348,22 @@ test("bare nouns and JSON help advertise the same retry inputs as the full catal
     const { result: entries } = JSON.parse(list.stdout) as {
       result: { op: string }[];
     };
+    const readOperations = async (...args: string[]) => {
+      const reply = await cli([...args, "--json"]);
+      assert.equal(reply.exitCode, 0);
+      const { result } = JSON.parse(reply.stdout) as {
+        result: { operations: { op: string }[] };
+      };
+      return result.operations;
+    };
+    const root = await readOperations("--help");
     for (const noun of ["issue", "memory", "decision"]) {
-      const expected = entries.filter(({ op }) => op.startsWith(`${noun}.`));
+      const matches = ({ op }: { op: string }) => op.startsWith(`${noun}.`);
+      const expected = entries.filter(matches);
       assert.ok(expected.length > 0, noun);
-      for (const args of [
-        [noun, "--json"],
-        [noun, "--help", "--json"],
-      ]) {
-        const reply = await cli(args);
-        assert.equal(reply.exitCode, 0);
-        const { result } = JSON.parse(reply.stdout) as {
-          result: { operations: unknown[] };
-        };
-        assert.deepEqual(result.operations, expected);
-      }
+      assert.deepEqual(root.filter(matches), expected);
+      assert.deepEqual(await readOperations(noun), expected);
+      assert.deepEqual(await readOperations(noun, "--help"), expected);
     }
   });
 }, 60_000);
