@@ -10,11 +10,26 @@ import type {
   DeviceTokenIssuer,
   IssuedDeviceToken,
 } from "../../src/serve/tokens.ts";
+import {
+  DEFAULT_INVITE_TTL_MS,
+  DIRECTORY_SCHEMA,
+  admitInviteInput,
+  approverRole,
+  listInvites,
+  listMembers,
+  mintInvite,
+  revokeInvite,
+  revokeMember as revokeDirectoryMember,
+  roleAllows,
+  type MemberRole,
+} from "./auth/directory.ts";
 import { composeGithub } from "./github-compose.ts";
 import type { ReceiptPrincipal } from "./issue-request-id.ts";
 import { Project } from "./project.ts";
 import type { DurableStorage } from "./store.ts";
 import {
+  approverOf,
+  same,
   tokenParts,
   wellFormed,
   type DeviceInput as CloudDeviceInput,
@@ -191,6 +206,7 @@ interface HostState {
   historyFloor: number | undefined;
   project: string | undefined;
   clearedHead: number | undefined;
+  directoryReady: boolean;
 }
 
 const SYNC_HISTORY_CAP = 512;
@@ -522,6 +538,7 @@ function stateFor(db: SqlDatabase): HostState {
     historyFloor: undefined,
     project: undefined,
     clearedHead: undefined,
+    directoryReady: false,
   };
   states.set(db, state);
   return state;
@@ -768,6 +785,19 @@ const prefixFor = (options: V3HostOptions, project: string): string => {
   return derived === "" ? "work" : derived;
 };
 
+function ensureDirectory(state: HostState): void {
+  if (state.directoryReady) return;
+  state.db.transaction(() => {
+    for (const statement of DIRECTORY_SCHEMA) state.db.run(statement);
+  });
+  state.directoryReady = true;
+}
+
+const okReply = (status: number, value: unknown): ServeReply => ({
+  status,
+  body: { ok: true, value },
+});
+
 async function freshToken(
   call: V3Call,
   db: SqlDatabase,
@@ -804,6 +834,71 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         continue;
       }
     }
+  };
+  const env = (options.env ?? {}) as Record<string, unknown>;
+  let ownerApprover: Promise<string> | undefined;
+  const configuredOwner = async (approver: string): Promise<boolean> => {
+    if (
+      typeof env.CLERK_ISSUER !== "string" ||
+      env.CLERK_ISSUER === "" ||
+      typeof env.FORGE_OWNER_SUBJECT !== "string" ||
+      env.FORGE_OWNER_SUBJECT === ""
+    )
+      return false;
+    ownerApprover ??= approverOf({
+      issuer: env.CLERK_ISSUER,
+      subject: env.FORGE_OWNER_SUBJECT,
+    });
+    return same(approver, await ownerApprover);
+  };
+  const assertApproverCurrent = async (
+    state: HostState,
+    project: string,
+    approver: string | null,
+  ): Promise<MemberRole | undefined> => {
+    if (approver === null) return undefined;
+    if (await configuredOwner(approver)) return "owner";
+    ensureDirectory(state);
+    const role = approverRole(state.db, project, approver);
+    if (role === undefined)
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Membership is no longer granted for this project",
+      );
+    return role;
+  };
+  const memberAdmin = async (
+    call: V3Call,
+    state: HostState,
+    seal: Seal,
+  ): Promise<{
+    readonly role: MemberRole;
+    readonly approver?: string;
+    readonly recheck: () => void;
+  }> => {
+    if (call.auth.kind === "admin")
+      return { role: "owner", recheck: () => undefined };
+    if (call.presented === undefined || !wellFormed(call.presented))
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Member administration needs a device token",
+      );
+    const parts = await tokenParts(call.presented);
+    const verify = () => authorizeV3Token(state.db, seal, parts, Date.now());
+    const checked = verify();
+    if (checked.approver === null)
+      throw fail("AUTH_FORBIDDEN", "Owner or admin role is required");
+    const configured = await configuredOwner(checked.approver);
+    const role = configured
+      ? "owner"
+      : await assertApproverCurrent(state, call.project, checked.approver);
+    if (role === undefined || !roleAllows(role, "manage_members"))
+      throw fail("AUTH_FORBIDDEN", "Owner or admin role is required");
+    return {
+      role,
+      ...(configured ? {} : { approver: checked.approver }),
+      recheck: () => void verify(),
+    };
   };
   const tokens: DeviceTokenIssuer = {
     wellFormed: (presented) => wellFormed(presented),
@@ -1016,6 +1111,12 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       throw fail("INPUT_INVALID", "Sync requires a WebSocket upgrade");
     if (route === "command") {
       const token = await freshToken(call, db, seal, now);
+      const role = await assertApproverCurrent(
+        state,
+        call.project,
+        token.approver,
+      );
+      const readOnly = role !== undefined && !roleAllows(role, "write");
       state.presence.touch(token.device, token.session, now);
       let image = imageFor(db, seal, state);
       let head = image.head;
@@ -1028,6 +1129,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           prefix: prefixFor(options, call.project),
           expiresAt: token.expiresAt,
           now,
+          readOnly,
           approvalConfig: {},
           evidence: {
             ...composeGithub(options.env ?? {}, undefined, call.project),
@@ -1035,7 +1137,9 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
             verifierVersion: "1",
           },
         };
-        const closeProof = await prepareCloseProof(db, image, body, host);
+        const closeProof = readOnly
+          ? undefined
+          : await prepareCloseProof(db, image, body, host);
         let fresh: { now: number; expiresAt: number } | undefined;
         if (closeProof !== undefined) {
           const after = Date.now();
@@ -1070,6 +1174,13 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     }
     if (route === "claim" || route === "renew" || route === "release") {
       const token = await freshToken(call, db, seal, now);
+      const role = await assertApproverCurrent(
+        state,
+        call.project,
+        token.approver,
+      );
+      if (role !== undefined && !roleAllows(role, "write"))
+        throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
       state.presence.touch(token.device, token.session, now);
       const command = Project.admitLeaseRequest(
         route,
@@ -1104,6 +1215,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     }
     if (route === "holder") {
       const token = await freshToken(call, db, seal, now);
+      await assertApproverCurrent(state, call.project, token.approver);
       state.presence.touch(token.device, token.session, now);
       const subject = new URLSearchParams(call.search).get("subject");
       if (subject === null || subject === "")
@@ -1128,6 +1240,93 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         status: 200,
         body: { ok: true, value: summaryOf(image) },
       };
+    }
+    if (route === "invites" || route === "members") {
+      const admin = await memberAdmin(call, state, seal);
+      ensureDirectory(state);
+      if (route === "members") {
+        if (call.method !== "GET")
+          throw fail(
+            "UNKNOWN_COMMAND",
+            `No route for ${call.method} /${route}`,
+          );
+        admin.recheck();
+        return okReply(200, {
+          members: listMembers(db, call.project, admin.approver),
+        });
+      }
+      if (call.method === "GET") {
+        admin.recheck();
+        return okReply(200, {
+          invites: listInvites(db, call.project, admin.approver),
+        });
+      }
+      if (call.method !== "POST")
+        throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
+      const input = admitInviteInput(admin.role, object(body));
+      admin.recheck();
+      const minted = await mintInvite(
+        db,
+        call.project,
+        input.role,
+        input.ttlMs ?? DEFAULT_INVITE_TTL_MS,
+        now,
+        admin.approver,
+      );
+      return okReply(201, {
+        inviteId: minted.inviteId,
+        expiresAt: minted.expiresAt,
+        url: `/invite#${minted.secret}`,
+      });
+    }
+    if (route === "invites/revoke") {
+      if (call.method !== "POST")
+        throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
+      const admin = await memberAdmin(call, state, seal);
+      ensureDirectory(state);
+      const input = object(body);
+      admin.recheck();
+      return okReply(200, {
+        revoked: revokeInvite(
+          db,
+          call.project,
+          text(input, "inviteId"),
+          now,
+          admin.approver,
+        ),
+      });
+    }
+    if (route === "members/revoke") {
+      if (call.method !== "POST")
+        throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
+      const admin = await memberAdmin(call, state, seal);
+      ensureDirectory(state);
+      const input = object(body);
+      const issuer = text(input, "issuer");
+      const subject = text(input, "subject");
+      if (
+        admin.approver !== undefined &&
+        (await configuredOwner(await approverOf({ issuer, subject })))
+      )
+        throw fail("AUTH_FORBIDDEN", "Role cannot revoke this member");
+      admin.recheck();
+      const member = revokeDirectoryMember(
+        db,
+        call.project,
+        issuer,
+        subject,
+        now,
+        admin.approver,
+      );
+      if (member === undefined) throw fail("INPUT_INVALID", "Member not found");
+      const devices = await handler({
+        ...call,
+        route: "revoke",
+        method: "POST",
+        body: JSON.stringify({ approver: member.approver }),
+        auth: { kind: "admin" },
+      });
+      return okReply(200, { member, devices: devices.body });
     }
     if (route === "devices") {
       if (call.method === "GET") {

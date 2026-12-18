@@ -193,6 +193,13 @@ function manifestDigestOf(request: IncomingMessage) {
   return typeof value === "string" ? { manifestDigest: value } : {};
 }
 
+const MEMBER_ADMIN_ROUTES = new Set([
+  "members",
+  "invites",
+  "members/revoke",
+  "invites/revoke",
+]);
+
 export function createServeServer(options: ServeOptions): ServeServer {
   const queue = new ProjectQueue();
   const tokens = options.tokens ?? localDeviceTokenIssuer;
@@ -401,6 +408,11 @@ export function createServeServer(options: ServeOptions): ServeServer {
     if (route.admin) {
       if (presented === undefined || presented === null)
         throw fail("AUTH_REQUIRED", "A bearer token is required");
+      if (MEMBER_ADMIN_ROUTES.has(route.route) && tokens.wellFormed(presented))
+        return {
+          kind: "device",
+          ...(await tokens.authorize(handle.db, handle.seal, presented, now)),
+        };
       if (!options.registry.isAdmin(presented))
         throw fail("AUTH_INVALID", "An admin token is required");
       return { kind: "admin" };

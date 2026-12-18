@@ -14,6 +14,10 @@ import {
 import { createV3Host } from "../../../cloud/src/serve-bridge.ts";
 import { writableStore } from "../../../cloud/src/store.ts";
 import { approverOf } from "../../../cloud/src/tokens.ts";
+import {
+  hasPriorV3RestoreState,
+  hasV2Data,
+} from "../../../cloud/src/v3-store.ts";
 import { ProjectStore } from "../../../src/serve/project-store.ts";
 import { Registry } from "../../../src/serve/registry.ts";
 import { createServeServer } from "../../../src/serve/server.ts";
@@ -83,6 +87,13 @@ const requestInit = (input?: {
 
 const codeOf = (reply: Reply): string | undefined =>
   jsonOf(reply.text).error?.code;
+
+const expectDenied = (label: string, reply: Reply): void =>
+  expect([label, reply.status, codeOf(reply)]).toEqual([
+    label,
+    403,
+    "AUTH_FORBIDDEN",
+  ]);
 
 function cloudBackend(): Backend {
   const projectDb = new Database(":memory:");
@@ -186,7 +197,7 @@ async function serveBackend(): Promise<Backend> {
   registry.register("p", "/data/p.sqlite", 1);
   const opener = makeOpener();
   const projects = new ProjectStore(registry, "/data", opener.open, (db) => {
-    (db as { close(): void }).close();
+    (db as unknown as { close(): void }).close();
   });
   const host = createV3Host({
     env: { CLERK_ISSUER: ISSUER, FORGE_OWNER_SUBJECT: "user_BootstrapOwner" },
@@ -339,6 +350,14 @@ const memberAdminMatrix = [
 
 const escalatedRoles = ["owner", "admin"] as const;
 
+test("serve directory tables alone are not legacy project work state", () => {
+  const db = makeDatabase();
+  for (const statement of DIRECTORY_SCHEMA) db.run(statement);
+  expect(hasV2Data(db, undefined, undefined)).toBe(false);
+  expect(hasPriorV3RestoreState(db)).toBe(false);
+  db.close();
+}, 30_000);
+
 for (const backend of ["cloud", "serve"] as const) {
   test(`${backend} enforces the shared 5-role matrix`, async () => {
     const f = backend === "cloud" ? cloudBackend() : await serveBackend();
@@ -419,20 +438,12 @@ for (const backend of ["cloud", "serve"] as const) {
         const listMembers = await f.send("/p/p/members", {
           token: actor.token,
         });
-        expect([row.role, listMembers.status, codeOf(listMembers)]).toEqual([
-          row.role,
-          403,
-          "AUTH_FORBIDDEN",
-        ]);
+        expectDenied(row.role, listMembers);
         const mintInvite = await f.send("/p/p/invites", {
           token: actor.token,
           json: { role: "viewer" },
         });
-        expect([row.role, mintInvite.status, codeOf(mintInvite)]).toEqual([
-          row.role,
-          403,
-          "AUTH_FORBIDDEN",
-        ]);
+        expectDenied(row.role, mintInvite);
       }
 
       const agentMintDevice = await f.send("/p/p/devices", {
@@ -454,10 +465,7 @@ for (const backend of ["cloud", "serve"] as const) {
         token: bareToken,
         json: { role: "viewer" },
       });
-      expect([bareAdmin.status, codeOf(bareAdmin)]).toEqual([
-        403,
-        "AUTH_FORBIDDEN",
-      ]);
+      expectDenied("bare", bareAdmin);
 
       const adminMintMember = await f.send("/p/p/invites", {
         token: admin.token,
@@ -472,11 +480,7 @@ for (const backend of ["cloud", "serve"] as const) {
           token: admin.token,
           json: { role },
         });
-        expect([role, denied.status, codeOf(denied)]).toEqual([
-          role,
-          403,
-          "AUTH_FORBIDDEN",
-        ]);
+        expectDenied(role, denied);
       }
 
       const ownerMintAdmin = await f.send("/p/p/invites", {
@@ -489,10 +493,7 @@ for (const backend of ["cloud", "serve"] as const) {
         token: admin.token,
         json: { inviteId: adminInviteId },
       });
-      expect([
-        adminRevokeEscalatedInvite.status,
-        codeOf(adminRevokeEscalatedInvite),
-      ]).toEqual([403, "AUTH_FORBIDDEN"]);
+      expectDenied("admin invite", adminRevokeEscalatedInvite);
       const adminRevokeMemberInvite = await f.send("/p/p/invites/revoke", {
         token: admin.token,
         json: { inviteId: memberInviteId },
@@ -508,11 +509,7 @@ for (const backend of ["cloud", "serve"] as const) {
           token: admin.token,
           json: { issuer: ISSUER, subject: protectedSubject },
         });
-        expect([protectedSubject, denied.status, codeOf(denied)]).toEqual([
-          protectedSubject,
-          403,
-          "AUTH_FORBIDDEN",
-        ]);
+        expectDenied(protectedSubject, denied);
       }
 
       const adminRevokesViewer = await f.send("/p/p/members/revoke", {
@@ -528,6 +525,22 @@ for (const backend of ["cloud", "serve"] as const) {
         {},
       );
       expect(viewerAfterRevoke.status).toBe(401);
+
+      const bootstrapInvite = await f.send("/p/p/invites", {
+        token: owner.token,
+        json: { role: "member" },
+      });
+      expect(bootstrapInvite.status).toBe(201);
+      const bootstrapUrl = jsonOf(bootstrapInvite.text).value?.url;
+      await f.redeem(
+        String(bootstrapUrl).split("#")[1]!,
+        "user_BootstrapOwner",
+      );
+      const bootstrapRevoke = await f.send("/p/p/members/revoke", {
+        token: admin.token,
+        json: { issuer: ISSUER, subject: "user_BootstrapOwner" },
+      });
+      expectDenied("user_BootstrapOwner", bootstrapRevoke);
 
       const ownerRevokesAdmin = await f.send("/p/p/members/revoke", {
         token: owner.token,

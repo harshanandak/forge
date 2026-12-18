@@ -1,7 +1,12 @@
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
+import type { MemberRole } from "../../cloud/src/auth/directory.ts";
 import { isClerkMcpRoute } from "../../cloud/src/clerk-mcp.ts";
+import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
+import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
+import { LIST_PROJECTS_TOOL, MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";
 import { guardFixture, probe } from "./v3-project.fixture.ts";
@@ -56,6 +61,7 @@ const replyText = (reply: Reply): string => reply.result.content[0]?.text ?? "";
 async function setup(
   options: {
     membership?: Readonly<Record<string, readonly string[]>>;
+    roles?: Readonly<Record<string, Readonly<Record<string, MemberRole>>>>;
     directoryDown?: boolean;
     realProject?: boolean;
     env?: Record<string, unknown>;
@@ -119,14 +125,16 @@ async function setup(
             `${url.searchParams.get("project")}:${url.searchParams.get("subject")}`,
           );
           if (options.directoryDown) return Promise.reject(new Error("down"));
+          const project = url.searchParams.get("project") ?? "";
+          const subject = url.searchParams.get("subject") ?? "";
+          const active = membership.get(project)?.has(subject) ?? false;
+          const role = options.roles?.[project]?.[subject];
           return Promise.resolve(
             Response.json({
               ok: true,
               value: {
-                active:
-                  membership
-                    .get(url.searchParams.get("project") ?? "")
-                    ?.has(url.searchParams.get("subject") ?? "") ?? false,
+                active,
+                ...(active && role !== undefined ? { role } : {}),
               },
             }),
           );
@@ -340,6 +348,96 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
   ]);
   expect(JSON.stringify(body.result.tools)).not.toContain("$ref");
   expect(f.objectCalls).toHaveLength(0);
+}, 30_000);
+
+test("a unified viewer sees only metadata-marked read-only tools and cannot write", async () => {
+  const f = await setup({
+    membership: { a: ["user_viewer"], b: ["user_viewer"] },
+    roles: {
+      a: { user_viewer: "viewer" },
+      b: { user_viewer: "viewer" },
+    },
+  });
+  const token = await f.token("user_viewer");
+  const listed = await f.call(post(token, rpc("tools/list")));
+  const body = (await listed.json()) as {
+    result: { tools: { name: string }[] };
+  };
+  const catalog = [
+    LIST_PROJECTS_TOOL,
+    ...MCP_TOOLS,
+    ...MEMORY_TOOLS,
+    ...BLOCK_TOOLS,
+    FEEDBACK_TOOL,
+  ];
+  const readOnly = catalog
+    .filter((tool) => tool.annotations.readOnlyHint)
+    .map((tool) => tool.name)
+    .sort();
+  expect(catalog.some((tool) => !tool.annotations.readOnlyHint)).toBe(true);
+  expect(body.result.tools.map((tool) => tool.name).sort()).toEqual(readOnly);
+  const denied = (await (
+    await f.call(
+      post(
+        token,
+        callTool("issue_create", {
+          project: "a",
+          title: "viewer write",
+        }),
+      ),
+    )
+  ).json()) as Reply;
+  expect(denied.result.isError).toBe(true);
+  expect(replyText(denied)).toBe("AUTH_FORBIDDEN: Viewer role is read-only");
+  expect(f.objectCalls).toHaveLength(0);
+}, 30_000);
+
+test("unified write authority is resolved per project for mixed-role members", async () => {
+  const f = await setup({
+    membership: { a: ["user_cross"], b: ["user_cross"] },
+    roles: {
+      a: { user_cross: "viewer" },
+      b: { user_cross: "member" },
+    },
+  });
+  const token = await f.token("user_cross");
+  const listed = await f.call(post(token, rpc("tools/list")));
+  const tools = (
+    (await listed.json()) as {
+      result: { tools: { name: string }[] };
+    }
+  ).result.tools.map((tool) => tool.name);
+  expect(tools).toContain("issue_create");
+  const viewerSide = (await (
+    await f.call(
+      post(
+        token,
+        callTool("issue_create", {
+          project: "a",
+          title: "viewer side",
+        }),
+      ),
+    )
+  ).json()) as Reply;
+  expect(replyText(viewerSide)).toBe(
+    "AUTH_FORBIDDEN: Viewer role is read-only",
+  );
+  expect(f.objectCalls).toHaveLength(0);
+  const memberSide = await f.call(
+    post(
+      token,
+      callTool("issue_create", {
+        project: "b",
+        title: "member side",
+      }),
+    ),
+  );
+  expect(memberSide.status).toBe(200);
+  expect(f.objectCalls).toEqual(["/p/b/mcp"]);
+  expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({
+    op: "issue.create",
+    input: { title: "member side" },
+  });
 }, 30_000);
 
 test("list_projects returns only admitted projects the caller belongs to", async () => {

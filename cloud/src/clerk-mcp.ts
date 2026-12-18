@@ -1,6 +1,10 @@
 import type { AgentIdentity } from "../../src/ports/agent-identity.ts";
 import { writeAgentAudit } from "./agent-audit.ts";
-import { directoryClient } from "./auth/directory.ts";
+import {
+  directoryClient,
+  roleAllows,
+  type MemberRole,
+} from "./auth/directory.ts";
 import {
   FEEDBACK_TOOL,
   feedbackResponse,
@@ -181,7 +185,7 @@ function projectsOf(env: ClerkMcpEnv): Projects | undefined {
     : undefined;
 }
 
-type Standing = "member" | "forbidden" | "unavailable";
+type Standing = MemberRole | "forbidden" | "unavailable";
 
 async function standing(
   env: ClerkMcpEnv,
@@ -194,13 +198,17 @@ async function standing(
     return "unavailable";
   const owner = env.FORGE_OWNER_SUBJECT;
   if (typeof owner === "string" && owner !== "" && subject === owner)
-    return "member";
+    return "owner";
   const directory = directoryClient(env);
   if (directory === undefined) return "forbidden";
   try {
-    return (await directory.isMember(project, issuer, subject))
-      ? "member"
-      : "forbidden";
+    if (directory.memberRole === undefined)
+      return (await directory.isMember(project, issuer, subject))
+        ? "member"
+        : "forbidden";
+    return (
+      (await directory.memberRole(project, issuer, subject)) ?? "forbidden"
+    );
   } catch {
     return "unavailable";
   }
@@ -227,23 +235,24 @@ async function authorizedProjects(
   env: ClerkMcpEnv,
   config: ClerkMcpConfig,
   subject: string,
-): Promise<readonly string[] | "unavailable"> {
-  const authorized: string[] = [];
+): Promise<ReadonlyMap<string, MemberRole> | "unavailable"> {
+  const authorized = new Map<string, MemberRole>();
   for (const project of admittedProjects(env)) {
     const access = await standing(env, config, project, subject);
     if (access === "unavailable") return "unavailable";
-    if (access === "member") authorized.push(project);
+    if (access !== "forbidden") authorized.set(project, access);
   }
   return authorized;
 }
 
 type ProjectResolution =
-  { readonly project: string } | { readonly error: Response };
+  | { readonly project: string; readonly role: MemberRole }
+  | { readonly error: Response };
 
 function resolveProject(
   input: Record<string, unknown>,
   admitted: readonly string[],
-  authorized: readonly string[],
+  authorized: ReadonlyMap<string, MemberRole>,
 ): ProjectResolution {
   const fail = (_status: number, code: string, message: string) => ({
     error: toolError(200, code, message),
@@ -258,19 +267,45 @@ function resolveProject(
       );
     if (!admitted.includes(raw))
       return fail(404, "PROJECT_NOT_FOUND", `Project ${raw} is not admitted`);
-    if (!authorized.includes(raw))
+    const role = authorized.get(raw);
+    if (role === undefined)
       return fail(403, "PROJECT_FORBIDDEN", `Project ${raw} is not authorized`);
-    return { project: raw };
+    return { project: raw, role };
   }
-  if (authorized.length === 1) return { project: authorized[0]! };
-  if (authorized.length === 0)
+  if (authorized.size === 1) {
+    const [project, role] = [...authorized][0]!;
+    return { project, role };
+  }
+  if (authorized.size === 0)
     return fail(403, "FORBIDDEN", "No authorized projects for this caller");
   return fail(
     404,
     "PROJECT_REQUIRED",
-    `project is required; authorized projects are ${authorized.join(", ")}`,
+    `project is required; authorized projects are ${[...authorized.keys()].join(", ")}`,
   );
 }
+
+const readOnlyTools = (tools: readonly McpTool[]): readonly McpTool[] =>
+  tools.filter((tool) => tool.annotations.readOnlyHint);
+
+const visibleTools = (
+  tools: readonly McpTool[],
+  roles: readonly MemberRole[],
+): readonly McpTool[] =>
+  roles.some((role) => roleAllows(role, "write"))
+    ? tools
+    : readOnlyTools(tools);
+
+const writeTool = (
+  tools: readonly McpTool[],
+  name: string | undefined,
+): boolean => {
+  const tool = tools.find((entry) => entry.name === name);
+  return tool !== undefined && !tool.annotations.readOnlyHint;
+};
+
+const viewerWriteRefusal = (): Response =>
+  toolError(200, "AUTH_FORBIDDEN", "Viewer role is read-only");
 
 export async function clerkMcpRoute(
   request: Request,
@@ -357,26 +392,28 @@ export async function clerkMcpRoute(
     return serverError();
   }
   if (result.kind !== "verified") return challenge("invalid_token");
-  let authorized: readonly string[] | undefined;
+  let authorized: ReadonlyMap<string, MemberRole> | undefined;
+  let pinnedRole: MemberRole | undefined;
   if (isUnified) {
     const found = await authorizedProjects(env, config, result.subject);
     if (found === "unavailable") {
       drop();
       return serverError();
     }
-    if (found.length === 0) {
+    if (found.size === 0) {
       drop();
       return json({ error: "forbidden" }, 403);
     }
     authorized = found;
   } else {
     const access = await standing(env, config, project!, result.subject);
-    if (access !== "member") {
+    if (access === "forbidden" || access === "unavailable") {
       drop();
       return access === "forbidden"
         ? json({ error: "forbidden" }, 403)
         : serverError();
     }
+    pinnedRole = access;
   }
   const owner = `oauth-owner:${await approverOf({
     issuer: config.frontendApiUrl,
@@ -590,7 +627,7 @@ export async function clerkMcpRoute(
   if (isUnified) {
     const allowedProjects = authorized!;
     const admittedList = admittedProjects(env);
-    const run: McpRun = (op, input) => {
+    const run: McpRun = (op, input, toolName) => {
       if (!isObject(input))
         return Promise.resolve(
           toolError(400, "INPUT_INVALID", "Tool arguments must be an object"),
@@ -599,22 +636,34 @@ export async function clerkMcpRoute(
         return Promise.resolve(
           Response.json({
             ok: true,
-            result: { projects: [...allowedProjects] },
+            result: { projects: [...allowedProjects.keys()] },
           }),
         );
+      const first = [...allowedProjects][0]!;
       const resolved: ProjectResolution =
         op === FEEDBACK_TOOL.op && input.project === undefined
-          ? { project: allowedProjects[0]! }
+          ? { project: first[0], role: first[1] }
           : resolveProject(input, admittedList, allowedProjects);
       if ("error" in resolved) return Promise.resolve(resolved.error);
+      if (
+        writeTool(UNIFIED_TOOLS, toolName) &&
+        !roleAllows(resolved.role, "write")
+      )
+        return Promise.resolve(viewerWriteRefusal());
       return op === FEEDBACK_TOOL.op
         ? submit(resolved.project, withoutProject(input))
         : forwardIntent(resolved.project, op, withoutProject(input));
     };
-    return mcpRpc(request, run, policy, { tools: UNIFIED_TOOLS });
+    return mcpRpc(request, run, policy, {
+      tools: UNIFIED_TOOLS,
+      visibleTools: visibleTools(UNIFIED_TOOLS, [...allowedProjects.values()]),
+    });
   }
   const pinnedProject = project!;
+  const pinnedTools = [...PINNED_TOOLS, FEEDBACK_TOOL, ...customTools];
   const run: McpRun = (op, input, toolName) => {
+    if (writeTool(pinnedTools, toolName) && !roleAllows(pinnedRole!, "write"))
+      return Promise.resolve(viewerWriteRefusal());
     if (op === "cloud.block-invoke") {
       const target =
         toolName === undefined ? undefined : customTargets.get(toolName);
@@ -628,6 +677,7 @@ export async function clerkMcpRoute(
         : forward(pinnedProject, op, input);
   };
   return mcpRpc(request, run, policy, {
-    tools: [...PINNED_TOOLS, FEEDBACK_TOOL, ...customTools],
+    tools: pinnedTools,
+    visibleTools: visibleTools(pinnedTools, [pinnedRole!]),
   });
 }
