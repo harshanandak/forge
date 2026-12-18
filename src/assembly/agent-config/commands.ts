@@ -377,7 +377,7 @@ async function apply(
 ): Promise<object> {
   return withAgentConfigLock(deviceRoot, async () => {
     const nonInteractive = args.nonInteractive === true;
-    const prepare = () => {
+    const prepare = (recoverPending: boolean) => {
       const { files, bundle, instructions, mcp } = loadAndRender(root);
       const profile = bundle.manifest.profile.name;
       if (typeof args.profile === "string" && args.profile !== profile)
@@ -386,9 +386,9 @@ async function apply(
           "Requested profile does not match the configuration folder.",
         );
       const pendingJournal = readApplyJournal(deviceRoot);
+      let applied = readAppliedState(deviceRoot);
       if (pendingJournal?.status === "pending")
-        recoverPendingApply(deviceRoot, pendingJournal);
-      const applied = readAppliedState(deviceRoot);
+        applied = pendingJournal.previousApplied;
       if (applied && applied.profile !== profile)
         refuse(
           "INPUT_CONFLICT",
@@ -421,6 +421,8 @@ async function apply(
         envPresent,
       );
       if (missing.length > 0) refuseMissingHttpVariables(missing);
+      if (recoverPending && pendingJournal?.status === "pending")
+        recoverPendingApply(deviceRoot, pendingJournal);
       return {
         bundle,
         instructions,
@@ -432,7 +434,7 @@ async function apply(
       };
     };
 
-    let prepared = prepare();
+    let prepared = prepare(nonInteractive);
     if (!nonInteractive) {
       await requireApproval(
         approve,
@@ -441,7 +443,7 @@ async function apply(
       );
       signal?.throwIfAborted();
       const approved = prepared.verified;
-      prepared = prepare();
+      prepared = prepare(true);
       if (
         prepared.verified.digest !== approved.digest ||
         prepared.verified.revision !== approved.revision ||
@@ -622,10 +624,7 @@ async function rollback(
       recoverPendingApply(deviceRoot, selected, args.force === true);
     const journal = readApplyJournal(deviceRoot);
     if (!journal || journal.backupId !== selected.backupId)
-      refuse(
-        "ACCOUNT_INTEGRITY",
-        "Agent-config apply journal changed during rollback approval.",
-      );
+      refuse("ACCOUNT_INTEGRITY", "Apply journal changed during approval.");
     const refused = restoreApplyJournal({
       deviceRoot,
       home: homedir(),
@@ -633,19 +632,12 @@ async function rollback(
       force: args.force === true,
     });
     if (refused.length > 0)
-      refuse(
-        "INPUT_CONFLICT",
-        "Agent-config rollback refused changed entries.",
-        {
-          observed: { backupId: journal.backupId, refused },
-        },
-      );
+      refuse("INPUT_CONFLICT", "Rollback refused changed entries.", {
+        observed: { backupId: journal.backupId, refused },
+      });
     if (journal.previousApplied === undefined) deleteAppliedState(deviceRoot);
     else writeAppliedState(deviceRoot, journal.previousApplied);
-    return {
-      kind: "agent-config.rolled-back",
-      backupId: journal.backupId,
-    };
+    return { kind: "agent-config.rolled-back", backupId: journal.backupId };
   });
 }
 
