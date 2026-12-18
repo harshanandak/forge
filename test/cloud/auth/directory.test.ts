@@ -30,7 +30,7 @@ import {
   type RoleAction,
 } from "../../../cloud/src/auth/directory.ts";
 import { writableStore } from "../../../cloud/src/store.ts";
-import { approverOf } from "../../../cloud/src/tokens.ts";
+import { approverOf, sha256 } from "../../../cloud/src/tokens.ts";
 
 const start = 1_800_000_000_000;
 const ISSUER = "https://clerk.example";
@@ -404,13 +404,66 @@ test("org tables grant inherited roles and fail closed on project or org revocat
   const orgOnly = await addOrgMember(db, org.orgId, OTHER, "member", start);
   expect(memberRole(db, "p", ISSUER, OTHER.subject)).toBe("member");
   expect(approverRole(db, "p", orgOnly.approver)).toBe("member");
-  expect(
-    revokeOrgMember(db, org.orgId, ISSUER, OTHER.subject, start + 2),
-  ).toEqual({
+  expect(revokeMember(db, "p", ISSUER, OTHER.subject, start + 2)).toEqual({
     approver: orgOnly.approver,
   });
   expect(memberRole(db, "p", ISSUER, OTHER.subject)).toBeUndefined();
   expect(approverRole(db, "p", orgOnly.approver)).toBeUndefined();
+  expect(revokeMember(db, "p", ISSUER, OTHER.subject, start + 3)).toEqual({
+    approver: orgOnly.approver,
+  });
+
+  const third: DirectoryIdentity = { issuer: ISSUER, subject: "user_Third3" };
+  const thirdOrg = await addOrgMember(db, org.orgId, third, "member", start);
+  expect(memberRole(db, "p", ISSUER, third.subject)).toBe("member");
+  expect(
+    revokeOrgMember(db, org.orgId, ISSUER, third.subject, start + 4),
+  ).toEqual({
+    approver: thirdOrg.approver,
+  });
+  expect(memberRole(db, "p", ISSUER, third.subject)).toBeUndefined();
+  expect(approverRole(db, "p", thirdOrg.approver)).toBeUndefined();
+  expect(
+    revokeMember(db, "p", ISSUER, third.subject, start + 5),
+  ).toBeUndefined();
+}, 30_000);
+
+test("upgrading a directory migrates persisted tester members and invites to member", async () => {
+  const { storage } = storageOf(new Database(":memory:"));
+  const db = writableStore(storage);
+  db.run(
+    "CREATE TABLE domain_cloud_members (project TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL, invite_hash TEXT NOT NULL, added_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (project, issuer, subject))",
+  );
+  db.run(
+    "CREATE TABLE domain_cloud_invites (hash TEXT PRIMARY KEY, project TEXT NOT NULL, role TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, used_issuer TEXT, used_subject TEXT, revoked_at INTEGER)",
+  );
+  const existingApprover = await approverOf(TESTER);
+  db.run(
+    "INSERT INTO domain_cloud_members (project, issuer, subject, approver, role, invite_hash, added_at, revoked_at) VALUES (?, ?, ?, ?, 'tester', 'legacy-hash', ?, NULL)",
+    ["p", ISSUER, TESTER.subject, existingApprover, start],
+  );
+  const secret = "legacy-secret-for-tester-invite-upgrade-test1";
+  const secretHash = await sha256(secret);
+  db.run(
+    "INSERT INTO domain_cloud_invites (hash, project, role, created_at, expires_at) VALUES (?, 'p', 'tester', ?, ?)",
+    [secretHash, start, start + 60_000],
+  );
+  const upgraded = durableDirectory({
+    idFromName: (name: string) => name,
+    get: () => new Directory({ storage }),
+  });
+  expect(await upgraded.isMember("p", ISSUER, TESTER.subject)).toBe(true);
+  expect(await upgraded.memberRole!("p", ISSUER, TESTER.subject)).toBe(
+    "member",
+  );
+  expect(await upgraded.approverRole!("p", existingApprover)).toBe("member");
+  const redeemed = await upgraded.redeemInvite(secret, OTHER);
+  expect(redeemed).toMatchObject({
+    project: "p",
+    issuer: ISSUER,
+    subject: OTHER.subject,
+    role: "member",
+  });
 }, 30_000);
 
 test("memberRoleOf falls back cleanly and fails closed on corrupted stored roles", async () => {

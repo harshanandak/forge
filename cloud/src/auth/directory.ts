@@ -47,6 +47,8 @@ export const DIRECTORY_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS ${ORGS} (org_id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ${ORG_MEMBERS} (org_id TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL, added_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (org_id, issuer, subject))`,
   `CREATE TABLE IF NOT EXISTS ${ORG_PROJECTS} (project TEXT PRIMARY KEY, org_id TEXT NOT NULL, added_at INTEGER NOT NULL)`,
+  `UPDATE ${MEMBERS} SET role='${MEMBER_ROLE}' WHERE role='tester'`,
+  `UPDATE ${INVITES} SET role='${MEMBER_ROLE}' WHERE role='tester'`,
 ];
 
 export interface Org {
@@ -395,7 +397,20 @@ export function revokeMember(
     `SELECT approver FROM ${MEMBERS} WHERE project=? AND issuer=? AND subject=?`,
     [project, issuer, subject],
   );
-  if (row === undefined) return undefined;
+  if (row === undefined)
+    return db.transaction(() => {
+      const inherited = db.get(
+        `SELECT m.approver, m.role FROM ${ORG_PROJECTS} p JOIN ${ORG_MEMBERS} m ON m.org_id=p.org_id WHERE p.project=? AND m.issuer=? AND m.subject=? AND m.revoked_at IS NULL`,
+        [project, issuer, subject],
+      );
+      if (inherited === undefined) return undefined;
+      const approver = String(inherited.approver);
+      db.run(
+        `INSERT INTO ${MEMBERS} (project, issuer, subject, approver, role, invite_hash, added_at, revoked_at) VALUES (?, ?, ?, ?, ?, '', ?, ?) ON CONFLICT(project, issuer, subject) DO UPDATE SET revoked_at=COALESCE(revoked_at, excluded.revoked_at)`,
+        [project, issuer, subject, approver, String(inherited.role), now, now],
+      );
+      return { approver };
+    });
   db.run(
     `UPDATE ${MEMBERS} SET revoked_at=? WHERE project=? AND issuer=? AND subject=? AND revoked_at IS NULL`,
     [now, project, issuer, subject],
