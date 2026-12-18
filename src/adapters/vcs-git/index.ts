@@ -428,9 +428,13 @@ function plainMetadataFile(
   path: string,
   limit = ORIGIN_CONFIG_LIMIT_BYTES,
 ): string | undefined {
-  const stat = metadataEntry(path);
-  if (!stat?.isFile() || stat.size > limit) return undefined;
-  return readFileSync(path, "utf8");
+  try {
+    const stat = metadataEntry(path);
+    if (!stat?.isFile() || stat.size > limit) return undefined;
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
 }
 
 function ownedByCurrentUser(path: string): boolean {
@@ -699,11 +703,24 @@ export function createVcsPort(options: VcsAdapterOptions): VcsPort {
     return result;
   }
 
+  const tryFast = <T>(
+    dir: string,
+    read: (store: FastRefStore, repo: PlainGitRepo) => T | undefined,
+  ): T | undefined => {
+    try {
+      const plain = plainNonBareRepo(dir, env);
+      return plain === undefined ? undefined : read(refStoreFor(plain), plain);
+    } catch {
+      return undefined;
+    }
+  };
+
   return {
     async root(dir: string): Promise<string | Unavailable> {
-      const plain = plainNonBareRepo(dir, env);
-      if (plain !== undefined && plain.entryRoot === plain.top)
-        return plain.top;
+      const top = tryFast(dir, (_store, plain) =>
+        plain.entryRoot === plain.top ? plain.top : undefined,
+      );
+      if (top !== undefined) return top;
       const outcome = await git(dir, ["rev-parse", "--show-toplevel"]);
       if (!outcome.ok) return outcome.unavailable;
       const { result } = outcome;
@@ -718,11 +735,8 @@ export function createVcsPort(options: VcsAdapterOptions): VcsPort {
           "Pass a branch, tag or revision name.",
         );
       }
-      const plain = plainNonBareRepo(root, env);
-      if (plain !== undefined) {
-        const fast = fastRevision(refStoreFor(plain), ref);
-        if (fast !== undefined) return fast;
-      }
+      const fast = tryFast(root, (store) => fastRevision(store, ref));
+      if (fast !== undefined) return fast;
       const outcome = await git(root, [
         "rev-parse",
         "--verify",
@@ -743,11 +757,8 @@ export function createVcsPort(options: VcsAdapterOptions): VcsPort {
     },
 
     async currentBranch(root: string): Promise<string | undefined> {
-      const plain = plainNonBareRepo(root, env);
-      if (plain !== undefined) {
-        const fast = fastCurrentBranch(refStoreFor(plain));
-        if (fast !== undefined) return fast.branch;
-      }
+      const fast = tryFast(root, (store) => fastCurrentBranch(store));
+      if (fast !== undefined) return fast.branch;
       // exit 1 with --quiet means HEAD is detached; an unborn branch still has a name.
       const result = await mustGit(
         root,
@@ -768,16 +779,13 @@ export function createVcsPort(options: VcsAdapterOptions): VcsPort {
           "Pass the remote's name, for example origin.",
         );
       }
-      const plain = plainNonBareRepo(root, env);
-      if (plain !== undefined) {
-        const fast = fastDefaultBranch(refStoreFor(plain), remote);
-        if (fast?.kind === "branch") return fast.branch;
-        if (fast?.kind === "missing")
-          return unavailable(
-            `the default branch of "${remote}" is not recorded locally`,
-            `Fetch it, then run git remote set-head ${remote} --auto.`,
-          );
-      }
+      const fast = tryFast(root, (store) => fastDefaultBranch(store, remote));
+      if (fast?.kind === "branch") return fast.branch;
+      if (fast?.kind === "missing")
+        return unavailable(
+          `the default branch of "${remote}" is not recorded locally`,
+          `Fetch it, then run git remote set-head ${remote} --auto.`,
+        );
       const prefix = `refs/remotes/${remote}/`;
       const outcome = await git(root, [
         "symbolic-ref",
