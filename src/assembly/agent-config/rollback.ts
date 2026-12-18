@@ -87,9 +87,7 @@ function backupBytes(context: RestoreContext, entry: JournalEntry): Uint8Array {
     return integrity("Agent-config backup file is missing or unreadable.");
   }
   if (bytes === undefined || digestBytes(bytes) !== entry.beforeSha256)
-    return integrity(
-      "Agent-config backup file is missing or does not match the journal.",
-    );
+    return integrity("Agent-config backup file is missing or changed.");
   return bytes;
 }
 
@@ -97,14 +95,13 @@ function keyStates(
   doc: Record<string, unknown>,
   keys: readonly (readonly string[])[],
 ): JournalKeyValue[] | undefined {
-  const states: JournalKeyValue[] = [];
-  for (const key of keys) {
+  const states = keys.flatMap((key) => {
     const nested = readNestedKey(doc, key);
-    if (!nested.ok) return undefined;
+    if (!nested.ok) return [];
     const value = nested.value;
-    states.push({ key, present: value !== undefined, value: value ?? null });
-  }
-  return states;
+    return [{ key, present: value !== undefined, value: value ?? null }];
+  });
+  return states.length === keys.length ? states : undefined;
 }
 
 interface RestoreContext {
@@ -184,10 +181,8 @@ function restoreKeyEntry(
   writeRestored(context, entry, bytes, current);
 }
 
-const digestBlock = (block: string | undefined): string | undefined =>
-  block === undefined
-    ? undefined
-    : digestBytes(new TextEncoder().encode(block));
+const digestBlock = (block: string | undefined): string =>
+  digestBytes(new TextEncoder().encode(block ?? ""));
 
 function restoreBlockEntry(
   context: RestoreContext,
@@ -221,16 +216,11 @@ function restoreBlockEntry(
   if (!context.force && digest !== entry.expectedAfterSha256)
     return conflict(entry.path);
   const text = currentText ?? "";
-  const next =
-    beforeBlock === undefined
-      ? currentMatch.kind === "found"
-        ? `${text.slice(0, currentMatch.from)}${text.slice(currentMatch.to)}`
-        : text
-      : spliceManagedBlock(
-          text,
-          beforeBlock,
-          currentMatch.kind === "found" ? currentMatch : undefined,
-        );
+  const next = spliceManagedBlock(
+    text,
+    beforeBlock ?? "",
+    currentMatch.kind === "found" ? currentMatch : undefined,
+  );
   if (created && next.trim() === "") {
     if (current !== undefined) context.homeFiles.remove(entry.path, current);
     return;
@@ -264,10 +254,7 @@ export function restoreApplyJournal(options: {
 }): string[] {
   const backupId = options.journal.backupId;
   if (backupId === undefined)
-    refuse(
-      "INPUT_CONFLICT",
-      "Agent-config journal predates private backups and cannot be rolled back.",
-    );
+    refuse("INPUT_CONFLICT", "Journal predates backups and cannot roll back.");
   const context: RestoreContext = {
     deviceRoot: options.deviceRoot,
     home: options.home,

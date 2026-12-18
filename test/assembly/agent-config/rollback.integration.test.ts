@@ -19,6 +19,7 @@ import type {
   ResultEnvelope,
 } from "../../../src/generated/types.ts";
 import manifest from "../../../src/blocks/agent-config/forge.block.json" with { type: "json" };
+import applyInput from "../../../src/blocks/agent-config/schemas/apply-input.json" with { type: "json" };
 import initInput from "../../../src/blocks/agent-config/schemas/init-input.json" with { type: "json" };
 import trustInput from "../../../src/blocks/agent-config/schemas/trust-input.json" with { type: "json" };
 
@@ -37,6 +38,7 @@ const { ForgeFailure } = (await import(
 )) as typeof import("../../../src/contract/failure.ts");
 
 const schemas: Readonly<Record<string, SchemaObject>> = {
+  "setup.apply": applyInput,
   "setup.init": initInput,
   "setup.trust": trustInput,
 };
@@ -88,6 +90,7 @@ function fixture() {
     skill: string;
     hygiene: boolean;
     mcp: boolean;
+    harnesses?: string;
   }) => {
     config("instructions/shared/behavior.md", `${options.instruction}\n`);
     config(
@@ -100,7 +103,7 @@ function fixture() {
 profile:
   name: personal
   dataRule: discount
-  harnesses: [claude, hermes]
+  harnesses: ${options.harnesses ?? "[claude, hermes]"}
   instructions: [instructions/shared/behavior.md]
   skills: [skills/*]
 ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
@@ -118,6 +121,7 @@ ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
   const runHandler = async (
     op: string,
     input: Record<string, unknown> = {},
+    approve = true,
   ): Promise<ResultEnvelope> => {
     const request: InvocationRequest = {
       schemaVersion: "forge.invocation/1",
@@ -136,7 +140,8 @@ ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
         stateRoot: root,
         manifestRoot: root,
         deviceRoot,
-        attendedApproval: () => Promise.resolve(approvalToken),
+        attendedApproval: () =>
+          Promise.resolve(approve ? approvalToken : undefined),
       });
     } catch (error) {
       if (error instanceof ForgeFailure)
@@ -380,6 +385,60 @@ test("a pending apply journal is unwound before the next apply completes", async
     ).env.ENABLE_TOOL_SEARCH,
   ).toBe("true");
   expect(journal(f.deviceRoot).status).toBe("committed");
+});
+
+test("a rejected apply approval leaves pending apply files untouched", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const current = journal(f.deviceRoot);
+  const journalPath = join(f.deviceRoot, "agent-config-journal.json");
+  writeFileSync(journalPath, JSON.stringify({ ...current, status: "pending" }));
+  const agentPath = join(f.home, ".claude/AGENTS.md");
+  const settingsPath = join(f.home, ".claude/settings.json");
+  const appliedPath = join(f.deviceRoot, "agent-config-applied.json");
+  const agentBefore = readFileSync(agentPath, "utf8");
+  const settingsBefore = readFileSync(settingsPath, "utf8");
+  const appliedBefore = readFileSync(appliedPath, "utf8");
+
+  const refused = await f.runHandler("setup.apply", {}, false);
+  expect(refused).toMatchObject({
+    ok: false,
+    error: { code: "APPROVAL_REQUIRED" },
+  });
+  expect(readFileSync(agentPath, "utf8")).toBe(agentBefore);
+  expect(readFileSync(settingsPath, "utf8")).toBe(settingsBefore);
+  expect(readFileSync(appliedPath, "utf8")).toBe(appliedBefore);
+  expect(journal(f.deviceRoot).status).toBe("pending");
+});
+
+test("rollback recognizes a managed block removed by apply", async () => {
+  using f = fixture();
+  f.write(join(f.home, ".claude/settings.json"), '{"theme":"dark"}\n');
+  expect((await f.runHandler("setup.init")).ok).toBe(true);
+  const harnesses = "[claude, codex]";
+  f.manifestText({
+    instruction: "Be direct.",
+    skill: "Steps.",
+    hygiene: false,
+    mcp: true,
+    harnesses,
+  });
+  await applyCurrent(f);
+  const path = join(f.home, ".codex/config.toml");
+  expect(readFileSync(path, "utf8")).toContain("[mcp_servers.docs]");
+  f.manifestText({
+    instruction: "Be direct.",
+    skill: "Steps.",
+    hygiene: false,
+    mcp: false,
+    harnesses,
+  });
+  await applyCurrent(f);
+  expect(readFileSync(path, "utf8")).not.toContain("[mcp_servers.docs]");
+
+  const rolled = f.operation("agent-config.rollback", {});
+  expect(rolled.envelope).toMatchObject({ ok: true });
+  expect(readFileSync(path, "utf8")).toContain("[mcp_servers.docs]");
 });
 
 test("rollback preserves user keys in a settings file created by apply", async () => {

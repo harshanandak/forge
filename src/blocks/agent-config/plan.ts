@@ -754,7 +754,7 @@ export function planApply(options: {
         changed: beforeSha256 !== afterSha256,
         beforeSha256,
         afterSha256,
-        ownershipDigest: afterSha256,
+        ownershipDigest: digestBytes(encoder.encode("")),
         content: nextBytes,
       });
       continue;
