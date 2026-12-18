@@ -35,7 +35,7 @@ const V3_SEAL_KEY = Buffer.alloc(32, 9).toString("base64url");
 type Fetcher = { fetch: (request: Request, env: never) => Promise<Response> };
 
 function fixture() {
-  let t = start;
+  const t = start;
   spyOn(Date, "now").mockImplementation(() => t);
   const projectDb = new Database(":memory:");
   const { storage } = browserStorage(projectDb);
@@ -112,9 +112,12 @@ function fixture() {
     GRANT_STATE: oauthNamespace,
     DIRECTORY,
   };
-  let project!: Project;
-  vars.PROJECTS = { idFromName: (name: string) => name, get: () => project };
-  project = new Project({ storage, id: { toString: () => "p" } }, vars, {
+  const holder: { project?: Project } = {};
+  vars.PROJECTS = {
+    idFromName: (name: string) => name,
+    get: () => holder.project,
+  };
+  holder.project = new Project({ storage, id: { toString: () => "p" } }, vars, {
     upstream,
     redemption,
     directory,
