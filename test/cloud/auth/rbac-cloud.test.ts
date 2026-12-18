@@ -1,0 +1,530 @@
+import { expect, mock, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { Project } from "../../../cloud/src/project.ts";
+import { Directory } from "../../../cloud/src/adapters/workers-oauth/directory.ts";
+import {
+  DIRECTORY_SCHEMA,
+  addOrgMember,
+  bindOrgProject,
+  createOrg,
+  durableDirectory,
+  type MemberRole,
+} from "../../../cloud/src/auth/directory.ts";
+import type { InviteUpstream } from "../../../cloud/src/auth/invite-browser.ts";
+import { writableStore } from "../../../cloud/src/store.ts";
+import { approverOf } from "../../../cloud/src/tokens.ts";
+import type { IdentityClaims } from "../../../src/ports/identity.ts";
+import { browserStorage } from "../browser-storage.fixture.ts";
+import { testIdentityVerifier } from "../../contract/lib/identity-verifier.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: crypto.timingSafeEqual.bind(crypto),
+  });
+await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
+const { createConfiguredWorker } =
+  await import("../../../cloud/src/adapters/workers-oauth/compose.ts");
+
+const start = 1_800_000_000_000;
+const day = 86_400_000;
+const ORIGIN = "https://w.example";
+const ADMIN_TOKEN = "admin-secret";
+const ISSUER = "https://clerk.example";
+const V3_SEAL_KEY = Buffer.alloc(32, 9).toString("base64url");
+
+type Fetcher = { fetch: (request: Request, env: never) => Promise<Response> };
+
+function fixture() {
+  let t = start;
+  spyOn(Date, "now").mockImplementation(() => t);
+  const projectDb = new Database(":memory:");
+  const { storage } = browserStorage(projectDb);
+  const directoryDb = new Database(":memory:");
+  const directoryStore = browserStorage(directoryDb);
+  const directoryObject = new Directory({ storage: directoryStore.storage });
+  const DIRECTORY = {
+    idFromName: (name: string) => name,
+    get: () => directoryObject,
+  };
+  const directory = durableDirectory(DIRECTORY);
+  let activeSubject = "user_Agent1";
+  const claims = new Map<string, number>();
+  const upstream: InviteUpstream = {
+    begin: (state) =>
+      Promise.resolve(`https://clerk.example/oauth/authorize?s=${state}`),
+    verify: async (request, now) => {
+      const proof = new URL(request.url).searchParams.get("proof") ?? "";
+      const scenario: IdentityClaims = {
+        issuer: ISSUER,
+        subject: activeSubject,
+        audience: "client",
+        expiresAt: t + 3_600_000,
+        authenticatedAt: t - 1_000,
+      };
+      const result = await testIdentityVerifier(
+        new Map([[proof, scenario]]),
+      ).verify(proof, "client", now);
+      return {
+        ...result,
+        ...(result.ok ? { verifiedAudience: result.identity.audience } : {}),
+      };
+    },
+  };
+  const redemption = {
+    claimOnce: (hash: string, until: number) => {
+      if ((claims.get(hash) ?? 0) > t) return Promise.resolve(false);
+      claims.set(hash, until);
+      return Promise.resolve(true);
+    },
+  };
+  const oauthNamespace = {
+    idFromName: (name: string) => name,
+    get: () => ({ fetch: () => Promise.resolve(Response.json({})) }),
+  };
+  const kv = new Map<string, string>();
+  const OAUTH_KV = {
+    get: (key: string) => Promise.resolve(kv.get(key) ?? null),
+    put: (key: string, value: string) => {
+      kv.set(key, value);
+      return Promise.resolve();
+    },
+    delete: (key: string) => {
+      kv.delete(key);
+      return Promise.resolve();
+    },
+    list: () => Promise.resolve({ keys: [], list_complete: true, cursor: "" }),
+  };
+  const vars: Record<string, unknown> = {
+    FORGE_CLOUD_PROJECT: "p",
+    FORGE_V3_PROJECTS: "p",
+    FORGE_CLOUD_ID_PREFIX: "work",
+    V3_SEAL_KEY,
+    DEVICE_LOGIN_HMAC_KEY: Buffer.alloc(32, 7).toString("base64url"),
+    CLERK_ISSUER: ISSUER,
+    FORGE_OWNER_SUBJECT: "user_BootstrapOwner",
+    CLERK_CLIENT_ID: "client",
+    CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
+    FORGE_API_RESOURCE: ORIGIN,
+    OAUTH_TIMEOUT_MS: "5000",
+    ADMIN_TOKEN,
+    OAUTH_KV,
+    CODE_REDEMPTION: oauthNamespace,
+    GRANT_STATE: oauthNamespace,
+    DIRECTORY,
+  };
+  let project!: Project;
+  vars.PROJECTS = { idFromName: (name: string) => name, get: () => project };
+  project = new Project({ storage, id: { toString: () => "p" } }, vars, {
+    upstream,
+    redemption,
+    directory,
+  });
+  const worker: Fetcher = createConfiguredWorker();
+
+  const send = async (
+    path: string,
+    init: {
+      method?: string;
+      token?: string;
+      json?: unknown;
+      form?: Record<string, string>;
+      cookie?: string;
+      ip?: string;
+    } = {},
+  ) => {
+    const method =
+      init.method ?? (init.json !== undefined || init.form ? "POST" : "GET");
+    const headers: Record<string, string> = {
+      "CF-Connecting-IP": init.ip ?? "203.0.113.10",
+    };
+    if (init.token !== undefined)
+      headers.authorization = `Bearer ${init.token}`;
+    if (init.cookie !== undefined) headers.Cookie = init.cookie;
+    if (init.form !== undefined)
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+    if (init.json !== undefined) headers["Content-Type"] = "application/json";
+    if (method === "POST") headers.Origin = ORIGIN;
+    const body =
+      init.form !== undefined
+        ? new URLSearchParams(init.form).toString()
+        : init.json !== undefined
+          ? JSON.stringify(init.json)
+          : undefined;
+    const response = await worker.fetch(
+      new Request(`${ORIGIN}${path}`, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body }),
+      }),
+      vars as never,
+    );
+    const text = await response.text();
+    return { status: response.status, text, headers: response.headers };
+  };
+
+  const jsonOf = (text: string) =>
+    JSON.parse(text) as {
+      ok?: boolean;
+      value?: Record<string, unknown>;
+      result?: Record<string, unknown>;
+      error?: { code?: string; message?: string };
+    };
+
+  const provision = async () => {
+    const reply = await send("/p/p/provision", {
+      token: ADMIN_TOKEN,
+      json: {},
+    });
+    expect(reply.status).toBe(200);
+  };
+
+  const enroll = async (subject: string, role: MemberRole) => {
+    const invite = await directory.mintInvite("p", role);
+    const member = await directory.redeemInvite(invite.secret, {
+      issuer: ISSUER,
+      subject,
+    });
+    expect(member?.role).toBe(role);
+    const issued = await send("/p/p/devices", {
+      token: ADMIN_TOKEN,
+      json: {
+        device: `dev-${subject}`,
+        session: `sess-${subject}`,
+        ttlMs: day,
+        approver: member!.approver,
+      },
+    });
+    expect(issued.status).toBe(200);
+    return {
+      subject,
+      approver: member!.approver,
+      token: String(jsonOf(issued.text).value?.token),
+    };
+  };
+
+  return {
+    directory,
+    directoryStorage: directoryStore.storage,
+    send,
+    jsonOf,
+    provision,
+    enroll,
+    setActiveSubject: (subject: string) => {
+      activeSubject = subject;
+    },
+    close: () => {
+      projectDb.close();
+      directoryDb.close();
+    },
+  };
+}
+
+test("Cloud DO enforces 5-role RBAC across writes, leases, and member/invite admin routes", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const owner = await f.enroll("user_OwnerRole", "owner");
+    const admin = await f.enroll("user_AdminRole", "admin");
+    const member = await f.enroll("user_MemberRole", "member");
+    const agent = await f.enroll("user_AgentRole", "agent");
+    const viewer = await f.enroll("user_ViewerRole", "viewer");
+
+    const created = await f.send("/p/p/command", {
+      token: member.token,
+      json: {
+        requestId: "rbac-create-1",
+        op: "issue.create",
+        input: { title: "Member task" },
+        context: { actor: { kind: "human", id: "member" } },
+      },
+    });
+    expect(created.status).toBe(200);
+    const issueId = String(f.jsonOf(created.text).result?.id);
+
+    const memberClaim = await f.send("/p/p/claim", {
+      token: member.token,
+      json: {
+        requestId: "rbac-claim-1",
+        subject: `issue:${issueId}`,
+        holder: {
+          actor: { kind: "human", id: "member" },
+          session: { id: "sess-user_MemberRole" },
+        },
+        ttlMs: 60_000,
+      },
+    });
+    expect(memberClaim.status).toBe(200);
+
+    const viewerRead = await f.send("/p/p/command", {
+      token: viewer.token,
+      json: {
+        requestId: "rbac-viewer-read-1",
+        op: "issue.list",
+        input: {},
+        context: { actor: { kind: "human", id: "viewer" } },
+      },
+    });
+    expect(viewerRead.status).toBe(200);
+
+    const viewerHolder = await f.send(
+      `/p/p/holder?subject=${encodeURIComponent(`issue:${issueId}`)}`,
+      { token: viewer.token },
+    );
+    expect(viewerHolder.status).toBe(200);
+
+    const viewerWrite = await f.send("/p/p/command", {
+      token: viewer.token,
+      json: {
+        requestId: "rbac-viewer-write-1",
+        op: "issue.create",
+        input: { title: "Denied" },
+        context: { actor: { kind: "human", id: "viewer" } },
+      },
+    });
+    expect([
+      viewerWrite.status,
+      f.jsonOf(viewerWrite.text).error?.code,
+    ]).toEqual([403, "AUTH_FORBIDDEN"]);
+
+    const viewerClaim = await f.send("/p/p/claim", {
+      token: viewer.token,
+      json: {
+        requestId: "rbac-viewer-claim-1",
+        subject: "issue:work-99",
+        holder: {
+          actor: { kind: "human", id: "viewer" },
+          session: { id: "sess-user_ViewerRole" },
+        },
+        ttlMs: 60_000,
+      },
+    });
+    expect([
+      viewerClaim.status,
+      f.jsonOf(viewerClaim.text).error?.code,
+    ]).toEqual([403, "AUTH_FORBIDDEN"]);
+
+    const agentWrite = await f.send("/p/p/command", {
+      token: agent.token,
+      json: {
+        requestId: "rbac-agent-write-1",
+        op: "issue.create",
+        input: { title: "Agent task" },
+        context: { actor: { kind: "agent", id: "agent" } },
+      },
+    });
+    expect(agentWrite.status).toBe(200);
+
+    for (const denied of [member, agent, viewer]) {
+      const listMembers = await f.send("/p/p/members", { token: denied.token });
+      expect([
+        denied.subject,
+        listMembers.status,
+        f.jsonOf(listMembers.text).error?.code,
+      ]).toEqual([denied.subject, 403, "AUTH_FORBIDDEN"]);
+      const mintInvite = await f.send("/p/p/invites", {
+        token: denied.token,
+        json: { role: "viewer" },
+      });
+      expect([
+        denied.subject,
+        mintInvite.status,
+        f.jsonOf(mintInvite.text).error?.code,
+      ]).toEqual([denied.subject, 403, "AUTH_FORBIDDEN"]);
+    }
+
+    const agentMintDevice = await f.send("/p/p/devices", {
+      token: agent.token,
+      json: { device: "bad", session: "s", ttlMs: day },
+    });
+    expect([
+      agentMintDevice.status,
+      f.jsonOf(agentMintDevice.text).error?.code,
+    ]).toEqual([401, "AUTH_INVALID"]);
+
+    const unattributed = await f.send("/p/p/devices", {
+      token: ADMIN_TOKEN,
+      json: { device: "bare", session: "s-bare", ttlMs: day },
+    });
+    const bareToken = String(f.jsonOf(unattributed.text).value?.token);
+    const bareAdmin = await f.send("/p/p/invites", {
+      token: bareToken,
+      json: { role: "viewer" },
+    });
+    expect([bareAdmin.status, f.jsonOf(bareAdmin.text).error?.code]).toEqual([
+      403,
+      "AUTH_FORBIDDEN",
+    ]);
+
+    const adminMintMember = await f.send("/p/p/invites", {
+      token: admin.token,
+      json: { role: "member" },
+    });
+    expect(adminMintMember.status).toBe(201);
+    const memberInviteId = String(
+      f.jsonOf(adminMintMember.text).value?.inviteId,
+    );
+
+    for (const escalated of ["owner", "admin"] as const) {
+      const denied = await f.send("/p/p/invites", {
+        token: admin.token,
+        json: { role: escalated },
+      });
+      expect([denied.status, f.jsonOf(denied.text).error?.code]).toEqual([
+        403,
+        "AUTH_FORBIDDEN",
+      ]);
+    }
+
+    const ownerMintAdmin = await f.send("/p/p/invites", {
+      token: owner.token,
+      json: { role: "admin" },
+    });
+    expect(ownerMintAdmin.status).toBe(201);
+    const adminInviteId = String(f.jsonOf(ownerMintAdmin.text).value?.inviteId);
+
+    const adminRevokeEscalatedInvite = await f.send("/p/p/invites/revoke", {
+      token: admin.token,
+      json: { inviteId: adminInviteId },
+    });
+    expect([
+      adminRevokeEscalatedInvite.status,
+      f.jsonOf(adminRevokeEscalatedInvite.text).error?.code,
+    ]).toEqual([403, "AUTH_FORBIDDEN"]);
+
+    const adminRevokeMemberInvite = await f.send("/p/p/invites/revoke", {
+      token: admin.token,
+      json: { inviteId: memberInviteId },
+    });
+    expect(adminRevokeMemberInvite.status).toBe(200);
+    expect(f.jsonOf(adminRevokeMemberInvite.text).value).toEqual({
+      revoked: true,
+    });
+
+    const dirDb = writableStore(f.directoryStorage);
+    for (const statement of DIRECTORY_SCHEMA) dirDb.run(statement);
+    const org = createOrg(dirDb, "org-guard", start);
+    bindOrgProject(dirDb, org.orgId, "p", start);
+    await addOrgMember(
+      dirDb,
+      org.orgId,
+      { issuer: ISSUER, subject: "user_OrgOwner" },
+      "owner",
+      start,
+    );
+
+    for (const protectedSubject of [owner.subject, "user_OrgOwner"]) {
+      const denied = await f.send("/p/p/members/revoke", {
+        token: admin.token,
+        json: { issuer: ISSUER, subject: protectedSubject },
+      });
+      expect([denied.status, f.jsonOf(denied.text).error?.code]).toEqual([
+        403,
+        "AUTH_FORBIDDEN",
+      ]);
+    }
+
+    const adminRevokesViewer = await f.send("/p/p/members/revoke", {
+      token: admin.token,
+      json: { issuer: ISSUER, subject: viewer.subject },
+    });
+    expect(adminRevokesViewer.status).toBe(200);
+
+    const viewerAfterRevoke = await f.send("/p/p/command", {
+      token: viewer.token,
+      json: {
+        requestId: "rbac-viewer-after-revoke",
+        op: "issue.list",
+        input: {},
+        context: { actor: { kind: "human", id: "viewer" } },
+      },
+    });
+    expect(viewerAfterRevoke.status).toBe(401);
+
+    const ownerRevokesAdmin = await f.send("/p/p/members/revoke", {
+      token: owner.token,
+      json: { issuer: ISSUER, subject: admin.subject },
+    });
+    expect(ownerRevokesAdmin.status).toBe(200);
+
+    const adminPromotion = await f.send("/p/p/promotion", {
+      token: member.token,
+      json: {},
+    });
+    expect([
+      adminPromotion.status,
+      f.jsonOf(adminPromotion.text).error?.code,
+    ]).toEqual([403, "AUTH_FORBIDDEN"]);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("agent role is refused on browser device approval while member succeeds", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const agentInvite = await f.directory.mintInvite("p", "agent");
+    await f.directory.redeemInvite(agentInvite.secret, {
+      issuer: ISSUER,
+      subject: "user_AgentLogin",
+    });
+    const memberInvite = await f.directory.mintInvite("p", "member");
+    await f.directory.redeemInvite(memberInvite.secret, {
+      issuer: ISSUER,
+      subject: "user_MemberLogin",
+    });
+
+    const runApproval = async (subject: string, ip: string) => {
+      f.setActiveSubject(subject);
+      const started = await f.send("/p/p/loginstart", {
+        json: { device: "laptop-1", session: `s-${subject}` },
+        ip,
+      });
+      const login = JSON.parse(started.text) as { user_code: string };
+      const page = await f.send("/device", { ip });
+      const csrf =
+        /__Host-forge_device=([^;]+)/.exec(
+          page.headers.get("set-cookie") ?? "",
+        )?.[1] ?? "";
+      const cookie = `__Host-forge_device=${csrf}`;
+      const shown = await f.send("/device", {
+        form: { csrf, code: login.user_code },
+        cookie,
+        ip,
+      });
+      const challenge =
+        /name="challenge" value="([^"]*)"/.exec(shown.text)?.[1] ?? "";
+      const ticket =
+        /action="\/device\/approve"><input type="hidden" name="csrf" value="[^"]*"><input type="hidden" name="ticket" value="([^"]+)"/.exec(
+          shown.text,
+        )?.[1] ?? "";
+      const decision = await f.send("/device/approve", {
+        form: { csrf, ticket, confirm: "yes", challenge },
+        cookie,
+        ip,
+      });
+      const state =
+        new URL(
+          decision.headers.get("location") ?? "https://none.example/",
+        ).searchParams.get("s") ?? "";
+      const bind = (decision.headers.get("set-cookie") ?? "").split(";")[0]!;
+      return f.send(
+        `/callback?${new URLSearchParams({ state, code: "clerk-code", proof: subject })}`,
+        { cookie: bind, ip },
+      );
+    };
+
+    const denied = await runApproval("user_AgentLogin", "198.18.1.1");
+    expect(denied.status).toBe(403);
+    expect(denied.text).toContain("AUTH_FORBIDDEN");
+
+    const approved = await runApproval("user_MemberLogin", "198.18.1.2");
+    expect(approved.status).toBe(200);
+    expect(approved.text).toContain("approved");
+    expect(
+      await approverOf({ issuer: ISSUER, subject: "user_MemberLogin" }),
+    ).toMatch(/^[0-9a-f]{64}$/);
+  } finally {
+    f.close();
+  }
+}, 30_000);

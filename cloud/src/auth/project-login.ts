@@ -16,8 +16,9 @@ import {
 } from "../tokens.ts";
 import { admittedProjects, isAdmitted } from "../v3-selector.ts";
 import {
+  canApproveDevice,
+  checkDeviceApproval,
   directoryClient,
-  memberAllowed,
   type DirectoryNamespace,
   type DirectoryPort,
 } from "./directory.ts";
@@ -322,9 +323,11 @@ async function mintSiblings(
     if (other === project) continue;
     const listed = owner
       ? true
-      : await directory
-          ?.isMember(other, identity.issuer, identity.subject)
-          .catch(() => undefined);
+      : directory === undefined
+        ? undefined
+        : await checkDeviceApproval(directory, other, identity).catch(
+            () => undefined,
+          );
     if (listed === true) targets.push(other);
     else if (listed === undefined) skipped.push(other);
   }
@@ -422,7 +425,7 @@ async function mintRoute(
   const permitted = async () =>
     issuer === env.CLERK_ISSUER &&
     (subject === env.FORGE_OWNER_SUBJECT ||
-      (await memberAllowed(directoryClient(env), project, {
+      (await canApproveDevice(directoryClient(env), project, {
         issuer,
         subject,
       })));
@@ -704,7 +707,7 @@ export async function loginRoute(
         identity.issuer !== owner.issuer ||
         identity.audience !== owner.audience ||
         !(identity.expiresAt > now) ||
-        (member && !(await memberAllowed(directory, project, identity)))
+        (member && !(await canApproveDevice(directory, project, identity)))
       )
         throw new Error("Identity may not approve devices");
       const minted = await minter({
@@ -712,7 +715,7 @@ export async function loginRoute(
         session: device.session ?? null,
         approver: await approverOf(identity),
       });
-      if (member && !(await memberAllowed(directory, project, identity))) {
+      if (member && !(await canApproveDevice(directory, project, identity))) {
         minted.revoke();
         throw new Error("Identity may not approve devices");
       }

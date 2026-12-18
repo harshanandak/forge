@@ -76,10 +76,14 @@ import {
 } from "./auth/invite-browser.ts";
 import * as webLogin from "./auth/login-browser.ts";
 import {
+  admitInviteInput,
+  assertCanRevokeInvite,
+  assertCanRevokeMember,
   directoryClient,
-  MAX_INVITE_TTL_MS,
   MEMBER_ROLE,
+  roleAllows,
   type DirectoryPort,
+  type MemberRole,
 } from "./auth/directory.ts";
 import {
   isLoginRoute,
@@ -409,12 +413,23 @@ function optional(input: Record<string, unknown>, key: string): string | null {
   return input[key] === undefined ? null : text(input, key);
 }
 function deviceFields(input: Record<string, unknown>) {
+  const rawApprover = input.approver;
+  let approver: string | undefined;
+  if (rawApprover !== undefined && rawApprover !== null) {
+    if (typeof rawApprover !== "string" || !/^[0-9a-f]{64}$/.test(rawApprover))
+      throw fail(
+        "INPUT_INVALID",
+        "approver must be 64 lowercase hex characters",
+      );
+    approver = rawApprover;
+  }
   return {
     device: text(input, "device"),
     session: optional(input, "session"),
     agent: optional(input, "agent"),
     harness: optional(input, "harness"),
     ttlMs: integer(input, "ttlMs"),
+    ...(approver === undefined ? {} : { approver }),
   };
 }
 function revokeV2Token(
@@ -837,7 +852,7 @@ export class Project {
   readonly #ownProjects: readonly string[];
   readonly #memberCache = new Map<
     string,
-    { until: number; allowed: boolean }
+    { until: number; role: MemberRole | undefined }
   >();
   #ownerApprover: Promise<string> | undefined;
   #v3Rearm = false;
@@ -1238,8 +1253,9 @@ export class Project {
   async #assertApproverCurrent(
     project: string,
     approver: string | null | undefined,
-  ): Promise<void> {
-    if (approver === null || approver === undefined) return;
+    fresh = false,
+  ): Promise<MemberRole | undefined> {
+    if (approver === null || approver === undefined) return undefined;
     const issuer = this.#env.CLERK_ISSUER,
       subject = this.#env.FORGE_OWNER_SUBJECT;
     if (
@@ -1249,7 +1265,7 @@ export class Project {
       subject !== ""
     ) {
       this.#ownerApprover ??= approverOf({ issuer, subject });
-      if (same(approver, await this.#ownerApprover)) return;
+      if (same(approver, await this.#ownerApprover)) return "owner";
     }
     const directory = directoryClient(this.#env) ?? this.#browser.directory;
     if (directory === undefined)
@@ -1257,24 +1273,33 @@ export class Project {
         "AUTH_FORBIDDEN",
         "Membership is no longer granted for this project",
       );
+    const cacheKey = `${project}\0${approver}`;
     const now = Date.now();
-    const cached = this.#memberCache.get(approver);
+    const cached = fresh ? undefined : this.#memberCache.get(cacheKey);
     if (cached !== undefined && now < cached.until) {
-      if (cached.allowed) return;
+      if (cached.role !== undefined) return cached.role;
       throw fail(
         "AUTH_FORBIDDEN",
         "Membership is no longer granted for this project",
       );
     }
-    if (directory.isApproverMember === undefined)
+    if (
+      directory.approverRole === undefined &&
+      directory.isApproverMember === undefined
+    )
       throw new ForgeFailure({
         code: "UNAVAILABLE",
         message: "The member directory is unavailable",
         retry: "safe",
       });
-    let allowed: boolean;
+    let role: MemberRole | undefined;
     try {
-      allowed = await directory.isApproverMember(project, approver);
+      role =
+        directory.approverRole !== undefined
+          ? await directory.approverRole(project, approver)
+          : (await directory.isApproverMember!(project, approver))
+            ? MEMBER_ROLE
+            : undefined;
     } catch {
       throw new ForgeFailure({
         code: "UNAVAILABLE",
@@ -1282,15 +1307,52 @@ export class Project {
         retry: "safe",
       });
     }
-    this.#memberCache.set(approver, {
+    this.#memberCache.set(cacheKey, {
       until: Date.now() + MEMBER_RECHECK_MS,
-      allowed,
+      role,
     });
-    if (!allowed)
+    if (role === undefined)
       throw fail(
         "AUTH_FORBIDDEN",
         "Membership is no longer granted for this project",
       );
+    return role;
+  }
+
+  async #memberAdmin(
+    request: Request,
+    project: string,
+  ): Promise<{ readonly role: MemberRole; readonly recheck: () => void }> {
+    const presented = bearer(request);
+    if (presented === undefined || !wellFormed(presented))
+      return { role: "owner", recheck: () => undefined };
+    const parts = await tokenParts(presented);
+    const v3 = this.#selection.selected && this.#hasV3Root();
+    const verify = () => {
+      if (v3)
+        return authorizeV3Token(
+          writableStore(this.#storage),
+          this.#seal(),
+          parts,
+          Date.now(),
+        );
+      const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
+      if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
+      return authorizeToken(db, parts, Date.now());
+    };
+    if (!v3 && !(await this.#isProvisioned()))
+      throw fail("AUTH_INVALID", "Token is not valid");
+    const checked = verify();
+    if (checked.approver === null)
+      throw fail("AUTH_FORBIDDEN", "Owner or admin role is required");
+    const role = await this.#assertApproverCurrent(
+      project,
+      checked.approver,
+      true,
+    );
+    if (role === undefined || !roleAllows(role, "manage_members"))
+      throw fail("AUTH_FORBIDDEN", "Owner or admin role is required");
+    return { role, recheck: () => void verify() };
   }
 
   async #revokeDevices(
@@ -2471,11 +2533,13 @@ export class Project {
               await this.#afterCommit(opened, openedHead);
           }
         }
+        const fields = deviceFields(input);
         const value = await issueV3Token(
           db,
           seal,
-          deviceFields(input),
+          fields,
           Date.now(),
+          fields.approver ?? null,
         );
         await this.#armV3Retention();
         return Response.json({ ok: true, value });
@@ -2805,6 +2869,7 @@ export class Project {
       }
       if (subroute === "invites" || subroute === "members") {
         const project = segments[2]!;
+        const admin = await this.#memberAdmin(request, project);
         if (request.method === "GET" && subroute === "members")
           return Response.json({
             ok: true,
@@ -2816,15 +2881,14 @@ export class Project {
             value: { invites: await this.#directory().listInvites(project) },
           });
         if (request.method === "POST" && subroute === "invites") {
-          const input = object(await bounded(request));
-          const days =
-            input.ttlDays === undefined ? undefined : integer(input, "ttlDays");
-          const ttlMs = days === undefined ? undefined : days * 86_400_000;
-          if (ttlMs !== undefined && ttlMs > MAX_INVITE_TTL_MS)
-            throw fail("INPUT_INVALID", "ttlDays is over 30 days");
+          const { role, ttlMs } = admitInviteInput(
+            admin.role,
+            object(await bounded(request)),
+          );
+          admin.recheck();
           const minted = await this.#directory().mintInvite(
             project,
-            MEMBER_ROLE,
+            role,
             ttlMs,
           );
           return Response.json(
@@ -2841,20 +2905,34 @@ export class Project {
         }
       }
       if (request.method === "POST" && subroute === "invites/revoke") {
-        const revoked = await this.#directory().revokeInvite(
-          segments[2]!,
-          text(object(await bounded(request)), "inviteId"),
-        );
-        return Response.json({ ok: true, value: { revoked } });
+        const project = segments[2]!;
+        const admin = await this.#memberAdmin(request, project);
+        const inviteId = text(object(await bounded(request)), "inviteId");
+        const directory = this.#directory();
+        await assertCanRevokeInvite(directory, project, admin.role, inviteId);
+        admin.recheck();
+        return Response.json({
+          ok: true,
+          value: { revoked: await directory.revokeInvite(project, inviteId) },
+        });
       }
       if (request.method === "POST" && subroute === "members/revoke") {
-        const input = object(await bounded(request));
         const project = segments[2]!;
-        const member = await this.#directory().revokeMember(
+        const admin = await this.#memberAdmin(request, project);
+        const input = object(await bounded(request));
+        const issuer = text(input, "issuer"),
+          subject = text(input, "subject");
+        const directory = this.#directory();
+        await assertCanRevokeMember(
+          directory,
           project,
-          text(input, "issuer"),
-          text(input, "subject"),
+          admin.role,
+          issuer,
+          subject,
         );
+        admin.recheck();
+        const member = await directory.revokeMember(project, issuer, subject);
+        this.#memberCache.delete(`${project}\0${member.approver}`);
         return Response.json({
           ok: true,
           value: {
@@ -2964,10 +3042,12 @@ export class Project {
         const sealV3 = this.#seal();
         const dbV3 = writableStore(this.#storage);
         const checkedV3 = authorizeV3Token(dbV3, sealV3, partsV3, Date.now());
-        await this.#assertApproverCurrent(
+        const roleV3 = await this.#assertApproverCurrent(
           url.pathname.split("/")[2]!,
           checkedV3.approver,
         );
+        if (!reads && roleV3 !== undefined && !roleAllows(roleV3, "write"))
+          throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
         if (reads) {
           const nowV3 = Date.now();
           const tokenV3 = authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
@@ -3070,11 +3150,14 @@ export class Project {
         parts === undefined
           ? undefined
           : authorizeToken(view!, parts, Date.now());
-      if (checked !== undefined)
-        await this.#assertApproverCurrent(
+      if (checked !== undefined) {
+        const roleV2 = await this.#assertApproverCurrent(
           url.pathname.split("/")[2]!,
           checked.approver,
         );
+        if (!reads && roleV2 !== undefined && !roleAllows(roleV2, "write"))
+          throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
+      }
       const token =
         parts === undefined
           ? undefined
@@ -3175,7 +3258,16 @@ export class Project {
       const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
       if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
       const checked = authorizeToken(db, parts, Date.now());
-      await this.#assertApproverCurrent(route.project, checked.approver);
+      const stateRole = await this.#assertApproverCurrent(
+        route.project,
+        checked.approver,
+      );
+      if (
+        route.kind === "commit" &&
+        stateRole !== undefined &&
+        !roleAllows(stateRole, "write")
+      )
+        throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
       const body = await bounded(
         request,
         MAX_COMMAND_BODY,
@@ -3247,7 +3339,12 @@ export class Project {
     const seal = this.#seal();
     const db = writableStore(this.#storage);
     const checked = authorizeV3Token(db, seal, parts, Date.now());
-    await this.#assertApproverCurrent(project, checked.approver);
+    const approvalRole = await this.#assertApproverCurrent(
+      project,
+      checked.approver,
+    );
+    if (approvalRole !== undefined && !roleAllows(approvalRole, "owner_admin"))
+      throw fail("AUTH_FORBIDDEN", "Owner role is required");
     const body = await bounded(request);
     const now = Date.now();
     const token = authorizeV3Token(db, seal, parts, now);
@@ -3299,7 +3396,15 @@ export class Project {
     const seal = this.#seal();
     const db = writableStore(this.#storage);
     const checked = authorizeV3Token(db, seal, parts, Date.now());
-    await this.#assertApproverCurrent(project, checked.approver);
+    const lifecycleRole = await this.#assertApproverCurrent(
+      project,
+      checked.approver,
+    );
+    if (
+      lifecycleRole !== undefined &&
+      !roleAllows(lifecycleRole, "owner_admin")
+    )
+      throw fail("AUTH_FORBIDDEN", "Owner role is required");
     const input = object(await bounded(request, 2048));
     if (
       Object.keys(input).length !== 1 ||
@@ -3403,7 +3508,9 @@ export class Project {
       const approver = owner.startsWith("oauth-owner:")
         ? owner.slice("oauth-owner:".length)
         : owner;
-      await this.#assertApproverCurrent(project, approver);
+      const mcpRole = await this.#assertApproverCurrent(project, approver);
+      const mcpReadOnly =
+        mcpRole !== undefined && !roleAllows(mcpRole, "write");
       const body = await bounded(request, MAX_COMMAND_BODY);
       let op: unknown;
       try {
@@ -3430,6 +3537,7 @@ export class Project {
           approvalConfig: this.#env,
           fillHeldLease: true,
           mcp: true,
+          readOnly: mcpReadOnly,
         });
       } finally {
         if (image.head !== head) await this.#afterCommit(image, head);
@@ -3474,10 +3582,12 @@ export class Project {
         const seal = this.#seal();
         const db = writableStore(this.#storage);
         const checked = authorizeV3Token(db, seal, parts, Date.now());
-        await this.#assertApproverCurrent(
+        const commandRole = await this.#assertApproverCurrent(
           commandProject(request)!,
           checked.approver,
         );
+        const readOnly =
+          commandRole !== undefined && !roleAllows(commandRole, "write");
         const body = await bounded(request, MAX_COMMAND_BODY);
         const now = Date.now();
         const token = authorizeV3Token(db, seal, parts, now);
@@ -3495,13 +3605,16 @@ export class Project {
             expiresAt: token.expiresAt,
             now,
             approvalConfig: this.#env,
+            readOnly,
             evidence: {
               ...composeGithub(this.#env, undefined, commandProject(request)),
               signal: new AbortController().signal,
               verifierVersion: "1",
             },
           };
-          const closeProof = await prepareCloseProof(db, image, body, host);
+          const closeProof = readOnly
+            ? undefined
+            : await prepareCloseProof(db, image, body, host);
           let fresh: { now: number; expiresAt: number } | undefined;
           if (closeProof !== undefined) {
             const after = Date.now();
@@ -3526,10 +3639,11 @@ export class Project {
       const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
       if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
       const checked = authorizeToken(db, parts, Date.now());
-      await this.#assertApproverCurrent(
+      const v2Role = await this.#assertApproverCurrent(
         commandProject(request)!,
         checked.approver,
       );
+      const v2ReadOnly = v2Role !== undefined && !roleAllows(v2Role, "write");
       const body = await bounded(request, MAX_COMMAND_BODY);
       // Synchronous commands stay current; PR verification rechecks inside its commit transaction.
       const token = authorizeToken(db, parts, Date.now());
@@ -3548,6 +3662,8 @@ export class Project {
             authorize(db, parts, Date.now());
           },
           open: () => {
+            if (v2ReadOnly)
+              throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
             writable = true;
             return this.#openWrite();
           },

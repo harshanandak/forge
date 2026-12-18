@@ -15,7 +15,7 @@ import { writeAgentAudit } from "../agent-audit.ts";
 import { same, sha256 } from "../tokens.ts";
 import { escapeHtml, page as shellPage, pageHeaders } from "../web/shell.ts";
 import { ownerPolicy } from "./compose.ts";
-import { memberAllowed, type DirectoryPort } from "./directory.ts";
+import { canApproveDevice, type DirectoryPort } from "./directory.ts";
 import {
   createDeviceLogin,
   userCodeHash,
@@ -430,7 +430,7 @@ export async function deviceRoute(
       const issuer = String(env.CLERK_ISSUER);
       const member =
         proof.identity.issuer === issuer &&
-        (await memberAllowed(options.directory, project, proof.identity));
+        (await canApproveDevice(options.directory, project, proof.identity));
       if (!member) return result(403, "AUTH_FORBIDDEN");
     }
     // The verified identity goes to the engine as it came, in this same execution.

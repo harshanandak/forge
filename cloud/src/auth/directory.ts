@@ -577,6 +577,83 @@ export const memberRoleOf = async (
     ? undefined
     : resolveMemberRole(directory, project, identity).catch(() => undefined);
 
+export const checkDeviceApproval = async (
+  directory: DirectoryPort,
+  project: string,
+  identity: DirectoryIdentity,
+): Promise<boolean> => {
+  const role = await resolveMemberRole(directory, project, identity);
+  return role !== undefined && roleAllows(role, "device_approve");
+};
+
+export const canApproveDevice = async (
+  directory: DirectoryPort | undefined,
+  project: string,
+  identity: DirectoryIdentity,
+): Promise<boolean> =>
+  directory === undefined
+    ? false
+    : checkDeviceApproval(directory, project, identity).catch(() => false);
+
+export function admitInviteInput(
+  actorRole: MemberRole,
+  input: Record<string, unknown>,
+): { readonly role: MemberRole; readonly ttlMs: number | undefined } {
+  const role = input.role === undefined ? MEMBER_ROLE : input.role;
+  if (!isMemberRole(role))
+    throw failure(
+      "INPUT_INVALID",
+      "role must be owner, admin, member, agent or viewer",
+    );
+  if (!canAssignRole(actorRole, role))
+    throw failure("AUTH_FORBIDDEN", "Role cannot mint this invite role");
+  if (input.ttlDays === undefined) return { role, ttlMs: undefined };
+  if (
+    typeof input.ttlDays !== "number" ||
+    !Number.isSafeInteger(input.ttlDays) ||
+    input.ttlDays <= 0
+  )
+    throw failure("INPUT_INVALID", "ttlDays must be a positive safe integer");
+  const ttlMs = input.ttlDays * 86_400_000;
+  if (ttlMs > MAX_INVITE_TTL_MS)
+    throw failure("INPUT_INVALID", "ttlDays is over 30 days");
+  return { role, ttlMs };
+}
+
+export async function assertCanRevokeInvite(
+  directory: DirectoryPort,
+  project: string,
+  actorRole: MemberRole,
+  inviteId: string,
+): Promise<void> {
+  if (actorRole === "owner") return;
+  const target = (await directory.listInvites(project)).find(
+    (entry) => entry.inviteId === inviteId,
+  );
+  if (target !== undefined && !canAssignRole(actorRole, target.role))
+    throw failure("AUTH_FORBIDDEN", "Role cannot revoke this invite");
+}
+
+export async function assertCanRevokeMember(
+  directory: DirectoryPort,
+  project: string,
+  actorRole: MemberRole,
+  issuer: string,
+  subject: string,
+): Promise<void> {
+  if (actorRole === "owner") return;
+  const active = await resolveMemberRole(directory, project, {
+    issuer,
+    subject,
+  });
+  const stored = (await directory.listMembers(project)).find(
+    (entry) => entry.issuer === issuer && entry.subject === subject,
+  )?.role;
+  const targetRole = active ?? stored;
+  if (targetRole !== undefined && !canRevokeRole(actorRole, targetRole))
+    throw failure("AUTH_FORBIDDEN", "Role cannot revoke this member");
+}
+
 export const memberAllowed = async (
   directory: DirectoryPort | undefined,
   project: string,
