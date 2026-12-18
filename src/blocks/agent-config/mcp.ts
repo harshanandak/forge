@@ -22,6 +22,59 @@ interface Remote {
   readonly secrets: readonly SecretHeader[];
 }
 
+type SecretBlock = NonNullable<
+  CompiledSystemBundle["manifest"]["profile"]["secretBlock"]
+>;
+
+interface SecretEnvironment {
+  readonly name: string;
+  readonly reference: string;
+}
+
+interface SecretServer {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly plain: Readonly<Record<string, string>>;
+  readonly secrets: readonly SecretEnvironment[];
+}
+
+type SecretWrapper = (
+  block: SecretBlock,
+  server: SecretServer,
+) => Stdio | undefined;
+
+const PROVIDER_REQUIREMENTS =
+  "Set secretBlock to doppler with a project and config, or deadbolt with experimental true, to start this server.";
+
+const SECRET_PROVIDERS: Readonly<
+  Record<SecretBlock["provider"], SecretWrapper>
+> = {
+  doppler: ({ project, config }, { command, args, plain, secrets }) => {
+    if (!project || !config) return undefined;
+    const scope = ["--project", project, "--config", config];
+    const only = ["--only-secrets", secrets.map(({ name }) => name).join(",")];
+    return {
+      command: "doppler",
+      args: ["run", ...scope, ...only, "--", command, ...args],
+      env: plain,
+    };
+  },
+  deadbolt: (_block, { command, args, plain, secrets }) => ({
+    command: "deadbolt",
+    args: [
+      "run",
+      ...secrets.flatMap(({ name, reference }) => [
+        "--env",
+        `${name}=${reference.replace(/^secret:\/\//, "deadbolt://")}`,
+      ]),
+      "--",
+      command,
+      ...args,
+    ],
+    env: plain,
+  }),
+};
+
 interface Target {
   readonly path: string;
   readonly key: readonly string[];
@@ -222,30 +275,31 @@ export function renderMcp(bundle: CompiledSystemBundle): McpRenderResult {
         );
     }
     const plain: Record<string, string> = {};
-    const secret: string[] = [];
+    const secrets: SecretEnvironment[] = [];
     for (const [name, value] of Object.entries(env)) {
       const place = below(`${at}/env`, name);
       if (secretIn(value, place) === undefined) plain[name] = value;
-      else if (secretVariables[name] === value) secret.push(name);
+      else if (secretVariables[name] === value)
+        secrets.push({ name, reference: value });
       else undeclared(place);
     }
-    if (secret.length === 0) return server;
-    const { provider, project, config } = secretBlock ?? {};
-    if (provider !== "doppler" || !project || !config) {
-      refuse(
-        "SECRET_PROVIDER",
-        at,
-        "Set secretBlock to doppler with a project and config to start this server.",
-      );
+    if (secrets.length === 0) return server;
+    secrets.sort(({ name: left }, { name: right }) =>
+      left < right ? -1 : left > right ? 1 : 0,
+    );
+    const wrapped = secretBlock
+      ? SECRET_PROVIDERS[secretBlock.provider](secretBlock, {
+          command,
+          args,
+          plain,
+          secrets,
+        })
+      : undefined;
+    if (!wrapped) {
+      refuse("SECRET_PROVIDER", at, PROVIDER_REQUIREMENTS);
       return server;
     }
-    const scope = ["--project", project, "--config", config];
-    const only = ["--only-secrets", secret.sort().join(",")];
-    return {
-      command: "doppler",
-      args: ["run", ...scope, ...only, "--", command, ...args],
-      env: plain,
-    };
+    return wrapped;
   };
 
   const prepareHttp = (server: Http, at: string): Remote => {

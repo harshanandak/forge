@@ -51,3 +51,24 @@ Keep the folder in a private git repository to sync it between devices. Both syn
 Both operations refuse when this device is bound to a different profile, and refuse until `forge setup init` has bound this device to the folder's profile.
 
 The check fails if a file contains a secret. Write a reference such as `secret://personal/docs` instead.
+
+A stdio MCP server whose environment uses declared references is started through a secret provider. Doppler is the default and needs its project and config:
+
+```yaml
+secretBlock:
+  provider: doppler
+  project: agents
+  config: dev_personal
+```
+
+Deadbolt is an alpha, experimental alternative for people who already run its daemon. It is gated so a bundle must say:
+
+```yaml
+secretBlock:
+  provider: deadbolt
+  experimental: true
+```
+
+Forge turns `secret://personal/docs` into the Deadbolt reference `deadbolt://personal/docs` and passes it only in that server's `--env` arguments. In Deadbolt's two-part reference form `personal` is the item and `docs` is the field. Forge never reads or writes the secret value and supplies only the variables that server declares. Deadbolt has no project, config or exact only-secrets flags; the reference itself is the scope, and Deadbolt also resolves any inherited environment variable whose value is a reference.
+
+Deadbolt's documented install and release targets are macOS and Linux, so treat Windows use as immature until upstream ships and documents it. Deadbolt devices ordinarily synchronize directly while they are awake. For a VM that sleeps, back the vault with Deadbolt's blind S3/R2 remote sync (or WebDAV) so another device does not have to be awake at the same time; the remote store sees only signed and sealed vault frames. Keep Doppler unless you specifically choose this alpha path.

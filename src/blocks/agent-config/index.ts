@@ -33,6 +33,7 @@ export interface AgentConfigManifest {
       readonly provider: "doppler" | "deadbolt";
       readonly project?: string;
       readonly config?: string;
+      readonly experimental?: true;
     };
   };
   readonly budgets?: Readonly<Record<string, number>>;

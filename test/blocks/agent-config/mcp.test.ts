@@ -8,6 +8,7 @@ setDefaultTimeout(30_000);
 const ALL = "[claude, codex, opencode, antigravity, pi, hermes, t3]";
 const READS_HEADERS = "[claude, codex, opencode, pi, hermes]";
 const DOPPLER = "{ provider: doppler, project: agents, config: dev_personal }";
+const DEADBOLT = "{ provider: deadbolt, experimental: true }";
 const DOCS_REF = "secret://personal/docs";
 const VARIABLES = { DOCS_VALUE: DOCS_REF };
 
@@ -173,15 +174,112 @@ test("a local server gets only its own secrets, through Doppler", () => {
   });
 });
 
+test("a local server gets only its own secrets, through Deadbolt", () => {
+  const servers = {
+    docs: {
+      command: "npx",
+      args: ["docs", "--verbose"],
+      env: { DOCS_VALUE: DOCS_REF, MODE: "ro" },
+    },
+    plain: { command: "files" },
+  };
+  const { claude, codex, hermes, opencode } = byHarness(servers, {
+    secretBlock: DEADBOLT,
+  });
+  const args = [
+    ...["run", "--env", "DOCS_VALUE=deadbolt://personal/docs"],
+    ...["--", "npx", "docs", "--verbose"],
+  ];
+  expect(claude).toEqual({
+    docs: { type: "stdio", command: "deadbolt", args, env: { MODE: "ro" } },
+    plain: { type: "stdio", command: "files" },
+  });
+  expect(opencode?.["docs"]).toEqual({
+    type: "local",
+    command: ["deadbolt", ...args],
+    environment: { MODE: "ro" },
+  });
+  expect(codex).toEqual({
+    docs: { command: "deadbolt", args, env: { MODE: "ro" } },
+    plain: { command: "files" },
+  });
+  expect(hermes).toEqual({
+    docs: { command: "deadbolt", args, env: { MODE: "ro" } },
+    plain: { command: "files" },
+  });
+});
+
+test("swapping Doppler for Deadbolt changes only the secret server's wrapper", () => {
+  const hosted = {
+    url: "https://docs.example/mcp",
+    headers: { Accept: "text/plain" },
+  };
+  const servers = {
+    docs: {
+      command: "npx",
+      args: ["docs"],
+      env: { DOCS_VALUE: DOCS_REF, MODE: "ro" },
+    },
+    hosted,
+  };
+  const options = { harnesses: "[claude]" };
+  const doppler = byHarness(servers, {
+    ...options,
+    secretBlock: DOPPLER,
+  }).claude;
+  const deadbolt = byHarness(servers, {
+    ...options,
+    secretBlock: DEADBOLT,
+  }).claude;
+  const remote = { type: "http", ...hosted };
+  expect(doppler).toEqual({
+    docs: {
+      type: "stdio",
+      command: "doppler",
+      args: [
+        ...["run", "--project", "agents", "--config", "dev_personal"],
+        ...["--only-secrets", "DOCS_VALUE", "--", "npx", "docs"],
+      ],
+      env: { MODE: "ro" },
+    },
+    hosted: remote,
+  });
+  expect(deadbolt).toEqual({
+    docs: {
+      type: "stdio",
+      command: "deadbolt",
+      args: [
+        ...["run", "--env", "DOCS_VALUE=deadbolt://personal/docs"],
+        ...["--", "npx", "docs"],
+      ],
+      env: { MODE: "ro" },
+    },
+    hosted: remote,
+  });
+});
+
 test("a local server's secret is refused when nothing can supply it", () => {
   const docs = { command: "docs", env: { DOCS_VALUE: DOCS_REF } };
   const refused = [["SECRET_PROVIDER", "/mcpServers/docs"]];
-  for (const secretBlock of [
-    "",
-    "{ provider: doppler, project: agents }",
-    "{ provider: deadbolt, experimental: true }",
-  ])
+  for (const secretBlock of ["", "{ provider: doppler, project: agents }"])
     expect(refusals({ docs }, { secretBlock })).toEqual(refused);
+});
+
+test("a missing provider field explains each provider's requirements", () => {
+  const docs = { command: "docs", env: { DOCS_VALUE: DOCS_REF } };
+  const result = render(
+    { docs },
+    { secretBlock: "{ provider: doppler, project: agents }" },
+  );
+  expect(result.ok ? [] : result.problems).toEqual([
+    {
+      code: "SECRET_PROVIDER",
+      path: "mcp/servers.json",
+      at: "/mcpServers/docs",
+      message:
+        "Set secretBlock to doppler with a project and config, or deadbolt with experimental true, to start this server.",
+    },
+  ]);
 });
 
 test("a secret on a command line is refused", () => {
