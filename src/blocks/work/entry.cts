@@ -1791,6 +1791,15 @@ const PRIVATE_REF =
   /^refs\/forge\/lane-(?:close|base)\/(\d+)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 // Lane time comes from an optional clock service, so a test can move it without
 // touching the global Date. No clock is provided in production.
+const gitStep = (args: readonly string[]): string => {
+  const [command = "", ...tail] = args[0] === "-C" ? args.slice(2) : args;
+  const words =
+    command === "worktree" && tail[0] ? [command, tail[0]] : [command];
+  return [
+    ...words,
+    ...tail.filter((arg) => /^--?[a-z][a-z-]*$/.test(arg)),
+  ].join(" ");
+};
 function laneClock(services: unknown): () => number {
   const clock = (services as { clock?: { now?: () => number } }).clock;
   return () => clock?.now?.() ?? Date.now();
@@ -5207,7 +5216,7 @@ const operations: Operations<WorkOperations> = {
         if (optional) return "";
         fail(
           "INPUT_CONFLICT",
-          `git ${args[0]} failed: ${result.stderr.trim().split(/\r?\n/)[0] || "no diagnostic"}`,
+          `git ${gitStep(args)} failed: ${result.stderr.trim().split(/\r?\n/)[0] || "no diagnostic"}`,
         );
       }
       return result.stdout.trim();
