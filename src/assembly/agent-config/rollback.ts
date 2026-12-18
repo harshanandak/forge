@@ -4,12 +4,17 @@ import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import {
   entryKind,
   nodeConfigFiles,
+  resolveIn,
   writeDurableIfExpected,
 } from "../../adapters/fs/index.ts";
 import {
   removeDurable,
   writePrivateFolder,
 } from "../../adapters/store-sqlite/file-ops.ts";
+import {
+  BLOCK_END,
+  BLOCK_START,
+} from "../../blocks/agent-config/instructions.ts";
 import {
   digestJournalKeys,
   type ApplyJournalRecord,
@@ -19,8 +24,12 @@ import {
   deleteNestedKey,
 } from "../../blocks/agent-config/plan.ts";
 import {
+  findManagedBlock,
   parseSettingsDoc,
   readNestedKey,
+  spliceManagedBlock,
+  TOML_BLOCK_END,
+  TOML_BLOCK_START,
   writeNestedKey,
 } from "../../blocks/agent-config/settings.ts";
 import { digestBytes } from "../../core/config/pointer.ts";
@@ -61,60 +70,28 @@ export function createApplyBackup(
   return { backupId, files };
 }
 
-export function deleteApplyBackup(deviceRoot: string, backupId: string): void {
-  const directory = backupDirectory(deviceRoot, backupId);
-  let kind: ReturnType<typeof entryKind>;
-  try {
-    kind = entryKind(deviceRoot, `agent-config-backups/${backupId}`, true);
-  } catch {
-    return integrity("Agent-config backup path failed integrity checks.");
-  }
-  if (kind === "missing")
-    refuse("CONTEXT_MISSING", "Unknown agent-config backup id.");
-  if (kind !== "directory")
-    return integrity("Agent-config backup path failed integrity checks.");
-  removeDurable(directory, { recursive: true });
-}
-
-const conflict = (path: string): ForgeFailure =>
-  new ForgeFailure({
-    code: "INPUT_CONFLICT",
-    message:
-      "Agent-config rollback target changed after the apply it came from.",
+const conflict = (path: string): never =>
+  refuse("INPUT_CONFLICT", "Rollback target changed after apply.", {
     observed: { path },
-    retry: "never",
   });
 
-const integrity = (message: string): never => {
-  throw new ForgeFailure({
-    code: "ACCOUNT_INTEGRITY",
-    message,
-    retry: "never",
-  });
-};
+const integrity = (message: string): never =>
+  refuse("ACCOUNT_INTEGRITY", message);
 
-function backupBytes(
-  deviceRoot: string,
-  entry: JournalEntry,
-  backupId: string,
-): Uint8Array {
-  if (entry.backupFile === undefined)
-    return integrity(
-      "Agent-config backup is missing a file named by the journal.",
-    );
+function backupBytes(context: RestoreContext, entry: JournalEntry): Uint8Array {
   let bytes: Uint8Array | undefined;
   try {
-    bytes = nodeConfigFiles(deviceRoot, { strict: true }).read(
-      `agent-config-backups/${backupId}/${entry.backupFile}`,
+    bytes = nodeConfigFiles(context.deviceRoot, { strict: true }).read(
+      `agent-config-backups/${context.backupId}/${entry.backupFile}`,
       1_048_576,
     );
   } catch {
     return integrity("Agent-config backup file is missing or unreadable.");
   }
-  if (bytes === undefined)
-    return integrity("Agent-config backup file is missing or unreadable.");
-  if (digestBytes(bytes) !== entry.beforeSha256)
-    integrity("Agent-config backup file digest does not match the journal.");
+  if (bytes === undefined || digestBytes(bytes) !== entry.beforeSha256)
+    return integrity(
+      "Agent-config backup file is missing or does not match the journal.",
+    );
   return bytes;
 }
 
@@ -126,22 +103,17 @@ function keyStates(
   for (const key of keys) {
     const nested = readNestedKey(doc, key);
     if (!nested.ok) return undefined;
-    states.push({
-      key,
-      present: nested.value !== undefined,
-      value: nested.value ?? null,
-    });
+    const value = nested.value;
+    states.push({ key, present: value !== undefined, value: value ?? null });
   }
   return states;
 }
-
-type RestoreAction = "restored" | "deleted" | "unchanged";
 
 interface RestoreContext {
   readonly deviceRoot: string;
   readonly home: string;
   readonly homeFiles: ReturnType<typeof nodeConfigFiles>;
-  readonly journal: ApplyJournalRecord;
+  readonly backupId: string;
   readonly force: boolean;
 }
 
@@ -153,94 +125,156 @@ function decodeUtf8(bytes: Uint8Array): string | undefined {
   }
 }
 
+function backupText(context: RestoreContext, entry: JournalEntry): string {
+  const text = decodeUtf8(backupBytes(context, entry));
+  if (text === undefined)
+    return integrity("Agent-config backup file is not valid UTF-8.");
+  return text;
+}
+
+function writeRestored(
+  context: RestoreContext,
+  entry: JournalEntry,
+  bytes: Uint8Array,
+  current: Uint8Array | undefined,
+): void {
+  writeDurableIfExpected(context.home, entry.path, bytes, current, {
+    strict: true,
+  });
+}
+
 function restoreKeyEntry(
   context: RestoreContext,
   entry: JournalEntry,
   keys: readonly (readonly string[])[],
   current: Uint8Array | undefined,
-): RestoreAction {
+): void {
   const created = entry.backupFile === undefined;
-  if (current === undefined && created) return "unchanged";
-  if (current === undefined && !context.force) throw conflict(entry.path);
+  if (current === undefined && created) return;
+  if (current === undefined && !context.force) return conflict(entry.path);
   const text = current === undefined ? undefined : decodeUtf8(current);
-  if (current !== undefined && text === undefined) throw conflict(entry.path);
+  if (current !== undefined && text === undefined) return conflict(entry.path);
   const isYaml = entry.kind === "yaml-keys";
   const doc = parseSettingsDoc(text, isYaml, yamlConfigCodec);
   const states = doc ? keyStates(doc, keys) : undefined;
-  if (!doc || !states) throw conflict(entry.path);
-
-  let beforeStates: JournalKeyValue[] | undefined;
-  if (created) {
-    beforeStates = keys.map((key) => ({ key, present: false, value: null }));
-  } else {
-    const backup = backupBytes(
-      context.deviceRoot,
-      entry,
-      context.journal.backupId,
-    );
-    const backupText = decodeUtf8(backup);
-    if (backupText === undefined)
-      return integrity("Agent-config backup file is not valid UTF-8.");
-    const backupDoc = parseSettingsDoc(backupText, isYaml, yamlConfigCodec);
-    beforeStates = backupDoc ? keyStates(backupDoc, keys) : undefined;
-    if (!beforeStates)
-      return integrity("Agent-config backup file cannot be parsed.");
-  }
-
+  if (!doc || !states) return conflict(entry.path);
+  const beforeDoc = created
+    ? {}
+    : parseSettingsDoc(backupText(context, entry), isYaml, yamlConfigCodec);
+  const beforeStates = beforeDoc ? keyStates(beforeDoc, keys) : undefined;
+  if (!beforeStates)
+    return integrity("Agent-config backup file cannot be parsed.");
   const digest = digestJournalKeys(states);
   const beforeDigest = digestJournalKeys(beforeStates);
-  if (
-    !context.force &&
-    digest !== entry.expectedAfterSha256 &&
-    digest !== beforeDigest
-  )
-    throw conflict(entry.path);
-  if (digest === beforeDigest) return "unchanged";
-  if (created) {
-    if (current !== undefined) context.homeFiles.remove(entry.path, current);
-    return "deleted";
-  }
+  if (digest === beforeDigest) return;
+  if (!context.force && digest !== entry.expectedAfterSha256)
+    return conflict(entry.path);
   let next = doc;
   for (const state of beforeStates)
     next = state.present
       ? writeNestedKey(next, state.key, state.value)
       : deleteNestedKey(next, state.key);
+  if (created && Object.keys(next).length === 0) {
+    if (current !== undefined) context.homeFiles.remove(entry.path, current);
+    return;
+  }
   const bytes = new TextEncoder().encode(
     isYaml
       ? yamlConfigCodec.encode(next)
       : `${JSON.stringify(next, null, 2)}\n`,
   );
-  writeDurableIfExpected(context.home, entry.path, bytes, current, {
-    strict: true,
-  });
-  return "restored";
+  writeRestored(context, entry, bytes, current);
+}
+
+const digestBlock = (block: string | undefined): string | undefined =>
+  block === undefined
+    ? undefined
+    : digestBytes(new TextEncoder().encode(block));
+
+function restoreBlockEntry(
+  context: RestoreContext,
+  entry: JournalEntry,
+  current: Uint8Array | undefined,
+): void {
+  const created = entry.backupFile === undefined;
+  const beforeText = created ? undefined : backupText(context, entry);
+  const currentText = current === undefined ? undefined : decodeUtf8(current);
+  if (current !== undefined && currentText === undefined)
+    return conflict(entry.path);
+  const [start, end] = entry.path.endsWith(".toml")
+    ? [TOML_BLOCK_START, TOML_BLOCK_END]
+    : [BLOCK_START, BLOCK_END];
+  const blockMatch = (text: string | undefined) =>
+    text === undefined
+      ? ({ kind: "absent" } as const)
+      : findManagedBlock(text, start, end);
+  const beforeMatch = blockMatch(beforeText);
+  if (beforeMatch.kind === "invalid")
+    return integrity("Agent-config backup file contains malformed markers.");
+  const currentMatch = blockMatch(currentText);
+  if (currentMatch.kind === "invalid") return conflict(entry.path);
+  const beforeBlock =
+    beforeMatch.kind === "found" ? beforeMatch.block : undefined;
+  const currentBlock =
+    currentMatch.kind === "found" ? currentMatch.block : undefined;
+  const beforeDigest = digestBlock(beforeBlock);
+  const digest = digestBlock(currentBlock);
+  if (digest === beforeDigest) return;
+  if (!context.force && digest !== entry.expectedAfterSha256)
+    return conflict(entry.path);
+  const text = currentText ?? "";
+  const next =
+    beforeBlock === undefined
+      ? currentMatch.kind === "found"
+        ? `${text.slice(0, currentMatch.from)}${text.slice(currentMatch.to)}`
+        : text
+      : spliceManagedBlock(
+          text,
+          beforeBlock,
+          currentMatch.kind === "found" ? currentMatch : undefined,
+        );
+  if (created && next.trim() === "") {
+    if (current !== undefined) context.homeFiles.remove(entry.path, current);
+    return;
+  }
+  writeRestored(context, entry, new TextEncoder().encode(next), current);
 }
 
 function restoreStandaloneEntry(
   context: RestoreContext,
   entry: JournalEntry,
   current: Uint8Array | undefined,
-): RestoreAction {
+): void {
   const digest = current ? digestBytes(current) : undefined;
   const created = entry.backupFile === undefined;
-  const matchesBefore =
-    current === undefined ? created : digest === entry.beforeSha256;
-  if (!context.force && !matchesBefore && digest !== entry.expectedAfterSha256)
-    throw conflict(entry.path);
-  if (matchesBefore) return "unchanged";
+  if ((current === undefined && created) || digest === entry.beforeSha256)
+    return;
+  if (!context.force && digest !== entry.expectedAfterSha256)
+    return conflict(entry.path);
   if (created) {
     if (current !== undefined) context.homeFiles.remove(entry.path, current);
-    return "deleted";
+    return;
   }
-  const bytes = backupBytes(
-    context.deviceRoot,
-    entry,
-    context.journal.backupId,
-  );
-  writeDurableIfExpected(context.home, entry.path, bytes, current, {
-    strict: true,
-  });
-  return "restored";
+  writeRestored(context, entry, backupBytes(context, entry), current);
+}
+
+export function deleteApplyBackup(deviceRoot: string, backupId: string): void {
+  if (!BACKUP_ID.test(backupId))
+    refuse("INPUT_INVALID", "backupId must be a backup id generated by apply.");
+  const path = `agent-config-backups/${backupId}`;
+  let directory: string;
+  let kind: ReturnType<typeof entryKind>;
+  try {
+    directory = resolveIn(deviceRoot, path, "refuse-all");
+    kind = entryKind(deviceRoot, path, true);
+  } catch {
+    return integrity("Agent-config backup path failed integrity checks.");
+  }
+  if (kind === "missing")
+    refuse("CONTEXT_MISSING", "Unknown agent-config backup id.");
+  if (kind !== "directory")
+    return integrity("Agent-config backup path failed integrity checks.");
+  removeDurable(directory, { recursive: true });
 }
 
 export function restoreApplyJournal(options: {
@@ -248,41 +282,45 @@ export function restoreApplyJournal(options: {
   readonly home: string;
   readonly journal: ApplyJournalRecord;
   readonly force?: boolean;
-}): { restored: string[]; deleted: string[]; refused: string[] } {
+}): string[] {
+  const backupId = options.journal.backupId;
+  if (backupId === undefined)
+    refuse(
+      "INPUT_CONFLICT",
+      "Agent-config journal predates private backups and cannot be rolled back.",
+    );
   const context: RestoreContext = {
     deviceRoot: options.deviceRoot,
     home: options.home,
     homeFiles: nodeConfigFiles(options.home, { strict: true }),
-    journal: options.journal,
+    backupId,
     force: options.force === true,
   };
-  const result = {
-    restored: [] as string[],
-    deleted: [] as string[],
-    refused: [] as string[],
-  };
+  const refused: string[] = [];
   for (const entry of options.journal.entries) {
+    if ((entry.beforeSha256 === undefined) !== (entry.backupFile === undefined))
+      integrity("Agent-config journal backup metadata is inconsistent.");
     let current: Uint8Array | undefined;
     try {
       current = context.homeFiles.read(entry.path, 1_048_576);
     } catch {
-      result.refused.push(entry.path);
+      refused.push(entry.path);
       continue;
     }
     try {
-      const action =
-        entry.keysPatched === undefined
-          ? restoreStandaloneEntry(context, entry, current)
-          : restoreKeyEntry(context, entry, entry.keysPatched, current);
-      if (action !== "unchanged") result[action].push(entry.path);
+      if (entry.keysPatched !== undefined)
+        restoreKeyEntry(context, entry, entry.keysPatched, current);
+      else if (entry.kind === "block")
+        restoreBlockEntry(context, entry, current);
+      else restoreStandaloneEntry(context, entry, current);
     } catch (error) {
       if (
         error instanceof ForgeFailure &&
         error.error.code === "INPUT_CONFLICT"
       )
-        result.refused.push(entry.path);
+        refused.push(entry.path);
       else throw error;
     }
   }
-  return result;
+  return refused;
 }

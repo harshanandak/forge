@@ -5,7 +5,10 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -100,7 +103,7 @@ function fixture() {
 profile:
   name: personal
   dataRule: discount
-  harnesses: [claude]
+  harnesses: [claude, hermes]
   instructions: [instructions/shared/behavior.md]
   skills: [skills/*]
 ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
@@ -234,10 +237,6 @@ async function prepareTwoApplies(f: ReturnType<typeof fixture>) {
   f.write(join(f.home, ".claude/settings.json"), '{"theme":"dark"}\n');
   expect((await f.runHandler("setup.init")).ok).toBe(true);
   await applyCurrent(f);
-  const firstApplied = readFileSync(
-    join(f.deviceRoot, "agent-config-applied.json"),
-    "utf8",
-  );
   f.manifestText({
     instruction: "Be exact.",
     skill: "Changed steps.",
@@ -245,7 +244,6 @@ async function prepareTwoApplies(f: ReturnType<typeof fixture>) {
     mcp: true,
   });
   await applyCurrent(f);
-  return { firstApplied };
 }
 
 function journal(deviceRoot: string) {
@@ -347,7 +345,7 @@ test("a Forge-owned key edited after apply is refused without force and restored
 
 test("a pending apply journal is unwound before the next apply completes", async () => {
   using f = fixture();
-  const { firstApplied } = await prepareTwoApplies(f);
+  await prepareTwoApplies(f);
   const current = journal(f.deviceRoot);
   const agentFile = current.entries.find(
     (entry) => entry.path === ".claude/AGENTS.md",
@@ -366,8 +364,6 @@ test("a pending apply journal is unwound before the next apply completes", async
     join(f.deviceRoot, "agent-config-journal.json"),
     JSON.stringify({ ...current, status: "pending" }),
   );
-  writeFileSync(join(f.deviceRoot, "agent-config-applied.json"), firstApplied);
-
   const applied = f.cli(["setup", "apply", "--non-interactive", "--json"]);
   expect(applied.exitCode).toBe(0);
   expect(applied.envelope).toMatchObject({
@@ -389,11 +385,96 @@ test("a pending apply journal is unwound before the next apply completes", async
   expect(journal(f.deviceRoot).status).toBe("committed");
 });
 
-test("backup-delete purges one backup and refuses unknown or escaping ids", async () => {
+test("rollback preserves user keys in a settings file created by apply", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const path = join(f.home, ".claude.json");
+  const settings = JSON.parse(readFileSync(path, "utf8")) as Record<
+    string,
+    unknown
+  >;
+  settings.userAdded = { nested: true };
+  writeFileSync(
+    path,
+    `${JSON.stringify(settings, null, 2)}
+`,
+  );
+
+  const rolled = f.operation("agent-config.rollback", {});
+  expect(rolled.envelope).toMatchObject({ ok: true });
+  const restored = JSON.parse(readFileSync(path, "utf8")) as {
+    userAdded?: { nested?: boolean };
+    mcpServers?: unknown;
+  };
+  expect(restored.userAdded?.nested).toBe(true);
+  expect(restored.mcpServers).toBeUndefined();
+});
+
+test("forced rollback unwinds a pending journal after an owned edit", async () => {
   using f = fixture();
   await prepareTwoApplies(f);
   const current = journal(f.deviceRoot);
-  const dir = join(f.deviceRoot, "agent-config-backups", current.backupId);
+  writeFileSync(
+    join(f.deviceRoot, "agent-config-journal.json"),
+    JSON.stringify({ ...current, status: "pending" }),
+  );
+  const path = join(f.home, ".claude/settings.json");
+  const settings = JSON.parse(readFileSync(path, "utf8")) as {
+    env: Record<string, string>;
+  };
+  settings.env.ENABLE_TOOL_SEARCH = "owner-edit";
+  writeFileSync(
+    path,
+    `${JSON.stringify(settings, null, 2)}
+`,
+  );
+
+  const forced = f.operation("agent-config.rollback", { force: true });
+  expect(forced.envelope).toMatchObject({ ok: true });
+  expect(
+    (JSON.parse(readFileSync(path, "utf8")) as { env: Record<string, string> })
+      .env.ENABLE_TOOL_SEARCH,
+  ).toBe("false");
+});
+
+test("forced block rollback preserves surrounding user content", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const path = join(f.home, ".hermes/SOUL.md");
+  const changed = readFileSync(path, "utf8").replace(
+    "Be exact.",
+    "Owner edit.",
+  );
+  writeFileSync(
+    path,
+    `owner prefix
+
+${changed}
+owner suffix
+`,
+  );
+
+  const refused = f.operation("agent-config.rollback", {});
+  expect(refused.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  const forced = f.operation("agent-config.rollback", { force: true });
+  expect(forced.envelope).toMatchObject({ ok: true });
+  const restored = readFileSync(path, "utf8");
+  expect(restored).toContain("owner prefix");
+  expect(restored).toContain("owner suffix");
+  expect(restored).toContain("Be direct.");
+  expect(restored).not.toContain("Owner edit.");
+  expect(restored).not.toContain("Be exact.");
+});
+
+test("backup-delete protects pending and redirected backups", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const current = journal(f.deviceRoot);
+  const backups = join(f.deviceRoot, "agent-config-backups");
+  const dir = join(backups, current.backupId);
   expect(existsSync(dir)).toBe(true);
 
   const escaping = f.operation("agent-config.backup-delete", {
@@ -403,7 +484,6 @@ test("backup-delete purges one backup and refuses unknown or escaping ids", asyn
     ok: false,
     error: { code: "INPUT_INVALID" },
   });
-  expect(existsSync(dir)).toBe(true);
   const missing = f.operation("agent-config.backup-delete", {
     backupId: "00000000-0000-4000-8000-000000000000",
   });
@@ -412,6 +492,36 @@ test("backup-delete purges one backup and refuses unknown or escaping ids", asyn
     error: { code: "CONTEXT_MISSING" },
   });
   expect(existsSync(dir)).toBe(true);
+
+  const journalPath = join(f.deviceRoot, "agent-config-journal.json");
+  writeFileSync(journalPath, JSON.stringify({ ...current, status: "pending" }));
+  const pending = f.operation("agent-config.backup-delete", {
+    backupId: current.backupId,
+  });
+  expect(pending.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(existsSync(dir)).toBe(true);
+  writeFileSync(journalPath, JSON.stringify(current));
+
+  const outside = join(f.work, "outside-backups");
+  renameSync(backups, outside);
+  symlinkSync(
+    outside,
+    backups,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const redirected = f.operation("agent-config.backup-delete", {
+    backupId: current.backupId,
+  });
+  expect(redirected.envelope).toMatchObject({
+    ok: false,
+    error: { code: "ACCOUNT_INTEGRITY" },
+  });
+  expect(existsSync(join(outside, current.backupId))).toBe(true);
+  unlinkSync(backups);
+  renameSync(outside, backups);
 
   const deleted = f.operation("agent-config.backup-delete", {
     backupId: current.backupId,

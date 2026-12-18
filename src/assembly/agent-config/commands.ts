@@ -351,19 +351,20 @@ function refuseNonInteractiveTrust(): never {
 function recoverPendingApply(
   deviceRoot: string,
   journal: NonNullable<ReturnType<typeof readApplyJournal>>,
+  force = false,
 ): void {
   const recovered = restoreApplyJournal({
     deviceRoot,
     home: homedir(),
     journal,
+    force,
   });
-  if (recovered.refused.length > 0)
-    throw new ForgeFailure({
-      code: "INPUT_CONFLICT",
-      message: "Previous agent-config apply could not be unwound cleanly.",
-      observed: { backupId: journal.backupId, refused: recovered.refused },
-      retry: "never",
+  if (recovered.length > 0)
+    refuse("INPUT_CONFLICT", "Previous apply could not be unwound cleanly.", {
+      observed: { backupId: journal.backupId, refused: recovered },
     });
+  if (journal.previousApplied === undefined) deleteAppliedState(deviceRoot);
+  else writeAppliedState(deviceRoot, journal.previousApplied);
   writeApplyJournal(deviceRoot, { ...journal, status: "committed" });
 }
 
@@ -609,11 +610,8 @@ async function rollback(
 ): Promise<object> {
   return withAgentConfigLock(deviceRoot, async () => {
     const selected = readApplyJournal(deviceRoot);
-    if (!selected)
-      refuse(
-        "CONTEXT_MISSING",
-        "No agent-config apply journal exists on this device.",
-      );
+    if (!selected || selected.backupId === undefined)
+      refuse("CONTEXT_MISSING", "No rollback backup exists on this device.");
     await requireApproval(
       approve,
       `Roll back agent-config backup ${selected.backupId} on this device.`,
@@ -621,34 +619,32 @@ async function rollback(
     );
     signal?.throwIfAborted();
     if (selected.status === "pending")
-      recoverPendingApply(deviceRoot, selected);
+      recoverPendingApply(deviceRoot, selected, args.force === true);
     const journal = readApplyJournal(deviceRoot);
     if (!journal || journal.backupId !== selected.backupId)
       refuse(
         "ACCOUNT_INTEGRITY",
         "Agent-config apply journal changed during rollback approval.",
       );
-    const restored = restoreApplyJournal({
+    const refused = restoreApplyJournal({
       deviceRoot,
       home: homedir(),
       journal,
       force: args.force === true,
     });
-    if (restored.refused.length > 0)
-      throw new ForgeFailure({
-        code: "INPUT_CONFLICT",
-        message:
-          "Agent-config rollback refused entries whose Forge-owned content changed.",
-        observed: { backupId: journal.backupId, ...restored },
-        retry: "never",
-      });
+    if (refused.length > 0)
+      refuse(
+        "INPUT_CONFLICT",
+        "Agent-config rollback refused changed entries.",
+        {
+          observed: { backupId: journal.backupId, refused },
+        },
+      );
     if (journal.previousApplied === undefined) deleteAppliedState(deviceRoot);
     else writeAppliedState(deviceRoot, journal.previousApplied);
     return {
       kind: "agent-config.rolled-back",
       backupId: journal.backupId,
-      restored: restored.restored,
-      deleted: restored.deleted,
     };
   });
 }
@@ -666,6 +662,12 @@ async function backupDelete(
     "forge agent-config backup-delete",
   );
   return withAgentConfigLock(deviceRoot, () => {
+    const journal = readApplyJournal(deviceRoot);
+    if (journal?.status === "pending" && journal.backupId === backupId)
+      refuse(
+        "INPUT_CONFLICT",
+        "This backup is required to unwind the pending apply.",
+      );
     deleteApplyBackup(deviceRoot, backupId);
     return { backupId, deleted: true };
   });
