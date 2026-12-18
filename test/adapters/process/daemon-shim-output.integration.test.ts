@@ -183,7 +183,7 @@ test.skipIf(process.platform !== "win32").each([
       NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(recorder)}`,
     };
     delete env.FORGE_DAEMON;
-    let failure: unknown;
+    let failure: Error | undefined;
     try {
       const packageRoot = resolve(import.meta.dirname, "..", "..", "..");
       const shims = installNpmEntryShims(root, packageRoot);
@@ -206,12 +206,12 @@ test.skipIf(process.platform !== "win32").each([
       expect(run.expired).toBe(false);
       if (!run.expired) expect(run.deltaMs).toBeLessThan(2_000);
     } catch (error) {
-      failure = error;
+      failure = error instanceof Error ? error : new Error(String(error));
     }
     try {
       rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     } catch (error) {
-      failure ??= error;
+      failure ??= error instanceof Error ? error : new Error(String(error));
     }
     if (failure !== undefined) throw failure;
   },
