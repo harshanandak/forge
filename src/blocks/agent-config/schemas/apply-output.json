@@ -1,0 +1,51 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "profile",
+    "revision",
+    "digest",
+    "source",
+    "changedSections",
+    "written"
+  ],
+  "properties": {
+    "kind": {
+      "const": "agent-config.changed"
+    },
+    "profile": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "digest": {
+      "type": "string"
+    },
+    "source": {
+      "enum": ["local-pin", "signed-pin"]
+    },
+    "changedSections": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "routing",
+          "instructions",
+          "skills",
+          "mcp",
+          "workflows",
+          "hooks",
+          "hygiene"
+        ]
+      }
+    },
+    "written": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

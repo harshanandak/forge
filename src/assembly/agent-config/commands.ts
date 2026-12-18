@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import { errorCode } from "../../adapters/fs/durable-io.ts";
+import { nodeConfigFiles } from "../../adapters/fs/index.ts";
 import { readNamedFiles } from "../../adapters/fs/named-files.ts";
 import { nodeProjectFiles } from "../../adapters/fs/project-files.ts";
 import { compileBundle } from "../../blocks/agent-config/index.ts";
@@ -11,6 +12,12 @@ import {
   type RenderedFile,
 } from "../../blocks/agent-config/instructions.ts";
 import { renderMcp } from "../../blocks/agent-config/mcp.ts";
+import {
+  APPLIED_SCHEMA_VERSION,
+  buildApplyJournal,
+  planApply,
+  planTargetPaths,
+} from "../../blocks/agent-config/plan.ts";
 import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
 import { PIN_PATH } from "../../blocks/agent-config/source.ts";
 import {
@@ -18,15 +25,21 @@ import {
   TRUST_SCHEMA_VERSION,
   verifyBundleTrust,
   type DeviceTrustRecord,
+  type TrustFailureCode,
 } from "../../blocks/agent-config/trust.ts";
 import { bindContext } from "../../contract/context.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { validateWithSchema } from "../../contract/schema.ts";
+import { digestBytes } from "../../core/config/pointer.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 import {
+  readAppliedState,
+  readApplyJournal,
   readDeviceTrust,
   withAgentConfigLock,
+  writeAppliedState,
+  writeApplyJournal,
   writeDeviceTrust,
 } from "./trust-store.ts";
 
@@ -110,6 +123,7 @@ function check(root: string, deviceRoot: string): object {
     profile: bundle.manifest.profile.name,
     bundleDigest: bundle.bundleDigest,
     pinBytes: files.get(PIN_PATH),
+    appliedRevision: readAppliedState(deviceRoot)?.revision,
   });
   return {
     profile: bundle.manifest.profile.name,
@@ -253,6 +267,141 @@ async function trust(
   });
 }
 
+function trustErrorCode(code: TrustFailureCode): string {
+  if (code === "UNINITIALIZED") return "CONTEXT_MISSING";
+  if (code === "SCOPE_MISMATCH" || code === "REVISION_ROLLBACK")
+    return "INPUT_CONFLICT";
+  return "APPROVAL_REQUIRED";
+}
+
+function apply(
+  root: string,
+  deviceRoot: string,
+  args: Record<string, unknown>,
+): Promise<object> {
+  return withAgentConfigLock(deviceRoot, () => {
+    const { files, bundle, instructions, mcp } = loadAndRender(root);
+    const profile = bundle.manifest.profile.name;
+    if (typeof args.profile === "string" && args.profile !== profile)
+      refuse(
+        "INPUT_CONFLICT",
+        "Requested profile does not match the configuration folder.",
+      );
+    const pendingJournal = readApplyJournal(deviceRoot);
+    if (pendingJournal?.status === "pending")
+      refuse(
+        "ACCOUNT_INTEGRITY",
+        "Previous apply did not finish cleanly; recover from agent-config-journal.json before applying again.",
+      );
+    const applied = readAppliedState(deviceRoot);
+    if (applied && applied.profile !== profile)
+      refuse(
+        "INPUT_CONFLICT",
+        "Device applied state belongs to a different profile.",
+      );
+    const verified = verifyBundleTrust({
+      trust: readDeviceTrust(deviceRoot),
+      profile,
+      bundleDigest: bundle.bundleDigest,
+      pinBytes: files.get(PIN_PATH),
+      appliedRevision: applied?.revision,
+    });
+    if (!verified.ok) refuse(trustErrorCode(verified.code), verified.message);
+
+    const homeFiles = nodeConfigFiles(homedir(), { strict: true });
+    const existing = new Map<string, Uint8Array | "unreadable">();
+    for (const path of planTargetPaths(
+      bundle,
+      instructions.files,
+      mcp.rendered,
+      applied,
+    )) {
+      try {
+        const bytes = homeFiles.read(path, INSTALLED_BYTES);
+        if (bytes !== undefined) existing.set(path, bytes);
+      } catch {
+        existing.set(path, "unreadable");
+      }
+    }
+    const envPresent = new Set(
+      Object.entries(process.env).flatMap(([name, value]) =>
+        value !== undefined && value.length > 0 ? [name] : [],
+      ),
+    );
+    const plan = planApply({
+      bundle,
+      instructions: instructions.files,
+      mcp: mcp.rendered,
+      requiredVariables: mcp.variables,
+      envPresent,
+      existing,
+      previous: applied,
+      codec: yamlConfigCodec,
+    });
+    if (!plan.ok)
+      throw new ForgeFailure({
+        code: "INPUT_CONFLICT",
+        message: `Refused to apply agent configuration: ${plan.refusals.length} issue(s).`,
+        observed: { refusals: plan.refusals.slice(0, SHOWN_PROBLEMS) },
+        retry: "never",
+      });
+
+    const changedWrites = plan.writes.filter((write) => write.changed);
+    const unchangedState =
+      changedWrites.length === 0 &&
+      applied?.bundleDigest === bundle.bundleDigest &&
+      applied.revision === verified.revision;
+    if (!unchangedState) {
+      const now = new Date().toISOString();
+      const journal = buildApplyJournal({
+        profile,
+        revision: verified.revision,
+        bundleDigest: bundle.bundleDigest,
+        writes: plan.writes,
+        startedAt: now,
+      });
+      writeApplyJournal(deviceRoot, journal);
+
+      for (const write of changedWrites)
+        homeFiles.write(write.path, write.content);
+      for (const write of changedWrites) {
+        let actual: Uint8Array | undefined;
+        try {
+          actual = homeFiles.read(write.path, INSTALLED_BYTES);
+        } catch {
+          actual = undefined;
+        }
+        if (actual === undefined || digestBytes(actual) !== write.afterSha256)
+          refuse(
+            "ACCOUNT_INTEGRITY",
+            "Post-write digest verification failed; inspect agent-config-journal.json.",
+          );
+      }
+
+      writeAppliedState(deviceRoot, {
+        schemaVersion: APPLIED_SCHEMA_VERSION,
+        profile,
+        revision: verified.revision,
+        bundleDigest: bundle.bundleDigest,
+        sections: plan.sections,
+        files: plan.ownership,
+        updatedAt: new Date().toISOString(),
+      });
+      writeApplyJournal(deviceRoot, { ...journal, status: "committed" });
+    }
+
+    return {
+      kind: "agent-config.changed",
+      profile,
+      revision: verified.revision,
+      digest: bundle.bundleDigest,
+      source: verified.source,
+      changedSections: plan.changedSections,
+      written: changedWrites.map(({ path }) => path),
+    };
+  });
+}
+
 type Execute = (
   root: string,
   deviceRoot: string,
@@ -290,4 +439,8 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["setup.check", handler((root, deviceRoot) => check(root, deviceRoot))],
   ["setup.init", handler(init)],
   ["setup.trust", handler(trust)],
+  [
+    "setup.apply",
+    handler((root, deviceRoot, args) => apply(root, deviceRoot, args)),
+  ],
 ]);
