@@ -15,5 +15,5 @@ export function boardError(
 export const authorityRequired: BoardErrorResponse = boardError(
   403,
   "forge_authority_required",
-  "Forge keeps this decision. It needs an owner approval or a verified receipt, which a Board request cannot carry. Use forge-next.",
+  "Forge keeps this decision. It needs an owner approval or a verified receipt, which a Board request cannot carry. Use forge.",
 );

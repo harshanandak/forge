@@ -1189,7 +1189,7 @@ test(
           error: {
             code: "forge_authority_required",
             message:
-              "Forge keeps this decision. It needs an owner approval or a verified receipt, which a Board request cannot carry. Use forge-next.",
+              "Forge keeps this decision. It needs an owner approval or a verified receipt, which a Board request cannot carry. Use forge.",
           },
         },
       });
