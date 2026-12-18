@@ -17,6 +17,17 @@
       "idempotent": true,
       "callers": ["human", "agent"],
       "stability": "experimental"
+    },
+    "setup.init": {
+      "input": "schemas/init-input.json",
+      "output": "schemas/init-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
     }
   },
   "docs": "docs.json"

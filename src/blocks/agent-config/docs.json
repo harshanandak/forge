@@ -2,7 +2,11 @@
   "operations": {
     "setup.check": {
       "title": "Check agent configuration",
-      "summary": "Check this folder's agent configuration and compare it with the files in your home folder. Writes nothing."
+      "summary": "Check this folder's agent configuration, trust state, and home-folder drift. Writes nothing."
+    },
+    "setup.init": {
+      "title": "Bind device to agent configuration profile",
+      "summary": "Bind this device to the folder's profile and optionally pin an Ed25519 owner public key. Requires attended owner approval."
     }
   }
 }

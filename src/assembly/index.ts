@@ -3044,7 +3044,14 @@ async function assemble(
               return await handler(
                 request,
                 target,
-                { root, stateRoot, manifestRoot, deviceRoot },
+                {
+                  root,
+                  stateRoot,
+                  manifestRoot,
+                  deviceRoot,
+                  attendedApproval: (ask, displayAsk = ask) =>
+                    attendedApproval(request, ask, displayAsk, signal),
+                },
                 signal,
               );
           }

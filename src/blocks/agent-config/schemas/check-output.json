@@ -8,7 +8,8 @@
     "servers",
     "skills",
     "variables",
-    "unsupported"
+    "unsupported",
+    "trust"
   ],
   "properties": {
     "profile": {
@@ -77,6 +78,35 @@
       "type": "array",
       "items": {
         "type": "string"
+      }
+    },
+    "trust": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state"],
+      "properties": {
+        "state": {
+          "enum": [
+            "trusted",
+            "uninitialized",
+            "scope_mismatch",
+            "pin_invalid",
+            "pin_unverified",
+            "untrusted_bundle",
+            "digest_mismatch",
+            "revision_rollback"
+          ]
+        },
+        "source": {
+          "enum": ["local-pin", "signed-pin"]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "message": {
+          "type": "string"
+        }
       }
     }
   }
