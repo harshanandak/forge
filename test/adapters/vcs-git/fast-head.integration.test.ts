@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -147,20 +148,25 @@ test("packed refs and remote HEAD resolve cleanly with zero git spawns", async (
 
   const vcs = zeroSpawnVcs();
   const head = await git(clone, "rev-parse", "HEAD");
-  const originMain = await git(
-    clone,
-    "rev-parse",
-    "refs/remotes/origin/release/main",
-  );
   expect(await vcs.revision(clone, "HEAD")).toBe(head);
   expect(await vcs.revision(clone, "feature/packed")).toBe(head);
-  expect(await vcs.revision(clone, "refs/remotes/origin/release/main")).toBe(
-    originMain,
-  );
   expect(await vcs.defaultBranch(clone, "origin")).toBe("release/main");
   expect(await vcs.defaultBranch(clone, "upstream")).toMatchObject({
     kind: "unavailable",
   });
+});
+
+test("symlink crossing into another repository discovers the target repository", async () => {
+  const outer = await createRepo("outer");
+  const inner = await createRepo("inner");
+  const sub = join(inner, "sub");
+  mkdirSync(sub, { recursive: true });
+  const link = join(outer, "link-to-inner");
+  symlinkSync(sub, link, "junction");
+
+  const vcs = zeroSpawnVcs();
+  expect(await vcs.root(link)).toBe(inner);
+  expect(await vcs.currentBranch(link)).toBe("inner");
 });
 
 test("linked worktrees match real git across mainCheckoutPath, checkoutScopeRoot, and VcsPort with zero spawns", async () => {
@@ -198,6 +204,8 @@ test("ambiguous refs, annotated tags, short hashes, and env overrides fall back 
   await git(repo, "commit", "-q", "-am", "second");
   await git(repo, "tag", "-a", "shared", "-m", "tag on second");
   await git(repo, "tag", "-a", "v1", "-m", "annotated");
+  const tagOid = await git(repo, "rev-parse", "v1");
+  await git(repo, "update-ref", "refs/remotes/origin/tag", tagOid);
 
   const proc = countingProcess();
   const vcs = createVcsPort({
@@ -209,6 +217,7 @@ test("ambiguous refs, annotated tags, short hashes, and env overrides fall back 
 
   const head = await git(repo, "rev-parse", "HEAD");
   expect(await vcs.revision(repo, "v1")).toBe(head);
+  expect(await vcs.revision(repo, "refs/remotes/origin/tag")).toBe(head);
   expect(await vcs.revision(repo, "shared")).toBe(head);
   expect(await vcs.revision(repo, head.slice(0, 7))).toBe(head);
   expect(await vcs.revision(repo, "HEAD~1")).toBe(
@@ -217,7 +226,7 @@ test("ambiguous refs, annotated tags, short hashes, and env overrides fall back 
   expect(await vcs.revision(repo, "missing-ref")).toMatchObject({
     kind: "unavailable",
   });
-  expect(proc.calls.length).toBe(5);
+  expect(proc.calls.length).toBe(6);
 
   const overProc = countingProcess();
   const overridden = createVcsPort({

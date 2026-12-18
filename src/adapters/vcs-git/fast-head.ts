@@ -59,11 +59,7 @@ function resolveCommitRef(
   target: string,
   depth = 0,
 ): string | undefined {
-  if (
-    depth > 4 ||
-    (!target.startsWith("refs/heads/") && !target.startsWith("refs/remotes/"))
-  )
-    return undefined;
+  if (depth > 4 || !target.startsWith("refs/heads/")) return undefined;
   const parts = refSegments(target);
   if (parts === undefined) return undefined;
   if (store.hasEntry("common", parts)) {
@@ -157,8 +153,7 @@ export function fastRevision(
     const sym = SYMREF.exec(head);
     return sym === null ? undefined : resolveCommitRef(store, sym[1]!);
   }
-  if (ref.startsWith("refs/heads/") || ref.startsWith("refs/remotes/"))
-    return resolveCommitRef(store, ref);
+  if (ref.startsWith("refs/heads/")) return resolveCommitRef(store, ref);
   if (HEX_ONLY.test(ref)) return undefined;
   const parts = refSegments(ref);
   if (parts === undefined || (parts.length === 1 && /HEAD$/.test(ref)))

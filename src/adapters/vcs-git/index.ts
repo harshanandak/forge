@@ -356,7 +356,8 @@ export async function mainCheckoutPath(
   options: VcsAdapterOptions,
 ): Promise<string> {
   const own = resolvePath(dir);
-  if (nearestGitEntry(own)?.kind !== "file") return own;
+  const target = canonicalDir(own);
+  if (nearestGitEntry(target ?? own)?.kind !== "file") return own;
   const env = gitEnvironment(options.env);
   const plain = plainNonBareRepo(own, env);
   if (plain !== undefined) {
@@ -454,9 +455,11 @@ function plainRepoLayout(
 ): PlainGitRepo | undefined {
   if (Object.keys(env).some((name) => CONFIG_OVERRIDES.has(name.toUpperCase())))
     return undefined;
-  const entry = nearestGitEntry(dir);
+  const target = canonicalDir(dir);
+  if (target === undefined) return undefined;
+  const entry = nearestGitEntry(target);
   if (entry === undefined) return undefined;
-  for (let current = resolvePath(dir); ; current = dirname(current)) {
+  for (let current = target; ; current = dirname(current)) {
     if (repositoryDir(current)) return undefined;
     if (current === entry.root) break;
     const parent = dirname(current);
