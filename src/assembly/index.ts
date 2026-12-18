@@ -282,8 +282,8 @@ function hasCloudProjectFiles(base: string, shared: string): boolean {
     lstatSync(join(dir, ".forge", "project.json"), {
       throwIfNoEntry: false,
     }) !== undefined;
-  if (has(base) || (shared !== base && has(shared))) return true;
   try {
+    if (has(base) || (shared !== base && has(shared))) return true;
     const roots = projectAuthorityRoots(base, shared);
     return (
       has(roots.checkout) ||
@@ -634,6 +634,7 @@ async function assemble(
   };
   let loadedCapture: ReportCapture | undefined;
   let captureQueue: Promise<void> = Promise.resolve();
+  const pendingIngests = new Set<Promise<unknown>>();
   let captureClosed = false;
   const ensureCapture = lazy(async () => {
     const capture = (await loadReportCapture()).createReportCapture({
@@ -657,16 +658,27 @@ async function assemble(
         (await ensureCapture()).capture(failure, harness);
       });
     },
-    async ingest(harness = "cli") {
-      if (captureClosed) return;
-      await captureQueue;
-      if (loadedCapture === undefined && !hasPendingReportFallback(deviceRoot))
-        return;
-      return (await ensureCapture()).ingest(harness);
+    ingest(harness = "cli") {
+      if (captureClosed) return Promise.resolve();
+      const run = (async () => {
+        await captureQueue;
+        if (captureClosed) return;
+        if (
+          loadedCapture === undefined &&
+          !hasPendingReportFallback(deviceRoot)
+        )
+          return;
+        return (await ensureCapture()).ingest(harness);
+      })().finally(() => {
+        pendingIngests.delete(run);
+      });
+      pendingIngests.add(run);
+      return run;
     },
     async close() {
       captureClosed = true;
       await captureQueue.catch(() => undefined);
+      await Promise.allSettled([...pendingIngests]);
       if (loadedCapture !== undefined) await loadedCapture.close();
     },
   };
@@ -3815,9 +3827,8 @@ async function assemble(
               "The request to replace is not expired or used. Only a spent request is replaced; a pending one is still waiting for the owner.",
             );
         }
-        const isCheckBlock =
-          target?.builtin === true && target.blockId === "forge/check";
-        const checkOp = isCheckBlock ? target?.declaredOp : undefined;
+        const checkOp =
+          target?.blockId === "forge/check" ? target.declaredOp : undefined;
         const runtimeCatalog =
           checkOp === "check.run"
             ? (await loadCheckBudget()).withCheckRunBudget(

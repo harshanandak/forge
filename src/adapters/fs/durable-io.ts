@@ -751,8 +751,14 @@ export function readPrivateKeyText(
   }
   if (identity === undefined) return { kind: "untrusted" };
   if (process.platform === "win32") {
-    const leaf = inspect(keyPath);
-    const parent = inspect(deviceRoot);
+    let leaf: BigIntStats | undefined;
+    let parent: BigIntStats | undefined;
+    try {
+      leaf = inspect(keyPath);
+      parent = inspect(deviceRoot);
+    } catch {
+      return { kind: "untrusted" };
+    }
     if (
       leaf === undefined ||
       leaf.isSymbolicLink() ||
