@@ -55,6 +55,16 @@ if (import.meta.main) {
       specifier: "./store",
     },
     {
+      block: "agent",
+      module: "contract/rooted-paths.ts",
+      specifier: "../../contract/rooted-paths",
+    },
+    {
+      block: "agent",
+      module: "contract/env-value.ts",
+      specifier: "../../contract/env-value",
+    },
+    {
       block: "accounts",
       module: "contract/display-text.ts",
       specifier: "../../contract/display-text",
@@ -74,4 +84,10 @@ if (import.meta.main) {
       ),
     );
   }
+  const agent = readFileSync(
+    join(root, "dist/src/blocks/agent/entry.cjs"),
+    "utf8",
+  );
+  if (/\brequire\s*\(/.test(agent))
+    throw new Error("Bundled agent entry must be self-contained");
 }

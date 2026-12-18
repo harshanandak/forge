@@ -452,15 +452,17 @@ export async function runCli(
       ...(dryRun === undefined ? {} : { dryRun }),
     });
     const response = respond(envelope, text);
-    return envelope.ok && entry?.outputSchema?.["x-cli-output"] === "value"
-      ? {
-          ...response,
-          stdout:
-            envelope.result === null
-              ? ""
-              : `${JSON.stringify(envelope.result)}\n`,
-        }
-      : response;
+    const output = entry?.outputSchema?.["x-cli-output"];
+    if (!envelope.ok || (output !== "value" && output !== "pretty"))
+      return response;
+    const result = envelope.result;
+    return {
+      ...response,
+      stdout:
+        result === null
+          ? ""
+          : `${JSON.stringify(result, null, output === "pretty" ? 2 : 0)}\n`,
+    };
   } catch (error) {
     if (error instanceof ForgeFailure)
       return respond(

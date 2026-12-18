@@ -114,6 +114,7 @@ test("asset builds outside a source repository record unknown identity and remai
       mkdirSync(join(archive, directory), { recursive: true });
     for (const file of [
       "package.json",
+      "src/contract/env-value.ts",
       "tools/build-assets.ts",
       "tools/git-executable.ts",
       "tools/gen/write.ts",

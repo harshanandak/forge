@@ -287,6 +287,38 @@ export function resolveExecutable(
     return searchExecutable(executable, env, platform, probe);
   const cached = gitPaths.get(probe)?.get(platform);
   if (cached) return cached;
+  const result = resolveOutsideRepository(executable, env, platform, probe);
+  if (result.kind === "resolved") {
+    const cache =
+      gitPaths.get(probe) ?? new Map<Platform, ResolvedExecutable>();
+    cache.set(platform, result);
+    gitPaths.set(probe, cache);
+  }
+  return result;
+}
+
+export function hostNodeExecutable(
+  env: Readonly<Record<string, string>>,
+): string | undefined {
+  if (!process.versions.bun) return process.execPath;
+  const result = resolveOutsideRepository(
+    "node",
+    env,
+    process.platform,
+    realFileProbe,
+  );
+  return result.kind === "resolved" ? result.path : undefined;
+}
+
+function resolveOutsideRepository(
+  executable: string,
+  env: Readonly<Record<string, string>>,
+  platform: Platform,
+  probe: FileProbe,
+): ResolvedExecutable | Unavailable {
+  const path = pathFor(platform);
+  const windows = platform === "win32";
+  const name = path.basename(executable);
   const explicit = executable !== name;
   const entries = explicit
     ? [path.dirname(executable)]
@@ -322,15 +354,10 @@ export function resolveExecutable(
         (windows && !/\.(?:exe|com)$/i.test(resolved))
       )
         throw new Error("repository or batch Git");
-      const result: ResolvedExecutable = Object.freeze({
+      return Object.freeze({
         kind: "resolved",
         path: resolved,
       });
-      const cache =
-        gitPaths.get(probe) ?? new Map<Platform, ResolvedExecutable>();
-      cache.set(platform, result);
-      gitPaths.set(probe, cache);
-      return result;
     } catch {
       skipped++;
     }

@@ -86,6 +86,10 @@ function fixture(
     join(root, "src/adapters/process"),
     { recursive: true },
   );
+  cpSync(
+    resolve(import.meta.dirname, "../../src/contract/env-value.ts"),
+    join(root, "src/contract/env-value.ts"),
+  );
   copySeededRoot(baseline(), root);
   const marker = join(root, ".git/forge-digest.json");
   writeFileSync(marker, JSON.stringify({ lastSeen: since }));

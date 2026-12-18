@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["role", "project"],
+  "properties": {
+    "role": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "size": {
+      "enum": ["small", "normal", "hard"]
+    }
+  }
+}

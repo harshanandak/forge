@@ -648,6 +648,12 @@
       "operations": [
         {
           "blockId": "forge/agent",
+          "declaredOp": "route.get",
+          "cli": "forge route get",
+          "mcp": { "exposure": "tool", "name": "route_get" }
+        },
+        {
+          "blockId": "forge/agent",
           "declaredOp": "agent.wait",
           "cli": "forge agent wait",
           "mcp": { "exposure": "conditional", "name": "agent_wait" }
