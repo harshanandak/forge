@@ -123,24 +123,36 @@ async function runCaptured(
   };
 }
 
-async function fileAppears(path: string, timeoutMs: number): Promise<boolean> {
-  if (existsSync(path)) return true;
+function recordedPid(path: string): number | undefined {
+  if (!existsSync(path)) return undefined;
+  const line = /^(\d+)\n/.exec(readFileSync(path, "utf8"));
+  return line ? Number.parseInt(line[1]!, 10) : undefined;
+}
+
+async function pidRecorded(
+  path: string,
+  timeoutMs: number,
+): Promise<number | undefined> {
+  const ready = recordedPid(path);
+  if (ready !== undefined) return ready;
   return await new Promise((resolvePromise) => {
     let settled = false;
-    const finish = (result: boolean) => {
+    const finish = (result: number | undefined) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       watcher.close();
       resolvePromise(result);
     };
-    const watcher = watch(dirname(path), () => {
-      if (existsSync(path)) finish(true);
-    });
-    watcher.on("error", () => finish(false));
-    const timer = setTimeout(() => finish(false), timeoutMs);
+    const check = () => {
+      const pid = recordedPid(path);
+      if (pid !== undefined) finish(pid);
+    };
+    const watcher = watch(dirname(path), check);
+    watcher.on("error", () => finish(undefined));
+    const timer = setTimeout(() => finish(recordedPid(path)), timeoutMs);
     timer.unref();
-    if (existsSync(path)) finish(true);
+    check();
   });
 }
 
@@ -170,11 +182,9 @@ test.skipIf(process.platform !== "win32").each([
       const entry =
         shell === "ps1" ? shims.ps1 : shell === "cmd" ? shims.cmd : shims.sh;
       const run = await runCaptured(driverFor(shell, entry, root), env);
-      const sawDaemon = await fileAppears(probeLog, 5_000);
-      const pid = sawDaemon
-        ? Number.parseInt(readFileSync(probeLog, "utf8"), 10)
-        : Number.NaN;
-      const daemonRunning = Number.isFinite(pid) && alive(pid);
+      const pid = await pidRecorded(probeLog, 5_000);
+      const sawDaemon = pid !== undefined;
+      const daemonRunning = sawDaemon && alive(pid);
       if (daemonRunning) process.kill(pid);
       if (run.expired) {
         run.child.stdout?.destroy();

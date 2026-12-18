@@ -10,7 +10,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -623,14 +623,14 @@ fn missing_device_root_and_home_falls_back_with_the_original_arguments() {
 #[test]
 fn stdout_closed_early_exits_one_and_never_runs_node() {
     let (fixture, daemon) = served_fixture(Behavior::Done);
-    let mut child = fixture
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = fixture
         .command()
         .arg("issue")
-        .stdout(Stdio::piped())
-        .spawn()
+        .stdout(writer)
+        .status()
         .unwrap();
-    drop(child.stdout.take());
-    let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(1));
     assert!(!fixture.arguments_file.exists());
     assert_eq!(daemon.join(), vec!["hello", "cli"]);
