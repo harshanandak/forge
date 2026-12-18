@@ -48,6 +48,8 @@ Check one folder of agent instructions, skills and MCP servers, and compare it w
 - `forge/agent-config` / `setup.apply` · CLI `forge setup apply` · MCP human-only
 - `forge/agent-config` / `setup.check` · CLI `forge setup check` · MCP human-only
 - `forge/agent-config` / `setup.init` · CLI `forge setup init` · MCP human-only
+- `forge/agent-config` / `setup.pull` · CLI `forge setup pull` · MCP human-only
+- `forge/agent-config` / `setup.push` · CLI `forge setup push` · MCP human-only
 - `forge/agent-config` / `setup.trust` · CLI `forge setup trust` · MCP human-only
 
 ### Board foreground command

@@ -40,6 +40,13 @@ import { digestBytes } from "../../core/config/pointer.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 import {
+  gitRunner,
+  headSha,
+  mustSucceed,
+  stagePaths,
+  stepFailure,
+} from "./git-sync.ts";
+import {
   assertPrivateRecordValid,
   readAppliedState,
   readApplyJournal,
@@ -457,6 +464,98 @@ function apply(
   });
 }
 
+function requireBoundProfile(profile: string, deviceRoot: string): void {
+  const trust = readDeviceTrust(deviceRoot);
+  if (!trust)
+    refuse(
+      "CONTEXT_MISSING",
+      "Run `forge setup init` to bind this device to a profile.",
+    );
+  if (trust.profile !== profile)
+    refuse("INPUT_CONFLICT", "This device is bound to a different profile.");
+}
+
+async function pull(root: string, deviceRoot: string): Promise<object> {
+  const profile = loadAndRender(root).bundle.manifest.profile.name;
+  requireBoundProfile(profile, deviceRoot);
+  const git = gitRunner(root, 55_000);
+  const before = await headSha(git);
+  const statusStep = "status --porcelain";
+  const status = await git.run(statusStep, ["status", "--porcelain"]);
+  mustSucceed(statusStep, status);
+  if (status.truncated) stepFailure(statusStep, status);
+  if (status.stdout.trim().length > 0)
+    refuse(
+      "INPUT_CONFLICT",
+      "Configuration repository has uncommitted changes; commit or stash them before pulling.",
+    );
+  const upstreamStep = "rev-parse @{upstream}";
+  const upstream = await git.run(upstreamStep, [
+    "rev-parse",
+    "--abbrev-ref",
+    "--symbolic-full-name",
+    "@{upstream}",
+  ]);
+  if (upstream.timedOut || upstream.exitCode !== 0)
+    refuse(
+      "INPUT_CONFLICT",
+      "Configuration repository has no upstream branch configured.",
+      {
+        repair:
+          "Set one with `git branch --set-upstream-to <branch>` in the configuration repository.",
+      },
+    );
+  mustSucceed("fetch", await git.run("fetch", ["fetch"]));
+  const mergeStep = "merge --ff-only";
+  const merge = await git.run(mergeStep, ["merge", "--ff-only", "@{upstream}"]);
+  if (merge.timedOut || merge.exitCode !== 0)
+    refuse(
+      "INPUT_CONFLICT",
+      "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
+    );
+  const after = await headSha(git);
+  return { before, after, changed: before !== after };
+}
+
+async function push(
+  root: string,
+  deviceRoot: string,
+  args: Record<string, unknown>,
+  approve: AttendedApproval,
+): Promise<object> {
+  const profile = loadAndRender(root).bundle.manifest.profile.name;
+  requireBoundProfile(profile, deviceRoot);
+  const message = typeof args.message === "string" ? args.message.trim() : "";
+  if (message.length === 0 || message.length > 200)
+    refuse(
+      "INPUT_INVALID",
+      "message is required and must be at most 200 characters.",
+    );
+  await requireApproval(
+    approve,
+    `Push agent-config profile "${profile}" to its git upstream with commit message "${message}".`,
+    "forge setup push",
+  );
+  const git = gitRunner(root, 110_000);
+  const paths = await stagePaths(git, root, [
+    ...CONFIGURATION.folders,
+    ...CONFIGURATION.files,
+  ]);
+  if (paths.length === 0)
+    refuse("INPUT_INVALID", "No configuration paths exist to stage.");
+  mustSucceed("add", await git.run("add", ["add", "-A", "--", ...paths]));
+  const diffStep = "diff --cached --quiet";
+  const staged = await git.run(diffStep, ["diff", "--cached", "--quiet"]);
+  if (staged.timedOut || (staged.exitCode !== 0 && staged.exitCode !== 1))
+    stepFailure(diffStep, staged);
+  const committed = staged.exitCode === 1;
+  if (committed)
+    mustSucceed("commit", await git.run("commit", ["commit", "-m", message]));
+  const commit = await headSha(git);
+  mustSucceed("push", await git.run("push", ["push"]));
+  return { commit, committed, pushed: true };
+}
+
 type Execute = (
   root: string,
   deviceRoot: string,
@@ -498,4 +597,6 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     "setup.apply",
     handler((root, deviceRoot, args) => apply(root, deviceRoot, args)),
   ],
+  ["setup.pull", handler((root, deviceRoot) => pull(root, deviceRoot))],
+  ["setup.push", handler(push)],
 ]);

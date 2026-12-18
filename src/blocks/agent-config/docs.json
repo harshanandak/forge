@@ -15,6 +15,14 @@
     "setup.apply": {
       "title": "Apply trusted agent configuration bundle",
       "summary": "Verify the trusted whole-bundle digest and monotonic revision, journal planned writes, project harness files, and verify post-write digests."
+    },
+    "setup.pull": {
+      "title": "Pull agent configuration from its git upstream",
+      "summary": "Fetch and fast-forward this folder from its configured git upstream without activating anything. Refuses a dirty working tree and diverged history."
+    },
+    "setup.push": {
+      "title": "Push agent configuration to its git upstream",
+      "summary": "Validate the secret-free bundle, stage only the configuration paths, commit with the given message and push. Requires attended owner approval."
     }
   }
 }
