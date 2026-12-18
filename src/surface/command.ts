@@ -5,8 +5,6 @@ import type { McpTransportPort } from "../ports/mcp-transport.ts";
 import type { SurfaceCatalog } from "./catalog.ts";
 import { runCli } from "./cli.ts";
 import type { CallOptions } from "./dispatch.ts";
-import { runHook } from "./hook.ts";
-import { createMcpHandlers } from "./mcp.ts";
 import { failure, respond } from "./result.ts";
 
 export interface CommandOptions {
@@ -47,6 +45,7 @@ export async function runCommand(
       return response.exitCode;
     }
     let outputFailureCode: number | undefined;
+    const { createMcpHandlers } = await import("./mcp.ts");
     const opened = await options.mcp.open({
       handlers: createMcpHandlers(
         options.catalog,
@@ -84,7 +83,9 @@ export async function runCommand(
   const response =
     argv[0] === "--hook"
       ? argv.length === 2 && argv[1] !== undefined
-        ? await runHook(options.catalog, argv[1], input, options.call)
+        ? await (
+            await import("./hook.ts")
+          ).runHook(options.catalog, argv[1], input, options.call)
         : respond(failure("INPUT_INVALID", "Expected --hook <noun.verb>."))
       : await runCli(
           options.catalog,

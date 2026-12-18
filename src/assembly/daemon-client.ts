@@ -1,10 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
-import {
-  entryIdentity,
-  errorCode,
-  readPrivateText,
-} from "../adapters/fs/durable-io.ts";
+import { readPrivateKeyText } from "../adapters/fs/durable-io.ts";
 import {
   createFrameReader,
   daemonAddressUsable,
@@ -21,45 +17,28 @@ import {
 
 export const DAEMON_REPLY_DEADLINE_MS = 30_000;
 const ABSENT_CODES = new Set(["ENOENT", "ECONNREFUSED"]);
+const KEY_TEXT = /^[0-9a-f]{64}$/;
 
 export type DaemonOutcome =
   DaemonReply | { readonly kind: "absent" } | { readonly kind: "failed" };
-
-const KEY_TEXT = /^[0-9a-f]{64}$/;
-
-async function verifiedWindowsKey(
-  deviceRoot: string,
-  keyPath: string,
-): Promise<NonNullable<ReturnType<typeof entryIdentity>>> {
-  const [{ windowsPrivateFiles }, { privateFileGuard }] = await Promise.all([
-    import("../adapters/process/windows-acl.ts"),
-    import("../adapters/store-sqlite/private-files.ts"),
-  ]);
-  const guard = privateFileGuard(windowsPrivateFiles(), {
-    requireOwner: "device",
-    verifyOnly: true,
-  });
-  guard.directory(deviceRoot);
-  const held = entryIdentity(keyPath);
-  guard.file(keyPath);
-  if (held === undefined) throw new Error("Daemon key changed while verified");
-  return held;
-}
 
 export async function readDaemonKey(
   deviceRoot: string,
   keyPath: string,
 ): Promise<Buffer | "absent" | "untrusted"> {
-  try {
-    const held =
-      process.platform === "win32"
-        ? await verifiedWindowsKey(deviceRoot, keyPath)
-        : undefined;
-    const text = readPrivateText(deviceRoot, keyPath, 64, held);
-    return KEY_TEXT.test(text) ? Buffer.from(text, "hex") : "untrusted";
-  } catch (error) {
-    return errorCode(error) === "ENOENT" ? "absent" : "untrusted";
+  const read = readPrivateKeyText(deviceRoot, keyPath, 64);
+  if (read.kind !== "ok") return read.kind;
+  if (!KEY_TEXT.test(read.text)) return "untrusted";
+  if (process.platform === "win32") {
+    try {
+      const { verifyWindowsDaemonKey } =
+        await import("./daemon-windows-key.ts");
+      verifyWindowsDaemonKey(deviceRoot, keyPath, read.identity);
+    } catch {
+      return "untrusted";
+    }
   }
+  return Buffer.from(read.text, "hex");
 }
 
 export function requestDaemon(

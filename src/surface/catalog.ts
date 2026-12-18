@@ -19,7 +19,7 @@ export interface SurfaceCatalog {
     declaredOp: string,
     dryRun: boolean | undefined,
     input: unknown,
-  ): void;
+  ): void | Promise<void>;
   upgradeHint?(op: string): UpgradeHint | undefined;
   templateHint?(
     op: string,

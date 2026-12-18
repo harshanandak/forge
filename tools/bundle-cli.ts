@@ -4,6 +4,7 @@ import { writeGenerated } from "./gen/write.ts";
 
 const PREFIX = "cli-";
 const SINGLE_FILE_ENTRIES = ["daemon-client"];
+const LAZY_SINGLE_ENTRIES = ["daemon-windows-key"];
 const SPLIT_ENTRIES = ["daemon-launch", "command", "index"];
 const ENTRIES = [...SINGLE_FILE_ENTRIES, ...SPLIT_ENTRIES];
 const SHARED_WITH_SERVE_BRIDGE = [
@@ -63,10 +64,22 @@ export async function bundleCli(dist: string): Promise<readonly string[]> {
     });
   const builds = [
     await build(SPLIT_ENTRIES, true, KEPT_APART),
-    await build(SINGLE_FILE_ENTRIES, false, [VERSION]),
+    await build(SINGLE_FILE_ENTRIES, false, [
+      VERSION,
+      "./daemon-windows-key.js",
+    ]),
+    await build(LAZY_SINGLE_ENTRIES, false, []),
   ];
   for (const { success, logs } of builds)
     if (!success) throw new AggregateError(logs, "bundling the CLI failed");
+  const clientPath = join(assembly, `${PREFIX}daemon-client.js`);
+  writeGenerated(
+    clientPath,
+    readFileSync(clientPath, "utf8").replaceAll(
+      "./daemon-windows-key.js",
+      `./${PREFIX}daemon-windows-key.js`,
+    ),
+  );
   const written = new Set(
     builds.flatMap(({ outputs }) => outputs.map(({ path }) => basename(path))),
   );

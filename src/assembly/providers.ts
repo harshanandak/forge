@@ -31,11 +31,7 @@ import { nodeConfigFiles } from "../adapters/fs/index.ts";
 import type { DetectionObservation } from "../generated/types.ts";
 import type { RunnerOutputPort } from "../ports/runner-output.ts";
 import type { SupervisionOptions } from "../adapters/process/supervision.ts";
-import {
-  createCloneFilesLease,
-  digestCloneFiles,
-  type CloneFilesService,
-} from "../adapters/fs/clone-files.ts";
+import type { CloneFilesService } from "../adapters/fs/clone-files.ts";
 import type {
   ProcessPort,
   ProcessResult,
@@ -207,6 +203,7 @@ interface InternalProviders extends AssemblyProviders {
 
 // Only cloud login talks to the cloud, so no other command loads its client.
 const loadCloudLogin = lazy(() => import("./cloud-login.ts"));
+const loadCloneFiles = lazy(() => import("../adapters/fs/clone-files.ts"));
 
 /** Host cleanup ceilings, not workflow policy. No supervisor exists until a launch. */
 const CLEANUP: SupervisionOptions = {
@@ -1295,6 +1292,8 @@ export function createAssemblyProviders(
           ? {}
           : { maxBytes: options.maxFileBytes }),
       };
+      const { createCloneFilesLease, digestCloneFiles } =
+        await loadCloneFiles();
       const lease = createCloneFilesLease(fileOptions);
       const value: FilesService = {
         ...lease.service,

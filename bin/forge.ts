@@ -19,7 +19,11 @@ async function main(): Promise<void> {
     return;
   }
   let launch = false;
-  if (process.env.FORGE_DAEMON !== "0") {
+  if (
+    process.env.FORGE_DAEMON !== "0" &&
+    argv[0] !== "--mcp" &&
+    argv[0] !== "--hook"
+  ) {
     const { daemonCliCall } = await import("../src/assembly/daemon-client.ts");
     const outcome = await daemonCliCall(argv, process.env, process.cwd());
     if (outcome.kind === "done") {

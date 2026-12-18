@@ -663,6 +663,7 @@ export function readPrivateText(
   path: string,
   limit: number,
   held?: BigIntStats,
+  onOpened?: (opened: BigIntStats) => void,
 ): string {
   const posix = process.platform !== "win32";
   const uid = process.geteuid?.();
@@ -678,16 +679,20 @@ export function readPrivateText(
   }
   const fd = openSync(path, privateReadFlags);
   try {
-    const info = fstatSync(fd);
+    const opened = fstatSync(fd, { bigint: true });
     if (
-      !info.isFile() ||
-      info.nlink !== 1 ||
-      info.size > limit ||
-      (posix && (info.uid !== uid || (info.mode & 0o7777) !== 0o600)) ||
-      (held !== undefined && !sameEntry(fstatSync(fd, { bigint: true }), held))
+      !opened.isFile() ||
+      opened.nlink !== 1n ||
+      opened.size > BigInt(limit) ||
+      (posix &&
+        (uid === undefined ||
+          opened.uid !== BigInt(uid) ||
+          (opened.mode & 0o7777n) !== 0o600n)) ||
+      (held !== undefined && !sameEntry(opened, held))
     )
       throw privateFileRefused();
-    const buffer = Buffer.alloc(info.size);
+    onOpened?.(opened);
+    const buffer = Buffer.alloc(Number(opened.size));
     let filled = 0;
     while (filled < buffer.length) {
       const count = readSync(
@@ -722,6 +727,44 @@ export function removePrivateTextIf(path: string, expected: string): boolean {
   if (text !== expected) return false;
   unlinkSync(path);
   return true;
+}
+
+export function readPrivateKeyText(
+  deviceRoot: string,
+  keyPath: string,
+  limit: number,
+):
+  | {
+      readonly kind: "ok";
+      readonly text: string;
+      readonly identity: BigIntStats;
+    }
+  | { readonly kind: "absent" | "untrusted" } {
+  let identity: BigIntStats | undefined;
+  let text: string;
+  try {
+    text = readPrivateText(deviceRoot, keyPath, limit, undefined, (opened) => {
+      identity = opened;
+    });
+  } catch (error) {
+    return { kind: errorCode(error) === "ENOENT" ? "absent" : "untrusted" };
+  }
+  if (identity === undefined) return { kind: "untrusted" };
+  if (process.platform === "win32") {
+    const leaf = inspect(keyPath);
+    const parent = inspect(deviceRoot);
+    if (
+      leaf === undefined ||
+      leaf.isSymbolicLink() ||
+      !leaf.isFile() ||
+      !sameFile(leaf, identity) ||
+      parent === undefined ||
+      !parent.isDirectory() ||
+      parent.isSymbolicLink()
+    )
+      return { kind: "untrusted" };
+  }
+  return { kind: "ok", text, identity };
 }
 
 export function entryIdentity(path: string): BigIntStats | undefined {

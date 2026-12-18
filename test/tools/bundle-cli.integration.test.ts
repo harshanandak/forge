@@ -187,6 +187,13 @@ test("the daemon client loads one file besides the version", async () => {
       "src/assembly/cli-daemon-client.js",
       "src/version.js",
     ]);
+    const bundledClient = readFileSync(
+      join(copy, "dist/src/assembly/cli-daemon-client.js"),
+      "utf8",
+    );
+    expect(bundledClient).not.toContain("windowsPrivateFiles");
+    expect(bundledClient).not.toContain("privateFileGuard");
+    expect(bundledClient).not.toContain("admitPrivateParent");
   });
 }, 60_000);
 
