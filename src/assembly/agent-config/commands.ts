@@ -549,7 +549,9 @@ async function push(
   try {
     if (!(await worktreeMatchesIndex(git, paths)))
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
-    loadAndRender(root);
+    const snapshot = loadAndRender(root).bundle.manifest.profile.name;
+    if (snapshot !== profile)
+      refuse("INPUT_CONFLICT", "configuration changed during push; retry");
     if (!(await worktreeMatchesIndex(git, paths)))
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
   } catch (error) {

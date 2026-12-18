@@ -455,3 +455,31 @@ test("setup push refuses a secret written during approval, commits nothing and l
     git(a.root, w.gitHome, ["diff", "--cached", "--name-only"]).trim(),
   ).toBe("");
 });
+
+test("setup push refuses a profile switched during approval and leaves no configuration paths staged", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  const manifestPath = join(a.root, "agent-config.yaml");
+  const duringApproval = async () => {
+    writeFileSync(
+      manifestPath,
+      readFileSync(manifestPath, "utf8").replace(
+        "name: personal",
+        "name: work",
+      ),
+    );
+    return approvalToken;
+  };
+  const aHead = a.head();
+  const bareHead = w.headOfBare();
+  expect(
+    await a.run("setup.push", { message: "profile switch" }, duringApproval),
+  ).toMatchObject({ ok: false, error: { code: "INPUT_CONFLICT" } });
+  expect(a.head()).toBe(aHead);
+  expect(w.headOfBare()).toBe(bareHead);
+  expect(
+    git(a.root, w.gitHome, ["diff", "--cached", "--name-only"]).trim(),
+  ).toBe("");
+});
