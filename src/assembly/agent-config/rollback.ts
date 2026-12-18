@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
@@ -59,6 +59,18 @@ export function createApplyBackup(
     throw error;
   }
   return { backupId, files };
+}
+
+export function deleteApplyBackup(deviceRoot: string, backupId: string): void {
+  const directory = backupDirectory(deviceRoot, backupId);
+  const info = lstatSync(directory, { throwIfNoEntry: false });
+  if (!info) refuse("CONTEXT_MISSING", "Unknown agent-config backup id.");
+  if (!info.isDirectory())
+    refuse(
+      "ACCOUNT_INTEGRITY",
+      "Agent-config backup path failed integrity checks.",
+    );
+  removeDurable(directory, { recursive: true });
 }
 
 const conflict = (path: string): ForgeFailure =>

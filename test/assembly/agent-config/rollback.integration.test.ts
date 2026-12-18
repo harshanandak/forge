@@ -174,13 +174,13 @@ ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
   };
 
   const operation = (
-    op: "agent-config.rollback",
+    op: "agent-config.rollback" | "agent-config.backup-delete",
     input: Record<string, unknown>,
     approve = true,
   ) => {
     const node = Bun.which("node");
     if (!node) throw new Error("Node is required");
-    const schema = "src/blocks/agent-config/schemas/rollback-input.json";
+    const schema = `src/blocks/agent-config/schemas/${op === "agent-config.rollback" ? "rollback" : "backup-delete"}-input.json`;
     const { exitCode, stdout, stderr } = Bun.spawnSync(
       [
         node,
@@ -387,6 +387,40 @@ test("a pending apply journal is unwound before the next apply completes", async
     ).env.ENABLE_TOOL_SEARCH,
   ).toBe("true");
   expect(journal(f.deviceRoot).status).toBe("committed");
+});
+
+test("backup-delete purges one backup and refuses unknown or escaping ids", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const current = journal(f.deviceRoot);
+  const dir = join(f.deviceRoot, "agent-config-backups", current.backupId);
+  expect(existsSync(dir)).toBe(true);
+
+  const escaping = f.operation("agent-config.backup-delete", {
+    backupId: "../outside",
+  });
+  expect(escaping.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_INVALID" },
+  });
+  expect(existsSync(dir)).toBe(true);
+  const missing = f.operation("agent-config.backup-delete", {
+    backupId: "00000000-0000-4000-8000-000000000000",
+  });
+  expect(missing.envelope).toMatchObject({
+    ok: false,
+    error: { code: "CONTEXT_MISSING" },
+  });
+  expect(existsSync(dir)).toBe(true);
+
+  const deleted = f.operation("agent-config.backup-delete", {
+    backupId: current.backupId,
+  });
+  expect(deleted.envelope).toMatchObject({
+    ok: true,
+    result: { backupId: current.backupId, deleted: true },
+  });
+  expect(existsSync(dir)).toBe(false);
 });
 
 test("rollback without approval refuses and writes nothing", async () => {

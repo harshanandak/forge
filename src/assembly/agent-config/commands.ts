@@ -53,7 +53,11 @@ import {
   unstagePaths,
   worktreeMatchesIndex,
 } from "./git-sync.ts";
-import { createApplyBackup, restoreApplyJournal } from "./rollback.ts";
+import {
+  createApplyBackup,
+  deleteApplyBackup,
+  restoreApplyJournal,
+} from "./rollback.ts";
 import {
   assertPrivateRecordValid,
   readAppliedState,
@@ -649,6 +653,24 @@ async function rollback(
   });
 }
 
+async function backupDelete(
+  _root: string,
+  deviceRoot: string,
+  args: Record<string, unknown>,
+  approve: AttendedApproval,
+): Promise<object> {
+  const backupId = typeof args.backupId === "string" ? args.backupId : "";
+  await requireApproval(
+    approve,
+    `Delete private agent-config backup ${backupId} from this device.`,
+    "forge agent-config backup-delete",
+  );
+  return withAgentConfigLock(deviceRoot, () => {
+    deleteApplyBackup(deviceRoot, backupId);
+    return { backupId, deleted: true };
+  });
+}
+
 function requireBoundProfile(profile: string, deviceRoot: string): void {
   const trust = readDeviceTrust(deviceRoot);
   if (!trust)
@@ -829,4 +851,5 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   ["setup.push", handler(push)],
   ["agent-config.rollback", handler(rollback)],
+  ["agent-config.backup-delete", handler(backupDelete)],
 ]);

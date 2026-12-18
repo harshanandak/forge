@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["backupId", "deleted"],
+  "properties": {
+    "backupId": {
+      "type": "string"
+    },
+    "deleted": {
+      "const": true
+    }
+  }
+}

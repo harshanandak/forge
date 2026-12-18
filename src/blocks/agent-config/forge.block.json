@@ -62,6 +62,17 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "agent-config.backup-delete": {
+      "input": "schemas/backup-delete-input.json",
+      "output": "schemas/backup-delete-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "setup.pull": {
       "input": "schemas/pull-input.json",
       "output": "schemas/pull-output.json",
