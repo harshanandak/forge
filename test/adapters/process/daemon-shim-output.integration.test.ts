@@ -22,7 +22,10 @@ const CLI_ARGS = ["catalog", "list", "--json"] as const;
 function msysPath(input: string): string {
   return input
     .replace(/\\/g, "/")
-    .replace(/^([A-Za-z]):\//, (_, letter) => `/${letter.toLowerCase()}/`);
+    .replace(
+      /^([A-Za-z]):\//,
+      (_, letter: string) => `/${letter.toLowerCase()}/`,
+    );
 }
 
 function shellQuote(input: string): string {
