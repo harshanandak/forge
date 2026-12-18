@@ -26,7 +26,11 @@ function userEnvironment(): Record<string, string> {
   return env;
 }
 
-export function gitRunner(root: string, timeoutMs: number): GitRunner {
+export function gitRunner(
+  root: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): GitRunner {
   const env = userEnvironment();
   const port: ProcessPort = createProcessPort({ supervision: SUPERVISION });
   const git = port.resolve("git", env);
@@ -43,6 +47,7 @@ export function gitRunner(root: string, timeoutMs: number): GitRunner {
           env,
           timeoutMs,
           maxOutputBytes: MAX_OUTPUT_BYTES,
+          ...(signal ? { signal } : {}),
         });
       } catch {
         throw new ForgeFailure({

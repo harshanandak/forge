@@ -478,10 +478,14 @@ function requireBoundProfile(profile: string, deviceRoot: string): void {
     refuse("INPUT_CONFLICT", "This device is bound to a different profile.");
 }
 
-async function pull(root: string, deviceRoot: string): Promise<object> {
+async function pull(
+  root: string,
+  deviceRoot: string,
+  signal?: AbortSignal,
+): Promise<object> {
   const profile = loadAndRender(root).bundle.manifest.profile.name;
   requireBoundProfile(profile, deviceRoot);
-  const git = gitRunner(root, 55_000);
+  const git = gitRunner(root, 55_000, signal);
   const before = await headSha(git);
   const statusStep = "status --porcelain";
   const status = await git.run(statusStep, ["status", "--porcelain"]);
@@ -525,6 +529,7 @@ async function push(
   deviceRoot: string,
   args: Record<string, unknown>,
   approve: AttendedApproval,
+  signal?: AbortSignal,
 ): Promise<object> {
   const profile = loadAndRender(root).bundle.manifest.profile.name;
   requireBoundProfile(profile, deviceRoot);
@@ -534,7 +539,7 @@ async function push(
       "INPUT_INVALID",
       "message is required and must be at most 200 characters.",
     );
-  const git = gitRunner(root, 110_000);
+  const git = gitRunner(root, 110_000, signal);
   const candidates = [...CONFIGURATION.folders, ...CONFIGURATION.files];
   await assertNoUnrelatedStagedPaths(git, candidates);
   await requireApproval(
@@ -567,7 +572,16 @@ async function push(
   if (committed)
     mustSucceed("commit", await git.run("commit", ["commit", "-m", message]));
   const commit = await headSha(git);
-  mustSucceed("push", await git.run("push", ["push"]));
+  const pushed = await git.run("push", ["push"]);
+  if (pushed.timedOut || pushed.exitCode !== 0)
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: committed
+        ? "git push failed after the local commit was created; run `forge setup push` again to upload it."
+        : "git push failed.",
+      observed: { commit, committed, pushed: false },
+      retry: "never",
+    });
   return { commit, committed, pushed: true };
 }
 
@@ -576,6 +590,7 @@ type Execute = (
   deviceRoot: string,
   args: Record<string, unknown>,
   approve: AttendedApproval,
+  signal?: AbortSignal,
 ) => Promise<object> | object;
 
 const handler =
@@ -600,6 +615,7 @@ const handler =
       paths.deviceRoot,
       input as Record<string, unknown>,
       approve,
+      signal,
     );
     return { ok: true, op, status: "OK", result, warnings: [] };
   };
@@ -612,6 +628,11 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     "setup.apply",
     handler((root, deviceRoot, args) => apply(root, deviceRoot, args)),
   ],
-  ["setup.pull", handler((root, deviceRoot) => pull(root, deviceRoot))],
+  [
+    "setup.pull",
+    handler((root, deviceRoot, _args, _approve, signal) =>
+      pull(root, deviceRoot, signal),
+    ),
+  ],
   ["setup.push", handler(push)],
 ]);

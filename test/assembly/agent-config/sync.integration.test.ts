@@ -534,3 +534,38 @@ test("setup push ignores inherited GIT_DIR and GIT_WORK_TREE that point at anoth
   expect(w.headOfBare()).toBe(a.head());
   expect(b.head()).toBe(bHead);
 });
+
+test("setup push reports the local commit when the push step fails and a retry uploads it", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig("instructions/shared/behavior.md", "Keep the receipt.\n");
+
+  const bareHead = w.headOfBare();
+  const origin = git(a.root, w.gitHome, ["remote", "get-url", "origin"]).trim();
+  git(a.root, w.gitHome, [
+    "remote",
+    "set-url",
+    "origin",
+    join(w.work, "missing.git"),
+  ]);
+  const failed = await a.run("setup.push", { message: "offline" }, approve);
+  expect(a.head()).not.toBe(bareHead);
+  expect(failed).toMatchObject({
+    ok: false,
+    error: {
+      code: "UNAVAILABLE",
+      observed: { commit: a.head(), committed: true, pushed: false },
+    },
+  });
+  expect(w.headOfBare()).toBe(bareHead);
+
+  git(a.root, w.gitHome, ["remote", "set-url", "origin", origin]);
+  expect(
+    await a.run("setup.push", { message: "online" }, approve),
+  ).toMatchObject({
+    ok: true,
+    result: { commit: a.head(), committed: false, pushed: true },
+  });
+  expect(w.headOfBare()).toBe(a.head());
+});
