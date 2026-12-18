@@ -538,12 +538,20 @@ test("public sources compile in a copy with team removed and emit no team files"
     const publicProject = [
       "-p",
       "tsconfig.build.json",
+      "--sourceMap",
+      "false",
+      "--declarationMap",
+      "false",
       "--incremental",
       "--tsBuildInfoFile",
       "public.tsbuildinfo",
     ];
     expect(existsSync(join(scratch, "team"))).toBe(false);
+    const started = performance.now();
     runCompilerStep("Compile public sources", compiler, publicProject, scratch);
+    console.info(
+      `Public sources compiled in ${Math.round(performance.now() - started)} ms`,
+    );
     if (checkCloud) {
       const { files } = JSON.parse(
         runCompilerStep(
@@ -578,6 +586,7 @@ test("public sources compile in a copy with team removed and emit no team files"
       encoding: "utf8",
     }).map(slash);
     expect(output).toContain("src/index.js");
+    expect(output).toContain("src/index.d.ts");
     if (checkCloud) expect(output).toContain("cloud/src/worker.js");
     expect(output.filter((path) => /(?:^|\/)team(?:\/|$)/i.test(path))).toEqual(
       [],
