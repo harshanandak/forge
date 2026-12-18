@@ -29,7 +29,7 @@ export const providerCounterfactuals = [
   },
   {
     file: "assembly/index.js",
-    from: "storage.acquire(scope.effects.includes(`${noun}:write`),",
+    from: "storage.acquire(write,",
     to: "storage.acquire(scope.effects.length > 0,",
     mode: "state-read",
     evidence: "non-state effects must not open writable project state",
