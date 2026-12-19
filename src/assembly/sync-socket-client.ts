@@ -376,8 +376,7 @@ export function createSyncSocketHub(
   };
   const sendHello = (entry: Entry, attempt: Attempt) => {
     if (attempt.socket === undefined) return;
-    let hello: SyncSocketHello | undefined;
-    let conflictingEpochs = false;
+    let hello = entry.retryFrom;
     for (const subscriber of [...entry.subscribers]) {
       if (
         subscriber.disposed ||
@@ -389,19 +388,15 @@ export function createSyncSocketHub(
         const value = subscriber.input.hello();
         if (value === undefined) continue;
         const candidate = validHello(value);
-        if (!hello || hello.epoch === "") hello = candidate;
-        else if (candidate.epoch !== "") {
-          if (candidate.epoch !== hello.epoch) conflictingEpochs = true;
-          else if (candidate.head < hello.head) hello = candidate;
-        }
+        if (hello === undefined) hello = candidate;
+        else if (candidate.epoch !== hello.epoch)
+          hello = { epoch: "", head: 0 };
+        else if (candidate.head < hello.head) hello = candidate;
       } catch {
         continue;
       }
     }
-    const position = validHello(
-      entry.retryFrom ??
-        (conflictingEpochs ? undefined : (hello ?? entry.position)),
-    );
+    const position = validHello(hello ?? entry.position);
     attempt.helloBaseline =
       position.epoch === "" && position.head === 0 ? undefined : position;
     attempt.helloPending = true;

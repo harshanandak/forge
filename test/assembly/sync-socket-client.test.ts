@@ -3,6 +3,7 @@ import {
   createSyncSocketHub,
   type SyncSocketBackoffOptions,
   type SyncSocketChange,
+  type SyncSocketHello,
   type SyncSocketClientBugCause,
   type SyncSocketReloginCause,
   type SyncSocketStop,
@@ -1080,6 +1081,42 @@ test("hello ignores skipped and empty hooks and covers the oldest eligible posit
   expect(calls).toEqual([0, 8, 4, 9]);
   expect(sentFrames(socket)).toEqual([
     { type: "hello", epoch: changed().epoch, head: 4 },
+  ]);
+});
+
+async function sharedHello(...positions: (SyncSocketHello | undefined)[]) {
+  const h = harness();
+  for (const position of positions)
+    h.hub.acquire(subscription({ hello: () => position }).input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  return sentFrames(socket);
+}
+
+test("an explicit empty hello wins in either subscriber order", async () => {
+  const empty = { epoch: "", head: 0 };
+  const expected = [{ type: "hello", ...empty }];
+  expect(await sharedHello(empty, changed(7))).toEqual(expected);
+  expect(await sharedHello(changed(7), empty)).toEqual(expected);
+});
+
+test("an undefined hello leaves the reported position intact", async () => {
+  expect(await sharedHello(undefined, changed(7))).toEqual([
+    { type: "hello", epoch: changed().epoch, head: 7 },
+  ]);
+});
+
+test("shared hello uses the lower head within an epoch", async () => {
+  expect(await sharedHello(changed(7), changed(3))).toEqual([
+    { type: "hello", epoch: changed().epoch, head: 3 },
+  ]);
+});
+
+test("shared hello stays empty after conflicting epochs", async () => {
+  const other = { epoch: "sha256:other", head: 2 };
+  expect(await sharedHello(changed(7), other, changed(3))).toEqual([
+    { type: "hello", epoch: "", head: 0 },
   ]);
 });
 
