@@ -1,5 +1,15 @@
+import { withAgentConfigLock } from "./trust-store.ts";
+import {
+  receipt,
+  record,
+  type Claims,
+} from "../../blocks/agent-config/write-back.ts";
+import {
+  pushes,
+  shellCommand,
+} from "../../blocks/agent-config/hook-targets.ts";
 import { createHash } from "node:crypto";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   entryIdentity,
   readPrivateText,
@@ -65,6 +75,14 @@ export function preToolUse(
   input: HookInput,
   env: NodeJS.ProcessEnv = process.env,
 ): object {
+  const command = shellCommand(
+    input.tool_name ?? input.toolCall?.name ?? "",
+    input.tool_input ?? input.toolCall?.args ?? {},
+  );
+  if (command && pushes(command)) {
+    const gate = pending(root, device, input, env);
+    if (gate) return { decision: "deny", message: gate };
+  }
   const session = sessionId(input, env);
   return orientationDecision(input, root, (path) => {
     try {
@@ -247,4 +265,94 @@ export async function sessionStart(
         "Forge orientation failed. Check the session id and project configuration, then retry hook.session-start.",
     };
   }
+}
+
+function stateFile(
+  root: string,
+  device: string,
+  input: HookInput,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const session = sessionId(input, env);
+  const args = input.tool_input ?? input.toolCall?.args;
+  const dir =
+    typeof args === "object"
+      ? (args.workdir ?? args.cwd ?? args.Cwd)
+      : undefined;
+  const target = project(
+    typeof dir === "string"
+      ? resolve(input.cwd ?? root, dir)
+      : (input.cwd ?? root),
+  );
+  if (!session || !target) return;
+  const file = stamp(device, target, session) + ".claims";
+  const rel = relative(target, file);
+  if (!isAbsolute(rel) && !rel.startsWith(".." + sep))
+    throw new Error("Device storage inside project");
+  return file;
+}
+
+function claimsAt(file: string): Claims {
+  const claims: Claims = new Map();
+  if (!entryIdentity(file)) return claims;
+  const rows: unknown = JSON.parse(
+    readPrivateText(dirname(file), file, 1048576),
+  );
+  if (!Array.isArray(rows)) throw new Error("Invalid claim state");
+  for (const row of rows as unknown[]) {
+    if (!Array.isArray(row)) throw new Error("Invalid claim entry");
+    const [id, value] = row as unknown[];
+    if (
+      typeof id !== "string" ||
+      !value ||
+      typeof value !== "object" ||
+      !("generation" in value) ||
+      typeof value.generation !== "number" ||
+      !("written" in value) ||
+      typeof value.written !== "boolean"
+    )
+      throw new Error("Invalid claim record");
+    claims.set(id, { generation: value.generation, written: value.written });
+  }
+  return claims;
+}
+
+const allow = { decision: "allow", message: "" };
+
+export async function postToolUse(
+  root: string,
+  device: string,
+  input: HookInput & Record<string, unknown>,
+): Promise<object> {
+  const event = receipt(input);
+  if (!event) return allow;
+  const file = stateFile(root, device, input);
+  if (!file) throw new Error("Missing session or project");
+  return withAgentConfigLock(device, () => {
+    const claims = claimsAt(file);
+    if (record(claims, event)) {
+      ensurePrivateDirectory(dirname(file));
+      writePrivateTextAtomic(file, JSON.stringify([...claims]));
+    }
+    return allow;
+  });
+}
+
+function pending(
+  root: string,
+  device: string,
+  input: HookInput,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const file = stateFile(root, device, input, env);
+  if (!file) return;
+  for (const [id, claim] of claimsAt(file)) {
+    if (!claim.written)
+      return `Comment on or close ${id} for claim generation ${claim.generation} before stopping or pushing.`;
+  }
+}
+
+export function stop(root: string, device: string, input: HookInput): object {
+  const message = pending(root, device, input);
+  return message ? { decision: "block", message } : allow;
 }

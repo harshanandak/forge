@@ -71,7 +71,41 @@ const wrapperFlags = new Map([
   ["stdbuf", /^-[ioe].+$/],
 ]);
 
-function shellTargets(command: string, add: Destination): void {
+export function shellCommand(
+  name: string,
+  input: Readonly<Record<string, unknown>> | string,
+): string | undefined {
+  if (!shell.test(name)) return;
+  const cmd =
+    typeof input === "string"
+      ? input
+      : (input.command ?? input.CommandLine ?? input.cmd);
+  return typeof cmd === "string" ? cmd : undefined;
+}
+
+export function shellWords(command: string): string[] | undefined {
+  const words = command.trim().match(tokens) ?? [];
+  if (words.some((word) => /^[|;&\n()]|^\d*[<>]/.test(word))) return;
+  return words.map((word) => word.replace(/^(["'])(.*)\1$/s, "$2"));
+}
+
+export function pushes(command: string): boolean {
+  let push = false;
+  shellTargets(
+    command,
+    () => {},
+    () => {
+      push = true;
+    },
+  );
+  return push;
+}
+
+function shellTargets(
+  command: string,
+  add: Destination,
+  onPush?: () => void,
+): void {
   let parentOutput = add;
   let output = parentOutput;
   let name = "";
@@ -175,6 +209,15 @@ function shellTargets(command: string, add: Destination): void {
       prefix = "";
       name = executable;
       if (otherWrite.test(name)) add(undefined);
+    } else if (name === "git" || name === "git.exe") {
+      if (
+        /^(-C|-c|--git-dir|--work-tree|--namespace|--config-env)$/.test(value)
+      )
+        operand = "skip";
+      else if (!value.startsWith("-")) {
+        if (value === "push") onPush?.();
+        name = "git-subcommand";
+      }
     } else if (
       name === "sed" &&
       (/^-[^-]*i|^--in/.test(value) || /[\\'"$\x60]/.test(value))
@@ -225,10 +268,7 @@ export function resolveHookTargets(
     }
     if (!targets.size) unresolved = true;
   } else if (shell.test(name)) {
-    const command =
-      typeof input === "string"
-        ? input
-        : (args.command ?? args.CommandLine ?? args.cmd);
+    const command = shellCommand(name, input);
     if (typeof command === "string") shellTargets(command, add);
     else unresolved = true;
   }

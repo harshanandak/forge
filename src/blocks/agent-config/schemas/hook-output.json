@@ -2,7 +2,7 @@
   "type": "object",
   "properties": {
     "decision": {
-      "enum": ["allow", "deny", "context"]
+      "enum": ["allow", "deny", "block", "context"]
     },
     "message": {
       "type": "string"
