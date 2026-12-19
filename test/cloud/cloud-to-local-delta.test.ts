@@ -72,7 +72,10 @@ function moved(withDerivedFloor = false) {
     root = dirname(backup);
   const manifest = join(root, "source.json"),
     dump = join(root, "bundle");
-  writeFileSync(manifest, JSON.stringify(source.manifest));
+  writeFileSync(
+    manifest,
+    JSON.stringify({ ...source.manifest, project: "tracker" }),
+  );
   const convertTo = (input: typeof source.manifest, out: string) => {
     const scratch = f.database();
     f.owner(scratch).initialize();
@@ -242,6 +245,7 @@ test("a verified capture of the imported project gives the expected delta", asyn
     row.body = JSON.stringify(record);
   });
   const report = await compute(await workerCapture(options));
+  expect(report.source.project).toBe(options.project);
   expect(report.delta).toMatchObject([
     {
       key: "issue:work-3",
@@ -436,7 +440,11 @@ test("a backup whose hash differs from source.json is refused", async () => {
   const { options, source } = moved();
   writeFileSync(
     options.manifest,
-    JSON.stringify({ ...source.manifest, sha256: "0".repeat(64) }),
+    JSON.stringify({
+      ...source.manifest,
+      project: options.project,
+      sha256: "0".repeat(64),
+    }),
   );
   await refused(options, "backup hash");
 }, 120_000);
@@ -585,6 +593,26 @@ test("refuses a stale terminal page that still follows the preceding cursor", as
   });
   expect(existsSync(options.out)).toBe(false);
 }, 120_000);
+
+test("refuses a matching backup when the dump and CLI agree on a different cloud project", async () => {
+  const { options } = moved();
+  const captured = await workerCapture({ ...options, project: "rehearsal" });
+  const before = state(captured);
+  const reply = await run(captured);
+  expect(reply.exitCode).not.toBe(0);
+  expect(reply.stdout).toContain("dump is from a different cloud project");
+  expect(state(captured)).toBe(before);
+  expect(existsSync(options.out)).toBe(false);
+});
+
+test("a legacy manifest requires re-running the converter before rollback", async () => {
+  const { options, source } = moved();
+  writeFileSync(options.manifest, JSON.stringify(source.manifest));
+  const reply = await run(options);
+  expect(reply.exitCode).not.toBe(0);
+  expect(reply.stdout).toContain("Re-run the converter with --project");
+  expect(existsSync(options.out)).toBe(false);
+});
 
 test("refuses another project's export of the same import", async () => {
   const { options, source, again } = moved();

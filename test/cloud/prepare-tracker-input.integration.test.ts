@@ -40,6 +40,7 @@ async function prepareTool() {
   );
   const { prepare } = (await import(entry.href)) as {
     prepare: (options: {
+      project: string;
       backup: string;
       manifest: string;
       out: string;
@@ -69,15 +70,18 @@ function fixture() {
     backup,
     manifest,
     out: join(root, "retained"),
+    project: "tracker",
     pinned: source.manifest,
   };
 }
 
-test("the CLI retains a private upgraded input that the v3 importer accepts", async () => {
+test("the CLI stamps the cloud project on a private upgraded input that the v3 importer accepts", async () => {
   const input = fixture();
   const result = Bun.spawnSync([
     process.execPath,
     fileURLToPath(entry),
+    "--project",
+    input.project,
     "--backup",
     input.backup,
     "--manifest",
@@ -142,6 +146,7 @@ test("the CLI retains a private upgraded input that the v3 importer accepts", as
     stateMigrations.map(({ id }) => ({ id })),
   );
   expect(JSON.parse(readFileSync(manifest, "utf8")) as unknown).toEqual({
+    project: input.project,
     sha256: hash,
     at: input.pinned.at,
     records,
@@ -165,6 +170,22 @@ test("the CLI retains a private upgraded input that the v3 importer accepts", as
   });
   expect(preparation.build.commit).toMatch(/^[a-f0-9]{40}$/);
   expect(typeof preparation.build.dirty).toBe("boolean");
+});
+
+test("the same backup prepared for two projects has distinct manifests", async () => {
+  const prepare = await prepareTool();
+  const input = fixture();
+  const other = {
+    ...input,
+    project: "rehearsal",
+    out: join(input.root, "other"),
+  };
+  await prepare(input);
+  await prepare(other);
+  for (const { out, project } of [input, other])
+    expect(
+      JSON.parse(readFileSync(join(out, "source.json"), "utf8")) as unknown,
+    ).toMatchObject({ project });
 });
 
 test.skipIf(!windows)(
