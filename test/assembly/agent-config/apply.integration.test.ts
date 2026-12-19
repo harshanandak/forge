@@ -967,8 +967,7 @@ test("writeDurableIfExpected refuses concurrent creation, modification, and dele
   }
 });
 
-test("setup route verifies committed ownership and returns only trusted placements without writes", async () => {
-  using f = fixture();
+function configureRoute(f: ReturnType<typeof fixture>) {
   const first = { provider: "codex", model: "alpha" };
   const second = { provider: "claude", model: "beta" };
   const foreign = { provider: "pi", model: "gamma" };
@@ -1008,6 +1007,28 @@ test("setup route verifies committed ownership and returns only trusted placemen
     },
   });
   f.config("routing/policy.json", policy);
+  return { first, second, options, manifest, policy };
+}
+
+test("setup route accepts USERPROFILE without HOME on Windows and requires HOME on POSIX", async () => {
+  using f = fixture();
+  configureRoute(f);
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  const result = f.cli(["setup", "route", "--role", "build", "--json"], {
+    HOME: undefined,
+    USERPROFILE: f.home,
+  });
+  expect(result.exitCode).toBe(process.platform === "win32" ? 0 : 4);
+  expect(result.envelope.ok).toBe(process.platform === "win32");
+});
+
+test("setup route verifies committed ownership and returns only trusted placements without writes", async () => {
+  using f = fixture();
+  const { first, second, options, manifest, policy } = configureRoute(f);
   const snapshot = () =>
     readdirSync(f.work, { recursive: true, encoding: "utf8" })
       .sort()
@@ -1049,7 +1070,7 @@ test("setup route verifies committed ownership and returns only trusted placemen
   });
   route(6, "unknown");
   route(4, "other");
-  route(4, "build", { HOME: undefined });
+  route(4, "build", { HOME: undefined, USERPROFILE: undefined });
   const absent = join(f.work, "absent");
   route(4, "build", { HOME: absent, USERPROFILE: absent });
   expect(existsSync(absent)).toBe(false);

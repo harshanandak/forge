@@ -180,7 +180,11 @@ function check(root: string, deviceRoot: string): object {
 function trustedRoute(root: string, deviceRoot: string, role: string) {
   const path = ".agent-state/routing-policy.json";
   const applied = readAppliedState(deviceRoot);
-  if (!process.env.HOME || !applied?.files[path]) return;
+  const configuredHome =
+    process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME;
+  if (!configuredHome || !applied?.files[path]) return;
+  const home = homedir();
+  if (!home) return;
   const { files, bundle } = loadAndRender(root);
   const { profile } = bundle.manifest;
   const scope = profile.routingScope;
@@ -199,7 +203,7 @@ function trustedRoute(root: string, deviceRoot: string, role: string) {
   });
   if (!verified.ok || verified.revision !== applied.revision) return;
   const digest = digestBytes(
-    nodeProjectFiles(homedir()).read(path, INSTALLED_BYTES),
+    nodeProjectFiles(home).read(path, INSTALLED_BYTES),
   );
   if (
     digest !== applied.files[path] ||
