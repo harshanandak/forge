@@ -690,3 +690,42 @@ test("CLI upgrades legacy actor/session leases without requiring a generated dev
     f.cleanup();
   }
 }, 120000);
+
+test("installed hook launches issue commands from the bundled Forge entrypoint", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "forge-packed-hook-")));
+  try {
+    const cwd = join(base, "repo");
+    mkdirSync(join(cwd, ".forge"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".forge/config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: {
+          work: {
+            source: { builtin: "forge/work" },
+            config: { idPrefix: "demo" },
+          },
+          "agent-config": { source: { builtin: "forge/agent-config" } },
+        },
+      }),
+    );
+    const hook = spawnSync("node", [bin, "--hook", "hook.session-start"], {
+      cwd,
+      input: JSON.stringify({ session_id: "abc", cwd }),
+      encoding: "utf8",
+      windowsHide: true,
+      env: {
+        ...process.env,
+        HOME: base,
+        USERPROFILE: base,
+        FORGE_HOME: join(base, "home"),
+        FORGE_DEVICE_ROOT: join(base, "device"),
+        FORGE_SESSION: "packed-hook",
+      },
+    });
+    expect(hook.status).toBe(0);
+    expect(hook.stdout).toContain("No ready issues");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}, 30_000);

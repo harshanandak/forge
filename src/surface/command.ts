@@ -98,7 +98,10 @@ export async function runCommand(
       ? argv.length === 2 && argv[1] !== undefined
         ? await (
             await import("./hook.ts")
-          ).runHook(options.catalog, argv[1], input, options.call)
+          ).runHook(options.catalog, argv[1], input, {
+            ...options.call,
+            foreground: true,
+          })
         : respond(failure("INPUT_INVALID", "Expected --hook <noun.verb>."))
       : await runCli(
           options.catalog,

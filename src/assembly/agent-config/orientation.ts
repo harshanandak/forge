@@ -1,0 +1,188 @@
+import { createHash } from "node:crypto";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import {
+  entryIdentity,
+  readPrivateText,
+  removeDurable,
+  writePrivateTextAtomic,
+} from "../../adapters/fs/durable-io.ts";
+import { nodeProjectPathProbe } from "../../adapters/fs/project-files.ts";
+import { createProcessPort } from "../../adapters/process/index.ts";
+import { ensurePrivateDirectory } from "../../adapters/store-sqlite/file-ops.ts";
+import {
+  orientationDecision,
+  type HookInput,
+} from "../../blocks/agent-config/orientation.ts";
+import type { TrackerItem } from "../../generated/types.ts";
+import { harnessIdentity, sessionIdentity } from "../identity.ts";
+
+function stamp(device: string, root: string, session: string): string {
+  const key = createHash("sha256")
+    .update(JSON.stringify([root, session]))
+    .digest("hex");
+  return join(device, "orientation", key);
+}
+
+function project(path: string): string | undefined {
+  if (!isAbsolute(path)) return;
+  let current = path;
+  while (!entryIdentity(current)) {
+    if (current === dirname(current)) return;
+    current = dirname(current);
+  }
+  const real = nodeProjectPathProbe(current).realRoot();
+  if (!real) return;
+  current = entryIdentity(real)?.isDirectory() ? real : dirname(real);
+  while (!entryIdentity(join(current, ".forge", "config.yaml"))) {
+    if (current === dirname(current)) return;
+    current = dirname(current);
+  }
+  return current;
+}
+
+function sessionId(input: HookInput, env: NodeJS.ProcessEnv = process.env) {
+  const native = input.session_id?.trim();
+  const harness = harnessIdentity(env);
+  if (
+    native &&
+    harness === "codex" &&
+    !env.CODEX_THREAD_ID?.trim() &&
+    !env.CODEX_SESSION_ID?.trim()
+  )
+    return sessionIdentity({ ...env, CODEX_THREAD_ID: native }, "");
+  if (
+    native &&
+    (harness === "local-cli" || harness === "claude-code") &&
+    !env.CLAUDE_CODE_SESSION_ID?.trim()
+  )
+    return sessionIdentity({ ...env, CLAUDE_CODE_SESSION_ID: native }, "");
+  return sessionIdentity(env, native ?? input.conversationId ?? "");
+}
+
+export function preToolUse(
+  root: string,
+  device: string,
+  input: HookInput,
+  env: NodeJS.ProcessEnv = process.env,
+): object {
+  const session = sessionId(input, env);
+  return orientationDecision(input, root, (path) => {
+    try {
+      const target = project(path);
+      if (!session || !target) return false;
+      const file = stamp(device, target, session);
+      return readPrivateText(dirname(file), file, 8) === "ready";
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function claimedContext(
+  claim: Pick<TrackerItem, "id" | "title">,
+  run: { stdout: string; exitCode: number | null },
+): string {
+  const response = JSON.parse(run.stdout) as
+    | { ok: true; result: { pack: string } }
+    | { ok: false; error: { code: string } };
+  if (
+    run.exitCode === 1 &&
+    response.ok === false &&
+    response.error.code === "UNSUPPORTED"
+  )
+    return "Active claim " + claim.id + " " + claim.title.slice(0, 180);
+  if (run.exitCode !== 0 || !response.ok) throw new Error("Orientation failed");
+  return response.result.pack.slice(0, 3000);
+}
+
+async function orient(root: string, session: string, signal?: AbortSignal) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      (pair): pair is [string, string] => pair[1] !== undefined,
+    ),
+  );
+  env.FORGE_SESSION = session;
+  env.FORGE_DAEMON = "0";
+  const cli = process.argv[1];
+  if (!cli || !isAbsolute(cli)) throw new Error("Missing Forge CLI entrypoint");
+  const port = createProcessPort({
+    supervision: {
+      cleanupTimeoutMs: 5000,
+      pollIntervalMs: 25,
+      drainTimeoutMs: 250,
+      maxConcurrent: 1,
+    },
+  });
+  const issue = async (verb: string, args: string[]) => {
+    const run = await port.run(
+      { kind: "resolved", path: process.execPath },
+      [cli, "issue", verb, ...args, "--json"],
+      {
+        cwd: root,
+        env,
+        timeoutMs: 10000,
+        maxOutputBytes: 4194304,
+        ...(signal ? { signal } : {}),
+      },
+    );
+    if (run.truncated || run.timedOut) throw new Error("Issue command failed");
+    return run;
+  };
+  const list = async (verb: "list" | "ready", args: string[]) => {
+    const run = await issue(verb, args);
+    if (run.exitCode !== 0) throw new Error("Issue command failed");
+    const response = JSON.parse(run.stdout) as {
+      ok: boolean;
+      result: { items: TrackerItem[] };
+    };
+    if (!response.ok) throw new Error("Orientation failed");
+    return response.result;
+  };
+  const open = await list("list", ["--status", "open", "--limit", "1000"]);
+  const claim = open.items.find(
+    ({ lease }) =>
+      lease &&
+      !lease.releasedAt &&
+      lease.holder.session.id === session &&
+      Date.parse(lease.expiresAt) > Date.now(),
+  );
+  if (claim) return claimedContext(claim, await issue("orient", [claim.id]));
+  const ready = await list("ready", ["--limit", "5"]);
+  return [
+    "No active claim. Use forge issue claim <id> to start work.",
+    ...ready.items.map((item) => item.id + " " + item.title.slice(0, 180)),
+    ...(ready.items.length
+      ? []
+      : ["No ready issues. Check forge issue blocked."]),
+  ].join("\n");
+}
+
+export async function sessionStart(
+  root: string,
+  device: string,
+  input: HookInput,
+  _approve: unknown,
+  signal?: AbortSignal,
+): Promise<object> {
+  try {
+    const session = sessionId(input);
+    const target = project(input.cwd ?? root);
+    if (!session || !target) throw new Error("Missing session or project");
+    const file = stamp(device, target, session);
+    const rel = relative(target, file);
+    if (!isAbsolute(rel) && !rel.startsWith(".." + sep))
+      throw new Error("Device storage inside project");
+    if (entryIdentity(file)) removeDurable(file);
+    const message = await orient(target, session, signal);
+    signal?.throwIfAborted();
+    ensurePrivateDirectory(dirname(file));
+    writePrivateTextAtomic(file, "ready");
+    return { decision: "context", message };
+  } catch {
+    return {
+      decision: "context",
+      message:
+        "Forge orientation failed. Check the session id and forge issue ready, then retry hook.session-start.",
+    };
+  }
+}

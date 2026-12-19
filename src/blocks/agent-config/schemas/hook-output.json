@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "decision": {
+      "enum": ["allow", "deny", "context"]
+    },
+    "message": {
+      "type": "string"
+    }
+  },
+  "required": ["decision", "message"],
+  "additionalProperties": false
+}

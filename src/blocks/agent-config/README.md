@@ -128,3 +128,9 @@ secretBlock:
 Forge turns `secret://personal/docs` into the Deadbolt reference `deadbolt://personal/docs` and passes it only in that server's `--env` arguments. In Deadbolt's two-part reference form `personal` is the item and `docs` is the field. Forge never reads or writes the secret value and supplies only the variables that server declares. Deadbolt has no project, config or exact only-secrets flags; the reference itself is the scope, and Deadbolt also resolves any inherited environment variable whose value is a reference.
 
 Deadbolt's documented install and release targets are macOS and Linux, so treat Windows use as immature until upstream ships and documents it. Deadbolt devices ordinarily synchronize directly while they are awake. For a VM that sleeps, back the vault with Deadbolt's blind S3/R2 remote sync (or WebDAV) so another device does not have to be awake at the same time; the remote store sees only signed and sealed vault frames. Keep Doppler unless you specifically choose this alpha path.
+
+## Session orientation
+
+Enable the work and agent-config blocks. Send the session JSON with an absolute cwd and session_id to `forge --hook hook.session-start`. It runs the packaged issue commands with Node, reads up to 1,000 open issues for a live session claim, and returns its orientation pack or up to five ready issues. Retry the same hook after a failure.
+
+Send tool events to `forge --hook hook.pre-tool-use`. Check `result.decision` for allow or deny and show `result.message` on denial. The exit code reports invocation success. Each destination needs its own project and session stamp in the device orientation directory. Reads need none.

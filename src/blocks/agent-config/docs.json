@@ -36,6 +36,14 @@
       "title": "Push agent configuration to its git upstream",
       "summary": "Validate the secret-free bundle, stage only the configuration paths, commit with the given message and push. Requires attended owner approval."
     },
+    "hook.session-start": {
+      "title": "Orient the current session",
+      "summary": "Read claimed work or a short ready list and record successful orientation for this session and project."
+    },
+    "hook.pre-tool-use": {
+      "title": "Check session orientation",
+      "summary": "Allow reads and check each write destination for successful session orientation."
+    },
     "setup.route": {
       "title": "Resolve a trusted agent route",
       "summary": "Return the primary and eligible fallbacks for a role using the applied policy and trusted profile routingScope. Writes nothing."
