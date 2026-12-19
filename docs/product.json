@@ -1084,6 +1084,18 @@
           "declaredOp": "setup.push",
           "cli": "forge setup push",
           "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/agent-config",
+          "declaredOp": "hook.session-start",
+          "cli": "forge hook session-start",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/agent-config",
+          "declaredOp": "hook.pre-tool-use",
+          "cli": "forge hook pre-tool-use",
+          "mcp": { "exposure": "human-only" }
         }
       ],
       "evidence": {
