@@ -23,8 +23,35 @@ export interface SessionStore {
   set(id: string, session: Session): void;
 }
 
-export function memorySessions(): SessionStore {
-  return new Map<string, Session>();
+const maxSessions = 1024;
+
+export function memorySessions(now: () => number): SessionStore {
+  const entries = new Map<string, Session>();
+  let nextExpiry = Infinity;
+
+  function sweep() {
+    const time = now();
+    if (time < nextExpiry) return;
+    nextExpiry = Infinity;
+    for (const [id, session] of entries) {
+      if (session.expiresAt <= time) entries.delete(id);
+      else nextExpiry = Math.min(nextExpiry, session.expiresAt);
+    }
+  }
+
+  return {
+    get(id) {
+      sweep();
+      return entries.get(id);
+    },
+    set(id, session) {
+      sweep();
+      if (entries.size >= maxSessions && !entries.has(id))
+        throw new Error("MCP session capacity reached");
+      entries.set(id, session);
+      nextExpiry = Math.min(nextExpiry, session.expiresAt);
+    },
+  };
 }
 
 function bytes(value: unknown): Uint8Array<ArrayBuffer> {

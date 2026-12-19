@@ -29,13 +29,14 @@ const success = () => Promise.resolve({ ok: true, complete: true });
 
 async function fixture() {
   let time = 0;
-  const store = memorySessions();
+  const now = () => time;
+  const store = memorySessions(now);
   const key = await crypto.subtle.generateKey(
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign", "verify"],
   );
-  const sessions = mcpSessions(store, key, () => time);
+  const sessions = mcpSessions(store, key, now);
   const id = sessions.open(scope);
   async function orient(target = id) {
     const token = await sessions.orient(target, scope, policy, success);
@@ -221,4 +222,29 @@ test("a pending token check cannot restore a grant revoked during verification",
   expect(await sessions.check(id, scope, policy, "issue_create")).toEqual(
     refused,
   );
+}, 5000);
+
+test("session capacity preserves live grants and reclaims expired entries on open and lookup", async () => {
+  const { sessions, store, id, orient, advance } = await fixture();
+  advance(1);
+  const live = sessions.open(scope);
+  for (let i = 2; i < 1024; i++) sessions.open(scope);
+  expect(() => sessions.open(scope)).toThrow("MCP session capacity reached");
+  const token = await orient(live);
+  expect(
+    await sessions.check(live, scope, policy, "issue_update", token),
+  ).toEqual({ allowed: true });
+  advance(15 * 60_000 - 1);
+  const replacement = sessions.open(scope);
+  expect(store.get(id)).toBeUndefined();
+  expect(() => sessions.open(scope)).toThrow("MCP session capacity reached");
+  expect(await sessions.check(live, scope, policy, "issue_update")).toEqual({
+    allowed: true,
+  });
+  advance(1);
+  expect(store.get(replacement)).toBeDefined();
+  expect(store.get(live)).toBeDefined();
+  advance(15 * 60_000);
+  expect(store.get(replacement)).toBeUndefined();
+  expect(store.get(live)).toBeUndefined();
 }, 5000);
