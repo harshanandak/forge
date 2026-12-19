@@ -36,6 +36,7 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
           dataRule: { enum: ["zdr", "discount"] },
           deniedProviders: list({ type: "string", minLength: 1 }, 1),
           harnesses: list({ enum: HARNESSES }, 1),
+          forgeMandate: { type: "boolean" },
           instructions: list(fileIn("instructions")),
           routing: fileIn("routing"),
           skills: list({
