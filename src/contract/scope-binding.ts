@@ -37,7 +37,7 @@ const fields = [
   "exp",
 ] as const satisfies readonly (keyof BindingV1)[];
 
-export function canonicalBinding(binding: BindingV1) {
+export function canonicalBinding(binding: BindingV1): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(
     JSON.stringify([
       "forge.scope-binding.v1",
@@ -46,7 +46,7 @@ export function canonicalBinding(binding: BindingV1) {
   );
 }
 
-export function validBinding(binding: BindingV1) {
+export function validBinding(binding: BindingV1): boolean {
   return (
     Object.keys(binding).length === fields.length &&
     fields.every((field) => {
@@ -68,7 +68,7 @@ export function validBinding(binding: BindingV1) {
 export async function verifyBindingSignature(
   signed: SignedBinding,
   pins: IssuerKeys,
-) {
+): Promise<BindingV1 | undefined> {
   try {
     const binding = { ...signed.binding };
     if (!validBinding(binding)) return undefined;
