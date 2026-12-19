@@ -15,11 +15,11 @@ const FLAGS = {
   enableToolSearch: { type: "boolean" },
 };
 
-function list(items: SchemaObject, minItems = 0): SchemaObject {
+export function list(items: SchemaObject, minItems = 0): SchemaObject {
   return { type: "array", items, minItems, uniqueItems: true };
 }
 
-function closed(
+export function closed(
   properties: SchemaObject,
   required: readonly string[] = [],
 ): SchemaObject {
@@ -84,16 +84,6 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
   },
   ["schemaVersion", "profile"],
 );
-
-export const ROUTING_SCHEMA: SchemaObject = {
-  type: "object",
-  required: ["schemaVersion", "roles", "providers"],
-  properties: {
-    schemaVersion: { const: "forge.routing-policy/2" },
-    roles: { type: "object" },
-    providers: { type: "object" },
-  },
-};
 
 export const MCP_SCHEMA: SchemaObject = closed(
   {
