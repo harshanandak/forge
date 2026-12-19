@@ -30,13 +30,17 @@ export type CloudReplyRefreshFetch = (
 ) => Promise<unknown>;
 export interface CloudReplyRefresher {
   cycle(targets?: readonly CloudReplyRefreshTarget[]): Promise<void>;
-  refreshNow(targets: readonly CloudReplyRefreshTarget[]): Promise<void>;
+  refreshNow(
+    targets: readonly CloudReplyRefreshTarget[],
+    mode?: "resync",
+  ): Promise<{ refreshed: string[]; dropped: string[] }>;
   settle(): Promise<void>;
   stop(): void;
   run(): Promise<void>;
 }
 
 export interface CloudReplyRefreshCapacity {
+  onForcedRelease(listener: () => void): () => void;
   admitForced(): boolean;
   releaseForced(): void;
   tryAcquireFetch(): boolean;
@@ -49,10 +53,15 @@ export function createCloudReplyRefreshCapacity(
 ): CloudReplyRefreshCapacity {
   if (!Number.isSafeInteger(limit) || limit < 1)
     throw new Error("Cloud reply refresh capacity limit is invalid");
+  const listeners = new Set<() => void>();
   let forced = 0;
   let fetching = 0;
   const fetchWaiters: (() => void)[] = [];
   return {
+    onForcedRelease(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     admitForced() {
       if (forced >= limit) return false;
       forced += 1;
@@ -60,6 +69,7 @@ export function createCloudReplyRefreshCapacity(
     },
     releaseForced() {
       forced = Math.max(0, forced - 1);
+      for (const listener of [...listeners]) listener();
     },
     tryAcquireFetch() {
       if (fetching >= limit) return false;
@@ -178,10 +188,15 @@ export function createCloudReplyRefresher(options: {
   const keyOf = (op: string, input: string) => `${op}\0${input}`;
   const noop = (): void => {};
   let chain: Promise<void> = Promise.resolve();
-  const forced = new Map<string, CloudReplyRefreshTarget>();
+  type Request = { target: CloudReplyRefreshTarget; refreshed: boolean };
+  const forced = new Map<string, Request>();
+  const pending = new Map<string, Request>();
+  let unsubscribe: (() => void) | undefined;
+  let wake: (() => void) | undefined;
   const forcedActive = new Set<string>();
   const forcedSlots = new Map<string, number>();
   let forcedDrain: Promise<void> | undefined;
+  let hadPendingResync = false;
   let nextForcedAt = Number.NEGATIVE_INFINITY;
   let stopped = false;
   let signalStop!: () => void;
@@ -196,22 +211,22 @@ export function createCloudReplyRefresher(options: {
     if (slots > 0) capacity.releaseForced();
   }
 
-  async function refresh(row: ReplyCacheRow): Promise<void> {
+  async function refresh(row: ReplyCacheRow): Promise<boolean> {
     let input: unknown;
     try {
       input = JSON.parse(row.input);
     } catch {
-      return;
+      return false;
     }
-    if (stopped) return;
+    if (stopped) return false;
     if (
       !capacity.tryAcquireFetch() &&
       !(await capacity.acquireFetch(stopSignal))
     )
-      return;
+      return false;
     if (stopped) {
       capacity.releaseFetch();
-      return;
+      return false;
     }
     const invalidations = cache.invalidations();
     const fetchedAt = now();
@@ -221,8 +236,8 @@ export function createCloudReplyRefresher(options: {
     } finally {
       capacity.releaseFetch();
     }
-    if (stopped || !validCloudReplyResult(row.op, result)) return;
-    cache.write(
+    if (stopped || !validCloudReplyResult(row.op, result)) return false;
+    return cache.write(
       row.op,
       row.input,
       JSON.stringify(result),
@@ -234,6 +249,7 @@ export function createCloudReplyRefresher(options: {
 
   async function cycleOnce(
     targets: readonly CloudReplyRefreshTarget[] = [],
+    requests?: ReadonlyMap<string, Request>,
   ): Promise<void> {
     const at = now();
     const forcedKeys = new Set(
@@ -266,7 +282,9 @@ export function createCloudReplyRefresher(options: {
       )
         continue;
       requested += 1;
-      await refresh(row);
+      const request = requests?.get(key);
+      const refreshed = await refresh(row);
+      if (request) request.refreshed = refreshed;
     }
   }
 
@@ -282,38 +300,41 @@ export function createCloudReplyRefresher(options: {
     return enqueueCycle(() => cycleOnce(targets));
   }
 
-  function queueForced(target: CloudReplyRefreshTarget): void {
-    if (stopped || !CLOUD_REPLY_CACHED_READS.includes(target.op)) return;
-    const key = keyOf(target.op, target.input);
-    if (forced.has(key)) {
-      forced.set(key, target);
-      return;
-    }
-    const queuedOrActive = new Set([...forced.keys(), ...forcedActive.keys()]);
+  function admit(key: string, request: Request): boolean {
     if (
-      !queuedOrActive.has(key) &&
-      queuedOrActive.size >= CLOUD_REPLY_REFRESH_HOT_LIMIT
+      !forcedActive.has(key) &&
+      new Set([...forced.keys(), ...forcedActive]).size >=
+        CLOUD_REPLY_REFRESH_HOT_LIMIT
     )
-      return;
-    if (!capacity.admitForced()) return;
+      return false;
+    if (!capacity.admitForced()) return false;
     forcedSlots.set(key, (forcedSlots.get(key) ?? 0) + 1);
-    forced.set(key, target);
+    forced.set(key, request);
+    return true;
   }
 
-  function takeForced(): {
-    readonly keys: readonly string[];
-    readonly targets: readonly CloudReplyRefreshTarget[];
-  } {
-    const keys: string[] = [];
-    const targets: CloudReplyRefreshTarget[] = [];
-    for (const [key, target] of forced) {
+  function promote(): void {
+    if (stopped) return;
+    for (const [key, request] of pending) {
+      if (!admit(key, request)) break;
+      pending.delete(key);
+      wake?.();
+    }
+    if (!pending.size) {
+      unsubscribe?.();
+      unsubscribe = undefined;
+    }
+  }
+
+  function takeForced(): Map<string, Request> {
+    const batch = new Map<string, Request>();
+    for (const [key, request] of forced) {
       forced.delete(key);
       forcedActive.add(key);
-      keys.push(key);
-      targets.push(target);
-      if (targets.length >= CLOUD_REPLY_REFRESH_REQUESTS_PER_CYCLE) break;
+      batch.set(key, request);
+      if (batch.size >= CLOUD_REPLY_REFRESH_REQUESTS_PER_CYCLE) break;
     }
-    return { keys, targets };
+    return batch;
   }
 
   async function waitForcedTurn(): Promise<void> {
@@ -325,37 +346,72 @@ export function createCloudReplyRefresher(options: {
   async function drainForced(): Promise<void> {
     try {
       for (;;) {
-        if (forced.size === 0 || stopped) return;
+        if (stopped) return;
+        if (!forced.size) {
+          if (!pending.size) return;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          wake = undefined;
+          continue;
+        }
         await enqueueCycle(async () => {
           await waitForcedTurn();
           if (stopped) return;
           const batch = takeForced();
           try {
-            await cycleOnce(batch.targets);
+            await cycleOnce(
+              [...batch.values()].map((request) => request.target),
+              batch,
+            );
           } finally {
-            for (const key of batch.keys) {
+            for (const key of batch.keys()) {
               forcedActive.delete(key);
               releaseForcedSlot(key);
             }
           }
         });
       }
+    } catch (error) {
+      if (!hadPendingResync) throw error;
     } finally {
+      hadPendingResync = false;
+      unsubscribe?.();
+      unsubscribe = undefined;
+      pending.clear();
       for (const key of forced.keys()) releaseForcedSlot(key);
       forced.clear();
       forcedDrain = undefined;
     }
   }
 
-  function refreshNow(
+  async function refreshNow(
     targets: readonly CloudReplyRefreshTarget[],
-  ): Promise<void> {
-    for (const target of targets) queueForced(target);
-    if (forcedDrain === undefined) {
-      if (forced.size === 0) return Promise.resolve();
-      forcedDrain = drainForced();
+    mode?: "resync",
+  ) {
+    const requests = new Map<string, Request>();
+    for (const target of targets) {
+      const key = keyOf(target.op, target.input);
+      if (requests.has(key)) continue;
+      const existing = forced.get(key) ?? pending.get(key);
+      const request = existing ?? { target, refreshed: false };
+      requests.set(key, request);
+      if (existing || stopped || !CLOUD_REPLY_CACHED_READS.includes(target.op))
+        continue;
+      if (!admit(key, request) && mode === "resync") {
+        pending.set(key, request);
+        hadPendingResync = true;
+        unsubscribe ??= capacity.onForcedRelease(promote);
+      }
     }
-    return forcedDrain;
+    if (forced.size) wake?.();
+    if (forced.size || pending.size) forcedDrain ??= drainForced();
+    await forcedDrain;
+    const refreshed: string[] = [];
+    const dropped: string[] = [];
+    for (const [key, request] of requests)
+      (request.refreshed ? refreshed : dropped).push(key);
+    return { refreshed, dropped };
   }
 
   async function settle(): Promise<void> {
@@ -388,6 +444,7 @@ export function createCloudReplyRefresher(options: {
   function stop(): void {
     stopped = true;
     signalStop();
+    wake?.();
   }
 
   return { cycle, refreshNow, settle, stop, run };

@@ -404,7 +404,7 @@ export async function runCloudReplyRefresherProcess(
               CLOUD_REPLY_CACHED_READS,
             ),
           );
-          void refresher.refreshNow(targets).catch(swallow);
+          void refresher.refreshNow(targets, "resync").catch(swallow);
         },
         reselect: swallow,
         onStop: swallow,

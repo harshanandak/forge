@@ -4,6 +4,7 @@ import {
   CLOUD_REPLY_REFRESH_CYCLE_MS,
   CLOUD_REPLY_REFRESH_IDLE_MS,
   cloudReplyChangedTargets,
+  cloudReplyResyncTargets,
   createCloudReplyRefreshCapacity,
   createCloudReplyRefresher,
 } from "../../src/assembly/cloud-refresher.ts";
@@ -59,7 +60,7 @@ function memoryCache(rows: readonly ReplyCacheRow[]) {
       readAt: number,
       invalidations: number,
     ) {
-      if (invalidations !== counter) return;
+      if (invalidations !== counter) return false;
       const key = keyOf(op, input);
       const row = stored.get(key) ?? {
         op,
@@ -72,6 +73,7 @@ function memoryCache(rows: readonly ReplyCacheRow[]) {
       row.fetchedAt = fetchedAt;
       row.readAt = Math.max(row.readAt, readAt);
       stored.set(key, row);
+      return true;
     },
     invalidations() {
       return counter;
@@ -213,7 +215,10 @@ test("refreshNow coalesces duplicate forced targets and keeps distinct targets o
   waits[0]!.resolve();
   await flush();
   expect(fetched).toEqual([INPUT, secondInput]);
-  await expect(draining).resolves.toBeUndefined();
+  await expect(draining).resolves.toEqual({
+    refreshed: targetKeys(1),
+    dropped: [],
+  });
 });
 
 test("refreshNow paces forced refreshes from their serialized starts", async () => {
@@ -258,7 +263,10 @@ test("refreshNow paces forced refreshes from their serialized starts", async () 
   waits[0]!.resolve();
   await flush();
   expect(fetched).toEqual([INPUT, INPUT, secondInput]);
-  await expect(draining).resolves.toBeUndefined();
+  await expect(draining).resolves.toEqual({
+    refreshed: targetKeys(1, 2),
+    dropped: [],
+  });
   await expect(polling).resolves.toBeUndefined();
 });
 
@@ -294,7 +302,10 @@ test("refreshNow requeues a target hinted again while its refresh is in flight",
   waits[0]!.resolve();
   await flush();
   expect(fetched).toEqual([INPUT, INPUT]);
-  await expect(draining).resolves.toBeUndefined();
+  await expect(draining).resolves.toEqual({
+    refreshed: targetKeys(1),
+    dropped: [],
+  });
 });
 
 test("refreshNow caps a burst of distinct forced targets at the hot working-set size", async () => {
@@ -543,4 +554,116 @@ test("a read timestamp ahead of the clock expires as idle", async () => {
   });
   await expect(refresher.run()).resolves.toBeUndefined();
   expect(waits).toBe(0);
+});
+
+function forcedFixture(
+  capacity = createCloudReplyRefreshCapacity(),
+  gate = Promise.resolve(),
+) {
+  const fetched: string[] = [];
+  const refresher = createCloudReplyRefresher({
+    capacity,
+    cache: memoryCache([]),
+    now: () => NOW,
+    wait: () => Promise.resolve(),
+    fetch: async (target) => {
+      fetched.push(target.input);
+      await gate;
+      return ISSUE;
+    },
+  });
+  return { refresher, fetched };
+}
+
+const hotTargets = (...ids: number[]) =>
+  cloudReplyResyncTargets(
+    ids.map((id) => row({ input: JSON.stringify({ id: `forge-${id}` }) })),
+  );
+const targetKeys = (...ids: number[]) =>
+  hotTargets(...ids).map((target) => keyOf(target.op, target.input));
+
+test("resync refreshes three new hot rows after a full forced queue", async () => {
+  const { refresher, fetched } = forcedFixture();
+  const first = refresher.refreshNow(hotTargets(1, 2, 3, 4));
+  const result = await refresher.refreshNow(hotTargets(5, 6, 7), "resync");
+  await first;
+  expect(result).toEqual({ refreshed: targetKeys(5, 6, 7), dropped: [] });
+  expect(fetched).toEqual(
+    hotTargets(1, 2, 3, 4, 5, 6, 7).map((target) => target.input),
+  );
+});
+
+test("refreshNow reports distinct overflow keys dropped from an ordinary burst", async () => {
+  const { refresher } = forcedFixture();
+  expect(await refresher.refreshNow(hotTargets(1, 2, 3, 4, 5, 6))).toEqual({
+    refreshed: targetKeys(1, 2, 3, 4),
+    dropped: targetKeys(5, 6),
+  });
+});
+
+test("resync waits for four in-flight engines without evicting their fetches", async () => {
+  const capacity = createCloudReplyRefreshCapacity();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const active = [1, 2, 3, 4].map((id) => {
+    const { refresher, fetched } = forcedFixture(capacity, gate);
+    return { fetched, done: refresher.refreshNow(hotTargets(id)) };
+  });
+  await flush();
+  for (const engine of active) expect(engine.fetched).toHaveLength(1);
+  const { refresher, fetched } = forcedFixture(capacity);
+  const result = refresher.refreshNow(hotTargets(5, 6, 7), "resync");
+  await flush();
+  expect(fetched).toEqual([]);
+  release();
+  for (const engine of active)
+    expect((await engine.done).refreshed).toHaveLength(1);
+  expect((await result).refreshed).toEqual(targetKeys(5, 6, 7));
+});
+
+test("resync shares queued and pending keys once and returns every forced slot", async () => {
+  const capacity = createCloudReplyRefreshCapacity();
+  const { refresher, fetched } = forcedFixture(capacity);
+  const first = refresher.refreshNow(hotTargets(1, 2, 3, 4));
+  const repeat = () => refresher.refreshNow(hotTargets(4, 5), "resync");
+  const [, a, b] = await Promise.all([first, repeat(), repeat()]);
+  expect(a.refreshed).toEqual(targetKeys(4, 5));
+  expect(b).toEqual(a);
+  expect(fetched).toEqual(
+    hotTargets(1, 2, 3, 4, 5).map((target) => target.input),
+  );
+  for (let i = 0; i < 4; i++) expect(capacity.admitForced()).toBe(true);
+  expect(capacity.admitForced()).toBe(false);
+});
+
+test("a failed fetch reports pending resync keys and admitted keys to both callers", async () => {
+  const gate = Promise.withResolvers<void>();
+  const { refresher } = forcedFixture(undefined, gate.promise);
+  const first = refresher.refreshNow(hotTargets(1, 2, 3, 4));
+  const pending = refresher.refreshNow(hotTargets(5, 6, 7), "resync");
+  await flush();
+  gate.reject(new Error("cloud down"));
+  expect(await Promise.all([first, pending])).toEqual([
+    { refreshed: [], dropped: targetKeys(1, 2, 3, 4) },
+    { refreshed: [], dropped: targetKeys(5, 6, 7) },
+  ]);
+});
+
+test("refreshNow drops a target invalidated during its fetch", async () => {
+  const cache = memoryCache([row()]);
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW,
+    wait: () => Promise.resolve(),
+    fetch: () => {
+      cache.invalidate(["issue.show"]);
+      return Promise.resolve(ISSUE);
+    },
+  });
+  expect(await refresher.refreshNow([row()])).toEqual({
+    refreshed: [],
+    dropped: [keyOf("issue.show", INPUT)],
+  });
 });
