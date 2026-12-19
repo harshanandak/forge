@@ -12,6 +12,10 @@ import {
   writePrivateFolder,
 } from "../../adapters/store-sqlite/file-ops.ts";
 import {
+  patchToolList,
+  readToolList,
+} from "../../blocks/agent-config/hygiene.ts";
+import {
   BLOCK_END,
   BLOCK_START,
 } from "../../blocks/agent-config/instructions.ts";
@@ -36,6 +40,7 @@ import {
 import { digestBytes } from "../../core/config/pointer.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
+import { readAppliedState } from "./trust-store.ts";
 
 const BACKUP_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -113,6 +118,7 @@ interface RestoreContext {
   readonly homeFiles: ReturnType<typeof nodeConfigFiles>;
   readonly backupId: string;
   readonly force: boolean;
+  readonly journal: ApplyJournalRecord;
 }
 
 function decodeUtf8(bytes: Uint8Array): string | undefined {
@@ -141,15 +147,96 @@ function writeRestored(
   });
 }
 
-function restoreKeyEntry(
+function isPiTools(entry: JournalEntry): boolean {
+  return (
+    entry.path === ".pi/agent/settings.json" &&
+    entry.kind === "json-keys" &&
+    entry.keysPatched?.length === 1 &&
+    entry.keysPatched[0]?.length === 1 &&
+    entry.keysPatched[0][0] === "defaultTools"
+  );
+}
+
+function restorePiTools(
+  entry: JournalEntry,
+  before: JournalKeyValue,
+  current: JournalKeyValue,
+  context: RestoreContext,
+): JournalKeyValue {
+  const original = readToolList(
+    before.present ? before.value : undefined,
+    "codemode",
+  );
+  const live = readToolList(
+    current.present ? current.value : undefined,
+    "codemode",
+  );
+  if (original.kind === "invalid" || live.kind === "invalid")
+    return conflict(entry.path);
+  const backup = original.state.items;
+  const candidates: { items: readonly string[]; tools: string[] }[] = [
+    { items: backup, tools: [] },
+  ];
+  for (const tool of ["codemode", "tool_search"]) {
+    for (const candidate of [...candidates]) {
+      const list = readToolList(
+        candidate.items.length || before.present ? candidate.items : undefined,
+        tool,
+      );
+      if (list.kind === "invalid") return conflict(entry.path);
+      candidates.push({
+        items: patchToolList(list.state, tool, !list.state.enabled),
+        tools: [...candidate.tools, tool],
+      });
+    }
+  }
+  const applied = candidates.find(
+    ({ items, tools }) =>
+      digestJournalKeys([
+        tools.length ? { ...before, present: true, value: items } : before,
+      ]) === entry.expectedAfterSha256,
+  );
+  if (!applied) return conflict(entry.path);
+  const active =
+    context.journal.status === "committed" &&
+    readAppliedState(context.deviceRoot)?.updatedAt !==
+      context.journal.previousApplied?.updatedAt;
+  let items = [...live.state.items];
+  for (const tool of applied.tools) {
+    const matches = (item: string) =>
+      item === tool || item === "+" + tool || item === "-" + tool;
+    const expected = applied.items.filter(matches);
+    const actual = items.filter(matches);
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+      if (
+        !active &&
+        JSON.stringify(actual) === JSON.stringify(backup.filter(matches))
+      )
+        continue;
+      if (!context.force) return conflict(entry.path);
+      items = [
+        ...items.filter((item) => !matches(item)),
+        ...backup.filter(matches),
+      ];
+    } else {
+      items.splice(items.findLastIndex(matches), 1);
+    }
+  }
+  return items.length || before.present
+    ? { ...before, present: true, value: items }
+    : before;
+}
+
+function planKeyRestore(
   context: RestoreContext,
   entry: JournalEntry,
   keys: readonly (readonly string[])[],
   current: Uint8Array | undefined,
-): void {
+): (() => void) | undefined {
   const created = entry.backupFile === undefined;
-  if (current === undefined && created) return;
-  if (current === undefined && !context.force) return conflict(entry.path);
+  if (current === undefined && created && !isPiTools(entry)) return;
+  if (current === undefined && !created && !context.force)
+    return conflict(entry.path);
   const text = current === undefined ? undefined : decodeUtf8(current);
   if (current !== undefined && text === undefined) return conflict(entry.path);
   const isYaml = entry.kind === "yaml-keys";
@@ -164,16 +251,27 @@ function restoreKeyEntry(
     return integrity("Agent-config backup file cannot be parsed.");
   const digest = digestJournalKeys(states);
   const beforeDigest = digestJournalKeys(beforeStates);
-  if (digest === beforeDigest) return;
-  if (!context.force && digest !== entry.expectedAfterSha256)
-    return conflict(entry.path);
+  if (isPiTools(entry)) {
+    beforeStates[0] = restorePiTools(
+      entry,
+      beforeStates[0]!,
+      states[0]!,
+      context,
+    );
+    if (digest === digestJournalKeys(beforeStates)) return;
+  } else {
+    if (digest === beforeDigest) return;
+    if (!context.force && digest !== entry.expectedAfterSha256)
+      return conflict(entry.path);
+  }
   let next = doc;
   for (const state of beforeStates)
     next = state.present
       ? writeNestedKey(next, state.key, state.value)
       : deleteNestedKey(next, state.key);
   if (created && Object.keys(next).length === 0) {
-    if (current !== undefined) context.homeFiles.remove(entry.path, current);
+    if (current !== undefined)
+      return () => context.homeFiles.remove(entry.path, current);
     return;
   }
   const bytes = new TextEncoder().encode(
@@ -181,7 +279,7 @@ function restoreKeyEntry(
       ? yamlConfigCodec.encode(next)
       : `${JSON.stringify(next, null, 2)}\n`,
   );
-  writeRestored(context, entry, bytes, current);
+  return () => writeRestored(context, entry, bytes, current);
 }
 
 const digestBlock = (block: string | undefined): string =>
@@ -295,32 +393,47 @@ export function restoreApplyJournal(options: {
     homeFiles: nodeConfigFiles(options.home, { strict: true }),
     backupId,
     force: options.force === true,
+    journal: options.journal,
   };
   const refused: string[] = [];
-  for (const entry of options.journal.entries) {
+  const deferred: Array<() => void> = [];
+  const entries = [...options.journal.entries].sort(
+    (a, b) => Number(isPiTools(b)) - Number(isPiTools(a)),
+  );
+  for (const entry of entries) {
     if ((entry.beforeSha256 === undefined) !== (entry.backupFile === undefined))
       integrity("Agent-config journal backup metadata is inconsistent.");
     let current: Uint8Array | undefined;
     try {
       current = context.homeFiles.read(entry.path, 1_048_576);
     } catch {
+      if (isPiTools(entry)) return [entry.path];
       refused.push(entry.path);
       continue;
     }
     try {
-      if (entry.keysPatched !== undefined)
-        restoreKeyEntry(context, entry, entry.keysPatched, current);
-      else if (entry.kind === "block")
+      if (entry.keysPatched !== undefined) {
+        const restore = planKeyRestore(
+          context,
+          entry,
+          entry.keysPatched,
+          current,
+        );
+        if (restore && isPiTools(entry)) deferred.push(restore);
+        else restore?.();
+      } else if (entry.kind === "block")
         restoreBlockEntry(context, entry, current);
       else restoreStandaloneEntry(context, entry, current);
     } catch (error) {
       if (
         error instanceof ForgeFailure &&
         error.error.code === "INPUT_CONFLICT"
-      )
+      ) {
+        if (isPiTools(entry)) return [entry.path];
         refused.push(entry.path);
-      else throw error;
+      } else throw error;
     }
   }
+  if (!refused.length) for (const restore of deferred) restore();
   return refused;
 }

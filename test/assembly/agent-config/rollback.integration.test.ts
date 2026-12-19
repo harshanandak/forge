@@ -240,6 +240,76 @@ async function applyCurrent(f: ReturnType<typeof fixture>) {
   return applied.envelope;
 }
 
+async function applyPiTools(f: ReturnType<typeof fixture>) {
+  const path = join(f.home, ".pi/agent/settings.json");
+  f.write(path, '{"defaultTools":["read","+codemode"]}\n');
+  expect((await f.runHandler("setup.init")).ok).toBe(true);
+  f.manifestText({
+    instruction: "Be direct.",
+    skill: "Steps.",
+    hygiene: true,
+    mcp: false,
+    harnesses: "[pi]",
+  });
+  await applyCurrent(f);
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+    defaultTools: ["read", "+codemode", "+tool_search"],
+  });
+  return path;
+}
+
+test("Pi rollback keeps owner tools added after apply with a whole-key journal", async () => {
+  using f = fixture();
+  const path = await applyPiTools(f);
+  writeFileSync(
+    path,
+    JSON.stringify({
+      defaultTools: ["read", "+codemode", "+tool_search", "+owner"],
+    }),
+  );
+  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+    ok: true,
+  });
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+    defaultTools: ["read", "+codemode", "+owner"],
+  });
+}, 60_000);
+
+test("Pi rollback refuses a managed edit and force preserves unmanaged selections", async () => {
+  using f = fixture();
+  const path = await applyPiTools(f);
+  const edited = JSON.stringify({
+    defaultTools: ["+owner", "-tool_search", "-codemode"],
+  });
+  writeFileSync(path, edited);
+  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(readFileSync(path, "utf8")).toBe(edited);
+  expect(f.operation("setup.rollback", { force: true }).envelope).toMatchObject(
+    { ok: true },
+  );
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+    defaultTools: ["+owner", "-codemode"],
+  });
+}, 60_000);
+
+test("removing the managed Pi selection refuses rollback before other files change", async () => {
+  using f = fixture();
+  const path = await applyPiTools(f);
+  const instructions = join(f.home, ".pi/agent/AGENTS.md");
+  const applied = readFileSync(instructions, "utf8");
+  const edited = JSON.stringify({ defaultTools: ["read", "+codemode"] });
+  writeFileSync(path, edited);
+  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(readFileSync(path, "utf8")).toBe(edited);
+  expect(readFileSync(instructions, "utf8")).toBe(applied);
+}, 60_000);
+
 async function prepareTwoApplies(f: ReturnType<typeof fixture>) {
   f.write(join(f.home, ".claude/settings.json"), '{"theme":"dark"}\n');
   expect((await f.runHandler("setup.init")).ok).toBe(true);
