@@ -148,18 +148,73 @@ export function commentsV3(
   return { records };
 }
 
-function commentNumbers(image: store.V3Image, number: string): number[] {
-  const slotPrefix = `c${number}.`;
-  const numbers: number[] = [];
-  for (const key of image.entries.comment.keys()) {
-    if (!key.startsWith(slotPrefix)) continue;
-    const suffix = key.slice(slotPrefix.length);
-    const commentNumber = Number(suffix);
-    if (!/^[1-9]\d*$/.test(suffix) || !Number.isSafeInteger(commentNumber))
-      throw store.unavailable();
-    numbers.push(commentNumber);
+interface IssueSlotIndex {
+  readonly head: number;
+  readonly size: number;
+  readonly byIssue: ReadonlyMap<string, readonly number[]>;
+  readonly invalid: ReadonlySet<string>;
+}
+
+const commentIndexes = new WeakMap<store.V3Image, IssueSlotIndex>();
+const linkIndexes = new WeakMap<store.V3Image, IssueSlotIndex>();
+
+function buildSlotIndex(
+  entries: ReadonlyMap<string, unknown>,
+  head: number,
+  tag: "c" | "l",
+): IssueSlotIndex {
+  const byIssue = new Map<string, number[]>();
+  const invalid = new Set<string>();
+  for (const key of entries.keys()) {
+    if (!key.startsWith(tag)) continue;
+    const dot = key.indexOf(".");
+    if (dot <= 1) continue;
+    const issue = key.slice(1, dot);
+    const suffix = key.slice(dot + 1);
+    const n = Number(suffix);
+    if (!/^[1-9]\d*$/.test(suffix) || !Number.isSafeInteger(n)) {
+      invalid.add(issue);
+      continue;
+    }
+    const list = byIssue.get(issue);
+    if (list === undefined) byIssue.set(issue, [n]);
+    else list.push(n);
   }
-  return numbers.sort((a, b) => a - b);
+  for (const list of byIssue.values()) list.sort((a, b) => a - b);
+  return { head, size: entries.size, byIssue, invalid };
+}
+
+function indexedNumbers(
+  cache: WeakMap<store.V3Image, IssueSlotIndex>,
+  image: store.V3Image,
+  entries: ReadonlyMap<string, unknown>,
+  tag: "c" | "l",
+  number: string,
+): readonly number[] {
+  let index = cache.get(image);
+  if (
+    index === undefined ||
+    index.head !== image.head ||
+    index.size !== entries.size
+  ) {
+    index = buildSlotIndex(entries, image.head, tag);
+    cache.set(image, index);
+  }
+  if (index.invalid.has(number)) throw store.unavailable();
+  return index.byIssue.get(number) ?? [];
+}
+
+function commentNumbers(
+  image: store.V3Image,
+  number: string,
+): readonly number[] {
+  return indexedNumbers(
+    commentIndexes,
+    image,
+    image.entries.comment,
+    "c",
+    number,
+  );
 }
 
 function loadComment(
@@ -187,37 +242,26 @@ function linkSlot(key: string, value: unknown): LinkSlot {
 
 function linkSlots(image: store.V3Image, id: string) {
   const number = id.slice(5);
-  const slotPrefix = `l${number}.`;
-  const rows: { n: number; stored: LinkSlot }[] = [];
-  for (const key of image.entries.link.keys()) {
-    if (!key.startsWith(slotPrefix)) continue;
-    const suffix = key.slice(slotPrefix.length);
-    const linkNumber = Number(suffix);
-    if (!/^[1-9]\d*$/.test(suffix) || !Number.isSafeInteger(linkNumber))
-      throw store.unavailable();
-    rows.push({
-      n: linkNumber,
+  const numbers = indexedNumbers(
+    linkIndexes,
+    image,
+    image.entries.link,
+    "l",
+    number,
+  );
+  return numbers.map((n) => {
+    const key = `l${number}.${n}`;
+    return {
+      n,
       stored: linkSlot(key, image.load("link", key)),
-    });
-  }
-  return rows.toSorted((a, b) => a.n - b.n);
+    };
+  });
 }
 
-export function linksV3(
-  _db: SqlDatabase,
+export function linksForStoredIssueV3(
   image: store.V3Image,
-  input: unknown,
-  _now: number,
-  prefix: string,
+  id: string,
 ): { records: Record<string, unknown>[] } {
-  configured(prefix);
-  if (schemas().validate(ItemRef.$ref, input).length > 0)
-    throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
-  const given = (input as { id: string }).id;
-  const id = storedId(given, prefix, minted(image));
-  const number = id.slice(5);
-  if (image.load("record", `r${number}`) === undefined)
-    throw fail("NOT_FOUND", `Issue ${given} was not found`);
   const slots = linkSlots(image, id);
   if (slots.length > MAX_SCAN_ROWS)
     throw fail("UNAVAILABLE", "Issue links are over their read budget");
@@ -243,6 +287,24 @@ export function linksV3(
   if (bytes > MAX_SHOW_RESPONSE_BYTES)
     throw fail("UNAVAILABLE", "Issue links are over their read budget");
   return { records };
+}
+
+export function linksV3(
+  _db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  _now: number,
+  prefix: string,
+): { records: Record<string, unknown>[] } {
+  configured(prefix);
+  if (schemas().validate(ItemRef.$ref, input).length > 0)
+    throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
+  const given = (input as { id: string }).id;
+  const id = storedId(given, prefix, minted(image));
+  const number = id.slice(5);
+  if (image.load("record", `r${number}`) === undefined)
+    throw fail("NOT_FOUND", `Issue ${given} was not found`);
+  return linksForStoredIssueV3(image, id);
 }
 
 export function newestDelivery(

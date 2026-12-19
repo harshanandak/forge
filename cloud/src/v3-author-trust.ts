@@ -19,22 +19,56 @@ const claimsOwner = (updatedBy: unknown): updatedBy is { id: string } =>
   typeof updatedBy.id === "string" &&
   updatedBy.id.startsWith("oauth-owner:");
 
-const scans = new WeakMap<V3Image, { head: number; proofs: AuthorProofs }>();
+interface ProofScan {
+  head: number;
+  readonly proofs: Map<string, string | null>;
+  readonly seen: Map<string, unknown>;
+}
 
-function scanProofs(db: SqlDatabase, image: V3Image): AuthorProofs {
+const scans = new WeakMap<V3Image, ProofScan>();
+
+function recordOutcomeProof(
+  db: SqlDatabase,
+  image: V3Image,
+  key: string,
+  proofs: Map<string, string | null>,
+): void {
+  const outcome = readV3Value(db, image, "outcome", key)?.outcome;
+  if (outcome?.status !== "ok" || outcome.scope?.family !== "command") return;
+  const principal = outcome.scope?.principal;
+  if (typeof principal !== "string") return;
+  const result = outcome.result;
+  if (!isObject(result) || typeof result.commentId !== "string") return;
+  if (proofs.has(result.commentId)) proofs.set(result.commentId, null);
+  else proofs.set(result.commentId, principal);
+}
+
+function scanAllProofs(db: SqlDatabase, image: V3Image): ProofScan {
   const proofs = new Map<string, string | null>();
-  for (const key of image.entries.outcome.keys()) {
-    const outcome = readV3Value(db, image, "outcome", key)?.outcome;
-    if (outcome?.status !== "ok" || outcome.scope?.family !== "command")
-      continue;
-    const principal = outcome.scope?.principal;
-    if (typeof principal !== "string") continue;
-    const result = outcome.result;
-    if (!isObject(result) || typeof result.commentId !== "string") continue;
-    if (proofs.has(result.commentId)) proofs.set(result.commentId, null);
-    else proofs.set(result.commentId, principal);
+  const seen = new Map<string, unknown>();
+  for (const [key, slot] of image.entries.outcome) {
+    seen.set(key, slot);
+    recordOutcomeProof(db, image, key, proofs);
   }
-  return proofs;
+  return { head: image.head, proofs, seen };
+}
+
+function syncProofs(
+  db: SqlDatabase,
+  image: V3Image,
+  prior: ProofScan | undefined,
+): ProofScan {
+  if (prior === undefined) return scanAllProofs(db, image);
+  for (const [key, slot] of prior.seen)
+    if (image.entries.outcome.get(key) !== slot)
+      return scanAllProofs(db, image);
+  for (const [key, slot] of image.entries.outcome) {
+    if (prior.seen.get(key) === slot) continue;
+    prior.seen.set(key, slot);
+    recordOutcomeProof(db, image, key, prior.proofs);
+  }
+  prior.head = image.head;
+  return prior;
 }
 
 export function commentAuthorProofs(
@@ -45,15 +79,10 @@ export function commentAuthorProofs(
   const wanted = comments.filter((entry) => claimsOwner(entry.updatedBy));
   if (wanted.length === 0) return new Map();
   const prior = scans.get(image);
-  if (
-    prior !== undefined &&
-    (prior.head === image.head ||
-      wanted.every((entry) => prior.proofs.has(String(entry.commentId))))
-  )
-    return prior.proofs;
-  const proofs = scanProofs(db, image);
-  scans.set(image, { head: image.head, proofs });
-  return proofs;
+  if (prior !== undefined && prior.head === image.head) return prior.proofs;
+  const next = syncProofs(db, image, prior);
+  scans.set(image, next);
+  return next.proofs;
 }
 
 export function commentAuthorTrust(
