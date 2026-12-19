@@ -1,0 +1,402 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import {
+  isProtectedPath,
+  resolveHookTargets,
+} from "../../../src/blocks/agent-config/hook-targets.ts";
+
+setDefaultTimeout(15_000);
+
+for (const [a, b, memory] of [
+  ["/repo/a", "/repo/b", "/home/u/.codex/memories"],
+  ["C:\\repo\\a", "D:\\repo\\b", "C:\\Users\\u\\.codex\\memories"],
+] as const) {
+  const file = (dir: string, name: string) =>
+    dir.replaceAll("\\", "/") + "/" + name;
+  const patch = (input: string) =>
+    resolveHookTargets("apply_patch", { input }, a);
+  const shell = (cmd: string) =>
+    resolveHookTargets("exec_command", { cmd, workdir: memory }, a);
+
+  test(
+    "absolute patch update reports only the other repository from " + a,
+    () => {
+      expect(patch("*** Update File: " + b + "/file.ts")).toEqual({
+        targets: [file(b, "file.ts")],
+        unresolved: false,
+      });
+    },
+  );
+  test(
+    "mixed patch reports add, delete and both sides of a move from " + a,
+    () => {
+      expect(
+        patch(
+          [
+            "*** Begin Patch",
+            "*** Add File: new",
+            "+*** Delete File: fake",
+            "*** Delete File: " + b + "/old",
+            "*** Update File: before",
+            "*** Move to: " + b + "/after",
+            "*** End Patch",
+          ].join("\r\n"),
+        ),
+      ).toEqual({
+        targets: [
+          file(a, "new"),
+          file(b, "old"),
+          file(a, "before"),
+          file(b, "after"),
+        ],
+        unresolved: false,
+      });
+    },
+  );
+  test("relative patch header resolves against " + a, () => {
+    expect(patch("*** Update File: src/../some file")).toEqual({
+      targets: [file(a, "some file")],
+      unresolved: false,
+    });
+  });
+  test("relative redirect denies native memory in " + memory, () => {
+    const result = shell("echo x > MEMORY.md");
+    expect(result).toEqual({
+      targets: [file(memory, "MEMORY.md")],
+      unresolved: false,
+    });
+    expect(result.targets.some(isProtectedPath)).toBe(true);
+  });
+  test("tee append denies native memory in " + memory, () => {
+    const result = shell("cat a | tee -a MEMORY.md");
+    expect(result).toEqual({
+      targets: [file(memory, "MEMORY.md")],
+      unresolved: false,
+    });
+    expect(result.targets.some(isProtectedPath)).toBe(true);
+  });
+  test("read-only calls allow access in " + memory, () => {
+    for (const cmd of [
+      "cat MEMORY.md",
+      "rg foo",
+      "echo 'x > MEMORY.md'",
+      "cat a 2>&1",
+    ]) {
+      expect(shell(cmd)).toEqual({ targets: [], unresolved: false });
+    }
+  });
+}
+
+test("relative patch without a workdir fails closed", () => {
+  expect(resolveHookTargets("apply_patch", "*** Add File: missing")).toEqual({
+    targets: [],
+    unresolved: true,
+  });
+});
+
+test("partial resolution preserves absolute destinations and fails closed", () => {
+  expect(
+    resolveHookTargets("apply_patch", {
+      patch: "*** Update File: /a/x\n*** Move to: y",
+    }),
+  ).toEqual({ targets: ["/a/x"], unresolved: true });
+});
+
+test("direct edits resolve profile memory and notebook paths", () => {
+  for (const [name, key] of [
+    ["Write", "file_path"],
+    ["NotebookEdit", "notebook_path"],
+    ["replace_file_content", "TargetFile"],
+    ["Edit", "path"],
+  ] as const) {
+    const result = resolveHookTargets(
+      name,
+      { [key]: "..\\memory\\x" },
+      "C:\\u\\.claude_sub2\\projects\\p\\src",
+    );
+    expect(result.targets).toEqual(["C:/u/.claude_sub2/projects/p/memory/x"]);
+    expect(result.targets.some(isProtectedPath)).toBe(true);
+  }
+  expect(isProtectedPath("/u/.gemini/a/b/memory.md")).toBe(true);
+  expect(isProtectedPath("/repo/MEMORY.md")).toBe(false);
+});
+
+test("tee and redirects collect distinct quoted outputs across repositories", () => {
+  expect(
+    resolveHookTargets(
+      "Bash",
+      { command: 'cat x | tee -a "a b" ../b/y >>out 2>>out' },
+      "/repo/a",
+    ),
+  ).toEqual({
+    targets: ["/repo/a/a b", "/repo/b/y", "/repo/a/out"],
+    unresolved: false,
+  });
+});
+
+test("dynamic redirect and unparsed mutations fail closed", () => {
+  for (const command of ["echo x > $file", "sed -i s/x/y/ file", "rm file"]) {
+    expect(resolveHookTargets("Shell", { command }, "/a").unresolved).toBe(
+      true,
+    );
+  }
+});
+
+test("tee input redirection stays read-only with a relative shell workdir", () => {
+  expect(
+    resolveHookTargets(
+      "run_command",
+      { CommandLine: "tee -a x < source", Cwd: "../b" },
+      "/repo/a",
+    ),
+  ).toEqual({ targets: ["/repo/b/x"], unresolved: false });
+});
+
+test("shell directory changes invalidate later relative writes but preserve known destinations", () => {
+  const bash = (command: string) =>
+    resolveHookTargets("Bash", { command }, "/repo/a");
+  expect(bash("cd /home/u/.codex/memories && echo x > MEMORY.md")).toEqual({
+    targets: [],
+    unresolved: true,
+  });
+  expect(
+    bash("echo x > before; pushd ../b; cat a | tee -a relative /absolute"),
+  ).toEqual({
+    targets: ["/repo/a/before", "/absolute"],
+    unresolved: true,
+  });
+  expect(bash("cd ../b; echo x > /absolute")).toEqual({
+    targets: ["/absolute"],
+    unresolved: false,
+  });
+});
+
+test("tee and redirects collect distinct literal outputs across repositories", () => {
+  expect(
+    resolveHookTargets(
+      "Bash",
+      { command: "cat x | tee -a a-b ../b/y >>out 2>>out" },
+      "/repo/a",
+    ),
+  ).toEqual({
+    targets: ["/repo/a/a-b", "/repo/b/y", "/repo/a/out"],
+    unresolved: false,
+  });
+});
+
+test("escaped, partially quoted and expandable shell destinations fail closed before path normalization", () => {
+  for (const destination of [
+    "/home/u/.co\\dex/memories/MEMORY.md",
+    "$HOME/x",
+    'a"b"',
+    '"a"b',
+    '"a""b"',
+    'a"b',
+    '"$HOME/x"',
+    "\x60pwd\x60/x",
+    "*.md",
+    "x?",
+    "[ab]",
+    "~/x",
+    "{a,b}",
+    "x}",
+  ]) {
+    for (const prefix of ["echo x > ", "cat x | tee -a "]) {
+      expect(
+        resolveHookTargets(
+          "Bash",
+          { command: prefix + destination },
+          "/repo/a",
+        ),
+      ).toEqual({
+        targets: [],
+        unresolved: true,
+      });
+    }
+  }
+  expect(
+    resolveHookTargets(
+      "Bash",
+      { command: 'cat x | tee -a a"b" ../b/y >>out 2>>out' },
+      "/repo/a",
+    ),
+  ).toEqual({
+    targets: ["/repo/b/y", "/repo/a/out"],
+    unresolved: true,
+  });
+});
+
+test("P2 redirect echo x > /home/u/.co\\dex/memories/MEMORY.md stays unresolved", () => {
+  expect(
+    resolveHookTargets(
+      "Bash",
+      { command: "echo x > /home/u/.co\\dex/memories/MEMORY.md" },
+      "/repo/a",
+    ),
+  ).toEqual({ targets: [], unresolved: true });
+});
+
+test("fully quoted literal filenames resolve for redirects and tee", () => {
+  for (const prefix of ["echo x > ", "cat x | tee -a "]) {
+    for (const [word, file] of [
+      ['"a b"', "a b"],
+      ["'x'", "x"],
+    ] as const) {
+      expect(
+        resolveHookTargets("Bash", { command: prefix + word }, "/repo/a"),
+      ).toEqual({ targets: ["/repo/a/" + file], unresolved: false });
+    }
+  }
+});
+
+test("command tee and sudo tee -a x collect destinations after prefixes within each segment", () => {
+  const bash = (command: string) =>
+    resolveHookTargets("Bash", { command }, "/repo/a");
+  const result = bash(
+    "printf x | command tee /home/u/.codex/memories/MEMORY.md",
+  );
+  expect(result).toEqual({
+    targets: ["/home/u/.codex/memories/MEMORY.md"],
+    unresolved: false,
+  });
+  expect(result.targets.some(isProtectedPath)).toBe(true);
+  expect(bash("sudo tee -a x")).toEqual({
+    targets: ["/repo/a/x"],
+    unresolved: false,
+  });
+  expect(
+    bash(
+      'env X=1 tee y; cat input && command /usr/bin/tee "a b" $HOME/x || cat other',
+    ),
+  ).toEqual({
+    targets: ["/repo/a/y", "/repo/a/a b"],
+    unresolved: true,
+  });
+});
+
+const runShell = (command: string) =>
+  resolveHookTargets("Bash", command, "/repo/a");
+const protectedFile = "/home/u/.codex/memories/MEMORY.md";
+
+for (const command of ["printf x | command tee", '"tee"', "'/usr/bin/tee'"]) {
+  test(command + " identifies protected memory writes", () => {
+    const result = runShell(command + " " + protectedFile);
+    expect(result).toEqual({ targets: [protectedFile], unresolved: false });
+    expect(result.targets.some(isProtectedPath)).toBe(true);
+  });
+}
+
+for (const command of [
+  "sudo tee -a x",
+  "env X=1 tee x",
+  "/usr/bin/tee x",
+  "sudo -u user command -p env -i -u NAME X=1 tee x",
+]) {
+  test(command + " resolves a relative output", () => {
+    expect(runShell(command)).toEqual({
+      targets: ["/repo/a/x"],
+      unresolved: false,
+    });
+  });
+}
+
+for (const command of [
+  "cat tee " + protectedFile,
+  "grep tee MEMORY.md",
+  "echo tee MEMORY.md",
+  "rg tee " + protectedFile,
+  "command -v tee",
+  "env X=1 cat tee x",
+]) {
+  test(command + " stays read-only", () => {
+    expect(runShell(command)).toEqual({ targets: [], unresolved: false });
+  });
+}
+
+for (const command of [
+  "sudo cd /x && echo y > rel",
+  "command cd /home/u/.codex/memories; echo x > MEMORY.md",
+  "env --chdir=/home/u/.codex/memories tee MEMORY.md",
+  "env -C /home/u/.codex/memories tee MEMORY.md",
+  "env --chdir /x tee rel",
+  "env -C/x tee rel",
+]) {
+  test(command + " leaves relative writes unresolved", () => {
+    expect(runShell(command)).toEqual({ targets: [], unresolved: true });
+  });
+}
+
+test("protected memory directories require a complete path component", () => {
+  for (const path of [
+    "/home/u/.codex/memories",
+    "/u/.claude/projects/p/memory",
+    "/u/.gemini/a/memory",
+  ]) {
+    expect(isProtectedPath(path)).toBe(true);
+    expect(isProtectedPath(path + "-backup/x")).toBe(false);
+  }
+});
+
+for (const wrapper of [
+  "timeout 5",
+  "timeout -s TERM -k 2s 5s",
+  "nice -n 3",
+  "nohup",
+  "stdbuf -oL -e 0",
+  "time -p",
+  "exec",
+  "sudo -u user /usr/bin/timeout -- 5 env X=1",
+]) {
+  test(
+    wrapper + " tee " + protectedFile + " identifies a protected write",
+    () => {
+      expect(runShell(wrapper + " tee " + protectedFile)).toEqual({
+        targets: [protectedFile],
+        unresolved: false,
+      });
+    },
+  );
+}
+
+test("unknown executables keep tee in argument position", () => {
+  expect(runShell("unknown 5 tee " + protectedFile)).toEqual({
+    targets: [],
+    unresolved: false,
+  });
+});
+
+for (const prefix of ["env -C /tmp", "sudo -D /tmp"]) {
+  for (const separator of [";", " &&", " ||", " |"]) {
+    const command = prefix + " true" + separator + " echo x > report.txt";
+    test(command + " resolves against the parent workdir", () => {
+      expect(runShell(command)).toEqual({
+        targets: ["/repo/a/report.txt"],
+        unresolved: false,
+      });
+    });
+  }
+  test(prefix + " invalidates only its own relative tee destination", () => {
+    expect(runShell(prefix + " tee local; tee report.txt")).toEqual({
+      targets: ["/repo/a/report.txt"],
+      unresolved: true,
+    });
+  });
+  test(prefix + " preserves an unknown parent directory after cd", () => {
+    expect(runShell("cd /x; " + prefix + " true; echo x > report.txt")).toEqual(
+      { targets: [], unresolved: true },
+    );
+  });
+}
+
+test("env -C /tmp true > report.txt redirects in the parent workdir", () => {
+  expect(runShell("env -C /tmp true > report.txt")).toEqual({
+    targets: ["/repo/a/report.txt"],
+    unresolved: false,
+  });
+});
+
+test("env -C /tmp tee out > report.txt resolves only the parent redirect", () => {
+  expect(runShell("env -C /tmp tee out > report.txt")).toEqual({
+    targets: ["/repo/a/report.txt"],
+    unresolved: true,
+  });
+});
