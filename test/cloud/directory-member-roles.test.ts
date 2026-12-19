@@ -242,11 +242,11 @@ test(
       for (const target of ["proj-1", "proj-150", "proj-270"])
         bindOrgProject(db, org.orgId, target, now);
 
-      const exec = storage.sql.exec.bind(storage.sql);
+      const runSql = storage.sql.exec.bind(storage.sql);
       let maxParams = 0;
       storage.sql.exec = (statement, ...bindings) => {
         maxParams = Math.max(maxParams, bindings.length);
-        return exec(statement, ...bindings);
+        return runSql(statement, ...bindings);
       };
 
       const batchCalls: string[] = [];
