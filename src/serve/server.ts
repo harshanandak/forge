@@ -19,7 +19,7 @@ import {
 import type { ProjectHandle, ProjectStore } from "./project-store.ts";
 import { ProjectQueue } from "./queue.ts";
 import { sha256Hex, type Registry } from "./registry.ts";
-import { parseRoute, type Route } from "./router.ts";
+import { INVITE_REDEEM_ROUTE, parseRoute, type Route } from "./router.ts";
 import {
   changedFrames,
   closeSyncSocket,
@@ -407,7 +407,13 @@ export function createServeServer(options: ServeOptions): ServeServer {
         throw fail("AUTH_INVALID", "An admin token is required");
       return {
         kind: "device",
-        ...(await tokens.authorize(db, seal, presented, now, route.project)),
+        ...(await tokens.authorize(
+          db,
+          seal,
+          presented,
+          now,
+          route.route === INVITE_REDEEM_ROUTE ? undefined : route.project,
+        )),
       };
     }
     if (presented === undefined)
