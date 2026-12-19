@@ -545,21 +545,17 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
     body?: unknown,
   ): Promise<unknown> {
     const stub = namespace.get(namespace.idFromName(DIRECTORY_NAME));
-    const response = await stub
-      .fetch(
-        new Request(`https://directory.internal${path}`, {
-          method,
-          ...(body === undefined
-            ? {}
-            : {
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(body),
-              }),
-        }),
-      )
-      .catch(() => {
-        throw unavailable();
-      });
+    const response = await stub.fetch(
+      new Request(`https://directory.internal${path}`, {
+        method,
+        ...(body === undefined
+          ? {}
+          : {
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+            }),
+      }),
+    );
     const envelope = (await response.json().catch(() => undefined)) as
       | {
           ok?: boolean;
