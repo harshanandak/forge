@@ -105,8 +105,16 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
   env.FORGE_DAEMON = "0";
   const cli = process.argv[1];
   if (!cli || !isAbsolute(cli)) throw new Error("Missing Forge CLI entrypoint");
+  const port = createProcessPort({
+    supervision: {
+      cleanupTimeoutMs: 5000,
+      pollIntervalMs: 25,
+      drainTimeoutMs: 250,
+      maxConcurrent: 1,
+    },
+  });
   const issue = async (verb: string, args: string[]) => {
-    const run = await createProcessPort().run(
+    const run = await port.run(
       { kind: "resolved", path: process.execPath },
       [cli, "issue", verb, ...args, "--json"],
       {
