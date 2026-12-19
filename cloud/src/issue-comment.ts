@@ -8,7 +8,7 @@ import CommentInput from "../../src/blocks/work/schemas/CommentInput.json" with 
 import CommentOutput from "../../src/blocks/work/schemas/CommentOutput.json" with { type: "json" };
 import type { StateOwner } from "../../src/core/state/index.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import { fail, minted, schemas, storedId } from "./issue-read.ts";
+import { fail, holds, minted, schemas, storedId } from "./issue-read.ts";
 import { receipted, type WriteCall } from "./issue-write.ts";
 
 const NAMESPACE = "forge/work";
@@ -21,6 +21,7 @@ if (
 export interface Commented {
   id: string;
   commentId: string;
+  generation?: number;
 }
 
 /** Adds one comment to an existing issue, or returns the recorded answer for a repeated request. */
@@ -47,6 +48,8 @@ export function commentIssue(
       return { id, body };
     },
     ({ id, body }, actor, prefix) => {
+      const lease = owner.lease(NAMESPACE, `issue:${id}`);
+      const live = lease && holds({ ...lease }, Date.now());
       const written = owner.putNext(
         NAMESPACE,
         `comment:${id}:`,
@@ -61,7 +64,11 @@ export function commentIssue(
           "INTERNAL",
           "Accepted write did not match its readback; reconcile before retrying",
         );
-      const result = { id: `${prefix}-${id.slice(5)}`, commentId: written.key };
+      const result = {
+        id: `${prefix}-${id.slice(5)}`,
+        commentId: written.key,
+        ...(live ? { generation: lease.generation } : {}),
+      };
       if (schemas().validate(CommentOutput.$ref, result).length > 0)
         throw fail("INTERNAL", "Comment result is not valid");
       return result;
