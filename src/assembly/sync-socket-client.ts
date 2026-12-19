@@ -90,6 +90,7 @@ interface Entry {
   failures: number;
   terminal: SyncSocketStop | undefined;
   position: SyncSocketHello | undefined;
+  retryFrom: SyncSocketHello | undefined;
 }
 interface Backoff {
   readonly initialMs: number;
@@ -358,26 +359,49 @@ export function createSyncSocketHub(
     attempt.closed = true;
     finishAttempt(entry, attempt);
     const outcome = closeOutcome(close);
-    if (outcome === "restored") entry.position = undefined;
+    if (outcome === "restored") {
+      entry.position = undefined;
+      entry.retryFrom = undefined;
+    }
     if (outcome === "restored" || outcome === "reconnect") {
       if (stableClose(attempt)) entry.failures = 0;
       if (outcome === "restored") restore(entry);
       else schedule(entry);
     } else stop(entry, outcome);
   };
+  const reconnect = (entry: Entry, attempt: Attempt) => {
+    if (!current(entry, attempt)) return;
+    closeAttempt(entry, attempt, { code: 1006, reason: "" });
+    closeSocket(attempt.socket);
+  };
   const sendHello = (entry: Entry, attempt: Attempt) => {
     if (attempt.socket === undefined) return;
     let hello: SyncSocketHello | undefined;
-    for (const subscriber of entry.subscribers) {
-      if (subscriber.disposed || subscriber.input.hello === undefined) continue;
+    let conflictingEpochs = false;
+    for (const subscriber of [...entry.subscribers]) {
+      if (
+        subscriber.disposed ||
+        attempt.skipped.has(subscriber) ||
+        subscriber.input.hello === undefined
+      )
+        continue;
       try {
-        hello = subscriber.input.hello();
+        const value = subscriber.input.hello();
+        if (value === undefined) continue;
+        const candidate = validHello(value);
+        if (!hello || hello.epoch === "") hello = candidate;
+        else if (candidate.epoch !== "") {
+          if (candidate.epoch !== hello.epoch) conflictingEpochs = true;
+          else if (candidate.head < hello.head) hello = candidate;
+        }
       } catch {
-        hello = undefined;
+        continue;
       }
-      break;
     }
-    const position = validHello(hello ?? entry.position);
+    const position = validHello(
+      entry.retryFrom ??
+        (conflictingEpochs ? undefined : (hello ?? entry.position)),
+    );
     attempt.helloBaseline =
       position.epoch === "" && position.head === 0 ? undefined : position;
     attempt.helloPending = true;
@@ -391,9 +415,7 @@ export function createSyncSocketHub(
         }),
       );
     } catch {
-      closeSocket(attempt.socket);
-      closeAttempt(entry, attempt, { code: 1006, reason: "" });
-      return;
+      reconnect(entry, attempt);
     }
   };
   const stalePosition = (entry: Entry, epoch: string, head: number): boolean =>
@@ -450,56 +472,51 @@ export function createSyncSocketHub(
           : stalePosition(entry, change.epoch, change.head)
       )
         return;
-      settleHello(change.epoch, change.head, "changed");
-      applyPosition(change.epoch, change.head);
+    } else if (baseline === undefined && attempt.helloPending) {
+      if (
+        entry.position?.epoch === inbound.epoch &&
+        inbound.head < entry.position.head
+      )
+        return;
+    } else {
+      const active = baseline !== undefined && inbound.epoch === baseline.epoch;
+      if (
+        active
+          ? inbound.head < baseline.head ||
+            (inbound.head === baseline.head && inbound.kind !== "ok")
+          : stalePosition(entry, inbound.epoch, inbound.head)
+      )
+        return;
+    }
+    const { epoch, head } =
+      inbound.kind === "changed" ? inbound.change : inbound;
+    if (inbound.kind !== "ok") {
+      let failed = false;
       for (const subscriber of [...entry.subscribers]) {
         if (subscriber.disposed) continue;
         try {
-          subscriber.input.onChanged(change);
+          if (inbound.kind === "changed")
+            subscriber.input.onChanged(inbound.change);
+          else subscriber.input.onResync?.();
         } catch {
-          continue;
+          failed = true;
         }
       }
-      return;
+      if (!current(entry, attempt)) return;
+      if (failed) {
+        const replayHello =
+          attempt.helloPending && stalePosition(entry, epoch, head);
+        if (replayHello) entry.position = baseline;
+        entry.retryFrom = validHello(entry.position ?? baseline);
+        reconnect(entry, attempt);
+        return;
+      }
     }
-    if (baseline === undefined && attempt.helloPending) {
+    if (baseline === undefined && inbound.kind !== "changed")
       attempt.helloPending = false;
-      attempt.helloMaxHead = undefined;
-      applyPosition(inbound.epoch, inbound.head);
-      if (inbound.kind !== "resync") return;
-      for (const subscriber of [...entry.subscribers]) {
-        if (subscriber.disposed) continue;
-        try {
-          subscriber.input.onResync?.();
-        } catch {
-          continue;
-        }
-      }
-      return;
-    }
-    const active = baseline !== undefined && inbound.epoch === baseline.epoch;
-    if (active && inbound.head === baseline.head && inbound.kind === "ok") {
-      settleHello(inbound.epoch, inbound.head, inbound.kind);
-      applyPosition(inbound.epoch, inbound.head);
-      return;
-    }
-    if (
-      active
-        ? inbound.head <= baseline.head
-        : stalePosition(entry, inbound.epoch, inbound.head)
-    )
-      return;
-    settleHello(inbound.epoch, inbound.head, inbound.kind);
-    applyPosition(inbound.epoch, inbound.head);
-    if (inbound.kind !== "resync") return;
-    for (const subscriber of [...entry.subscribers]) {
-      if (subscriber.disposed) continue;
-      try {
-        subscriber.input.onResync?.();
-      } catch {
-        continue;
-      }
-    }
+    entry.retryFrom = undefined;
+    settleHello(epoch, head, inbound.kind);
+    applyPosition(epoch, head);
   };
   const connect = (entry: Entry) => {
     if (
@@ -643,6 +660,7 @@ export function createSyncSocketHub(
           failures: 0,
           terminal: undefined,
           position: undefined,
+          retryFrom: undefined,
         };
         entries.set(key, entry);
       }

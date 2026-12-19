@@ -1001,3 +1001,135 @@ test("an empty hello still applies its resync reply after a live push advances t
     { epoch: "sha256:abc", head: 12, issues: ["forge-12"] },
   ]);
 });
+
+test("empty hello drops an older resync but retains the equal-head reply", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  socket.frame(JSON.stringify({ type: "changed", ...changed(9) }));
+  const reply = (head: number) =>
+    JSON.stringify({ type: "resync", epoch: changed().epoch, head });
+  socket.frame(reply(8));
+  expect(agent.resyncs).toEqual([]);
+  socket.frame(reply(9));
+  expect(agent.resyncs).toEqual(["resync"]);
+});
+
+test("failed delivery reconnects from the last success and retries before later changes", async () => {
+  const h = harness();
+  const seen: number[] = [];
+  h.hub.acquire(
+    subscription({
+      onChanged({ head }) {
+        seen.push(head);
+        if (seen.length === 2) throw new Error("delivery failed");
+      },
+    }).input,
+  );
+  const other = subscription();
+  h.hub.acquire(other.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  const frame = (head: number) =>
+    JSON.stringify({ type: "changed", ...changed(head) });
+  socket.frame(frame(5));
+  socket.frame(frame(6));
+  socket.frame(frame(7));
+  expect(other.changes).toEqual([changed(5), changed(6)]);
+  expect(socket.closeCalls).toBe(1);
+  h.timers.next();
+  await flush();
+  const retry = h.sockets.created[1]!;
+  retry.open();
+  expect(sentFrames(retry)).toEqual([
+    { type: "hello", epoch: changed().epoch, head: 5 },
+  ]);
+  retry.frame(frame(6));
+  expect(seen).toEqual([5, 6, 6]);
+  retry.emitClose({ code: 1006 });
+  h.timers.next();
+  await flush();
+  const next = h.sockets.created[2]!;
+  next.open();
+  expect(sentFrames(next)).toEqual([
+    { type: "hello", epoch: changed().epoch, head: 6 },
+  ]);
+});
+
+test("hello ignores skipped and empty hooks and covers the oldest eligible position", async () => {
+  const h = harness();
+  const calls: number[] = [];
+  for (const head of [1, 0, 8, 4, 9]) {
+    h.hub.acquire(
+      subscription({
+        selected: () => head !== 1,
+        hello: () => {
+          calls.push(head);
+          return head === 0 ? undefined : changed(head);
+        },
+      }).input,
+    );
+  }
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  expect(calls).toEqual([0, 8, 4, 9]);
+  expect(sentFrames(socket)).toEqual([
+    { type: "hello", epoch: changed().epoch, head: 4 },
+  ]);
+});
+
+test("malformed ok and resync frames cannot settle hello or advance position", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  for (const type of ["ok", "resync"]) {
+    socket.frame(JSON.stringify({ type, epoch: "", head: 99 }));
+    socket.frame(JSON.stringify({ type, epoch: changed().epoch, head: 99.5 }));
+  }
+  expect(agent.resyncs).toEqual([]);
+  socket.frame(JSON.stringify({ type: "changed", ...changed() }));
+  socket.frame(
+    JSON.stringify({ type: "resync", epoch: changed().epoch, head: 7 }),
+  );
+  expect(agent.changes).toEqual([changed()]);
+  expect(agent.resyncs).toEqual(["resync"]);
+});
+
+test("a failed catch-up behind a live push retries the original hello even if the hook advances", async () => {
+  const h = harness();
+  let head = 5;
+  const seen: number[] = [];
+  h.hub.acquire(
+    subscription({
+      hello: () => changed(head),
+      onChanged(change) {
+        seen.push(change.head);
+        if (seen.length === 2) throw new Error("catch-up failed");
+        head = change.head;
+      },
+    }).input,
+  );
+  await flush();
+  const first = h.sockets.created[0]!;
+  first.open();
+  first.frame(JSON.stringify({ type: "changed", ...changed(11) }));
+  const catchUp = JSON.stringify({ type: "changed", ...changed(10) });
+  first.frame(catchUp);
+  h.timers.next();
+  await flush();
+  const retry = h.sockets.created[1]!;
+  retry.open();
+  expect(sentFrames(retry)).toEqual([
+    { type: "hello", epoch: changed().epoch, head: 5 },
+  ]);
+  retry.frame(catchUp);
+  expect(seen).toEqual([11, 10, 10]);
+});

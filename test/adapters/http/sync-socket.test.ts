@@ -301,3 +301,19 @@ test("a synchronously throwing probe still forwards the bare close", async () =>
   await flush();
   expect(recorder.closes).toEqual([{ code: 1006, reason: "" }]);
 });
+
+test("native hello send failures reach the caller for reconnect", () => {
+  const native = nativeSocket();
+  native.send = () => {
+    throw new Error("send failed");
+  };
+  const control = createNodeSyncSocketFactory({
+    createSocket: () => native,
+  }).open({
+    url: URL,
+    bearer: TOKEN,
+    events: events().sink,
+  });
+  native.fire("open");
+  expect(() => control.send("hello")).toThrow("send failed");
+});
