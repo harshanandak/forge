@@ -45,11 +45,17 @@ Check one folder of agent instructions, skills and MCP servers, and compare it w
 - Support limitation: Opt-in block. Outside the supported release.
 - Main witness `94b93fdbf4607183611efdc18fb6a6e92b7efa33` · source `src/blocks/agent-config/index.ts` · tests `test/blocks/agent-config/bundle.test.ts`
 - Docs `src/blocks/agent-config/README.md`
+- `forge/agent-config` / `hook.pre-tool-use` · CLI `forge hook pre-tool-use` · MCP human-only
+- `forge/agent-config` / `hook.session-start` · CLI `forge hook session-start` · MCP human-only
 - `forge/agent-config` / `setup.apply` · CLI `forge setup apply` · MCP human-only
+- `forge/agent-config` / `setup.backup-delete` · CLI `forge setup backup-delete` · MCP human-only
 - `forge/agent-config` / `setup.check` · CLI `forge setup check` · MCP human-only
 - `forge/agent-config` / `setup.init` · CLI `forge setup init` · MCP human-only
+- `forge/agent-config` / `setup.migrate` · CLI `forge setup migrate` · MCP human-only
 - `forge/agent-config` / `setup.pull` · CLI `forge setup pull` · MCP human-only
 - `forge/agent-config` / `setup.push` · CLI `forge setup push` · MCP human-only
+- `forge/agent-config` / `setup.rollback` · CLI `forge setup rollback` · MCP human-only
+- `forge/agent-config` / `setup.route` · CLI `forge setup route` · MCP human-only
 - `forge/agent-config` / `setup.trust` · CLI `forge setup trust` · MCP human-only
 
 ### Board foreground command
@@ -157,6 +163,7 @@ Supply guarded hook advice, memory guidance, and wait operations.
 - Docs `templates/delivery/harness/output-guard.md`
 - `forge/agent` / `agent.guard` · CLI `forge agent guard` · MCP conditional `agent_guard`
 - `forge/agent` / `agent.wait` · CLI `forge agent wait` · MCP conditional `agent_wait`
+- `forge/agent` / `route.get` · CLI `forge route get` · MCP tool `route_get`
 
 ### Project identity and local storage
 

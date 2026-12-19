@@ -1039,6 +1039,12 @@
         },
         {
           "blockId": "forge/agent-config",
+          "declaredOp": "setup.route",
+          "cli": "forge setup route",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/agent-config",
           "declaredOp": "setup.init",
           "cli": "forge setup init",
           "mcp": { "exposure": "human-only" }

@@ -43,6 +43,10 @@
     "hook.pre-tool-use": {
       "title": "Check session orientation",
       "summary": "Allow reads and check each write destination for successful session orientation."
+    },
+    "setup.route": {
+      "title": "Resolve a trusted agent route",
+      "summary": "Return the primary and eligible fallbacks for a role using the applied policy and trusted profile routingScope. Writes nothing."
     }
   }
 }
