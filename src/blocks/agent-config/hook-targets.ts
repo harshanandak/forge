@@ -49,7 +49,7 @@ function patchTargets(text: string, add: Destination): void {
 const otherWrite =
   /^(?:rm|mv|cp|touch|mkdir|del|set-content|add-content|out-file|remove-item|copy-item|move-item)$/i;
 const tokens =
-  /[0-9]*>&[0-9]+|[0-9]*>>?|\||[;&\n()]|(?:'[^']*'|"[^"]*"|[^\s'"|;&<>()])+|[<'"]/g;
+  /[0-9]*>&[0-9]+|[0-9]*>>?|\||[;&\n()]|(?:'[^']*(?:'|$)|"[^"]*(?:"|$)|[^\s'"|;&<>()])+|</g;
 
 function shellTargets(command: string, add: Destination): void {
   let output = add;
@@ -88,7 +88,8 @@ function shellTargets(command: string, add: Destination): void {
 }
 
 function shellOutput(word: string, add: Destination): void {
-  add(/[\\'"$\x60*?[~{}]/.test(word) ? undefined : word);
+  const literal = word.replace(/^(["'])(.*)\1$/s, "$2");
+  add(/[\\'"$\x60*?[~{}]/.test(literal) ? undefined : literal);
 }
 
 export function resolveHookTargets(

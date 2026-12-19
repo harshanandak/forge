@@ -120,15 +120,15 @@ test("direct edits resolve profile memory and notebook paths", () => {
   expect(isProtectedPath("/repo/MEMORY.md")).toBe(false);
 });
 
-test("tee and redirects collect distinct literal outputs across repositories", () => {
+test("tee and redirects collect distinct quoted outputs across repositories", () => {
   expect(
     resolveHookTargets(
       "Bash",
-      { command: "cat x | tee -a a-b ../b/y >>out 2>>out" },
+      { command: 'cat x | tee -a "a b" ../b/y >>out 2>>out' },
       "/repo/a",
     ),
   ).toEqual({
-    targets: ["/repo/a/a-b", "/repo/b/y", "/repo/a/out"],
+    targets: ["/repo/a/a b", "/repo/b/y", "/repo/a/out"],
     unresolved: false,
   });
 });
@@ -170,12 +170,28 @@ test("shell directory changes invalidate later relative writes but preserve know
   });
 });
 
-test("escaped, quoted and expandable shell destinations fail closed before path normalization", () => {
+test("tee and redirects collect distinct literal outputs across repositories", () => {
+  expect(
+    resolveHookTargets(
+      "Bash",
+      { command: "cat x | tee -a a-b ../b/y >>out 2>>out" },
+      "/repo/a",
+    ),
+  ).toEqual({
+    targets: ["/repo/a/a-b", "/repo/b/y", "/repo/a/out"],
+    unresolved: false,
+  });
+});
+
+test("escaped, partially quoted and expandable shell destinations fail closed before path normalization", () => {
   for (const destination of [
     "/home/u/.co\\dex/memories/MEMORY.md",
     "$HOME/x",
-    '"a b"',
-    "'x'",
+    'a"b"',
+    '"a"b',
+    '"a""b"',
+    'a"b',
+    '"$HOME/x"',
     "\x60pwd\x60/x",
     "*.md",
     "x?",
@@ -200,11 +216,34 @@ test("escaped, quoted and expandable shell destinations fail closed before path 
   expect(
     resolveHookTargets(
       "Bash",
-      { command: 'cat x | tee -a "a b" ../b/y >>out 2>>out' },
+      { command: 'cat x | tee -a a"b" ../b/y >>out 2>>out' },
       "/repo/a",
     ),
   ).toEqual({
     targets: ["/repo/b/y", "/repo/a/out"],
     unresolved: true,
   });
+});
+
+test("P2 redirect echo x > /home/u/.co\\dex/memories/MEMORY.md stays unresolved", () => {
+  expect(
+    resolveHookTargets(
+      "Bash",
+      { command: "echo x > /home/u/.co\\dex/memories/MEMORY.md" },
+      "/repo/a",
+    ),
+  ).toEqual({ targets: [], unresolved: true });
+});
+
+test("fully quoted literal filenames resolve for redirects and tee", () => {
+  for (const prefix of ["echo x > ", "cat x | tee -a "]) {
+    for (const [word, file] of [
+      ['"a b"', "a b"],
+      ["'x'", "x"],
+    ] as const) {
+      expect(
+        resolveHookTargets("Bash", { command: prefix + word }, "/repo/a"),
+      ).toEqual({ targets: ["/repo/a/" + file], unresolved: false });
+    }
+  }
 });
