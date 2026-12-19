@@ -1,0 +1,142 @@
+import { createHash } from "node:crypto";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  entryIdentity,
+  readPrivateText,
+  removeDurable,
+  writePrivateTextAtomic,
+} from "../../adapters/fs/durable-io.ts";
+import { nodeProjectPathProbe } from "../../adapters/fs/project-files.ts";
+import { createProcessPort } from "../../adapters/process/index.ts";
+import { ensurePrivateDirectory } from "../../adapters/store-sqlite/file-ops.ts";
+import {
+  orientationDecision,
+  type HookInput,
+} from "../../blocks/agent-config/orientation.ts";
+import type { TrackerItem } from "../../generated/types.ts";
+
+function stamp(device: string, root: string, session: string): string {
+  const key = createHash("sha256")
+    .update(JSON.stringify([root, session]))
+    .digest("hex");
+  return join(device, "orientation", key);
+}
+
+function project(path: string): string | undefined {
+  if (!isAbsolute(path)) return;
+  let current = path;
+  while (!entryIdentity(current)) {
+    if (current === dirname(current)) return;
+    current = dirname(current);
+  }
+  const real = nodeProjectPathProbe(current).realRoot();
+  if (!real) return;
+  current = entryIdentity(real)?.isDirectory() ? real : dirname(real);
+  while (!entryIdentity(join(current, ".forge", "config.yaml"))) {
+    if (current === dirname(current)) return;
+    current = dirname(current);
+  }
+  return current;
+}
+
+function sessionId(input: HookInput) {
+  return input.session_id ?? input.conversationId ?? process.env.FORGE_SESSION;
+}
+
+export function preToolUse(
+  root: string,
+  device: string,
+  input: HookInput,
+): object {
+  const session = sessionId(input);
+  return orientationDecision(input, root, (path) => {
+    try {
+      const target = project(path);
+      if (!session || !target) return false;
+      const file = stamp(device, target, session);
+      return readPrivateText(dirname(file), file, 8) === "ready";
+    } catch {
+      return false;
+    }
+  });
+}
+
+async function orient(root: string, session: string, signal?: AbortSignal) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      (pair): pair is [string, string] => pair[1] !== undefined,
+    ),
+  );
+  env.FORGE_SESSION = session;
+  env.FORGE_DAEMON = "0";
+  const cli = fileURLToPath(new URL("../../../bin/forge.js", import.meta.url));
+  async function issue(verb: string, args: string[]) {
+    const run = await createProcessPort().run(
+      { kind: "resolved", path: process.execPath },
+      [cli, "issue", verb, ...args, "--json"],
+      {
+        cwd: root,
+        env,
+        timeoutMs: 10000,
+        maxOutputBytes: 4194304,
+        ...(signal ? { signal } : {}),
+      },
+    );
+    if (run.exitCode !== 0 || run.truncated || run.timedOut)
+      throw new Error("Issue command failed");
+    const response = JSON.parse(run.stdout) as {
+      ok: boolean;
+      result: { items: TrackerItem[]; pack: string };
+    };
+    if (!response.ok) throw new Error("Orientation failed");
+    return response.result;
+  }
+  const open = await issue("list", ["--status", "open", "--limit", "1000"]);
+  const claim = open.items.find(
+    ({ lease }) =>
+      lease &&
+      !lease.releasedAt &&
+      lease.holder.session.id === session &&
+      Date.parse(lease.expiresAt) > Date.now(),
+  );
+  if (claim) return (await issue("orient", [claim.id])).pack.slice(0, 3000);
+  const ready = await issue("ready", ["--limit", "5"]);
+  return [
+    "No active claim. Use forge issue claim <id> to start work.",
+    ...ready.items.map((item) => item.id + " " + item.title.slice(0, 180)),
+    ...(ready.items.length
+      ? []
+      : ["No ready issues. Check forge issue blocked."]),
+  ].join("\n");
+}
+
+export async function sessionStart(
+  root: string,
+  device: string,
+  input: HookInput,
+  _approve: unknown,
+  signal?: AbortSignal,
+): Promise<object> {
+  try {
+    const session = sessionId(input);
+    const target = project(input.cwd ?? root);
+    if (!session || !target) throw new Error("Missing session or project");
+    const file = stamp(device, target, session);
+    const rel = relative(target, file);
+    if (!isAbsolute(rel) && !rel.startsWith(".." + sep))
+      throw new Error("Device storage inside project");
+    if (entryIdentity(file)) removeDurable(file);
+    const message = await orient(target, session, signal);
+    signal?.throwIfAborted();
+    ensurePrivateDirectory(dirname(file));
+    writePrivateTextAtomic(file, "ready");
+    return { decision: "context", message };
+  } catch {
+    return {
+      decision: "context",
+      message:
+        "Forge orientation failed. Check the session id and forge issue ready, then retry hook.session-start.",
+    };
+  }
+}

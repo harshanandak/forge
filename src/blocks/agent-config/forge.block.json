@@ -105,6 +105,28 @@
       "idempotent": false,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "hook.session-start": {
+      "input": "schemas/hook-input.json",
+      "output": "schemas/hook-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 30000,
+      "effects": ["files:write", "external:process"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "hook.pre-tool-use": {
+      "input": "schemas/hook-input.json",
+      "output": "schemas/hook-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
     }
   },
   "docs": "docs.json"
