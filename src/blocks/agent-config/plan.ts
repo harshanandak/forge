@@ -297,7 +297,15 @@ export function sectionDigests(
   const pair = (files: readonly { path: string; digest: string }[]) =>
     files.map(({ path, digest }) => [path, digest]);
   return {
-    routing: digestValue(pair(bundle.routing)),
+    routing: digestValue(
+      bundle.manifest.profile.routingScope
+        ? {
+            files: pair(bundle.routing),
+            scope: bundle.manifest.profile.routingScope,
+            deniedProviders: bundle.manifest.profile.deniedProviders ?? [],
+          }
+        : pair(bundle.routing),
+    ),
     instructions: digestValue({
       harnesses: bundle.manifest.profile.harnesses,
       budgets: bundle.manifest.budgets ?? null,

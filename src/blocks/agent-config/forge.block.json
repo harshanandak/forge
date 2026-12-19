@@ -105,6 +105,17 @@
       "idempotent": false,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "setup.route": {
+      "input": "schemas/route-input.json",
+      "output": "schemas/route-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 15000,
+      "effects": ["files:read"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
     }
   },
   "docs": "docs.json"

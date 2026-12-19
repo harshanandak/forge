@@ -63,12 +63,28 @@ function eligible(scope: VerifiedScope, id: string, target: RouteTarget) {
   );
 }
 
+type Choice = Omit<Extract<RouteResult, { ok: true }>, "ok">;
+type Chain =
+  | Extract<RouteResult, { ok: false }>
+  | { ok: true; primary: Choice; fallbacks: Choice[] };
+
 export function resolveRoute(
   policy: RoutingPolicy,
   scope: VerifiedScope,
   role: string,
   now: number,
 ): RouteResult {
+  const result = resolveRouteChain(policy, scope, role, now);
+  return result.ok ? { ok: true, ...result.primary } : result;
+}
+
+export function resolveRouteChain(
+  policy: RoutingPolicy,
+  scope: VerifiedScope,
+  role: string,
+  now: number,
+): Chain {
+  const choices: Choice[] = [];
   if (!policy.available) return { ok: false, code: "POLICY_UNAVAILABLE" };
   const binding = policy.roles[role];
   if (!Object.hasOwn(policy.roles, role) || !binding)
@@ -97,15 +113,17 @@ export function resolveRoute(
     if (eligible(scope, id, target)) {
       const options = routeOptions(target);
       if (options)
-        return {
-          ok: true,
+        choices.push({
           provider: target.provider,
           model: target.model,
           options,
-        };
+        });
     }
     for (const next of (target.fallbacks ?? []).toReversed())
       pending.push(next);
   }
-  return { ok: false, code: "NO_ELIGIBLE_TARGET" };
+  const [primary, ...fallbacks] = choices;
+  return primary
+    ? { ok: true, primary, fallbacks }
+    : { ok: false, code: "NO_ELIGIBLE_TARGET" };
 }
