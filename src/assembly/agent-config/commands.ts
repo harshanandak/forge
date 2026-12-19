@@ -827,7 +827,10 @@ async function pull(
   mustSucceed("fetch", await git.run("fetch", ["fetch"]));
   const target = await commitSha(git, "@{upstream}");
   const show = "show upstream manifest";
-  const manifest = await git.run(show, ["show", `${target}:agent-config.yaml`]);
+  const manifest = await git.run(show, [
+    "show",
+    `${target}:./agent-config.yaml`,
+  ]);
   mustSucceed(show, manifest);
   if (manifest.truncated) stepFailure(show, manifest);
   const parsed = parseSource(

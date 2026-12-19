@@ -87,7 +87,7 @@ function writeText(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
-function world() {
+function world(subdirectory = "") {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-agent-config-sync-")),
   );
@@ -97,8 +97,9 @@ function world() {
   git(work, gitHome, ["init", "--bare", "-b", "main", bare]);
   const seed = join(work, "seed");
   mkdirSync(seed);
+  const config = join(seed, subdirectory);
   writeText(
-    join(seed, ".forge/config.yaml"),
+    join(config, ".forge/config.yaml"),
     JSON.stringify({
       schemaVersion: "forge.config/1",
       blocks: {
@@ -106,8 +107,8 @@ function world() {
       },
     }),
   );
-  writeText(join(seed, "agent-config.yaml"), MANIFEST);
-  writeText(join(seed, "instructions/shared/behavior.md"), "Be direct.\n");
+  writeText(join(config, "agent-config.yaml"), MANIFEST);
+  writeText(join(config, "instructions/shared/behavior.md"), "Be direct.\n");
   git(seed, gitHome, ["init", "-b", "main"]);
   git(seed, gitHome, ["config", "user.name", "Seed"]);
   git(seed, gitHome, ["config", "user.email", "seed@example.test"]);
@@ -119,11 +120,12 @@ function world() {
   const seedSha = git(seed, gitHome, ["rev-parse", "HEAD"]).trim();
 
   const laptop = (name: string) => {
-    const root = join(work, name, "config");
+    const checkout = join(work, name, "config");
+    const root = join(checkout, subdirectory);
     const home = join(work, name, "home");
     const deviceRoot = join(work, name, "device");
     mkdirSync(home, { recursive: true });
-    git(work, gitHome, ["clone", bare, root]);
+    git(work, gitHome, ["clone", bare, checkout]);
     git(root, gitHome, ["config", "user.name", name]);
     git(root, gitHome, ["config", "user.email", `${name}@example.test`]);
     git(root, gitHome, ["config", "commit.gpgsign", "false"]);
@@ -272,6 +274,35 @@ test("setup push then pull then trust then apply syncs between devices and pull 
     "Be direct and brief.",
   );
 });
+
+test("setup pull checks the profile in the configuration subdirectory even when a root manifest exists", async () => {
+  using w = world("nested");
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig("instructions/shared/behavior.md", "Nested update.\n");
+  git(a.root, w.gitHome, ["commit", "-am", "same profile"]);
+  git(a.root, w.gitHome, ["push"]);
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: true,
+    result: { after: a.head(), changed: true },
+  });
+  const before = b.head();
+  writeText(join(dirname(a.root), "agent-config.yaml"), MANIFEST);
+  a.writeConfig(
+    "agent-config.yaml",
+    MANIFEST.replace("name: personal", "name: work"),
+  );
+  git(dirname(a.root), w.gitHome, ["add", "-A"]);
+  git(a.root, w.gitHome, ["commit", "-m", "switch nested profile"]);
+  git(a.root, w.gitHome, ["push"]);
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(b.head()).toBe(before);
+  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+}, 60_000);
 
 test("setup pull refuses an upstream profile switch before changing HEAD, index or worktree", async () => {
   using w = world();
