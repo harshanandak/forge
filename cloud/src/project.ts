@@ -236,6 +236,7 @@ import {
   closeSync,
   parseSyncFrame,
   readSyncAttachment,
+  SYNC_CHANGED_MAX_ISSUES,
   SYNC_HISTORY_CAP,
   SYNC_SOCKET_CAP,
   syncEpoch,
@@ -823,6 +824,25 @@ function ownProjectsOf(
   }
 }
 
+export function syncCommitIssues(
+  keys: ReadonlySet<string>,
+  prefix: string,
+): readonly string[] | undefined {
+  if (keys.size <= SYNC_CHANGED_MAX_ISSUES) return changedIds(keys, prefix);
+  const representatives = new Map<string, string>();
+  for (const key of keys) {
+    const [issue] = changedIds([key], prefix);
+    if (issue === undefined) continue;
+    if (
+      representatives.size === SYNC_CHANGED_MAX_ISSUES &&
+      !representatives.has(issue)
+    )
+      return undefined;
+    representatives.set(issue, key);
+  }
+  return changedIds(representatives.values(), prefix);
+}
+
 export class Project {
   readonly #storage: DurableStorage;
   #opened: { db: SqlDatabase; owner: StateOwner } | undefined;
@@ -859,6 +879,12 @@ export class Project {
     | undefined;
   readonly #sockets: SocketHub;
   readonly #syncHistory: { head: number; issues: readonly string[] }[] = [];
+  #pendingRevokes = 0;
+  readonly #pendingFrames = new Map<
+    DurableSocket,
+    { push?: string; hello?: string; ping?: boolean }
+  >();
+
   #syncHistoryFloor: number | undefined;
   readonly #objects: PortableObjectStore | undefined;
   readonly #socketPair: () => readonly [DurableSocket, DurableSocket];
@@ -1783,7 +1809,6 @@ export class Project {
       epoch: syncEpoch(image.root),
       helloed: false,
     };
-    this.#sockets.autoResponse("ping", "pong");
     this.#sockets.accept(server, [tag]);
     server.serializeAttachment(attachment);
     return this.#socketResponse(client);
@@ -1810,16 +1835,37 @@ export class Project {
     this.#syncHistoryFloor = undefined;
   }
 
+  #pendingFor(socket: DurableSocket) {
+    const pending = this.#pendingFrames.get(socket) ?? {};
+    this.#pendingFrames.set(socket, pending);
+    return pending;
+  }
+
+  #flushFrames(): void {
+    for (const [socket, pending] of this.#pendingFrames) {
+      this.#pendingFrames.delete(socket);
+      if (socket.readyState !== 1) continue;
+      if (pending.push && this.#liveAttachment(socket))
+        this.#send(socket, pending.push);
+      if (socket.readyState === 1 && pending.hello !== undefined)
+        this.webSocketMessage(socket, pending.hello);
+      if (socket.readyState === 1 && pending.ping)
+        this.webSocketMessage(socket, "ping");
+    }
+  }
+
   #pushChanged(image: V3Image, headBefore?: number): void {
-    const keys = [...image.changed];
-    image.changed.clear();
-    if (keys.length === 0) return;
+    if (image.changed.size === 0) return;
     const prefix =
       (this.#env as { FORGE_CLOUD_ID_PREFIX?: string }).FORGE_CLOUD_ID_PREFIX ??
       "work";
     const epoch = syncEpoch(image.root);
-    const issues = changedIds(keys, prefix);
-    if (issues.length > 0) {
+    const issues = syncCommitIssues(image.changed, prefix);
+    image.changed.clear();
+    if (issues === undefined) {
+      this.#clearSyncHistory();
+      this.#syncHistoryFloor = image.head;
+    } else if (issues.length > 0) {
       if (this.#syncHistoryFloor === undefined)
         this.#syncHistoryFloor = headBefore ?? image.head;
       this.#syncHistory.push({ head: image.head, issues });
@@ -1829,21 +1875,19 @@ export class Project {
       }
     }
     const text =
-      changedFrameText(epoch, image.head, issues) ??
+      (issues === undefined
+        ? undefined
+        : changedFrameText(epoch, image.head, issues)) ??
       syncPositionFrame("resync", epoch, image.head);
-    const now = Date.now();
     for (const socket of this.#sockets.open()) {
       if (socket.readyState !== 1) continue;
-      const state = readSyncAttachment(socket);
-      if (state === undefined) {
-        closeSync(socket, "badFrame");
-        continue;
-      }
-      if (state.expiresAt <= now) {
-        closeSync(socket, "expired");
-        continue;
-      }
-      this.#send(socket, text);
+      if (this.#pendingRevokes > 0) {
+        const pending = this.#pendingFor(socket);
+        pending.push =
+          pending.push === undefined
+            ? text
+            : syncPositionFrame("resync", epoch, image.head);
+      } else if (this.#liveAttachment(socket)) this.#send(socket, text);
     }
   }
 
@@ -1852,11 +1896,13 @@ export class Project {
     if (image.head !== head) await this.#armV3WriteMaintenance();
   }
 
-  webSocketMessage(socket: DurableSocket, message: unknown): void {
+  #liveAttachment(
+    socket: DurableSocket,
+  ): ReturnType<typeof readSyncAttachment> {
     const attachment = readSyncAttachment(socket);
     if (attachment === undefined) {
       closeSync(socket, "badFrame");
-      return;
+      return undefined;
     }
     const db = writableStore(this.#storage);
     if (
@@ -1865,30 +1911,54 @@ export class Project {
       hasDekRow(db)
     ) {
       closeSync(socket, "restored");
-      return;
+      return undefined;
     }
     let token: ReturnType<typeof authenticV3Token>;
     try {
       token = authenticV3Token(db, this.#seal(), attachment.tokenId);
     } catch {
       closeSync(socket, "badFrame");
-      return;
+      return undefined;
     }
     const now = Date.now();
     if (token === undefined || token.revokedAt !== null) {
       closeSync(socket, "revoked");
-      return;
+      return undefined;
     }
     if (token.expiresAt <= now || attachment.expiresAt <= now) {
       closeSync(socket, "expired");
+      return undefined;
+    }
+    return attachment;
+  }
+
+  webSocketMessage(socket: DurableSocket, message: unknown): void {
+    if (this.#pendingRevokes > 0) {
+      const pending = this.#pendingFor(socket);
+      const frame = parseSyncFrame(message);
+      if (frame === "ping") pending.ping = true;
+      else if (frame === undefined || pending.hello !== undefined)
+        closeSync(socket, "badFrame");
+      else
+        pending.hello = JSON.stringify({
+          type: "hello",
+          epoch: frame.epoch,
+          head: frame.head,
+        });
       return;
     }
+    const attachment = this.#liveAttachment(socket);
+    if (attachment === undefined) return;
+    const db = writableStore(this.#storage);
     const frame = parseSyncFrame(message);
     if (frame === undefined) {
       closeSync(socket, "badFrame");
       return;
     }
-    if (frame === "ping") return;
+    if (frame === "ping") {
+      this.#send(socket, "pong");
+      return;
+    }
     if (attachment.helloed) {
       closeSync(socket, "badFrame");
       return;
@@ -1979,10 +2049,12 @@ export class Project {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
+    const revoking = request.method === "POST" && routeName === "revoke";
+    if (revoking) this.#pendingRevokes++;
     this.#probe = undefined;
     try {
       let backing: PortableBackingPages | undefined;
-      const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
       const sqlOnly = request.method === "GET" && routeName === "devices";
       try {
         await this.#loadRowCipher(this.#mintsKey(request));
@@ -2010,6 +2082,7 @@ export class Project {
       });
     } finally {
       this.#probe = undefined;
+      if (revoking && --this.#pendingRevokes === 0) this.#flushFrames();
     }
   }
 
