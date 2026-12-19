@@ -299,7 +299,7 @@ export async function compute(options: Options) {
     invalid("source.json needs sha256, at and eventHighWaterMark");
   if (!isProjectName(source.project))
     invalid(
-      "source.json needs a cloud project. Re-run the converter with --project",
+      "source.json needs a cloud project. Re-run tools/prepare-tracker-input.ts with --project",
     );
   if (source.project !== options.project)
     invalid("dump is from a different cloud project");

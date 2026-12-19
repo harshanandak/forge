@@ -610,7 +610,9 @@ test("a legacy manifest requires re-running the converter before rollback", asyn
   writeFileSync(options.manifest, JSON.stringify(source.manifest));
   const reply = await run(options);
   expect(reply.exitCode).not.toBe(0);
-  expect(reply.stdout).toContain("Re-run the converter with --project");
+  expect(reply.stdout).toContain(
+    "Re-run tools/prepare-tracker-input.ts with --project",
+  );
   expect(existsSync(options.out)).toBe(false);
 });
 
