@@ -226,7 +226,10 @@
       "evidence": {
         "commit": "1e8d9bb79058f14fc897b40dbe917d072e281975",
         "sourcePaths": ["cloud/src/worker.ts"],
-        "testPaths": ["test/cloud/issue-commands.test.ts"],
+        "testPaths": [
+          "test/cloud/issue-commands.test.ts",
+          "test/cloud/mcp-admission.test.ts"
+        ],
         "supportLimitation": "Cloud access is outside local project support. State routes require a configured namespace allowlist."
       }
     },
