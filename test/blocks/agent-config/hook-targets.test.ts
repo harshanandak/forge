@@ -120,15 +120,15 @@ test("direct edits resolve profile memory and notebook paths", () => {
   expect(isProtectedPath("/repo/MEMORY.md")).toBe(false);
 });
 
-test("tee and redirects collect distinct quoted outputs across repositories", () => {
+test("tee and redirects collect distinct literal outputs across repositories", () => {
   expect(
     resolveHookTargets(
       "Bash",
-      { command: 'cat x | tee -a "a b" ../b/y >>out 2>>out' },
+      { command: "cat x | tee -a a-b ../b/y >>out 2>>out" },
       "/repo/a",
     ),
   ).toEqual({
-    targets: ["/repo/a/a b", "/repo/b/y", "/repo/a/out"],
+    targets: ["/repo/a/a-b", "/repo/b/y", "/repo/a/out"],
     unresolved: false,
   });
 });
@@ -167,5 +167,44 @@ test("shell directory changes invalidate later relative writes but preserve know
   expect(bash("cd ../b; echo x > /absolute")).toEqual({
     targets: ["/absolute"],
     unresolved: false,
+  });
+});
+
+test("escaped, quoted and expandable shell destinations fail closed before path normalization", () => {
+  for (const destination of [
+    "/home/u/.co\\dex/memories/MEMORY.md",
+    "$HOME/x",
+    '"a b"',
+    "'x'",
+    "\x60pwd\x60/x",
+    "*.md",
+    "x?",
+    "[ab]",
+    "~/x",
+    "{a,b}",
+    "x}",
+  ]) {
+    for (const prefix of ["echo x > ", "cat x | tee -a "]) {
+      expect(
+        resolveHookTargets(
+          "Bash",
+          { command: prefix + destination },
+          "/repo/a",
+        ),
+      ).toEqual({
+        targets: [],
+        unresolved: true,
+      });
+    }
+  }
+  expect(
+    resolveHookTargets(
+      "Bash",
+      { command: 'cat x | tee -a "a b" ../b/y >>out 2>>out' },
+      "/repo/a",
+    ),
+  ).toEqual({
+    targets: ["/repo/b/y", "/repo/a/out"],
+    unresolved: true,
   });
 });

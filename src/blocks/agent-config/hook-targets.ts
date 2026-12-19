@@ -88,8 +88,7 @@ function shellTargets(command: string, add: Destination): void {
 }
 
 function shellOutput(word: string, add: Destination): void {
-  if (/[$\x60*?]/.test(word)) add(undefined);
-  else add(word.replaceAll(/'([^']*)'|"([^"]*)"/g, "$1$2"));
+  add(/[\\'"$\x60*?[~{}]/.test(word) ? undefined : word);
 }
 
 export function resolveHookTargets(
