@@ -247,3 +247,28 @@ test("fully quoted literal filenames resolve for redirects and tee", () => {
     }
   }
 });
+
+test("command tee and sudo tee -a x collect destinations after prefixes within each segment", () => {
+  const bash = (command: string) =>
+    resolveHookTargets("Bash", { command }, "/repo/a");
+  const result = bash(
+    "printf x | command tee /home/u/.codex/memories/MEMORY.md",
+  );
+  expect(result).toEqual({
+    targets: ["/home/u/.codex/memories/MEMORY.md"],
+    unresolved: false,
+  });
+  expect(result.targets.some(isProtectedPath)).toBe(true);
+  expect(bash("sudo tee -a x")).toEqual({
+    targets: ["/repo/a/x"],
+    unresolved: false,
+  });
+  expect(
+    bash(
+      'env X=1 tee y; cat input && command /usr/bin/tee "a b" $HOME/x || cat other',
+    ),
+  ).toEqual({
+    targets: ["/repo/a/y", "/repo/a/a b"],
+    unresolved: true,
+  });
+});

@@ -54,6 +54,7 @@ const tokens =
 function shellTargets(command: string, add: Destination): void {
   let output = add;
   let name = "";
+  let tee = false;
   let options = true;
   let redirect: "input" | "output" | undefined;
   for (const [word] of command.matchAll(tokens)) {
@@ -64,6 +65,7 @@ function shellTargets(command: string, add: Destination): void {
       )
         output = (file) => add(file ? absolute(file) : undefined);
       name = "";
+      tee = false;
       options = true;
       redirect = undefined;
     } else if (/^\d*>|^</.test(word)) {
@@ -73,15 +75,17 @@ function shellTargets(command: string, add: Destination): void {
     } else if (redirect) {
       if (redirect === "output") shellOutput(word, output);
       redirect = undefined;
+    } else if (tee) {
+      if (options && word === "--") options = false;
+      else if (!options || !word.startsWith("-")) shellOutput(word, output);
+    } else if (/(?:^|[\\/])tee$/i.test(word)) {
+      tee = true;
     } else if (!name) {
       if (word === "sudo") continue;
       name = word.split(/[\\/]/).pop()?.toLowerCase() ?? "";
       if (otherWrite.test(name)) add(undefined);
     } else if (name === "sed" && word.startsWith("-i")) {
       add(undefined);
-    } else if (name === "tee") {
-      if (options && word === "--") options = false;
-      else if (!options || !word.startsWith("-")) shellOutput(word, output);
     }
   }
   if (redirect === "output") add(undefined);
