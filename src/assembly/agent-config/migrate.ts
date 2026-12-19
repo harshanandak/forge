@@ -33,6 +33,7 @@ export interface MigrateSourceAudit {
   readonly secretHits: number;
   readonly skipped: number;
   readonly state: "complete" | "incomplete";
+  readonly reason?: "traversal_failed";
 }
 
 export interface MigrateAudit {
@@ -76,12 +77,15 @@ function nodeMemoryAccess(home: string): MigrateFileAccess {
   };
 }
 
-function kindAt(files: MigrateFileAccess, path: string): MigrateEntryKind {
+function kindAt(
+  files: MigrateFileAccess,
+  path: string,
+): MigrateEntryKind | "failed" {
   if (path.split("/").length > MAX_SCAN_DEPTH) return "missing" as const;
   try {
     return files.kind(path);
   } catch {
-    return "missing" as const;
+    return "failed";
   }
 }
 
@@ -119,16 +123,25 @@ export function auditHarnessMemory(
 
   for (const layout of MEMORY_LAYOUTS) {
     if (!selected.has(layout.harness)) continue;
-    if (kindAt(files, layout.projects) !== "directory") continue;
+    const isDirectory = (path: string) => {
+      const kind = kindAt(files, path);
+      if (kind === "failed")
+        sources.push({
+          ...incompleteSource(layout.harness, path),
+          reason: "traversal_failed",
+        });
+      return kind === "directory";
+    };
+    if (!isDirectory(layout.projects)) continue;
     const projects = files.list(layout.projects, MAX_PROJECTS);
     truncated ||= projects.truncated;
     if (projects.error !== undefined)
       sources.push(incompleteSource(layout.harness, layout.projects));
     for (const project of projects.names) {
       const projectPath = `${layout.projects}/${project}`;
-      if (kindAt(files, projectPath) !== "directory") continue;
+      if (!isDirectory(projectPath)) continue;
       const memoryPath = `${projectPath}/${layout.memory}`;
-      if (kindAt(files, memoryPath) !== "directory") continue;
+      if (!isDirectory(memoryPath)) continue;
       const listed = files.list(memoryPath, MAX_SOURCE_ENTRIES);
       truncated ||= listed.truncated;
       const source = {
@@ -139,14 +152,17 @@ export function auditHarnessMemory(
         secretHits: 0,
         skipped: 0,
         state:
-          listed.error === undefined
+          listed.error === undefined && !listed.truncated
             ? ("complete" as const)
             : ("incomplete" as const),
       };
+      let traversalFailed = false;
       for (const name of listed.names) {
         if (!name.endsWith(layout.suffix)) continue;
         const path = `${memoryPath}/${name}`;
-        if (kindAt(files, path) !== "file") {
+        const kind = kindAt(files, path);
+        if (kind !== "file") {
+          traversalFailed ||= kind === "failed";
           source.skipped += 1;
           continue;
         }
@@ -183,7 +199,11 @@ export function auditHarnessMemory(
               "Redact or rotate the possible secret in this memory entry manually before importing it.",
           });
       }
-      sources.push(source);
+      sources.push(
+        traversalFailed
+          ? { ...source, state: "incomplete", reason: "traversal_failed" }
+          : source,
+      );
     }
   }
   sources.sort((left, right) => left.path.localeCompare(right.path));

@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { redactPathSecrets } from "../../../src/blocks/agent-config/secrets.ts";
 import { readSources } from "../../../src/blocks/agent-config/source.ts";
 
 setDefaultTimeout(30_000);
@@ -92,4 +93,14 @@ test.each([
   ["prose about tokens", "Use a bearer token; never store the password."],
 ])("%s is not mistaken for a secret", (_name, text) => {
   expect(scan("notes.md", encode(text))).toEqual([]);
+});
+
+test("reported paths preserve credential labels and benign settings while masking entire values", () => {
+  expect(
+    redactPathSecrets(
+      "token=abc/api_key=xyz==/password=short/secret=one.md/mode=dark",
+    ),
+  ).toBe(
+    "token=[redacted]/api_key=[redacted]/password=[redacted]/secret=[redacted]/mode=dark",
+  );
 });
