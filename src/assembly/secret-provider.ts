@@ -5,7 +5,7 @@ import type { Unavailable } from "../generated/types.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
 import { envValue } from "../adapters/process/env.ts";
 import type { Platform } from "../adapters/process/platform.ts";
-import { resolveOutside } from "./providers.ts";
+import { resolveOutside } from "./resolve-outside.ts";
 import type { ProcessPort, ResolvedExecutable } from "../ports/process.ts";
 import type {
   BlockSecret,
