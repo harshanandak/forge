@@ -37,6 +37,10 @@ export interface AgentConfigManifest {
     readonly forgeMandate?: boolean;
     readonly instructions?: readonly string[];
     readonly routing?: string;
+    readonly routingScope?: Omit<
+      import("./resolve-route.ts").VerifiedScope,
+      "restrictions"
+    >;
     readonly skills?: readonly string[];
     readonly mcp?: string;
     readonly workflows?: readonly string[];

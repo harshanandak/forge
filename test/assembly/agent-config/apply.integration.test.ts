@@ -966,3 +966,141 @@ test("writeDurableIfExpected refuses concurrent creation, modification, and dele
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+function configureRoute(f: ReturnType<typeof fixture>) {
+  const first = { provider: "codex", model: "alpha" };
+  const second = { provider: "claude", model: "beta" };
+  const foreign = { provider: "pi", model: "gamma" };
+  const options = { reasoningEffort: "medium", serviceTier: "priority" };
+  const manifest = {
+    schemaVersion: "forge.agent-config/1",
+    profile: {
+      name: "personal",
+      dataRule: "zdr",
+      deniedProviders: ["opencode"],
+      harnesses: ["claude"],
+      routing: "routing/policy.json",
+      routingScope: {
+        user: "owner",
+        project: "demo",
+        zoneOrOrg: "personal",
+        placements: {
+          first: { ...first, zoneOrOrg: "personal" },
+          second: { ...second, zoneOrOrg: "personal" },
+          foreign: { ...foreign, zoneOrOrg: "work" },
+        },
+      },
+    },
+  };
+  f.config("agent-config.yaml", JSON.stringify(manifest));
+  const policy = JSON.stringify({
+    schemaVersion: "forge.routing-policy/2",
+    providers: {},
+    roles: {
+      build: { target: "first" },
+      other: { target: "first", scope: { zoneOrOrg: "work" } },
+    },
+    targets: {
+      first: { ...first, options, fallbacks: ["foreign", "second"] },
+      foreign,
+      second,
+    },
+  });
+  f.config("routing/policy.json", policy);
+  return { first, second, options, manifest, policy };
+}
+
+test("setup route accepts USERPROFILE without HOME on Windows and requires HOME on POSIX", async () => {
+  using f = fixture();
+  configureRoute(f);
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  const result = f.cli(["setup", "route", "--role", "build", "--json"], {
+    HOME: undefined,
+    USERPROFILE: f.home,
+  });
+  expect(result.exitCode).toBe(process.platform === "win32" ? 0 : 4);
+  expect(result.envelope.ok).toBe(process.platform === "win32");
+});
+
+test("setup route verifies committed ownership and returns only trusted placements without writes", async () => {
+  using f = fixture();
+  const { first, second, options, manifest, policy } = configureRoute(f);
+  const snapshot = () =>
+    readdirSync(f.work, { recursive: true, encoding: "utf8" })
+      .sort()
+      .map((name) => {
+        const path = join(f.work, name);
+        const stat = statSync(path);
+        return [
+          name,
+          stat.mtimeMs,
+          stat.isFile() ? readFileSync(path).toString("base64") : null,
+        ];
+      });
+  const route = (
+    exit: number,
+    role = "build",
+    env: Record<string, string | undefined> = {},
+  ) => {
+    const before = snapshot();
+    const result = f.cli(["setup", "route", "--role", role, "--json"], env);
+    expect(snapshot()).toEqual(before);
+    expect(result.exitCode).toBe(exit);
+    if (exit)
+      expect(result.envelope).toMatchObject({
+        ok: false,
+        error: { code: exit === 6 ? "INPUT_INVALID" : "INPUT_CONFLICT" },
+      });
+    return result.envelope;
+  };
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  route(4);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  const success = route(0);
+  expect(success.ok && success.result).toEqual({
+    primary: { ...first, options },
+    fallbacks: [{ ...second, options: {} }],
+  });
+  route(6, "unknown");
+  route(4, "other");
+  route(4, "build", { HOME: undefined, USERPROFILE: undefined });
+  const absent = join(f.work, "absent");
+  route(4, "build", { HOME: absent, USERPROFILE: absent });
+  expect(existsSync(absent)).toBe(false);
+  const journal = join(f.deviceRoot, "agent-config-journal.json");
+  const original = readFileSync(journal, "utf8");
+  const record = JSON.parse(original) as Record<string, unknown>;
+  for (const change of [{ status: "pending" }, { revision: 2 }]) {
+    writeFileSync(journal, JSON.stringify({ ...record, ...change }));
+    route(4);
+  }
+  writeFileSync(journal, original);
+  const installed = join(f.home, ".agent-state/routing-policy.json");
+  writeFileSync(installed, policy + " ");
+  route(4);
+  renameSync(installed, installed + ".missing");
+  route(4);
+  renameSync(installed + ".missing", installed);
+  writeFileSync(installed, policy);
+  route(0);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  route(4);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  route(0);
+  manifest.profile.routingScope.placements.foreign.zoneOrOrg = "personal";
+  f.config("agent-config.yaml", JSON.stringify(manifest));
+  route(4);
+  manifest.profile.deniedProviders = ["codex"];
+  f.config("agent-config.yaml", JSON.stringify(manifest));
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
+  route(4);
+});

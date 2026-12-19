@@ -39,6 +39,36 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
           forgeMandate: { type: "boolean" },
           instructions: list(fileIn("instructions")),
           routing: fileIn("routing"),
+          routingScope: closed(
+            {
+              user: NAME,
+              zoneOrOrg: NAME,
+              project: NAME,
+              placements: {
+                type: "object",
+                maxProperties: 512,
+                propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
+                additionalProperties: closed(
+                  {
+                    zoneOrOrg: NAME,
+                    provider: {
+                      enum: [
+                        "codex",
+                        "claude",
+                        "opencode",
+                        "antigravity",
+                        "acpRegistry_devin",
+                        "pi",
+                      ],
+                    },
+                    model: { type: "string", minLength: 1 },
+                  },
+                  ["zoneOrOrg", "provider", "model"],
+                ),
+              },
+            },
+            ["user", "zoneOrOrg", "project", "placements"],
+          ),
           skills: list({
             type: "string",
             pattern: "^skills/(?:\\*|[a-z0-9][a-z0-9-]*)$",

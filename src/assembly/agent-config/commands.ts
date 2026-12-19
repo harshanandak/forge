@@ -29,6 +29,7 @@ import {
   type AppliedStateRecord,
 } from "../../blocks/agent-config/plan.ts";
 import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
+import { resolveRouteChain } from "../../blocks/agent-config/resolve-route.ts";
 import { PIN_PATH } from "../../blocks/agent-config/source.ts";
 import {
   normalizePublicKeyPem,
@@ -174,6 +175,88 @@ function check(root: string, deviceRoot: string): object {
       ? { state: "trusted", source: state.source, revision: state.revision }
       : { state: state.code.toLowerCase(), message: state.message },
   };
+}
+
+function trustedRoute(root: string, deviceRoot: string, role: string) {
+  const path = ".agent-state/routing-policy.json";
+  const applied = readAppliedState(deviceRoot);
+  const configuredHome =
+    process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME;
+  if (!configuredHome || !applied?.files[path]) return;
+  const home = homedir();
+  if (!home) return;
+  const { files, bundle } = loadAndRender(root);
+  const { profile } = bundle.manifest;
+  const scope = profile.routingScope;
+  if (
+    !scope ||
+    applied.profile !== profile.name ||
+    applied.bundleDigest !== bundle.bundleDigest
+  )
+    return;
+  const verified = verifyBundleTrust({
+    trust: readDeviceTrust(deviceRoot),
+    profile: profile.name,
+    bundleDigest: bundle.bundleDigest,
+    pinBytes: files.get(PIN_PATH),
+    appliedRevision: applied.revision,
+  });
+  if (!verified.ok || verified.revision !== applied.revision) return;
+  const digest = digestBytes(
+    nodeProjectFiles(home).read(path, INSTALLED_BYTES),
+  );
+  if (
+    digest !== applied.files[path] ||
+    digest !==
+      bundle.routing.find((file) => file.path === profile.routing)?.digest
+  )
+    return;
+  const journal = readApplyJournal(deviceRoot);
+  if (
+    journal?.status !== "committed" ||
+    journal.profile !== profile.name ||
+    journal.revision !== applied.revision ||
+    journal.bundleDigest !== bundle.bundleDigest
+  )
+    return;
+  const denied = new Set(
+    profile.deniedProviders?.map((name) => name.toLowerCase()),
+  );
+  const policy = bundle.routingPolicy;
+  if (!policy.available) return;
+  const deniedTargets = Object.keys(policy.targets).filter((id) =>
+    denied.has(policy.targets[id]!.provider.toLowerCase()),
+  );
+  return resolveRouteChain(
+    policy,
+    {
+      ...scope,
+      restrictions: { user: {}, zoneOrOrg: { deniedTargets }, project: {} },
+    },
+    role,
+    Date.now(),
+  );
+}
+
+function route(
+  root: string,
+  deviceRoot: string,
+  args: Record<string, unknown>,
+): object {
+  let result;
+  try {
+    result = trustedRoute(root, deviceRoot, String(args.role));
+  } catch {
+    refuse("INPUT_CONFLICT", "Cannot verify the applied routing policy.");
+  }
+  if (result?.ok)
+    return { primary: result.primary, fallbacks: result.fallbacks };
+  if (result?.code === "UNKNOWN_ROLE")
+    refuse("INPUT_INVALID", "Unknown routing role.");
+  refuse(
+    "INPUT_CONFLICT",
+    "A trusted, applied policy with an eligible route is required.",
+  );
 }
 
 async function init(
@@ -855,6 +938,7 @@ const handler =
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["setup.check", handler((root, deviceRoot) => check(root, deviceRoot))],
+  ["setup.route", handler(route)],
   ["setup.init", handler(init)],
   ["setup.trust", handler(trust)],
   [

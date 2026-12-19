@@ -42,6 +42,31 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 
 `forge setup apply --non-interactive` skips attended approval only when the current whole-bundle digest exactly matches this device's trusted digest and the trusted revision is not lower than the last applied revision. It never trusts or pins a bundle. If the bundle is not already trusted in this way, it refuses with `INPUT_CONFLICT`; run `forge setup trust` in an attended terminal first.
 
+Run `forge setup route --role build --json` from the trusted configuration folder after applying it. The result contains a primary target and ordered eligible fallbacks. Each target includes its provider, model and options. Unknown roles exit 6. Missing or inconsistent trust, placement, installed policy or committed state exits 4. The command writes nothing.
+
+Add the following fields under `profile` to bind identities and placements to the approved bundle. Each placement key must match a policy target ID. Use the approved zone, provider and model for each target, including fallbacks.
+
+```yaml
+routing: routing/policy.json
+routingScope:
+  user: owner
+  zoneOrOrg: personal
+  project: demo
+  placements:
+    main: { zoneOrOrg: personal, provider: codex, model: alpha }
+```
+
+For this example, save the following policy in `routing/policy.json` before trusting and applying the bundle.
+
+```json
+{
+  "schemaVersion": "forge.routing-policy/2",
+  "providers": {},
+  "roles": { "build": { "target": "main" } },
+  "targets": { "main": { "provider": "codex", "model": "alpha" } }
+}
+```
+
 Before changing a target, apply copies every file it will replace into `<FORGE_DEVICE_ROOT>/agent-config-backups/<backupId>/` with owner-only permissions and records the backup id, patched keys and digests in the same apply journal. The backup folder is device state, never the synchronized configuration folder.
 
 `forge setup rollback` requires attended owner approval and undoes the latest journaled apply. JSON and YAML settings are restored key by key so unrelated keys added after apply survive; whole files restore byte-for-byte from their backup, and files created by that apply are removed. If Forge-owned content changed after apply, that entry is refused and the command exits nonzero unless `--force` is explicit. A pending journal from an interrupted apply is unwound before apply or rollback continues. Rollback never touches git history.
