@@ -17,6 +17,7 @@ import {
 } from "../../blocks/agent-config/instructions.ts";
 import {
   digestJournalKeys,
+  removeManagedBlock,
   type ApplyJournalRecord,
   type JournalEntry,
   type JournalKeyValue,
@@ -215,7 +216,19 @@ function restoreBlockEntry(
   const beforeDigest = digestBlock(beforeBlock);
   const digest = digestBlock(currentBlock);
   if (digest === beforeDigest) return;
-  if (!context.force && digest !== entry.expectedAfterSha256)
+  const expected =
+    currentMatch.kind === "absent" &&
+    beforeMatch.kind === "found" &&
+    beforeText !== undefined &&
+    entry.path.endsWith(".toml") &&
+    entry.expectedAfterSha256 === digestBlock(undefined)
+      ? digestBytes(removeManagedBlock(beforeText, beforeMatch))
+      : entry.expectedAfterSha256;
+  if (
+    !context.force &&
+    (current === undefined || digestBytes(current) !== expected) &&
+    (currentMatch.kind !== "found" || digest !== expected)
+  )
     return conflict(entry.path);
   const text = currentText ?? "";
   const next = spliceManagedBlock(
