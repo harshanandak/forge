@@ -51,7 +51,7 @@ type Backend = {
   readonly send: Send;
   readonly redeem: (secret: string, subject: string) => Promise<void>;
   readonly addOrgOwner: (subject: string) => Promise<void>;
-  readonly revokeMemberDirect: (subject: string) => Promise<void>;
+  readonly revokeMemberDirect: (subject: string) => void | Promise<void>;
   readonly sync: (token: string) => Promise<Reply>;
   readonly close: () => Promise<void> | void;
 };
@@ -313,7 +313,7 @@ async function serveBackend(): Promise<Backend> {
         now,
       );
     },
-    revokeMemberDirect: async (subject) => {
+    revokeMemberDirect: (subject) => {
       const member = revokeDirectoryMember(
         projectDb(),
         "p",
