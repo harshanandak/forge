@@ -117,6 +117,28 @@
       "callers": ["agent", "human"],
       "stability": "experimental"
     },
+    "hook.post-tool-use": {
+      "input": "schemas/hook-input.json",
+      "output": "schemas/hook-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 5000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "hook.stop": {
+      "input": "schemas/hook-input.json",
+      "output": "schemas/hook-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
     "hook.pre-tool-use": {
       "input": "schemas/hook-input.json",
       "output": "schemas/hook-output.json",

@@ -305,6 +305,28 @@ test("comments need no lease, order numerically across two issues, and the comme
   ).toEqual(["comment:work-2:1"]);
 });
 
+test("a leased comment replays its original generation after restart and expiry", async () => {
+  const { v2, v3 } = await pair();
+  using _v2 = v2.f.db;
+  using _v3 = v3.f.db;
+  await createBoth({ v2, v3 });
+  await sameAnswer(v2, v3, claim);
+  const call = comment("leased", "forge-1", "progress");
+  const original = await sameAnswer(v2, v3, call);
+  expect(resultOf(original)).toEqual({
+    id: "forge-1",
+    commentId: "comment:work-1:1",
+    generation: 1,
+  });
+  await drainCheckpoint(v3.f);
+  v3.restart();
+  setSystemTime(time + leaseMs);
+  expect(await sameAnswer(v2, v3, call)).toEqual(original);
+  expect(
+    resultOf(await sameAnswer(v2, v3, comment("expired", "forge-1", "new"))),
+  ).toEqual({ id: "forge-1", commentId: "comment:work-1:2" });
+}, 30000);
+
 test("the issue record is unchanged after a comment", async () => {
   const backend = await commented();
   using _db = backend.f.db;
@@ -411,6 +433,16 @@ test("append refuses an issue.comment frame whose event prefix is missing, extra
     expect(backend.f.snapshot()).toEqual(before);
   }
 });
+
+test("recovery rejects a comment generation without a corresponding live claim", async () => {
+  const backend = await commented();
+  using _db = backend.f.db;
+  rewriteFrame(backend.f, 2, (frame) => {
+    (frame.events as Json[])[0]!.generation = 1;
+    ((frame.outcome as Json).result as Json).generation = 1;
+  });
+  await unavailableAfterRestart(backend);
+}, 30000);
 
 test("recovery refuses a forged comment frame whose number is not the stored floor plus one", async () => {
   const backend = await commented(2);

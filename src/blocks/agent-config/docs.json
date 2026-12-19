@@ -40,9 +40,17 @@
       "title": "Orient the current session",
       "summary": "Read claimed work or a short ready list and record successful orientation for this session and project."
     },
+    "hook.post-tool-use": {
+      "title": "Record successful issue operations",
+      "summary": "Track claims and matching write-back by project, session and generation."
+    },
+    "hook.stop": {
+      "title": "Check outstanding claims",
+      "summary": "Block stopping until each current claim has a matching comment or close."
+    },
     "hook.pre-tool-use": {
-      "title": "Check session orientation",
-      "summary": "Allow reads and check each write destination for successful session orientation."
+      "title": "Check orientation and pending claims",
+      "summary": "Check orientation for write destinations and require issue write-back before git push."
     },
     "setup.route": {
       "title": "Resolve a trusted agent route",

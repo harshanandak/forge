@@ -71,13 +71,46 @@ const wrapperFlags = new Map([
   ["stdbuf", /^-[ioe].+$/],
 ]);
 
-function shellTargets(command: string, add: Destination): void {
+export function shellCommand(
+  name: string,
+  input: Readonly<Record<string, unknown>> | string,
+): string | undefined {
+  if (!shell.test(name)) return;
+  const cmd =
+    typeof input === "string"
+      ? input
+      : (input.command ?? input.CommandLine ?? input.cmd);
+  return typeof cmd === "string" ? cmd : undefined;
+}
+
+export function shellWords(command: string): string[] | undefined {
+  const words = command.trim().match(tokens) ?? [];
+  if (words.some((word) => /^[|;&\n()]|^\d*[<>]/.test(word))) return;
+  return words.map((word) => word.replace(/^(["'])(.*)\1$/s, "$2"));
+}
+
+export function pushTargets(command: string): (string[] | null)[] {
+  const paths: (string[] | null)[] = [];
+  shellTargets(
+    command,
+    () => {},
+    (dirs) => paths.push(dirs),
+  );
+  return paths;
+}
+
+function shellTargets(
+  command: string,
+  add: Destination,
+  onPush?: (dirs: string[] | null) => void,
+): void {
+  let dirs: string[] | null = [];
   let parentOutput = add;
   let output = parentOutput;
   let name = "";
   let prefix = "";
   let child = false;
-  let operand: "skip" | "write" | undefined;
+  let operand: "directory" | "skip" | "write" | undefined;
   const absoluteOutput: Destination = (file) =>
     add(file ? absolute(file) : undefined);
   let options = true;
@@ -98,6 +131,7 @@ function shellTargets(command: string, add: Destination): void {
       )
         parentOutput = absoluteOutput;
       output = parentOutput;
+      dirs = [];
       name = "";
       prefix = "";
       child = false;
@@ -117,7 +151,8 @@ function shellTargets(command: string, add: Destination): void {
       else if (!/^(?:-a|-i|--append|--ignore-interrupts)$/.test(value))
         add(undefined);
     } else if (operand) {
-      if (operand === "write") shellOutput(word, output);
+      if (operand === "directory") dirs?.push(value);
+      else if (operand === "write") shellOutput(word, output);
       else if (/[\\'"$\x60*?[~{}]/.test(value)) add(undefined);
       operand = undefined;
     } else if (!name) {
@@ -175,6 +210,18 @@ function shellTargets(command: string, add: Destination): void {
       prefix = "";
       name = executable;
       if (otherWrite.test(name)) add(undefined);
+    } else if (name === "git" || name === "git.exe") {
+      if (/^--(?:git-dir|work-tree)(?:=|$)/.test(value)) dirs = null;
+      if (value === "-C") operand = "directory";
+      else if (value.startsWith("-C")) dirs?.push(value.slice(2));
+      else if (
+        /^(-c|--git-dir|--work-tree|--namespace|--config-env)$/.test(value)
+      )
+        operand = "skip";
+      else if (!value.startsWith("-")) {
+        if (value === "push") onPush?.(output === add ? dirs : null);
+        name = "git-subcommand";
+      }
     } else if (
       name === "sed" &&
       (/^-[^-]*i|^--in/.test(value) || /[\\'"$\x60]/.test(value))
@@ -225,10 +272,7 @@ export function resolveHookTargets(
     }
     if (!targets.size) unresolved = true;
   } else if (shell.test(name)) {
-    const command =
-      typeof input === "string"
-        ? input
-        : (args.command ?? args.CommandLine ?? args.cmd);
+    const command = shellCommand(name, input);
     if (typeof command === "string") shellTargets(command, add);
     else unresolved = true;
   }

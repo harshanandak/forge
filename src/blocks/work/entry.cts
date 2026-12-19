@@ -7341,9 +7341,14 @@ const operations: Operations<WorkOperations> = {
   },
   "issue.comment": ({ input, services, config }) => {
     const { state, ids, id } = existingIssue(services, config, input.id);
+    const generation = live(state, id)?.generation;
     const comment = { id, body: input.body };
     const written = appendNext(state, `comment:${id}:`, comment);
-    return { id: ids.shown(id), commentId: written.key };
+    return {
+      id: ids.shown(id),
+      commentId: written.key,
+      ...(generation ? { generation } : {}),
+    };
   },
   "issue.call": ({ input, services, config }) => {
     const { state, ids } = bind(services, config);

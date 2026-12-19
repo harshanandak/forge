@@ -6,7 +6,7 @@ import {
 import type { Actor, LeaseRecord } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import { validateActor } from "../../src/generated/validators.ts";
-import { configured, shownId, shownItem } from "./issue-read.ts";
+import { configured, holds, shownId, shownItem } from "./issue-read.ts";
 import {
   receiptScope,
   scopeRequestId,
@@ -187,7 +187,19 @@ type CommentWrite = {
   value: CommentValue | { readonly floor: number };
 };
 
+export function commentGeneration(
+  lease: unknown,
+  time: number,
+): number | undefined {
+  return isObject(lease) &&
+    holds(lease, time) &&
+    typeof lease.generation === "number"
+    ? lease.generation
+    : undefined;
+}
+
 export function commentEffect({
+  generation,
   id,
   body,
   actor,
@@ -201,23 +213,25 @@ export function commentEffect({
   floor: number;
   time: number;
   prefix: string;
+  generation?: number | undefined;
 }): {
   events: Record<string, unknown>[];
   writes: CommentWrite[];
-  result: { id: string; commentId: string };
+  result: { id: string; commentId: string; generation?: number };
 } {
   const number = Number(id.slice(5));
   const next = floor + 1;
   const updatedAt = new Date(time).toJSON();
+  const grant = generation === undefined ? {} : { generation };
   const commentKey = `comment:${id}:${next}`;
   const value = { id, body, updatedAt, updatedBy: actor };
   return {
-    events: [{ key: commentKey, prefix, body, actor }],
+    events: [{ key: commentKey, prefix, body, actor, ...grant }],
     writes: [
       { key: `c${number}.${next}`, value },
       { key: `c${number}`, value: { floor: next } },
     ],
-    result: { id: shownId(id, prefix), commentId: commentKey },
+    result: { id: shownId(id, prefix), commentId: commentKey, ...grant },
   };
 }
 
@@ -406,7 +420,11 @@ export function verifyRecordFrame(
       throw refuse();
     const [written] = frame.events;
     if (!isObject(written)) throw refuse();
-    if (Object.keys(written).sort().join() !== "actor,body,key,prefix")
+    const keys = Object.keys(written).sort().join();
+    if (
+      keys !== "actor,body,key,prefix" &&
+      keys !== "actor,body,generation,key,prefix"
+    )
       throw refuse();
     const { actor, body, key, prefix } = written;
     const match =
@@ -457,6 +475,10 @@ export function verifyRecordFrame(
       body,
       actor: checkedActor.value,
       floor: commentFloor,
+      generation:
+        "generation" in written
+          ? commentGeneration(load("lease", `issue:${id}`), frame.time)
+          : undefined,
       time: frame.time,
       prefix,
     });

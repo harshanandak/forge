@@ -5761,7 +5761,11 @@ test("the cloud issue.comment agrees with the local handler on whole results, ro
         result: want,
         warnings: [],
       } as never);
-      expect(want).toEqual({ id: id.replace(/^.*-/, "forge-"), commentId });
+      expect(want).toEqual({
+        id: id.replace(/^.*-/, "forge-"),
+        commentId,
+        ...(id === "OLD-4" ? { generation: 2 } : {}),
+      });
     }
     expect(rowsOf(f.db, "forge/work")).toEqual(rowsOf(twin, "forge/work"));
     expect(eventsOf(f.db, "forge/work")).toEqual(eventsOf(twin, "forge/work"));
@@ -5781,6 +5785,25 @@ test("the cloud issue.comment agrees with the local handler on whole results, ro
     expect([seeded(), await eligible()]).toEqual(before);
   });
 }, 60_000);
+
+test("a cloud comment replay retains its generation while a new comment at expiry omits it", async () => {
+  const { f, token } = await commentRows();
+  const input = { id: "forge-4", body: "progress" };
+  const call = async (requestId: string) =>
+    (await f.send(note(requestId, input), { token })).json.result;
+  const original = {
+    id: input.id,
+    commentId: "comment:work-4:1",
+    generation: 2,
+  };
+  expect(await call("r-1")).toEqual(original);
+  f.advance(1);
+  expect(await call("r-1")).toEqual(original);
+  expect(await call("r-2")).toEqual({
+    id: input.id,
+    commentId: "comment:work-4:2",
+  });
+}, 10000);
 
 test("a comment retry returns the original comment with no second comment or comment event, and a reused id with other input conflicts", async () => {
   const { f, token } = await commentRows();

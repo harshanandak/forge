@@ -126,6 +126,7 @@ import {
   shownLinks,
   closeEffect,
   commentEffect,
+  commentGeneration,
   linkEffect,
   updateEffect,
 } from "./v3-record-transitions.ts";
@@ -420,6 +421,7 @@ const commands: Readonly<Record<string, Command>> = {
       if (actor === undefined)
         throw store.fail("INPUT_INVALID", COMMENT_INVALID);
       const effect = commentEffect({
+        generation: commentGeneration(image.load("lease", `issue:${id}`), now),
         id,
         body,
         actor,

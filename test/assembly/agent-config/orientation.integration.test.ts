@@ -46,7 +46,7 @@ function fixture(identity: Record<string, string> = {}) {
   config(root);
   const node = Bun.which("node");
   if (!node) throw new Error("Node is required");
-  function call(args: string[], input: object = {}) {
+  function invoke(args: string[], input: object = {}) {
     const run = Bun.spawnSync([node!, bin, ...args], {
       cwd: root,
       windowsHide: true,
@@ -72,7 +72,10 @@ function fixture(identity: Record<string, string> = {}) {
       result: unknown;
     };
     expect(reply.ok).toBe(true);
-    return reply.result as {
+    return reply;
+  }
+  function call(args: string[], input: object = {}) {
+    return invoke(args, input).result as {
       decision: string;
       message: string;
       id: string;
@@ -85,6 +88,7 @@ function fixture(identity: Record<string, string> = {}) {
     device,
     config,
     call,
+    invoke,
     start: (session_id = "one") =>
       call(["--hook", "hook.session-start"], { session_id, cwd: root }),
     before: (event: object) => call(["--hook", "hook.pre-tool-use"], event),
@@ -221,4 +225,92 @@ test("startup finds a live claim past the first open list page", () => {
   expect(page.items.map((item) => item.id)).not.toContain(id);
   expect(f.start().message).toContain("# " + id + ": Later claim");
   expect(f.before(edit).decision).toBe("allow");
+}, 60_000);
+
+test("packaged hooks require a successful write-back for each new claim generation", () => {
+  const identity = { FORGE_SESSION: "one" };
+  using f = fixture(identity);
+  const create = (title: string) =>
+    f.call(["issue", "create", "--title", title, "--json"]).id;
+  const id = create("Claimed");
+  const other = create("Unrelated");
+  const shell = (command: string) => ({
+    tool_name: "Bash",
+    tool_input: { command },
+    cwd: f.root,
+  });
+  const post = (command: string, tool_response: object) =>
+    f.call(["--hook", "hook.post-tool-use"], {
+      ...shell(command),
+      tool_response,
+    });
+  const run = (...args: string[]) => ({
+    exit_code: 0,
+    stdout: JSON.stringify(f.invoke(["issue", ...args, "--json"])),
+  });
+  function gates(blocked: boolean, cwd = f.root) {
+    expect(f.call(["--hook", "hook.stop"], { cwd }).decision).toBe(
+      blocked ? "block" : "allow",
+    );
+    expect(f.before({ ...shell("git push origin HEAD"), cwd }).decision).toBe(
+      blocked ? "deny" : "allow",
+    );
+  }
+  gates(false);
+  const claim = "forge issue claim " + id;
+  const result = run("claim", id);
+  post(claim, { ...result, exit_code: 1 });
+  gates(false);
+  post(claim, result);
+  gates(true);
+  identity.FORGE_SESSION = "two";
+  gates(false);
+  identity.FORGE_SESSION = "one";
+  const nested = join(f.root, "nested");
+  f.config(nested);
+  gates(false, nested);
+  for (const cmd of ["git status", "git commit -m push"])
+    expect(f.before(shell(cmd)).decision).toBe("allow");
+  post(
+    "forge issue comment " + other + " --body progress",
+    run("comment", other, "--body", "progress"),
+  );
+  const comment = "forge issue comment " + id + " --body progress";
+  const success = run("comment", id, "--body", "progress");
+  post(comment, { ...success, exit_code: 1 });
+  post(comment + " --dry-run", success);
+  post(comment, {});
+  gates(true);
+  post(comment, success);
+  gates(false);
+  f.call(["issue", "release", id, "--json"]);
+  post(claim, run("claim", id));
+  post(comment, success);
+  gates(true);
+  post(
+    "forge issue close " + id + " --without-receipt done",
+    run("close", id, "--without-receipt", "done"),
+  );
+  gates(false);
+}, 60_000);
+
+test("git -C checks claims in the push project and denies unresolved destinations", () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  const nested = join(f.root, "nested");
+  f.config(nested);
+  const { id } = f.call(["issue", "create", "--title", "Target", "--json"]);
+  const tool_response = f.invoke(["--json", "issue", "claim", id]);
+  f.call(["--hook", "hook.post-tool-use"], {
+    cwd: f.root,
+    tool_name: "Bash",
+    tool_input: { command: "forge --json issue claim " + id },
+    tool_response,
+  });
+  const push = (cwd: string, command: string) =>
+    f.before({ cwd, tool_name: "Bash", tool_input: { command } }).decision;
+  expect(push(nested, "git push")).toBe("allow");
+  expect(push(nested, "git -C .. push")).toBe("deny");
+  expect(push(nested, 'git -C "' + f.root + '" push')).toBe("deny");
+  expect(push(f.root, "git -C nested push")).toBe("allow");
+  expect(push(nested, "git -C missing push")).toBe("deny");
 }, 60_000);

@@ -280,7 +280,13 @@ test("leave releases only the caller and a refused leave writes nothing", async 
   expect(p.held()).toEqual(coordinator);
   await refused("LEASE_NOT_HELD", () => p.call("leave", B));
 }, 10000);
-test("solo claim, comment, update and close keep their existing result fields", async () => {
+test("unclaimed comments omit the lease generation", async () => {
+  expect(await p.call("comment", A, { body: "unclaimed" })).toEqual({
+    id: "shown-1",
+    commentId: "comment:work-1:1",
+  });
+}, 10000);
+test("solo comments include the live generation and preserve claim, update and close fields", async () => {
   const grant = await p.call("claim");
   expect(grant).toEqual({
     id: "shown-1",
@@ -289,6 +295,7 @@ test("solo claim, comment, update and close keep their existing result fields", 
   });
   expect(await p.call("comment", A, { body: "solo" })).toEqual({
     id: "shown-1",
+    generation: 1,
     commentId: "comment:work-1:1",
   });
   const fields = await p.call<TrackerItem>("show");
