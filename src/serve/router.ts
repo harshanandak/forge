@@ -15,12 +15,15 @@ export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "restore/promote",
   "restore/resume",
   "upgrade",
+  "provision",
+  "hold",
+]);
+
+export const DIRECTORY_ROUTES: ReadonlySet<string> = new Set([
   "invites",
   "members",
   "invites/revoke",
   "members/revoke",
-  "provision",
-  "hold",
 ]);
 
 export const LEASE_ROUTES: ReadonlySet<string> = new Set([
@@ -43,6 +46,7 @@ export type Route =
       readonly route: string;
       readonly state: boolean;
       readonly admin: boolean;
+      readonly directory: boolean;
       readonly maxBody: number;
       readonly bodyCode: string;
     }
@@ -85,7 +89,12 @@ export function parseRoute(method: string, pathname: string): Route {
   const route = match[3] === undefined ? match[2]! : `${match[2]}/${match[3]}`;
   if (BROWSER.has(match[2]!) || LOGIN.test(route))
     return { kind: "unknown", state };
-  if (match[3] !== undefined && !ADMIN_ROUTES.has(route) && !state)
+  if (
+    match[3] !== undefined &&
+    !ADMIN_ROUTES.has(route) &&
+    !DIRECTORY_ROUTES.has(route) &&
+    !state
+  )
     return { kind: "unknown", state };
   if (state && !/^state\/(?:read|commit)$/.test(route))
     return { kind: "unknown", state };
@@ -95,6 +104,7 @@ export function parseRoute(method: string, pathname: string): Route {
     route,
     state,
     admin: ADMIN_ROUTES.has(route),
+    directory: DIRECTORY_ROUTES.has(route),
     maxBody: bodyLimitFor(route, state),
     bodyCode: route === "restore" ? "RESTORE_TOO_LARGE" : "INPUT_INVALID",
   };

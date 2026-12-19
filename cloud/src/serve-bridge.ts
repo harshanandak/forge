@@ -2,6 +2,7 @@ import {
   createHash,
   timingSafeEqual as timingSafeEqualBytes,
 } from "node:crypto";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
 import { fail, type ServeReply } from "../../src/serve/errors.ts";
@@ -793,6 +794,18 @@ function ensureDirectory(state: HostState): void {
   state.directoryReady = true;
 }
 
+const DEVICE_REVOCATION_UNAVAILABLE = {
+  code: "UNAVAILABLE",
+  message: "Device token revocation unavailable",
+  retry: "never",
+} as const;
+
+const deviceRevocationError = (error: unknown) => ({
+  ok: false,
+  error:
+    error instanceof ForgeFailure ? error.error : DEVICE_REVOCATION_UNAVAILABLE,
+});
+
 const okReply = (status: number, value: unknown): ServeReply => ({
   status,
   body: { ok: true, value },
@@ -1327,8 +1340,8 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         method: "POST",
         body: JSON.stringify({ approver: member.approver }),
         auth: { kind: "admin" },
-      });
-      return okReply(200, { member, devices: devices.body });
+      }).then((reply) => reply.body, deviceRevocationError);
+      return okReply(200, { member, devices });
     }
     if (route === "devices") {
       if (call.method === "GET") {

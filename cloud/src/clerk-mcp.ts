@@ -639,7 +639,9 @@ export async function clerkMcpRoute(
             result: { projects: [...allowedProjects.keys()] },
           }),
         );
-      const first = [...allowedProjects][0]!;
+      const first =
+        [...allowedProjects].find(([, role]) => roleAllows(role, "write")) ??
+        [...allowedProjects][0]!;
       const resolved: ProjectResolution =
         op === FEEDBACK_TOOL.op && input.project === undefined
           ? { project: first[0], role: first[1] }

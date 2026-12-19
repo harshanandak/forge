@@ -4,6 +4,7 @@ import {
   SERVE_PROJECT_NAME,
 } from "../../src/serve/project-name.ts";
 import {
+  DIRECTORY_ROUTES,
   MAX_COMMAND_BODY,
   MAX_LEASE_BODY,
   MAX_RESTORE_BODY,
@@ -44,13 +45,21 @@ test("admin routes and nested admin subroutes are admin-only shapes", () => {
   for (const path of [
     "/p/proj/status",
     "/p/proj/devices",
-    "/p/proj/invites/revoke",
     "/p/proj/restore/promote",
     "/p/proj/restore/resume",
   ]) {
     const route = parseRoute("POST", path);
     if (route.kind !== "project") throw new Error(`route is missing: ${path}`);
     expect(route.admin).toBeTrue();
+  }
+}, 30_000);
+
+test("directory routes parse as directory routes rather than admin routes", () => {
+  for (const name of DIRECTORY_ROUTES) {
+    const route = parseRoute("POST", `/p/proj/${name}`);
+    if (route.kind !== "project") throw new Error(`route is missing: ${name}`);
+    expect(route.directory).toBeTrue();
+    expect(route.admin).toBeFalse();
   }
 }, 30_000);
 

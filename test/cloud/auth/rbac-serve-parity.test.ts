@@ -9,16 +9,19 @@ import {
   bindOrgProject,
   createOrg,
   durableDirectory,
+  memberRole,
+  mintInvite,
   redeemInvite,
   revokeMember as revokeDirectoryMember,
   type MemberRole,
 } from "../../../cloud/src/auth/directory.ts";
-import { createV3Host } from "../../../cloud/src/serve-bridge.ts";
+import { createV3Host, type V3Call } from "../../../cloud/src/serve-bridge.ts";
 import { writableStore } from "../../../cloud/src/store.ts";
 import { approverOf } from "../../../cloud/src/tokens.ts";
 import {
   hasPriorV3RestoreState,
   hasV2Data,
+  V3_TOKENS,
 } from "../../../cloud/src/v3-store.ts";
 import { ProjectStore } from "../../../src/serve/project-store.ts";
 import { Registry } from "../../../src/serve/registry.ts";
@@ -564,6 +567,55 @@ for (const backend of ["cloud", "serve"] as const) {
         ]);
       }
 
+      const deniedDirectoryProbe = async (actor: Enrolled) => {
+        const inviteId = "invite-denied";
+        const target = { issuer: ISSUER, subject: member.subject };
+        const replies = [
+          await f.send("/p/p/members", { token: actor.token }),
+          await f.send("/p/p/invites", { token: actor.token }),
+          await f.send("/p/p/invites/revoke", {
+            token: actor.token,
+            json: { inviteId },
+          }),
+          await f.send("/p/p/members/revoke", {
+            token: actor.token,
+            json: target,
+          }),
+        ];
+        for (const [index, reply] of replies.entries())
+          expectDenied(`${actor.role} directory ${index}`, reply);
+      };
+      await deniedDirectoryProbe(member);
+      await deniedDirectoryProbe(viewer);
+
+      for (const actor of [owner, admin]) {
+        const members = await f.send("/p/p/members", { token: actor.token });
+        expect(members.status).toBe(200);
+        const invites = await f.send("/p/p/invites", { token: actor.token });
+        expect(invites.status).toBe(200);
+        const minted = await f.send("/p/p/invites", {
+          token: actor.token,
+          json: { role: "viewer" },
+        });
+        expect(minted.status).toBe(201);
+        const inviteId = String(jsonOf(minted.text).value?.inviteId);
+        const inviteRevoked = await f.send("/p/p/invites/revoke", {
+          token: actor.token,
+          json: { inviteId },
+        });
+        expect(inviteRevoked.status).toBe(200);
+        const target = await enroll(
+          f,
+          "member",
+          `DirectoryTarget${actor.role}${backend}`,
+        );
+        const memberRevoked = await f.send("/p/p/members/revoke", {
+          token: actor.token,
+          json: { issuer: ISSUER, subject: target.subject },
+        });
+        expect(memberRevoked.status).toBe(200);
+      }
+
       const agentMintDevice = await f.send("/p/p/devices", {
         token: agent.token,
         json: { device: "bad", session: "s", ttlMs: day },
@@ -684,3 +736,72 @@ for (const backend of ["cloud", "serve"] as const) {
     }
   }, 30_000);
 }
+test("serve member revocation survives a device-token revocation failure", async () => {
+  const db = makeDatabase();
+  const host = createV3Host({
+    env: { CLERK_ISSUER: ISSUER, FORGE_OWNER_SUBJECT: "user_BootstrapOwner" },
+  });
+  const seal = "A".repeat(43);
+  const now = Date.now();
+  const call = (route: string, input: unknown): V3Call => ({
+    project: "p",
+    route,
+    state: false,
+    body: JSON.stringify(input),
+    db,
+    seal,
+    auth: { kind: "admin" },
+    now,
+    method: "POST",
+    search: "",
+    presented: undefined,
+  });
+  try {
+    const provisioned = await host.handler(call("provision", {}));
+    expect(provisioned.status).toBe(200);
+    for (const statement of DIRECTORY_SCHEMA) db.run(statement);
+    const minted = await mintInvite(db, "p", "member", day, now);
+    const member = await redeemInvite(
+      db,
+      minted.secret,
+      { issuer: ISSUER, subject: "user_RevocationFailureTarget" },
+      now,
+    );
+    expect(member).not.toBeUndefined();
+    const issued = await host.handler(
+      call("devices", {
+        device: "revocation-target",
+        session: "session-target",
+        ttlMs: day,
+        approver: member!.approver,
+      }),
+    );
+    expect(issued.status).toBe(200);
+    const row = db.get(`SELECT mac FROM ${V3_TOKENS}`);
+    expect(row).not.toBeUndefined();
+    const mac = String(row!.mac);
+    db.run(`UPDATE ${V3_TOKENS} SET mac=?`, [
+      `${mac.slice(0, -1)}${mac.endsWith("0") ? "1" : "0"}`,
+    ]);
+    const reply = await host.handler(
+      call("members/revoke", {
+        issuer: ISSUER,
+        subject: "user_RevocationFailureTarget",
+      }),
+    );
+    expect(reply.status).toBe(200);
+    const value = (reply.body as { value: unknown }).value as {
+      member: { approver: string };
+      devices: { ok: boolean; error?: { code?: string } };
+    };
+    expect(value.member.approver).toBe(member!.approver);
+    expect(value.devices.ok).toBe(false);
+    expect(value.devices.error?.code).toBe("UNAVAILABLE");
+    expect(
+      memberRole(db, "p", ISSUER, "user_RevocationFailureTarget"),
+    ).toBeUndefined();
+  } finally {
+    await host.close();
+    db.close();
+  }
+}, 30_000);

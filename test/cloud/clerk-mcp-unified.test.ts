@@ -753,3 +753,32 @@ test("submit_feedback on /mcp buckets against the explicit project only", async 
   expect(f.bucketCalls).toEqual(["a"]);
   expect(f.objectCalls).toHaveLength(0);
 }, 30_000);
+test("submit_feedback without a project chooses the first writable authorized project", async () => {
+  globalThis.fetch = ((..._args: Parameters<typeof fetch>) =>
+    Promise.resolve(
+      Response.json({ id: "fbk_writable" }, { status: 200 }),
+    )) as typeof fetch;
+  const f = await setup({
+    membership: { a: ["user_cross"], b: ["user_cross"] },
+    roles: {
+      a: { user_cross: "viewer" },
+      b: { user_cross: "member" },
+    },
+  });
+  const response = await f.call(
+    post(
+      await f.token("user_cross"),
+      callTool("submit_feedback", {
+        kind: "idea",
+        task: "anything",
+        description: "A small suggestion",
+      }),
+    ),
+  );
+  expect(response.status).toBe(200);
+  expect(((await response.json()) as Reply).result.structuredContent).toEqual({
+    feedback_id: "fbk_writable",
+  });
+  expect(f.bucketCalls).toEqual(["b"]);
+  expect(f.objectCalls).toHaveLength(0);
+}, 30_000);
