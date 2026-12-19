@@ -52,7 +52,8 @@ const tokens =
   /[0-9]*>&[0-9]+|[0-9]*>>?|\||[;&\n()]|(?:'[^']*(?:'|$)|"[^"]*(?:"|$)|[^\s'"|;&<>()])+|</g;
 
 function shellTargets(command: string, add: Destination): void {
-  let output = add;
+  let parentOutput = add;
+  let output = parentOutput;
   let name = "";
   let prefix = "";
   let operand = false;
@@ -66,7 +67,8 @@ function shellTargets(command: string, add: Destination): void {
       if (
         /^(?:cd|pushd|popd|set-location|push-location|pop-location)$/.test(name)
       )
-        output = absoluteOutput;
+        parentOutput = absoluteOutput;
+      output = parentOutput;
       name = "";
       prefix = "";
       operand = false;
@@ -97,13 +99,30 @@ function shellTargets(command: string, add: Destination): void {
             /^(?:-[CDghpRTtuU]|--(?:close-from|chdir|group|host|prompt|chroot|command-timeout|type|user|other-user))$/.test(
               value,
             );
-        } else if (/[vV]/.test(value)) name = "command";
+        } else if (prefix === "command" && /[vV]/.test(value)) name = "command";
+        else if (prefix === "timeout")
+          operand = /^(?:-k|--kill-after|-s|--signal)$/.test(value);
+        else if (prefix === "nice")
+          operand = /^(?:-n|--adjustment)$/.test(value);
+        else if (prefix === "stdbuf")
+          operand = /^(?:-[ioe]|--input|--output|--error)$/.test(value);
+        else if (prefix === "time")
+          operand = /^(?:-f|--format|-o|--output)$/.test(value);
+        else if (prefix === "exec") operand = value === "-a";
+        continue;
+      }
+      if (prefix === "timeout") {
+        prefix = "";
         continue;
       }
       if (/^[A-Za-z_]\w*=/.test(value)) continue;
       const executable = value.split(/[\\/]/).pop()?.toLowerCase() ?? "";
       options = true;
-      if (/^(?:sudo|command|env)$/.test(executable)) {
+      if (
+        /^(?:sudo|command|env|timeout|nice|nohup|stdbuf|time|exec)$/.test(
+          executable,
+        )
+      ) {
         prefix = executable;
         continue;
       }

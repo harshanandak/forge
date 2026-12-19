@@ -335,3 +335,54 @@ test("protected memory directories require a complete path component", () => {
     expect(isProtectedPath(path + "-backup/x")).toBe(false);
   }
 });
+
+for (const wrapper of [
+  "timeout 5",
+  "timeout -s TERM -k 2s 5s",
+  "nice -n 3",
+  "nohup",
+  "stdbuf -oL -e 0",
+  "time -p",
+  "exec",
+  "sudo -u user /usr/bin/timeout -- 5 env X=1",
+]) {
+  test(
+    wrapper + " tee " + protectedFile + " identifies a protected write",
+    () => {
+      expect(runShell(wrapper + " tee " + protectedFile)).toEqual({
+        targets: [protectedFile],
+        unresolved: false,
+      });
+    },
+  );
+}
+
+test("unknown executables keep tee in argument position", () => {
+  expect(runShell("unknown 5 tee " + protectedFile)).toEqual({
+    targets: [],
+    unresolved: false,
+  });
+});
+
+for (const prefix of ["env -C /tmp", "sudo -D /tmp"]) {
+  for (const separator of [";", " &&", " ||", " |"]) {
+    const command = prefix + " true" + separator + " echo x > report.txt";
+    test(command + " resolves against the parent workdir", () => {
+      expect(runShell(command)).toEqual({
+        targets: ["/repo/a/report.txt"],
+        unresolved: false,
+      });
+    });
+  }
+  test(prefix + " invalidates only its own relative tee destination", () => {
+    expect(runShell(prefix + " tee local; tee report.txt")).toEqual({
+      targets: ["/repo/a/report.txt"],
+      unresolved: true,
+    });
+  });
+  test(prefix + " preserves an unknown parent directory after cd", () => {
+    expect(runShell("cd /x; " + prefix + " true; echo x > report.txt")).toEqual(
+      { targets: [], unresolved: true },
+    );
+  });
+}
