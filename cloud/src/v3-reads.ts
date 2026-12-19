@@ -23,6 +23,8 @@ import {
 import { minted } from "./v3-refusals.ts";
 import * as store from "./v3-store.ts";
 
+const encoder = new TextEncoder();
+
 function touches(db: SqlDatabase, image: store.V3Image): Map<string, Touch> {
   if (image.touched) return image.touched;
   const touched = new Map<string, Touch>();
@@ -46,13 +48,17 @@ function updatedAtOf(
   return touch.updatedAt;
 }
 
-export function showV3Issue(
+function showV3IssueWithLease(
   db: SqlDatabase,
   image: store.V3Image,
   input: unknown,
   now: number,
   prefix: string,
-): TrackerItem {
+): {
+  readonly item: TrackerItem;
+  readonly id: string;
+  readonly lease: Record<string, unknown> | undefined;
+} {
   configured(prefix);
   if (schemas().validate(ItemRef.$ref, input).length > 0)
     throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
@@ -64,8 +70,13 @@ export function showV3Issue(
     throw fail("NOT_FOUND", "Issue was not found");
   if (!isObject(value)) throw invalid();
   const subject = `issue:${id}`;
-  const lease = store.readV3Value(db, image, "lease", subject);
-  if (lease !== undefined && lease.subject !== subject) throw invalid();
+  const rawLease = store.readV3Value(db, image, "lease", subject);
+  if (
+    rawLease !== undefined &&
+    (!isObject(rawLease) || rawLease.subject !== subject)
+  )
+    throw invalid();
+  const lease = isObject(rawLease) ? rawLease : undefined;
   const record = {
     namespace: "forge/work",
     key: subject,
@@ -73,13 +84,21 @@ export function showV3Issue(
     revision,
     updatedAt: updatedAtOf(db, image, key, revision, value),
   };
-  return shownItem(
-    record,
+  return {
+    item: shownItem(record, id, lease, now, prefix),
     id,
-    isObject(lease) ? lease : undefined,
-    now,
-    prefix,
-  );
+    lease,
+  };
+}
+
+export function showV3Issue(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  now: number,
+  prefix: string,
+): TrackerItem {
+  return showV3IssueWithLease(db, image, input, now, prefix).item;
 }
 
 type CommentSlot = {
@@ -218,8 +237,7 @@ export function linksV3(
     records.push(record);
   }
   const bytes = records.reduce(
-    (sum, record) =>
-      sum + new TextEncoder().encode(canonicalJson(record)).length,
+    (sum, record) => sum + encoder.encode(canonicalJson(record)).length,
     0,
   );
   if (bytes > MAX_SHOW_RESPONSE_BYTES)
@@ -328,7 +346,7 @@ function scanV3Records(db: SqlDatabase, image: store.V3Image): Row[] {
       size:
         "length" in slot
           ? slot.length
-          : new TextEncoder().encode(canonicalJson(value)).length,
+          : encoder.encode(canonicalJson(value)).length,
       updatedAt: undefined,
     });
   }
@@ -342,7 +360,8 @@ function leaseOfV3(
 ): Record<string, unknown> | undefined {
   const subject = `issue:${id}`;
   const lease = store.readV3Value(db, image, "lease", subject);
-  if (lease !== undefined && lease.subject !== subject) throw invalid();
+  if (lease !== undefined && (!isObject(lease) || lease.subject !== subject))
+    throw invalid();
   return isObject(lease) ? lease : undefined;
 }
 
@@ -389,6 +408,7 @@ function list(
   prefix: string,
   mode?: "blocked" | "stale",
   forceReady = false,
+  includeLeaseState = false,
 ): { items: TrackerItem[]; truncated: boolean; next?: string } {
   configured(prefix);
   if (!isObject(input)) throw fail("INPUT_INVALID", "Invalid issue list input");
@@ -521,7 +541,20 @@ function list(
         revision: row.revision,
         updatedAt: rowUpdatedAt(db, image, row),
       };
-      return shownItem(record, row.id, lease(row.id), now, prefix);
+      const itemLease = lease(row.id);
+      const item = shownItem(record, row.id, itemLease, now, prefix);
+      if (!includeLeaseState) return item;
+      const state = leaseStateOf(itemLease, now);
+      return state === undefined || state.released === true
+        ? item
+        : {
+            ...item,
+            leaseState: {
+              holder: state.holder,
+              expiresAt: state.expiresAt,
+              expired: state.expired,
+            },
+          };
     }),
     truncated,
     ...(next === undefined ? {} : { next }),
@@ -571,16 +604,20 @@ export function staleV3Issues(
 const MCP_SHOW_COMMENTS = 20;
 const MCP_SHOW_COMMENT_BYTES = 262_144;
 
-function leaseView(
-  db: SqlDatabase,
-  image: store.V3Image,
-  id: string,
+function leaseStateOf(
+  lease: Record<string, unknown> | undefined,
   now: number,
-): Record<string, unknown> | undefined {
-  const subject = `issue:${id}`;
-  const lease = store.readV3Value(db, image, "lease", subject);
+):
+  | {
+      readonly holder: unknown;
+      readonly generation: unknown;
+      readonly expiresAt: unknown;
+      readonly releasedAt?: unknown;
+      readonly released: boolean;
+      readonly expired: boolean;
+    }
+  | undefined {
   if (lease === undefined) return undefined;
-  if (!isObject(lease) || lease.subject !== subject) throw invalid();
   holdsLease(lease, now);
   const released = lease.releasedAt !== undefined;
   return {
@@ -600,8 +637,11 @@ export function showMcpV3Issue(
   now: number,
   prefix: string,
 ) {
-  const item = showV3Issue(db, image, input, now, prefix);
-  const id = storedId(String(item.id), prefix, minted(image));
+  const {
+    item,
+    id,
+    lease: rawLease,
+  } = showV3IssueWithLease(db, image, input, now, prefix);
   const number = id.slice(5);
   const all = commentNumbers(image, number);
   const newest: Record<string, unknown>[] = [];
@@ -617,11 +657,11 @@ export function showMcpV3Issue(
         ? {}
         : { updatedBy: stored.updatedBy }),
     };
-    bytes += new TextEncoder().encode(JSON.stringify(entry)).length;
+    bytes += encoder.encode(JSON.stringify(entry)).length;
     if (bytes > MCP_SHOW_COMMENT_BYTES) break;
     newest.push(entry);
   }
-  const lease = leaseView(db, image, id, now);
+  const lease = leaseStateOf(rawLease, now);
   return {
     ...item,
     body: typeof item.body === "string" ? item.body : "",
@@ -641,32 +681,14 @@ export function listMcpV3Issues(
   now: number,
   prefix: string,
 ) {
-  const listed = listV3Issues(
+  return list(
     db,
     image,
     isObject(input) ? { order: "updated", limit: 50, ...input } : input,
     now,
     prefix,
+    undefined,
+    false,
+    true,
   );
-  return {
-    ...listed,
-    items: listed.items.map((item) => {
-      const lease = leaseView(
-        db,
-        image,
-        storedId(String(item.id), prefix, minted(image)),
-        now,
-      );
-      return lease === undefined || lease.released === true
-        ? item
-        : {
-            ...item,
-            leaseState: {
-              holder: lease.holder,
-              expiresAt: lease.expiresAt,
-              expired: lease.expired,
-            },
-          };
-    }),
-  };
 }
