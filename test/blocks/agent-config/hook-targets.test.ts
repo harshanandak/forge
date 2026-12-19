@@ -400,3 +400,91 @@ test("env -C /tmp tee out > report.txt resolves only the parent redirect", () =>
     unresolved: true,
   });
 });
+
+for (const command of [
+  "if true; then tee /home/u/.codex/memories/MEMORY.md; fi",
+  "while true; do tee x; done",
+  "! tee x",
+  "time tee x",
+  "(tee x)",
+  "{ tee x; }",
+  "echo $(tee x)",
+  'echo "$(tee x)"',
+  "echo `tee x`",
+  "cat <(tee x)",
+  "cat >(tee x)",
+  "cat <<EOF\nx\nEOF",
+  "t\\ee " + protectedFile,
+  "t''ee x",
+  "$CMD x",
+  "env -S 'tee x'",
+  "env -S'tee x'",
+  "env --split-string 'tee x'",
+  "env --split-string='tee x'",
+  "sudo --unknown role tee x",
+  "env --unknown role tee x",
+  "nice --unknown value tee x",
+  "sed -i s/a/b/ M",
+  "sed --in-place s/a/b/ M",
+  "sed --in-place=.bak s/a/b/ M",
+]) {
+  test(command + " fails closed on unmodelled shell syntax or writes", () => {
+    expect(runShell(command).unresolved).toBe(true);
+  });
+}
+
+for (const command of [
+  'echo "if true; then tee x; fi"',
+  "echo '$(tee x)'",
+  "sed -n 1p MEMORY.md",
+  "sed s/a/b/ MEMORY.md",
+  "env --help",
+  "env --version tee x",
+]) {
+  test(command + " has no shell writes", () => {
+    expect(runShell(command)).toEqual({ targets: [], unresolved: false });
+  });
+}
+
+for (const command of [
+  "time -p tee x",
+  "sudo --role=r tee x",
+  "sudo --role r tee x",
+  ...["r", "t", "u", "g", "h", "p", "C"].map(
+    (option) => "sudo -" + option + " 3 tee x",
+  ),
+]) {
+  test(command + " reaches the tee operand", () => {
+    expect(runShell(command)).toEqual({
+      targets: ["/repo/a/x"],
+      unresolved: false,
+    });
+  });
+}
+
+for (const command of [
+  "time -o out.txt ls",
+  "time -oout.txt ls",
+  "time --output out.txt ls",
+  "time --output=out.txt ls",
+  "env --help > out.txt",
+]) {
+  test(command + " writes the output file", () => {
+    expect(runShell(command)).toEqual({
+      targets: ["/repo/a/out.txt"],
+      unresolved: false,
+    });
+  });
+}
+
+test("env -C child cd preserves the parent directory including unknown state", () => {
+  const command = "env -C /tmp cd /x; echo x > report.txt";
+  expect(runShell(command)).toEqual({
+    targets: ["/repo/a/report.txt"],
+    unresolved: false,
+  });
+  expect(runShell("cd /unknown; " + command)).toEqual({
+    targets: [],
+    unresolved: true,
+  });
+});
