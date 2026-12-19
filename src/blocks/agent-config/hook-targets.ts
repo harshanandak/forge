@@ -79,7 +79,7 @@ function shellTargets(command: string, add: Destination): void {
       if (word.includes("&")) redirect = undefined;
       else redirect = word === "<" ? "input" : "output";
     } else if (redirect) {
-      if (redirect === "output") shellOutput(word, output);
+      if (redirect === "output") shellOutput(word, parentOutput);
       redirect = undefined;
     } else if (name === "tee") {
       if (options && word === "--") options = false;

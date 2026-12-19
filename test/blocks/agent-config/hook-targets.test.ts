@@ -386,3 +386,17 @@ for (const prefix of ["env -C /tmp", "sudo -D /tmp"]) {
     );
   });
 }
+
+test("env -C /tmp true > report.txt redirects in the parent workdir", () => {
+  expect(runShell("env -C /tmp true > report.txt")).toEqual({
+    targets: ["/repo/a/report.txt"],
+    unresolved: false,
+  });
+});
+
+test("env -C /tmp tee out > report.txt resolves only the parent redirect", () => {
+  expect(runShell("env -C /tmp tee out > report.txt")).toEqual({
+    targets: ["/repo/a/report.txt"],
+    unresolved: true,
+  });
+});
