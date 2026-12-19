@@ -13,7 +13,7 @@ import {
   loginStore,
 } from "../../cloud/src/auth/project-login.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
-import { Project } from "../../cloud/src/project.ts";
+import { Project, syncCommitIssues } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { leaseV3 } from "../../cloud/src/v3-store.ts";
 import { type ApprovalFields, signApproval } from "../../cloud/src/v3-seal.ts";
@@ -272,7 +272,7 @@ test("sync accepts one tagged socket without labels or secrets in its attachment
   const { f, issued } = await ready();
   const socket = await acceptedSocket(f, issued);
   expect(socket.tags).toEqual([`token:${issued.id}`]);
-  expect(f.autoResponses).toContainEqual(["ping", "pong"]);
+  expect(f.autoResponses).toEqual([]);
   const state = attachment(socket);
   expect(state.tokenId).toBe(issued.id);
   expect(state.expiresAt).toBe(Date.parse(issued.expiresAt));
@@ -509,6 +509,7 @@ test("sync closes bad oversize malformed-shape and double hello frames with 4400
   const pinging = await acceptedSocket(f, issued);
   f.project().webSocketMessage(pinging, "ping");
   expect(pinging.closes).toEqual([]);
+  expect(pinging.sent).toEqual(["pong"]);
 });
 
 test("sync hello catch-up returns the missed range and ok at the current head", async () => {
@@ -747,7 +748,7 @@ test("sync isolates throwing and corrupt sockets from a later valid socket", asy
   const { f, issued } = await ready();
   const throwing = fakeSyncSocket();
   throwing.serializeAttachment({
-    tokenId: "throwing",
+    tokenId: issued.id,
     expiresAt: time + ttlMs,
     epoch: `sha256:${"0".repeat(64)}`,
     helloed: false,
@@ -1228,4 +1229,91 @@ test("sync refuses and accepts no socket when a token is revoked while membershi
   expect(await failureCode(response)).toBe("AUTH_REVOKED");
   expect((response as { webSocket?: unknown }).webSocket).toBeUndefined();
   expect(f.socketHub.open()).toEqual([]);
+});
+
+test("sync empty hello after successive pushes uses only the newest committed head", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  expect((await command(f, issued, create)).status).toBe(200);
+  expect(
+    (
+      await command(f, issued, {
+        ...create,
+        requestId: "create-next",
+        input: { title: "Next" },
+      })
+    ).status,
+  ).toBe(200);
+  const latest = changed(socket).at(-1)!;
+  sayHello(f, socket, "", 0);
+  expect(parsedFrames(socket).at(-1)?.head).toBe(latest.head);
+  expect(socket.sent).toHaveLength(3);
+});
+
+test("sync hello waits for an in-flight revoke before replying", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  const revoke = f.send("revoke", { id: issued.id });
+  sayHello(f, socket, "", 0);
+  expect(socket.sent).toEqual([]);
+  expect((await revoke).status).toBe(200);
+  expect(socket.closes.at(-1)?.code).toBe(4401);
+  expect(socket.sent).toEqual([]);
+});
+
+test("sync push rechecks a revoked token even when its socket remains open", async () => {
+  const { f, issued } = await ready();
+  const other = await f.send("devices", {
+    device: "tablet",
+    session: "fixture",
+    ttlMs,
+  });
+  const live = (other.body as { value: Issued }).value;
+  const socket = await acceptedSocket(f, issued);
+  const healthy = await acceptedSocket(f, live);
+  expect((await f.send("revoke", { id: issued.id })).status).toBe(200);
+  socket.readyState = 1;
+  socket.closes.length = 0;
+  expect((await command(f, live, create)).status).toBe(200);
+  expect(socket.sent).toEqual([]);
+  expect(socket.closes.at(-1)?.code).toBe(4401);
+  expect(changed(healthy).at(-1)?.issues).toEqual(["forge-1"]);
+});
+
+test("sync one commit with more than 251 distinct ids degrades before history retention", () => {
+  const keys = new Set(Array.from({ length: 251 }, (_, i) => `r${i + 1}`));
+  keys.add("h1");
+  expect(syncCommitIssues(keys, "forge")).toHaveLength(251);
+  keys.add("r252");
+  expect(syncCommitIssues(keys, "forge")).toBeUndefined();
+});
+
+test("sync a push during revoke reaches only the surviving device", async () => {
+  const { f, issued } = await ready();
+  const other = await f.send("devices", {
+    device: "tablet",
+    session: "fixture",
+    ttlMs,
+  });
+  const live = (other.body as { value: Issued }).value;
+  const socket = await acceptedSocket(f, issued);
+  const healthy = await acceptedSocket(f, live);
+  const body = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = body.writable.getWriter();
+  const revoke = f.fetch(
+    new Request(f.request("revoke").url, {
+      method: "POST",
+      body: body.readable,
+    }),
+  );
+  expect((await command(f, live, create)).status).toBe(200);
+  expect(socket.sent).toEqual([]);
+  await writer.write(
+    new TextEncoder().encode(JSON.stringify({ id: issued.id })),
+  );
+  await writer.close();
+  expect((await revoke).status).toBe(200);
+  expect(socket.sent).toEqual([]);
+  expect(socket.closes.at(-1)?.code).toBe(4401);
+  expect(changed(healthy).at(-1)?.issues).toEqual(["forge-1"]);
 });
