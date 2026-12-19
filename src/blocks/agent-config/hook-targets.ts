@@ -9,7 +9,7 @@ const edit =
   /^(?:Write|Edit|MultiEdit|NotebookEdit|write_to_file|(?:multi_)?replace_file_content)$/i;
 const shell = /^(?:Bash|Shell|exec_command|run_command|powershell)$/i;
 const memory =
-  /\/(?:\.claude[^/]*\/projects\/[^/]+\/memory\b|\.codex\/memories\b|\.gemini\/(?:[^/]+\/)*memory)/i;
+  /\/(?:\.claude[^/]*\/projects\/[^/]+\/memory|\.codex\/memories|\.gemini\/(?:[^/]+\/)*memory(?:\.md)?)(?:\/|$)/i;
 const windowsRoot = /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+)/i;
 
 function absolute(path: string, base?: string): string | undefined {
@@ -54,7 +54,10 @@ const tokens =
 function shellTargets(command: string, add: Destination): void {
   let output = add;
   let name = "";
-  let tee = false;
+  let prefix = "";
+  let operand = false;
+  const absoluteOutput: Destination = (file) =>
+    add(file ? absolute(file) : undefined);
   let options = true;
   let redirect: "input" | "output" | undefined;
   for (const [word] of command.matchAll(tokens)) {
@@ -63,9 +66,10 @@ function shellTargets(command: string, add: Destination): void {
       if (
         /^(?:cd|pushd|popd|set-location|push-location|pop-location)$/.test(name)
       )
-        output = (file) => add(file ? absolute(file) : undefined);
+        output = absoluteOutput;
       name = "";
-      tee = false;
+      prefix = "";
+      operand = false;
       options = true;
       redirect = undefined;
     } else if (/^\d*>|^</.test(word)) {
@@ -75,14 +79,35 @@ function shellTargets(command: string, add: Destination): void {
     } else if (redirect) {
       if (redirect === "output") shellOutput(word, output);
       redirect = undefined;
-    } else if (tee) {
+    } else if (name === "tee") {
       if (options && word === "--") options = false;
       else if (!options || !word.startsWith("-")) shellOutput(word, output);
-    } else if (/(?:^|[\\/])tee$/i.test(word)) {
-      tee = true;
+    } else if (operand) {
+      operand = false;
     } else if (!name) {
-      if (word === "sudo") continue;
-      name = word.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+      const value = word.replace(/["']/g, "");
+      if (prefix && options && value.startsWith("-")) {
+        if (value === "--") options = false;
+        else if (prefix === "env") {
+          if (/^(?:-C|--chdir(?:=|$))/.test(value)) output = absoluteOutput;
+          operand = /^(?:-C|--chdir|-u|--unset|-a|--argv0)$/.test(value);
+        } else if (prefix === "sudo") {
+          if (/^(?:-D|--chdir(?:=|$))/.test(value)) output = absoluteOutput;
+          operand =
+            /^(?:-[CDghpRTtuU]|--(?:close-from|chdir|group|host|prompt|chroot|command-timeout|type|user|other-user))$/.test(
+              value,
+            );
+        } else if (/[vV]/.test(value)) name = "command";
+        continue;
+      }
+      if (/^[A-Za-z_]\w*=/.test(value)) continue;
+      const executable = value.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+      options = true;
+      if (/^(?:sudo|command|env)$/.test(executable)) {
+        prefix = executable;
+        continue;
+      }
+      name = executable;
       if (otherWrite.test(name)) add(undefined);
     } else if (name === "sed" && word.startsWith("-i")) {
       add(undefined);
