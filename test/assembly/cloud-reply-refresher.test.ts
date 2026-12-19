@@ -214,7 +214,10 @@ test("refreshNow coalesces duplicate forced targets and keeps distinct targets o
   waits[0]!.resolve();
   await flush();
   expect(fetched).toEqual([INPUT, secondInput]);
-  await expect(draining).resolves.toBeUndefined();
+  await expect(draining).resolves.toEqual({
+    refreshed: targetKeys(1),
+    dropped: [],
+  });
 });
 
 test("refreshNow paces forced refreshes from their serialized starts", async () => {
@@ -259,7 +262,10 @@ test("refreshNow paces forced refreshes from their serialized starts", async () 
   waits[0]!.resolve();
   await flush();
   expect(fetched).toEqual([INPUT, INPUT, secondInput]);
-  await expect(draining).resolves.toBeUndefined();
+  await expect(draining).resolves.toEqual({
+    refreshed: targetKeys(1, 2),
+    dropped: [],
+  });
   await expect(polling).resolves.toBeUndefined();
 });
 
@@ -295,7 +301,10 @@ test("refreshNow requeues a target hinted again while its refresh is in flight",
   waits[0]!.resolve();
   await flush();
   expect(fetched).toEqual([INPUT, INPUT]);
-  await expect(draining).resolves.toBeUndefined();
+  await expect(draining).resolves.toEqual({
+    refreshed: targetKeys(1),
+    dropped: [],
+  });
 });
 
 test("refreshNow caps a burst of distinct forced targets at the hot working-set size", async () => {
