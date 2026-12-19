@@ -4,7 +4,7 @@ import { fail, storedId } from "./issue-read.ts";
 import type { HeadValue, HeadWriter } from "./v3-issue-head.ts";
 import { readIssueHead } from "./v3-issue-head-reads.ts";
 import { minted } from "./v3-refusals.ts";
-import { linksV3, showMcpV3Issue } from "./v3-reads.ts";
+import { linksForStoredIssueV3, showMcpV3Issue } from "./v3-reads.ts";
 import type * as store from "./v3-store.ts";
 import {
   AUTHOR_TRUST_RANK,
@@ -196,7 +196,7 @@ type OrientComment = {
   updatedAt: unknown;
   updatedBy: unknown;
 };
-type CommentLine = { tier: AuthorTrust; text: string };
+type CommentLine = { tier: AuthorTrust; text: string; bytes: number };
 type CommentText = { full: string; lines: CommentLine[]; suffix: string };
 
 const renderComments = (
@@ -214,10 +214,8 @@ function commentText(
 ): CommentText {
   const lines = items.map((entry) => {
     const tier = commentAuthorTrust(entry.commentId, entry.updatedBy, proofs);
-    return {
-      tier,
-      text: `- [${tier}] ${oneLine(entry.commentId)} ${oneLine(entry.updatedAt)}: ${String(entry.body)}`,
-    };
+    const text = `- [${tier}] ${oneLine(entry.commentId)} ${oneLine(entry.updatedAt)}: ${String(entry.body)}`;
+    return { tier, text, bytes: encoder.encode(text).length };
   });
   return { full: renderComments(lines, suffix), lines, suffix };
 }
@@ -304,33 +302,46 @@ function packet(
   commentSection: CommentText,
 ): Orient {
   const texts = { ...given };
+  const givenBytes: Record<Section, number> = {
+    head: encoder.encode(given.head).length,
+    links: encoder.encode(given.links).length,
+    body: encoder.encode(given.body).length,
+    comments: encoder.encode(given.comments).length,
+  };
+  const textBytes: Record<Section, number> = { ...givenBytes };
+  const givenCursors: Partial<Record<Section, string>> = {};
+  const cursorOf = (name: Section): string =>
+    (givenCursors[name] ??= `${name}:0:${version(given[name])}`);
   const included: Section[] = [];
-  const omittedSections: Section[] = [];
+  const omittedSections = new Set<Section>();
   const remaining = [...commentSection.lines];
   let droppedCount = 0;
   let droppedBytes = 0;
   for (const name of SECTIONS) if (texts[name] !== "") included.push(name);
   const syncComments = () => {
     texts.comments = renderComments(remaining, commentSection.suffix);
-    if (texts.comments !== "") return;
+    if (texts.comments !== "") {
+      textBytes.comments = encoder.encode(texts.comments).length;
+      return;
+    }
+    textBytes.comments = 0;
     included.splice(included.indexOf("comments"), 1);
-    omittedSections.push("comments");
+    omittedSections.add("comments");
   };
   const omissions = (): NonNullable<Orient["omitted"]> => {
     const entries: NonNullable<Orient["omitted"]> = [];
     for (const name of SECTIONS) {
-      const cursor = `${name}:0:${version(given[name])}`;
-      if (omittedSections.includes(name)) {
+      if (omittedSections.has(name)) {
         entries.push({
           section: name,
-          bytes: encoder.encode(given[name]).length,
-          cursor,
+          bytes: givenBytes[name],
+          cursor: cursorOf(name),
         });
       } else if (name === "comments" && droppedCount > 0) {
         entries.push({
           section: name,
           bytes: droppedBytes,
-          cursor,
+          cursor: cursorOf(name),
           partial: true,
           count: droppedCount,
         });
@@ -348,36 +359,39 @@ function packet(
     };
   };
   while (size(build()) > ORIENT_MAX_BYTES) {
-    const candidates = included.filter((name) => name !== "head");
-    if (candidates.length === 0) break;
-    const drop = candidates.toSorted(
-      (a, b) =>
-        encoder.encode(texts[b]).length - encoder.encode(texts[a]).length,
-    )[0]!;
+    let drop: Section | undefined;
+    let maxBytes = -1;
+    for (const name of included) {
+      if (name === "head") continue;
+      if (textBytes[name] > maxBytes) {
+        maxBytes = textBytes[name];
+        drop = name;
+      }
+    }
+    if (drop === undefined) break;
     if (drop === "comments") {
-      const lowest = Math.min(
-        ...remaining.map((line) => AUTHOR_TRUST_RANK[line.tier]),
-      );
-      const at = remaining.findIndex(
-        (line) => AUTHOR_TRUST_RANK[line.tier] === lowest,
-      );
+      let lowest = Number.POSITIVE_INFINITY;
+      let at = 0;
+      for (let i = 0; i < remaining.length; i++) {
+        const rank = AUTHOR_TRUST_RANK[remaining[i]!.tier];
+        if (rank < lowest) {
+          lowest = rank;
+          at = i;
+        }
+      }
       const [dropped] = remaining.splice(at, 1);
       droppedCount++;
-      droppedBytes += encoder.encode(dropped!.text).length + 1;
+      droppedBytes += dropped!.bytes + 1;
       syncComments();
       continue;
     }
     included.splice(included.indexOf(drop), 1);
-    omittedSections.push(drop);
+    omittedSections.add(drop);
   }
-  while (
-    size(build()) > ORIENT_MAX_BYTES &&
-    encoder.encode(texts.head).length > 3
-  )
-    texts.head = clip(
-      texts.head,
-      Math.floor(encoder.encode(texts.head).length * 0.9),
-    );
+  while (size(build()) > ORIENT_MAX_BYTES && textBytes.head > 3) {
+    texts.head = clip(texts.head, Math.floor(textBytes.head * 0.9));
+    textBytes.head = encoder.encode(texts.head).length;
+  }
   return build();
 }
 
@@ -436,10 +450,11 @@ export function orientMcpV3Issue(
     string,
     unknown
   >;
-  const links = linksV3(db, image, { id: given }, now, prefix).records.map(
-    (record) => (isObject(record.value) ? record.value : {}),
+  const stored = storedId(String(item.id), prefix, minted(image));
+  const links = linksForStoredIssueV3(image, stored).records.map((record) =>
+    isObject(record.value) ? record.value : {},
   );
-  const number = storedId(String(item.id), prefix, minted(image)).slice(5);
+  const number = stored.slice(5);
   const { facts, texts, comments } = sections(
     item,
     links,
