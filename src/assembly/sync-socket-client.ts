@@ -378,14 +378,9 @@ export function createSyncSocketHub(
     if (attempt.socket === undefined) return;
     let hello = entry.retryFrom;
     for (const subscriber of [...entry.subscribers]) {
-      if (
-        subscriber.disposed ||
-        attempt.skipped.has(subscriber) ||
-        subscriber.input.hello === undefined
-      )
-        continue;
+      if (subscriber.disposed || attempt.skipped.has(subscriber)) continue;
       try {
-        const value = subscriber.input.hello();
+        const value = subscriber.input.hello?.();
         if (value === undefined) continue;
         const candidate = validHello(value);
         if (hello === undefined) hello = candidate;
@@ -399,6 +394,7 @@ export function createSyncSocketHub(
     const position = validHello(hello ?? entry.position);
     attempt.helloBaseline =
       position.epoch === "" && position.head === 0 ? undefined : position;
+    entry.retryFrom = attempt.helloBaseline;
     attempt.helloPending = true;
     attempt.helloMaxHead = undefined;
     try {
@@ -441,6 +437,7 @@ export function createSyncSocketHub(
         return;
       }
       if (
+        head === baseline.head + 1 ||
         kind === "ok" ||
         kind === "resync" ||
         (attempt.helloMaxHead !== undefined && head <= attempt.helloMaxHead)
@@ -499,19 +496,21 @@ export function createSyncSocketHub(
       }
       if (!current(entry, attempt)) return;
       if (failed) {
-        const replayHello =
-          attempt.helloPending && stalePosition(entry, epoch, head);
-        if (replayHello) entry.position = baseline;
-        entry.retryFrom = validHello(entry.position ?? baseline);
+        entry.retryFrom ??= validHello(entry.position);
         reconnect(entry, attempt);
         return;
       }
     }
     if (baseline === undefined && inbound.kind !== "changed")
       attempt.helloPending = false;
-    entry.retryFrom = undefined;
+    const liveHead = attempt.helloMaxHead;
     settleHello(epoch, head, inbound.kind);
-    applyPosition(epoch, head);
+    if (attempt.helloPending && baseline !== undefined) return;
+    entry.retryFrom = undefined;
+    applyPosition(
+      epoch,
+      baseline?.epoch === epoch ? Math.max(liveHead ?? head, head) : head,
+    );
   };
   const connect = (entry: Entry) => {
     if (

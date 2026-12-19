@@ -1170,3 +1170,60 @@ test("a failed catch-up behind a live push retries the original hello even if th
   retry.frame(catchUp);
   expect(seen).toEqual([11, 10, 10]);
 });
+
+async function pendingCatchUp() {
+  const h = harness();
+  const seen: number[] = [];
+  h.hub.acquire(
+    subscription({
+      onChanged({ head }) {
+        if (head === 12) throw new Error("delivery failed");
+        seen.push(head);
+      },
+    }).input,
+  );
+  await flush();
+  const first = h.sockets.created[0]!;
+  first.open();
+  first.frame(JSON.stringify({ type: "ok", epoch: changed().epoch, head: 5 }));
+  const reconnect = async () => {
+    h.timers.next();
+    await flush();
+    const socket = h.sockets.created.at(-1)!;
+    socket.open();
+    return socket;
+  };
+  first.emitClose({ code: 1006 });
+  const socket = await reconnect();
+  const hello = (head: number) => [
+    { type: "hello", epoch: changed().epoch, head },
+  ];
+  expect(sentFrames(socket)).toEqual(hello(5));
+  const push = (head: number) =>
+    socket.frame(JSON.stringify({ type: "changed", ...changed(head) }));
+  push(11);
+  return { socket, seen, push, reconnect, hello };
+}
+
+test("live 11 succeeds and live 12 fails before catch-up so the retry still starts at 5", async () => {
+  const h = await pendingCatchUp();
+  h.push(12);
+  expect(h.seen).toEqual([11]);
+  expect(sentFrames(await h.reconnect())).toEqual(h.hello(5));
+});
+
+test("catch-up through 10 after live 11 delivers both and resumes at the maximum head", async () => {
+  const h = await pendingCatchUp();
+  h.push(10);
+  expect(h.seen).toEqual([11, 10]);
+  h.socket.emitClose({ code: 1006 });
+  expect(sentFrames(await h.reconnect())).toEqual(h.hello(11));
+});
+
+test("a delivery failure after catch-up retries from the last delivered head", async () => {
+  const h = await pendingCatchUp();
+  h.push(10);
+  h.push(12);
+  expect(h.seen).toEqual([11, 10]);
+  expect(sentFrames(await h.reconnect())).toEqual(h.hello(11));
+});
