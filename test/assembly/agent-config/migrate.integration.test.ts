@@ -97,7 +97,7 @@ function fixture() {
       {
         cwd: root,
         env: {
-          ...process.env,
+          PATH: process.env.PATH,
           HOME: home,
           USERPROFILE: home,
           FORGE_DEVICE_ROOT: deviceRoot,
@@ -170,7 +170,7 @@ test("setup migrate dry run audits memory sources without writing", () => {
   expect(snapshot(f.deviceRoot)).toEqual(beforeDevice);
 }, 60_000);
 
-test("setup migrate bounds source entries and reports truncation", () => {
+test("setup migrate marks a source incomplete when the file cap truncates it", () => {
   using f = fixture();
   for (let index = 0; index < 129; index += 1)
     f.write(
@@ -191,6 +191,7 @@ test("setup migrate bounds source entries and reports truncation", () => {
         {
           path: ".claude/projects/alpha/memory",
           entries: 128,
+          state: "incomplete",
           bytes: 256,
           secretHits: 0,
           skipped: 0,
@@ -328,4 +329,36 @@ test("setup migrate redacts secrets from reported source and notice paths", () =
   expect(text).not.toContain(secret);
   expect(snapshot(f.home)).toEqual(beforeHome);
   expect(snapshot(f.deviceRoot)).toEqual(beforeDevice);
+}, 60_000);
+
+test("setup migrate reports traversal failures without exposing errors or affecting other sources", () => {
+  const projects = ".claude/projects";
+  const blocked = projects + "/blocked/memory";
+  for (const failed of [projects, blocked]) {
+    const access: MigrateFileAccess = {
+      kind(path) {
+        if (path === failed) throw new Error("EACCES /private/home/.claude");
+        return "directory";
+      },
+      list: (path) => ({
+        names: path === projects ? ["blocked", "ok"] : [],
+        truncated: false,
+      }),
+      size: () => undefined,
+      read: () => undefined,
+    };
+    const audit = auditHarnessMemory("/unused", undefined, access);
+    expect(validateWithSchema(outputSchema, audit)).toEqual([]);
+    expect(JSON.stringify(audit)).not.toContain("/private/home");
+    const incomplete = {
+      path: failed,
+      state: "incomplete",
+      reason: "traversal_failed",
+    };
+    expect(audit.sources).toMatchObject(
+      failed === projects
+        ? [incomplete]
+        : [incomplete, { path: projects + "/ok/memory", state: "complete" }],
+    );
+  }
 }, 60_000);

@@ -72,7 +72,12 @@ export function secretShape(
 export function redactPathSecrets(path: string): string {
   return path
     .split("/")
-    .map((part) => (secretShape(part) === undefined ? part : "[redacted]"))
+    .map((part) => {
+      const label = /^(-{0,2}[A-Za-z][\w-]*)=/.exec(part)?.[1];
+      if (label && isCredentialName(label) && secretShape(label) === undefined)
+        return `${label}=[redacted]`;
+      return secretShape(part) === undefined ? part : "[redacted]";
+    })
     .join("/");
 }
 
