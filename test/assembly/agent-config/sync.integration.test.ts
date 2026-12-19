@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { GIT_LOCATION_VARIABLES } from "../../../src/adapters/vcs-git/index.ts";
 import type { McpCandidate } from "../../../src/contract/mcp.ts";
 import type { SchemaObject } from "../../../src/contract/schema.ts";
 import type { OwnerApproval } from "../../../src/core/trust/index.ts";
@@ -65,9 +66,13 @@ const targetFor = (op: string): McpCandidate => ({
 });
 
 function git(cwd: string, home: string, args: readonly string[]): string {
+  const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
+  for (const key of Object.keys(env))
+    if (GIT_LOCATION_VARIABLES.has(key.toUpperCase()))
+      Reflect.deleteProperty(env, key);
   const result = Bun.spawnSync(["git", ...args], {
     cwd,
-    env: { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
+    env,
     windowsHide: true,
   });
   if (result.exitCode !== 0)
@@ -267,6 +272,62 @@ test("setup push then pull then trust then apply syncs between devices and pull 
     "Be direct and brief.",
   );
 });
+
+test("setup pull refuses an upstream profile switch before changing HEAD, index or worktree", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig(
+    "agent-config.yaml",
+    MANIFEST.replace("name: personal", "name: work"),
+  );
+  git(a.root, w.gitHome, ["commit", "-am", "switch profile"]);
+  git(a.root, w.gitHome, ["push"]);
+  const tree = git(b.root, w.gitHome, ["write-tree"]);
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(b.head()).toBe(w.seedSha);
+  expect(git(b.root, w.gitHome, ["write-tree"])).toBe(tree);
+  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+  expect(readFileSync(join(b.root, "agent-config.yaml"), "utf8")).toBe(
+    MANIFEST,
+  );
+}, 60_000);
+
+test("setup push refuses a nested clean filter before staging configuration files", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  const path = "instructions/shared/behavior.md";
+  a.writeConfig(path, "Edited locally.\n");
+  git(a.root, w.gitHome, [
+    "config",
+    "filter.rewrite.clean",
+    "git hash-object --stdin",
+  ]);
+  const tree = git(a.root, w.gitHome, ["write-tree"]);
+  const duringApproval = () => {
+    a.writeConfig(".gitattributes", path + " filter=rewrite\n");
+    return Promise.resolve(approvalToken);
+  };
+  expect(
+    await a.run("setup.push", { message: "filtered" }, duringApproval),
+  ).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      message:
+        "Git filter rewrite on a configuration path can change staged content. Remove the filter before pushing.",
+    },
+  });
+  expect(a.head()).toBe(w.seedSha);
+  expect(w.headOfBare()).toBe(w.seedSha);
+  expect(git(a.root, w.gitHome, ["write-tree"])).toBe(tree);
+  expect(readFileSync(join(a.root, path), "utf8")).toBe("Edited locally.\n");
+}, 60_000);
 
 test("setup pull refuses a dirty tree and diverged history with INPUT_CONFLICT and leaves HEAD unchanged", async () => {
   using w = world();
@@ -518,14 +579,32 @@ test("setup push ignores inherited GIT_DIR and GIT_WORK_TREE that point at anoth
   a.writeConfig("instructions/shared/behavior.md", "Stay in this repo.\n");
 
   const bHead = b.head();
-  const saved = { dir: process.env.GIT_DIR, tree: process.env.GIT_WORK_TREE };
+  b.writeConfig("notes.txt", "Other index.\n");
+  git(b.root, w.gitHome, ["add", "notes.txt"]);
+  const saved = {
+    dir: process.env.GIT_DIR,
+    tree: process.env.GIT_WORK_TREE,
+    index: process.env.GIT_INDEX_FILE,
+  };
   process.env.GIT_DIR = join(b.root, ".git");
   process.env.GIT_WORK_TREE = b.root;
+  process.env.GIT_INDEX_FILE = join(b.root, ".git", "index");
   try {
+    expect(git(a.root, w.gitHome, ["diff", "--cached", "--name-only"])).toBe(
+      "",
+    );
+    expect(git(a.root, w.gitHome, ["status", "--porcelain"])).toContain(
+      "behavior.md",
+    );
+    expect(
+      git(a.root, w.gitHome, ["rev-parse", "--show-toplevel"]).trim(),
+    ).toBe(a.root.replaceAll("\\", "/"));
     expect(
       await a.run("setup.push", { message: "location vars" }, approve),
     ).toMatchObject({ ok: true, result: { committed: true, pushed: true } });
   } finally {
+    if (saved.index === undefined) delete process.env.GIT_INDEX_FILE;
+    else process.env.GIT_INDEX_FILE = saved.index;
     if (saved.dir === undefined) delete process.env.GIT_DIR;
     else process.env.GIT_DIR = saved.dir;
     if (saved.tree === undefined) delete process.env.GIT_WORK_TREE;

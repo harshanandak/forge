@@ -7,7 +7,11 @@ import {
 } from "../../adapters/fs/index.ts";
 import { readNamedFiles } from "../../adapters/fs/named-files.ts";
 import { nodeProjectFiles } from "../../adapters/fs/project-files.ts";
-import { compileBundle } from "../../blocks/agent-config/index.ts";
+import { MANIFEST_SCHEMA } from "../../blocks/agent-config/schemas.ts";
+import {
+  compileBundle,
+  type AgentConfigManifest,
+} from "../../blocks/agent-config/index.ts";
 import {
   BLOCK_END,
   BLOCK_START,
@@ -30,7 +34,7 @@ import {
 } from "../../blocks/agent-config/plan.ts";
 import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
 import { resolveRouteChain } from "../../blocks/agent-config/resolve-route.ts";
-import { PIN_PATH } from "../../blocks/agent-config/source.ts";
+import { PIN_PATH, parseSource } from "../../blocks/agent-config/source.ts";
 import {
   normalizePublicKeyPem,
   TRUST_SCHEMA_VERSION,
@@ -45,9 +49,10 @@ import { digestBytes } from "../../core/config/pointer.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 import {
+  assertNoConfigFilters,
   assertNoUnrelatedStagedPaths,
   gitRunner,
-  headSha,
+  commitSha,
   mustSucceed,
   stagePaths,
   stepFailure,
@@ -793,7 +798,7 @@ async function pull(
   const profile = loadAndRender(root).bundle.manifest.profile.name;
   requireBoundProfile(profile, deviceRoot);
   const git = gitRunner(root, 55_000, signal);
-  const before = await headSha(git);
+  const before = await commitSha(git);
   const statusStep = "status --porcelain";
   const status = await git.run(statusStep, ["status", "--porcelain"]);
   mustSucceed(statusStep, status);
@@ -820,10 +825,27 @@ async function pull(
       },
     );
   mustSucceed("fetch", await git.run("fetch", ["fetch"]));
+  const target = await commitSha(git, "@{upstream}");
+  const show = "show upstream manifest";
+  const manifest = await git.run(show, ["show", `${target}:agent-config.yaml`]);
+  mustSucceed(show, manifest);
+  if (manifest.truncated) stepFailure(show, manifest);
+  const parsed = parseSource(
+    "agent-config.yaml",
+    manifest.stdout,
+    MANIFEST_SCHEMA,
+    yamlConfigCodec,
+  );
+  if (!parsed.ok) return invalid(parsed.problems);
+  if ((parsed.value as AgentConfigManifest).profile.name !== profile)
+    refuse(
+      "INPUT_CONFLICT",
+      "Upstream configuration belongs to a different profile.",
+    );
   const mergeStep = "merge --ff-only";
-  const merge = await git.run(mergeStep, ["merge", "--ff-only", "@{upstream}"]);
+  const merge = await git.run(mergeStep, ["merge", "--ff-only", target]);
   if (merge.timedOut || merge.exitCode === null) {
-    const after = await headSha(gitRunner(root, 10_000));
+    const after = await commitSha(gitRunner(root, 10_000));
     throw new ForgeFailure({
       code: "UNAVAILABLE",
       message: `git ${mergeStep} was interrupted; HEAD is ${after === before ? "unchanged" : "moved"}.`,
@@ -836,7 +858,7 @@ async function pull(
       "INPUT_CONFLICT",
       "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
     );
-  const after = await headSha(git);
+  const after = await commitSha(git);
   return { before, after, changed: before !== after };
 }
 
@@ -866,6 +888,7 @@ async function push(
   const paths = await stagePaths(git, root, candidates);
   if (paths.length === 0)
     refuse("INPUT_INVALID", "No configuration paths exist to stage.");
+  await assertNoConfigFilters(git, paths);
   mustSucceed("add", await git.run("add", ["add", "-A", "--", ...paths]));
   try {
     if (!(await worktreeMatchesIndex(git, paths)))
@@ -875,6 +898,7 @@ async function push(
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
     if (!(await worktreeMatchesIndex(git, paths)))
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
+    await assertNoConfigFilters(git, paths);
     await assertNoUnrelatedStagedPaths(git, candidates);
   } catch (error) {
     await unstagePaths(git, paths);
@@ -887,7 +911,7 @@ async function push(
   const committed = staged.exitCode === 1;
   if (committed)
     mustSucceed("commit", await git.run("commit", ["commit", "-m", message]));
-  const commit = await headSha(git);
+  const commit = await commitSha(git);
   const pushed = await git.run("push", ["push"]);
   if (pushed.timedOut || pushed.exitCode !== 0)
     throw new ForgeFailure({
