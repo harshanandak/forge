@@ -8,6 +8,7 @@ import {
   listMembers,
   MAX_INVITE_TTL_MS,
   memberRole,
+  memberRoles,
   mintInvite,
   redeemInvite,
   revokeInvite,
@@ -109,6 +110,30 @@ export class Directory {
             ? listInvites(this.#db(), project, actorApprover)
             : listMembers(this.#db(), project, actorApprover),
         );
+      }
+      if (route === "POST /member-roles") {
+        const projects = input.projects,
+          issuer = filled(input, "issuer"),
+          subject = filled(input, "subject");
+        if (
+          !Array.isArray(projects) ||
+          projects.length > 256 ||
+          !projects.every(
+            (project): project is string =>
+              typeof project === "string" && project !== "",
+          ) ||
+          issuer === undefined ||
+          subject === undefined
+        )
+          return refused(
+            "INPUT_INVALID",
+            "projects, issuer and subject are required",
+          );
+        return ok({
+          roles: Object.fromEntries(
+            memberRoles(this.#db(), projects, issuer, subject),
+          ),
+        });
       }
       if (route === "GET /member") {
         const project = url.searchParams.get("project"),

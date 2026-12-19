@@ -236,13 +236,40 @@ async function authorizedProjects(
   config: ClerkMcpConfig,
   subject: string,
 ): Promise<ReadonlyMap<string, MemberRole> | "unavailable"> {
-  const authorized = new Map<string, MemberRole>();
-  for (const project of admittedProjects(env)) {
-    const access = await standing(env, config, project, subject);
-    if (access === "unavailable") return "unavailable";
-    if (access !== "forbidden") authorized.set(project, access);
+  const admitted = admittedProjects(env);
+  const issuer = env.CLERK_ISSUER;
+  if (typeof issuer !== "string" || issuer !== config.frontendApiUrl)
+    return "unavailable";
+  const owner = env.FORGE_OWNER_SUBJECT;
+  if (typeof owner === "string" && owner !== "" && subject === owner)
+    return new Map(admitted.map((project) => [project, "owner" as const]));
+  const directory = directoryClient(env);
+  if (directory === undefined) return new Map();
+  try {
+    if (directory.memberRoles !== undefined) {
+      const roles = await directory.memberRoles(admitted, issuer, subject);
+      const authorized = new Map<string, MemberRole>();
+      for (const project of admitted) {
+        const role = roles.get(project);
+        if (role !== undefined) authorized.set(project, role);
+      }
+      return authorized;
+    }
+    const entries = await Promise.all(
+      admitted.map(
+        async (project) =>
+          [project, await standing(env, config, project, subject)] as const,
+      ),
+    );
+    const authorized = new Map<string, MemberRole>();
+    for (const [project, access] of entries) {
+      if (access === "unavailable") return "unavailable";
+      if (access !== "forbidden") authorized.set(project, access);
+    }
+    return authorized;
+  } catch {
+    return "unavailable";
   }
-  return authorized;
 }
 
 type ProjectResolution =
