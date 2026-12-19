@@ -196,6 +196,7 @@ export function createCloudReplyRefresher(options: {
   const forcedActive = new Set<string>();
   const forcedSlots = new Map<string, number>();
   let forcedDrain: Promise<void> | undefined;
+  let hadPendingResync = false;
   let nextForcedAt = Number.NEGATIVE_INFINITY;
   let stopped = false;
   let signalStop!: () => void;
@@ -236,7 +237,7 @@ export function createCloudReplyRefresher(options: {
       capacity.releaseFetch();
     }
     if (stopped || !validCloudReplyResult(row.op, result)) return false;
-    cache.write(
+    return cache.write(
       row.op,
       row.input,
       JSON.stringify(result),
@@ -244,7 +245,6 @@ export function createCloudReplyRefresher(options: {
       0,
       invalidations,
     );
-    return true;
   }
 
   async function cycleOnce(
@@ -372,7 +372,10 @@ export function createCloudReplyRefresher(options: {
           }
         });
       }
+    } catch (error) {
+      if (!hadPendingResync) throw error;
     } finally {
+      hadPendingResync = false;
       unsubscribe?.();
       unsubscribe = undefined;
       pending.clear();
@@ -397,6 +400,7 @@ export function createCloudReplyRefresher(options: {
         continue;
       if (!admit(key, request) && mode === "resync") {
         pending.set(key, request);
+        hadPendingResync = true;
         unsubscribe ??= capacity.onForcedRelease(promote);
       }
     }

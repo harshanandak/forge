@@ -60,7 +60,7 @@ function memoryCache(rows: readonly ReplyCacheRow[]) {
       readAt: number,
       invalidations: number,
     ) {
-      if (invalidations !== counter) return;
+      if (invalidations !== counter) return false;
       const key = keyOf(op, input);
       const row = stored.get(key) ?? {
         op,
@@ -73,6 +73,7 @@ function memoryCache(rows: readonly ReplyCacheRow[]) {
       row.fetchedAt = fetchedAt;
       row.readAt = Math.max(row.readAt, readAt);
       stored.set(key, row);
+      return true;
     },
     invalidations() {
       return counter;
@@ -635,4 +636,34 @@ test("resync shares queued and pending keys once and returns every forced slot",
   );
   for (let i = 0; i < 4; i++) expect(capacity.admitForced()).toBe(true);
   expect(capacity.admitForced()).toBe(false);
+});
+
+test("a failed fetch reports pending resync keys and admitted keys to both callers", async () => {
+  const gate = Promise.withResolvers<void>();
+  const { refresher } = forcedFixture(undefined, gate.promise);
+  const first = refresher.refreshNow(hotTargets(1, 2, 3, 4));
+  const pending = refresher.refreshNow(hotTargets(5, 6, 7), "resync");
+  await flush();
+  gate.reject(new Error("cloud down"));
+  expect(await Promise.all([first, pending])).toEqual([
+    { refreshed: [], dropped: targetKeys(1, 2, 3, 4) },
+    { refreshed: [], dropped: targetKeys(5, 6, 7) },
+  ]);
+});
+
+test("refreshNow drops a target invalidated during its fetch", async () => {
+  const cache = memoryCache([row()]);
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW,
+    wait: () => Promise.resolve(),
+    fetch: () => {
+      cache.invalidate(["issue.show"]);
+      return Promise.resolve(ISSUE);
+    },
+  });
+  expect(await refresher.refreshNow([row()])).toEqual({
+    refreshed: [],
+    dropped: [keyOf("issue.show", INPUT)],
+  });
 });

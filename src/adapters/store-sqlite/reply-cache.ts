@@ -147,7 +147,10 @@ function openWrapped(db: Binding): ReplyCache {
     },
     write(op, input, result, fetchedAt, readAt, invalidations) {
       open();
-      writeStatement.run(op, input, result, fetchedAt, readAt, invalidations);
+      return (
+        writeStatement.run(op, input, result, fetchedAt, readAt, invalidations)
+          .changes > 0
+      );
     },
     hot(since, limit, ops) {
       open();
