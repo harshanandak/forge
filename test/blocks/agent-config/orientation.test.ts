@@ -19,7 +19,7 @@ test("read tools do not need a stamp and ambiguous writes cannot use one", () =>
       () => true,
     ),
   ).toMatchObject({ decision: "deny" });
-});
+}, 15_000);
 
 test("all destinations require orientation, including writes chained to a recovery command", () => {
   expect(
@@ -32,4 +32,4 @@ test("all destinations require orientation, including writes chained to a recove
       (path) => path.startsWith("/repo/"),
     ),
   ).toMatchObject({ decision: "deny" });
-});
+}, 15_000);

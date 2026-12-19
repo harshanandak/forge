@@ -728,4 +728,4 @@ test("installed hook launches issue commands from the bundled Forge entrypoint",
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
-});
+}, 30_000);

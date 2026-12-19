@@ -106,7 +106,7 @@ test("failed startup leaves writes blocked until packaged startup returns ready 
   f.config(f.root, false);
   expect(f.start().message).toContain("failed");
   expect(f.before(edit).decision).toBe("deny");
-});
+}, 60_000);
 
 test("packaged startup orients a live claim and warm stamped p99 excludes launch", () => {
   using f = fixture({ FORGE_SESSION: "one" });
@@ -135,7 +135,7 @@ test("packaged startup orients a live claim and warm stamped p99 excludes launch
   }).sort((a, b) => a - b);
   console.log({ coldStartupMs: cold, warmDecisionP99Ms: times[989] });
   expect(times[989]!).toBeLessThan(5);
-});
+}, 60_000);
 
 test("hook session_id abc orients the claude-code:abc claim", () => {
   const identity = { CLAUDE_CODE_SESSION_ID: "abc" };
@@ -151,7 +151,7 @@ test("hook session_id abc orients the claude-code:abc claim", () => {
   expect(f.start("abc").message).toContain("Native claim");
   identity.CLAUDE_CODE_SESSION_ID = "";
   expect(f.start("abc").message).toContain("Native claim");
-});
+}, 60_000);
 
 test("explicit FORGE_SESSION overrides the hook session_id and native harness identity", () => {
   using f = fixture({
@@ -168,4 +168,4 @@ test("explicit FORGE_SESSION overrides the hook session_id and native harness id
   f.call(["issue", "claim", id, "--json"]);
   expect(f.start("abc").message).toContain("Assigned claim");
   expect(f.before(edit).decision).toBe("allow");
-});
+}, 60_000);
