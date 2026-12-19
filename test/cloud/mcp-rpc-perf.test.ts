@@ -148,6 +148,22 @@ test(
     expect(filteredBody.result.tools.map((tool) => tool.name)).toEqual([
       "issue_list",
     ]);
+
+    const denyAllPolicy = {
+      allows: () => false,
+      called: () => undefined,
+    };
+    const denied = await mcpRpc(
+      makeList({ mode: "compact" }, compactTag!),
+      run,
+      denyAllPolicy,
+    );
+    expect(denied.status).toBe(200);
+    expect(denied.headers.get("etag")).not.toBe(compactTag);
+    const deniedBody = (await denied.json()) as {
+      result: { tools: { name: string }[] };
+    };
+    expect(deniedBody.result.tools).toEqual([]);
   },
   timeout,
 );

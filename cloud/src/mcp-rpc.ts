@@ -282,8 +282,8 @@ function listTools(
   if (offset > visible.length) return failure(id, -32602, "Invalid cursor");
   const policyKey =
     visible.length === tools.length
-      ? ""
-      : visible.map((tool) => tool.name).join("\0");
+      ? "*"
+      : `:${visible.map((tool) => tool.name).join("\0")}`;
   const cacheKey = `${mode}:${offset}:${limit ?? ""}:${policyKey}`;
   let cache = listPageCaches.get(tools);
   let cached = cache?.get(cacheKey);
