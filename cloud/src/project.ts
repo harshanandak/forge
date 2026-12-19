@@ -1988,11 +1988,11 @@ export class Project {
       return;
     }
     if (frame.head === head) {
-      this.#send(socket, syncPositionFrame("ok", epoch, head));
+      this.#send(socket, syncPositionFrame("ok", epoch, head, true));
       return;
     }
     if ((this.#syncHistoryFloor ?? head) > frame.head) {
-      this.#send(socket, syncPositionFrame("resync", epoch, head));
+      this.#send(socket, syncPositionFrame("resync", epoch, head, true));
       return;
     }
     const missed = new Set<string>();
@@ -2004,8 +2004,8 @@ export class Project {
     );
     this.#send(
       socket,
-      changedFrameText(epoch, head, issues) ??
-        syncPositionFrame("resync", epoch, head),
+      changedFrameText(epoch, head, issues, true) ??
+        syncPositionFrame("resync", epoch, head, true),
     );
   }
 

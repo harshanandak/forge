@@ -198,6 +198,8 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+const reply = { reply: "hello", last: true };
+
 const changed = (head = 7): SyncSocketChange => ({
   epoch: "sha256:abc",
   head,
@@ -717,7 +719,9 @@ test("hello is sent on open and reconnect hello carries the last applied positio
   const first = h.sockets.created[0]!;
   first.open();
   expect(sentFrames(first)).toEqual([{ type: "hello", epoch: "", head: 0 }]);
-  first.frame(JSON.stringify({ type: "ok", epoch: "sha256:abc", head: 7 }));
+  first.frame(
+    JSON.stringify({ ...reply, type: "ok", epoch: "sha256:abc", head: 7 }),
+  );
   expect(agent.changes).toEqual([]);
   expect(agent.resyncs).toEqual([]);
   first.emitClose({ code: 1006 });
@@ -814,7 +818,9 @@ test("close 4410 clears the tracked position so the next hello starts empty", as
   await flush();
   const first = h.sockets.created[0]!;
   first.open();
-  first.frame(JSON.stringify({ type: "ok", epoch: changed().epoch, head: 4 }));
+  first.frame(
+    JSON.stringify({ ...reply, type: "ok", epoch: changed().epoch, head: 4 }),
+  );
   first.frame(
     JSON.stringify({
       type: "changed",
@@ -842,7 +848,9 @@ test("a live push ahead of the hello reply does not stale-drop the catch-up for 
     JSON.stringify({ type: "changed", epoch: "sha256:abc", head, issues });
   const first = h.sockets.created[0]!;
   first.open();
-  first.frame(JSON.stringify({ type: "ok", epoch: changed().epoch, head: 4 }));
+  first.frame(
+    JSON.stringify({ ...reply, type: "ok", epoch: changed().epoch, head: 4 }),
+  );
   first.frame(frame(5, ["forge-5"]));
   first.emitClose({ code: 1006 });
   h.timers.next();
@@ -854,14 +862,19 @@ test("a live push ahead of the hello reply does not stale-drop the catch-up for 
   ]);
   second.frame(frame(11, ["forge-11"]));
   second.frame(
-    frame(11, [
-      "forge-6",
-      "forge-7",
-      "forge-8",
-      "forge-9",
-      "forge-10",
-      "forge-11",
-    ]),
+    JSON.stringify({
+      ...reply,
+      type: "changed",
+      ...changed(11),
+      issues: [
+        "forge-6",
+        "forge-7",
+        "forge-8",
+        "forge-9",
+        "forge-10",
+        "forge-11",
+      ],
+    }),
   );
   second.frame(frame(12, ["forge-12"]));
   second.frame(frame(11, ["forge-11"]));
@@ -894,7 +907,9 @@ test("a hello hook position behind the tracked position still applies the catch-
   await flush();
   const first = h.sockets.created[0]!;
   first.open();
-  first.frame(JSON.stringify({ type: "ok", epoch: changed().epoch, head: 4 }));
+  first.frame(
+    JSON.stringify({ ...reply, type: "ok", epoch: changed().epoch, head: 4 }),
+  );
   first.frame(
     JSON.stringify({
       type: "changed",
@@ -1038,7 +1053,9 @@ test("failed delivery reconnects from the last success and retries before later 
   await flush();
   const socket = h.sockets.created[0]!;
   socket.open();
-  socket.frame(JSON.stringify({ type: "ok", epoch: changed().epoch, head: 4 }));
+  socket.frame(
+    JSON.stringify({ ...reply, type: "ok", epoch: changed().epoch, head: 4 }),
+  );
   const frame = (head: number) =>
     JSON.stringify({ type: "changed", ...changed(head) });
   socket.frame(frame(5));
@@ -1053,7 +1070,7 @@ test("failed delivery reconnects from the last success and retries before later 
   expect(sentFrames(retry)).toEqual([
     { type: "hello", epoch: changed().epoch, head: 5 },
   ]);
-  retry.frame(frame(6));
+  retry.frame(JSON.stringify({ ...reply, type: "changed", ...changed(6) }));
   expect(seen).toEqual([5, 6, 6]);
   retry.emitClose({ code: 1006 });
   h.timers.next();
@@ -1162,7 +1179,7 @@ test("a failed catch-up behind a live push retries the original hello even if th
   const first = h.sockets.created[0]!;
   first.open();
   first.frame(JSON.stringify({ type: "changed", ...changed(11) }));
-  const catchUp = JSON.stringify({ type: "changed", ...changed(10) });
+  const catchUp = JSON.stringify({ ...reply, type: "changed", ...changed(10) });
   first.frame(catchUp);
   h.timers.next();
   await flush();
@@ -1175,7 +1192,7 @@ test("a failed catch-up behind a live push retries the original hello even if th
   expect(seen).toEqual([11, 10, 10]);
 });
 
-async function pendingCatchUp() {
+async function pendingCatchUp(liveFirst = true) {
   const h = harness();
   const seen: number[] = [];
   h.hub.acquire(
@@ -1189,7 +1206,9 @@ async function pendingCatchUp() {
   await flush();
   const first = h.sockets.created[0]!;
   first.open();
-  first.frame(JSON.stringify({ type: "ok", epoch: changed().epoch, head: 5 }));
+  first.frame(
+    JSON.stringify({ ...reply, type: "ok", epoch: changed().epoch, head: 5 }),
+  );
   const reconnect = async () => {
     h.timers.next();
     await flush();
@@ -1205,8 +1224,17 @@ async function pendingCatchUp() {
   expect(sentFrames(socket)).toEqual(hello(5));
   const push = (head: number) =>
     socket.frame(JSON.stringify({ type: "changed", ...changed(head) }));
-  push(11);
-  return { socket, seen, push, reconnect, hello };
+  const catchUp = (last = true) =>
+    socket.frame(
+      JSON.stringify({
+        type: "changed",
+        ...changed(10),
+        reply: "hello",
+        last: last || undefined,
+      }),
+    );
+  if (liveFirst) push(11);
+  return { socket, seen, push, reconnect, hello, catchUp };
 }
 
 test("live 11 succeeds and live 12 fails before catch-up so the retry still starts at 5", async () => {
@@ -1216,20 +1244,59 @@ test("live 11 succeeds and live 12 fails before catch-up so the retry still star
   expect(sentFrames(await h.reconnect())).toEqual(h.hello(5));
 });
 
-test("catch-up through 10 after live 11 delivers both and resumes at the maximum head", async () => {
+test("catch-up through 10 after live 11 delivers both and resumes at the reply head", async () => {
   const h = await pendingCatchUp();
-  h.push(10);
+  h.catchUp();
   expect(h.seen).toEqual([11, 10]);
   h.socket.emitClose({ code: 1006 });
-  expect(sentFrames(await h.reconnect())).toEqual(h.hello(11));
+  expect(sentFrames(await h.reconnect())).toEqual(h.hello(10));
+});
+
+test("a delivery failure after an overtaken reply retries from the reply head", async () => {
+  const h = await pendingCatchUp();
+  h.catchUp();
+  h.push(12);
+  expect(h.seen).toEqual([11, 10]);
+  expect(sentFrames(await h.reconnect())).toEqual(h.hello(10));
 });
 
 test("a delivery failure after catch-up retries from the last delivered head", async () => {
-  const h = await pendingCatchUp();
-  h.push(10);
+  const h = await pendingCatchUp(false);
+  h.catchUp();
+  h.push(11);
   h.push(12);
-  expect(h.seen).toEqual([11, 10]);
+  expect(h.seen).toEqual([10, 11]);
   expect(sentFrames(await h.reconnect())).toEqual(h.hello(11));
+});
+
+test("ordinary catch-up followed by live pushes resumes at the latest head", async () => {
+  const h = await pendingCatchUp(false);
+  h.catchUp();
+  h.push(11);
+  h.push(13);
+  expect(h.seen).toEqual([10, 11, 13]);
+  h.socket.emitClose({ code: 1006 });
+  expect(sentFrames(await h.reconnect())).toEqual(h.hello(13));
+});
+
+for (const complete of [false, true]) {
+  test(`split hello acknowledges only the final frame (complete=${complete})`, async () => {
+    const h = await pendingCatchUp(false);
+    h.catchUp(false);
+    if (complete) h.catchUp();
+    expect(h.seen).toEqual(complete ? [10, 10] : [10]);
+    h.socket.emitClose({ code: 1006 });
+    expect(sentFrames(await h.reconnect())).toEqual(h.hello(complete ? 10 : 5));
+  });
+}
+
+test("an old server without markers leaves the original hello intact across live pushes", async () => {
+  const h = await pendingCatchUp(false);
+  h.push(6);
+  h.push(11);
+  expect(h.seen).toEqual([6, 11]);
+  h.socket.emitClose({ code: 1006 });
+  expect(sentFrames(await h.reconnect())).toEqual(h.hello(5));
 });
 
 for (const baseline of [
@@ -1253,7 +1320,12 @@ for (const baseline of [
     socket.frame(JSON.stringify({ type: "changed", ...changed(11) }));
     expect(agent.changes).toEqual([changed(11)]);
     socket.frame(
-      JSON.stringify({ type: "resync", epoch: changed().epoch, head: 11 }),
+      JSON.stringify({
+        ...reply,
+        type: "resync",
+        epoch: changed().epoch,
+        head: 11,
+      }),
     );
     h.timers.next();
     await flush();
@@ -1273,7 +1345,9 @@ for (const type of ["ok", "resync"]) {
     socket.open();
     socket.frame(JSON.stringify({ type: "changed", ...changed(11) }));
     expect(agent.changes).toEqual([changed(11)]);
-    socket.frame(JSON.stringify({ type, epoch: changed().epoch, head: 11 }));
+    socket.frame(
+      JSON.stringify({ ...reply, type, epoch: changed().epoch, head: 11 }),
+    );
     expect(agent.resyncs).toEqual(type === "resync" ? ["resync"] : []);
     socket.emitClose({ code: 1006 });
     h.timers.next();

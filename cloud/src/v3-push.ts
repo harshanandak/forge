@@ -94,13 +94,23 @@ export function syncFrameWithinCap(text: string): boolean {
   return new TextEncoder().encode(text).byteLength <= SYNC_FRAME_BYTES;
 }
 
+const helloReply = { reply: "hello", last: true };
+
 export function changedFrameText(
   epoch: string,
   head: number,
   issues: readonly string[],
+  reply = false,
 ): string | undefined {
-  if (issues.length > SYNC_CHANGED_MAX_ISSUES) return undefined;
-  const text = JSON.stringify({ type: "changed", epoch, head, issues });
+  if (issues.length + (reply ? 2 : 0) > SYNC_CHANGED_MAX_ISSUES)
+    return undefined;
+  const text = JSON.stringify({
+    type: "changed",
+    epoch,
+    head,
+    issues,
+    ...(reply && helloReply),
+  });
   return syncFrameWithinCap(text) ? text : undefined;
 }
 
@@ -108,8 +118,9 @@ export function syncPositionFrame(
   type: "ok" | "resync",
   epoch: string,
   head: number,
+  reply = false,
 ): string {
-  return JSON.stringify({ type, epoch, head });
+  return JSON.stringify({ type, epoch, head, ...(reply && helloReply) });
 }
 
 export function closeSync(

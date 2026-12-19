@@ -246,10 +246,11 @@ export function createServeServer(options: ServeOptions): ServeServer {
     epoch: string,
     head: number,
     issues: readonly string[],
+    reply = false,
   ): void => {
     let frames: readonly string[];
     try {
-      frames = changedFrames(epoch, head, issues);
+      frames = changedFrames(epoch, head, issues, reply);
     } catch {
       return;
     }
@@ -525,7 +526,18 @@ export function createServeServer(options: ServeOptions): ServeServer {
       return;
     }
     if (result.kind === "changed")
-      sendChanged(record, result.epoch, result.head, result.issues);
+      sendChanged(record, result.epoch, result.head, result.issues, true);
+    else
+      sendText(
+        record,
+        JSON.stringify({
+          type: "ok",
+          epoch: result.epoch,
+          head: result.head,
+          reply: "hello",
+          last: true,
+        }),
+      );
   };
 
   const registerSyncSocket = (args: {

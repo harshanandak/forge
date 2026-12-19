@@ -77,8 +77,8 @@ interface Attempt {
   openedAt: number | undefined;
   closed: boolean;
   skipped: Set<Subscriber>;
-  helloBaseline: SyncSocketHello | undefined;
-  livePosition: SyncSocketHello | undefined;
+  replyDone: boolean;
+  seen: (SyncSocketHello & { changed: boolean }) | undefined;
 }
 interface Entry {
   readonly url: string;
@@ -88,8 +88,7 @@ interface Entry {
   restoring: boolean;
   failures: number;
   terminal: SyncSocketStop | undefined;
-  position: SyncSocketHello | undefined;
-  retryFrom: SyncSocketHello | undefined;
+  ack: SyncSocketHello | undefined;
 }
 interface Backoff {
   readonly initialMs: number;
@@ -145,13 +144,14 @@ function frameText(data: unknown): string | undefined {
     : undefined;
 }
 
-type SyncInbound =
+type SyncInbound = { reply: boolean; last: boolean } & (
   | { readonly kind: "changed"; readonly change: SyncSocketChange }
   | {
       readonly kind: "ok" | "resync";
       readonly epoch: string;
       readonly head: number;
-    };
+    }
+);
 
 function syncInboundFrame(data: unknown): SyncInbound | undefined {
   const text = frameText(data);
@@ -179,8 +179,14 @@ function syncInboundFrame(data: unknown): SyncInbound | undefined {
     frame.head < 0
   )
     return undefined;
+  const markers = { reply: frame.reply === "hello", last: frame.last === true };
   if (frame.type !== "changed")
-    return { kind: frame.type, epoch: frame.epoch, head: frame.head };
+    return {
+      ...markers,
+      kind: frame.type,
+      epoch: frame.epoch,
+      head: frame.head,
+    };
   if (!Array.isArray(frame.issues)) return undefined;
   const issues: string[] = [];
   for (const issue of frame.issues) {
@@ -188,6 +194,7 @@ function syncInboundFrame(data: unknown): SyncInbound | undefined {
     issues.push(issue);
   }
   return {
+    ...markers,
     kind: "changed",
     change: { epoch: frame.epoch, head: frame.head, issues },
   };
@@ -359,8 +366,7 @@ export function createSyncSocketHub(
     finishAttempt(entry, attempt);
     const outcome = closeOutcome(close);
     if (outcome === "restored") {
-      entry.position = undefined;
-      entry.retryFrom = undefined;
+      entry.ack = undefined;
     }
     if (outcome === "restored" || outcome === "reconnect") {
       if (stableClose(attempt)) entry.failures = 0;
@@ -375,7 +381,7 @@ export function createSyncSocketHub(
   };
   const sendHello = (entry: Entry, attempt: Attempt) => {
     if (attempt.socket === undefined) return;
-    let hello = entry.retryFrom;
+    let hello = entry.ack;
     for (const subscriber of [...entry.subscribers]) {
       if (subscriber.disposed || attempt.skipped.has(subscriber)) continue;
       try {
@@ -390,9 +396,8 @@ export function createSyncSocketHub(
         continue;
       }
     }
-    const position = validHello(hello ?? entry.position);
-    attempt.helloBaseline = position;
-    entry.retryFrom = position;
+    const position = validHello(hello);
+    entry.ack = position;
     try {
       attempt.socket?.send(
         JSON.stringify({
@@ -409,19 +414,19 @@ export function createSyncSocketHub(
     if (!current(entry, attempt) || attempt.closed || !attempt.open) return;
     const inbound = syncInboundFrame(data);
     if (inbound === undefined) return;
-    const baseline = attempt.helloBaseline;
-    const live = attempt.livePosition;
     const { epoch, head } =
       inbound.kind === "changed" ? inbound.change : inbound;
-    const active = baseline?.epoch === epoch;
-    const previous = active ? baseline : (live ?? entry.position);
+    const ack = entry.ack;
+    if (!ack || (inbound.reply && attempt.replyDone)) return;
+    const previous = inbound.reply ? undefined : attempt.seen;
+    const floor = previous ?? ack;
     if (inbound.kind === "changed") {
-      if (previous && (previous.epoch !== epoch || head <= previous.head))
-        return;
-    } else if (previous?.epoch === epoch) {
-      const acceptEqual =
-        baseline !== undefined && (!active || inbound.kind === "ok");
-      if (head < previous.head || (head === previous.head && !acceptEqual))
+      if (floor.epoch && (floor.epoch !== epoch || head <= floor.head)) return;
+    } else if (floor.epoch === epoch) {
+      if (
+        head < floor.head ||
+        (head === floor.head && !inbound.reply && !previous?.changed)
+      )
         return;
     }
     if (inbound.kind !== "ok") {
@@ -438,34 +443,18 @@ export function createSyncSocketHub(
       }
       if (!current(entry, attempt)) return;
       if (failed) {
-        entry.retryFrom ??= validHello(entry.position);
         reconnect(entry, attempt);
         return;
       }
     }
-    if (
-      baseline !== undefined &&
-      inbound.kind === "changed" &&
-      !(
-        active &&
-        (head === baseline.head + 1 ||
-          (live !== undefined && head <= live.head))
-      )
-    ) {
-      attempt.livePosition = { epoch, head };
-      return;
+    if (inbound.reply) {
+      if (!inbound.last) return;
+      attempt.replyDone = true;
+      attempt.seen = undefined;
+    } else if (!attempt.replyDone) {
+      attempt.seen = { epoch, head, changed: inbound.kind === "changed" };
     }
-    attempt.helloBaseline = undefined;
-    attempt.livePosition = undefined;
-    entry.retryFrom = undefined;
-    entry.position = {
-      epoch,
-      head: Math.max(
-        head,
-        live?.epoch === epoch ? live.head : head,
-        entry.position?.epoch === epoch ? entry.position.head : head,
-      ),
-    };
+    if (attempt.replyDone) entry.ack = { epoch, head };
   };
   const connect = (entry: Entry) => {
     if (
@@ -482,8 +471,8 @@ export function createSyncSocketHub(
       openedAt: undefined,
       closed: false,
       skipped: new Set(),
-      helloBaseline: undefined,
-      livePosition: undefined,
+      replyDone: false,
+      seen: undefined,
     };
     entry.attempt = attempt;
     void connectAttempt(entry, attempt);
@@ -607,8 +596,7 @@ export function createSyncSocketHub(
           restoring: false,
           failures: 0,
           terminal: undefined,
-          position: undefined,
-          retryFrom: undefined,
+          ack: undefined,
         };
         entries.set(key, entry);
       }
