@@ -476,6 +476,7 @@ test("sync hello catches up a reconnected socket over the missed range", async (
         candidate.type === "changed" && (candidate.head as number) > head,
       "catch-up changed frame",
     );
+    expect(catchup).toMatchObject({ reply: "hello", last: true });
     expect(catchup.issues).toEqual([one, two]);
     expect(catchup.head as number).toBeGreaterThan(head);
     const three = await createIssue(h, device.token, "sync-catchup-4", "Three");
@@ -486,6 +487,8 @@ test("sync hello catches up a reconnected socket over the missed range", async (
         candidate.issues.includes(three),
       "live changed frame after catch-up",
     );
+    expect(live).not.toHaveProperty("reply");
+    expect(live).not.toHaveProperty("last");
     expect(live.issues).toContain(three);
   } finally {
     for (const client of clients) client.close();
@@ -531,8 +534,12 @@ test("sync closes out-of-order, repeated and wrong-epoch hellos and inbound chan
 
     const current = await openClient();
     current.send(JSON.stringify({ type: "hello", epoch, head }));
-    await sleep(150);
-    expect(current.messages).toEqual([]);
+    expect(
+      await current.waitForFrame(
+        (frame) => frame.type === "ok",
+        "current hello",
+      ),
+    ).toEqual({ type: "ok", epoch, head, reply: "hello", last: true });
     current.send(JSON.stringify({ type: "hello", epoch, head }));
     expect(await current.closed).toMatchObject({ code: 4400 });
 

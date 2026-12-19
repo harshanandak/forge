@@ -114,6 +114,23 @@ test("changed frames stay within the frame byte bound and carry every issue once
   expect(changedFrames("e", 0, [])).toHaveLength(1);
 }, 30_000);
 
+test("split hello replies tag every batch and only the final batch is last", () => {
+  const issues = Array.from({ length: 500 }, (_, i) => String(i));
+  const frames = changedFrames("e", 42, issues, true);
+  expect(frames.length).toBeGreaterThan(1);
+  for (const [index, text] of frames.entries()) {
+    const frame = JSON.parse(text) as {
+      reply: string;
+      issues: string[];
+      last?: boolean;
+    };
+    expect(frame.reply).toBe("hello");
+    expect(frame.issues.length).toBeLessThanOrEqual(249);
+    if (index === frames.length - 1) expect(frame.last).toBe(true);
+    else expect(frame).not.toHaveProperty("last");
+  }
+}, 30_000);
+
 interface WsContractClient {
   readonly messages: string[];
   send(data: string): void;

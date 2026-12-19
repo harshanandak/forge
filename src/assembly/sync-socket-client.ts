@@ -77,9 +77,8 @@ interface Attempt {
   openedAt: number | undefined;
   closed: boolean;
   skipped: Set<Subscriber>;
-  helloBaseline: SyncSocketHello | undefined;
-  helloPending: boolean;
-  helloMaxHead: number | undefined;
+  replyDone: boolean;
+  seen: (SyncSocketHello & { changed: boolean }) | undefined;
 }
 interface Entry {
   readonly url: string;
@@ -89,7 +88,7 @@ interface Entry {
   restoring: boolean;
   failures: number;
   terminal: SyncSocketStop | undefined;
-  position: SyncSocketHello | undefined;
+  ack: SyncSocketHello | undefined;
 }
 interface Backoff {
   readonly initialMs: number;
@@ -145,13 +144,14 @@ function frameText(data: unknown): string | undefined {
     : undefined;
 }
 
-type SyncInbound =
+type SyncInbound = { reply: boolean; last: boolean } & (
   | { readonly kind: "changed"; readonly change: SyncSocketChange }
   | {
       readonly kind: "ok" | "resync";
       readonly epoch: string;
       readonly head: number;
-    };
+    }
+);
 
 function syncInboundFrame(data: unknown): SyncInbound | undefined {
   const text = frameText(data);
@@ -179,8 +179,14 @@ function syncInboundFrame(data: unknown): SyncInbound | undefined {
     frame.head < 0
   )
     return undefined;
+  const markers = { reply: frame.reply === "hello", last: frame.last === true };
   if (frame.type !== "changed")
-    return { kind: frame.type, epoch: frame.epoch, head: frame.head };
+    return {
+      ...markers,
+      kind: frame.type,
+      epoch: frame.epoch,
+      head: frame.head,
+    };
   if (!Array.isArray(frame.issues)) return undefined;
   const issues: string[] = [];
   for (const issue of frame.issues) {
@@ -188,6 +194,7 @@ function syncInboundFrame(data: unknown): SyncInbound | undefined {
     issues.push(issue);
   }
   return {
+    ...markers,
     kind: "changed",
     change: { epoch: frame.epoch, head: frame.head, issues },
   };
@@ -358,30 +365,39 @@ export function createSyncSocketHub(
     attempt.closed = true;
     finishAttempt(entry, attempt);
     const outcome = closeOutcome(close);
-    if (outcome === "restored") entry.position = undefined;
+    if (outcome === "restored") {
+      entry.ack = undefined;
+    }
     if (outcome === "restored" || outcome === "reconnect") {
       if (stableClose(attempt)) entry.failures = 0;
       if (outcome === "restored") restore(entry);
       else schedule(entry);
     } else stop(entry, outcome);
   };
+  const reconnect = (entry: Entry, attempt: Attempt) => {
+    if (!current(entry, attempt)) return;
+    closeAttempt(entry, attempt, { code: 1006, reason: "" });
+    closeSocket(attempt.socket);
+  };
   const sendHello = (entry: Entry, attempt: Attempt) => {
     if (attempt.socket === undefined) return;
-    let hello: SyncSocketHello | undefined;
-    for (const subscriber of entry.subscribers) {
-      if (subscriber.disposed || subscriber.input.hello === undefined) continue;
+    let hello = entry.ack;
+    for (const subscriber of [...entry.subscribers]) {
+      if (subscriber.disposed || attempt.skipped.has(subscriber)) continue;
       try {
-        hello = subscriber.input.hello();
+        const value = subscriber.input.hello?.();
+        if (value === undefined) continue;
+        const candidate = validHello(value);
+        if (hello === undefined) hello = candidate;
+        else if (candidate.epoch !== hello.epoch)
+          hello = { epoch: "", head: 0 };
+        else if (candidate.head < hello.head) hello = candidate;
       } catch {
-        hello = undefined;
+        continue;
       }
-      break;
     }
-    const position = validHello(hello ?? entry.position);
-    attempt.helloBaseline =
-      position.epoch === "" && position.head === 0 ? undefined : position;
-    attempt.helloPending = true;
-    attempt.helloMaxHead = undefined;
+    const position = validHello(hello);
+    entry.ack = position;
     try {
       attempt.socket?.send(
         JSON.stringify({
@@ -391,115 +407,57 @@ export function createSyncSocketHub(
         }),
       );
     } catch {
-      closeSocket(attempt.socket);
-      closeAttempt(entry, attempt, { code: 1006, reason: "" });
-      return;
+      reconnect(entry, attempt);
     }
   };
-  const stalePosition = (entry: Entry, epoch: string, head: number): boolean =>
-    entry.position !== undefined &&
-    entry.position.epoch === epoch &&
-    head <= entry.position.head;
   const emitFrame = (entry: Entry, attempt: Attempt, data: unknown) => {
     if (!current(entry, attempt) || attempt.closed || !attempt.open) return;
     const inbound = syncInboundFrame(data);
     if (inbound === undefined) return;
-    const baseline = attempt.helloPending ? attempt.helloBaseline : undefined;
-    const applyPosition = (epoch: string, head: number) => {
-      entry.position =
-        entry.position?.epoch === epoch
-          ? { epoch, head: Math.max(entry.position.head, head) }
-          : { epoch, head };
-    };
-    const settleHello = (
-      epoch: string,
-      head: number,
-      kind: "changed" | "ok" | "resync",
-    ) => {
-      if (baseline === undefined) return;
-      if (epoch !== baseline.epoch) {
-        attempt.helloPending = false;
-        attempt.helloBaseline = undefined;
-        attempt.helloMaxHead = undefined;
-        return;
-      }
-      if (
-        kind === "ok" ||
-        kind === "resync" ||
-        (attempt.helloMaxHead !== undefined && head <= attempt.helloMaxHead)
-      ) {
-        attempt.helloPending = false;
-        attempt.helloBaseline = undefined;
-        attempt.helloMaxHead = undefined;
-        return;
-      }
-      attempt.helloMaxHead = Math.max(attempt.helloMaxHead ?? head, head);
-    };
+    const { epoch, head } =
+      inbound.kind === "changed" ? inbound.change : inbound;
+    const ack = entry.ack;
+    if (!ack || (inbound.reply && attempt.replyDone)) return;
+    const previous =
+      inbound.reply || (ack.epoch && !attempt.replyDone)
+        ? undefined
+        : attempt.seen;
+    const floor = previous ?? ack;
     if (inbound.kind === "changed") {
-      const { change } = inbound;
-      const active = baseline !== undefined && change.epoch === baseline.epoch;
+      if (floor.epoch && (floor.epoch !== epoch || head <= floor.head)) return;
+    } else if (floor.epoch === epoch) {
       if (
-        !active &&
-        entry.position !== undefined &&
-        change.epoch !== entry.position.epoch
+        head < floor.head ||
+        (head === floor.head && !inbound.reply && !previous?.changed)
       )
         return;
-      if (
-        active
-          ? change.head <= baseline.head
-          : stalePosition(entry, change.epoch, change.head)
-      )
-        return;
-      settleHello(change.epoch, change.head, "changed");
-      applyPosition(change.epoch, change.head);
+    }
+    if (inbound.kind !== "ok") {
+      let failed = false;
       for (const subscriber of [...entry.subscribers]) {
         if (subscriber.disposed) continue;
         try {
-          subscriber.input.onChanged(change);
+          if (inbound.kind === "changed")
+            subscriber.input.onChanged(inbound.change);
+          else subscriber.input.onResync?.();
         } catch {
-          continue;
+          failed = true;
         }
       }
-      return;
-    }
-    if (baseline === undefined && attempt.helloPending) {
-      attempt.helloPending = false;
-      attempt.helloMaxHead = undefined;
-      applyPosition(inbound.epoch, inbound.head);
-      if (inbound.kind !== "resync") return;
-      for (const subscriber of [...entry.subscribers]) {
-        if (subscriber.disposed) continue;
-        try {
-          subscriber.input.onResync?.();
-        } catch {
-          continue;
-        }
-      }
-      return;
-    }
-    const active = baseline !== undefined && inbound.epoch === baseline.epoch;
-    if (active && inbound.head === baseline.head && inbound.kind === "ok") {
-      settleHello(inbound.epoch, inbound.head, inbound.kind);
-      applyPosition(inbound.epoch, inbound.head);
-      return;
-    }
-    if (
-      active
-        ? inbound.head <= baseline.head
-        : stalePosition(entry, inbound.epoch, inbound.head)
-    )
-      return;
-    settleHello(inbound.epoch, inbound.head, inbound.kind);
-    applyPosition(inbound.epoch, inbound.head);
-    if (inbound.kind !== "resync") return;
-    for (const subscriber of [...entry.subscribers]) {
-      if (subscriber.disposed) continue;
-      try {
-        subscriber.input.onResync?.();
-      } catch {
-        continue;
+      if (!current(entry, attempt)) return;
+      if (failed) {
+        reconnect(entry, attempt);
+        return;
       }
     }
+    if (inbound.reply) {
+      if (!inbound.last) return;
+      attempt.replyDone = true;
+      attempt.seen = undefined;
+    } else if (!attempt.replyDone) {
+      attempt.seen = { epoch, head, changed: inbound.kind === "changed" };
+    }
+    if (attempt.replyDone) entry.ack = { epoch, head };
   };
   const connect = (entry: Entry) => {
     if (
@@ -516,9 +474,8 @@ export function createSyncSocketHub(
       openedAt: undefined,
       closed: false,
       skipped: new Set(),
-      helloBaseline: undefined,
-      helloPending: false,
-      helloMaxHead: undefined,
+      replyDone: false,
+      seen: undefined,
     };
     entry.attempt = attempt;
     void connectAttempt(entry, attempt);
@@ -642,7 +599,7 @@ export function createSyncSocketHub(
           restoring: false,
           failures: 0,
           terminal: undefined,
-          position: undefined,
+          ack: undefined,
         };
         entries.set(key, entry);
       }

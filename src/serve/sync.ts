@@ -91,14 +91,22 @@ export function changedFrames(
   epoch: string,
   head: number,
   issues: readonly string[],
+  reply = false,
 ): readonly string[] {
   const frames: string[] = [];
   let batch: string[] = [];
-  const text = (values: readonly string[]): string =>
-    JSON.stringify({ type: "changed", epoch, head, issues: values });
+  const text = (values: readonly string[], last = true): string =>
+    JSON.stringify({
+      type: "changed",
+      epoch,
+      head,
+      issues: values,
+      reply: reply ? "hello" : undefined,
+      last: reply && last ? true : undefined,
+    });
   const flush = (): void => {
     if (batch.length === 0) return;
-    frames.push(text(batch));
+    frames.push(text(batch, false));
     batch = [];
   };
   const byteLength = (value: string): number =>
@@ -106,19 +114,19 @@ export function changedFrames(
   if (byteLength(text([])) > SYNC_FRAME_BYTES)
     throw new Error("changed frame envelope exceeds the frame byte bound");
   for (const issue of issues) {
-    if (batch.length === 0 && byteLength(text([issue])) > SYNC_FRAME_BYTES)
-      throw new Error("changed issue exceeds the frame byte bound");
     const candidate = [...batch, issue];
     if (
       batch.length > 0 &&
-      (batch.length >= CHANGED_MAX_ISSUES_PER_FRAME ||
+      (batch.length + (reply ? 2 : 0) >= CHANGED_MAX_ISSUES_PER_FRAME ||
         new TextEncoder().encode(text(candidate)).byteLength > SYNC_FRAME_BYTES)
     )
       flush();
+    if (batch.length === 0 && byteLength(text([issue])) > SYNC_FRAME_BYTES)
+      throw new Error("changed issue exceeds the frame byte bound");
     batch.push(issue);
   }
-  flush();
-  return frames.length === 0 ? [text([])] : frames;
+  frames.push(text(batch));
+  return frames;
 }
 
 export function closeSyncSocket(

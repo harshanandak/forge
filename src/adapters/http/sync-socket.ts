@@ -197,11 +197,7 @@ export function createNodeSyncSocketFactory(
         },
         send(data) {
           if (disposed || nativeClosed) return;
-          try {
-            socket.send(data);
-          } catch {
-            return;
-          }
+          socket.send(data);
         },
         close() {
           disposed = true;

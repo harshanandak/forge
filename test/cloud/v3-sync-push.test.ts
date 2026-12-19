@@ -471,6 +471,8 @@ const parsedFrames = (socket: FakeSyncSocket) =>
     (text) =>
       JSON.parse(text) as {
         type?: string;
+        reply?: "hello";
+        last?: true;
         epoch?: string;
         issues?: string[];
         head?: number;
@@ -532,6 +534,9 @@ test("sync hello catch-up returns the missed range and ok at the current head", 
   const second = await acceptedSocket(f, issued);
   sayHello(f, second, epoch, head);
   expect(second.closes).toEqual([]);
+  expect(seen).not.toHaveProperty("reply");
+  expect(seen).not.toHaveProperty("last");
+  expect(changed(second)[0]).toMatchObject({ reply: "hello", last: true });
   expect(changed(second)).toHaveLength(1);
   expect(changed(second)[0]?.issues).toEqual(["forge-2"]);
   expect(changed(second)[0]?.head).toBeGreaterThan(head);
@@ -539,7 +544,7 @@ test("sync hello catch-up returns the missed range and ok at the current head", 
   const third = await acceptedSocket(f, issued);
   sayHello(f, third, epoch, currentHead);
   expect(parsedFrames(third)).toEqual([
-    { type: "ok", epoch, head: currentHead },
+    { type: "ok", epoch, head: currentHead, reply: "hello", last: true },
   ]);
 });
 
@@ -568,7 +573,13 @@ test("sync hello older than the retained tail after a restart answers resync", a
   sayHello(f, reconnected, seen.epoch!, 0);
   expect(reconnected.closes).toEqual([]);
   expect(parsedFrames(reconnected)).toEqual([
-    { type: "resync", epoch: seen.epoch!, head: seen.head! },
+    {
+      type: "resync",
+      epoch: seen.epoch!,
+      head: seen.head!,
+      reply: "hello",
+      last: true,
+    },
   ]);
 });
 
@@ -592,7 +603,11 @@ test("sync hello catch-up over the frame cap answers resync instead of a changed
   expect(second.closes).toEqual([]);
   const frames = parsedFrames(second);
   expect(frames).toHaveLength(1);
-  expect(frames[0]?.type).toBe("resync");
+  expect(frames[0]).toMatchObject({
+    type: "resync",
+    reply: "hello",
+    last: true,
+  });
   expect(frames[0]?.head).toBeGreaterThan(seen.head!);
   for (const text of second.sent)
     expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(4096);
@@ -1158,7 +1173,7 @@ test("sync hello after reprovision answers resync instead of replaying pre-repro
   sayHello(f, reconnected, "", 0);
   expect(reconnected.closes).toEqual([]);
   expect(parsedFrames(reconnected)).toEqual([
-    { type: "resync", epoch, head: seen.head! },
+    { type: "resync", epoch, head: seen.head!, reply: "hello", last: true },
   ]);
 });
 
@@ -1182,7 +1197,11 @@ test("sync hello catch-up for about 300 missed issues answers resync above the c
   expect(second.closes).toEqual([]);
   const frames = parsedFrames(second);
   expect(frames).toHaveLength(1);
-  expect(frames[0]?.type).toBe("resync");
+  expect(frames[0]).toMatchObject({
+    type: "resync",
+    reply: "hello",
+    last: true,
+  });
   expect(frames[0]?.head).toBeGreaterThan(seen.head!);
   for (const text of second.sent)
     expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(4096);
