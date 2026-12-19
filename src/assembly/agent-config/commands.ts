@@ -856,7 +856,10 @@ const handler =
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["hook.session-start", handler(sessionStart)],
-  ["hook.pre-tool-use", handler(preToolUse)],
+  [
+    "hook.pre-tool-use",
+    handler((root, device, input) => preToolUse(root, device, input)),
+  ],
   ["setup.check", handler((root, deviceRoot) => check(root, deviceRoot))],
   ["setup.init", handler(init)],
   ["setup.trust", handler(trust)],

@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   entryIdentity,
   readPrivateText,
@@ -15,6 +14,7 @@ import {
   type HookInput,
 } from "../../blocks/agent-config/orientation.ts";
 import type { TrackerItem } from "../../generated/types.ts";
+import { harnessIdentity, sessionIdentity } from "../identity.ts";
 
 function stamp(device: string, root: string, session: string): string {
   const key = createHash("sha256")
@@ -40,16 +40,32 @@ function project(path: string): string | undefined {
   return current;
 }
 
-function sessionId(input: HookInput) {
-  return input.session_id ?? input.conversationId ?? process.env.FORGE_SESSION;
+function sessionId(input: HookInput, env: NodeJS.ProcessEnv = process.env) {
+  const native = input.session_id?.trim();
+  const harness = harnessIdentity(env);
+  if (
+    native &&
+    harness === "codex" &&
+    !env.CODEX_THREAD_ID?.trim() &&
+    !env.CODEX_SESSION_ID?.trim()
+  )
+    return sessionIdentity({ ...env, CODEX_THREAD_ID: native }, "");
+  if (
+    native &&
+    (harness === "local-cli" || harness === "claude-code") &&
+    !env.CLAUDE_CODE_SESSION_ID?.trim()
+  )
+    return sessionIdentity({ ...env, CLAUDE_CODE_SESSION_ID: native }, "");
+  return sessionIdentity(env, native ?? input.conversationId ?? "");
 }
 
 export function preToolUse(
   root: string,
   device: string,
   input: HookInput,
+  env: NodeJS.ProcessEnv = process.env,
 ): object {
-  const session = sessionId(input);
+  const session = sessionId(input, env);
   return orientationDecision(input, root, (path) => {
     try {
       const target = project(path);
@@ -70,8 +86,9 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
   );
   env.FORGE_SESSION = session;
   env.FORGE_DAEMON = "0";
-  const cli = fileURLToPath(new URL("../../../bin/forge.js", import.meta.url));
-  async function issue(verb: string, args: string[]) {
+  const cli = process.argv[1];
+  if (!cli || !isAbsolute(cli)) throw new Error("Missing Forge CLI entrypoint");
+  const issue = async (verb: string, args: string[]) => {
     const run = await createProcessPort().run(
       { kind: "resolved", path: process.execPath },
       [cli, "issue", verb, ...args, "--json"],
@@ -91,7 +108,7 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
     };
     if (!response.ok) throw new Error("Orientation failed");
     return response.result;
-  }
+  };
   const open = await issue("list", ["--status", "open", "--limit", "1000"]);
   const claim = open.items.find(
     ({ lease }) =>

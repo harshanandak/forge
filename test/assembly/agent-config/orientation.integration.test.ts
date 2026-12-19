@@ -16,7 +16,7 @@ const edit = {
   tool_name: "Edit",
   tool_input: { file_path: "target.txt" },
 };
-function fixture() {
+function fixture(identity: Record<string, string> = {}) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "orientation-")));
   const root = join(base, "repo");
   const device = join(base, "device");
@@ -56,7 +56,12 @@ function fixture() {
         USERPROFILE: home,
         FORGE_HOME: join(base, "forge"),
         FORGE_DEVICE_ROOT: device,
-        FORGE_SESSION: "one",
+        FORGE_SESSION: "",
+        FORGE_HARNESS: "",
+        CLAUDE_CODE_SESSION_ID: "",
+        CODEX_SESSION_ID: "",
+        CODEX_THREAD_ID: "",
+        ...identity,
         FORGE_DAEMON: "0",
       },
     });
@@ -73,8 +78,8 @@ function fixture() {
     device,
     config,
     call,
-    start: () =>
-      call(["--hook", "hook.session-start"], { session_id: "one", cwd: root }),
+    start: (session_id = "one") =>
+      call(["--hook", "hook.session-start"], { session_id, cwd: root }),
     before: (event: object) => call(["--hook", "hook.pre-tool-use"], event),
     [Symbol.dispose]: () => rmSync(base, { recursive: true, force: true }),
   };
@@ -104,7 +109,7 @@ test("failed startup leaves writes blocked until packaged startup returns ready 
 });
 
 test("packaged startup orients a live claim and warm stamped p99 excludes launch", () => {
-  using f = fixture();
+  using f = fixture({ FORGE_SESSION: "one" });
   const { id } = f.call([
     "issue",
     "create",
@@ -118,7 +123,8 @@ test("packaged startup orients a live claim and warm stamped p99 excludes launch
   const cold = performance.now() - start;
   expect(context.message).toContain("Claimed task");
   expect(context.message).not.toContain("No active claim");
-  const decide = () => preToolUse(f.root, f.device, edit);
+  const decide = () =>
+    preToolUse(f.root, f.device, edit, { FORGE_SESSION: "one" });
   expect(decide()).toMatchObject({ decision: "allow" });
   const times = Array.from({ length: 1000 }, () => {
     const then = performance.now();
@@ -129,4 +135,37 @@ test("packaged startup orients a live claim and warm stamped p99 excludes launch
   }).sort((a, b) => a - b);
   console.log({ coldStartupMs: cold, warmDecisionP99Ms: times[989] });
   expect(times[989]!).toBeLessThan(5);
+});
+
+test("hook session_id abc orients the claude-code:abc claim", () => {
+  const identity = { CLAUDE_CODE_SESSION_ID: "abc" };
+  using f = fixture(identity);
+  const { id } = f.call([
+    "issue",
+    "create",
+    "--title",
+    "Native claim",
+    "--json",
+  ]);
+  f.call(["issue", "claim", id, "--json"]);
+  expect(f.start("abc").message).toContain("Native claim");
+  identity.CLAUDE_CODE_SESSION_ID = "";
+  expect(f.start("abc").message).toContain("Native claim");
+});
+
+test("explicit FORGE_SESSION overrides the hook session_id and native harness identity", () => {
+  using f = fixture({
+    CLAUDE_CODE_SESSION_ID: "abc",
+    FORGE_SESSION: "assigned-worker",
+  });
+  const { id } = f.call([
+    "issue",
+    "create",
+    "--title",
+    "Assigned claim",
+    "--json",
+  ]);
+  f.call(["issue", "claim", id, "--json"]);
+  expect(f.start("abc").message).toContain("Assigned claim");
+  expect(f.before(edit).decision).toBe("allow");
 });
