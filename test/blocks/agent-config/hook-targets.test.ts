@@ -150,3 +150,22 @@ test("tee input redirection stays read-only with a relative shell workdir", () =
     ),
   ).toEqual({ targets: ["/repo/b/x"], unresolved: false });
 });
+
+test("shell directory changes invalidate later relative writes but preserve known destinations", () => {
+  const bash = (command: string) =>
+    resolveHookTargets("Bash", { command }, "/repo/a");
+  expect(bash("cd /home/u/.codex/memories && echo x > MEMORY.md")).toEqual({
+    targets: [],
+    unresolved: true,
+  });
+  expect(
+    bash("echo x > before; pushd ../b; cat a | tee -a relative /absolute"),
+  ).toEqual({
+    targets: ["/repo/a/before", "/absolute"],
+    unresolved: true,
+  });
+  expect(bash("cd ../b; echo x > /absolute")).toEqual({
+    targets: ["/absolute"],
+    unresolved: false,
+  });
+});

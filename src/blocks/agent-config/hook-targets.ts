@@ -52,12 +52,17 @@ const tokens =
   /[0-9]*>&[0-9]+|[0-9]*>>?|\||[;&\n()]|(?:'[^']*'|"[^"]*"|[^\s'"|;&<>()])+|[<'"]/g;
 
 function shellTargets(command: string, add: Destination): void {
+  let output = add;
   let name = "";
   let options = true;
   let redirect: "input" | "output" | undefined;
   for (const [word] of command.matchAll(tokens)) {
     if (/^[|;&\n()]$/.test(word)) {
       if (redirect === "output") add(undefined);
+      if (
+        /^(?:cd|pushd|popd|set-location|push-location|pop-location)$/.test(name)
+      )
+        output = (file) => add(file ? absolute(file) : undefined);
       name = "";
       options = true;
       redirect = undefined;
@@ -66,7 +71,7 @@ function shellTargets(command: string, add: Destination): void {
       if (word.includes("&")) redirect = undefined;
       else redirect = word === "<" ? "input" : "output";
     } else if (redirect) {
-      if (redirect === "output") shellOutput(word, add);
+      if (redirect === "output") shellOutput(word, output);
       redirect = undefined;
     } else if (!name) {
       if (word === "sudo") continue;
@@ -76,7 +81,7 @@ function shellTargets(command: string, add: Destination): void {
       add(undefined);
     } else if (name === "tee") {
       if (options && word === "--") options = false;
-      else if (!options || !word.startsWith("-")) shellOutput(word, add);
+      else if (!options || !word.startsWith("-")) shellOutput(word, output);
     }
   }
   if (redirect === "output") add(undefined);
