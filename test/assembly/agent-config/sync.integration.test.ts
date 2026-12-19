@@ -328,6 +328,22 @@ test("setup pull refuses an upstream profile switch before changing HEAD, index 
   );
 }, 60_000);
 
+test("setup push accepts an explicitly disabled Markdown filter", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig(".gitattributes", "*.md -filter\n");
+  const path = "instructions/shared/behavior.md";
+  a.writeConfig(path, "Push without filtering.\n");
+  expect(
+    await a.run("setup.push", { message: "disabled filter" }, approve),
+  ).toMatchObject({ ok: true, result: { committed: true, pushed: true } });
+  expect(w.headOfBare()).toBe(a.head());
+  expect(git(a.root, w.gitHome, ["show", `HEAD:${path}`])).toBe(
+    "Push without filtering.\n",
+  );
+}, 60_000);
+
 test("setup push refuses a nested clean filter before staging configuration files", async () => {
   using w = world();
   const a = w.laptop("laptop-a");

@@ -160,6 +160,7 @@ export async function assertNoConfigFilters(
   for (let i = 0; i < fields.length; i += 3) {
     if (fields[i + 1] !== "filter") continue;
     const driver = fields[i + 2]!;
+    if (driver === "unset" || driver === "unspecified") continue;
     const name =
       /^[a-zA-Z0-9._-]{1,64}$/.test(driver) && !secretShape(driver)
         ? driver
