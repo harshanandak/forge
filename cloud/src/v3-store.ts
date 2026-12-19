@@ -21,6 +21,7 @@ import type { LeaseRecord } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import {
+  hasActiveDbRowCipher,
   openBody,
   openBodyRows,
   PLAINTEXT_BODY_BYTES,
@@ -2509,19 +2510,26 @@ export function readV3Value<C extends Collection>(
     ?.get(slot.page)
     ?.subarray(slot.offset, slot.offset + slot.length);
   const wholePage = (id: string) => {
+    const readPage = (page: string) => {
+      const row = db.get(`SELECT body FROM ${PAGES} WHERE id=?`, [page]);
+      const opened = openRow(db, "page", page, row?.body);
+      return typeof opened === "string" ? Buffer.from(opened) : undefined;
+    };
+    if (!hasActiveDbRowCipher(db)) return readPage(id);
     let cache = openedPages.get(image);
     if (cache === undefined) {
-      cache = createLruCache(8, (page) => {
-        const row = db.get(`SELECT body FROM ${PAGES} WHERE id=?`, [page]);
-        const opened = openRow(db, "page", page, row?.body);
-        return typeof opened === "string" ? Buffer.from(opened) : undefined;
-      });
+      cache = createLruCache(8, readPage);
       openedPages.set(image, cache);
     }
     return cache(id);
   };
   const sqlBytes = () => {
     try {
+      if (hasActiveDbRowCipher(db))
+        return wholePage(slot.page)?.subarray(
+          slot.offset,
+          slot.offset + slot.length,
+        );
       const row = db.get(
         `SELECT CASE WHEN typeof(body)='blob' THEN NULL ELSE substr(CAST(body AS BLOB), ?, ?) END AS value FROM ${PAGES} WHERE id=?`,
         [slot.offset + 1, slot.length, slot.page],
