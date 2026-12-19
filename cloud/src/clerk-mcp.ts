@@ -34,7 +34,13 @@ import {
 } from "./mcp-etag.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { compareVersions, type BlockValue } from "./v3-block.ts";
-import { mcpRpc, type McpRun, type McpToolPolicy } from "./mcp-rpc.ts";
+import {
+  mcpRpc,
+  parseBoundedMcpBody,
+  type McpRun,
+  type McpToolPolicy,
+  type PreParsedMcpBody,
+} from "./mcp-rpc.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { approverOf } from "./tokens.ts";
 import { admittedProjects, isAdmitted } from "./v3-selector.ts";
@@ -130,11 +136,34 @@ const PINNED_TOOLS: readonly McpTool[] = [
   ...BLOCK_TOOLS,
 ].map(withIntentId);
 
+const PINNED_ALL_TOOLS: readonly McpTool[] = [...PINNED_TOOLS, FEEDBACK_TOOL];
+const PINNED_READONLY_TOOLS: readonly McpTool[] = PINNED_ALL_TOOLS.filter(
+  (tool) => tool.annotations.readOnlyHint,
+);
+const PINNED_WRITE_NAMES: ReadonlySet<string> = new Set(
+  PINNED_ALL_TOOLS.filter((tool) => !tool.annotations.readOnlyHint).map(
+    (tool) => tool.name,
+  ),
+);
+const STATIC_TOOL_NAMES: ReadonlySet<string> = new Set(
+  [...MCP_TOOLS, ...MEMORY_TOOLS, ...BLOCK_TOOLS, FEEDBACK_TOOL].map(
+    (tool) => tool.name,
+  ),
+);
+
 const UNIFIED_TOOLS: readonly McpTool[] = [
   LIST_PROJECTS_TOOL,
   ...PINNED_TOOLS.map(withProjectParameter),
   withProjectParameter(FEEDBACK_TOOL),
 ];
+const UNIFIED_READONLY_TOOLS: readonly McpTool[] = UNIFIED_TOOLS.filter(
+  (tool) => tool.annotations.readOnlyHint,
+);
+const UNIFIED_WRITE_NAMES: ReadonlySet<string> = new Set(
+  UNIFIED_TOOLS.filter((tool) => !tool.annotations.readOnlyHint).map(
+    (tool) => tool.name,
+  ),
+);
 
 const json = (
   body: unknown,
@@ -313,7 +342,11 @@ function resolveProject(
 }
 
 const readOnlyTools = (tools: readonly McpTool[]): readonly McpTool[] =>
-  tools.filter((tool) => tool.annotations.readOnlyHint);
+  tools === UNIFIED_TOOLS
+    ? UNIFIED_READONLY_TOOLS
+    : tools === PINNED_ALL_TOOLS
+      ? PINNED_READONLY_TOOLS
+      : tools.filter((tool) => tool.annotations.readOnlyHint);
 
 const visibleTools = (
   tools: readonly McpTool[],
@@ -327,6 +360,9 @@ const writeTool = (
   tools: readonly McpTool[],
   name: string | undefined,
 ): boolean => {
+  if (name === undefined) return false;
+  if (tools === UNIFIED_TOOLS) return UNIFIED_WRITE_NAMES.has(name);
+  if (tools === PINNED_ALL_TOOLS) return PINNED_WRITE_NAMES.has(name);
   const tool = tools.find((entry) => entry.name === name);
   return tool !== undefined && !tool.annotations.readOnlyHint;
 };
@@ -515,55 +551,23 @@ export async function clerkMcpRoute(
   const agent = result.agent;
   let customTools: readonly McpTool[] = [];
   let customTargets: ReadonlyMap<string, CustomBlockTarget> = new Map();
+  let parsedBody: PreParsedMcpBody | undefined;
   if (!isUnified) {
     {
+      parsedBody = await parseBoundedMcpBody(request);
       let peeked: { method?: string; name?: string } = {};
-      try {
-        const reader = request.clone().body?.getReader();
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        let over = false;
-        if (reader !== undefined) {
-          for (;;) {
-            const chunk = (await reader.read()) as {
-              readonly done: boolean;
-              readonly value?: Uint8Array;
-            };
-            if (chunk.done) break;
-            const { value } = chunk;
-            if (value === undefined) break;
-            size += value.byteLength;
-            if (size > 65_536) {
-              over = true;
-              void reader.cancel().catch(() => undefined);
-              break;
-            }
-            chunks.push(value);
-          }
-        }
-        const text = over
-          ? ""
-          : new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
-        const parsed = over ? undefined : (JSON.parse(text) as unknown);
-        if (isObject(parsed)) {
-          peeked = {
-            ...(typeof parsed.method === "string"
-              ? { method: parsed.method }
-              : {}),
-            ...(isObject(parsed.params) &&
-            typeof parsed.params.name === "string"
-              ? { name: parsed.params.name }
-              : {}),
-          };
-        }
-      } catch {
-        peeked = {};
+      if (parsedBody.kind === "ok" && isObject(parsedBody.message)) {
+        const parsed = parsedBody.message;
+        peeked = {
+          ...(typeof parsed.method === "string"
+            ? { method: parsed.method }
+            : {}),
+          ...(isObject(parsed.params) && typeof parsed.params.name === "string"
+            ? { name: parsed.params.name }
+            : {}),
+        };
       }
-      const staticNames = new Set(
-        [...MCP_TOOLS, ...MEMORY_TOOLS, ...BLOCK_TOOLS, FEEDBACK_TOOL].map(
-          (tool) => tool.name,
-        ),
-      );
+      const staticNames = STATIC_TOOL_NAMES;
       if (
         peeked.method === "tools/list" ||
         (peeked.method === "tools/call" &&
@@ -689,7 +693,10 @@ export async function clerkMcpRoute(
     });
   }
   const pinnedProject = project!;
-  const pinnedTools = [...PINNED_TOOLS, FEEDBACK_TOOL, ...customTools];
+  const pinnedTools =
+    customTools.length === 0
+      ? PINNED_ALL_TOOLS
+      : [...PINNED_ALL_TOOLS, ...customTools];
   const run: McpRun = (op, input, toolName) => {
     if (writeTool(pinnedTools, toolName) && !roleAllows(pinnedRole!, "write"))
       return Promise.resolve(viewerWriteRefusal());
@@ -708,5 +715,6 @@ export async function clerkMcpRoute(
   return mcpRpc(request, run, policy, {
     tools: pinnedTools,
     visibleTools: visibleTools(pinnedTools, [pinnedRole!]),
+    ...(parsedBody === undefined ? {} : { parsedBody }),
   });
 }
