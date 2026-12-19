@@ -271,23 +271,41 @@ export async function exerciseGitScope(
   }
 }
 
-export async function withoutGuard<T>(
-  url: URL,
-  guard: string | RegExp,
-  replacement = "",
-) {
-  const source =
-    readFileSync(url, "utf8") + "\nexport const mutationLoaded=true;";
-  const changed = source.replace(guard, replacement);
-  if (changed === source) throw new Error(`Mutation was not applied: ${guard}`);
-  const absolute = changed.replace(
+function moduleUrl(url: URL, source: string): string {
+  const absolute = source.replace(
     /from "(\.[^"]+)"/g,
     (_all, path: string) => `from "${new URL(path, url).href}"`,
   );
   const js = new Bun.Transpiler({ loader: "ts" }).transformSync(absolute);
-  return (await import(
-    `data:text/javascript;base64,${Buffer.from(js).toString("base64")}`
-  )) as T & { mutationLoaded: boolean };
+  return `data:text/javascript;base64,${Buffer.from(js).toString("base64")}`;
+}
+
+export async function withoutGuard<T>(
+  url: URL,
+  guard: string | RegExp,
+  replacement = "",
+  dependency?: { path: string; prelude: string },
+) {
+  const target = dependency ? new URL(dependency.path, url) : url;
+  const source =
+    readFileSync(target, "utf8") + "\nexport const mutationLoaded=true;";
+  const changed = source.replace(guard, replacement);
+  if (changed === source) throw new Error(`Mutation was not applied: ${guard}`);
+  let module = moduleUrl(target, (dependency?.prelude ?? "") + changed);
+  if (dependency) {
+    const entry = readFileSync(url, "utf8");
+    const redirected = entry.replaceAll(
+      JSON.stringify(dependency.path),
+      JSON.stringify(module),
+    );
+    if (entry === redirected)
+      throw new Error(`Missing import: ${dependency.path}`);
+    module = moduleUrl(
+      url,
+      redirected + `\nexport { mutationLoaded } from "${module}";`,
+    );
+  }
+  return (await import(module)) as T & { mutationLoaded: boolean };
 }
 
 export const PROJECT_ID = "11111111-1111-4111-8111-111111111111";

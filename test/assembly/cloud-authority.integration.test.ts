@@ -71,13 +71,14 @@ import { validGitScope } from "../../src/assembly/saved-git-scope.ts";
 import { cloudBinding } from "../../src/assembly/cloud-binding.ts";
 import { refuseUnsupportedProjectWrite } from "../../src/assembly/cloud-authority.ts";
 
-for (const [name, row, guard, replacement, marker] of [
+for (const [name, row, guard, replacement, marker, file] of [
   [
     "Remove-project-exclusion",
     "plain checkout",
     "excluded.some((base) => within(base, candidate))",
     "false",
     "projectRan",
+    "resolve-outside.ts",
   ],
   [
     "Real-only-candidate-check",
@@ -85,6 +86,7 @@ for (const [name, row, guard, replacement, marker] of [
     "[found.path, canonical]",
     "[canonical]",
     "externalRan",
+    "resolve-outside.ts",
   ],
   [
     "Reuse-pin-across-projects",
@@ -92,6 +94,7 @@ for (const [name, row, guard, replacement, marker] of [
     "...roots(target)",
     "...roots(scope)",
     "externalRan",
+    "providers.ts",
   ],
   [
     "Allow-relative-PATH",
@@ -99,6 +102,7 @@ for (const [name, row, guard, replacement, marker] of [
     "!fullyAbsolute(directory)",
     "false",
     "relativeRan",
+    "resolve-outside.ts",
   ],
   [
     "Empty-result-fallback",
@@ -106,6 +110,7 @@ for (const [name, row, guard, replacement, marker] of [
     'if (pin.kind !== "resolved") return pin;',
     'if (pin.kind !== "resolved") return executor.resolve("git", { ...env, PATH: scope.project.lexical });',
     "projectRan",
+    "providers.ts",
   ],
   [
     "Ban-all-repositories",
@@ -113,6 +118,7 @@ for (const [name, row, guard, replacement, marker] of [
     "excluded.some((base) => within(base, candidate))",
     'excluded.some((base) => within(base, candidate)) || (() => { for (let at = dirname(candidate); ; at = dirname(at)) { if (readdirSync(at).includes(".git")) return true; if (dirname(at) === at) return false; } })()',
     "externalRan",
+    "resolve-outside.ts",
   ],
   [
     "Canonical-only-pin-reuse",
@@ -120,6 +126,7 @@ for (const [name, row, guard, replacement, marker] of [
     "resolveOutside(executor, lexical, env",
     "resolveOutside(executor, pin.path, env",
     "externalRan",
+    "providers.ts",
   ],
 ] as const)
   test(`git resolver rejects repository executables despite scope mutation: ${name}`, async () => {
@@ -130,6 +137,15 @@ for (const [name, row, guard, replacement, marker] of [
       new URL("../../src/assembly/providers.ts", import.meta.url),
       guard,
       replacement,
+      file === "providers.ts"
+        ? undefined
+        : {
+            path: `./${file}`,
+            prelude:
+              name === "Ban-all-repositories"
+                ? 'import { readdirSync } from "node:fs";'
+                : "",
+          },
     );
     expect(mutant.mutationLoaded).toBe(true);
     const selectionOnly = name === "Allow-relative-PATH";

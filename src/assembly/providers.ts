@@ -1,20 +1,13 @@
+import { fullyAbsolute, resolveOutside } from "./resolve-outside.ts";
 import { hostNodeExecutable } from "../adapters/process/resolve.ts";
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
-import {
-  basename,
-  delimiter,
-  dirname,
-  isAbsolute,
-  relative,
-  sep,
-} from "node:path";
-import { cpus, freemem, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, relative } from "node:path";
+import { cpus, freemem } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import {
   createDesktopLauncher,
   createProcessPort,
-  outsideRepository,
   processStartTime,
   ProcessSpawnError,
 } from "../adapters/process/index.ts";
@@ -345,21 +338,8 @@ const DISCOVERY_ENV = new Set([
   "PROGRAMDATA",
 ]);
 
-function within(base: string, target: string): boolean {
-  const from = relative(base, target);
-  return (
-    from === "" ||
-    (from !== ".." && !from.startsWith(".." + sep) && !isAbsolute(from))
-  );
-}
+export { fullyAbsolute, resolveOutside };
 
-export function fullyAbsolute(path: string): boolean {
-  return (
-    isAbsolute(path) &&
-    (process.platform !== "win32" ||
-      /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(path))
-  );
-}
 export interface GitScope {
   readonly project: { readonly lexical: string; readonly real: string };
   readonly lane: { readonly lexical: string; readonly real: string };
@@ -441,104 +421,6 @@ export function gitCapability(
       }
     },
   });
-}
-
-/**
- * The first PATH entry holding `name` whose canonical executable is outside the project, the
- * temp directories and node_modules/.bin. A path that cannot be canonicalized is refused.
- */
-export function resolveOutside(
-  executor: ProcessPort,
-  name: string,
-  env: Readonly<Record<string, string>>,
-  root: string | readonly string[],
-  options?: {
-    selected?: (lexical: string) => void;
-    rejectRepositories?: boolean;
-  },
-): ReturnType<ProcessPort["resolve"]> {
-  const pathKey =
-    Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
-  let reason = "No eligible absolute PATH entry for Git";
-  const none = (): ReturnType<ProcessPort["resolve"]> => ({
-    kind: "unavailable",
-    reason,
-    remedy:
-      "Install Git outside any repository and add its absolute directory to PATH.",
-  });
-  const excluded: string[] = [];
-  const admitsDirectories = (...paths: string[]) =>
-    !options?.rejectRepositories ||
-    paths.every((path) => outsideRepository(path, env));
-  const temps = [tmpdir()];
-  for (const key of Object.keys(env))
-    if (["TEMP", "TMP", "TMPDIR"].includes(key.toUpperCase()))
-      temps.push(env[key]!);
-  try {
-    for (const path of typeof root === "string" ? [root] : root)
-      excluded.push(path, realpathSync.native(path));
-    for (const temp of temps)
-      if (temp) excluded.push(temp, realpathSync.native(temp));
-  } catch {
-    reason = "Cannot canonicalize a scoped root or temporary directory";
-    return none();
-  }
-  for (const entry of (env[pathKey] ?? "").split(delimiter)) {
-    const directory = entry.trim().replace(/^"(.*)"$/, "$1");
-    if (!directory || !fullyAbsolute(directory)) continue;
-    // Apply existing scope exclusions before the resolver can pin a successful candidate.
-    let realDirectory: string;
-    try {
-      realDirectory = realpathSync(directory);
-      if (!admitsDirectories(directory, realDirectory)) {
-        reason = "Rejected PATH entry inside a repository";
-        continue;
-      }
-    } catch {
-      reason = `Cannot canonicalize Git PATH entry ${directory}`;
-      continue;
-    }
-    if (
-      [directory, realDirectory].some(
-        (candidate) =>
-          excluded.some((base) => within(base, candidate)) ||
-          /[\\/]node_modules[\\/]\.bin(?:[\\/]|$)/i.test(candidate),
-      )
-    ) {
-      reason = `Rejected Git PATH entry ${directory}: inside a scoped root, temporary directory or node_modules/.bin`;
-      continue;
-    }
-    const found = executor.resolve(name, { ...env, [pathKey]: directory });
-    if (found.kind !== "resolved") {
-      reason = found.reason;
-      continue;
-    }
-    let canonical: string;
-    try {
-      canonical = realpathSync(found.path);
-      if (!admitsDirectories(dirname(found.path), dirname(canonical))) {
-        reason = "Rejected executable inside a repository";
-        continue;
-      }
-    } catch {
-      reason = `Cannot canonicalize Git candidate ${found.path}`;
-      continue;
-    }
-    if (
-      [found.path, canonical].some(
-        (candidate) =>
-          excluded.some((base) => within(base, candidate)) ||
-          /[\\/]node_modules[\\/]\.bin[\\/]/i.test(candidate),
-      )
-    ) {
-      reason = `Rejected Git candidate ${found.path} (canonical ${canonical}): inside a scoped root, temporary directory or node_modules/.bin`;
-      continue;
-    }
-    // Launch the path that was checked, not the PATH entry.
-    options?.selected?.(found.path);
-    return { kind: "resolved", path: canonical };
-  }
-  return none();
 }
 
 function hostEnv(options: ProviderOptions): Readonly<Record<string, string>> {

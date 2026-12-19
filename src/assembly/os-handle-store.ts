@@ -6,7 +6,7 @@ import {
 } from "../adapters/process/windows-credentials.ts";
 import type { ProcessPort, ResolvedExecutable } from "../ports/process.ts";
 import type { ForgeHandleStore } from "../ports/secret-provider.ts";
-import { resolveOutside } from "./providers.ts";
+import { resolveOutside } from "./resolve-outside.ts";
 import {
   checkHandle,
   pluginEnvironment,
