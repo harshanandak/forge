@@ -136,6 +136,8 @@ function shellTargets(command: string, add: Destination): void {
           prefix = "timed";
         } else if (value === "--" && prefix !== "time" && prefix !== "timed")
           options = false;
+        else if (prefix === "env" && /^-C.+/.test(value))
+          output = absoluteOutput;
         else if (prefix === "env" && /^--(?:help|version)$/.test(value))
           name = "env";
         else if (prefix === "command" && /^-[vV]$/.test(value))
@@ -170,6 +172,7 @@ function shellTargets(command: string, add: Destination): void {
         prefix = executable;
         continue;
       }
+      prefix = "";
       name = executable;
       if (otherWrite.test(name)) add(undefined);
     } else if (
