@@ -418,7 +418,10 @@ export function createSyncSocketHub(
       inbound.kind === "changed" ? inbound.change : inbound;
     const ack = entry.ack;
     if (!ack || (inbound.reply && attempt.replyDone)) return;
-    const previous = inbound.reply ? undefined : attempt.seen;
+    const previous =
+      inbound.reply || (ack.epoch && !attempt.replyDone)
+        ? undefined
+        : attempt.seen;
     const floor = previous ?? ack;
     if (inbound.kind === "changed") {
       if (floor.epoch && (floor.epoch !== epoch || head <= floor.head)) return;

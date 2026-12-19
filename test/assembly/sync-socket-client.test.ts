@@ -1290,6 +1290,38 @@ for (const complete of [false, true]) {
   });
 }
 
+for (const [kind, marker, resume] of [
+  ["unmarked", {}, 5],
+  ["marked", reply, 10],
+] as const) {
+  test(`${kind} catch-up through 10 after live 11 delivers skipped issues and resumes at ${resume}`, async () => {
+    const h = harness();
+    const baseline = { epoch: changed().epoch, head: 5 };
+    let initial = true;
+    const agent = subscription({
+      hello: () => (initial ? baseline : undefined),
+    });
+    h.hub.acquire(agent.input);
+    await flush();
+    const socket = h.sockets.created[0]!;
+    socket.open();
+    initial = false;
+    expect(sentFrames(socket)).toEqual([{ type: "hello", ...baseline }]);
+    const catchUp = { ...changed(10), issues: ["forge-6", "forge-10"] };
+    socket.frame(JSON.stringify({ type: "changed", ...changed(11) }));
+    socket.frame(JSON.stringify({ type: "changed", ...catchUp, ...marker }));
+    expect(agent.changes).toEqual([changed(11), catchUp]);
+    socket.emitClose({ code: 1006 });
+    h.timers.next();
+    await flush();
+    const retry = h.sockets.created[1]!;
+    retry.open();
+    expect(sentFrames(retry)).toEqual([
+      { type: "hello", epoch: baseline.epoch, head: resume },
+    ]);
+  });
+}
+
 test("an old server without markers leaves the original hello intact across live pushes", async () => {
   const h = await pendingCatchUp(false);
   h.push(6);
