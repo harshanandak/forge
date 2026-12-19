@@ -131,6 +131,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for shared store coverage.",
   "test/assembly/state-root.integration.test.ts":
     "Launches selected Node for state root coverage.",
+  "test/blocks/agent-config/mandate.integration.test.ts":
+    "Launches selected Node for built agent configuration mandate apply and rollback coverage.",
   "test/blocks/agent/memory.test.ts":
     "Conservatively retains Node command/configuration literals.",
   "test/blocks/agent/wait-guard.test.ts":

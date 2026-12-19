@@ -128,3 +128,28 @@ test.each([
     problems: [{ code: "FILE_INVALID", path: "instructions/shared/a.md" }],
   });
 });
+
+test("the Forge mandate is absent by default and when explicitly disabled", () => {
+  const defaults = rendered(SHARED);
+  expect(rendered(SHARED, ALL, "  forgeMandate: false")).toEqual(defaults);
+  for (const file of defaults.values())
+    expect(file.content).not.toContain("# FORGE MANDATE");
+});
+
+test("a mandate-only profile gives each harness one mandate through its existing entry point", () => {
+  const files = rendered(
+    {},
+    "[claude, codex, antigravity]",
+    "  forgeMandate: true",
+  );
+  expect(files.size).toBe(5);
+  expect(files.get(".claude/CLAUDE.md")?.content).toBe("@AGENTS.md\n");
+  expect(files.get(".gemini/GEMINI.md")?.content).toBe(
+    "@[AGENTS.md](AGENTS.md)\n",
+  );
+  for (const dir of [".claude", ".codex", ".gemini"]) {
+    const text = files.get(`${dir}/AGENTS.md`)!.content;
+    expect(text.match(/# FORGE MANDATE/g)).toHaveLength(1);
+    expect(text).toContain("forge issue show <id>");
+  }
+});

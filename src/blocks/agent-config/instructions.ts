@@ -88,7 +88,7 @@ export function renderInstructions({
       refuse(
         "BUDGET_EXCEEDED",
         path,
-        `The ${harness} instructions are ${bytes} bytes; the limit is ${limit}.`,
+        `The ${harness} instructions are ${bytes} bytes; the limit is ${limit} (${cap?.budget}).`,
       );
     const owns: RenderedFile["owns"] = shared ? "block" : "file";
     return [
