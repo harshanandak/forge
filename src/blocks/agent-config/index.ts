@@ -4,10 +4,10 @@ import type { ConfigCodecPort } from "../../ports/config-codec.ts";
 import {
   MANIFEST_SCHEMA,
   MCP_SCHEMA,
-  ROUTING_SCHEMA,
   SECRETS_SCHEMA,
   skillSchema,
 } from "./schemas.ts";
+import { validateRoutingPolicy, type RoutingPolicy } from "./routing-policy.ts";
 import { checkReferences, scanText, type ConfigProblem } from "./secrets.ts";
 import { deniedProviderUses, parseSource, readSources } from "./source.ts";
 
@@ -75,6 +75,7 @@ export type McpServer =
 
 export interface CompiledSystemBundle {
   readonly manifest: AgentConfigManifest;
+  readonly routingPolicy: RoutingPolicy;
   readonly routing: readonly BundleFile[];
   readonly instructions: readonly BundleFile[];
   readonly skills: readonly BundleSkill[];
@@ -170,7 +171,7 @@ export function compileBundle(
   );
   const contents = {
     routing: [
-      ...structured(profile.routing ? [profile.routing] : [], ROUTING_SCHEMA),
+      ...structured(profile.routing ? [profile.routing] : [], true),
       ...structured(OPTIONAL_ROUTING.flatMap(present), true),
     ],
     instructions: take([
@@ -188,6 +189,10 @@ export function compileBundle(
   };
   if (problems.length > 0) return { ok: false, problems };
 
+  const routingPolicy = profile.routing
+    ? validateRoutingPolicy(values.get(profile.routing), profile.routing)
+    : ({ available: false } as const);
+  if ("code" in routingPolicy) return { ok: false, problems: [routingPolicy] };
   const { mcpServers = {} } = (values.get(profile.mcp ?? "") ?? {}) as {
     mcpServers?: CompiledSystemBundle["mcpServers"];
   };
@@ -208,6 +213,7 @@ export function compileBundle(
     bundle: {
       manifest,
       ...contents,
+      routingPolicy,
       mcpServers,
       secretVariables: variables,
       secretRefs: [...refs].sort(),
