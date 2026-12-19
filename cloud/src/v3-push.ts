@@ -9,6 +9,10 @@ export const SYNC_SOCKET_CAP = 64;
 export const SYNC_HISTORY_CAP = 512;
 export const SYNC_CHANGED_MAX_ISSUES = 251;
 const SYNC_EPOCH_MAX_CHARS = 256;
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+const ISSUE_KEY =
+  /^(?:[rh]([1-9]\d*)|[cl]([1-9]\d*)(?:\.\d+)?|issue:work-([1-9]\d*))$/;
 export const SYNC_CLOSE = {
   badFrame: [4400, "bad frame"],
   revoked: [4401, "token revoked"],
@@ -31,23 +35,23 @@ export function syncEpoch(root: Readonly<Record<string, unknown>>): string {
   return digestBytes(`${incarnation}:${restoreEpoch}`);
 }
 
+export function issueNumberOfKey(key: string): string | undefined {
+  const match = ISSUE_KEY.exec(key);
+  return match === null ? undefined : (match[1] ?? match[2] ?? match[3]);
+}
+
 export function changedIds(
   keys: Iterable<string>,
   prefix: string,
 ): readonly string[] {
-  const ids = new Set<string>();
+  const numbers = new Set<string>();
   for (const key of keys) {
-    const record = /^r([1-9]\d*)$/.exec(key)?.[1];
-    const lease = /^issue:work-([1-9]\d*)$/.exec(key)?.[1];
-    const comment = /^c([1-9]\d*)(?:\.\d+)?$/.exec(key)?.[1];
-    const link = /^l([1-9]\d*)(?:\.\d+)?$/.exec(key)?.[1];
-    const head = /^h([1-9]\d*)$/.exec(key)?.[1];
-    const number = record ?? lease ?? comment ?? link ?? head;
-    if (number !== undefined) ids.add(`${prefix}-${number}`);
+    const number = issueNumberOfKey(key);
+    if (number !== undefined) numbers.add(number);
   }
-  return [...ids].sort(
-    (a, b) => Number(a.split("-").at(-1)) - Number(b.split("-").at(-1)),
-  );
+  return [...numbers]
+    .sort((a, b) => Number(a) - Number(b))
+    .map((number) => `${prefix}-${number}`);
 }
 
 export type SyncInboundFrame =
@@ -63,10 +67,9 @@ export function parseSyncFrame(message: unknown): SyncInboundFrame | undefined {
     typeof message === "string"
       ? message
       : message.byteLength <= SYNC_FRAME_BYTES
-        ? new TextDecoder().decode(message)
+        ? textDecoder.decode(message)
         : "";
-  if (new TextEncoder().encode(text).byteLength > SYNC_FRAME_BYTES)
-    return undefined;
+  if (textEncoder.encode(text).byteLength > SYNC_FRAME_BYTES) return undefined;
   if (text === "ping") return "ping";
   let value: unknown;
   try {
@@ -75,7 +78,12 @@ export function parseSyncFrame(message: unknown): SyncInboundFrame | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  if (Object.keys(value).sort().join(",") !== "epoch,head,type")
+  if (
+    Object.keys(value).length !== 3 ||
+    !Object.hasOwn(value, "epoch") ||
+    !Object.hasOwn(value, "head") ||
+    !Object.hasOwn(value, "type")
+  )
     return undefined;
   const { epoch, head, type } = value;
   if (
@@ -91,7 +99,7 @@ export function parseSyncFrame(message: unknown): SyncInboundFrame | undefined {
 }
 
 export function syncFrameWithinCap(text: string): boolean {
-  return new TextEncoder().encode(text).byteLength <= SYNC_FRAME_BYTES;
+  return textEncoder.encode(text).byteLength <= SYNC_FRAME_BYTES;
 }
 
 const helloReply = { reply: "hello", last: true };

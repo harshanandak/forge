@@ -57,6 +57,11 @@ const tokenRead = (withApprover: boolean) => {
 };
 export const TOKEN_READ = tokenRead(true);
 const TOKEN_READ_LEGACY = tokenRead(false);
+const TOKEN_BATCH_MAX = 64;
+const TOKEN_BATCH_GUARDED = `${COLUMNS.map((c) => `(${SHAPES[c]}) AS ${c}_ok`).join(", ")}, ${COLUMNS.join(", ")}`;
+const TOKEN_BATCH_SELECTED = `(${COLUMNS.map((c) => `${c}_ok`).join(" AND ")}) AS shape_ok, ${COLUMNS.map((c) => `CASE WHEN ${c}_ok THEN ${c} END AS ${c}`).join(", ")}`;
+const tokenBatchRead = (count: number) =>
+  `WITH guarded AS (SELECT id AS match_id, ${TOKEN_BATCH_GUARDED} FROM ${V3_TOKENS} WHERE id IN (${Array.from({ length: count }, () => "?").join(", ")})) SELECT match_id, ${TOKEN_BATCH_SELECTED} FROM guarded`;
 
 const CREATE = `CREATE TABLE IF NOT EXISTS ${V3_TOKENS} (id TEXT PRIMARY KEY, hash TEXT NOT NULL, device TEXT NOT NULL, session TEXT NOT NULL, agent TEXT, harness TEXT, expires_at INTEGER NOT NULL, revoked_at INTEGER, mac TEXT NOT NULL, approver TEXT) WITHOUT ROWID`;
 const APPROVER_COLUMN = `SELECT 1 FROM pragma_table_info('${V3_TOKENS}') WHERE name='approver'`;
@@ -136,6 +141,33 @@ export function authenticV3Token(
   const found = stored(db, id);
   if (found && !verifyToken(seal, found.fields, found.mac)) throw unavailable();
   return found?.fields;
+}
+
+export function authenticV3Tokens(
+  db: SqlDatabase,
+  seal: Seal,
+  ids: readonly string[],
+): Map<string, TokenFields | "corrupt"> {
+  const out = new Map<string, TokenFields | "corrupt">();
+  const unique = [...new Set(ids)];
+  if (unique.length === 0 || !openTokenTable(db)) return out;
+  for (let offset = 0; offset < unique.length; offset += TOKEN_BATCH_MAX) {
+    const slice = unique.slice(offset, offset + TOKEN_BATCH_MAX);
+    const rows = db.all(tokenBatchRead(slice.length), slice);
+    for (const row of rows) {
+      const id = row.match_id;
+      if (typeof id !== "string") continue;
+      try {
+        const found = tokenRow(row, id);
+        if (found && verifyToken(seal, found.fields, found.mac))
+          out.set(id, found.fields);
+        else out.set(id, "corrupt");
+      } catch {
+        out.set(id, "corrupt");
+      }
+    }
+  }
+  return out;
 }
 
 function inventory(

@@ -24,6 +24,7 @@ export const TOKEN_APPROVER_PROBE = `SELECT name FROM pragma_table_info('${TOKEN
 
 const TOKEN = /^fct_([0-9a-f]{16})\.([A-Za-z0-9_-]{43})$/;
 const NO_ROW_HASH = "0".repeat(64);
+const textEncoder = new TextEncoder();
 export const MAX_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 const denied = (code: string, message: string): ForgeFailure =>
@@ -36,7 +37,7 @@ const random = (length: number): Uint8Array =>
 export async function sha256(value: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(value),
+    textEncoder.encode(value),
   );
   return hex(new Uint8Array(digest));
 }
@@ -54,8 +55,8 @@ interface Subtle {
 
 /** Constant-time compare of two digests. Different lengths are simply not equal: the native call would throw. */
 export function same(left: string, right: string): boolean {
-  const a = new TextEncoder().encode(left);
-  const b = new TextEncoder().encode(right);
+  const a = textEncoder.encode(left);
+  const b = textEncoder.encode(right);
   if (a.byteLength !== b.byteLength) return false;
   return (crypto.subtle as unknown as Subtle).timingSafeEqual(a, b);
 }

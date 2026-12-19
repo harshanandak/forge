@@ -171,6 +171,7 @@ import {
 } from "./tokens.ts";
 import {
   authenticV3Token,
+  authenticV3Tokens,
   authorizeV3Token,
   issueV3Token,
   revokeV3Token,
@@ -224,7 +225,12 @@ import {
 } from "./v3-project-identity.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
 import { isDigest } from "./v3-authority.ts";
-import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
+import {
+  type Seal,
+  type TokenFields,
+  approvalIdPattern,
+  sealOf,
+} from "./v3-seal.ts";
 import {
   admittedProjects,
   isAdmitted,
@@ -232,16 +238,18 @@ import {
 } from "./v3-selector.ts";
 import {
   changedFrameText,
-  changedIds,
   closeSync,
+  issueNumberOfKey,
   parseSyncFrame,
   readSyncAttachment,
   SYNC_CHANGED_MAX_ISSUES,
+  SYNC_CLOSE,
   SYNC_HISTORY_CAP,
   SYNC_SOCKET_CAP,
   syncEpoch,
   syncPositionFrame,
   type SocketHub,
+  type SyncAttachment,
 } from "./v3-push.ts";
 import {
   appendV3Frames,
@@ -828,19 +836,17 @@ export function syncCommitIssues(
   keys: ReadonlySet<string>,
   prefix: string,
 ): readonly string[] | undefined {
-  if (keys.size <= SYNC_CHANGED_MAX_ISSUES) return changedIds(keys, prefix);
-  const representatives = new Map<string, string>();
+  const numbers = new Set<string>();
   for (const key of keys) {
-    const [issue] = changedIds([key], prefix);
-    if (issue === undefined) continue;
-    if (
-      representatives.size === SYNC_CHANGED_MAX_ISSUES &&
-      !representatives.has(issue)
-    )
+    const number = issueNumberOfKey(key);
+    if (number === undefined) continue;
+    if (numbers.size === SYNC_CHANGED_MAX_ISSUES && !numbers.has(number))
       return undefined;
-    representatives.set(issue, key);
+    numbers.add(number);
   }
-  return changedIds(representatives.values(), prefix);
+  return [...numbers]
+    .sort((a, b) => Number(a) - Number(b))
+    .map((number) => `${prefix}-${number}`);
 }
 
 export class Project {
@@ -878,6 +884,7 @@ export class Project {
     | { root: boolean; stage: boolean; backing: boolean; dek: boolean }
     | undefined;
   readonly #sockets: SocketHub;
+  readonly #syncAttachments = new WeakMap<DurableSocket, SyncAttachment>();
   readonly #syncHistory: { head: number; issues: readonly string[] }[] = [];
   #pendingRevokes = 0;
   readonly #pendingFrames = new Map<
@@ -1800,10 +1807,11 @@ export class Project {
         },
         { status: 429 },
       );
-    for (const socket of this.#sockets.open(tag)) closeSync(socket, "replaced");
+    for (const socket of this.#sockets.open(tag))
+      this.#closeSyncSocket(socket, "replaced");
     const [client, server] = this.#socketPair();
     const image = this.#image(db, seal);
-    const attachment = {
+    const attachment: SyncAttachment = {
       tokenId: token.id,
       expiresAt: token.expiresAt,
       epoch: syncEpoch(image.root),
@@ -1811,13 +1819,31 @@ export class Project {
     };
     this.#sockets.accept(server, [tag]);
     server.serializeAttachment(attachment);
+    this.#syncAttachments.set(server, attachment);
     return this.#socketResponse(client);
+  }
+
+  #readAttachment(socket: DurableSocket): SyncAttachment | undefined {
+    const cached = this.#syncAttachments.get(socket);
+    if (cached !== undefined) return cached;
+    const attachment = readSyncAttachment(socket);
+    if (attachment !== undefined) this.#syncAttachments.set(socket, attachment);
+    return attachment;
+  }
+
+  #closeSyncSocket(
+    socket: DurableSocket,
+    reason: keyof typeof SYNC_CLOSE,
+  ): void {
+    this.#syncAttachments.delete(socket);
+    closeSync(socket, reason);
   }
 
   #send(socket: DurableSocket, text: string): void {
     try {
       socket.send(text);
     } catch {
+      this.#syncAttachments.delete(socket);
       try {
         socket.close();
       } catch {
@@ -1827,7 +1853,8 @@ export class Project {
   }
 
   #closeSockets(reason: "restored" | "revoked", tag?: string): void {
-    for (const socket of this.#sockets.open(tag)) closeSync(socket, reason);
+    for (const socket of this.#sockets.open(tag))
+      this.#closeSyncSocket(socket, reason);
   }
 
   #clearSyncHistory(): void {
@@ -1859,7 +1886,6 @@ export class Project {
     const prefix =
       (this.#env as { FORGE_CLOUD_ID_PREFIX?: string }).FORGE_CLOUD_ID_PREFIX ??
       "work";
-    const epoch = syncEpoch(image.root);
     const issues = syncCommitIssues(image.changed, prefix);
     image.changed.clear();
     if (issues === undefined) {
@@ -1874,20 +1900,62 @@ export class Project {
         if (evicted !== undefined) this.#syncHistoryFloor = evicted.head;
       }
     }
+    const open = this.#sockets
+      .open()
+      .filter((socket) => socket.readyState === 1);
+    if (open.length === 0) return;
+    const epoch = syncEpoch(image.root);
     const text =
       (issues === undefined
         ? undefined
         : changedFrameText(epoch, image.head, issues)) ??
       syncPositionFrame("resync", epoch, image.head);
-    for (const socket of this.#sockets.open()) {
-      if (socket.readyState !== 1) continue;
-      if (this.#pendingRevokes > 0) {
+    if (this.#pendingRevokes > 0) {
+      for (const socket of open) {
         const pending = this.#pendingFor(socket);
         pending.push =
           pending.push === undefined
             ? text
             : syncPositionFrame("resync", epoch, image.head);
-      } else if (this.#liveAttachment(socket)) this.#send(socket, text);
+      }
+      return;
+    }
+    const live: { socket: DurableSocket; attachment: SyncAttachment }[] = [];
+    for (const socket of open) {
+      const attachment = this.#readAttachment(socket);
+      if (attachment === undefined) this.#closeSyncSocket(socket, "badFrame");
+      else live.push({ socket, attachment });
+    }
+    if (live.length === 0) return;
+    const db = writableStore(this.#storage);
+    if (
+      !hasStorageRowCipher(this.#storage) &&
+      this.#v3Data().dek &&
+      hasDekRow(db)
+    ) {
+      for (const { socket } of live) this.#closeSyncSocket(socket, "restored");
+      return;
+    }
+    let tokens: Map<string, TokenFields | "corrupt">;
+    try {
+      tokens = authenticV3Tokens(
+        db,
+        this.#seal(),
+        live.map(({ attachment }) => attachment.tokenId),
+      );
+    } catch {
+      for (const { socket } of live) this.#closeSyncSocket(socket, "badFrame");
+      return;
+    }
+    const now = Date.now();
+    for (const { socket, attachment } of live) {
+      const token = tokens.get(attachment.tokenId);
+      if (token === "corrupt") this.#closeSyncSocket(socket, "badFrame");
+      else if (token === undefined || token.revokedAt !== null)
+        this.#closeSyncSocket(socket, "revoked");
+      else if (token.expiresAt <= now || attachment.expiresAt <= now)
+        this.#closeSyncSocket(socket, "expired");
+      else this.#send(socket, text);
     }
   }
 
@@ -1899,9 +1967,9 @@ export class Project {
   #liveAttachment(
     socket: DurableSocket,
   ): ReturnType<typeof readSyncAttachment> {
-    const attachment = readSyncAttachment(socket);
+    const attachment = this.#readAttachment(socket);
     if (attachment === undefined) {
-      closeSync(socket, "badFrame");
+      this.#closeSyncSocket(socket, "badFrame");
       return undefined;
     }
     const db = writableStore(this.#storage);
@@ -1910,23 +1978,23 @@ export class Project {
       this.#v3Data().dek &&
       hasDekRow(db)
     ) {
-      closeSync(socket, "restored");
+      this.#closeSyncSocket(socket, "restored");
       return undefined;
     }
     let token: ReturnType<typeof authenticV3Token>;
     try {
       token = authenticV3Token(db, this.#seal(), attachment.tokenId);
     } catch {
-      closeSync(socket, "badFrame");
+      this.#closeSyncSocket(socket, "badFrame");
       return undefined;
     }
     const now = Date.now();
     if (token === undefined || token.revokedAt !== null) {
-      closeSync(socket, "revoked");
+      this.#closeSyncSocket(socket, "revoked");
       return undefined;
     }
     if (token.expiresAt <= now || attachment.expiresAt <= now) {
-      closeSync(socket, "expired");
+      this.#closeSyncSocket(socket, "expired");
       return undefined;
     }
     return attachment;
@@ -1938,7 +2006,7 @@ export class Project {
       const frame = parseSyncFrame(message);
       if (frame === "ping") pending.ping = true;
       else if (frame === undefined || pending.hello !== undefined)
-        closeSync(socket, "badFrame");
+        this.#closeSyncSocket(socket, "badFrame");
       else
         pending.hello = JSON.stringify({
           type: "hello",
@@ -1952,7 +2020,7 @@ export class Project {
     const db = writableStore(this.#storage);
     const frame = parseSyncFrame(message);
     if (frame === undefined) {
-      closeSync(socket, "badFrame");
+      this.#closeSyncSocket(socket, "badFrame");
       return;
     }
     if (frame === "ping") {
@@ -1960,15 +2028,17 @@ export class Project {
       return;
     }
     if (attachment.helloed) {
-      closeSync(socket, "badFrame");
+      this.#closeSyncSocket(socket, "badFrame");
       return;
     }
+    const next: SyncAttachment = { ...attachment, helloed: true };
     try {
-      socket.serializeAttachment({ ...attachment, helloed: true });
+      socket.serializeAttachment(next);
     } catch {
-      closeSync(socket, "badFrame");
+      this.#closeSyncSocket(socket, "badFrame");
       return;
     }
+    this.#syncAttachments.set(socket, next);
     let epoch: string;
     let head: number;
     try {
@@ -1976,15 +2046,15 @@ export class Project {
       epoch = syncEpoch(image.root);
       head = image.head;
     } catch {
-      closeSync(socket, "restored");
+      this.#closeSyncSocket(socket, "restored");
       return;
     }
     if (frame.epoch !== "" && frame.epoch !== epoch) {
-      closeSync(socket, "restored");
+      this.#closeSyncSocket(socket, "restored");
       return;
     }
     if (frame.head > head) {
-      closeSync(socket, "badFrame");
+      this.#closeSyncSocket(socket, "badFrame");
       return;
     }
     if (frame.head === head) {
@@ -2010,6 +2080,7 @@ export class Project {
   }
 
   webSocketClose(socket: DurableSocket): void {
+    this.#syncAttachments.delete(socket);
     try {
       socket.close();
     } catch {
