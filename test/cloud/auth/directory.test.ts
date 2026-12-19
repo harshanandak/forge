@@ -214,6 +214,20 @@ test("minting accepts the five RBAC roles, rejects legacy tester and keeps lifet
   expect(await f.invites()).toHaveLength(MEMBER_ROLES.length);
 }, 30_000);
 
+test("a non-JSON directory reply is safe to retry", async () => {
+  const client = durableDirectory({
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: () => Promise.resolve(new Response("offline", { status: 500 })),
+    }),
+  });
+  await expect(
+    client.revokeMember("p", ISSUER, OTHER.subject),
+  ).rejects.toMatchObject({
+    error: { code: "UNAVAILABLE", retry: "safe" },
+  });
+}, 30_000);
+
 test("a directory with no binding refuses members and never reads", async () => {
   for (const env of [{}, { DIRECTORY: {} }, { DIRECTORY: null }])
     expect(directoryClient(env)).toBeUndefined();
