@@ -7,6 +7,7 @@ import {
   SECRETS_SCHEMA,
   skillSchema,
 } from "./schemas.ts";
+import { FORGE_MANDATE } from "./mandate.ts";
 import { validateRoutingPolicy, type RoutingPolicy } from "./routing-policy.ts";
 import { checkReferences, scanText, type ConfigProblem } from "./secrets.ts";
 import { deniedProviderUses, parseSource, readSources } from "./source.ts";
@@ -33,6 +34,7 @@ export interface AgentConfigManifest {
     readonly dataRule: "zdr" | "discount";
     readonly deniedProviders?: readonly string[];
     readonly harnesses: readonly string[];
+    readonly forgeMandate?: boolean;
     readonly instructions?: readonly string[];
     readonly routing?: string;
     readonly skills?: readonly string[];
@@ -169,17 +171,28 @@ export function compileBundle(
   problems.push(
     ...checkReferences(MANIFEST_PATH, manifest, profile.name, refs),
   );
+  const instructions = take(profile.instructions ?? []);
+  if (profile.forgeMandate) {
+    const content = new TextEncoder().encode(FORGE_MANDATE);
+    instructions.push({
+      path: "builtin/forge-mandate.md",
+      content,
+      digest: digestBytes(content),
+    });
+  }
   const contents = {
     routing: [
       ...structured(profile.routing ? [profile.routing] : [], true),
       ...structured(OPTIONAL_ROUTING.flatMap(present), true),
     ],
-    instructions: take([
-      ...(profile.instructions ?? []),
-      ...profile.harnesses.flatMap((harness) =>
-        present(`instructions/harnesses/${harness}.md`),
+    instructions: [
+      ...instructions,
+      ...take(
+        profile.harnesses.flatMap((harness) =>
+          present(`instructions/harnesses/${harness}.md`),
+        ),
       ),
-    ]),
+    ],
     skills: [...folders].sort().map(readSkill),
     externalSkills: structured(present(EXTERNAL_SKILLS_PATH), true),
     mcp: structured(profile.mcp ? [profile.mcp] : [], MCP_SCHEMA),
