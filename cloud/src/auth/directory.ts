@@ -545,17 +545,21 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
     body?: unknown,
   ): Promise<unknown> {
     const stub = namespace.get(namespace.idFromName(DIRECTORY_NAME));
-    const response = await stub.fetch(
-      new Request(`https://directory.internal${path}`, {
-        method,
-        ...(body === undefined
-          ? {}
-          : {
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(body),
-            }),
-      }),
-    );
+    const response = await stub
+      .fetch(
+        new Request(`https://directory.internal${path}`, {
+          method,
+          ...(body === undefined
+            ? {}
+            : {
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+              }),
+        }),
+      )
+      .catch(() => {
+        throw unavailable();
+      });
     const envelope = (await response.json().catch(() => undefined)) as
       | {
           ok?: boolean;
@@ -564,12 +568,15 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
         }
       | undefined;
     if (envelope?.ok !== true) {
-      if (envelope?.error?.code === "AUTH_FORBIDDEN")
+      const error = envelope?.error;
+      if (error?.code === "AUTH_FORBIDDEN" || error?.code === "NOT_FOUND")
         throw failure(
-          "AUTH_FORBIDDEN",
-          typeof envelope.error.message === "string"
-            ? envelope.error.message
-            : "Forbidden",
+          error.code,
+          typeof error.message === "string"
+            ? error.message
+            : error.code === "NOT_FOUND"
+              ? "Not found"
+              : "Forbidden",
         );
       throw unavailable();
     }

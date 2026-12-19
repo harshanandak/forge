@@ -443,6 +443,25 @@ test("serve directory tables alone are not legacy project work state", () => {
 }, 30_000);
 
 for (const backend of ["cloud", "serve"] as const) {
+  test(`${backend} returns NOT_FOUND when an owner revokes an unknown member`, async () => {
+    const f = backend === "cloud" ? cloudBackend() : await serveBackend();
+    try {
+      await provision(f.send);
+      const owner = await enroll(f, "owner");
+      const reply = await f.send("/p/p/members/revoke", {
+        token: owner.token,
+        json: { issuer: ISSUER, subject: "user_NeverInvited" },
+      });
+      expect(reply.status).toBe(404);
+      expect(jsonOf(reply.text)).toMatchObject({
+        ok: false,
+        error: { code: "NOT_FOUND", message: "No such member" },
+      });
+    } finally {
+      await f.close();
+    }
+  }, 30_000);
+
   test(`${backend} enforces the shared 5-role matrix`, async () => {
     const f = backend === "cloud" ? cloudBackend() : await serveBackend();
     try {
