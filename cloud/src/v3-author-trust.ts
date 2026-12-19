@@ -47,8 +47,8 @@ function scanAllProofs(db: SqlDatabase, image: V3Image): ProofScan {
   const proofs = new Map<string, string | null>();
   const seen = new Map<string, unknown>();
   for (const [key, slot] of image.entries.outcome) {
-    seen.set(key, slot);
     recordOutcomeProof(db, image, key, proofs);
+    seen.set(key, slot);
   }
   return { head: image.head, proofs, seen };
 }
@@ -64,8 +64,8 @@ function syncProofs(
       return scanAllProofs(db, image);
   for (const [key, slot] of image.entries.outcome) {
     if (prior.seen.get(key) === slot) continue;
-    prior.seen.set(key, slot);
     recordOutcomeProof(db, image, key, prior.proofs);
+    prior.seen.set(key, slot);
   }
   prior.head = image.head;
   return prior;
