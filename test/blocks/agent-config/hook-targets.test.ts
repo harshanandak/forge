@@ -422,6 +422,8 @@ for (const command of [
   "env --split-string 'tee x'",
   "env --split-string='tee x'",
   "sudo --unknown role tee x",
+  "sudo -u $USER_AND_COMMAND x",
+  "time -pretend tee x",
   "env --unknown role tee x",
   "nice --unknown value tee x",
   "sed -i s/a/b/ M",

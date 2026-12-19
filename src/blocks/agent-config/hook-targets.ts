@@ -49,90 +49,136 @@ function patchTargets(text: string, add: Destination): void {
 const otherWrite =
   /^(?:rm|mv|cp|touch|mkdir|del|set-content|add-content|out-file|remove-item|copy-item|move-item)$/i;
 const tokens =
-  /[0-9]*>&[0-9]+|[0-9]*>>?|\||[;&\n()]|(?:'[^']*(?:'|$)|"[^"]*(?:"|$)|[^\s'"|;&<>()])+|</g;
+  /[0-9]*>&[0-9]+|[0-9]*>>?|\||[;&\n()]|(?:'[^']*(?:'|$)|"[^"]*(?:"|$)|[^\s'"|;&<>()])+|<<|</g;
+
+const reserved =
+  /^(?:if|then|else|elif|fi|do|done|while|until|for|in|case|esac|select|function|coproc|!|\[\[|\]\]|\{|\})$/;
+const wrapperOperands = new Map([
+  [
+    "sudo",
+    /^(?:-[CrDtughpRTU]|--(?:role|close-from|chdir|group|host|prompt|chroot|command-timeout|type|user|other-user))$/,
+  ],
+  ["env", /^(?:-C|--chdir|-u|--unset|-a|--argv0)$/],
+  ["timeout", /^(?:-k|--kill-after|-s|--signal)$/],
+  ["nice", /^(?:-n|--adjustment)$/],
+  ["stdbuf", /^(?:-[ioe]|--input|--output|--error)$/],
+  ["exec", /^-a$/],
+]);
+const wrapperFlags = new Map([
+  ["env", /^(?:-i|--ignore-environment)$/],
+  ["sudo", /^(?:-n|-E|--non-interactive|--preserve-env)$/],
+  ["command", /^-p$/],
+  ["stdbuf", /^-[ioe].+$/],
+]);
 
 function shellTargets(command: string, add: Destination): void {
   let parentOutput = add;
   let output = parentOutput;
   let name = "";
   let prefix = "";
-  let operand = false;
+  let child = false;
+  let operand: "skip" | "write" | undefined;
   const absoluteOutput: Destination = (file) =>
     add(file ? absolute(file) : undefined);
   let options = true;
   let redirect: "input" | "output" | undefined;
-  for (const [word] of command.matchAll(tokens)) {
+  for (const [word] of (command + "\n").matchAll(tokens)) {
+    const value = word.replace(/^(["'])(.*)\1$/s, "$2");
+    const active = word.replace(/'[^']*'|"[^"]*"/g, (part) =>
+      part.startsWith("'") ? "" : part,
+    );
+    if (/\$\(|\x60|\\["']/.test(active) || /^(?:[()]|<<)$/.test(word))
+      add(undefined);
     if (/^[|;&\n()]$/.test(word)) {
-      if (redirect === "output") add(undefined);
+      if (redirect || operand || prefix === "time" || prefix === "timed")
+        add(undefined);
       if (
+        !child &&
         /^(?:cd|pushd|popd|set-location|push-location|pop-location)$/.test(name)
       )
         parentOutput = absoluteOutput;
       output = parentOutput;
       name = "";
       prefix = "";
-      operand = false;
+      child = false;
+      operand = undefined;
       options = true;
       redirect = undefined;
     } else if (/^\d*>|^</.test(word)) {
-      if (redirect === "output") add(undefined);
+      if (redirect) add(undefined);
       if (word.includes("&")) redirect = undefined;
       else redirect = word === "<" ? "input" : "output";
     } else if (redirect) {
       if (redirect === "output") shellOutput(word, parentOutput);
       redirect = undefined;
     } else if (name === "tee") {
-      if (options && word === "--") options = false;
-      else if (!options || !word.startsWith("-")) shellOutput(word, output);
+      if (options && value === "--") options = false;
+      else if (!options || !value.startsWith("-")) shellOutput(word, output);
+      else if (!/^(?:-a|-i|--append|--ignore-interrupts)$/.test(value))
+        add(undefined);
     } else if (operand) {
-      operand = false;
+      if (operand === "write") shellOutput(word, output);
+      else if (/[\\'"$\x60*?[~{}]/.test(value)) add(undefined);
+      operand = undefined;
     } else if (!name) {
-      const value = word.replace(/["']/g, "");
+      if (
+        /^[A-Za-z_]\w*=/.test(word) &&
+        (!prefix || prefix === "env" || prefix === "sudo" || prefix === "timed")
+      )
+        continue;
+      if (!value || /[\\'"$\x60*?[~{}]/.test(value) || reserved.test(value))
+        add(undefined);
       if (prefix && options && value.startsWith("-")) {
-        if (value === "--") options = false;
-        else if (prefix === "env") {
-          if (/^(?:-C|--chdir(?:=|$))/.test(value)) output = absoluteOutput;
-          operand = /^(?:-C|--chdir|-u|--unset|-a|--argv0)$/.test(value);
-        } else if (prefix === "sudo") {
-          if (/^(?:-D|--chdir(?:=|$))/.test(value)) output = absoluteOutput;
-          operand =
-            /^(?:-[CDghpRTtuU]|--(?:close-from|chdir|group|host|prompt|chroot|command-timeout|type|user|other-user))$/.test(
-              value,
-            );
-        } else if (prefix === "command" && /[vV]/.test(value)) name = "command";
-        else if (prefix === "timeout")
-          operand = /^(?:-k|--kill-after|-s|--signal)$/.test(value);
-        else if (prefix === "nice")
-          operand = /^(?:-n|--adjustment)$/.test(value);
-        else if (prefix === "stdbuf")
-          operand = /^(?:-[ioe]|--input|--output|--error)$/.test(value);
-        else if (prefix === "time")
-          operand = /^(?:-f|--format|-o|--output)$/.test(value);
-        else if (prefix === "exec") operand = value === "-a";
+        if (prefix === "time" && /^(?:-p$|-o|--output(?:=|$))/.test(value)) {
+          if (value === "-o" || value === "--output") operand = "write";
+          else if (value !== "-p")
+            shellOutput(value.replace(/^(?:-o|--output=)/, ""), output);
+          prefix = "timed";
+        } else if (value === "--" && prefix !== "time" && prefix !== "timed")
+          options = false;
+        else if (prefix === "env" && /^--(?:help|version)$/.test(value))
+          name = "env";
+        else if (prefix === "command" && /^-[vV]$/.test(value))
+          name = "command";
+        else if (!wrapperFlags.get(prefix)?.test(value)) {
+          const option = value.replace(/^(--[^=]+)=.*$/s, "$1");
+          if (!wrapperOperands.get(prefix)?.test(option)) add(undefined);
+          else {
+            if (option === value) operand = "skip";
+            if (
+              (/^(?:-C|--chdir)$/.test(option) && prefix === "env") ||
+              (/^(?:-D|-R|--chdir|--chroot)$/.test(option) && prefix === "sudo")
+            )
+              output = absoluteOutput;
+          }
+        }
         continue;
       }
       if (prefix === "timeout") {
         prefix = "";
         continue;
       }
-      if (/^[A-Za-z_]\w*=/.test(value)) continue;
-      const executable = value.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+      if (prefix === "time") add(undefined);
+      const executable = value.split("/").pop()?.toLowerCase() ?? "";
       options = true;
       if (
         /^(?:sudo|command|env|timeout|nice|nohup|stdbuf|time|exec)$/.test(
           executable,
         )
       ) {
+        if (executable === "env") child = true;
         prefix = executable;
         continue;
       }
       name = executable;
       if (otherWrite.test(name)) add(undefined);
-    } else if (name === "sed" && word.startsWith("-i")) {
+    } else if (
+      name === "sed" &&
+      (/^-[^-]*i|^--in/.test(value) || /[\\'"$\x60]/.test(value))
+    ) {
       add(undefined);
     }
   }
-  if (redirect === "output") add(undefined);
 }
 
 function shellOutput(word: string, add: Destination): void {
