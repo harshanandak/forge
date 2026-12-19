@@ -15,11 +15,18 @@ const TOOLS: readonly McpTool[] = [
   FEEDBACK_TOOL,
 ];
 
-const MAX_BODY = 65_536;
+export const MAX_MCP_BODY = 65_536;
 const LATEST = "2025-11-25";
 const SUPPORTED: readonly string[] = [LATEST, "2025-06-18", "2025-03-26"];
+const MAX_CACHED_LIST_PAGES = 32;
+const decoder = new TextDecoder();
 
 type Id = string | number | null;
+
+export type PreParsedMcpBody =
+  | { readonly kind: "ok"; readonly message: unknown }
+  | { readonly kind: "too_large" }
+  | { readonly kind: "parse_error" };
 
 export type McpRun = (
   op: string,
@@ -30,6 +37,60 @@ export type McpRun = (
 export interface McpToolPolicy {
   allows(name: string): boolean;
   called(name: string, allowed: boolean): void | Promise<void>;
+}
+
+interface ProjectedToolPair {
+  readonly compact: Readonly<Record<string, unknown>>;
+  readonly full: Readonly<Record<string, unknown>>;
+}
+
+interface CachedListPage {
+  readonly page: readonly Readonly<Record<string, unknown>>[];
+  readonly nextCursor: string | undefined;
+  readonly etag: string;
+}
+
+const toolMaps = new WeakMap<
+  readonly McpTool[],
+  ReadonlyMap<string, McpTool>
+>();
+const projectedTools = new WeakMap<McpTool, ProjectedToolPair>();
+const listPageCaches = new WeakMap<
+  readonly McpTool[],
+  Map<string, CachedListPage>
+>();
+
+function toolMapOf(tools: readonly McpTool[]): ReadonlyMap<string, McpTool> {
+  let map = toolMaps.get(tools);
+  if (map === undefined) {
+    map = new Map(tools.map((tool) => [tool.name, tool]));
+    toolMaps.set(tools, map);
+  }
+  return map;
+}
+
+function projectTool(
+  tool: McpTool,
+  mode: "full" | "compact",
+): Readonly<Record<string, unknown>> {
+  let pair = projectedTools.get(tool);
+  if (pair === undefined) {
+    pair = {
+      compact: {
+        name: tool.name,
+        description: tool.description,
+        inputKeys: inputKeysOf(tool),
+      },
+      full: {
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        annotations: tool.annotations,
+      },
+    };
+    projectedTools.set(tool, pair);
+  }
+  return pair[mode];
 }
 
 const reply = (
@@ -56,7 +117,9 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const textOr = (value: unknown, fallback: string): string =>
   typeof value === "string" ? value : fallback;
 
-async function readBounded(request: Request): Promise<string | undefined> {
+export async function readBoundedMcpBody(
+  request: Request,
+): Promise<string | undefined> {
   const body: ReadableStream<Uint8Array> | null = request.body;
   if (body === null) return "";
   const reader = body.getReader();
@@ -66,7 +129,7 @@ async function readBounded(request: Request): Promise<string | undefined> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_BODY) {
+    if (size > MAX_MCP_BODY) {
       await reader.cancel().catch(() => undefined);
       return undefined;
     }
@@ -78,7 +141,19 @@ async function readBounded(request: Request): Promise<string | undefined> {
     joined.set(chunk, at);
     at += chunk.byteLength;
   }
-  return new TextDecoder().decode(joined);
+  return decoder.decode(joined);
+}
+
+export async function parseBoundedMcpBody(
+  request: Request,
+): Promise<PreParsedMcpBody> {
+  const text = await readBoundedMcpBody(request);
+  if (text === undefined) return { kind: "too_large" };
+  try {
+    return { kind: "ok", message: JSON.parse(text) };
+  } catch {
+    return { kind: "parse_error" };
+  }
 }
 
 async function callTool(
@@ -90,7 +165,7 @@ async function callTool(
 ): Promise<Response> {
   if (!isObject(params) || typeof params.name !== "string")
     return failure(id, -32602, "Invalid params");
-  const tool = tools.find((entry) => entry.name === params.name);
+  const tool = toolMapOf(tools).get(params.name);
   const allowed = policy?.allows(params.name) ?? true;
   await policy?.called(tool === undefined ? "unknown" : params.name, allowed);
   if (!allowed)
@@ -200,30 +275,43 @@ function listTools(
     if (decoded === undefined) return failure(id, -32602, "Invalid cursor");
     offset = decoded;
   }
-  const visible = tools.filter((tool) => policy?.allows(tool.name) ?? true);
+  const visible =
+    policy === undefined
+      ? tools
+      : tools.filter((tool) => policy.allows(tool.name));
   if (offset > visible.length) return failure(id, -32602, "Invalid cursor");
-  const projected = visible.map((tool) =>
-    mode === "compact"
-      ? {
-          name: tool.name,
-          description: tool.description,
-          inputKeys: inputKeysOf(tool),
-        }
-      : {
-          name: tool.name,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-          annotations: tool.annotations,
-        },
-  );
-  const page =
-    limit === undefined
-      ? projected.slice(offset)
-      : projected.slice(offset, offset + limit);
-  const nextOffset = offset + page.length;
-  const nextCursor =
-    nextOffset < projected.length ? encodeCursor(nextOffset) : undefined;
-  const etag = weakEtag({ mode, tools: page, nextCursor: nextCursor ?? null });
+  const policyKey =
+    visible.length === tools.length
+      ? ""
+      : visible.map((tool) => tool.name).join("\0");
+  const cacheKey = `${mode}:${offset}:${limit ?? ""}:${policyKey}`;
+  let cache = listPageCaches.get(tools);
+  let cached = cache?.get(cacheKey);
+  if (cached === undefined) {
+    const end = limit === undefined ? visible.length : offset + limit;
+    const page = visible
+      .slice(offset, end)
+      .map((tool) => projectTool(tool, mode));
+    const nextOffset = offset + page.length;
+    const nextCursor =
+      nextOffset < visible.length ? encodeCursor(nextOffset) : undefined;
+    const etag = weakEtag({
+      mode,
+      tools: page,
+      nextCursor: nextCursor ?? null,
+    });
+    cached = { page, nextCursor, etag };
+    if (cache === undefined) {
+      cache = new Map();
+      listPageCaches.set(tools, cache);
+    }
+    if (cache.size >= MAX_CACHED_LIST_PAGES) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(cacheKey, cached);
+  }
+  const { page, nextCursor, etag } = cached;
   const headers = { ETag: etag, "Cache-Control": "no-store" };
   if (ifNoneMatchMatches(request.headers.get("if-none-match"), etag))
     return notModifiedResponse(etag, headers);
@@ -247,19 +335,17 @@ export async function mcpRpc(
   options?: {
     readonly tools?: readonly McpTool[];
     readonly visibleTools?: readonly McpTool[];
+    readonly parsedBody?: PreParsedMcpBody;
   },
 ): Promise<Response> {
   const tools = options?.tools ?? TOOLS;
   const visible = options?.visibleTools ?? tools;
-  const text = await readBounded(request);
-  if (text === undefined)
+  const body = options?.parsedBody ?? (await parseBoundedMcpBody(request));
+  if (body.kind === "too_large")
     return failure(null, -32600, "Request too large", 413);
-  let message: unknown;
-  try {
-    message = JSON.parse(text);
-  } catch {
+  if (body.kind === "parse_error")
     return failure(null, -32700, "Parse error", 400);
-  }
+  const message = body.message;
   if (
     !isObject(message) ||
     message.jsonrpc !== "2.0" ||
