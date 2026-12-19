@@ -78,6 +78,23 @@ export function preToolUse(
   });
 }
 
+export function claimedContext(
+  claim: Pick<TrackerItem, "id" | "title">,
+  run: { stdout: string; exitCode: number | null },
+): string {
+  const response = JSON.parse(run.stdout) as
+    | { ok: true; result: { pack: string } }
+    | { ok: false; error: { code: string } };
+  if (
+    run.exitCode === 1 &&
+    response.ok === false &&
+    response.error.code === "UNSUPPORTED"
+  )
+    return "Active claim " + claim.id + " " + claim.title.slice(0, 180);
+  if (run.exitCode !== 0 || !response.ok) throw new Error("Orientation failed");
+  return response.result.pack.slice(0, 3000);
+}
+
 async function orient(root: string, session: string, signal?: AbortSignal) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
@@ -100,16 +117,20 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
         ...(signal ? { signal } : {}),
       },
     );
-    if (run.exitCode !== 0 || run.truncated || run.timedOut)
-      throw new Error("Issue command failed");
+    if (run.truncated || run.timedOut) throw new Error("Issue command failed");
+    return run;
+  };
+  const list = async (verb: "list" | "ready", args: string[]) => {
+    const run = await issue(verb, args);
+    if (run.exitCode !== 0) throw new Error("Issue command failed");
     const response = JSON.parse(run.stdout) as {
       ok: boolean;
-      result: { items: TrackerItem[]; pack: string };
+      result: { items: TrackerItem[] };
     };
     if (!response.ok) throw new Error("Orientation failed");
     return response.result;
   };
-  const open = await issue("list", ["--status", "open", "--limit", "1000"]);
+  const open = await list("list", ["--status", "open", "--limit", "1000"]);
   const claim = open.items.find(
     ({ lease }) =>
       lease &&
@@ -117,8 +138,8 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
       lease.holder.session.id === session &&
       Date.parse(lease.expiresAt) > Date.now(),
   );
-  if (claim) return (await issue("orient", [claim.id])).pack.slice(0, 3000);
-  const ready = await issue("ready", ["--limit", "5"]);
+  if (claim) return claimedContext(claim, await issue("orient", [claim.id]));
+  const ready = await list("ready", ["--limit", "5"]);
   return [
     "No active claim. Use forge issue claim <id> to start work.",
     ...ready.items.map((item) => item.id + " " + item.title.slice(0, 180)),

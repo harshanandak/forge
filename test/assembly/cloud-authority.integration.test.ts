@@ -26,6 +26,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { claimedContext } from "../../src/assembly/agent-config/orientation.ts";
 import { blockCapture } from "../../src/assembly/capture.ts";
 import { createAssemblyProviders } from "../../src/assembly/providers.ts";
 import { attachBoundLane } from "../../src/blocks/work/bound-lane.ts";
@@ -1081,6 +1082,24 @@ test("issue orient refuses a cloud-bound project with UNSUPPORTED and makes no n
     );
     expect(result).toMatchObject({ ok: false, error: { code: "UNSUPPORTED" } });
     expect(r.net.calls).toHaveLength(0);
+  }));
+
+test("session startup uses the listed claim only when cloud issue.orient is UNSUPPORTED", () =>
+  using({}, async (r) => {
+    const result = await r.assembly.catalog.invoke(
+      r.request("issue.orient", { id: ISSUE.id }),
+    );
+    expect(claimedContext(ISSUE, respond(result))).toBe(
+      "Active claim forge-1 Issue 1",
+    );
+    if (result.ok) throw new Error("Expected a cloud refusal");
+    const unavailable = respond({
+      ...result,
+      error: { ...result.error, code: "UNAVAILABLE" },
+    });
+    expect(() => claimedContext(ISSUE, unavailable)).toThrow(
+      "Orientation failed",
+    );
   }));
 
 const RENAMED = yaml({ rename: { issue: "ticket" } });
