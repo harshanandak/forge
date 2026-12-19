@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { isProjectName } from "../cloud/src/project-name.ts";
 import { windowsPrivateFiles } from "../src/adapters/process/windows-acl.ts";
 import * as files from "../src/adapters/store-sqlite/file-ops.ts";
 import {
@@ -123,10 +124,13 @@ function snapshot(db: SqlDatabase) {
 }
 
 export async function prepare(paths: {
+  project: string;
   backup: string;
   manifest: string;
   out: string;
 }) {
+  const { project } = paths;
+  if (!isProjectName(project)) throw new Error("Expected a cloud project name");
   const backup = resolve(paths.backup);
   const manifestPath = resolve(paths.manifest);
   const out = resolve(paths.out);
@@ -205,7 +209,7 @@ export async function prepare(paths: {
     fs.closeSync(fd);
   }
   const sha256 = await importSource.digest(copy);
-  const source = { ...after.metrics, sha256, at: pin.at };
+  const source = { ...after.metrics, sha256, at: pin.at, project };
   const report = {
     rawSha256: pin.sha256,
     upgradedSha256: sha256,
@@ -253,23 +257,25 @@ if (import.meta.main) {
   try {
     const { values } = parseArgs({
       options: {
+        project: { type: "string", multiple: true },
         backup: { type: "string", multiple: true },
         manifest: { type: "string", multiple: true },
         out: { type: "string", multiple: true },
       },
     });
     const one = (flag?: string[]) => {
-      if (flag?.length !== 1 || !flag[0]) throw new Error("Expected a path");
+      if (flag?.length !== 1 || !flag[0]) throw new Error("Expected one value");
       return flag[0];
     };
     await prepare({
+      project: one(values.project),
       backup: one(values.backup),
       manifest: one(values.manifest),
       out: one(values.out),
     });
   } catch {
     process.stderr.write(
-      "Tracker input preparation refused. Check the source, manifest and private output path.\n",
+      "Tracker input preparation refused. Check --project, the source, manifest and private output path.\n",
     );
     process.exitCode = 1;
   }

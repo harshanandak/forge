@@ -1,3 +1,4 @@
+import { isProjectName } from "../cloud/src/project-name.ts";
 import { ForgeFailure } from "../src/contract/failure.ts";
 import tracker from "../schemas/tracker.json" with { type: "json" };
 import { createHash } from "node:crypto";
@@ -35,6 +36,7 @@ import {
 } from "../cloud/src/dump.ts";
 
 export interface SourceManifest {
+  readonly project?: string;
   readonly sha256: string;
   readonly eventHighWaterMark: number;
   readonly records: number;
@@ -76,7 +78,9 @@ export function sourceManifest(path: string): SourceManifest {
     if (
       !value ||
       Object.keys(value).sort().join() !==
-        "at,eventHighWaterMark,records,sha256"
+        (isProjectName(value.project)
+          ? "at,eventHighWaterMark,project,records,sha256"
+          : "at,eventHighWaterMark,records,sha256")
     )
       invalidInput();
     return value;

@@ -46,8 +46,10 @@ const lostReason =
 const fieldsReason =
   "cloud assigns these on every write; the local store assigns its own when the delta is applied";
 
+class DeltaInputError extends ForgeFailure {}
+
 function invalid(reason: string): never {
-  throw new ForgeFailure({
+  throw new DeltaInputError({
     code: "INPUT_INVALID",
     message: `Invalid cloud-to-local delta input: ${reason}`,
     retry: "never",
@@ -295,6 +297,12 @@ export async function compute(options: Options) {
     source.eventHighWaterMark < 0
   )
     invalid("source.json needs sha256, at and eventHighWaterMark");
+  if (!isProjectName(source.project))
+    invalid(
+      "source.json needs a cloud project. Re-run tools/prepare-tracker-input.ts with --project",
+    );
+  if (source.project !== options.project)
+    invalid("dump is from a different cloud project");
   const { sha256: pin, at, eventHighWaterMark } = source;
   if (fs.existsSync(options.out)) invalid("output exists");
   const pages = readPages(options);
@@ -423,7 +431,9 @@ export async function run(options: Options) {
     return respond(
       failure(
         error instanceof ForgeFailure ? error.error.code : "UNAVAILABLE",
-        "Cloud-to-local delta refused; nothing applied",
+        error instanceof DeltaInputError
+          ? error.error.message
+          : "Cloud-to-local delta refused; nothing applied",
       ),
     );
   }
