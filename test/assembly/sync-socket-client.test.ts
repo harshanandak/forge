@@ -814,6 +814,7 @@ test("close 4410 clears the tracked position so the next hello starts empty", as
   await flush();
   const first = h.sockets.created[0]!;
   first.open();
+  first.frame(JSON.stringify({ type: "ok", epoch: changed().epoch, head: 4 }));
   first.frame(
     JSON.stringify({
       type: "changed",
@@ -841,6 +842,7 @@ test("a live push ahead of the hello reply does not stale-drop the catch-up for 
     JSON.stringify({ type: "changed", epoch: "sha256:abc", head, issues });
   const first = h.sockets.created[0]!;
   first.open();
+  first.frame(JSON.stringify({ type: "ok", epoch: changed().epoch, head: 4 }));
   first.frame(frame(5, ["forge-5"]));
   first.emitClose({ code: 1006 });
   h.timers.next();
@@ -892,6 +894,7 @@ test("a hello hook position behind the tracked position still applies the catch-
   await flush();
   const first = h.sockets.created[0]!;
   first.open();
+  first.frame(JSON.stringify({ type: "ok", epoch: changed().epoch, head: 4 }));
   first.frame(
     JSON.stringify({
       type: "changed",
@@ -1035,6 +1038,7 @@ test("failed delivery reconnects from the last success and retries before later 
   await flush();
   const socket = h.sockets.created[0]!;
   socket.open();
+  socket.frame(JSON.stringify({ type: "ok", epoch: changed().epoch, head: 4 }));
   const frame = (head: number) =>
     JSON.stringify({ type: "changed", ...changed(head) });
   socket.frame(frame(5));
@@ -1227,3 +1231,57 @@ test("a delivery failure after catch-up retries from the last delivered head", a
   expect(h.seen).toEqual([11, 10]);
   expect(sentFrames(await h.reconnect())).toEqual(h.hello(11));
 });
+
+for (const baseline of [
+  { epoch: "", head: 0 },
+  { epoch: changed().epoch, head: 5 },
+]) {
+  test(`failed resync at live head 11 retries the pending hello from head ${baseline.head}`, async () => {
+    const h = harness();
+    let initial = true;
+    const agent = subscription({
+      hello: () => (initial ? baseline : undefined),
+      onResync() {
+        throw new Error("refresh failed");
+      },
+    });
+    h.hub.acquire(agent.input);
+    await flush();
+    const socket = h.sockets.created[0]!;
+    socket.open();
+    initial = false;
+    socket.frame(JSON.stringify({ type: "changed", ...changed(11) }));
+    expect(agent.changes).toEqual([changed(11)]);
+    socket.frame(
+      JSON.stringify({ type: "resync", epoch: changed().epoch, head: 11 }),
+    );
+    h.timers.next();
+    await flush();
+    const retry = h.sockets.created[1]!;
+    retry.open();
+    expect(sentFrames(retry)).toEqual([{ type: "hello", ...baseline }]);
+  });
+}
+
+for (const type of ["ok", "resync"]) {
+  test(`${type} after live head 11 clears the empty hello and resumes at 11`, async () => {
+    const h = harness();
+    const agent = subscription();
+    h.hub.acquire(agent.input);
+    await flush();
+    const socket = h.sockets.created[0]!;
+    socket.open();
+    socket.frame(JSON.stringify({ type: "changed", ...changed(11) }));
+    expect(agent.changes).toEqual([changed(11)]);
+    socket.frame(JSON.stringify({ type, epoch: changed().epoch, head: 11 }));
+    expect(agent.resyncs).toEqual(type === "resync" ? ["resync"] : []);
+    socket.emitClose({ code: 1006 });
+    h.timers.next();
+    await flush();
+    const next = h.sockets.created[1]!;
+    next.open();
+    expect(sentFrames(next)).toEqual([
+      { type: "hello", epoch: changed().epoch, head: 11 },
+    ]);
+  });
+}

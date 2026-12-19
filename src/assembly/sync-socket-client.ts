@@ -78,8 +78,7 @@ interface Attempt {
   closed: boolean;
   skipped: Set<Subscriber>;
   helloBaseline: SyncSocketHello | undefined;
-  helloPending: boolean;
-  helloMaxHead: number | undefined;
+  livePosition: SyncSocketHello | undefined;
 }
 interface Entry {
   readonly url: string;
@@ -392,11 +391,8 @@ export function createSyncSocketHub(
       }
     }
     const position = validHello(hello ?? entry.position);
-    attempt.helloBaseline =
-      position.epoch === "" && position.head === 0 ? undefined : position;
-    entry.retryFrom = attempt.helloBaseline;
-    attempt.helloPending = true;
-    attempt.helloMaxHead = undefined;
+    attempt.helloBaseline = position;
+    entry.retryFrom = position;
     try {
       attempt.socket?.send(
         JSON.stringify({
@@ -409,79 +405,25 @@ export function createSyncSocketHub(
       reconnect(entry, attempt);
     }
   };
-  const stalePosition = (entry: Entry, epoch: string, head: number): boolean =>
-    entry.position !== undefined &&
-    entry.position.epoch === epoch &&
-    head <= entry.position.head;
   const emitFrame = (entry: Entry, attempt: Attempt, data: unknown) => {
     if (!current(entry, attempt) || attempt.closed || !attempt.open) return;
     const inbound = syncInboundFrame(data);
     if (inbound === undefined) return;
-    const baseline = attempt.helloPending ? attempt.helloBaseline : undefined;
-    const applyPosition = (epoch: string, head: number) => {
-      entry.position =
-        entry.position?.epoch === epoch
-          ? { epoch, head: Math.max(entry.position.head, head) }
-          : { epoch, head };
-    };
-    const settleHello = (
-      epoch: string,
-      head: number,
-      kind: "changed" | "ok" | "resync",
-    ) => {
-      if (baseline === undefined) return;
-      if (epoch !== baseline.epoch) {
-        attempt.helloPending = false;
-        attempt.helloBaseline = undefined;
-        attempt.helloMaxHead = undefined;
-        return;
-      }
-      if (
-        head === baseline.head + 1 ||
-        kind === "ok" ||
-        kind === "resync" ||
-        (attempt.helloMaxHead !== undefined && head <= attempt.helloMaxHead)
-      ) {
-        attempt.helloPending = false;
-        attempt.helloBaseline = undefined;
-        attempt.helloMaxHead = undefined;
-        return;
-      }
-      attempt.helloMaxHead = Math.max(attempt.helloMaxHead ?? head, head);
-    };
-    if (inbound.kind === "changed") {
-      const { change } = inbound;
-      const active = baseline !== undefined && change.epoch === baseline.epoch;
-      if (
-        !active &&
-        entry.position !== undefined &&
-        change.epoch !== entry.position.epoch
-      )
-        return;
-      if (
-        active
-          ? change.head <= baseline.head
-          : stalePosition(entry, change.epoch, change.head)
-      )
-        return;
-    } else if (baseline === undefined && attempt.helloPending) {
-      if (
-        entry.position?.epoch === inbound.epoch &&
-        inbound.head < entry.position.head
-      )
-        return;
-    } else {
-      const active = baseline !== undefined && inbound.epoch === baseline.epoch;
-      if (
-        active
-          ? inbound.head < baseline.head ||
-            (inbound.head === baseline.head && inbound.kind !== "ok")
-          : stalePosition(entry, inbound.epoch, inbound.head)
-      )
-        return;
-    }
+    const baseline = attempt.helloBaseline;
+    const live = attempt.livePosition;
     const { epoch, head } =
       inbound.kind === "changed" ? inbound.change : inbound;
+    const active = baseline?.epoch === epoch;
+    const previous = active ? baseline : (live ?? entry.position);
+    if (inbound.kind === "changed") {
+      if (previous && (previous.epoch !== epoch || head <= previous.head))
+        return;
+    } else if (previous?.epoch === epoch) {
+      const acceptEqual =
+        baseline !== undefined && (!active || inbound.kind === "ok");
+      if (head < previous.head || (head === previous.head && !acceptEqual))
+        return;
+    }
     if (inbound.kind !== "ok") {
       let failed = false;
       for (const subscriber of [...entry.subscribers]) {
@@ -501,16 +443,29 @@ export function createSyncSocketHub(
         return;
       }
     }
-    if (baseline === undefined && inbound.kind !== "changed")
-      attempt.helloPending = false;
-    const liveHead = attempt.helloMaxHead;
-    settleHello(epoch, head, inbound.kind);
-    if (attempt.helloPending && baseline !== undefined) return;
+    if (
+      baseline !== undefined &&
+      inbound.kind === "changed" &&
+      !(
+        active &&
+        (head === baseline.head + 1 ||
+          (live !== undefined && head <= live.head))
+      )
+    ) {
+      attempt.livePosition = { epoch, head };
+      return;
+    }
+    attempt.helloBaseline = undefined;
+    attempt.livePosition = undefined;
     entry.retryFrom = undefined;
-    applyPosition(
+    entry.position = {
       epoch,
-      baseline?.epoch === epoch ? Math.max(liveHead ?? head, head) : head,
-    );
+      head: Math.max(
+        head,
+        live?.epoch === epoch ? live.head : head,
+        entry.position?.epoch === epoch ? entry.position.head : head,
+      ),
+    };
   };
   const connect = (entry: Entry) => {
     if (
@@ -528,8 +483,7 @@ export function createSyncSocketHub(
       closed: false,
       skipped: new Set(),
       helloBaseline: undefined,
-      helloPending: false,
-      helloMaxHead: undefined,
+      livePosition: undefined,
     };
     entry.attempt = attempt;
     void connectAttempt(entry, attempt);
