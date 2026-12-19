@@ -404,6 +404,9 @@ export const memberRole = (
     [issuer, subject],
   );
 
+const MAX_ROLE_SQL_PROJECTS = 64;
+const MAX_ROLE_BATCH_PROJECTS = 256;
+
 export function memberRoles(
   db: SqlDatabase,
   projects: readonly string[],
@@ -414,28 +417,33 @@ export function memberRoles(
   const resolved = new Map<string, MemberRole>();
   if (unique.length === 0) return resolved;
   const directSeen = new Set<string>();
-  const directPlaceholders = unique.map(() => "?").join(",");
-  for (const row of db.all(
-    `SELECT project, role, revoked_at FROM ${MEMBERS} WHERE issuer=? AND subject=? AND project IN (${directPlaceholders})`,
-    [issuer, subject, ...unique],
-  )) {
-    const project = String(row.project);
-    directSeen.add(project);
-    if (row.revoked_at !== null) continue;
-    const role = parseRole(row.role);
-    if (role !== undefined) resolved.set(project, role);
+  for (let i = 0; i < unique.length; i += MAX_ROLE_SQL_PROJECTS) {
+    const chunk = unique.slice(i, i + MAX_ROLE_SQL_PROJECTS);
+    const placeholders = chunk.map(() => "?").join(",");
+    for (const row of db.all(
+      `SELECT project, role, revoked_at FROM ${MEMBERS} WHERE issuer=? AND subject=? AND project IN (${placeholders})`,
+      [issuer, subject, ...chunk],
+    )) {
+      const project = String(row.project);
+      directSeen.add(project);
+      if (row.revoked_at !== null) continue;
+      const role = parseRole(row.role);
+      if (role !== undefined) resolved.set(project, role);
+    }
   }
   const remaining = unique.filter((project) => !directSeen.has(project));
-  if (remaining.length === 0) return resolved;
-  const orgPlaceholders = remaining.map(() => "?").join(",");
-  for (const row of db.all(
-    `SELECT p.project, m.role FROM ${ORG_PROJECTS} p JOIN ${ORG_MEMBERS} m ON m.org_id=p.org_id WHERE m.issuer=? AND m.subject=? AND m.revoked_at IS NULL AND p.project IN (${orgPlaceholders})`,
-    [issuer, subject, ...remaining],
-  )) {
-    const project = String(row.project);
-    if (resolved.has(project)) continue;
-    const role = parseRole(row.role);
-    if (role !== undefined) resolved.set(project, role);
+  for (let i = 0; i < remaining.length; i += MAX_ROLE_SQL_PROJECTS) {
+    const chunk = remaining.slice(i, i + MAX_ROLE_SQL_PROJECTS);
+    const placeholders = chunk.map(() => "?").join(",");
+    for (const row of db.all(
+      `SELECT p.project, m.role FROM ${ORG_PROJECTS} p JOIN ${ORG_MEMBERS} m ON m.org_id=p.org_id WHERE m.issuer=? AND m.subject=? AND m.revoked_at IS NULL AND p.project IN (${placeholders})`,
+      [issuer, subject, ...chunk],
+    )) {
+      const project = String(row.project);
+      if (resolved.has(project)) continue;
+      const role = parseRole(row.role);
+      if (role !== undefined) resolved.set(project, role);
+    }
   }
   return resolved;
 }
@@ -646,54 +654,62 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
     const resolved = new Map<string, MemberRole>();
     if (unique.length === 0) return resolved;
     const stub = namespace.get(namespace.idFromName(DIRECTORY_NAME));
-    const response = await stub.fetch(
-      new Request("https://directory.internal/member-roles", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projects: unique, issuer, subject }),
-      }),
-    );
-    const envelope = (await response.json().catch(() => undefined)) as
-      | {
-          ok?: boolean;
-          value?: unknown;
-          error?: { code?: unknown };
+    for (let i = 0; i < unique.length; i += MAX_ROLE_BATCH_PROJECTS) {
+      const chunk = unique.slice(i, i + MAX_ROLE_BATCH_PROJECTS);
+      const response = await stub.fetch(
+        new Request("https://directory.internal/member-roles", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projects: chunk, issuer, subject }),
+        }),
+      );
+      const envelope = (await response.json().catch(() => undefined)) as
+        | {
+            ok?: boolean;
+            value?: unknown;
+            error?: { code?: unknown };
+          }
+        | undefined;
+      const rawRoles =
+        envelope?.ok === true &&
+        typeof envelope.value === "object" &&
+        envelope.value !== null &&
+        !Array.isArray(envelope.value)
+          ? (envelope.value as { roles?: unknown }).roles
+          : undefined;
+      if (
+        rawRoles !== undefined &&
+        typeof rawRoles === "object" &&
+        rawRoles !== null &&
+        !Array.isArray(rawRoles)
+      ) {
+        const record = rawRoles as Record<string, unknown>;
+        for (const project of chunk) {
+          if (!Object.hasOwn(record, project)) continue;
+          const role = parseRole(record[project]);
+          if (role !== undefined) resolved.set(project, role);
         }
-      | undefined;
-    const rawRoles =
-      envelope?.ok === true &&
-      typeof envelope.value === "object" &&
-      envelope.value !== null &&
-      !Array.isArray(envelope.value)
-        ? (envelope.value as { roles?: unknown }).roles
-        : undefined;
-    if (
-      rawRoles !== undefined &&
-      typeof rawRoles === "object" &&
-      rawRoles !== null &&
-      !Array.isArray(rawRoles)
-    ) {
-      const record = rawRoles as Record<string, unknown>;
-      for (const project of unique) {
-        if (!Object.hasOwn(record, project)) continue;
-        const role = parseRole(record[project]);
-        if (role !== undefined) resolved.set(project, role);
+        continue;
       }
+      const unsupported =
+        response.status === 404 ||
+        envelope?.error?.code === "UNKNOWN_COMMAND" ||
+        envelope?.ok === true;
+      if (!unsupported) throw unavailable();
+      const rest = unique.slice(i);
+      const entries = await Promise.all(
+        rest.map(
+          async (project) =>
+            [
+              project,
+              await memberRoleSingle(project, issuer, subject),
+            ] as const,
+        ),
+      );
+      for (const [project, role] of entries)
+        if (role !== undefined) resolved.set(project, role);
       return resolved;
     }
-    const unsupported =
-      response.status === 404 ||
-      envelope?.error?.code === "UNKNOWN_COMMAND" ||
-      envelope?.ok === true;
-    if (!unsupported) throw unavailable();
-    const entries = await Promise.all(
-      unique.map(
-        async (project) =>
-          [project, await memberRoleSingle(project, issuer, subject)] as const,
-      ),
-    );
-    for (const [project, role] of entries)
-      if (role !== undefined) resolved.set(project, role);
     return resolved;
   };
   return {

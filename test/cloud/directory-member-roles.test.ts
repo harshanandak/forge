@@ -228,3 +228,54 @@ test(
   },
   timeout,
 );
+
+test(
+  "memberRoles chunks SQL queries under 100 bound params and client requests at 256 projects",
+  async () => {
+    const { raw, storage, db, object } = directoryFixture();
+    try {
+      const now = 1_700_000_000_000;
+      const identity = { issuer: FRONTEND, subject: "user_many" };
+      const org = createOrg(db, "big-org", now);
+      await addOrgMember(db, org.orgId, identity, "member", now);
+      const projects = Array.from({ length: 270 }, (_, i) => `proj-${i + 1}`);
+      for (const target of ["proj-1", "proj-150", "proj-270"])
+        bindOrgProject(db, org.orgId, target, now);
+
+      const exec = storage.sql.exec.bind(storage.sql);
+      let maxParams = 0;
+      storage.sql.exec = (statement, ...bindings) => {
+        maxParams = Math.max(maxParams, bindings.length);
+        return exec(statement, ...bindings);
+      };
+
+      const batchCalls: string[] = [];
+      const client = durableDirectory({
+        idFromName: (name: string) => name,
+        get: () => ({
+          fetch: (request: Request) => {
+            const url = new URL(request.url);
+            batchCalls.push(`${request.method} ${url.pathname}`);
+            return object.fetch(request);
+          },
+        }),
+      });
+
+      const resolved = await client.memberRoles!(
+        projects,
+        FRONTEND,
+        "user_many",
+      );
+      expect(maxParams).toBeLessThanOrEqual(100);
+      expect(batchCalls).toEqual(["POST /member-roles", "POST /member-roles"]);
+      expect(Object.fromEntries(resolved)).toEqual({
+        "proj-1": "member",
+        "proj-150": "member",
+        "proj-270": "member",
+      });
+    } finally {
+      raw.close();
+    }
+  },
+  timeout,
+);
