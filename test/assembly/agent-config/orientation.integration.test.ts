@@ -285,10 +285,32 @@ test("packaged hooks require a successful write-back for each new claim generati
   gates(false);
   f.call(["issue", "release", id, "--json"]);
   post(claim, run("claim", id));
+  post(comment, success);
   gates(true);
   post(
     "forge issue close " + id + " --without-receipt done",
     run("close", id, "--without-receipt", "done"),
   );
   gates(false);
+}, 60_000);
+
+test("git -C checks claims in the push project and denies unresolved destinations", () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  const nested = join(f.root, "nested");
+  f.config(nested);
+  const { id } = f.call(["issue", "create", "--title", "Target", "--json"]);
+  const tool_response = f.invoke(["--json", "issue", "claim", id]);
+  f.call(["--hook", "hook.post-tool-use"], {
+    cwd: f.root,
+    tool_name: "Bash",
+    tool_input: { command: "forge --json issue claim " + id },
+    tool_response,
+  });
+  const push = (cwd: string, command: string) =>
+    f.before({ cwd, tool_name: "Bash", tool_input: { command } }).decision;
+  expect(push(nested, "git push")).toBe("allow");
+  expect(push(nested, "git -C .. push")).toBe("deny");
+  expect(push(nested, 'git -C "' + f.root + '" push')).toBe("deny");
+  expect(push(f.root, "git -C nested push")).toBe("allow");
+  expect(push(nested, "git -C missing push")).toBe("deny");
 }, 60_000);

@@ -5,7 +5,7 @@ import {
   type Claims,
 } from "../../blocks/agent-config/write-back.ts";
 import {
-  pushes,
+  pushTargets,
   shellCommand,
 } from "../../blocks/agent-config/hook-targets.ts";
 import { createHash } from "node:crypto";
@@ -79,9 +79,13 @@ export function preToolUse(
     input.tool_name ?? input.toolCall?.name ?? "",
     input.tool_input ?? input.toolCall?.args ?? {},
   );
-  if (command && pushes(command)) {
-    const gate = pending(root, device, input, env);
-    if (gate) return { decision: "deny", message: gate };
+  for (const dirs of pushTargets(command ?? "")) {
+    try {
+      const gate = pending(root, device, input, env, dirs);
+      if (gate) return { decision: "deny", message: gate };
+    } catch {
+      return { decision: "deny", message: "Cannot verify push project." };
+    }
   }
   const session = sessionId(input, env);
   return orientationDecision(input, root, (path) => {
@@ -272,6 +276,7 @@ function stateFile(
   device: string,
   input: HookInput,
   env: NodeJS.ProcessEnv = process.env,
+  dirs?: string[] | null,
 ) {
   const session = sessionId(input, env);
   const args = input.tool_input ?? input.toolCall?.args;
@@ -279,11 +284,15 @@ function stateFile(
     typeof args === "object"
       ? (args.workdir ?? args.cwd ?? args.Cwd)
       : undefined;
-  const target = project(
-    typeof dir === "string"
-      ? resolve(input.cwd ?? root, dir)
-      : (input.cwd ?? root),
+  if (dir !== undefined && typeof dir !== "string") return;
+  if (dirs === null || dirs?.some((d) => /[$\x60*?~]/.test(d))) return;
+  const cwd = resolve(
+    input.cwd ?? root,
+    typeof dir === "string" ? dir : "",
+    ...(dirs ?? []),
   );
+  if (dirs && !entryIdentity(cwd)?.isDirectory()) return;
+  const target = project(cwd);
   if (!session || !target) return;
   const file = stamp(device, target, session) + ".claims";
   const rel = relative(target, file);
@@ -343,9 +352,13 @@ function pending(
   device: string,
   input: HookInput,
   env: NodeJS.ProcessEnv = process.env,
+  dirs?: string[] | null,
 ) {
-  const file = stateFile(root, device, input, env);
-  if (!file) return;
+  const file = stateFile(root, device, input, env, dirs);
+  if (!file)
+    return dirs === undefined
+      ? undefined
+      : "Cannot resolve push project or session.";
   for (const [id, claim] of claimsAt(file)) {
     if (!claim.written)
       return `Comment on or close ${id} for claim generation ${claim.generation} before stopping or pushing.`;

@@ -2,7 +2,7 @@ import { shellCommand, shellWords } from "./hook-targets.ts";
 import type { HookInput } from "./orientation.ts";
 
 type Fields = Record<string, unknown>;
-type Receipt = { id: string; generation?: number };
+type Receipt = { id: string; generation: number; writeBack?: true };
 
 function fields(value: unknown): Fields {
   if (typeof value === "string") {
@@ -58,8 +58,24 @@ export function receipt(input: HookInput & Fields): Receipt | undefined {
       )
     )
       return;
-    [noun, verb, id] = words;
-    if (id === "--input") id = result.id;
+    const positional = [];
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i]!;
+      if (word === "--json" || word === "--text") continue;
+      if (word === "--input" || word.startsWith("--input=")) {
+        const raw =
+          word === "--input"
+            ? words[++i]
+            : word.slice(8).replace(/^(["'])(.*)\1$/s, "$2");
+        id = raw === "-" ? result.id : fields(raw).id;
+        if (!id) return;
+      } else if (positional.length < 3) {
+        if (word.startsWith("-")) return;
+        positional.push(word);
+      }
+    }
+    [noun, verb] = positional;
+    id ??= positional[2];
   } else {
     const tool =
       /^(?:mcp__forge(?:-next)?__)?([\w-]+)_(claim|comment|close)$/.exec(name);
@@ -77,38 +93,29 @@ export function receipt(input: HookInput & Fields): Receipt | undefined {
     return;
   if (envelope.op !== undefined && envelope.op !== noun + "." + verb) return;
   if (noun !== "issue" && envelope.op === undefined) return;
-  if (result.id !== undefined && result.id !== id) return;
-  const confirmed = envelope.ok === true && result.id === id;
-  if (verb !== "claim") {
-    if (
-      confirmed ||
-      (command !== undefined &&
-        (response.exit_code === 0 || response.exitCode === 0) &&
-        (response.stdout === undefined || response.stdout === "") &&
-        envelope.ok === undefined)
-    )
-      return { id };
-    return;
-  }
-  const generation = result.generation;
+  if (envelope.ok !== true || result.id !== id) return;
+  const generation =
+    verb === "close" ? fields(result.lease).generation : result.generation;
   if (
-    confirmed &&
     typeof generation === "number" &&
     Number.isSafeInteger(generation) &&
     generation > 0
   )
-    return { id, generation };
+    return verb === "claim"
+      ? { id, generation }
+      : { id, generation, writeBack: true };
 }
 
 export type Claims = Map<string, { generation: number; written: boolean }>;
 
 export function record(claims: Claims, event: Receipt): boolean {
   const current = claims.get(event.id);
-  if (event.generation !== undefined) {
+  if (!event.writeBack) {
     if (current && current.generation >= event.generation) return false;
     claims.set(event.id, { generation: event.generation, written: false });
   } else {
-    if (!current || current.written) return false;
+    if (current?.generation !== event.generation || current.written)
+      return false;
     current.written = true;
   }
   return true;

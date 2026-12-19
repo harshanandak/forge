@@ -4,7 +4,7 @@ import {
   receipt,
   type Claims,
 } from "../../../src/blocks/agent-config/write-back.ts";
-import { pushes } from "../../../src/blocks/agent-config/hook-targets.ts";
+import { pushTargets } from "../../../src/blocks/agent-config/hook-targets.ts";
 
 const id = "demo-1";
 const result = { id, generation: 2 };
@@ -25,10 +25,14 @@ test("only successful matching MCP receipts update the current generation", () =
       tool_name: "issue_" + verb,
       tool_input: { id },
       tool_response: {
-        structuredContent: { ok: true, op: "issue." + verb, result: { id } },
+        structuredContent: {
+          ok: true,
+          op: "issue." + verb,
+          result: { id, generation: 2, lease: { generation: 2 } },
+        },
       },
     };
-    expect(receipt(event)).toEqual({ id });
+    expect(receipt(event)).toEqual({ id, generation: 2, writeBack: true });
     expect(
       receipt({ ...event, tool_input: { id, dryRun: true } }),
     ).toBeUndefined();
@@ -40,8 +44,10 @@ test("only successful matching MCP receipts update the current generation", () =
       }),
     ).toBeUndefined();
   }
-  expect(record(claims, { id: "demo-3" })).toBe(false);
-  expect(record(claims, { id })).toBe(true);
+  expect(record(claims, { id: "demo-3", generation: 2, writeBack: true })).toBe(
+    false,
+  );
+  expect(record(claims, { id, generation: 2, writeBack: true })).toBe(true);
   expect(record(claims, result)).toBe(false);
   expect(record(claims, { id, generation: 1 })).toBe(false);
   expect(claims.get(id)?.written).toBe(true);
@@ -81,12 +87,50 @@ test("push classification follows shell command boundaries and git global option
     "git status && env git -c x=y push",
     "sudo git push",
   ])
-    expect(pushes(cmd)).toBe(true);
+    expect(pushTargets(cmd).length > 0).toBe(true);
   for (const cmd of [
     "git status",
     "git commit -m 'git push'",
     "echo git push",
     "git remote add push url",
   ])
-    expect(pushes(cmd)).toBe(false);
+    expect(pushTargets(cmd).length > 0).toBe(false);
+}, 5000);
+
+test("global CLI flags preserve operation identity and unknown leading flags fail closed", () => {
+  for (const verb of ["claim", "comment"]) {
+    const call = (cmd: string) =>
+      receipt({
+        tool_name: "Bash",
+        tool_input: { cmd },
+        tool_response: { ...envelope, op: "issue." + verb },
+      });
+    for (const cmd of [
+      "forge --json issue " + verb + " " + id,
+      "forge issue --text " + verb + " " + id,
+      "forge --input '" + JSON.stringify({ id }) + "' issue " + verb,
+      "forge issue " + verb + " --input=-",
+    ])
+      expect(call(cmd)).toMatchObject(result);
+    expect(call("forge --unknown issue " + verb + " " + id)).toBeUndefined();
+  }
+}, 5000);
+
+test("delayed comments and replayed closes cannot satisfy a newer generation", () => {
+  const claims: Claims = new Map();
+  record(claims, result);
+  for (const verb of ["comment", "close"]) {
+    const call = (generation?: number) =>
+      receipt({
+        tool_name: "issue_" + verb,
+        tool_input: { id },
+        tool_response: {
+          ok: true,
+          result: { id, generation, lease: { generation } },
+        },
+      });
+    expect(call()).toBeUndefined();
+    expect(record(claims, call(1)!)).toBe(false);
+    expect(claims.get(id)?.written).toBe(false);
+  }
 }, 5000);

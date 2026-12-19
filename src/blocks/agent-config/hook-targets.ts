@@ -89,29 +89,28 @@ export function shellWords(command: string): string[] | undefined {
   return words.map((word) => word.replace(/^(["'])(.*)\1$/s, "$2"));
 }
 
-export function pushes(command: string): boolean {
-  let push = false;
+export function pushTargets(command: string): (string[] | null)[] {
+  const paths: (string[] | null)[] = [];
   shellTargets(
     command,
     () => {},
-    () => {
-      push = true;
-    },
+    (dirs) => paths.push(dirs),
   );
-  return push;
+  return paths;
 }
 
 function shellTargets(
   command: string,
   add: Destination,
-  onPush?: () => void,
+  onPush?: (dirs: string[] | null) => void,
 ): void {
+  let dirs: string[] | null = [];
   let parentOutput = add;
   let output = parentOutput;
   let name = "";
   let prefix = "";
   let child = false;
-  let operand: "skip" | "write" | undefined;
+  let operand: "directory" | "skip" | "write" | undefined;
   const absoluteOutput: Destination = (file) =>
     add(file ? absolute(file) : undefined);
   let options = true;
@@ -132,6 +131,7 @@ function shellTargets(
       )
         parentOutput = absoluteOutput;
       output = parentOutput;
+      dirs = [];
       name = "";
       prefix = "";
       child = false;
@@ -151,7 +151,8 @@ function shellTargets(
       else if (!/^(?:-a|-i|--append|--ignore-interrupts)$/.test(value))
         add(undefined);
     } else if (operand) {
-      if (operand === "write") shellOutput(word, output);
+      if (operand === "directory") dirs?.push(value);
+      else if (operand === "write") shellOutput(word, output);
       else if (/[\\'"$\x60*?[~{}]/.test(value)) add(undefined);
       operand = undefined;
     } else if (!name) {
@@ -210,12 +211,15 @@ function shellTargets(
       name = executable;
       if (otherWrite.test(name)) add(undefined);
     } else if (name === "git" || name === "git.exe") {
-      if (
-        /^(-C|-c|--git-dir|--work-tree|--namespace|--config-env)$/.test(value)
+      if (/^--(?:git-dir|work-tree)(?:=|$)/.test(value)) dirs = null;
+      if (value === "-C") operand = "directory";
+      else if (value.startsWith("-C")) dirs?.push(value.slice(2));
+      else if (
+        /^(-c|--git-dir|--work-tree|--namespace|--config-env)$/.test(value)
       )
         operand = "skip";
       else if (!value.startsWith("-")) {
-        if (value === "push") onPush?.();
+        if (value === "push") onPush?.(output === add ? dirs : null);
         name = "git-subcommand";
       }
     } else if (
