@@ -4,6 +4,7 @@ import { fail, MAX_SHOW_RESPONSE_BYTES } from "./issue-read.ts";
 import { MAX_SCAN_ROWS } from "./issue-list.ts";
 import {
   blockIdValid,
+  blockSlotKey,
   blockSlotValid,
   blockVersionValid,
   compareVersions,
@@ -11,12 +12,25 @@ import {
 } from "./v3-block.ts";
 import * as store from "./v3-store.ts";
 
+const encoder = new TextEncoder();
+
+function readValidBlock(
+  db: SqlDatabase,
+  image: store.V3Image,
+  key: string,
+): BlockValue | undefined {
+  const value = store.readV3Value(db, image, "block", key);
+  if (value === undefined) return undefined;
+  if (!isObject(value) || !blockSlotValid(key, value))
+    throw store.unavailable();
+  return value;
+}
+
 function registry(db: SqlDatabase, image: store.V3Image): BlockValue[] {
   const out: BlockValue[] = [];
   for (const key of image.entries.block.keys()) {
-    const value = store.readV3Value(db, image, "block", key);
-    if (value === undefined || !isObject(value) || !blockSlotValid(key, value))
-      throw store.unavailable();
+    const value = readValidBlock(db, image, key);
+    if (value === undefined) throw store.unavailable();
     out.push(value);
   }
   if (out.length > MAX_SCAN_ROWS)
@@ -26,30 +40,44 @@ function registry(db: SqlDatabase, image: store.V3Image): BlockValue[] {
   );
 }
 
-function latestOf(
+function latestVersionById(
   blocks: readonly BlockValue[],
-  id: string,
-): BlockValue | undefined {
-  let latest: BlockValue | undefined;
+): ReadonlyMap<string, string> {
+  const latest = new Map<string, string>();
   for (const block of blocks) {
-    if (block.id !== id) continue;
-    if (
-      latest === undefined ||
-      compareVersions(block.version, latest.version) > 0
-    )
-      latest = block;
+    const current = latest.get(block.id);
+    if (current === undefined || compareVersions(block.version, current) > 0)
+      latest.set(block.id, block.version);
   }
   return latest;
 }
 
-function findBlock(
-  blocks: readonly BlockValue[],
+function loadBlock(
+  db: SqlDatabase,
+  image: store.V3Image,
   id: string,
   version?: string,
 ): BlockValue | undefined {
   if (version !== undefined)
-    return blocks.find((block) => block.id === id && block.version === version);
-  return latestOf(blocks, id);
+    return readValidBlock(db, image, blockSlotKey(id, version));
+  const prefix = `block:${id}@`;
+  let latestKey: string | undefined;
+  let latestVersion: string | undefined;
+  for (const [key, slot] of image.entries.block) {
+    if ("deleted" in slot || !key.startsWith(prefix)) continue;
+    const candidate = key.slice(prefix.length);
+    if (!blockVersionValid(candidate)) throw store.unavailable();
+    if (
+      latestVersion === undefined ||
+      compareVersions(candidate, latestVersion) > 0
+    ) {
+      latestVersion = candidate;
+      latestKey = key;
+    }
+  }
+  return latestKey === undefined
+    ? undefined
+    : readValidBlock(db, image, latestKey);
 }
 
 export function listV3Blocks(
@@ -82,6 +110,7 @@ export function listV3Blocks(
     after = { id, version };
   }
   const all = registry(db, image);
+  const latest = latestVersionById(all);
   const blocks = all.filter(
     (block) =>
       after === undefined ||
@@ -99,9 +128,9 @@ export function listV3Blocks(
     }
     const entry = {
       ...block,
-      latest: latestOf(all, block.id)?.version === block.version,
+      latest: latest.get(block.id) === block.version,
     };
-    const size = new TextEncoder().encode(JSON.stringify(entry)).length + 1;
+    const size = encoder.encode(JSON.stringify(entry)).length + 1;
     if (page.length > 0 && bytes + size > MAX_SHOW_RESPONSE_BYTES - 4096) {
       truncated = true;
       break;
@@ -115,10 +144,7 @@ export function listV3Blocks(
     truncated,
     ...(truncated && last ? { next: `${last.id}@${last.version}` } : {}),
   };
-  if (
-    new TextEncoder().encode(JSON.stringify(result)).length >
-    MAX_SHOW_RESPONSE_BYTES
-  )
+  if (encoder.encode(JSON.stringify(result)).length > MAX_SHOW_RESPONSE_BYTES)
     throw fail("UNAVAILABLE", "Block list is over its read budget");
   return result;
 }
@@ -138,7 +164,7 @@ export function showV3Block(
       "INPUT_INVALID",
       "input must be { id, version? } with a valid block id",
     );
-  const block = findBlock(registry(db, image), input.id, input.version);
+  const block = loadBlock(db, image, input.id, input.version);
   if (block === undefined) throw fail("NOT_FOUND", "Block was not found");
   return block;
 }
@@ -164,7 +190,7 @@ export function invokeV3Block(
       "INPUT_INVALID",
       "input must be { id, version?, operation, args? }",
     );
-  const block = findBlock(registry(db, image), input.id, input.version);
+  const block = loadBlock(db, image, input.id, input.version);
   if (block === undefined) throw fail("NOT_FOUND", "Block was not found");
   if (!block.operations.some((operation) => operation.name === input.operation))
     throw fail("NOT_FOUND", `Block operation ${input.operation} was not found`);
