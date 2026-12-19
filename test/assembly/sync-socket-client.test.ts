@@ -711,6 +711,36 @@ test("subscribers with equivalent normalized endpoint URLs share one socket", as
 const sentFrames = (socket: FakeSocket) =>
   socket.sent.map((text) => JSON.parse(text) as Record<string, unknown>);
 
+test("synchronous socket open sends one hello and handles its inline reply once", async () => {
+  const h = harness();
+  const agent = subscription();
+  const open = h.sockets.factory.open.bind(h.sockets.factory);
+  h.sockets.factory.open = (input) => {
+    const socket = open(input);
+    const send = socket.send.bind(socket);
+    socket.send = (data) => {
+      send(data);
+      input.events.frame(
+        JSON.stringify({
+          ...reply,
+          type: "resync",
+          epoch: "sha256:abc",
+          head: 7,
+        }),
+      );
+    };
+    input.events.open();
+    return socket;
+  };
+  h.hub.acquire(agent.input);
+  await flush();
+  expect(h.sockets.created).toHaveLength(1);
+  expect(sentFrames(h.sockets.created[0]!)).toEqual([
+    { type: "hello", epoch: "", head: 0 },
+  ]);
+  expect(agent.resyncs).toEqual(["resync"]);
+});
+
 test("hello is sent on open and reconnect hello carries the last applied position", async () => {
   const h = harness();
   const agent = subscription();

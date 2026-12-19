@@ -15,6 +15,7 @@ import {
 import { createWorker } from "../../cloud/src/worker.ts";
 import { Project, syncCommitIssues } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { SYNC_HISTORY_CAP } from "../../cloud/src/v3-push.ts";
 import { leaseV3 } from "../../cloud/src/v3-store.ts";
 import { type ApprovalFields, signApproval } from "../../cloud/src/v3-seal.ts";
 import { issueV3Token } from "../../cloud/src/v3-tokens.ts";
@@ -583,7 +584,90 @@ test("sync hello older than the retained tail after a restart answers resync", a
   ]);
 });
 
-test("sync hello catch-up over the frame cap answers resync instead of a changed frame", async () => {
+async function commitIssue(f: Fixture, key: string, revision: number) {
+  const result = await f.send(`${probe}/commits`, {
+    frames: [
+      put([{ key, revision, value: { title: `${key} at ${revision}` } }]),
+    ],
+  });
+  expect(result.status).toBe(200);
+  return (result.body as { value: { head: number } }).value.head;
+}
+
+test("sync hello resyncs below the eviction floor and catches up at the floor", async () => {
+  const { f, issued } = await ready();
+  const before = await commitIssue(f, "r1", 1);
+  const floor = await commitIssue(f, "r2", 1);
+  let head = floor;
+  for (let revision = 1; revision <= SYNC_HISTORY_CAP; revision++)
+    head = await commitIssue(f, "r3", revision);
+  const stale = await acceptedSocket(f, issued);
+  const { epoch } = attachment(stale);
+  sayHello(f, stale, epoch, before);
+  expect(parsedFrames(stale)).toEqual([
+    { type: "resync", epoch, head, reply: "hello", last: true },
+  ]);
+  const retained = await acceptedSocket(f, issued);
+  sayHello(f, retained, epoch, floor);
+  expect(parsedFrames(retained)).toEqual([
+    {
+      type: "changed",
+      issues: ["forge-3"],
+      epoch,
+      head,
+      reply: "hello",
+      last: true,
+    },
+  ]);
+});
+
+test("sync hello catches up distinct issues after each project position", async () => {
+  const { f, issued } = await ready();
+  const first = await commitIssue(f, "r1", 1);
+  const second = await commitIssue(f, "r2", 1);
+  await commitIssue(f, "r3", 1);
+  const head = await commitIssue(f, "r1", 2);
+  for (const [position, issues] of [
+    [first, ["forge-1", "forge-2", "forge-3"]],
+    [second, ["forge-1", "forge-3"]],
+  ] as const) {
+    const socket = await acceptedSocket(f, issued);
+    const { epoch } = attachment(socket);
+    sayHello(f, socket, epoch, position);
+    expect(parsedFrames(socket)).toEqual([
+      {
+        type: "changed",
+        issues: [...issues],
+        epoch,
+        head,
+        reply: "hello",
+        last: true,
+      },
+    ]);
+  }
+});
+
+test("sync rejects an expired hello before sending data", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  setSystemTime(time + ttlMs);
+  sayHello(f, socket, "", 0);
+  expect(socket.closes.at(-1)?.code).toBe(4403);
+  expect(socket.sent).toEqual([]);
+});
+
+test("sync rejects a hello on a still-open revoked socket before sending data", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  expect((await f.send("revoke", { id: issued.id })).status).toBe(200);
+  socket.readyState = 1;
+  socket.closes.length = 0;
+  sayHello(f, socket, "", 0);
+  expect(socket.closes.at(-1)?.code).toBe(4401);
+  expect(socket.sent).toEqual([]);
+});
+
+test("sync oversize hello catch-up answers resync and keeps the socket usable", async () => {
   const { f, issued } = await ready();
   const first = await acceptedSocket(f, issued);
   expect((await command(f, issued, create)).status).toBe(200);
@@ -611,6 +695,8 @@ test("sync hello catch-up over the frame cap answers resync instead of a changed
   expect(frames[0]?.head).toBeGreaterThan(seen.head!);
   for (const text of second.sent)
     expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(4096);
+  f.project().webSocketMessage(second, "ping");
+  expect(second.sent.at(-1)).toBe("pong");
 });
 
 test("sync rechecks token liveness on every inbound frame after revoke and expiry", async () => {
@@ -1132,7 +1218,7 @@ async function promoteAndResume(f: Fixture, issued: Issued) {
   await request("resume");
 }
 
-test("sync recovery through activation drops restored lease writes before later pushes", async () => {
+test("sync activation drops restored lease writes and empty hello reports the newest head", async () => {
   const target = await restoredWithLease();
   const image = recovered(writableStore(target.storage), target.seal());
   expect(image.root.activationDigest).toBeDefined();
@@ -1156,6 +1242,12 @@ test("sync recovery through activation drops restored lease writes before later 
     ).status,
   ).toBe(200);
   expect(changed(socket).map(({ issues }) => issues)).toEqual([["forge-2"]]);
+  const { epoch, head } = changed(socket)[0]!;
+  const next = await acceptedSocket(target, issued);
+  sayHello(target, next, "", 0);
+  expect(parsedFrames(next)).toEqual([
+    { type: "resync", epoch: epoch!, head: head!, reply: "hello", last: true },
+  ]);
 });
 
 test("sync hello after reprovision answers resync instead of replaying pre-reprovision issues", async () => {
