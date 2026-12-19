@@ -407,7 +407,7 @@ function hasUnownedTomlMcp(
     .some((line) => TOML_MCP_TABLE.test(line) || TOML_MCP_KEY.test(line));
 }
 
-function removeManagedBlock(
+export function removeManagedBlock(
   text: string,
   found: { readonly from: number; readonly to: number },
 ): string {
@@ -754,7 +754,7 @@ export function planApply(options: {
         changed: beforeSha256 !== afterSha256,
         beforeSha256,
         afterSha256,
-        ownershipDigest: digestBytes(encoder.encode("")),
+        ownershipDigest: afterSha256,
         content: nextBytes,
       });
       continue;

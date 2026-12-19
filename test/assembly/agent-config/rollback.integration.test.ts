@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { McpCandidate } from "../../../src/contract/mcp.ts";
 import type { SchemaObject } from "../../../src/contract/schema.ts";
+import { digestBytes } from "../../../src/core/config/pointer.ts";
 import type { OwnerApproval } from "../../../src/core/trust/index.ts";
 import type {
   InvocationRequest,
@@ -284,7 +285,11 @@ function journal(deviceRoot: string) {
   ) as {
     backupId: string;
     status: string;
-    entries: { path: string; backupFile?: string }[];
+    entries: {
+      path: string;
+      backupFile?: string;
+      expectedAfterSha256: string;
+    }[];
   };
 }
 
@@ -539,8 +544,64 @@ test("a rejected apply approval leaves pending apply files untouched", async () 
   expect(journal(f.deviceRoot).status).toBe("pending");
 });
 
-test("rollback recognizes a managed block removed by apply", async () => {
+async function legacyJournal(f: ReturnType<typeof fixture>) {
+  const path = join(f.home, ".hermes/SOUL.md");
+  f.write(path, "owner prefix\n");
+  await prepareTwoApplies(f);
+  const current = journal(f.deviceRoot);
+  expect(current).toMatchObject({
+    schemaVersion: "forge.agent-config-journal/1",
+  });
+  const entry = current.entries.find(
+    (item) => item.path === ".hermes/SOUL.md",
+  )!;
+  entry.expectedAfterSha256 = digestBytes(readFileSync(path));
+  writeFileSync(
+    join(f.deviceRoot, "agent-config-journal.json"),
+    JSON.stringify(current),
+  );
+  return path;
+}
+
+function expectEditRefused(
+  f: ReturnType<typeof fixture>,
+  path: string,
+  edited: string,
+) {
+  writeFileSync(path, edited);
+  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(readFileSync(path, "utf8")).toBe(edited);
+}
+
+test("legacy-journal-untouched restores the previous shared block", async () => {
   using f = fixture();
+  const path = await legacyJournal(f);
+  const expected = readFileSync(path, "utf8").replace(
+    "Be exact.",
+    "Be direct.",
+  );
+  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+    ok: true,
+  });
+  expect(readFileSync(path, "utf8")).toBe(expected);
+});
+
+test("legacy-journal-edited refuses a changed managed block", async () => {
+  using f = fixture();
+  const path = await legacyJournal(f);
+  expectEditRefused(
+    f,
+    path,
+    readFileSync(path, "utf8").replace("Be exact.", "Owner edit."),
+  );
+});
+
+async function removeCodexBlock(f: ReturnType<typeof fixture>) {
+  const path = join(f.home, ".codex/config.toml");
+  f.write(path, 'model = "owner"\n');
   f.write(join(f.home, ".claude/settings.json"), '{"theme":"dark"}\n');
   expect((await f.runHandler("setup.init")).ok).toBe(true);
   const harnesses = "[claude, codex]";
@@ -552,7 +613,6 @@ test("rollback recognizes a managed block removed by apply", async () => {
     harnesses,
   });
   await applyCurrent(f);
-  const path = join(f.home, ".codex/config.toml");
   expect(readFileSync(path, "utf8")).toContain("[mcp_servers.docs]");
   f.manifestText({
     instruction: "Be direct.",
@@ -564,8 +624,56 @@ test("rollback recognizes a managed block removed by apply", async () => {
   await applyCurrent(f);
   expect(readFileSync(path, "utf8")).not.toContain("[mcp_servers.docs]");
 
-  const rolled = f.operation("setup.rollback", {});
-  expect(rolled.envelope).toMatchObject({ ok: true });
+  return path;
+}
+
+test("removed-block-untouched restores the block and keeps owner TOML", async () => {
+  using f = fixture();
+  const path = await removeCodexBlock(f);
+  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+    ok: true,
+  });
+  expect(readFileSync(path, "utf8")).toContain("[mcp_servers.docs]");
+  expect(readFileSync(path, "utf8")).toContain('model = "owner"');
+});
+
+test("removed-block-edited refuses edits to the remaining TOML", async () => {
+  using f = fixture();
+  const path = await removeCodexBlock(f);
+  expectEditRefused(f, path, readFileSync(path, "utf8") + "# owner edit\n");
+});
+
+test("an empty-block journal digest accepts only the original remaining TOML", async () => {
+  using f = fixture();
+  const path = await removeCodexBlock(f);
+  const remaining = readFileSync(path, "utf8");
+  const current = journal(f.deviceRoot);
+  const entry = current.entries.find(
+    (item) => item.path === ".codex/config.toml",
+  )!;
+  expect(entry.expectedAfterSha256).toBe(digestBytes(remaining));
+  entry.expectedAfterSha256 = digestBytes("");
+  writeFileSync(
+    join(f.deviceRoot, "agent-config-journal.json"),
+    JSON.stringify(current),
+  );
+  expectEditRefused(f, path, remaining + "# owner edit\n");
+  writeFileSync(path, remaining);
+  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+    ok: true,
+  });
+  expect(readFileSync(path, "utf8")).toContain("[mcp_servers.docs]");
+});
+
+test("removed-block-recovery unwinds a pending removal before apply", async () => {
+  using f = fixture();
+  const path = await removeCodexBlock(f);
+  writeFileSync(
+    join(f.deviceRoot, "agent-config-journal.json"),
+    JSON.stringify({ ...journal(f.deviceRoot), status: "pending" }),
+  );
+  await stopAfterRecoveryWithOversizedApply(f);
+  expect(journal(f.deviceRoot).status).toBe("committed");
   expect(readFileSync(path, "utf8")).toContain("[mcp_servers.docs]");
 });
 
