@@ -1,6 +1,7 @@
 import { entryKind } from "../../adapters/fs/index.ts";
 import { createProcessPort } from "../../adapters/process/index.ts";
 import { GIT_LOCATION_VARIABLES } from "../../adapters/vcs-git/index.ts";
+import { secretShape } from "../../blocks/agent-config/secrets.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ProcessPort, ProcessResult } from "../../ports/process.ts";
@@ -15,7 +16,11 @@ const MAX_OUTPUT_BYTES = 65_536;
 const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export interface GitRunner {
-  run(step: string, args: readonly string[]): Promise<ProcessResult>;
+  run(
+    step: string,
+    args: readonly string[],
+    stdin?: string,
+  ): Promise<ProcessResult>;
 }
 
 function userEnvironment(): Record<string, string> {
@@ -42,13 +47,15 @@ export function gitRunner(
     });
   const resolved = git;
   return {
-    async run(step, args) {
+    async run(step, args, stdin) {
       try {
         return await port.run(resolved, [...BYTE_EXACT_CHECKOUT, ...args], {
           cwd: root,
           env,
           timeoutMs,
           maxOutputBytes: MAX_OUTPUT_BYTES,
+          ...(stdin === undefined ? {} : { stdin }),
+          sensitive: true,
           ...(signal ? { signal } : {}),
         });
       } catch {
@@ -79,9 +86,12 @@ export function mustSucceed(step: string, result: ProcessResult): void {
   if (result.timedOut || result.exitCode !== 0) stepFailure(step, result);
 }
 
-export async function headSha(git: GitRunner): Promise<string> {
-  const step = "rev-parse HEAD";
-  const result = await git.run(step, ["rev-parse", "HEAD"]);
+export async function commitSha(
+  git: GitRunner,
+  ref: "HEAD" | "@{upstream}" = "HEAD",
+): Promise<string> {
+  const step = `rev-parse ${ref}`;
+  const result = await git.run(step, ["rev-parse", ref]);
   mustSucceed(step, result);
   if (result.truncated) stepFailure(step, result);
   const sha = result.stdout.trim().split(/\r?\n/)[0] ?? "";
@@ -118,6 +128,48 @@ export async function assertNoUnrelatedStagedPaths(
       `Configuration repository has ${unrelated.length} unrelated staged file(s) outside the configuration paths; unstage them before pushing.`,
       { observed: { unrelatedStagedCount: unrelated.length } },
     );
+}
+
+export async function assertNoConfigFilters(
+  git: GitRunner,
+  paths: readonly string[],
+): Promise<void> {
+  const list = "ls-files";
+  const files = await git.run(list, [
+    list,
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "-z",
+    "--",
+    ...paths,
+  ]);
+  mustSucceed(list, files);
+  if (files.truncated || files.stdout.includes("\uFFFD"))
+    stepFailure(list, files);
+  const step = "check-attr";
+  const attrs = await git.run(
+    step,
+    [step, "--all", "-z", "--stdin"],
+    files.stdout,
+  );
+  mustSucceed(step, attrs);
+  const fields = attrs.stdout.split("\0");
+  if (attrs.truncated || fields.pop() !== "" || fields.length % 3 !== 0)
+    stepFailure(step, attrs);
+  for (let i = 0; i < fields.length; i += 3) {
+    if (fields[i + 1] !== "filter") continue;
+    const driver = fields[i + 2]!;
+    if (driver === "unset" || driver === "unspecified") continue;
+    const name =
+      /^[a-zA-Z0-9._-]{1,64}$/.test(driver) && !secretShape(driver)
+        ? driver
+        : "[redacted]";
+    refuse(
+      "INPUT_CONFLICT",
+      `Git filter ${name} on a configuration path can change staged content. Remove the filter before pushing.`,
+    );
+  }
 }
 
 export async function worktreeMatchesIndex(
