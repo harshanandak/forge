@@ -425,7 +425,7 @@ test("crash-after-applied-state restores the previous applied state", async () =
   const appliedPath = join(f.deviceRoot, "agent-config-applied.json");
   const agentPath = join(f.home, ".claude/AGENTS.md");
   const settingsPath = join(f.home, ".claude/settings.json");
-  const firstApplied = JSON.parse(readFileSync(appliedPath, "utf8"));
+  const firstApplied: unknown = JSON.parse(readFileSync(appliedPath, "utf8"));
   const firstAgent = readFileSync(agentPath, "utf8");
   f.manifestText({
     instruction: "Be exact.",
