@@ -22,7 +22,7 @@ function fixture(identity: Record<string, string> = {}) {
   const device = join(base, "device");
   const home = join(base, "home");
   mkdirSync(home);
-  function config(repo: string, work = true) {
+  function config(repo: string, work = true, noun?: string) {
     mkdirSync(join(repo, ".forge"), { recursive: true });
     writeFileSync(
       join(repo, ".forge", "config.yaml"),
@@ -34,6 +34,7 @@ function fixture(identity: Record<string, string> = {}) {
             ? {
                 work: {
                   source: { builtin: "forge/work" },
+                  ...(noun ? { rename: { issue: noun } } : {}),
                   config: { idPrefix: "demo" },
                 },
               }
@@ -71,7 +72,13 @@ function fixture(identity: Record<string, string> = {}) {
       result: unknown;
     };
     expect(reply.ok).toBe(true);
-    return reply.result as { decision: string; message: string; id: string };
+    return reply.result as {
+      decision: string;
+      message: string;
+      id: string;
+      items: { id: string }[];
+      truncated: boolean;
+    };
   }
   return {
     root,
@@ -167,5 +174,51 @@ test("explicit FORGE_SESSION overrides the hook session_id and native harness id
   ]);
   f.call(["issue", "claim", id, "--json"]);
   expect(f.start("abc").message).toContain("Assigned claim");
+  expect(f.before(edit).decision).toBe("allow");
+}, 60_000);
+
+test("a renamed work noun orients its claim and stamps the session", () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  f.config(f.root, true, "ticket");
+  const { id } = f.call([
+    "ticket",
+    "create",
+    "--title",
+    "Renamed task",
+    "--json",
+  ]);
+  expect(f.start().message).toContain("forge ticket claim");
+  f.call(["ticket", "claim", id, "--json"]);
+  expect(f.start().message).toContain("# " + id + ": Renamed task");
+  expect(f.before(edit).decision).toBe("allow");
+}, 60_000);
+
+test("startup finds a live claim past the first open list page", () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  for (let i = 0; i < 5; i++)
+    f.call(["issue", "create", "--input", "-", "--json"], {
+      title: "Filler " + i,
+      body: "界".repeat(64_000),
+    });
+  const { id } = f.call([
+    "issue",
+    "create",
+    "--title",
+    "Later claim",
+    "--json",
+  ]);
+  f.call(["issue", "claim", id, "--json"]);
+  const page = f.call([
+    "issue",
+    "list",
+    "--status",
+    "open",
+    "--limit",
+    "1000",
+    "--json",
+  ]);
+  expect(page.truncated).toBe(true);
+  expect(page.items.map((item) => item.id)).not.toContain(id);
+  expect(f.start().message).toContain("# " + id + ": Later claim");
   expect(f.before(edit).decision).toBe("allow");
 }, 60_000);

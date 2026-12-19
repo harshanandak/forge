@@ -113,10 +113,10 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
       maxConcurrent: 1,
     },
   });
-  const issue = async (verb: string, args: string[]) => {
+  const command = async (args: string[]) => {
     const run = await port.run(
       { kind: "resolved", path: process.execPath },
-      [cli, "issue", verb, ...args, "--json"],
+      [cli, ...args, "--json"],
       {
         cwd: root,
         env,
@@ -128,12 +128,31 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
     if (run.truncated || run.timedOut) throw new Error("Issue command failed");
     return run;
   };
+  const catalog = await command(["--help"]);
+  if (catalog.exitCode !== 0) throw new Error("Catalog unavailable");
+  const {
+    result: { operations },
+  } = JSON.parse(catalog.stdout) as {
+    result: {
+      operations: { blockId: string; declaredOp: string; op: string }[];
+    };
+  };
+  const nouns = operations
+    .filter(
+      (entry) =>
+        entry.blockId === "forge/work" && entry.declaredOp === "issue.orient",
+    )
+    .map((entry) => entry.op.split(".")[0]);
+  const noun = nouns.includes("issue") ? "issue" : nouns[0];
+  if (!noun) throw new Error("Missing work block");
+  const issue = (verb: string, args: string[]) =>
+    command([noun, verb, ...args]);
   const list = async (verb: "list" | "ready", args: string[]) => {
     const run = await issue(verb, args);
     if (run.exitCode !== 0) throw new Error("Issue command failed");
     const response = JSON.parse(run.stdout) as {
       ok: boolean;
-      result: { items: TrackerItem[] };
+      result: { items: TrackerItem[]; truncated: boolean };
     };
     if (!response.ok) throw new Error("Orientation failed");
     return response.result;
@@ -147,13 +166,56 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
       Date.parse(lease.expiresAt) > Date.now(),
   );
   if (claim) return claimedContext(claim, await issue("orient", [claim.id]));
+  let incomplete = false;
+  if (open.truncated) {
+    let cursor: string | undefined;
+    for (;;) {
+      const run = await issue("board", cursor ? ["--cursor", cursor] : []);
+      const response = JSON.parse(run.stdout) as
+        | { ok: false; error: { code: string; message: string } }
+        | {
+            ok: true;
+            result: {
+              items: (Pick<TrackerItem, "id" | "title"> & {
+                leaseState?: string;
+                holder?: { session: { id: string } };
+              })[];
+              truncated: boolean;
+              cursor?: string;
+            };
+          };
+      if (
+        run.exitCode === 6 &&
+        !response.ok &&
+        response.error.code === "INPUT_INVALID" &&
+        response.error.message.includes("cloud-bound project")
+      ) {
+        incomplete = true;
+        break;
+      }
+      if (run.exitCode !== 0 || !response.ok)
+        throw new Error("Claim lookup failed");
+      const page = response.result;
+      const held = page.items.find(
+        (row) =>
+          row.leaseState === "live" && row.holder?.session.id === session,
+      );
+      if (held) return claimedContext(held, await issue("orient", [held.id]));
+      if (!page.truncated) break;
+      if (!page.cursor || page.cursor === cursor)
+        throw new Error("Missing board cursor");
+      cursor = page.cursor;
+    }
+  }
   const ready = await list("ready", ["--limit", "5"]);
   return [
-    "No active claim. Use forge issue claim <id> to start work.",
+    incomplete
+      ? "Claim lookup incomplete. Check your active claim on Forge Cloud."
+      : "No active claim. Use forge " + noun + " claim <id> to start work.",
     ...ready.items.map((item) => item.id + " " + item.title.slice(0, 180)),
     ...(ready.items.length
       ? []
-      : ["No ready issues. Check forge issue blocked."]),
+      : ["No ready issues. Check forge " + noun + " blocked."]),
   ].join("\n");
 }
 
@@ -182,7 +244,7 @@ export async function sessionStart(
     return {
       decision: "context",
       message:
-        "Forge orientation failed. Check the session id and forge issue ready, then retry hook.session-start.",
+        "Forge orientation failed. Check the session id and project configuration, then retry hook.session-start.",
     };
   }
 }
