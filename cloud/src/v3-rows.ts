@@ -80,6 +80,11 @@ function cipherOf(db: SqlDatabase): RowCipher | null | undefined {
   return storage === undefined ? undefined : storageCiphers.get(storage);
 }
 
+export function hasActiveDbRowCipher(db: SqlDatabase): boolean {
+  const cipher = cipherOf(db);
+  return cipher !== undefined && cipher !== null && !rowCipherExpired(cipher);
+}
+
 export const kmsUnavailable = () =>
   new ForgeFailure({
     code: "KMS_UNAVAILABLE",

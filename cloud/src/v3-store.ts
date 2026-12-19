@@ -21,6 +21,7 @@ import type { LeaseRecord } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import {
+  hasActiveDbRowCipher,
   openBody,
   openBodyRows,
   PLAINTEXT_BODY_BYTES,
@@ -98,6 +99,7 @@ const MiB = 1024 * 1024;
 export const MANIFEST_BYTES = 512 * 1024;
 export const ROSTER_PAGES = 1600;
 export const DIRECTORY_PAGES = 512;
+export const DIRECTORY_BATCH_PAGES = 32;
 export const TRANSCRIPT_PAGES = 576;
 export const BUCKET_FILL_BYTES = PAGE_BYTES / 2;
 export const SNAPSHOT_BUCKETS = 512;
@@ -1447,13 +1449,17 @@ export function recoverV3(
     verification.bucketFillBytes,
   );
   image.fold!.context = "rooted";
-  const readDirectoryBody = (id: string) => {
+  const loadDirectoryBatch = (ids: readonly string[]): Map<string, unknown> => {
+    const loaded = new Map<string, unknown>();
+    if (ids.length === 0) return loaded;
     try {
-      const row = db.get(
-        `SELECT CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
-        [id],
+      const placeholders = ids.map(() => "?").join(",");
+      const rows = db.all(
+        `SELECT id, CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id IN (${placeholders})`,
+        ids,
       );
-      return openRow(db, "page", id, row?.body);
+      for (const row of rows) loaded.set(String(row.id), row.body);
+      return loaded;
     } catch (error) {
       if (
         backing === undefined ||
@@ -1461,8 +1467,30 @@ export function recoverV3(
         !/no such table/i.test(error.message)
       )
         throw error;
-      return undefined;
+      return loaded;
     }
+  };
+  const unbackedDirectoryIds = root.pages
+    .filter(
+      (page) =>
+        page.kind === "directory" && !(backing !== undefined && backed(page)),
+    )
+    .map((page) => page.id);
+  let nextBatchAt = 0;
+  let directoryBatch = new Map<string, unknown>();
+  const readDirectoryBody = (id: string) => {
+    if (!directoryBatch.has(id) && nextBatchAt < unbackedDirectoryIds.length) {
+      directoryBatch = loadDirectoryBatch(
+        unbackedDirectoryIds.slice(
+          nextBatchAt,
+          nextBatchAt + DIRECTORY_BATCH_PAGES,
+        ),
+      );
+      nextBatchAt += DIRECTORY_BATCH_PAGES;
+    }
+    const raw = directoryBatch.get(id);
+    directoryBatch.delete(id);
+    return openRow(db, "page", id, raw);
   };
   const buckets = bucketCountOf(root);
   const verifiedPages = new Set<string>();
@@ -2509,19 +2537,26 @@ export function readV3Value<C extends Collection>(
     ?.get(slot.page)
     ?.subarray(slot.offset, slot.offset + slot.length);
   const wholePage = (id: string) => {
+    const readPage = (page: string) => {
+      const row = db.get(`SELECT body FROM ${PAGES} WHERE id=?`, [page]);
+      const opened = openRow(db, "page", page, row?.body);
+      return typeof opened === "string" ? Buffer.from(opened) : undefined;
+    };
+    if (!hasActiveDbRowCipher(db)) return readPage(id);
     let cache = openedPages.get(image);
     if (cache === undefined) {
-      cache = createLruCache(8, (page) => {
-        const row = db.get(`SELECT body FROM ${PAGES} WHERE id=?`, [page]);
-        const opened = openRow(db, "page", page, row?.body);
-        return typeof opened === "string" ? Buffer.from(opened) : undefined;
-      });
+      cache = createLruCache(8, readPage);
       openedPages.set(image, cache);
     }
     return cache(id);
   };
   const sqlBytes = () => {
     try {
+      if (hasActiveDbRowCipher(db))
+        return wholePage(slot.page)?.subarray(
+          slot.offset,
+          slot.offset + slot.length,
+        );
       const row = db.get(
         `SELECT CASE WHEN typeof(body)='blob' THEN NULL ELSE substr(CAST(body AS BLOB), ?, ?) END AS value FROM ${PAGES} WHERE id=?`,
         [slot.offset + 1, slot.length, slot.page],
