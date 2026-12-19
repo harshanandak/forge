@@ -99,7 +99,6 @@ const MiB = 1024 * 1024;
 export const MANIFEST_BYTES = 512 * 1024;
 export const ROSTER_PAGES = 1600;
 export const DIRECTORY_PAGES = 512;
-export const DIRECTORY_BATCH_PAGES = 32;
 export const TRANSCRIPT_PAGES = 576;
 export const BUCKET_FILL_BYTES = PAGE_BYTES / 2;
 export const SNAPSHOT_BUCKETS = 512;
@@ -1449,17 +1448,13 @@ export function recoverV3(
     verification.bucketFillBytes,
   );
   image.fold!.context = "rooted";
-  const loadDirectoryBatch = (ids: readonly string[]): Map<string, unknown> => {
-    const loaded = new Map<string, unknown>();
-    if (ids.length === 0) return loaded;
+  const readDirectoryBody = (id: string) => {
     try {
-      const placeholders = ids.map(() => "?").join(",");
-      const rows = db.all(
-        `SELECT id, CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id IN (${placeholders})`,
-        ids,
+      const row = db.get(
+        `SELECT CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+        [id],
       );
-      for (const row of rows) loaded.set(String(row.id), row.body);
-      return loaded;
+      return openRow(db, "page", id, row?.body);
     } catch (error) {
       if (
         backing === undefined ||
@@ -1467,30 +1462,8 @@ export function recoverV3(
         !/no such table/i.test(error.message)
       )
         throw error;
-      return loaded;
+      return undefined;
     }
-  };
-  const unbackedDirectoryIds = root.pages
-    .filter(
-      (page) =>
-        page.kind === "directory" && !(backing !== undefined && backed(page)),
-    )
-    .map((page) => page.id);
-  let nextBatchAt = 0;
-  let directoryBatch = new Map<string, unknown>();
-  const readDirectoryBody = (id: string) => {
-    if (!directoryBatch.has(id) && nextBatchAt < unbackedDirectoryIds.length) {
-      directoryBatch = loadDirectoryBatch(
-        unbackedDirectoryIds.slice(
-          nextBatchAt,
-          nextBatchAt + DIRECTORY_BATCH_PAGES,
-        ),
-      );
-      nextBatchAt += DIRECTORY_BATCH_PAGES;
-    }
-    const raw = directoryBatch.get(id);
-    directoryBatch.delete(id);
-    return openRow(db, "page", id, raw);
   };
   const buckets = bucketCountOf(root);
   const verifiedPages = new Set<string>();
