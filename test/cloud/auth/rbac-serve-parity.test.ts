@@ -1,0 +1,807 @@
+import { request as httpRequest } from "node:http";
+import { expect, mock, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { Project } from "../../../cloud/src/project.ts";
+import { Directory } from "../../../cloud/src/adapters/workers-oauth/directory.ts";
+import {
+  DIRECTORY_SCHEMA,
+  addOrgMember,
+  bindOrgProject,
+  createOrg,
+  durableDirectory,
+  memberRole,
+  mintInvite,
+  redeemInvite,
+  revokeMember as revokeDirectoryMember,
+  type MemberRole,
+} from "../../../cloud/src/auth/directory.ts";
+import { createV3Host, type V3Call } from "../../../cloud/src/serve-bridge.ts";
+import { writableStore } from "../../../cloud/src/store.ts";
+import { approverOf } from "../../../cloud/src/tokens.ts";
+import {
+  hasPriorV3RestoreState,
+  hasV2Data,
+  V3_TOKENS,
+} from "../../../cloud/src/v3-store.ts";
+import { ProjectStore } from "../../../src/serve/project-store.ts";
+import { Registry } from "../../../src/serve/registry.ts";
+import { createServeServer } from "../../../src/serve/server.ts";
+import { createWsServerPort } from "../../../src/adapters/ws-server/index.ts";
+import { browserStorage } from "../browser-storage.fixture.ts";
+import { makeDatabase, makeOpener } from "../../serve/support.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: crypto.timingSafeEqual.bind(crypto),
+  });
+await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
+const { createConfiguredWorker } =
+  await import("../../../cloud/src/adapters/workers-oauth/compose.ts");
+
+const ORIGIN = "https://w.example";
+const ADMIN_TOKEN = "admin-secret";
+const ISSUER = "https://clerk.example";
+const V3_SEAL_KEY = Buffer.alloc(32, 9).toString("base64url");
+const day = 86_400_000;
+
+type Reply = { status: number; text: string; headers: Headers };
+type Send = (
+  path: string,
+  init?: { method?: string; token?: string; json?: unknown },
+) => Promise<Reply>;
+
+type Backend = {
+  readonly send: Send;
+  readonly redeem: (secret: string, subject: string) => Promise<void>;
+  readonly addOrgOwner: (subject: string) => Promise<void>;
+  readonly revokeMemberDirect: (subject: string) => void | Promise<void>;
+  readonly sync: (token: string) => Promise<Reply>;
+  readonly close: () => Promise<void> | void;
+};
+
+type Enrolled = {
+  readonly role: MemberRole;
+  readonly subject: string;
+  readonly token: string;
+};
+
+const jsonOf = (text: string) =>
+  JSON.parse(text) as {
+    ok?: boolean;
+    value?: Record<string, unknown>;
+    result?: Record<string, unknown>;
+    error?: { code?: string; message?: string };
+  };
+
+const requestInit = (input?: {
+  method?: string;
+  token?: string;
+  json?: unknown;
+}) => {
+  const method = input?.method ?? (input?.json === undefined ? "GET" : "POST");
+  const headers: Record<string, string> = {
+    "CF-Connecting-IP": "203.0.113.10",
+    Origin: ORIGIN,
+  };
+  if (input?.token !== undefined)
+    headers.authorization = `Bearer ${input.token}`;
+  if (input?.json !== undefined) headers["Content-Type"] = "application/json";
+  return {
+    method,
+    headers,
+    ...(input?.json === undefined ? {} : { body: JSON.stringify(input.json) }),
+  };
+};
+
+const codeOf = (reply: Reply): string | undefined => {
+  try {
+    return jsonOf(reply.text).error?.code;
+  } catch {
+    return undefined;
+  }
+};
+
+const expectDenied = (label: string, reply: Reply): void =>
+  expect([label, reply.status, codeOf(reply)]).toEqual([
+    label,
+    403,
+    "AUTH_FORBIDDEN",
+  ]);
+
+function cloudBackend(): Backend {
+  const projectDb = new Database(":memory:");
+  const { storage } = browserStorage(projectDb);
+  const directoryDb = new Database(":memory:");
+  const directoryStore = browserStorage(directoryDb);
+  const directoryObject = new Directory({ storage: directoryStore.storage });
+  const DIRECTORY = {
+    idFromName: (name: string) => name,
+    get: () => directoryObject,
+  };
+  const directory = durableDirectory(DIRECTORY);
+  const oauthNamespace = {
+    idFromName: (name: string) => name,
+    get: () => ({ fetch: () => Promise.resolve(Response.json({})) }),
+  };
+  const kv = new Map<string, string>();
+  const vars: Record<string, unknown> = {
+    FORGE_CLOUD_PROJECT: "p",
+    FORGE_V3_PROJECTS: "p",
+    FORGE_CLOUD_ID_PREFIX: "work",
+    V3_SEAL_KEY,
+    DEVICE_LOGIN_HMAC_KEY: Buffer.alloc(32, 7).toString("base64url"),
+    CLERK_ISSUER: ISSUER,
+    FORGE_OWNER_SUBJECT: "user_BootstrapOwner",
+    CLERK_CLIENT_ID: "client",
+    CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
+    FORGE_API_RESOURCE: ORIGIN,
+    OAUTH_TIMEOUT_MS: "5000",
+    ADMIN_TOKEN,
+    OAUTH_KV: {
+      get: (key: string) => Promise.resolve(kv.get(key) ?? null),
+      put: (key: string, value: string) => {
+        kv.set(key, value);
+        return Promise.resolve();
+      },
+      delete: (key: string) => {
+        kv.delete(key);
+        return Promise.resolve();
+      },
+      list: () =>
+        Promise.resolve({ keys: [], list_complete: true, cursor: "" }),
+    },
+    CODE_REDEMPTION: oauthNamespace,
+    GRANT_STATE: oauthNamespace,
+    DIRECTORY,
+  };
+  const holder: { project?: Project } = {};
+  vars.PROJECTS = {
+    idFromName: (name: string) => name,
+    get: () => holder.project,
+  };
+  holder.project = new Project({ storage, id: { toString: () => "p" } }, vars, {
+    directory,
+  });
+  const worker = createConfiguredWorker();
+  return {
+    send: async (path, input) => {
+      const response = await worker.fetch(
+        new Request(`${ORIGIN}${path}`, requestInit(input)),
+        vars as never,
+      );
+      return {
+        status: response.status,
+        text: await response.text(),
+        headers: response.headers,
+      };
+    },
+    redeem: async (secret, subject) => {
+      const member = await directory.redeemInvite(secret, {
+        issuer: ISSUER,
+        subject,
+      });
+      expect(member).not.toBeUndefined();
+    },
+    addOrgOwner: async (subject) => {
+      const db = writableStore(directoryStore.storage);
+      for (const statement of DIRECTORY_SCHEMA) db.run(statement);
+      const now = Date.now();
+      const org = createOrg(db, "org-guard", now);
+      bindOrgProject(db, org.orgId, "p", now);
+      await addOrgMember(
+        db,
+        org.orgId,
+        { issuer: ISSUER, subject },
+        "owner",
+        now,
+      );
+    },
+    revokeMemberDirect: async (subject) => {
+      const member = await directory.revokeMember("p", ISSUER, subject);
+      expect(member.approver).not.toBe("");
+    },
+    sync: async (token) => {
+      const response = await worker.fetch(
+        new Request(`${ORIGIN}/p/p/sync`, {
+          headers: { authorization: `Bearer ${token}`, upgrade: "websocket" },
+        }),
+        vars as never,
+      );
+      return {
+        status: response.status,
+        text: await response.text(),
+        headers: response.headers,
+      };
+    },
+    close: () => {
+      projectDb.close();
+      directoryDb.close();
+    },
+  };
+}
+
+const upgradeReply = (origin: string, token: string): Promise<Reply> =>
+  new Promise((resolveProbe, rejectProbe) => {
+    const probe = httpRequest(
+      new URL(`${origin}/p/p/sync`),
+      {
+        method: "GET",
+        headers: {
+          authorization: `Bearer ${token}`,
+          connection: "upgrade",
+          upgrade: "websocket",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          "sec-websocket-version": "13",
+        },
+      },
+      (response) => {
+        let text = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk) => {
+          text += chunk;
+        });
+        response.on("end", () =>
+          resolveProbe({
+            status: response.statusCode ?? 0,
+            text,
+            headers: new Headers(),
+          }),
+        );
+      },
+    );
+    probe.on("upgrade", () => {
+      resolveProbe({ status: 101, text: "", headers: new Headers() });
+      probe.destroy();
+    });
+    probe.on("error", rejectProbe);
+    probe.end();
+  });
+
+async function serveBackend(): Promise<Backend> {
+  const registryDb = makeDatabase();
+  const registry = new Registry(registryDb);
+  registry.init(ADMIN_TOKEN);
+  registry.register("p", "/data/p.sqlite", 1);
+  const opener = makeOpener();
+  const projects = new ProjectStore(registry, "/data", opener.open, (db) => {
+    (db as unknown as { close(): void }).close();
+  });
+  const host = createV3Host({
+    env: { CLERK_ISSUER: ISSUER, FORGE_OWNER_SUBJECT: "user_BootstrapOwner" },
+  });
+  const server = createServeServer({
+    registry,
+    projects,
+    handler: host.handler,
+    tokens: host.tokens,
+    sync: host.sync,
+    sockets: createWsServerPort({ maxPayload: 64 * 1024 }),
+    closeRegistry: () => registryDb.close(),
+  });
+  const { port } = await server.listen(0);
+  const origin = `http://127.0.0.1:${port}`;
+  const projectDb = () => {
+    const db = opener.byPath.get("/data/p.sqlite");
+    if (db === undefined) throw new Error("project database is not open");
+    return db;
+  };
+  return {
+    send: async (path, input) => {
+      const response = await fetch(`${origin}${path}`, requestInit(input));
+      return {
+        status: response.status,
+        text: await response.text(),
+        headers: response.headers,
+      };
+    },
+    redeem: async (secret, subject) => {
+      const member = await redeemInvite(
+        projectDb(),
+        secret,
+        { issuer: ISSUER, subject },
+        Date.now(),
+      );
+      expect(member).not.toBeUndefined();
+    },
+    addOrgOwner: async (subject) => {
+      const db = projectDb();
+      const now = Date.now();
+      const org = createOrg(db, "org-guard", now);
+      bindOrgProject(db, org.orgId, "p", now);
+      await addOrgMember(
+        db,
+        org.orgId,
+        { issuer: ISSUER, subject },
+        "owner",
+        now,
+      );
+    },
+    revokeMemberDirect: (subject) => {
+      const member = revokeDirectoryMember(
+        projectDb(),
+        "p",
+        ISSUER,
+        subject,
+        Date.now(),
+      );
+      expect(member).not.toBeUndefined();
+    },
+    sync: (token) => upgradeReply(origin, token),
+    close: async () => {
+      await server.close();
+      await host.close();
+    },
+  };
+}
+
+const provision = async (send: Send) => {
+  const reply = await send("/p/p/provision", {
+    token: ADMIN_TOKEN,
+    json: {},
+  });
+  expect(reply.status).toBe(200);
+};
+
+const enroll = async (
+  f: Backend,
+  role: MemberRole,
+  label: string = role,
+): Promise<Enrolled> => {
+  const subject = `user_${label}`;
+  const invite = await f.send("/p/p/invites", {
+    token: ADMIN_TOKEN,
+    json: { role },
+  });
+  expect(invite.status).toBe(201);
+  const url = jsonOf(invite.text).value?.url;
+  expect(typeof url).toBe("string");
+  const secret = String(url).split("#")[1]!;
+  expect(secret).not.toBe("");
+  await f.redeem(secret, subject);
+  const approver = await approverOf({ issuer: ISSUER, subject });
+  const issued = await f.send("/p/p/devices", {
+    token: ADMIN_TOKEN,
+    json: {
+      device: `dev-${subject}`,
+      session: `sess-${subject}`,
+      ttlMs: day,
+      approver,
+    },
+  });
+  expect(issued.status).toBe(200);
+  return {
+    role,
+    subject,
+    token: String(jsonOf(issued.text).value?.token),
+  };
+};
+
+const actorOf = (actor: Enrolled) => ({
+  kind: actor.role === "agent" ? "agent" : "human",
+  id: actor.subject,
+});
+
+const command = (
+  send: Send,
+  actor: Enrolled,
+  requestId: string,
+  op: string,
+  input: Record<string, unknown>,
+) =>
+  send("/p/p/command", {
+    token: actor.token,
+    json: {
+      requestId,
+      op,
+      input,
+      context: { actor: actorOf(actor) },
+    },
+  });
+
+const claim = (
+  send: Send,
+  actor: Enrolled,
+  requestId: string,
+  subject: string,
+) =>
+  send("/p/p/claim", {
+    token: actor.token,
+    json: {
+      requestId,
+      subject,
+      holder: {
+        actor: actorOf(actor),
+        session: { id: `sess-${actor.subject}` },
+      },
+      ttlMs: 60_000,
+    },
+  });
+
+const commandMatrix = [
+  { role: "member", kind: "write", status: 200 },
+  { role: "agent", kind: "write", status: 200 },
+  { role: "viewer", kind: "read", status: 200 },
+  { role: "viewer", kind: "holder", status: 200 },
+  { role: "viewer", kind: "write", status: 403, code: "AUTH_FORBIDDEN" },
+  { role: "viewer", kind: "claim", status: 403, code: "AUTH_FORBIDDEN" },
+] as const;
+
+const memberAdminMatrix = [
+  { role: "member" },
+  { role: "agent" },
+  { role: "viewer" },
+] as const;
+
+const escalatedRoles = ["owner", "admin"] as const;
+
+test("serve directory tables alone are not legacy project work state", () => {
+  const db = makeDatabase();
+  for (const statement of DIRECTORY_SCHEMA) db.run(statement);
+  expect(hasV2Data(db, undefined, undefined)).toBe(false);
+  expect(hasPriorV3RestoreState(db)).toBe(false);
+  db.close();
+}, 30_000);
+
+for (const backend of ["cloud", "serve"] as const) {
+  test(`${backend} enforces the shared 5-role matrix`, async () => {
+    const f = backend === "cloud" ? cloudBackend() : await serveBackend();
+    try {
+      await provision(f.send);
+      const actors = new Map<MemberRole, Enrolled>();
+      for (const role of [
+        "owner",
+        "admin",
+        "member",
+        "agent",
+        "viewer",
+      ] as const)
+        actors.set(role, await enroll(f, role));
+      const owner = actors.get("owner")!;
+      const admin = actors.get("admin")!;
+      const member = actors.get("member")!;
+      const agent = actors.get("agent")!;
+      const viewer = actors.get("viewer")!;
+
+      const created = await command(
+        f.send,
+        member,
+        `${backend}-create-root`,
+        "issue.create",
+        { title: "Member task" },
+      );
+      expect(created.status).toBe(200);
+      const issueId = String(jsonOf(created.text).result?.id);
+      const memberClaim = await claim(
+        f.send,
+        member,
+        `${backend}-claim-root`,
+        `issue:${issueId}`,
+      );
+      expect(memberClaim.status).toBe(200);
+
+      for (const row of commandMatrix) {
+        const actor = actors.get(row.role)!;
+        const reply =
+          row.kind === "read"
+            ? await command(
+                f.send,
+                actor,
+                `${backend}-${row.kind}-${row.role}`,
+                "issue.list",
+                {},
+              )
+            : row.kind === "write"
+              ? await command(
+                  f.send,
+                  actor,
+                  `${backend}-${row.kind}-${row.role}`,
+                  "issue.create",
+                  { title: `${row.role} task` },
+                )
+              : row.kind === "claim"
+                ? await claim(
+                    f.send,
+                    actor,
+                    `${backend}-${row.kind}-${row.role}`,
+                    "issue:work-99",
+                  )
+                : await f.send(
+                    `/p/p/holder?subject=${encodeURIComponent(`issue:${issueId}`)}`,
+                    { token: actor.token },
+                  );
+        expect([row.kind, row.role, reply.status, codeOf(reply)]).toEqual([
+          row.kind,
+          row.role,
+          row.status,
+          "code" in row ? row.code : undefined,
+        ]);
+      }
+
+      for (const row of memberAdminMatrix) {
+        const actor = actors.get(row.role)!;
+        const listMembers = await f.send("/p/p/members", {
+          token: actor.token,
+        });
+        expectDenied(row.role, listMembers);
+        const mintInvite = await f.send("/p/p/invites", {
+          token: actor.token,
+          json: { role: "viewer" },
+        });
+        expectDenied(row.role, mintInvite);
+      }
+
+      for (const actor of [owner, admin]) {
+        const members = await f.send("/p/p/members", { token: actor.token });
+        expect(members.status).toBe(200);
+        const memberRows = jsonOf(members.text).value?.members as Record<
+          string,
+          unknown
+        >[];
+        expect(memberRows.length).toBe(5);
+        expect(Object.keys(memberRows[0]!).sort()).toEqual([
+          "addedAt",
+          "approver",
+          "issuer",
+          "project",
+          "revokedAt",
+          "role",
+          "subject",
+        ]);
+        const invites = await f.send("/p/p/invites", { token: actor.token });
+        expect(invites.status).toBe(200);
+        const inviteRows = jsonOf(invites.text).value?.invites as Record<
+          string,
+          unknown
+        >[];
+        expect(inviteRows.length).toBe(5);
+        expect(Object.keys(inviteRows[0]!).sort()).toEqual([
+          "createdAt",
+          "expiresAt",
+          "inviteId",
+          "project",
+          "revokedAt",
+          "role",
+          "usedAt",
+          "usedIssuer",
+          "usedSubject",
+        ]);
+      }
+
+      const deniedDirectoryProbe = async (actor: Enrolled) => {
+        const inviteId = "invite-denied";
+        const target = { issuer: ISSUER, subject: member.subject };
+        const replies = [
+          await f.send("/p/p/members", { token: actor.token }),
+          await f.send("/p/p/invites", { token: actor.token }),
+          await f.send("/p/p/invites/revoke", {
+            token: actor.token,
+            json: { inviteId },
+          }),
+          await f.send("/p/p/members/revoke", {
+            token: actor.token,
+            json: target,
+          }),
+        ];
+        for (const [index, reply] of replies.entries())
+          expectDenied(`${actor.role} directory ${index}`, reply);
+      };
+      await deniedDirectoryProbe(member);
+      await deniedDirectoryProbe(viewer);
+
+      for (const actor of [owner, admin]) {
+        const members = await f.send("/p/p/members", { token: actor.token });
+        expect(members.status).toBe(200);
+        const invites = await f.send("/p/p/invites", { token: actor.token });
+        expect(invites.status).toBe(200);
+        const minted = await f.send("/p/p/invites", {
+          token: actor.token,
+          json: { role: "viewer" },
+        });
+        expect(minted.status).toBe(201);
+        const inviteId = String(jsonOf(minted.text).value?.inviteId);
+        const inviteRevoked = await f.send("/p/p/invites/revoke", {
+          token: actor.token,
+          json: { inviteId },
+        });
+        expect(inviteRevoked.status).toBe(200);
+        const target = await enroll(
+          f,
+          "member",
+          `DirectoryTarget${actor.role}${backend}`,
+        );
+        const memberRevoked = await f.send("/p/p/members/revoke", {
+          token: actor.token,
+          json: { issuer: ISSUER, subject: target.subject },
+        });
+        expect(memberRevoked.status).toBe(200);
+      }
+
+      const agentMintDevice = await f.send("/p/p/devices", {
+        token: agent.token,
+        json: { device: "bad", session: "s", ttlMs: day },
+      });
+      expect([agentMintDevice.status, codeOf(agentMintDevice)]).toEqual([
+        401,
+        "AUTH_INVALID",
+      ]);
+
+      const unattributed = await f.send("/p/p/devices", {
+        token: ADMIN_TOKEN,
+        json: { device: "bare", session: "s-bare", ttlMs: day },
+      });
+      expect(unattributed.status).toBe(200);
+      const bareToken = String(jsonOf(unattributed.text).value?.token);
+      const bareAdmin = await f.send("/p/p/invites", {
+        token: bareToken,
+        json: { role: "viewer" },
+      });
+      expectDenied("bare", bareAdmin);
+
+      const adminMintMember = await f.send("/p/p/invites", {
+        token: admin.token,
+        json: { role: "member" },
+      });
+      expect(adminMintMember.status).toBe(201);
+      const memberInviteId = String(
+        jsonOf(adminMintMember.text).value?.inviteId,
+      );
+      for (const role of escalatedRoles) {
+        const denied = await f.send("/p/p/invites", {
+          token: admin.token,
+          json: { role },
+        });
+        expectDenied(role, denied);
+      }
+
+      const ownerMintAdmin = await f.send("/p/p/invites", {
+        token: owner.token,
+        json: { role: "admin" },
+      });
+      expect(ownerMintAdmin.status).toBe(201);
+      const adminInviteId = String(jsonOf(ownerMintAdmin.text).value?.inviteId);
+      const adminRevokeEscalatedInvite = await f.send("/p/p/invites/revoke", {
+        token: admin.token,
+        json: { inviteId: adminInviteId },
+      });
+      expectDenied("admin invite", adminRevokeEscalatedInvite);
+      const adminRevokeMemberInvite = await f.send("/p/p/invites/revoke", {
+        token: admin.token,
+        json: { inviteId: memberInviteId },
+      });
+      expect(adminRevokeMemberInvite.status).toBe(200);
+      expect(jsonOf(adminRevokeMemberInvite.text).value).toEqual({
+        revoked: true,
+      });
+
+      await f.addOrgOwner("user_OrgOwner");
+      for (const protectedSubject of [owner.subject, "user_OrgOwner"]) {
+        const denied = await f.send("/p/p/members/revoke", {
+          token: admin.token,
+          json: { issuer: ISSUER, subject: protectedSubject },
+        });
+        expectDenied(protectedSubject, denied);
+      }
+
+      const adminRevokesViewer = await f.send("/p/p/members/revoke", {
+        token: admin.token,
+        json: { issuer: ISSUER, subject: viewer.subject },
+      });
+      expect(adminRevokesViewer.status).toBe(200);
+      const revocation = jsonOf(adminRevokesViewer.text).value as {
+        readonly member?: { readonly approver?: unknown };
+        readonly devices?: {
+          readonly ok?: unknown;
+          readonly value?: { readonly revoked?: unknown };
+        };
+      };
+      expect(typeof revocation.member?.approver).toBe("string");
+      expect(revocation.devices?.ok).toBe(true);
+      expect(Array.isArray(revocation.devices?.value?.revoked)).toBe(true);
+      const viewerAfterRevoke = await command(
+        f.send,
+        viewer,
+        `${backend}-viewer-after-revoke`,
+        "issue.list",
+        {},
+      );
+      expect(viewerAfterRevoke.status).toBe(401);
+
+      const bootstrapInvite = await f.send("/p/p/invites", {
+        token: owner.token,
+        json: { role: "member" },
+      });
+      expect(bootstrapInvite.status).toBe(201);
+      const bootstrapUrl = jsonOf(bootstrapInvite.text).value?.url;
+      await f.redeem(
+        String(bootstrapUrl).split("#")[1]!,
+        "user_BootstrapOwner",
+      );
+      const bootstrapRevoke = await f.send("/p/p/members/revoke", {
+        token: admin.token,
+        json: { issuer: ISSUER, subject: "user_BootstrapOwner" },
+      });
+      expectDenied("user_BootstrapOwner", bootstrapRevoke);
+
+      const ownerRevokesAdmin = await f.send("/p/p/members/revoke", {
+        token: owner.token,
+        json: { issuer: ISSUER, subject: admin.subject },
+      });
+      expect(ownerRevokesAdmin.status).toBe(200);
+
+      const syncMember = await enroll(f, "member", "SyncMember");
+      await f.revokeMemberDirect(syncMember.subject);
+      expectDenied("sync", await f.sync(syncMember.token));
+    } finally {
+      await f.close();
+    }
+  }, 30_000);
+}
+test("serve member revocation survives a device-token revocation failure", async () => {
+  const db = makeDatabase();
+  const host = createV3Host({
+    env: { CLERK_ISSUER: ISSUER, FORGE_OWNER_SUBJECT: "user_BootstrapOwner" },
+  });
+  const seal = "A".repeat(43);
+  const now = Date.now();
+  const call = (route: string, input: unknown): V3Call => ({
+    project: "p",
+    route,
+    state: false,
+    body: JSON.stringify(input),
+    db,
+    seal,
+    auth: { kind: "admin" },
+    now,
+    method: "POST",
+    search: "",
+    presented: undefined,
+  });
+  try {
+    const provisioned = await host.handler(call("provision", {}));
+    expect(provisioned.status).toBe(200);
+    for (const statement of DIRECTORY_SCHEMA) db.run(statement);
+    const minted = await mintInvite(db, "p", "member", day, now);
+    const member = await redeemInvite(
+      db,
+      minted.secret,
+      { issuer: ISSUER, subject: "user_RevocationFailureTarget" },
+      now,
+    );
+    expect(member).not.toBeUndefined();
+    const issued = await host.handler(
+      call("devices", {
+        device: "revocation-target",
+        session: "session-target",
+        ttlMs: day,
+        approver: member!.approver,
+      }),
+    );
+    expect(issued.status).toBe(200);
+    const row = db.get(`SELECT mac FROM ${V3_TOKENS}`);
+    expect(row).not.toBeUndefined();
+    const mac = String(row!.mac);
+    db.run(`UPDATE ${V3_TOKENS} SET mac=?`, [
+      `${mac.slice(0, -1)}${mac.endsWith("0") ? "1" : "0"}`,
+    ]);
+    const reply = await host.handler(
+      call("members/revoke", {
+        issuer: ISSUER,
+        subject: "user_RevocationFailureTarget",
+      }),
+    );
+    expect(reply.status).toBe(200);
+    const value = (reply.body as { value: unknown }).value as {
+      member: { approver: string };
+      devices: { ok: boolean; error?: { code?: string } };
+    };
+    expect(value.member.approver).toBe(member!.approver);
+    expect(value.devices.ok).toBe(false);
+    expect(value.devices.error?.code).toBe("UNAVAILABLE");
+    expect(
+      memberRole(db, "p", ISSUER, "user_RevocationFailureTarget"),
+    ).toBeUndefined();
+  } finally {
+    await host.close();
+    db.close();
+  }
+}, 30_000);

@@ -398,12 +398,17 @@ export function createServeServer(options: ServeOptions): ServeServer {
     presented: string | undefined | null,
     now: number,
   ): Promise<ServeAuth> => {
-    if (route.admin) {
+    const { db, seal } = handle;
+    if (route.admin || route.directory) {
       if (presented === undefined || presented === null)
         throw fail("AUTH_REQUIRED", "A bearer token is required");
-      if (!options.registry.isAdmin(presented))
+      if (options.registry.isAdmin(presented)) return { kind: "admin" };
+      if (route.admin || !tokens.wellFormed(presented))
         throw fail("AUTH_INVALID", "An admin token is required");
-      return { kind: "admin" };
+      return {
+        kind: "device",
+        ...(await tokens.authorize(db, seal, presented, now, route.project)),
+      };
     }
     if (presented === undefined)
       throw fail("AUTH_REQUIRED", "A bearer token is required");
@@ -413,7 +418,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       throw fail("AUTH_FORBIDDEN", "Commands need a device token");
     return {
       kind: "device",
-      ...(await tokens.authorize(handle.db, handle.seal, presented, now)),
+      ...(await tokens.authorize(db, seal, presented, now, route.project)),
     };
   };
 

@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import manifestSchema from "../../src/blocks/work/schemas/ListItemsInput.json" with { type: "json" };
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
+import type { MemberRole } from "../../cloud/src/auth/directory.ts";
 import { MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
+import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
+import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
 import { mcpToolName } from "../../src/contract/naming.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { approverOf } from "../../cloud/src/tokens.ts";
@@ -40,6 +44,7 @@ const ok = (result: unknown): Response =>
 async function setup(
   options: {
     members?: string[];
+    roles?: Readonly<Record<string, MemberRole>>;
     object?: (request: Request) => Response;
     directoryDown?: boolean;
     env?: Record<string, unknown>;
@@ -79,11 +84,15 @@ async function setup(
           const url = new URL(request.url);
           directoryCalls.push(`${url.pathname}${url.search}`);
           if (options.directoryDown) return Promise.reject(new Error("down"));
+          const subject = url.searchParams.get("subject") ?? "";
+          const active = members.has(subject);
+          const role = options.roles?.[subject];
           return Promise.resolve(
             Response.json({
               ok: true,
               value: {
-                active: members.has(url.searchParams.get("subject") ?? ""),
+                active,
+                ...(active && role !== undefined ? { role } : {}),
               },
             }),
           );
@@ -348,6 +357,67 @@ test("the tool list is the nine MCP issue tools, the memory and block tools plus
   expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({
     op: "cloud.block-list",
   });
+}, 30_000);
+
+test("a viewer sees exactly the metadata-marked read-only tools", async () => {
+  const f = await setup({
+    members: ["user_viewer"],
+    roles: { user_viewer: "viewer" },
+  });
+  const response = await f.call(
+    post("a", await f.token("a", "user_viewer"), rpc("tools/list")),
+  );
+  const body = (await response.json()) as {
+    result: { tools: { name: string }[] };
+  };
+  const catalog = [
+    ...MCP_TOOLS,
+    ...MEMORY_TOOLS,
+    ...BLOCK_TOOLS,
+    FEEDBACK_TOOL,
+  ];
+  const readOnly = catalog
+    .filter((tool) => tool.annotations.readOnlyHint)
+    .map((tool) => tool.name)
+    .sort();
+  const writes = catalog
+    .filter((tool) => !tool.annotations.readOnlyHint)
+    .map((tool) => tool.name);
+  expect(writes.length).toBeGreaterThan(0);
+  expect(body.result.tools.map((tool) => tool.name).sort()).toEqual(readOnly);
+  for (const name of writes)
+    expect(body.result.tools.map((tool) => tool.name)).not.toContain(name);
+}, 30_000);
+
+test("a viewer write call is AUTH_FORBIDDEN before any object write", async () => {
+  const f = await setup({
+    members: ["user_viewer"],
+    roles: { user_viewer: "viewer" },
+  });
+  const token = await f.token("a", "user_viewer");
+  const denied = await f.call(
+    post(
+      "a",
+      token,
+      rpc("tools/call", {
+        name: "issue_create",
+        arguments: { title: "viewer write" },
+      }),
+    ),
+  );
+  const body = (await denied.json()) as {
+    result: { isError: boolean; content: { text: string }[] };
+  };
+  expect(denied.status).toBe(200);
+  expect(body.result.isError).toBe(true);
+  expect(body.result.content[0]?.text).toBe(
+    "AUTH_FORBIDDEN: Viewer role is read-only",
+  );
+  expect(f.objectCalls).toHaveLength(0);
+  const allowed = await f.call(post("a", token, LIST));
+  expect(allowed.status).toBe(200);
+  expect(f.objectCalls).toHaveLength(1);
+  expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({ op: "issue.list" });
 }, 30_000);
 
 test("a tool outside the MCP tools is unknown and only the registry lookup is called", async () => {

@@ -244,9 +244,13 @@ export async function mcpRpc(
   request: Request,
   run: McpRun,
   policy?: McpToolPolicy,
-  options?: { readonly tools?: readonly McpTool[] },
+  options?: {
+    readonly tools?: readonly McpTool[];
+    readonly visibleTools?: readonly McpTool[];
+  },
 ): Promise<Response> {
   const tools = options?.tools ?? TOOLS;
+  const visible = options?.visibleTools ?? tools;
   const text = await readBounded(request);
   if (text === undefined)
     return failure(null, -32600, "Request too large", 413);
@@ -284,7 +288,7 @@ export async function mcpRpc(
   }
   if (method === "ping") return reply(answerId, { result: {} });
   if (method === "tools/list")
-    return listTools(request, answerId, params, tools, policy);
+    return listTools(request, answerId, params, visible, policy);
   if (method === "tools/call")
     return callTool(answerId, params, run, tools, policy);
   return failure(answerId, -32601, "Method not found");
