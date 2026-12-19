@@ -130,6 +130,25 @@ restart keeps the epoch.
   timers of their own. Shutdown closes sync sockets (`1001`) before the
   project databases close.
 
+## Redeem a project invite
+
+1. The operator verifies the recipient's issuer and subject, then uses the
+   admin bearer to `POST /p/<projectId>/devices` with `device`, `session`,
+   `ttlMs` and `approver`. Use the client's device ID. The approver is the
+   lowercase SHA-256 hex digest of the UTF-8 bytes of
+   `JSON.stringify([issuer, subject])`. Give the recipient the device token
+   privately. Keep the admin bearer on the host.
+2. Send the recipient the `/invite#<secret>` returned by
+   `POST /p/<projectId>/invites` privately. Serve has no browser login.
+   Over a private tunnel or HTTPS, the recipient sends
+   `POST /p/<projectId>/invites/redeem` with the device bearer and a JSON
+   body containing exactly `{"secret":"<fragment after #>","issuer":"<issuer>","subject":"<subject>"}`.
+   Keep the secret out of query strings, logs and command history.
+3. On success, `value` contains the project and role. Connect below with
+   that same device token. An active member keeps their current role without
+   spending another invite, even if the invite is used, expired or revoked.
+   The configured owner cannot redeem invites.
+
 ## Connect a client machine
 
 A client talks to `forge serve` exactly as it talks to Forge Cloud: a base

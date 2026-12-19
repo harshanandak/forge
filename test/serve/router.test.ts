@@ -63,6 +63,16 @@ test("directory routes parse as directory routes rather than admin routes", () =
   }
 }, 30_000);
 
+test("invite redemption admits POST with the small directory body bound", () => {
+  expect(parseRoute("GET", "/p/proj/invites/redeem").kind).toBe("unknown");
+  const route = parseRoute("POST", "/p/proj/invites/redeem");
+  if (route.kind !== "project") throw new Error("redeem route is missing");
+  expect(route.route).toBe("invites/redeem");
+  expect(route.directory).toBeTrue();
+  expect(route.admin).toBeFalse();
+  expect(route.maxBody).toBe(MAX_LEASE_BODY);
+}, 30_000);
+
 test("login, oauth and browser routes stay unknown on the node host", () => {
   for (const path of [
     "/p/proj/login",

@@ -14,11 +14,13 @@ import type {
 import {
   DEFAULT_INVITE_TTL_MS,
   DIRECTORY_SCHEMA,
+  INVITES,
   admitInviteInput,
   approverRole,
   listInvites,
   listMembers,
   mintInvite,
+  redeemInvite,
   revokeInvite,
   revokeMember as revokeDirectoryMember,
   roleAllows,
@@ -31,6 +33,7 @@ import type { DurableStorage } from "./store.ts";
 import {
   approverOf,
   same,
+  sha256,
   tokenParts,
   wellFormed,
   type DeviceInput as CloudDeviceInput,
@@ -775,6 +778,44 @@ function deviceFields(input: Record<string, unknown>): CloudDeviceInput {
   };
 }
 
+const REDEMPTION_KEYS: ReadonlySet<string> = new Set([
+  "issuer",
+  "secret",
+  "subject",
+]);
+
+function redemptionFields(input: Record<string, unknown>): {
+  readonly secret: string;
+  readonly issuer: string;
+  readonly subject: string;
+} {
+  const keys = Object.keys(input);
+  if (
+    keys.length !== REDEMPTION_KEYS.size ||
+    keys.some((key) => !REDEMPTION_KEYS.has(key))
+  )
+    throw fail(
+      "INPUT_INVALID",
+      "body must contain exactly issuer, secret and subject",
+    );
+  return {
+    secret: text(input, "secret"),
+    issuer: text(input, "issuer"),
+    subject: text(input, "subject"),
+  };
+}
+
+async function inviteProjectMatches(
+  db: SqlDatabase,
+  project: string,
+  secret: string,
+): Promise<boolean> {
+  const row = db.get(`SELECT project FROM ${INVITES} WHERE hash=?`, [
+    await sha256(secret),
+  ]);
+  return row?.project === project;
+}
+
 const prefixFor = (options: V3HostOptions, project: string): string => {
   if (options.prefix !== undefined) return options.prefix;
   const derived = project
@@ -1255,6 +1296,48 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         status: 200,
         body: { ok: true, value: summaryOf(image) },
       };
+    }
+    if (route === "invites/redeem") {
+      if (new URLSearchParams(call.search).has("secret"))
+        throw fail("INPUT_INVALID", "secret belongs in the JSON body");
+      if (call.method !== "POST")
+        throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
+      const input = redemptionFields(object(body));
+      if (
+        call.auth.kind !== "device" ||
+        call.presented === undefined ||
+        !wellFormed(call.presented)
+      )
+        throw fail(
+          "AUTH_FORBIDDEN",
+          "Invite redemption needs an attributed device token",
+        );
+      const token = await freshToken(call, db, seal, now);
+      if (token.approver === null)
+        throw fail(
+          "AUTH_FORBIDDEN",
+          "Invite redemption needs an attributed device token",
+        );
+      const expected = await approverOf({
+        issuer: input.issuer,
+        subject: input.subject,
+      });
+      if (!same(token.approver, expected))
+        throw fail("AUTH_FORBIDDEN", "Device token identity does not match");
+      if (await configuredOwner(token.approver))
+        throw fail("AUTH_FORBIDDEN", "The configured owner cannot redeem");
+      ensureDirectory(state);
+      if (!(await inviteProjectMatches(db, call.project, input.secret)))
+        throw fail("AUTH_FORBIDDEN", "Invite is not valid");
+      const member = await redeemInvite(
+        db,
+        input.secret,
+        { issuer: input.issuer, subject: input.subject },
+        now,
+      );
+      if (member === undefined || member.project !== call.project)
+        throw fail("AUTH_FORBIDDEN", "Invite is not valid");
+      return okReply(200, { project: call.project, role: member.role });
     }
     if (route === "invites" || route === "members") {
       const admin = await memberAdmin(call, state, seal);

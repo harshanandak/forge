@@ -19,9 +19,12 @@ export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "hold",
 ]);
 
+export const INVITE_REDEEM_ROUTE = "invites/redeem";
+
 export const DIRECTORY_ROUTES: ReadonlySet<string> = new Set([
   "invites",
   "members",
+  INVITE_REDEEM_ROUTE,
   "invites/revoke",
   "members/revoke",
 ]);
@@ -87,6 +90,8 @@ export function parseRoute(method: string, pathname: string): Route {
   if (match === null || !isServeProjectName(match[1]))
     return { kind: "unknown", state };
   const route = match[3] === undefined ? match[2]! : `${match[2]}/${match[3]}`;
+  if (route === INVITE_REDEEM_ROUTE && method !== "POST")
+    return { kind: "unknown", state };
   if (BROWSER.has(match[2]!) || LOGIN.test(route))
     return { kind: "unknown", state };
   if (

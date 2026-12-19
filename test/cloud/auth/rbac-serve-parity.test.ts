@@ -52,6 +52,7 @@ type Send = (
 
 type Backend = {
   readonly send: Send;
+  readonly serve?: boolean;
   readonly redeem: (secret: string, subject: string) => Promise<void>;
   readonly addOrgOwner: (subject: string) => Promise<void>;
   readonly revokeMemberDirect: (subject: string) => void | Promise<void>;
@@ -257,11 +258,12 @@ const upgradeReply = (origin: string, token: string): Promise<Reply> =>
     probe.end();
   });
 
-async function serveBackend(): Promise<Backend> {
+async function serveBackend(now = Date.now): Promise<Backend> {
   const registryDb = makeDatabase();
   const registry = new Registry(registryDb);
   registry.init(ADMIN_TOKEN);
   registry.register("p", "/data/p.sqlite", 1);
+  registry.register("q", "/data/q.sqlite", 1);
   const opener = makeOpener();
   const projects = new ProjectStore(registry, "/data", opener.open, (db) => {
     (db as unknown as { close(): void }).close();
@@ -271,6 +273,7 @@ async function serveBackend(): Promise<Backend> {
   });
   const server = createServeServer({
     registry,
+    now,
     projects,
     handler: host.handler,
     tokens: host.tokens,
@@ -286,6 +289,7 @@ async function serveBackend(): Promise<Backend> {
     return db;
   };
   return {
+    serve: true,
     send: async (path, input) => {
       const response = await fetch(`${origin}${path}`, requestInit(input));
       return {
@@ -348,32 +352,64 @@ const enroll = async (
   label: string = role,
 ): Promise<Enrolled> => {
   const subject = `user_${label}`;
+  const secret = await inviteSecret(f, role);
+  if (!f.serve) await f.redeem(secret, subject);
+  const token = await issue(f, subject);
+  if (f.serve) {
+    const reply = await redeem(f, token, subject, secret);
+    expect(reply.status).toBe(200);
+    expect(jsonOf(reply.text).value).toEqual({ project: "p", role });
+  }
+  return { role, subject, token };
+};
+
+const inviteSecret = async (f: Backend, role: MemberRole, ttlDays = 1) => {
   const invite = await f.send("/p/p/invites", {
     token: ADMIN_TOKEN,
-    json: { role },
+    json: { role, ttlDays },
   });
   expect(invite.status).toBe(201);
   const url = jsonOf(invite.text).value?.url;
   expect(typeof url).toBe("string");
   const secret = String(url).split("#")[1]!;
   expect(secret).not.toBe("");
-  await f.redeem(secret, subject);
+  return secret;
+};
+
+const issue = async (
+  f: Backend,
+  subject: string,
+  project = "p",
+  attributed = true,
+  ttlMs = day,
+) => {
   const approver = await approverOf({ issuer: ISSUER, subject });
-  const issued = await f.send("/p/p/devices", {
+  const issued = await f.send(`/p/${project}/devices`, {
     token: ADMIN_TOKEN,
     json: {
       device: `dev-${subject}`,
       session: `sess-${subject}`,
-      ttlMs: day,
-      approver,
+      ttlMs,
+      ...(attributed ? { approver } : {}),
     },
   });
   expect(issued.status).toBe(200);
-  return {
-    role,
-    subject,
-    token: String(jsonOf(issued.text).value?.token),
-  };
+  return String(jsonOf(issued.text).value?.token);
+};
+
+const redeem = async (
+  f: Backend,
+  token: string,
+  subject: string,
+  secret: string,
+  project = "p",
+) => {
+  const reply = await f.send(`/p/${project}/invites/redeem`, {
+    token,
+    json: { issuer: ISSUER, subject, secret },
+  });
+  expect(reply.text).not.toContain(secret);
+  return reply;
 };
 
 const actorOf = (actor: Enrolled) => ({
@@ -824,3 +860,142 @@ test("serve member revocation survives a device-token revocation failure", async
     db.close();
   }
 }, 30_000);
+
+test("serve bootstraps the same device once and keeps the existing role on repeat or upgrade", async () => {
+  const f = await serveBackend();
+  try {
+    await provision(f.send);
+    const subject = "user_First";
+    const token = await issue(f, subject);
+    const actor = { subject, token, role: "viewer" } as const;
+    const read = (id: string) => command(f.send, actor, id, "issue.list", {});
+    const secret = await inviteSecret(f, "viewer");
+    const inventory = async () =>
+      (await f.send("/p/p/devices", { token: ADMIN_TOKEN })).text;
+    const before = await inventory();
+    expectDenied("before", await read("before"));
+    const other = "user_Second";
+    const accept = async (key: string) => {
+      const reply = await redeem(f, token, subject, key);
+      expect(reply.status).toBe(200);
+      expect(jsonOf(reply.text).value).toEqual({
+        project: "p",
+        role: "viewer",
+      });
+    };
+    await accept(secret);
+    expect(await inventory()).toBe(before);
+    expect((await read("after")).status).toBe(200);
+    const usage = async () =>
+      (await f.send("/p/p/invites", { token: ADMIN_TOKEN })).text;
+    const used = await usage();
+    await accept(secret);
+    expect(await usage()).toBe(used);
+    const second = await issue(f, other);
+    expectDenied("replay", await redeem(f, second, other, secret));
+    const higher = await inviteSecret(f, "admin");
+    await accept(higher);
+    expect(jsonOf((await redeem(f, second, other, higher)).text).value).toEqual(
+      { project: "p", role: "admin" },
+    );
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+test("serve rejects forged identities, owner, wrong project, invalid credentials and secret leakage without spending", async () => {
+  let now = Date.now();
+  const f = await serveBackend(() => now);
+  try {
+    await provision(f.send);
+    expect(
+      (await f.send("/p/q/provision", { token: ADMIN_TOKEN, json: {} })).status,
+    ).toBe(200);
+    const secret = await inviteSecret(f, "member");
+    const subject = "user_Target";
+    const token = await issue(f, subject);
+    const json = { issuer: ISSUER, subject, secret };
+    const path = "/p/p/invites/redeem";
+    for (const reply of [
+      await f.send(path + "?secret=" + secret, { token, json }),
+      await f.send(path, { token, json: { ...json, role: "owner" } }),
+    ]) {
+      expect(reply.status).toBe(400);
+      expect(reply.text).not.toContain(secret);
+    }
+    expect((await f.send(path, { json })).status).toBe(401);
+    expectDenied(
+      "wrong project",
+      await redeem(f, await issue(f, subject, "q"), subject, secret, "q"),
+    );
+    expectDenied("mismatch", await redeem(f, token, "user_Other", secret));
+    expectDenied(
+      "bare",
+      await redeem(f, await issue(f, "bare", "p", false), subject, secret),
+    );
+    const owner = "user_BootstrapOwner";
+    const ownerToken = await issue(f, owner);
+    expectDenied("owner", await redeem(f, ownerToken, owner, secret));
+    expect((await f.send("/p/p/members", { token: ownerToken })).status).toBe(
+      200,
+    );
+    const expired = await issue(f, "expired", "p", true, 1000);
+    now += 1001;
+    expect((await redeem(f, expired, "expired", secret)).status).toBe(401);
+    const revoked = await issue(f, "revoked");
+    expect(
+      (
+        await f.send("/p/p/revoke", {
+          token: ADMIN_TOKEN,
+          json: {
+            approver: await approverOf({ issuer: ISSUER, subject: "revoked" }),
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await redeem(f, revoked, "revoked", secret)).status).toBe(401);
+    expect((await redeem(f, token, subject, secret)).status).toBe(200);
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+test("serve preserves active membership for expired and revoked invites without spending either", async () => {
+  let now = Date.now();
+  const f = await serveBackend(() => now);
+  try {
+    await provision(f.send);
+    const expired = await inviteSecret(f, "admin");
+    now += day + 1;
+    const member = await enroll(f, "viewer");
+    const minted = await f.send("/p/p/invites", {
+      token: ADMIN_TOKEN,
+      json: { role: "admin" },
+    });
+    const value = jsonOf(minted.text).value!;
+    expect(
+      (
+        await f.send("/p/p/invites/revoke", {
+          token: ADMIN_TOKEN,
+          json: { inviteId: value.inviteId },
+        })
+      ).status,
+    ).toBe(200);
+    const other = await issue(f, "other");
+    const list = async () =>
+      (await f.send("/p/p/invites", { token: ADMIN_TOKEN })).text;
+    const before = await list();
+    for (const secret of [expired, String(value.url).split("#")[1]!]) {
+      expectDenied("inactive", await redeem(f, other, "other", secret));
+      const reply = await redeem(f, member.token, member.subject, secret);
+      expect(reply.status).toBe(200);
+      expect(jsonOf(reply.text).value).toEqual({
+        project: "p",
+        role: "viewer",
+      });
+    }
+    expect(await list()).toBe(before);
+  } finally {
+    await f.close();
+  }
+}, 30000);
