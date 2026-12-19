@@ -38,6 +38,9 @@ afterEach(() => setSystemTime());
 
 type Issued = { id: string; token: string; expiresAt: string };
 type Fixture = ReturnType<typeof guardFixture>;
+type PushFrame = { epoch?: string; head?: number; issues?: string[] };
+
+const parseFrame = (text: string): PushFrame => JSON.parse(text) as PushFrame;
 
 async function issueDevice(f: Fixture, device: string): Promise<Issued> {
   const reply = await f.send("devices", {
@@ -108,17 +111,14 @@ test("push across 8 sockets uses cached attachments and one batched token query"
   expect(tokenQueries).toHaveLength(1);
   for (const socket of sockets) {
     expect(socket.sent).toHaveLength(1);
-    expect(JSON.parse(socket.sent[0]!).issues).toEqual(["forge-1"]);
+    expect(parseFrame(socket.sent[0]!).issues).toEqual(["forge-1"]);
   }
 
   f.project().webSocketMessage(sockets[0]!, "ping");
   expect(sockets[0]!.sent.at(-1)).toBe("pong");
   expect(deserializeCalls).toBe(0);
 
-  const frame = JSON.parse(sockets[0]!.sent[0]!) as {
-    epoch: string;
-    head: number;
-  };
+  const frame = parseFrame(sockets[0]!.sent[0]!);
   f.project().webSocketMessage(
     sockets[0]!,
     JSON.stringify({ type: "hello", epoch: frame.epoch, head: frame.head }),
@@ -160,7 +160,7 @@ test("batched push isolates revoked and corrupt token rows from healthy sockets"
   );
   expect(reply.status).toBe(200);
   expect(healthy.sent).toHaveLength(1);
-  expect(JSON.parse(healthy.sent[0]!).issues).toEqual(["forge-1"]);
+  expect(parseFrame(healthy.sent[0]!).issues).toEqual(["forge-1"]);
   expect(revoked.sent).toEqual([]);
   expect(revoked.closes.at(-1)?.code).toBe(4401);
   expect(corrupt.sent).toEqual([]);
