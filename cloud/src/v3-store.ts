@@ -1715,6 +1715,8 @@ function extractFrameValue(
         const floor = Number(match[2]) - 1;
         if (frame.operation === "issue.comment" && typeof ev.body === "string")
           result = commentEffect({
+            generation:
+              typeof ev.generation === "number" ? ev.generation : undefined,
             id: match[1]!,
             body: ev.body,
             actor: checkedActor.value,

@@ -1,3 +1,4 @@
+import { isObject } from "../../core/config/pointer.ts";
 import { withAgentConfigLock } from "./trust-store.ts";
 import {
   receipt,
@@ -286,11 +287,7 @@ function stateFile(
       : undefined;
   if (dir !== undefined && typeof dir !== "string") return;
   if (dirs === null || dirs?.some((d) => /[$\x60*?~]/.test(d))) return;
-  const cwd = resolve(
-    input.cwd ?? root,
-    typeof dir === "string" ? dir : "",
-    ...(dirs ?? []),
-  );
+  const cwd = resolve(input.cwd ?? root, dir ?? "", ...(dirs ?? []));
   if (dirs && !entryIdentity(cwd)?.isDirectory()) return;
   const target = project(cwd);
   if (!session || !target) return;
@@ -313,11 +310,8 @@ function claimsAt(file: string): Claims {
     const [id, value] = row as unknown[];
     if (
       typeof id !== "string" ||
-      !value ||
-      typeof value !== "object" ||
-      !("generation" in value) ||
+      !isObject(value) ||
       typeof value.generation !== "number" ||
-      !("written" in value) ||
       typeof value.written !== "boolean"
     )
       throw new Error("Invalid claim record");
@@ -355,10 +349,7 @@ function pending(
   dirs?: string[] | null,
 ) {
   const file = stateFile(root, device, input, env, dirs);
-  if (!file)
-    return dirs === undefined
-      ? undefined
-      : "Cannot resolve push project or session.";
+  if (!file) return dirs === undefined ? undefined : "Unknown push project.";
   for (const [id, claim] of claimsAt(file)) {
     if (!claim.written)
       return `Comment on or close ${id} for claim generation ${claim.generation} before stopping or pushing.`;

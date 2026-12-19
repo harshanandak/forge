@@ -15,20 +15,17 @@ function fields(value: unknown): Fields {
   return value && typeof value === "object" ? (value as Fields) : {};
 }
 
+const failureFlags =
+  "error is_error isError interrupted timedOut timed_out dryRun dry_run dry-run".split(
+    " ",
+  );
+
 function failed(r: Fields): boolean {
-  return Boolean(
-    r.error ||
-    r.is_error ||
-    r.isError ||
-    r.interrupted ||
-    r.timedOut ||
-    r.timed_out ||
-    r.dryRun ||
-    r.dry_run ||
-    r["dry-run"] ||
+  return (
+    failureFlags.some((key) => r[key]) ||
     r.ok === false ||
     r.success === false ||
-    [r.exitCode, r.exit_code].some((code) => code !== undefined && code !== 0),
+    [r.exitCode, r.exit_code].some((code) => code !== undefined && code !== 0)
   );
 }
 
@@ -41,8 +38,7 @@ export function receipt(input: HookInput & Fields): Receipt | undefined {
     response.structuredContent ?? response.stdout ?? response,
   );
   const result = fields(envelope.result);
-  if (failed(input) || failed(response) || failed(envelope) || failed(result))
-    return;
+  if ([input, response, envelope, result].some(failed)) return;
   let noun, verb, id;
   if (command !== undefined) {
     const words = shellWords(command);
