@@ -94,6 +94,7 @@ function fixture() {
     hygiene: boolean;
     mcp: boolean;
     harnesses?: string;
+    instructions?: string;
   }) => {
     config("instructions/shared/behavior.md", `${options.instruction}\n`);
     config(
@@ -107,7 +108,7 @@ profile:
   name: personal
   dataRule: discount
   harnesses: ${options.harnesses ?? "[claude, hermes]"}
-  instructions: [instructions/shared/behavior.md]
+  instructions: ${options.instructions ?? "[instructions/shared/behavior.md]"}
   skills: [skills/*]
 ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
   enableToolSearch: ${options.hygiene}
@@ -251,6 +252,32 @@ async function prepareTwoApplies(f: ReturnType<typeof fixture>) {
   await applyCurrent(f);
 }
 
+function oversizeInstructions(f: ReturnType<typeof fixture>) {
+  const text = "x".repeat(600_000);
+  f.config("instructions/shared/extra.md", `${text}\n`);
+  f.manifestText({
+    instruction: text,
+    skill: "Steps.",
+    hygiene: false,
+    mcp: false,
+    instructions:
+      "[instructions/shared/behavior.md, instructions/shared/extra.md]",
+  });
+}
+
+async function stopAfterRecoveryWithOversizedApply(
+  f: ReturnType<typeof fixture>,
+) {
+  oversizeInstructions(f);
+  expect((await f.runHandler("setup.trust")).ok).toBe(true);
+  const stopped = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  expect(stopped.exitCode).not.toBe(0);
+  expect(stopped.envelope).toMatchObject({
+    ok: false,
+    error: { code: "LIMIT_EXCEEDED" },
+  });
+}
+
 function journal(deviceRoot: string) {
   return JSON.parse(
     readFileSync(join(deviceRoot, "agent-config-journal.json"), "utf8"),
@@ -387,6 +414,104 @@ test("a pending apply journal is unwound before the next apply completes", async
       }
     ).env.ENABLE_TOOL_SEARCH,
   ).toBe("true");
+  expect(journal(f.deviceRoot).status).toBe("committed");
+});
+
+test("crash-after-applied-state restores the previous applied state", async () => {
+  using f = fixture();
+  f.write(join(f.home, ".claude/settings.json"), '{"theme":"dark"}\n');
+  expect((await f.runHandler("setup.init")).ok).toBe(true);
+  await applyCurrent(f);
+  const appliedPath = join(f.deviceRoot, "agent-config-applied.json");
+  const agentPath = join(f.home, ".claude/AGENTS.md");
+  const settingsPath = join(f.home, ".claude/settings.json");
+  const firstApplied = JSON.parse(readFileSync(appliedPath, "utf8"));
+  const firstAgent = readFileSync(agentPath, "utf8");
+  f.manifestText({
+    instruction: "Be exact.",
+    skill: "Changed steps.",
+    hygiene: true,
+    mcp: true,
+  });
+  await applyCurrent(f);
+  const current = journal(f.deviceRoot);
+  writeFileSync(
+    join(f.deviceRoot, "agent-config-journal.json"),
+    JSON.stringify({ ...current, status: "pending" }),
+  );
+
+  await stopAfterRecoveryWithOversizedApply(f);
+
+  expect(JSON.parse(readFileSync(appliedPath, "utf8"))).toEqual(firstApplied);
+  expect(readFileSync(agentPath, "utf8")).toBe(firstAgent);
+  const restored = JSON.parse(readFileSync(settingsPath, "utf8")) as {
+    theme?: string;
+    env?: Record<string, string>;
+  };
+  expect(restored.theme).toBe("dark");
+  expect(restored.env?.ENABLE_TOOL_SEARCH).toBe("false");
+  expect(journal(f.deviceRoot).status).toBe("committed");
+
+  f.manifestText({
+    instruction: "Be exact.",
+    skill: "Changed steps.",
+    hygiene: true,
+    mcp: true,
+  });
+  expect((await f.runHandler("setup.trust")).ok).toBe(true);
+  const reapplied = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  expect(reapplied.exitCode).toBe(0);
+  expect(reapplied.envelope).toMatchObject({
+    ok: true,
+    result: { kind: "agent-config.changed" },
+  });
+  expect(readFileSync(agentPath, "utf8")).toContain("Be exact.");
+});
+
+test("crash-first-apply deletes the applied state", async () => {
+  using f = fixture();
+  expect((await f.runHandler("setup.init")).ok).toBe(true);
+  await applyCurrent(f);
+  const appliedPath = join(f.deviceRoot, "agent-config-applied.json");
+  const agentPath = join(f.home, ".claude/AGENTS.md");
+  const soulPath = join(f.home, ".hermes/SOUL.md");
+  expect(existsSync(appliedPath)).toBe(true);
+  const current = journal(f.deviceRoot);
+  writeFileSync(
+    join(f.deviceRoot, "agent-config-journal.json"),
+    JSON.stringify({ ...current, status: "pending" }),
+  );
+
+  await stopAfterRecoveryWithOversizedApply(f);
+
+  expect(existsSync(appliedPath)).toBe(false);
+  expect(existsSync(agentPath)).toBe(false);
+  expect(existsSync(soulPath)).toBe(false);
+  expect(journal(f.deviceRoot).status).toBe("committed");
+});
+
+test("recovery-retry after the applied-state restore is a no-op", async () => {
+  using f = fixture();
+  await prepareTwoApplies(f);
+  const current = journal(f.deviceRoot);
+  const rolled = f.operation("setup.rollback", {});
+  expect(rolled.envelope).toMatchObject({ ok: true });
+  const appliedPath = join(f.deviceRoot, "agent-config-applied.json");
+  const agentPath = join(f.home, ".claude/AGENTS.md");
+  const settingsPath = join(f.home, ".claude/settings.json");
+  const appliedBefore = readFileSync(appliedPath, "utf8");
+  const agentBefore = readFileSync(agentPath, "utf8");
+  const settingsBefore = readFileSync(settingsPath, "utf8");
+  writeFileSync(
+    join(f.deviceRoot, "agent-config-journal.json"),
+    JSON.stringify({ ...current, status: "pending" }),
+  );
+
+  await stopAfterRecoveryWithOversizedApply(f);
+
+  expect(readFileSync(appliedPath, "utf8")).toBe(appliedBefore);
+  expect(readFileSync(agentPath, "utf8")).toBe(agentBefore);
+  expect(readFileSync(settingsPath, "utf8")).toBe(settingsBefore);
   expect(journal(f.deviceRoot).status).toBe("committed");
 });
 

@@ -349,6 +349,14 @@ function refuseNonInteractiveTrust(): never {
   );
 }
 
+function restorePreviousAppliedState(
+  deviceRoot: string,
+  journal: NonNullable<ReturnType<typeof readApplyJournal>>,
+): void {
+  if (journal.previousApplied === undefined) deleteAppliedState(deviceRoot);
+  else writeAppliedState(deviceRoot, journal.previousApplied);
+}
+
 function recoverPendingApply(
   deviceRoot: string,
   journal: NonNullable<ReturnType<typeof readApplyJournal>>,
@@ -364,8 +372,7 @@ function recoverPendingApply(
     refuse("INPUT_CONFLICT", "Previous apply could not be unwound cleanly.", {
       observed: { backupId: journal.backupId, refused: recovered },
     });
-  if (journal.previousApplied === undefined) deleteAppliedState(deviceRoot);
-  else writeAppliedState(deviceRoot, journal.previousApplied);
+  restorePreviousAppliedState(deviceRoot, journal);
   writeApplyJournal(deviceRoot, { ...journal, status: "committed" });
 }
 
@@ -636,8 +643,7 @@ async function rollback(
       refuse("INPUT_CONFLICT", "Rollback refused changed entries.", {
         observed: { backupId: journal.backupId, refused },
       });
-    if (journal.previousApplied === undefined) deleteAppliedState(deviceRoot);
-    else writeAppliedState(deviceRoot, journal.previousApplied);
+    restorePreviousAppliedState(deviceRoot, journal);
     return { kind: "agent-config.rolled-back", backupId: journal.backupId };
   });
 }
