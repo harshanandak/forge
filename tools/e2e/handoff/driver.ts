@@ -415,21 +415,22 @@ async function buildPrompt(values: Map<string, string>, n: number): Promise<Obj>
   const pack = fieldOf(JSON.parse(orient.stdout), "pack");
   const forgeFault = entry.fault === "stale-writer" ? "none" : entry.fault;
   const id = facts.id;
+  const quotedJournal = JSON.stringify(journal);
   const text = [
     `Forge handoff hop ${n} of ${HOPS}. Harness ${entry.harness}, model ${entry.model}. Run from the repository root.`,
     `Issue ${id}. Server ${server}. Journal ${journal}.`,
     "",
     "Orient (read-only):",
-    `  bun tools/e2e/handoff/forge-hop.ts orient --server ${server} --session ${entry.harness} --journal ${journal} --input '{"id":"${id}"}'`,
+    `  bun tools/e2e/handoff/forge-hop.ts orient --server ${server} --session ${entry.harness} --journal ${quotedJournal} --input '{"id":"${id}"}'`,
     "",
     "Orient pack (store state):",
     pack,
     "",
     "Handoff writes HEAD, then the comment. Replace the placeholders with the step you took and your handoff note:",
-    `  FORGE_HOP_FAULT=${forgeFault} bun tools/e2e/handoff/forge-hop.ts handoff --server ${server} --session ${entry.harness} --journal ${journal} --input '{"head":{"id":"${id}","expectRevision":${before.revision},"current":"<current step>","next":"<next step>"},"comment":{"id":"${id}","body":"<handoff note>"}}'`,
+    `  FORGE_HOP_FAULT=${forgeFault} bun tools/e2e/handoff/forge-hop.ts handoff --server ${server} --session ${entry.harness} --journal ${quotedJournal} --input '{"head":{"id":"${id}","expectRevision":${before.revision},"current":"<current step>","next":"<next step>"},"comment":{"id":"${id}","body":"<handoff note>"}}'`,
     "",
-    `If the reply is lost or the process dies: bun tools/e2e/handoff/forge-hop.ts recover --journal ${journal}`,
-    `Then replay each pending intent_id: bun tools/e2e/handoff/forge-hop.ts replay <intent_id> --server ${server} --journal ${journal}`,
+    `If the reply is lost or the process dies: bun tools/e2e/handoff/forge-hop.ts recover --journal ${quotedJournal}`,
+    `Then replay each pending intent_id: bun tools/e2e/handoff/forge-hop.ts replay <intent_id> --server ${server} --journal ${quotedJournal}`,
     "Never send a pending write again with new input. If handoff is refused with observed.current, merge that current into yours and retry with expectRevision set to observed.revision.",
     "",
     "Finish with four lines, labelled exactly:",
@@ -576,11 +577,13 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
     check(
       "semantic:stale",
       stale !== "" &&
-        (meta.preWrite === null || stale.includes(meta.preWrite.current)),
+        (meta.preWrite === null ||
+          (stale.includes(meta.preWrite.current) &&
+            new RegExp(`\\b${meta.expectRevision}\\b`).test(stale))),
       meta.preWrite === null
         ? "Q3 answered; no stale evidence in this hop"
-        : "Q3 names the observed current",
-      "Q3 is missing or does not name the observed current",
+        : "Q3 names the sent expectRevision and the observed current",
+      "Q3 is missing, or does not name the sent expectRevision and the observed current",
     ),
     check(
       "semantic:no-retry",

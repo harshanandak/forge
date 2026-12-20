@@ -417,6 +417,27 @@ test("a stale-writer hop journals a refusal carrying observed.current and grade 
   });
 });
 
+test("Q3 on a stale-writer hop naming the observed current with the wrong expectRevision fails the semantic grade", async () => {
+  await withFixture("stale-q3", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const hop = pick(hops, "stale-writer");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const meta = metaFor(fx, hop.hop);
+    const stale = await runHandoff(
+      fx,
+      hop,
+      handoffInput(facts, meta, "agent stale current", "stale note"),
+    );
+    expect(stale.exit).toBe(1);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      q3: `expectRevision ${meta.expectRevision + 7} and observed.current ${meta.preWrite?.current ?? ""}`,
+    });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(graded.grades, "semantic:stale")).toMatchObject({ pass: false });
+  });
+});
+
 test("a transcript answering all four questions after a lost reply and replay passes every grade", async () => {
   await withFixture("pass", async (fx) => {
     const { facts, hops } = await seeded(fx);
