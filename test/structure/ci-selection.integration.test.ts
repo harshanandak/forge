@@ -67,6 +67,15 @@ function treeWith(
   return { ...seedFiles, ...changes };
 }
 
+function withoutPaths(
+  files: Readonly<Record<string, string>>,
+  removed: readonly string[],
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(files).filter(([path]) => !removed.includes(path)),
+  );
+}
+
 const headFiles = treeWith({ [workValue]: "export const value = 2;" });
 const baseFiles = treeWith({ "docs/base.md": "export {};" });
 const guideFiles = treeWith({ "docs/guide.md": "export {};" });
@@ -121,12 +130,7 @@ function repoTools(cwd: string) {
     mkdirSync(dirname(join(cwd, path)), { recursive: true });
     writeFileSync(join(cwd, path), text);
   };
-  const commit = (label: string) => {
-    git("add", "-A");
-    git("commit", "-qm", label);
-    return git("rev-parse", "HEAD");
-  };
-  return { git, write, commit };
+  return { git, write };
 }
 
 function seedRepo() {
@@ -153,7 +157,7 @@ function seedRepo() {
 }
 
 function fixture(cwd: string, ancestor: string) {
-  const { git, write, commit } = repoTools(cwd);
+  const { git, write } = repoTools(cwd);
   const manifest = (baseSha: string, headSha: string, testedSha = headSha) => {
     const input = {
       event: "pull_request",
@@ -165,7 +169,7 @@ function fixture(cwd: string, ancestor: string) {
     };
     return classifyChangeManifest(input, cwd);
   };
-  return { cwd, git, write, commit, ancestor, manifest };
+  return { cwd, git, write, ancestor, manifest };
 }
 
 function runChanges(
@@ -409,22 +413,44 @@ test("the change-scope precheck classifies a stale PR merge ref", async () => {
   });
 }, 10_000);
 
-test("runs a selected cross-block test and keeps a consumer removed by the tested merge after the base moved", async () => {
-  await withRepo(async ({ cwd, git, write, commit, ancestor, manifest }) => {
-    git("checkout", "-qb", "head");
-    write(workValue, "export const value = 2;");
-    write(changedTest, "export const updated = true;");
-    write(inSource, "export const updated = true;");
-    git("rm", "-q", oldValue);
-    const head = commit("PR-side work changes");
+const crossHeadChanges = {
+  [workValue]: "export const value = 2;",
+  [changedTest]: "export const updated = true;",
+  [inSource]: "export const updated = true;",
+};
+const crossReaderChanges = {
+  [formerReader]: "export {};",
+  [eventReader]: 'import "../../../src/blocks/check/value.js";',
+};
 
-    git("checkout", "-q", "base");
-    write(formerReader);
-    write(eventReader, 'import "../../../src/blocks/check/value.js";');
-    commit("change readers on the tested base");
-    git("merge", "-q", "--no-ff", "--no-commit", head);
-    git("rm", "-q", eventOnlyTarget);
-    const tested = commit("synthetic merge with check change");
+test("runs a selected cross-block test and keeps a consumer removed by the tested merge after the base moved", async () => {
+  await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+    const at = importHistory(cwd, [
+      {
+        name: "head",
+        message: "PR-side work changes",
+        parents: [ancestor],
+        files: withoutPaths(treeWith(crossHeadChanges), [oldValue]),
+      },
+      {
+        name: "base",
+        message: "change readers on the tested base",
+        parents: [ancestor],
+        files: treeWith(crossReaderChanges),
+      },
+      {
+        name: "tested",
+        message: "synthetic merge with check change",
+        parents: ["base", "head"],
+        files: withoutPaths(
+          treeWith({ ...crossHeadChanges, ...crossReaderChanges }),
+          [oldValue, eventOnlyTarget],
+        ),
+      },
+    ]);
+    const head = at("head");
+    const tested = at("tested");
+    git("checkout", "-q", "--detach", tested);
     const result = await manifest(ancestor, head, tested);
     expect(result).toMatchObject({
       baseSha: ancestor,
@@ -464,16 +490,28 @@ test("runs a selected cross-block test and keeps a consumer removed by the teste
 }, 30_000);
 
 test("unknown paths, shared build inputs and uncertain resolution keep full source and packed discovery", async () => {
-  await withRepo(async ({ write, commit, ancestor, manifest, git }) => {
-    for (const [file, contents] of [
-      ["src/blocks/workbench/entry.ts", "export {};"],
-      ["test/node-fixtures/shared.mjs", "export {};"],
-      [workValue, "const path = './input.ts'; await import(path);"],
-    ] as const) {
-      git("checkout", "-q", "--detach", ancestor);
-      write(file, contents);
-      const tested = commit(file);
-      const result = await manifest(ancestor, tested);
+  await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+    const variants = [
+      ["unknown", "src/blocks/workbench/entry.ts", "export {};"],
+      ["shared", "test/node-fixtures/shared.mjs", "export {};"],
+      [
+        "uncertain",
+        workValue,
+        "const path = './input.ts'; await import(path);",
+      ],
+    ] as const;
+    const at = importHistory(
+      cwd,
+      variants.map(([name, path, contents]) => ({
+        name,
+        message: path,
+        parents: [ancestor],
+        files: treeWith({ [path]: contents }),
+      })),
+    );
+    for (const [name] of variants) {
+      git("checkout", "-q", "--detach", at(name));
+      const result = await manifest(ancestor, at(name));
       expect(result).toMatchObject({
         scope: "full",
         linuxMode: "all",
@@ -491,9 +529,18 @@ test.each([
 ])(
   "a change confined to %s still requires full CI",
   async (path) => {
-    await withRepo(async ({ write, commit, ancestor, manifest }) => {
-      write(path, "{}");
-      expect(await manifest(ancestor, commit(path))).toMatchObject({
+    await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+      const at = importHistory(cwd, [
+        {
+          name: "tested",
+          message: path,
+          parents: [ancestor],
+          files: treeWith({ [path]: "{}" }),
+        },
+      ]);
+      const tested = at("tested");
+      git("checkout", "-q", "--detach", tested);
+      expect(await manifest(ancestor, tested)).toMatchObject({
         scope: "full",
         linuxMode: "all",
         linuxPacked: "all",
@@ -507,9 +554,17 @@ test.each([
 );
 
 test("truthy values from untyped callers cannot opt in to affected selection", async () => {
-  await withRepo(async ({ cwd, write, commit, ancestor }) => {
-    write(workValue, "export const value = 2;");
-    const head = commit("change the work block");
+  await withRepo(async ({ cwd, git, ancestor }) => {
+    const at = importHistory(cwd, [
+      {
+        name: "head",
+        message: "change the work block",
+        parents: [ancestor],
+        files: treeWith({ [workValue]: "export const value = 2;" }),
+      },
+    ]);
+    const head = at("head");
+    git("checkout", "-q", "--detach", head);
     for (const selectAffected of ["false", 1, {}]) {
       const result: unknown = await Reflect.apply(
         classifyChangeManifest,
@@ -532,45 +587,47 @@ test("truthy values from untyped callers cannot opt in to affected selection", a
 }, 10_000);
 
 test("an owned source change narrows with the repository compiler config chain", async () => {
-  await withRepo(async ({ write, commit, manifest }) => {
-    write(
-      "tsconfig.json",
-      JSON.stringify({
+  await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+    const compilerChain = {
+      "tsconfig.json": JSON.stringify({
         compilerOptions: {
           paths: { "fixture/work": ["./src/blocks/work/value.ts"] },
         },
       }),
-    );
-    write(
-      "tsconfig.build.json",
-      '{"extends":"./tsconfig.json","compilerOptions":{"outDir":"dist","rootDir":"."}}',
-    );
-    write(
-      "tsconfig.team.json",
-      '{"extends":"./tsconfig.build.json","compilerOptions":{"paths":{}}}',
-    );
-    write(
-      "test/blocks/board/tsconfig.json",
-      '{"extends":"../../../tsconfig.json","compilerOptions":{"paths":{}}}',
-    );
-    write(
-      "test/blocks/agent/tsconfig.json",
-      '{"extends":"../../../tsconfig.build.json"}',
-    );
-    write(
-      "package.json",
-      JSON.stringify({
+      "tsconfig.build.json":
+        '{"extends":"./tsconfig.json","compilerOptions":{"outDir":"dist","rootDir":"."}}',
+      "tsconfig.team.json":
+        '{"extends":"./tsconfig.build.json","compilerOptions":{"paths":{}}}',
+      "test/blocks/board/tsconfig.json":
+        '{"extends":"../../../tsconfig.json","compilerOptions":{"paths":{}}}',
+      "test/blocks/agent/tsconfig.json":
+        '{"extends":"../../../tsconfig.build.json"}',
+      "package.json": JSON.stringify({
         name: "fixture",
         exports: { "./work": "./" + checkValue },
       }),
-    );
-    write(formerReader, 'import "fixture/work";');
-    const base = commit("seed repository compiler config chain");
-    write(workValue, "export const value = 2;");
-    const result = await manifest(
-      base,
-      commit("change only the owned work source"),
-    );
+      [formerReader]: 'import "fixture/work";',
+    };
+    const at = importHistory(cwd, [
+      {
+        name: "base",
+        message: "seed repository compiler config chain",
+        parents: [ancestor],
+        files: treeWith(compilerChain),
+      },
+      {
+        name: "head",
+        message: "change only the owned work source",
+        parents: ["base"],
+        files: treeWith({
+          ...compilerChain,
+          [workValue]: "export const value = 2;",
+        }),
+      },
+    ]);
+    const head = at("head");
+    git("checkout", "-q", "--detach", head);
+    const result = await manifest(at("base"), head);
     expect(result.linuxMode).toBe("affected");
     expect(result.tests).toEqual(
       [...assembly, ...workTests, crossBlock, formerReader].sort(),
@@ -579,25 +636,39 @@ test("an owned source change narrows with the repository compiler config chain",
 }, 10_000);
 
 test("a source change selects consumers when an alternate compiler config clears its alias", async () => {
-  await withRepo(async ({ write, commit, manifest }) => {
+  await withRepo(async ({ cwd, git, ancestor, manifest }) => {
     const specifier = "src/blocks/work/value.js";
-    write(
-      "tsconfig.json",
-      JSON.stringify({
+    const aliasChain = {
+      "tsconfig.json": JSON.stringify({
         compilerOptions: {
           baseUrl: ".",
           paths: { [specifier]: ["./" + checkValue] },
         },
       }),
-    );
-    write(
-      "tsconfig.build.json",
-      '{"extends":"./tsconfig.json","compilerOptions":{"paths":{}}}',
-    );
-    write(formerReader, `import "${specifier}";`);
-    const base = commit("seed alternate compiler alias resolution");
-    write(workValue, "export const value = 2;");
-    const result = await manifest(base, commit("change the alternate target"));
+      "tsconfig.build.json":
+        '{"extends":"./tsconfig.json","compilerOptions":{"paths":{}}}',
+      [formerReader]: `import "${specifier}";`,
+    };
+    const at = importHistory(cwd, [
+      {
+        name: "base",
+        message: "seed alternate compiler alias resolution",
+        parents: [ancestor],
+        files: treeWith(aliasChain),
+      },
+      {
+        name: "head",
+        message: "change the alternate target",
+        parents: ["base"],
+        files: treeWith({
+          ...aliasChain,
+          [workValue]: "export const value = 2;",
+        }),
+      },
+    ]);
+    const head = at("head");
+    git("checkout", "-q", "--detach", head);
+    const result = await manifest(at("base"), head);
     expect(
       result.tests,
       "include the alternate compiler config consumer",
@@ -609,14 +680,28 @@ test("a source change selects consumers when an alternate compiler config clears
 test.each(["./tsconfig.missing.json", "./tsconfig.json"])(
   "an unchanged compiler config extending %s prevents narrowing",
   async (parent) => {
-    await withRepo(async ({ write, commit, manifest }) => {
-      write("tsconfig.json", JSON.stringify({ extends: parent }));
-      const base = commit("seed an unresolvable compiler config");
-      write(workValue, "export const value = 2;");
-      const result = await manifest(
-        base,
-        commit("change an owned work source"),
-      );
+    await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+      const config = { "tsconfig.json": JSON.stringify({ extends: parent }) };
+      const at = importHistory(cwd, [
+        {
+          name: "base",
+          message: "seed an unresolvable compiler config",
+          parents: [ancestor],
+          files: treeWith(config),
+        },
+        {
+          name: "head",
+          message: "change an owned work source",
+          parents: ["base"],
+          files: treeWith({
+            ...config,
+            [workValue]: "export const value = 2;",
+          }),
+        },
+      ]);
+      const head = at("head");
+      git("checkout", "-q", "--detach", head);
+      const result = await manifest(at("base"), head);
       expect(result).toMatchObject({
         linuxMode: "all",
         linuxPacked: "all",
@@ -632,7 +717,7 @@ const script = "templates/delivery/task.mjs";
 const childCaller = "test/blocks/accounts/child.test.ts";
 
 test("a changed Node script selects callers of spawnSync, execFile, and fork", async () => {
-  await withRepo(async ({ write, commit, manifest }) => {
+  await withRepo(async ({ cwd, git, ancestor, manifest }) => {
     const callers = {
       "test/blocks/accounts/spawn.test.ts": [
         'import { spawnSync as run } from "node:child_process";',
@@ -647,12 +732,32 @@ test("a changed Node script selects callers of spawnSync, execFile, and fork", a
         'fork("./templates/delivery/task.mjs", { cwd: "." });',
       ],
     };
-    for (const [path, lines] of Object.entries(callers))
-      write(path, lines.join("\n"));
-    write(script, "export const value = 1;");
-    const base = commit("seed subprocess callers");
-    write(script, "export const value = 2;");
-    const result = await manifest(base, commit("change the launched script"));
+    const callerFiles = Object.fromEntries(
+      Object.entries(callers).map(([path, lines]) => [path, lines.join("\n")]),
+    );
+    const at = importHistory(cwd, [
+      {
+        name: "base",
+        message: "seed subprocess callers",
+        parents: [ancestor],
+        files: treeWith({
+          ...callerFiles,
+          [script]: "export const value = 1;",
+        }),
+      },
+      {
+        name: "head",
+        message: "change the launched script",
+        parents: ["base"],
+        files: treeWith({
+          ...callerFiles,
+          [script]: "export const value = 2;",
+        }),
+      },
+    ]);
+    const head = at("head");
+    git("checkout", "-q", "--detach", head);
+    const result = await manifest(at("base"), head);
     expect(
       result.tests,
       "include the tests that launch the changed script",
@@ -673,15 +778,32 @@ test.each([
 ])(
   "an uncertain subprocess keeps full discovery: %s",
   async (invocation) => {
-    await withRepo(async ({ write, commit, manifest }) => {
-      write(
-        childCaller,
-        'import { spawnSync as run } from "node:child_process";\n' + invocation,
-      );
-      write(script, "export const value = 1;");
-      const base = commit("seed an uncertain subprocess call");
-      write(script, "export const value = 2;");
-      const result = await manifest(base, commit("change the launched script"));
+    await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+      const caller =
+        'import { spawnSync as run } from "node:child_process";\n' + invocation;
+      const at = importHistory(cwd, [
+        {
+          name: "base",
+          message: "seed an uncertain subprocess call",
+          parents: [ancestor],
+          files: treeWith({
+            [childCaller]: caller,
+            [script]: "export const value = 1;",
+          }),
+        },
+        {
+          name: "head",
+          message: "change the launched script",
+          parents: ["base"],
+          files: treeWith({
+            [childCaller]: caller,
+            [script]: "export const value = 2;",
+          }),
+        },
+      ]);
+      const head = at("head");
+      git("checkout", "-q", "--detach", head);
+      const result = await manifest(at("base"), head);
       expect(result.linuxMode).toBe("all");
       expect(result.reasons).toContain("dependency-inventory-uncertain");
       expect(result.tests).toContain(childCaller);
@@ -695,22 +817,36 @@ const childAsset = "templates/delivery/value.json";
 test.each(["cat", "./templates/delivery/task.mjs"])(
   "an unmodeled executable %s keeps discovery full when its argument changes",
   async (command) => {
-    await withRepo(async ({ write, commit, manifest }) => {
-      write(
-        childCaller,
-        [
-          'import { spawnSync } from "node:child_process";',
-          `spawnSync(${JSON.stringify(command)}, [${JSON.stringify(childAsset)}]);`,
-        ].join("\n"),
-      );
-      write(script, "export {};");
-      write(childAsset, "1");
-      const base = commit("seed an unmodeled subprocess and its input");
-      write(childAsset, "2");
-      const result = await manifest(
-        base,
-        commit("change the subprocess input"),
-      );
+    await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+      const caller = [
+        'import { spawnSync } from "node:child_process";',
+        `spawnSync(${JSON.stringify(command)}, [${JSON.stringify(childAsset)}]);`,
+      ].join("\n");
+      const at = importHistory(cwd, [
+        {
+          name: "base",
+          message: "seed an unmodeled subprocess and its input",
+          parents: [ancestor],
+          files: treeWith({
+            [childCaller]: caller,
+            [script]: "export {};",
+            [childAsset]: "1",
+          }),
+        },
+        {
+          name: "head",
+          message: "change the subprocess input",
+          parents: ["base"],
+          files: treeWith({
+            [childCaller]: caller,
+            [script]: "export {};",
+            [childAsset]: "2",
+          }),
+        },
+      ]);
+      const head = at("head");
+      git("checkout", "-q", "--detach", head);
+      const result = await manifest(at("base"), head);
       expect(result.linuxMode).toBe("all");
       expect(result.reasons).toContain("dependency-inventory-uncertain");
       expect(result.tests).toContain(childCaller);
@@ -720,26 +856,42 @@ test.each(["cat", "./templates/delivery/task.mjs"])(
 );
 
 test("a child working directory with a same-named root file keeps discovery full", async () => {
-  await withRepo(async ({ write, commit, manifest }) => {
-    write(
-      childCaller,
-      [
-        'import { fork } from "node:child_process";',
-        'fork("./task.mjs", { cwd: "templates/delivery" });',
-      ].join("\n"),
-    );
-    write(
-      script,
-      [
-        'import { readFileSync } from "node:fs";',
-        'readFileSync("value.json", "utf8");',
-      ].join("\n"),
-    );
-    write("value.json", "0");
-    write(childAsset, "1");
-    const base = commit("seed competing root and child inputs");
-    write(childAsset, "2");
-    const result = await manifest(base, commit("change only the child input"));
+  await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+    const caller = [
+      'import { fork } from "node:child_process";',
+      'fork("./task.mjs", { cwd: "templates/delivery" });',
+    ].join("\n");
+    const launched = [
+      'import { readFileSync } from "node:fs";',
+      'readFileSync("value.json", "utf8");',
+    ].join("\n");
+    const at = importHistory(cwd, [
+      {
+        name: "base",
+        message: "seed competing root and child inputs",
+        parents: [ancestor],
+        files: treeWith({
+          [childCaller]: caller,
+          [script]: launched,
+          "value.json": "0",
+          [childAsset]: "1",
+        }),
+      },
+      {
+        name: "head",
+        message: "change only the child input",
+        parents: ["base"],
+        files: treeWith({
+          [childCaller]: caller,
+          [script]: launched,
+          "value.json": "0",
+          [childAsset]: "2",
+        }),
+      },
+    ]);
+    const head = at("head");
+    git("checkout", "-q", "--detach", head);
+    const result = await manifest(at("base"), head);
     expect(result.linuxMode).toBe("all");
     expect(result.reasons).toContain("dependency-inventory-uncertain");
     expect(result.tests).toContain(childCaller);
@@ -747,30 +899,43 @@ test("a child working directory with a same-named root file keeps discovery full
 }, 10_000);
 
 test("Changes requires full CI when the tested merge moves a docs edit into source", async () => {
-  await withRepo(async ({ cwd, git, write, commit, manifest }) => {
+  await withRepo(async ({ cwd, git, ancestor, manifest }) => {
     const docs = "docs/moved.ts";
     const source = "src/blocks/work/moved.ts";
-    write(docs, "export const value = 1;");
-    const ancestor = commit("seed documentation before the rename");
-    git("checkout", "-qb", "head");
-    write(docs, "export const value = 2;");
-    const head = commit("edit documentation on the PR branch");
-    expect(git("diff", "--name-only", ancestor, head)).toBe(docs);
-
-    git("checkout", "-q", "base");
-    git("mv", docs, source);
-    const base = commit("move the file into source on the event base");
-    git(
-      "merge",
-      "-q",
-      "--no-ff",
-      "-m",
-      "merge the PR into the event base",
-      head,
-    );
-    const tested = git("rev-parse", "HEAD");
+    const at = importHistory(cwd, [
+      {
+        name: "docsBefore",
+        message: "seed documentation before the rename",
+        parents: [ancestor],
+        files: treeWith({ [docs]: "export const value = 1;" }),
+      },
+      {
+        name: "head",
+        message: "edit documentation on the PR branch",
+        parents: ["docsBefore"],
+        files: treeWith({ [docs]: "export const value = 2;" }),
+      },
+      {
+        name: "base",
+        message: "move the file into source on the event base",
+        parents: ["docsBefore"],
+        files: treeWith({ [source]: "export const value = 1;" }),
+      },
+      {
+        name: "tested",
+        message: "merge the PR into the event base",
+        parents: ["base", "head"],
+        files: treeWith({ [source]: "export const value = 2;" }),
+      },
+    ]);
+    const docsBefore = at("docsBefore");
+    const head = at("head");
+    const base = at("base");
+    const tested = at("tested");
+    expect(git("diff", "--name-only", docsBefore, head)).toBe(docs);
     expect(git("diff", "--name-only", base, tested)).toBe(source);
     expect(git("show", tested + ":" + source)).toBe("export const value = 2;");
+    git("checkout", "-q", "--detach", tested);
 
     const scope = (testedSha: string) =>
       execFileSync(
