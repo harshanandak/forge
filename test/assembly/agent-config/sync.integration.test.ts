@@ -388,6 +388,143 @@ test("setup push refuses a nested clean filter before staging configuration file
   expect(readFileSync(join(a.root, path), "utf8")).toBe("Edited locally.\n");
 }, 60_000);
 
+test("setup pull refuses a checkout filter on a configuration path before merging", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig("instructions/shared/behavior.md", "Filtered upstream.\n");
+  git(a.root, w.gitHome, ["commit", "-am", "upstream change"]);
+  git(a.root, w.gitHome, ["push"]);
+  writeText(
+    join(b.root, ".git/info/attributes"),
+    "agent-config.yaml filter=scrub\n",
+  );
+  git(b.root, w.gitHome, ["config", "filter.scrub.smudge", "cat"]);
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      message:
+        "Git filter scrub on a configuration path can change checked-out content. Remove the filter before pulling.",
+    },
+  });
+  expect(b.head()).toBe(w.seedSha);
+  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+}, 60_000);
+
+test("setup push and pull refuse a filter named unset when its driver is configured", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig(".gitattributes", "agent-config.yaml filter=unset\n");
+  git(a.root, w.gitHome, ["config", "filter.unset.smudge", "cat"]);
+  const aHead = a.head();
+  expect(
+    await a.run("setup.push", { message: "named unset" }, approve),
+  ).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      message:
+        "Git filter unset on a configuration path can change staged content. Remove the filter before pushing.",
+    },
+  });
+  expect(a.head()).toBe(aHead);
+  a.writeConfig("instructions/shared/behavior.md", "Upstream change.\n");
+  git(a.root, w.gitHome, [
+    "commit",
+    "-m",
+    "upstream change",
+    "--",
+    "instructions/shared/behavior.md",
+  ]);
+  git(a.root, w.gitHome, ["push"]);
+  writeText(
+    join(b.root, ".git/info/attributes"),
+    "agent-config.yaml filter=unset\n",
+  );
+  git(b.root, w.gitHome, ["config", "filter.unset.smudge", "cat"]);
+  const bHead = b.head();
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      message:
+        "Git filter unset on a configuration path can change checked-out content. Remove the filter before pulling.",
+    },
+  });
+  expect(b.head()).toBe(bHead);
+}, 60_000);
+
+test("setup pull proceeds when a path disables its filter and no driver is configured", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig("instructions/shared/behavior.md", "Unfiltered upstream.\n");
+  git(a.root, w.gitHome, ["commit", "-am", "upstream change"]);
+  git(a.root, w.gitHome, ["push"]);
+  writeText(
+    join(b.root, ".git/info/attributes"),
+    "agent-config.yaml -filter\n",
+  );
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: true,
+    result: { before: w.seedSha, after: a.head(), changed: true },
+  });
+  expect(b.head()).toBe(a.head());
+}, 60_000);
+
+test("setup pull refuses a checkout filter added by the upstream commit before merging", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig(".gitattributes", "agent-config.yaml filter=scrub\n");
+  a.writeConfig("instructions/shared/behavior.md", "Filtered upstream.\n");
+  git(a.root, w.gitHome, ["add", "-A"]);
+  git(a.root, w.gitHome, ["commit", "-m", "filtered attributes"]);
+  git(a.root, w.gitHome, ["push"]);
+  git(b.root, w.gitHome, ["config", "filter.scrub.smudge", "cat"]);
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      message:
+        "Git filter scrub on a configuration path can change checked-out content. Remove the filter before pulling.",
+    },
+  });
+  expect(b.head()).toBe(w.seedSha);
+  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+}, 60_000);
+
+test("setup pull refuses a configuration path added under an upstream filtered pattern", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig(".gitattributes", "mcp/** filter=scrub\n");
+  a.writeConfig("mcp/server.json", "{}\n");
+  git(a.root, w.gitHome, ["add", "-A"]);
+  git(a.root, w.gitHome, ["commit", "-m", "filtered mcp path"]);
+  git(a.root, w.gitHome, ["push"]);
+  git(b.root, w.gitHome, ["config", "filter.scrub.smudge", "cat"]);
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      message:
+        "Git filter scrub on a configuration path can change checked-out content. Remove the filter before pulling.",
+    },
+  });
+  expect(b.head()).toBe(w.seedSha);
+}, 60_000);
+
 test("setup pull refuses a dirty tree and diverged history with INPUT_CONFLICT and leaves HEAD unchanged", async () => {
   using w = world();
   const a = w.laptop("laptop-a");

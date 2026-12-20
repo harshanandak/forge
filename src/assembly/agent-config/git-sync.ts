@@ -320,46 +320,100 @@ export async function assertNoUnrelatedStagedPaths(
     );
 }
 
-export async function assertNoConfigFilters(
+async function filterDriverConfigured(
+  git: GitRunner,
+  driver: "unset" | "unspecified",
+): Promise<boolean> {
+  const step = "config --get-regexp";
+  const result = await git.run(step, [
+    "config",
+    "--get-regexp",
+    `^filter\\.${driver}\\.(clean|smudge|process)$`,
+  ]);
+  if (result.timedOut || (result.exitCode !== 0 && result.exitCode !== 1))
+    stepFailure(step, result);
+  return result.exitCode === 0;
+}
+
+async function listedConfigPaths(
   git: GitRunner,
   paths: readonly string[],
-): Promise<void> {
-  const list = "ls-files";
-  const files = await git.run(list, [
-    list,
-    "--cached",
-    "--others",
-    "--exclude-standard",
-    "-z",
+  source?: string,
+): Promise<string[]> {
+  const step = source === undefined ? "ls-files" : "ls-tree";
+  const result = await git.run(step, [
+    step,
+    ...(source === undefined
+      ? ["--cached", "--others", "--exclude-standard", "-z"]
+      : ["-r", "-z", "--name-only", source]),
     "--",
     ...paths,
   ]);
-  mustSucceed(list, files);
-  if (files.truncated || files.stdout.includes("\uFFFD"))
-    stepFailure(list, files);
+  mustSucceed(step, result);
+  if (result.truncated || result.stdout.includes("\uFFFD"))
+    stepFailure(step, result);
+  return result.stdout.split("\0").filter((path) => path.length > 0);
+}
+
+async function refuseFilteredPaths(
+  git: GitRunner,
+  files: readonly string[],
+  action: "pushing" | "pulling",
+  source?: string,
+): Promise<void> {
   const step = "check-attr";
   const attrs = await git.run(
     step,
-    [step, "--all", "-z", "--stdin"],
-    files.stdout,
+    source === undefined
+      ? [step, "--all", "-z", "--stdin"]
+      : [step, `--source=${source}`, "--all", "-z", "--stdin"],
+    files.map((path) => `${path}\0`).join(""),
   );
+  if (source !== undefined && attrs.exitCode === 129)
+    refuse(
+      "UNAVAILABLE",
+      "git check-attr --source requires git 2.40 or newer; refusing to pull without checking the upstream tree for filters.",
+    );
   mustSucceed(step, attrs);
   const fields = attrs.stdout.split("\0");
   if (attrs.truncated || fields.pop() !== "" || fields.length % 3 !== 0)
     stepFailure(step, attrs);
+  const probed = new Map<string, boolean>();
   for (let i = 0; i < fields.length; i += 3) {
     if (fields[i + 1] !== "filter") continue;
     const driver = fields[i + 2]!;
-    if (driver === "unset" || driver === "unspecified") continue;
+    if (driver === "unset" || driver === "unspecified") {
+      let active = probed.get(driver);
+      if (active === undefined) {
+        active = await filterDriverConfigured(git, driver);
+        probed.set(driver, active);
+      }
+      if (!active) continue;
+    }
     const name =
       /^[a-zA-Z0-9._-]{1,64}$/.test(driver) && !secretShape(driver)
         ? driver
         : "[redacted]";
     refuse(
       "INPUT_CONFLICT",
-      `Git filter ${name} on a configuration path can change staged content. Remove the filter before pushing.`,
+      `Git filter ${name} on a configuration path can change ${action === "pushing" ? "staged" : "checked-out"} content. Remove the filter before ${action}.`,
     );
   }
+}
+
+export async function assertNoConfigFilters(
+  git: GitRunner,
+  paths: readonly string[],
+  action: "pushing" | "pulling",
+  source?: string,
+): Promise<void> {
+  const local = await listedConfigPaths(git, paths);
+  await refuseFilteredPaths(git, local, action);
+  if (source === undefined) return;
+  const union = new Set(local);
+  for (const path of await listedConfigPaths(git, paths, source))
+    union.add(path);
+  await refuseFilteredPaths(git, [...union], action, source);
 }
 
 export async function worktreeMatchesIndex(

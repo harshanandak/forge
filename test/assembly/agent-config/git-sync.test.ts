@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
+  assertNoConfigFilters,
   completedHead,
   type Expected,
   type GitRunner,
@@ -41,7 +42,7 @@ function fakeGit(
     run: (_step, args) => {
       const key = args[0] ?? "";
       calls.push(key);
-      const reply = replies[key];
+      const reply = replies[args.join(" ")] ?? replies[key];
       if (reply === undefined)
         throw new Error(`fake git has no scripted reply for "${key}"`);
       return reply instanceof Error
@@ -367,6 +368,96 @@ test("a completed invocation that fails returns its result for the caller to ref
 test("a completed step returns the HEAD it left", async () => {
   const git = fakeGit({ "rev-parse": headIs(AFTER) });
   expect(await completedHead(git, mutation({ moved: "changed" }))).toBe(AFTER);
+});
+
+const CONFIG_FILE = "agent-config.yaml\0";
+
+test("a named filter attribute is refused without probing git config", async () => {
+  const calls: string[] = [];
+  const git = fakeGit(
+    {
+      "ls-files": { stdout: CONFIG_FILE },
+      "check-attr": { stdout: "agent-config.yaml\0filter\0scrub\0" },
+    },
+    calls,
+  );
+  const failure = await failureOf(
+    assertNoConfigFilters(git, ["agent-config.yaml"], "pushing"),
+  );
+  expect(calls).not.toContain("config");
+  expect(failure.error.code).toBe("INPUT_CONFLICT");
+  expect(failure.error.message).toBe(
+    "Git filter scrub on a configuration path can change staged content. Remove the filter before pushing.",
+  );
+});
+
+test("a filter attribute reporting unset is refused when a driver of that name is configured", async () => {
+  const git = fakeGit({
+    "ls-files": { stdout: CONFIG_FILE },
+    "check-attr": { stdout: "agent-config.yaml\0filter\0unset\0" },
+    config: { stdout: "filter.unset.smudge cat\n" },
+  });
+  const failure = await failureOf(
+    assertNoConfigFilters(git, ["agent-config.yaml"], "pulling"),
+  );
+  expect(failure.error.code).toBe("INPUT_CONFLICT");
+  expect(failure.error.message).toBe(
+    "Git filter unset on a configuration path can change checked-out content. Remove the filter before pulling.",
+  );
+});
+
+test("a filter attribute reporting unset is allowed when no driver of that name is configured", async () => {
+  const git = fakeGit({
+    "ls-files": { stdout: CONFIG_FILE },
+    "check-attr": { stdout: "agent-config.yaml\0filter\0unset\0" },
+    config: { exitCode: 1 },
+  });
+  await assertNoConfigFilters(git, ["agent-config.yaml"], "pulling");
+});
+
+test("a filter set on the upstream tree is refused when the local tree is clean", async () => {
+  const git = fakeGit({
+    "ls-files": { stdout: CONFIG_FILE },
+    "ls-tree": { stdout: CONFIG_FILE },
+    "check-attr --all -z --stdin": { stdout: "" },
+    "check-attr --source=TREE --all -z --stdin": {
+      stdout: "agent-config.yaml\0filter\0scrub\0",
+    },
+  });
+  const failure = await failureOf(
+    assertNoConfigFilters(git, ["agent-config.yaml"], "pulling", "TREE"),
+  );
+  expect(failure.error.code).toBe("INPUT_CONFLICT");
+});
+
+test("a local-only path matched by an upstream attribute pattern is refused", async () => {
+  const git = fakeGit({
+    "ls-files": { stdout: "agent-config.yaml\0mcp/local.json\0" },
+    "ls-tree": { stdout: CONFIG_FILE },
+    "check-attr --all -z --stdin": { stdout: "" },
+    "check-attr --source=TREE --all -z --stdin": {
+      stdout:
+        "agent-config.yaml\0filter\0unspecified\0mcp/local.json\0filter\0scrub\0",
+    },
+    config: { exitCode: 1 },
+  });
+  const failure = await failureOf(
+    assertNoConfigFilters(git, ["agent-config.yaml", "mcp"], "pulling", "TREE"),
+  );
+  expect(failure.error.code).toBe("INPUT_CONFLICT");
+});
+
+test("a check-attr without --source support is refused instead of skipping the upstream check", async () => {
+  const git = fakeGit({
+    "ls-files": { stdout: CONFIG_FILE },
+    "ls-tree": { stdout: CONFIG_FILE },
+    "check-attr --all -z --stdin": { stdout: "" },
+    "check-attr --source=TREE --all -z --stdin": { exitCode: 129 },
+  });
+  const failure = await failureOf(
+    assertNoConfigFilters(git, ["agent-config.yaml"], "pulling", "TREE"),
+  );
+  expect(failure.error.code).toBe("UNAVAILABLE");
 });
 
 test("a completed step whose HEAD cannot be read is reported uncertain", async () => {
