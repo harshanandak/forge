@@ -126,17 +126,14 @@ export function headUnavailable(step: string): ForgeFailure {
   });
 }
 
-export async function settleHead(
-  probe: GitRunner,
+function headReport(
+  head: HeadProbe,
   step: string,
   before: string | null,
   moved: "committed" | "changed",
-  outcome: "interrupted" | "completed",
-  extra: Readonly<Record<string, unknown>> = {},
-): Promise<string> {
-  const head = await probeHead(probe);
-  if (head.known && head.sha !== null && outcome === "completed")
-    return head.sha;
+  verb: string,
+  extra: Readonly<Record<string, unknown>>,
+): ForgeFailure {
   const observed = head.known
     ? {
         before,
@@ -146,16 +143,57 @@ export async function settleHead(
         ...extra,
       }
     : { before, uncertain: true, ...extra };
-  const verb = outcome === "interrupted" ? "was interrupted" : "completed";
   const state = head.known
     ? `HEAD is ${head.sha !== before ? "moved" : "unchanged"}.`
     : "HEAD could not be read, so its state is uncertain.";
-  throw new ForgeFailure({
+  return new ForgeFailure({
     code: "UNAVAILABLE",
     message: `git ${step} ${verb}; ${state}`,
     observed,
     retry: "never",
   });
+}
+
+export async function interruptedHead(
+  probe: GitRunner,
+  step: string,
+  before: string | null,
+  moved: "committed" | "changed",
+  extra: Readonly<Record<string, unknown>> = {},
+): Promise<ForgeFailure> {
+  return headReport(
+    await probeHead(probe),
+    step,
+    before,
+    moved,
+    "did not finish",
+    extra,
+  );
+}
+
+export async function completedHead(
+  probe: GitRunner,
+  step: string,
+  before: string | null,
+  moved: "committed" | "changed",
+): Promise<string> {
+  const head = await probeHead(probe);
+  if (head.known && head.sha !== null) return head.sha;
+  throw headReport(head, step, before, moved, "completed", {});
+}
+
+export async function runMutation(
+  git: GitRunner,
+  probe: GitRunner,
+  step: string,
+  args: readonly string[],
+  before: string | null,
+  moved: "committed" | "changed",
+  extra: Readonly<Record<string, unknown>> = {},
+): Promise<ProcessResult> {
+  const result = await git.run(step, args).catch(() => undefined);
+  if (result !== undefined && !wasInterrupted(result)) return result;
+  throw await interruptedHead(probe, step, before, moved, extra);
 }
 
 export async function commitSha(

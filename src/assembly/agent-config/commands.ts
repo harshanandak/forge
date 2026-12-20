@@ -54,15 +54,16 @@ import {
   assertNoUnrelatedStagedPaths,
   gitRunner,
   commitSha,
+  completedHead,
   headUnavailable,
+  interruptedHead,
   mustSucceed,
   probeGit,
   probeHead,
-  settleHead,
+  runMutation,
   stagePaths,
   stepFailure,
   unstagePaths,
-  wasInterrupted,
   worktreeMatchesIndex,
 } from "./git-sync.ts";
 import { auditHarnessMemory } from "./migrate.ts";
@@ -853,23 +854,22 @@ async function pull(
       "Upstream configuration belongs to a different profile.",
     );
   const mergeStep = "merge --ff-only";
-  const merge = await git.run(mergeStep, ["merge", "--ff-only", target]);
-  if (wasInterrupted(merge))
-    await settleHead(probe, mergeStep, before, "changed", "interrupted");
+  const merge = await runMutation(
+    git,
+    probe,
+    mergeStep,
+    ["merge", "--ff-only", target],
+    before,
+    "changed",
+  );
   if (merge.exitCode !== 0)
     refuse(
       "INPUT_CONFLICT",
       "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
     );
-  const after = await settleHead(
-    probe,
-    mergeStep,
-    before,
-    "changed",
-    "completed",
-  );
+  const after = await completedHead(probe, mergeStep, before, "changed");
   if (signal?.aborted)
-    await settleHead(probe, mergeStep, before, "changed", "interrupted");
+    throw await interruptedHead(probe, mergeStep, before, "changed");
   return { before, after, changed: before !== after };
 }
 
@@ -927,24 +927,28 @@ async function push(
   const probe = probeGit(root);
   if (committed) {
     const commitStep = "commit";
-    const created = await git.run(commitStep, ["commit", "-m", message]);
-    if (wasInterrupted(created))
-      await settleHead(probe, commitStep, before, "committed", "interrupted");
-    mustSucceed(commitStep, created);
+    mustSucceed(
+      commitStep,
+      await runMutation(
+        git,
+        probe,
+        commitStep,
+        ["commit", "-m", message],
+        before,
+        "committed",
+      ),
+    );
   }
-  const commit = await settleHead(
+  const commit = await completedHead(probe, "commit", before, "committed");
+  const pushed = await runMutation(
+    git,
     probe,
-    "commit",
+    "push",
+    ["push"],
     before,
     "committed",
-    "completed",
+    { pushed: false },
   );
-  const pushStep = "push";
-  const pushed = await git.run(pushStep, ["push"]);
-  if (wasInterrupted(pushed))
-    await settleHead(probe, pushStep, before, "committed", "interrupted", {
-      pushed: false,
-    });
   if (pushed.exitCode !== 0)
     throw new ForgeFailure({
       code: "UNAVAILABLE",

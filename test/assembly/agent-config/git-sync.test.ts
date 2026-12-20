@@ -1,7 +1,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
+  completedHead,
   type GitRunner,
-  settleHead,
+  interruptedHead,
+  runMutation,
 } from "../../../src/assembly/agent-config/git-sync.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import type { ProcessResult } from "../../../src/ports/process.ts";
@@ -28,6 +30,10 @@ function headAt(result: Partial<ProcessResult>): GitRunner {
 
 const readsSha = (sha: string) => headAt({ stdout: `${sha}\n` });
 
+const rejects: GitRunner = {
+  run: () => Promise.reject(new Error("git could not start")),
+};
+
 async function failureOf(promise: Promise<unknown>): Promise<ForgeFailure> {
   const error = await promise.then(
     () => undefined,
@@ -38,11 +44,14 @@ async function failureOf(promise: Promise<unknown>): Promise<ForgeFailure> {
 }
 
 test("an interrupted commit reports committed with the after sha", async () => {
-  const failure = await failureOf(
-    settleHead(readsSha(AFTER), "commit", BEFORE, "committed", "interrupted", {
-      pushed: false,
-    }),
+  const failure = await interruptedHead(
+    readsSha(AFTER),
+    "commit",
+    BEFORE,
+    "committed",
+    { pushed: false },
   );
+  expect(failure).toBeInstanceOf(ForgeFailure);
   expect(failure.error.observed).toEqual({
     before: BEFORE,
     after: AFTER,
@@ -53,14 +62,11 @@ test("an interrupted commit reports committed with the after sha", async () => {
 });
 
 test("an interrupted fast-forward reports changed with the after sha", async () => {
-  const failure = await failureOf(
-    settleHead(
-      readsSha(AFTER),
-      "merge --ff-only",
-      BEFORE,
-      "changed",
-      "interrupted",
-    ),
+  const failure = await interruptedHead(
+    readsSha(AFTER),
+    "merge --ff-only",
+    BEFORE,
+    "changed",
   );
   expect(failure.error.observed).toEqual({
     before: BEFORE,
@@ -71,8 +77,11 @@ test("an interrupted fast-forward reports changed with the after sha", async () 
 });
 
 test("an interruption that left HEAD where it was reports committed false", async () => {
-  const failure = await failureOf(
-    settleHead(readsSha(BEFORE), "commit", BEFORE, "committed", "interrupted"),
+  const failure = await interruptedHead(
+    readsSha(BEFORE),
+    "commit",
+    BEFORE,
+    "committed",
   );
   expect(failure.error.observed).toEqual({
     before: BEFORE,
@@ -83,52 +92,69 @@ test("an interruption that left HEAD where it was reports committed false", asyn
 });
 
 test("a failed HEAD probe after an interruption reports uncertain with the before sha", async () => {
-  const failure = await failureOf(
-    settleHead(
-      headAt({ exitCode: null, signal: "SIGKILL" }),
-      "commit",
-      BEFORE,
-      "committed",
-      "interrupted",
-    ),
+  const failure = await interruptedHead(
+    headAt({ exitCode: null, signal: "SIGKILL" }),
+    "commit",
+    BEFORE,
+    "committed",
   );
   expect(failure.error.observed).toEqual({ before: BEFORE, uncertain: true });
 });
 
 test("a timed-out HEAD probe after an interruption reports uncertain with the before sha", async () => {
-  const failure = await failureOf(
-    settleHead(
-      headAt({ exitCode: null, timedOut: true }),
-      "merge --ff-only",
-      BEFORE,
-      "changed",
-      "interrupted",
-    ),
+  const failure = await interruptedHead(
+    headAt({ exitCode: null, timedOut: true }),
+    "merge --ff-only",
+    BEFORE,
+    "changed",
   );
   expect(failure.error.observed).toEqual({ before: BEFORE, uncertain: true });
 });
 
+test("a rejected invocation after the commit reports committed with the after sha", async () => {
+  const failure = await failureOf(
+    runMutation(
+      rejects,
+      readsSha(AFTER),
+      "push",
+      ["push"],
+      BEFORE,
+      "committed",
+      {
+        pushed: false,
+      },
+    ),
+  );
+  expect(failure.error.observed).toEqual({
+    before: BEFORE,
+    after: AFTER,
+    committed: true,
+    uncertain: false,
+    pushed: false,
+  });
+});
+
+test("a completed invocation returns its result unchanged", async () => {
+  const result = await runMutation(
+    readsSha(AFTER),
+    readsSha(AFTER),
+    "commit",
+    ["commit", "-m", "m"],
+    BEFORE,
+    "committed",
+  );
+  expect(result.exitCode).toBe(0);
+});
+
 test("a completed step returns the HEAD it left", async () => {
   expect(
-    await settleHead(
-      readsSha(AFTER),
-      "merge --ff-only",
-      BEFORE,
-      "changed",
-      "completed",
-    ),
+    await completedHead(readsSha(AFTER), "merge --ff-only", BEFORE, "changed"),
   ).toBe(AFTER);
 });
 
 test("a completed step whose HEAD cannot be read is reported uncertain", async () => {
   const failure = await failureOf(
-    settleHead(
-      headAt({ exitCode: 128 }),
-      "commit",
-      BEFORE,
-      "committed",
-      "completed",
-    ),
+    completedHead(headAt({ exitCode: 128 }), "commit", BEFORE, "committed"),
   );
   expect(failure.error.observed).toEqual({ before: BEFORE, uncertain: true });
 });
