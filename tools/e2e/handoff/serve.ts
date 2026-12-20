@@ -420,6 +420,7 @@ async function inspect(project: Project, request: Request): Promise<Response> {
   return Response.json({
     headRevision: headResult.revision,
     next: typeof headResult.next === "string" ? headResult.next : "",
+    head: headResult,
     comments,
     total: comments.length,
   });

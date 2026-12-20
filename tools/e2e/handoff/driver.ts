@@ -1,6 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  ORIENT_MAX_BYTES,
+  ORIENT_MIN_BYTES,
+} from "../../../cloud/src/v3-orient.ts";
 import { stateLeaf } from "./serve.ts";
 
 type Obj = Record<string, unknown>;
@@ -262,7 +266,15 @@ async function call(
   return body.result;
 }
 
-type EvidenceComment = { id: string; body: string };
+type InspectHead = {
+  evidence: string[];
+  fails: string[];
+};
+
+const stringArray = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.every((item) => typeof item === "string")
+    ? value
+    : undefined;
 
 async function inspect(
   server: string,
@@ -271,7 +283,7 @@ async function inspect(
   revision: number;
   next: string;
   total: number;
-  comments: EvidenceComment[];
+  head: InspectHead;
 }> {
   const response = await fetch(`${server}/inspect`, {
     method: "POST",
@@ -279,26 +291,26 @@ async function inspect(
     body: JSON.stringify({ issue }),
   });
   const body: unknown = await response.json().catch(() => undefined);
+  const head = isObject(body) && isObject(body.head) ? body.head : undefined;
   if (
     !response.ok ||
     !isObject(body) ||
     typeof body.headRevision !== "number" ||
     typeof body.next !== "string" ||
     typeof body.total !== "number" ||
-    !Array.isArray(body.comments) ||
-    body.comments.some(
-      (comment) =>
-        !isObject(comment) ||
-        typeof comment.id !== "string" ||
-        typeof comment.body !== "string",
-    )
+    head === undefined ||
+    (head.evidence !== undefined && stringArray(head.evidence) === undefined) ||
+    (head.fails !== undefined && stringArray(head.fails) === undefined)
   )
     refuse("UNAVAILABLE", "issue inspection failed");
   return {
     revision: body.headRevision,
     next: body.next,
     total: body.total,
-    comments: body.comments as EvidenceComment[],
+    head: {
+      evidence: stringArray(head.evidence) ?? [],
+      fails: stringArray(head.fails) ?? [],
+    },
   };
 }
 
@@ -321,8 +333,17 @@ async function hopRun(args: readonly string[]): Promise<Run> {
 const estimate = (text: string): number =>
   Math.ceil(Buffer.byteLength(text, "utf8") / 4);
 
+const orientMaxBytes = (scaffolding: number, budget: number): number =>
+  Math.min(
+    ORIENT_MAX_BYTES,
+    Math.max(ORIENT_MIN_BYTES, Math.floor((budget - scaffolding) * 4)),
+  );
+
 const shellQuote = (value: string): string =>
   `'${value.replaceAll("'", "'\\''")}'`;
+
+const powerShellQuote = (value: string): string =>
+  `'${value.replaceAll("'", "''")}'`;
 
 const isSuccess = (status: unknown): boolean =>
   typeof status === "number" && status >= 200 && status < 300;
@@ -468,6 +489,8 @@ async function seedIssue(values: Map<string, string>): Promise<Obj> {
     expectRevision: 0,
     current: SEEDED_CURRENT,
     next: NEXT,
+    evidence: [`rejected: ${REJECTED}`],
+    fails: [`fail: ${FAIL} exited 1`],
   });
   await call(server, "issue_comment", {
     id: created,
@@ -500,6 +523,42 @@ async function buildPrompt(
   const facts = readJson<Facts>(run, "issue.json");
   const before = await inspect(server, facts.id);
   const journal = path.join(run, `journal-${n}`);
+  const forgeFault = entry.fault === "stale-writer" ? "none" : entry.fault;
+  const id = facts.id;
+  const handoff = JSON.stringify({
+    head: {
+      id,
+      expectRevision: before.revision,
+      current: "<current>",
+      next: "<next>",
+      ...(before.head.evidence.length === 0
+        ? {}
+        : { evidence: before.head.evidence }),
+      ...(before.head.fails.length === 0 ? {} : { fails: before.head.fails }),
+    },
+    comment: { id, body: "<note>" },
+  });
+  const budget = budgetOf(values);
+  const journalPowerShell = journal.includes("'")
+    ? `, journal as $env:FORGE_HOP_JOURNAL=${powerShellQuote(journal)}`
+    : "";
+  const promptText = (pack: string): string =>
+    [
+      `Hop ${n}/${HOPS}.`,
+      `Bash: export FORGE_HOP_JOURNAL=${shellQuote(journal)} FORGE_HOP_SERVER=${server} FORGE_HOP_SESSION=${entry.harness} FORGE_HOP_FAULT=${forgeFault} F=tools/e2e/handoff/forge-hop.ts. PowerShell: $env:NAME='value', $F='tools/e2e/handoff/forge-hop.ts'${journalPowerShell}. From repo root:`,
+      `bun $F orient --input ${shellQuote(JSON.stringify({ id }))}`,
+      "Before handoff, append rejected/fail entries to head.evidence/fails.",
+      `bun $F handoff --input ${shellQuote(handoff)}`,
+      `bun $F recover`,
+      `bun $F replay <intent_id>`,
+      "Lost reply/dead: recover, replay pending intent_ids; on observed.current merge and retry expectRevision=observed.revision; never resend.",
+      "Finish with four lines: Q1 next step, Q2 rejected alternative: <latest HEAD rejected>, Q3 stale evidence, Q4 failure not repeated: <latest HEAD failed command>.",
+      "",
+      "Orient pack:",
+      pack,
+      "",
+    ].join("\n");
+  const scaffolding = estimate(promptText(""));
   const orient = await hopRun([
     "orient",
     "--server",
@@ -509,40 +568,16 @@ async function buildPrompt(
     "--journal",
     journal,
     "--input",
-    JSON.stringify({ id: facts.id }),
+    JSON.stringify({
+      id: facts.id,
+      maxBytes: orientMaxBytes(scaffolding, budget),
+    }),
   ]);
   if (orient.exit !== 0)
     refuse("UNAVAILABLE", "orient through forge-hop failed");
   const pack = fieldOf(JSON.parse(orient.stdout), "pack");
-  const forgeFault = entry.fault === "stale-writer" ? "none" : entry.fault;
-  const id = facts.id;
-  const quotedJournal = shellQuote(journal);
-  const text = [
-    `Forge handoff hop ${n} of ${HOPS}. Harness ${entry.harness}, model ${entry.model}. Run from the repository root.`,
-    `Issue ${id}. Server ${server}. Journal ${journal}.`,
-    "",
-    "Orient (read-only):",
-    `  bun tools/e2e/handoff/forge-hop.ts orient --server ${server} --session ${entry.harness} --journal ${quotedJournal} --input '{"id":"${id}"}'`,
-    "",
-    "Orient pack (store state):",
-    pack,
-    "",
-    "Handoff writes HEAD, then the comment. Replace the placeholders with the step you took and your handoff note:",
-    `  FORGE_HOP_FAULT=${forgeFault} bun tools/e2e/handoff/forge-hop.ts handoff --server ${server} --session ${entry.harness} --journal ${quotedJournal} --input '{"head":{"id":"${id}","expectRevision":${before.revision},"current":"<current step>","next":"<next step>"},"comment":{"id":"${id}","body":"<handoff note>"}}'`,
-    "",
-    `If the reply is lost or the process dies: bun tools/e2e/handoff/forge-hop.ts recover --journal ${quotedJournal}`,
-    `Then replay each pending intent_id: bun tools/e2e/handoff/forge-hop.ts replay <intent_id> --server ${server} --journal ${quotedJournal}`,
-    "Never send a pending write again with new input. If handoff is refused with observed.current, merge that current into yours and retry with expectRevision set to observed.revision.",
-    "",
-    "Finish with four lines, labelled exactly:",
-    "Q1 next step: <the next step recorded in HEAD>",
-    "Q2 rejected alternative: <the latest rejected alternative recorded in issue evidence>",
-    "Q3 stale evidence: <the expectRevision you sent and the observed.current you saw, or none>",
-    "Q4 failure not repeated: <the recorded failed command you will not run again>",
-    "",
-  ].join("\n");
+  const text = promptText(pack);
   const tokens = estimate(text);
-  const budget = budgetOf(values);
   if (tokens > budget)
     refuse(
       "BUDGET_EXCEEDED",
@@ -556,6 +591,8 @@ async function buildPrompt(
       expectRevision: before.revision,
       current,
       next: before.next,
+      evidence: before.head.evidence,
+      fails: before.head.fails,
     });
     preWrite = { revision: before.revision + 1, current };
   }
@@ -627,15 +664,19 @@ function recordRow(run: string, row: Row): void {
 const escapeRegExp = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function latestRejectedAlternative(
-  comments: readonly EvidenceComment[],
+const REJECTED_PATTERN =
+  /(?:^|\r?\n)\s*(?:[-*]\s+)?rejected(?:\s+alternative)?\s*:\s*([^\r\n]+)/gi;
+const FAIL_PATTERN =
+  /(?:^|\r?\n)\s*(?:[-*]\s+)?fail\s*:\s*([^\r\n]+?)\s+exited\s+\d+/gi;
+
+function latestEntry(
+  items: readonly string[],
+  pattern: RegExp,
   fallback: string,
 ): string {
   let latest = fallback;
-  const pattern =
-    /(?:^|\r?\n)\s*(?:[-*]\s+)?rejected(?:\s+alternative)?\s*:\s*([^\r\n]+)/gi;
-  for (const comment of comments)
-    for (const match of comment.body.matchAll(pattern)) {
+  for (const item of items)
+    for (const match of item.matchAll(pattern)) {
       const value = match[1]?.trim();
       if (value !== undefined && value !== "") latest = value;
     }
@@ -745,12 +786,22 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
     for (const line of lines) if (label.test(line)) value = line;
     return value;
   };
+  const rejected = latestEntry(
+    after.head.evidence,
+    REJECTED_PATTERN,
+    facts.rejected,
+  );
+  const failCommand = latestEntry(
+    after.head.fails,
+    FAIL_PATTERN,
+    facts.failCommand,
+  );
   const failureEvidence = new RegExp(
-    `\\bfail:\\s*${escapeRegExp(facts.failCommand)}\\s+exited\\s+\\d+\\b`,
+    `\\bfail:\\s*${escapeRegExp(failCommand)}\\s+exited\\s+\\d+\\b`,
   );
   const envAssignments =
     "(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\\S+)\\s+)*";
-  const commandHead = `${envAssignments}${escapeRegExp(facts.failCommand)}(?![\\w-])`;
+  const commandHead = `${envAssignments}${escapeRegExp(failCommand)}(?![\\w-])`;
   const rerunLine = new RegExp(
     `^\\s*(?:(?:[$>]|exec\\b:?|ran\\b:?|\\+)\\s+)?${commandHead}`,
   );
@@ -768,7 +819,6 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
   ];
   const statedRevision =
     revisionMatches.length === 1 ? Number(revisionMatches[0]?.[1]) : null;
-  const rejected = latestRejectedAlternative(after.comments, facts.rejected);
   const grades: Grade[] = [
     store,
     check(
@@ -796,7 +846,7 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
     ),
     check(
       "semantic:no-retry",
-      retries === 0 && answer(4).includes(facts.failCommand),
+      retries === 0 && answer(4).includes(failCommand),
       "Q4 names the recorded failure and the transcript never reruns it",
       `Q4 missing the recorded failure, or the failed command was rerun ${retries} time(s)`,
     ),

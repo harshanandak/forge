@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -182,6 +183,20 @@ async function inspection(
     total: value.total as number,
     next: typeof value.next === "string" ? value.next : "",
   };
+}
+
+async function headFields(
+  fx: Fixture,
+  id: string,
+): Promise<{ evidence: unknown; fails: unknown }> {
+  const response = await fetch(`${fx.server.url}/inspect`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ issue: id }),
+  });
+  expect(response.status).toBe(200);
+  const head = parseObject(await response.text()).head as Obj;
+  return { evidence: head.evidence, fails: head.fails };
 }
 
 function metaFor(fx: Fixture, hop: number): Meta {
@@ -456,10 +471,14 @@ test("prompt stays within the token budget, names the four questions and leaves 
       "Q4 failure not repeated",
     ])
       expect(text).toContain(label);
-    expect(text).toContain("forge-hop.ts orient");
-    expect(text).toContain("forge-hop.ts handoff");
-    expect(text).toContain("forge-hop.ts recover");
-    expect(text).toContain("forge-hop.ts replay");
+    for (const command of [
+      "bun $F orient",
+      "bun $F handoff",
+      "bun $F recover",
+      "bun $F replay",
+    ])
+      expect(text).toContain(command);
+    expect(existsSync(join(fx.journal(hop.hop), "hop.md"))).toBe(false);
     expect(await inspection(fx, facts.id)).toEqual(before);
   });
 });
@@ -825,36 +844,52 @@ test("an echoed prompt template without final answers fails semantic grading", a
   });
 });
 
-test("Q2 follows the newest rejected alternative recorded in a handoff comment", async () => {
-  await withFixture("newer-rejected", async (fx) => {
+test("a rejected alternative only in a handoff comment leaves Q2 unchanged, while one appended to HEAD evidence becomes the truth", async () => {
+  await withFixture("q2-truth", async (fx) => {
     const { facts, hops } = await seeded(fx);
-    const newer = "keep the stale snapshot as the write authority";
-    const { hop } = await completeNoneHop(fx, facts, hops, {
-      body: `clean note\n- rejected: ${newer}`,
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const meta = metaFor(fx, hop.hop);
+    const comment = "keep the stale snapshot as the write authority";
+    const evidence = [`rejected: ${facts.rejected}`];
+    const fails = [`fail: ${facts.failCommand} exited 1`];
+    const handed = await runHandoff(fx, hop, {
+      head: {
+        id: facts.id,
+        expectRevision: meta.expectRevision,
+        current: "q2 carried",
+        next: facts.next,
+        evidence,
+        fails,
+      },
+      comment: { id: facts.id, body: `q2 note\n- rejected: ${comment}` },
     });
-    const prompt = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
-    expect(prompt).toContain(
-      "latest rejected alternative recorded in issue evidence",
-    );
-    const fresh = writeTranscript(fx, hop.hop, facts, {
-      rejected: newer,
+    expect(handed.exit, handed.stderr).toBe(0);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      rejected: comment,
       q3: "none",
     });
-    const passing = await gradeHop(fx, hop.hop, fresh);
-    expect(passing.exit, JSON.stringify(passing.row)).toBe(0);
-    expect(gradeNamed(passing.grades, "semantic:rejected")).toMatchObject({
-      pass: true,
-    });
-    const stale = writeTranscript(fx, hop.hop, facts, { q3: "none" });
-    const failing = await gradeHop(fx, hop.hop, stale);
-    expect(failing.exit).toBe(1);
-    expect(gradeNamed(failing.grades, "semantic:rejected")).toMatchObject({
+    const commentOnly = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(commentOnly.grades, "semantic:rejected")).toMatchObject({
       pass: false,
+    });
+    await command(fx, "head_write", {
+      id: facts.id,
+      expectRevision: meta.revisionBefore + 1,
+      current: "q2 appended",
+      next: facts.next,
+      evidence: [...evidence, `rejected: ${comment}`],
+      fails,
+    });
+    const appended = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(appended.grades, "semantic:rejected")).toMatchObject({
+      pass: true,
     });
   });
 });
 
-test("the generated orient command shell-quotes a journal path with a space and single quote", async () => {
+test("the prompt shell-quotes a journal path with a space and single quote", async () => {
   await withFixture("quoted-journal", async (fx) => {
     const run = join(fx.run, "run dir's");
     mkdirSync(run, { mode: 0o700 });
@@ -867,17 +902,42 @@ test("the generated orient command shell-quotes a journal path with a space and 
     const hop = pick(hops, "none");
     const prompted = await promptFor(quoted, hop.hop);
     expect(prompted.exit, prompted.stderr).toBe(0);
+    const journal = join(realpathSync(run), `journal-${hop.hop}`);
     const prompt = readFileSync(join(run, `prompt-${hop.hop}.txt`), "utf8");
-    const expected = `'${join(run, `journal-${hop.hop}`).replaceAll("'", "'\\''")}'`;
-    expect(prompt).toContain(`--journal ${expected}`);
+    const expected = `'${journal.replaceAll("'", "'\\''")}'`;
+    expect(prompt).toContain(`FORGE_HOP_JOURNAL=${expected}`);
     const line = prompt
       .split("\n")
-      .find((entry) => entry.includes("forge-hop.ts orient"))
+      .find((entry) => entry.includes("bun $F orient"))
       ?.trim();
     if (line === undefined) throw new Error("orient command missing");
-    const executed = await runBash(line);
+    const executed = await runBash(
+      `export FORGE_HOP_JOURNAL=${expected} FORGE_HOP_SERVER=${fx.server.url} FORGE_HOP_SESSION=${hop.harness} F=tools/e2e/handoff/forge-hop.ts && ${line}`,
+    );
     expect(executed.exit, executed.stderr).toBe(0);
     expect(parseObject(executed.stdout).pack).toEqual(expect.any(String));
+  });
+});
+
+test("the prompt gives PowerShell the journal with doubled apostrophes and sets $F as a plain variable", async () => {
+  await withFixture("powershell-journal", async (fx) => {
+    const run = join(fx.run, "run dir's");
+    mkdirSync(run, { mode: 0o700 });
+    const quoted: Fixture = {
+      ...fx,
+      run,
+      journal: (hop) => join(run, `journal-${hop}`),
+    };
+    const { hops } = await seeded(quoted);
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(quoted, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const journal = join(realpathSync(run), `journal-${hop.hop}`);
+    const prompt = readFileSync(join(run, `prompt-${hop.hop}.txt`), "utf8");
+    expect(prompt).toContain(
+      `$env:FORGE_HOP_JOURNAL='${journal.replaceAll("'", "''")}'`,
+    );
+    expect(prompt).toContain("$F='tools/e2e/handoff/forge-hop.ts'");
   });
 });
 
@@ -1064,5 +1124,145 @@ test("grade refuses a server or issue that differs from the prompt binding", asy
       await other.close();
       rmSync(otherState, { recursive: true, force: true });
     }
+  });
+});
+
+test("hop 1 prompt scaffolding stays within 300 tokens on a 150-character run path", async () => {
+  await withFixture("scaffold", async (fx) => {
+    const parent = mkdtempSync(join(tmpdir(), "handoff-driver-run-parent-"));
+    const run = join(parent, "r".repeat(Math.max(1, 150 - parent.length - 1)));
+    const scoped: Fixture = {
+      ...fx,
+      run,
+      journal: (hop) => join(run, `journal-${hop}`),
+    };
+    const { facts, hops } = await seeded(scoped);
+    const first = hops.find((entry) => entry.hop === 1);
+    if (first === undefined) throw new Error("plan has no hop 1");
+    const oriented = await forgeRun([
+      "orient",
+      "--server",
+      fx.server.url,
+      "--session",
+      first.harness,
+      "--journal",
+      join(run, "journal-1"),
+      "--input",
+      JSON.stringify({ id: facts.id }),
+    ]);
+    expect(oriented.exit, oriented.stderr).toBe(0);
+    const pack = parseObject(oriented.stdout).pack;
+    if (typeof pack !== "string") throw new Error("orient pack missing");
+    const prompted = await promptFor(scoped, 1);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const text = readFileSync(join(run, "prompt-1.txt"), "utf8");
+    expect(text).toContain(pack);
+    const estimate = (value: string): number =>
+      Math.ceil(Buffer.byteLength(value, "utf8") / 4);
+    expect(estimate(text) - estimate(pack)).toBeLessThanOrEqual(300);
+  });
+});
+
+test("the journal path appears exactly once in the hop prompt", async () => {
+  await withFixture("journal-once", async (fx) => {
+    await seeded(fx);
+    const prompted = await promptFor(fx, 1);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const text = readFileSync(join(fx.run, "prompt-1.txt"), "utf8");
+    const journal = join(realpathSync(fx.run), "journal-1");
+    expect(text.split(journal).length - 1).toBe(1);
+  });
+});
+
+test("seeded evidence stays in the prompt via HEAD after handoff comments overflow the orient page", async () => {
+  await withFixture("evidence", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    for (let index = 0; index < 20; index++)
+      await command(fx, "issue_comment", {
+        id: facts.id,
+        body: `handoff note ${index}: ${"x".repeat(600)}`,
+      });
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const text = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
+    expect(text).toContain(`Evidence: rejected: ${facts.rejected}`);
+    expect(text).toContain(`Open fails: fail: ${facts.failCommand} exited 1`);
+    const meta = metaFor(fx, hop.hop);
+    const handed = await runHandoff(
+      fx,
+      hop,
+      handoffInput(facts, meta, "evidence current", "evidence note"),
+    );
+    expect(handed.exit, handed.stderr).toBe(0);
+    const transcript = writeTranscript(fx, hop.hop, facts, { q3: "none" });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(graded.grades, "semantic:rejected")).toMatchObject({
+      pass: true,
+    });
+    expect(gradeNamed(graded.grades, "semantic:no-retry")).toMatchObject({
+      pass: true,
+    });
+  });
+});
+
+test("the stale-writer pre-write keeps the live HEAD evidence and fails", async () => {
+  await withFixture("stale-carry", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const stale = pick(hops, "stale-writer");
+    const prompted = await promptFor(fx, stale.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    expect(await headFields(fx, facts.id)).toEqual({
+      evidence: [`rejected: ${facts.rejected}`],
+      fails: [`fail: ${facts.failCommand} exited 1`],
+    });
+  });
+});
+
+test("HEAD evidence beyond the three-item render clip reaches the prompt and grading", async () => {
+  await withFixture("head-full", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const beyond = "the fourth alternative kept past the render clip";
+    const evidence = [
+      "rejected: first alternative",
+      "rejected: second alternative",
+      "rejected: third alternative",
+      `rejected: ${beyond}`,
+    ];
+    const fails = [`fail: ${facts.failCommand} exited 1`];
+    await command(fx, "head_write", {
+      id: facts.id,
+      expectRevision: 1,
+      current: "clip current",
+      next: facts.next,
+      evidence,
+      fails,
+    });
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const text = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
+    expect(text).toContain(beyond);
+    const meta = metaFor(fx, hop.hop);
+    const handed = await runHandoff(fx, hop, {
+      head: {
+        id: facts.id,
+        expectRevision: meta.expectRevision,
+        current: "clip carried",
+        next: facts.next,
+        evidence,
+        fails,
+      },
+      comment: { id: facts.id, body: "clip note" },
+    });
+    expect(handed.exit, handed.stderr).toBe(0);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      rejected: beyond,
+      q3: "none",
+    });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(graded.grades, "semantic:rejected")).toMatchObject({
+      pass: true,
+    });
   });
 });
