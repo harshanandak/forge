@@ -189,22 +189,51 @@ const headRevisionFromPack = (pack: string): number => {
   return Number(match[1]);
 };
 
+const MAX_OVERFLOW_PAGES = 16;
+
 async function readOverflowSection(client: SessionClient, cursor: string) {
   let text = "";
   let current: string | undefined = cursor;
   let pages = 0;
-  while (current !== undefined && pages < 16) {
+  const seen = new Set<string>();
+  while (current !== undefined && pages < MAX_OVERFLOW_PAGES) {
+    expect(seen.has(current)).toBe(false);
+    seen.add(current);
     const page: Orient = resultOf<Orient>(
       await client.send("issue.orient", { id: ISSUE_ID, cursor: current }),
     );
     expect(utf8Bytes(page)).toBeLessThanOrEqual(ORIENT_CAP_BYTES);
-    text += page.pack.split("\n\n").slice(1).join("\n\n");
+    const chunk = page.pack.split("\n\n").slice(1).join("\n\n");
+    if (pages === 0)
+      expect(chunk.length > 0 || page.cursor !== undefined).toBe(true);
+    text += chunk;
     current = page.cursor;
     pages += 1;
   }
   expect(current).toBeUndefined();
   expect(pages).toBeGreaterThan(0);
   return text;
+}
+
+async function verifyOmittedSections(
+  client: SessionClient,
+  omitted: readonly { section: string; bytes: number; cursor: string }[],
+  expected: { body: string; comments: readonly string[] },
+) {
+  const sections = new Map<string, string>();
+  for (const entry of omitted)
+    sections.set(
+      entry.section,
+      await readOverflowSection(client, entry.cursor),
+    );
+  const body = sections.get("body");
+  if (body !== undefined)
+    expect(body).toBe(`## Issue body (untrusted)\n${expected.body}`);
+  const comments = sections.get("comments");
+  if (comments !== undefined)
+    for (const commentBody of expected.comments)
+      expect(comments).toContain(commentBody);
+  return sections;
 }
 
 async function runSeededHandoffs(seed: number) {
@@ -243,15 +272,19 @@ async function runSeededHandoffs(seed: number) {
       expect(started.claimed).toBe(true);
       generation = started.lease!.generation;
       orientedPack = started.pack;
-      if (started.omitted?.[0] !== undefined)
-        await readOverflowSection(client, started.omitted[0].cursor);
+      await verifyOmittedSections(client, started.omitted ?? [], {
+        body: longBody,
+        comments: [...committedCommentIntents.values()],
+      });
     } else {
       const oriented = resultOf<Orient>(
         await client.send("issue.orient", { id: ISSUE_ID }),
       );
       expect(utf8Bytes(oriented)).toBeLessThanOrEqual(ORIENT_CAP_BYTES);
-      if (oriented.omitted?.[0] !== undefined)
-        await readOverflowSection(client, oriented.omitted[0].cursor);
+      await verifyOmittedSections(client, oriented.omitted ?? [], {
+        body: longBody,
+        comments: [...committedCommentIntents.values()],
+      });
       const claim = resultOf<{ generation: number }>(
         await client.send("issue.claim", {
           id: ISSUE_ID,
@@ -479,15 +512,12 @@ test("fresh session reassembles every omitted orient section under 4 KB", async 
   const omitted = orient.omitted ?? [];
   expect(omitted.map((entry) => entry.section)).toContain("body");
   expect(omitted.map((entry) => entry.section)).toContain("comments");
-  const sections = new Map<string, string>();
-  for (const entry of omitted)
-    sections.set(
-      entry.section,
-      await readOverflowSection(reader, entry.cursor),
-    );
-  expect(sections.get("body")).toBe(`## Issue body (untrusted)\n${longBody}`);
-  const reassembledComments = sections.get("comments") ?? "";
-  for (const body of commentBodies) expect(reassembledComments).toContain(body);
+  const sections = await verifyOmittedSections(reader, omitted, {
+    body: longBody,
+    comments: commentBodies,
+  });
+  expect(sections.has("body")).toBe(true);
+  expect(sections.has("comments")).toBe(true);
 });
 
 test("stale expectRevision refuses with observed current HEAD and writes nothing", async () => {
