@@ -5722,6 +5722,7 @@ const operations: Operations<WorkOperations> = {
   },
 
   "lane.close": async (call) => {
+    const LANE_DISCARD_RESERVE_MS = 45_000;
     const { input, services, config, signal, deadline } = call;
     const { state, ids, id } = issueTarget(services, config, input.id),
       laneId = laneKey(id, input.attempt);
@@ -6421,9 +6422,17 @@ const operations: Operations<WorkOperations> = {
         refuse("INPUT_CONFLICT", "Lane head changed during close");
       let reason = "The lane directory is no longer a git worktree";
       let found = place(),
-        removed = false;
+        removed = false,
+        discardLeftover: string | undefined;
       if (found === "worktree") {
         await clean();
+        let discardTrash: string | undefined;
+        if (ignored.length)
+          discardTrash = files.laneDiscard(
+            worktree,
+            `${slash(checkout)}/.worktrees`,
+            ignored,
+          );
         const removal = await execute(
           [
             "worktree",
@@ -6452,6 +6461,12 @@ const operations: Operations<WorkOperations> = {
         else if (found !== "missing")
           reason =
             "git worktree remove reported success, but the lane directory remains";
+        if (discardTrash !== undefined)
+          discardLeftover = await files.laneSweep(
+            discardTrash,
+            `${slash(checkout)}/.worktrees`,
+            Math.max(0, deadline - clock() - LANE_DISCARD_RESERVE_MS),
+          );
       }
       if (found === "unknown")
         refuse(
@@ -6526,25 +6541,38 @@ const operations: Operations<WorkOperations> = {
         );
       dropLane(files, saved, laneId);
       files.remove(journal.name, { area: "common" });
+      const discardPath =
+        discardLeftover === undefined
+          ? undefined
+          : discardLeftover.slice(slash(checkout).length + 1);
       return {
         issue: current.id,
         status: current.status,
         removed: true,
         discarded: ignored,
-        ...(found === "leftover"
+        ...(found === "leftover" || discardPath !== undefined
           ? {
               leftover: {
-                path: lanePath,
+                path: found === "leftover" ? lanePath : (discardPath as string),
                 reason: redactLanePathText(
-                  empty
-                    ? reason
-                    : `${reason}; the directory is not proven empty`,
+                  found === "leftover"
+                    ? empty
+                      ? reason
+                      : `${reason}; the directory is not proven empty`
+                    : "the ignored tree moved aside is still being deleted",
                   worktree,
                   checkout,
                   windows,
                 ),
-                empty,
-                next: empty ? [["rmdir", lanePath]] : [],
+                empty: found === "leftover" && empty,
+                next: [
+                  ...(found === "leftover" && empty
+                    ? [["rmdir", lanePath]]
+                    : []),
+                  ...(discardPath === undefined
+                    ? []
+                    : [["rmdir", discardPath]]),
+                ],
               },
             }
           : {}),

@@ -131,6 +131,82 @@ test("lane checks follow a .worktrees directory linked outside the checkout and 
   );
 }, 30000);
 
+test("lane discard moves contained entries into a sibling trash dir and skips unsafe ones", () => {
+  const { root, projectRoot, files, options } = fixture();
+  const lanes = join(projectRoot, ".worktrees"),
+    lane = join(lanes, "lane"),
+    outside = join(root, "outside");
+  mkdirSync(join(lane, "node_modules", "pkg"), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(join(lane, "node_modules", "pkg", "index.js"), "x");
+  writeFileSync(join(lane, ".git"), "gitdir: elsewhere");
+  writeFileSync(join(lane, "keep.env"), "x");
+  writeFileSync(join(outside, "nested"), "x");
+  symlinkSync(outside, join(lane, "escape"), "junction");
+  symlinkSync(outside, join(lane, "aliased"), "junction");
+  const trash = files.laneDiscard(lane, lanes, [
+    "node_modules/",
+    "keep.env",
+    "missing/",
+    "../outside",
+    ".",
+    "escape/",
+    "aliased/nested",
+  ]);
+  expect(trash).toBeString();
+  const moved = readdirSync(trash!).sort();
+  expect(moved).toEqual(["0-node_modules", "1-keep.env"]);
+  expect(
+    readFileSync(join(trash!, "0-node_modules", "pkg", "index.js"), "utf8"),
+  ).toBe("x");
+  expect(existsSync(join(lane, "node_modules"))).toBe(false);
+  expect(existsSync(join(lane, "keep.env"))).toBe(false);
+  expect(existsSync(join(lane, ".git"))).toBe(true);
+  expect(existsSync(join(lane, "escape"))).toBe(true);
+  expect(existsSync(join(lane, "aliased"))).toBe(true);
+  expect(readFileSync(join(outside, "nested"), "utf8")).toBe("x");
+  expect(() =>
+    files.laneDiscard(join(projectRoot, "outside"), lanes, ["x"]),
+  ).toThrow(/INPUT_INVALID/);
+  const denied = createCloneFiles({ ...options, write: false });
+  expect(() => denied.laneDiscard(lane, lanes, ["x"])).toThrow(
+    /EFFECT_UNDECLARED/,
+  );
+  expect(files.laneDiscard(join(lanes, "gone"), lanes, ["x"])).toBeUndefined();
+}, 30000);
+
+test("lane sweep reports the trash path while deletion outlives the deadline", async () => {
+  const { projectRoot, files } = fixture();
+  const lanes = join(projectRoot, ".worktrees"),
+    lane = join(lanes, "lane");
+  mkdirSync(join(lane, "node_modules"), { recursive: true });
+  writeFileSync(join(lane, "node_modules", "held"), "x");
+  const trash = files.laneDiscard(lane, lanes, ["node_modules/"]);
+  expect(trash).toBeString();
+  expect(await files.laneSweep(trash!, lanes, 0)).toBe(trash);
+  expect(existsSync(trash!)).toBe(true);
+  expect(await files.laneSweep(trash!, lanes, 30000)).toBeUndefined();
+  expect(existsSync(trash!)).toBe(false);
+}, 30000);
+
+test("lane sweep clears its deadline timer when deletion finishes early", async () => {
+  const { projectRoot, options } = fixture();
+  const lanes = join(projectRoot, ".worktrees"),
+    lane = join(lanes, "lane");
+  mkdirSync(join(lane, "node_modules"), { recursive: true });
+  let cancelled = false;
+  const files = createCloneFiles(options, {
+    sweepTimer: () => () => {
+      cancelled = true;
+    },
+  });
+  const trash = files.laneDiscard(lane, lanes, ["node_modules/"]);
+  expect(trash).toBeString();
+  expect(await files.laneSweep(trash!, lanes, 60000)).toBeUndefined();
+  expect(cancelled).toBe(true);
+  expect(existsSync(trash!)).toBe(false);
+}, 30000);
+
 test("write authority and cancellation are enforced before creating directories", () => {
   const denied = fixture(false);
   expect(() => denied.files.write("nested/config", "x")).toThrow(

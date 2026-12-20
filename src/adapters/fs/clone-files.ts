@@ -4,15 +4,18 @@ import {
   fstatSync,
   fsyncSync,
   lstatSync,
+  mkdtempSync,
   opendirSync,
   openSync,
   readSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -87,6 +90,16 @@ export interface CloneFilesService {
   remove(path: string, options?: CloneFileCondition): void;
   inspect(path: string, area?: CloneFileArea): CloneFileInspection | undefined;
   lane(path: string, lanes: string): CloneLaneState;
+  laneDiscard(
+    path: string,
+    lanes: string,
+    entries: readonly string[],
+  ): string | undefined;
+  laneSweep(
+    path: string,
+    lanes: string,
+    milliseconds: number,
+  ): Promise<string | undefined>;
   list(
     path: string,
     maxEntries: number,
@@ -108,6 +121,7 @@ export interface CloneFilesLease {
 interface CloneFilesTestHooks {
   beforeCommit?(): void;
   afterClaim?(): void;
+  sweepTimer?(callback: () => void, milliseconds: number): () => void;
 }
 export interface CloneFileInspection {
   readonly regular: boolean;
@@ -599,6 +613,55 @@ function canonicalLockPath(path: string): string {
   }
 }
 
+const laneLocal = (candidate: string): boolean =>
+  (process.platform === "win32"
+    ? /^[A-Za-z]:[\\/]/.test(candidate)
+    : /^\/(?!\/)/.test(candidate)) &&
+  !candidate
+    .split(/[\\/]/)
+    .some((segment) => segment === "." || segment === "..");
+const laneRefused = (): never =>
+  failure(
+    "INPUT_INVALID",
+    "Lane path checks take a local absolute path inside a .worktrees directory",
+  );
+const laneWithin = (base: string, target: string): void => {
+  const inside = relative(base, target);
+  if (!inside || /^\.\.(?:[\\/]|$)/.test(inside) || isAbsolute(inside))
+    laneRefused();
+};
+function laneChecks(path: string, lanes: string): void {
+  if (!laneLocal(path) || !laneLocal(lanes) || basename(lanes) !== ".worktrees")
+    laneRefused();
+  laneWithin(lanes, path);
+}
+function laneResolve(path: string): string {
+  let target = path;
+  const rest: string[] = [];
+  for (;;)
+    try {
+      target = join(realpathSync.native(target), ...rest);
+      break;
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT" || dirname(target) === target)
+        throw error;
+      rest.unshift(basename(target));
+      target = dirname(target);
+    }
+  return target;
+}
+function laneTarget(path: string, lanes: string): string {
+  const target = laneResolve(path);
+  laneWithin(realpathSync.native(lanes), target);
+  return target;
+}
+const laneSweepTimer = (
+  callback: () => void,
+  milliseconds: number,
+): (() => void) => {
+  const timer = setTimeout(callback, milliseconds);
+  return () => clearTimeout(timer);
+};
 function createCloneFilesAccess(
   options: CloneFilesOptions,
   hooks: CloneFilesTestHooks = {},
@@ -1240,40 +1303,9 @@ function createCloneFilesAccess(
           "EFFECT_UNDECLARED",
           "Lane path checks require the declared files:read effect",
         );
-      const local = (candidate: string) =>
-        (process.platform === "win32"
-          ? /^[A-Za-z]:[\\/]/.test(candidate)
-          : /^\/(?!\/)/.test(candidate)) &&
-        !candidate
-          .split(/[\\/]/)
-          .some((segment) => segment === "." || segment === "..");
-      const refused = (): never =>
-        failure(
-          "INPUT_INVALID",
-          "Lane path checks take a local absolute path inside a .worktrees directory",
-        );
-      const within = (base: string, target: string) => {
-        const inside = relative(base, target);
-        if (!inside || /^\.\.(?:[\\/]|$)/.test(inside) || isAbsolute(inside))
-          refused();
-      };
-      if (!local(path) || !local(lanes) || basename(lanes) !== ".worktrees")
-        refused();
-      within(lanes, path);
+      laneChecks(path, lanes);
       if (stat(lanes) === null) return "missing";
-      let target = path;
-      const rest: string[] = [];
-      for (;;)
-        try {
-          target = join(realpathSync.native(target), ...rest);
-          break;
-        } catch (error) {
-          if (errorCode(error) !== "ENOENT" || dirname(target) === target)
-            throw error;
-          rest.unshift(basename(target));
-          target = dirname(target);
-        }
-      within(realpathSync.native(lanes), target);
+      const target = laneTarget(path, lanes);
       const info = stat(target);
       if (info === null) return "missing";
       if (!info.isDirectory()) return "leftover";
@@ -1288,6 +1320,77 @@ function createCloneFilesAccess(
       } catch {
         return "leftover";
       }
+    },
+    laneDiscard(
+      path: string,
+      lanes: string,
+      entries: readonly string[],
+    ): string | undefined {
+      checkActive();
+      if (!options.write)
+        failure(
+          "EFFECT_UNDECLARED",
+          "Lane entry removal requires the declared files:write effect",
+        );
+      laneChecks(path, lanes);
+      if (stat(lanes) === null) return undefined;
+      const target = laneTarget(path, lanes);
+      if (stat(target) === null) return undefined;
+      let trash: string | undefined;
+      for (const [index, entry] of entries.entries())
+        try {
+          const resolved = join(
+            target,
+            ...segmentsOf(entry.replace(/\/+$/, "")),
+          );
+          if (lstatSync(resolved).isSymbolicLink()) continue;
+          const parent = relative(target, laneResolve(dirname(resolved)));
+          if (
+            parent !== "" &&
+            (/^\.\.(?:[\\/]|$)/.test(parent) || isAbsolute(parent))
+          )
+            continue;
+          trash ??= mkdtempSync(join(lanes, `.discard-${basename(target)}-`));
+          renameSync(resolved, join(trash, `${index}-${basename(resolved)}`));
+        } catch {
+          continue;
+        }
+      return trash;
+    },
+    async laneSweep(
+      path: string,
+      lanes: string,
+      milliseconds: number,
+    ): Promise<string | undefined> {
+      checkActive();
+      if (!options.write)
+        failure(
+          "EFFECT_UNDECLARED",
+          "Lane entry removal requires the declared files:write effect",
+        );
+      laneChecks(path, lanes);
+      if (stat(lanes) === null || stat(path) === null) return undefined;
+      if (milliseconds <= 0) return path;
+      let cancel = () => {};
+      const expired = new Promise<boolean>((resolve) => {
+        cancel = (hooks.sweepTimer ?? laneSweepTimer)(
+          () => resolve(false),
+          milliseconds,
+        );
+      });
+      let done: boolean;
+      try {
+        done = await Promise.race([
+          rm(path, { recursive: true, force: true }).then(
+            () => true,
+            () => true,
+          ),
+          expired,
+        ]);
+      } finally {
+        cancel();
+      }
+      return done && stat(path) === null ? undefined : path;
     },
     list(
       path: string,

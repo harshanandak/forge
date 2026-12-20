@@ -1024,6 +1024,8 @@ export function createAssemblyProviders(
             remove: denied,
             inspect: denied,
             lane: denied,
+            laneDiscard: denied,
+            laneSweep: denied,
             list: denied,
             lock: denied,
             snapshot: denied,

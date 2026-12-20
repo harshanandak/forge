@@ -118,6 +118,10 @@ async function fixture(seedLink = true, pullUrl = url) {
     prBranch: "",
     localHead: "",
     retained: "",
+    ignored: "",
+    trash: "/project/.worktrees/.discard-lane-000000",
+    sweepLeftover: false,
+    sweepMilliseconds: -1,
     ancestor: true,
     prBase: "main",
     prState: "MERGED",
@@ -187,6 +191,19 @@ async function fixture(seedLink = true, pullUrl = url) {
       },
       remove: (path: string) => {
         files.delete(path);
+      },
+      laneDiscard: (
+        _path: string,
+        _lanes: string,
+        entries: readonly string[],
+      ) => {
+        flags.calls.push(["laneDiscard", ...entries]);
+        return flags.trash;
+      },
+      laneSweep: (path: string, _lanes: string, milliseconds: number) => {
+        flags.calls.push(["laneSweep", path]);
+        flags.sweepMilliseconds = milliseconds;
+        return Promise.resolve(flags.sweepLeftover ? path : undefined);
       },
       inspect() {},
       list: () => [...files.keys()],
@@ -268,7 +285,9 @@ async function fixture(seedLink = true, pullUrl = url) {
         } else if (args[0] === "-C") {
           stdout = flags.leftover ? "true\n.worktrees/lane/\n" : "true\n\n";
           if (!flags.present) exitCode = 1;
-        } else if (args[0] === "worktree") {
+        } else if (args[0] === "status" && args.includes("--ignored"))
+          stdout = flags.ignored;
+        else if (args[0] === "worktree") {
           if (flags.deniedRemove) {
             flags.denied = true;
             exitCode = 128;
@@ -671,6 +690,95 @@ test("a retry from another worktree finishes cleanup after the lane directory wa
     await f.dispose();
   }
 }, 30000);
+
+test("lane close moves ignored trees aside and sweeps the trash after the worktree removal", async () => {
+  const f = await fixture();
+  try {
+    f.flags.ignored = "!! node_modules/\0!! cloud/\0";
+    expect(await f.close({ discardIgnored: true })).toMatchObject({
+      removed: true,
+      discarded: ["node_modules/", "cloud/"],
+    });
+    const discard = f.flags.calls.findIndex(
+      (args) => args[0] === "laneDiscard",
+    );
+    const removal = f.flags.calls.findIndex(
+      (args) => args[0] === "worktree" && args[1] === "remove",
+    );
+    const sweep = f.flags.calls.findIndex((args) => args[0] === "laneSweep");
+    expect(discard).toBeGreaterThanOrEqual(0);
+    expect(removal).toBeGreaterThan(discard);
+    expect(sweep).toBeGreaterThan(removal);
+    expect(f.flags.calls[discard]).toEqual([
+      "laneDiscard",
+      "node_modules/",
+      "cloud/",
+    ]);
+    expect(f.flags.calls[removal]).toEqual([
+      "worktree",
+      "remove",
+      "--force",
+      "/lane",
+    ]);
+    expect(f.flags.calls[sweep]).toEqual(["laneSweep", f.flags.trash]);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a trash directory still deleting past the deadline lands as a leftover rmdir", async () => {
+  const f = await fixture();
+  try {
+    f.flags.ignored = "!! node_modules/\0";
+    f.flags.sweepLeftover = true;
+    const result = (await f.close({ discardIgnored: true })) as {
+      removed: boolean;
+      leftover?: { path: string; empty: boolean; next: string[][] };
+    };
+    expect(result).toMatchObject({ removed: true });
+    expect(result.leftover).toMatchObject({
+      path: ".worktrees/.discard-lane-000000",
+      empty: false,
+      next: [["rmdir", ".worktrees/.discard-lane-000000"]],
+    });
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a nearly exhausted deadline cuts the trash sweep budget to zero and still warns with the leftover path", async () => {
+  const f = await fixture();
+  try {
+    f.flags.ignored = "!! node_modules/\0";
+    f.flags.sweepLeftover = true;
+    const result = (await f.close(
+      { discardIgnored: true },
+      { deadline: f.time.value + 30_000 },
+    )) as { removed: boolean; leftover?: { next: string[][] } };
+    expect(result).toMatchObject({ removed: true });
+    expect(f.flags.sweepMilliseconds).toBe(0);
+    expect(result.leftover?.next).toEqual([
+      ["rmdir", ".worktrees/.discard-lane-000000"],
+    ]);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a protected ignored path still refuses lane close without --discard-ignored", async () => {
+  const f = await fixture();
+  try {
+    f.flags.ignored = "!! keep.env\0";
+    const error = await refusal(() => f.close());
+    expect(error.code).toBe("INPUT_CONFLICT");
+    expect(error.message).toContain("keep.env");
+    expect(f.flags.calls.some((args) => args[0] === "laneDiscard")).toBe(false);
+    expect(f.flags.present).toBe(true);
+    expect(f.flags.branch).toBe(true);
+  } finally {
+    await f.dispose();
+  }
+});
 
 async function refusal(close: () => Promise<unknown>) {
   const previous = globals.fail;

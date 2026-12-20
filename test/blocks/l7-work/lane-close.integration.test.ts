@@ -324,6 +324,51 @@ test("lane close invoked inside the lane finishes post-removal cleanup", async (
   expect(registry().some((row) => row.issue === id)).toBe(false);
 }, 30000);
 
+test("lane close discards an ignored worktree tree natively within its close budget", async () => {
+  const { id, lane } = await closeFixture(),
+    proof = await receipt(),
+    laneDirectory = String(lane.worktree);
+  const exclude = join(repo, ".git/info/exclude");
+  writeFileSync(
+    exclude,
+    `${readFileSync(exclude, "utf8")}node_modules/\nkeep.env\n`,
+  );
+  for (let index = 0; index < 25; index++) {
+    const directory = join(laneDirectory, "node_modules", `fixture-${index}`);
+    mkdirSync(directory, { recursive: true });
+    for (let file = 0; file < 8; file++)
+      writeFileSync(join(directory, `file-${file}.js`), "fixture\n");
+  }
+  mkdirSync(join(laneDirectory, "cloud", "node_modules", "fixture"), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(laneDirectory, "cloud", "node_modules", "fixture", "index.js"),
+    "fixture\n",
+  );
+  writeFileSync(join(laneDirectory, "keep.env"), "TOKEN=fixture\n");
+  const refused = close(id, { receipt: proof });
+  expect(refused.error?.code, JSON.stringify(refused)).toBe("INPUT_CONFLICT");
+  expect(refused.error?.message).toContain("keep.env");
+  expect(existsSync(join(laneDirectory, "node_modules"))).toBe(true);
+  const result = close(id, { receipt: proof, discardIgnored: true });
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  expect(result.result).toMatchObject({
+    issue: id,
+    status: "closed",
+    removed: true,
+  });
+  expect(result.result.discarded).toContain("node_modules/");
+  expect(existsSync(laneDirectory)).toBe(false);
+  expect(
+    readdirSync(join(repo, ".worktrees")).filter((name) =>
+      name.startsWith(".discard-"),
+    ),
+  ).toEqual([]);
+  expect(git(["branch", "--list", String(lane.branch)])).toBe("");
+  expect(registry().some((row) => row.issue === id)).toBe(false);
+}, 30000);
+
 async function receipt() {
   const result = await call("check.run", { checks: ["acceptance"] });
   expect(result.ok, JSON.stringify(result)).toBe(true);
