@@ -99,6 +99,49 @@ async function get(path: string, name: string): Promise<Response> {
   if (!response) invalid(`registry read failed for ${name}`);
   return response;
 }
+const npmCode = /^npm error code ((?:E[A-Z0-9_]+|ERR_[A-Z0-9_]+))\r?$/m;
+const npmLine = /^npm error(?:\s|$)/;
+const prefixedToken =
+  /\b(?:npm_|fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[A-Za-z0-9_~+=-]{8,}/gi;
+const bearerToken = /(\b(?:bearer|basic)\s+)[^\s"',;]{2,}/gi;
+const namedToken =
+  /(\b[\w-]*(?:token|secret|password|passwd|api[_-]?key|credential|auth)[\w-]*\s*[:=]\s*["']?)[^\s"',;]{2,}/gi;
+function redact(line: string): string {
+  const cwd = process.cwd();
+  let clean = line
+    .replace(prefixedToken, "[redacted]")
+    .replace(bearerToken, "$1[redacted]")
+    .replace(namedToken, "$1[redacted]");
+  for (const form of new Set([cwd, cwd.replaceAll("\\", "/")]))
+    clean = clean.replaceAll(form, "[workspace]");
+  return clean;
+}
+function bounded(line: string, length: number): string {
+  return line.length > length ? `${line.slice(0, length - 3)}...` : line;
+}
+function npmDetail(error: unknown): string {
+  const { status, signal, stdout, stderr } = error as {
+    status?: number | null;
+    signal?: string | null;
+    stdout?: Buffer;
+    stderr?: Buffer;
+  };
+  const text = (output: Buffer | undefined) => output?.toString("utf8") ?? "";
+  const code = npmCode.exec(text(stderr))?.[1];
+  if (code) return code;
+  const lines = [stderr, stdout].flatMap((output) =>
+    text(output)
+      .split(/\r?\n/)
+      .filter((line) => npmLine.test(line)),
+  );
+  const outcome = signal ? `signal ${signal}` : `exit ${status ?? "unknown"}`;
+  if (lines.length === 0) return `npm ${outcome} without npm error lines`;
+  const detail = lines
+    .slice(0, 5)
+    .map((line) => bounded(redact(line), 240))
+    .join("; ");
+  return bounded(`${detail} [${outcome}]`, 600);
+}
 function npm(args: string[], name: string, action: string): void {
   const env = { ...process.env };
   delete env.GH_TOKEN;
@@ -110,9 +153,7 @@ function npm(args: string[], name: string, action: string): void {
       windowsHide: true,
     });
   } catch (error) {
-    const { stderr } = error as { stderr?: Buffer };
-    const code = /^npm error code (E[A-Z0-9]+)$/m.exec(String(stderr))?.[1];
-    invalid(`${action} failed for ${name}: ${code ?? "no npm error code"}`);
+    invalid(`${action} failed for ${name}: ${npmDetail(error)}`);
   }
 }
 async function exact(row: CheckedRow): Promise<string | undefined> {

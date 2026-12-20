@@ -373,6 +373,16 @@ fi
   chmodSync(file, 0o755);
   return file;
 }
+function failingNpm(bin: string, lines: string[]): void {
+  writeFileSync(
+    join(bin, "npm"),
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "$NPM_LOG"
+${lines.join("\n")}
+exit 1
+`,
+  );
+}
 async function runTool(
   action: "publish" | "promote",
   registryUrl: string,
@@ -516,23 +526,76 @@ posixRelease(
   },
 );
 
+posixRelease("publish names npm's E error code", async () => {
+  await withRegistry(async (server, bin) => {
+    failingNpm(bin, ["printf 'npm error code E403\\n' >&2"]);
+    const result = await runTool("publish", server.url, bin, server.tagsFile);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe(
+      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: E403\n`,
+    );
+    expect(result.calls).toHaveLength(1);
+  });
+});
+
+posixRelease("publish names npm's ERR_ error code", async () => {
+  await withRegistry(async (server, bin) => {
+    failingNpm(bin, ["printf 'npm error code ERR_SOMETHING\\n' >&2"]);
+    const result = await runTool("publish", server.url, bin, server.tagsFile);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe(
+      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: ERR_SOMETHING\n`,
+    );
+    expect(result.calls).toHaveLength(1);
+  });
+});
+
 posixRelease(
-  "a failed publish stops the rest and names npm's error code without its output",
+  "publish carries sanitized npm error lines when npm prints no code",
   async () => {
     await withRegistry(async (server, bin) => {
-      writeFileSync(
-        join(bin, "npm"),
-        `#!/bin/sh
-printf '%s\\n' "$*" >> "$NPM_LOG"
-printf 'npm error code E404\\nnpm error 404 %s\\n' "$PWD" >&2
-exit 1
-`,
-      );
+      failingNpm(bin, [
+        "printf 'npm error 404 Not Found - PUT https://registry.npmjs.org/southbrick\\n' >&2",
+        "printf 'npm error registry refused the publish\\n' >&2",
+      ]);
       const result = await runTool("publish", server.url, bin, server.tagsFile);
       expect(result.code).toBe(1);
       expect(result.stderr).toBe(
-        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: E404\n`,
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: npm error 404 Not Found - PUT https://registry.npmjs.org/southbrick; npm error registry refused the publish [exit 1]\n`,
       );
+      expect(result.stderr).not.toContain("no npm error code");
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
+
+posixRelease("publish captures npm error lines from stdout", async () => {
+  await withRegistry(async (server, bin) => {
+    failingNpm(bin, ["printf 'npm error stdout registry answer\\n'"]);
+    const result = await runTool("publish", server.url, bin, server.tagsFile);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe(
+      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: npm error stdout registry answer [exit 1]\n`,
+    );
+    expect(result.calls).toHaveLength(1);
+  });
+});
+
+posixRelease(
+  "publish redacts the workspace path and token-like strings from npm errors",
+  async () => {
+    await withRegistry(async (server, bin) => {
+      const token = "npm_abcd1234abcd1234";
+      failingNpm(bin, [
+        `printf 'npm error 404 Not Found in %s using ${token}\\n' "$PWD" >&2`,
+      ]);
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toBe(
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: npm error 404 Not Found in [workspace] using [redacted] [exit 1]\n`,
+      );
+      expect(result.stderr).not.toContain(process.cwd());
+      expect(result.stderr).not.toContain(token);
       expect(result.calls).toHaveLength(1);
     });
   },
