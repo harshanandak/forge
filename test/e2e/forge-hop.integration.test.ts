@@ -864,3 +864,28 @@ linkTest(
     });
   },
 );
+
+test("attempt recording failure after a committed replay prints the receipt and reports the local failure", async () => {
+  await withFixture("attempt-write-failure", async (fixture) => {
+    const issue = await claimedIssue(fixture.server);
+    const input = headInput(issue, "attempt-persisted-current");
+    const failed = await runHop(
+      hopArgs(fixture, "head-write", input),
+      "fail-outcome-append",
+    );
+    expect(failed.exit).toBe(1);
+    const events = journalEvents(fixture.journalDir);
+    expect(events).toHaveLength(1);
+    const intentId = String(events[0]?.intent_id);
+    mkdirSync(join(fixture.journalDir, "attempts.jsonl"), { mode: 0o700 });
+    const replayed = await runHop(replayArgs(fixture, intentId));
+    expect(replayed.exit, replayed.stderr).toBe(0);
+    expect(replayed.stderr).toContain("attempts.jsonl");
+    expect(replayed.stderr).not.toContain(fixture.journalDir);
+    const result = objectValue(parseJson(replayed.stdout), "replay receipt");
+    expect(result.revision).toBe(1);
+    expect(await headRevision(fixture.server, issue.id)).toBe(1);
+    expect(journalEvents(fixture.journalDir)).toHaveLength(2);
+    expect(parseJson((await unreplied(fixture)).stdout)).toEqual([]);
+  });
+});
