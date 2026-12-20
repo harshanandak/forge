@@ -191,6 +191,23 @@ test("Fable models must be explicitOnly and pool fields carry through", () => {
   }
 });
 
+test("pool accepts any snapshot pool key up to the shared length cap", () => {
+  for (const pool of ["codex/alpha", "claude beta@fast", "x".repeat(256)])
+    expect(
+      bundle({
+        ...policy,
+        targets: { ...targets, C: { ...targets.C, pool } },
+      }).routingPolicy,
+    ).toMatchObject({ targets: { C: { pool } } });
+  for (const pool of ["", "x".repeat(257)])
+    expect(
+      reject({
+        ...policy,
+        targets: { ...targets, C: { ...targets.C, pool } },
+      }),
+    ).toContain("/targets");
+});
+
 test("legacy provider instance targets retain explicit options", () => {
   const legacy = {
     ...policy,

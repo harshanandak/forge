@@ -2,6 +2,7 @@ import {
   validateWithSchema,
   type SchemaObject,
 } from "../../contract/schema.ts";
+import { QUOTA_POOL_KEY_MAX_LENGTH } from "./quota-pace.ts";
 import { closed, list } from "./schemas.ts";
 import type { ConfigProblem } from "./secrets.ts";
 
@@ -34,7 +35,7 @@ const target = {
   model: text,
   options: { type: "object" },
   fallbacks: list(name),
-  pool: name,
+  pool: { type: "string", minLength: 1, maxLength: QUOTA_POOL_KEY_MAX_LENGTH },
   explicitOnly: { type: "boolean" },
 };
 const mapOf = (entry: SchemaObject) => ({

@@ -157,7 +157,9 @@ export function resolveRouteChain(
       pending.push(next);
   }
   if (context === undefined) {
-    const [primary, ...fallbacks] = choices;
+    const [primary, ...fallbacks] = choices.map(
+      ({ provider, model, options }): Choice => ({ provider, model, options }),
+    );
     return primary
       ? { ok: true, primary, fallbacks }
       : { ok: false, code: "NO_ELIGIBLE_TARGET" };

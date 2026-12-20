@@ -447,3 +447,23 @@ test("resolveRouteChain without context is identical to the existing output", ()
     fallbacks: [fast],
   });
 });
+
+test("an unpaced chain strips the internal pool field from every choice", () => {
+  const policy = validated({
+    ...saved,
+    targets: {
+      base: { ...base, pool: "claude/alpha", fallbacks: ["fast"] },
+      fast: { ...fast, pool: "codex/beta" },
+      spare,
+    },
+  });
+  expect(resolveRouteChain(policy, scope, "build", now)).toEqual({
+    ok: true,
+    primary: base,
+    fallbacks: [fast],
+  });
+  expect(resolveRoute(policy, scope, "build", now)).toEqual({
+    ok: true,
+    ...base,
+  });
+});
