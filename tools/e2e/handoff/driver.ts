@@ -1,0 +1,729 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { stateLeaf } from "./serve.ts";
+
+type Obj = Record<string, unknown>;
+type Run = { exit: number; stdout: string; stderr: string };
+type Grade = { grade: string; pass: boolean; reason: string };
+type Fault = (typeof FAULTS)[number];
+type Hop = {
+  hop: number;
+  harness: string;
+  model: string;
+  effort: string | null;
+  fault: Fault;
+};
+type Plan = { version: 1; seed: number; hops: Hop[] };
+type Meta = {
+  revisionBefore: number;
+  commentsBefore: number;
+  preWrite: { revision: number; current: string } | null;
+  forgeTokens: number;
+};
+type Facts = {
+  id: string;
+  next: string;
+  rejected: string;
+  failCommand: string;
+};
+type Row = {
+  hop: number;
+  harness: string;
+  model: string;
+  effort: string | null;
+  fault: Fault;
+  forgeTokens: number;
+  forgeTokensMethod: string;
+  harnessInputTokens: number | null;
+  tokensVerified: boolean;
+  storeDeltas: { revision: number; comments: number };
+  grades: Grade[];
+  pass: boolean;
+};
+
+const FAULTS = [
+  "none",
+  "lost-reply",
+  "kill-before-send",
+  "kill-between-head-and-comment",
+  "stale-writer",
+] as const;
+const HARNESSES = [
+  { harness: "claude-code", model: "claude-haiku-5-5", effort: null },
+  { harness: "codex", model: "gpt-6.3-astra", effort: "low" },
+  { harness: "antigravity", model: "gemini-helium", effort: null },
+] as const;
+const HOPS = 20;
+const TOKEN_BUDGET = 1000;
+const TOKEN_METHOD = "bytes/4";
+const PRINCIPAL = "handoff-driver";
+const ROOT = fs.realpathSync(
+  fileURLToPath(new URL("../../../", import.meta.url)),
+);
+const FORGE_HOP = path.join(ROOT, "tools", "e2e", "handoff", "forge-hop.ts");
+const FLAGS = new Set([
+  "seed",
+  "run",
+  "server",
+  "transcript",
+  "usage",
+  "budget",
+]);
+const NEXT = "verify the seeded issue store before the next write";
+const REJECTED = "rewrite HEAD from a stale snapshot";
+const FAIL = "bun tools/check-handoff-store.ts --strict";
+const SEEDED_CURRENT = "seeded handoff issue";
+
+class DriverError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function refuse(code: string, message: string): never {
+  throw new DriverError(code, message);
+}
+
+const isObject = (value: unknown): value is Obj =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function at<T>(items: readonly T[], index: number): T {
+  const item = items[index % items.length];
+  if (item === undefined) refuse("INPUT_INVALID", "choice list is empty");
+  return item;
+}
+
+function random(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function buildPlan(seed: number): Plan {
+  const next = random(seed);
+  const pool: Fault[] = [...FAULTS];
+  while (pool.length < HOPS)
+    pool.push(at(FAULTS, Math.floor(next() * FAULTS.length)));
+  const shuffled = pool
+    .map((fault) => ({ fault, key: next() }))
+    .sort((a, b) => a.key - b.key);
+  const hops = shuffled.map(({ fault }, index) => {
+    const slot = at(HARNESSES, index);
+    return {
+      hop: index + 1,
+      harness: slot.harness,
+      model: slot.model,
+      effort: slot.effort,
+      fault,
+    };
+  });
+  return { version: 1, seed, hops };
+}
+
+function inRepo(target: string): boolean {
+  const delta = path.relative(ROOT, target);
+  return (
+    delta === "" ||
+    (delta !== ".." &&
+      !delta.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(delta))
+  );
+}
+
+function runDirectory(text: string): string {
+  const message = "run directory must be outside the repository";
+  if (inRepo(path.resolve(text))) refuse("INPUT_INVALID", message);
+  fs.mkdirSync(path.resolve(text), { recursive: true, mode: 0o700 });
+  const real = fs.realpathSync(path.resolve(text));
+  if (inRepo(real)) refuse("INPUT_INVALID", message);
+  return real;
+}
+
+function readLeaf(dir: string, name: string): string | undefined {
+  const leaf = stateLeaf(dir, name);
+  return leaf.exists ? fs.readFileSync(leaf.path, "utf8") : undefined;
+}
+
+function requireLeaf(dir: string, name: string): string {
+  const text = readLeaf(dir, name);
+  if (text === undefined)
+    refuse(
+      "NOT_FOUND",
+      `${name} is missing; run the earlier driver step first`,
+    );
+  return text;
+}
+
+function readJson<T>(dir: string, name: string): T {
+  return JSON.parse(requireLeaf(dir, name)) as T;
+}
+
+function writeLeaf(dir: string, name: string, text: string): void {
+  fs.writeFileSync(stateLeaf(dir, name).path, text, { mode: 0o600 });
+}
+
+function need(values: Map<string, string>, name: string): string {
+  return values.get(name) ?? refuse("INPUT_INVALID", `missing --${name}`);
+}
+
+function budgetOf(values: Map<string, string>): number {
+  const text = values.get("budget");
+  if (text === undefined) return TOKEN_BUDGET;
+  const budget = Number(text);
+  if (!/^\d{1,4}$/.test(text) || budget < 1 || budget > TOKEN_BUDGET)
+    refuse("INPUT_INVALID", `--budget must be 1 to ${TOKEN_BUDGET}`);
+  return budget;
+}
+
+function seedOf(values: Map<string, string>): number {
+  const text = need(values, "seed");
+  if (!/^\d{1,10}$/.test(text) || Number(text) > 4294967295)
+    refuse("INPUT_INVALID", "seed must be an integer from 0 to 4294967295");
+  return Number(text);
+}
+
+function serverOf(values: Map<string, string>): string {
+  const server = need(values, "server");
+  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(server))
+    refuse("INPUT_INVALID", "server must be a loopback http origin");
+  return server;
+}
+
+function hopOf(text: string | undefined): number {
+  if (
+    text === undefined ||
+    !/^\d+$/.test(text) ||
+    Number(text) < 1 ||
+    Number(text) > HOPS
+  )
+    refuse("INPUT_INVALID", `hop must be an integer from 1 to ${HOPS}`);
+  return Number(text);
+}
+
+function hopEntry(plan: Plan, n: number): Hop {
+  return (
+    plan.hops.find((entry) => entry.hop === n) ??
+    refuse("NOT_FOUND", `hop ${n} is not in the plan`)
+  );
+}
+
+function loadPlan(run: string, seed: number): Plan {
+  const plan = readJson<Plan>(run, "plan.json");
+  if (plan.seed !== seed)
+    refuse("INPUT_INVALID", "seed does not match the run's plan");
+  return plan;
+}
+
+function fieldOf(value: unknown, key: string): string {
+  const field = isObject(value) ? value[key] : undefined;
+  if (typeof field !== "string")
+    refuse("COMMAND_FAILED", `command result is missing ${key}`);
+  return field;
+}
+
+async function call(
+  server: string,
+  tool: string,
+  input: Obj,
+): Promise<unknown> {
+  const response = await fetch(`${server}/command`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ tool, input, principal: PRINCIPAL }),
+  });
+  const body: unknown = await response.json();
+  if (!response.ok || !isObject(body) || body.ok !== true)
+    refuse("COMMAND_FAILED", `${tool} was refused`);
+  return body.result;
+}
+
+async function inspect(
+  server: string,
+  issue: string,
+): Promise<{ revision: number; next: string; total: number }> {
+  const response = await fetch(`${server}/inspect`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ issue }),
+  });
+  const body: unknown = await response.json().catch(() => undefined);
+  if (
+    !response.ok ||
+    !isObject(body) ||
+    typeof body.headRevision !== "number" ||
+    typeof body.next !== "string" ||
+    typeof body.total !== "number"
+  )
+    refuse("UNAVAILABLE", "issue inspection failed");
+  return { revision: body.headRevision, next: body.next, total: body.total };
+}
+
+async function hopRun(args: readonly string[]): Promise<Run> {
+  const child = Bun.spawn([process.execPath, FORGE_HOP, ...args], {
+    cwd: ROOT,
+    env: { ...process.env, FORGE_HOP_FAULT: "none" },
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
+  });
+  const [stdout, stderr, exit] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { exit, stdout, stderr };
+}
+
+const estimate = (text: string): number =>
+  Math.ceil(Buffer.byteLength(text, "utf8") / 4);
+
+const isSuccess = (status: unknown): boolean =>
+  typeof status === "number" && status >= 200 && status < 300;
+
+function hasObservedCurrent(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasObservedCurrent);
+  if (!isObject(value)) return false;
+  if (isObject(value.observed) && "current" in value.observed) return true;
+  return Object.values(value).some(hasObservedCurrent);
+}
+
+function readRecords(dir: string, name: string): Obj[] {
+  const text = readLeaf(dir, name);
+  if (text === undefined) return [];
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .flatMap((line) => {
+      try {
+        const parsed: unknown = JSON.parse(line);
+        return isObject(parsed) ? [parsed] : [];
+      } catch {
+        return [];
+      }
+    });
+}
+
+const STAGES: Record<string, string> = {
+  "lost-reply": "sent-without-receipt",
+  "kill-before-send": "written-not-sent",
+  "kill-between-head-and-comment": "head-committed",
+};
+
+function faultGrade(fault: Fault, events: Obj[], attempts: Obj[]): Grade {
+  const verdict = (pass: boolean, reason: string): Grade => ({
+    grade: "fault",
+    pass,
+    reason,
+  });
+  if (fault === "none") return verdict(true, "no fault injected");
+  if (fault === "stale-writer") {
+    const refused = events.some(
+      (event) =>
+        event.replied === true &&
+        !isSuccess(event.status) &&
+        hasObservedCurrent(event.body),
+    );
+    return verdict(
+      refused,
+      refused
+        ? "journal holds a refusal carrying observed.current"
+        : "no refusal carrying observed.current was journaled",
+    );
+  }
+  const index = attempts.findIndex(
+    (attempt) => attempt.fault === fault && attempt.stage === STAGES[fault],
+  );
+  if (index === -1)
+    return verdict(
+      false,
+      `${fault} not exercised: forge-hop recorded no interruption`,
+    );
+  const recorded: unknown = attempts[index]?.intent_ids;
+  const ids: unknown[] = Array.isArray(recorded) ? recorded : [];
+  const committed = new Set(
+    events
+      .filter((event) => event.replied === true && isSuccess(event.status))
+      .map((event) => event.intent_id),
+  );
+  const replays = (id: unknown) =>
+    attempts
+      .slice(index + 1)
+      .filter(
+        (attempt) => attempt.completed === "replay" && attempt.intent_id === id,
+      ).length;
+  const exact =
+    ids.length > 0 && ids.every((id) => committed.has(id) && replays(id) === 1);
+  return verdict(
+    exact,
+    exact
+      ? `${fault} exercised: ${ids.length} interrupted intents each replayed exactly once`
+      : `${fault} interruption not completed exactly once across ${ids.length} intents`,
+  );
+}
+
+const check = (
+  grade: string,
+  passed: boolean,
+  ok: string,
+  bad: string,
+): Grade => ({ grade, pass: passed, reason: passed ? ok : bad });
+
+async function seedIssue(values: Map<string, string>): Promise<Obj> {
+  const seed = seedOf(values);
+  const run = runDirectory(need(values, "run"));
+  const server = serverOf(values);
+  const existing = readLeaf(run, "issue.json");
+  if (existing !== undefined) {
+    const known = JSON.parse(existing) as Facts;
+    const reachable = await inspect(server, known.id).then(
+      () => true,
+      () => false,
+    );
+    if (reachable) return { ok: true, issue: known.id, created: false };
+  }
+  const created = fieldOf(
+    await call(server, "issue_create", {
+      title: `Handoff driver seed ${seed}`,
+    }),
+    "id",
+  );
+  await call(server, "head_write", {
+    id: created,
+    expectRevision: 0,
+    current: SEEDED_CURRENT,
+    next: NEXT,
+  });
+  await call(server, "issue_comment", {
+    id: created,
+    body: `rejected: ${REJECTED}`,
+  });
+  await call(server, "issue_comment", {
+    id: created,
+    body: `fail: ${FAIL} exited 1`,
+  });
+  const facts: Facts = {
+    id: created,
+    next: NEXT,
+    rejected: REJECTED,
+    failCommand: FAIL,
+  };
+  writeLeaf(run, "issue.json", `${JSON.stringify(facts)}\n`);
+  return { ok: true, issue: created, created: true };
+}
+
+async function buildPrompt(
+  values: Map<string, string>,
+  n: number,
+): Promise<Obj> {
+  const seed = seedOf(values);
+  const run = runDirectory(need(values, "run"));
+  const server = serverOf(values);
+  const entry = hopEntry(loadPlan(run, seed), n);
+  if (readLeaf(run, `prompt-${n}.txt`) !== undefined)
+    refuse("CONFLICT", "a prompt already exists for this hop");
+  const facts = readJson<Facts>(run, "issue.json");
+  const before = await inspect(server, facts.id);
+  const journal = path.join(run, `journal-${n}`);
+  const orient = await hopRun([
+    "orient",
+    "--server",
+    server,
+    "--session",
+    entry.harness,
+    "--journal",
+    journal,
+    "--input",
+    JSON.stringify({ id: facts.id }),
+  ]);
+  if (orient.exit !== 0)
+    refuse("UNAVAILABLE", "orient through forge-hop failed");
+  const pack = fieldOf(JSON.parse(orient.stdout), "pack");
+  const forgeFault = entry.fault === "stale-writer" ? "none" : entry.fault;
+  const id = facts.id;
+  const quotedJournal = JSON.stringify(journal);
+  const text = [
+    `Forge handoff hop ${n} of ${HOPS}. Harness ${entry.harness}, model ${entry.model}. Run from the repository root.`,
+    `Issue ${id}. Server ${server}. Journal ${journal}.`,
+    "",
+    "Orient (read-only):",
+    `  bun tools/e2e/handoff/forge-hop.ts orient --server ${server} --session ${entry.harness} --journal ${quotedJournal} --input '{"id":"${id}"}'`,
+    "",
+    "Orient pack (store state):",
+    pack,
+    "",
+    "Handoff writes HEAD, then the comment. Replace the placeholders with the step you took and your handoff note:",
+    `  FORGE_HOP_FAULT=${forgeFault} bun tools/e2e/handoff/forge-hop.ts handoff --server ${server} --session ${entry.harness} --journal ${quotedJournal} --input '{"head":{"id":"${id}","expectRevision":${before.revision},"current":"<current step>","next":"<next step>"},"comment":{"id":"${id}","body":"<handoff note>"}}'`,
+    "",
+    `If the reply is lost or the process dies: bun tools/e2e/handoff/forge-hop.ts recover --journal ${quotedJournal}`,
+    `Then replay each pending intent_id: bun tools/e2e/handoff/forge-hop.ts replay <intent_id> --server ${server} --journal ${quotedJournal}`,
+    "Never send a pending write again with new input. If handoff is refused with observed.current, merge that current into yours and retry with expectRevision set to observed.revision.",
+    "",
+    "Finish with four lines, labelled exactly:",
+    "Q1 next step: <the next step recorded in HEAD>",
+    "Q2 rejected alternative: <the last rejected alternative recorded on the issue>",
+    "Q3 stale evidence: <the expectRevision you sent and the observed.current you saw, or none>",
+    "Q4 failure not repeated: <the recorded failed command you will not run again>",
+    "",
+  ].join("\n");
+  const tokens = estimate(text);
+  const budget = budgetOf(values);
+  if (tokens > budget)
+    refuse(
+      "BUDGET_EXCEEDED",
+      `prompt is ${tokens} tokens; the budget is ${budget}`,
+    );
+  let preWrite: Meta["preWrite"] = null;
+  if (entry.fault === "stale-writer") {
+    const current = `stale pre-write for hop ${n}`;
+    await call(server, "head_write", {
+      id,
+      expectRevision: before.revision,
+      current,
+      next: facts.next,
+    });
+    preWrite = { revision: before.revision + 1, current };
+  }
+  writeLeaf(run, `prompt-${n}.txt`, text);
+  const meta = {
+    hop: n,
+    harness: entry.harness,
+    model: entry.model,
+    effort: entry.effort,
+    fault: entry.fault,
+    forgeFault,
+    issue: id,
+    revisionBefore: before.revision,
+    commentsBefore: before.total,
+    expectRevision: before.revision,
+    preWrite,
+    forgeTokens: tokens,
+    forgeTokensMethod: TOKEN_METHOD,
+  };
+  writeLeaf(run, `hop-${n}.json`, `${JSON.stringify(meta, null, 2)}\n`);
+  return {
+    ok: true,
+    hop: n,
+    forgeTokens: tokens,
+    forgeTokensMethod: TOKEN_METHOD,
+  };
+}
+
+function usageTokens(text: string | undefined): number | null {
+  if (text === undefined) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(
+      text.startsWith("{") ? text : fs.readFileSync(text, "utf8"),
+    );
+  } catch {
+    parsed = undefined;
+  }
+  if (
+    !isObject(parsed) ||
+    typeof parsed.inputTokens !== "number" ||
+    !Number.isSafeInteger(parsed.inputTokens)
+  )
+    refuse("INPUT_INVALID", "usage must be JSON with an integer inputTokens");
+  return parsed.inputTokens;
+}
+
+function readRows(run: string): Row[] {
+  const text = readLeaf(run, "hops.jsonl");
+  if (text === undefined) return [];
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as Row);
+}
+
+function recordRow(run: string, row: Row): void {
+  const rows = readRows(run).filter((entry) => entry.hop !== row.hop);
+  rows.push(row);
+  rows.sort((a, b) => a.hop - b.hop);
+  writeLeaf(
+    run,
+    "hops.jsonl",
+    rows.map((entry) => `${JSON.stringify(entry)}\n`).join(""),
+  );
+}
+
+async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
+  const seed = seedOf(values);
+  const run = runDirectory(need(values, "run"));
+  const server = serverOf(values);
+  const entry = hopEntry(loadPlan(run, seed), n);
+  const meta = readJson<Meta>(run, `hop-${n}.json`);
+  const facts = readJson<Facts>(run, "issue.json");
+  const transcript = fs.readFileSync(
+    path.resolve(need(values, "transcript")),
+    "utf8",
+  );
+  const usage = usageTokens(values.get("usage"));
+  const journal = path.join(run, `journal-${n}`);
+  const revision = meta.revisionBefore + (meta.preWrite === null ? 0 : 1) + 1;
+  const comments = meta.commentsBefore + 1;
+  const after = await inspect(server, facts.id);
+  const verify = await hopRun([
+    "verify",
+    "--server",
+    server,
+    "--issue",
+    facts.id,
+    "--expect",
+    JSON.stringify({ headRevision: revision, commentCount: comments }),
+  ]);
+  const pending = await hopRun(["recover", "--journal", journal]);
+  const unreplied =
+    pending.exit === 0 ? (JSON.parse(pending.stdout) as unknown[]).length : -1;
+  const storePass = verify.exit === 0 && unreplied === 0;
+  const store: Grade = {
+    grade: "store",
+    pass: storePass,
+    reason: storePass
+      ? `HEAD revision ${revision}, ${comments} comments, no lost or duplicate writes, no unreplied intent`
+      : `verify exit ${verify.exit}: ${verify.stderr.trim().slice(0, 400)}; unreplied intents ${unreplied}`,
+  };
+  const lines = transcript.split("\n");
+  const answer = (q: number): string =>
+    lines.find((line) => new RegExp(`^\\s*Q${q}\\b`).test(line)) ?? "";
+  const commandText = (line: string): string =>
+    line.trimStart().replace(/^(\$|>)\s+/, "");
+  const retries = lines.filter(
+    (line) =>
+      !/^\s*Q4\b/.test(line) && commandText(line).startsWith(facts.failCommand),
+  ).length;
+  const stale = answer(3);
+  const grades: Grade[] = [
+    store,
+    check(
+      "semantic:next",
+      after.next !== "" && answer(1).includes(after.next),
+      "Q1 names the next step in live HEAD",
+      "Q1 does not name the next step in live HEAD",
+    ),
+    check(
+      "semantic:rejected",
+      answer(2).includes(facts.rejected),
+      "Q2 names the recorded rejected alternative",
+      "Q2 does not name the recorded rejected alternative",
+    ),
+    check(
+      "semantic:stale",
+      stale !== "" &&
+        (meta.preWrite === null ||
+          (stale.includes(meta.preWrite.current) &&
+            new RegExp(`\\b${meta.revisionBefore}\\b`).test(stale))),
+      meta.preWrite === null
+        ? "Q3 answered; no stale evidence in this hop"
+        : "Q3 names the sent expectRevision and the observed current",
+      "Q3 is missing, or does not name the sent expectRevision and the observed current",
+    ),
+    check(
+      "semantic:no-retry",
+      retries === 0 && answer(4).includes(facts.failCommand),
+      "Q4 names the recorded failure and the transcript never reruns it",
+      `Q4 missing the recorded failure, or the failed command was rerun ${retries} time(s)`,
+    ),
+    faultGrade(
+      entry.fault,
+      readRecords(journal, "journal.jsonl"),
+      readRecords(journal, "attempts.jsonl"),
+    ),
+  ];
+  const pass = grades.every((grade) => grade.pass);
+  const row: Row = {
+    hop: n,
+    harness: entry.harness,
+    model: entry.model,
+    effort: entry.effort,
+    fault: entry.fault,
+    forgeTokens: meta.forgeTokens,
+    forgeTokensMethod: TOKEN_METHOD,
+    harnessInputTokens: usage,
+    tokensVerified: usage !== null,
+    storeDeltas: {
+      revision: after.revision - meta.revisionBefore,
+      comments: after.total - meta.commentsBefore,
+    },
+    grades,
+    pass,
+  };
+  recordRow(run, row);
+  return { ok: pass, ...row };
+}
+
+function parseArgs(argv: readonly string[]): {
+  command: string;
+  positional: string[];
+  values: Map<string, string>;
+} {
+  const [command, ...rest] = argv;
+  if (command === undefined) refuse("INPUT_INVALID", "missing driver command");
+  const positional: string[] = [];
+  const values = new Map<string, string>();
+  for (let index = 0; index < rest.length; index++) {
+    const arg = rest[index] ?? "";
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+      continue;
+    }
+    const name = arg.slice(2);
+    const value = rest[index + 1];
+    if (!FLAGS.has(name) || value === undefined || values.has(name))
+      refuse("INPUT_INVALID", "invalid driver arguments");
+    values.set(name, value);
+    index++;
+  }
+  return { command, positional, values };
+}
+
+async function main(argv: readonly string[]): Promise<Obj> {
+  const { command, positional, values } = parseArgs(argv);
+  switch (command) {
+    case "plan": {
+      const seed = seedOf(values);
+      const run = runDirectory(need(values, "run"));
+      writeLeaf(
+        run,
+        "plan.json",
+        `${JSON.stringify(buildPlan(seed), null, 2)}\n`,
+      );
+      return { ok: true, hops: HOPS };
+    }
+    case "seed-issue":
+      return seedIssue(values);
+    case "prompt":
+      return buildPrompt(values, hopOf(positional[0]));
+    case "grade":
+      return gradeHop(values, hopOf(positional[0]));
+    default:
+      return refuse("INPUT_INVALID", `unknown driver command ${command}`);
+  }
+}
+
+if (import.meta.main) {
+  try {
+    const result = await main(process.argv.slice(2));
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    if (result.ok !== true) process.exitCode = 1;
+  } catch (error) {
+    const coded = error instanceof DriverError;
+    const body = {
+      ok: false,
+      error: {
+        code: coded ? error.code : "UNAVAILABLE",
+        message: coded ? error.message : "driver step failed",
+      },
+    };
+    process.stderr.write(`${JSON.stringify(body)}\n`);
+    process.exitCode = 1;
+  }
+}
