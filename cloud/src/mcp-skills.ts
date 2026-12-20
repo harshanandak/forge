@@ -3,6 +3,7 @@ import type {
   SkillManifest,
   SkillManifestFile,
 } from "../../src/ports/skill-resources.ts";
+import { acceptsIntentId } from "./mcp-idempotency.ts";
 import type { McpTool } from "./mcp-read.ts";
 
 export const SKILL_URI = "skill://forge/SKILL.md";
@@ -84,6 +85,8 @@ function makeFile(uri: string, name: string, text: string): HostedSkillFile {
 function buildHostedSkill(tools: readonly McpTool[]): HostedSkill {
   const reads = tools.filter((tool) => tool.annotations.readOnlyHint);
   const writes = tools.filter((tool) => !tool.annotations.readOnlyHint);
+  const keyedWrites = writes.filter(acceptsIntentId);
+  const unkeyedWrites = writes.filter((tool) => !acceptsIntentId(tool));
   const description = skillDescription(tools);
   const lines = [
     "---",
@@ -94,9 +97,16 @@ function buildHostedSkill(tools: readonly McpTool[]): HostedSkill {
     "# forge",
     "",
     "Use the Forge MCP tools below to coordinate work, memory, and decisions.",
-    ...(writes.length === 0
+    ...(keyedWrites.length === 0
       ? []
-      : ["Write tools accept an optional `intent_id` for safe retries."]),
+      : [
+          "Keyed write tools (those with `intent_id` in `reference.md`) accept an optional `intent_id` for safe retries.",
+        ]),
+    ...(unkeyedWrites.length === 0
+      ? []
+      : [
+          `Do not retry blindly (no \`intent_id\` support): ${unkeyedWrites.map((tool) => `\`${tool.name}\``).join(", ")}.`,
+        ]),
     "Input keys for each tool are listed in `reference.md`.",
     ...(reads.length === 0
       ? []

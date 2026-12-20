@@ -361,6 +361,14 @@ function checkEmptyCursor(id: Id, params: unknown): Response | undefined {
   return undefined;
 }
 
+export const SKILL_RESOURCE_METHODS: ReadonlySet<string> = new Set([
+  "resources/list",
+  "resources/templates/list",
+  "resources/read",
+  "skills/list",
+  "skills/get",
+]);
+
 function handleSkillOrResource(
   request: Request,
   id: Id,
@@ -369,14 +377,7 @@ function handleSkillOrResource(
   tools: readonly McpTool[],
   policy?: McpToolPolicy,
 ): Response | undefined {
-  if (
-    method !== "resources/list" &&
-    method !== "resources/templates/list" &&
-    method !== "resources/read" &&
-    method !== "skills/list" &&
-    method !== "skills/get"
-  )
-    return undefined;
+  if (!SKILL_RESOURCE_METHODS.has(method)) return undefined;
   const visible =
     policy === undefined
       ? tools

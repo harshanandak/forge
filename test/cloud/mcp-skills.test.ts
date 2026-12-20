@@ -56,6 +56,7 @@ function toolNamesInSkill(markdown: string): string[] {
 async function setupWorker(options: {
   roles?: Readonly<Record<string, MemberRole>>;
   members?: readonly string[];
+  blocks?: readonly Record<string, unknown>[];
 }) {
   const { pem, sign } = await rsaFixture();
   const members = new Set(options.members ?? ["user_member", "user_viewer"]);
@@ -69,16 +70,26 @@ async function setupWorker(options: {
     PROJECTS: {
       idFromName: (name: string) => name,
       get: () => ({
-        fetch: () =>
-          Promise.resolve(
-            Response.json({
+        fetch: async (request: Request) => {
+          const body = (await request.json().catch(() => undefined)) as
+            { op?: string } | undefined;
+          if (body?.op === "cloud.block-list") {
+            return Response.json({
               ok: true,
-              op: "x",
+              op: "cloud.block-list",
               status: "OK",
-              result: { items: [], truncated: false },
+              result: { blocks: options.blocks ?? [], truncated: false },
               warnings: [],
-            }),
-          ),
+            });
+          }
+          return Response.json({
+            ok: true,
+            op: "x",
+            status: "OK",
+            result: { items: [], truncated: false },
+            warnings: [],
+          });
+        },
       }),
     },
     DIRECTORY: {
@@ -381,4 +392,82 @@ test("unknown cursor and unknown URI return -32602 with error.data.uri", async (
   ).json()) as { error: { code: number; data?: { uri?: string } } };
   expect(refViaSkillsGet.error.code).toBe(-32602);
   expect(refViaSkillsGet.error.data).toEqual({ uri: REFERENCE_URI });
+}, 30_000);
+
+test("pinned route with a registered custom block lists that tool in reference.md", async () => {
+  const f = await setupWorker({
+    blocks: [
+      {
+        id: "example.org/hello",
+        version: "1.0.0",
+        latest: true,
+        operations: [
+          {
+            name: "hello.inspect",
+            description: "Inspect hello.",
+            inputSchema: { type: "object", properties: {} },
+            readOnly: true,
+          },
+          {
+            name: "hello.say",
+            description: "Say hello.",
+            inputSchema: {
+              type: "object",
+              properties: { name: { type: "string" } },
+              required: ["name"],
+            },
+            readOnly: false,
+          },
+        ],
+      },
+    ],
+  });
+  const path = "/p/a/mcp";
+  const token = await f.token(path);
+  const toolsList = (await (
+    await f.send(path, token, "tools/list")
+  ).json()) as { result: { tools: { name: string }[] } };
+  const customNames = toolsList.result.tools
+    .map((tool) => tool.name)
+    .filter((name) => name.includes("hello"));
+  expect(customNames.length).toBe(2);
+
+  const readRef = (await (
+    await f.send(path, token, "resources/read", { uri: REFERENCE_URI })
+  ).json()) as { result: { contents: { text: string }[] } };
+  const refText = readRef.result.contents[0]!.text;
+  const readSkill = (await (
+    await f.send(path, token, "resources/read", { uri: SKILL_URI })
+  ).json()) as { result: { contents: { text: string }[] } };
+  const skillText = readSkill.result.contents[0]!.text;
+  for (const name of customNames) {
+    expect(refText).toContain(`## \`${name}\``);
+    expect(skillText).toContain(`- \`${name}\`:`);
+  }
+  const writeCustom = customNames.find((name) => name.includes("say"))!;
+  const noRetryLine = skillText
+    .split("\n")
+    .find((line) => line.startsWith("Do not retry blindly"))!;
+  expect(noRetryLine).toContain(`\`${writeCustom}\``);
+}, 30_000);
+
+test("rendered skill restricts intent_id retry guidance to keyed write tools", () => {
+  const full = hostedSkill(ALL_UNIFIED);
+  const fullText = full.byUri.get(SKILL_URI)!.text;
+  const retryLine = fullText
+    .split("\n")
+    .find((line) => line.includes("safe retries"))!;
+  const noRetryLine = fullText
+    .split("\n")
+    .find((line) => line.startsWith("Do not retry blindly"))!;
+  expect(retryLine).toContain("intent_id");
+  expect(retryLine).not.toContain("submit_feedback");
+  expect(noRetryLine).toContain("`submit_feedback`");
+  expect(noRetryLine).not.toContain("`issue_create`");
+
+  const feedbackOnly = hostedSkill([FEEDBACK_TOOL]);
+  const feedbackText = feedbackOnly.byUri.get(SKILL_URI)!.text;
+  expect(feedbackText).not.toContain("safe retries");
+  expect(feedbackText).toContain("Do not retry blindly");
+  expect(feedbackText).toContain("`submit_feedback`");
 }, 30_000);
