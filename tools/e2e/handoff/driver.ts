@@ -579,7 +579,7 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
       stale !== "" &&
         (meta.preWrite === null ||
           (stale.includes(meta.preWrite.current) &&
-            new RegExp(`\\b${meta.expectRevision}\\b`).test(stale))),
+            new RegExp(`\\b${meta.revisionBefore}\\b`).test(stale))),
       meta.preWrite === null
         ? "Q3 answered; no stale evidence in this hop"
         : "Q3 names the sent expectRevision and the observed current",
