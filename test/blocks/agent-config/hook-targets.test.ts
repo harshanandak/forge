@@ -13,8 +13,6 @@ test("session-start recovery recognition is limited to input-only forms", () => 
     "forge-next --hook hook.session-start",
     "forge --hook hook.session-start --json",
     "forge --hook hook.session-start < session.json",
-    "forge --hook hook.session-start <<< '{}'",
-    "forge --hook hook.session-start <<EOF\n{}\nEOF",
   ]) {
     expect(isSessionStartHook(command)).toBe(true);
   }
@@ -24,6 +22,9 @@ test("session-start recovery recognition is limited to input-only forms", () => 
     "forge --hook hook.session-start $(cat f)",
     "forge --hook hook.pre-tool-use",
     "sudo forge --hook hook.session-start",
+    "forge --hook hook.session-start <<< '{}'",
+    "forge --hook hook.session-start <<EOF\n{}\nEOF",
+    "forge --hook hook.session-start << -EOF\n{}\n-EOF\necho x > /other/file\nEOF",
     "printf '%s' '{}' | forge --hook hook.session-start",
     "sed -n '$w /other/file' f | forge --hook hook.session-start",
     "cp a b | forge --hook hook.session-start",

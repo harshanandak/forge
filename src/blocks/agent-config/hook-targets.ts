@@ -101,44 +101,11 @@ export function shellWords(command: string): string[] | undefined {
   return words.map((word) => word.replace(/^(["'])(.*)\1$/s, "$2"));
 }
 
-const inputRedirect = /^(?:<|<<)$/;
 const outputRedirect = /^\d*(?:>&\d+|>>?)$/;
 const commandControl = /^[;&\n()]$/;
 
 function unquoteShell(word: string): string {
   return word.replace(/^(["'])(.*)\1$/s, "$2");
-}
-
-function recoveryCommandLine(command: string): string | undefined {
-  const newline = /\r?\n/.exec(command);
-  if (!newline) return command;
-  const line = command.slice(0, newline.index);
-  if (line.endsWith("\\")) return;
-  const words = line.match(tokens) ?? [];
-  const operators = words.flatMap((word, index) =>
-    word === "<<" ? [index] : [],
-  );
-  const operatorIndex = operators.length === 1 ? (operators[0] ?? -1) : -1;
-  if (
-    operatorIndex < 0 ||
-    words.some(
-      (word, index) => index !== operatorIndex + 1 && /["']/.test(word),
-    )
-  )
-    return;
-  const delimiterWord = words[operatorIndex + 1];
-  const stripTabs = delimiterWord?.startsWith("-") ?? false;
-  const delimiter = unquoteShell(
-    (stripTabs ? delimiterWord?.slice(1) : delimiterWord) ?? "",
-  );
-  if (!/^\w+$/.test(delimiter)) return;
-  const lines = command.slice(newline.index + newline[0].length).split(/\r?\n/);
-  const end = lines.findIndex(
-    (text) => (stripTabs ? text.replace(/^\t+/, "") : text) === delimiter,
-  );
-  return end >= 0 && lines.slice(end + 1).every((text) => !text.trim())
-    ? line
-    : undefined;
 }
 
 function inputWords(stage: readonly string[]): string[] | undefined {
@@ -147,14 +114,12 @@ function inputWords(stage: readonly string[]): string[] | undefined {
   for (let index = 0; index < stage.length; index++) {
     const word = stage[index];
     if (!word) return;
-    if (!inputRedirect.test(word)) {
+    if (word !== "<") {
       words.push(unquoteShell(word));
       continue;
     }
-    const hereString = word === "<<" && stage[index + 1] === "<";
-    const operand = stage[index + (hereString ? 2 : 1)];
-    if (!operand || inputRedirect.test(operand) || ++inputs > 1) return;
-    index += hereString ? 2 : 1;
+    if (!stage[index + 1] || stage[index + 1] === "<" || ++inputs > 1) return;
+    index++;
   }
   return words;
 }
@@ -170,15 +135,16 @@ function recoveryInputStage(stage: readonly string[]): boolean {
 }
 
 export function isSessionStartHook(command: string): boolean {
-  if (/\$\(|\x60/.test(command)) return false;
-  const line = recoveryCommandLine(command);
-  if (!line || /\\["']/.test(line)) return false;
-  const lexed = line.trim().match(tokens) ?? [];
+  if (/\$\(|\x60|\\["']/.test(command)) return false;
+  const lexed = command.trim().match(tokens) ?? [];
   if (
     !lexed.length ||
     lexed.some(
       (word) =>
-        word === "|" || commandControl.test(word) || outputRedirect.test(word),
+        word === "|" ||
+        word === "<<" ||
+        commandControl.test(word) ||
+        outputRedirect.test(word),
     )
   )
     return false;

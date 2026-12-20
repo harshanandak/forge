@@ -160,7 +160,7 @@ for (const command of [
   "forge --hook hook.session-start <<EOF\n{}\nEOF",
 ]) {
   test(
-    command.split("\n")[0] + " is allowed without orientation",
+    command.split("\n")[0] + " is denied without orientation",
     () => {
       expect(
         orientationDecision(
@@ -168,7 +168,7 @@ for (const command of [
           "/repo",
           () => false,
         ),
-      ).toEqual({ decision: "allow", message: "" });
+      ).toMatchObject({ decision: "deny" });
     },
     15_000,
   );
