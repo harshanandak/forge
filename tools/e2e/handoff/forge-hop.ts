@@ -371,38 +371,7 @@ async function readResult(server: string, tool: string, input: Obj) {
     throw failure("UNAVAILABLE", "handoff read result was not an object");
   return result;
 }
-type OrientCursor = { section: string; offset: number; version: string };
-type CommentFragment = {
-  offset: number;
-  text: string;
-  version: string;
-  final: boolean;
-};
-const ORIENT_CURSOR = /^([a-z]+):(\d+):([0-9a-f]{8})$/;
-const COMMENTS_HEADING = "## Comments (untrusted, oldest first)\n";
-const COMMENT_START = /^- \[(?:member|claimed|unknown)\] \S+ \S+: (.*)$/;
-const COMMENT_RECORD =
-  /^- \[(?:member|claimed|unknown)\] comment:work-([1-9]\d*):([1-9]\d*) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z): (.*)$/;
-const COMMENTS_SUFFIX = /^\((\d+) of (\d+) comments shown\)$/;
-const SNAPSHOT_CAP_SOURCE = "cloud/src/v3-reads.ts:666";
-const COMMENT_RENDER_SOURCE = "cloud/src/v3-orient.ts:217";
-const ISSUE_BODY_RENDER_SOURCE = "cloud/src/v3-orient.ts:278";
-function orientCursor(text: string): OrientCursor | undefined {
-  const match = ORIENT_CURSOR.exec(text);
-  if (match === null) return undefined;
-  const section = match[1];
-  const offsetText = match[2];
-  const version = match[3];
-  if (
-    section === undefined ||
-    offsetText === undefined ||
-    version === undefined
-  )
-    return undefined;
-  const offset = Number(offsetText);
-  if (!Number.isSafeInteger(offset) || offset < 0) return undefined;
-  return { section, offset, version };
-}
+type Inspection = { revision: number; bodies: string[] };
 function orientCursors(page: Obj): string[] {
   const cursors: string[] = [];
   if (typeof page.cursor === "string") cursors.push(page.cursor);
@@ -412,43 +381,17 @@ function orientCursors(page: Obj): string[] {
         cursors.push(entry.cursor);
   return cursors;
 }
-function continuationText(
-  pack: string,
-  issue: string,
-  cursor: OrientCursor,
-): string {
-  const heading = `# ${issue}: comments from byte ${cursor.offset}\n`;
-  if (!pack.startsWith(heading))
-    throw failure("UNAVAILABLE", "orient continuation page is malformed");
-  const marker = pack.indexOf("\n\n", heading.length);
-  if (marker < 0)
-    throw failure("UNAVAILABLE", "orient continuation page is malformed");
-  return pack.slice(marker + 2);
-}
 async function orientPageCheck(server: string, issue: string) {
   const queue: string[] = [];
   const seen = new Set<string>();
   let pages = 0;
   let maxBytes = 0;
-  const packs: string[] = [];
-  const commentFragments: CommentFragment[] = [];
   const visit = async (cursor?: string): Promise<void> => {
-    const requested = cursor === undefined ? undefined : orientCursor(cursor);
     const input: Obj = { id: issue };
     if (cursor !== undefined) input.cursor = cursor;
     const page = await readResult(server, "issue_orient", input);
     pages += 1;
     maxBytes = Math.max(maxBytes, encoder.encode(JSON.stringify(page)).length);
-    if (typeof page.pack === "string") {
-      packs.push(page.pack);
-      if (requested?.section === "comments")
-        commentFragments.push({
-          offset: requested.offset,
-          text: continuationText(page.pack, issue, requested),
-          version: requested.version,
-          final: typeof page.cursor !== "string",
-        });
-    }
     for (const next of orientCursors(page))
       if (!seen.has(next)) {
         seen.add(next);
@@ -457,157 +400,50 @@ async function orientPageCheck(server: string, issue: string) {
   };
   await visit();
   while (queue.length > 0 && pages < 1024) await visit(queue.shift());
-  return {
-    pages,
-    maxBytes,
-    incomplete: queue.length > 0,
-    packs,
-    comments: renderedComments(packs, commentFragments),
-  };
+  return { pages, maxBytes, incomplete: queue.length > 0 };
 }
-function joinedComments(
-  fragments: readonly CommentFragment[],
-): string | undefined {
-  if (fragments.length === 0) return undefined;
-  let at = 0;
-  let text = "";
-  let version: string | undefined;
-  let final = false;
-  for (const fragment of [...fragments].sort((a, b) => a.offset - b.offset)) {
-    if (fragment.offset !== at) return undefined;
-    if (version !== undefined && fragment.version !== version) return undefined;
-    version = fragment.version;
-    text += fragment.text;
-    at += encoder.encode(fragment.text).length;
-    final ||= fragment.final;
-  }
-  return final ? text : undefined;
-}
-type RenderedComments = {
-  text: string;
-  ambiguousSection: boolean;
-};
-function commentsHeadingOffsets(text: string): number[] {
-  const offsets: number[] = [];
-  let at = 0;
-  while (at < text.length) {
-    const found = text.indexOf(COMMENTS_HEADING, at);
-    if (found < 0) return offsets;
-    if (found === 0 || text[found - 1] === "\n") offsets.push(found);
-    at = found + 1;
-  }
-  return offsets;
-}
-function renderedComments(
-  packs: readonly string[],
-  fragments: readonly CommentFragment[],
-): RenderedComments {
-  const joined = joinedComments(fragments);
-  if (joined !== undefined) {
-    if (!joined.startsWith(COMMENTS_HEADING))
-      throw failure("UNAVAILABLE", "orient comments section is malformed");
-    return {
-      text: joined.slice(COMMENTS_HEADING.length),
-      ambiguousSection: commentsHeadingOffsets(joined).length > 1,
-    };
-  }
-  const first = packs[0];
-  if (first === undefined) return { text: "", ambiguousSection: false };
-  const offsets = commentsHeadingOffsets(first);
-  const at = offsets[0];
-  if (at === undefined) return { text: "", ambiguousSection: false };
-  return {
-    text: first.slice(at + COMMENTS_HEADING.length),
-    ambiguousSection: offsets.length > 1,
-  };
-}
-type RenderedCommentState = {
-  bodies: string[];
-  shown: number | undefined;
-  total: number | undefined;
-  ambiguous: boolean;
-};
-function issueNumber(issue: string): number | undefined {
-  const text = /^[a-z0-9]+(?:-[a-z0-9]+)*-([1-9]\d*)$/i.exec(issue)?.[1];
-  if (text === undefined) return undefined;
-  const number = Number(text);
-  return Number.isSafeInteger(number) ? number : undefined;
-}
-function commentStart(
-  line: string,
-  issue: number | undefined,
-  expected: number,
-): { body: string } | undefined {
-  const match = COMMENT_RECORD.exec(line);
-  if (match === null) return undefined;
-  const issueText = match[1];
-  const numberText = match[2];
-  const body = match[4];
-  if (
-    issueText === undefined ||
-    numberText === undefined ||
-    body === undefined ||
-    issue === undefined ||
-    Number(issueText) !== issue ||
-    Number(numberText) !== expected
-  )
-    return undefined;
-  return { body };
-}
-function renderedCommentState(
-  text: string,
-  issue: number | undefined,
-): RenderedCommentState {
-  const bodies: string[] = [];
-  let current: string[] | undefined;
-  let shown: number | undefined;
-  let total: number | undefined;
-  let ambiguous = false;
-  let expectedComment = 1;
-  const flush = () => {
-    if (current === undefined) return;
-    bodies.push(current.join("\n"));
-    current = undefined;
-  };
-  for (const line of text.split("\n")) {
-    const start = commentStart(line, issue, expectedComment);
-    if (start !== undefined) {
-      flush();
-      current = [start.body];
-      expectedComment += 1;
-      continue;
-    }
-    const suffix = COMMENTS_SUFFIX.exec(line);
-    if (suffix !== null) {
-      flush();
-      const shownText = suffix[1];
-      const totalText = suffix[2];
-      if (shownText !== undefined && totalText !== undefined) {
-        shown = Number(shownText);
-        total = Number(totalText);
-      }
-      continue;
-    }
-    if (COMMENT_START.test(line)) ambiguous = true;
-    if (current !== undefined) current.push(line);
-  }
-  flush();
-  return { bodies, shown, total, ambiguous };
-}
-function orientState(
-  packs: readonly string[],
-  comments: RenderedComments,
+const nonnegativeInteger = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+async function inspectedState(
+  server: string,
   issue: string,
-) {
-  const first = packs[0] ?? "";
-  const sectionsAt = first.indexOf("\n\n## ");
-  const facts = first.slice(0, sectionsAt < 0 ? undefined : sectionsAt);
-  const head = /^- Issue HEAD: revision (\d+)(?:,|$)/m.exec(facts)?.[1];
-  return {
-    revision: Number(head ?? 0),
-    ambiguousSection: comments.ambiguousSection,
-    ...renderedCommentState(comments.text, issueNumber(issue)),
-  };
+): Promise<Inspection> {
+  const response = await fetch(`${server}/inspect`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ issue }),
+  }).catch(() => fail("UNAVAILABLE", "handoff server is unavailable"));
+  const body: unknown = await response
+    .json()
+    .catch(() => fail("UNAVAILABLE", "handoff inspection was not JSON"));
+  if (!isObject(body))
+    throw failure("UNAVAILABLE", "handoff inspection was malformed");
+  if (response.status !== 200)
+    fail("COMMAND_FAILED", "handoff inspection failed", {
+      reply: { status: response.status, body },
+    });
+  const revision = body.headRevision;
+  const total = body.total;
+  const records = body.comments;
+  if (
+    !nonnegativeInteger(revision) ||
+    !nonnegativeInteger(total) ||
+    !Array.isArray(records)
+  )
+    throw failure("UNAVAILABLE", "handoff inspection was malformed");
+  const bodies: string[] = [];
+  for (const record of records) {
+    if (
+      !isObject(record) ||
+      typeof record.id !== "string" ||
+      typeof record.body !== "string"
+    )
+      throw failure("UNAVAILABLE", "handoff inspection was malformed");
+    bodies.push(record.body);
+  }
+  if (bodies.length !== total)
+    throw failure("UNAVAILABLE", "handoff inspection was malformed");
+  return { revision, bodies };
 }
 function expectation(input: Obj) {
   const revision = input.headRevision ?? input.revision;
@@ -628,39 +464,17 @@ async function runVerify(values: Map<string, string>) {
   if (issue === undefined || issue.length < 1 || issue.length > 200)
     throw invalid("issue must be a bounded id");
   const expected = expectation(jsonObject(values.get("expect"), "expect"));
+  const inspection = await inspectedState(server, issue);
   const orient = await orientPageCheck(server, issue);
-  const { revision, bodies, shown, total, ambiguous, ambiguousSection } =
-    orientState(orient.packs, orient.comments, issue);
-  if (shown !== undefined && total !== undefined && shown < total)
-    fail(
-      "INCOMPLETE",
-      `orient snapshot reports ${shown} of ${total} comments shown; ${SNAPSHOT_CAP_SOURCE} sets MCP_SHOW_COMMENTS at 20 comments`,
-      {
-        details: {
-          shown,
-          total,
-          source: SNAPSHOT_CAP_SOURCE,
-          orientPages: orient.pages,
-        },
-      },
-    );
-  if (ambiguousSection || ambiguous)
-    fail(
-      "INCOMPLETE",
-      `orient comment boundaries are ambiguous; ${COMMENT_RENDER_SOURCE} renders comment bodies verbatim and ${ISSUE_BODY_RENDER_SOURCE} renders the issue body verbatim`,
-      {
-        details: {
-          source: ISSUE_BODY_RENDER_SOURCE,
-          commentSource: COMMENT_RENDER_SOURCE,
-          orientPages: orient.pages,
-        },
-      },
-    );
+  const bodies = inspection.bodies;
+  const count = bodies.length;
   const failures: string[] = [];
-  if (revision !== expected.revision)
-    failures.push(`head revision ${String(revision)} != ${expected.revision}`);
-  if (bodies.length !== expected.comments)
-    failures.push(`comment count ${bodies.length} != ${expected.comments}`);
+  if (inspection.revision !== expected.revision)
+    failures.push(
+      `head revision ${String(inspection.revision)} != ${expected.revision}`,
+    );
+  if (count !== expected.comments)
+    failures.push(`comment count ${count} != ${expected.comments}`);
   if (new Set(bodies).size !== bodies.length)
     failures.push("duplicate comment bodies");
   if (orient.maxBytes > 4096)
@@ -669,16 +483,16 @@ async function runVerify(values: Map<string, string>) {
   if (failures.length > 0)
     fail("VERIFY_FAILED", "verification failed", {
       details: {
-        revision,
-        commentCount: bodies.length,
+        revision: inspection.revision,
+        commentCount: count,
         orientPages: orient.pages,
         failures,
       },
     });
   print({
     ok: true,
-    revision,
-    commentCount: bodies.length,
+    revision: inspection.revision,
+    commentCount: count,
     orientPages: orient.pages,
     maxOrientBytes: orient.maxBytes,
   });

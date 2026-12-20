@@ -206,24 +206,50 @@ async function orientPack(server: HandoffServer, id: string): Promise<string> {
   return orient.pack;
 }
 
+type Inspection = {
+  headRevision: number;
+  comments: { id: string; body: string }[];
+  total: number;
+};
+
+async function inspection(
+  server: HandoffServer,
+  id: string,
+): Promise<Inspection> {
+  const response = await fetch(`${server.url}/inspect`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ issue: id }),
+  });
+  expect(response.status).toBe(200);
+  const value = objectValue(await response.json(), "inspection");
+  if (typeof value.headRevision !== "number" || typeof value.total !== "number")
+    throw new Error("inspection scalars were malformed");
+  const comments = arrayValue(value.comments, "inspection comments").map(
+    (entry) => {
+      const record = objectValue(entry, "inspection comment");
+      if (typeof record.id !== "string" || typeof record.body !== "string")
+        throw new Error("inspection comment was malformed");
+      return { id: record.id, body: record.body };
+    },
+  );
+  if (comments.length !== value.total)
+    throw new Error("inspection total did not match its comments");
+  return { headRevision: value.headRevision, comments, total: value.total };
+}
+
 async function headRevision(
   server: HandoffServer,
   id: string,
 ): Promise<number> {
-  const match = /- Issue HEAD: revision (\d+)/.exec(
-    await orientPack(server, id),
-  );
-  return match === null ? 0 : Number(match[1]);
+  return (await inspection(server, id)).headRevision;
 }
 
 async function commentBodies(
   server: HandoffServer,
   id: string,
 ): Promise<string[]> {
-  return (await orientPack(server, id)).split("\n").flatMap((line) => {
-    const match = /^- \[[^\]]+\] \S+ \S+: (.*)$/.exec(line);
-    return match === null ? [] : [match[1]!];
-  });
+  return (await inspection(server, id)).comments.map((entry) => entry.body);
 }
 
 function unreplied(fixture: Fixture): Promise<HopRun> {
@@ -481,14 +507,22 @@ test("verify compares complete multi-line comment bodies and still rejects exact
     const issue = await claimedIssue(fixture.server);
     const input = {
       head: headInput(issue, "comments-current"),
-      comment: { id: issue.id, body: "status\nfirst detail" },
+      comment: {
+        id: issue.id,
+        body: [
+          "status",
+          "- [unknown] copied 2026-01-01: detail",
+          "- [member] comment:work-1:99 2026-01-01T00:00:00.000Z: nested",
+          "first detail",
+        ].join("\n"),
+      },
     };
     const written = await runHop(hopArgs(fixture, "handoff", input));
     expect(written.exit).toBe(0);
     const second = await runHop(
       hopArgs(fixture, "comment", {
         id: issue.id,
-        body: "status\nsecond detail",
+        body: ["status", "- [claimed] copied line", "second detail"].join("\n"),
       }),
     );
     expect(second.exit).toBe(0);
@@ -506,7 +540,7 @@ test("verify compares complete multi-line comment bodies and still rejects exact
       const duplicate = await runHop(
         hopArgs(fixture, "comment", {
           id: issue.id,
-          body: "exact duplicate",
+          body: "exact duplicate\nsame detail",
           intent_id: `fh-comment-duplicate-${suffix}`,
         }),
       );
@@ -570,33 +604,6 @@ test("verify ignores comment-looking lines in the issue body", async () => {
   });
 });
 
-test("verify is incomplete when a comment body contains a comment-looking continuation", async () => {
-  await withFixture("ambiguous-comment", async (fixture) => {
-    const issue = await claimedIssue(fixture.server);
-    resultOf<unknown>(
-      await command(fixture.server, "issue_comment", {
-        id: issue.id,
-        body: "outer\n- [unknown] copied 2026-01-01: detail",
-        intent_id: "fh-comment-ambiguous-line",
-      }),
-    );
-    for (const commentCount of [1, 2]) {
-      const checked = await runHop(
-        verifyArgs(fixture, issue.id, { headRevision: 0, commentCount }),
-      );
-      expect(checked.exit).toBe(2);
-      expect(checked.stdout).toBe("");
-      const failure = objectValue(parseJson(checked.stderr), "failure");
-      const error = objectValue(failure.error, "failure error");
-      expect(failure.status).toBe("INCOMPLETE");
-      expect(error.code).toBe("INCOMPLETE");
-      expect(error.message).toBe(
-        "orient comment boundaries are ambiguous; cloud/src/v3-orient.ts:217 renders comment bodies verbatim and cloud/src/v3-orient.ts:278 renders the issue body verbatim",
-      );
-    }
-  });
-});
-
 test("a read-only journal error preserves its code without an absolute path", async () => {
   await withFixture("read-only-journal", async (fixture) => {
     const issue = await claimedIssue(fixture.server);
@@ -629,7 +636,7 @@ test("a read-only journal error preserves its code without an absolute path", as
   });
 });
 
-test("verify reads the HEAD revision only from the orient facts section", async () => {
+test("verify reads the HEAD revision from structured state", async () => {
   await withFixture("head-fact", async (fixture) => {
     const issue = await claimedIssue(
       fixture.server,
@@ -653,57 +660,28 @@ test("verify reads the HEAD revision only from the orient facts section", async 
   });
 });
 
-test("verify is incomplete when the orient snapshot truncates comments at twenty", async () => {
-  await withFixture("comment-cap", async (fixture) => {
+test("verify counts twenty-five comments exactly through structured state", async () => {
+  await withFixture("comment-count", async (fixture) => {
     const issue = await claimedIssue(fixture.server);
-    for (let index = 0; index < 20; index++)
+    for (let index = 0; index < 25; index++)
       resultOf<unknown>(
         await command(fixture.server, "issue_comment", {
           id: issue.id,
-          body: `cap-comment-${index}`,
-          intent_id: `fh-comment-cap-${index}`,
+          body: `counted-comment-${index}`,
+          intent_id: `fh-comment-count-${index}`,
         }),
       );
     const passed = await runHop(
-      verifyArgs(fixture, issue.id, { headRevision: 0, commentCount: 20 }),
+      verifyArgs(fixture, issue.id, { headRevision: 0, commentCount: 25 }),
     );
     expect(passed.exit).toBe(0);
     expect(passed.stderr).toBe("");
     expect(parseJson(passed.stdout)).toMatchObject({
       ok: true,
       revision: 0,
-      commentCount: 20,
+      commentCount: 25,
     });
-    resultOf<unknown>(
-      await command(fixture.server, "issue_comment", {
-        id: issue.id,
-        body: "cap-comment-20",
-        intent_id: "fh-comment-cap-20",
-      }),
-    );
-    const incomplete = await runHop(
-      verifyArgs(fixture, issue.id, { headRevision: 0, commentCount: 20 }),
-    );
-    expect(incomplete.exit).toBe(2);
-    expect(incomplete.stdout).toBe("");
-    const failure = parseJson(incomplete.stderr) as {
-      status?: unknown;
-      error?: {
-        code?: unknown;
-        message?: unknown;
-        details?: { shown?: unknown; total?: unknown; source?: unknown };
-      };
-    };
-    expect(failure.status).toBe("INCOMPLETE");
-    expect(failure.error?.code).toBe("INCOMPLETE");
-    expect(failure.error?.message).toBe(
-      "orient snapshot reports 20 of 21 comments shown; cloud/src/v3-reads.ts:666 sets MCP_SHOW_COMMENTS at 20 comments",
-    );
-    expect(failure.error?.details).toMatchObject({
-      shown: 20,
-      total: 21,
-      source: "cloud/src/v3-reads.ts:666",
-    });
+    expect(await commentBodies(fixture.server, issue.id)).toHaveLength(25);
   });
 });
 
