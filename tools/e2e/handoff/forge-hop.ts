@@ -332,7 +332,8 @@ type CommentFragment = {
 const ORIENT_CURSOR = /^([a-z]+):(\d+):([0-9a-f]{8})$/;
 const COMMENTS_HEADING = "## Comments (untrusted, oldest first)\n";
 const COMMENT_START = /^- \[(?:member|claimed|unknown)\] \S+ \S+: (.*)$/;
-const COMMENTS_SUFFIX = /^\(\d+ of \d+ comments shown\)$/;
+const COMMENTS_SUFFIX = /^\((\d+) of (\d+) comments shown\)$/;
+const SNAPSHOT_CAP_SOURCE = "cloud/src/v3-reads.ts:666";
 function orientCursor(text: string): OrientCursor | undefined {
   const match = ORIENT_CURSOR.exec(text);
   if (match === null) return undefined;
@@ -440,9 +441,16 @@ function renderedComments(
   const at = first.indexOf(COMMENTS_HEADING);
   return at < 0 ? "" : first.slice(at + COMMENTS_HEADING.length);
 }
-function renderedCommentBodies(text: string): string[] {
+type RenderedCommentState = {
+  bodies: string[];
+  shown: number | undefined;
+  total: number | undefined;
+};
+function renderedCommentState(text: string): RenderedCommentState {
   const bodies: string[] = [];
   let current: string[] | undefined;
+  let shown: number | undefined;
+  let total: number | undefined;
   const flush = () => {
     if (current === undefined) return;
     bodies.push(current.join("\n"));
@@ -455,21 +463,28 @@ function renderedCommentBodies(text: string): string[] {
       current = [match[1] ?? ""];
       continue;
     }
-    if (COMMENTS_SUFFIX.test(line)) {
+    const suffix = COMMENTS_SUFFIX.exec(line);
+    if (suffix !== null) {
       flush();
+      const shownText = suffix[1];
+      const totalText = suffix[2];
+      if (shownText !== undefined && totalText !== undefined) {
+        shown = Number(shownText);
+        total = Number(totalText);
+      }
       continue;
     }
     if (current !== undefined) current.push(line);
   }
   flush();
-  return bodies;
+  return { bodies, shown, total };
 }
 function orientState(packs: readonly string[], commentsText: string) {
   const text = packs.join("\n");
   const head = /- Issue HEAD: revision (\d+)/.exec(text)?.[1];
   return {
     revision: Number(head ?? 0),
-    bodies: renderedCommentBodies(commentsText),
+    ...renderedCommentState(commentsText),
   };
 }
 function expectation(input: Obj) {
@@ -492,7 +507,23 @@ async function runVerify(values: Map<string, string>) {
     throw invalid("issue must be a bounded id");
   const expected = expectation(jsonObject(values.get("expect"), "expect"));
   const orient = await orientPageCheck(server, issue);
-  const { revision, bodies } = orientState(orient.packs, orient.comments);
+  const { revision, bodies, shown, total } = orientState(
+    orient.packs,
+    orient.comments,
+  );
+  if (shown !== undefined && total !== undefined && shown < total)
+    fail(
+      "INCOMPLETE",
+      `orient snapshot reports ${shown} of ${total} comments shown; ${SNAPSHOT_CAP_SOURCE} sets MCP_SHOW_COMMENTS at 20 comments`,
+      {
+        details: {
+          shown,
+          total,
+          source: SNAPSHOT_CAP_SOURCE,
+          orientPages: orient.pages,
+        },
+      },
+    );
   const failures: string[] = [];
   if (revision !== expected.revision)
     failures.push(`head revision ${String(revision)} != ${expected.revision}`);
@@ -520,9 +551,9 @@ async function runVerify(values: Map<string, string>) {
     maxOrientBytes: orient.maxBytes,
   });
 }
-function writeError(body: unknown) {
+function writeError(body: unknown, exitCode = 1) {
   process.stderr.write(`${JSON.stringify(body)}\n`);
-  process.exitCode = 1;
+  process.exitCode = exitCode;
 }
 async function main(args: readonly string[]) {
   const [command, ...rest] = args;
@@ -568,6 +599,14 @@ try {
     const message =
       typeof error.message === "string" ? error.message : "forge-hop failed";
     const details = isObject(error.details) ? { details: error.details } : {};
-    writeError({ ok: false, error: { code, message, ...details } });
+    const incomplete = code === "INCOMPLETE";
+    writeError(
+      {
+        ok: false,
+        ...(incomplete ? { status: "INCOMPLETE" } : {}),
+        error: { code, message, ...details },
+      },
+      incomplete ? 2 : 1,
+    );
   }
 }

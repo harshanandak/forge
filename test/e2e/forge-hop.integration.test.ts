@@ -450,6 +450,60 @@ test("verify compares complete multi-line comment bodies and still rejects exact
   });
 });
 
+test("verify is incomplete when the orient snapshot truncates comments at twenty", async () => {
+  await withFixture("comment-cap", async (fixture) => {
+    const issue = await claimedIssue(fixture.server);
+    for (let index = 0; index < 20; index++)
+      resultOf<unknown>(
+        await command(fixture.server, "issue_comment", {
+          id: issue.id,
+          body: `cap-comment-${index}`,
+          intent_id: `fh-comment-cap-${index}`,
+        }),
+      );
+    const passed = await runHop(
+      verifyArgs(fixture, issue.id, { headRevision: 0, commentCount: 20 }),
+    );
+    expect(passed.exit).toBe(0);
+    expect(passed.stderr).toBe("");
+    expect(parseJson(passed.stdout)).toMatchObject({
+      ok: true,
+      revision: 0,
+      commentCount: 20,
+    });
+    resultOf<unknown>(
+      await command(fixture.server, "issue_comment", {
+        id: issue.id,
+        body: "cap-comment-20",
+        intent_id: "fh-comment-cap-20",
+      }),
+    );
+    const incomplete = await runHop(
+      verifyArgs(fixture, issue.id, { headRevision: 0, commentCount: 20 }),
+    );
+    expect(incomplete.exit).toBe(2);
+    expect(incomplete.stdout).toBe("");
+    const failure = parseJson(incomplete.stderr) as {
+      status?: unknown;
+      error?: {
+        code?: unknown;
+        message?: unknown;
+        details?: { shown?: unknown; total?: unknown; source?: unknown };
+      };
+    };
+    expect(failure.status).toBe("INCOMPLETE");
+    expect(failure.error?.code).toBe("INCOMPLETE");
+    expect(failure.error?.message).toBe(
+      "orient snapshot reports 20 of 21 comments shown; cloud/src/v3-reads.ts:666 sets MCP_SHOW_COMMENTS at 20 comments",
+    );
+    expect(failure.error?.details).toMatchObject({
+      shown: 20,
+      total: 21,
+      source: "cloud/src/v3-reads.ts:666",
+    });
+  });
+});
+
 test("verify passes for exact state and fails when an expectation is off by one", async () => {
   await withFixture("verify", async (fixture) => {
     const issue = await claimedIssue(fixture.server);
