@@ -394,7 +394,13 @@ function packet(
     texts.head = clip(texts.head, Math.floor(textBytes.head * 0.9));
     textBytes.head = encoder.encode(texts.head).length;
   }
-  return build();
+  const result = build();
+  if (size(result) > limit)
+    throw fail(
+      "INPUT_INVALID",
+      `the fixed issue facts exceed the maxBytes limit of ${limit}`,
+    );
+  return result;
 }
 
 function page(
