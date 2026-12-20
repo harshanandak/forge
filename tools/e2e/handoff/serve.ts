@@ -330,7 +330,7 @@ function parseBody(text: string):
   return { tool, input, principal };
 }
 
-type InspectComment = { id: string; body: string };
+type InspectComment = { id: string; body: string; at: string };
 const INSPECT_ACTOR = "forge-hop-inspect";
 
 async function internalRead(
@@ -395,7 +395,11 @@ function inspectComments(value: unknown): InspectComment[] | undefined {
       typeof record.value.body !== "string"
     )
       return undefined;
-    comments.push({ id: record.key, body: record.value.body });
+    comments.push({
+      id: record.key,
+      body: record.value.body,
+      at: typeof record.updatedAt === "string" ? record.updatedAt : "",
+    });
   }
   return comments;
 }
@@ -420,6 +424,7 @@ async function inspect(project: Project, request: Request): Promise<Response> {
   return Response.json({
     headRevision: headResult.revision,
     next: typeof headResult.next === "string" ? headResult.next : "",
+    head: headResult,
     comments,
     total: comments.length,
   });

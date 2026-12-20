@@ -86,7 +86,8 @@ function jsonObject(text: string | undefined, label: string): Obj {
   return parsed;
 }
 function serverOrigin(text: string | undefined): string {
-  const match = /^http:\/\/127\.0\.0\.1:(\d{1,5})$/.exec(text ?? "");
+  const given = text ?? process.env.FORGE_HOP_SERVER;
+  const match = /^http:\/\/127\.0\.0\.1:(\d{1,5})$/.exec(given ?? "");
   const portText = match?.[1];
   const port = Number(portText);
   if (
@@ -100,9 +101,10 @@ function serverOrigin(text: string | undefined): string {
   return `http://127.0.0.1:${port}`;
 }
 function sessionName(text: string | undefined): string {
-  if (text === undefined || !SESSION.test(text))
-    throw invalid("session must be printable ASCII without spaces");
-  return text;
+  const given = text ?? process.env.FORGE_HOP_SESSION;
+  if (given === undefined || !SESSION.test(given))
+    throw invalid("session is required");
+  return given;
 }
 function rememberLocalPath(value: string) {
   LOCAL_PATHS.add(value);
@@ -722,7 +724,7 @@ async function main(args: readonly string[]) {
     return;
   }
   if (command === "replay") {
-    const parsed = options(rest, ["server"], ["journal"]);
+    const parsed = options(rest, [], ["journal", "server"]);
     if (parsed.positional.length !== 1)
       throw invalid("invalid forge-hop arguments");
     const intentId = parsed.positional[0];
@@ -731,13 +733,13 @@ async function main(args: readonly string[]) {
     return;
   }
   if (command === "verify") {
-    const parsed = options(rest, ["server", "issue", "expect"]);
+    const parsed = options(rest, ["issue", "expect"], ["server"]);
     if (parsed.positional.length !== 0)
       throw invalid("invalid forge-hop arguments");
     await runVerify(parsed.values);
     return;
   }
-  const parsed = options(rest, ["server", "session", "input"], ["journal"]);
+  const parsed = options(rest, ["input"], ["journal", "server", "session"]);
   if (parsed.positional.length !== 0)
     throw invalid("invalid forge-hop arguments");
   await runOperation(command, parsed.values);
