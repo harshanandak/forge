@@ -5795,6 +5795,7 @@ const operations: Operations<WorkOperations> = {
       github = false,
       removing?: string,
       capture = false,
+      stdin?: string,
     ) => {
       const remaining = deadline - clock();
       if (remaining <= 0)
@@ -5811,6 +5812,7 @@ const operations: Operations<WorkOperations> = {
         ...(capture
           ? { capture: { headBytes: MERGE_FILE_OUTPUT_LIMIT, tailBytes: 0 } }
           : {}),
+        ...(stdin === undefined ? {} : { stdin }),
         ...(removing ? { leaveDirectory: removing } : {}),
         sensitive: true,
       });
@@ -6365,7 +6367,8 @@ const operations: Operations<WorkOperations> = {
         if (keepOpen && previous.filesAt === learnedAt) return undefined;
         learningRevision = record.revision;
         const paths = await readMergeFiles(
-          (args) => execute(args, checkout, false, undefined, true),
+          (args, stdin) =>
+            execute(args, checkout, false, undefined, true, stdin),
           learnedAt,
           head.toLowerCase(),
           refuse,
