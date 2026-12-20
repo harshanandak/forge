@@ -535,8 +535,9 @@ posixRelease("publish names npm's E error code", async () => {
     const result = await runTool("publish", server.url, bin, server.tagsFile);
     expect(result.code).toBe(1);
     expect(result.stderr).toBe(
-      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: E403\n`,
+      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: code E403 exit 1\n`,
     );
+    expect(result.stderr).not.toContain("/home/runner");
     expect(result.calls).toHaveLength(1);
   });
 });
@@ -547,94 +548,65 @@ posixRelease("publish names npm's ERR_ error code", async () => {
     const result = await runTool("publish", server.url, bin, server.tagsFile);
     expect(result.code).toBe(1);
     expect(result.stderr).toBe(
-      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: ERR_SOMETHING\n`,
+      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: code ERR_SOMETHING exit 1\n`,
     );
     expect(result.calls).toHaveLength(1);
   });
 });
 
 posixRelease(
-  "publish carries sanitized npm error lines when npm prints no code",
+  "publish reports an npm HTTP status without response text",
   async () => {
     await withRegistry(async (server, bin) => {
       failingNpm(bin, [
-        "printf 'npm error 404 Not Found - PUT https://registry.npmjs.org/southbrick\\n' >&2",
+        "printf 'npm error 404 Not Found - PUT https://registry.npmjs.org/southbrick - Not found\\n' >&2",
         "printf 'npm error registry refused the publish\\n' >&2",
       ]);
       const result = await runTool("publish", server.url, bin, server.tagsFile);
       expect(result.code).toBe(1);
       expect(result.stderr).toBe(
-        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: npm error 404 Not Found - PUT https://registry.npmjs.org/southbrick; npm error registry refused the publish [exit 1]\n`,
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: http 404 exit 1\n`,
       );
-      expect(result.stderr).not.toContain("no npm error code");
+      expect(result.stderr).not.toContain("https://registry.npmjs.org");
+      expect(result.stderr).not.toContain("Not Found");
       expect(result.calls).toHaveLength(1);
     });
   },
 );
 
-posixRelease("publish captures npm error lines from stdout", async () => {
+posixRelease("publish reads an npm HTTP status from stdout", async () => {
   await withRegistry(async (server, bin) => {
-    failingNpm(bin, ["printf 'npm error stdout registry answer\\n'"]);
+    failingNpm(bin, ["printf 'npm error 503 Registry unavailable\\n'"]);
     const result = await runTool("publish", server.url, bin, server.tagsFile);
     expect(result.code).toBe(1);
     expect(result.stderr).toBe(
-      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: npm error stdout registry answer [exit 1]\n`,
+      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: http 503 exit 1\n`,
     );
-    expect(result.calls).toHaveLength(1);
-  });
-});
-
-posixRelease("publish redacts a POSIX npm log path", async () => {
-  await withRegistry(async (server, bin) => {
-    failingNpm(bin, [
-      "printf 'npm error A complete log of this run can be found in: /home/runner/.npm/_logs/debug-0.log\\n' >&2",
-    ]);
-    const result = await runTool("publish", server.url, bin, server.tagsFile);
-    expect(result.code).toBe(1);
-    expect(result.stderr).toBe(
-      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: npm error A complete log of this run can be found in: <path> [exit 1]\n`,
-    );
-    expect(result.stderr).not.toContain("/home/runner");
+    expect(result.stderr).not.toContain("Registry unavailable");
     expect(result.calls).toHaveLength(1);
   });
 });
 
 posixRelease(
-  "publish redacts a Windows npm cache path with spaces",
-  async () => {
-    await withRegistry(async (server, bin) => {
-      const windowsPath =
-        "C:\\Users\\Release User\\AppData\\Local\\npm-cache\\_logs\\debug-0.log";
-      failingNpm(bin, [
-        `printf 'npm error A complete log of this run can be found in: %s\\n' '${windowsPath}' >&2`,
-      ]);
-      const result = await runTool("publish", server.url, bin, server.tagsFile);
-      expect(result.code).toBe(1);
-      expect(result.stderr).toBe(
-        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: npm error A complete log of this run can be found in: <path> [exit 1]\n`,
-      );
-      expect(result.stderr).not.toContain(windowsPath);
-      expect(result.stderr).not.toContain("Release User");
-      expect(result.calls).toHaveLength(1);
-    });
-  },
-);
-
-posixRelease(
-  "publish redacts the workspace path and token-like strings from npm errors",
+  "publish emits no credential or path text when npm has no structured error",
   async () => {
     await withRegistry(async (server, bin) => {
       const token = "npm_abcd1234abcd1234";
+      const posixPath = "/home/runner/.npm/_logs/debug-0.log";
+      const windowsPath =
+        "C:\\Users\\Release User\\AppData\\Local\\npm-cache\\_logs\\debug-0.log";
       failingNpm(bin, [
-        `printf 'npm error 404 Not Found in %s using ${token}\\n' "$PWD" >&2`,
+        `printf '%s\\n' 'npm error credential token=${token} at ${posixPath} ${windowsPath} in ${process.cwd()}' >&2`,
       ]);
       const result = await runTool("publish", server.url, bin, server.tagsFile);
       expect(result.code).toBe(1);
       expect(result.stderr).toBe(
-        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: npm error 404 Not Found in [workspace] using [redacted] [exit 1]\n`,
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: no npm error code (exit 1)\n`,
       );
-      expect(result.stderr).not.toContain(process.cwd());
       expect(result.stderr).not.toContain(token);
+      expect(result.stderr).not.toContain(posixPath);
+      expect(result.stderr).not.toContain(windowsPath);
+      expect(result.stderr).not.toContain(process.cwd());
       expect(result.calls).toHaveLength(1);
     });
   },

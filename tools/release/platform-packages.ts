@@ -100,26 +100,7 @@ async function get(path: string, name: string): Promise<Response> {
   return response;
 }
 const npmCode = /^npm error code ((?:E[A-Z0-9_]+|ERR_[A-Z0-9_]+))\r?$/m;
-const npmLine = /^npm error(?:\s|$)/;
-const prefixedToken =
-  /\b(?:npm_|fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[A-Za-z0-9_~+=-]{8,}/gi;
-const bearerToken = /(\b(?:bearer|basic)\s+)[^\s"',;]{2,}/gi;
-const namedToken =
-  /(\b[\w-]*(?:token|secret|password|passwd|api[_-]?key|credential|auth)[\w-]*\s*[:=]\s*["']?)[^\s"',;]{2,}/gi;
-const absolutePath = /(^|[\s"'(=])((?:[A-Za-z]:[\\/]|\\\\|\/)[^\r\n"']*)/g;
-function redact(line: string): string {
-  const cwd = process.cwd();
-  let clean = line
-    .replace(prefixedToken, "[redacted]")
-    .replace(bearerToken, "$1[redacted]")
-    .replace(namedToken, "$1[redacted]");
-  for (const form of new Set([cwd, cwd.replaceAll("\\", "/")]))
-    clean = clean.replaceAll(form, "[workspace]");
-  return clean.replace(absolutePath, "$1<path>");
-}
-function bounded(line: string, length: number): string {
-  return line.length > length ? `${line.slice(0, length - 3)}...` : line;
-}
+const npmHttp = /^npm error ([45]\d{2})(?:\s|$)/m;
 function npmDetail(error: unknown): string {
   const { status, signal, stdout, stderr } = error as {
     status?: number | null;
@@ -128,20 +109,19 @@ function npmDetail(error: unknown): string {
     stderr?: Buffer;
   };
   const text = (output: Buffer | undefined) => output?.toString("utf8") ?? "";
-  const code = npmCode.exec(text(stderr))?.[1];
-  if (code) return code;
-  const lines = [stderr, stdout].flatMap((output) =>
-    text(output)
-      .split(/\r?\n/)
-      .filter((line) => npmLine.test(line)),
-  );
-  const outcome = signal ? `signal ${signal}` : `exit ${status ?? "unknown"}`;
-  if (lines.length === 0) return `npm ${outcome} without npm error lines`;
-  const detail = lines
-    .slice(0, 5)
-    .map((line) => bounded(redact(line), 240))
-    .join("; ");
-  return bounded(`${detail} [${outcome}]`, 600);
+  const output = `${text(stderr)}\n${text(stdout)}`;
+  const code = npmCode.exec(output)?.[1];
+  const http = npmHttp.exec(output)?.[1];
+  const outcome = [
+    typeof status === "number" ? `exit ${status}` : undefined,
+    signal ? `signal ${signal}` : undefined,
+  ].filter((part): part is string => part !== undefined);
+  const detail = code ? `code ${code}` : http ? `http ${http}` : undefined;
+  if (detail) return [detail, ...outcome].join(" ");
+  const fallback = outcome.length
+    ? outcome.join(" ")
+    : `exit ${status ?? "unknown"}`;
+  return `no npm error code (${fallback})`;
 }
 function npm(args: string[], name: string, action: string): void {
   const env = { ...process.env };
