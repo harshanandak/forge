@@ -1,8 +1,8 @@
 import { isObject } from "../../core/config/pointer.ts";
 import { withAgentConfigLock } from "./trust-store.ts";
 import {
-  receipt,
-  record,
+  outcome,
+  settle,
   type Claims,
 } from "../../blocks/agent-config/write-back.ts";
 import {
@@ -327,18 +327,83 @@ export async function postToolUse(
   device: string,
   input: HookInput & Record<string, unknown>,
 ): Promise<object> {
-  const event = receipt(input);
-  if (!event) return allow;
+  const found = outcome(input);
+  if (!found) return allow;
   const file = stateFile(root, device, input);
   if (!file) throw new Error("Missing session or project");
+  const waiting =
+    found.generation === undefined &&
+    claimsAt(file).get(found.id)?.written === false;
+  const live = waiting ? await liveGeneration(root, input, found.id) : null;
   return withAgentConfigLock(device, () => {
     const claims = claimsAt(file);
-    if (record(claims, event)) {
+    if (settle(claims, found, live)) {
       ensurePrivateDirectory(dirname(file));
       writePrivateTextAtomic(file, JSON.stringify([...claims]));
     }
     return allow;
   });
+}
+
+async function liveGeneration(
+  root: string,
+  input: HookInput,
+  id: string,
+): Promise<number | null | undefined> {
+  const session = sessionId(input);
+  const cli = process.argv[1];
+  if (!session || !cli || !isAbsolute(cli)) return null;
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      (pair): pair is [string, string] => pair[1] !== undefined,
+    ),
+  );
+  env.FORGE_SESSION = session;
+  env.FORGE_DAEMON = "0";
+  try {
+    const port = createProcessPort({
+      supervision: {
+        cleanupTimeoutMs: 5000,
+        pollIntervalMs: 25,
+        drainTimeoutMs: 250,
+        maxConcurrent: 1,
+      },
+    });
+    const run = await port.run(
+      { kind: "resolved", path: process.execPath },
+      [cli, "issue", "show", id, "--json"],
+      {
+        cwd: typeof input.cwd === "string" ? input.cwd : root,
+        env,
+        timeoutMs: 10000,
+        maxOutputBytes: 4194304,
+      },
+    );
+    if (run.exitCode !== 0 || run.truncated || run.timedOut) return null;
+    const response = JSON.parse(run.stdout) as {
+      ok?: unknown;
+      result?: {
+        lease?: {
+          generation?: unknown;
+          expiresAt?: unknown;
+          releasedAt?: unknown;
+        };
+      };
+    };
+    if (response.ok !== true) return null;
+    const lease = response.result?.lease;
+    if (lease === undefined || lease === null) return undefined;
+    if (
+      typeof lease.generation !== "number" ||
+      typeof lease.expiresAt !== "string"
+    )
+      return null;
+    return !lease.releasedAt && Date.parse(lease.expiresAt) > Date.now()
+      ? lease.generation
+      : undefined;
+  } catch {
+    return null;
+  }
 }
 
 function pending(
