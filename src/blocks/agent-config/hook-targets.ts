@@ -115,7 +115,6 @@ function recoveryCommandLine(command: string): string | undefined {
   const line = command.slice(0, newline.index);
   if (line.endsWith("\\")) return;
   const words = line.match(tokens) ?? [];
-  if (words[words.length - 1] === "|") return;
   const operators = words.flatMap((word, index) =>
     word === "<<" ? [index] : [],
   );
@@ -160,12 +159,6 @@ function inputWords(stage: readonly string[]): string[] | undefined {
   return words;
 }
 
-function readOnlyInputStage(stage: readonly string[]): boolean {
-  return (
-    !!inputWords(stage)?.length && !shellTargets(stage.join(" "), () => {})
-  );
-}
-
 function recoveryInputStage(stage: readonly string[]): boolean {
   const words = inputWords(stage);
   const executable = words?.[0]?.toLowerCase();
@@ -183,21 +176,13 @@ export function isSessionStartHook(command: string): boolean {
   const lexed = line.trim().match(tokens) ?? [];
   if (
     !lexed.length ||
-    lexed.some((word) => commandControl.test(word) || outputRedirect.test(word))
+    lexed.some(
+      (word) =>
+        word === "|" || commandControl.test(word) || outputRedirect.test(word),
+    )
   )
     return false;
-  const stages: string[][] = [[]];
-  for (const word of lexed) {
-    if (word === "|") stages.push([]);
-    else stages[stages.length - 1]?.push(word);
-  }
-  const last = stages[stages.length - 1];
-  return (
-    stages.every((stage) => stage.length > 0) &&
-    !!last &&
-    recoveryInputStage(last) &&
-    stages.slice(0, -1).every(readOnlyInputStage)
-  );
+  return recoveryInputStage(lexed);
 }
 
 export function pushTargets(command: string): (string[] | null)[] {

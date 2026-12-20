@@ -135,7 +135,7 @@ test("forge --hook hook.session-start < session.json is allowed without orientat
   ).toEqual({ decision: "allow", message: "" });
 }, 15_000);
 
-test("printf output piped to the recovery hook is allowed without orientation", () => {
+test("printf output piped to the recovery hook is denied without orientation", () => {
   expect(
     orientationDecision(
       {
@@ -148,7 +148,11 @@ test("printf output piped to the recovery hook is allowed without orientation", 
       "/repo",
       () => false,
     ),
-  ).toEqual({ decision: "allow", message: "" });
+  ).toEqual({
+    decision: "deny",
+    message:
+      "Run forge --hook hook.session-start with this session's JSON in the destination project, then retry.",
+  });
 }, 15_000);
 
 for (const command of [
@@ -176,6 +180,22 @@ test("cp a b | forge --hook hook.session-start stays denied", () => {
       {
         tool_name: "Bash",
         tool_input: { command: "cp a b | forge --hook hook.session-start" },
+      },
+      "/repo",
+      () => false,
+    ),
+  ).toMatchObject({ decision: "deny" });
+}, 15_000);
+
+test("sed write output piped to the recovery hook stays denied", () => {
+  expect(
+    orientationDecision(
+      {
+        tool_name: "Bash",
+        tool_input: {
+          command:
+            "sed -n '$w /other/file' session.json | forge --hook hook.session-start",
+        },
       },
       "/repo",
       () => false,
