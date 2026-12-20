@@ -118,6 +118,7 @@ async function fixture(seedLink = true, pullUrl = url) {
     prBranch: "",
     localHead: "",
     retained: "",
+    ignored: "",
     ancestor: true,
     prBase: "main",
     prState: "MERGED",
@@ -187,6 +188,13 @@ async function fixture(seedLink = true, pullUrl = url) {
       },
       remove: (path: string) => {
         files.delete(path);
+      },
+      laneDiscard: (
+        _path: string,
+        _lanes: string,
+        entries: readonly string[],
+      ) => {
+        flags.calls.push(["laneDiscard", ...entries]);
       },
       inspect() {},
       list: () => [...files.keys()],
@@ -268,7 +276,9 @@ async function fixture(seedLink = true, pullUrl = url) {
         } else if (args[0] === "-C") {
           stdout = flags.leftover ? "true\n.worktrees/lane/\n" : "true\n\n";
           if (!flags.present) exitCode = 1;
-        } else if (args[0] === "worktree") {
+        } else if (args[0] === "status" && args.includes("--ignored"))
+          stdout = flags.ignored;
+        else if (args[0] === "worktree") {
           if (flags.deniedRemove) {
             flags.denied = true;
             exitCode = 128;
@@ -671,6 +681,53 @@ test("a retry from another worktree finishes cleanup after the lane directory wa
     await f.dispose();
   }
 }, 30000);
+
+test("lane close removes ignored trees natively before the worktree removal", async () => {
+  const f = await fixture();
+  try {
+    f.flags.ignored = "!! node_modules/\0!! cloud/\0";
+    expect(await f.close({ discardIgnored: true })).toMatchObject({
+      removed: true,
+      discarded: ["node_modules/", "cloud/"],
+    });
+    const discard = f.flags.calls.findIndex(
+      (args) => args[0] === "laneDiscard",
+    );
+    const removal = f.flags.calls.findIndex(
+      (args) => args[0] === "worktree" && args[1] === "remove",
+    );
+    expect(discard).toBeGreaterThanOrEqual(0);
+    expect(removal).toBeGreaterThan(discard);
+    expect(f.flags.calls[discard]).toEqual([
+      "laneDiscard",
+      "node_modules/",
+      "cloud/",
+    ]);
+    expect(f.flags.calls[removal]).toEqual([
+      "worktree",
+      "remove",
+      "--force",
+      "/lane",
+    ]);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a protected ignored path still refuses lane close without --discard-ignored", async () => {
+  const f = await fixture();
+  try {
+    f.flags.ignored = "!! keep.env\0";
+    const error = await refusal(() => f.close());
+    expect(error.code).toBe("INPUT_CONFLICT");
+    expect(error.message).toContain("keep.env");
+    expect(f.flags.calls.some((args) => args[0] === "laneDiscard")).toBe(false);
+    expect(f.flags.present).toBe(true);
+    expect(f.flags.branch).toBe(true);
+  } finally {
+    await f.dispose();
+  }
+});
 
 async function refusal(close: () => Promise<unknown>) {
   const previous = globals.fail;

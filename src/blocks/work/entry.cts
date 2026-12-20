@@ -6424,6 +6424,8 @@ const operations: Operations<WorkOperations> = {
         removed = false;
       if (found === "worktree") {
         await clean();
+        if (ignored.length)
+          files.laneDiscard(worktree, `${slash(checkout)}/.worktrees`, ignored);
         const removal = await execute(
           [
             "worktree",

@@ -10,6 +10,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -87,6 +88,7 @@ export interface CloneFilesService {
   remove(path: string, options?: CloneFileCondition): void;
   inspect(path: string, area?: CloneFileArea): CloneFileInspection | undefined;
   lane(path: string, lanes: string): CloneLaneState;
+  laneDiscard(path: string, lanes: string, entries: readonly string[]): void;
   list(
     path: string,
     maxEntries: number,
@@ -599,6 +601,48 @@ function canonicalLockPath(path: string): string {
   }
 }
 
+const laneLocal = (candidate: string): boolean =>
+  (process.platform === "win32"
+    ? /^[A-Za-z]:[\\/]/.test(candidate)
+    : /^\/(?!\/)/.test(candidate)) &&
+  !candidate
+    .split(/[\\/]/)
+    .some((segment) => segment === "." || segment === "..");
+const laneRefused = (): never =>
+  failure(
+    "INPUT_INVALID",
+    "Lane path checks take a local absolute path inside a .worktrees directory",
+  );
+const laneWithin = (base: string, target: string): void => {
+  const inside = relative(base, target);
+  if (!inside || /^\.\.(?:[\\/]|$)/.test(inside) || isAbsolute(inside))
+    laneRefused();
+};
+function laneChecks(path: string, lanes: string): void {
+  if (!laneLocal(path) || !laneLocal(lanes) || basename(lanes) !== ".worktrees")
+    laneRefused();
+  laneWithin(lanes, path);
+}
+function laneResolve(path: string): string {
+  let target = path;
+  const rest: string[] = [];
+  for (;;)
+    try {
+      target = join(realpathSync.native(target), ...rest);
+      break;
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT" || dirname(target) === target)
+        throw error;
+      rest.unshift(basename(target));
+      target = dirname(target);
+    }
+  return target;
+}
+function laneTarget(path: string, lanes: string): string {
+  const target = laneResolve(path);
+  laneWithin(realpathSync.native(lanes), target);
+  return target;
+}
 function createCloneFilesAccess(
   options: CloneFilesOptions,
   hooks: CloneFilesTestHooks = {},
@@ -1240,40 +1284,9 @@ function createCloneFilesAccess(
           "EFFECT_UNDECLARED",
           "Lane path checks require the declared files:read effect",
         );
-      const local = (candidate: string) =>
-        (process.platform === "win32"
-          ? /^[A-Za-z]:[\\/]/.test(candidate)
-          : /^\/(?!\/)/.test(candidate)) &&
-        !candidate
-          .split(/[\\/]/)
-          .some((segment) => segment === "." || segment === "..");
-      const refused = (): never =>
-        failure(
-          "INPUT_INVALID",
-          "Lane path checks take a local absolute path inside a .worktrees directory",
-        );
-      const within = (base: string, target: string) => {
-        const inside = relative(base, target);
-        if (!inside || /^\.\.(?:[\\/]|$)/.test(inside) || isAbsolute(inside))
-          refused();
-      };
-      if (!local(path) || !local(lanes) || basename(lanes) !== ".worktrees")
-        refused();
-      within(lanes, path);
+      laneChecks(path, lanes);
       if (stat(lanes) === null) return "missing";
-      let target = path;
-      const rest: string[] = [];
-      for (;;)
-        try {
-          target = join(realpathSync.native(target), ...rest);
-          break;
-        } catch (error) {
-          if (errorCode(error) !== "ENOENT" || dirname(target) === target)
-            throw error;
-          rest.unshift(basename(target));
-          target = dirname(target);
-        }
-      within(realpathSync.native(lanes), target);
+      const target = laneTarget(path, lanes);
       const info = stat(target);
       if (info === null) return "missing";
       if (!info.isDirectory()) return "leftover";
@@ -1287,6 +1300,31 @@ function createCloneFilesAccess(
         }
       } catch {
         return "leftover";
+      }
+    },
+    laneDiscard(path: string, lanes: string, entries: readonly string[]): void {
+      checkActive();
+      if (!options.write)
+        failure(
+          "EFFECT_UNDECLARED",
+          "Lane entry removal requires the declared files:write effect",
+        );
+      laneChecks(path, lanes);
+      if (stat(lanes) === null) return;
+      const target = laneTarget(path, lanes);
+      if (stat(target) === null) return;
+      for (const entry of entries) {
+        try {
+          const resolved = join(
+            target,
+            ...segmentsOf(entry.replace(/\/+$/, "")),
+          );
+          const inside = relative(target, laneResolve(resolved));
+          if (inside && !/^\.\.(?:[\\/]|$)/.test(inside) && !isAbsolute(inside))
+            rmSync(resolved, { recursive: true, force: true });
+        } catch {
+          continue;
+        }
       }
     },
     list(

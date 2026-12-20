@@ -221,6 +221,7 @@ async function fixture() {
     },
     inspect: () => undefined,
     lane: () => "missing" as const,
+    laneDiscard: () => {},
     list: () => [],
     lock: () => {
       flags.locked = true;

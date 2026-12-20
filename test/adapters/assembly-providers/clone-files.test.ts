@@ -131,6 +131,44 @@ test("lane checks follow a .worktrees directory linked outside the checkout and 
   );
 }, 30000);
 
+test("lane discard removes only entries contained inside the lane worktree", () => {
+  const { root, projectRoot, files, options } = fixture();
+  const lanes = join(projectRoot, ".worktrees"),
+    lane = join(lanes, "lane"),
+    outside = join(root, "outside");
+  mkdirSync(join(lane, "node_modules", "pkg"), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(join(lane, "node_modules", "pkg", "index.js"), "x");
+  writeFileSync(join(lane, ".git"), "gitdir: elsewhere");
+  writeFileSync(join(lane, "keep.env"), "x");
+  writeFileSync(join(outside, "nested"), "x");
+  symlinkSync(outside, join(lane, "escape"), "junction");
+  symlinkSync(outside, join(lane, "aliased"), "junction");
+  files.laneDiscard(lane, lanes, [
+    "node_modules/",
+    "keep.env",
+    "missing/",
+    "../outside",
+    ".",
+    "escape/",
+    "aliased/nested",
+  ]);
+  expect(existsSync(join(lane, "node_modules"))).toBe(false);
+  expect(existsSync(join(lane, "keep.env"))).toBe(false);
+  expect(existsSync(join(lane, ".git"))).toBe(true);
+  expect(existsSync(join(lane, "escape"))).toBe(true);
+  expect(existsSync(join(lane, "aliased"))).toBe(true);
+  expect(readFileSync(join(outside, "nested"), "utf8")).toBe("x");
+  expect(() =>
+    files.laneDiscard(join(projectRoot, "outside"), lanes, ["x"]),
+  ).toThrow(/INPUT_INVALID/);
+  const denied = createCloneFiles({ ...options, write: false });
+  expect(() => denied.laneDiscard(lane, lanes, ["x"])).toThrow(
+    /EFFECT_UNDECLARED/,
+  );
+  files.laneDiscard(join(lanes, "gone"), lanes, ["x"]);
+}, 30000);
+
 test("write authority and cancellation are enforced before creating directories", () => {
   const denied = fixture(false);
   expect(() => denied.files.write("nested/config", "x")).toThrow(
