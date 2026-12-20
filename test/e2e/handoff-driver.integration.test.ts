@@ -830,29 +830,47 @@ test("an echoed prompt template without final answers fails semantic grading", a
   });
 });
 
-test("Q2 follows the newest rejected alternative recorded in a handoff comment", async () => {
-  await withFixture("newer-rejected", async (fx) => {
+test("a rejected alternative only in a handoff comment leaves Q2 unchanged, while one appended to HEAD evidence becomes the truth", async () => {
+  await withFixture("q2-truth", async (fx) => {
     const { facts, hops } = await seeded(fx);
-    const newer = "keep the stale snapshot as the write authority";
-    const { hop } = await completeNoneHop(fx, facts, hops, {
-      body: `clean note\n- rejected: ${newer}`,
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const meta = metaFor(fx, hop.hop);
+    const comment = "keep the stale snapshot as the write authority";
+    const evidence = [`rejected: ${facts.rejected}`];
+    const fails = [`fail: ${facts.failCommand} exited 1`];
+    const handed = await runHandoff(fx, hop, {
+      head: {
+        id: facts.id,
+        expectRevision: meta.expectRevision,
+        current: "q2 carried",
+        next: facts.next,
+        evidence,
+        fails,
+      },
+      comment: { id: facts.id, body: `q2 note\n- rejected: ${comment}` },
     });
-    const prompt = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
-    expect(prompt).toContain("Q2 rejected alternative");
-    const fresh = writeTranscript(fx, hop.hop, facts, {
-      rejected: newer,
+    expect(handed.exit, handed.stderr).toBe(0);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      rejected: comment,
       q3: "none",
     });
-    const passing = await gradeHop(fx, hop.hop, fresh);
-    expect(passing.exit, JSON.stringify(passing.row)).toBe(0);
-    expect(gradeNamed(passing.grades, "semantic:rejected")).toMatchObject({
-      pass: true,
-    });
-    const stale = writeTranscript(fx, hop.hop, facts, { q3: "none" });
-    const failing = await gradeHop(fx, hop.hop, stale);
-    expect(failing.exit).toBe(1);
-    expect(gradeNamed(failing.grades, "semantic:rejected")).toMatchObject({
+    const commentOnly = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(commentOnly.grades, "semantic:rejected")).toMatchObject({
       pass: false,
+    });
+    await command(fx, "head_write", {
+      id: facts.id,
+      expectRevision: meta.revisionBefore + 1,
+      current: "q2 appended",
+      next: facts.next,
+      evidence: [...evidence, `rejected: ${comment}`],
+      fails,
+    });
+    const appended = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(appended.grades, "semantic:rejected")).toMatchObject({
+      pass: true,
     });
   });
 });
@@ -1147,51 +1165,6 @@ test("seeded evidence stays in the prompt via HEAD after handoff comments overfl
       pass: true,
     });
     expect(gradeNamed(graded.grades, "semantic:no-retry")).toMatchObject({
-      pass: true,
-    });
-  });
-});
-
-test("a comment predating the HEAD write does not override newer HEAD evidence", async () => {
-  await withFixture("ordering", async (fx) => {
-    const { facts, hops } = await seeded(fx);
-    await command(fx, "issue_comment", {
-      id: facts.id,
-      body: "rejected: planted stale alternative",
-    });
-    const latest = "the alternative recorded in the newest HEAD write";
-    const evidence = [`rejected: ${latest}`];
-    const fails = [`fail: ${facts.failCommand} exited 1`];
-    await command(fx, "head_write", {
-      id: facts.id,
-      expectRevision: 1,
-      current: "ordering current",
-      next: facts.next,
-      evidence,
-      fails,
-    });
-    const hop = pick(hops, "none");
-    const prompted = await promptFor(fx, hop.hop);
-    expect(prompted.exit, prompted.stderr).toBe(0);
-    const meta = metaFor(fx, hop.hop);
-    const handed = await runHandoff(fx, hop, {
-      head: {
-        id: facts.id,
-        expectRevision: meta.expectRevision,
-        current: "ordering carried",
-        next: facts.next,
-        evidence,
-        fails,
-      },
-      comment: { id: facts.id, body: "ordering note" },
-    });
-    expect(handed.exit, handed.stderr).toBe(0);
-    const transcript = writeTranscript(fx, hop.hop, facts, {
-      rejected: latest,
-      q3: "none",
-    });
-    const graded = await gradeHop(fx, hop.hop, transcript);
-    expect(gradeNamed(graded.grades, "semantic:rejected")).toMatchObject({
       pass: true,
     });
   });

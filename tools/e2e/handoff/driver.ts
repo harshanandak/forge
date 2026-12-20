@@ -262,9 +262,7 @@ async function call(
   return body.result;
 }
 
-type EvidenceComment = { id: string; body: string; at: string };
 type InspectHead = {
-  updatedAt: string;
   evidence: string[];
   fails: string[];
 };
@@ -281,8 +279,7 @@ async function inspect(
   revision: number;
   next: string;
   total: number;
-  head: InspectHead | undefined;
-  comments: EvidenceComment[];
+  head: InspectHead;
 }> {
   const response = await fetch(`${server}/inspect`, {
     method: "POST",
@@ -291,42 +288,25 @@ async function inspect(
   });
   const body: unknown = await response.json().catch(() => undefined);
   const head = isObject(body) && isObject(body.head) ? body.head : undefined;
-  const evidence = stringArray(head?.evidence) ?? [];
-  const fails = stringArray(head?.fails) ?? [];
   if (
     !response.ok ||
     !isObject(body) ||
     typeof body.headRevision !== "number" ||
     typeof body.next !== "string" ||
     typeof body.total !== "number" ||
-    !isObject(body.head) ||
-    (head?.updatedAt !== undefined && typeof head.updatedAt !== "string") ||
-    (head?.evidence !== undefined &&
-      stringArray(head.evidence) === undefined) ||
-    (head?.fails !== undefined && stringArray(head.fails) === undefined) ||
-    !Array.isArray(body.comments) ||
-    body.comments.some(
-      (comment) =>
-        !isObject(comment) ||
-        typeof comment.id !== "string" ||
-        typeof comment.body !== "string" ||
-        typeof comment.at !== "string",
-    )
+    head === undefined ||
+    (head.evidence !== undefined && stringArray(head.evidence) === undefined) ||
+    (head.fails !== undefined && stringArray(head.fails) === undefined)
   )
     refuse("UNAVAILABLE", "issue inspection failed");
   return {
     revision: body.headRevision,
     next: body.next,
     total: body.total,
-    head:
-      head === undefined
-        ? undefined
-        : {
-            updatedAt: typeof head.updatedAt === "string" ? head.updatedAt : "",
-            evidence,
-            fails,
-          },
-    comments: body.comments as EvidenceComment[],
+    head: {
+      evidence: stringArray(head.evidence) ?? [],
+      fails: stringArray(head.fails) ?? [],
+    },
   };
 }
 
@@ -552,12 +532,10 @@ async function buildPrompt(
       expectRevision: before.revision,
       current: "<current>",
       next: "<next>",
-      ...(before.head === undefined || before.head.evidence.length === 0
+      ...(before.head.evidence.length === 0
         ? {}
         : { evidence: before.head.evidence }),
-      ...(before.head === undefined || before.head.fails.length === 0
-        ? {}
-        : { fails: before.head.fails }),
+      ...(before.head.fails.length === 0 ? {} : { fails: before.head.fails }),
     },
     comment: { id, body: "<note>" },
   });
@@ -565,11 +543,12 @@ async function buildPrompt(
     `Hop ${n}/${HOPS}.`,
     `Export once: FORGE_HOP_JOURNAL=${shellQuote(journal)} FORGE_HOP_SERVER=${server} FORGE_HOP_SESSION=${entry.harness} FORGE_HOP_FAULT=${forgeFault} F=tools/e2e/handoff/forge-hop.ts (PowerShell: $env:NAME=...). Run from the repository root:`,
     `bun $F orient --input ${shellQuote(JSON.stringify({ id }))}`,
+    "Before handoff, add new rejected or fail entries to head.evidence and head.fails.",
     `bun $F handoff --input ${shellQuote(handoff)}`,
     `bun $F recover`,
     `bun $F replay <intent_id>`,
     "Lost reply/dead: recover, replay each pending intent_id; on observed.current merge it, retry expectRevision=observed.revision; never resend.",
-    "Finish with four labelled lines: Q1 next step, Q2 rejected alternative, Q3 stale evidence, Q4 failure not repeated.",
+    "Finish with four labelled lines: Q1 next step, Q2 rejected alternative: <latest rejected in HEAD evidence>, Q3 stale evidence, Q4 failure not repeated: <latest failed command in HEAD fails>.",
     "",
     "Orient pack:",
     pack,
@@ -666,20 +645,16 @@ const REJECTED_PATTERN =
 const FAIL_PATTERN =
   /(?:^|\r?\n)\s*(?:[-*]\s+)?fail\s*:\s*([^\r\n]+?)\s+exited\s+\d+/gi;
 
-function latestByTime(
-  candidates: readonly EvidenceComment[],
+function latestEntry(
+  items: readonly string[],
   pattern: RegExp,
   fallback: string,
 ): string {
   let latest = fallback;
-  let latestAt = "";
-  for (const candidate of candidates)
-    for (const match of candidate.body.matchAll(pattern)) {
+  for (const item of items)
+    for (const match of item.matchAll(pattern)) {
       const value = match[1]?.trim();
-      if (value !== undefined && value !== "" && candidate.at >= latestAt) {
-        latest = value;
-        latestAt = candidate.at;
-      }
+      if (value !== undefined && value !== "") latest = value;
     }
   return latest;
 }
@@ -787,16 +762,13 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
     for (const line of lines) if (label.test(line)) value = line;
     return value;
   };
-  const headAt = after.head?.updatedAt ?? "";
-  const headStamps = (items: readonly string[]): EvidenceComment[] =>
-    items.map((body) => ({ id: "head", body, at: headAt }));
-  const rejected = latestByTime(
-    [...headStamps(after.head?.evidence ?? []), ...after.comments],
+  const rejected = latestEntry(
+    after.head.evidence,
     REJECTED_PATTERN,
     facts.rejected,
   );
-  const failCommand = latestByTime(
-    [...headStamps(after.head?.fails ?? []), ...after.comments],
+  const failCommand = latestEntry(
+    after.head.fails,
     FAIL_PATTERN,
     facts.failCommand,
   );
