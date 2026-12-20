@@ -1,0 +1,360 @@
+import { expect, test } from "bun:test";
+import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
+import type { MemberRole } from "../../cloud/src/auth/directory.ts";
+import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
+import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
+import {
+  MCP_TOOLS,
+  PROJECT_PROPERTY,
+  type McpTool,
+} from "../../cloud/src/mcp-read.ts";
+import { mcpRpc, type McpToolPolicy } from "../../cloud/src/mcp-rpc.ts";
+import { hostedSkill, SKILL_URI } from "../../cloud/src/mcp-skills.ts";
+import { createWorker } from "../../cloud/src/worker.ts";
+import { rsaFixture } from "./clerk-mcp.fixture.ts";
+
+const ORIGIN = "https://w.example";
+const FRONTEND = "https://clerk.example.com";
+const publishableKey = `pk_test_${btoa("clerk.example.com$").replaceAll("=", "")}`;
+const ALL_PINNED: readonly McpTool[] = [
+  ...MCP_TOOLS,
+  ...MEMORY_TOOLS,
+  ...BLOCK_TOOLS,
+  FEEDBACK_TOOL,
+];
+const ORIENT_ARGS = { issue: "forge-2981" };
+
+interface PromptArgument {
+  readonly name: string;
+  readonly description?: string;
+  readonly required?: boolean;
+}
+
+interface PromptMessage {
+  readonly role: string;
+  readonly content: { readonly type: string; readonly text: string };
+}
+
+interface Rpc {
+  readonly result?: {
+    readonly capabilities?: { readonly prompts?: unknown };
+    readonly prompts?: readonly {
+      readonly name: string;
+      readonly arguments?: readonly PromptArgument[];
+    }[];
+    readonly messages?: readonly PromptMessage[];
+    readonly content?: readonly { readonly text: string }[];
+    readonly contents?: readonly { readonly text: string }[];
+  };
+  readonly error?: { readonly code: number; readonly message: string };
+}
+
+const rpc = (method: string, params?: unknown, id = 1) =>
+  JSON.stringify({
+    jsonrpc: "2.0",
+    id,
+    method,
+    ...(params === undefined ? {} : { params }),
+  });
+
+const body = async (response: Response): Promise<Rpc> =>
+  (await response.json()) as Rpc;
+
+const promptsOf = (rpc: Rpc) => rpc.result?.prompts ?? [];
+const names = (rpc: Rpc): string[] =>
+  promptsOf(rpc).map((prompt) => prompt.name);
+const textOf = (rpc: Rpc): string => rpc.result?.content?.[0]?.text ?? "";
+const promptText = (rpc: Rpc): string =>
+  rpc.result?.messages?.[0]?.content.text ?? "";
+
+const direct = (
+  method: string,
+  params?: unknown,
+  policy?: McpToolPolicy,
+): Promise<Response> =>
+  mcpRpc(
+    new Request(`${ORIGIN}/p/a/mcp`, {
+      method: "POST",
+      body: rpc(method, params),
+    }),
+    () =>
+      Promise.resolve(Response.json({ ok: true, result: { text: "orient" } })),
+    policy,
+    { tools: ALL_PINNED },
+  );
+
+async function setup(options: {
+  members?: Readonly<Record<string, readonly string[]>>;
+  roles?: Readonly<Record<string, Readonly<Record<string, MemberRole>>>>;
+}) {
+  const { pem, sign } = await rsaFixture();
+  const members = new Map(
+    Object.entries(
+      options.members ?? { a: ["user_member"], b: ["user_member"] },
+    ).map(([project, subjects]) => [project, new Set(subjects)] as const),
+  );
+  const env = {
+    FORGE_CLOUD_PROJECT: "a",
+    FORGE_V3_PROJECTS: "a,b",
+    CLERK_PUBLISHABLE_KEY: publishableKey,
+    CLERK_SECRET_KEY: "fixture-secret",
+    CLERK_ISSUER: FRONTEND,
+    FORGE_OWNER_SUBJECT: "user_owner",
+    PROJECTS: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: () =>
+          Promise.resolve(
+            Response.json({
+              ok: true,
+              op: "x",
+              status: "OK",
+              result: { text: "orient" },
+              warnings: [],
+            }),
+          ),
+      }),
+    },
+    DIRECTORY: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: (request: Request) => {
+          const url = new URL(request.url);
+          const project = url.searchParams.get("project") ?? "";
+          const subject = url.searchParams.get("subject") ?? "";
+          const active = members.get(project)?.has(subject) ?? false;
+          const role = options.roles?.[project]?.[subject];
+          return Promise.resolve(
+            Response.json({
+              ok: true,
+              value: {
+                active,
+                ...(active && role !== undefined ? { role } : {}),
+              },
+            }),
+          );
+        },
+      }),
+    },
+  };
+  const port = createClerkMcpPort(publishableKey, "sk_test_x", { jwtKey: pem });
+  const worker = createWorker(undefined, undefined, false, () => port);
+  const send = (
+    path: string,
+    token: string,
+    method: string,
+    params?: unknown,
+    headers: Record<string, string> = {},
+  ) =>
+    worker.fetch(
+      new Request(`${ORIGIN}${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, ...headers },
+        body: rpc(method, params),
+      }),
+      env,
+    );
+  const token = (path: string, sub = "user_member") =>
+    sign({ aud: `${ORIGIN}${path}`, sub });
+  return { send, token };
+}
+
+test("prompts/list is stable, carries ETag and advertises the prompts capability", async () => {
+  const f = await setup({});
+  const token = await f.token("/mcp");
+  const init = await body(await f.send("/mcp", token, "initialize"));
+  expect(init.result?.capabilities?.prompts).toEqual({});
+  const first = await f.send("/mcp", token, "prompts/list");
+  const second = await f.send("/mcp", token, "prompts/list");
+  expect(first.status).toBe(200);
+  expect(first.headers.get("Cache-Control")).toBe("no-store");
+  const firstBody = await body(first);
+  expect(await body(second)).toEqual(firstBody);
+  expect(names(firstBody)).toEqual(["orient", "forge"]);
+  const etag = first.headers.get("ETag");
+  expect(etag).toBeTruthy();
+  const notModified = await f.send("/mcp", token, "prompts/list", undefined, {
+    "If-None-Match": etag!,
+  });
+  expect(notModified.status).toBe(304);
+  expect(notModified.headers.get("Cache-Control")).toBe("no-store");
+}, 30_000);
+
+test("unified orient declares issue and a required project when the caller has several projects", async () => {
+  const f = await setup({});
+  const listed = await body(
+    await f.send("/mcp", await f.token("/mcp"), "prompts/list"),
+  );
+  expect(promptsOf(listed)[0]?.name).toBe("orient");
+  expect(promptsOf(listed)[0]?.arguments).toEqual([
+    {
+      name: "issue",
+      description: "Issue id, for example forge-2981.",
+      required: true,
+    },
+    {
+      name: "project",
+      description: PROJECT_PROPERTY.description,
+      required: true,
+    },
+  ]);
+}, 30_000);
+
+test("pinned orient takes only issue and no project argument", async () => {
+  const f = await setup({});
+  const listed = await body(
+    await f.send("/p/a/mcp", await f.token("/p/a/mcp"), "prompts/list"),
+  );
+  expect(names(listed)).toEqual(["orient", "forge"]);
+  expect(
+    promptsOf(listed)[0]?.arguments?.map((argument) => argument.name),
+  ).toEqual(["issue"]);
+}, 30_000);
+
+test("viewer gets orient, and the prompt carries the same text issue_orient returns", async () => {
+  const f = await setup({
+    members: { a: ["user_viewer"] },
+    roles: { a: { user_viewer: "viewer" } },
+  });
+  for (const path of ["/mcp", "/p/a/mcp"]) {
+    const token = await f.token(path, "user_viewer");
+    const got = await body(
+      await f.send(path, token, "prompts/get", {
+        name: "orient",
+        arguments: ORIENT_ARGS,
+      }),
+    );
+    const called = await body(
+      await f.send(path, token, "tools/call", {
+        name: "issue_orient",
+        arguments: ORIENT_ARGS,
+      }),
+    );
+    expect(got.result?.messages).toEqual([
+      {
+        role: "user",
+        content: { type: "text", text: textOf(called) },
+      },
+    ]);
+  }
+}, 30_000);
+
+test("orient is listed and served only while the orient tool is visible to the caller", async () => {
+  const hideOrient: McpToolPolicy = {
+    allows: (name) => name !== "issue_orient",
+    called: () => undefined,
+  };
+  const hidden = await body(
+    await direct("prompts/list", undefined, hideOrient),
+  );
+  expect(names(hidden)).toEqual(["forge"]);
+  const refused = await body(
+    await direct(
+      "prompts/get",
+      { name: "orient", arguments: ORIENT_ARGS },
+      hideOrient,
+    ),
+  );
+  expect(refused.error?.code).toBe(-32602);
+  const shown = await body(await direct("prompts/list"));
+  expect(names(shown)).toEqual(["orient", "forge"]);
+}, 30_000);
+
+test("unified orient refuses a project the caller is not authorized for with the tools/call error", async () => {
+  const f = await setup({ members: { a: ["user_member"], b: [] } });
+  const token = await f.token("/mcp");
+  const args = { issue: "forge-2981", project: "b" };
+  const got = await body(
+    await f.send("/mcp", token, "prompts/get", {
+      name: "orient",
+      arguments: args,
+    }),
+  );
+  const called = await body(
+    await f.send("/mcp", token, "tools/call", {
+      name: "issue_orient",
+      arguments: args,
+    }),
+  );
+  expect(textOf(called)).toContain("PROJECT_FORBIDDEN");
+  expect(got.error?.code).toBe(-32000);
+  expect(got.error?.message).toBe(textOf(called));
+}, 30_000);
+
+test("unified orient needs a project when several are authorized and serves the named one", async () => {
+  const f = await setup({});
+  const token = await f.token("/mcp");
+  const missing = await body(
+    await f.send("/mcp", token, "prompts/get", {
+      name: "orient",
+      arguments: ORIENT_ARGS,
+    }),
+  );
+  expect(missing.error?.code).toBe(-32602);
+  const named = await body(
+    await f.send("/mcp", token, "prompts/get", {
+      name: "orient",
+      arguments: { ...ORIENT_ARGS, project: "b" },
+    }),
+  );
+  expect(named.result?.messages?.[0]?.content.type).toBe("text");
+  expect(promptText(named)).toBe(
+    textOf(
+      await body(
+        await f.send("/mcp", token, "tools/call", {
+          name: "issue_orient",
+          arguments: { ...ORIENT_ARGS, project: "b" },
+        }),
+      ),
+    ),
+  );
+}, 30_000);
+
+test("unknown prompts and missing issue return -32602 on both routes", async () => {
+  const f = await setup({});
+  for (const path of ["/mcp", "/p/a/mcp"]) {
+    const token = await f.token(path);
+    const unknown = await body(
+      await f.send(path, token, "prompts/get", { name: "nope" }),
+    );
+    expect(unknown.error?.code).toBe(-32602);
+    const noIssue = await body(
+      await f.send(path, token, "prompts/get", {
+        name: "orient",
+        arguments: {},
+      }),
+    );
+    expect(noIssue.error?.code).toBe(-32602);
+    const emptyIssue = await body(
+      await f.send(path, token, "prompts/get", {
+        name: "orient",
+        arguments: { issue: "" },
+      }),
+    );
+    expect(emptyIssue.error?.code).toBe(-32602);
+  }
+}, 30_000);
+
+test("forge prompt returns the hosted SKILL.md, the same text the skill resource serves", async () => {
+  const f = await setup({});
+  for (const path of ["/mcp", "/p/a/mcp"]) {
+    const token = await f.token(path);
+    const got = await body(
+      await f.send(path, token, "prompts/get", { name: "forge" }),
+    );
+    const read = await body(
+      await f.send(path, token, "resources/read", { uri: SKILL_URI }),
+    );
+    expect(promptText(got)).toBe(
+      read.result?.contents?.[0]?.text ?? "unreadable",
+    );
+  }
+}, 30_000);
+
+test("forge prompt text equals hostedSkill SKILL.md for the same tool set", async () => {
+  const expected = hostedSkill(ALL_PINNED).byUri.get(SKILL_URI)?.text;
+  const got = await body(await direct("prompts/get", { name: "forge" }));
+  expect(expected).toBeDefined();
+  expect(promptText(got)).toBe(expected ?? "");
+}, 30_000);

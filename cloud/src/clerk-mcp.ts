@@ -35,6 +35,7 @@ import {
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { compareVersions, type BlockValue } from "./v3-block.ts";
 import {
+  PROMPT_METHODS,
   SKILL_RESOURCE_METHODS,
   mcpRpc,
   parseBoundedMcpBody,
@@ -572,7 +573,8 @@ export async function clerkMcpRoute(
       if (
         peeked.method === "tools/list" ||
         (peeked.method !== undefined &&
-          SKILL_RESOURCE_METHODS.has(peeked.method)) ||
+          (SKILL_RESOURCE_METHODS.has(peeked.method) ||
+            PROMPT_METHODS.has(peeked.method))) ||
         (peeked.method === "tools/call" &&
           peeked.name !== undefined &&
           !staticNames.has(peeked.name))
@@ -693,6 +695,7 @@ export async function clerkMcpRoute(
     return mcpRpc(request, run, policy, {
       tools: UNIFIED_TOOLS,
       visibleTools: visibleTools(UNIFIED_TOOLS, [...allowedProjects.values()]),
+      projectArg: allowedProjects.size > 1 ? "required" : "optional",
     });
   }
   const pinnedProject = project!;

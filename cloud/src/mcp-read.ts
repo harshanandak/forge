@@ -287,7 +287,7 @@ export const LIST_PROJECTS_TOOL: McpTool = {
   annotations: READ_ONLY_TOOL_ANNOTATIONS,
 };
 
-const PROJECT_PROPERTY = {
+export const PROJECT_PROPERTY = {
   type: "string",
   description:
     "Project name from list_projects; required when you are authorized for more than one.",
