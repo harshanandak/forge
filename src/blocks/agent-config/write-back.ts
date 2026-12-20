@@ -145,19 +145,22 @@ export function receipt(input: HookInput & Fields): Receipt | undefined {
   return toReceipt(outcome(input));
 }
 
-export function settle(claims: Claims, found: Outcome | undefined): boolean {
+export function settle(
+  claims: Claims,
+  found: Outcome | undefined,
+  live: number | null | undefined,
+): boolean {
   if (!found) return false;
   const event = toReceipt(found);
   if (event && record(claims, event)) return true;
   const current = claims.get(found.id);
-  if (
-    found.verb === "claim" ||
-    found.conflict ||
-    !current ||
-    current.written ||
-    (found.generation !== undefined && found.generation <= current.generation)
-  )
+  if (found.verb === "claim" || found.conflict || !current || current.written)
     return false;
+  const superseded =
+    found.generation !== undefined
+      ? found.generation > current.generation
+      : live !== null && (live === undefined || live > current.generation);
+  if (!superseded) return false;
   current.written = true;
   return true;
 }

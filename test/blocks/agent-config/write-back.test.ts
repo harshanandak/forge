@@ -321,35 +321,69 @@ const reply = (verb: string, target: string, result: object) => ({
   },
 });
 
-test("an expired or released claim is settled by this session's successful write-back", () => {
+test("an expired or released claim is settled when its lease is no longer live", () => {
   const expired: Claims = new Map();
-  settle(expired, outcome(reply("claim", id, result)));
+  settle(expired, outcome(reply("claim", id, result)), undefined);
   expect(expired.get(id)).toEqual({ generation: 2, written: false });
-  expect(settle(expired, outcome(reply("comment", id, { id })))).toBe(true);
+  expect(
+    settle(expired, outcome(reply("comment", id, { id })), undefined),
+  ).toBe(true);
   expect(expired.get(id)?.written).toBe(true);
 
   const released: Claims = new Map();
-  settle(released, outcome(reply("claim", id, result)));
-  expect(settle(released, outcome(reply("release", id, { id })))).toBe(false);
+  settle(released, outcome(reply("claim", id, result)), undefined);
+  expect(
+    settle(released, outcome(reply("release", id, { id })), undefined),
+  ).toBe(false);
   expect(released.get(id)?.written).toBe(false);
-  expect(settle(released, outcome(reply("comment", id, { id })))).toBe(true);
+  expect(
+    settle(released, outcome(reply("comment", id, { id })), undefined),
+  ).toBe(true);
   expect(released.get(id)?.written).toBe(true);
+}, 5000);
+
+test("a delayed write-back cannot settle a reclaimed claim that is still live", () => {
+  const claims: Claims = new Map();
+  settle(claims, outcome(reply("claim", id, result)), undefined);
+  const delayed = outcome(reply("comment", id, { id }));
+  settle(claims, outcome(reply("claim", id, { id, generation: 3 })), undefined);
+  expect(claims.get(id)).toEqual({ generation: 3, written: false });
+  expect(settle(claims, delayed, 3)).toBe(false);
+  expect(claims.get(id)).toEqual({ generation: 3, written: false });
+  expect([...claims.values()].some((claim) => !claim.written)).toBe(true);
+}, 5000);
+
+test("a generationless write-back is ignored while the lease state is unknown", () => {
+  const claims: Claims = new Map();
+  settle(claims, outcome(reply("claim", id, result)), undefined);
+  expect(settle(claims, outcome(reply("comment", id, { id })), null)).toBe(
+    false,
+  );
+  expect(claims.get(id)?.written).toBe(false);
 }, 5000);
 
 test("a write-back carrying a newer generation settles the superseded claim", () => {
   const claims: Claims = new Map();
-  settle(claims, outcome(reply("claim", id, result)));
+  settle(claims, outcome(reply("claim", id, result)), undefined);
   expect(
-    settle(claims, outcome(reply("comment", id, { id, generation: 3 }))),
+    settle(
+      claims,
+      outcome(reply("comment", id, { id, generation: 3 })),
+      undefined,
+    ),
   ).toBe(true);
   expect(claims.get(id)?.written).toBe(true);
 }, 5000);
 
 test("a live claim still requires its matching write-back", () => {
   const claims: Claims = new Map();
-  settle(claims, outcome(reply("claim", id, result)));
+  settle(claims, outcome(reply("claim", id, result)), undefined);
   expect(
-    settle(claims, outcome(reply("comment", id, { id, generation: 1 }))),
+    settle(
+      claims,
+      outcome(reply("comment", id, { id, generation: 1 })),
+      undefined,
+    ),
   ).toBe(false);
   const failedWrite = {
     ...reply("comment", id, { id }),
@@ -358,17 +392,23 @@ test("a live claim still requires its matching write-back", () => {
       stdout: JSON.stringify({ ok: true, op: "issue.comment", result: { id } }),
     },
   };
-  expect(settle(claims, outcome(failedWrite))).toBe(false);
+  expect(settle(claims, outcome(failedWrite), undefined)).toBe(false);
   expect(claims.get(id)).toEqual({ generation: 2, written: false });
-  expect(settle(claims, outcome(reply("comment", id, result)))).toBe(true);
+  expect(settle(claims, outcome(reply("comment", id, result)), undefined)).toBe(
+    true,
+  );
   expect(claims.get(id)?.written).toBe(true);
 }, 5000);
 
 test("a write-back on another issue leaves the original claim pending", () => {
   const claims: Claims = new Map();
-  settle(claims, outcome(reply("claim", id, result)));
+  settle(claims, outcome(reply("claim", id, result)), undefined);
   expect(
-    settle(claims, outcome(reply("comment", "demo-2", { id: "demo-2" }))),
+    settle(
+      claims,
+      outcome(reply("comment", "demo-2", { id: "demo-2" })),
+      undefined,
+    ),
   ).toBe(false);
   expect(claims.get(id)?.written).toBe(false);
 }, 5000);
