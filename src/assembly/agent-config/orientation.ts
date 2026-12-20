@@ -363,13 +363,16 @@ export async function settleClaims(
   const at = stateProject(root, input);
   if (!at) throw new Error("Missing session or project");
   const file = claimFile(device, at);
-  const waiting =
-    found.generation === undefined &&
-    claimsAt(file).get(found.id)?.written === false;
+  const observed = claimsAt(file).get(found.id);
+  const waiting = found.generation === undefined && observed?.written === false;
   const live = waiting ? await leases(at.target, at.session, found.id) : null;
   return withAgentConfigLock(device, () => {
     const claims = claimsAt(file);
-    if (settle(claims, found, live)) {
+    const current = claims.get(found.id);
+    const unchanged =
+      current?.generation === observed?.generation &&
+      current?.written === observed?.written;
+    if (settle(claims, found, unchanged ? live : null)) {
       ensurePrivateDirectory(dirname(file));
       writePrivateTextAtomic(file, JSON.stringify([...claims]));
     }

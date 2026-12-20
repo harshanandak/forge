@@ -167,3 +167,48 @@ test("a failed lease lookup leaves the live claim pending", async () => {
     f.done();
   }
 }, 5000);
+
+test("a claim recorded while the lease lookup is in flight stays pending", async () => {
+  const f = fixture();
+  try {
+    const leases: LeaseReader = (project) =>
+      settleClaims(
+        project,
+        f.device,
+        call(project, project, "forge-next issue claim " + id, "issue.claim", {
+          id,
+          generation: 4,
+        }),
+        () => Promise.resolve(undefined),
+      ).then(() => undefined);
+    await settleClaims(
+      f.tool,
+      f.device,
+      call(f.tool, f.tool, "forge-next issue claim " + id, "issue.claim", {
+        id,
+        generation: 3,
+      }),
+      () => Promise.resolve(undefined),
+    );
+    await settleClaims(
+      f.tool,
+      f.device,
+      call(
+        f.tool,
+        f.tool,
+        "forge-next issue comment " + id + " --body Done",
+        "issue.comment",
+        { id },
+      ),
+      leases,
+    );
+    const pending = stop(f.tool, f.device, {
+      session_id: "lease-dir",
+      cwd: f.tool,
+    }) as { decision: string; message: string };
+    expect(pending.decision).toBe("block");
+    expect(pending.message).toContain("generation 4");
+  } finally {
+    f.done();
+  }
+}, 5000);
