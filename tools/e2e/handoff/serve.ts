@@ -159,7 +159,7 @@ function openDatabase(path: string): {
   return { db, close: () => raw.close(true) };
 }
 
-type StateLeaf = {
+export type StateLeaf = {
   readonly path: string;
   readonly exists: boolean;
 };
@@ -169,7 +169,7 @@ const pathOutside = (root: string, path: string): boolean => {
   return delta === ".." || delta.startsWith(`..${sep}`) || isAbsolute(delta);
 };
 
-function stateLeaf(stateDir: string, name: string): StateLeaf {
+export function stateLeaf(stateDir: string, name: string): StateLeaf {
   const path = join(stateDir, name);
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (info?.isSymbolicLink())
@@ -330,6 +330,100 @@ function parseBody(text: string):
   return { tool, input, principal };
 }
 
+type InspectComment = { id: string; body: string };
+const INSPECT_ACTOR = "forge-hop-inspect";
+
+async function internalRead(
+  project: Project,
+  op: string,
+  input: Record<string, unknown>,
+): Promise<unknown> {
+  const owner = `oauth-owner:${INSPECT_ACTOR}`;
+  const response = await project.fetch(
+    new Request(`http://${LOOPBACK}/p/${PROJECT}/test-v3/command`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forge-Owner": owner,
+        "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
+      },
+      body: mcpCommandBody(
+        op,
+        input,
+        INSPECT_ACTOR,
+        `inspect-${crypto.randomUUID()}`,
+      ),
+    }),
+  );
+  const body: unknown = await response.json();
+  if (
+    response.status !== 200 ||
+    !isRecord(body) ||
+    body.ok !== true ||
+    !("result" in body)
+  )
+    return Response.json(body, { status: response.status });
+  return body.result;
+}
+
+function parseInspect(text: string): string | Response {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return refusal(400, "INPUT_INVALID", "body must be JSON");
+  }
+  if (
+    !isRecord(parsed) ||
+    Object.keys(parsed).some((key) => key !== "issue") ||
+    typeof parsed.issue !== "string" ||
+    parsed.issue.length < 1 ||
+    parsed.issue.length > 200
+  )
+    return refusal(400, "INPUT_INVALID", "body must be { issue }");
+  return parsed.issue;
+}
+
+function inspectComments(value: unknown): InspectComment[] | undefined {
+  if (!isRecord(value) || !Array.isArray(value.records)) return undefined;
+  const comments: InspectComment[] = [];
+  for (const record of value.records) {
+    if (
+      !isRecord(record) ||
+      typeof record.key !== "string" ||
+      !isRecord(record.value) ||
+      typeof record.value.body !== "string"
+    )
+      return undefined;
+    comments.push({ id: record.key, body: record.value.body });
+  }
+  return comments;
+}
+
+async function inspect(project: Project, request: Request): Promise<Response> {
+  const issue = parseInspect(await request.text());
+  if (issue instanceof Response) return issue;
+  const input = { id: issue };
+  const headResult = await internalRead(project, "cloud.head-show", input);
+  if (headResult instanceof Response) return headResult;
+  const commentsResult = await internalRead(project, "issue.comments", input);
+  if (commentsResult instanceof Response) return commentsResult;
+  const comments = inspectComments(commentsResult);
+  if (
+    !isRecord(headResult) ||
+    typeof headResult.revision !== "number" ||
+    !Number.isSafeInteger(headResult.revision) ||
+    headResult.revision < 0 ||
+    comments === undefined
+  )
+    return refusal(500, "INTERNAL", "structured inspection was malformed");
+  return Response.json({
+    headRevision: headResult.revision,
+    comments,
+    total: comments.length,
+  });
+}
+
 async function command(project: Project, request: Request): Promise<Response> {
   const length = Number(request.headers.get("content-length"));
   if (Number.isFinite(length) && length > MAX_COMMAND_BYTES)
@@ -394,11 +488,13 @@ export async function startHandoffServer(
             "Only loopback clients are admitted",
           );
         const pathname = new URL(request.url).pathname;
-        if (pathname !== "/command")
+        if (pathname !== "/command" && pathname !== "/inspect")
           return refusal(404, "NOT_FOUND", "Not found");
         if (request.method !== "POST")
           return refusal(405, "INPUT_INVALID", "POST is required");
-        return command(project, request);
+        return pathname === "/inspect"
+          ? inspect(project, request)
+          : command(project, request);
       },
       error() {
         return refusal(500, "INTERNAL", "Server error");
