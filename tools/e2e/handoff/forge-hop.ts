@@ -49,9 +49,14 @@ const fail = (code: string, message: string, extra: Obj = {}): never => {
 const invalid = (message: string) => failure("INPUT_INVALID", message);
 const print = (value: unknown) =>
   process.stdout.write(`${JSON.stringify(value)}\n`);
-function options(args: readonly string[], allowed: readonly string[]) {
+function options(
+  args: readonly string[],
+  required: readonly string[],
+  optional: readonly string[] = [],
+) {
   const positional: string[] = [];
   const values = new Map<string, string>();
+  const allowed = [...required, ...optional];
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === undefined) throw invalid("invalid forge-hop arguments");
@@ -65,7 +70,7 @@ function options(args: readonly string[], allowed: readonly string[]) {
       throw invalid("invalid forge-hop arguments");
     values.set(name, value);
   }
-  for (const name of allowed)
+  for (const name of required)
     if (!values.has(name)) throw invalid(`missing --${name}`);
   return { positional, values };
 }
@@ -104,14 +109,15 @@ function rememberLocalPath(value: string) {
   LOCAL_PATHS.add(path.resolve(value));
 }
 function journalDirectory(text: string | undefined): string {
-  if (text === undefined) throw invalid("journal is required");
+  const given = text ?? process.env.FORGE_HOP_JOURNAL;
+  if (given === undefined || given === "") throw invalid("journal is required");
   const root = fs.realpathSync(
     fileURLToPath(new URL("../../../", import.meta.url)),
   );
   let resolved: string;
   try {
-    fs.mkdirSync(text, { recursive: true, mode: 0o700 });
-    resolved = fs.realpathSync(path.resolve(text));
+    fs.mkdirSync(given, { recursive: true, mode: 0o700 });
+    resolved = fs.realpathSync(path.resolve(given));
   } catch {
     throw failure("INPUT_INVALID", "journal directory cannot be used");
   }
@@ -707,7 +713,7 @@ async function main(args: readonly string[]) {
   const [command, ...rest] = args;
   if (command === undefined) throw invalid("missing forge-hop command");
   if (command === "recover") {
-    const parsed = options(rest, ["journal"]);
+    const parsed = options(rest, [], ["journal"]);
     if (parsed.positional.length !== 0)
       throw invalid("invalid forge-hop arguments");
     print(
@@ -716,7 +722,7 @@ async function main(args: readonly string[]) {
     return;
   }
   if (command === "replay") {
-    const parsed = options(rest, ["journal", "server"]);
+    const parsed = options(rest, ["server"], ["journal"]);
     if (parsed.positional.length !== 1)
       throw invalid("invalid forge-hop arguments");
     const intentId = parsed.positional[0];
@@ -731,7 +737,7 @@ async function main(args: readonly string[]) {
     await runVerify(parsed.values);
     return;
   }
-  const parsed = options(rest, ["server", "session", "journal", "input"]);
+  const parsed = options(rest, ["server", "session", "input"], ["journal"]);
   if (parsed.positional.length !== 0)
     throw invalid("invalid forge-hop arguments");
   await runOperation(command, parsed.values);

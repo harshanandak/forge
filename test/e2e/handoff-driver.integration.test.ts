@@ -457,10 +457,11 @@ test("prompt stays within the token budget, names the four questions and leaves 
       "Q4 failure not repeated",
     ])
       expect(text).toContain(label);
-    expect(text).toContain("forge-hop.ts orient");
-    expect(text).toContain("forge-hop.ts handoff");
-    expect(text).toContain("forge-hop.ts recover");
-    expect(text).toContain("forge-hop.ts replay");
+    const runbook = readFileSync(join(fx.journal(hop.hop), "hop.md"), "utf8");
+    expect(runbook).toContain("forge-hop.ts orient");
+    expect(runbook).toContain("forge-hop.ts handoff");
+    expect(runbook).toContain("forge-hop.ts recover");
+    expect(runbook).toContain("forge-hop.ts replay");
     expect(await inspection(fx, facts.id)).toEqual(before);
   });
 });
@@ -833,8 +834,8 @@ test("Q2 follows the newest rejected alternative recorded in a handoff comment",
     const { hop } = await completeNoneHop(fx, facts, hops, {
       body: `clean note\n- rejected: ${newer}`,
     });
-    const prompt = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
-    expect(prompt).toContain(
+    const runbook = readFileSync(join(fx.journal(hop.hop), "hop.md"), "utf8");
+    expect(runbook).toContain(
       "latest rejected alternative recorded in issue evidence",
     );
     const fresh = writeTranscript(fx, hop.hop, facts, {
@@ -855,7 +856,7 @@ test("Q2 follows the newest rejected alternative recorded in a handoff comment",
   });
 });
 
-test("the generated orient command shell-quotes a journal path with a space and single quote", async () => {
+test("the journal runbook shell-quotes a journal path with a space and single quote", async () => {
   await withFixture("quoted-journal", async (fx) => {
     const run = join(fx.run, "run dir's");
     mkdirSync(run, { mode: 0o700 });
@@ -868,15 +869,20 @@ test("the generated orient command shell-quotes a journal path with a space and 
     const hop = pick(hops, "none");
     const prompted = await promptFor(quoted, hop.hop);
     expect(prompted.exit, prompted.stderr).toBe(0);
+    const journal = join(realpathSync(run), `journal-${hop.hop}`);
     const prompt = readFileSync(join(run, `prompt-${hop.hop}.txt`), "utf8");
-    const expected = `'${join(run, `journal-${hop.hop}`).replaceAll("'", "'\\''")}'`;
-    expect(prompt).toContain(`--journal ${expected}`);
-    const line = prompt
+    expect(prompt).toContain(`Journal ${journal}`);
+    const runbook = readFileSync(join(journal, "hop.md"), "utf8");
+    const expected = `'${journal.replaceAll("'", "'\\''")}'`;
+    expect(runbook).toContain(`FORGE_HOP_JOURNAL=${expected}`);
+    const line = runbook
       .split("\n")
       .find((entry) => entry.includes("forge-hop.ts orient"))
       ?.trim();
     if (line === undefined) throw new Error("orient command missing");
-    const executed = await runBash(line);
+    const executed = await runBash(
+      `export FORGE_HOP_JOURNAL=${expected} && ${line}`,
+    );
     expect(executed.exit, executed.stderr).toBe(0);
     expect(parseObject(executed.stdout).pack).toEqual(expect.any(String));
   });
