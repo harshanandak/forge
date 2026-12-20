@@ -2,7 +2,7 @@ import type { ProcessResult } from "../../ports/process.ts";
 import { normalizeFileDeclarations } from "./file-declarations.ts";
 
 export const MERGE_FILE_OUTPUT_LIMIT = 262144;
-type Git = (args: string[]) => Promise<ProcessResult>;
+type Git = (args: string[], stdin?: string) => Promise<ProcessResult>;
 type Refuse = (code: string, message: string) => never;
 type FileHistory = {
   expectedFiles?: readonly string[];
@@ -22,11 +22,17 @@ export async function readMergeFiles(
       "MERGE_FILES_UNVERIFIABLE",
       `${reason}. Inspect the PR's merge and complete the local Git history before retrying`,
     );
-  const git = async (args: string[]) => {
-    const result = await run(["--no-replace-objects", ...args]);
+  const git = async (args: string[], stdin?: string) => {
+    const result = await run(["--no-replace-objects", ...args], stdin);
     const output = result.outputEvidence;
     if (
-      result.exitCode !== 0 ||
+      (result.exitCode !== 0 &&
+        !(
+          args[0] === "config" &&
+          result.exitCode === 1 &&
+          result.stdout === "" &&
+          result.stderr === ""
+        )) ||
       result.timedOut ||
       result.truncated ||
       (args[0] === "merge-tree" && result.stderr !== "") ||
@@ -91,7 +97,56 @@ export async function readMergeFiles(
     if (
       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base) ||
       tree === undefined ||
-      !/^tree (?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree) ||
+      !/^tree (?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree)
+    )
+      return problem("The one-parent merge does not prove the full PR delta");
+    const expectedPaths = await diffPaths(base, head);
+    const mainPaths = await diffPaths(base, first);
+    const expected = new Set(expectedPaths);
+    const mergePaths = [...new Set([...expectedPaths, ...mainPaths])];
+    const keys = await git([
+      "config",
+      "--name-only",
+      "-z",
+      "--get-regexp",
+      "^merge\\..*\\.driver$",
+    ]);
+    if (keys && !keys.endsWith("\0"))
+      return problem("Git returned malformed merge driver configuration");
+    const unsafe = keys.split("\0").filter(Boolean);
+    const builtIn = (name: string) =>
+      ["text", "binary", "union"].includes(name);
+    const driver = await git(["config", "--get", "merge.default"]);
+    if (driver && !builtIn(driver.replace(/\n$/, "")))
+      unsafe.push("merge.default");
+    if (unsafe.length)
+      return refuse(
+        "INPUT_CONFLICT",
+        `Custom merge configuration ${unsafe.map((key) => JSON.stringify(key)).join(", ")} makes the lane-close proof unsafe`,
+      );
+    if (mergePaths.length) {
+      const input = mergePaths.map((path) => `${path}\0`).join("");
+      const rows = await git(["check-attr", "-z", "--stdin", "merge"], input);
+      if (!rows.endsWith("\0"))
+        return problem("Git returned malformed merge attribute evidence");
+      const fields = rows.slice(0, -1).split("\0");
+      if (fields.length !== mergePaths.length * 3)
+        return problem("Git returned incomplete merge attribute evidence");
+      const attributes: [string, string][] = [];
+      for (const [index, path] of mergePaths.entries()) {
+        const offset = index * 3;
+        if (fields[offset] !== path || fields[offset + 1] !== "merge")
+          return problem("Git returned mismatched merge attribute evidence");
+        attributes.push([path, fields[offset + 2]!]);
+      }
+      for (const [path, value] of attributes)
+        if (!["unspecified", "unset", "set"].includes(value) && !builtIn(value))
+          return refuse(
+            "INPUT_CONFLICT",
+            `Custom merge driver attribute on ${JSON.stringify(path)} makes the lane-close proof unsafe`,
+          );
+    }
+    if (
       (await git([
         "merge-tree",
         "--write-tree",
@@ -102,12 +157,17 @@ export async function readMergeFiles(
     )
       return problem("The one-parent merge does not prove the full PR delta");
     const paths = await diffPaths(first, merge);
-    const expected = new Set(await diffPaths(base, head));
-    if (
-      paths.length !== expected.size ||
-      paths.some((path) => !expected.delete(path))
-    )
+    const actual = new Set(paths);
+    if (paths.some((path) => !expected.has(path)))
       return problem("The one-parent merge does not cover the PR paths");
+    const missing = expectedPaths.filter((path) => !actual.has(path));
+    if (missing.length) {
+      if ((await git(["rev-list", "--count", `${base}..${head}`])) !== "1\n")
+        return problem("The one-parent merge does not cover the PR paths");
+      const changed = new Set(await diffPaths(first, head));
+      if (missing.some((path) => changed.has(path)))
+        return problem("The one-parent merge does not cover the PR paths");
+    }
     return paths;
   }
   return diffPaths(first, merge);

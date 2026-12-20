@@ -10,6 +10,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { readMergeFiles } from "../../../src/blocks/work/merge-files.ts";
+import type { ProcessResult } from "../../../src/ports/process.ts";
+import { childStdoutSync } from "./child-stdout-fixture.ts";
 import {
   advisoryProject,
   laneCommands,
@@ -329,6 +332,304 @@ test("local drop without a PR leaves file declarations alone", async () => {
     expect(files(await good("issue.show", { id }))).toEqual(before);
     expect(existsSync(lane.worktree)).toBe(false);
   });
+}, 30_000);
+
+type ProofFixture = ReturnType<typeof mergeProofFixture>;
+type ProofOutcome = { paths: string[] } | { code: string; message: string };
+
+function mergeProofFixture(options: {
+  attribute?: string;
+  base: string;
+  pr: string;
+  main: string;
+  final: string;
+  prAdded?: boolean;
+  finalAdded?: boolean;
+  finalExtra?: boolean;
+  defaultDriver?: "evil" | "union";
+  driver?: "evil" | "union" | "set";
+  renameMain?: boolean;
+}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-merge-proof-")));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  laneGit(["init", "-q", "--initial-branch=main", repo], root);
+  writeFileSync(join(root, "gitconfig"), "");
+  writeFileSync(join(root, "gitattributes"), "");
+  laneGit(["config", "core.attributesFile", join(root, "gitattributes")], repo);
+  laneGit(["config", "user.name", "Merge proof"], repo);
+  laneGit(["config", "user.email", "merge-proof@example.test"], repo);
+  const write = (name: string, text: string) =>
+    writeFileSync(join(repo, name), text);
+  if (options.attribute !== undefined)
+    write(
+      ".gitattributes",
+      `${options.renameMain ? "renamed" : "tracked"} ${options.attribute}\n`,
+    );
+  write("tracked", options.base);
+  laneGit(["add", "."], repo);
+  laneGit(["commit", "-m", "base"], repo);
+  laneGit(["checkout", "-qb", "pr"], repo);
+  write("tracked", options.pr);
+  if (options.prAdded) write("added", "added\n");
+  laneGit(["add", "-A"], repo);
+  laneGit(["commit", "-m", "pr"], repo);
+  const head = laneGit(["rev-parse", "HEAD"], repo);
+  laneGit(["checkout", "-q", "main"], repo);
+  if (options.renameMain) {
+    laneGit(["mv", "tracked", "renamed"], repo);
+    write("renamed", options.main);
+  } else write("tracked", options.main);
+  laneGit(["add", "-A"], repo);
+  laneGit(["commit", "--allow-empty", "-m", "main"], repo);
+  write(options.renameMain ? "renamed" : "tracked", options.final);
+  if (options.finalAdded) write("added", "added\n");
+  if (options.finalExtra) write("extra", "extra\n");
+  laneGit(["add", "-A"], repo);
+  laneGit(["commit", "--allow-empty", "-m", "squash"], repo);
+  const merge = laneGit(["rev-parse", "HEAD"], repo);
+  if (options.defaultDriver)
+    laneGit(["config", "merge.default", options.defaultDriver], repo);
+  if (options.driver)
+    laneGit(
+      [
+        "config",
+        `merge.${options.driver}.driver`,
+        "node -e \"require('fs').writeFileSync('../marker','ran');require('fs').writeFileSync(process.argv[1],'driver')\" \"%A\"",
+      ],
+      repo,
+    );
+  const evidence = (text: string) => ({
+    head: Buffer.from(text).toString("base64"),
+    tail: "",
+    encoding: "base64" as const,
+    totalBytes: Buffer.byteLength(text),
+    digest: "",
+    complete: true,
+  });
+  const env = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
+    GIT_ATTR_NOSYSTEM: "1",
+  };
+  const git = (args: string[], input?: string): Promise<ProcessResult> => {
+    const child = childStdoutSync("git", args, {
+      cwd: repo,
+      env,
+      input,
+      timeout: 10_000,
+    });
+    return Promise.resolve({
+      exitCode: child.status,
+      signal: null,
+      stdout: child.stdout,
+      stderr: child.stderr,
+      timedOut: false,
+      truncated: false,
+      durationMs: 0,
+      outputEvidence: {
+        stdout: evidence(child.stdout),
+        stderr: evidence(child.stderr),
+      },
+    });
+  };
+  return { root, head, merge, git };
+}
+
+async function mergeProofOutcome(fixture: ProofFixture): Promise<ProofOutcome> {
+  const refuse = (code: string, message: string): never => {
+    throw Object.assign(new Error(message), { code });
+  };
+  try {
+    return {
+      paths: await readMergeFiles(
+        fixture.git,
+        fixture.merge,
+        fixture.head,
+        refuse,
+      ),
+    };
+  } catch (error) {
+    const failure = error as { code?: unknown; message?: unknown };
+    return { code: String(failure.code), message: String(failure.message) };
+  }
+}
+
+test("lane-close proof refuses merge.default=evil before it can run", async () => {
+  const fixture = mergeProofFixture({
+    defaultDriver: "evil",
+    base: "base\n",
+    pr: "feature\n",
+    main: "main\n",
+    final: "driver",
+    driver: "evil",
+  });
+  const outcome = await mergeProofOutcome(fixture);
+  expect(outcome).toMatchObject({ code: "INPUT_CONFLICT" });
+  if ("code" in outcome) expect(outcome.message).toContain("merge.default");
+  expect(existsSync(join(fixture.root, "marker"))).toBe(false);
+}, 30_000);
+
+test("lane-close proof allows merge.default=union", async () => {
+  const outcome = await mergeProofOutcome(
+    mergeProofFixture({
+      defaultDriver: "union",
+      base: "top\nmiddle\nbottom\n",
+      pr: "feature\nmiddle\nbottom\n",
+      main: "top\nmiddle\nmain\n",
+      final: "feature\nmiddle\nmain\n",
+    }),
+  );
+  expect(outcome).toEqual({ paths: ["tracked"] });
+}, 30_000);
+
+test("lane-close proof refuses merge=set with merge.set.driver before it can run", async () => {
+  const fixture = mergeProofFixture({
+    attribute: "merge=set",
+    base: "base\n",
+    pr: "feature\n",
+    main: "main\n",
+    final: "driver",
+    driver: "set",
+  });
+  const outcome = await mergeProofOutcome(fixture);
+  expect(outcome).toMatchObject({ code: "INPUT_CONFLICT" });
+  if ("code" in outcome) expect(outcome.message).toContain("merge.set.driver");
+  expect(existsSync(join(fixture.root, "marker"))).toBe(false);
+}, 30_000);
+
+for (const [path, renameMain] of [
+  ["tracked", false],
+  ["renamed", true],
+] as const)
+  test(`lane-close proof refuses merge=evil on ${path} without a configured driver`, async () => {
+    const outcome = await mergeProofOutcome(
+      mergeProofFixture({
+        attribute: "merge=evil",
+        base: "base\n",
+        pr: "feature\n",
+        main: "base\n",
+        final: "feature\n",
+        renameMain,
+      }),
+    );
+    expect(outcome).toEqual({
+      code: "INPUT_CONFLICT",
+      message: `Custom merge driver attribute on "${path}" makes the lane-close proof unsafe`,
+    });
+  }, 30_000);
+
+test("lane-close proof refuses a custom merge driver before it can run", async () => {
+  const fixture = mergeProofFixture({
+    attribute: "merge=evil",
+    base: "base\n",
+    pr: "feature\n",
+    main: "main\n",
+    final: "driver",
+    driver: "evil",
+  });
+  const outcome = await mergeProofOutcome(fixture);
+  expect(outcome).toMatchObject({ code: "INPUT_CONFLICT" });
+  if ("code" in outcome) expect(outcome.message).toContain("merge.evil.driver");
+  expect(existsSync(join(fixture.root, "marker"))).toBe(false);
+}, 30_000);
+
+test("lane-close proof refuses a custom driver on a rename destination", async () => {
+  const fixture = mergeProofFixture({
+    attribute: "merge=evil",
+    base: "base\n",
+    pr: "feature\n",
+    main: "main\n",
+    final: "driver",
+    driver: "evil",
+    renameMain: true,
+  });
+  const outcome = await mergeProofOutcome(fixture);
+  expect(outcome).toMatchObject({ code: "INPUT_CONFLICT" });
+  expect(existsSync(join(fixture.root, "marker"))).toBe(false);
+}, 30_000);
+
+test("lane-close proof refuses a configured driver behind a built-in name", async () => {
+  const fixture = mergeProofFixture({
+    attribute: "merge=union",
+    base: "base\n",
+    pr: "feature\n",
+    main: "main\n",
+    final: "driver",
+    driver: "union",
+  });
+  const outcome = await mergeProofOutcome(fixture);
+  expect(outcome).toMatchObject({ code: "INPUT_CONFLICT" });
+  expect(existsSync(join(fixture.root, "marker"))).toBe(false);
+}, 30_000);
+
+test("lane-close proof allows the built-in union merge attribute", async () => {
+  const outcome = await mergeProofOutcome(
+    mergeProofFixture({
+      attribute: "merge=union",
+      base: "top\nmiddle\nbottom\n",
+      pr: "feature\nmiddle\nbottom\n",
+      main: "top\nmiddle\nmain\n",
+      final: "feature\nmiddle\nmain\n",
+    }),
+  );
+  expect(outcome).toEqual({ paths: ["tracked"] });
+}, 30_000);
+
+test("lane-close proof allows an unset merge attribute", async () => {
+  const outcome = await mergeProofOutcome(
+    mergeProofFixture({
+      attribute: "-merge",
+      base: "base\n",
+      pr: "same\n",
+      main: "same\n",
+      final: "same\n",
+      prAdded: true,
+      finalAdded: true,
+    }),
+  );
+  expect(outcome).toEqual({ paths: ["added"] });
+}, 30_000);
+
+test("lane-close proof accepts a PR change already on main", async () => {
+  const outcome = await mergeProofOutcome(
+    mergeProofFixture({
+      base: "base\n",
+      pr: "same\n",
+      main: "same\n",
+      final: "same\n",
+      prAdded: true,
+      finalAdded: true,
+    }),
+  );
+  expect(outcome).toEqual({ paths: ["added"] });
+}, 30_000);
+
+test("lane-close proof refuses a squash missing a PR path", async () => {
+  const outcome = await mergeProofOutcome(
+    mergeProofFixture({
+      base: "base\n",
+      pr: "feature\n",
+      main: "base\n",
+      final: "feature\n",
+      prAdded: true,
+    }),
+  );
+  expect(outcome).toMatchObject({ code: "MERGE_FILES_UNVERIFIABLE" });
+}, 30_000);
+
+test("lane-close proof refuses a squash adding a non-PR path", async () => {
+  const outcome = await mergeProofOutcome(
+    mergeProofFixture({
+      base: "base\n",
+      pr: "feature\n",
+      main: "base\n",
+      final: "feature\n",
+      finalExtra: true,
+    }),
+  );
+  expect(outcome).toMatchObject({ code: "MERGE_FILES_UNVERIFIABLE" });
 }, 30_000);
 
 for (const [scenario, proven] of [
