@@ -272,13 +272,14 @@ export async function sessionStart(
   }
 }
 
-function stateFile(
+type StateProject = { session: string; target: string };
+
+function stateProject(
   root: string,
-  device: string,
   input: HookInput,
   env: NodeJS.ProcessEnv = process.env,
   dirs?: string[] | null,
-) {
+): StateProject | undefined {
   const session = sessionId(input, env);
   const args = input.tool_input ?? input.toolCall?.args;
   const dir =
@@ -291,11 +292,26 @@ function stateFile(
   if (dirs && !entryIdentity(cwd)?.isDirectory()) return;
   const target = project(cwd);
   if (!session || !target) return;
+  return { session, target };
+}
+
+function claimFile(device: string, { session, target }: StateProject) {
   const file = stamp(device, target, session) + ".claims";
   const rel = relative(target, file);
   if (!isAbsolute(rel) && !rel.startsWith(".." + sep))
     throw new Error("Device storage inside project");
   return file;
+}
+
+function stateFile(
+  root: string,
+  device: string,
+  input: HookInput,
+  env: NodeJS.ProcessEnv = process.env,
+  dirs?: string[] | null,
+) {
+  const at = stateProject(root, input, env, dirs);
+  return at && claimFile(device, at);
 }
 
 function claimsAt(file: string): Claims {
@@ -322,22 +338,41 @@ function claimsAt(file: string): Claims {
 
 const allow = { decision: "allow", message: "" };
 
-export async function postToolUse(
+export function postToolUse(
   root: string,
   device: string,
   input: HookInput & Record<string, unknown>,
 ): Promise<object> {
+  return settleClaims(root, device, input, readLease);
+}
+
+export type LeaseReader = (
+  project: string,
+  session: string,
+  id: string,
+) => Promise<number | null | undefined>;
+
+export async function settleClaims(
+  root: string,
+  device: string,
+  input: HookInput & Record<string, unknown>,
+  leases: LeaseReader,
+): Promise<object> {
   const found = outcome(input);
   if (!found) return allow;
-  const file = stateFile(root, device, input);
-  if (!file) throw new Error("Missing session or project");
-  const waiting =
-    found.generation === undefined &&
-    claimsAt(file).get(found.id)?.written === false;
-  const live = waiting ? await liveGeneration(root, input, found.id) : null;
+  const at = stateProject(root, input);
+  if (!at) throw new Error("Missing session or project");
+  const file = claimFile(device, at);
+  const observed = claimsAt(file).get(found.id);
+  const waiting = found.generation === undefined && observed?.written === false;
+  const live = waiting ? await leases(at.target, at.session, found.id) : null;
   return withAgentConfigLock(device, () => {
     const claims = claimsAt(file);
-    if (settle(claims, found, live)) {
+    const current = claims.get(found.id);
+    const unchanged =
+      current?.generation === observed?.generation &&
+      current?.written === observed?.written;
+    if (settle(claims, found, unchanged ? live : null)) {
       ensurePrivateDirectory(dirname(file));
       writePrivateTextAtomic(file, JSON.stringify([...claims]));
     }
@@ -345,14 +380,13 @@ export async function postToolUse(
   });
 }
 
-async function liveGeneration(
-  root: string,
-  input: HookInput,
+async function readLease(
+  project: string,
+  session: string,
   id: string,
 ): Promise<number | null | undefined> {
-  const session = sessionId(input);
   const cli = process.argv[1];
-  if (!session || !cli || !isAbsolute(cli)) return null;
+  if (!cli || !isAbsolute(cli)) return null;
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       (pair): pair is [string, string] => pair[1] !== undefined,
@@ -373,7 +407,7 @@ async function liveGeneration(
       { kind: "resolved", path: process.execPath },
       [cli, "issue", "show", id, "--json"],
       {
-        cwd: typeof input.cwd === "string" ? input.cwd : root,
+        cwd: project,
         env,
         timeoutMs: 10000,
         maxOutputBytes: 4194304,
