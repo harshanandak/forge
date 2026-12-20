@@ -276,3 +276,37 @@ test("cloud MCP results carry the operation result directly in structuredContent
     }),
   ).toBeUndefined();
 }, 5000);
+
+test("operation flags with values do not hide a named or positional write-back id", () => {
+  const shell = (cmd: string) =>
+    receipt({
+      tool_name: "exec_command",
+      tool_input: { cmd },
+      tool_response: {
+        stdout: JSON.stringify({
+          ok: true,
+          op: "issue." + (/ claim /.test(cmd) ? "claim" : "comment"),
+          result,
+        }),
+      },
+    });
+  const claims: Claims = new Map();
+  record(claims, shell("forge-next issue claim --id " + id)!);
+  expect(
+    record(
+      claims,
+      shell("forge-next issue comment --id " + id + " --body 'Done'")!,
+    ),
+  ).toBe(true);
+  expect(claims.get(id)?.written).toBe(true);
+  expect(shell("forge-next issue comment " + id + " --body 'Done'")).toEqual({
+    id,
+    generation: 2,
+    writeBack: true,
+  });
+  expect(shell("forge-next issue comment --body 'Done' " + id)).toEqual({
+    id,
+    generation: 2,
+    writeBack: true,
+  });
+}, 5000);

@@ -79,6 +79,8 @@ export function receipt(input: HookInput & Fields): Receipt | undefined {
         const raw = word === "--id" ? words[++i] : word.slice(5);
         if (raw === undefined) return;
         ids.push(raw);
+      } else if (word.startsWith("--") && positional.length >= 2) {
+        if (!word.includes("=")) i++;
       } else if (positional.length < 3) {
         if (word.startsWith("-")) return;
         positional.push(word);
@@ -120,7 +122,7 @@ export function receipt(input: HookInput & Fields): Receipt | undefined {
   )
     return;
   if (verb === "claim") return { id, generation };
-  if (conflict) return;
+  if (conflict || named.size === 0) return;
   return { id, generation, writeBack: true };
 }
 
