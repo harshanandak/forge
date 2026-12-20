@@ -17,8 +17,11 @@ import {
   type OrientPacket,
 } from "../blocks/work/context-docs/index.ts";
 import type { ContextResourceProvider } from "../ports/context-resources.ts";
+import { spellingsOf } from "./issue-ids.ts";
 
 export const CONTEXT_DOCS_ROOT = "docs/context";
+
+export type IssueSpelling = (spelling: string) => Promise<string | undefined>;
 
 const ORIENT_PREFIX = "forge-context://orient/";
 const ORIENT_TARGET_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
@@ -137,9 +140,21 @@ export function buildProjectOrientPacket(
   );
 }
 
+async function acceptedSpellings(
+  target: string,
+  candidates: Iterable<string>,
+  issueId: IssueSpelling,
+): Promise<readonly string[]> {
+  const current = await issueId(target).catch(() => undefined);
+  const known =
+    current === undefined || current === target ? [target] : [target, current];
+  return (await spellingsOf(known, candidates, issueId)).ids;
+}
+
 export function createContextResources(
   reader: ContextDocReader,
   root: string = CONTEXT_DOCS_ROOT,
+  issueId?: IssueSpelling,
 ): ContextResourceProvider {
   const scan = () =>
     scanContextDocs(reader, root, { maxFileBytes: MAX_CONTEXT_DOC_BYTES });
@@ -167,8 +182,12 @@ export function createContextResources(
         if (!ORIENT_TARGET_PATTERN.test(target)) {
           return Promise.resolve(undefined);
         }
-        return Promise.resolve(
-          formatOrientPacket(liveOrientPacket(reader, root, target)),
+        const accepted =
+          issueId === undefined
+            ? Promise.resolve([target])
+            : acceptedSpellings(target, scan().byLink.keys(), issueId);
+        return accepted.then((spellings) =>
+          formatOrientPacket(liveOrientPacket(reader, root, target, spellings)),
         );
       }
       const ref = parseContextUri(uri);
@@ -191,6 +210,11 @@ export function createContextResources(
 
 export function createProjectContextResources(
   projectRoot: string,
+  issueId?: IssueSpelling,
 ): ContextResourceProvider {
-  return createContextResources(createContextDocReader(projectRoot));
+  return createContextResources(
+    createContextDocReader(projectRoot),
+    CONTEXT_DOCS_ROOT,
+    issueId,
+  );
 }
