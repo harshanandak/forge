@@ -1047,7 +1047,10 @@ test("setup route verifies committed ownership and returns only trusted placemen
     env: Record<string, string | undefined> = {},
   ) => {
     const before = snapshot();
-    const result = f.cli(["setup", "route", "--role", role, "--json"], env);
+    const result = f.cli(["setup", "route", "--role", role, "--json"], {
+      FORGE_QUOTA_SNAPSHOT: undefined,
+      ...env,
+    });
     expect(snapshot()).toEqual(before);
     expect(result.exitCode).toBe(exit);
     if (exit)
@@ -1067,6 +1070,23 @@ test("setup route verifies committed ownership and returns only trusted placemen
   expect(success.ok && success.result).toEqual({
     primary: { ...first, options },
     fallbacks: [{ ...second, options: {} }],
+    quota: {
+      size: "normal",
+      candidates: [
+        {
+          provider: "codex",
+          model: "alpha",
+          state: "unknown",
+          action: "kept",
+        },
+        {
+          provider: "claude",
+          model: "beta",
+          state: "unknown",
+          action: "kept",
+        },
+      ],
+    },
   });
   route(6, "unknown");
   route(4, "other");
@@ -1103,4 +1123,127 @@ test("setup route verifies committed ownership and returns only trusted placemen
   f.config("agent-config.yaml", JSON.stringify(manifest));
   expect((await f.approveOp("setup.trust")).ok).toBe(false);
   route(4);
+});
+
+test("setup route paces by FORGE_QUOTA_SNAPSHOT and honors explicit targets", async () => {
+  using f = fixture();
+  const { first, second, options, manifest, policy } = configureRoute(f);
+  (manifest.profile.routingScope.placements as Record<string, unknown>).canary =
+    { zoneOrOrg: "personal", provider: "claude", model: "fable-2" };
+  f.config("agent-config.yaml", JSON.stringify(manifest));
+  const parsed = JSON.parse(policy) as {
+    targets: Record<string, Record<string, unknown>>;
+  };
+  parsed.targets["first"] = {
+    ...first,
+    options,
+    pool: "steady",
+    fallbacks: ["canary", "second"],
+  };
+  parsed.targets["canary"] = {
+    provider: "claude",
+    model: "fable-2",
+    explicitOnly: true,
+  };
+  parsed.targets["second"] = { ...second, pool: "glut" };
+  f.config("routing/policy.json", JSON.stringify(parsed));
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  const snapshotPath = join(f.work, "quota-snapshot.json");
+  const observedAt = new Date().toISOString();
+  writeFileSync(
+    snapshotPath,
+    JSON.stringify({
+      schemaVersion: "forge.quota-snapshot/1",
+      observedAt,
+      pools: {
+        steady: { usedPct: 50, windowElapsedPct: 60 },
+        glut: { usedPct: 5, windowElapsedPct: 90 },
+      },
+    }),
+  );
+  const run = (
+    args: readonly string[],
+    env: Record<string, string | undefined> = {},
+  ) =>
+    f.cli(["setup", "route", "--role", "build", ...args, "--json"], {
+      FORGE_QUOTA_SNAPSHOT: snapshotPath,
+      ...env,
+    });
+  const paced = run(["--size", "hard"]);
+  expect(paced.exitCode).toBe(0);
+  expect(paced.envelope.result).toMatchObject({
+    primary: { ...second, options: {} },
+    fallbacks: [{ ...first, options }],
+    quota: {
+      snapshotAt: observedAt,
+      size: "hard",
+      candidates: [
+        {
+          provider: "codex",
+          model: "alpha",
+          pool: "steady",
+          state: "normal",
+          action: "demoted",
+        },
+        {
+          provider: "claude",
+          model: "beta",
+          pool: "glut",
+          state: "surplus",
+          action: "promoted",
+        },
+      ],
+    },
+  });
+  const named = run(["--explicit", '["canary"]']);
+  expect(named.exitCode).toBe(0);
+  expect(named.envelope.result).toMatchObject({
+    primary: { model: "beta" },
+    fallbacks: [{ model: "alpha" }, { model: "fable-2" }],
+  });
+  writeFileSync(
+    snapshotPath,
+    JSON.stringify({ schemaVersion: "other", pools: {} }),
+  );
+  const warned = run([]);
+  expect(warned.exitCode).toBe(0);
+  expect(warned.envelope.result).toMatchObject({
+    primary: { ...first, options },
+    quota: {
+      size: "normal",
+      candidates: [
+        { model: "alpha", state: "unknown", action: "kept" },
+        { model: "beta", state: "unknown", action: "kept" },
+      ],
+    },
+  });
+  expect(
+    warned.envelope.ok &&
+      (warned.envelope.result as { quota: { warning?: string } }).quota.warning,
+  ).toContain("quota snapshot ignored");
+  writeFileSync(
+    snapshotPath,
+    JSON.stringify({
+      schemaVersion: "forge.quota-snapshot/1",
+      observedAt,
+      pools: {
+        steady: {
+          usedPct: 99,
+          resetsAt: new Date(Date.now() + 7_200_000).toISOString(),
+        },
+        glut: {
+          usedPct: 97,
+          resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      },
+    }),
+  );
+  const exhausted = run([]);
+  expect(exhausted.exitCode).toBe(4);
+  expect(JSON.stringify(exhausted.envelope)).toContain("quota-exhausted");
+  expect(JSON.stringify(exhausted.envelope)).toContain("retry at");
 });

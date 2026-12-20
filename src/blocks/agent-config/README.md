@@ -44,6 +44,8 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 
 Run `forge setup route --role build --json` from the trusted configuration folder after applying it. The result contains a primary target and ordered eligible fallbacks. Each target includes its provider, model and options. Unknown roles exit 6. Missing or inconsistent trust, placement, installed policy or committed state exits 4. The command writes nothing.
 
+`forge setup route` also accepts `--size small|normal|hard` and `--explicit '["<targetId>"]'`. When a quota snapshot exists — `FORGE_QUOTA_SNAPSHOT` (absolute path) or `<home>/.agent-state/quota-snapshot.json` — eligible fallbacks are reordered by pool pace: surplus pools first, hot pools demoted except for hard work, exhausted pools excluded. Targets marked `explicitOnly` resolve only when named in `explicit`, and models matching `fable` must be `explicitOnly`. The `quota` result block reports the snapshot time, size, per-candidate action and any snapshot warning; when every eligible route is exhausted the command refuses and names `retryAt`.
+
 Add the following fields under `profile` to bind identities and placements to the approved bundle. Each placement key must match a policy target ID. Use the approved zone, provider and model for each target, including fallbacks.
 
 ```yaml

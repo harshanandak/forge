@@ -1,7 +1,8 @@
 import { sessionStart, preToolUse, postToolUse, stop } from "./orientation.ts";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
-import { errorCode } from "../../adapters/fs/durable-io.ts";
+import { errorCode, nodeFallbackFiles } from "../../adapters/fs/durable-io.ts";
 import {
   nodeConfigFiles,
   writeDurableIfExpected,
@@ -33,6 +34,11 @@ import {
   planTargetPaths,
   type AppliedStateRecord,
 } from "../../blocks/agent-config/plan.ts";
+import {
+  parseQuotaSnapshot,
+  type PaceSize,
+  type SnapshotParse,
+} from "../../blocks/agent-config/quota-pace.ts";
 import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
 import { resolveRouteChain } from "../../blocks/agent-config/resolve-route.ts";
 import { PIN_PATH, parseSource } from "../../blocks/agent-config/source.ts";
@@ -102,6 +108,8 @@ const CONFIGURATION = {
 const INSTALLED_BYTES = 1_048_576;
 const SHOWN_PROBLEMS = 50;
 const MAX_TRUST_REVISION = 1_000_000_000;
+const QUOTA_SNAPSHOT_PATH = ".agent-state/quota-snapshot.json";
+const QUOTA_SNAPSHOT_BYTES = 262_144;
 
 type AttendedApproval = NonNullable<
   Parameters<ForegroundHandler>[2]["attendedApproval"]
@@ -192,7 +200,33 @@ function check(root: string, deviceRoot: string): object {
   };
 }
 
-function trustedRoute(root: string, deviceRoot: string, role: string) {
+function quotaSnapshot(home: string): SnapshotParse {
+  const override = process.env.FORGE_QUOTA_SNAPSHOT;
+  const path =
+    override === undefined ? join(home, QUOTA_SNAPSHOT_PATH) : override;
+  const read = nodeFallbackFiles.read(path, QUOTA_SNAPSHOT_BYTES);
+  if (read.kind === "missing")
+    return override === undefined
+      ? {}
+      : { warning: "quota snapshot ignored: file not found" };
+  if (read.kind !== "ok")
+    return { warning: `quota snapshot ignored: ${read.kind}` };
+  try {
+    return parseQuotaSnapshot(JSON.parse(read.text));
+  } catch {
+    return { warning: "quota snapshot ignored: not JSON" };
+  }
+}
+
+function trustedRoute(
+  root: string,
+  deviceRoot: string,
+  role: string,
+  request: {
+    readonly size?: PaceSize;
+    readonly explicit?: readonly string[];
+  },
+) {
   const path = ".agent-state/routing-policy.json";
   const applied = readAppliedState(deviceRoot);
   const configuredHome =
@@ -242,15 +276,28 @@ function trustedRoute(root: string, deviceRoot: string, role: string) {
   const deniedTargets = Object.keys(policy.targets).filter((id) =>
     denied.has(policy.targets[id]!.provider.toLowerCase()),
   );
-  return resolveRouteChain(
-    policy,
-    {
-      ...scope,
-      restrictions: { user: {}, zoneOrOrg: { deniedTargets }, project: {} },
-    },
-    role,
-    Date.now(),
-  );
+  const snapshot = quotaSnapshot(home);
+  return {
+    warning: snapshot.warning,
+    result: resolveRouteChain(
+      policy,
+      {
+        ...scope,
+        restrictions: { user: {}, zoneOrOrg: { deniedTargets }, project: {} },
+      },
+      role,
+      Date.now(),
+      {
+        ...(snapshot.snapshot === undefined
+          ? {}
+          : { quota: snapshot.snapshot }),
+        ...(request.size === undefined ? {} : { size: request.size }),
+        ...(request.explicit === undefined
+          ? {}
+          : { explicit: request.explicit }),
+      },
+    ),
+  };
 }
 
 function route(
@@ -258,16 +305,43 @@ function route(
   deviceRoot: string,
   args: Record<string, unknown>,
 ): object {
-  let result;
+  const size =
+    args.size === "small" || args.size === "normal" || args.size === "hard"
+      ? args.size
+      : undefined;
+  const explicit = Array.isArray(args.explicit)
+    ? args.explicit.filter((id): id is string => typeof id === "string")
+    : undefined;
+  let found: ReturnType<typeof trustedRoute>;
   try {
-    result = trustedRoute(root, deviceRoot, String(args.role));
+    found = trustedRoute(root, deviceRoot, String(args.role), {
+      ...(size === undefined ? {} : { size }),
+      ...(explicit === undefined ? {} : { explicit }),
+    });
   } catch {
     refuse("INPUT_CONFLICT", "Cannot verify the applied routing policy.");
   }
-  if (result?.ok)
-    return { primary: result.primary, fallbacks: result.fallbacks };
-  if (result?.code === "UNKNOWN_ROLE")
+  if (found?.result.ok) {
+    const { result, warning } = found;
+    return {
+      primary: result.primary,
+      fallbacks: result.fallbacks,
+      quota: {
+        ...(result.quota ?? { size: "normal" as const, candidates: [] }),
+        ...(warning === undefined ? {} : { warning }),
+      },
+    };
+  }
+  const result = found?.result;
+  if (result?.ok === false && result.code === "UNKNOWN_ROLE")
     refuse("INPUT_INVALID", "Unknown routing role.");
+  if (result?.ok === false && result.code === "QUOTA_EXHAUSTED")
+    refuse(
+      "INPUT_CONFLICT",
+      `Every eligible route is quota-exhausted${
+        result.retryAt === undefined ? "" : `; retry at ${result.retryAt}`
+      }.`,
+    );
   refuse(
     "INPUT_CONFLICT",
     "A trusted, applied policy with an eligible route is required.",

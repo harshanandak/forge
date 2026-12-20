@@ -7,6 +7,9 @@
         { "command": "forge route get build --project my-project --json" },
         {
           "command": "forge route get review --project my-project --size small --json"
+        },
+        {
+          "command": "forge route get build --project my-project --explicit '[\"fable-canary\"]' --json"
         }
       ]
     },

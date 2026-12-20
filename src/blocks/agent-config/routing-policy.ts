@@ -28,11 +28,14 @@ const scope = {
   minProperties: 1,
 };
 const route = { target: name, scope };
+const FABLE_MODEL = /fable/i;
 const target = {
   provider,
   model: text,
   options: { type: "object" },
   fallbacks: list(name),
+  pool: name,
+  explicitOnly: { type: "boolean" },
 };
 const mapOf = (entry: SchemaObject) => ({
   type: "object",
@@ -108,6 +111,8 @@ type Target = {
   readonly model: string;
   readonly options?: Readonly<Record<string, string>>;
   readonly fallbacks?: readonly string[];
+  readonly pool?: string;
+  readonly explicitOnly?: boolean;
 };
 type Route = {
   readonly target: string;
@@ -241,6 +246,8 @@ export function validateRoutingPolicy(
   }
   for (const [id, entry] of Object.entries(targets)) {
     const at = `/targets/${id}`;
+    if (FABLE_MODEL.test(entry.model) && entry.explicitOnly !== true)
+      return fail(`${at}/explicitOnly`, "Fable targets must be explicitOnly.");
     if (
       providers.disabled?.includes(entry.provider) ||
       providers[entry.provider]?.enabled === false

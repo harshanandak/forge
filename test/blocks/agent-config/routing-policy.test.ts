@@ -168,6 +168,29 @@ test("temporary overrides expire at the exact instant and IDs are unique", () =>
   expect(activeTemporary(routing, until)).toEqual([]);
   reject({ ...policy, temporary: [override, { ...override, target: "C" }] });
 });
+test("Fable models must be explicitOnly and pool fields carry through", () => {
+  const fable = {
+    provider: "claude",
+    model: "Fable-3",
+    explicitOnly: true,
+    pool: "canary-quota",
+  };
+  expect(
+    bundle({ ...policy, targets: { ...targets, D: fable } }).routingPolicy,
+  ).toMatchObject({ targets: { D: fable } });
+  for (const entry of [
+    { provider: "claude", model: "fable-1" },
+    { provider: "opencode", model: "my-FABLE", explicitOnly: false },
+  ]) {
+    const result = compile({ ...policy, targets: { ...targets, D: entry } });
+    if (result.ok) throw new Error("Accepted a Fable target");
+    expect(result.problems[0]).toMatchObject({
+      at: "/targets/D/explicitOnly",
+      message: "Fable targets must be explicitOnly.",
+    });
+  }
+});
+
 test("legacy provider instance targets retain explicit options", () => {
   const legacy = {
     ...policy,
