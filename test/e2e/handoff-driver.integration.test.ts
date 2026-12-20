@@ -386,8 +386,10 @@ test("an over-budget prompt is refused with exit 1 and writes no prompt file", a
     await command(fx, "head_write", {
       id: facts.id,
       expectRevision: 1,
-      current: "x".repeat(6000),
+      current: "x".repeat(1000),
+      why: "y".repeat(1000),
       next: facts.next,
+      evidence: Array.from({ length: 8 }, (_, index) => `${index}`.repeat(300)),
     });
     const before = await inspection(fx, facts.id);
     const hop = hops.find((entry) => entry.fault !== "stale-writer");
