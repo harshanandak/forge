@@ -552,7 +552,7 @@ test("stale expectRevision refuses with observed current HEAD and writes nothing
   expect(head.current).toBe("written-by-claude");
 });
 
-test("unclear on HEAD surfaces in orient and does not block issue.claim or orient-and-claim", async () => {
+test("unclear on HEAD blocks claims until answered", async () => {
   const { openSession } = await openProject();
   resultOf(
     await openSession("claude-code").send("issue.create", { title: "Unclear" }),
@@ -566,30 +566,43 @@ test("unclear on HEAD surfaces in orient and does not block issue.claim or orien
       intent_id: "h-unclear",
     }),
   );
-  const claimed = resultOf<OrientedClaim>(
+  const oriented = resultOf<Orient>(
+    await openSession("gemini").send("issue.orient", { id: ISSUE_ID }),
+  );
+  expect(oriented.pack).toContain("unclear (1 open)");
+  expect(oriented.pack).toContain("Unclear: Should retry drop old payloads?");
+  const started = resultOf<OrientedClaim>(
     await openSession("codex").send("cloud.orient-and-claim", {
       id: ISSUE_ID,
       ttlSeconds: LEASE_TTL_SECONDS,
     }),
   );
-  expect(claimed.claimed).toBe(true);
-  expect(claimed.lease?.generation).toBe(1);
-  expect(claimed.pack).toContain("unclear (1 open)");
-  expect(claimed.pack).toContain("Unclear: Should retry drop old payloads?");
-  resultOf(
-    await openSession("codex").send(
-      "issue.release",
-      { id: ISSUE_ID },
-      { leaseGeneration: 1 },
-    ),
+  expect(started.claimed).toBe(false);
+  expect(started.refusal?.code).toBe("CLAIM_BLOCKED");
+  expect(started.pack).toContain("Unclear: Should retry drop old payloads?");
+  const refused = await openSession("gemini").send("issue.claim", {
+    id: ISSUE_ID,
+    ttlSeconds: LEASE_TTL_SECONDS,
+  });
+  expect(refused.status).toBe(409);
+  expect(errorOf(refused).code).toBe("CLAIM_BLOCKED");
+  const cleared = resultOf<Head>(
+    await openSession("gemini").send("cloud.head-write", {
+      id: ISSUE_ID,
+      expectRevision: 1,
+      current: "Answered: keep old payloads",
+      intent_id: "h-unclear-answered",
+    }),
   );
-  const directClaim = resultOf<{ generation: number }>(
+  expect(cleared.revision).toBe(2);
+  expect(cleared.unclear).toBeUndefined();
+  const claimed = resultOf<{ generation: number }>(
     await openSession("gemini").send("issue.claim", {
       id: ISSUE_ID,
       ttlSeconds: LEASE_TTL_SECONDS,
     }),
   );
-  expect(directClaim.generation).toBe(2);
+  expect(claimed.generation).toBe(1);
 });
 
 test("killed holder lease expires so next session claims higher generation and old write is LEASE_STALE", async () => {
