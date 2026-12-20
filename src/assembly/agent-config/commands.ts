@@ -63,8 +63,11 @@ import {
   runMutation,
   stagePaths,
   stepFailure,
+  treeOf,
   unstagePaths,
   worktreeMatchesIndex,
+  type Expected,
+  type Settle,
 } from "./git-sync.ts";
 import { auditHarnessMemory } from "./migrate.ts";
 import {
@@ -853,23 +856,24 @@ async function pull(
       "INPUT_CONFLICT",
       "Upstream configuration belongs to a different profile.",
     );
-  const mergeStep = "merge --ff-only";
-  const merge = await runMutation(
-    git,
-    probe,
-    mergeStep,
-    ["merge", "--ff-only", target],
+  const settle: Settle = {
+    step: "merge --ff-only",
     before,
-    "changed",
-  );
+    moved: "changed",
+    expected: { sha: target },
+  };
+  const merge = await runMutation(git, probe, {
+    ...settle,
+    args: ["merge", "--ff-only", target],
+    signal,
+  });
   if (merge.exitCode !== 0)
     refuse(
       "INPUT_CONFLICT",
       "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
     );
-  const after = await completedHead(probe, mergeStep, before, "changed");
-  if (signal?.aborted)
-    throw await interruptedHead(probe, mergeStep, before, "changed");
+  const after = await completedHead(probe, settle);
+  if (signal?.aborted) throw await interruptedHead(probe, settle);
   return { before, after, changed: before !== after };
 }
 
@@ -925,30 +929,39 @@ async function push(
     throw headUnavailable("rev-parse HEAD");
   const before = head.sha;
   const probe = probeGit(root);
-  if (committed) {
-    const commitStep = "commit";
-    mustSucceed(
-      commitStep,
-      await runMutation(
-        git,
-        probe,
-        commitStep,
-        ["commit", "-m", message],
-        before,
-        "committed",
-      ),
-    );
-  }
-  const commit = await completedHead(probe, "commit", before, "committed");
-  const pushed = await runMutation(
-    git,
-    probe,
-    "push",
-    ["push"],
+  const expected: Expected = committed
+    ? {
+        parent: before,
+        tree: await treeOf(git),
+        subject: (message.split(/\r?\n/, 1)[0] ?? "").trim(),
+      }
+    : { sha: null };
+  const settle: Omit<Settle, "step"> = {
     before,
-    "committed",
-    { pushed: false },
-  );
+    moved: "committed",
+    expected,
+  };
+  if (committed)
+    mustSucceed(
+      "commit",
+      await runMutation(git, probe, {
+        ...settle,
+        step: "commit",
+        args: ["commit", "-m", message],
+        signal,
+      }),
+    );
+  const commit = await completedHead(probe, { ...settle, step: "commit" });
+  const pushed = await runMutation(git, probe, {
+    ...settle,
+    step: "push",
+    args: ["push"],
+    signal,
+    delivery: {
+      unstarted: { pushed: false },
+      started: { pushed: "unknown" },
+    },
+  });
   if (pushed.exitCode !== 0)
     throw new ForgeFailure({
       code: "UNAVAILABLE",

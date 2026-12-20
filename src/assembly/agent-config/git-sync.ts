@@ -112,7 +112,8 @@ export async function probeHead(git: GitRunner): Promise<HeadProbe> {
     result.exitCode === null
   )
     return UNREADABLE;
-  if (result.exitCode === 1) return { known: true, sha: null };
+  if (result.exitCode === 1)
+    return (await provenUnborn(git)) ? { known: true, sha: null } : UNREADABLE;
   const sha = result.stdout.trim();
   if (result.exitCode !== 0 || !COMMIT_SHA.test(sha)) return UNREADABLE;
   return { known: true, sha };
@@ -126,46 +127,127 @@ export function headUnavailable(step: string): ForgeFailure {
   });
 }
 
-function headReport(
+type Extra = Readonly<Record<string, unknown>>;
+
+export type Expected =
+  | { readonly sha: string | null }
+  | {
+      readonly parent: string | null;
+      readonly tree: string;
+      readonly subject: string;
+    };
+
+export interface Settle {
+  readonly step: string;
+  readonly before: string | null;
+  readonly moved: "committed" | "changed";
+  readonly expected: Expected;
+}
+
+export interface Mutation extends Settle {
+  readonly args: readonly string[];
+  readonly signal?: AbortSignal | undefined;
+  readonly delivery?: { readonly unstarted: Extra; readonly started: Extra };
+}
+
+async function provenUnborn(git: GitRunner): Promise<boolean> {
+  const branch = await git
+    .run("symbolic-ref", ["symbolic-ref", "-q", "HEAD"])
+    .catch(() => undefined);
+  if (branch === undefined || branch.timedOut || branch.exitCode !== 0)
+    return false;
+  const ref = branch.stdout.trim();
+  if (!ref.startsWith("refs/")) return false;
+  const absent = await git
+    .run("show-ref", ["show-ref", "--verify", "-q", ref])
+    .catch(() => undefined);
+  return absent !== undefined && !absent.timedOut && absent.exitCode === 1;
+}
+
+export async function treeOf(git: GitRunner): Promise<string> {
+  const step = "write-tree";
+  const result = await git.run(step, ["write-tree"]);
+  mustSucceed(step, result);
+  const tree = result.stdout.trim();
+  if (result.truncated || !COMMIT_SHA.test(tree)) stepFailure(step, result);
+  return tree;
+}
+
+async function attributed(
+  probe: GitRunner,
+  expected: Expected,
+  head: string,
+): Promise<boolean> {
+  if ("sha" in expected) return expected.sha === head;
+  const result = await probe
+    .run("log", ["log", "-1", "--format=%P%x00%T%x00%s", head])
+    .catch(() => undefined);
+  if (
+    result === undefined ||
+    result.timedOut ||
+    result.exitCode !== 0 ||
+    result.truncated
+  )
+    return false;
+  const [parents = "", tree = "", subject = ""] = result.stdout.split("\0");
+  const parentList = parents.trim() === "" ? [] : parents.trim().split(" ");
+  const parentMatches =
+    expected.parent === null
+      ? parentList.length === 0
+      : parentList.length === 1 && parentList[0] === expected.parent;
+  return (
+    parentMatches &&
+    tree.trim() === expected.tree &&
+    subject.trim() === expected.subject
+  );
+}
+
+async function reportOf(
+  probe: GitRunner,
   head: HeadProbe,
-  step: string,
-  before: string | null,
-  moved: "committed" | "changed",
+  settle: Settle,
   verb: string,
-  extra: Readonly<Record<string, unknown>>,
-): ForgeFailure {
-  const observed = head.known
-    ? {
-        before,
-        after: head.sha,
-        [moved]: head.sha !== before,
-        uncertain: false,
-        ...extra,
-      }
-    : { before, uncertain: true, ...extra };
-  const state = head.known
-    ? `HEAD is ${head.sha !== before ? "moved" : "unchanged"}.`
-    : "HEAD could not be read, so its state is uncertain.";
+  extra: Extra,
+): Promise<ForgeFailure> {
+  if (!head.known)
+    return new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: `git ${settle.step} ${verb}; HEAD could not be read, so its state is uncertain.`,
+      observed: { before: settle.before, uncertain: true, ...extra },
+      retry: "never",
+    });
+  const moved = head.sha !== settle.before;
+  const identified =
+    !moved ||
+    (head.sha !== null && (await attributed(probe, settle.expected, head.sha)));
+  const state = !moved
+    ? "unchanged"
+    : identified
+      ? "moved"
+      : "moved to a commit this run cannot identify";
   return new ForgeFailure({
     code: "UNAVAILABLE",
-    message: `git ${step} ${verb}; ${state}`,
-    observed,
+    message: `git ${settle.step} ${verb}; HEAD is ${state}.`,
+    observed: {
+      before: settle.before,
+      after: head.sha,
+      [settle.moved]: identified ? moved : "unknown",
+      uncertain: !identified,
+      ...extra,
+    },
     retry: "never",
   });
 }
 
 export async function interruptedHead(
   probe: GitRunner,
-  step: string,
-  before: string | null,
-  moved: "committed" | "changed",
-  extra: Readonly<Record<string, unknown>> = {},
+  settle: Settle,
+  extra: Extra = {},
 ): Promise<ForgeFailure> {
-  return headReport(
+  return reportOf(
+    probe,
     await probeHead(probe),
-    step,
-    before,
-    moved,
+    settle,
     "did not finish",
     extra,
   );
@@ -173,27 +255,25 @@ export async function interruptedHead(
 
 export async function completedHead(
   probe: GitRunner,
-  step: string,
-  before: string | null,
-  moved: "committed" | "changed",
+  settle: Settle,
 ): Promise<string> {
   const head = await probeHead(probe);
   if (head.known && head.sha !== null) return head.sha;
-  throw headReport(head, step, before, moved, "completed", {});
+  throw await reportOf(probe, head, settle, "completed", {});
 }
 
 export async function runMutation(
   git: GitRunner,
   probe: GitRunner,
-  step: string,
-  args: readonly string[],
-  before: string | null,
-  moved: "committed" | "changed",
-  extra: Readonly<Record<string, unknown>> = {},
+  mutation: Mutation,
 ): Promise<ProcessResult> {
-  const result = await git.run(step, args).catch(() => undefined);
+  if (mutation.signal?.aborted)
+    throw await interruptedHead(probe, mutation, mutation.delivery?.unstarted);
+  const result = await git
+    .run(mutation.step, mutation.args)
+    .catch(() => undefined);
   if (result !== undefined && !wasInterrupted(result)) return result;
-  throw await interruptedHead(probe, step, before, moved, extra);
+  throw await interruptedHead(probe, mutation, mutation.delivery?.started);
 }
 
 export async function commitSha(
