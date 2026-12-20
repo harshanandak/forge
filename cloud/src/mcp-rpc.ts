@@ -26,6 +26,8 @@ export const MAX_MCP_BODY = 65_536;
 const LATEST = "2025-11-25";
 const SUPPORTED: readonly string[] = [LATEST, "2025-06-18", "2025-03-26"];
 const MAX_CACHED_LIST_PAGES = 32;
+const ORIENT_PROMPT = "orient";
+const FORGE_PROMPT = "forge";
 const decoder = new TextDecoder();
 
 type Id = string | number | null;
@@ -77,6 +79,10 @@ function guideFor(tools: readonly McpTool[]): string {
     projectsTool: toolFor(LIST_PROJECTS_TOOL.op),
     keyedWrites: tools.some((tool) => inputKeysOf(tool).includes("intent_id")),
     skills: true,
+    promptFetch:
+      toolFor("issue.orient") !== undefined
+        ? `prompts/get ${ORIENT_PROMPT} {issue}`
+        : `prompts/get ${FORGE_PROMPT}`,
     hosted: true,
     multiProject: tools.some((tool) => tool.op === LIST_PROJECTS_TOOL.op),
   });
@@ -471,8 +477,6 @@ export const PROMPT_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 const ORIENT_OP = "issue.orient";
-const ORIENT_PROMPT = "orient";
-const FORGE_PROMPT = "forge";
 const ORIENT_DESCRIPTION =
   "Orientation packet for one issue: facts, links, body and comments.";
 const FORGE_DESCRIPTION =
