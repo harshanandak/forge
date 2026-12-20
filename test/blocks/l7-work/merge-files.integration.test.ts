@@ -356,6 +356,7 @@ function mergeProofFixture(options: {
   laneGit(["init", "-q", "--initial-branch=main", repo], root);
   writeFileSync(join(root, "gitconfig"), "");
   writeFileSync(join(root, "gitattributes"), "");
+  laneGit(["config", "core.attributesFile", join(root, "gitattributes")], repo);
   laneGit(["config", "user.name", "Merge proof"], repo);
   laneGit(["config", "user.email", "merge-proof@example.test"], repo);
   const write = (name: string, text: string) =>
@@ -411,7 +412,6 @@ function mergeProofFixture(options: {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
     GIT_ATTR_NOSYSTEM: "1",
-    GIT_ATTR_GLOBAL: join(root, "gitattributes"),
   };
   const git = (args: string[], input?: string): Promise<ProcessResult> => {
     const child = childStdoutSync("git", args, {
