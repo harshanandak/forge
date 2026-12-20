@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   appendFileSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -446,7 +447,7 @@ test("replay truncates a torn trailing journal record before recording the outco
   });
 });
 
-test("concurrent journal repair preserves every complete intent", async () => {
+test("concurrent journal append fails fast while the winning journal stays intact", async () => {
   await withFixture("concurrent-journal", async (fixture) => {
     const first = await claimedIssue(fixture.server);
     const second = await claimedIssue(fixture.server);
@@ -473,16 +474,49 @@ test("concurrent journal repair preserves every complete intent", async () => {
         "hold-journal-append",
       ),
     ]);
-    expect(one.exit).toBe(0);
-    expect(two.exit).toBe(0);
+    expect([one.exit, two.exit].sort()).toEqual([0, 1]);
+    const busy = one.exit === 1 ? one : two;
+    expect(busy.stdout).toBe("");
+    expect(busy.stderr).not.toContain(fixture.journalDir);
+    const failure = objectValue(parseJson(busy.stderr), "failure");
+    const error = objectValue(failure.error, "failure error");
+    expect(error.code).toBe("JOURNAL_BUSY");
     const events = journalEvents(fixture.journalDir);
-    const intents = events.filter((event) => event.replied === undefined);
-    expect(intents.map((event) => event.intent_id).sort()).toEqual([
-      "fh-concurrent-first",
-      "fh-concurrent-second",
-    ]);
-    expect(events.filter((event) => event.replied === true)).toHaveLength(2);
+    expect(events).toHaveLength(2);
+    expect(events[0]?.replied).toBeUndefined();
+    expect(events[1]?.replied).toBe(true);
+    expect(events[1]?.intent_id).toBe(events[0]?.intent_id);
+    const recorded = events[0]?.intent_id;
+    if (typeof recorded !== "string")
+      throw new Error("winning journal intent_id was not recorded");
+    expect(["fh-concurrent-first", "fh-concurrent-second"]).toContain(recorded);
+    expect(existsSync(join(fixture.journalDir, "journal.lock"))).toBe(false);
     expect(parseJson((await unreplied(fixture)).stdout)).toEqual([]);
+  });
+});
+
+test("a stale journal lock from a dead process is recovered", async () => {
+  await withFixture("stale-journal-lock", async (fixture) => {
+    const issue = await claimedIssue(fixture.server);
+    const child = Bun.spawn([process.execPath, "-e", "process.exit(0)"], {
+      stdout: "ignore",
+      stderr: "ignore",
+      windowsHide: true,
+    });
+    const pid = child.pid;
+    expect(await child.exited).toBe(0);
+    const lockPath = join(fixture.journalDir, "journal.lock");
+    writeFileSync(lockPath, `${JSON.stringify({ pid })}\n`, { mode: 0o600 });
+    const run = await runHop(
+      hopArgs(fixture, "head-write", headInput(issue, "stale-lock")),
+    );
+    expect(run.exit, run.stderr).toBe(0);
+    expect(run.stderr).toBe("");
+    const events = journalEvents(fixture.journalDir);
+    expect(events).toHaveLength(2);
+    expect(events[0]?.replied).toBeUndefined();
+    expect(events[1]?.replied).toBe(true);
+    expect(existsSync(lockPath)).toBe(false);
   });
 });
 

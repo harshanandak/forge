@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as durable from "../../../src/adapters/fs/durable-io.ts";
-import { lockDirectory } from "../../../src/adapters/fs/clone-files.ts";
 import { canonicalJson } from "../../../src/core/config/pointer.ts";
 import { INTENT_ID_PATTERN } from "../../../src/contract/retry-key.ts";
 import { stateLeaf } from "./serve.ts";
@@ -142,21 +141,82 @@ function completeJournalLength(fd: number): number {
   }
   return 0;
 }
+function readJournalLock(target: string): string {
+  const fd = fs.openSync(target, fs.constants.O_RDONLY | NOFOLLOW);
+  try {
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function journalLockPid(text: string): number | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (
+      isObject(parsed) &&
+      typeof parsed.pid === "number" &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0
+    )
+      return parsed.pid;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+function journalLockPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return durable.errorCode(error) !== "ESRCH";
+  }
+}
+function removeStaleJournalLock(target: string): boolean {
+  let text: string;
+  try {
+    text = readJournalLock(target);
+  } catch (error) {
+    if (durable.errorCode(error) === "ENOENT") return true;
+    throw error;
+  }
+  const pid = journalLockPid(text);
+  if (pid === undefined || journalLockPidAlive(pid)) return false;
+  try {
+    if (readJournalLock(target) !== text) return false;
+    fs.unlinkSync(target);
+    return true;
+  } catch (error) {
+    if (durable.errorCode(error) === "ENOENT") return true;
+    throw error;
+  }
+}
+function writeJournalLock(target: string) {
+  fs.writeFileSync(target, `${JSON.stringify({ pid: process.pid })}\n`, {
+    flag: "wx",
+    mode: 0o600,
+  });
+}
 function journalLock(directory: string) {
   const target = path.join(directory, "journal.lock");
-  const deadline = performance.now() + 5000;
-  for (;;) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      return lockDirectory(target);
+      writeJournalLock(target);
+      return {
+        release() {
+          try {
+            fs.unlinkSync(target);
+          } catch (error) {
+            if (durable.errorCode(error) !== "ENOENT") throw error;
+          }
+        },
+      };
     } catch (error) {
-      const held =
-        isObject(error) &&
-        isObject(error.error) &&
-        error.error.code === "INPUT_CONFLICT";
-      if (!held || performance.now() >= deadline) throw error;
-      Atomics.wait(LOCK_WAIT, 0, 0, 10);
+      if (durable.errorCode(error) !== "EEXIST") throw error;
+      if (!removeStaleJournalLock(target)) break;
     }
   }
+  throw failure("JOURNAL_BUSY", "journal is already being written");
 }
 function appendLocked(directory: string, event: Event) {
   const target = stateLeaf(directory, "journal.jsonl");
