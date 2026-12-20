@@ -3,6 +3,7 @@ import { posix, win32 } from "node:path";
 export interface HookTargets {
   readonly targets: readonly string[];
   readonly unresolved: boolean;
+  readonly mayWrite: boolean;
 }
 
 const edit =
@@ -48,8 +49,19 @@ function patchTargets(text: string, add: Destination): void {
 
 const otherWrite =
   /^(?:rm|mv|cp|touch|mkdir|del|set-content|add-content|out-file|remove-item|copy-item|move-item)$/i;
+const readOnly =
+  /^(?:\[|cat|cd|command|diff|echo|env|false|file|grep|head|jq|less|ls|pop-location|popd|printf|push-location|pushd|pwd|rg|set-location|stat|tail|test|true|wc|which)$/;
+const conditionalReadOnly = /^(?:find|git|git\.exe|sed)$/;
+const findWrites =
+  /^(?:-delete|-exec(?:dir)?|-ok(?:dir)?|-fls|-fprint(?:0|f)?)$/;
+const gitReadOnly =
+  /^(?:blame|cat-file|describe|diff|grep|log|ls-files|ls-remote|ls-tree|merge-base|name-rev|rev-list|rev-parse|show|show-ref|status)$/;
 const tokens =
   /[0-9]*>&[0-9]+|[0-9]*>>?|\||[;&\n()]|(?:'[^']*(?:'|$)|"[^"]*(?:"|$)|[^\s'"|;&<>()])+|<<|</g;
+
+function executableMayWrite(name: string): boolean {
+  return !readOnly.test(name) && !conditionalReadOnly.test(name);
+}
 
 const reserved =
   /^(?:if|then|else|elif|fi|do|done|while|until|for|in|case|esac|select|function|coproc|!|\[\[|\]\]|\{|\})$/;
@@ -103,13 +115,15 @@ function shellTargets(
   command: string,
   add: Destination,
   onPush?: (dirs: string[] | null) => void,
-): void {
+): boolean {
   let dirs: string[] | null = [];
   let parentOutput = add;
   let output = parentOutput;
   let name = "";
   let prefix = "";
   let child = false;
+  let mayWrite = false;
+  let gitDiff = false;
   let operand: "directory" | "skip" | "write" | undefined;
   const absoluteOutput: Destination = (file) =>
     add(file ? absolute(file) : undefined);
@@ -135,6 +149,7 @@ function shellTargets(
       name = "";
       prefix = "";
       child = false;
+      gitDiff = false;
       operand = undefined;
       options = true;
       redirect = undefined;
@@ -209,6 +224,7 @@ function shellTargets(
       }
       prefix = "";
       name = executable;
+      if (executableMayWrite(name)) mayWrite = true;
       if (otherWrite.test(name)) add(undefined);
     } else if (name === "git" || name === "git.exe") {
       if (/^--(?:git-dir|work-tree)(?:=|$)/.test(value)) dirs = null;
@@ -220,20 +236,42 @@ function shellTargets(
         operand = "skip";
       else if (!value.startsWith("-")) {
         if (value === "push") onPush?.(output === add ? dirs : null);
+        if (!gitReadOnly.test(value)) mayWrite = true;
+        gitDiff = value === "diff";
         name = "git-subcommand";
       }
+    } else if (name === "git-subcommand") {
+      if (gitDiff && /^--output(?:=|$)/.test(value)) mayWrite = true;
+    } else if (name === "find" && findWrites.test(value)) {
+      mayWrite = true;
     } else if (
       name === "sed" &&
       (/^-[^-]*i|^--in/.test(value) || /[\\'"$\x60]/.test(value))
     ) {
+      if (/^-[^-]*i|^--in/.test(value)) mayWrite = true;
       add(undefined);
     }
   }
+  return mayWrite;
 }
 
 function shellOutput(word: string, add: Destination): void {
   const literal = word.replace(/^(["'])(.*)\1$/s, "$2");
   add(/[\\'"$\x60*?[~{}]/.test(literal) ? undefined : literal);
+}
+
+export function resolveHookWorkdir(
+  input: Readonly<Record<string, unknown>> | string,
+  workdir?: string,
+): string | undefined {
+  const args = typeof input === "string" ? {} : input;
+  const base = workdir && absolute(workdir);
+  const cwd = args.workdir ?? args.cwd ?? args.Cwd;
+  return cwd === undefined
+    ? base
+    : typeof cwd === "string"
+      ? absolute(cwd, base)
+      : undefined;
 }
 
 export function resolveHookTargets(
@@ -242,16 +280,10 @@ export function resolveHookTargets(
   workdir?: string,
 ): HookTargets {
   const args = typeof input === "string" ? {} : input;
-  const base = workdir && absolute(workdir);
-  const cwd = args.workdir ?? args.cwd ?? args.Cwd;
-  const dir =
-    cwd === undefined
-      ? base
-      : typeof cwd === "string"
-        ? absolute(cwd, base)
-        : undefined;
+  const dir = resolveHookWorkdir(input, workdir);
   const targets = new Set<string>();
   let unresolved = false;
+  let mayWrite = false;
   const add: Destination = (file) => {
     const path = file && absolute(file, dir);
     if (path) targets.add(path);
@@ -273,8 +305,8 @@ export function resolveHookTargets(
     if (!targets.size) unresolved = true;
   } else if (shell.test(name)) {
     const command = shellCommand(name, input);
-    if (typeof command === "string") shellTargets(command, add);
+    if (typeof command === "string") mayWrite = shellTargets(command, add);
     else unresolved = true;
   }
-  return { targets: [...targets], unresolved };
+  return { targets: [...targets], unresolved, mayWrite };
 }
