@@ -4,6 +4,7 @@
 // script of the same name and loops forever. Detection reads `bun --help`, which never resolves a
 // package script, so the detector cannot recurse.
 import { spawnSync } from "node:child_process";
+import packageJson from "../package.json" with { type: "json" };
 import lintVersion from "./bun-lint-version.json" with { type: "json" };
 
 export function requireLintRuntime(executable: string): void {
@@ -41,6 +42,30 @@ export function helpListsBuiltin(help: string, name: BuiltinName): boolean {
   return new RegExp(`^ {2}${name}\\s`, "m").test(help);
 }
 
+export interface Versions {
+  readonly running: string | undefined;
+  readonly pinned: string | undefined;
+}
+
+export function pinnedBunVersion(
+  packageManager: string | undefined,
+): string | undefined {
+  return packageManager?.match(/^bun@([^+]+)/)?.[1];
+}
+
+export function currentVersions(): Versions {
+  return {
+    running: process.versions.bun,
+    pinned: pinnedBunVersion(packageJson.packageManager),
+  };
+}
+
+export function fmtVersionMessage(versions: Versions): string {
+  if (versions.pinned === undefined)
+    return "bun fmt refuses: package.json packageManager does not pin a bun@<version>";
+  return `bun fmt must run at the pinned Bun ${versions.pinned} (running ${versions.running ?? "unknown"}); run: bunx bun@${versions.pinned} fmt`;
+}
+
 export const bunRunner: Runner = {
   has(name) {
     const help = spawnSync(process.execPath, ["--help"], {
@@ -61,11 +86,16 @@ export function main(
   argv: readonly string[],
   runner: Runner = bunRunner,
   write: (line: string) => void = (line) => console.error(line),
+  versions: Versions = currentVersions(),
 ): number {
   const [name, ...args] = argv;
   if (!isBuiltinName(name)) {
     write("usage: bun tools/bun-builtin.ts <lint|fmt> [args...]");
     return 2;
+  }
+  if (name === "fmt" && versions.running !== versions.pinned) {
+    write(fmtVersionMessage(versions));
+    return 1;
   }
   if (!runner.has(name)) {
     write(missingMessage(name));

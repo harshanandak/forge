@@ -5,8 +5,10 @@ import {
   helpListsBuiltin,
   main,
   missingMessage,
+  pinnedBunVersion,
   requireLintRuntime,
   type Runner,
+  type Versions,
 } from "../../tools/bun-builtin.ts";
 
 const STABLE_HELP = `Commands:
@@ -40,18 +42,22 @@ test("help text lists a built-in only as a top-level command", () => {
   expect(helpListsBuiltin(CANARY_HELP, "fmt")).toBe(true);
 }, 30_000);
 
+const PINNED: Versions = { running: "1.4.4", pinned: "1.4.4" };
+
 test("without the built-in it exits non-zero with the upgrade message and never runs it", () => {
   const runner = fake([]);
   const lines: string[] = [];
   const started = performance.now();
-  expect(main(["lint", "--type-aware"], runner, (l) => lines.push(l))).toBe(1);
+  expect(
+    main(["lint", "--type-aware"], runner, (l) => lines.push(l), PINNED),
+  ).toBe(1);
   expect(performance.now() - started).toBeLessThan(1000);
   expect(lines).toEqual([
     "bun lint needs a Bun build with the built-in linter (currently canary: bun upgrade --canary)",
   ]);
   expect(runner.ran).toEqual([]);
   const fmtLines: string[] = [];
-  expect(main(["fmt"], runner, (l) => fmtLines.push(l))).toBe(1);
+  expect(main(["fmt"], runner, (l) => fmtLines.push(l), PINNED)).toBe(1);
   expect(fmtLines).toEqual([missingMessage("fmt")]);
   expect(fmtLines[0]).toContain("built-in formatter");
 }, 30_000);
@@ -60,16 +66,70 @@ test("with the built-in it delegates the arguments as an array and returns its e
   const runner = fake(["lint", "fmt"]);
   const lines: string[] = [];
   expect(
-    main(["lint", "--type-aware", "--max-warnings", "0"], runner, (l) =>
-      lines.push(l),
+    main(
+      ["lint", "--type-aware", "--max-warnings", "0"],
+      runner,
+      (l) => lines.push(l),
+      PINNED,
     ),
   ).toBe(7);
-  expect(main(["fmt", "--check"], runner, (l) => lines.push(l))).toBe(7);
+  expect(main(["fmt", "--check"], runner, (l) => lines.push(l), PINNED)).toBe(
+    7,
+  );
   expect(runner.ran).toEqual([
     ["lint", ["--type-aware", "--max-warnings", "0"]],
     ["fmt", ["--check"]],
   ]);
   expect(lines).toEqual([]);
+}, 30_000);
+
+test("fmt under a different Bun version refuses and names the pin and the bunx fix", () => {
+  const runner = fake(["fmt"]);
+  const lines: string[] = [];
+  expect(
+    main(["fmt", "--check"], runner, (l) => lines.push(l), {
+      running: "1.4.5",
+      pinned: "1.4.4",
+    }),
+  ).toBe(1);
+  expect(runner.ran).toEqual([]);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain("pinned Bun 1.4.4");
+  expect(lines[0]).toContain("running 1.4.5");
+  expect(lines[0]).toContain("bunx bun@1.4.4 fmt");
+}, 30_000);
+
+test("fmt fails closed when package.json has no readable bun pin", () => {
+  const runner = fake(["fmt"]);
+  const lines: string[] = [];
+  expect(
+    main(["fmt"], runner, (l) => lines.push(l), {
+      running: "1.4.4",
+      pinned: undefined,
+    }),
+  ).toBe(1);
+  expect(runner.ran).toEqual([]);
+  expect(lines).toEqual([
+    "bun fmt refuses: package.json packageManager does not pin a bun@<version>",
+  ]);
+}, 30_000);
+
+test("lint runs under a non-pinned Bun version; only fmt checks the pin", () => {
+  const runner = fake(["lint"]);
+  expect(
+    main(["lint"], runner, () => {}, {
+      running: "1.4.5-canary.1",
+      pinned: "1.4.4",
+    }),
+  ).toBe(7);
+  expect(runner.ran).toEqual([["lint", []]]);
+}, 30_000);
+
+test("pinnedBunVersion parses only a bun@ pin and fails closed otherwise", () => {
+  expect(pinnedBunVersion("bun@1.4.4")).toBe("1.4.4");
+  expect(pinnedBunVersion("bun@1.4.4+sha512.abc")).toBe("1.4.4");
+  expect(pinnedBunVersion("npm@10.0.0")).toBeUndefined();
+  expect(pinnedBunVersion(undefined)).toBeUndefined();
 }, 30_000);
 
 test("an unknown or missing built-in name is a usage error", () => {
