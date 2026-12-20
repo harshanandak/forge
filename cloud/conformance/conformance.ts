@@ -2969,10 +2969,12 @@ if (phase === "main") {
 
   await liveOne("an expired token is refused, naming the holder", async () => {
     const project = `${run}-expiry`;
-    const device = await issue(project, "watch", 300);
+    const tokenLifetimeMs = 5_000;
+    const expiryMarginMs = 250;
+    const device = await issue(project, "watch", tokenLifetimeMs);
     const before = await lookup(project, "issue:expiry-1", asDevice(device));
     assert.equal(before.status, 200, JSON.stringify(before.body));
-    await sleep(600);
+    await sleep(Date.parse(device.expiresAt) - Date.now() + expiryMarginMs);
     const reply = await lookup(project, "issue:expiry-1", asDevice(device));
     assert.equal(reply.status, 401, JSON.stringify(reply.body));
     assert.equal(reply.body.error?.code, "AUTH_EXPIRED");
