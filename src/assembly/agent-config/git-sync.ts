@@ -320,9 +320,25 @@ export async function assertNoUnrelatedStagedPaths(
     );
 }
 
+async function filterDriverConfigured(
+  git: GitRunner,
+  driver: "unset" | "unspecified",
+): Promise<boolean> {
+  const step = "config --get-regexp";
+  const result = await git.run(step, [
+    "config",
+    "--get-regexp",
+    `^filter\\.${driver}\\.(clean|smudge|process)$`,
+  ]);
+  if (result.timedOut || (result.exitCode !== 0 && result.exitCode !== 1))
+    stepFailure(step, result);
+  return result.exitCode === 0;
+}
+
 export async function assertNoConfigFilters(
   git: GitRunner,
   paths: readonly string[],
+  action: "pushing" | "pulling",
 ): Promise<void> {
   const list = "ls-files";
   const files = await git.run(list, [
@@ -347,17 +363,25 @@ export async function assertNoConfigFilters(
   const fields = attrs.stdout.split("\0");
   if (attrs.truncated || fields.pop() !== "" || fields.length % 3 !== 0)
     stepFailure(step, attrs);
+  const probed = new Map<string, boolean>();
   for (let i = 0; i < fields.length; i += 3) {
     if (fields[i + 1] !== "filter") continue;
     const driver = fields[i + 2]!;
-    if (driver === "unset" || driver === "unspecified") continue;
+    if (driver === "unset" || driver === "unspecified") {
+      let active = probed.get(driver);
+      if (active === undefined) {
+        active = await filterDriverConfigured(git, driver);
+        probed.set(driver, active);
+      }
+      if (!active) continue;
+    }
     const name =
       /^[a-zA-Z0-9._-]{1,64}$/.test(driver) && !secretShape(driver)
         ? driver
         : "[redacted]";
     refuse(
       "INPUT_CONFLICT",
-      `Git filter ${name} on a configuration path can change staged content. Remove the filter before pushing.`,
+      `Git filter ${name} on a configuration path can change ${action === "pushing" ? "staged" : "checked-out"} content. Remove the filter before ${action}.`,
     );
   }
 }

@@ -856,6 +856,11 @@ async function pull(
       "INPUT_CONFLICT",
       "Upstream configuration belongs to a different profile.",
     );
+  await assertNoConfigFilters(
+    git,
+    [...CONFIGURATION.folders, ...CONFIGURATION.files],
+    "pulling",
+  );
   const settle: Settle = {
     step: "merge --ff-only",
     before,
@@ -903,7 +908,7 @@ async function push(
   const paths = await stagePaths(git, root, candidates);
   if (paths.length === 0)
     refuse("INPUT_INVALID", "No configuration paths exist to stage.");
-  await assertNoConfigFilters(git, paths);
+  await assertNoConfigFilters(git, paths, "pushing");
   mustSucceed("add", await git.run("add", ["add", "-A", "--", ...paths]));
   try {
     if (!(await worktreeMatchesIndex(git, paths)))
@@ -913,7 +918,7 @@ async function push(
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
     if (!(await worktreeMatchesIndex(git, paths)))
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
-    await assertNoConfigFilters(git, paths);
+    await assertNoConfigFilters(git, paths, "pushing");
     await assertNoUnrelatedStagedPaths(git, candidates);
   } catch (error) {
     await unstagePaths(git, paths);
