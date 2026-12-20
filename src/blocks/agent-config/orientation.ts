@@ -1,4 +1,9 @@
-import { resolveHookTargets, resolveHookWorkdir } from "./hook-targets.ts";
+import {
+  isSessionStartHook,
+  resolveHookTargets,
+  resolveHookWorkdir,
+  shellCommand,
+} from "./hook-targets.ts";
 
 type Args = Record<string, unknown>;
 const sessionStartMessage =
@@ -26,15 +31,6 @@ export function orientationDecision(
     toolInput,
     workdir,
   );
-  if (mayWrite) {
-    const dir = resolveHookWorkdir(toolInput, workdir);
-    if (!dir || !oriented(dir))
-      return {
-        decision: "deny",
-        message: sessionStartMessage,
-      };
-    return { decision: "allow", message: "" };
-  }
   if (unresolved)
     return {
       decision: "deny",
@@ -45,5 +41,15 @@ export function orientationDecision(
       decision: "deny",
       message: sessionStartMessage,
     };
+  const command = shellCommand(name, toolInput);
+  const recovery = command ? isSessionStartHook(command) : false;
+  if (mayWrite && !recovery) {
+    const dir = resolveHookWorkdir(toolInput, workdir);
+    if (!dir || !oriented(dir))
+      return {
+        decision: "deny",
+        message: sessionStartMessage,
+      };
+  }
   return { decision: "allow", message: "" };
 }

@@ -34,9 +34,26 @@ test("all destinations require orientation, including writes chained to a recove
   ).toMatchObject({ decision: "deny" });
 }, 15_000);
 
-for (const command of ["printf x | dd of=target.txt", "cp a x", "mv a x"]) {
+test("printf x | dd of=target.txt denies an unstamped working directory", () => {
+  expect(
+    orientationDecision(
+      {
+        tool_name: "Bash",
+        tool_input: { command: "printf x | dd of=target.txt" },
+      },
+      "/repo",
+      () => false,
+    ),
+  ).toEqual({
+    decision: "deny",
+    message:
+      "Run forge --hook hook.session-start with this session's JSON in the destination project, then retry.",
+  });
+}, 15_000);
+
+for (const command of ["cp a x", "mv a x"]) {
   test(
-    command + " denies an unstamped working directory",
+    command + " keeps its unresolvable destination closed",
     () => {
       expect(
         orientationDecision(
@@ -46,22 +63,28 @@ for (const command of ["printf x | dd of=target.txt", "cp a x", "mv a x"]) {
         ),
       ).toEqual({
         decision: "deny",
-        message:
-          "Run forge --hook hook.session-start with this session's JSON in the destination project, then retry.",
+        message: "Cannot resolve write destination. Use an explicit file path.",
       });
     },
     15_000,
   );
 }
 
-test("cp a x allows an oriented working directory", () => {
+test("an oriented working directory does not excuse an unoriented write target", () => {
   expect(
     orientationDecision(
-      { tool_name: "Bash", tool_input: { command: "cp a x" } },
+      {
+        tool_name: "Bash",
+        tool_input: { command: "echo x | tee /other/file" },
+      },
       "/repo",
       (path) => path === "/repo",
     ),
-  ).toEqual({ decision: "allow", message: "" });
+  ).toEqual({
+    decision: "deny",
+    message:
+      "Run forge --hook hook.session-start with this session's JSON in the destination project, then retry.",
+  });
 }, 15_000);
 
 test("write-capable commands use the tool working directory override", () => {
@@ -69,13 +92,81 @@ test("write-capable commands use the tool working directory override", () => {
     orientationDecision(
       {
         tool_name: "Bash",
-        tool_input: { command: "cp a x", cwd: "/repo" },
+        tool_input: { command: "git commit -m x", cwd: "/repo" },
         cwd: "/unoriented",
       },
       "/fallback",
       (path) => path === "/repo",
     ),
   ).toEqual({ decision: "allow", message: "" });
+}, 15_000);
+
+for (const command of [
+  "forge --hook hook.session-start",
+  "forge-next --hook hook.session-start",
+]) {
+  test(
+    command + " is allowed without orientation",
+    () => {
+      expect(
+        orientationDecision(
+          { tool_name: "Bash", tool_input: { command } },
+          "/repo",
+          () => false,
+        ),
+      ).toEqual({ decision: "allow", message: "" });
+    },
+    15_000,
+  );
+}
+
+test("forge --hook hook.session-start && cp a b stays denied", () => {
+  expect(
+    orientationDecision(
+      {
+        tool_name: "Bash",
+        tool_input: { command: "forge --hook hook.session-start && cp a b" },
+      },
+      "/repo",
+      () => false,
+    ),
+  ).toMatchObject({ decision: "deny" });
+}, 15_000);
+
+test("a chained read does not inherit the recovery exemption", () => {
+  expect(
+    orientationDecision(
+      {
+        tool_name: "Bash",
+        tool_input: { command: "forge --hook hook.session-start && cat f" },
+      },
+      "/repo",
+      () => false,
+    ),
+  ).toEqual({
+    decision: "deny",
+    message:
+      "Run forge --hook hook.session-start with this session's JSON in the destination project, then retry.",
+  });
+}, 15_000);
+
+test("a redirected recovery command does not inherit the exemption", () => {
+  expect(
+    orientationDecision(
+      {
+        tool_name: "Bash",
+        tool_input: {
+          command: "forge --hook hook.session-start > /stamped/out",
+        },
+      },
+      "/repo",
+      (path) => path === "/stamped/out",
+    ),
+  ).toEqual({
+    decision: "deny",
+    message:
+      "Run forge --hook hook.session-start with this session's JSON in the destination project, then retry.",
+  });
 }, 15_000);
 
 for (const command of ["cat f", "grep x f", "rg x", "sed -n 1p f", "echo hi"]) {

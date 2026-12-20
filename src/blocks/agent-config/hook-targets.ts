@@ -101,6 +101,17 @@ export function shellWords(command: string): string[] | undefined {
   return words.map((word) => word.replace(/^(["'])(.*)\1$/s, "$2"));
 }
 
+export function isSessionStartHook(command: string): boolean {
+  const words = shellWords(command);
+  if (!words || words.length < 3 || /\$\(|\x60/.test(command)) return false;
+  const executable = words[0]?.toLowerCase();
+  return (
+    (executable === "forge" || executable === "forge-next") &&
+    words[1] === "--hook" &&
+    words[2] === "hook.session-start"
+  );
+}
+
 export function pushTargets(command: string): (string[] | null)[] {
   const paths: (string[] | null)[] = [];
   shellTargets(

@@ -1,10 +1,30 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   isProtectedPath,
+  isSessionStartHook,
   resolveHookTargets,
 } from "../../../src/blocks/agent-config/hook-targets.ts";
 
 setDefaultTimeout(15_000);
+
+test("session-start recovery recognition is limited to one simple hook command", () => {
+  for (const command of [
+    "forge --hook hook.session-start",
+    "forge-next --hook hook.session-start",
+    "forge --hook hook.session-start --json",
+  ]) {
+    expect(isSessionStartHook(command)).toBe(true);
+  }
+  for (const command of [
+    "forge --hook hook.session-start && cat f",
+    "forge --hook hook.session-start > out",
+    "forge --hook hook.session-start $(cat f)",
+    "forge --hook hook.pre-tool-use",
+    "sudo forge --hook hook.session-start",
+  ]) {
+    expect(isSessionStartHook(command)).toBe(false);
+  }
+});
 
 for (const [a, b, memory] of [
   ["/repo/a", "/repo/b", "/home/u/.codex/memories"],
