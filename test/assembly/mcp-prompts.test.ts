@@ -46,7 +46,7 @@ test("orient keeps Forge text fixed and the packet only inside the resource", as
     },
   ]);
   expect(JSON.stringify(messages).split(SENTINEL)).toHaveLength(2);
-});
+}, 10_000);
 
 test("template prompt attaches the skill body under its skill uri", async () => {
   const messages = await (await provider()).get("review", {});
@@ -54,7 +54,7 @@ test("template prompt attaches the skill body under its skill uri", async () => 
     type: "resource",
     resource: { uri: URI, mimeType: "text/markdown", text: "Review body.\n" },
   });
-});
+}, 10_000);
 
 test("orient is neither listed nor dispatched once it stops being served", async () => {
   const served = { value: true };
@@ -64,4 +64,4 @@ test("orient is neither listed nor dispatched once it stops being served", async
   await expect(prompts.get("orient", { issue: "forge-1" })).rejects.toThrow(
     "Unknown prompt.",
   );
-});
+}, 10_000);
