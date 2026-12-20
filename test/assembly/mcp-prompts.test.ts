@@ -4,7 +4,6 @@ import { createMcpPrompts } from "../../src/assembly/mcp-prompts.ts";
 const SENTINEL = "provenance-sentinel-7f3a";
 const URI = "skill://review/SKILL.md";
 const PACK = `# forge-1: ${SENTINEL}\n\nStatus: open.`;
-
 function provider(served = { value: true }) {
   const file = {
     noun: "review",
