@@ -106,6 +106,7 @@ const prefixedToken =
 const bearerToken = /(\b(?:bearer|basic)\s+)[^\s"',;]{2,}/gi;
 const namedToken =
   /(\b[\w-]*(?:token|secret|password|passwd|api[_-]?key|credential|auth)[\w-]*\s*[:=]\s*["']?)[^\s"',;]{2,}/gi;
+const absolutePath = /(^|[\s"'(=])((?:[A-Za-z]:[\\/]|\\\\|\/)[^\r\n"']*)/g;
 function redact(line: string): string {
   const cwd = process.cwd();
   let clean = line
@@ -114,7 +115,7 @@ function redact(line: string): string {
     .replace(namedToken, "$1[redacted]");
   for (const form of new Set([cwd, cwd.replaceAll("\\", "/")]))
     clean = clean.replaceAll(form, "[workspace]");
-  return clean;
+  return clean.replace(absolutePath, "$1<path>");
 }
 function bounded(line: string, length: number): string {
   return line.length > length ? `${line.slice(0, length - 3)}...` : line;

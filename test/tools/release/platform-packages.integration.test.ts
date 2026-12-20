@@ -528,7 +528,10 @@ posixRelease(
 
 posixRelease("publish names npm's E error code", async () => {
   await withRegistry(async (server, bin) => {
-    failingNpm(bin, ["printf 'npm error code E403\\n' >&2"]);
+    failingNpm(bin, [
+      "printf 'npm error code E403\\n' >&2",
+      "printf 'npm error A complete log of this run can be found in: /home/runner/.npm/_logs/debug-0.log\\n' >&2",
+    ]);
     const result = await runTool("publish", server.url, bin, server.tagsFile);
     expect(result.code).toBe(1);
     expect(result.stderr).toBe(
@@ -580,6 +583,42 @@ posixRelease("publish captures npm error lines from stdout", async () => {
     expect(result.calls).toHaveLength(1);
   });
 });
+
+posixRelease("publish redacts a POSIX npm log path", async () => {
+  await withRegistry(async (server, bin) => {
+    failingNpm(bin, [
+      "printf 'npm error A complete log of this run can be found in: /home/runner/.npm/_logs/debug-0.log\\n' >&2",
+    ]);
+    const result = await runTool("publish", server.url, bin, server.tagsFile);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe(
+      `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: npm error A complete log of this run can be found in: <path> [exit 1]\n`,
+    );
+    expect(result.stderr).not.toContain("/home/runner");
+    expect(result.calls).toHaveLength(1);
+  });
+});
+
+posixRelease(
+  "publish redacts a Windows npm cache path with spaces",
+  async () => {
+    await withRegistry(async (server, bin) => {
+      const windowsPath =
+        "C:\\Users\\Release User\\AppData\\Local\\npm-cache\\_logs\\debug-0.log";
+      failingNpm(bin, [
+        `printf 'npm error A complete log of this run can be found in: %s\\n' '${windowsPath}' >&2`,
+      ]);
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toBe(
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: npm error A complete log of this run can be found in: <path> [exit 1]\n`,
+      );
+      expect(result.stderr).not.toContain(windowsPath);
+      expect(result.stderr).not.toContain("Release User");
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
 
 posixRelease(
   "publish redacts the workspace path and token-like strings from npm errors",
