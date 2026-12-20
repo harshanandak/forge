@@ -691,7 +691,17 @@ test("issue_orient maxBytes caps the page and reports the dropped comments", asy
 
 test("issue_orient refuses when the fixed facts alone exceed maxBytes", async () => {
   const mcp = await openProject();
-  resultOf(await mcp(holder, "issue.create", { title: '"'.repeat(200) }));
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: '"'.repeat(200),
+      labels: Array.from({ length: 8 }, (_, n) => '"'.repeat(24) + n),
+    }),
+  );
+  resultOf(await mcp(holder, "issue.claim", { id: "forge-1", ttlSeconds: 60 }));
+  const uncapped = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  expect(bytes(uncapped)).toBeGreaterThan(1024);
   const refused = await mcp(other, "issue.orient", {
     id: "forge-1",
     maxBytes: 1024,
