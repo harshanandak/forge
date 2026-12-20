@@ -361,6 +361,76 @@ test("candidate diagnostics carry pool usage and restore fields", () => {
   ]);
 });
 
+test("restoreAt is the later of a live cooldown and a quota reset", () => {
+  expect(
+    classifyPool(
+      {
+        usedPct: 96,
+        cooldownUntil: iso(now + 60_000),
+        resetsAt: iso(now + HOUR),
+      },
+      now,
+    ),
+  ).toEqual({ state: "exhausted", restoreAt: iso(now + HOUR) });
+  expect(
+    classifyPool(
+      {
+        usedPct: 96,
+        cooldownUntil: iso(now + 2 * HOUR),
+        resetsAt: iso(now + HOUR),
+      },
+      now,
+    ),
+  ).toEqual({ state: "exhausted", restoreAt: iso(now + 2 * HOUR) });
+});
+
+test("all-excluded retryAt reaches past a shorter cooldown to the reset", () => {
+  const snapshot = snap({
+    a: {
+      usedPct: 96,
+      cooldownUntil: iso(now + 60_000),
+      resetsAt: iso(now + HOUR),
+    },
+  });
+  const result = paceChain([target("a", "m")], snapshot, {
+    size: "normal",
+    now,
+  });
+  expect(result.chain).toEqual([]);
+  expect(result.retryAt).toBe(iso(now + HOUR));
+});
+
+test("timestamps must be full RFC 3339 date-time", () => {
+  const doc = (observedAt: string, pools = {}) => ({
+    schemaVersion: QUOTA_SNAPSHOT_SCHEMA_VERSION,
+    observedAt,
+    pools,
+  });
+  for (const bad of [
+    "9999",
+    "2030-01-02",
+    "2030-01-01T00:00",
+    "2030-01-01T00:00:00",
+    "2030-13-01T00:00:00Z",
+  ]) {
+    const result = parseQuotaSnapshot(doc(bad));
+    expect(result.snapshot).toBeUndefined();
+    expect(typeof result.warning).toBe("string");
+  }
+  for (const good of [
+    "2030-01-01T00:00:00Z",
+    "2030-01-01T00:00:00.5Z",
+    "2030-01-01T02:00:00+02:00",
+    "2030-01-01T00:00:00-05:30",
+  ])
+    expect(parseQuotaSnapshot(doc(good)).snapshot).toBeDefined();
+  const result = parseQuotaSnapshot(
+    doc(iso(now), { a: { usedPct: 96, resetsAt: "9999" } }),
+  );
+  expect(result.snapshot).toBeUndefined();
+  expect(typeof result.warning).toBe("string");
+});
+
 test("snapshot observedAt staleness applies through paceChain", () => {
   const snapshot = snap({ a: { usedPct: 99 } }, iso(now - 6 * HOUR - 1));
   const result = paceChain([target("a", "m")], snapshot, {

@@ -83,12 +83,21 @@ function isPct(value: unknown): boolean {
   );
 }
 
+const RFC3339_DATE_TIME =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 function isTimestamp(value: unknown): value is string {
-  return typeof value === "string" && Number.isFinite(Date.parse(value));
+  return (
+    typeof value === "string" &&
+    RFC3339_DATE_TIME.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
 }
 
 function parseTime(value: string | undefined): number {
-  return value === undefined ? Number.NaN : Date.parse(value);
+  return value !== undefined && RFC3339_DATE_TIME.test(value)
+    ? Date.parse(value)
+    : Number.NaN;
 }
 
 export function parseQuotaSnapshot(value: unknown): SnapshotParse {
@@ -165,21 +174,25 @@ export function classifyPool(
   const usedPct = usageIgnored ? undefined : entry.usedPct;
   const pace = usedPct === undefined ? undefined : paceOf(entry);
   const paceRatio = pace === undefined ? {} : { paceRatio: pace };
-  if (entry.cooldownUntil !== undefined && cooldown > now)
+  const cooldownLive = entry.cooldownUntil !== undefined && cooldown > now;
+  const usageExhausted =
+    usedPct !== undefined && usedPct >= QUOTA_EXHAUSTED_USED_PCT;
+  if (cooldownLive || usageExhausted) {
+    let restoreAt: string | undefined;
+    let latest = 0;
+    if (cooldownLive) {
+      latest = cooldown;
+      restoreAt = entry.cooldownUntil;
+    }
+    if (usageExhausted && entry.resetsAt !== undefined && reset > latest)
+      restoreAt = entry.resetsAt;
     return {
       state: "exhausted",
-      restoreAt: entry.cooldownUntil,
+      ...(restoreAt !== undefined ? { restoreAt } : {}),
       ...paceRatio,
     };
+  }
   if (usedPct === undefined) return { state: "unknown" };
-  if (usedPct >= QUOTA_EXHAUSTED_USED_PCT)
-    return {
-      state: "exhausted",
-      ...(entry.resetsAt !== undefined && Number.isFinite(reset)
-        ? { restoreAt: entry.resetsAt }
-        : {}),
-      ...paceRatio,
-    };
   if (
     (pace !== undefined && pace > QUOTA_HOT_PACE_RATIO) ||
     (usedPct > QUOTA_HOT_USED_PCT &&
