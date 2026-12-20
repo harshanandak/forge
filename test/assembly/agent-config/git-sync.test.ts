@@ -41,7 +41,9 @@ function fakeGit(
     run: (_step, args) => {
       const key = args[0] ?? "";
       calls.push(key);
-      const reply: Reply = replies[key] ?? {};
+      const reply = replies[key];
+      if (reply === undefined)
+        throw new Error(`fake git has no scripted reply for "${key}"`);
       return reply instanceof Error
         ? Promise.reject(reply)
         : Promise.resolve({ ...OK, ...reply });
@@ -249,7 +251,7 @@ test("a push that never started because its signal was already aborted reports p
   const calls: string[] = [];
   const controller = new AbortController();
   controller.abort();
-  const git = fakeGit({ "rev-parse": headIs(BEFORE), push: {} }, calls);
+  const git = fakeGit({ "rev-parse": headIs(BEFORE) }, calls);
   const failure = await failureOf(
     runMutation(git, git, pushMutation(controller.signal)),
   );
@@ -292,7 +294,7 @@ test("a proven unborn HEAD reads as a known null sha", async () => {
 });
 
 test("a killed HEAD probe after an interruption reports uncertain with the before sha", async () => {
-  const git = fakeGit({ "rev-parse": KILLED });
+  const git = fakeGit({ "rev-parse": KILLED, commit: KILLED });
   const failure = await failureOf(runMutation(git, git, mutation({})));
   expect(failure.error.observed).toEqual({ before: BEFORE, uncertain: true });
 });
