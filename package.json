@@ -74,6 +74,10 @@
     "./identity": {
       "types": "./dist/src/ports/identity.d.ts",
       "default": "./dist/src/ports/identity.js"
+    },
+    "./routing": {
+      "types": "./dist/src/blocks/agent-config/quota-pace.d.ts",
+      "default": "./dist/src/blocks/agent-config/quota-pace.js"
     }
   },
   "files": [
