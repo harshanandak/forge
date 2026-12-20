@@ -189,6 +189,12 @@ test("hostedSkill renders SKILL.md and reference.md with matching digests, sizes
   for (const tool of ALL_UNIFIED) {
     expect(refText).toContain(`## \`${tool.name}\``);
   }
+  expect(skillText).not.toContain(
+    "more tools: call tools/list for the full catalog.",
+  );
+  expect(refText).not.toContain(
+    "more tools: call tools/list for the full catalog.",
+  );
   for (const file of first.files) {
     const problems = lintReference(file.text, [], undefined, SKILL_MAX_BYTES);
     const modelProblems = problems.filter((problem) =>
@@ -198,7 +204,7 @@ test("hostedSkill renders SKILL.md and reference.md with matching digests, sizes
   }
 }, 30_000);
 
-test("hostedSkill refuses files exceeding SKILL_MAX_BYTES", () => {
+test("hostedSkill bounds oversized catalogs to SKILL_MAX_BYTES with footer", () => {
   const hugeTools: McpTool[] = Array.from({ length: 80 }, (_, index) => ({
     name: `tool_${index}`,
     op: `tool.op${index}`,
@@ -210,7 +216,86 @@ test("hostedSkill refuses files exceeding SKILL_MAX_BYTES", () => {
       idempotentHint: true,
     },
   }));
-  expect(() => hostedSkill(hugeTools)).toThrow(RangeError);
+  const skill = hostedSkill(hugeTools);
+  for (const file of skill.files) {
+    expect(Buffer.byteLength(file.text, "utf8")).toBeLessThanOrEqual(
+      SKILL_MAX_BYTES,
+    );
+  }
+  const skillText = skill.byUri.get(SKILL_URI)!.text;
+  const shown = toolNamesInSkill(skillText).length;
+  expect(shown).toBeGreaterThan(0);
+  expect(shown).toBeLessThan(80);
+  expect(skillText).toContain(
+    `${80 - shown} more tools: call tools/list for the full catalog.`,
+  );
+}, 30_000);
+
+test("pinned catalog with 64 custom ops of 500-char descriptions stays bounded", async () => {
+  const ops = Array.from({ length: 64 }, (_, index) => ({
+    name: `pack.op${String(index).padStart(2, "0")}`,
+    description: `${"a".repeat(499)}.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        alpha_field: { type: "string" },
+        beta_field: { type: "string" },
+        gamma_field: { type: "string" },
+        delta_field: { type: "string" },
+      },
+    },
+    readOnly: index % 2 === 0,
+  }));
+  const f = await setupWorker({
+    blocks: [
+      {
+        id: "example.org/pack",
+        version: "1.0.0",
+        latest: true,
+        operations: ops,
+      },
+    ],
+  });
+  const path = "/p/a/mcp";
+  const token = await f.token(path);
+  const toolsList = (await (
+    await f.send(path, token, "tools/list")
+  ).json()) as { result: { tools: { name: string }[] } };
+  const totalTools = toolsList.result.tools.length;
+  expect(totalTools).toBe(ALL_PINNED.length + 64);
+
+  const getRes = await f.send(path, token, "skills/get", { uri: SKILL_URI });
+  expect(getRes.status).toBe(200);
+  const getBody = (await getRes.json()) as {
+    result: {
+      skill: { resources: { uri: string; size: number; digest: string }[] };
+    };
+  };
+  expect(getBody.result.skill.resources).toHaveLength(2);
+
+  for (const resource of getBody.result.skill.resources) {
+    const readRes = await f.send(path, token, "resources/read", {
+      uri: resource.uri,
+    });
+    expect(readRes.status).toBe(200);
+    const readBody = (await readRes.json()) as {
+      result: { contents: { text: string }[] };
+    };
+    const text = readBody.result.contents[0]!.text;
+    const bytes = Buffer.byteLength(text, "utf8");
+    expect(bytes).toBeLessThanOrEqual(SKILL_MAX_BYTES);
+    expect(resource.size).toBe(bytes);
+    expect(resource.digest).toBe(sha256Digest(text));
+    const shown =
+      resource.uri === SKILL_URI
+        ? toolNamesInSkill(text).length
+        : [...text.matchAll(/^## `([^`]+)`$/gm)].length;
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(totalTools);
+    expect(text).toContain(
+      `${totalTools - shown} more tools: call tools/list for the full catalog.`,
+    );
+  }
 }, 30_000);
 
 test("initialize advertises resources and skills extension without subscribe or listen", async () => {
