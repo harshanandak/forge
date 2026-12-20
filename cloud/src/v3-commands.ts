@@ -144,6 +144,7 @@ import {
   LINK_URL_INVALID,
   claimDecision,
   closeDecision,
+  unclearClaimRefusal,
   CLOSE_DELIVERY_INVALID,
   CLOSE_PLAIN_INVALID,
   CLOSE_PR_INVALID,
@@ -673,12 +674,25 @@ const commands: Readonly<Record<string, Command>> = {
         holder: holderOf(context),
         ttlMs: ttlSeconds * 1000,
       } as const;
+      const witnessed = image.entries.witness.has(identity.requestId);
+      let blocked: ForgeError | undefined;
+      try {
+        blocked = witnessed ? undefined : unclearClaimRefusal(image, basis);
+      } catch (error) {
+        if (
+          error instanceof ForgeFailure &&
+          CLAIM_REFUSALS.includes(error.error.code)
+        )
+          throw new CommandRefusal(error.error, basis);
+        throw error;
+      }
+      if (blocked) throw new CommandRefusal(blocked, basis, false);
       const decided = claimDecision(
         image,
         basis,
         now,
         expiresAt,
-        image.entries.witness.has(identity.requestId),
+        witnessed,
         store.claimEffect,
       );
       if ("refusal" in decided)

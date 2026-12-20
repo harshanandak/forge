@@ -322,6 +322,22 @@ function unclearHeadRefusal(head: HeadValue): ForgeFailure {
   });
 }
 
+export function unclearClaimRefusal(
+  image: V3Image,
+  basis: ClaimBasis,
+): ForgeError | undefined {
+  const { id: given, prefix } = basis;
+  const id = storedId(given, prefix, minted(image));
+  const key = headSlotKey(id.slice(5));
+  const stored = image.load("issuehead", key);
+  if (stored === undefined) return undefined;
+  if (!headSlotValid(key, stored))
+    throw fail("UNAVAILABLE", "Invalid Issue HEAD");
+  const head = stored as HeadValue;
+  if (head.unclear === undefined || head.unclear.length === 0) return undefined;
+  return unclearHeadRefusal(head).error;
+}
+
 export function claimDecision(
   image: V3Image,
   basis: ClaimBasis,
@@ -338,15 +354,6 @@ export function claimDecision(
         refusal: fail("LEASE_STALE", "The claim receipt expired").error,
         recorded: false,
       };
-    const key = headSlotKey(id.slice(5));
-    const stored = image.load("issuehead", key);
-    if (stored !== undefined) {
-      if (!headSlotValid(key, stored))
-        throw fail("UNAVAILABLE", "Invalid Issue HEAD");
-      const head = stored as HeadValue;
-      if (head.unclear !== undefined && head.unclear.length > 0)
-        throw unclearHeadRefusal(head);
-    }
     const claim = { subject: `issue:${id}`, prefix, holder, ttlMs };
     return { effect: effect(image, claim, time, retryUntil) };
   });
