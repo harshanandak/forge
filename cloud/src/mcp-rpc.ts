@@ -7,6 +7,7 @@ import {
 } from "./mcp-etag.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { MCP_TOOLS, type McpTool } from "./mcp-read.ts";
+import { hostedSkill, SKILL_URI } from "./mcp-skills.ts";
 
 const TOOLS: readonly McpTool[] = [
   ...MCP_TOOLS,
@@ -104,12 +105,24 @@ const reply = (
     { status, ...(headers === undefined ? {} : { headers }) },
   );
 
+const PRIVATE_RESOURCE = {
+  resultType: "complete",
+  ttlMs: 0,
+  cacheScope: "private",
+} as const;
+
 const failure = (
   id: Id,
   code: number,
   message: string,
   status = 200,
-): Response => reply(id, { error: { code, message } }, status);
+  data?: Readonly<Record<string, unknown>>,
+): Response =>
+  reply(
+    id,
+    { error: { code, message, ...(data === undefined ? {} : { data }) } },
+    status,
+  );
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -328,6 +341,99 @@ function listTools(
   );
 }
 
+function resourceReply(
+  request: Request,
+  id: Id,
+  result: Readonly<Record<string, unknown>>,
+): Response {
+  const etag = weakEtag(result);
+  const headers = { ETag: etag, "Cache-Control": "no-store" };
+  if (ifNoneMatchMatches(request.headers.get("if-none-match"), etag))
+    return notModifiedResponse(etag, headers);
+  return reply(id, { result }, 200, headers);
+}
+
+function checkEmptyCursor(id: Id, params: unknown): Response | undefined {
+  if (params === undefined) return undefined;
+  if (!isObject(params)) return failure(id, -32602, "Invalid params");
+  if (params.cursor !== undefined && params.cursor !== "")
+    return failure(id, -32602, "Unknown cursor");
+  return undefined;
+}
+
+function handleSkillOrResource(
+  request: Request,
+  id: Id,
+  method: string,
+  params: unknown,
+  tools: readonly McpTool[],
+  policy?: McpToolPolicy,
+): Response | undefined {
+  if (
+    method !== "resources/list" &&
+    method !== "resources/templates/list" &&
+    method !== "resources/read" &&
+    method !== "skills/list" &&
+    method !== "skills/get"
+  )
+    return undefined;
+  const visible =
+    policy === undefined
+      ? tools
+      : tools.filter((tool) => policy.allows(tool.name));
+  if (method === "resources/templates/list") {
+    return (
+      checkEmptyCursor(id, params) ??
+      resourceReply(request, id, { ...PRIVATE_RESOURCE, resourceTemplates: [] })
+    );
+  }
+  const skill = hostedSkill(visible);
+  if (method === "resources/list") {
+    return (
+      checkEmptyCursor(id, params) ??
+      resourceReply(request, id, {
+        ...PRIVATE_RESOURCE,
+        resources: skill.files.map((file) => ({
+          uri: file.uri,
+          name: file.name,
+          mimeType: file.mimeType,
+          size: file.size,
+        })),
+      })
+    );
+  }
+  if (method === "skills/list") {
+    return (
+      checkEmptyCursor(id, params) ??
+      resourceReply(request, id, {
+        ...PRIVATE_RESOURCE,
+        skills: [skill.manifest],
+      })
+    );
+  }
+  if (!isObject(params) || typeof params.uri !== "string")
+    return failure(id, -32602, "Invalid params");
+  if (method === "resources/read") {
+    const file = skill.byUri.get(params.uri);
+    if (file === undefined)
+      return failure(id, -32602, "Resource not found", 200, {
+        uri: params.uri,
+      });
+    return resourceReply(request, id, {
+      ...PRIVATE_RESOURCE,
+      contents: [{ uri: file.uri, mimeType: file.mimeType, text: file.text }],
+    });
+  }
+  if (params.uri !== SKILL_URI)
+    return failure(id, -32602, "Resource not found", 200, {
+      uri: params.uri,
+    });
+  return resourceReply(request, id, {
+    ...PRIVATE_RESOURCE,
+    skill: skill.manifest,
+  });
+}
+
 export async function mcpRpc(
   request: Request,
   run: McpRun,
@@ -367,7 +473,11 @@ export async function mcpRpc(
           typeof asked === "string" && SUPPORTED.includes(asked)
             ? asked
             : LATEST,
-        capabilities: { tools: {} },
+        capabilities: {
+          tools: {},
+          resources: {},
+          extensions: { "io.modelcontextprotocol/skills": {} },
+        },
         serverInfo: { name: "forge", version: "1" },
       },
     });
@@ -377,5 +487,14 @@ export async function mcpRpc(
     return listTools(request, answerId, params, visible, policy);
   if (method === "tools/call")
     return callTool(answerId, params, run, tools, policy);
+  const resource = handleSkillOrResource(
+    request,
+    answerId,
+    method,
+    params,
+    visible,
+    policy,
+  );
+  if (resource !== undefined) return resource;
   return failure(answerId, -32601, "Method not found");
 }
