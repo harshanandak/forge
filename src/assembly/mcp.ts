@@ -112,13 +112,14 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           routeTool: toolFor("route.get"),
           keyedWrites,
           skills: assembly.mcpSkills !== undefined,
-          promptFetch:
-            orient === undefined ? undefined : "prompts/get orient {issue}",
+          promptFetch: orient.served()
+            ? "prompts/get orient {issue}"
+            : undefined,
           hosted: false,
           multiProject: false,
         });
       };
-      const orientOp = (() => {
+      const orientOperation = () => {
         const { candidates, exposure, handlers } = request();
         const listed = new Set(handlers.listTools().map((tool) => tool.name));
         return candidates.find((entry) => {
@@ -130,23 +131,25 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
             listed.has(name)
           );
         })?.op;
-      })();
-      const orient =
-        orientOp === undefined
-          ? undefined
-          : async (issue: string) => {
-              const answer = await dispatch(
-                assembly.catalog,
-                orientOp,
-                { id: issue },
-                { caller: "agent", context, resolveContext, readOnly: true },
-              );
-              if (!answer.ok) throw new ForgeFailure(answer.error);
-              return answer.result;
-            };
+      };
+      const orient = {
+        served: () => orientOperation() !== undefined,
+        run: async (issue: string) => {
+          const op = orientOperation();
+          if (op === undefined) throw new Error("Unknown prompt.");
+          const answer = await dispatch(
+            assembly.catalog,
+            op,
+            { id: issue },
+            { caller: "agent", context, resolveContext, readOnly: true },
+          );
+          if (!answer.ok) throw new ForgeFailure(answer.error);
+          return answer.result;
+        },
+      };
       const prompts = await createMcpPrompts({
         skills: assembly.mcpSkills,
-        ...(orient === undefined ? {} : { orient }),
+        orient,
       });
       const { createMcpTransport } =
         await import("../adapters/mcp-transport/index.ts");

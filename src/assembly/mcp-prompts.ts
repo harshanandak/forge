@@ -1,9 +1,14 @@
 import type { McpPrompt, McpPromptProvider } from "../ports/mcp-transport.ts";
 import type { SkillResourceProvider } from "../ports/skill-resources.ts";
 
+export interface OrientSource {
+  readonly served: () => boolean;
+  readonly run: (issue: string) => Promise<unknown>;
+}
+
 export interface McpPromptSources {
   readonly skills: SkillResourceProvider;
-  readonly orient?: (issue: string) => Promise<unknown>;
+  readonly orient?: OrientSource;
 }
 
 interface TemplatePrompt {
@@ -67,23 +72,21 @@ export async function createMcpPrompts(
   const templates = await templatePrompts(sources.skills).catch(
     (): readonly TemplatePrompt[] => [],
   );
-  const prompts: readonly McpPrompt[] = [
-    ...(sources.orient === undefined ? [] : [ORIENT_PROMPT]),
-    ...templates.map(({ name, description }) => ({
-      name,
-      description,
-      arguments: [],
-    })),
-  ];
+  const templatePromptList: readonly McpPrompt[] = templates.map(
+    ({ name, description }) => ({ name, description, arguments: [] }),
+  );
   const texts = new Map(templates.map(({ name, text }) => [name, text]));
+  const orient = sources.orient;
   return {
-    list: () => prompts,
+    list: () => [
+      ...(orient?.served() === true ? [ORIENT_PROMPT] : []),
+      ...templatePromptList,
+    ],
     async get(name, args) {
-      const orient = sources.orient;
-      if (name === ORIENT && orient !== undefined) {
+      if (name === ORIENT && orient?.served() === true) {
         const issue = args[ORIENT_ARGUMENT];
         if (issue === undefined) throw new Error("Missing issue argument.");
-        const text = packOf(await orient(issue));
+        const text = packOf(await orient.run(issue));
         return [{ role: "user", content: { type: "text", text } }];
       }
       const text = texts.get(name);

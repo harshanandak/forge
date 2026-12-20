@@ -37,7 +37,7 @@ interface Shape {
   readonly expose?: readonly string[];
 }
 
-function prepare(root: string, shape: Shape = {}): () => void {
+function writeConfig(root: string, shape: Shape): void {
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge", "config.yaml"),
@@ -62,6 +62,10 @@ function prepare(root: string, shape: Shape = {}): () => void {
       ],
     }),
   );
+}
+
+function prepare(root: string, shape: Shape = {}): () => void {
+  writeConfig(root, shape);
   const folder = join(root, "template", "skills", "review");
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "SKILL.md"), SKILL_SOURCE);
@@ -290,6 +294,47 @@ test("MCP orient prompt returns the operation text only, for a renamed work inst
         expect(messages).toHaveLength(1);
         expect(messages[0]?.content.type).toBe("text");
         expect(messages[0]?.content.text).toContain(`# ${ticket}:`);
+      });
+    } finally {
+      await running.close();
+    }
+  } finally {
+    restore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("MCP orient prompt and tool stop serving once the config drops orient", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-prompts-dropped-"));
+  const restore = prepare(root, { expose: ["issue.orient"] });
+  try {
+    const running = await boot(root);
+    try {
+      await withWire(running, async (rpc) => {
+        const toolNames = async () =>
+          ((await rpc("tools/list")).result?.tools as { name: string }[]).map(
+            (tool) => tool.name,
+          );
+        expect(promptNames(await rpc("prompts/list"))).toContain("orient");
+        expect(await toolNames()).toContain("issue_orient");
+        writeConfig(root, {});
+        expect(promptNames(await rpc("prompts/list"))).not.toContain("orient");
+        expect(await toolNames()).not.toContain("issue_orient");
+        expect(
+          (
+            await rpc("prompts/get", {
+              name: "orient",
+              arguments: { issue: "p-missing" },
+            })
+          ).error?.code,
+        ).toBe(INVALID_PARAMS);
+        const call = await rpc("tools/call", {
+          name: "issue_orient",
+          arguments: { id: "p-missing" },
+        });
+        expect(call.error !== undefined || call.result?.isError === true).toBe(
+          true,
+        );
       });
     } finally {
       await running.close();
