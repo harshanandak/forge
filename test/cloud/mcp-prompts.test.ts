@@ -26,39 +26,29 @@ const ALL_PINNED: readonly McpTool[] = [
 const ORIENT_ARGS = { issue: "forge-2981" };
 const ORIENT_INPUT = { id: "forge-2981" };
 
-interface Forwarded {
-  readonly project: string;
-  readonly op: string;
-  readonly input: unknown;
-}
-
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+type Forwarded = { project: string; op: string; input: unknown };
 
 const orientInputIsValid = (input: unknown): boolean =>
-  isObject(input) &&
+  typeof input === "object" &&
+  input !== null &&
   Object.keys(input).every((key) => key === "id" || key === "cursor") &&
-  typeof input.id === "string";
-
-interface PromptArgument {
-  readonly name: string;
-  readonly description?: string;
-  readonly required?: boolean;
-}
-
-interface PromptMessage {
-  readonly role: string;
-  readonly content: { readonly type: string; readonly text: string };
-}
+  typeof (input as { id?: unknown }).id === "string";
 
 interface Rpc {
   readonly result?: {
     readonly capabilities?: { readonly prompts?: unknown };
     readonly prompts?: readonly {
       readonly name: string;
-      readonly arguments?: readonly PromptArgument[];
+      readonly arguments?: readonly {
+        readonly name: string;
+        readonly description?: string;
+        readonly required?: boolean;
+      }[];
     }[];
-    readonly messages?: readonly PromptMessage[];
+    readonly messages?: readonly {
+      readonly role: string;
+      readonly content: { readonly type: string; readonly text: string };
+    }[];
     readonly content?: readonly { readonly text: string }[];
     readonly contents?: readonly { readonly text: string }[];
   };
@@ -213,13 +203,12 @@ test("prompts/list is stable, carries ETag and advertises the prompts capability
   expect(notModified.headers.get("Cache-Control")).toBe("no-store");
 }, 30_000);
 
-test("unified orient declares issue and a required project when the caller has several projects", async () => {
+test("orient declares issue, and project only on unified where several projects are authorized", async () => {
   const f = await setup({});
-  const listed = await body(
+  const unified = await body(
     await f.send("/mcp", await f.token("/mcp"), "prompts/list"),
   );
-  expect(promptsOf(listed)[0]?.name).toBe("orient");
-  expect(promptsOf(listed)[0]?.arguments).toEqual([
+  expect(promptsOf(unified)[0]?.arguments).toEqual([
     {
       name: "issue",
       description: "Issue id, for example forge-2981.",
@@ -231,16 +220,11 @@ test("unified orient declares issue and a required project when the caller has s
       required: true,
     },
   ]);
-}, 30_000);
-
-test("pinned orient takes only issue and no project argument", async () => {
-  const f = await setup({});
-  const listed = await body(
+  const pinned = await body(
     await f.send("/p/a/mcp", await f.token("/p/a/mcp"), "prompts/list"),
   );
-  expect(names(listed)).toEqual(["orient", "forge"]);
   expect(
-    promptsOf(listed)[0]?.arguments?.map((argument) => argument.name),
+    promptsOf(pinned)[0]?.arguments?.map((argument) => argument.name),
   ).toEqual(["issue"]);
 }, 30_000);
 

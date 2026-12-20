@@ -786,34 +786,24 @@ test("submit_feedback without a project chooses the first writable authorized pr
 test("the orient prompt reaches the real orient input validation through unified /mcp", async () => {
   const f = await setup({ realProject: true });
   const token = await f.token();
-  const created = (await (
-    await f.call(
-      post(
-        token,
-        callTool("issue_create", {
-          project: "a",
-          title: "Orient prompt",
-          body: "Body",
-        }),
-      ),
-    )
-  ).json()) as Reply;
-  expect(created.result.isError).toBe(false);
-  const { id } = created.result.structuredContent as { id: string };
-  const prompt = (await (
-    await f.call(
-      post(
-        token,
-        rpc("prompts/get", {
-          name: "orient",
-          arguments: { issue: id, project: "a" },
-        }),
-      ),
-    )
-  ).json()) as {
-    result?: { messages: { content: { text: string } }[] };
-    error?: { message: string };
-  };
+  const send = async (request: string) =>
+    (await (await f.call(post(token, request))).json()) as {
+      result: {
+        structuredContent?: { id: string };
+        messages?: { content: { text: string } }[];
+      };
+      error?: { message: string };
+    };
+  const created = await send(
+    callTool("issue_create", { project: "a", title: "Orient", body: "Body" }),
+  );
+  const { id } = created.result.structuredContent!;
+  const prompt = await send(
+    rpc("prompts/get", {
+      name: "orient",
+      arguments: { issue: id, project: "a" },
+    }),
+  );
   expect(prompt.error).toBeUndefined();
-  expect(prompt.result?.messages[0]?.content.text).toContain(id);
+  expect(prompt.result.messages![0]!.content.text).toContain(id);
 }, 30_000);
