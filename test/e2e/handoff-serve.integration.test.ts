@@ -1,5 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +45,25 @@ const checkoutRoot = fileURLToPath(new URL("../../", import.meta.url));
 
 const stateDir = (name: string) =>
   mkdtempSync(join(tmpdir(), `forge-handoff-${name}-`));
+
+function fileLinkProbe():
+  { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  const probe = mkdtempSync(join(tmpdir(), "forge-handoff-link-probe-"));
+  try {
+    writeFileSync(join(probe, "target"), "x");
+    symlinkSync(join(probe, "target"), join(probe, "link"), "file");
+    return { ok: true };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM") throw error;
+    return { ok: false, reason: "file symlink creation denied with EPERM" };
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+}
+
+const fileLinkProbeResult = fileLinkProbe();
+const fileLinkTest = fileLinkProbeResult.ok ? test : test.skip;
 
 async function firstLine(stream: ReadableStream<Uint8Array>): Promise<string> {
   const reader = stream.getReader();
@@ -228,6 +253,27 @@ test("a dot-prefixed state dir inside the checkout is refused", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+fileLinkTest(
+  fileLinkProbeResult.ok
+    ? "a project.sqlite symlink into the checkout is refused without changing its target"
+    : `a project.sqlite symlink into the checkout is refused without changing its target (skipped: ${fileLinkProbeResult.reason})`,
+  async () => {
+    const dir = stateDir("sqlite-link");
+    const target = join(checkoutRoot, `.handoff-sqlite-target-${process.pid}`);
+    writeFileSync(target, "unchanged", { mode: 0o600 });
+    try {
+      symlinkSync(target, join(dir, "project.sqlite"), "file");
+      await expect(
+        startHandoffServer({ stateDir: dir, port: 0 }),
+      ).rejects.toThrow("project.sqlite must not be a symlink");
+      expect(readFileSync(target, "utf8")).toBe("unchanged");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(target, { force: true });
+    }
+  },
+);
 
 test("a non-loopback bind is refused", async () => {
   const dir = stateDir("bind");

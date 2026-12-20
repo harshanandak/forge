@@ -1,16 +1,23 @@
-import { Database } from "bun:sqlite";
+import { Database, constants as sqliteConstants } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
-  existsSync,
+  closeSync,
+  constants as fsConstants,
+  fsyncSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writePrivateTextAtomic } from "../../../src/adapters/fs/durable-io.ts";
+import {
+  createPrivateFile,
+  writeAllSync,
+} from "../../../src/adapters/fs/durable-io.ts";
 import { Project } from "../../../cloud/src/project.ts";
 import {
   explainIntentConflict,
@@ -63,12 +70,12 @@ function openDatabase(path: string): {
   readonly db: SqlDatabase;
   close(): void;
 } {
-  const raw = new Database(path, {
-    create: true,
-    readwrite: true,
-    safeIntegers: true,
-    strict: true,
-  });
+  const raw = new Database(
+    path,
+    sqliteConstants.SQLITE_OPEN_READWRITE |
+      sqliteConstants.SQLITE_OPEN_CREATE |
+      sqliteConstants.SQLITE_OPEN_NOFOLLOW,
+  );
   const prepare = (sql: string) => {
     const statement = raw.prepare(sql);
     statement.safeIntegers(true);
@@ -152,21 +159,84 @@ function openDatabase(path: string): {
   return { db, close: () => raw.close(true) };
 }
 
+type StateLeaf = {
+  readonly path: string;
+  readonly exists: boolean;
+};
+
+const pathOutside = (root: string, path: string): boolean => {
+  const delta = relative(root, path);
+  return delta === ".." || delta.startsWith(`..${sep}`) || isAbsolute(delta);
+};
+
+function stateLeaf(stateDir: string, name: string): StateLeaf {
+  const path = join(stateDir, name);
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (info?.isSymbolicLink())
+    throw new Error(`Handoff state leaf ${name} must not be a symlink`);
+  if (info !== undefined) {
+    if (!info.isFile())
+      throw new Error(`Handoff state leaf ${name} must be a regular file`);
+    let real: string;
+    try {
+      real = realpathSync(path);
+    } catch {
+      throw new Error(`Handoff state leaf ${name} cannot be canonicalized`);
+    }
+    if (pathOutside(stateDir, real))
+      throw new Error(
+        `Handoff state leaf ${name} must resolve inside the state directory`,
+      );
+  }
+  return { path, exists: info !== undefined };
+}
+
+function writeNewLeaf(path: string, text: string): void {
+  const fd = createPrivateFile(path, false);
+  try {
+    writeAllSync(fd, Buffer.from(text));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readLeaf(path: string): string {
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function createDatabaseLeaf(stateDir: string): string {
+  const leaf = stateLeaf(stateDir, DATABASE_FILE);
+  if (!leaf.exists) closeSync(createPrivateFile(leaf.path, false));
+  return leaf.path;
+}
+
 function stateIdentity(stateDir: string): StateIdentity {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  const path = join(stateDir, STATE_FILE);
-  if (!existsSync(path)) {
+  const leaf = stateLeaf(stateDir, STATE_FILE);
+  if (!leaf.exists) {
     const identity = {
       version: 1,
       sealKey: randomBytes(32).toString("base64url"),
       objectId: randomBytes(32).toString("hex"),
     };
-    writePrivateTextAtomic(path, `${JSON.stringify(identity)}\n`);
+    writeNewLeaf(leaf.path, `${JSON.stringify(identity)}\n`);
     return identity;
+  }
+  let text: string;
+  try {
+    text = readLeaf(leaf.path);
+  } catch {
+    throw new Error("Handoff state identity cannot be opened safely");
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
+    parsed = JSON.parse(text);
   } catch {
     throw new Error("Handoff state identity is malformed");
   }
@@ -187,11 +257,8 @@ function outsideRepo(stateDir: string): string {
   );
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const resolved = realpathSync(resolve(stateDir));
-  const delta = relative(root, resolved);
-  const outside =
-    delta === ".." || delta.startsWith(`..${sep}`) || isAbsolute(delta);
-  if (!outside) throw new Error("Handoff state must be outside the repository");
-  return resolved;
+  if (pathOutside(root, resolved)) return resolved;
+  throw new Error("Handoff state must be outside the repository");
 }
 
 function projectFor(
@@ -309,7 +376,7 @@ export async function startHandoffServer(
     throw new Error("Handoff server port must be an integer from 0 to 65535");
   const stateDir = outsideRepo(options.stateDir);
   const identity = stateIdentity(stateDir);
-  const opened = openDatabase(join(stateDir, DATABASE_FILE));
+  const opened = openDatabase(createDatabaseLeaf(stateDir));
   try {
     const project = projectFor(serveStorageFor(opened.db), identity);
     await provision(project);
