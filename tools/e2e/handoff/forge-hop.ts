@@ -599,8 +599,10 @@ function orientState(
   comments: RenderedComments,
   issue: string,
 ) {
-  const text = packs.join("\n");
-  const head = /- Issue HEAD: revision (\d+)/.exec(text)?.[1];
+  const first = packs[0] ?? "";
+  const sectionsAt = first.indexOf("\n\n## ");
+  const facts = first.slice(0, sectionsAt < 0 ? undefined : sectionsAt);
+  const head = /^- Issue HEAD: revision (\d+)(?:,|$)/m.exec(facts)?.[1];
   return {
     revision: Number(head ?? 0),
     ambiguousSection: comments.ambiguousSection,

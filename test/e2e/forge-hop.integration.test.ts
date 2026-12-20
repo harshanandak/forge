@@ -175,10 +175,11 @@ function journalEvents(dir: string): Obj[] {
 async function claimedIssue(
   server: HandoffServer,
   body?: string,
+  title = "forge-hop acceptance",
 ): Promise<Issue> {
   const created = resultOf<{ id: string }>(
     await command(server, "issue_create", {
-      title: "forge-hop acceptance",
+      title,
       ...(body === undefined ? {} : { body }),
     }),
   );
@@ -625,6 +626,30 @@ test("a read-only journal error preserves its code without an absolute path", as
     } finally {
       chmodSync(journalPath, 0o600);
     }
+  });
+});
+
+test("verify reads the HEAD revision only from the orient facts section", async () => {
+  await withFixture("head-fact", async (fixture) => {
+    const issue = await claimedIssue(
+      fixture.server,
+      undefined,
+      "Investigation - Issue HEAD: revision 7",
+    );
+    const written = await runHop(
+      hopArgs(fixture, "head-write", headInput(issue, "head-fact-current")),
+    );
+    expect(written.exit).toBe(0);
+    const passed = await runHop(
+      verifyArgs(fixture, issue.id, { headRevision: 1, commentCount: 0 }),
+    );
+    expect(passed.exit).toBe(0);
+    expect(passed.stderr).toBe("");
+    expect(parseJson(passed.stdout)).toMatchObject({
+      ok: true,
+      revision: 1,
+      commentCount: 0,
+    });
   });
 });
 
