@@ -6,6 +6,7 @@ import { MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
+import { mcpRpc } from "../../cloud/src/mcp-rpc.ts";
 import { mcpToolName } from "../../src/contract/naming.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { approverOf } from "../../cloud/src/tokens.ts";
@@ -514,6 +515,8 @@ test("hosted initialize returns instructions matched to pinned, viewer and unifi
     await f.call(post("a", await f.token("a", "user_member"), initBody))
   ).json()) as { result: { instructions?: string } };
   expect(pinned.result.instructions).toContain("issue_orient {id}");
+  expect(pinned.result.instructions).toContain("prompts/get orient {issue}");
+  expect(pinned.result.instructions).not.toContain("prompts/get forge");
   expect(pinned.result.instructions).toContain("orient_and_claim");
   expect(pinned.result.instructions).toContain("intent_id");
   expect(pinned.result.instructions).not.toContain("list_projects");
@@ -541,6 +544,26 @@ test("hosted initialize returns instructions matched to pinned, viewer and unifi
   ).json()) as { result: { instructions?: string } };
   expect(unified.result.instructions).toContain("list_projects");
   expect(unified.result.instructions).toContain("pass project on every call");
+  expect(unified.result.instructions).toContain(
+    "prompts/get orient {project, issue}",
+  );
+  expect(unified.result.instructions).not.toContain(
+    "prompts/get orient {issue}",
+  );
   expect(unified.result.instructions).toContain("orient_and_claim");
   expect(unified.result.instructions).toContain("intent_id");
+
+  const hidden = (await (
+    await mcpRpc(
+      new Request(`${ORIGIN}/p/a/mcp`, { method: "POST", body: initBody }),
+      () => Promise.resolve(ok({})),
+      {
+        allows: (name) => name !== "issue_orient",
+        called: () => undefined,
+      },
+      { tools: MCP_TOOLS },
+    )
+  ).json()) as { result: { instructions?: string } };
+  expect(hidden.result.instructions).toContain("prompts/get forge");
+  expect(hidden.result.instructions).not.toContain("prompts/get orient");
 }, 30_000);

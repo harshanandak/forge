@@ -26,6 +26,8 @@ export const MAX_MCP_BODY = 65_536;
 const LATEST = "2025-11-25";
 const SUPPORTED: readonly string[] = [LATEST, "2025-06-18", "2025-03-26"];
 const MAX_CACHED_LIST_PAGES = 32;
+const ORIENT_PROMPT = "orient";
+const FORGE_PROMPT = "forge";
 const decoder = new TextDecoder();
 
 type Id = string | number | null;
@@ -66,10 +68,20 @@ const listPageCaches = new WeakMap<
   readonly McpTool[],
   Map<string, CachedListPage>
 >();
-const guideCaches = new WeakMap<readonly McpTool[], string>();
+const guideCaches = new WeakMap<
+  readonly McpTool[],
+  Map<PromptProjectArg | undefined, string>
+>();
 
-function guideFor(tools: readonly McpTool[]): string {
+function guideFor(
+  tools: readonly McpTool[],
+  projectArg: PromptProjectArg | undefined,
+): string {
   const toolFor = (op: string) => tools.find((tool) => tool.op === op)?.name;
+  const orientPrompt =
+    projectArg === "required"
+      ? `prompts/get ${ORIENT_PROMPT} {project, issue}`
+      : `prompts/get ${ORIENT_PROMPT} {issue}`;
   return mcpGuide({
     orientTool: toolFor("issue.orient"),
     orientAndClaimTool: toolFor(ORIENT_AND_CLAIM_OP),
@@ -77,16 +89,28 @@ function guideFor(tools: readonly McpTool[]): string {
     projectsTool: toolFor(LIST_PROJECTS_TOOL.op),
     keyedWrites: tools.some((tool) => inputKeysOf(tool).includes("intent_id")),
     skills: true,
+    promptFetch:
+      toolFor("issue.orient") !== undefined
+        ? orientPrompt
+        : `prompts/get ${FORGE_PROMPT}`,
     hosted: true,
     multiProject: tools.some((tool) => tool.op === LIST_PROJECTS_TOOL.op),
   });
 }
 
-function guideOf(tools: readonly McpTool[]): string {
-  let guide = guideCaches.get(tools);
+function guideOf(
+  tools: readonly McpTool[],
+  projectArg: PromptProjectArg | undefined,
+): string {
+  let guides = guideCaches.get(tools);
+  if (guides === undefined) {
+    guides = new Map();
+    guideCaches.set(tools, guides);
+  }
+  let guide = guides.get(projectArg);
   if (guide === undefined) {
-    guide = guideFor(tools);
-    guideCaches.set(tools, guide);
+    guide = guideFor(tools, projectArg);
+    guides.set(projectArg, guide);
   }
   return guide;
 }
@@ -471,8 +495,6 @@ export const PROMPT_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 const ORIENT_OP = "issue.orient";
-const ORIENT_PROMPT = "orient";
-const FORGE_PROMPT = "forge";
 const ORIENT_DESCRIPTION =
   "Orientation packet for one issue: facts, links, body and comments.";
 const FORGE_DESCRIPTION =
@@ -642,10 +664,14 @@ export async function mcpRpc(
   const { method, params } = message as { method: string; params?: unknown };
   if (method === "initialize") {
     const asked = isObject(params) ? params.protocolVersion : undefined;
+    const projectArg = options?.projectArg;
     const instructions =
       policy === undefined
-        ? guideOf(visible)
-        : guideFor(visible.filter((tool) => policy.allows(tool.name)));
+        ? guideOf(visible, projectArg)
+        : guideFor(
+            visible.filter((tool) => policy.allows(tool.name)),
+            projectArg,
+          );
     return reply(answerId, {
       result: {
         protocolVersion:
