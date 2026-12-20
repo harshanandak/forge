@@ -4,6 +4,10 @@ import type { HookInput } from "./orientation.ts";
 type Fields = Record<string, unknown>;
 type Receipt = { id: string; generation: number; writeBack?: true };
 
+const issueId = /^[a-z0-9]+(?:-[a-z0-9]+)*-\d+$/i;
+const idToken = /^[\w.-]+$/;
+const numberOf = (id: string): string => id.slice(id.lastIndexOf("-") + 1);
+
 function fields(value: unknown): Fields {
   if (typeof value === "string") {
     try {
@@ -37,9 +41,14 @@ export function receipt(input: HookInput & Fields): Receipt | undefined {
   const envelope = fields(
     response.structuredContent ?? response.stdout ?? response,
   );
-  const result = fields(envelope.result);
+  const direct =
+    command === undefined &&
+    envelope.ok === undefined &&
+    envelope.op === undefined;
+  const result = direct ? envelope : fields(envelope.result);
   if ([input, response, envelope, result].some(failed)) return;
-  let noun, verb, id;
+  let noun, verb;
+  const ids: unknown[] = [];
   if (command !== undefined) {
     const words = shellWords(command);
     if (
@@ -63,43 +72,56 @@ export function receipt(input: HookInput & Fields): Receipt | undefined {
           word === "--input"
             ? words[++i]
             : word.slice(8).replace(/^(["'])(.*)\1$/s, "$2");
-        id = raw === "-" ? result.id : fields(raw).id;
+        const id = raw === "-" ? result.id : fields(raw).id;
         if (!id) return;
+        ids.push(id);
+      } else if (word === "--id" || word.startsWith("--id=")) {
+        const raw = word === "--id" ? words[++i] : word.slice(5);
+        if (raw === undefined) return;
+        ids.push(raw);
       } else if (positional.length < 3) {
         if (word.startsWith("-")) return;
         positional.push(word);
       }
     }
     [noun, verb] = positional;
-    id ??= positional[2];
+    if (positional[2] !== undefined) ids.unshift(positional[2]);
   } else {
     const tool =
       /^(?:mcp__forge(?:-next)?__)?([\w-]+)_(claim|comment|close)$/.exec(name);
     if (!tool || typeof args !== "object" || failed(args)) return;
     [, noun, verb] = tool;
-    id = args.id;
+    ids.push(args.id);
   }
-  if (
-    !noun ||
-    !verb ||
-    !/^(claim|comment|close)$/.test(verb) ||
-    typeof id !== "string" ||
-    !/^[\w.-]+$/.test(id)
-  )
-    return;
+  if (!noun || !verb || !/^(claim|comment|close)$/.test(verb)) return;
   if (envelope.op !== undefined && envelope.op !== noun + "." + verb) return;
   if (noun !== "issue" && envelope.op === undefined) return;
-  if (envelope.ok !== true || result.id !== id) return;
+  if (!(direct || envelope.ok === true)) return;
+  if (typeof result.id !== "string" || !issueId.test(result.id)) return;
+  const id = result.id.toLowerCase();
+  const named = new Set(
+    ids.map((value) =>
+      typeof value === "string" && idToken.test(value)
+        ? value.toLowerCase()
+        : "",
+    ),
+  );
+  const conflict = named.size > 1 || named.has("");
+  const only = [...named][0];
+  const mismatch =
+    !conflict && only !== undefined && numberOf(only) !== numberOf(id);
   const generation =
     verb === "close" ? fields(result.lease).generation : result.generation;
   if (
-    typeof generation === "number" &&
-    Number.isSafeInteger(generation) &&
-    generation > 0
+    typeof generation !== "number" ||
+    !Number.isSafeInteger(generation) ||
+    generation <= 0 ||
+    mismatch
   )
-    return verb === "claim"
-      ? { id, generation }
-      : { id, generation, writeBack: true };
+    return;
+  if (verb === "claim") return { id, generation };
+  if (conflict) return;
+  return { id, generation, writeBack: true };
 }
 
 export type Claims = Map<string, { generation: number; written: boolean }>;

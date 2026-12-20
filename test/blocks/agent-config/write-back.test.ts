@@ -134,3 +134,145 @@ test("delayed comments and replayed closes cannot satisfy a newer generation", (
     expect(claims.get(id)?.written).toBe(false);
   }
 }, 5000);
+
+test("named --id and --input ids are identified like positional ids", () => {
+  const shell = (cmd: string) =>
+    receipt({
+      tool_name: "exec_command",
+      tool_input: { cmd },
+      tool_response: {
+        stdout: JSON.stringify({
+          ok: true,
+          op: "issue." + (/ claim /.test(cmd) ? "claim" : "comment"),
+          result,
+        }),
+      },
+    });
+  const claims: Claims = new Map();
+  expect(shell("forge-next issue claim --id " + id)).toEqual(result);
+  expect(shell("forge-next issue claim --id=" + id)).toEqual(result);
+  expect(
+    shell("forge issue claim --input '" + JSON.stringify({ id }) + "'"),
+  ).toEqual(result);
+  record(claims, shell("forge-next issue claim --id " + id)!);
+  expect(record(claims, shell("forge-next issue comment --id " + id)!)).toBe(
+    true,
+  );
+  expect(claims.get(id)?.written).toBe(true);
+  expect(
+    shell("forge-next issue comment --input '" + JSON.stringify({ id }) + "'"),
+  ).toEqual({ id, generation: 2, writeBack: true });
+}, 5000);
+
+test("conflicting positional and named ids leave the claim unresolved until a clean write-back", () => {
+  const shell = (cmd: string) =>
+    receipt({
+      tool_name: "exec_command",
+      tool_input: { cmd },
+      tool_response: {
+        stdout: JSON.stringify({
+          ok: true,
+          op: "issue." + (/ claim /.test(cmd) ? "claim" : "comment"),
+          result,
+        }),
+      },
+    });
+  const claims: Claims = new Map();
+  record(claims, shell("forge-next issue claim " + id + " --id demo-2")!);
+  expect(claims.get(id)?.written).toBe(false);
+  expect(
+    shell("forge-next issue comment " + id + " --id demo-2"),
+  ).toBeUndefined();
+  expect(
+    shell("forge-next issue comment " + id + ' --input \'{"id":"demo-2"}\''),
+  ).toBeUndefined();
+  expect(record(claims, shell("forge-next issue comment " + id)!)).toBe(true);
+  expect(claims.get(id)?.written).toBe(true);
+}, 5000);
+
+test("uppercase and historical prefixes resolve to the id the work block returned", () => {
+  const mcp = (
+    name: string,
+    tool_input: Record<string, unknown>,
+    body: object,
+  ) =>
+    receipt({
+      tool_name: name,
+      tool_input,
+      tool_response: { structuredContent: { ok: true, result: body } },
+    });
+  const claims: Claims = new Map();
+  record(claims, mcp("mcp__forge__issue_claim", { id: "DEMO-1" }, result)!);
+  expect(claims.get(id)?.generation).toBe(2);
+  expect(
+    record(
+      claims,
+      mcp("mcp__forge__issue_comment", { id }, { id, generation: 2 })!,
+    ),
+  ).toBe(true);
+  const legacy: Claims = new Map();
+  expect(mcp("mcp__forge__issue_claim", { id: "forge-1" }, result)).toEqual(
+    result,
+  );
+  record(legacy, mcp("mcp__forge__issue_claim", { id: "forge-1" }, result)!);
+  expect(
+    record(
+      legacy,
+      mcp("mcp__forge__issue_comment", { id }, { id, generation: 2 })!,
+    ),
+  ).toBe(true);
+}, 5000);
+
+test("an id from another project prefix with the same number does not satisfy a claim", () => {
+  const claims: Claims = new Map();
+  record(claims, { id, generation: 2 });
+  const other = receipt({
+    tool_name: "mcp__forge__issue_comment",
+    tool_input: { id: "other-1" },
+    tool_response: {
+      structuredContent: {
+        ok: true,
+        result: { id: "other-1", generation: 2 },
+      },
+    },
+  })!;
+  expect(record(claims, other)).toBe(false);
+  expect(claims.get(id)?.written).toBe(false);
+}, 5000);
+
+test("cloud MCP results carry the operation result directly in structuredContent", () => {
+  const claims: Claims = new Map();
+  const claim = receipt({
+    tool_name: "mcp__forge__issue_claim",
+    tool_input: { id },
+    tool_response: {
+      content: [{ type: "text", text: JSON.stringify(result) }],
+      structuredContent: result,
+      isError: false,
+    },
+  });
+  expect(claim).toEqual(result);
+  record(claims, claim!);
+  const close = receipt({
+    tool_name: "mcp__forge__issue_close",
+    tool_input: { id },
+    tool_response: {
+      content: [{ type: "text", text: "{}" }],
+      structuredContent: { id, lease: { generation: 2 } },
+      isError: false,
+    },
+  });
+  expect(close).toEqual({ id, generation: 2, writeBack: true });
+  expect(record(claims, close!)).toBe(true);
+  expect(claims.get(id)?.written).toBe(true);
+  expect(
+    receipt({
+      tool_name: "mcp__forge__issue_comment",
+      tool_input: { id },
+      tool_response: {
+        structuredContent: { id, generation: 2 },
+        isError: true,
+      },
+    }),
+  ).toBeUndefined();
+}, 5000);
