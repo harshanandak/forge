@@ -98,6 +98,24 @@ export async function readMergeFiles(
     const mainPaths = await diffPaths(base, first);
     const expected = new Set(expectedPaths);
     const mergePaths = [...new Set([...expectedPaths, ...mainPaths])];
+    const keys = await git(["config", "--list", "--name-only", "-z"]);
+    if (keys && !keys.endsWith("\0"))
+      return problem("Git returned malformed merge driver configuration");
+    const configured = new Set(keys.split("\0"));
+    const builtIn = (name: string) =>
+      ["text", "binary", "union"].includes(name) &&
+      !configured.has(`merge.${name}.driver`);
+    if (configured.has("merge.default")) {
+      const driver = (await git(["config", "--get", "merge.default"])).replace(
+        /\n$/,
+        "",
+      );
+      if (!builtIn(driver))
+        return refuse(
+          "INPUT_CONFLICT",
+          "Custom merge.default makes the lane-close proof unsafe",
+        );
+    }
     if (mergePaths.length) {
       const input = mergePaths.map((path) => `${path}\0`).join("");
       const rows = await git(["check-attr", "-z", "--stdin", "merge"], input);
@@ -113,27 +131,8 @@ export async function readMergeFiles(
           return problem("Git returned mismatched merge attribute evidence");
         attributes.push([path, fields[offset + 2]!]);
       }
-      const overridden = new Set<string>();
-      if (
-        attributes.some(([, value]) =>
-          ["text", "binary", "union"].includes(value),
-        )
-      ) {
-        const keys = await git(["config", "--list", "--name-only", "-z"]);
-        if (!keys.endsWith("\0") && keys !== "")
-          return problem("Git returned malformed merge driver configuration");
-        for (const key of keys.split("\0")) {
-          const name = /^merge\.(text|binary|union)\.driver$/.exec(key)?.[1];
-          if (name) overridden.add(name);
-        }
-      }
       for (const [path, value] of attributes)
-        if (
-          !["unspecified", "unset", "set", "text", "binary", "union"].includes(
-            value,
-          ) ||
-          overridden.has(value)
-        )
+        if (!["unspecified", "unset", "set"].includes(value) && !builtIn(value))
           return refuse(
             "INPUT_CONFLICT",
             `Custom merge driver attribute on ${JSON.stringify(path)} makes the lane-close proof unsafe`,

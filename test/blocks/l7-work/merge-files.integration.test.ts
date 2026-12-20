@@ -346,6 +346,7 @@ function mergeProofFixture(options: {
   prAdded?: boolean;
   finalAdded?: boolean;
   finalExtra?: boolean;
+  defaultDriver?: "evil" | "union";
   driver?: "evil" | "union";
   renameMain?: boolean;
 }) {
@@ -386,6 +387,8 @@ function mergeProofFixture(options: {
   laneGit(["add", "-A"], repo);
   laneGit(["commit", "--allow-empty", "-m", "squash"], repo);
   const merge = laneGit(["rev-parse", "HEAD"], repo);
+  if (options.defaultDriver)
+    laneGit(["config", "merge.default", options.defaultDriver], repo);
   if (options.driver)
     laneGit(
       [
@@ -452,6 +455,34 @@ async function mergeProofOutcome(fixture: ProofFixture): Promise<ProofOutcome> {
     return { code: String(failure.code), message: String(failure.message) };
   }
 }
+
+test("lane-close proof refuses merge.default=evil before it can run", async () => {
+  const fixture = mergeProofFixture({
+    defaultDriver: "evil",
+    base: "base\n",
+    pr: "feature\n",
+    main: "main\n",
+    final: "driver",
+    driver: "evil",
+  });
+  const outcome = await mergeProofOutcome(fixture);
+  expect(outcome).toMatchObject({ code: "INPUT_CONFLICT" });
+  if ("code" in outcome) expect(outcome.message).toContain("merge.default");
+  expect(existsSync(join(fixture.root, "marker"))).toBe(false);
+}, 30_000);
+
+test("lane-close proof allows merge.default=union", async () => {
+  const outcome = await mergeProofOutcome(
+    mergeProofFixture({
+      defaultDriver: "union",
+      base: "top\nmiddle\nbottom\n",
+      pr: "feature\nmiddle\nbottom\n",
+      main: "top\nmiddle\nmain\n",
+      final: "feature\nmiddle\nmain\n",
+    }),
+  );
+  expect(outcome).toEqual({ paths: ["tracked"] });
+}, 30_000);
 
 test("lane-close proof refuses a custom merge driver before it can run", async () => {
   const fixture = mergeProofFixture({
