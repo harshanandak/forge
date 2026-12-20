@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QuotaSnapshot",
+  "description": "forge.quota-snapshot/1: live quota pace for routing pools. Quota-pace orders an already-eligible routing chain by which provider pools are burning under or over their window budget.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "observedAt", "pools"],
+  "properties": {
+    "schemaVersion": { "const": "forge.quota-snapshot/1" },
+    "observedAt": { "type": "string", "format": "date-time" },
+    "pools": {
+      "type": "object",
+      "maxProperties": 256,
+      "propertyNames": { "type": "string", "minLength": 1, "maxLength": 256 },
+      "additionalProperties": { "$ref": "#/$defs/Pool" }
+    }
+  },
+  "$defs": {
+    "Pool": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "usedPct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "windowElapsedPct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "resetsAt": { "type": "string", "format": "date-time" },
+        "cooldownUntil": { "type": "string", "format": "date-time" },
+        "observedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}
