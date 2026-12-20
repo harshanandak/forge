@@ -25,6 +25,9 @@ const ALL_PINNED: readonly McpTool[] = [
 ];
 const ORIENT_ARGS = { issue: "forge-2981" };
 const ORIENT_INPUT = { id: "forge-2981" };
+const ISSUE_SENTINEL = "Sentinel issue title 7f3a";
+const TOOL_SENTINEL = "Sentinel tool description 9c2d";
+const ORIENT_PACKET = `# forge-2981: ${ISSUE_SENTINEL}`;
 
 type Forwarded = { project: string; op: string; input: unknown };
 
@@ -47,7 +50,15 @@ interface Rpc {
     }[];
     readonly messages?: readonly {
       readonly role: string;
-      readonly content: { readonly type: string; readonly text: string };
+      readonly content: {
+        readonly type: string;
+        readonly text?: string;
+        readonly resource?: {
+          readonly uri: string;
+          readonly mimeType: string;
+          readonly text: string;
+        };
+      };
     }[];
     readonly content?: readonly { readonly text: string }[];
     readonly contents?: readonly { readonly text: string }[];
@@ -72,11 +83,14 @@ const names = (rpc: Rpc): string[] =>
 const textOf = (rpc: Rpc): string => rpc.result?.content?.[0]?.text ?? "";
 const promptText = (rpc: Rpc): string =>
   rpc.result?.messages?.[0]?.content.text ?? "";
+const promptResource = (rpc: Rpc) =>
+  rpc.result?.messages?.[1]?.content.resource;
 
 const direct = (
   method: string,
   params?: unknown,
   policy?: McpToolPolicy,
+  tools: readonly McpTool[] = ALL_PINNED,
 ): Promise<Response> =>
   mcpRpc(
     new Request(`${ORIGIN}/p/a/mcp`, {
@@ -86,7 +100,7 @@ const direct = (
     () =>
       Promise.resolve(Response.json({ ok: true, result: { text: "orient" } })),
     policy,
-    { tools: ALL_PINNED },
+    { tools },
   );
 
 async function setup(options: {
@@ -129,7 +143,7 @@ async function setup(options: {
             ok: true,
             op: sent.op,
             status: "OK",
-            result: { text: "orient" },
+            result: { text: ORIENT_PACKET },
             warnings: [],
           });
         },
@@ -247,12 +261,13 @@ test("viewer gets orient, and the prompt carries the same text issue_orient retu
         arguments: ORIENT_INPUT,
       }),
     );
-    expect(got.result?.messages).toEqual([
-      {
-        role: "user",
-        content: { type: "text", text: textOf(called) },
-      },
-    ]);
+    expect(textOf(called)).toContain(ISSUE_SENTINEL);
+    expect(promptText(got)).not.toContain(ISSUE_SENTINEL);
+    expect(promptResource(got)).toEqual({
+      uri: "forge-context://orient/forge-2981",
+      mimeType: "text/markdown",
+      text: textOf(called),
+    });
   }
   expect(
     orientCalls(f.forwarded).map((call) => [call.project, call.input]),
@@ -324,7 +339,7 @@ test("unified orient needs a project when several are authorized and serves the 
       arguments: { ...ORIENT_INPUT, project: "b" },
     }),
   );
-  expect(promptText(named)).toBe(textOf(called));
+  expect(promptResource(named)?.text).toBe(textOf(called));
   expect(
     orientCalls(f.forwarded).map((call) => [call.project, call.input]),
   ).toEqual([
@@ -368,9 +383,11 @@ test("forge prompt returns the hosted SKILL.md, the same text the skill resource
     const read = await body(
       await f.send(path, token, "resources/read", { uri: SKILL_URI }),
     );
-    expect(promptText(got)).toBe(
-      read.result?.contents?.[0]?.text ?? "unreadable",
-    );
+    expect(promptResource(got)).toEqual({
+      uri: SKILL_URI,
+      mimeType: "text/markdown",
+      text: read.result?.contents?.[0]?.text ?? "unreadable",
+    });
   }
 }, 30_000);
 
@@ -378,5 +395,18 @@ test("forge prompt text equals hostedSkill SKILL.md for the same tool set", asyn
   const expected = hostedSkill(ALL_PINNED).byUri.get(SKILL_URI)?.text;
   const got = await body(await direct("prompts/get", { name: "forge" }));
   expect(expected).toBeDefined();
-  expect(promptText(got)).toBe(expected ?? "");
+  expect(promptResource(got)?.text).toBe(expected ?? "");
+}, 30_000);
+
+test("project-published tool descriptions appear only in the forge resource, never its text", async () => {
+  const tools = ALL_PINNED.map((tool) =>
+    tool.name === FEEDBACK_TOOL.name
+      ? { ...tool, description: TOOL_SENTINEL }
+      : tool,
+  );
+  const got = await body(
+    await direct("prompts/get", { name: "forge" }, undefined, tools),
+  );
+  expect(promptText(got)).not.toContain(TOOL_SENTINEL);
+  expect(promptResource(got)?.text).toContain(TOOL_SENTINEL);
 }, 30_000);

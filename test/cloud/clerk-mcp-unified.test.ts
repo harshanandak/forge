@@ -790,7 +790,9 @@ test("the orient prompt reaches the real orient input validation through unified
     (await (await f.call(post(token, request))).json()) as {
       result: {
         structuredContent?: { id: string };
-        messages?: { content: { text: string } }[];
+        messages?: {
+          content: { text?: string; resource?: { text: string } };
+        }[];
       };
       error?: { message: string };
     };
@@ -805,5 +807,6 @@ test("the orient prompt reaches the real orient input validation through unified
     }),
   );
   expect(prompt.error).toBeUndefined();
-  expect(prompt.result.messages![0]!.content.text).toContain(id);
+  expect(prompt.result.messages![0]!.content.text).not.toContain(id);
+  expect(prompt.result.messages![1]!.content.resource!.text).toContain(id);
 }, 30_000);
