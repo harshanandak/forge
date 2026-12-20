@@ -142,8 +142,7 @@ async function withBoard(
       });
     }
     if (timing) {
-      const trace =
-        output.match(/^BOARD_TIMING \d+ [a-zA-Z0-9 -]+$/gm) ?? [];
+      const trace = output.match(/^BOARD_TIMING \d+ [a-zA-Z0-9 -]+$/gm) ?? [];
       console.log(`DIAG_TRACE\n${trace.join("\n")}`);
     }
     checkFiles(root);
