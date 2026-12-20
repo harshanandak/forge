@@ -609,9 +609,9 @@ test("a denied issue lookup grants no aliases and keeps exact links only", async
     },
   );
   const packet = await provider.read("forge-context://orient/old-1");
-  expect(packet).not.toContain("old-doc");
+  expect(packet).toContain("old-doc");
   expect(packet).not.toContain("new-doc");
-  expect(packet).not.toContain("both-doc");
+  expect(packet).toContain("both-doc");
   expect(packet).not.toContain("closed-doc");
   expect(asked.sort()).toEqual(["new-1", "old-1", "other-1"]);
 });
