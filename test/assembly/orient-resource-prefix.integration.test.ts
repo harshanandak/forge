@@ -19,13 +19,17 @@ setDefaultTimeout(60_000);
 
 type Rpc = (method: string, params?: object) => Promise<unknown>;
 
-function configure(root: string, idPrefix: string): void {
+function configure(root: string, idPrefix: string, noun?: string): void {
   writeFileSync(
     join(root, ".forge", "config.yaml"),
     JSON.stringify({
       schemaVersion: "forge.config/1",
       blocks: {
-        work: { source: { builtin: "forge/work" }, config: { idPrefix } },
+        work: {
+          source: { builtin: "forge/work" },
+          ...(noun ? { rename: { issue: noun } } : {}),
+          config: { idPrefix },
+        },
       },
     }),
   );
@@ -39,11 +43,15 @@ function boot(root: string): Promise<Assembly> {
   });
 }
 
-async function createIssue(assembly: Assembly, title: string): Promise<string> {
+async function createIssue(
+  assembly: Assembly,
+  title: string,
+  noun = "issue",
+): Promise<string> {
   const answer = await assembly.catalog.invoke({
     schemaVersion: "forge.invocation/1",
     requestId: randomUUID(),
-    op: "issue.create",
+    op: `${noun}.create`,
     input: { title },
     caller: "human",
     context: localContext(
@@ -115,7 +123,7 @@ async function withWire(
   }
 }
 
-test("the MCP orient resource reads a doc linked under the former prefix from either spelling", async () => {
+async function orientReadsFormerPrefixDoc(noun?: string): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "forge-orient-wire-"));
   const source = fileURLToPath(firstPartyBlocks["forge/work"]!);
   const built = fileURLToPath(
@@ -128,11 +136,11 @@ test("the MCP orient resource reads a doc linked under the former prefix from ei
   try {
     mkdirSync(join(root, ".forge"));
     mkdirSync(join(root, "docs", "context"), { recursive: true });
-    configure(root, "old");
+    configure(root, "old", noun);
     const before = await boot(root);
-    const former = await createIssue(before, "Prefix wiring");
+    const former = await createIssue(before, "Prefix wiring", noun);
     await before.close();
-    configure(root, "renamed");
+    configure(root, "renamed", noun);
     writeFileSync(
       join(root, "docs", "context", "alias-doc.md"),
       `---\nid: alias-doc\nkind: doc\ntitle: Alias doc\nstatus: active\nlinks: [${former}]\nupdated: 2026-12-11\n---\nBody of alias-doc.\n`,
@@ -161,4 +169,10 @@ test("the MCP orient resource reads a doc linked under the former prefix from ei
     capture.mockRestore();
     rmSync(root, { recursive: true, force: true });
   }
-});
+}
+
+test("the MCP orient resource reads a doc linked under the former prefix from either spelling", () =>
+  orientReadsFormerPrefixDoc());
+
+test("the MCP orient resource resolves a renamed work noun's current spelling", () =>
+  orientReadsFormerPrefixDoc("ticket"));

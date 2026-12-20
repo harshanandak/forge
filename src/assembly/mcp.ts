@@ -81,10 +81,20 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
         });
         return { candidates, catalog, exposure, handlers };
       };
+      const issueShowOperation = () =>
+        assembly.mcpCatalog
+          .list()
+          .find(
+            (entry) =>
+              entry.blockId === "forge/work" &&
+              entry.declaredOp === "issue.show",
+          )?.op;
       const issueSpelling = async (spelling: string) => {
+        const op = issueShowOperation();
+        if (op === undefined) return undefined;
         const answer = await dispatch(
           assembly.catalog,
-          "issue.show",
+          op,
           { id: spelling },
           { caller: "agent", context, resolveContext, readOnly: true },
         );
