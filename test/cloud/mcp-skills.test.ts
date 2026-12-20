@@ -300,27 +300,31 @@ test("pinned catalog with 64 custom ops of 500-char descriptions stays bounded",
 
 test("initialize advertises resources and skills extension without subscribe or listen", async () => {
   const f = await setupWorker({});
-  const path = "/p/a/mcp";
-  const token = await f.token(path);
-  const init = (await (await f.send(path, token, "initialize")).json()) as {
-    result: { capabilities: Record<string, unknown> };
-  };
-  expect(init.result.capabilities).toEqual({
-    tools: {},
-    resources: {},
-    extensions: { "io.modelcontextprotocol/skills": {} },
-  });
-  expect(init.result.capabilities.resources).not.toHaveProperty("subscribe");
-  expect(
-    (await (await f.send(path, token, "resources/subscribe", {})).json()) as {
-      error: { code: number };
-    },
-  ).toMatchObject({ error: { code: -32601 } });
-  expect(
-    (await (await f.send(path, token, "subscriptions/listen", {})).json()) as {
-      error: { code: number };
-    },
-  ).toMatchObject({ error: { code: -32601 } });
+  for (const path of ["/mcp", "/p/a/mcp"] as const) {
+    const token = await f.token(path);
+    const init = (await (await f.send(path, token, "initialize")).json()) as {
+      result: { capabilities: Record<string, unknown>; instructions: string };
+    };
+    expect(init.result.instructions).toContain("skills/list");
+    expect(init.result.capabilities).toEqual({
+      tools: {},
+      resources: {},
+      extensions: { "io.modelcontextprotocol/skills": {} },
+    });
+    expect(init.result.capabilities.resources).not.toHaveProperty("subscribe");
+    expect(
+      (await (await f.send(path, token, "resources/subscribe", {})).json()) as {
+        error: { code: number };
+      },
+    ).toMatchObject({ error: { code: -32601 } });
+    expect(
+      (await (
+        await f.send(path, token, "subscriptions/listen", {})
+      ).json()) as {
+        error: { code: number };
+      },
+    ).toMatchObject({ error: { code: -32601 } });
+  }
 }, 30_000);
 
 test("unified and pinned routes serve skills and resources with ETag and no-store", async () => {

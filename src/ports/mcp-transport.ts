@@ -17,6 +17,7 @@ export interface McpHandlers {
 
 export interface McpServeOptions {
   readonly handlers: McpHandlers;
+  readonly instructions?: () => string;
   readonly skills?: SkillResourceProvider;
   readonly contextDocs?: ContextResourceProvider;
   readonly serverName: string;

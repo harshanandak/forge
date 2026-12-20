@@ -96,11 +96,13 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
   test(`MCP ${era} rejects non-string list cursors as invalid params`, async () => {
     const input = new PassThrough();
     const output = new PassThrough();
+    const guide = "Forge fixture instructions.";
     const opened = await createMcpTransport().open({
       handlers: {
         listTools: () => [],
         callTool: () => Promise.resolve(undefined),
       },
+      instructions: () => guide,
       serverName: "fixture",
       serverVersion: "1.0.0",
       input: Readable.toWeb(input),
@@ -138,8 +140,27 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
         const next = await replies.next();
         if (next.done)
           throw new Error("MCP closed before answering initialize");
-        expect(JSON.parse(next.value)).toMatchObject({ id: initialize.id });
+        expect(JSON.parse(next.value)).toMatchObject({
+          id: initialize.id,
+          result: { instructions: guide },
+        });
         input.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+      } else {
+        input.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "server/discover",
+            params: routingParams,
+          }) + "\n",
+        );
+        const next = await replies.next();
+        if (next.done)
+          throw new Error("MCP closed before answering server/discover");
+        expect(JSON.parse(next.value)).toMatchObject({
+          id: 1,
+          result: { instructions: guide },
+        });
       }
       expect(await rpc(2, "")).toMatchObject({ id: 2, result: { tools: [] } });
       const failures = [await rpc(3, 7), await rpc(4, null), await rpc(5, {})];

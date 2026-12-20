@@ -1,12 +1,13 @@
+import { mcpGuide } from "../../src/contract/mcp-guide.ts";
 import { FEEDBACK_TOOL } from "./mcp-feedback.ts";
-import { BLOCK_TOOLS } from "./mcp-blocks.ts";
+import { BLOCK_TOOLS, ORIENT_AND_CLAIM_OP } from "./mcp-blocks.ts";
 import {
   ifNoneMatchMatches,
   notModifiedResponse,
   weakEtag,
 } from "./mcp-etag.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
-import { MCP_TOOLS, type McpTool } from "./mcp-read.ts";
+import { LIST_PROJECTS_TOOL, MCP_TOOLS, type McpTool } from "./mcp-read.ts";
 import { hostedSkill, SKILL_URI } from "./mcp-skills.ts";
 
 const TOOLS: readonly McpTool[] = [
@@ -60,6 +61,30 @@ const listPageCaches = new WeakMap<
   readonly McpTool[],
   Map<string, CachedListPage>
 >();
+const guideCaches = new WeakMap<readonly McpTool[], string>();
+
+function guideFor(tools: readonly McpTool[]): string {
+  const toolFor = (op: string) => tools.find((tool) => tool.op === op)?.name;
+  return mcpGuide({
+    orientTool: toolFor("issue.orient"),
+    orientAndClaimTool: toolFor(ORIENT_AND_CLAIM_OP),
+    routeTool: toolFor("route.get"),
+    projectsTool: toolFor(LIST_PROJECTS_TOOL.op),
+    keyedWrites: tools.some((tool) => inputKeysOf(tool).includes("intent_id")),
+    skills: true,
+    hosted: true,
+    multiProject: tools.some((tool) => tool.op === LIST_PROJECTS_TOOL.op),
+  });
+}
+
+function guideOf(tools: readonly McpTool[]): string {
+  let guide = guideCaches.get(tools);
+  if (guide === undefined) {
+    guide = guideFor(tools);
+    guideCaches.set(tools, guide);
+  }
+  return guide;
+}
 
 function toolMapOf(tools: readonly McpTool[]): ReadonlyMap<string, McpTool> {
   let map = toolMaps.get(tools);
@@ -468,6 +493,10 @@ export async function mcpRpc(
   const { method, params } = message as { method: string; params?: unknown };
   if (method === "initialize") {
     const asked = isObject(params) ? params.protocolVersion : undefined;
+    const instructions =
+      policy === undefined
+        ? guideOf(visible)
+        : guideFor(visible.filter((tool) => policy.allows(tool.name)));
     return reply(answerId, {
       result: {
         protocolVersion:
@@ -480,6 +509,7 @@ export async function mcpRpc(
           extensions: { "io.modelcontextprotocol/skills": {} },
         },
         serverInfo: { name: "forge", version: "1" },
+        instructions,
       },
     });
   }
