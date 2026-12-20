@@ -91,7 +91,7 @@ function fixture(commands: Project, repo: string, root: string) {
     pull(pr, branch, head, merge);
     return { merge, head, worktree, branch, receipt: await receipt() };
   };
-  return { call, good, git, start, pull, deliver, commit };
+  return { call, good, git, start, pull, deliver, commit, repo, receipt };
 }
 
 async function project(
@@ -318,3 +318,70 @@ test("local drop without a PR leaves file declarations alone", async () => {
     expect(existsSync(lane.worktree)).toBe(false);
   });
 }, 30_000);
+
+for (const [scenario, proven] of [
+  ["overlapping squash", true],
+  ["plain squash", true],
+  ["extra change in merge", false],
+  ["missing change", false],
+  ["conflicting overlap", false],
+  ["one-parent at head", false],
+  ["two-parent merge", true],
+] as const)
+  test(`local close ${proven ? "learns" : "refuses"} ${scenario}`, async () => {
+    await project(
+      async ({ repo, git, good, call, start, pull, receipt }, id) => {
+        const edit = (cwd: string, text: string) => {
+          writeFileSync(join(cwd, "tracked"), text);
+          git(["commit", "-am", "edit tracked"], cwd);
+        };
+        const base = "top\na\nb\nc\nd\ne\nbottom\n";
+        edit(repo, base);
+        git(["push", "origin", "main"]);
+        const { worktree, branch } = await start(id, 1);
+        const change = base.replace("top", "feature");
+        edit(
+          worktree,
+          scenario === "missing change" ? change + "required\n" : change,
+        );
+        const head = git(["rev-parse", "HEAD"], worktree);
+        if (scenario === "one-parent at head")
+          git(["merge", "--ff-only", branch]);
+        else if (scenario === "two-parent merge")
+          git(["merge", "--no-ff", "-m", "delivery", branch]);
+        else if (scenario === "conflicting overlap") {
+          edit(repo, base.replace("top", "main"));
+          edit(repo, change);
+        } else {
+          if (scenario === "overlapping squash")
+            edit(repo, base.replace("bottom", "main"));
+          git(["merge", "--squash", branch]);
+          if (scenario === "extra change in merge")
+            writeFileSync(join(repo, "tracked"), change + "extra\n");
+          if (scenario === "missing change")
+            writeFileSync(join(repo, "tracked"), change);
+          git(["commit", "-am", "delivery"]);
+        }
+        const merge = git(["rev-parse", "HEAD"]);
+        git(["push", "origin", "main"]);
+        pull(1, branch, head, merge);
+        const input = { id, pr: 1, receipt: await receipt() };
+        const before = await good("issue.show", { id });
+        if (proven) {
+          await good("lane.close", input);
+          expect(files(await good("issue.show", { id }))).toEqual({
+            status: "closed",
+            expectedFiles: ["tracked"],
+            actualFiles: ["tracked"],
+            filesAt: merge,
+          });
+        } else {
+          expect((await call("lane.close", input)).error?.code).toBe(
+            "MERGE_FILES_UNVERIFIABLE",
+          );
+          expect(await good("issue.show", { id })).toEqual(before);
+          expect(existsSync(worktree)).toBe(true);
+        }
+      },
+    );
+  }, 30_000);
