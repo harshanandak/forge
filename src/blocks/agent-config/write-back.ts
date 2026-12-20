@@ -30,6 +30,8 @@ const failureFlags =
     " ",
   );
 
+const booleanFlags = new Set(["--json", "--text", "--mcp"]);
+
 function failed(r: Fields): boolean {
   return (
     failureFlags.some((key) => r[key]) ||
@@ -72,7 +74,7 @@ export function outcome(input: HookInput & Fields): Outcome | undefined {
     const positional = [];
     for (let i = 0; i < words.length; i++) {
       const word = words[i]!;
-      if (word === "--json" || word === "--text") continue;
+      if (booleanFlags.has(word)) continue;
       if (word === "--input" || word.startsWith("--input=")) {
         const raw =
           word === "--input"
@@ -82,7 +84,10 @@ export function outcome(input: HookInput & Fields): Outcome | undefined {
         if (!id) return;
         ids.push(id);
       } else if (word === "--id" || word.startsWith("--id=")) {
-        const raw = word === "--id" ? words[++i] : word.slice(5);
+        const raw =
+          word === "--id"
+            ? words[++i]
+            : word.slice(5).replace(/^(["'])(.*)\1$/s, "$2");
         if (raw === undefined) return;
         ids.push(raw);
       } else if (word.startsWith("--") && positional.length >= 2) {
