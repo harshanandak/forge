@@ -33,7 +33,6 @@ const KILLED: Partial<ProcessResult> = { exitCode: null, signal: "SIGKILL" };
 
 type Reply = Partial<ProcessResult> | Error;
 
-// Replies are keyed by the git subcommand, so every interruption timing is scripted, not raced.
 function fakeGit(replies: Readonly<Record<string, Reply>>, calls: string[] = []): GitRunner {
   return {
     run: (_step, args) => {
