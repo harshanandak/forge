@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   startHandoffServer,
   type HandoffServer,
@@ -34,8 +35,26 @@ type Failure = {
   };
 };
 
+const checkoutRoot = fileURLToPath(new URL("../../", import.meta.url));
+
 const stateDir = (name: string) =>
   mkdtempSync(join(tmpdir(), `forge-handoff-${name}-`));
+
+async function firstLine(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let output = "";
+  try {
+    while (!output.includes("\n")) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      output += decoder.decode(value, { stream: true });
+    }
+    return output.split("\n", 1)[0] ?? "";
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 async function command(
   server: HandoffServer,
@@ -164,6 +183,48 @@ test("one intent and payload replay their original result after restart without 
     expect(oriented.pack).not.toContain("Issue HEAD: revision 2");
   } finally {
     await reopened.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the startup line prints only the loopback URL without filesystem paths", async () => {
+  const dir = stateDir("startup");
+  const child = Bun.spawn(
+    [process.execPath, "tools/e2e/handoff/serve.ts", dir, "0"],
+    {
+      cwd: checkoutRoot,
+      stdout: "pipe",
+      stderr: "pipe",
+      windowsHide: true,
+    },
+  );
+  try {
+    const line = await firstLine(child.stdout);
+    const startup = JSON.parse(line) as Record<string, unknown>;
+    expect(Object.keys(startup)).toEqual(["url"]);
+    expect(new URL(String(startup.url)).hostname).toBe("127.0.0.1");
+    expect(line).not.toContain(dir);
+    expect(line).not.toContain(checkoutRoot);
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await child.exited;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a dot-prefixed state dir inside the checkout is refused", async () => {
+  const dir = join(checkoutRoot, "..handoff");
+  let server: HandoffServer | undefined;
+  try {
+    try {
+      server = await startHandoffServer({ stateDir: dir, port: 0 });
+    } catch (error) {
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain("outside the repository");
+    }
+    expect(server).toBeUndefined();
+  } finally {
+    await server?.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

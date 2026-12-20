@@ -8,7 +8,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writePrivateTextAtomic } from "../../../src/adapters/fs/durable-io.ts";
 import { Project } from "../../../cloud/src/project.ts";
@@ -188,8 +188,9 @@ function outsideRepo(stateDir: string): string {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const resolved = realpathSync(resolve(stateDir));
   const delta = relative(root, resolved);
-  if (delta === "" || (!delta.startsWith("..") && !isAbsolute(delta)))
-    throw new Error("Handoff state must be outside the repository");
+  const outside =
+    delta === ".." || delta.startsWith(`..${sep}`) || isAbsolute(delta);
+  if (!outside) throw new Error("Handoff state must be outside the repository");
   return resolved;
 }
 
@@ -361,5 +362,5 @@ if (import.meta.main) {
     process.argv[2] ?? mkdtempSync(join(tmpdir(), "forge-handoff-"));
   const port = process.argv[3] === undefined ? 0 : Number(process.argv[3]);
   const server = await startHandoffServer({ stateDir, port });
-  console.log(JSON.stringify({ url: server.url, stateDir: server.stateDir }));
+  console.log(JSON.stringify({ url: server.url }));
 }
