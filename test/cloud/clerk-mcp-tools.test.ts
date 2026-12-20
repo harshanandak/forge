@@ -544,6 +544,12 @@ test("hosted initialize returns instructions matched to pinned, viewer and unifi
   ).json()) as { result: { instructions?: string } };
   expect(unified.result.instructions).toContain("list_projects");
   expect(unified.result.instructions).toContain("pass project on every call");
+  expect(unified.result.instructions).toContain(
+    "prompts/get orient {project, issue}",
+  );
+  expect(unified.result.instructions).not.toContain(
+    "prompts/get orient {issue}",
+  );
   expect(unified.result.instructions).toContain("orient_and_claim");
   expect(unified.result.instructions).toContain("intent_id");
 
