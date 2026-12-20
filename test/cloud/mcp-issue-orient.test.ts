@@ -96,7 +96,13 @@ const resultOf = <T>(reply: Reply): T => {
 type Orient = {
   id: string;
   pack: string;
-  omitted?: { section: string; bytes: number; cursor: string }[];
+  omitted?: {
+    section: string;
+    bytes: number;
+    cursor: string;
+    partial?: true;
+    count?: number;
+  }[];
   cursor?: string;
 };
 
@@ -634,6 +640,107 @@ test("long titles and labels keep the claim and untrusted notice in the facts", 
   expect(orient.pack).toContain("Claim: " + holder);
   expect(orient.pack).toContain("Project context: not served");
   expect(orient.pack).toContain("Untrusted");
+});
+
+test("issue_orient without maxBytes matches the 4096-byte default page", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: "Default cap",
+      body: long("d", 200),
+    }),
+  );
+  const plain = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  const explicit = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1", maxBytes: 4096 }),
+  );
+  expect(JSON.stringify(explicit)).toBe(JSON.stringify(plain));
+  expect(bytes(plain)).toBeLessThanOrEqual(4096);
+});
+
+test("issue_orient maxBytes caps the page and reports the dropped comments", async () => {
+  const mcp = await openProject();
+  resultOf(await mcp(holder, "issue.create", { title: "Capped" }));
+  await writeHead(mcp, { current: "Cap the page", next: "Ship it" });
+  for (let n = 0; n < 8; n++)
+    resultOf(
+      await mcp(holder, "issue.comment", {
+        id: "forge-1",
+        body: `note-${n} ${"x".repeat(500)}`,
+      }),
+    );
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1", maxBytes: 3000 }),
+  );
+  expect(bytes(orient)).toBeLessThanOrEqual(3000);
+  expect(orient.pack).toContain("## Issue HEAD");
+  const dropped = orient.omitted!.find((item) => item.section === "comments")!;
+  expect(dropped.partial).toBe(true);
+  expect(dropped.count).toBeGreaterThan(0);
+  const next = resultOf<Orient>(
+    await mcp(other, "issue.orient", {
+      id: "forge-1",
+      cursor: dropped.cursor,
+      maxBytes: 3000,
+    }),
+  );
+  expect(bytes(next)).toBeLessThanOrEqual(3000);
+});
+
+test("issue_orient refuses when the fixed facts alone exceed maxBytes", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: '"'.repeat(200),
+      labels: Array.from({ length: 8 }, (_, n) => '"'.repeat(24) + n),
+    }),
+  );
+  resultOf(await mcp(holder, "issue.claim", { id: "forge-1", ttlSeconds: 60 }));
+  const uncapped = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  );
+  expect(bytes(uncapped)).toBeGreaterThan(1024);
+  const refused = await mcp(other, "issue.orient", {
+    id: "forge-1",
+    maxBytes: 1024,
+  });
+  const error = (refused.body as { error: { code: string; message: string } })
+    .error;
+  expect(error.code).toBe("INPUT_INVALID");
+  expect(error.message).toContain("maxBytes");
+});
+
+test("issue_orient serves a maxBytes 1024 page when the facts fit", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: "Fits",
+      body: long("b", 300),
+    }),
+  );
+  resultOf(await mcp(holder, "issue.comment", { id: "forge-1", body: "note" }));
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1", maxBytes: 1024 }),
+  );
+  expect(bytes(orient)).toBeLessThanOrEqual(1024);
+  expect(orient.pack).toContain("Untrusted");
+});
+
+test("issue_orient refuses a maxBytes outside 1024 to 4096 or not an integer", async () => {
+  const mcp = await openProject();
+  resultOf(await mcp(holder, "issue.create", { title: "Invalid cap" }));
+  for (const maxBytes of [512, 5000, 3.5, "3000"]) {
+    const refused = await mcp(other, "issue.orient", {
+      id: "forge-1",
+      maxBytes,
+    });
+    const error = (refused.body as { error: { code: string; message: string } })
+      .error;
+    expect(error.code).toBe("INPUT_INVALID");
+    expect(error.message).toContain("maxBytes");
+  }
 });
 
 test("overflow refuses a cursor offset inside a character", async () => {
