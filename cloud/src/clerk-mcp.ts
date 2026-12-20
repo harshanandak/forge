@@ -35,6 +35,7 @@ import {
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { compareVersions, type BlockValue } from "./v3-block.ts";
 import {
+  SKILL_RESOURCE_METHODS,
   mcpRpc,
   parseBoundedMcpBody,
   type McpRun,
@@ -570,6 +571,8 @@ export async function clerkMcpRoute(
       const staticNames = STATIC_TOOL_NAMES;
       if (
         peeked.method === "tools/list" ||
+        (peeked.method !== undefined &&
+          SKILL_RESOURCE_METHODS.has(peeked.method)) ||
         (peeked.method === "tools/call" &&
           peeked.name !== undefined &&
           !staticNames.has(peeked.name))
