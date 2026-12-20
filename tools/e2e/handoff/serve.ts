@@ -419,6 +419,7 @@ async function inspect(project: Project, request: Request): Promise<Response> {
     return refusal(500, "INTERNAL", "structured inspection was malformed");
   return Response.json({
     headRevision: headResult.revision,
+    next: typeof headResult.next === "string" ? headResult.next : "",
     comments,
     total: comments.length,
   });

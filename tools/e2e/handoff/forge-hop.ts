@@ -423,6 +423,25 @@ function killSelf(): never {
   if (process.platform !== "win32") process.kill(process.pid, "SIGKILL");
   process.exit(1);
 }
+function appendAttempt(directory: string, record: Obj) {
+  const target = stateLeaf(directory, "attempts.jsonl");
+  fs.appendFileSync(target.path, `${JSON.stringify(record)}\n`, {
+    mode: 0o600,
+  });
+}
+function interrupt(
+  journal: string,
+  fault: string,
+  stage: string,
+  pending: readonly Intent[],
+): never {
+  appendAttempt(journal, {
+    fault,
+    stage,
+    intent_ids: pending.map((intent) => intent.intent_id),
+  });
+  killSelf();
+}
 async function runOperation(op: string, values: Map<string, string>) {
   const server = serverOrigin(values.get("server"));
   const session = sessionName(values.get("session"));
@@ -435,7 +454,8 @@ async function runOperation(op: string, values: Map<string, string>) {
   const fault = faultMode();
   const intents = plansFor(op, input, session);
   for (const intent of intents) appendJournal(journal, intent);
-  if (fault === "kill-before-send") killSelf();
+  if (fault === "kill-before-send")
+    interrupt(journal, fault, "written-not-sent", intents);
   const results: unknown[] = [];
   for (const [index, intent] of intents.entries()) {
     const reply = await post(
@@ -448,7 +468,10 @@ async function runOperation(op: string, values: Map<string, string>) {
       op === "handoff" &&
       index === 0 &&
       fault === "kill-between-head-and-comment";
-    if (committed(reply) && (fault === "lost-reply" || killBetween)) killSelf();
+    if (committed(reply) && fault === "lost-reply")
+      interrupt(journal, fault, "sent-without-receipt", intents.slice(index));
+    if (committed(reply) && killBetween)
+      interrupt(journal, fault, "head-committed", intents.slice(index));
     results.push(persistOutcome(journal, intent, reply));
   }
   print(
@@ -477,7 +500,9 @@ async function runReplay(intentId: string, values: Map<string, string>) {
   if (intent === undefined)
     throw failure("NOT_FOUND", "journal intent was not found");
   const reply = await post(server, intent.tool, intent.payload, intent.session);
-  print(persistOutcome(journal, intent, reply));
+  const result = persistOutcome(journal, intent, reply);
+  appendAttempt(journal, { intent_id: intent.intent_id, completed: "replay" });
+  print(result);
 }
 async function readResult(server: string, tool: string, input: Obj) {
   const result = resultOf(await post(server, tool, input, "forge-hop-verify"));

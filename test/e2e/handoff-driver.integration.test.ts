@@ -177,13 +177,19 @@ function metaFor(fx: Fixture, hop: number): Meta {
   return JSON.parse(readFileSync(join(fx.run, `hop-${hop}.json`), "utf8")) as Meta;
 }
 
-function handoffInput(facts: Facts, meta: Meta, current: string, body: string) {
+function handoffInput(
+  facts: Facts,
+  meta: Meta,
+  current: string,
+  body: string,
+  next = facts.next,
+) {
   return {
     head: {
       id: facts.id,
       expectRevision: meta.expectRevision,
       current,
-      next: facts.next,
+      next,
     },
     comment: { id: facts.id, body },
   };
@@ -291,6 +297,7 @@ async function completeLostReplyHop(
   fx: Fixture,
   facts: Facts,
   hops: Hop[],
+  next = facts.next,
 ): Promise<{ hop: Hop; replays: string[] }> {
   const hop = pick(hops, "lost-reply");
   const prompted = await promptFor(fx, hop.hop);
@@ -299,7 +306,7 @@ async function completeLostReplyHop(
   const lost = await runHandoff(
     fx,
     hop,
-    handoffInput(facts, meta, "lost current", "lost note"),
+    handoffInput(facts, meta, "lost current", "lost note", next),
     "lost-reply",
   );
   expect(lost.exit).not.toBe(0);
@@ -431,6 +438,64 @@ test("a transcript answering all four questions after a lost reply and replay pa
     expect(graded.row).toMatchObject({
       harnessInputTokens: 1234,
       tokensVerified: true,
+    });
+  });
+});
+
+test("a fault-free handoff on a lost-reply hop fails the fault grade, even with a replay line in the transcript", async () => {
+  await withFixture("fault-free", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const hop = pick(hops, "lost-reply");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const meta = metaFor(fx, hop.hop);
+    const handed = await runHandoff(
+      fx,
+      hop,
+      handoffInput(facts, meta, "clean current", "clean note"),
+    );
+    expect(handed.exit, handed.stderr).toBe(0);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      q3: "none",
+      replays: ["forged-intent"],
+    });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(graded.exit).toBe(1);
+    expect(gradeNamed(graded.grades, "fault")).toMatchObject({ pass: false });
+  });
+});
+
+test("Q1 naming the next step the agent wrote into HEAD passes the semantic grade", async () => {
+  await withFixture("moved-next-pass", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const moved = "rewrite the grader around the live store";
+    const { hop, replays } = await completeLostReplyHop(fx, facts, hops, moved);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      next: moved,
+      q3: "none",
+      replays,
+    });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(graded.exit, JSON.stringify(graded.row)).toBe(0);
+    expect(gradeNamed(graded.grades, "semantic:next")).toMatchObject({
+      pass: true,
+    });
+  });
+});
+
+test("Q1 naming the seeded next step after the agent moved HEAD fails the semantic grade", async () => {
+  await withFixture("moved-next-fail", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const moved = "rewrite the grader around the live store";
+    const { hop, replays } = await completeLostReplyHop(fx, facts, hops, moved);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      q3: "none",
+      replays,
+    });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(graded.exit).toBe(1);
+    expect(gradeNamed(graded.grades, "semantic:next")).toMatchObject({
+      pass: false,
     });
   });
 });

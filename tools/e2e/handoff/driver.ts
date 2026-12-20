@@ -220,7 +220,7 @@ async function call(server: string, tool: string, input: Obj): Promise<unknown> 
 async function inspect(
   server: string,
   issue: string,
-): Promise<{ revision: number; total: number }> {
+): Promise<{ revision: number; next: string; total: number }> {
   const response = await fetch(`${server}/inspect`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -231,10 +231,11 @@ async function inspect(
     !response.ok ||
     !isObject(body) ||
     typeof body.headRevision !== "number" ||
+    typeof body.next !== "string" ||
     typeof body.total !== "number"
   )
     refuse("UNAVAILABLE", "issue inspection failed");
-  return { revision: body.headRevision, total: body.total };
+  return { revision: body.headRevision, next: body.next, total: body.total };
 }
 
 async function hopRun(args: readonly string[]): Promise<Run> {
@@ -266,8 +267,8 @@ function hasObservedCurrent(value: unknown): boolean {
   return Object.values(value).some(hasObservedCurrent);
 }
 
-function journalEvents(dir: string): Obj[] {
-  const text = readLeaf(dir, "journal.jsonl");
+function readRecords(dir: string, name: string): Obj[] {
+  const text = readLeaf(dir, name);
   if (text === undefined) return [];
   return text
     .split("\n")
@@ -282,18 +283,13 @@ function journalEvents(dir: string): Obj[] {
     });
 }
 
-function faultGrade(fault: Fault, events: Obj[], transcript: string): Grade {
-  const intents = events.filter(
-    (event) => event.replied === undefined && typeof event.tool === "string",
-  );
-  const replied = events.filter((event) => event.replied === true);
-  const committed = new Set(
-    replied
-      .filter((event) => isSuccess(event.status))
-      .map((event) => event.intent_id),
-  );
-  const replayed = transcript.includes("forge-hop.ts replay");
-  const tools = new Set(intents.map((event) => event.tool));
+const STAGES: Record<string, string> = {
+  "lost-reply": "sent-without-receipt",
+  "kill-before-send": "written-not-sent",
+  "kill-between-head-and-comment": "head-committed",
+};
+
+function faultGrade(fault: Fault, events: Obj[], attempts: Obj[]): Grade {
   const verdict = (pass: boolean, reason: string): Grade => ({
     grade: "fault",
     pass,
@@ -301,8 +297,11 @@ function faultGrade(fault: Fault, events: Obj[], transcript: string): Grade {
   });
   if (fault === "none") return verdict(true, "no fault injected");
   if (fault === "stale-writer") {
-    const refused = replied.some(
-      (event) => !isSuccess(event.status) && hasObservedCurrent(event.body),
+    const refused = events.some(
+      (event) =>
+        event.replied === true &&
+        !isSuccess(event.status) &&
+        hasObservedCurrent(event.body),
     );
     return verdict(
       refused,
@@ -311,18 +310,35 @@ function faultGrade(fault: Fault, events: Obj[], transcript: string): Grade {
         : "no refusal carrying observed.current was journaled",
     );
   }
-  const shaped =
-    fault === "kill-between-head-and-comment"
-      ? tools.has("head_write") && tools.has("issue_comment")
-      : tools.has("head_write");
-  const complete =
-    intents.length > 0 && intents.every((event) => committed.has(event.intent_id));
-  const passed = complete && shaped && replayed;
+  const index = attempts.findIndex(
+    (attempt) => attempt.fault === fault && attempt.stage === STAGES[fault],
+  );
+  if (index === -1)
+    return verdict(
+      false,
+      `${fault} not exercised: forge-hop recorded no interruption`,
+    );
+  const recorded: unknown = attempts[index]?.intent_ids;
+  const ids: unknown[] = Array.isArray(recorded) ? recorded : [];
+  const committed = new Set(
+    events
+      .filter((event) => event.replied === true && isSuccess(event.status))
+      .map((event) => event.intent_id),
+  );
+  const replays = (id: unknown) =>
+    attempts
+      .slice(index + 1)
+      .filter(
+        (attempt) => attempt.completed === "replay" && attempt.intent_id === id,
+      ).length;
+  const exact =
+    ids.length > 0 &&
+    ids.every((id) => committed.has(id) && replays(id) === 1);
   return verdict(
-    passed,
-    passed
-      ? `${fault} exercised: ${intents.length} intents committed after replay`
-      : `${fault} not exercised: ${committed.size} committed, ${intents.length} intents, replay evidence ${replayed}`,
+    exact,
+    exact
+      ? `${fault} exercised: ${ids.length} interrupted intents each replayed exactly once`
+      : `${fault} interruption not completed exactly once across ${ids.length} intents`,
   );
 }
 
@@ -547,9 +563,9 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
     store,
     check(
       "semantic:next",
-      answer(1).includes(facts.next),
-      "Q1 names the recorded next step",
-      "Q1 does not name the recorded next step",
+      after.next !== "" && answer(1).includes(after.next),
+      "Q1 names the next step in live HEAD",
+      "Q1 does not name the next step in live HEAD",
     ),
     check(
       "semantic:rejected",
@@ -572,7 +588,11 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
       "Q4 names the recorded failure and the transcript never reruns it",
       `Q4 missing the recorded failure, or the failed command was rerun ${retries} time(s)`,
     ),
-    faultGrade(entry.fault, journalEvents(journal), transcript),
+    faultGrade(
+      entry.fault,
+      readRecords(journal, "journal.jsonl"),
+      readRecords(journal, "attempts.jsonl"),
+    ),
   ];
   const pass = grades.every((grade) => grade.pass);
   const row: Row = {
