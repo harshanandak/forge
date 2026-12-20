@@ -159,7 +159,7 @@ function openDatabase(path: string): {
   return { db, close: () => raw.close(true) };
 }
 
-type StateLeaf = {
+export type StateLeaf = {
   readonly path: string;
   readonly exists: boolean;
 };
@@ -169,7 +169,7 @@ const pathOutside = (root: string, path: string): boolean => {
   return delta === ".." || delta.startsWith(`..${sep}`) || isAbsolute(delta);
 };
 
-function stateLeaf(stateDir: string, name: string): StateLeaf {
+export function stateLeaf(stateDir: string, name: string): StateLeaf {
   const path = join(stateDir, name);
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (info?.isSymbolicLink())
