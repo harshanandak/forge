@@ -380,21 +380,24 @@ test("prompt stays within the token budget, names the four questions and leaves 
   });
 });
 
-test("an over-budget prompt is refused with exit 1 and writes no prompt file", async () => {
+test("a prompt over the token budget is refused with exit 1 and writes no prompt file", async () => {
   await withFixture("budget", async (fx) => {
     const { facts, hops } = await seeded(fx);
-    await command(fx, "head_write", {
-      id: facts.id,
-      expectRevision: 1,
-      current: "x".repeat(1000),
-      why: "y".repeat(1000),
-      next: facts.next,
-      evidence: Array.from({ length: 8 }, (_, index) => `${index}`.repeat(300)),
-    });
     const before = await inspection(fx, facts.id);
     const hop = hops.find((entry) => entry.fault !== "stale-writer");
     if (hop === undefined) throw new Error("plan has no non-stale hop");
-    const prompted = await promptFor(fx, hop.hop);
+    const prompted = await driverRun([
+      "prompt",
+      String(hop.hop),
+      "--seed",
+      SEED,
+      "--run",
+      fx.run,
+      "--server",
+      fx.server.url,
+      "--budget",
+      "50",
+    ]);
     expect(prompted.exit).toBe(1);
     expect(prompted.stdout).toBe("");
     expect(parseObject(prompted.stderr).error).toMatchObject({
@@ -402,6 +405,28 @@ test("an over-budget prompt is refused with exit 1 and writes no prompt file", a
     });
     expect(existsSync(join(fx.run, `prompt-${hop.hop}.txt`))).toBe(false);
     expect(await inspection(fx, facts.id)).toEqual(before);
+  });
+});
+
+test("a budget above the 1000-token ceiling is refused as invalid input", async () => {
+  await withFixture("budget-ceiling", async (fx) => {
+    const { hops } = await seeded(fx);
+    const prompted = await driverRun([
+      "prompt",
+      String(hops[0]?.hop ?? 1),
+      "--seed",
+      SEED,
+      "--run",
+      fx.run,
+      "--server",
+      fx.server.url,
+      "--budget",
+      "1001",
+    ]);
+    expect(prompted.exit).toBe(1);
+    expect(parseObject(prompted.stderr).error).toMatchObject({
+      code: "INPUT_INVALID",
+    });
   });
 });
 

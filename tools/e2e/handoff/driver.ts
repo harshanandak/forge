@@ -62,7 +62,14 @@ const ROOT = fs.realpathSync(
   fileURLToPath(new URL("../../../", import.meta.url)),
 );
 const FORGE_HOP = path.join(ROOT, "tools", "e2e", "handoff", "forge-hop.ts");
-const FLAGS = new Set(["seed", "run", "server", "transcript", "usage"]);
+const FLAGS = new Set([
+  "seed",
+  "run",
+  "server",
+  "transcript",
+  "usage",
+  "budget",
+]);
 const NEXT = "verify the seeded issue store before the next write";
 const REJECTED = "rewrite HEAD from a stale snapshot";
 const FAIL = "bun tools/check-handoff-store.ts --strict";
@@ -165,6 +172,15 @@ function writeLeaf(dir: string, name: string, text: string): void {
 
 function need(values: Map<string, string>, name: string): string {
   return values.get(name) ?? refuse("INPUT_INVALID", `missing --${name}`);
+}
+
+function budgetOf(values: Map<string, string>): number {
+  const text = values.get("budget");
+  if (text === undefined) return TOKEN_BUDGET;
+  const budget = Number(text);
+  if (!/^\d{1,4}$/.test(text) || budget < 1 || budget > TOKEN_BUDGET)
+    refuse("INPUT_INVALID", `--budget must be 1 to ${TOKEN_BUDGET}`);
+  return budget;
 }
 
 function seedOf(values: Map<string, string>): number {
@@ -458,10 +474,11 @@ async function buildPrompt(
     "",
   ].join("\n");
   const tokens = estimate(text);
-  if (tokens > TOKEN_BUDGET)
+  const budget = budgetOf(values);
+  if (tokens > budget)
     refuse(
       "BUDGET_EXCEEDED",
-      `prompt is ${tokens} tokens; the budget is ${TOKEN_BUDGET}`,
+      `prompt is ${tokens} tokens; the budget is ${budget}`,
     );
   let preWrite: Meta["preWrite"] = null;
   if (entry.fault === "stale-writer") {
