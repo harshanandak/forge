@@ -34,6 +34,7 @@ const publicUrl = "https://board.example.test";
 const remoteBind = ["--bind", "0.0.0.0", "--public-url", publicUrl];
 const allowedHost = ["--allow-host", '["board.example.test"]'];
 const timeout = 15_000;
+let diagTrace: string[] = [];
 
 function expectOnlyConfig(root: string) {
   expect(readdirSync(root, { recursive: true }).sort()).toEqual([
@@ -142,8 +143,8 @@ async function withBoard(
       });
     }
     if (timing) {
-      const trace = output.match(/^BOARD_TIMING \d+ [a-zA-Z0-9 -]+$/gm) ?? [];
-      console.log(`DIAG_TRACE\n${trace.join("\n")}`);
+      diagTrace = output.match(/^BOARD_TIMING \d+ [a-zA-Z0-9 -]+$/gm) ?? [];
+      console.log(`DIAG_TRACE\n${diagTrace.join("\n")}`);
     }
     checkFiles(root);
     return ready!.result!.origin;
@@ -1622,3 +1623,98 @@ test(
   },
   timeout,
 );
+
+type DiagTick = { at: number; label: string };
+
+function diagTicks(lines: readonly string[]): DiagTick[] {
+  return lines.flatMap((line) => {
+    const match = /^BOARD_TIMING (\d+) (.+)$/.exec(line);
+    return match ? [{ at: Number(match[1]), label: match[2]! }] : [];
+  });
+}
+
+function diagMetrics(lines: readonly string[]) {
+  const ticks = diagTicks(lines);
+  const initialize: number[] = [];
+  let openedAt: number | undefined;
+  for (const tick of ticks) {
+    if (tick.label === "owner initialize start") openedAt = tick.at;
+    if (tick.label === "owner initialize end" && openedAt !== undefined) {
+      initialize.push(tick.at - openedAt);
+      openedAt = undefined;
+    }
+  }
+  const post = ticks.findIndex((tick) => tick.label === "server received POST");
+  const before = post < 0 ? [] : ticks.slice(0, post);
+  const lastClose = before.findLast(
+    (tick) => tick.label === "LocalState close end",
+  );
+  const startupGap = post < 0 ? -1 : ticks[post]!.at - (lastClose?.at ?? 0);
+  const response = ticks
+    .slice(post + 1)
+    .find((tick) => tick.label === "response headers 201");
+  const postToResponse =
+    post < 0 || !response ? -1 : response.at - ticks[post]!.at;
+  const loopGaps = ticks.flatMap((tick) => {
+    const match = /^event loop gap (\d+)ms$/.exec(tick.label);
+    return match ? [Number(match[1])] : [];
+  });
+  return {
+    initialize,
+    startupGap,
+    postToResponse,
+    loopGap: loopGaps.length ? Math.max(...loopGaps) : 0,
+  };
+}
+
+function diagStat(name: string, values: readonly number[]) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const p95 = sorted[Math.max(0, Math.ceil(sorted.length * 0.95) - 1)] ?? -1;
+  return `DIAG_STAT ${name} n=${values.length} max=${sorted.at(-1) ?? -1} p95=${p95} values=${JSON.stringify(values)}`;
+}
+
+test("DIAG stress: fresh-store POST /channels repeated for timing statistics", async () => {
+  const runs: ReturnType<typeof diagMetrics>[] = [];
+  const failures: string[] = [];
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      await withBoard(
+        async (origin, { token }) => {
+          await channelRequest(origin, token, `stress-${attempt}`);
+        },
+        [],
+        "SIGTERM",
+        () => {},
+        undefined,
+        undefined,
+        true,
+      );
+      runs.push(diagMetrics(diagTrace));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(`attempt ${attempt}\n${message}`);
+    }
+  }
+  console.log(
+    [
+      diagStat(
+        "initialize",
+        runs.flatMap((run) => run.initialize),
+      ),
+      diagStat(
+        "startupGap",
+        runs.map((run) => run.startupGap),
+      ),
+      diagStat(
+        "postToResponse",
+        runs.map((run) => run.postToResponse),
+      ),
+      diagStat(
+        "loopGapMax",
+        runs.map((run) => run.loopGap),
+      ),
+      `DIAG_STAT failures=${failures.length} of 30`,
+    ].join("\n"),
+  );
+  for (const failure of failures) console.log(`DIAG_FAILURE\n${failure}`);
+}, 900_000);
