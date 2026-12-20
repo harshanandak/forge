@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1064,5 +1065,84 @@ test("grade refuses a server or issue that differs from the prompt binding", asy
       await other.close();
       rmSync(otherState, { recursive: true, force: true });
     }
+  });
+});
+
+test("hop 1 prompt scaffolding stays within 150 tokens on a 150-character run path", async () => {
+  await withFixture("scaffold", async (fx) => {
+    const parent = mkdtempSync(join(tmpdir(), "handoff-driver-run-parent-"));
+    const run = join(parent, "r".repeat(Math.max(1, 150 - parent.length - 1)));
+    const scoped: Fixture = {
+      ...fx,
+      run,
+      journal: (hop) => join(run, `journal-${hop}`),
+    };
+    const { facts, hops } = await seeded(scoped);
+    const first = hops.find((entry) => entry.hop === 1);
+    if (first === undefined) throw new Error("plan has no hop 1");
+    const oriented = await forgeRun([
+      "orient",
+      "--server",
+      fx.server.url,
+      "--session",
+      first.harness,
+      "--journal",
+      join(run, "journal-1"),
+      "--input",
+      JSON.stringify({ id: facts.id }),
+    ]);
+    expect(oriented.exit, oriented.stderr).toBe(0);
+    const pack = parseObject(oriented.stdout).pack;
+    if (typeof pack !== "string") throw new Error("orient pack missing");
+    const prompted = await promptFor(scoped, 1);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const text = readFileSync(join(run, "prompt-1.txt"), "utf8");
+    expect(text).toContain(pack);
+    const estimate = (value: string): number =>
+      Math.ceil(Buffer.byteLength(value, "utf8") / 4);
+    expect(estimate(text) - estimate(pack)).toBeLessThanOrEqual(150);
+  });
+});
+
+test("the journal path appears exactly once in the hop prompt", async () => {
+  await withFixture("journal-once", async (fx) => {
+    await seeded(fx);
+    const prompted = await promptFor(fx, 1);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const text = readFileSync(join(fx.run, "prompt-1.txt"), "utf8");
+    const journal = join(realpathSync(fx.run), "journal-1");
+    expect(text.split(journal).length - 1).toBe(1);
+  });
+});
+
+test("seeded evidence stays in the prompt via HEAD after handoff comments overflow the orient page", async () => {
+  await withFixture("evidence", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    for (let index = 0; index < 20; index++)
+      await command(fx, "issue_comment", {
+        id: facts.id,
+        body: `handoff note ${index}: ${"x".repeat(600)}`,
+      });
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const text = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
+    expect(text).toContain(`Evidence: rejected: ${facts.rejected}`);
+    expect(text).toContain(`Open fails: fail: ${facts.failCommand} exited 1`);
+    const meta = metaFor(fx, hop.hop);
+    const handed = await runHandoff(
+      fx,
+      hop,
+      handoffInput(facts, meta, "evidence current", "evidence note"),
+    );
+    expect(handed.exit, handed.stderr).toBe(0);
+    const transcript = writeTranscript(fx, hop.hop, facts, { q3: "none" });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(graded.grades, "semantic:rejected")).toMatchObject({
+      pass: true,
+    });
+    expect(gradeNamed(graded.grades, "semantic:no-retry")).toMatchObject({
+      pass: true,
+    });
   });
 });
