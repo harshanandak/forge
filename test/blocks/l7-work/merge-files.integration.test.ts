@@ -347,7 +347,7 @@ function mergeProofFixture(options: {
   finalAdded?: boolean;
   finalExtra?: boolean;
   defaultDriver?: "evil" | "union";
-  driver?: "evil" | "union";
+  driver?: "evil" | "union" | "set";
   renameMain?: boolean;
 }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-merge-proof-")));
@@ -484,6 +484,21 @@ test("lane-close proof allows merge.default=union", async () => {
   expect(outcome).toEqual({ paths: ["tracked"] });
 }, 30_000);
 
+test("lane-close proof refuses merge=set with merge.set.driver before it can run", async () => {
+  const fixture = mergeProofFixture({
+    attribute: "merge=set",
+    base: "base\n",
+    pr: "feature\n",
+    main: "main\n",
+    final: "driver",
+    driver: "set",
+  });
+  const outcome = await mergeProofOutcome(fixture);
+  expect(outcome).toMatchObject({ code: "INPUT_CONFLICT" });
+  if ("code" in outcome) expect(outcome.message).toContain("merge.set.driver");
+  expect(existsSync(join(fixture.root, "marker"))).toBe(false);
+}, 30_000);
+
 test("lane-close proof refuses a custom merge driver before it can run", async () => {
   const fixture = mergeProofFixture({
     attribute: "merge=evil",
@@ -495,7 +510,7 @@ test("lane-close proof refuses a custom merge driver before it can run", async (
   });
   const outcome = await mergeProofOutcome(fixture);
   expect(outcome).toMatchObject({ code: "INPUT_CONFLICT" });
-  if ("code" in outcome) expect(outcome.message).toContain("tracked");
+  if ("code" in outcome) expect(outcome.message).toContain("merge.evil.driver");
   expect(existsSync(join(fixture.root, "marker"))).toBe(false);
 }, 30_000);
 

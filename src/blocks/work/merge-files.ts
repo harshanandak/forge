@@ -26,7 +26,13 @@ export async function readMergeFiles(
     const result = await run(["--no-replace-objects", ...args], stdin);
     const output = result.outputEvidence;
     if (
-      result.exitCode !== 0 ||
+      (result.exitCode !== 0 &&
+        !(
+          args[0] === "config" &&
+          result.exitCode === 1 &&
+          result.stdout === "" &&
+          result.stderr === ""
+        )) ||
       result.timedOut ||
       result.truncated ||
       (args[0] === "merge-tree" && result.stderr !== "") ||
@@ -98,24 +104,26 @@ export async function readMergeFiles(
     const mainPaths = await diffPaths(base, first);
     const expected = new Set(expectedPaths);
     const mergePaths = [...new Set([...expectedPaths, ...mainPaths])];
-    const keys = await git(["config", "--list", "--name-only", "-z"]);
+    const keys = await git([
+      "config",
+      "--name-only",
+      "-z",
+      "--get-regexp",
+      "^merge\\..*\\.driver$",
+    ]);
     if (keys && !keys.endsWith("\0"))
       return problem("Git returned malformed merge driver configuration");
-    const configured = new Set(keys.split("\0"));
+    const unsafe = keys.split("\0").filter(Boolean);
     const builtIn = (name: string) =>
-      ["text", "binary", "union"].includes(name) &&
-      !configured.has(`merge.${name}.driver`);
-    if (configured.has("merge.default")) {
-      const driver = (await git(["config", "--get", "merge.default"])).replace(
-        /\n$/,
-        "",
+      ["text", "binary", "union"].includes(name);
+    const driver = await git(["config", "--get", "merge.default"]);
+    if (driver && !builtIn(driver.replace(/\n$/, "")))
+      unsafe.push("merge.default");
+    if (unsafe.length)
+      return refuse(
+        "INPUT_CONFLICT",
+        `Custom merge configuration ${unsafe.map((key) => JSON.stringify(key)).join(", ")} makes the lane-close proof unsafe`,
       );
-      if (!builtIn(driver))
-        return refuse(
-          "INPUT_CONFLICT",
-          "Custom merge.default makes the lane-close proof unsafe",
-        );
-    }
     if (mergePaths.length) {
       const input = mergePaths.map((path) => `${path}\0`).join("");
       const rows = await git(["check-attr", "-z", "--stdin", "merge"], input);
