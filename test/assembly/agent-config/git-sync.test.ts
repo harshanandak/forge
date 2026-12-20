@@ -15,16 +15,17 @@ const AFTER = "b".repeat(40);
 
 function headAt(result: Partial<ProcessResult>): GitRunner {
   return {
-    run: async () => ({
-      exitCode: 0,
-      signal: null,
-      stdout: "",
-      stderr: "",
-      timedOut: false,
-      truncated: false,
-      durationMs: 0,
-      ...result,
-    }),
+    run: () =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        truncated: false,
+        durationMs: 0,
+        ...result,
+      }),
   };
 }
 
