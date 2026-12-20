@@ -15,6 +15,7 @@ import {
 } from "./v3-author-trust.ts";
 
 export const ORIENT_MAX_BYTES = 4096;
+export const ORIENT_MIN_BYTES = 1024;
 const FACTS_MAX_BYTES = 1500;
 const LISTED = 5;
 const UNTRUSTED =
@@ -300,6 +301,7 @@ function packet(
   facts: string,
   given: Readonly<Record<Section, string>>,
   commentSection: CommentText,
+  limit: number,
 ): Orient {
   const texts = { ...given };
   const givenBytes: Record<Section, number> = {
@@ -358,7 +360,7 @@ function packet(
       ...(entries.length === 0 ? {} : { omitted: entries }),
     };
   };
-  while (size(build()) > ORIENT_MAX_BYTES) {
+  while (size(build()) > limit) {
     let drop: Section | undefined;
     let maxBytes = -1;
     for (const name of included) {
@@ -388,7 +390,7 @@ function packet(
     included.splice(included.indexOf(drop), 1);
     omittedSections.add(drop);
   }
-  while (size(build()) > ORIENT_MAX_BYTES && textBytes.head > 3) {
+  while (size(build()) > limit && textBytes.head > 3) {
     texts.head = clip(texts.head, Math.floor(textBytes.head * 0.9));
     textBytes.head = encoder.encode(texts.head).length;
   }
@@ -400,6 +402,7 @@ function page(
   section: Section,
   text: string,
   offset: number,
+  limit: number,
 ): Orient {
   const bytes = encoder.encode(text);
   if (offset >= bytes.length)
@@ -419,7 +422,7 @@ function page(
     };
   };
   let result = build();
-  while (size(result) > ORIENT_MAX_BYTES) {
+  while (size(result) > limit) {
     end = offset + Math.floor((end - offset) * 0.9);
     result = build();
   }
@@ -435,17 +438,28 @@ export function orientMcpV3Issue(
 ): Orient {
   const fields = isObject(input) ? input : {};
   if (
-    Object.keys(fields).some((key) => key !== "id" && key !== "cursor") ||
+    Object.keys(fields).some(
+      (key) => key !== "id" && key !== "cursor" && key !== "maxBytes",
+    ) ||
     typeof fields.id !== "string" ||
     (fields.cursor !== undefined &&
       !(
         typeof fields.cursor === "string" &&
         /^[a-z]+:[0-9]+:[0-9a-f]{8}$/.test(fields.cursor)
+      )) ||
+    (fields.maxBytes !== undefined &&
+      !(
+        typeof fields.maxBytes === "number" &&
+        Number.isInteger(fields.maxBytes) &&
+        fields.maxBytes >= ORIENT_MIN_BYTES &&
+        fields.maxBytes <= ORIENT_MAX_BYTES
       ))
   )
-    throw fail("INPUT_INVALID", "input must be { id, cursor? }");
+    throw fail("INPUT_INVALID", "input must be { id, cursor?, maxBytes? }");
   const given = fields.id;
   const cursor = fields.cursor;
+  const limit =
+    typeof fields.maxBytes === "number" ? fields.maxBytes : ORIENT_MAX_BYTES;
   const item = showMcpV3Issue(db, image, { id: given }, now, prefix) as Record<
     string,
     unknown
@@ -462,7 +476,7 @@ export function orientMcpV3Issue(
     (shown) => commentAuthorProofs(db, image, shown),
   );
   const id = String(item.id);
-  if (cursor === undefined) return packet(id, facts, texts, comments);
+  if (cursor === undefined) return packet(id, facts, texts, comments, limit);
   const [name, offset, seen] = cursor.split(":") as [string, string, string];
   const section = SECTIONS.find((entry) => entry === name);
   if (section === undefined || texts[section] === "")
@@ -472,5 +486,5 @@ export function orientMcpV3Issue(
       "INPUT_INVALID",
       "the section changed since this cursor was issued; call issue_orient again",
     );
-  return page(id, section, texts[section], Number(offset));
+  return page(id, section, texts[section], Number(offset), limit);
 }

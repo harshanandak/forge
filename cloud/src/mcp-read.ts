@@ -75,6 +75,7 @@ const FIELD_DESCRIPTIONS: Readonly<Record<string, string>> = {
   ttlSeconds: "Lease duration in seconds.",
   cursor:
     "Overflow cursor from a previous issue_orient result; returns the next part of that omitted section.",
+  maxBytes: "Largest orient page in bytes.",
   dependsOn: "Ids of issues this issue depends on.",
   title: "Issue title.",
   labels: "Labels to attach to the issue.",
