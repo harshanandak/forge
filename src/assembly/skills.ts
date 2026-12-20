@@ -142,7 +142,10 @@ function companions(
   return match[1]!.split(",").map((path) => path.trim());
 }
 
-type Copy = SkillFile & { readonly bytes?: Uint8Array };
+type Copy = SkillFile & {
+  readonly bytes?: Uint8Array;
+  readonly template?: true;
+};
 type SkillSourceFiles = Pick<ConfigFiles, "list" | "read">;
 type SkillCatalogBudget = { bytes: number; entries: number };
 
@@ -169,6 +172,7 @@ export interface RenderedSkillFile {
   readonly noun: string;
   readonly path: string;
   readonly bytes: Uint8Array;
+  readonly template: boolean;
 }
 
 const EMPTY_TEMPLATES: TemplateSkills = { sources: [], values: undefined };
@@ -277,13 +281,14 @@ function templateSkills(
           `${dir}/${name}/SKILL.md uses unknown values: ${rendered.unknown.join(", ")}`,
         );
       const extras = tree(files, entry, path);
-      skills.push(rendered);
+      skills.push({ ...rendered, template: true });
       for (const file of extras)
         skills.push({
           noun: name,
           path: file.path.slice(dir.length + 1),
           text: "",
           bytes: file.bytes,
+          template: true,
         });
     }
   }
@@ -654,6 +659,7 @@ export function renderSkillCatalog(
     noun: copy.noun,
     path: copy.path,
     bytes: skillBytes(copy, pathsByNoun.get(copy.noun) ?? []),
+    template: copy.template === true,
   }));
   const size = rendered.reduce((sum, file) => sum + file.bytes.byteLength, 0);
   if (size > SKILL_CATALOG_MAX_BYTES)

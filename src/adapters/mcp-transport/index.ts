@@ -11,7 +11,10 @@ import {
 } from "@modelcontextprotocol/server/stdio";
 import { mcpObjectInput } from "../../contract/mcp.ts";
 import { SkillCatalogLimit } from "../../contract/skill-resource.ts";
-import type { McpTransportPort } from "../../ports/mcp-transport.ts";
+import type {
+  McpPromptProvider,
+  McpTransportPort,
+} from "../../ports/mcp-transport.ts";
 import type { ContextResourceProvider } from "../../ports/context-resources.ts";
 import type {
   SkillResourceFile,
@@ -73,6 +76,48 @@ async function loadContext<T>(load: () => Promise<T>): Promise<T> {
   } catch {
     throw new ProtocolError(-32603, "Context resource catalog unavailable.");
   }
+}
+
+async function loadPrompt<T>(load: () => Promise<T>): Promise<T> {
+  try {
+    return await load();
+  } catch (error) {
+    if (error instanceof ProtocolError) throw error;
+    throw new ProtocolError(-32603, "Prompt unavailable.");
+  }
+}
+
+function registerPrompts(server: Server, provider: McpPromptProvider): void {
+  server.setRequestHandler(
+    "prompts/list",
+    { params: specTypeSchemas.PaginatedRequestParams },
+    ({ cursor }) => {
+      if (cursor !== undefined && cursor !== "")
+        throw new ProtocolError(-32602, "Unknown cursor.");
+      return { ...PRIVATE_RESOURCE, prompts: [...provider.list()] };
+    },
+  );
+  server.setRequestHandler(
+    "prompts/get",
+    { params: specTypeSchemas.GetPromptRequestParams },
+    async ({ name, arguments: args }) => {
+      const prompt = provider.list().find((entry) => entry.name === name);
+      if (prompt === undefined)
+        throw new ProtocolError(-32602, "Unknown prompt.");
+      const values: Readonly<Record<string, string>> = args ?? {};
+      const missing = prompt.arguments.find(
+        (argument) => argument.required && (values[argument.name] ?? "") === "",
+      );
+      if (missing !== undefined)
+        throw new ProtocolError(-32602, `Missing argument ${missing.name}.`);
+      const messages = await loadPrompt(() => provider.get(name, values));
+      return {
+        ...PRIVATE_RESOURCE,
+        description: prompt.description,
+        messages: [...messages],
+      };
+    },
+  );
 }
 
 function registerResources(
@@ -225,6 +270,7 @@ export function createMcpTransport(): McpTransportPort {
                     : options.contextDocs === undefined
                       ? {}
                       : { resources: {} }),
+                  ...(options.prompts === undefined ? {} : { prompts: {} }),
                 },
                 ...(instructions === undefined ? {} : { instructions }),
               },
@@ -238,6 +284,8 @@ export function createMcpTransport(): McpTransportPort {
                 registerSkills(server, options.skills);
               }
             }
+            if (options.prompts !== undefined)
+              registerPrompts(server, options.prompts);
             server.setRequestHandler(
               "tools/list",
               { params: specTypeSchemas.PaginatedRequestParams },

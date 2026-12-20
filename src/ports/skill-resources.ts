@@ -2,6 +2,7 @@ export interface SkillResourceFile {
   readonly noun: string;
   readonly path: string;
   readonly bytes: Uint8Array;
+  readonly template?: boolean;
 }
 
 export interface SkillManifestFile {

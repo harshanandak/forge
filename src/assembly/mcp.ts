@@ -12,6 +12,7 @@ import { StateUnavailable } from "./state.ts";
 import { localIdentityResolver } from "./identity.ts";
 import { belongsToReport, isReportFiling, REPORT_OP } from "./reports.ts";
 import { createProjectContextResources } from "./context-resources.ts";
+import { createMcpPrompts } from "./mcp-prompts.ts";
 
 /** Hidden, unadmitted names still reach the same runtime refusal through direct MCP calls. */
 export function assemblyMcp(assembly: Assembly): McpTransportPort {
@@ -111,20 +112,37 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           routeTool: toolFor("route.get"),
           keyedWrites,
           skills: assembly.mcpSkills !== undefined,
+          promptFetch: "prompts/get orient {issue}",
           hosted: false,
           multiProject: false,
         });
       };
+      const contextDocs = createProjectContextResources(
+        assembly.root,
+        issueSpelling,
+      );
+      const prompts = await createMcpPrompts({
+        skills: assembly.mcpSkills,
+        contextDocs,
+        orient: async (issue) => {
+          const answer = await dispatch(
+            assembly.catalog,
+            "issue.orient",
+            { id: issue },
+            { caller: "agent", context, resolveContext, readOnly: true },
+          );
+          if (!answer.ok) throw new ForgeFailure(answer.error);
+          return answer.result;
+        },
+      });
       const { createMcpTransport } =
         await import("../adapters/mcp-transport/index.ts");
       return createMcpTransport().open({
         ...options,
         instructions,
         skills: assembly.mcpSkills,
-        contextDocs: createProjectContextResources(
-          assembly.root,
-          issueSpelling,
-        ),
+        contextDocs,
+        prompts,
         handlers: {
           listTools: () => request().handlers.listTools(),
           async callTool(name, args, signal) {
