@@ -11,10 +11,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildProjectOrientPacket,
+  CONTEXT_DOCS_ROOT,
   createContextDocReader,
   createContextResources,
   createProjectContextResources,
+  type IssueSpelling,
 } from "../../src/assembly/context-resources.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { createMemoryFiles } from "../../src/blocks/project/files.ts";
 import {
   buildContextIndex,
@@ -516,4 +519,137 @@ test("buildProjectOrientPacket formats to the same text as the orient resource",
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+function issueSpellings(
+  current: Readonly<Record<string, string>>,
+  asked: string[] = [],
+): IssueSpelling {
+  return (spelling) => {
+    asked.push(spelling);
+    return Promise.resolve(current[spelling]);
+  };
+}
+
+const denied = (): Promise<string | undefined> =>
+  Promise.reject(
+    new ForgeFailure({
+      code: "ADMISSION_REQUIRED",
+      message: "issue.show is not admitted",
+      retry: "never",
+    }),
+  );
+
+function aliasTree(): Record<string, string> {
+  return {
+    "docs/context/old-doc.md": docText("old-doc", "doc", "old-1"),
+    "docs/context/both-doc.md": docText("both-doc", "doc", "old-1, new-1"),
+    "docs/context/new-doc.md": docText("new-doc", "doc", "new-1"),
+    "docs/context/other-doc.md": docText("other-doc", "doc", "other-1"),
+    "docs/context/closed-doc.md": docText(
+      "closed-doc",
+      "doc",
+      "old-1",
+      "classification: secret-denied\n",
+    ),
+  };
+}
+
+const aliases = { "old-1": "new-1", "new-1": "new-1" };
+
+test("orient resource finds a doc linked under an earlier spelling, whichever spelling is read", async () => {
+  const tree = aliasTree();
+  const current = createContextResources(
+    memoryReader(tree),
+    CONTEXT_DOCS_ROOT,
+    issueSpellings(aliases),
+  );
+  const former = createContextResources(
+    memoryReader(tree),
+    CONTEXT_DOCS_ROOT,
+    issueSpellings(aliases),
+  );
+  const fromCurrent = await current.read("forge-context://orient/new-1");
+  const fromFormer = await former.read("forge-context://orient/old-1");
+  expect(fromCurrent).toContain("forge-context://doc/old-doc");
+  expect(fromFormer).toContain("forge-context://doc/old-doc");
+  expect(fromCurrent).not.toContain("other-doc");
+  expect(fromFormer).not.toContain("other-doc");
+});
+
+test("orient resource lists a doc linked under both spellings exactly once", async () => {
+  const provider = createContextResources(
+    memoryReader(aliasTree()),
+    CONTEXT_DOCS_ROOT,
+    issueSpellings(aliases),
+  );
+  const packet = await provider.read("forge-context://orient/old-1");
+  expect(packet?.split("forge-context://doc/both-doc").length).toBe(2);
+});
+
+test("orient resource does not match a same-number id from another prefix", async () => {
+  const provider = createContextResources(
+    memoryReader(aliasTree()),
+    CONTEXT_DOCS_ROOT,
+    issueSpellings(aliases),
+  );
+  expect(await provider.read("forge-context://orient/new-1")).not.toContain(
+    "other-doc",
+  );
+});
+
+test("a denied issue lookup grants no aliases and keeps exact links only", async () => {
+  const asked: string[] = [];
+  const provider = createContextResources(
+    memoryReader(aliasTree()),
+    CONTEXT_DOCS_ROOT,
+    (spelling) => {
+      asked.push(spelling);
+      return denied();
+    },
+  );
+  const packet = await provider.read("forge-context://orient/old-1");
+  expect(packet).not.toContain("old-doc");
+  expect(packet).not.toContain("new-doc");
+  expect(packet).not.toContain("both-doc");
+  expect(packet).not.toContain("closed-doc");
+  expect(asked.sort()).toEqual(["new-1", "old-1", "other-1"]);
+});
+
+test("a missing issue still answers with its exact-link docs", async () => {
+  const provider = createContextResources(
+    memoryReader(aliasTree()),
+    CONTEXT_DOCS_ROOT,
+    issueSpellings({}),
+  );
+  expect(await provider.read("forge-context://orient/new-1")).toContain(
+    "new-doc",
+  );
+});
+
+test("an aliased doc that is secret-denied on disk stays out of the packet", async () => {
+  const provider = createContextResources(
+    memoryReader(aliasTree()),
+    CONTEXT_DOCS_ROOT,
+    issueSpellings(aliases),
+  );
+  const packet = await provider.read("forge-context://orient/new-1");
+  expect(packet).not.toContain("closed-doc");
+  expect(packet).toContain("old-doc");
+});
+
+test("list, invalid orient targets and doc reads never ask the issue lookup", async () => {
+  const asked: string[] = [];
+  const provider = createContextResources(
+    memoryReader(aliasTree()),
+    CONTEXT_DOCS_ROOT,
+    issueSpellings(aliases, asked),
+  );
+  await provider.list();
+  await provider.read("forge-context://doc/old-doc");
+  expect(await provider.read("forge-context://orient/bad id")).toBeUndefined();
+  expect(
+    await provider.read("forge-context://orient/new-1?x=1"),
+  ).toBeUndefined();
+  expect(asked).toEqual([]);
 });

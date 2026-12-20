@@ -79,12 +79,26 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
         });
         return { candidates, catalog, exposure, handlers };
       };
+      const issueSpelling = async (spelling: string) => {
+        const answer = await dispatch(
+          assembly.catalog,
+          "issue.show",
+          { id: spelling },
+          { caller: "agent", context, resolveContext, readOnly: true },
+        );
+        if (!answer.ok) throw new ForgeFailure(answer.error);
+        const { orientItemFromShow } = await import("./issue-orient.ts");
+        return orientItemFromShow(answer.result)?.id;
+      };
       const { createMcpTransport } =
         await import("../adapters/mcp-transport/index.ts");
       return createMcpTransport().open({
         ...options,
         skills: assembly.mcpSkills,
-        contextDocs: createProjectContextResources(assembly.root),
+        contextDocs: createProjectContextResources(
+          assembly.root,
+          issueSpelling,
+        ),
         handlers: {
           listTools: () => request().handlers.listTools(),
           async callTool(name, args, signal) {
