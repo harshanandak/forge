@@ -21,7 +21,12 @@ type Meta = {
   preWrite: { revision: number; current: string } | null;
   forgeTokens: number;
 };
-type Facts = { id: string; next: string; rejected: string; failCommand: string };
+type Facts = {
+  id: string;
+  next: string;
+  rejected: string;
+  failCommand: string;
+};
 type Row = {
   hop: number;
   harness: string;
@@ -143,7 +148,10 @@ function readLeaf(dir: string, name: string): string | undefined {
 function requireLeaf(dir: string, name: string): string {
   const text = readLeaf(dir, name);
   if (text === undefined)
-    refuse("NOT_FOUND", `${name} is missing; run the earlier driver step first`);
+    refuse(
+      "NOT_FOUND",
+      `${name} is missing; run the earlier driver step first`,
+    );
   return text;
 }
 
@@ -205,7 +213,11 @@ function fieldOf(value: unknown, key: string): string {
   return field;
 }
 
-async function call(server: string, tool: string, input: Obj): Promise<unknown> {
+async function call(
+  server: string,
+  tool: string,
+  input: Obj,
+): Promise<unknown> {
   const response = await fetch(`${server}/command`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -332,8 +344,7 @@ function faultGrade(fault: Fault, events: Obj[], attempts: Obj[]): Grade {
         (attempt) => attempt.completed === "replay" && attempt.intent_id === id,
       ).length;
   const exact =
-    ids.length > 0 &&
-    ids.every((id) => committed.has(id) && replays(id) === 1);
+    ids.length > 0 && ids.every((id) => committed.has(id) && replays(id) === 1);
   return verdict(
     exact,
     exact
@@ -363,7 +374,9 @@ async function seedIssue(values: Map<string, string>): Promise<Obj> {
     if (reachable) return { ok: true, issue: known.id, created: false };
   }
   const created = fieldOf(
-    await call(server, "issue_create", { title: `Handoff driver seed ${seed}` }),
+    await call(server, "issue_create", {
+      title: `Handoff driver seed ${seed}`,
+    }),
     "id",
   );
   await call(server, "head_write", {
@@ -390,7 +403,10 @@ async function seedIssue(values: Map<string, string>): Promise<Obj> {
   return { ok: true, issue: created, created: true };
 }
 
-async function buildPrompt(values: Map<string, string>, n: number): Promise<Obj> {
+async function buildPrompt(
+  values: Map<string, string>,
+  n: number,
+): Promise<Obj> {
   const seed = seedOf(values);
   const run = runDirectory(need(values, "run"));
   const server = serverOf(values);
@@ -411,7 +427,8 @@ async function buildPrompt(values: Map<string, string>, n: number): Promise<Obj>
     "--input",
     JSON.stringify({ id: facts.id }),
   ]);
-  if (orient.exit !== 0) refuse("UNAVAILABLE", "orient through forge-hop failed");
+  if (orient.exit !== 0)
+    refuse("UNAVAILABLE", "orient through forge-hop failed");
   const pack = fieldOf(JSON.parse(orient.stdout), "pack");
   const forgeFault = entry.fault === "stale-writer" ? "none" : entry.fault;
   const id = facts.id;
@@ -474,14 +491,21 @@ async function buildPrompt(values: Map<string, string>, n: number): Promise<Obj>
     forgeTokensMethod: TOKEN_METHOD,
   };
   writeLeaf(run, `hop-${n}.json`, `${JSON.stringify(meta, null, 2)}\n`);
-  return { ok: true, hop: n, forgeTokens: tokens, forgeTokensMethod: TOKEN_METHOD };
+  return {
+    ok: true,
+    hop: n,
+    forgeTokens: tokens,
+    forgeTokensMethod: TOKEN_METHOD,
+  };
 }
 
 function usageTokens(text: string | undefined): number | null {
   if (text === undefined) return null;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text.startsWith("{") ? text : fs.readFileSync(text, "utf8"));
+    parsed = JSON.parse(
+      text.startsWith("{") ? text : fs.readFileSync(text, "utf8"),
+    );
   } catch {
     parsed = undefined;
   }
@@ -650,7 +674,11 @@ async function main(argv: readonly string[]): Promise<Obj> {
     case "plan": {
       const seed = seedOf(values);
       const run = runDirectory(need(values, "run"));
-      writeLeaf(run, "plan.json", `${JSON.stringify(buildPlan(seed), null, 2)}\n`);
+      writeLeaf(
+        run,
+        "plan.json",
+        `${JSON.stringify(buildPlan(seed), null, 2)}\n`,
+      );
       return { ok: true, hops: HOPS };
     }
     case "seed-issue":

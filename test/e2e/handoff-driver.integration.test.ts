@@ -18,7 +18,12 @@ setDefaultTimeout(60_000);
 
 type Obj = Record<string, unknown>;
 type Proc = { exit: number; stdout: string; stderr: string };
-type Facts = { id: string; next: string; rejected: string; failCommand: string };
+type Facts = {
+  id: string;
+  next: string;
+  rejected: string;
+  failCommand: string;
+};
 type Hop = {
   hop: number;
   harness: string;
@@ -114,13 +119,16 @@ async function seeded(fx: Fixture): Promise<{ facts: Facts; hops: Hop[] }> {
   ]);
   expect(issued.exit, issued.stderr).toBe(0);
   return {
-    facts: JSON.parse(readFileSync(join(fx.run, "issue.json"), "utf8")) as Facts,
+    facts: JSON.parse(
+      readFileSync(join(fx.run, "issue.json"), "utf8"),
+    ) as Facts,
     hops: planHops(fx.run),
   };
 }
 
 function planHops(run: string): Hop[] {
-  return parseObject(readFileSync(join(run, "plan.json"), "utf8")).hops as Hop[];
+  return parseObject(readFileSync(join(run, "plan.json"), "utf8"))
+    .hops as Hop[];
 }
 
 function pick(hops: Hop[], fault: string): Hop {
@@ -174,7 +182,9 @@ async function inspection(
 }
 
 function metaFor(fx: Fixture, hop: number): Meta {
-  return JSON.parse(readFileSync(join(fx.run, `hop-${hop}.json`), "utf8")) as Meta;
+  return JSON.parse(
+    readFileSync(join(fx.run, `hop-${hop}.json`), "utf8"),
+  ) as Meta;
 }
 
 function handoffInput(
@@ -218,11 +228,7 @@ async function runHandoff(
 }
 
 async function replayAll(fx: Fixture, hop: number): Promise<string[]> {
-  const pending = await forgeRun([
-    "recover",
-    "--journal",
-    fx.journal(hop),
-  ]);
+  const pending = await forgeRun(["recover", "--journal", fx.journal(hop)]);
   expect(pending.exit).toBe(0);
   const intents = JSON.parse(pending.stdout) as { intent_id: string }[];
   for (const intent of intents) {
@@ -359,7 +365,12 @@ test("prompt stays within the token budget, names the four questions and leaves 
     expect(result.forgeTokensMethod).toBe("bytes/4");
     expect(result.forgeTokens as number).toBeLessThanOrEqual(1000);
     const text = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
-    for (const label of ["Q1 next step", "Q2 rejected alternative", "Q3 stale evidence", "Q4 failure not repeated"])
+    for (const label of [
+      "Q1 next step",
+      "Q2 rejected alternative",
+      "Q3 stale evidence",
+      "Q4 failure not repeated",
+    ])
       expect(text).toContain(label);
     expect(text).toContain("forge-hop.ts orient");
     expect(text).toContain("forge-hop.ts handoff");
@@ -406,7 +417,10 @@ test("a stale-writer hop journals a refusal carrying observed.current and grade 
       handoffInput(facts, meta, "agent stale current", "stale note"),
     );
     expect(stale.exit).toBe(1);
-    const journal = readFileSync(join(fx.journal(hop.hop), "journal.jsonl"), "utf8");
+    const journal = readFileSync(
+      join(fx.journal(hop.hop), "journal.jsonl"),
+      "utf8",
+    );
     expect(journal).toContain("observed");
     expect(journal).toContain(meta.preWrite?.current ?? "missing");
     const transcript = writeTranscript(fx, hop.hop, facts, {
@@ -434,7 +448,9 @@ test("Q3 on a stale-writer hop naming the observed current with the wrong expect
       q3: `expectRevision ${meta.expectRevision + 7} and observed.current ${meta.preWrite?.current ?? ""}`,
     });
     const graded = await gradeHop(fx, hop.hop, transcript);
-    expect(gradeNamed(graded.grades, "semantic:stale")).toMatchObject({ pass: false });
+    expect(gradeNamed(graded.grades, "semantic:stale")).toMatchObject({
+      pass: false,
+    });
   });
 });
 
