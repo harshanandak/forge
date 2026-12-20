@@ -21,6 +21,8 @@ const SKILL_SOURCE =
   '---\nname: review\ndescription: "Review changes."\n---\nReview body.\n';
 const PROMPT_NAMES = ["orient", "review"];
 const GUIDE_LINE = "Prompts: prompts/list, then prompts/get orient {issue}.";
+const INVALID_PARAMS = -32602;
+const INTERNAL_ERROR = -32603;
 
 type Reply = {
   readonly id: number;
@@ -30,15 +32,27 @@ type Reply = {
 
 type Rpc = (method: string, params?: object) => Promise<Reply>;
 
-function prepare(root: string): () => void {
+interface Shape {
+  readonly rename?: string;
+  readonly expose?: readonly string[];
+}
+
+function prepare(root: string, shape: Shape = {}): () => void {
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge", "config.yaml"),
     JSON.stringify({
       schemaVersion: "forge.config/1",
       blocks: {
-        work: { source: { builtin: "forge/work" }, config: { idPrefix: "p" } },
+        work: {
+          source: { builtin: "forge/work" },
+          config: { idPrefix: "p" },
+          ...(shape.rename === undefined
+            ? {}
+            : { rename: { issue: shape.rename } }),
+        },
       },
+      ...(shape.expose === undefined ? {} : { mcp: { expose: shape.expose } }),
       templates: [
         {
           template: "acme/review@1.0.0",
@@ -70,11 +84,15 @@ function boot(root: string): Promise<Assembly> {
   });
 }
 
-async function createIssue(assembly: Assembly, title: string): Promise<string> {
+async function createItem(
+  assembly: Assembly,
+  op: string,
+  title: string,
+): Promise<string> {
   const answer = await assembly.catalog.invoke({
     schemaVersion: "forge.invocation/1",
     requestId: randomUUID(),
-    op: "issue.create",
+    op,
     input: { title },
     caller: "human",
     context: localContext(
@@ -138,9 +156,15 @@ async function withWire(
   }
 }
 
+function promptNames(reply: Reply): string[] {
+  return (reply.result?.prompts as { name: string }[]).map(
+    (prompt) => prompt.name,
+  );
+}
+
 test("MCP prompts list orient and the template skill, never generated noun skills, identically on every connection", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-prompts-wire-"));
-  const restore = prepare(root);
+  const restore = prepare(root, { expose: ["issue.orient"] });
   try {
     const running = await boot(root);
     try {
@@ -150,8 +174,7 @@ test("MCP prompts list orient and the template skill, never generated noun skill
           expect(discovery.result?.instructions).toContain(GUIDE_LINE);
           const first = await rpc("prompts/list");
           const again = await rpc("prompts/list");
-          const prompts = first.result?.prompts as { name: string }[];
-          expect(prompts.map((prompt) => prompt.name)).toEqual(PROMPT_NAMES);
+          expect(promptNames(first)).toEqual(PROMPT_NAMES);
           expect(again.result).toEqual(first.result);
           listed.push(first);
           const skills = (await rpc("skills/list")).result?.skills as {
@@ -172,11 +195,8 @@ test("MCP prompts list orient and the template skill, never generated noun skill
           });
           expect(reviewMessages[0]?.content.text).toContain("Review body.");
           expect(
-            (await rpc("prompts/get", { name: "orient" })).error?.code,
-          ).toBe(-32602);
-          expect(
             (await rpc("prompts/get", { name: "issue" })).error?.code,
-          ).toBe(-32602);
+          ).toBe(INVALID_PARAMS);
         });
       }
       expect(listed[1]?.result).toEqual(listed[0]?.result);
@@ -189,41 +209,87 @@ test("MCP prompts list orient and the template skill, never generated noun skill
   }
 });
 
-test("MCP orient prompt returns the issue pack, with the context doc as an embedded resource", async () => {
-  const root = mkdtempSync(join(tmpdir(), "forge-prompts-orient-"));
-  const restore = prepare(root);
+test("MCP orient prompt resolves a renamed work instance and lists nothing when orient is not served", async () => {
+  const renamed = mkdtempSync(join(tmpdir(), "forge-prompts-renamed-"));
+  const restoreRenamed = prepare(renamed, {
+    rename: "ticket",
+    expose: ["ticket.orient"],
+  });
   try {
-    mkdirSync(join(root, "docs", "context"), { recursive: true });
+    const running = await boot(renamed);
+    try {
+      await withWire(running, async (rpc) => {
+        expect(promptNames(await rpc("prompts/list"))).toEqual(PROMPT_NAMES);
+        expect(
+          (
+            await rpc("prompts/get", {
+              name: "orient",
+              arguments: { issue: "p-missing" },
+            })
+          ).error?.code,
+        ).toBe(INTERNAL_ERROR);
+      });
+    } finally {
+      await running.close();
+    }
+  } finally {
+    restoreRenamed();
+    rmSync(renamed, { recursive: true, force: true });
+  }
+
+  const unserved = mkdtempSync(join(tmpdir(), "forge-prompts-unserved-"));
+  const restoreUnserved = prepare(unserved, { expose: ["block.add"] });
+  try {
+    const running = await boot(unserved);
+    try {
+      await withWire(running, async (rpc, discovery) => {
+        expect(String(discovery.result?.instructions)).not.toContain(
+          "prompts/get orient",
+        );
+        const names = promptNames(await rpc("prompts/list"));
+        expect(names).not.toContain("orient");
+        expect(names).toContain("review");
+        expect(
+          (
+            await rpc("prompts/get", {
+              name: "orient",
+              arguments: { issue: "p-missing" },
+            })
+          ).error?.code,
+        ).toBe(INVALID_PARAMS);
+      });
+    } finally {
+      await running.close();
+    }
+  } finally {
+    restoreUnserved();
+    rmSync(unserved, { recursive: true, force: true });
+  }
+});
+
+test("MCP orient prompt returns the operation text only, for a renamed work instance", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-prompts-orient-"));
+  const restore = prepare(root, {
+    rename: "ticket",
+    expose: ["ticket.orient"],
+  });
+  try {
     const seeded = await boot(root);
-    const issue = await createIssue(seeded, "Prompt wiring");
+    const ticket = await createItem(seeded, "ticket.create", "Prompt wiring");
     await seeded.close();
-    writeFileSync(
-      join(root, "docs", "context", "guide.md"),
-      `---\nid: guide-a\nkind: doc\ntitle: Guide A\nstatus: active\nlinks: [${issue}]\nupdated: 2026-12-20\n---\nGuide body.\n`,
-    );
     const running = await boot(root);
     try {
       await withWire(running, async (rpc) => {
         const orient = await rpc("prompts/get", {
           name: "orient",
-          arguments: { issue },
+          arguments: { issue: ticket },
         });
         const messages = orient.result?.messages as {
-          content: { type: string; text?: string; resource?: unknown };
+          content: { type: string; text?: string };
         }[];
-        expect(messages).toHaveLength(2);
+        expect(messages).toHaveLength(1);
         expect(messages[0]?.content.type).toBe("text");
-        expect(messages[0]?.content.text).toContain(`# ${issue}:`);
-        expect(messages[1]?.content).toMatchObject({
-          type: "resource",
-          resource: {
-            uri: `forge-context://orient/${issue}`,
-            mimeType: "text/markdown",
-          },
-        });
-        expect(
-          (messages[1]?.content.resource as { text: string }).text,
-        ).toContain("forge-context://doc/guide-a");
+        expect(messages[0]?.content.text).toContain(`# ${ticket}:`);
       });
     } finally {
       await running.close();
