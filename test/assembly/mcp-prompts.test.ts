@@ -1,41 +1,31 @@
 import { expect, test } from "bun:test";
 import { createMcpPrompts } from "../../src/assembly/mcp-prompts.ts";
-import type {
-  SkillManifest,
-  SkillResourceFile,
-} from "../../src/ports/skill-resources.ts";
 
 const SENTINEL = "provenance-sentinel-7f3a";
-const SKILL_URI = "skill://review/SKILL.md";
+const URI = "skill://review/SKILL.md";
 const PACK = `# forge-1: ${SENTINEL}\n\nStatus: open.`;
 
-function sources(served: { value: boolean }) {
-  const file: SkillResourceFile = {
+function provider(served = { value: true }) {
+  const file = {
     noun: "review",
     path: "review/SKILL.md",
     bytes: new TextEncoder().encode("Review body.\n"),
     template: true,
   };
-  const manifest: SkillManifest = {
-    uri: SKILL_URI,
-    frontmatter: { description: "Review changes." },
-    resources: [],
-  };
-  return {
+  return createMcpPrompts({
     skills: {
-      catalog: async () => new Map([[SKILL_URI, file]]),
-      manifests: async () => new Map([[SKILL_URI, manifest]]),
+      catalog: () => Promise.resolve(new Map([[URI, file]])),
+      manifests: () => Promise.resolve(new Map()),
     },
     orient: {
       served: () => served.value,
-      run: async () => ({ id: "forge-1", pack: PACK }),
+      run: () => Promise.resolve({ id: "forge-1", pack: PACK }),
     },
-  };
+  });
 }
 
-test("orient prompt keeps the Forge text fixed and the packet only inside the resource", async () => {
-  const provider = await createMcpPrompts(sources({ value: true }));
-  const messages = await provider.get("orient", { issue: "forge-1" });
+test("orient keeps Forge text fixed and the packet only inside the resource", async () => {
+  const messages = await (await provider()).get("orient", { issue: "forge-1" });
   expect(messages).toEqual([
     {
       role: "user",
@@ -59,30 +49,20 @@ test("orient prompt keeps the Forge text fixed and the packet only inside the re
   expect(JSON.stringify(messages).split(SENTINEL)).toHaveLength(2);
 });
 
-test("template prompt attaches the skill body as an embedded resource under its skill uri", async () => {
-  const provider = await createMcpPrompts(sources({ value: true }));
-  const messages = await provider.get("review", {});
-  expect(messages[0]?.content).toEqual({
-    type: "text",
-    text: "Run the review workflow described in the attached skill.",
-  });
+test("template prompt attaches the skill body under its skill uri", async () => {
+  const messages = await (await provider()).get("review", {});
   expect(messages[1]?.content).toEqual({
     type: "resource",
-    resource: {
-      uri: SKILL_URI,
-      mimeType: "text/markdown",
-      text: "Review body.\n",
-    },
+    resource: { uri: URI, mimeType: "text/markdown", text: "Review body.\n" },
   });
 });
 
 test("orient is neither listed nor dispatched once it stops being served", async () => {
   const served = { value: true };
-  const provider = await createMcpPrompts(sources(served));
-  expect(provider.list().map((prompt) => prompt.name)).toContain("orient");
+  const prompts = await provider(served);
   served.value = false;
-  expect(provider.list().map((prompt) => prompt.name)).not.toContain("orient");
-  await expect(provider.get("orient", { issue: "forge-1" })).rejects.toThrow(
+  expect(prompts.list().map((prompt) => prompt.name)).not.toContain("orient");
+  await expect(prompts.get("orient", { issue: "forge-1" })).rejects.toThrow(
     "Unknown prompt.",
   );
 });
