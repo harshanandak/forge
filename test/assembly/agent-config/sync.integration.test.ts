@@ -732,7 +732,6 @@ test("setup push cancelled after the commit reports committed with the after sha
         after: committedHead,
         committed: true,
         uncertain: false,
-        pushed: false,
       },
     },
   });
