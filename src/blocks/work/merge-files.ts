@@ -56,6 +56,28 @@ export async function readMergeFiles(
     (parents.length === 2 && parents[1] !== head)
   )
     return problem("The merge parents do not identify this PR's delivery");
+  const diffPaths = async (from: string, to: string): Promise<string[]> => {
+    const names = await git([
+      "diff",
+      "--no-renames",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--ignore-submodules=none",
+      "--no-relative",
+      "--no-color",
+      "--name-only",
+      "--no-abbrev",
+      "-z",
+      from,
+      to,
+      "--",
+    ]);
+    if (names === "") return [];
+    const paths = names.slice(0, -1).split("\0");
+    if (!names.endsWith("\0") || paths.includes(""))
+      return problem("Git returned a malformed NUL-delimited path list");
+    return paths;
+  };
   if (parents.length === 1) {
     if (head === merge)
       return problem(
@@ -79,27 +101,16 @@ export async function readMergeFiles(
       ])) !== `${tree.slice(5)}\n`
     )
       return problem("The one-parent merge does not prove the full PR delta");
+    const paths = await diffPaths(first, merge);
+    const expected = new Set(await diffPaths(base, head));
+    if (
+      paths.length !== expected.size ||
+      paths.some((path) => !expected.delete(path))
+    )
+      return problem("The one-parent merge does not cover the PR paths");
+    return paths;
   }
-  const names = await git([
-    "diff",
-    "--no-renames",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--ignore-submodules=none",
-    "--no-relative",
-    "--no-color",
-    "--name-only",
-    "--no-abbrev",
-    "-z",
-    first,
-    merge,
-    "--",
-  ]);
-  if (names === "") return [];
-  const paths = names.slice(0, -1).split("\0");
-  if (!names.endsWith("\0") || paths.includes(""))
-    return problem("Git returned a malformed NUL-delimited path list");
-  return paths;
+  return diffPaths(first, merge);
 }
 
 export function learnMergeFiles(

@@ -230,21 +230,33 @@ test("local close learns a squash add/delete/rename and accumulates a two-parent
   });
 }, 30_000);
 
-for (const fault of ["missing", "truncated", "rebase"] as const)
+test("local close refuses a two-commit rebase when the final commit omits the first commit's file", async () => {
+  await project(async ({ call, deliver, good, git }, id) => {
+    const delivery = await deliver(id, 2, "rebase");
+    const { head, merge, receipt, worktree } = delivery;
+    expect(git(["diff", "--name-only", head + "~2", head])).toBe(
+      "last\nsecond",
+    );
+    expect(git(["diff", "--name-only", merge + "^", merge])).toBe("last");
+    const before = await good("issue.show", { id });
+    const reply = await call("lane.close", { id, pr: 2, receipt });
+    expect(reply.error?.code).toBe("MERGE_FILES_UNVERIFIABLE");
+    expect(reply.error?.message).toContain("does not cover the PR paths");
+    expect(await good("issue.show", { id })).toEqual(before);
+    expect(existsSync(worktree)).toBe(true);
+  });
+}, 30_000);
+
+for (const fault of ["missing", "truncated"] as const)
   test(`local close keeps the issue and checkout when delivery evidence is ${fault}`, async () => {
     await project(async ({ call, deliver, good }, id) => {
-      const delivery = await deliver(
-        id,
-        2,
-        fault === "rebase" ? "rebase" : "merge",
-      );
+      const delivery = await deliver(id, 2, "merge");
       const input = { id, pr: 2, receipt: delivery.receipt };
       const before = await good("issue.show", { id });
       const spy = spyOn(processModule, "runProcess").mockImplementation(
         async (...args) => {
           const result = await runProcess(...args);
-          if (!args[1].includes("--name-only") || fault === "rebase")
-            return result;
+          if (!args[1].includes("--name-only")) return result;
           return fault === "missing"
             ? { ...result, exitCode: 128 }
             : { ...result, truncated: true };
