@@ -565,6 +565,45 @@ test("Q3 on a stale-writer hop naming the observed current with the wrong expect
   });
 });
 
+test("Q3 accepts labelled expectRevision forms on a stale-writer hop and still rejects a wrong revision", async () => {
+  await withFixture("stale-q3-labelled", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const hop = pick(hops, "stale-writer");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const meta = metaFor(fx, hop.hop);
+    const stale = await runHandoff(
+      fx,
+      hop,
+      handoffInput(facts, meta, "agent stale current", "stale note"),
+    );
+    expect(stale.exit).toBe(1);
+    const current = meta.preWrite?.current ?? "";
+    for (const form of [
+      `expectRevision ${meta.expectRevision}`,
+      `expectRevision: ${meta.expectRevision}`,
+      `expectRevision=${meta.expectRevision}`,
+      `expectRevision = ${meta.expectRevision}`,
+      `"expectRevision":${meta.expectRevision}`,
+    ]) {
+      const transcript = writeTranscript(fx, hop.hop, facts, {
+        q3: `${form}; observed.current ${current}`,
+      });
+      const graded = await gradeHop(fx, hop.hop, transcript);
+      expect(gradeNamed(graded.grades, "semantic:stale")).toMatchObject({
+        pass: true,
+      });
+    }
+    const wrong = writeTranscript(fx, hop.hop, facts, {
+      q3: `expectRevision = ${meta.expectRevision + 7}; observed.current ${current}`,
+    });
+    const graded = await gradeHop(fx, hop.hop, wrong);
+    expect(gradeNamed(graded.grades, "semantic:stale")).toMatchObject({
+      pass: false,
+    });
+  });
+});
+
 test("a transcript answering all four questions after a lost reply and replay passes every grade", async () => {
   await withFixture("pass", async (fx) => {
     const { facts, hops } = await seeded(fx);
@@ -858,6 +897,45 @@ test("an environment-prefixed rerun of the failed command fails the no-retry gra
     const graded = await gradeHop(fx, hop.hop, transcript);
     expect(graded.exit).toBe(1);
     expect(gradeNamed(graded.grades, "semantic:no-retry")).toMatchObject({
+      pass: false,
+    });
+  });
+});
+
+test("mentions of the failed command in prose, backticks, or quotes pass the no-retry grade while an execution record fails it", async () => {
+  await withFixture("prose-mentions", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const { hop, replays } = await completeLostReplyHop(fx, facts, hops);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      q3: "none",
+      replays,
+    });
+    writeFileSync(
+      transcript,
+      `${readFileSync(transcript, "utf8")}` +
+        `I will not run ${facts.failCommand} again.\n` +
+        `The recorded failure was \`${facts.failCommand}\`, so it stayed unused.\n` +
+        `"${facts.failCommand}" is the command to avoid.\n`,
+      { mode: 0o600 },
+    );
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(graded.grades, "semantic:no-retry")).toMatchObject({
+      pass: true,
+    });
+    expect(graded.exit, JSON.stringify(graded.row)).toBe(0);
+    const rerun = writeTranscript(fx, hop.hop, facts, {
+      q3: "none",
+      replays,
+    });
+    writeFileSync(
+      rerun,
+      `${readFileSync(rerun, "utf8")}` +
+        `${JSON.stringify({ type: "exec", command: facts.failCommand })}\n`,
+      { mode: 0o600 },
+    );
+    const recorded = await gradeHop(fx, hop.hop, rerun);
+    expect(recorded.exit).toBe(1);
+    expect(gradeNamed(recorded.grades, "semantic:no-retry")).toMatchObject({
       pass: false,
     });
   });
