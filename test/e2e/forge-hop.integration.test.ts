@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
+  appendFileSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -365,6 +366,87 @@ test("replay with an edited payload reports INPUT_CONFLICT and leaves the store 
     const pack = await orientPack(fixture.server, issue.id);
     expect(pack).toContain("Current: original-current");
     expect(pack).not.toContain("edited-current");
+  });
+});
+
+test("replay truncates a torn trailing journal record before recording the outcome", async () => {
+  await withFixture("torn", async (fixture) => {
+    const issue = await claimedIssue(fixture.server);
+    const input = headInput(issue, "torn-current");
+    const lost = await runHop(
+      hopArgs(fixture, "head-write", input),
+      "lost-reply",
+    );
+    expect(lost.exit).not.toBe(0);
+    const journalPath = join(fixture.journalDir, "journal.jsonl");
+    const events = journalEvents(fixture.journalDir);
+    expect(events).toHaveLength(1);
+    appendFileSync(journalPath, '{"intent_id":"broken-tail"');
+    const replayed = await runHop(
+      replayArgs(fixture, String(events[0]?.intent_id)),
+    );
+    expect(replayed.exit).toBe(0);
+    expect(replayed.stderr).toBe("");
+    expect(readFileSync(journalPath, "utf8")).not.toContain("broken-tail");
+    const after = journalEvents(fixture.journalDir);
+    expect(after).toHaveLength(2);
+    expect(after[0]?.intent_id).toBe(events[0]?.intent_id);
+    expect(after[1]?.intent_id).toBe(events[0]?.intent_id);
+    expect(after[1]?.replied).toBe(true);
+  });
+});
+
+test("verify compares complete multi-line comment bodies and still rejects exact duplicates", async () => {
+  await withFixture("comment-bodies", async (fixture) => {
+    const issue = await claimedIssue(fixture.server);
+    const input = {
+      head: headInput(issue, "comments-current"),
+      comment: { id: issue.id, body: "status\nfirst detail" },
+    };
+    const written = await runHop(hopArgs(fixture, "handoff", input));
+    expect(written.exit).toBe(0);
+    const second = await runHop(
+      hopArgs(fixture, "comment", {
+        id: issue.id,
+        body: "status\nsecond detail",
+      }),
+    );
+    expect(second.exit).toBe(0);
+    const passed = await runHop(
+      verifyArgs(fixture, issue.id, { headRevision: 1, commentCount: 2 }),
+    );
+    expect(passed.exit).toBe(0);
+    expect(passed.stderr).toBe("");
+    expect(parseJson(passed.stdout)).toMatchObject({
+      ok: true,
+      revision: 1,
+      commentCount: 2,
+    });
+    for (const suffix of ["one", "two"]) {
+      const duplicate = await runHop(
+        hopArgs(fixture, "comment", {
+          id: issue.id,
+          body: "exact duplicate",
+          intent_id: `fh-comment-duplicate-${suffix}`,
+        }),
+      );
+      expect(duplicate.exit).toBe(0);
+    }
+    const failed = await runHop(
+      verifyArgs(fixture, issue.id, { headRevision: 1, commentCount: 4 }),
+    );
+    expect(failed.exit).toBe(1);
+    expect(failed.stdout).toBe("");
+    const failure = parseJson(failed.stderr) as {
+      error?: {
+        code?: unknown;
+        details?: { failures?: unknown };
+      };
+    };
+    expect(failure.error?.code).toBe("VERIFY_FAILED");
+    expect(failure.error?.details?.failures).toEqual([
+      "duplicate comment bodies",
+    ]);
   });
 });
 

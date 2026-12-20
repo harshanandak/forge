@@ -9,6 +9,12 @@ import { stateLeaf } from "./serve.ts";
 type Obj = Record<string, unknown>;
 type Reply = { status: number; body: unknown };
 type Event = Obj & { intent_id: string };
+type Intent = {
+  intent_id: string;
+  tool: string;
+  payload: Obj;
+  session: string;
+};
 const WRITE_TOOLS: Readonly<Record<string, string>> = {
   "orient-and-claim": "orient_and_claim",
   claim: "issue_claim",
@@ -24,23 +30,27 @@ const FAULTS = new Set([
 ]);
 const SESSION = /^[!-~]{1,200}$/;
 const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
-const APPEND = fs.constants.O_WRONLY | fs.constants.O_APPEND | NOFOLLOW;
+const APPEND = fs.constants.O_RDWR | fs.constants.O_APPEND | NOFOLLOW;
+const JOURNAL_SCAN_BYTES = 64 * 1024;
 const encoder = new TextEncoder();
 const isObject = (value: unknown): value is Obj =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const sha256 = (value: unknown) =>
   createHash("sha256").update(canonicalJson(value)).digest("hex");
+const failure = (code: string, message: string, extra: Obj = {}) =>
+  Object.assign(new Error(message), { code, ...extra });
 const fail = (code: string, message: string, extra: Obj = {}): never => {
-  throw Object.assign(new Error(message), { code, ...extra });
+  throw failure(code, message, extra);
 };
-const invalid = (message: string): never => fail("INPUT_INVALID", message);
+const invalid = (message: string) => failure("INPUT_INVALID", message);
 const print = (value: unknown) =>
   process.stdout.write(`${JSON.stringify(value)}\n`);
 function options(args: readonly string[], allowed: readonly string[]) {
   const positional: string[] = [];
   const values = new Map<string, string>();
   for (let index = 0; index < args.length; index++) {
-    const arg = args[index]!;
+    const arg = args[index];
+    if (arg === undefined) throw invalid("invalid forge-hop arguments");
     if (!arg.startsWith("--")) {
       positional.push(arg);
       continue;
@@ -48,37 +58,45 @@ function options(args: readonly string[], allowed: readonly string[]) {
     const name = arg.slice(2);
     const value = args[++index];
     if (!allowed.includes(name) || value === undefined || values.has(name))
-      invalid("invalid forge-hop arguments");
+      throw invalid("invalid forge-hop arguments");
     values.set(name, value);
   }
   for (const name of allowed)
-    if (!values.has(name)) invalid(`missing --${name}`);
+    if (!values.has(name)) throw invalid(`missing --${name}`);
   return { positional, values };
 }
 function jsonObject(text: string | undefined, label: string): Obj {
-  if (text === undefined) invalid(`${label} is required`);
+  if (text === undefined) throw invalid(`${label} is required`);
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(text);
-    if (isObject(parsed)) return parsed;
+    parsed = JSON.parse(text);
   } catch {
-    invalid(`${label} must be a JSON object`);
+    throw invalid(`${label} must be a JSON object`);
   }
-  invalid(`${label} must be a JSON object`);
+  if (!isObject(parsed)) throw invalid(`${label} must be a JSON object`);
+  return parsed;
 }
 function serverOrigin(text: string | undefined): string {
   const match = /^http:\/\/127\.0\.0\.1:(\d{1,5})$/.exec(text ?? "");
-  const port = Number(match?.[1]);
-  if (!match || !Number.isInteger(port) || port < 1 || port > 65_535)
-    invalid("server must be a loopback http origin");
+  const portText = match?.[1];
+  const port = Number(portText);
+  if (
+    match === null ||
+    portText === undefined ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65_535
+  )
+    throw invalid("server must be a loopback http origin");
   return `http://127.0.0.1:${port}`;
 }
 function sessionName(text: string | undefined): string {
   if (text === undefined || !SESSION.test(text))
-    invalid("session must be printable ASCII without spaces");
+    throw invalid("session must be printable ASCII without spaces");
   return text;
 }
 function journalDirectory(text: string | undefined): string {
-  if (text === undefined) invalid("journal is required");
+  if (text === undefined) throw invalid("journal is required");
   const root = fs.realpathSync(
     fileURLToPath(new URL("../../../", import.meta.url)),
   );
@@ -87,23 +105,61 @@ function journalDirectory(text: string | undefined): string {
     fs.mkdirSync(text, { recursive: true, mode: 0o700 });
     resolved = fs.realpathSync(path.resolve(text));
   } catch {
-    fail("INPUT_INVALID", "journal directory cannot be used");
+    throw failure("INPUT_INVALID", "journal directory cannot be used");
   }
   if (resolved === root || resolved.startsWith(`${root}${path.sep}`))
-    fail("INPUT_INVALID", "journal directory must be outside the repository");
+    throw failure(
+      "INPUT_INVALID",
+      "journal directory must be outside the repository",
+    );
   return resolved;
+}
+function completeJournalLength(fd: number): number {
+  const size = fs.fstatSync(fd).size;
+  if (size === 0) return 0;
+  const scratch = Buffer.alloc(Math.min(size, JOURNAL_SCAN_BYTES));
+  let end = size;
+  while (end > 0) {
+    const start = Math.max(0, end - scratch.length);
+    const length = end - start;
+    const read = fs.readSync(fd, scratch, 0, length, start);
+    if (read !== length) throw failure("UNAVAILABLE", "journal cannot be read");
+    for (let index = length - 1; index >= 0; index--)
+      if (scratch[index] === 0x0a) return start + index + 1;
+    end = start;
+  }
+  return 0;
 }
 function appendJournal(directory: string, event: Event) {
   const target = stateLeaf(directory, "journal.jsonl");
   const fd = target.exists
     ? fs.openSync(target.path, APPEND)
-    : durable.createPrivateFile(target.path, false);
+    : durable.createPrivateFile(target.path, false, "wx+");
   try {
+    const complete = completeJournalLength(fd);
+    if (complete < fs.fstatSync(fd).size) {
+      fs.ftruncateSync(fd, complete);
+      fs.fsyncSync(fd);
+    }
     durable.writeAllSync(fd, Buffer.from(`${JSON.stringify(event)}\n`));
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
   }
+}
+const isEvent = (value: unknown): value is Event =>
+  isObject(value) &&
+  typeof value.intent_id === "string" &&
+  INTENT_ID_PATTERN.test(value.intent_id);
+function journalEvent(line: string): Event | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!isEvent(parsed)) throw invalid("journal is malformed");
+  return parsed;
 }
 function readJournal(directory: string): Event[] {
   const target = stateLeaf(directory, "journal.jsonl");
@@ -116,29 +172,32 @@ function readJournal(directory: string): Event[] {
     fs.closeSync(fd);
   }
   const lines = text.split("\n").filter((line) => line !== "");
-  return lines.flatMap((line, index) => {
-    try {
-      return [JSON.parse(line) as Event];
-    } catch {
-      if (index === lines.length - 1) return [];
-      invalid("journal is malformed");
+  const events: Event[] = [];
+  for (const [index, line] of lines.entries()) {
+    const event = journalEvent(line);
+    if (event !== undefined) {
+      events.push(event);
+      continue;
     }
-  });
+    if (index === lines.length - 1) return events;
+    throw invalid("journal is malformed");
+  }
+  return events;
 }
 function faultMode(): string {
   const fault = process.env.FORGE_HOP_FAULT ?? "none";
-  if (!FAULTS.has(fault)) invalid("FORGE_HOP_FAULT is not known");
+  if (!FAULTS.has(fault)) throw invalid("FORGE_HOP_FAULT is not known");
   return fault;
 }
-function makePlan(op: string, input: Obj, session: string) {
+function makePlan(op: string, input: Obj, session: string): Intent {
   const tool = WRITE_TOOLS[op];
-  if (tool === undefined) invalid("unknown forge-hop operation");
+  if (tool === undefined) throw invalid("unknown forge-hop operation");
   const given = input.intent_id;
   if (
     given !== undefined &&
     (typeof given !== "string" || !INTENT_ID_PATTERN.test(given))
   )
-    invalid("intent_id is not valid");
+    throw invalid("intent_id is not valid");
   const hop = sha256([session, input]).slice(0, 32);
   const intentId =
     typeof given === "string"
@@ -147,21 +206,22 @@ function makePlan(op: string, input: Obj, session: string) {
   const payload = { ...input, intent_id: intentId };
   return { intent_id: intentId, tool, payload, session };
 }
-type Intent = ReturnType<typeof makePlan>;
 function plansFor(op: string, input: Obj, session: string): Intent[] {
   if (op !== "handoff") return [makePlan(op, input, session)];
+  const head = input.head;
+  const comment = input.comment;
   if (
     Object.keys(input).some((key) => !["head", "comment"].includes(key)) ||
-    !isObject(input.head) ||
-    !isObject(input.comment)
+    !isObject(head) ||
+    !isObject(comment)
   )
-    invalid("handoff input must be { head, comment }");
-  const plans = [
-    makePlan("head-write", input.head, session),
-    makePlan("comment", input.comment, session),
+    throw invalid("handoff input must be { head, comment }");
+  const plans: [Intent, Intent] = [
+    makePlan("head-write", head, session),
+    makePlan("comment", comment, session),
   ];
-  if (plans[0]!.intent_id === plans[1]!.intent_id)
-    invalid("handoff intents must be distinct");
+  if (plans[0].intent_id === plans[1].intent_id)
+    throw invalid("handoff intents must be distinct");
   return plans;
 }
 async function post(server: string, tool: string, input: Obj, agent: string) {
@@ -172,7 +232,7 @@ async function post(server: string, tool: string, input: Obj, agent: string) {
   }).catch(() => fail("UNAVAILABLE", "handoff server is unavailable"));
   return { status: response.status, body: await response.json() };
 }
-const committed = (reply: Reply) =>
+const committed = (reply: Reply): reply is Reply & { body: Obj } =>
   reply.status >= 200 &&
   reply.status < 300 &&
   isObject(reply.body) &&
@@ -184,8 +244,7 @@ const outcome = (intentId: string, reply: Reply): Event => ({
   body: reply.body,
 });
 function resultOf(reply: Reply): unknown {
-  if (committed(reply) && "result" in (reply.body as Obj))
-    return (reply.body as Obj).result;
+  if (committed(reply) && "result" in reply.body) return reply.body.result;
   fail("COMMAND_FAILED", "handoff command failed", { reply });
 }
 function killSelf(): never {
@@ -225,6 +284,13 @@ async function runOperation(op: string, values: Map<string, string>) {
     op === "handoff" ? { head: results[0], comment: results[1] } : results[0],
   );
 }
+const isIntent = (event: Event): event is Intent =>
+  !("replied" in event) &&
+  typeof event.tool === "string" &&
+  Object.values(WRITE_TOOLS).includes(event.tool) &&
+  typeof event.session === "string" &&
+  SESSION.test(event.session) &&
+  isObject(event.payload);
 function unreplied(events: readonly Event[]): Intent[] {
   const replied = new Set(
     events
@@ -233,24 +299,55 @@ function unreplied(events: readonly Event[]): Intent[] {
   );
   return events.filter(
     (event): event is Intent =>
-      !("replied" in event) && !replied.has(event.intent_id),
+      isIntent(event) && !replied.has(event.intent_id),
   );
 }
 async function runReplay(intentId: string, values: Map<string, string>) {
-  if (!INTENT_ID_PATTERN.test(intentId)) invalid("intent_id is not valid");
+  if (!INTENT_ID_PATTERN.test(intentId))
+    throw invalid("intent_id is not valid");
   const server = serverOrigin(values.get("server"));
   const journal = journalDirectory(values.get("journal"));
   const intent = readJournal(journal).find(
-    (event): event is Intent =>
-      !("replied" in event) && event.intent_id === intentId,
+    (event): event is Intent => isIntent(event) && event.intent_id === intentId,
   );
-  if (intent === undefined) fail("NOT_FOUND", "journal intent was not found");
+  if (intent === undefined)
+    throw failure("NOT_FOUND", "journal intent was not found");
   const reply = await post(server, intent.tool, intent.payload, intent.session);
   appendJournal(journal, outcome(intent.intent_id, reply));
   print(resultOf(reply));
 }
 async function readResult(server: string, tool: string, input: Obj) {
-  return resultOf(await post(server, tool, input, "forge-hop-verify")) as Obj;
+  const result = resultOf(await post(server, tool, input, "forge-hop-verify"));
+  if (!isObject(result))
+    throw failure("UNAVAILABLE", "handoff read result was not an object");
+  return result;
+}
+type OrientCursor = { section: string; offset: number; version: string };
+type CommentFragment = {
+  offset: number;
+  text: string;
+  version: string;
+  final: boolean;
+};
+const ORIENT_CURSOR = /^([a-z]+):(\d+):([0-9a-f]{8})$/;
+const COMMENTS_HEADING = "## Comments (untrusted, oldest first)\n";
+const COMMENT_START = /^- \[(?:member|claimed|unknown)\] \S+ \S+: (.*)$/;
+const COMMENTS_SUFFIX = /^\(\d+ of \d+ comments shown\)$/;
+function orientCursor(text: string): OrientCursor | undefined {
+  const match = ORIENT_CURSOR.exec(text);
+  if (match === null) return undefined;
+  const section = match[1];
+  const offsetText = match[2];
+  const version = match[3];
+  if (
+    section === undefined ||
+    offsetText === undefined ||
+    version === undefined
+  )
+    return undefined;
+  const offset = Number(offsetText);
+  if (!Number.isSafeInteger(offset) || offset < 0) return undefined;
+  return { section, offset, version };
 }
 function orientCursors(page: Obj): string[] {
   const cursors: string[] = [];
@@ -261,19 +358,43 @@ function orientCursors(page: Obj): string[] {
         cursors.push(entry.cursor);
   return cursors;
 }
+function continuationText(
+  pack: string,
+  issue: string,
+  cursor: OrientCursor,
+): string {
+  const heading = `# ${issue}: comments from byte ${cursor.offset}\n`;
+  if (!pack.startsWith(heading))
+    throw failure("UNAVAILABLE", "orient continuation page is malformed");
+  const marker = pack.indexOf("\n\n", heading.length);
+  if (marker < 0)
+    throw failure("UNAVAILABLE", "orient continuation page is malformed");
+  return pack.slice(marker + 2);
+}
 async function orientPageCheck(server: string, issue: string) {
   const queue: string[] = [];
   const seen = new Set<string>();
   let pages = 0;
   let maxBytes = 0;
   const packs: string[] = [];
+  const commentFragments: CommentFragment[] = [];
   const visit = async (cursor?: string): Promise<void> => {
+    const requested = cursor === undefined ? undefined : orientCursor(cursor);
     const input: Obj = { id: issue };
     if (cursor !== undefined) input.cursor = cursor;
     const page = await readResult(server, "issue_orient", input);
     pages += 1;
     maxBytes = Math.max(maxBytes, encoder.encode(JSON.stringify(page)).length);
-    if (typeof page.pack === "string") packs.push(page.pack);
+    if (typeof page.pack === "string") {
+      packs.push(page.pack);
+      if (requested?.section === "comments")
+        commentFragments.push({
+          offset: requested.offset,
+          text: continuationText(page.pack, issue, requested),
+          version: requested.version,
+          final: typeof page.cursor !== "string",
+        });
+    }
     for (const next of orientCursors(page))
       if (!seen.has(next)) {
         seen.add(next);
@@ -282,40 +403,96 @@ async function orientPageCheck(server: string, issue: string) {
   };
   await visit();
   while (queue.length > 0 && pages < 1024) await visit(queue.shift());
-  return { pages, maxBytes, incomplete: queue.length > 0, packs };
+  return {
+    pages,
+    maxBytes,
+    incomplete: queue.length > 0,
+    packs,
+    comments: renderedComments(packs, commentFragments),
+  };
 }
-function orientState(packs: readonly string[]) {
+function joinedComments(
+  fragments: readonly CommentFragment[],
+): string | undefined {
+  if (fragments.length === 0) return undefined;
+  let at = 0;
+  let text = "";
+  let version: string | undefined;
+  let final = false;
+  for (const fragment of [...fragments].sort((a, b) => a.offset - b.offset)) {
+    if (fragment.offset !== at) return undefined;
+    if (version !== undefined && fragment.version !== version) return undefined;
+    version = fragment.version;
+    text += fragment.text;
+    at += encoder.encode(fragment.text).length;
+    final ||= fragment.final;
+  }
+  return final ? text : undefined;
+}
+function renderedComments(
+  packs: readonly string[],
+  fragments: readonly CommentFragment[],
+): string {
+  const joined = joinedComments(fragments);
+  if (joined !== undefined) return joined;
+  const first = packs[0];
+  if (first === undefined) return "";
+  const at = first.indexOf(COMMENTS_HEADING);
+  return at < 0 ? "" : first.slice(at + COMMENTS_HEADING.length);
+}
+function renderedCommentBodies(text: string): string[] {
+  const bodies: string[] = [];
+  let current: string[] | undefined;
+  const flush = () => {
+    if (current === undefined) return;
+    bodies.push(current.join("\n"));
+    current = undefined;
+  };
+  for (const line of text.split("\n")) {
+    const match = COMMENT_START.exec(line);
+    if (match !== null) {
+      flush();
+      current = [match[1] ?? ""];
+      continue;
+    }
+    if (COMMENTS_SUFFIX.test(line)) {
+      flush();
+      continue;
+    }
+    if (current !== undefined) current.push(line);
+  }
+  flush();
+  return bodies;
+}
+function orientState(packs: readonly string[], commentsText: string) {
   const text = packs.join("\n");
   const head = /- Issue HEAD: revision (\d+)/.exec(text)?.[1];
-  const comments = new Map<string, string>();
-  for (const line of text.split("\n")) {
-    const match = /^- \[[^\]]+\] (\S+) \S+: (.*)$/.exec(line);
-    if (match && !comments.has(match[1]!)) comments.set(match[1]!, match[2]!);
-  }
-  return { revision: Number(head ?? 0), bodies: [...comments.values()] };
+  return {
+    revision: Number(head ?? 0),
+    bodies: renderedCommentBodies(commentsText),
+  };
 }
 function expectation(input: Obj) {
   const revision = input.headRevision ?? input.revision;
   const comments = input.commentCount ?? input.comments;
   const keys = ["headRevision", "revision", "commentCount", "comments"];
-  const nonnegative = (value: unknown) =>
+  const nonnegative = (value: unknown): value is number =>
     typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-  const valid =
-    Object.keys(input).every((key) => keys.includes(key)) &&
-    nonnegative(revision) &&
-    nonnegative(comments);
-  if (!valid)
-    invalid("expect needs non-negative headRevision and commentCount");
-  return { revision: revision as number, comments: comments as number };
+  const message = "expect needs non-negative headRevision and commentCount";
+  if (!Object.keys(input).every((key) => keys.includes(key)))
+    throw invalid(message);
+  if (!nonnegative(revision)) throw invalid(message);
+  if (!nonnegative(comments)) throw invalid(message);
+  return { revision, comments };
 }
 async function runVerify(values: Map<string, string>) {
   const server = serverOrigin(values.get("server"));
   const issue = values.get("issue");
   if (issue === undefined || issue.length < 1 || issue.length > 200)
-    invalid("issue must be a bounded id");
+    throw invalid("issue must be a bounded id");
   const expected = expectation(jsonObject(values.get("expect"), "expect"));
   const orient = await orientPageCheck(server, issue);
-  const { revision, bodies } = orientState(orient.packs);
+  const { revision, bodies } = orientState(orient.packs, orient.comments);
   const failures: string[] = [];
   if (revision !== expected.revision)
     failures.push(`head revision ${String(revision)} != ${expected.revision}`);
@@ -349,10 +526,11 @@ function writeError(body: unknown) {
 }
 async function main(args: readonly string[]) {
   const [command, ...rest] = args;
-  if (command === undefined) invalid("missing forge-hop command");
+  if (command === undefined) throw invalid("missing forge-hop command");
   if (command === "recover") {
     const parsed = options(rest, ["journal"]);
-    if (parsed.positional.length !== 0) invalid("invalid forge-hop arguments");
+    if (parsed.positional.length !== 0)
+      throw invalid("invalid forge-hop arguments");
     print(
       unreplied(readJournal(journalDirectory(parsed.values.get("journal")))),
     );
@@ -360,30 +538,30 @@ async function main(args: readonly string[]) {
   }
   if (command === "replay") {
     const parsed = options(rest, ["journal", "server"]);
-    if (parsed.positional.length !== 1) invalid("invalid forge-hop arguments");
-    await runReplay(parsed.positional[0]!, parsed.values);
+    if (parsed.positional.length !== 1)
+      throw invalid("invalid forge-hop arguments");
+    const intentId = parsed.positional[0];
+    if (intentId === undefined) throw invalid("invalid forge-hop arguments");
+    await runReplay(intentId, parsed.values);
     return;
   }
   if (command === "verify") {
     const parsed = options(rest, ["server", "issue", "expect"]);
-    if (parsed.positional.length !== 0) invalid("invalid forge-hop arguments");
+    if (parsed.positional.length !== 0)
+      throw invalid("invalid forge-hop arguments");
     await runVerify(parsed.values);
     return;
   }
   const parsed = options(rest, ["server", "session", "journal", "input"]);
-  if (parsed.positional.length !== 0) invalid("invalid forge-hop arguments");
+  if (parsed.positional.length !== 0)
+    throw invalid("invalid forge-hop arguments");
   await runOperation(command, parsed.values);
 }
 try {
   await main(process.argv.slice(2));
 } catch (caught) {
-  const error = caught as {
-    code?: unknown;
-    message?: unknown;
-    reply?: Reply;
-    details?: unknown;
-  };
-  if (error.reply !== undefined) {
+  const error = isObject(caught) ? caught : {};
+  if (isObject(error.reply) && "body" in error.reply) {
     writeError(error.reply.body);
   } else {
     const code = typeof error.code === "string" ? error.code : "UNAVAILABLE";
