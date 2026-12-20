@@ -69,7 +69,7 @@ function guideFor(tools: readonly McpTool[]): string {
     orientAndClaimTool: toolFor(ORIENT_AND_CLAIM_OP),
     routeTool: toolFor("route.get"),
     projectsTool: toolFor(LIST_PROJECTS_TOOL.op),
-    writes: tools.some((tool) => !tool.annotations.readOnlyHint),
+    keyedWrites: tools.some((tool) => inputKeysOf(tool).includes("intent_id")),
     skills: false,
     hosted: true,
     multiProject: tools.some((tool) => tool.op === LIST_PROJECTS_TOOL.op),

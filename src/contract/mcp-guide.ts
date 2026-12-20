@@ -6,7 +6,7 @@ export interface McpGuideSurface {
   readonly contextOrientTemplate?: string | undefined;
   readonly routeTool?: string | undefined;
   readonly projectsTool?: string | undefined;
-  readonly writes: boolean;
+  readonly keyedWrites: boolean;
   readonly skills: boolean;
   readonly hosted: boolean;
   readonly multiProject: boolean;
@@ -34,9 +34,9 @@ export function mcpGuide(surface: McpGuideSurface): string {
     );
   if (surface.routeTool !== undefined)
     lines.push(`Choose a model or route with ${surface.routeTool} {role}.`);
-  if (surface.writes)
+  if (surface.keyedWrites)
     lines.push(
-      "Writes: pass a fresh intent_id per logical write; after a timeout retry with the same intent_id and identical arguments; never reuse it for different arguments.",
+      "Writes: when a tool input schema lists intent_id, pass a fresh one per logical write; after a timeout retry with the same intent_id and identical arguments; never reuse it for different arguments. Omit intent_id where the schema lacks it.",
     );
   if (
     surface.hosted &&

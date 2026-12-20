@@ -98,9 +98,9 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           const name = mcpToolName(op, exposure.toolPrefix);
           return name !== undefined && listed.has(name) ? name : undefined;
         };
-        const writes = candidates.some(
+        const keyedWrites = candidates.some(
           (entry) =>
-            entry.declaration.effects.length > 0 &&
+            entry.declaration.retryKey === true &&
             exposure.readOnly !== true &&
             toolFor(entry.op) !== undefined,
         );
@@ -109,7 +109,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           orientAndClaimTool: toolFor("cloud.orient-and-claim"),
           contextOrientTemplate: "forge-context://orient/{issue}",
           routeTool: toolFor("route.get"),
-          writes,
+          keyedWrites,
           skills: assembly.mcpSkills !== undefined,
           hosted: false,
           multiProject: false,
