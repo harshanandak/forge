@@ -3,6 +3,12 @@ import type { HookInput } from "./orientation.ts";
 
 type Fields = Record<string, unknown>;
 type Receipt = { id: string; generation: number; writeBack?: true };
+type Outcome = {
+  id: string;
+  verb: string;
+  generation?: number;
+  conflict: boolean;
+};
 
 const issueId = /^[a-z0-9]+(?:-[a-z0-9]+)*-\d+$/i;
 const idToken = /^[\w.-]+$/;
@@ -33,7 +39,7 @@ function failed(r: Fields): boolean {
   );
 }
 
-export function receipt(input: HookInput & Fields): Receipt | undefined {
+export function outcome(input: HookInput & Fields): Outcome | undefined {
   const name = input.tool_name ?? input.toolCall?.name ?? "";
   const args = input.tool_input ?? input.toolCall?.args ?? {};
   const command = shellCommand(name, args);
@@ -112,18 +118,48 @@ export function receipt(input: HookInput & Fields): Receipt | undefined {
   const only = [...named][0];
   const mismatch =
     !conflict && only !== undefined && numberOf(only) !== numberOf(id);
+  if (mismatch) return;
   const generation =
     verb === "close" ? fields(result.lease).generation : result.generation;
+  return {
+    id,
+    verb,
+    ...(typeof generation === "number" &&
+    Number.isSafeInteger(generation) &&
+    generation > 0
+      ? { generation }
+      : {}),
+    conflict: conflict || named.size === 0,
+  };
+}
+
+function toReceipt(found: Outcome | undefined): Receipt | undefined {
+  if (found?.generation === undefined) return;
+  if (found.verb === "claim")
+    return { id: found.id, generation: found.generation };
+  if (found.conflict) return;
+  return { id: found.id, generation: found.generation, writeBack: true };
+}
+
+export function receipt(input: HookInput & Fields): Receipt | undefined {
+  return toReceipt(outcome(input));
+}
+
+export function settle(claims: Claims, found: Outcome | undefined): boolean {
+  if (!found) return false;
+  const event = toReceipt(found);
+  if (event && record(claims, event)) return true;
+  const current = claims.get(found.id);
   if (
-    typeof generation !== "number" ||
-    !Number.isSafeInteger(generation) ||
-    generation <= 0 ||
-    mismatch
+    found.verb === "claim" ||
+    found.conflict ||
+    !current ||
+    current.written ||
+    (found.generation !== undefined && found.generation <= current.generation)
   )
-    return;
-  if (verb === "claim") return { id, generation };
-  if (conflict || named.size === 0) return;
-  return { id, generation, writeBack: true };
+    return false;
+  current.written = true;
+  return true;
 }
 
 export type Claims = Map<string, { generation: number; written: boolean }>;

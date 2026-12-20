@@ -1,8 +1,8 @@
 import { isObject } from "../../core/config/pointer.ts";
 import { withAgentConfigLock } from "./trust-store.ts";
 import {
-  receipt,
-  record,
+  outcome,
+  settle,
   type Claims,
 } from "../../blocks/agent-config/write-back.ts";
 import {
@@ -327,13 +327,13 @@ export async function postToolUse(
   device: string,
   input: HookInput & Record<string, unknown>,
 ): Promise<object> {
-  const event = receipt(input);
-  if (!event) return allow;
+  const found = outcome(input);
+  if (!found) return allow;
   const file = stateFile(root, device, input);
   if (!file) throw new Error("Missing session or project");
   return withAgentConfigLock(device, () => {
     const claims = claimsAt(file);
-    if (record(claims, event)) {
+    if (settle(claims, found)) {
       ensurePrivateDirectory(dirname(file));
       writePrivateTextAtomic(file, JSON.stringify([...claims]));
     }

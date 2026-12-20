@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
+  outcome,
   record,
   receipt,
+  settle,
   type Claims,
 } from "../../../src/blocks/agent-config/write-back.ts";
 import { pushTargets } from "../../../src/blocks/agent-config/hook-targets.ts";
@@ -309,4 +311,64 @@ test("operation flags with values do not hide a named or positional write-back i
     generation: 2,
     writeBack: true,
   });
+}, 5000);
+
+const reply = (verb: string, target: string, result: object) => ({
+  tool_name: "exec_command",
+  tool_input: { cmd: "forge-next issue " + verb + " " + target },
+  tool_response: {
+    stdout: JSON.stringify({ ok: true, op: "issue." + verb, result }),
+  },
+});
+
+test("an expired or released claim is settled by this session's successful write-back", () => {
+  const expired: Claims = new Map();
+  settle(expired, outcome(reply("claim", id, result)));
+  expect(expired.get(id)).toEqual({ generation: 2, written: false });
+  expect(settle(expired, outcome(reply("comment", id, { id })))).toBe(true);
+  expect(expired.get(id)?.written).toBe(true);
+
+  const released: Claims = new Map();
+  settle(released, outcome(reply("claim", id, result)));
+  expect(settle(released, outcome(reply("release", id, { id })))).toBe(false);
+  expect(released.get(id)?.written).toBe(false);
+  expect(settle(released, outcome(reply("comment", id, { id })))).toBe(true);
+  expect(released.get(id)?.written).toBe(true);
+}, 5000);
+
+test("a write-back carrying a newer generation settles the superseded claim", () => {
+  const claims: Claims = new Map();
+  settle(claims, outcome(reply("claim", id, result)));
+  expect(
+    settle(claims, outcome(reply("comment", id, { id, generation: 3 }))),
+  ).toBe(true);
+  expect(claims.get(id)?.written).toBe(true);
+}, 5000);
+
+test("a live claim still requires its matching write-back", () => {
+  const claims: Claims = new Map();
+  settle(claims, outcome(reply("claim", id, result)));
+  expect(
+    settle(claims, outcome(reply("comment", id, { id, generation: 1 }))),
+  ).toBe(false);
+  const failedWrite = {
+    ...reply("comment", id, { id }),
+    tool_response: {
+      exitCode: 1,
+      stdout: JSON.stringify({ ok: true, op: "issue.comment", result: { id } }),
+    },
+  };
+  expect(settle(claims, outcome(failedWrite))).toBe(false);
+  expect(claims.get(id)).toEqual({ generation: 2, written: false });
+  expect(settle(claims, outcome(reply("comment", id, result)))).toBe(true);
+  expect(claims.get(id)?.written).toBe(true);
+}, 5000);
+
+test("a write-back on another issue leaves the original claim pending", () => {
+  const claims: Claims = new Map();
+  settle(claims, outcome(reply("claim", id, result)));
+  expect(
+    settle(claims, outcome(reply("comment", "demo-2", { id: "demo-2" }))),
+  ).toBe(false);
+  expect(claims.get(id)?.written).toBe(false);
 }, 5000);
