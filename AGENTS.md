@@ -8,7 +8,7 @@ Agents: use `forge <noun> <verb> --help --json` or `forge catalog describe <noun
 ## Gotchas
 
 - `no-comments` refuses new source/test comments; put reasons in a named test, constant or issue.
-- `bun lint` needs canary; `bun fmt` runs at the pinned canary revision via `tools/bun-builtin.ts` (exits 1 with a bunx hint otherwise). `bun check` needs Bun 1.4.3+.
+- `bun lint` and `bun fmt` run at the canary in `tools/bun-lint-version.json` (hint: `bunx bun@<package> fmt`). `bun check` needs Bun 1.4.3+.
 - Owner rule (2026-11-03): CI is the test gate; no local test suites. Local checks: lint, format check, typecheck, build. Prove red then green in CI. No local git hooks; never bypass failing checks.
 - Work in a git worktree under `.worktrees/`, based on fetched `origin/main`.
 - RFCs, plans, ideation, E2E logs: private `harshanandak/forge-kb`, not `docs/work/`.
