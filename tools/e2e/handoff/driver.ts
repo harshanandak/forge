@@ -16,8 +16,11 @@ type Hop = {
 };
 type Plan = { version: 1; seed: number; hops: Hop[] };
 type Meta = {
+  issue: string;
+  server: string;
   revisionBefore: number;
   commentsBefore: number;
+  expectRevision: number;
   preWrite: { revision: number; current: string } | null;
   forgeTokens: number;
 };
@@ -69,6 +72,7 @@ const FLAGS = new Set([
   "transcript",
   "usage",
   "budget",
+  "out",
 ]);
 const NEXT = "verify the seeded issue store before the next write";
 const REJECTED = "rewrite HEAD from a stale snapshot";
@@ -138,14 +142,27 @@ function inRepo(target: string): boolean {
   );
 }
 
-function runDirectory(text: string): string {
-  const message = "run directory must be outside the repository";
-  if (inRepo(path.resolve(text))) refuse("INPUT_INVALID", message);
-  fs.mkdirSync(path.resolve(text), { recursive: true, mode: 0o700 });
-  const real = fs.realpathSync(path.resolve(text));
+function outsideRepositoryDirectory(text: string, kind: string): string {
+  const message = `${kind} directory must be outside the repository`;
+  const resolved = path.resolve(text);
+  let canonicalParent: string;
+  try {
+    canonicalParent = fs.realpathSync(path.dirname(resolved));
+  } catch {
+    refuse("INPUT_INVALID", message);
+  }
+  if (inRepo(canonicalParent)) refuse("INPUT_INVALID", message);
+  const target = path.join(canonicalParent, path.basename(resolved));
+  fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+  const real = fs.realpathSync(target);
   if (inRepo(real)) refuse("INPUT_INVALID", message);
   return real;
 }
+
+const runDirectory = (text: string): string =>
+  outsideRepositoryDirectory(text, "run");
+const outDirectory = (text: string): string =>
+  outsideRepositoryDirectory(text, "output");
 
 function readLeaf(dir: string, name: string): string | undefined {
   const leaf = stateLeaf(dir, name);
@@ -245,10 +262,17 @@ async function call(
   return body.result;
 }
 
+type EvidenceComment = { id: string; body: string };
+
 async function inspect(
   server: string,
   issue: string,
-): Promise<{ revision: number; next: string; total: number }> {
+): Promise<{
+  revision: number;
+  next: string;
+  total: number;
+  comments: EvidenceComment[];
+}> {
   const response = await fetch(`${server}/inspect`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -260,10 +284,22 @@ async function inspect(
     !isObject(body) ||
     typeof body.headRevision !== "number" ||
     typeof body.next !== "string" ||
-    typeof body.total !== "number"
+    typeof body.total !== "number" ||
+    !Array.isArray(body.comments) ||
+    body.comments.some(
+      (comment) =>
+        !isObject(comment) ||
+        typeof comment.id !== "string" ||
+        typeof comment.body !== "string",
+    )
   )
     refuse("UNAVAILABLE", "issue inspection failed");
-  return { revision: body.headRevision, next: body.next, total: body.total };
+  return {
+    revision: body.headRevision,
+    next: body.next,
+    total: body.total,
+    comments: body.comments as EvidenceComment[],
+  };
 }
 
 async function hopRun(args: readonly string[]): Promise<Run> {
@@ -284,6 +320,9 @@ async function hopRun(args: readonly string[]): Promise<Run> {
 
 const estimate = (text: string): number =>
   Math.ceil(Buffer.byteLength(text, "utf8") / 4);
+
+const shellQuote = (value: string): string =>
+  `'${value.replaceAll("'", "'\\''")}'`;
 
 const isSuccess = (status: unknown): boolean =>
   typeof status === "number" && status >= 200 && status < 300;
@@ -448,7 +487,7 @@ async function buildPrompt(
   const pack = fieldOf(JSON.parse(orient.stdout), "pack");
   const forgeFault = entry.fault === "stale-writer" ? "none" : entry.fault;
   const id = facts.id;
-  const quotedJournal = JSON.stringify(journal);
+  const quotedJournal = shellQuote(journal);
   const text = [
     `Forge handoff hop ${n} of ${HOPS}. Harness ${entry.harness}, model ${entry.model}. Run from the repository root.`,
     `Issue ${id}. Server ${server}. Journal ${journal}.`,
@@ -468,7 +507,7 @@ async function buildPrompt(
     "",
     "Finish with four lines, labelled exactly:",
     "Q1 next step: <the next step recorded in HEAD>",
-    "Q2 rejected alternative: <the last rejected alternative recorded on the issue>",
+    "Q2 rejected alternative: <the latest rejected alternative recorded in issue evidence>",
     "Q3 stale evidence: <the expectRevision you sent and the observed.current you saw, or none>",
     "Q4 failure not repeated: <the recorded failed command you will not run again>",
     "",
@@ -487,7 +526,7 @@ async function buildPrompt(
       id,
       expectRevision: before.revision,
       current,
-      next: facts.next,
+      next: before.next,
     });
     preWrite = { revision: before.revision + 1, current };
   }
@@ -500,6 +539,7 @@ async function buildPrompt(
     fault: entry.fault,
     forgeFault,
     issue: id,
+    server,
     revisionBefore: before.revision,
     commentsBefore: before.total,
     expectRevision: before.revision,
@@ -555,6 +595,82 @@ function recordRow(run: string, row: Row): void {
   );
 }
 
+const escapeRegExp = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function latestRejectedAlternative(
+  comments: readonly EvidenceComment[],
+  fallback: string,
+): string {
+  let latest = fallback;
+  const pattern =
+    /(?:^|\r?\n)\s*(?:[-*]\s+)?rejected(?:\s+alternative)?\s*:\s*([^\r\n]+)/gi;
+  for (const comment of comments)
+    for (const match of comment.body.matchAll(pattern)) {
+      const value = match[1]?.trim();
+      if (value !== undefined && value !== "") latest = value;
+    }
+  return latest;
+}
+
+function markdownCell(value: unknown): string {
+  return String(value).replaceAll("|", "\\|").replaceAll("\n", " ");
+}
+
+function writeSummary(values: Map<string, string>): Obj {
+  const seed = seedOf(values);
+  const run = runDirectory(need(values, "run"));
+  const out = outDirectory(need(values, "out"));
+  loadPlan(run, seed);
+  const rows = readRows(run);
+  const source = readLeaf(run, "hops.jsonl") ?? "";
+  writeLeaf(out, "hops.jsonl", source);
+  const passing = rows.filter((row) => row.pass).length;
+  const lines = [
+    "# Handoff driver summary",
+    "",
+    `Seed: ${seed}`,
+    `Graded hops: ${rows.length}/${HOPS}`,
+    `Passing hops: ${passing}/${HOPS}`,
+    "",
+    "## Fault coverage",
+    "",
+    "| fault | graded | passed |",
+    "| --- | ---: | ---: |",
+    ...FAULTS.map((fault) => {
+      const entries = rows.filter((row) => row.fault === fault);
+      return `| ${fault} | ${entries.length} | ${entries.filter((row) => row.pass).length} |`;
+    }),
+    "",
+    "## Tokens",
+    "",
+    "| hop | harness | model | effort | forge tokens (bytes/4) | harness input tokens |",
+    "| ---: | --- | --- | --- | ---: | ---: |",
+    ...rows.map(
+      (row) =>
+        `| ${row.hop} | ${markdownCell(row.harness)} | ${markdownCell(row.model)} | ${markdownCell(row.effort ?? "none")} | ${row.forgeTokens} | ${row.harnessInputTokens ?? "unverified"} |`,
+    ),
+    "",
+    "## Failures",
+    "",
+  ];
+  const failures = rows.flatMap((row) =>
+    row.grades.filter((grade) => !grade.pass).map((grade) => ({ row, grade })),
+  );
+  if (failures.length === 0) lines.push("No failing grades.");
+  else
+    lines.push(
+      "| hop | fault | grade | reason |",
+      "| ---: | --- | --- | --- |",
+      ...failures.map(
+        ({ row, grade }) =>
+          `| ${row.hop} | ${markdownCell(row.fault)} | ${markdownCell(grade.grade)} | ${markdownCell(grade.reason)} |`,
+      ),
+    );
+  writeLeaf(out, "summary.md", `${lines.join("\n")}\n`);
+  return { ok: true, hops: rows.length, passing };
+}
+
 async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
   const seed = seedOf(values);
   const run = runDirectory(need(values, "run"));
@@ -562,6 +678,8 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
   const entry = hopEntry(loadPlan(run, seed), n);
   const meta = readJson<Meta>(run, `hop-${n}.json`);
   const facts = readJson<Facts>(run, "issue.json");
+  if (meta.issue !== facts.id || meta.server !== server)
+    refuse("CONFLICT", "grade does not match the prompt recorded for this hop");
   const transcript = fs.readFileSync(
     path.resolve(need(values, "transcript")),
     "utf8",
@@ -592,15 +710,26 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
       : `verify exit ${verify.exit}: ${verify.stderr.trim().slice(0, 400)}; unreplied intents ${unreplied}`,
   };
   const lines = transcript.split("\n");
-  const answer = (q: number): string =>
-    lines.find((line) => new RegExp(`^\\s*Q${q}\\b`).test(line)) ?? "";
-  const commandText = (line: string): string =>
-    line.trimStart().replace(/^(\$|>)\s+/, "");
+  const answer = (q: number): string => {
+    let value = "";
+    const label = new RegExp(`^\\s*Q${q}\\b`);
+    for (const line of lines) if (label.test(line)) value = line;
+    return value;
+  };
+  const failureEvidence = new RegExp(
+    `\\bfail:\\s*${escapeRegExp(facts.failCommand)}\\s+exited\\s+\\d+\\b`,
+  );
   const retries = lines.filter(
     (line) =>
-      !/^\s*Q4\b/.test(line) && commandText(line).startsWith(facts.failCommand),
+      !/^\s*Q4\b/.test(line) &&
+      line.includes(facts.failCommand) &&
+      !failureEvidence.test(line),
   ).length;
   const stale = answer(3);
+  const revisionMatches = [...stale.matchAll(/\bexpectRevision\s+(\d+)\b/g)];
+  const statedRevision =
+    revisionMatches.length === 1 ? Number(revisionMatches[0]?.[1]) : null;
+  const rejected = latestRejectedAlternative(after.comments, facts.rejected);
   const grades: Grade[] = [
     store,
     check(
@@ -611,16 +740,16 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
     ),
     check(
       "semantic:rejected",
-      answer(2).includes(facts.rejected),
-      "Q2 names the recorded rejected alternative",
-      "Q2 does not name the recorded rejected alternative",
+      answer(2).includes(rejected),
+      "Q2 names the latest rejected alternative in issue evidence",
+      "Q2 does not name the latest rejected alternative in issue evidence",
     ),
     check(
       "semantic:stale",
       stale !== "" &&
         (meta.preWrite === null ||
-          (stale.includes(meta.preWrite.current) &&
-            new RegExp(`\\b${meta.revisionBefore}\\b`).test(stale))),
+          (statedRevision === meta.expectRevision &&
+            stale.includes(meta.preWrite.current))),
       meta.preWrite === null
         ? "Q3 answered; no stale evidence in this hop"
         : "Q3 names the sent expectRevision and the observed current",
@@ -704,6 +833,8 @@ async function main(argv: readonly string[]): Promise<Obj> {
       return buildPrompt(values, hopOf(positional[0]));
     case "grade":
       return gradeHop(values, hopOf(positional[0]));
+    case "summary":
+      return writeSummary(values);
     default:
       return refuse("INPUT_INVALID", `unknown driver command ${command}`);
   }

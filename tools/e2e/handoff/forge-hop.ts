@@ -123,6 +123,7 @@ function journalDirectory(text: string | undefined): string {
   rememberLocalPath(resolved);
   rememberLocalPath(path.join(resolved, "journal.jsonl"));
   rememberLocalPath(path.join(resolved, "journal.lock"));
+  rememberLocalPath(path.join(resolved, "attempts.jsonl"));
   return resolved;
 }
 function completeJournalLength(fd: number): number {
@@ -429,6 +430,22 @@ function appendAttempt(directory: string, record: Obj) {
     mode: 0o600,
   });
 }
+
+function reportAttemptFailure(error: unknown): void {
+  process.stderr.write(
+    `${JSON.stringify(
+      redactedValue({
+        ok: false,
+        error: {
+          code: "ATTEMPT_WRITE_FAILED",
+          message:
+            "the write outcome was recorded but the attempt record could not be persisted",
+          details: { persistence: persistenceDetail(error) },
+        },
+      }),
+    )}\n`,
+  );
+}
 function interrupt(
   journal: string,
   fault: string,
@@ -501,7 +518,14 @@ async function runReplay(intentId: string, values: Map<string, string>) {
     throw failure("NOT_FOUND", "journal intent was not found");
   const reply = await post(server, intent.tool, intent.payload, intent.session);
   const result = persistOutcome(journal, intent, reply);
-  appendAttempt(journal, { intent_id: intent.intent_id, completed: "replay" });
+  try {
+    appendAttempt(journal, {
+      intent_id: intent.intent_id,
+      completed: "replay",
+    });
+  } catch (error) {
+    reportAttemptFailure(error);
+  }
   print(result);
 }
 async function readResult(server: string, tool: string, input: Obj) {

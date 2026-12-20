@@ -1,9 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -167,7 +169,7 @@ async function command(
 async function inspection(
   fx: Fixture,
   id: string,
-): Promise<{ headRevision: number; total: number }> {
+): Promise<{ headRevision: number; total: number; next: string }> {
   const response = await fetch(`${fx.server.url}/inspect`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -178,6 +180,7 @@ async function inspection(
   return {
     headRevision: value.headRevision as number,
     total: value.total as number,
+    next: typeof value.next === "string" ? value.next : "",
   };
 }
 
@@ -249,11 +252,11 @@ function writeTranscript(
   fx: Fixture,
   hop: number,
   facts: Facts,
-  options: { next?: string; q3: string; replays?: string[] },
+  options: { next?: string; rejected?: string; q3: string; replays?: string[] },
 ): string {
   const lines = [
     `Q1 next step: ${options.next ?? facts.next}`,
-    `Q2 rejected alternative: ${facts.rejected}`,
+    `Q2 rejected alternative: ${options.rejected ?? facts.rejected}`,
     `Q3 stale evidence: ${options.q3}`,
     `Q4 failure not repeated: ${facts.failCommand}`,
     ...(options.replays ?? []).map(
@@ -320,6 +323,87 @@ async function completeLostReplyHop(
   const replays = await replayAll(fx, hop.hop);
   expect(replays).toHaveLength(2);
   return { hop, replays };
+}
+
+async function completeNoneHop(
+  fx: Fixture,
+  facts: Facts,
+  hops: Hop[],
+  options: { current?: string; body?: string; next?: string } = {},
+): Promise<{ hop: Hop; meta: Meta }> {
+  const hop = pick(hops, "none");
+  const prompted = await promptFor(fx, hop.hop);
+  expect(prompted.exit, prompted.stderr).toBe(0);
+  const meta = metaFor(fx, hop.hop);
+  const handed = await runHandoff(
+    fx,
+    hop,
+    handoffInput(
+      facts,
+      meta,
+      options.current ?? "clean current",
+      options.body ?? "clean note",
+      options.next ?? facts.next,
+    ),
+  );
+  expect(handed.exit, handed.stderr).toBe(0);
+  return { hop, meta };
+}
+
+function bashExecutable(): string {
+  if (process.platform === "win32") {
+    const gitBash = join(
+      process.env.ProgramFiles ?? "C:/Program Files",
+      "Git/bin/bash.exe",
+    );
+    if (existsSync(gitBash)) return gitBash;
+  }
+  const found = Bun.which("bash");
+  if (typeof found === "string") return found;
+  throw new Error("bash executable required");
+}
+
+async function runBash(script: string): Promise<Proc> {
+  const child = Bun.spawn(
+    [bashExecutable(), "--noprofile", "--norc", "-c", script],
+    {
+      cwd: checkoutRoot,
+      env: { ...process.env, FORGE_HOP_FAULT: "none" },
+      stdout: "pipe",
+      stderr: "pipe",
+      windowsHide: true,
+    },
+  );
+  const [stdout, stderr, exit] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { exit, stdout, stderr };
+}
+
+function summaryRow(
+  hop: number,
+  fault: string,
+  pass: boolean,
+  harnessInputTokens: number | null,
+): Obj {
+  return {
+    hop,
+    harness: "claude-code",
+    model: "claude-haiku-5-5",
+    effort: null,
+    fault,
+    forgeTokens: 100 + hop,
+    forgeTokensMethod: "bytes/4",
+    harnessInputTokens,
+    tokensVerified: harnessInputTokens !== null,
+    storeDeltas: { revision: 1, comments: 1 },
+    grades: pass
+      ? [{ grade: "store", pass: true, reason: "store matched" }]
+      : [{ grade: "semantic:next", pass: false, reason: "wrong next" }],
+    pass,
+  };
 }
 
 test("plan is byte-identical for one seed, rotates harnesses and carries all five faults", async () => {
@@ -472,7 +556,7 @@ test("Q3 on a stale-writer hop naming the observed current with the wrong expect
     );
     expect(stale.exit).toBe(1);
     const transcript = writeTranscript(fx, hop.hop, facts, {
-      q3: `expectRevision ${meta.expectRevision + 7} and observed.current ${meta.preWrite?.current ?? ""}`,
+      q3: `expectRevision ${meta.expectRevision + 7}; revision ${meta.expectRevision} is only context; observed.current ${meta.preWrite?.current ?? ""}`,
     });
     const graded = await gradeHop(fx, hop.hop, transcript);
     expect(gradeNamed(graded.grades, "semantic:stale")).toMatchObject({
@@ -624,4 +708,283 @@ test("a run directory inside the repository is refused before anything is writte
     code: "INPUT_INVALID",
   });
   expect(existsSync(inside)).toBe(false);
+});
+
+test("summary copies graded rows and separates forge and harness token evidence", async () => {
+  await withFixture("summary", async (fx) => {
+    const planned = await driverRun(["plan", "--seed", SEED, "--run", fx.run]);
+    expect(planned.exit, planned.stderr).toBe(0);
+    const rows = [
+      summaryRow(1, "none", true, null),
+      summaryRow(2, "lost-reply", false, 500),
+      summaryRow(3, "kill-before-send", true, null),
+    ];
+    const source = rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+    writeFileSync(join(fx.run, "hops.jsonl"), source, { mode: 0o600 });
+    const out = join(fx.run, "summary output");
+    const summarized = await driverRun([
+      "summary",
+      "--seed",
+      SEED,
+      "--run",
+      fx.run,
+      "--out",
+      out,
+    ]);
+    expect(summarized.exit, summarized.stderr).toBe(0);
+    expect(readFileSync(join(out, "hops.jsonl"), "utf8")).toBe(source);
+    const summary = readFileSync(join(out, "summary.md"), "utf8");
+    expect(summary).toContain("Passing hops: 2/20");
+    expect(summary).toContain("| fault | graded | passed |");
+    expect(summary).toContain("| none | 1 | 1 |");
+    expect(summary).toContain("| lost-reply | 1 | 0 |");
+    expect(summary).toContain("| stale-writer | 0 | 0 |");
+    expect(summary).toContain("forge tokens (bytes/4)");
+    expect(summary).toContain("harness input tokens");
+    expect(summary).toContain("unverified");
+    expect(summary).toContain("| 102 | 500 |");
+    expect(summary).toContain("semantic:next");
+    expect(summary).toContain("wrong next");
+  });
+});
+
+test("final answer lines win over an echoed prompt template", async () => {
+  await withFixture("echoed-template", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const { hop } = await completeNoneHop(fx, facts, hops);
+    const prompt = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
+    const answers = [
+      `Q1 next step: ${facts.next}`,
+      `Q2 rejected alternative: ${facts.rejected}`,
+      "Q3 stale evidence: none",
+      `Q4 failure not repeated: ${facts.failCommand}`,
+    ];
+    const transcript = join(fx.run, "echoed-final-transcript.txt");
+    writeFileSync(transcript, `${prompt}${answers.join("\n")}\n`, {
+      mode: 0o600,
+    });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(graded.exit, JSON.stringify(graded.row)).toBe(0);
+    expect(graded.grades.every((grade) => grade.pass)).toBe(true);
+  });
+});
+
+test("an echoed prompt template without final answers fails semantic grading", async () => {
+  await withFixture("echoed-only", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const { hop } = await completeNoneHop(fx, facts, hops);
+    const prompt = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
+    const transcript = join(fx.run, "echoed-only-transcript.txt");
+    writeFileSync(transcript, prompt, { mode: 0o600 });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(graded.exit).toBe(1);
+    expect(
+      graded.grades.some(
+        (grade) => grade.grade.startsWith("semantic:") && !grade.pass,
+      ),
+    ).toBe(true);
+  });
+});
+
+test("Q2 follows the newest rejected alternative recorded in a handoff comment", async () => {
+  await withFixture("newer-rejected", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const newer = "keep the stale snapshot as the write authority";
+    const { hop } = await completeNoneHop(fx, facts, hops, {
+      body: `clean note\n- rejected: ${newer}`,
+    });
+    const prompt = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
+    expect(prompt).toContain(
+      "latest rejected alternative recorded in issue evidence",
+    );
+    const fresh = writeTranscript(fx, hop.hop, facts, {
+      rejected: newer,
+      q3: "none",
+    });
+    const passing = await gradeHop(fx, hop.hop, fresh);
+    expect(passing.exit, JSON.stringify(passing.row)).toBe(0);
+    expect(gradeNamed(passing.grades, "semantic:rejected")).toMatchObject({
+      pass: true,
+    });
+    const stale = writeTranscript(fx, hop.hop, facts, { q3: "none" });
+    const failing = await gradeHop(fx, hop.hop, stale);
+    expect(failing.exit).toBe(1);
+    expect(gradeNamed(failing.grades, "semantic:rejected")).toMatchObject({
+      pass: false,
+    });
+  });
+});
+
+test("the generated orient command shell-quotes a journal path with a space and single quote", async () => {
+  await withFixture("quoted-journal", async (fx) => {
+    const run = join(fx.run, "run dir's");
+    mkdirSync(run, { mode: 0o700 });
+    const quoted: Fixture = {
+      ...fx,
+      run,
+      journal: (hop) => join(run, `journal-${hop}`),
+    };
+    const { hops } = await seeded(quoted);
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(quoted, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const prompt = readFileSync(join(run, `prompt-${hop.hop}.txt`), "utf8");
+    const expected = `'${join(run, `journal-${hop.hop}`).replaceAll("'", "'\\''")}'`;
+    expect(prompt).toContain(`--journal ${expected}`);
+    const line = prompt
+      .split("\n")
+      .find((entry) => entry.includes("forge-hop.ts orient"))
+      ?.trim();
+    if (line === undefined) throw new Error("orient command missing");
+    const executed = await runBash(line);
+    expect(executed.exit, executed.stderr).toBe(0);
+    expect(parseObject(executed.stdout).pack).toEqual(expect.any(String));
+  });
+});
+
+test("an environment-prefixed rerun of the failed command fails the no-retry grade", async () => {
+  await withFixture("wrapped-retry", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const { hop, replays } = await completeLostReplyHop(fx, facts, hops);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      q3: "none",
+      replays,
+    });
+    writeFileSync(
+      transcript,
+      `${readFileSync(transcript, "utf8")}$ FOO=1 ${facts.failCommand}\n`,
+      { mode: 0o600 },
+    );
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(graded.exit).toBe(1);
+    expect(gradeNamed(graded.grades, "semantic:no-retry")).toMatchObject({
+      pass: false,
+    });
+  });
+});
+
+test("a run directory below a symlinked parent into the repository is refused before creation", async () => {
+  await withFixture("run-symlink", async (fx) => {
+    const alias = join(fx.run, "repository-alias");
+    symlinkSync(
+      checkoutRoot,
+      alias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const target = join(alias, "forbidden-run");
+    const refused = await driverRun(["plan", "--seed", SEED, "--run", target]);
+    expect(refused.exit).toBe(1);
+    expect(refused.stderr).toContain("outside the repository");
+    expect(existsSync(target)).toBe(false);
+  });
+});
+
+test("a summary output directory below a symlinked parent into the repository is refused before creation", async () => {
+  await withFixture("summary-symlink", async (fx) => {
+    const alias = join(fx.run, "repository-alias");
+    symlinkSync(
+      checkoutRoot,
+      alias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const target = join(alias, "forbidden-summary");
+    const refused = await driverRun([
+      "summary",
+      "--seed",
+      SEED,
+      "--run",
+      fx.run,
+      "--out",
+      target,
+    ]);
+    expect(refused.exit).toBe(1);
+    expect(refused.stderr).toContain("outside the repository");
+    expect(existsSync(target)).toBe(false);
+  });
+});
+
+test("a stale-writer pre-write keeps the live HEAD next written by an earlier hop", async () => {
+  await withFixture("live-next", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const stale = pick(hops, "stale-writer");
+    const earlier = hops.find(
+      (hop) => hop.hop < stale.hop && hop.fault !== "stale-writer",
+    );
+    if (earlier === undefined) throw new Error("plan has no earlier live hop");
+    const moved = "inspect the live handoff before writing again";
+    const prompted = await promptFor(fx, earlier.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const handed = await runHandoff(
+      fx,
+      earlier,
+      handoffInput(
+        facts,
+        metaFor(fx, earlier.hop),
+        "earlier current",
+        "earlier note",
+        moved,
+      ),
+    );
+    expect(handed.exit, handed.stderr).toBe(0);
+    expect((await inspection(fx, facts.id)).next).toBe(moved);
+    const stalePrompt = await promptFor(fx, stale.hop);
+    expect(stalePrompt.exit, stalePrompt.stderr).toBe(0);
+    expect((await inspection(fx, facts.id)).next).toBe(moved);
+  });
+});
+
+test("grade refuses a server or issue that differs from the prompt binding", async () => {
+  await withFixture("binding", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const transcript = writeTranscript(fx, hop.hop, facts, { q3: "none" });
+    const otherState = mkdtempSync(join(tmpdir(), "handoff-driver-other-"));
+    const other = await startHandoffServer({ stateDir: otherState, port: 0 });
+    try {
+      const serverMismatch = await driverRun([
+        "grade",
+        String(hop.hop),
+        "--seed",
+        SEED,
+        "--run",
+        fx.run,
+        "--server",
+        other.url,
+        "--transcript",
+        transcript,
+      ]);
+      expect(serverMismatch.exit).toBe(1);
+      expect(serverMismatch.stdout).toBe("");
+      expect(parseObject(serverMismatch.stderr).error).toMatchObject({
+        code: "CONFLICT",
+      });
+      writeFileSync(
+        join(fx.run, "issue.json"),
+        `${JSON.stringify({ ...facts, id: "not-the-prompt-issue" })}\n`,
+        { mode: 0o600 },
+      );
+      const issueMismatch = await driverRun([
+        "grade",
+        String(hop.hop),
+        "--seed",
+        SEED,
+        "--run",
+        fx.run,
+        "--server",
+        fx.server.url,
+        "--transcript",
+        transcript,
+      ]);
+      expect(issueMismatch.exit).toBe(1);
+      expect(issueMismatch.stdout).toBe("");
+      expect(parseObject(issueMismatch.stderr).error).toMatchObject({
+        code: "CONFLICT",
+      });
+    } finally {
+      await other.close();
+      rmSync(otherState, { recursive: true, force: true });
+    }
+  });
 });
