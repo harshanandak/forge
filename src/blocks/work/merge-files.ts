@@ -162,6 +162,8 @@ export async function readMergeFiles(
       return problem("The one-parent merge does not cover the PR paths");
     const missing = expectedPaths.filter((path) => !actual.has(path));
     if (missing.length) {
+      if ((await git(["rev-list", "--count", `${base}..${head}`])) !== "1\n")
+        return problem("The one-parent merge does not cover the PR paths");
       const changed = new Set(await diffPaths(first, head));
       if (missing.some((path) => changed.has(path)))
         return problem("The one-parent merge does not cover the PR paths");
