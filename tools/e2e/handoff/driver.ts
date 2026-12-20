@@ -342,6 +342,9 @@ const orientMaxBytes = (scaffolding: number, budget: number): number =>
 const shellQuote = (value: string): string =>
   `'${value.replaceAll("'", "'\\''")}'`;
 
+const powerShellQuote = (value: string): string =>
+  `'${value.replaceAll("'", "''")}'`;
+
 const isSuccess = (status: unknown): boolean =>
   typeof status === "number" && status >= 200 && status < 300;
 
@@ -536,16 +539,19 @@ async function buildPrompt(
     comment: { id, body: "<note>" },
   });
   const budget = budgetOf(values);
+  const journalPowerShell = journal.includes("'")
+    ? `, journal as $env:FORGE_HOP_JOURNAL=${powerShellQuote(journal)}`
+    : "";
   const promptText = (pack: string): string =>
     [
       `Hop ${n}/${HOPS}.`,
-      `Export once: FORGE_HOP_JOURNAL=${shellQuote(journal)} FORGE_HOP_SERVER=${server} FORGE_HOP_SESSION=${entry.harness} FORGE_HOP_FAULT=${forgeFault} F=tools/e2e/handoff/forge-hop.ts (PowerShell: $env:NAME=...). Run from the repository root:`,
+      `Bash: export FORGE_HOP_JOURNAL=${shellQuote(journal)} FORGE_HOP_SERVER=${server} FORGE_HOP_SESSION=${entry.harness} FORGE_HOP_FAULT=${forgeFault} F=tools/e2e/handoff/forge-hop.ts. PowerShell: $env:NAME='value' per name, $F='tools/e2e/handoff/forge-hop.ts'${journalPowerShell}. From the repo root:`,
       `bun $F orient --input ${shellQuote(JSON.stringify({ id }))}`,
-      "Before handoff, add new rejected or fail entries to head.evidence and head.fails.",
+      "Before handoff, add new rejected/fail entries to head.evidence/fails.",
       `bun $F handoff --input ${shellQuote(handoff)}`,
       `bun $F recover`,
       `bun $F replay <intent_id>`,
-      "Lost reply/dead: recover, replay each pending intent_id; on observed.current merge it, retry expectRevision=observed.revision; never resend.",
+      "Lost reply/dead: recover, replay pending intent_ids; on observed.current merge and retry expectRevision=observed.revision; never resend.",
       "Finish with four labelled lines: Q1 next step, Q2 rejected alternative: <latest rejected in HEAD evidence>, Q3 stale evidence, Q4 failure not repeated: <latest failed command in HEAD fails>.",
       "",
       "Orient pack:",
@@ -585,6 +591,8 @@ async function buildPrompt(
       expectRevision: before.revision,
       current,
       next: before.next,
+      evidence: before.head.evidence,
+      fails: before.head.fails,
     });
     preWrite = { revision: before.revision + 1, current };
   }

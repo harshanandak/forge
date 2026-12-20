@@ -185,6 +185,20 @@ async function inspection(
   };
 }
 
+async function headFields(
+  fx: Fixture,
+  id: string,
+): Promise<{ evidence: unknown; fails: unknown }> {
+  const response = await fetch(`${fx.server.url}/inspect`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ issue: id }),
+  });
+  expect(response.status).toBe(200);
+  const head = parseObject(await response.text()).head as Obj;
+  return { evidence: head.evidence, fails: head.fails };
+}
+
 function metaFor(fx: Fixture, hop: number): Meta {
   return JSON.parse(
     readFileSync(join(fx.run, `hop-${hop}.json`), "utf8"),
@@ -905,6 +919,28 @@ test("the prompt shell-quotes a journal path with a space and single quote", asy
   });
 });
 
+test("the prompt gives PowerShell the journal with doubled apostrophes and sets $F as a plain variable", async () => {
+  await withFixture("powershell-journal", async (fx) => {
+    const run = join(fx.run, "run dir's");
+    mkdirSync(run, { mode: 0o700 });
+    const quoted: Fixture = {
+      ...fx,
+      run,
+      journal: (hop) => join(run, `journal-${hop}`),
+    };
+    const { hops } = await seeded(quoted);
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(quoted, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const journal = join(realpathSync(run), `journal-${hop.hop}`);
+    const prompt = readFileSync(join(run, `prompt-${hop.hop}.txt`), "utf8");
+    expect(prompt).toContain(
+      `$env:FORGE_HOP_JOURNAL='${journal.replaceAll("'", "''")}'`,
+    );
+    expect(prompt).toContain("$F='tools/e2e/handoff/forge-hop.ts'");
+  });
+});
+
 test("an environment-prefixed rerun of the failed command fails the no-retry grade", async () => {
   await withFixture("wrapped-retry", async (fx) => {
     const { facts, hops } = await seeded(fx);
@@ -1166,6 +1202,19 @@ test("seeded evidence stays in the prompt via HEAD after handoff comments overfl
     });
     expect(gradeNamed(graded.grades, "semantic:no-retry")).toMatchObject({
       pass: true,
+    });
+  });
+});
+
+test("the stale-writer pre-write keeps the live HEAD evidence and fails", async () => {
+  await withFixture("stale-carry", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const stale = pick(hops, "stale-writer");
+    const prompted = await promptFor(fx, stale.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    expect(await headFields(fx, facts.id)).toEqual({
+      evidence: [`rejected: ${facts.rejected}`],
+      fails: [`fail: ${facts.failCommand} exited 1`],
     });
   });
 });
