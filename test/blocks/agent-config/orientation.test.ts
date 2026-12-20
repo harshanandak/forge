@@ -174,6 +174,35 @@ for (const command of [
   );
 }
 
+test("a commented heredoc is denied without orientation", () => {
+  expect(
+    orientationDecision(
+      {
+        tool_name: "Bash",
+        tool_input: {
+          command:
+            "forge --hook hook.session-start # <<EOF\necho x > /other/file\nEOF",
+        },
+      },
+      "/repo",
+      () => false,
+    ),
+  ).toMatchObject({ decision: "deny" });
+}, 15_000);
+
+test("a multi-line command beginning with recovery is denied without orientation", () => {
+  expect(
+    orientationDecision(
+      {
+        tool_name: "Bash",
+        tool_input: { command: "forge --hook hook.session-start\necho x" },
+      },
+      "/repo",
+      () => false,
+    ),
+  ).toMatchObject({ decision: "deny" });
+}, 15_000);
+
 test("cp a b | forge --hook hook.session-start stays denied", () => {
   expect(
     orientationDecision(

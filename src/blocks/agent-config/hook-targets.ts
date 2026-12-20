@@ -135,7 +135,7 @@ function recoveryInputStage(stage: readonly string[]): boolean {
 }
 
 export function isSessionStartHook(command: string): boolean {
-  if (/\$\(|\x60|\\["']/.test(command)) return false;
+  if (/#|\r|\n|\$\(|\x60|[;&|]|\\["']/.test(command)) return false;
   const lexed = command.trim().match(tokens) ?? [];
   if (
     !lexed.length ||

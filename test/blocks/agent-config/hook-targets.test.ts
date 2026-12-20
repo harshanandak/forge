@@ -25,6 +25,8 @@ test("session-start recovery recognition is limited to input-only forms", () => 
     "forge --hook hook.session-start <<< '{}'",
     "forge --hook hook.session-start <<EOF\n{}\nEOF",
     "forge --hook hook.session-start << -EOF\n{}\n-EOF\necho x > /other/file\nEOF",
+    "forge --hook hook.session-start # <<EOF\necho x > /other/file\nEOF",
+    "forge --hook hook.session-start\necho x",
     "printf '%s' '{}' | forge --hook hook.session-start",
     "sed -n '$w /other/file' f | forge --hook hook.session-start",
     "cp a b | forge --hook hook.session-start",
