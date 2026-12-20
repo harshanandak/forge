@@ -1247,3 +1247,28 @@ test("setup route paces by FORGE_QUOTA_SNAPSHOT and honors explicit targets", as
   expect(JSON.stringify(exhausted.envelope)).toContain("quota-exhausted");
   expect(JSON.stringify(exhausted.envelope)).toContain("retry at");
 });
+
+test("setup route stays fail-open when the quota snapshot path is untraversable or a directory", async () => {
+  using f = fixture();
+  const { first, second, options } = configureRoute(f);
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  const fileParent = join(f.work, "regular-file");
+  writeFileSync(fileParent, "not a directory");
+  for (const snapshotPath of [join(fileParent, "snap.json"), f.work]) {
+    const result = f.cli(["setup", "route", "--role", "build", "--json"], {
+      FORGE_QUOTA_SNAPSHOT: snapshotPath,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.envelope.result).toMatchObject({
+      primary: { ...first, options },
+      fallbacks: [{ ...second, options: {} }],
+    });
+    const quota = (result.envelope.result as { quota: { warning?: string } })
+      .quota;
+    expect(quota.warning).toMatch(/^quota snapshot/);
+  }
+});

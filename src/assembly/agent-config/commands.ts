@@ -2,7 +2,11 @@ import { sessionStart, preToolUse, postToolUse, stop } from "./orientation.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
-import { errorCode, nodeFallbackFiles } from "../../adapters/fs/durable-io.ts";
+import {
+  attempt,
+  errorCode,
+  nodeFallbackFiles,
+} from "../../adapters/fs/durable-io.ts";
 import {
   nodeConfigFiles,
   writeDurableIfExpected,
@@ -204,7 +208,10 @@ function quotaSnapshot(home: string): SnapshotParse {
   const override = process.env.FORGE_QUOTA_SNAPSHOT;
   const path =
     override === undefined ? join(home, QUOTA_SNAPSHOT_PATH) : override;
-  const read = nodeFallbackFiles.read(path, QUOTA_SNAPSHOT_BYTES);
+  const read = attempt(() =>
+    nodeFallbackFiles.read(path, QUOTA_SNAPSHOT_BYTES),
+  );
+  if (read === undefined) return { warning: "quota snapshot unreadable" };
   if (read.kind === "missing")
     return override === undefined
       ? {}
