@@ -4,16 +4,18 @@ import {
   fstatSync,
   fsyncSync,
   lstatSync,
+  mkdtempSync,
   opendirSync,
   openSync,
   readSync,
   readFileSync,
   readdirSync,
   realpathSync,
-  rmSync,
+  renameSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -88,7 +90,16 @@ export interface CloneFilesService {
   remove(path: string, options?: CloneFileCondition): void;
   inspect(path: string, area?: CloneFileArea): CloneFileInspection | undefined;
   lane(path: string, lanes: string): CloneLaneState;
-  laneDiscard(path: string, lanes: string, entries: readonly string[]): void;
+  laneDiscard(
+    path: string,
+    lanes: string,
+    entries: readonly string[],
+  ): string | undefined;
+  laneSweep(
+    path: string,
+    lanes: string,
+    milliseconds: number,
+  ): Promise<string | undefined>;
   list(
     path: string,
     maxEntries: number,
@@ -1302,7 +1313,11 @@ function createCloneFilesAccess(
         return "leftover";
       }
     },
-    laneDiscard(path: string, lanes: string, entries: readonly string[]): void {
+    laneDiscard(
+      path: string,
+      lanes: string,
+      entries: readonly string[],
+    ): string | undefined {
       checkActive();
       if (!options.write)
         failure(
@@ -1310,22 +1325,55 @@ function createCloneFilesAccess(
           "Lane entry removal requires the declared files:write effect",
         );
       laneChecks(path, lanes);
-      if (stat(lanes) === null) return;
+      if (stat(lanes) === null) return undefined;
       const target = laneTarget(path, lanes);
-      if (stat(target) === null) return;
-      for (const entry of entries) {
+      if (stat(target) === null) return undefined;
+      let trash: string | undefined;
+      for (const [index, entry] of entries.entries())
         try {
           const resolved = join(
             target,
             ...segmentsOf(entry.replace(/\/+$/, "")),
           );
-          const inside = relative(target, laneResolve(resolved));
-          if (inside && !/^\.\.(?:[\\/]|$)/.test(inside) && !isAbsolute(inside))
-            rmSync(resolved, { recursive: true, force: true });
+          if (lstatSync(resolved).isSymbolicLink()) continue;
+          const parent = relative(target, laneResolve(dirname(resolved)));
+          if (
+            parent !== "" &&
+            (/^\.\.(?:[\\/]|$)/.test(parent) || isAbsolute(parent))
+          )
+            continue;
+          trash ??= mkdtempSync(join(lanes, `.discard-${basename(target)}-`));
+          renameSync(resolved, join(trash, `${index}-${basename(resolved)}`));
         } catch {
           continue;
         }
-      }
+      return trash;
+    },
+    async laneSweep(
+      path: string,
+      lanes: string,
+      milliseconds: number,
+    ): Promise<string | undefined> {
+      checkActive();
+      if (!options.write)
+        failure(
+          "EFFECT_UNDECLARED",
+          "Lane entry removal requires the declared files:write effect",
+        );
+      laneChecks(path, lanes);
+      if (stat(lanes) === null || stat(path) === null) return undefined;
+      if (milliseconds <= 0) return path;
+      const done = await Promise.race([
+        rm(path, { recursive: true, force: true }).then(
+          () => true,
+          () => true,
+        ),
+        new Promise<boolean>((resolve) =>
+          setTimeout(() => resolve(false), milliseconds),
+        ),
+      ]);
+      if (!done || stat(path) !== null) return path;
+      return undefined;
     },
     list(
       path: string,

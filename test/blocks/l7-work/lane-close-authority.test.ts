@@ -119,6 +119,8 @@ async function fixture(seedLink = true, pullUrl = url) {
     localHead: "",
     retained: "",
     ignored: "",
+    trash: "/project/.worktrees/.discard-lane-000000",
+    sweepLeftover: false,
     ancestor: true,
     prBase: "main",
     prState: "MERGED",
@@ -195,6 +197,11 @@ async function fixture(seedLink = true, pullUrl = url) {
         entries: readonly string[],
       ) => {
         flags.calls.push(["laneDiscard", ...entries]);
+        return flags.trash;
+      },
+      laneSweep: (path: string, _lanes: string, _milliseconds: number) => {
+        flags.calls.push(["laneSweep", path]);
+        return Promise.resolve(flags.sweepLeftover ? path : undefined);
       },
       inspect() {},
       list: () => [...files.keys()],
@@ -682,7 +689,7 @@ test("a retry from another worktree finishes cleanup after the lane directory wa
   }
 }, 30000);
 
-test("lane close removes ignored trees natively before the worktree removal", async () => {
+test("lane close moves ignored trees aside and sweeps the trash after the worktree removal", async () => {
   const f = await fixture();
   try {
     f.flags.ignored = "!! node_modules/\0!! cloud/\0";
@@ -696,8 +703,10 @@ test("lane close removes ignored trees natively before the worktree removal", as
     const removal = f.flags.calls.findIndex(
       (args) => args[0] === "worktree" && args[1] === "remove",
     );
+    const sweep = f.flags.calls.findIndex((args) => args[0] === "laneSweep");
     expect(discard).toBeGreaterThanOrEqual(0);
     expect(removal).toBeGreaterThan(discard);
+    expect(sweep).toBeGreaterThan(removal);
     expect(f.flags.calls[discard]).toEqual([
       "laneDiscard",
       "node_modules/",
@@ -709,6 +718,27 @@ test("lane close removes ignored trees natively before the worktree removal", as
       "--force",
       "/lane",
     ]);
+    expect(f.flags.calls[sweep]).toEqual(["laneSweep", f.flags.trash]);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a trash directory still deleting past the deadline lands as a leftover rmdir", async () => {
+  const f = await fixture();
+  try {
+    f.flags.ignored = "!! node_modules/\0";
+    f.flags.sweepLeftover = true;
+    const result = (await f.close({ discardIgnored: true })) as {
+      removed: boolean;
+      leftover?: { path: string; empty: boolean; next: string[][] };
+    };
+    expect(result).toMatchObject({ removed: true });
+    expect(result.leftover).toMatchObject({
+      path: ".worktrees/.discard-lane-000000",
+      empty: false,
+      next: [["rmdir", ".worktrees/.discard-lane-000000"]],
+    });
   } finally {
     await f.dispose();
   }

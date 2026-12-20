@@ -360,6 +360,11 @@ test("lane close discards an ignored worktree tree natively within its close bud
   });
   expect(result.result.discarded).toContain("node_modules/");
   expect(existsSync(laneDirectory)).toBe(false);
+  expect(
+    readdirSync(join(repo, ".worktrees")).filter((name) =>
+      name.startsWith(".discard-"),
+    ),
+  ).toEqual([]);
   expect(git(["branch", "--list", String(lane.branch)])).toBe("");
   expect(registry().some((row) => row.issue === id)).toBe(false);
 }, 30000);

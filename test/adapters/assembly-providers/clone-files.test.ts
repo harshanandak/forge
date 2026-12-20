@@ -131,7 +131,7 @@ test("lane checks follow a .worktrees directory linked outside the checkout and 
   );
 }, 30000);
 
-test("lane discard removes only entries contained inside the lane worktree", () => {
+test("lane discard moves contained entries into a sibling trash dir and skips unsafe ones", () => {
   const { root, projectRoot, files, options } = fixture();
   const lanes = join(projectRoot, ".worktrees"),
     lane = join(lanes, "lane"),
@@ -144,7 +144,7 @@ test("lane discard removes only entries contained inside the lane worktree", () 
   writeFileSync(join(outside, "nested"), "x");
   symlinkSync(outside, join(lane, "escape"), "junction");
   symlinkSync(outside, join(lane, "aliased"), "junction");
-  files.laneDiscard(lane, lanes, [
+  const trash = files.laneDiscard(lane, lanes, [
     "node_modules/",
     "keep.env",
     "missing/",
@@ -153,6 +153,12 @@ test("lane discard removes only entries contained inside the lane worktree", () 
     "escape/",
     "aliased/nested",
   ]);
+  expect(trash).toBeString();
+  const moved = readdirSync(trash!).sort();
+  expect(moved).toEqual(["0-node_modules", "1-keep.env"]);
+  expect(
+    readFileSync(join(trash!, "0-node_modules", "pkg", "index.js"), "utf8"),
+  ).toBe("x");
   expect(existsSync(join(lane, "node_modules"))).toBe(false);
   expect(existsSync(join(lane, "keep.env"))).toBe(false);
   expect(existsSync(join(lane, ".git"))).toBe(true);
@@ -166,7 +172,21 @@ test("lane discard removes only entries contained inside the lane worktree", () 
   expect(() => denied.laneDiscard(lane, lanes, ["x"])).toThrow(
     /EFFECT_UNDECLARED/,
   );
-  files.laneDiscard(join(lanes, "gone"), lanes, ["x"]);
+  expect(files.laneDiscard(join(lanes, "gone"), lanes, ["x"])).toBeUndefined();
+}, 30000);
+
+test("lane sweep reports the trash path while deletion outlives the deadline", async () => {
+  const { projectRoot, files } = fixture();
+  const lanes = join(projectRoot, ".worktrees"),
+    lane = join(lanes, "lane");
+  mkdirSync(join(lane, "node_modules"), { recursive: true });
+  writeFileSync(join(lane, "node_modules", "held"), "x");
+  const trash = files.laneDiscard(lane, lanes, ["node_modules/"]);
+  expect(trash).toBeString();
+  expect(await files.laneSweep(trash!, lanes, 0)).toBe(trash);
+  expect(existsSync(trash!)).toBe(true);
+  expect(await files.laneSweep(trash!, lanes, 30000)).toBeUndefined();
+  expect(existsSync(trash!)).toBe(false);
 }, 30000);
 
 test("write authority and cancellation are enforced before creating directories", () => {
