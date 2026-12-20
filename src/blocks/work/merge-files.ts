@@ -29,6 +29,7 @@ export async function readMergeFiles(
       result.exitCode !== 0 ||
       result.timedOut ||
       result.truncated ||
+      (args[0] === "merge-tree" && result.stderr !== "") ||
       !output?.stdout.complete ||
       !output.stderr.complete
     )
@@ -55,8 +56,8 @@ export async function readMergeFiles(
     (parents.length === 2 && parents[1] !== head)
   )
     return problem("The merge parents do not identify this PR's delivery");
-  const diff = (format: string, from: string, to: string) =>
-    git([
+  const diffPaths = async (from: string, to: string): Promise<string[]> => {
+    const names = await git([
       "diff",
       "--no-renames",
       "--no-ext-diff",
@@ -64,31 +65,52 @@ export async function readMergeFiles(
       "--ignore-submodules=none",
       "--no-relative",
       "--no-color",
-      format,
+      "--name-only",
       "--no-abbrev",
       "-z",
       from,
       to,
       "--",
     ]);
+    if (names === "") return [];
+    const paths = names.slice(0, -1).split("\0");
+    if (!names.endsWith("\0") || paths.includes(""))
+      return problem("Git returned a malformed NUL-delimited path list");
+    return paths;
+  };
   if (parents.length === 1) {
     if (head === merge)
       return problem(
         "A one-parent merge at the PR head may omit earlier commits",
       );
-    const base = (await git(["merge-base", "--all", first, head])).trim();
+    const base = (await git(["merge-base", "--all", first, head])).replace(
+      /\n$/,
+      "",
+    );
+    const tree = commit.split("\n", 1)[0];
     if (
       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base) ||
-      (await diff("--raw", base, head)) !== (await diff("--raw", first, merge))
+      tree === undefined ||
+      !/^tree (?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree) ||
+      (await git([
+        "merge-tree",
+        "--write-tree",
+        `--merge-base=${base}`,
+        first,
+        head,
+      ])) !== `${tree.slice(5)}\n`
     )
       return problem("The one-parent merge does not prove the full PR delta");
+    const paths = await diffPaths(first, merge);
+    const expected = new Set(await diffPaths(base, head));
+    if (
+      paths.length !== expected.size ||
+      paths.some((path) => !expected.delete(path))
+    )
+      return problem("The one-parent merge does not cover the PR paths");
+    return paths;
   }
-  const names = await diff("--name-only", first, merge);
-  if (names === "") return [];
-  const paths = names.slice(0, -1).split("\0");
-  if (!names.endsWith("\0") || paths.includes(""))
-    return problem("Git returned a malformed NUL-delimited path list");
-  return paths;
+  return diffPaths(first, merge);
 }
 
 export function learnMergeFiles(
