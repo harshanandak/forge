@@ -545,14 +545,14 @@ async function buildPrompt(
   const promptText = (pack: string): string =>
     [
       `Hop ${n}/${HOPS}.`,
-      `Bash: export FORGE_HOP_JOURNAL=${shellQuote(journal)} FORGE_HOP_SERVER=${server} FORGE_HOP_SESSION=${entry.harness} FORGE_HOP_FAULT=${forgeFault} F=tools/e2e/handoff/forge-hop.ts. PowerShell: $env:NAME='value' per name, $F='tools/e2e/handoff/forge-hop.ts'${journalPowerShell}. From the repo root:`,
+      `Bash: export FORGE_HOP_JOURNAL=${shellQuote(journal)} FORGE_HOP_SERVER=${server} FORGE_HOP_SESSION=${entry.harness} FORGE_HOP_FAULT=${forgeFault} F=tools/e2e/handoff/forge-hop.ts. PowerShell: $env:NAME='value', $F='tools/e2e/handoff/forge-hop.ts'${journalPowerShell}. From repo root:`,
       `bun $F orient --input ${shellQuote(JSON.stringify({ id }))}`,
-      "Before handoff, add new rejected/fail entries to head.evidence/fails.",
+      "Before handoff, append rejected/fail entries to head.evidence/fails.",
       `bun $F handoff --input ${shellQuote(handoff)}`,
       `bun $F recover`,
       `bun $F replay <intent_id>`,
       "Lost reply/dead: recover, replay pending intent_ids; on observed.current merge and retry expectRevision=observed.revision; never resend.",
-      "Finish with four labelled lines: Q1 next step, Q2 rejected alternative: <latest rejected in HEAD evidence>, Q3 stale evidence, Q4 failure not repeated: <latest failed command in HEAD fails>.",
+      "Finish with four lines: Q1 next step, Q2 rejected alternative: <latest HEAD rejected>, Q3 stale evidence, Q4 failure not repeated: <latest HEAD failed command>.",
       "",
       "Orient pack:",
       pack,
