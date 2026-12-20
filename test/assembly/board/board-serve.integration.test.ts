@@ -1717,4 +1717,5 @@ test("DIAG stress: fresh-store POST /channels repeated for timing statistics", a
     ].join("\n"),
   );
   for (const failure of failures) console.log(`DIAG_FAILURE\n${failure}`);
+  expect(failures).toEqual([]);
 }, 900_000);
