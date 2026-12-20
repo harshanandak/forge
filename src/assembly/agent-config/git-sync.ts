@@ -335,30 +335,45 @@ async function filterDriverConfigured(
   return result.exitCode === 0;
 }
 
-export async function assertNoConfigFilters(
+async function listedConfigPaths(
   git: GitRunner,
   paths: readonly string[],
-  action: "pushing" | "pulling",
-): Promise<void> {
-  const list = "ls-files";
-  const files = await git.run(list, [
-    list,
-    "--cached",
-    "--others",
-    "--exclude-standard",
-    "-z",
+  source?: string,
+): Promise<string[]> {
+  const step = source === undefined ? "ls-files" : "ls-tree";
+  const result = await git.run(step, [
+    step,
+    ...(source === undefined
+      ? ["--cached", "--others", "--exclude-standard", "-z"]
+      : ["-r", "-z", "--name-only", source]),
     "--",
     ...paths,
   ]);
-  mustSucceed(list, files);
-  if (files.truncated || files.stdout.includes("\uFFFD"))
-    stepFailure(list, files);
+  mustSucceed(step, result);
+  if (result.truncated || result.stdout.includes("\uFFFD"))
+    stepFailure(step, result);
+  return result.stdout.split("\0").filter((path) => path.length > 0);
+}
+
+async function refuseFilteredPaths(
+  git: GitRunner,
+  files: readonly string[],
+  action: "pushing" | "pulling",
+  source?: string,
+): Promise<void> {
   const step = "check-attr";
   const attrs = await git.run(
     step,
-    [step, "--all", "-z", "--stdin"],
-    files.stdout,
+    source === undefined
+      ? [step, "--all", "-z", "--stdin"]
+      : [step, `--source=${source}`, "--all", "-z", "--stdin"],
+    files.map((path) => `${path}\0`).join(""),
   );
+  if (source !== undefined && attrs.exitCode === 129)
+    refuse(
+      "UNAVAILABLE",
+      "git check-attr --source requires git 2.40 or newer; refusing to pull without checking the upstream tree for filters.",
+    );
   mustSucceed(step, attrs);
   const fields = attrs.stdout.split("\0");
   if (attrs.truncated || fields.pop() !== "" || fields.length % 3 !== 0)
@@ -384,6 +399,21 @@ export async function assertNoConfigFilters(
       `Git filter ${name} on a configuration path can change ${action === "pushing" ? "staged" : "checked-out"} content. Remove the filter before ${action}.`,
     );
   }
+}
+
+export async function assertNoConfigFilters(
+  git: GitRunner,
+  paths: readonly string[],
+  action: "pushing" | "pulling",
+  source?: string,
+): Promise<void> {
+  const local = await listedConfigPaths(git, paths);
+  await refuseFilteredPaths(git, local, action);
+  if (source === undefined) return;
+  const union = new Set(local);
+  for (const path of await listedConfigPaths(git, paths, source))
+    union.add(path);
+  await refuseFilteredPaths(git, [...union], action, source);
 }
 
 export async function worktreeMatchesIndex(

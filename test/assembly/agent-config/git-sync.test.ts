@@ -42,7 +42,7 @@ function fakeGit(
     run: (_step, args) => {
       const key = args[0] ?? "";
       calls.push(key);
-      const reply = replies[key];
+      const reply = replies[args.join(" ")] ?? replies[key];
       if (reply === undefined)
         throw new Error(`fake git has no scripted reply for "${key}"`);
       return reply instanceof Error
@@ -413,6 +413,51 @@ test("a filter attribute reporting unset is allowed when no driver of that name 
     config: { exitCode: 1 },
   });
   await assertNoConfigFilters(git, ["agent-config.yaml"], "pulling");
+});
+
+test("a filter set on the upstream tree is refused when the local tree is clean", async () => {
+  const git = fakeGit({
+    "ls-files": { stdout: CONFIG_FILE },
+    "ls-tree": { stdout: CONFIG_FILE },
+    "check-attr --all -z --stdin": { stdout: "" },
+    "check-attr --source=TREE --all -z --stdin": {
+      stdout: "agent-config.yaml\0filter\0scrub\0",
+    },
+  });
+  const failure = await failureOf(
+    assertNoConfigFilters(git, ["agent-config.yaml"], "pulling", "TREE"),
+  );
+  expect(failure.error.code).toBe("INPUT_CONFLICT");
+});
+
+test("a local-only path matched by an upstream attribute pattern is refused", async () => {
+  const git = fakeGit({
+    "ls-files": { stdout: "agent-config.yaml\0mcp/local.json\0" },
+    "ls-tree": { stdout: CONFIG_FILE },
+    "check-attr --all -z --stdin": { stdout: "" },
+    "check-attr --source=TREE --all -z --stdin": {
+      stdout:
+        "agent-config.yaml\0filter\0unspecified\0mcp/local.json\0filter\0scrub\0",
+    },
+    config: { exitCode: 1 },
+  });
+  const failure = await failureOf(
+    assertNoConfigFilters(git, ["agent-config.yaml", "mcp"], "pulling", "TREE"),
+  );
+  expect(failure.error.code).toBe("INPUT_CONFLICT");
+});
+
+test("a check-attr without --source support is refused instead of skipping the upstream check", async () => {
+  const git = fakeGit({
+    "ls-files": { stdout: CONFIG_FILE },
+    "ls-tree": { stdout: CONFIG_FILE },
+    "check-attr --all -z --stdin": { stdout: "" },
+    "check-attr --source=TREE --all -z --stdin": { exitCode: 129 },
+  });
+  const failure = await failureOf(
+    assertNoConfigFilters(git, ["agent-config.yaml"], "pulling", "TREE"),
+  );
+  expect(failure.error.code).toBe("UNAVAILABLE");
 });
 
 test("a completed step whose HEAD cannot be read is reported uncertain", async () => {

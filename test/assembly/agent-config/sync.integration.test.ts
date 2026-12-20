@@ -480,6 +480,51 @@ test("setup pull proceeds when a path disables its filter and no driver is confi
   expect(b.head()).toBe(a.head());
 }, 60_000);
 
+test("setup pull refuses a checkout filter added by the upstream commit before merging", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig(".gitattributes", "agent-config.yaml filter=scrub\n");
+  a.writeConfig("instructions/shared/behavior.md", "Filtered upstream.\n");
+  git(a.root, w.gitHome, ["add", "-A"]);
+  git(a.root, w.gitHome, ["commit", "-m", "filtered attributes"]);
+  git(a.root, w.gitHome, ["push"]);
+  git(b.root, w.gitHome, ["config", "filter.scrub.smudge", "cat"]);
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      message:
+        "Git filter scrub on a configuration path can change checked-out content. Remove the filter before pulling.",
+    },
+  });
+  expect(b.head()).toBe(w.seedSha);
+  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+}, 60_000);
+
+test("setup pull refuses a configuration path added under an upstream filtered pattern", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig(".gitattributes", "mcp/** filter=scrub\n");
+  a.writeConfig("mcp/server.json", "{}\n");
+  git(a.root, w.gitHome, ["add", "-A"]);
+  git(a.root, w.gitHome, ["commit", "-m", "filtered mcp path"]);
+  git(a.root, w.gitHome, ["push"]);
+  git(b.root, w.gitHome, ["config", "filter.scrub.smudge", "cat"]);
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      message:
+        "Git filter scrub on a configuration path can change checked-out content. Remove the filter before pulling.",
+    },
+  });
+  expect(b.head()).toBe(w.seedSha);
+}, 60_000);
+
 test("setup pull refuses a dirty tree and diverged history with INPUT_CONFLICT and leaves HEAD unchanged", async () => {
   using w = world();
   const a = w.laptop("laptop-a");

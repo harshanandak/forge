@@ -860,6 +860,7 @@ async function pull(
     git,
     [...CONFIGURATION.folders, ...CONFIGURATION.files],
     "pulling",
+    target,
   );
   const settle: Settle = {
     step: "merge --ff-only",
