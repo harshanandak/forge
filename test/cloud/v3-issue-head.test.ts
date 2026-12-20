@@ -7,6 +7,7 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
+import { resolveIntent } from "../../cloud/src/mcp-idempotency.ts";
 import {
   headEffect,
   headEvent,
@@ -251,6 +252,180 @@ test("the unclear list persists across writes and a restart and flips the state"
     await mcp(other, "issue.orient", { id: "forge-1" }),
   );
   expect(clear.pack).toContain("Issue HEAD: revision 2, clear");
+});
+
+test("an unclear head refuses a new claim with its questions and writes no lease or head", async () => {
+  const { mcp } = await openProject();
+  resultOf(await mcp(owner, "issue.create", { title: "Handoff" }));
+  resultOf(
+    await mcp(owner, "cloud.head-write", {
+      id: "forge-1",
+      expectRevision: 0,
+      current: "Blocked on q1",
+      unclear: ["q1"],
+    }),
+  );
+  const beforePack = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1" }),
+  ).pack;
+  const beforeShow = resultOf<{ leaseState?: unknown }>(
+    await mcp(other, "issue.show", { id: "forge-1" }),
+  );
+  const refused = await mcp(other, "issue.claim", { id: "forge-1" });
+  expect(refused.status).toBe(409);
+  const { error } = refused.body as {
+    error: { code: string; message: string };
+  };
+  expect(error.code).toBe("CLAIM_BLOCKED");
+  expect(error.message).toContain("q1");
+  expect(error.message).toContain("cloud.head-write");
+  expect(error.message).toContain("expectRevision 1");
+  expect(error.message).toContain("no leaseGeneration");
+  expect(error.message).toContain("clears unclear");
+  expect(
+    resultOf<Orient>(await mcp(other, "issue.orient", { id: "forge-1" })).pack,
+  ).toBe(beforePack);
+  const afterShow = resultOf<{ leaseState?: unknown }>(
+    await mcp(other, "issue.show", { id: "forge-1" }),
+  );
+  expect(afterShow.leaseState).toBe(beforeShow.leaseState);
+  expect(afterShow.leaseState).toBeUndefined();
+});
+
+test("orient-and-claim returns the orient packet with a claim refusal for an unclear head", async () => {
+  const { mcp } = await openProject();
+  resultOf(await mcp(owner, "issue.create", { title: "Handoff" }));
+  resultOf(
+    await mcp(owner, "cloud.head-write", {
+      id: "forge-1",
+      expectRevision: 0,
+      current: "Blocked on q1",
+      unclear: ["q1"],
+    }),
+  );
+  const started = resultOf<{
+    claimed: boolean;
+    pack: string;
+    refusal?: { code: string; message: string };
+  }>(await mcp(other, "cloud.orient-and-claim", { id: "forge-1" }));
+  expect(started.claimed).toBe(false);
+  expect(started.refusal?.code).toBe("CLAIM_BLOCKED");
+  expect(started.refusal?.message).toContain("q1");
+  expect(started.pack).toContain("## Issue HEAD");
+  expect(started.pack).toContain("Unclear: q1");
+});
+
+test("a head-write that clears unclear without a lease generation allows the next claim", async () => {
+  const { mcp } = await openProject();
+  resultOf(await mcp(owner, "issue.create", { title: "Handoff" }));
+  resultOf(
+    await mcp(owner, "cloud.head-write", {
+      id: "forge-1",
+      expectRevision: 0,
+      current: "Blocked on q1",
+      unclear: ["q1"],
+    }),
+  );
+  const cleared = resultOf<Head>(
+    await mcp(other, "cloud.head-write", {
+      id: "forge-1",
+      expectRevision: 1,
+      current: "q1 answered",
+    }),
+  );
+  expect(cleared.revision).toBe(2);
+  expect(cleared.unclear).toBeUndefined();
+  const claim = resultOf<{ generation: number }>(
+    await mcp(other, "issue.claim", { id: "forge-1" }),
+  );
+  expect(claim.generation).toBe(1);
+});
+
+test("a live holder can write unclear and still renew and release", async () => {
+  const { f, mcp } = await openProject();
+  resultOf(await mcp(owner, "issue.create", { title: "Handoff" }));
+  const claim = resultOf<{ generation: number }>(
+    await mcp(owner, "issue.claim", { id: "forge-1" }),
+  );
+  const written = resultOf<Head>(
+    await mcp(owner, "cloud.head-write", {
+      id: "forge-1",
+      expectRevision: 0,
+      current: "Blocked on q1",
+      unclear: ["q1"],
+      leaseGeneration: claim.generation,
+    }),
+  );
+  expect(written.leaseGeneration).toBe(claim.generation);
+  const issued = await f.send("devices", {
+    device: owner,
+    session: owner,
+    ttlMs: 3_600_000,
+  });
+  const { token } = (issued.body as { value: { token: string } }).value;
+  let sequence = 0;
+  const command = (op: "issue.renew" | "issue.release") =>
+    f.send(
+      "command",
+      {
+        op,
+        requestId: `unclear-live-${++sequence}`,
+        input: { id: "forge-1" },
+        context: {
+          actor: { kind: "agent", id: owner },
+          session: { id: owner },
+          leaseGeneration: claim.generation,
+        },
+      },
+      { authorization: `Bearer ${token}` },
+    );
+  expect((await command("issue.renew")).status).toBe(200);
+  expect((await command("issue.release")).status).toBe(200);
+});
+
+test("a keyed claim recorded before unclear was set replays its original result", async () => {
+  const { mcp } = await openProject();
+  resultOf(await mcp(owner, "issue.create", { title: "Handoff" }));
+  const keyed = await resolveIntent("a", "issue.claim", {
+    id: "forge-1",
+    intent_id: "claim-before-unclear",
+  });
+  if (keyed.kind !== "keyed") throw new Error("expected a keyed intent");
+  const first = resultOf<{ generation: number; expiresAt: string }>(
+    await mcp(owner, "issue.claim", keyed.input, keyed.requestId),
+  );
+  resultOf(
+    await mcp(owner, "cloud.head-write", {
+      id: "forge-1",
+      expectRevision: 0,
+      current: "Blocked on q1",
+      unclear: ["q1"],
+      leaseGeneration: first.generation,
+    }),
+  );
+  expect(
+    resultOf<{ generation: number; expiresAt: string }>(
+      await mcp(owner, "issue.claim", keyed.input, keyed.requestId),
+    ),
+  ).toEqual(first);
+});
+
+test("an explicitly empty unclear list leaves claim unchanged", async () => {
+  const { mcp } = await openProject();
+  resultOf(await mcp(owner, "issue.create", { title: "Handoff" }));
+  const head = resultOf<Head>(
+    await mcp(owner, "cloud.head-write", {
+      id: "forge-1",
+      expectRevision: 0,
+      current: "Clear",
+      unclear: [],
+    }),
+  );
+  expect(head.unclear).toBeUndefined();
+  const claim = resultOf<{ generation: number }>(
+    await mcp(owner, "issue.claim", { id: "forge-1" }),
+  );
+  expect(claim.generation).toBe(1);
 });
 
 test("a maximum head keeps issue_orient inside 4 KB and the head is never the omitted section", async () => {

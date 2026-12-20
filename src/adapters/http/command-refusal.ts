@@ -70,6 +70,21 @@ function blockersOf(value: unknown): readonly Blocker[] | undefined {
   return edges;
 }
 
+function unclearOf(value: unknown): boolean {
+  const observed = record(value);
+  const list = observed?.unclear;
+  return (
+    Object.keys(observed ?? {})
+      .sort()
+      .join() === "headRevision,unclear" &&
+    Number.isSafeInteger(observed?.headRevision) &&
+    Number(observed?.headRevision) >= 1 &&
+    Array.isArray(list) &&
+    list.length > 0 &&
+    list.every((question) => typeof question === "string" && question !== "")
+  );
+}
+
 /** The one competing-close repair, rebuilt locally from its shown id, whose number is the requested one. */
 function closeRepair(value: unknown, suffix: string): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -143,8 +158,8 @@ export function refusalDetails(
     details = { lease };
   } else if (code === "CLAIM_BLOCKED" && call.op === "issue.claim") {
     const blockers = blockersOf(error.observed);
-    if (blockers === undefined) return undefined;
-    details = { observed: { blockers } };
+    if (blockers !== undefined) details = { observed: { blockers } };
+    else if (!unclearOf(error.observed)) return undefined;
   } else if (code === "INPUT_CONFLICT" && call.op === "issue.close") {
     const repair =
       suffix === undefined ? undefined : closeRepair(error.repair, suffix);

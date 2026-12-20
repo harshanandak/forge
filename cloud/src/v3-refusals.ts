@@ -29,6 +29,7 @@ import {
   LINK_REFUSALS,
   CLOSE_REFUSALS,
 } from "./v3-authority.ts";
+import { headSlotKey, headSlotValid, type HeadValue } from "./v3-issue-head.ts";
 import type {
   claimEffect,
   Frame,
@@ -296,6 +297,31 @@ export function closeDecision(image: V3Image, basis: CloseBasis) {
   });
 }
 
+const UNCLEAR_MESSAGE_ITEM_CHARS = 180;
+
+function unclearQuestion(value: string): string {
+  const inline = value
+    .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (inline === "") return "(empty question)";
+  const chars = [...inline];
+  return chars.length <= UNCLEAR_MESSAGE_ITEM_CHARS
+    ? inline
+    : `${chars.slice(0, UNCLEAR_MESSAGE_ITEM_CHARS - 1).join("")}…`;
+}
+
+function unclearHeadRefusal(head: HeadValue): ForgeFailure {
+  const unclear = head.unclear ?? [];
+  const questions = unclear.map(unclearQuestion);
+  return new ForgeFailure({
+    code: "CLAIM_BLOCKED",
+    message: `Issue HEAD revision ${head.revision} is unclear: ${questions.join("; ")}. Next step: answer with cloud.head-write (expectRevision ${head.revision}, no leaseGeneration) that clears unclear, then retry issue.claim.`,
+    retry: "never",
+    observed: { headRevision: head.revision, unclear },
+  });
+}
+
 export function claimDecision(
   image: V3Image,
   basis: ClaimBasis,
@@ -312,6 +338,15 @@ export function claimDecision(
         refusal: fail("LEASE_STALE", "The claim receipt expired").error,
         recorded: false,
       };
+    const key = headSlotKey(id.slice(5));
+    const stored = image.load("issuehead", key);
+    if (stored !== undefined) {
+      if (!headSlotValid(key, stored))
+        throw fail("UNAVAILABLE", "Invalid Issue HEAD");
+      const head = stored as HeadValue;
+      if (head.unclear !== undefined && head.unclear.length > 0)
+        throw unclearHeadRefusal(head);
+    }
     const claim = { subject: `issue:${id}`, prefix, holder, ttlMs };
     return { effect: effect(image, claim, time, retryUntil) };
   });
