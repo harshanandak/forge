@@ -502,3 +502,45 @@ test("GET and DELETE are 405 and a notification is accepted without an object ca
   expect(notified.status).toBe(202);
   expect(f.objectCalls).toHaveLength(0);
 }, 30_000);
+
+test("hosted initialize returns instructions matched to pinned, viewer and unified surfaces", async () => {
+  const f = await setup({
+    members: ["user_member", "user_viewer"],
+    roles: { user_member: "member", user_viewer: "viewer" },
+  });
+  const initBody = rpc("initialize", { protocolVersion: "2025-11-25" });
+
+  const pinned = (await (
+    await f.call(post("a", await f.token("a", "user_member"), initBody))
+  ).json()) as { result: { instructions?: string } };
+  expect(pinned.result.instructions).toContain("issue_orient {id}");
+  expect(pinned.result.instructions).toContain("orient_and_claim");
+  expect(pinned.result.instructions).toContain("intent_id");
+  expect(pinned.result.instructions).not.toContain("list_projects");
+  expect(pinned.result.instructions).not.toContain("setup.route");
+
+  const viewer = (await (
+    await f.call(post("a", await f.token("a", "user_viewer"), initBody))
+  ).json()) as { result: { instructions?: string } };
+  expect(viewer.result.instructions).toContain("issue_orient {id}");
+  expect(viewer.result.instructions).not.toContain("intent_id");
+  expect(viewer.result.instructions).not.toContain("orient_and_claim");
+
+  const unifiedToken = await f.sign({
+    aud: `${ORIGIN}/mcp`,
+    sub: "user_owner",
+  });
+  const unified = (await (
+    await f.call(
+      new Request(`${ORIGIN}/mcp`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${unifiedToken}` },
+        body: initBody,
+      }),
+    )
+  ).json()) as { result: { instructions?: string } };
+  expect(unified.result.instructions).toContain("list_projects");
+  expect(unified.result.instructions).toContain("pass project on every call");
+  expect(unified.result.instructions).toContain("orient_and_claim");
+  expect(unified.result.instructions).toContain("intent_id");
+}, 30_000);

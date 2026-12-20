@@ -109,6 +109,7 @@ interface WireSkill {
 interface Reply {
   id: number;
   result?: {
+    instructions?: string;
     content?: { text: string }[];
     isError?: boolean;
     contents?: { text?: string; blob?: string }[];
@@ -994,4 +995,47 @@ test("mcp_unknown_command_is_not_captured", async () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}, 30_000);
+
+test("MCP instructions mention intent_id only when a retryKey tool is served", async () => {
+  const keyedLine =
+    "Writes: when a tool input schema lists intent_id, pass a fresh one per logical write; after a timeout retry with the same intent_id and identical arguments; never reuse it for different arguments. Omit intent_id where the schema lacks it.";
+  await withProject(
+    { blocks: {}, mcp: { expose: ["block.add"] } },
+    async (assembly) => {
+      await withConnection(assembly, async (rpc, discovery) => {
+        const tools = (await rpc("tools/list")).result?.tools?.map(
+          ({ name }) => name,
+        );
+        expect(tools).toContain("block_add");
+        expect(discovery.result?.instructions).toBeDefined();
+        expect(discovery.result?.instructions).not.toContain("intent_id");
+      });
+    },
+  );
+  await withProject(
+    {
+      blocks: { memory: { source: { builtin: "forge/memory" } } },
+      mcp: { expose: ["memory.add"] },
+    },
+    async (assembly) => {
+      const staged = stageBlock("memory", join(assembly.root, "builtins"));
+      const source = fileURLToPath(firstPartyBlocks["forge/memory"]!);
+      const open = blockCapture.open.bind(blockCapture);
+      const capture = spyOn(blockCapture, "open").mockImplementation((path) =>
+        open(path === source ? staged : path),
+      );
+      try {
+        await withConnection(assembly, async (rpc, discovery) => {
+          const tools = (await rpc("tools/list")).result?.tools?.map(
+            ({ name }) => name,
+          );
+          expect(tools).toContain("memory_add");
+          expect(discovery.result?.instructions).toContain(keyedLine);
+        });
+      } finally {
+        capture.mockRestore();
+      }
+    },
+  );
 }, 30_000);

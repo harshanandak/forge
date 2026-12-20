@@ -214,6 +214,7 @@ export function createMcpTransport(): McpTransportPort {
         });
         const handle = serveStdio(
           () => {
+            const instructions = options.instructions?.();
             const server = new Server(
               { name: options.serverName, version: options.serverVersion },
               {
@@ -225,6 +226,7 @@ export function createMcpTransport(): McpTransportPort {
                       ? {}
                       : { resources: {} }),
                 },
+                ...(instructions === undefined ? {} : { instructions }),
               },
             );
             if (

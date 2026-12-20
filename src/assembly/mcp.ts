@@ -2,6 +2,7 @@
 import { dispatch, type CallOptions } from "../surface/dispatch.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { mcpToolName } from "../contract/naming.ts";
+import { mcpGuide } from "../contract/mcp-guide.ts";
 import { isAgentCallable, selectMcpTools } from "../contract/mcp.ts";
 import type { McpTransportPort } from "../ports/mcp-transport.ts";
 import type { Assembly } from "./index.ts";
@@ -90,10 +91,35 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
         const { orientItemFromShow } = await import("./issue-orient.ts");
         return orientItemFromShow(answer.result)?.id;
       };
+      const instructions = () => {
+        const { candidates, exposure, handlers } = request();
+        const listed = new Set(handlers.listTools().map((tool) => tool.name));
+        const toolFor = (op: string) => {
+          const name = mcpToolName(op, exposure.toolPrefix);
+          return name !== undefined && listed.has(name) ? name : undefined;
+        };
+        const keyedWrites = candidates.some(
+          (entry) =>
+            entry.declaration.retryKey === true &&
+            exposure.readOnly !== true &&
+            toolFor(entry.op) !== undefined,
+        );
+        return mcpGuide({
+          orientTool: toolFor("issue.orient"),
+          orientAndClaimTool: toolFor("cloud.orient-and-claim"),
+          contextOrientTemplate: "forge-context://orient/{issue}",
+          routeTool: toolFor("route.get"),
+          keyedWrites,
+          skills: assembly.mcpSkills !== undefined,
+          hosted: false,
+          multiProject: false,
+        });
+      };
       const { createMcpTransport } =
         await import("../adapters/mcp-transport/index.ts");
       return createMcpTransport().open({
         ...options,
+        instructions,
         skills: assembly.mcpSkills,
         contextDocs: createProjectContextResources(
           assembly.root,
