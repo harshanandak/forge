@@ -33,7 +33,10 @@ const KILLED: Partial<ProcessResult> = { exitCode: null, signal: "SIGKILL" };
 
 type Reply = Partial<ProcessResult> | Error;
 
-function fakeGit(replies: Readonly<Record<string, Reply>>, calls: string[] = []): GitRunner {
+function fakeGit(
+  replies: Readonly<Record<string, Reply>>,
+  calls: string[] = [],
+): GitRunner {
   return {
     run: (_step, args) => {
       const key = args[0] ?? "";
@@ -52,7 +55,11 @@ const logOf = (parent: string, tree: string, subject: string): Reply => ({
 });
 const ourCommit = logOf(BEFORE, TREE, SUBJECT);
 
-const commitExpected: Expected = { parent: BEFORE, tree: TREE, subject: SUBJECT };
+const commitExpected: Expected = {
+  parent: BEFORE,
+  tree: TREE,
+  subject: SUBJECT,
+};
 
 function mutation(overrides: Partial<Mutation>): Mutation {
   return {
@@ -107,7 +114,14 @@ test("an interrupted first commit in an unborn repository reports committed from
     commit: KILLED,
   });
   const failure = await failureOf(
-    runMutation(git, git, mutation({ before: null, expected: { parent: null, tree: TREE, subject: SUBJECT } })),
+    runMutation(
+      git,
+      git,
+      mutation({
+        before: null,
+        expected: { parent: null, tree: TREE, subject: SUBJECT },
+      }),
+    ),
   );
   expect(failure.error.observed).toEqual({
     before: null,
@@ -125,7 +139,14 @@ test("an unborn repository still unborn after an interrupted commit reports unch
     commit: KILLED,
   });
   const failure = await failureOf(
-    runMutation(git, git, mutation({ before: null, expected: { parent: null, tree: TREE, subject: SUBJECT } })),
+    runMutation(
+      git,
+      git,
+      mutation({
+        before: null,
+        expected: { parent: null, tree: TREE, subject: SUBJECT },
+      }),
+    ),
   );
   expect(failure.error.observed).toEqual({
     before: null,
@@ -286,7 +307,7 @@ test("a timed-out HEAD probe after an interruption reports uncertain with the be
 });
 
 test("an interrupted fast-forward attributed by its target sha reports changed", async () => {
-  const git = fakeGit({ "rev-parse": headIs(AFTER), "merge": KILLED });
+  const git = fakeGit({ "rev-parse": headIs(AFTER), merge: KILLED });
   const failure = await failureOf(
     runMutation(
       git,
@@ -308,7 +329,7 @@ test("an interrupted fast-forward attributed by its target sha reports changed",
 });
 
 test("a foreign fast-forward is not attributed to the pull", async () => {
-  const git = fakeGit({ "rev-parse": headIs(FOREIGN), "merge": KILLED });
+  const git = fakeGit({ "rev-parse": headIs(FOREIGN), merge: KILLED });
   const failure = await failureOf(
     runMutation(
       git,

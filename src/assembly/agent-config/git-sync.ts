@@ -219,8 +219,7 @@ async function reportOf(
   const moved = head.sha !== settle.before;
   const identified =
     !moved ||
-    (head.sha !== null &&
-      (await attributed(probe, settle.expected, head.sha)));
+    (head.sha !== null && (await attributed(probe, settle.expected, head.sha)));
   const state = !moved
     ? "unchanged"
     : identified
@@ -245,7 +244,13 @@ export async function interruptedHead(
   settle: Settle,
   extra: Extra = {},
 ): Promise<ForgeFailure> {
-  return reportOf(probe, await probeHead(probe), settle, "did not finish", extra);
+  return reportOf(
+    probe,
+    await probeHead(probe),
+    settle,
+    "did not finish",
+    extra,
+  );
 }
 
 export async function completedHead(
