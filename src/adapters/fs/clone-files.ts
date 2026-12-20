@@ -121,6 +121,7 @@ export interface CloneFilesLease {
 interface CloneFilesTestHooks {
   beforeCommit?(): void;
   afterClaim?(): void;
+  sweepTimer?(callback: () => void, milliseconds: number): () => void;
 }
 export interface CloneFileInspection {
   readonly regular: boolean;
@@ -654,6 +655,13 @@ function laneTarget(path: string, lanes: string): string {
   laneWithin(realpathSync.native(lanes), target);
   return target;
 }
+const laneSweepTimer = (
+  callback: () => void,
+  milliseconds: number,
+): (() => void) => {
+  const timer = setTimeout(callback, milliseconds);
+  return () => clearTimeout(timer);
+};
 function createCloneFilesAccess(
   options: CloneFilesOptions,
   hooks: CloneFilesTestHooks = {},
@@ -1363,17 +1371,26 @@ function createCloneFilesAccess(
       laneChecks(path, lanes);
       if (stat(lanes) === null || stat(path) === null) return undefined;
       if (milliseconds <= 0) return path;
-      const done = await Promise.race([
-        rm(path, { recursive: true, force: true }).then(
-          () => true,
-          () => true,
-        ),
-        new Promise<boolean>((resolve) =>
-          setTimeout(() => resolve(false), milliseconds),
-        ),
-      ]);
-      if (!done || stat(path) !== null) return path;
-      return undefined;
+      let cancel = () => {};
+      const expired = new Promise<boolean>((resolve) => {
+        cancel = (hooks.sweepTimer ?? laneSweepTimer)(
+          () => resolve(false),
+          milliseconds,
+        );
+      });
+      let done: boolean;
+      try {
+        done = await Promise.race([
+          rm(path, { recursive: true, force: true }).then(
+            () => true,
+            () => true,
+          ),
+          expired,
+        ]);
+      } finally {
+        cancel();
+      }
+      return done && stat(path) === null ? undefined : path;
     },
     list(
       path: string,

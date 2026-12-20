@@ -5722,6 +5722,7 @@ const operations: Operations<WorkOperations> = {
   },
 
   "lane.close": async (call) => {
+    const LANE_DISCARD_RESERVE_MS = 45_000;
     const { input, services, config, signal, deadline } = call;
     const { state, ids, id } = issueTarget(services, config, input.id),
       laneId = laneKey(id, input.attempt);
@@ -6464,7 +6465,7 @@ const operations: Operations<WorkOperations> = {
           discardLeftover = await files.laneSweep(
             discardTrash,
             `${slash(checkout)}/.worktrees`,
-            deadline - clock(),
+            Math.max(0, deadline - clock() - LANE_DISCARD_RESERVE_MS),
           );
       }
       if (found === "unknown")

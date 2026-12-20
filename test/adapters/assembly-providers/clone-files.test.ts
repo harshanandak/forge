@@ -189,6 +189,24 @@ test("lane sweep reports the trash path while deletion outlives the deadline", a
   expect(existsSync(trash!)).toBe(false);
 }, 30000);
 
+test("lane sweep clears its deadline timer when deletion finishes early", async () => {
+  const { projectRoot, options } = fixture();
+  const lanes = join(projectRoot, ".worktrees"),
+    lane = join(lanes, "lane");
+  mkdirSync(join(lane, "node_modules"), { recursive: true });
+  let cancelled = false;
+  const files = createCloneFiles(options, {
+    sweepTimer: () => () => {
+      cancelled = true;
+    },
+  });
+  const trash = files.laneDiscard(lane, lanes, ["node_modules/"]);
+  expect(trash).toBeString();
+  expect(await files.laneSweep(trash!, lanes, 60000)).toBeUndefined();
+  expect(cancelled).toBe(true);
+  expect(existsSync(trash!)).toBe(false);
+}, 30000);
+
 test("write authority and cancellation are enforced before creating directories", () => {
   const denied = fixture(false);
   expect(() => denied.files.write("nested/config", "x")).toThrow(

@@ -121,6 +121,7 @@ async function fixture(seedLink = true, pullUrl = url) {
     ignored: "",
     trash: "/project/.worktrees/.discard-lane-000000",
     sweepLeftover: false,
+    sweepMilliseconds: -1,
     ancestor: true,
     prBase: "main",
     prState: "MERGED",
@@ -199,8 +200,9 @@ async function fixture(seedLink = true, pullUrl = url) {
         flags.calls.push(["laneDiscard", ...entries]);
         return flags.trash;
       },
-      laneSweep: (path: string, _lanes: string, _milliseconds: number) => {
+      laneSweep: (path: string, _lanes: string, milliseconds: number) => {
         flags.calls.push(["laneSweep", path]);
+        flags.sweepMilliseconds = milliseconds;
         return Promise.resolve(flags.sweepLeftover ? path : undefined);
       },
       inspect() {},
@@ -739,6 +741,25 @@ test("a trash directory still deleting past the deadline lands as a leftover rmd
       empty: false,
       next: [["rmdir", ".worktrees/.discard-lane-000000"]],
     });
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a nearly exhausted deadline cuts the trash sweep budget to zero and still warns with the leftover path", async () => {
+  const f = await fixture();
+  try {
+    f.flags.ignored = "!! node_modules/\0";
+    f.flags.sweepLeftover = true;
+    const result = (await f.close(
+      { discardIgnored: true },
+      { deadline: f.time.value + 30_000 },
+    )) as { removed: boolean; leftover?: { next: string[][] } };
+    expect(result).toMatchObject({ removed: true });
+    expect(f.flags.sweepMilliseconds).toBe(0);
+    expect(result.leftover?.next).toEqual([
+      ["rmdir", ".worktrees/.discard-lane-000000"],
+    ]);
   } finally {
     await f.dispose();
   }
