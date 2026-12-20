@@ -22,7 +22,44 @@ ServerResponse.prototype.writeHead = function (status, ...args) {
 };
 
 globalThis.boardTiming = mark;
+let lastTick = performance.now();
+setInterval(() => {
+  const now = performance.now();
+  if (now - lastTick > 100) mark(`event loop gap ${Math.round(now - lastTick)}ms`);
+  lastTick = now;
+}, 25).unref();
 const snippets = {
+  "/core/state/index.js": `
+    for (const name of ["initialize", "put", "putMany", "delete", "putManyRemoving", "get", "listRange"]) {
+      const original = StateOwner.prototype[name];
+      if (typeof original !== "function") continue;
+      StateOwner.prototype[name] = function (...args) {
+        globalThis.boardTiming("owner " + name + " start");
+        try { return Reflect.apply(original, this, args); }
+        finally { globalThis.boardTiming("owner " + name + " end"); }
+      };
+    }`,
+  "/assembly/state.js": `
+    for (const name of ["open", "acquire", "close", "unpin"]) {
+      const original = LocalState.prototype[name];
+      LocalState.prototype[name] = function (...args) {
+        const kind = typeof args[0] === "boolean" ? (args[0] ? " write" : " read") : "";
+        const label = "LocalState " + name + kind;
+        globalThis.boardTiming(label + " start");
+        const done = () => globalThis.boardTiming(label + " end");
+        let result;
+        try { result = Reflect.apply(original, this, args); }
+        catch (error) { done(); throw error; }
+        return Promise.resolve(result).finally(done);
+      };
+    }`,
+  "/assembly/board/store.js": `
+    const originalCreateChannel = createChannel;
+    createChannel = (...args) => {
+      globalThis.boardTiming("createChannel start");
+      try { return originalCreateChannel(...args); }
+      finally { globalThis.boardTiming("createChannel end"); }
+    };`,
   "/store-sqlite/authority-lock.js": `
     const originalAuthority = openAuthorityLock;
     openAuthorityLock = async (...args) => {
