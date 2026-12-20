@@ -499,6 +499,27 @@ test("lane-close proof refuses merge=set with merge.set.driver before it can run
   expect(existsSync(join(fixture.root, "marker"))).toBe(false);
 }, 30_000);
 
+for (const [path, renameMain] of [
+  ["tracked", false],
+  ["renamed", true],
+] as const)
+  test(`lane-close proof refuses merge=evil on ${path} without a configured driver`, async () => {
+    const outcome = await mergeProofOutcome(
+      mergeProofFixture({
+        attribute: "merge=evil",
+        base: "base\n",
+        pr: "feature\n",
+        main: "base\n",
+        final: "feature\n",
+        renameMain,
+      }),
+    );
+    expect(outcome).toEqual({
+      code: "INPUT_CONFLICT",
+      message: `Custom merge driver attribute on "${path}" makes the lane-close proof unsafe`,
+    });
+  }, 30_000);
+
 test("lane-close proof refuses a custom merge driver before it can run", async () => {
   const fixture = mergeProofFixture({
     attribute: "merge=evil",
