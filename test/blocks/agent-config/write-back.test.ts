@@ -313,6 +313,58 @@ test("operation flags with values do not hide a named or positional write-back i
   });
 }, 5000);
 
+const inlineId = (cmd: string) =>
+  receipt({
+    tool_name: "exec_command",
+    tool_input: { cmd },
+    tool_response: {
+      stdout: JSON.stringify({ ok: true, op: "issue.comment", result }),
+    },
+  });
+
+test("a double-quoted inline --id names the write-back issue", () => {
+  const claims: Claims = new Map();
+  record(claims, { id, generation: 2 });
+  const event = inlineId("forge issue comment --id=\"demo-1\" --body 'Done'");
+  expect(event).toEqual({ id, generation: 2, writeBack: true });
+  expect(record(claims, event!)).toBe(true);
+  expect(claims.get(id)?.written).toBe(true);
+}, 5000);
+
+test("a single-quoted inline --id names the write-back issue", () => {
+  const claims: Claims = new Map();
+  record(claims, { id, generation: 2 });
+  const event = inlineId("forge issue comment --id='demo-1' --body 'Done'");
+  expect(event).toEqual({ id, generation: 2, writeBack: true });
+  expect(record(claims, event!)).toBe(true);
+  expect(claims.get(id)?.written).toBe(true);
+}, 5000);
+
+test("a boolean flag before the positional id does not hide it", () => {
+  const claims: Claims = new Map();
+  record(claims, { id, generation: 2 });
+  for (const flag of ["--json", "--text", "--mcp"]) {
+    const event = receipt({
+      tool_name: "exec_command",
+      tool_input: { cmd: `forge issue close ${flag} demo-1 --receipt r` },
+      tool_response: {
+        stdout: JSON.stringify({
+          ok: true,
+          op: "issue.close",
+          result: { id, lease: { generation: 2 } },
+        }),
+      },
+    });
+    expect(event).toEqual({ id, generation: 2, writeBack: true });
+    expect(record(claims, event!)).toBe(true);
+    claims.get(id)!.written = false;
+  }
+}, 5000);
+
+test("an unknown flag before the positional id stays fail-closed", () => {
+  expect(inlineId("forge issue comment --weird demo-1")).toBeUndefined();
+}, 5000);
+
 const reply = (verb: string, target: string, result: object) => ({
   tool_name: "exec_command",
   tool_input: { cmd: "forge-next issue " + verb + " " + target },
