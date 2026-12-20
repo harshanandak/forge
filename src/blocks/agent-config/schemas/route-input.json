@@ -6,6 +6,16 @@
     "role": {
       "type": "string",
       "minLength": 1
+    },
+    "size": {
+      "enum": ["small", "normal", "hard"]
+    },
+    "explicit": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
     }
   }
 }

@@ -168,6 +168,46 @@ test("temporary overrides expire at the exact instant and IDs are unique", () =>
   expect(activeTemporary(routing, until)).toEqual([]);
   reject({ ...policy, temporary: [override, { ...override, target: "C" }] });
 });
+test("Fable models must be explicitOnly and pool fields carry through", () => {
+  const fable = {
+    provider: "claude",
+    model: "Fable-3",
+    explicitOnly: true,
+    pool: "canary-quota",
+  };
+  expect(
+    bundle({ ...policy, targets: { ...targets, D: fable } }).routingPolicy,
+  ).toMatchObject({ targets: { D: fable } });
+  for (const entry of [
+    { provider: "claude", model: "fable-1" },
+    { provider: "opencode", model: "my-FABLE", explicitOnly: false },
+  ]) {
+    const result = compile({ ...policy, targets: { ...targets, D: entry } });
+    if (result.ok) throw new Error("Accepted a Fable target");
+    expect(result.problems[0]).toMatchObject({
+      at: "/targets/D/explicitOnly",
+      message: "Fable targets must be explicitOnly.",
+    });
+  }
+});
+
+test("pool accepts any snapshot pool key up to the shared length cap", () => {
+  for (const pool of ["codex/alpha", "claude beta@fast", "x".repeat(256)])
+    expect(
+      bundle({
+        ...policy,
+        targets: { ...targets, C: { ...targets.C, pool } },
+      }).routingPolicy,
+    ).toMatchObject({ targets: { C: { pool } } });
+  for (const pool of ["", "x".repeat(257)])
+    expect(
+      reject({
+        ...policy,
+        targets: { ...targets, C: { ...targets.C, pool } },
+      }),
+    ).toContain("/targets");
+});
+
 test("legacy provider instance targets retain explicit options", () => {
   const legacy = {
     ...policy,

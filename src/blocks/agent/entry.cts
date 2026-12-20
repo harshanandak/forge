@@ -82,6 +82,7 @@ type RouteCall = DetectCall & {
     readonly role: string;
     readonly project: string;
     readonly size?: "small" | "normal" | "hard";
+    readonly explicit?: readonly string[];
   };
   readonly services: DetectCall["services"] & {
     readonly process: ProcessPort & { readonly cwd: string };
@@ -136,6 +137,7 @@ async function routeGet({ input, services, signal }: RouteCall) {
     "--project",
     input.project,
     ...(input.size === undefined ? [] : ["--size", input.size]),
+    ...(input.explicit ?? []).flatMap((id) => ["--explicit", id]),
     "--json",
   ];
   let ran: Awaited<ReturnType<ProcessPort["run"]>>;

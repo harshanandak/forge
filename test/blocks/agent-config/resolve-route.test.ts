@@ -1,8 +1,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { yamlConfigCodec } from "../../../src/adapters/config-yaml/index.ts";
 import { compileBundle } from "../../../src/blocks/agent-config/index.ts";
+import type { QuotaSnapshot } from "../../../src/blocks/agent-config/quota-pace.ts";
 import {
   resolveRoute,
+  resolveRouteChain,
   type VerifiedScope,
 } from "../../../src/blocks/agent-config/resolve-route.ts";
 import { validateRoutingPolicy } from "../../../src/blocks/agent-config/routing-policy.ts";
@@ -222,6 +224,243 @@ test("priority without an effort skips to the next eligible nested fallback", ()
       },
       base,
     },
+  });
+  expect(resolveRoute(policy, scope, "build", now)).toEqual({
+    ok: true,
+    ...base,
+  });
+});
+
+const fable = {
+  provider: "claude",
+  model: "fable-1",
+  explicitOnly: true,
+} as const;
+const placements = (extra: VerifiedScope["placements"]): VerifiedScope => ({
+  ...scope,
+  placements: { ...scope.placements, ...extra },
+});
+const quota = (pools: QuotaSnapshot["pools"]): QuotaSnapshot => ({
+  schemaVersion: "forge.quota-snapshot/1",
+  observedAt: "2030-01-01T00:00:00Z",
+  pools,
+});
+
+test("explicitOnly fallbacks are dropped unless the context names the target id", () => {
+  const policy = validated({
+    ...saved,
+    targets: { base: { ...base, fallbacks: ["fable"] }, fable },
+  });
+  const rich = placements({
+    fable: { provider: "claude", model: "fable-1", zoneOrOrg: "personal" },
+  });
+  const dropped = resolveRouteChain(policy, rich, "build", now, {
+    explicit: [],
+  });
+  expect(dropped).toMatchObject({
+    ok: true,
+    primary: base,
+    fallbacks: [],
+    quota: { size: "normal" },
+  });
+  if (dropped.ok)
+    expect(dropped.quota?.candidates.map(({ model }) => model)).toEqual([
+      "alpha",
+    ]);
+  const named = resolveRouteChain(policy, rich, "build", now, {
+    explicit: ["fable"],
+  });
+  expect(named).toMatchObject({
+    ok: true,
+    primary: base,
+    fallbacks: [{ provider: "claude", model: "fable-1" }],
+  });
+  if (named.ok) expect(named.fallbacks[0]).not.toHaveProperty("pool");
+});
+
+test("an explicitOnly primary yields the next fallback or no eligible target", () => {
+  const policy = validated({
+    ...saved,
+    roles: { build: { target: "fable" } },
+    targets: { fable, spare },
+  });
+  const rich = placements({
+    fable: { provider: "claude", model: "fable-1", zoneOrOrg: "personal" },
+  });
+  expect(
+    resolveRouteChain(policy, rich, "build", now, { explicit: ["other"] }),
+  ).toEqual(denied);
+  expect(
+    resolveRouteChain(policy, rich, "build", now, { explicit: ["fable"] }),
+  ).toMatchObject({
+    ok: true,
+    primary: { provider: "claude", model: "fable-1" },
+  });
+  const chained = validated({
+    ...saved,
+    roles: { build: { target: "fable" } },
+    targets: { fable: { ...fable, fallbacks: ["fast"] }, fast },
+  });
+  expect(resolveRouteChain(chained, rich, "build", now, {})).toMatchObject({
+    ok: true,
+    primary: fast,
+  });
+});
+
+test("a denied target stays absent even when its pool is surplus", () => {
+  const policy = validated({
+    ...saved,
+    targets: {
+      base: { ...base, fallbacks: ["spare"] },
+      spare: { ...spare, pool: "glut" },
+    },
+  });
+  const surplus = quota({ glut: { usedPct: 5, windowElapsedPct: 90 } });
+  const rich = placements({
+    spare: {
+      provider: "opencode",
+      model: "gamma",
+      zoneOrOrg: "personal",
+    },
+  });
+  const restrictions = {
+    ...scope.restrictions,
+    zoneOrOrg: { deniedTargets: ["spare"] },
+  } as const;
+  for (const deniedScope of [{ ...rich, restrictions }, scope]) {
+    const result = resolveRouteChain(policy, deniedScope, "build", now, {
+      quota: surplus,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      primary: base,
+      fallbacks: [],
+    });
+    if (result.ok)
+      expect(result.quota?.candidates.map(({ model }) => model)).toEqual([
+        "alpha",
+      ]);
+  }
+});
+
+test("surplus promotes ahead of a normal primary at size normal", () => {
+  const policy = validated({
+    ...saved,
+    targets: {
+      base: { ...base, pool: "steady", fallbacks: ["fast"] },
+      fast: { ...fast, pool: "glut" },
+    },
+  });
+  const snapshot = quota({
+    steady: { usedPct: 50, windowElapsedPct: 60 },
+    glut: { usedPct: 10, windowElapsedPct: 90 },
+  });
+  const result = resolveRouteChain(policy, scope, "build", now, {
+    quota: snapshot,
+    size: "normal",
+  });
+  expect(result).toMatchObject({
+    ok: true,
+    primary: fast,
+    fallbacks: [base],
+    quota: {
+      size: "normal",
+      snapshotAt: "2030-01-01T00:00:00Z",
+      candidates: [
+        { pool: "steady", state: "normal", action: "demoted" },
+        { pool: "glut", state: "surplus", action: "promoted" },
+      ],
+    },
+  });
+  if (result.ok) expect(result.primary).not.toHaveProperty("pool");
+});
+
+test("a hot primary demotes for small but keeps first place for hard", () => {
+  const policy = validated({
+    ...saved,
+    targets: {
+      base: { ...base, pool: "sear", fallbacks: ["fast"] },
+      fast: { ...fast, pool: "steady" },
+    },
+  });
+  const snapshot = quota({
+    sear: { usedPct: 90, windowElapsedPct: 40 },
+    steady: { usedPct: 50, windowElapsedPct: 60 },
+  });
+  for (const [size, firstModel] of [
+    ["small", "beta"],
+    ["hard", "alpha"],
+  ] as const) {
+    const result = resolveRouteChain(policy, scope, "build", now, {
+      quota: snapshot,
+      size,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      primary: { model: firstModel },
+      quota: {
+        candidates: [
+          { pool: "sear", state: "hot" },
+          { pool: "steady", state: "normal" },
+        ],
+      },
+    });
+  }
+});
+
+test("exhausted pools refuse with retryAt and recover once cooldown passes", () => {
+  const policy = validated({
+    ...saved,
+    targets: {
+      base: { ...base, pool: "sear", fallbacks: ["fast"] },
+      fast: { ...fast, pool: "ember" },
+    },
+  });
+  const reset = "2030-01-01T06:00:00Z";
+  const exhausted = quota({
+    sear: { usedPct: 99, resetsAt: reset },
+    ember: { usedPct: 97, resetsAt: "2030-01-01T08:00:00Z" },
+  });
+  expect(
+    resolveRouteChain(policy, scope, "build", now, { quota: exhausted }),
+  ).toEqual({ ok: false, code: "QUOTA_EXHAUSTED", retryAt: reset });
+  const cooled = quota({
+    sear: { cooldownUntil: "2029-12-31T00:00:00Z" },
+    ember: { usedPct: 40, windowElapsedPct: 60 },
+  });
+  expect(
+    resolveRouteChain(policy, scope, "build", now, { quota: cooled }),
+  ).toMatchObject({ ok: true, primary: fast });
+});
+
+test("resolveRouteChain without context is identical to the existing output", () => {
+  const policy = validated({
+    ...saved,
+    targets: {
+      ...saved.targets,
+      base: { ...base, fallbacks: ["fast"] },
+    },
+  });
+  expect(resolveRouteChain(policy, scope, "build", now)).toEqual({
+    ok: true,
+    primary: base,
+    fallbacks: [fast],
+  });
+});
+
+test("an unpaced chain strips the internal pool field from every choice", () => {
+  const policy = validated({
+    ...saved,
+    targets: {
+      base: { ...base, pool: "claude/alpha", fallbacks: ["fast"] },
+      fast: { ...fast, pool: "codex/beta" },
+      spare,
+    },
+  });
+  expect(resolveRouteChain(policy, scope, "build", now)).toEqual({
+    ok: true,
+    primary: base,
+    fallbacks: [fast],
   });
   expect(resolveRoute(policy, scope, "build", now)).toEqual({
     ok: true,

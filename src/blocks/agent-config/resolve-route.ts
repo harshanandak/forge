@@ -1,3 +1,9 @@
+import {
+  paceChain,
+  type PaceCandidate,
+  type PaceSize,
+  type QuotaSnapshot,
+} from "./quota-pace.ts";
 import { routeOptions, type RouteTarget } from "./route-options.ts";
 import { activeTemporary, type RoutingPolicy } from "./routing-policy.ts";
 
@@ -16,6 +22,19 @@ export type VerifiedScope = Readonly<Identity> & {
   readonly restrictions: Readonly<Record<keyof Identity, Restrictions>>;
 };
 
+export type RouteContext = {
+  readonly quota?: QuotaSnapshot;
+  readonly size?: PaceSize;
+  readonly explicit?: readonly string[];
+};
+
+export type QuotaDiagnostics = {
+  readonly snapshotAt?: string;
+  readonly size: PaceSize;
+  readonly candidates: readonly PaceCandidate[];
+  readonly warning?: string;
+};
+
 export type RouteResult =
   | {
       ok: false;
@@ -23,7 +42,9 @@ export type RouteResult =
         | "POLICY_UNAVAILABLE"
         | "UNKNOWN_ROLE"
         | "SCOPE_MISMATCH"
-        | "NO_ELIGIBLE_TARGET";
+        | "NO_ELIGIBLE_TARGET"
+        | "QUOTA_EXHAUSTED";
+      retryAt?: string;
     }
   | {
       ok: true;
@@ -64,17 +85,24 @@ function eligible(scope: VerifiedScope, id: string, target: RouteTarget) {
 }
 
 type Choice = Omit<Extract<RouteResult, { ok: true }>, "ok">;
+type Row = Choice & { readonly pool?: string };
 type Chain =
   | Extract<RouteResult, { ok: false }>
-  | { ok: true; primary: Choice; fallbacks: Choice[] };
+  | {
+      ok: true;
+      primary: Choice;
+      fallbacks: Choice[];
+      quota?: QuotaDiagnostics;
+    };
 
 export function resolveRoute(
   policy: RoutingPolicy,
   scope: VerifiedScope,
   role: string,
   now: number,
+  context?: RouteContext,
 ): RouteResult {
-  const result = resolveRouteChain(policy, scope, role, now);
+  const result = resolveRouteChain(policy, scope, role, now, context);
   return result.ok ? { ok: true, ...result.primary } : result;
 }
 
@@ -83,8 +111,9 @@ export function resolveRouteChain(
   scope: VerifiedScope,
   role: string,
   now: number,
+  context?: RouteContext,
 ): Chain {
-  const choices: Choice[] = [];
+  const choices: Row[] = [];
   if (!policy.available) return { ok: false, code: "POLICY_UNAVAILABLE" };
   const binding = policy.roles[role];
   if (!Object.hasOwn(policy.roles, role) || !binding)
@@ -102,6 +131,7 @@ export function resolveRouteChain(
       selected = entry;
   }
 
+  const explicit = new Set(context?.explicit ?? []);
   const pending = [selected.target];
   const seen = new Set<string>();
   while (pending.length) {
@@ -110,20 +140,53 @@ export function resolveRouteChain(
     seen.add(id);
     const target = policy.targets[id];
     if (!target) continue;
-    if (eligible(scope, id, target)) {
+    if (
+      eligible(scope, id, target) &&
+      (target.explicitOnly !== true || explicit.has(id))
+    ) {
       const options = routeOptions(target);
       if (options)
         choices.push({
           provider: target.provider,
           model: target.model,
           options,
+          ...(target.pool === undefined ? {} : { pool: target.pool }),
         });
     }
     for (const next of (target.fallbacks ?? []).toReversed())
       pending.push(next);
   }
-  const [primary, ...fallbacks] = choices;
-  return primary
-    ? { ok: true, primary, fallbacks }
-    : { ok: false, code: "NO_ELIGIBLE_TARGET" };
+  if (context === undefined) {
+    const [primary, ...fallbacks] = choices.map(
+      ({ provider, model, options }): Choice => ({ provider, model, options }),
+    );
+    return primary
+      ? { ok: true, primary, fallbacks }
+      : { ok: false, code: "NO_ELIGIBLE_TARGET" };
+  }
+  const size = context.size ?? "normal";
+  const paced = paceChain(choices, context.quota, { size, now });
+  const [first, ...rest] = paced.chain.map(
+    ({ provider, model, options }): Choice => ({ provider, model, options }),
+  );
+  if (first === undefined)
+    return choices.length === 0
+      ? { ok: false, code: "NO_ELIGIBLE_TARGET" }
+      : {
+          ok: false,
+          code: "QUOTA_EXHAUSTED",
+          ...(paced.retryAt === undefined ? {} : { retryAt: paced.retryAt }),
+        };
+  return {
+    ok: true,
+    primary: first,
+    fallbacks: rest,
+    quota: {
+      size,
+      candidates: paced.candidates,
+      ...(context.quota === undefined
+        ? {}
+        : { snapshotAt: context.quota.observedAt }),
+    },
+  };
 }

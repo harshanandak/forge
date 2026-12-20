@@ -39,6 +39,10 @@
     "catalogHash": {
       "type": "string",
       "minLength": 1
+    },
+    "quota": {
+      "type": "object",
+      "additionalProperties": true
     }
   }
 }

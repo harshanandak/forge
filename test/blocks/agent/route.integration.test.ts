@@ -17,7 +17,12 @@ type Refusal = Error & {
   details?: { observed?: Record<string, unknown> };
 };
 type Handler = (call: {
-  input: { role: string; project: string; size?: "small" | "normal" | "hard" };
+  input: {
+    role: string;
+    project: string;
+    size?: "small" | "normal" | "hard";
+    explicit?: readonly string[];
+  };
   config: { adapters: never[] };
   services: {
     environment: {
@@ -72,12 +77,18 @@ const environment: Record<string, string> = Object.fromEntries(
   ),
 );
 
-function call(project: string, models = fixture, size?: "small") {
+function call(
+  project: string,
+  models = fixture,
+  size?: "small",
+  explicit?: readonly string[],
+) {
   return {
     input: {
       role: "build",
       project,
       ...(size === undefined ? {} : { size }),
+      ...(explicit === undefined ? {} : { explicit }),
     },
     config: { adapters: [] },
     services: {
@@ -268,6 +279,50 @@ test("route.get refuses relative and empty POSIX overrides before launch", async
     });
     expect(launched).toBe(false);
   }
+});
+
+test("route.get forwards each explicit id and relays the catalog quota block", async () => {
+  const request = call("alpha", fixture, undefined, ["canary", "fable-2"]);
+  const launches: string[][] = [];
+  const quota = {
+    snapshotAt: "2030-01-01T00:00:00Z",
+    size: "normal",
+    candidates: [{ model: "fable-2", state: "surplus", action: "promoted" }],
+  };
+  const result = await operations["route.get"]!({
+    ...request,
+    services: {
+      environment: request.services.environment,
+      process: {
+        run(_node: unknown, args: string[]) {
+          launches.push(args);
+          return {
+            signal: null,
+            exitCode: 0,
+            timedOut: false,
+            truncated: false,
+            stdout: JSON.stringify({ ...expectedPayload(), quota }),
+            stderr: "",
+          };
+        },
+      },
+    },
+  });
+  expect(launches).toEqual([
+    [
+      fixture,
+      "route",
+      "build",
+      "--project",
+      "alpha",
+      "--explicit",
+      "canary",
+      "--explicit",
+      "fable-2",
+      "--json",
+    ],
+  ]);
+  expect(result).toEqual({ ...expectedPayload(), quota });
 });
 
 test("route.get uses the host executable even when PATH offers a shim", async () => {
