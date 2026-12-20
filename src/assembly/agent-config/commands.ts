@@ -54,10 +54,15 @@ import {
   assertNoUnrelatedStagedPaths,
   gitRunner,
   commitSha,
+  headUnavailable,
   mustSucceed,
+  probeGit,
+  probeHead,
+  settleHead,
   stagePaths,
   stepFailure,
   unstagePaths,
+  wasInterrupted,
   worktreeMatchesIndex,
 } from "./git-sync.ts";
 import { auditHarnessMemory } from "./migrate.ts";
@@ -799,6 +804,7 @@ async function pull(
   const profile = loadAndRender(root).bundle.manifest.profile.name;
   requireBoundProfile(profile, deviceRoot);
   const git = gitRunner(root, 55_000, signal);
+  const probe = probeGit(root);
   const before = await commitSha(git);
   const statusStep = "status --porcelain";
   const status = await git.run(statusStep, ["status", "--porcelain"]);
@@ -848,21 +854,22 @@ async function pull(
     );
   const mergeStep = "merge --ff-only";
   const merge = await git.run(mergeStep, ["merge", "--ff-only", target]);
-  if (merge.timedOut || merge.exitCode === null) {
-    const after = await commitSha(gitRunner(root, 10_000));
-    throw new ForgeFailure({
-      code: "UNAVAILABLE",
-      message: `git ${mergeStep} was interrupted; HEAD is ${after === before ? "unchanged" : "moved"}.`,
-      observed: { before, after, changed: before !== after },
-      retry: "never",
-    });
-  }
+  if (wasInterrupted(merge))
+    await settleHead(probe, mergeStep, before, "changed", "interrupted");
   if (merge.exitCode !== 0)
     refuse(
       "INPUT_CONFLICT",
       "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
     );
-  const after = await commitSha(git);
+  const after = await settleHead(
+    probe,
+    mergeStep,
+    before,
+    "changed",
+    "completed",
+  );
+  if (signal?.aborted)
+    await settleHead(probe, mergeStep, before, "changed", "interrupted");
   return { before, after, changed: before !== after };
 }
 
@@ -913,11 +920,32 @@ async function push(
   if (staged.timedOut || (staged.exitCode !== 0 && staged.exitCode !== 1))
     stepFailure(diffStep, staged);
   const committed = staged.exitCode === 1;
-  if (committed)
-    mustSucceed("commit", await git.run("commit", ["commit", "-m", message]));
-  const commit = await commitSha(git);
-  const pushed = await git.run("push", ["push"]);
-  if (pushed.timedOut || pushed.exitCode !== 0)
+  const head = await probeHead(git);
+  if (!head.known || (head.sha === null && !committed))
+    throw headUnavailable("rev-parse HEAD");
+  const before = head.sha;
+  const probe = probeGit(root);
+  if (committed) {
+    const commitStep = "commit";
+    const created = await git.run(commitStep, ["commit", "-m", message]);
+    if (wasInterrupted(created))
+      await settleHead(probe, commitStep, before, "committed", "interrupted");
+    mustSucceed(commitStep, created);
+  }
+  const commit = await settleHead(
+    probe,
+    "commit",
+    before,
+    "committed",
+    "completed",
+  );
+  const pushStep = "push";
+  const pushed = await git.run(pushStep, ["push"]);
+  if (wasInterrupted(pushed))
+    await settleHead(probe, pushStep, before, "committed", "interrupted", {
+      pushed: false,
+    });
+  if (pushed.exitCode !== 0)
     throw new ForgeFailure({
       code: "UNAVAILABLE",
       message: committed
