@@ -153,7 +153,7 @@ async function command(
     body: JSON.stringify({ tool, input, principal: "test-agent" }),
   });
   expect(response.status).toBe(200);
-  return (parseObject(await response.text()) as Obj).result;
+  return parseObject(await response.text()).result;
 }
 
 async function inspection(
