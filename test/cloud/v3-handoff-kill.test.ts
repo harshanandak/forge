@@ -29,10 +29,12 @@ const LEASE_EXPIRE_ADVANCE_MS = LEASE_TTL_SECONDS * 1000 + 1000;
 const ORIENT_CAP_BYTES = 4096;
 const PRIMARY_SEED = 0x2841_0001;
 const EXTRA_SEEDS = [0x1029_3847, 0x55aa_1234, 0xc0de_f00d] as const;
+const ALL_SEEDS = [PRIMARY_SEED, ...EXTRA_SEEDS] as const;
 const SESSIONS = ["claude-code", "codex", "gemini"] as const;
 const FAULTS = [
   "none",
   "kill-before-write",
+  "kill-between-head-and-comment",
   "lost-reply",
   "stale-writer",
 ] as const;
@@ -58,7 +60,9 @@ type OrientedClaim = Orient & {
   lease?: { generation: number; expiresAt: string };
   refusal?: { code: string; message: string };
 };
-type CommentsResult = { records: { key: string; value: { body: string } }[] };
+type CommentsResult = {
+  records: { key: string; value: { body: string } }[];
+};
 type FailureBody = {
   error: {
     code: string;
@@ -66,9 +70,31 @@ type FailureBody = {
     observed?: { revision: number; current?: Head };
   };
 };
+type PersistedRecovery = {
+  session: SessionName;
+  headInput: Record<string, unknown>;
+  commentInput: Record<string, unknown>;
+};
+type SessionClient = {
+  session: SessionName;
+  send: (
+    op: string,
+    rawInput: Record<string, unknown>,
+    options?: { requestId?: string; leaseGeneration?: number },
+  ) => Promise<Reply>;
+};
+type FaultCounts = Record<Fault, number>;
 
 beforeEach(() => setSystemTime(BASE_TIME));
 afterEach(() => setSystemTime());
+
+const emptyCounts = (): FaultCounts => ({
+  none: 0,
+  "kill-before-write": 0,
+  "kill-between-head-and-comment": 0,
+  "lost-reply": 0,
+  "stale-writer": 0,
+});
 
 const mulberry32 = (seed: number) => {
   let state = seed >>> 0;
@@ -98,51 +124,49 @@ async function openProject() {
     ADMIN_TOKEN: newKey(),
   });
   expect((await f.send(probe, {})).status).toBe(200);
-  const device = await f.send("devices", {
-    device: "verifier",
-    session: "verifier",
-    ttlMs: 3_600_000,
-  });
-  const token = (device.body as { value: { token: string } }).value.token;
   let sequence = 0;
-  const sendMcp = async (
-    session: SessionName,
-    op: string,
-    rawInput: Record<string, unknown>,
-    options: { requestId?: string; leaseGeneration?: number } = {},
-  ): Promise<Reply> => {
-    const owner = `oauth-owner:${session}`;
-    const resolved = await resolveIntent(PROJECT, op, rawInput);
-    if (resolved.kind === "invalid")
-      throw new Error(`Invalid intent_id for ${op}`);
-    const requestId =
-      resolved.kind === "keyed"
-        ? resolved.requestId
-        : (options.requestId ?? `handoff-${++sequence}`);
-    const input = resolved.kind === "keyed" ? resolved.input : rawInput;
-    return f.send(
-      "mcp",
-      {
-        op,
-        requestId,
-        input,
-        context: {
-          actor: { kind: "agent", id: session },
-          session: { id: session },
-          ...(options.leaseGeneration === undefined
-            ? {}
-            : { leaseGeneration: options.leaseGeneration }),
+  const openSession = (session: SessionName): SessionClient => ({
+    session,
+    send: async (op, rawInput, options = {}) => {
+      const owner = `oauth-owner:${session}`;
+      const resolved = await resolveIntent(PROJECT, op, rawInput);
+      if (resolved.kind === "invalid")
+        throw new Error(`Invalid intent_id for ${op}`);
+      const requestId =
+        resolved.kind === "keyed"
+          ? resolved.requestId
+          : (options.requestId ?? `handoff-${++sequence}`);
+      const input = resolved.kind === "keyed" ? resolved.input : rawInput;
+      return f.send(
+        "mcp",
+        {
+          op,
+          requestId,
+          input,
+          context: {
+            actor: { kind: "agent", id: session },
+            session: { id: session },
+            ...(options.leaseGeneration === undefined
+              ? {}
+              : { leaseGeneration: options.leaseGeneration }),
+          },
         },
-      },
-      {
-        "X-Forge-Owner": owner,
-        "X-Forge-Owner-Expires": String(Date.now() + 60_000),
-      },
-    );
-  };
-  const readStore = <T>(op: "cloud.head-show" | "issue.comments") =>
-    f
-      .send(
+        {
+          "X-Forge-Owner": owner,
+          "X-Forge-Owner-Expires": String(Date.now() + 60_000),
+        },
+      );
+    },
+  });
+  const readStore = async <T>(op: "cloud.head-show" | "issue.comments") => {
+    const device = await f.send("devices", {
+      device: "verifier",
+      session: "verifier",
+      ttlMs: 3_600_000,
+    });
+    const token = (device.body as { value: { token: string } }).value.token;
+    return resultOf<T>(
+      await f.send(
         "command",
         {
           op,
@@ -151,9 +175,10 @@ async function openProject() {
           context: { actor: { kind: "agent", id: "verifier" } },
         },
         { authorization: `Bearer ${token}` },
-      )
-      .then((reply) => resultOf<T>(reply));
-  return { f, sendMcp, readStore };
+      ),
+    );
+  };
+  return { f, openSession, readStore };
 }
 
 const headRevisionFromPack = (pack: string): number => {
@@ -164,33 +189,30 @@ const headRevisionFromPack = (pack: string): number => {
   return Number(match[1]);
 };
 
-async function verifyOrientAndOverflow(
-  sendMcp: Awaited<ReturnType<typeof openProject>>["sendMcp"],
-  session: SessionName,
-  orient: Orient,
-) {
-  expect(utf8Bytes(orient)).toBeLessThanOrEqual(ORIENT_CAP_BYTES);
-  const firstEntry = orient.omitted?.[0];
-  if (firstEntry === undefined) return;
-  let cursor: string | undefined = firstEntry.cursor;
+async function readOverflowSection(client: SessionClient, cursor: string) {
+  let text = "";
+  let current: string | undefined = cursor;
   let pages = 0;
-  while (cursor !== undefined && pages < 8) {
+  while (current !== undefined && pages < 16) {
     const page: Orient = resultOf<Orient>(
-      await sendMcp(session, "issue.orient", { id: ISSUE_ID, cursor }),
+      await client.send("issue.orient", { id: ISSUE_ID, cursor: current }),
     );
     expect(utf8Bytes(page)).toBeLessThanOrEqual(ORIENT_CAP_BYTES);
-    cursor = page.cursor;
+    text += page.pack.split("\n\n").slice(1).join("\n\n");
+    current = page.cursor;
     pages += 1;
   }
+  expect(current).toBeUndefined();
   expect(pages).toBeGreaterThan(0);
+  return text;
 }
 
 async function runSeededHandoffs(seed: number) {
-  const { sendMcp, readStore } = await openProject();
+  const { f, openSession, readStore } = await openProject();
   const nextRand = mulberry32(seed);
   const longBody = "handoff-context ".repeat(320).trim();
   resultOf(
-    await sendMcp(SESSIONS[0], "issue.create", {
+    await openSession(SESSIONS[0]).send("issue.create", {
       title: `Seeded handoff ${seed}`,
       body: longBody,
     }),
@@ -200,33 +222,38 @@ async function runSeededHandoffs(seed: number) {
   let lastGeneration = 0;
   let lastExpired = false;
   const committedCommentIntents = new Map<string, string>();
-  const faultsSeen: Fault[] = [];
+  const counts = emptyCounts();
 
   for (let step = 0; step < 20; step++) {
     const session = SESSIONS[step % SESSIONS.length]!;
     const fault = FAULTS[Math.floor(nextRand() * FAULTS.length)]!;
-    faultsSeen.push(fault);
+    counts[fault] += 1;
+    const client = openSession(session);
 
     let generation: number;
     let orientedPack: string;
     if (step % 2 === 0) {
       const started = resultOf<OrientedClaim>(
-        await sendMcp(session, "cloud.orient-and-claim", {
+        await client.send("cloud.orient-and-claim", {
           id: ISSUE_ID,
           ttlSeconds: LEASE_TTL_SECONDS,
         }),
       );
-      await verifyOrientAndOverflow(sendMcp, session, started);
+      expect(utf8Bytes(started)).toBeLessThanOrEqual(ORIENT_CAP_BYTES);
       expect(started.claimed).toBe(true);
       generation = started.lease!.generation;
       orientedPack = started.pack;
+      if (started.omitted?.[0] !== undefined)
+        await readOverflowSection(client, started.omitted[0].cursor);
     } else {
       const oriented = resultOf<Orient>(
-        await sendMcp(session, "issue.orient", { id: ISSUE_ID }),
+        await client.send("issue.orient", { id: ISSUE_ID }),
       );
-      await verifyOrientAndOverflow(sendMcp, session, oriented);
+      expect(utf8Bytes(oriented)).toBeLessThanOrEqual(ORIENT_CAP_BYTES);
+      if (oriented.omitted?.[0] !== undefined)
+        await readOverflowSection(client, oriented.omitted[0].cursor);
       const claim = resultOf<{ generation: number }>(
-        await sendMcp(session, "issue.claim", {
+        await client.send("issue.claim", {
           id: ISSUE_ID,
           ttlSeconds: LEASE_TTL_SECONDS,
         }),
@@ -251,7 +278,7 @@ async function runSeededHandoffs(seed: number) {
     let expectRevision = headRevision;
     if (fault === "stale-writer") {
       const staleRevision = headRevision === 0 ? 1 : headRevision - 1;
-      const staleReply = await sendMcp(session, "cloud.head-write", {
+      const staleReply = await client.send("cloud.head-write", {
         id: ISSUE_ID,
         expectRevision: staleRevision,
         current: `stale-${seed}-${step}`,
@@ -267,47 +294,63 @@ async function runSeededHandoffs(seed: number) {
       expectRevision = err.observed!.revision;
     }
 
-    const headIntent = `head-${seed}-${step}`;
     const headText = `step-${step}-by-${session}`;
-    const headInput = {
-      id: ISSUE_ID,
-      expectRevision,
-      current: headText,
-      next: `handoff-to-${SESSIONS[(step + 1) % SESSIONS.length]}`,
-      leaseGeneration: generation,
-      intent_id: headIntent,
-    };
     const commentIntent = `comment-${seed}-${step}`;
     const commentBody = `note-${seed}-${step}-by-${session}`;
-    const commentInput = {
-      id: ISSUE_ID,
-      body: commentBody,
-      intent_id: commentIntent,
+    const recovery: PersistedRecovery = {
+      session,
+      headInput: {
+        id: ISSUE_ID,
+        expectRevision,
+        current: headText,
+        next: `handoff-to-${SESSIONS[(step + 1) % SESSIONS.length]}`,
+        leaseGeneration: generation,
+        intent_id: `head-${seed}-${step}`,
+      },
+      commentInput: {
+        id: ISSUE_ID,
+        body: commentBody,
+        intent_id: commentIntent,
+      },
     };
 
-    const headReply = await sendMcp(session, "cloud.head-write", headInput);
-    const commentReply = await sendMcp(session, "issue.comment", commentInput);
-    const headResult = resultOf<Head>(headReply);
-    const commentResult = resultOf<{ id: string }>(commentReply);
+    const headResult = resultOf<Head>(
+      await client.send("cloud.head-write", recovery.headInput),
+    );
     committedHeadWrites += 1;
     lastHeadText = headText;
-    committedCommentIntents.set(commentIntent, commentBody);
     expect(headResult.revision).toBe(committedHeadWrites);
 
+    let active: SessionClient = client;
+    if (fault === "kill-between-head-and-comment") {
+      f.restart();
+      active = openSession(recovery.session);
+      const replayedHead = resultOf<Head>(
+        await active.send("cloud.head-write", recovery.headInput),
+      );
+      expect(replayedHead).toEqual(headResult);
+    }
+
+    const commentResult = resultOf<{ id: string }>(
+      await active.send("issue.comment", recovery.commentInput),
+    );
+    committedCommentIntents.set(commentIntent, commentBody);
+
     if (fault === "lost-reply") {
-      const headReplay = resultOf<Head>(
-        await sendMcp(session, "cloud.head-write", headInput),
+      f.restart();
+      active = openSession(recovery.session);
+      const replayedHead = resultOf<Head>(
+        await active.send("cloud.head-write", recovery.headInput),
       );
-      const commentReplay = resultOf<{ id: string }>(
-        await sendMcp(session, "issue.comment", commentInput),
+      const replayedComment = resultOf<{ id: string }>(
+        await active.send("issue.comment", recovery.commentInput),
       );
-      expect(headReplay).toEqual(headResult);
-      expect(commentReplay).toEqual(commentResult);
+      expect(replayedHead).toEqual(headResult);
+      expect(replayedComment).toEqual(commentResult);
     }
 
     resultOf(
-      await sendMcp(
-        session,
+      await active.send(
         "issue.release",
         { id: ISSUE_ID },
         { leaseGeneration: generation },
@@ -323,41 +366,64 @@ async function runSeededHandoffs(seed: number) {
   expect(new Set(comments.records.map((item) => item.value.body)).size).toBe(
     committedCommentIntents.size,
   );
-  return { faultsSeen, committedHeadWrites, comments: comments.records.length };
+  return { counts, committedHeadWrites, comments: comments.records.length };
 }
 
-test("20 seeded handoffs across three sessions preserve HEAD revision and distinct comments", async () => {
-  const summary = await runSeededHandoffs(PRIMARY_SEED);
-  expect(summary.committedHeadWrites).toBeGreaterThan(0);
-  expect(summary.comments).toBe(summary.committedHeadWrites);
-});
-
-for (const seed of EXTRA_SEEDS)
-  test(`20 seeded handoffs succeed deterministically for seed ${seed}`, async () => {
+test("20 seeded handoffs across four seeds hit every fault class and preserve store integrity", async () => {
+  const total = emptyCounts();
+  for (const seed of ALL_SEEDS) {
     const summary = await runSeededHandoffs(seed);
     expect(summary.committedHeadWrites).toBeGreaterThan(0);
     expect(summary.comments).toBe(summary.committedHeadWrites);
-  });
+    for (const fault of FAULTS) total[fault] += summary.counts[fault];
+  }
+  for (const fault of FAULTS) expect(total[fault]).toBeGreaterThan(0);
+});
 
-test("lost reply replay returns the original result and changed payload is refused", async () => {
-  const { sendMcp, readStore } = await openProject();
-  resultOf(await sendMcp("claude-code", "issue.create", { title: "Replay" }));
-  const commentInput = {
-    id: ISSUE_ID,
-    body: "original body",
-    intent_id: "lost-1",
+test("interrupted writer recovers from persisted intent after restart without duplicate writes", async () => {
+  const { f, openSession, readStore } = await openProject();
+  const writer = openSession("claude-code");
+  resultOf(await writer.send("issue.create", { title: "Restart recovery" }));
+  const claim = resultOf<{ generation: number }>(
+    await writer.send("issue.claim", {
+      id: ISSUE_ID,
+      ttlSeconds: LEASE_TTL_SECONDS,
+    }),
+  );
+  const recovery: PersistedRecovery = {
+    session: "claude-code",
+    headInput: {
+      id: ISSUE_ID,
+      expectRevision: 0,
+      current: "committed-before-crash",
+      leaseGeneration: claim.generation,
+      intent_id: "persist-head-1",
+    },
+    commentInput: {
+      id: ISSUE_ID,
+      body: "committed-comment-before-crash",
+      intent_id: "persist-comment-1",
+    },
   };
-  const first = resultOf<{ id: string }>(
-    await sendMcp("claude-code", "issue.comment", commentInput),
+  const originalHead = resultOf<Head>(
+    await writer.send("cloud.head-write", recovery.headInput),
   );
-  const replayed = resultOf<{ id: string }>(
-    await sendMcp("claude-code", "issue.comment", commentInput),
+  const originalComment = resultOf<{ id: string }>(
+    await writer.send("issue.comment", recovery.commentInput),
   );
-  expect(replayed).toEqual(first);
-  const changed = await sendMcp("claude-code", "issue.comment", {
-    id: ISSUE_ID,
-    body: "changed body",
-    intent_id: "lost-1",
+  f.restart();
+  const fresh = openSession(recovery.session);
+  expect(
+    resultOf<Head>(await fresh.send("cloud.head-write", recovery.headInput)),
+  ).toEqual(originalHead);
+  expect(
+    resultOf<{ id: string }>(
+      await fresh.send("issue.comment", recovery.commentInput),
+    ),
+  ).toEqual(originalComment);
+  const changed = await fresh.send("issue.comment", {
+    ...recovery.commentInput,
+    body: "mutated-after-crash",
   });
   expect(changed.status).toBe(409);
   expect(errorOf(changed).code).toBe("INPUT_CONFLICT");
@@ -367,24 +433,77 @@ test("lost reply replay returns the original result and changed payload is refus
   expect(((await explained.json()) as FailureBody).error.message).toBe(
     INTENT_CONFLICT_MESSAGE,
   );
-  const comments = await readStore<CommentsResult>("issue.comments");
-  expect(comments.records.map((item) => item.value.body)).toEqual([
-    "original body",
-  ]);
+  expect((await readStore<Head>("cloud.head-show")).revision).toBe(1);
+  expect(
+    (await readStore<CommentsResult>("issue.comments")).records.map(
+      (item) => item.value.body,
+    ),
+  ).toEqual(["committed-comment-before-crash"]);
+});
+
+test("fresh session reassembles every omitted orient section under 4 KB", async () => {
+  const { f, openSession } = await openProject();
+  const writer = openSession("claude-code");
+  const longBody = "body-seg ".repeat(450).trim();
+  resultOf(
+    await writer.send("issue.create", { title: "Overflow", body: longBody }),
+  );
+  const commentBodies = Array.from(
+    { length: 6 },
+    (_, n) => `comment-${n} ${"z".repeat(450)}`,
+  );
+  for (const [n, body] of commentBodies.entries())
+    resultOf(
+      await writer.send("issue.comment", {
+        id: ISSUE_ID,
+        body,
+        intent_id: `ovf-c-${n}`,
+      }),
+    );
+  resultOf(
+    await writer.send("cloud.head-write", {
+      id: ISSUE_ID,
+      expectRevision: 0,
+      current: "c".repeat(600),
+      why: "w".repeat(600),
+      next: "n".repeat(400),
+      intent_id: "ovf-head",
+    }),
+  );
+  f.restart();
+  const reader = openSession("gemini");
+  const orient = resultOf<Orient>(
+    await reader.send("issue.orient", { id: ISSUE_ID }),
+  );
+  expect(utf8Bytes(orient)).toBeLessThanOrEqual(ORIENT_CAP_BYTES);
+  const omitted = orient.omitted ?? [];
+  expect(omitted.map((entry) => entry.section)).toContain("body");
+  expect(omitted.map((entry) => entry.section)).toContain("comments");
+  const sections = new Map<string, string>();
+  for (const entry of omitted)
+    sections.set(
+      entry.section,
+      await readOverflowSection(reader, entry.cursor),
+    );
+  expect(sections.get("body")).toBe(`## Issue body (untrusted)\n${longBody}`);
+  const reassembledComments = sections.get("comments") ?? "";
+  for (const body of commentBodies) expect(reassembledComments).toContain(body);
 });
 
 test("stale expectRevision refuses with observed current HEAD and writes nothing", async () => {
-  const { sendMcp, readStore } = await openProject();
-  resultOf(await sendMcp("claude-code", "issue.create", { title: "Stale" }));
+  const { openSession, readStore } = await openProject();
   resultOf(
-    await sendMcp("claude-code", "cloud.head-write", {
+    await openSession("claude-code").send("issue.create", { title: "Stale" }),
+  );
+  resultOf(
+    await openSession("claude-code").send("cloud.head-write", {
       id: ISSUE_ID,
       expectRevision: 0,
       current: "written-by-claude",
       intent_id: "h-1",
     }),
   );
-  const refused = await sendMcp("codex", "cloud.head-write", {
+  const refused = await openSession("codex").send("cloud.head-write", {
     id: ISSUE_ID,
     expectRevision: 0,
     current: "stale-overwrite",
@@ -404,10 +523,12 @@ test("stale expectRevision refuses with observed current HEAD and writes nothing
 });
 
 test("unclear on HEAD surfaces in orient and does not block issue.claim or orient-and-claim", async () => {
-  const { sendMcp } = await openProject();
-  resultOf(await sendMcp("claude-code", "issue.create", { title: "Unclear" }));
+  const { openSession } = await openProject();
   resultOf(
-    await sendMcp("claude-code", "cloud.head-write", {
+    await openSession("claude-code").send("issue.create", { title: "Unclear" }),
+  );
+  resultOf(
+    await openSession("claude-code").send("cloud.head-write", {
       id: ISSUE_ID,
       expectRevision: 0,
       current: "Blocked on question",
@@ -416,7 +537,7 @@ test("unclear on HEAD surfaces in orient and does not block issue.claim or orien
     }),
   );
   const claimed = resultOf<OrientedClaim>(
-    await sendMcp("codex", "cloud.orient-and-claim", {
+    await openSession("codex").send("cloud.orient-and-claim", {
       id: ISSUE_ID,
       ttlSeconds: LEASE_TTL_SECONDS,
     }),
@@ -426,15 +547,14 @@ test("unclear on HEAD surfaces in orient and does not block issue.claim or orien
   expect(claimed.pack).toContain("unclear (1 open)");
   expect(claimed.pack).toContain("Unclear: Should retry drop old payloads?");
   resultOf(
-    await sendMcp(
-      "codex",
+    await openSession("codex").send(
       "issue.release",
       { id: ISSUE_ID },
       { leaseGeneration: 1 },
     ),
   );
   const directClaim = resultOf<{ generation: number }>(
-    await sendMcp("gemini", "issue.claim", {
+    await openSession("gemini").send("issue.claim", {
       id: ISSUE_ID,
       ttlSeconds: LEASE_TTL_SECONDS,
     }),
@@ -443,10 +563,12 @@ test("unclear on HEAD surfaces in orient and does not block issue.claim or orien
 });
 
 test("killed holder lease expires so next session claims higher generation and old write is LEASE_STALE", async () => {
-  const { sendMcp, readStore } = await openProject();
-  resultOf(await sendMcp("claude-code", "issue.create", { title: "Killed" }));
+  const { openSession, readStore } = await openProject();
+  resultOf(
+    await openSession("claude-code").send("issue.create", { title: "Killed" }),
+  );
   const first = resultOf<{ generation: number }>(
-    await sendMcp("claude-code", "issue.claim", {
+    await openSession("claude-code").send("issue.claim", {
       id: ISSUE_ID,
       ttlSeconds: LEASE_TTL_SECONDS,
     }),
@@ -454,13 +576,13 @@ test("killed holder lease expires so next session claims higher generation and o
   expect(first.generation).toBe(1);
   setSystemTime(Date.now() + LEASE_EXPIRE_ADVANCE_MS);
   const second = resultOf<{ generation: number }>(
-    await sendMcp("codex", "issue.claim", {
+    await openSession("codex").send("issue.claim", {
       id: ISSUE_ID,
       ttlSeconds: LEASE_TTL_SECONDS,
     }),
   );
   expect(second.generation).toBe(2);
-  const staleHead = await sendMcp("claude-code", "cloud.head-write", {
+  const staleHead = await openSession("claude-code").send("cloud.head-write", {
     id: ISSUE_ID,
     expectRevision: 0,
     current: "late-write",
@@ -468,13 +590,11 @@ test("killed holder lease expires so next session claims higher generation and o
     intent_id: "h-late",
   });
   expect(errorOf(staleHead).code).toBe("LEASE_STALE");
-  const staleRelease = await sendMcp(
-    "claude-code",
+  const staleRelease = await openSession("claude-code").send(
     "issue.release",
     { id: ISSUE_ID },
     { leaseGeneration: 1 },
   );
   expect(errorOf(staleRelease).code).toBe("LEASE_STALE");
-  const head = await readStore<Head>("cloud.head-show");
-  expect(head.revision).toBe(0);
+  expect((await readStore<Head>("cloud.head-show")).revision).toBe(0);
 });
