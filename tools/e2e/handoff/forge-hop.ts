@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as durable from "../../../src/adapters/fs/durable-io.ts";
+import { lockDirectory } from "../../../src/adapters/fs/clone-files.ts";
 import { canonicalJson } from "../../../src/core/config/pointer.ts";
 import { INTENT_ID_PATTERN } from "../../../src/contract/retry-key.ts";
 import { stateLeaf } from "./serve.ts";
@@ -28,12 +29,14 @@ const FAULTS = new Set([
   "kill-before-send",
   "kill-between-head-and-comment",
   "fail-outcome-append",
+  "hold-journal-append",
 ]);
 const SESSION = /^[!-~]{1,200}$/;
 const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const APPEND = fs.constants.O_RDWR | fs.constants.O_APPEND | NOFOLLOW;
 const JOURNAL_SCAN_BYTES = 64 * 1024;
 const LOCAL_PATHS = new Set<string>();
+const LOCK_WAIT = new Int32Array(new SharedArrayBuffer(4));
 const encoder = new TextEncoder();
 const isObject = (value: unknown): value is Obj =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -120,6 +123,7 @@ function journalDirectory(text: string | undefined): string {
     );
   rememberLocalPath(resolved);
   rememberLocalPath(path.join(resolved, "journal.jsonl"));
+  rememberLocalPath(path.join(resolved, "journal.lock"));
   return resolved;
 }
 function completeJournalLength(fd: number): number {
@@ -138,13 +142,31 @@ function completeJournalLength(fd: number): number {
   }
   return 0;
 }
-function appendJournal(directory: string, event: Event) {
+function journalLock(directory: string) {
+  const target = path.join(directory, "journal.lock");
+  const deadline = performance.now() + 5000;
+  for (;;) {
+    try {
+      return lockDirectory(target);
+    } catch (error) {
+      const held =
+        isObject(error) &&
+        isObject(error.error) &&
+        error.error.code === "INPUT_CONFLICT";
+      if (!held || performance.now() >= deadline) throw error;
+      Atomics.wait(LOCK_WAIT, 0, 0, 10);
+    }
+  }
+}
+function appendLocked(directory: string, event: Event) {
   const target = stateLeaf(directory, "journal.jsonl");
   const fd = target.exists
     ? fs.openSync(target.path, APPEND)
     : durable.createPrivateFile(target.path, false, "wx+");
   try {
     const complete = completeJournalLength(fd);
+    if (faultMode() === "hold-journal-append")
+      Atomics.wait(LOCK_WAIT, 0, 0, 250);
     if (complete < fs.fstatSync(fd).size) {
       fs.ftruncateSync(fd, complete);
       fs.fsyncSync(fd);
@@ -155,6 +177,14 @@ function appendJournal(directory: string, event: Event) {
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
+  }
+}
+function appendJournal(directory: string, event: Event) {
+  const lock = journalLock(directory);
+  try {
+    appendLocked(directory, event);
+  } finally {
+    lock.release();
   }
 }
 const isEvent = (value: unknown): value is Event =>

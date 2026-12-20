@@ -446,6 +446,46 @@ test("replay truncates a torn trailing journal record before recording the outco
   });
 });
 
+test("concurrent journal repair preserves every complete intent", async () => {
+  await withFixture("concurrent-journal", async (fixture) => {
+    const first = await claimedIssue(fixture.server);
+    const second = await claimedIssue(fixture.server);
+    writeFileSync(
+      join(fixture.journalDir, "journal.jsonl"),
+      '{"intent_id":"broken-tail"',
+      {
+        mode: 0o600,
+      },
+    );
+    const [one, two] = await Promise.all([
+      runHop(
+        hopArgs(fixture, "head-write", {
+          ...headInput(first, "concurrent-first"),
+          intent_id: "fh-concurrent-first",
+        }),
+        "hold-journal-append",
+      ),
+      runHop(
+        hopArgs(fixture, "head-write", {
+          ...headInput(second, "concurrent-second"),
+          intent_id: "fh-concurrent-second",
+        }),
+        "hold-journal-append",
+      ),
+    ]);
+    expect(one.exit).toBe(0);
+    expect(two.exit).toBe(0);
+    const events = journalEvents(fixture.journalDir);
+    const intents = events.filter((event) => event.replied === undefined);
+    expect(intents.map((event) => event.intent_id).sort()).toEqual([
+      "fh-concurrent-first",
+      "fh-concurrent-second",
+    ]);
+    expect(events.filter((event) => event.replied === true)).toHaveLength(2);
+    expect(parseJson((await unreplied(fixture)).stdout)).toEqual([]);
+  });
+});
+
 test("outcome persistence failure preserves the remote receipt and leaves normal and replayed intents pending", async () => {
   await withFixture("outcome-persistence", async (fixture) => {
     const issue = await claimedIssue(fixture.server);
