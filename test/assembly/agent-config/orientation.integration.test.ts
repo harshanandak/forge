@@ -89,8 +89,8 @@ function fixture(identity: Record<string, string> = {}) {
     config,
     call,
     invoke,
-    start: (session_id = "one") =>
-      call(["--hook", "hook.session-start"], { session_id, cwd: root }),
+    start: (session_id = "one", target = root) =>
+      call(["--hook", "hook.session-start"], { session_id, cwd: target }),
     before: (event: object) => call(["--hook", "hook.pre-tool-use"], event),
     [Symbol.dispose]: () => rmSync(base, { recursive: true, force: true }),
   };
@@ -230,6 +230,7 @@ test("startup finds a live claim past the first open list page", () => {
 test("packaged hooks require a successful write-back for each new claim generation", () => {
   const identity = { FORGE_SESSION: "one" };
   using f = fixture(identity);
+  f.start();
   const create = (title: string) =>
     f.call(["issue", "create", "--title", title, "--json"]).id;
   const id = create("Claimed");
@@ -264,10 +265,12 @@ test("packaged hooks require a successful write-back for each new claim generati
   post(claim, result);
   gates(true);
   identity.FORGE_SESSION = "two";
+  f.start("two");
   gates(false);
   identity.FORGE_SESSION = "one";
   const nested = join(f.root, "nested");
   f.config(nested);
+  f.start("one", nested);
   gates(false, nested);
   for (const cmd of ["git status", "git commit -m push"])
     expect(f.before(shell(cmd)).decision).toBe("allow");
@@ -298,6 +301,8 @@ test("git -C checks claims in the push project and denies unresolved destination
   using f = fixture({ FORGE_SESSION: "one" });
   const nested = join(f.root, "nested");
   f.config(nested);
+  f.start();
+  f.start("one", nested);
   const { id } = f.call(["issue", "create", "--title", "Target", "--json"]);
   const tool_response = f.invoke(["--json", "issue", "claim", id]);
   f.call(["--hook", "hook.post-tool-use"], {

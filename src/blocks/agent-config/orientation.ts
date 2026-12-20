@@ -1,6 +1,13 @@
-import { resolveHookTargets } from "./hook-targets.ts";
+import {
+  isSessionStartHook,
+  resolveHookTargets,
+  resolveHookWorkdir,
+  shellCommand,
+} from "./hook-targets.ts";
 
 type Args = Record<string, unknown>;
+const sessionStartMessage =
+  "Run forge --hook hook.session-start with this session's JSON in the destination project, then retry.";
 export interface HookInput {
   session_id?: string;
   conversationId?: string;
@@ -17,11 +24,16 @@ export function orientationDecision(
 ): object {
   const name = input.tool_name ?? input.toolCall?.name;
   if (!name) return { decision: "deny", message: "Missing tool name." };
-  const { targets, unresolved } = resolveHookTargets(
+  const toolInput = input.tool_input ?? input.toolCall?.args ?? {};
+  const workdir = input.cwd ?? cwd;
+  const { targets, unresolved, mayWrite } = resolveHookTargets(
     name,
-    input.tool_input ?? input.toolCall?.args ?? {},
-    input.cwd ?? cwd,
+    toolInput,
+    workdir,
   );
+  const command = shellCommand(name, toolInput);
+  if (command && isSessionStartHook(command))
+    return { decision: "allow", message: "" };
   if (unresolved)
     return {
       decision: "deny",
@@ -30,8 +42,15 @@ export function orientationDecision(
   if (!targets.every(oriented))
     return {
       decision: "deny",
-      message:
-        "Run forge --hook hook.session-start with this session's JSON in the destination project, then retry.",
+      message: sessionStartMessage,
     };
+  if (mayWrite) {
+    const dir = resolveHookWorkdir(toolInput, workdir);
+    if (!dir || !oriented(dir))
+      return {
+        decision: "deny",
+        message: sessionStartMessage,
+      };
+  }
   return { decision: "allow", message: "" };
 }

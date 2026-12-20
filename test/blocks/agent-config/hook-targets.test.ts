@@ -1,10 +1,42 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   isProtectedPath,
+  isSessionStartHook,
   resolveHookTargets,
 } from "../../../src/blocks/agent-config/hook-targets.ts";
 
 setDefaultTimeout(15_000);
+
+test("session-start recovery recognition is limited to input-only forms", () => {
+  for (const command of [
+    "forge --hook hook.session-start",
+    "forge-next --hook hook.session-start",
+    "forge --hook hook.session-start --json",
+    "forge --hook hook.session-start < session.json",
+  ]) {
+    expect(isSessionStartHook(command)).toBe(true);
+  }
+  for (const command of [
+    "forge --hook hook.session-start && cat f",
+    "forge --hook hook.session-start > out",
+    "forge --hook hook.session-start $(cat f)",
+    "forge --hook hook.pre-tool-use",
+    "sudo forge --hook hook.session-start",
+    "forge --hook hook.session-start <<< '{}'",
+    "forge --hook hook.session-start <<EOF\n{}\nEOF",
+    "forge --hook hook.session-start << -EOF\n{}\n-EOF\necho x > /other/file\nEOF",
+    "forge --hook hook.session-start # <<EOF\necho x > /other/file\nEOF",
+    "forge --hook hook.session-start\necho x",
+    "printf '%s' '{}' | forge --hook hook.session-start",
+    "sed -n '$w /other/file' f | forge --hook hook.session-start",
+    "cp a b | forge --hook hook.session-start",
+    "echo '{}' > out | forge --hook hook.session-start",
+    'printf x\\"; rm x\\" | forge --hook hook.session-start',
+    "forge --hook hook.session-start <<EOF\n{}\nEOF\ncat f",
+  ]) {
+    expect(isSessionStartHook(command)).toBe(false);
+  }
+});
 
 for (const [a, b, memory] of [
   ["/repo/a", "/repo/b", "/home/u/.codex/memories"],
@@ -23,6 +55,7 @@ for (const [a, b, memory] of [
       expect(patch("*** Update File: " + b + "/file.ts")).toEqual({
         targets: [file(b, "file.ts")],
         unresolved: false,
+        mayWrite: false,
       });
     },
   );
@@ -49,6 +82,7 @@ for (const [a, b, memory] of [
           file(b, "after"),
         ],
         unresolved: false,
+        mayWrite: false,
       });
     },
   );
@@ -56,6 +90,7 @@ for (const [a, b, memory] of [
     expect(patch("*** Update File: src/../some file")).toEqual({
       targets: [file(a, "some file")],
       unresolved: false,
+      mayWrite: false,
     });
   });
   test("relative redirect denies native memory in " + memory, () => {
@@ -63,6 +98,7 @@ for (const [a, b, memory] of [
     expect(result).toEqual({
       targets: [file(memory, "MEMORY.md")],
       unresolved: false,
+      mayWrite: false,
     });
     expect(result.targets.some(isProtectedPath)).toBe(true);
   });
@@ -71,6 +107,7 @@ for (const [a, b, memory] of [
     expect(result).toEqual({
       targets: [file(memory, "MEMORY.md")],
       unresolved: false,
+      mayWrite: true,
     });
     expect(result.targets.some(isProtectedPath)).toBe(true);
   });
@@ -81,7 +118,11 @@ for (const [a, b, memory] of [
       "echo 'x > MEMORY.md'",
       "cat a 2>&1",
     ]) {
-      expect(shell(cmd)).toEqual({ targets: [], unresolved: false });
+      expect(shell(cmd)).toEqual({
+        targets: [],
+        unresolved: false,
+        mayWrite: false,
+      });
     }
   });
 }
@@ -90,6 +131,7 @@ test("relative patch without a workdir fails closed", () => {
   expect(resolveHookTargets("apply_patch", "*** Add File: missing")).toEqual({
     targets: [],
     unresolved: true,
+    mayWrite: false,
   });
 });
 
@@ -98,7 +140,7 @@ test("partial resolution preserves absolute destinations and fails closed", () =
     resolveHookTargets("apply_patch", {
       patch: "*** Update File: /a/x\n*** Move to: y",
     }),
-  ).toEqual({ targets: ["/a/x"], unresolved: true });
+  ).toEqual({ targets: ["/a/x"], unresolved: true, mayWrite: false });
 });
 
 test("direct edits resolve profile memory and notebook paths", () => {
@@ -130,6 +172,7 @@ test("tee and redirects collect distinct quoted outputs across repositories", ()
   ).toEqual({
     targets: ["/repo/a/a b", "/repo/b/y", "/repo/a/out"],
     unresolved: false,
+    mayWrite: true,
   });
 });
 
@@ -148,7 +191,7 @@ test("tee input redirection stays read-only with a relative shell workdir", () =
       { CommandLine: "tee -a x < source", Cwd: "../b" },
       "/repo/a",
     ),
-  ).toEqual({ targets: ["/repo/b/x"], unresolved: false });
+  ).toEqual({ targets: ["/repo/b/x"], unresolved: false, mayWrite: true });
 });
 
 test("shell directory changes invalidate later relative writes but preserve known destinations", () => {
@@ -157,16 +200,19 @@ test("shell directory changes invalidate later relative writes but preserve know
   expect(bash("cd /home/u/.codex/memories && echo x > MEMORY.md")).toEqual({
     targets: [],
     unresolved: true,
+    mayWrite: false,
   });
   expect(
     bash("echo x > before; pushd ../b; cat a | tee -a relative /absolute"),
   ).toEqual({
     targets: ["/repo/a/before", "/absolute"],
     unresolved: true,
+    mayWrite: true,
   });
   expect(bash("cd ../b; echo x > /absolute")).toEqual({
     targets: ["/absolute"],
     unresolved: false,
+    mayWrite: false,
   });
 });
 
@@ -180,6 +226,7 @@ test("tee and redirects collect distinct literal outputs across repositories", (
   ).toEqual({
     targets: ["/repo/a/a-b", "/repo/b/y", "/repo/a/out"],
     unresolved: false,
+    mayWrite: true,
   });
 });
 
@@ -210,6 +257,7 @@ test("escaped, partially quoted and expandable shell destinations fail closed be
       ).toEqual({
         targets: [],
         unresolved: true,
+        mayWrite: prefix.includes("tee"),
       });
     }
   }
@@ -222,6 +270,7 @@ test("escaped, partially quoted and expandable shell destinations fail closed be
   ).toEqual({
     targets: ["/repo/b/y", "/repo/a/out"],
     unresolved: true,
+    mayWrite: true,
   });
 });
 
@@ -232,7 +281,7 @@ test("P2 redirect echo x > /home/u/.co\\dex/memories/MEMORY.md stays unresolved"
       { command: "echo x > /home/u/.co\\dex/memories/MEMORY.md" },
       "/repo/a",
     ),
-  ).toEqual({ targets: [], unresolved: true });
+  ).toEqual({ targets: [], unresolved: true, mayWrite: false });
 });
 
 test("fully quoted literal filenames resolve for redirects and tee", () => {
@@ -243,7 +292,11 @@ test("fully quoted literal filenames resolve for redirects and tee", () => {
     ] as const) {
       expect(
         resolveHookTargets("Bash", { command: prefix + word }, "/repo/a"),
-      ).toEqual({ targets: ["/repo/a/" + file], unresolved: false });
+      ).toEqual({
+        targets: ["/repo/a/" + file],
+        unresolved: false,
+        mayWrite: prefix.includes("tee"),
+      });
     }
   }
 });
@@ -257,11 +310,13 @@ test("command tee and sudo tee -a x collect destinations after prefixes within e
   expect(result).toEqual({
     targets: ["/home/u/.codex/memories/MEMORY.md"],
     unresolved: false,
+    mayWrite: true,
   });
   expect(result.targets.some(isProtectedPath)).toBe(true);
   expect(bash("sudo tee -a x")).toEqual({
     targets: ["/repo/a/x"],
     unresolved: false,
+    mayWrite: true,
   });
   expect(
     bash(
@@ -270,6 +325,7 @@ test("command tee and sudo tee -a x collect destinations after prefixes within e
   ).toEqual({
     targets: ["/repo/a/y", "/repo/a/a b"],
     unresolved: true,
+    mayWrite: true,
   });
 });
 
@@ -277,10 +333,53 @@ const runShell = (command: string) =>
   resolveHookTargets("Bash", command, "/repo/a");
 const protectedFile = "/home/u/.codex/memories/MEMORY.md";
 
+for (const [command, unresolved] of [
+  ["printf x | dd of=target.txt", false],
+  ["cp a x", true],
+  ["mv a x", true],
+] as const) {
+  test(command + " keeps target resolution and marks mayWrite", () => {
+    expect(runShell(command)).toEqual({
+      targets: [],
+      unresolved,
+      mayWrite: true,
+    });
+  });
+}
+
+for (const command of ["cat f", "grep x f", "rg x", "sed -n 1p f", "echo hi"]) {
+  test(command + " remains classified read-only", () => {
+    expect(runShell(command)).toEqual({
+      targets: [],
+      unresolved: false,
+      mayWrite: false,
+    });
+  });
+}
+
+for (const [command, mayWrite] of [
+  ["git status", false],
+  ["git diff", false],
+  ["git diff --output out", true],
+  ["git commit -m x", true],
+  ["git push", true],
+  ["find .", false],
+  ["find . -delete", true],
+  ["find . -exec rm {} \\;", true],
+] as const) {
+  test(command + " classifies executable write capability", () => {
+    expect(runShell(command).mayWrite).toBe(mayWrite);
+  });
+}
+
 for (const command of ["printf x | command tee", '"tee"', "'/usr/bin/tee'"]) {
   test(command + " identifies protected memory writes", () => {
     const result = runShell(command + " " + protectedFile);
-    expect(result).toEqual({ targets: [protectedFile], unresolved: false });
+    expect(result).toEqual({
+      targets: [protectedFile],
+      unresolved: false,
+      mayWrite: true,
+    });
     expect(result.targets.some(isProtectedPath)).toBe(true);
   });
 }
@@ -295,6 +394,7 @@ for (const command of [
     expect(runShell(command)).toEqual({
       targets: ["/repo/a/x"],
       unresolved: false,
+      mayWrite: true,
     });
   });
 }
@@ -308,7 +408,11 @@ for (const command of [
   "env X=1 cat tee x",
 ]) {
   test(command + " stays read-only", () => {
-    expect(runShell(command)).toEqual({ targets: [], unresolved: false });
+    expect(runShell(command)).toEqual({
+      targets: [],
+      unresolved: false,
+      mayWrite: false,
+    });
   });
 }
 
@@ -321,7 +425,11 @@ for (const command of [
   "env -C/x tee rel",
 ]) {
   test(command + " leaves relative writes unresolved", () => {
-    expect(runShell(command)).toEqual({ targets: [], unresolved: true });
+    expect(runShell(command)).toEqual({
+      targets: [],
+      unresolved: true,
+      mayWrite: command.includes("tee"),
+    });
   });
 }
 
@@ -352,6 +460,7 @@ for (const wrapper of [
       expect(runShell(wrapper + " tee " + protectedFile)).toEqual({
         targets: [protectedFile],
         unresolved: false,
+        mayWrite: true,
       });
     },
   );
@@ -361,6 +470,7 @@ test("unknown executables keep tee in argument position", () => {
   expect(runShell("unknown 5 tee " + protectedFile)).toEqual({
     targets: [],
     unresolved: false,
+    mayWrite: true,
   });
 });
 
@@ -371,6 +481,7 @@ for (const prefix of ["env -C /tmp", "sudo -D /tmp"]) {
       expect(runShell(command)).toEqual({
         targets: ["/repo/a/report.txt"],
         unresolved: false,
+        mayWrite: false,
       });
     });
   }
@@ -378,11 +489,12 @@ for (const prefix of ["env -C /tmp", "sudo -D /tmp"]) {
     expect(runShell(prefix + " tee local; tee report.txt")).toEqual({
       targets: ["/repo/a/report.txt"],
       unresolved: true,
+      mayWrite: true,
     });
   });
   test(prefix + " preserves an unknown parent directory after cd", () => {
     expect(runShell("cd /x; " + prefix + " true; echo x > report.txt")).toEqual(
-      { targets: [], unresolved: true },
+      { targets: [], unresolved: true, mayWrite: false },
     );
   });
 }
@@ -391,6 +503,7 @@ test("env -C /tmp true > report.txt redirects in the parent workdir", () => {
   expect(runShell("env -C /tmp true > report.txt")).toEqual({
     targets: ["/repo/a/report.txt"],
     unresolved: false,
+    mayWrite: false,
   });
 });
 
@@ -398,6 +511,7 @@ test("env -C /tmp tee out > report.txt resolves only the parent redirect", () =>
   expect(runShell("env -C /tmp tee out > report.txt")).toEqual({
     targets: ["/repo/a/report.txt"],
     unresolved: true,
+    mayWrite: true,
   });
 });
 
@@ -444,7 +558,11 @@ for (const command of [
   "env --version tee x",
 ]) {
   test(command + " has no shell writes", () => {
-    expect(runShell(command)).toEqual({ targets: [], unresolved: false });
+    expect(runShell(command)).toEqual({
+      targets: [],
+      unresolved: false,
+      mayWrite: false,
+    });
   });
 }
 
@@ -460,6 +578,7 @@ for (const command of [
     expect(runShell(command)).toEqual({
       targets: ["/repo/a/x"],
       unresolved: false,
+      mayWrite: true,
     });
   });
 }
@@ -475,6 +594,7 @@ for (const command of [
     expect(runShell(command)).toEqual({
       targets: ["/repo/a/out.txt"],
       unresolved: false,
+      mayWrite: false,
     });
   });
 }
@@ -484,9 +604,11 @@ test("env -C child cd preserves the parent directory including unknown state", (
   expect(runShell(command)).toEqual({
     targets: ["/repo/a/report.txt"],
     unresolved: false,
+    mayWrite: false,
   });
   expect(runShell("cd /unknown; " + command)).toEqual({
     targets: [],
     unresolved: true,
+    mayWrite: false,
   });
 });
