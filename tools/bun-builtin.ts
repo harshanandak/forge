@@ -6,13 +6,17 @@
 import { spawnSync } from "node:child_process";
 import lintVersion from "./bun-lint-version.json" with { type: "json" };
 
-export function requireLintRuntime(executable: string): void {
+export function bunRevision(executable: string): string | undefined {
   const result = spawnSync(executable, ["--revision"], {
     encoding: "utf8",
     timeout: 15_000,
     windowsHide: true,
   });
-  if (result.status !== 0 || result.stdout.trim() !== lintVersion.revision)
+  return result.status === 0 ? result.stdout.trim() : undefined;
+}
+
+export function requireLintRuntime(executable: string): void {
+  if (bunRevision(executable) !== lintVersion.revision)
     throw new Error(`INCOMPLETE: Bun lint requires ${lintVersion.revision}`);
 }
 
@@ -41,6 +45,10 @@ export function helpListsBuiltin(help: string, name: BuiltinName): boolean {
   return new RegExp(`^ {2}${name}\\s`, "m").test(help);
 }
 
+export function fmtVersionMessage(running: string | undefined): string {
+  return `bun fmt must run at the pinned Bun ${lintVersion.revision} (running ${running ?? "unreadable"}); run: bunx bun@${lintVersion.package} fmt`;
+}
+
 export const bunRunner: Runner = {
   has(name) {
     const help = spawnSync(process.execPath, ["--help"], {
@@ -61,11 +69,19 @@ export function main(
   argv: readonly string[],
   runner: Runner = bunRunner,
   write: (line: string) => void = (line) => console.error(line),
+  revision: () => string | undefined = () => bunRevision(process.execPath),
 ): number {
   const [name, ...args] = argv;
   if (!isBuiltinName(name)) {
     write("usage: bun tools/bun-builtin.ts <lint|fmt> [args...]");
     return 2;
+  }
+  if (name === "fmt") {
+    const running = revision();
+    if (running !== lintVersion.revision) {
+      write(fmtVersionMessage(running));
+      return 1;
+    }
   }
   if (!runner.has(name)) {
     write(missingMessage(name));

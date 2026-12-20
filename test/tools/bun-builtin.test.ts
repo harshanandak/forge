@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import lintVersion from "../../tools/bun-lint-version.json" with { type: "json" };
 import {
   type BuiltinName,
   bunRunner,
@@ -40,18 +41,22 @@ test("help text lists a built-in only as a top-level command", () => {
   expect(helpListsBuiltin(CANARY_HELP, "fmt")).toBe(true);
 }, 30_000);
 
+const AT_PIN = () => lintVersion.revision;
+
 test("without the built-in it exits non-zero with the upgrade message and never runs it", () => {
   const runner = fake([]);
   const lines: string[] = [];
   const started = performance.now();
-  expect(main(["lint", "--type-aware"], runner, (l) => lines.push(l))).toBe(1);
+  expect(
+    main(["lint", "--type-aware"], runner, (l) => lines.push(l), AT_PIN),
+  ).toBe(1);
   expect(performance.now() - started).toBeLessThan(1000);
   expect(lines).toEqual([
     "bun lint needs a Bun build with the built-in linter (currently canary: bun upgrade --canary)",
   ]);
   expect(runner.ran).toEqual([]);
   const fmtLines: string[] = [];
-  expect(main(["fmt"], runner, (l) => fmtLines.push(l))).toBe(1);
+  expect(main(["fmt"], runner, (l) => fmtLines.push(l), AT_PIN)).toBe(1);
   expect(fmtLines).toEqual([missingMessage("fmt")]);
   expect(fmtLines[0]).toContain("built-in formatter");
 }, 30_000);
@@ -60,16 +65,69 @@ test("with the built-in it delegates the arguments as an array and returns its e
   const runner = fake(["lint", "fmt"]);
   const lines: string[] = [];
   expect(
-    main(["lint", "--type-aware", "--max-warnings", "0"], runner, (l) =>
-      lines.push(l),
+    main(
+      ["lint", "--type-aware", "--max-warnings", "0"],
+      runner,
+      (l) => lines.push(l),
+      AT_PIN,
     ),
   ).toBe(7);
-  expect(main(["fmt", "--check"], runner, (l) => lines.push(l))).toBe(7);
+  expect(main(["fmt", "--check"], runner, (l) => lines.push(l), AT_PIN)).toBe(
+    7,
+  );
   expect(runner.ran).toEqual([
     ["lint", ["--type-aware", "--max-warnings", "0"]],
     ["fmt", ["--check"]],
   ]);
   expect(lines).toEqual([]);
+}, 30_000);
+
+test("fmt under a different Bun revision refuses and names the pin and the bunx fix", () => {
+  const runner = fake(["fmt"]);
+  const lines: string[] = [];
+  expect(
+    main(
+      ["fmt", "--check"],
+      runner,
+      (l) => lines.push(l),
+      () => "1.4.5",
+    ),
+  ).toBe(1);
+  expect(runner.ran).toEqual([]);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(`pinned Bun ${lintVersion.revision}`);
+  expect(lines[0]).toContain("running 1.4.5");
+  expect(lines[0]).toContain(`bunx bun@${lintVersion.package} fmt`);
+}, 30_000);
+
+test("fmt fails closed when the running Bun revision is unreadable", () => {
+  const runner = fake(["fmt"]);
+  const lines: string[] = [];
+  expect(
+    main(
+      ["fmt"],
+      runner,
+      (l) => lines.push(l),
+      () => undefined,
+    ),
+  ).toBe(1);
+  expect(runner.ran).toEqual([]);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(lintVersion.revision);
+  expect(lines[0]).toContain(`bunx bun@${lintVersion.package} fmt`);
+}, 30_000);
+
+test("lint ignores the fmt revision gate and runs as before", () => {
+  const runner = fake(["lint"]);
+  expect(
+    main(
+      ["lint"],
+      runner,
+      () => {},
+      () => "1.4.5",
+    ),
+  ).toBe(7);
+  expect(runner.ran).toEqual([["lint", []]]);
 }, 30_000);
 
 test("an unknown or missing built-in name is a usage error", () => {
