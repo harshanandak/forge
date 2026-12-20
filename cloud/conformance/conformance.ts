@@ -239,13 +239,25 @@ async function adminCall(
   }
   return result;
 }
-function refusedBeforeUpload(
+export class NonJsonReplyError extends Error {
+  readonly status: number;
+
+  constructor(status: number, body: string) {
+    const prefix = body.slice(0, 200).replace(/[\p{Cc}\p{Cf}]/gu, "�");
+    super(`HTTP ${status} was not JSON: ${prefix}`);
+    this.name = "NonJsonReplyError";
+    this.status = status;
+  }
+}
+
+export function refusedBeforeUpload(
   project: string,
   route: "claim" | "restore",
   length: number,
   headers: Record<string, string>,
+  origin = base,
 ): Promise<{ status: number; body: AdminBody }> {
-  const url = new URL(`${base}/p/${project}/${route}`);
+  const url = new URL(`${origin}/p/${project}/${route}`);
   return new Promise((resolve, reject) => {
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
     const call = send(
@@ -263,13 +275,17 @@ function refusedBeforeUpload(
         const chunks: Buffer[] = [];
         response.on("data", (chunk: Buffer) => chunks.push(chunk));
         response.on("end", () => {
-          resolve({
-            status: response.statusCode ?? 0,
-            body: JSON.parse(
-              Buffer.concat(chunks).toString("utf8"),
-            ) as AdminBody,
-          });
-          call.destroy();
+          const text = Buffer.concat(chunks).toString("utf8");
+          try {
+            resolve({
+              status: response.statusCode ?? 0,
+              body: JSON.parse(text) as AdminBody,
+            });
+          } catch {
+            reject(new NonJsonReplyError(response.statusCode ?? 0, text));
+          } finally {
+            call.destroy();
+          }
         });
         response.on("error", reject);
       },
