@@ -24,6 +24,21 @@ const ALL_PINNED: readonly McpTool[] = [
   FEEDBACK_TOOL,
 ];
 const ORIENT_ARGS = { issue: "forge-2981" };
+const ORIENT_INPUT = { id: "forge-2981" };
+
+interface Forwarded {
+  readonly project: string;
+  readonly op: string;
+  readonly input: unknown;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const orientInputIsValid = (input: unknown): boolean =>
+  isObject(input) &&
+  Object.keys(input).every((key) => key === "id" || key === "cursor") &&
+  typeof input.id === "string";
 
 interface PromptArgument {
   readonly name: string;
@@ -94,6 +109,7 @@ async function setup(options: {
       options.members ?? { a: ["user_member"], b: ["user_member"] },
     ).map(([project, subjects]) => [project, new Set(subjects)] as const),
   );
+  const forwarded: Forwarded[] = [];
   const env = {
     FORGE_CLOUD_PROJECT: "a",
     FORGE_V3_PROJECTS: "a,b",
@@ -103,17 +119,30 @@ async function setup(options: {
     FORGE_OWNER_SUBJECT: "user_owner",
     PROJECTS: {
       idFromName: (name: string) => name,
-      get: () => ({
-        fetch: () =>
-          Promise.resolve(
-            Response.json({
-              ok: true,
-              op: "x",
-              status: "OK",
-              result: { text: "orient" },
+      get: (project: string) => ({
+        fetch: async (request: Request) => {
+          const sent = (await request.json()) as { op: string; input: unknown };
+          forwarded.push({ project, op: sent.op, input: sent.input });
+          if (sent.op === "issue.orient" && !orientInputIsValid(sent.input))
+            return Response.json({
+              ok: false,
+              op: sent.op,
+              status: "FAIL",
+              error: {
+                code: "INPUT_INVALID",
+                message: "input must be { id, cursor? }",
+                retry: "never",
+              },
               warnings: [],
-            }),
-          ),
+            });
+          return Response.json({
+            ok: true,
+            op: sent.op,
+            status: "OK",
+            result: { text: "orient" },
+            warnings: [],
+          });
+        },
       }),
     },
     DIRECTORY: {
@@ -157,8 +186,11 @@ async function setup(options: {
     );
   const token = (path: string, sub = "user_member") =>
     sign({ aud: `${ORIGIN}${path}`, sub });
-  return { send, token };
+  return { send, token, forwarded };
 }
+
+const orientCalls = (forwarded: readonly Forwarded[]) =>
+  forwarded.filter((call) => call.op === "issue.orient");
 
 test("prompts/list is stable, carries ETag and advertises the prompts capability", async () => {
   const f = await setup({});
@@ -228,7 +260,7 @@ test("viewer gets orient, and the prompt carries the same text issue_orient retu
     const called = await body(
       await f.send(path, token, "tools/call", {
         name: "issue_orient",
-        arguments: ORIENT_ARGS,
+        arguments: ORIENT_INPUT,
       }),
     );
     expect(got.result?.messages).toEqual([
@@ -238,6 +270,9 @@ test("viewer gets orient, and the prompt carries the same text issue_orient retu
       },
     ]);
   }
+  expect(
+    orientCalls(f.forwarded).map((call) => [call.project, call.input]),
+  ).toEqual(Array.from({ length: 4 }, () => ["a", ORIENT_INPUT]));
 }, 30_000);
 
 test("orient is listed and served only while the orient tool is visible to the caller", async () => {
@@ -264,22 +299,22 @@ test("orient is listed and served only while the orient tool is visible to the c
 test("unified orient refuses a project the caller is not authorized for with the tools/call error", async () => {
   const f = await setup({ members: { a: ["user_member"], b: [] } });
   const token = await f.token("/mcp");
-  const args = { issue: "forge-2981", project: "b" };
   const got = await body(
     await f.send("/mcp", token, "prompts/get", {
       name: "orient",
-      arguments: args,
+      arguments: { issue: "forge-2981", project: "b" },
     }),
   );
   const called = await body(
     await f.send("/mcp", token, "tools/call", {
       name: "issue_orient",
-      arguments: args,
+      arguments: { ...ORIENT_INPUT, project: "b" },
     }),
   );
   expect(textOf(called)).toContain("PROJECT_FORBIDDEN");
   expect(got.error?.code).toBe(-32000);
   expect(got.error?.message).toBe(textOf(called));
+  expect(orientCalls(f.forwarded)).toEqual([]);
 }, 30_000);
 
 test("unified orient needs a project when several are authorized and serves the named one", async () => {
@@ -299,16 +334,19 @@ test("unified orient needs a project when several are authorized and serves the 
     }),
   );
   expect(named.result?.messages?.[0]?.content.type).toBe("text");
-  expect(promptText(named)).toBe(
-    textOf(
-      await body(
-        await f.send("/mcp", token, "tools/call", {
-          name: "issue_orient",
-          arguments: { ...ORIENT_ARGS, project: "b" },
-        }),
-      ),
-    ),
+  const called = await body(
+    await f.send("/mcp", token, "tools/call", {
+      name: "issue_orient",
+      arguments: { ...ORIENT_INPUT, project: "b" },
+    }),
   );
+  expect(promptText(named)).toBe(textOf(called));
+  expect(
+    orientCalls(f.forwarded).map((call) => [call.project, call.input]),
+  ).toEqual([
+    ["b", ORIENT_INPUT],
+    ["b", ORIENT_INPUT],
+  ]);
 }, 30_000);
 
 test("unknown prompts and missing issue return -32602 on both routes", async () => {

@@ -782,3 +782,38 @@ test("submit_feedback without a project chooses the first writable authorized pr
   expect(f.bucketCalls).toEqual(["b"]);
   expect(f.objectCalls).toHaveLength(0);
 }, 30_000);
+
+test("the orient prompt reaches the real orient input validation through unified /mcp", async () => {
+  const f = await setup({ realProject: true });
+  const token = await f.token();
+  const created = (await (
+    await f.call(
+      post(
+        token,
+        callTool("issue_create", {
+          project: "a",
+          title: "Orient prompt",
+          body: "Body",
+        }),
+      ),
+    )
+  ).json()) as Reply;
+  expect(created.result.isError).toBe(false);
+  const { id } = created.result.structuredContent as { id: string };
+  const prompt = (await (
+    await f.call(
+      post(
+        token,
+        rpc("prompts/get", {
+          name: "orient",
+          arguments: { issue: id, project: "a" },
+        }),
+      ),
+    )
+  ).json()) as {
+    result?: { messages: { content: { text: string } }[] };
+    error?: { message: string };
+  };
+  expect(prompt.error).toBeUndefined();
+  expect(prompt.result?.messages[0]?.content.text).toContain(id);
+}, 30_000);

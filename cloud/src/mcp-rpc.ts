@@ -557,9 +557,12 @@ async function promptGet(
     return failure(id, -32602, "Missing required argument: issue");
   if (scope.projectArg === "required" && args.project === undefined)
     return failure(id, -32602, "Missing required argument: project");
+  const input: Record<string, unknown> = { id: args.issue };
+  if (scope.projectArg !== undefined && args.project !== undefined)
+    input.project = args.project;
   const answer = await callTool(
     id,
-    { name: orient.name, arguments: args },
+    { name: orient.name, arguments: input },
     scope.run,
     scope.tools,
     scope.policy,
