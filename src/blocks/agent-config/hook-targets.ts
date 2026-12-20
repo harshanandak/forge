@@ -101,14 +101,102 @@ export function shellWords(command: string): string[] | undefined {
   return words.map((word) => word.replace(/^(["'])(.*)\1$/s, "$2"));
 }
 
-export function isSessionStartHook(command: string): boolean {
-  const words = shellWords(command);
-  if (!words || words.length < 3 || /\$\(|\x60/.test(command)) return false;
-  const executable = words[0]?.toLowerCase();
+const inputRedirect = /^(?:<|<<)$/;
+const outputRedirect = /^\d*(?:>&\d+|>>?)$/;
+const commandControl = /^[;&\n()]$/;
+
+function unquoteShell(word: string): string {
+  return word.replace(/^(["'])(.*)\1$/s, "$2");
+}
+
+function recoveryCommandLine(command: string): string | undefined {
+  const newline = /\r?\n/.exec(command);
+  if (!newline) return command;
+  const line = command.slice(0, newline.index);
+  if (line.endsWith("\\")) return;
+  const words = line.match(tokens) ?? [];
+  if (words[words.length - 1] === "|") return;
+  const operators = words.flatMap((word, index) =>
+    word === "<<" ? [index] : [],
+  );
+  const operatorIndex = operators.length === 1 ? (operators[0] ?? -1) : -1;
+  if (
+    operatorIndex < 0 ||
+    words.some(
+      (word, index) => index !== operatorIndex + 1 && /["']/.test(word),
+    )
+  )
+    return;
+  const delimiterWord = words[operatorIndex + 1];
+  const stripTabs = delimiterWord?.startsWith("-") ?? false;
+  const delimiter = unquoteShell(
+    (stripTabs ? delimiterWord?.slice(1) : delimiterWord) ?? "",
+  );
+  if (!/^\w+$/.test(delimiter)) return;
+  const lines = command.slice(newline.index + newline[0].length).split(/\r?\n/);
+  const end = lines.findIndex(
+    (text) => (stripTabs ? text.replace(/^\t+/, "") : text) === delimiter,
+  );
+  return end >= 0 && lines.slice(end + 1).every((text) => !text.trim())
+    ? line
+    : undefined;
+}
+
+function inputWords(stage: readonly string[]): string[] | undefined {
+  const words: string[] = [];
+  let inputs = 0;
+  for (let index = 0; index < stage.length; index++) {
+    const word = stage[index];
+    if (!word) return;
+    if (!inputRedirect.test(word)) {
+      words.push(unquoteShell(word));
+      continue;
+    }
+    const hereString = word === "<<" && stage[index + 1] === "<";
+    const operand = stage[index + (hereString ? 2 : 1)];
+    if (!operand || inputRedirect.test(operand) || ++inputs > 1) return;
+    index += hereString ? 2 : 1;
+  }
+  return words;
+}
+
+function readOnlyInputStage(stage: readonly string[]): boolean {
+  return (
+    !!inputWords(stage)?.length && !shellTargets(stage.join(" "), () => {})
+  );
+}
+
+function recoveryInputStage(stage: readonly string[]): boolean {
+  const words = inputWords(stage);
+  const executable = words?.[0]?.toLowerCase();
   return (
     (executable === "forge" || executable === "forge-next") &&
-    words[1] === "--hook" &&
-    words[2] === "hook.session-start"
+    words?.[1] === "--hook" &&
+    words?.[2] === "hook.session-start"
+  );
+}
+
+export function isSessionStartHook(command: string): boolean {
+  if (/\$\(|\x60/.test(command)) return false;
+  const line = recoveryCommandLine(command);
+  if (!line || /\\["']/.test(line)) return false;
+  const lexed = line.trim().match(tokens) ?? [];
+  if (
+    !lexed.length ||
+    lexed.some((word) => commandControl.test(word) || outputRedirect.test(word))
+  )
+    return false;
+  const stages: string[][] = [[]];
+  for (const word of lexed) {
+    if (word === "|") stages.push([]);
+    else stages[stages.length - 1]?.push(word);
+  }
+  const last = stages[stages.length - 1];
+  return (
+    stages.every((stage) => stage.length > 0) &&
+    !!last &&
+    recoveryInputStage(last) &&
+    stages.slice(0, -1).every(readOnlyInputStage)
   );
 }
 

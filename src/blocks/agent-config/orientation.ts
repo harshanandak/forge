@@ -31,6 +31,9 @@ export function orientationDecision(
     toolInput,
     workdir,
   );
+  const command = shellCommand(name, toolInput);
+  if (command && isSessionStartHook(command))
+    return { decision: "allow", message: "" };
   if (unresolved)
     return {
       decision: "deny",
@@ -41,9 +44,7 @@ export function orientationDecision(
       decision: "deny",
       message: sessionStartMessage,
     };
-  const command = shellCommand(name, toolInput);
-  const recovery = command ? isSessionStartHook(command) : false;
-  if (mayWrite && !recovery) {
+  if (mayWrite) {
     const dir = resolveHookWorkdir(toolInput, workdir);
     if (!dir || !oriented(dir))
       return {

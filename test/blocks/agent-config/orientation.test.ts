@@ -120,6 +120,69 @@ for (const command of [
   );
 }
 
+test("forge --hook hook.session-start < session.json is allowed without orientation", () => {
+  expect(
+    orientationDecision(
+      {
+        tool_name: "Bash",
+        tool_input: {
+          command: "forge --hook hook.session-start < session.json",
+        },
+      },
+      "/repo",
+      () => false,
+    ),
+  ).toEqual({ decision: "allow", message: "" });
+}, 15_000);
+
+test("printf output piped to the recovery hook is allowed without orientation", () => {
+  expect(
+    orientationDecision(
+      {
+        tool_name: "Bash",
+        tool_input: {
+          command:
+            "printf '%s' '{\"session_id\":\"s\"}' | forge --hook hook.session-start",
+        },
+      },
+      "/repo",
+      () => false,
+    ),
+  ).toEqual({ decision: "allow", message: "" });
+}, 15_000);
+
+for (const command of [
+  "forge --hook hook.session-start <<< '{}'",
+  "forge --hook hook.session-start <<EOF\n{}\nEOF",
+]) {
+  test(
+    command.split("\n")[0] + " is allowed without orientation",
+    () => {
+      expect(
+        orientationDecision(
+          { tool_name: "Bash", tool_input: { command } },
+          "/repo",
+          () => false,
+        ),
+      ).toEqual({ decision: "allow", message: "" });
+    },
+    15_000,
+  );
+}
+
+test("cp a b | forge --hook hook.session-start stays denied", () => {
+  expect(
+    orientationDecision(
+      {
+        tool_name: "Bash",
+        tool_input: { command: "cp a b | forge --hook hook.session-start" },
+      },
+      "/repo",
+      () => false,
+    ),
+  ).toMatchObject({ decision: "deny" });
+}, 15_000);
+
 test("forge --hook hook.session-start && cp a b stays denied", () => {
   expect(
     orientationDecision(

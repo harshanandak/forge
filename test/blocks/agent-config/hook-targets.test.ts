@@ -7,11 +7,18 @@ import {
 
 setDefaultTimeout(15_000);
 
-test("session-start recovery recognition is limited to one simple hook command", () => {
+test("session-start recovery recognition is limited to input-only forms", () => {
   for (const command of [
     "forge --hook hook.session-start",
     "forge-next --hook hook.session-start",
     "forge --hook hook.session-start --json",
+    "forge --hook hook.session-start < session.json",
+    "printf '%s' '{}' | forge --hook hook.session-start",
+    "echo '{}' | forge --hook hook.session-start",
+    "cat f | forge --hook hook.session-start",
+    "cat f | grep x | forge --hook hook.session-start",
+    "forge --hook hook.session-start <<< '{}'",
+    "forge --hook hook.session-start <<EOF\n{}\nEOF",
   ]) {
     expect(isSessionStartHook(command)).toBe(true);
   }
@@ -21,6 +28,10 @@ test("session-start recovery recognition is limited to one simple hook command",
     "forge --hook hook.session-start $(cat f)",
     "forge --hook hook.pre-tool-use",
     "sudo forge --hook hook.session-start",
+    "cp a b | forge --hook hook.session-start",
+    "echo '{}' > out | forge --hook hook.session-start",
+    'printf x\\"; rm x\\" | forge --hook hook.session-start',
+    "forge --hook hook.session-start <<EOF\n{}\nEOF\ncat f",
   ]) {
     expect(isSessionStartHook(command)).toBe(false);
   }
