@@ -99,6 +99,30 @@ async function get(path: string, name: string): Promise<Response> {
   if (!response) invalid(`registry read failed for ${name}`);
   return response;
 }
+const npmCode = /^npm error code ((?:E[A-Z0-9_]+|ERR_[A-Z0-9_]+))\r?$/m;
+const npmHttp = /^npm error ([45]\d{2})(?:\s|$)/m;
+function npmDetail(error: unknown): string {
+  const { status, signal, stdout, stderr } = error as {
+    status?: number | null;
+    signal?: string | null;
+    stdout?: Buffer;
+    stderr?: Buffer;
+  };
+  const text = (output: Buffer | undefined) => output?.toString("utf8") ?? "";
+  const output = `${text(stderr)}\n${text(stdout)}`;
+  const code = npmCode.exec(output)?.[1];
+  const http = npmHttp.exec(output)?.[1];
+  const outcome = [
+    typeof status === "number" ? `exit ${status}` : undefined,
+    signal ? `signal ${signal}` : undefined,
+  ].filter((part): part is string => part !== undefined);
+  const detail = code ? `code ${code}` : http ? `http ${http}` : undefined;
+  if (detail) return [detail, ...outcome].join(" ");
+  const fallback = outcome.length
+    ? outcome.join(" ")
+    : `exit ${status ?? "unknown"}`;
+  return `no npm error code (${fallback})`;
+}
 function npm(args: string[], name: string, action: string): void {
   const env = { ...process.env };
   delete env.GH_TOKEN;
@@ -110,9 +134,7 @@ function npm(args: string[], name: string, action: string): void {
       windowsHide: true,
     });
   } catch (error) {
-    const { stderr } = error as { stderr?: Buffer };
-    const code = /^npm error code (E[A-Z0-9]+)$/m.exec(String(stderr))?.[1];
-    invalid(`${action} failed for ${name}: ${code ?? "no npm error code"}`);
+    invalid(`${action} failed for ${name}: ${npmDetail(error)}`);
   }
 }
 async function exact(row: CheckedRow): Promise<string | undefined> {
