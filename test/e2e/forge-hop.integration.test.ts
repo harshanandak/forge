@@ -486,6 +486,36 @@ test("concurrent journal repair preserves every complete intent", async () => {
   });
 });
 
+test("conflicting journal intent ids are rejected before recording a different write", async () => {
+  await withFixture("intent-collision", async (fixture) => {
+    const issue = await claimedIssue(fixture.server);
+    const intentId = "fh-shared-intent";
+    const written = await runHop(
+      hopArgs(fixture, "head-write", {
+        ...headInput(issue, "collision-head"),
+        intent_id: intentId,
+      }),
+    );
+    expect(written.exit).toBe(0);
+    const conflicting = await runHop(
+      hopArgs(fixture, "comment", {
+        id: issue.id,
+        body: "collision-comment",
+        intent_id: intentId,
+      }),
+      "kill-before-send",
+    );
+    expect(conflicting.exit).toBe(1);
+    expect(conflicting.stdout).toBe("");
+    const failure = objectValue(parseJson(conflicting.stderr), "failure");
+    const error = objectValue(failure.error, "failure error");
+    expect(error.code).toBe("INPUT_CONFLICT");
+    expect(journalEvents(fixture.journalDir)).toHaveLength(2);
+    expect(await commentBodies(fixture.server, issue.id)).toEqual([]);
+    expect(parseJson((await unreplied(fixture)).stdout)).toEqual([]);
+  });
+});
+
 test("outcome persistence failure preserves the remote receipt and leaves normal and replayed intents pending", async () => {
   await withFixture("outcome-persistence", async (fixture) => {
     const issue = await claimedIssue(fixture.server);

@@ -171,6 +171,8 @@ function appendLocked(directory: string, event: Event) {
       fs.ftruncateSync(fd, complete);
       fs.fsyncSync(fd);
     }
+    if (!("replied" in event))
+      validateJournal([...readJournal(directory), event]);
     if ("replied" in event && faultMode() === "fail-outcome-append")
       throw failure("UNAVAILABLE", "injected journal outcome append failure");
     durable.writeAllSync(fd, Buffer.from(`${JSON.stringify(event)}\n`));
@@ -191,6 +193,29 @@ const isEvent = (value: unknown): value is Event =>
   isObject(value) &&
   typeof value.intent_id === "string" &&
   INTENT_ID_PATTERN.test(value.intent_id);
+const isIntent = (event: Event): event is Intent =>
+  !("replied" in event) &&
+  typeof event.tool === "string" &&
+  Object.values(WRITE_TOOLS).includes(event.tool) &&
+  typeof event.session === "string" &&
+  SESSION.test(event.session) &&
+  isObject(event.payload);
+const intentScope = (intent: Intent) =>
+  canonicalJson([intent.tool, intent.payload, intent.session]);
+function validateJournal(events: readonly Event[]) {
+  const scopes = new Map<string, string>();
+  for (const event of events) {
+    if (!isIntent(event)) continue;
+    const scope = intentScope(event);
+    const existing = scopes.get(event.intent_id);
+    if (existing !== undefined && existing !== scope)
+      throw failure(
+        "INPUT_CONFLICT",
+        "journal intent_id is already used for a different write",
+      );
+    scopes.set(event.intent_id, scope);
+  }
+}
 function journalEvent(line: string): Event | undefined {
   let parsed: unknown;
   try {
@@ -219,9 +244,10 @@ function readJournal(directory: string): Event[] {
       events.push(event);
       continue;
     }
-    if (index === lines.length - 1) return events;
+    if (index === lines.length - 1) break;
     throw invalid("journal is malformed");
   }
+  validateJournal(events);
   return events;
 }
 function faultMode(): string {
@@ -364,13 +390,6 @@ async function runOperation(op: string, values: Map<string, string>) {
     op === "handoff" ? { head: results[0], comment: results[1] } : results[0],
   );
 }
-const isIntent = (event: Event): event is Intent =>
-  !("replied" in event) &&
-  typeof event.tool === "string" &&
-  Object.values(WRITE_TOOLS).includes(event.tool) &&
-  typeof event.session === "string" &&
-  SESSION.test(event.session) &&
-  isObject(event.payload);
 function unreplied(events: readonly Event[]): Intent[] {
   const replied = new Set(
     events
