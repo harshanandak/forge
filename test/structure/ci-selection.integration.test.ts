@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { classifyChangeManifest } from "../../tools/ci/change-scope.ts";
+import { importHistory } from "../support/git-history.ts";
 
 const workValue = "src/blocks/work/value.ts";
 const oldValue = "src/blocks/work/old.ts";
@@ -41,6 +42,48 @@ const fallbackTests = [
   inSource,
   nonConsumer,
 ].sort();
+
+const seedFiles: Record<string, string> = {
+  ...Object.fromEntries(
+    [...fallbackTests, packed].map((name) => [name, "export {};"]),
+  ),
+  [workValue]: "export const value = 1;",
+  [checkValue]: "export const value = 1;",
+  [eventOnlyTarget]: "export {};",
+  [oldValue]: "export {};",
+  [memoryValue]: 'export { value } from "../work/value.ts";',
+  [formerReader]: 'import "../../../src/blocks/work/old.ts";',
+  [nonConsumer]: 'throw new Error("unselected fixture ran");',
+  [crossBlock]: [
+    'import { expect, test } from "bun:test";',
+    'import { value } from "../../../src/blocks/memory/index.ts";',
+    'test("memory observes the tested work value", () => expect(value).toBe(2), 1000);',
+  ].join("\n"),
+};
+
+function treeWith(
+  changes: Readonly<Record<string, string>>,
+): Record<string, string> {
+  return { ...seedFiles, ...changes };
+}
+
+const headFiles = treeWith({ [workValue]: "export const value = 2;" });
+const baseFiles = treeWith({ "docs/base.md": "export {};" });
+const guideFiles = treeWith({ "docs/guide.md": "export {};" });
+const docsMergeFiles = treeWith({
+  "docs/guide.md": "export {};",
+  "docs/base.md": "export {};",
+});
+const advancedFiles = treeWith({
+  "docs/base.md": "export {};",
+  "docs/advanced.md": "export {};",
+});
+const divergedFiles = treeWith({ "docs/advanced.md": "export {};" });
+const mergedFiles = treeWith({
+  "docs/base.md": "export {};",
+  "docs/advanced.md": "export {};",
+  [workValue]: "export const value = 2;",
+});
 
 let seededRepo: { cwd: string; ancestor: string } | undefined;
 
@@ -88,27 +131,25 @@ function repoTools(cwd: string) {
 
 function seedRepo() {
   const cwd = mkdtempSync(join(tmpdir(), "forge-ci-selection-seed-"));
-  const { git, write, commit } = repoTools(cwd);
+  const { git, write } = repoTools(cwd);
   git("init", "-qb", "base");
   git("config", "user.name", "Selection Fixture");
   git("config", "user.email", "selection@example.invalid");
-  for (const name of [...fallbackTests, packed]) write(name);
-  write(workValue, "export const value = 1;");
-  write(checkValue, "export const value = 1;");
-  write(eventOnlyTarget);
-  write(oldValue, "export {};");
-  write(memoryValue, 'export { value } from "../work/value.ts";');
-  write(formerReader, 'import "../../../src/blocks/work/old.ts";');
-  write(nonConsumer, 'throw new Error("unselected fixture ran");');
-  write(
-    crossBlock,
+  for (const [path, text] of Object.entries(seedFiles)) write(path, text);
+  const at = importHistory(
+    cwd,
     [
-      'import { expect, test } from "bun:test";',
-      'import { value } from "../../../src/blocks/memory/index.ts";',
-      'test("memory observes the tested work value", () => expect(value).toBe(2), 1000);',
-    ].join("\n"),
+      {
+        name: "seed",
+        message: "seed selection tree",
+        parents: [],
+        files: seedFiles,
+      },
+    ],
+    "refs/heads/base",
   );
-  return { cwd, ancestor: commit("seed selection tree") };
+  git("reset", "-q");
+  return { cwd, ancestor: at("seed") };
 }
 
 function fixture(cwd: string, ancestor: string) {
@@ -166,48 +207,47 @@ const fullDiscovery = {
 } as const;
 
 test("an ambiguous merge base falls back to full discovery", async () => {
-  await withRepo(async ({ git, write, commit, manifest }) => {
-    git("checkout", "-qb", "head");
-    write(workValue, "export const value = 2;");
-    const head = commit("PR source change");
-
-    git("checkout", "-q", "base");
-    write("docs/base.md");
-    const base = commit("base change");
-    const tree = git("rev-parse", `${base}^{tree}`);
-    const crossBase = git(
-      "commit-tree",
-      tree,
-      "-p",
-      base,
-      "-p",
-      head,
-      "-m",
-      "one merge",
-    );
-    const crossHead = git(
-      "commit-tree",
-      tree,
-      "-p",
-      head,
-      "-p",
-      base,
-      "-m",
-      "other merge",
-    );
+  await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+    const at = importHistory(cwd, [
+      {
+        name: "head",
+        message: "PR source change",
+        parents: [ancestor],
+        files: headFiles,
+      },
+      {
+        name: "base",
+        message: "base change",
+        parents: [ancestor],
+        files: baseFiles,
+      },
+      {
+        name: "crossBase",
+        message: "one merge",
+        parents: ["base", "head"],
+        files: baseFiles,
+      },
+      {
+        name: "crossHead",
+        message: "other merge",
+        parents: ["head", "base"],
+        files: baseFiles,
+      },
+      {
+        name: "tested",
+        message: "tested merge",
+        parents: ["crossBase", "crossHead"],
+        files: baseFiles,
+      },
+    ]);
+    const head = at("head");
+    const base = at("base");
+    const crossBase = at("crossBase");
+    const crossHead = at("crossHead");
+    const tested = at("tested");
     expect(
       git("merge-base", "--all", crossBase, crossHead).split("\n").sort(),
     ).toEqual([base, head].sort());
-    const tested = git(
-      "commit-tree",
-      tree,
-      "-p",
-      crossBase,
-      "-p",
-      crossHead,
-      "-m",
-      "tested merge",
-    );
     git("checkout", "-q", "--detach", tested);
 
     const result = await manifest(crossBase, crossHead, tested);
@@ -218,45 +258,42 @@ test("an ambiguous merge base falls back to full discovery", async () => {
 }, 10_000);
 
 test("an ambiguous merge base still rejects a tested commit with a different second parent", async () => {
-  await withRepo(({ git, write, commit, manifest }) => {
-    git("checkout", "-qb", "head");
-    write(workValue, "export const value = 2;");
-    const head = commit("PR source change");
-
-    git("checkout", "-q", "base");
-    write("docs/base.md");
-    const base = commit("base change");
-    const tree = git("rev-parse", `${base}^{tree}`);
-    const crossBase = git(
-      "commit-tree",
-      tree,
-      "-p",
-      base,
-      "-p",
-      head,
-      "-m",
-      "one merge",
-    );
-    const crossHead = git(
-      "commit-tree",
-      tree,
-      "-p",
-      head,
-      "-p",
-      base,
-      "-m",
-      "other merge",
-    );
-    const tested = git(
-      "commit-tree",
-      tree,
-      "-p",
-      crossBase,
-      "-p",
-      base,
-      "-m",
-      "unrelated tested merge",
-    );
+  await withRepo(({ cwd, git, ancestor, manifest }) => {
+    const at = importHistory(cwd, [
+      {
+        name: "head",
+        message: "PR source change",
+        parents: [ancestor],
+        files: headFiles,
+      },
+      {
+        name: "base",
+        message: "base change",
+        parents: [ancestor],
+        files: baseFiles,
+      },
+      {
+        name: "crossBase",
+        message: "one merge",
+        parents: ["base", "head"],
+        files: baseFiles,
+      },
+      {
+        name: "crossHead",
+        message: "other merge",
+        parents: ["head", "base"],
+        files: baseFiles,
+      },
+      {
+        name: "tested",
+        message: "unrelated tested merge",
+        parents: ["crossBase", "base"],
+        files: baseFiles,
+      },
+    ]);
+    const crossBase = at("crossBase");
+    const crossHead = at("crossHead");
+    const tested = at("tested");
     git("checkout", "-q", "--detach", tested);
 
     expect(() => manifest(crossBase, crossHead, tested)).toThrow(
@@ -300,26 +337,37 @@ test("the change-scope CLI warns when a missing merge-group base uses full verif
 }, 10_000);
 
 test("the change-scope precheck classifies a stale PR merge ref", async () => {
-  await withRepo(({ cwd, git, write, commit, ancestor }) => {
-    git("checkout", "-qb", "head");
-    write("docs/guide.md");
-    const head = commit("PR documentation");
-
-    git("checkout", "-q", "base");
-    write("docs/base.md");
-    const base = commit("base change");
-    git("merge", "-q", "--no-ff", "-m", "merge the PR into the base", head);
-    const tested = git("rev-parse", "HEAD");
-    const stale = git(
-      "commit-tree",
-      `${tested}^{tree}`,
-      "-p",
-      base,
-      "-p",
-      ancestor,
-      "-m",
-      "stale tested merge",
-    );
+  await withRepo(({ cwd, git, ancestor }) => {
+    const at = importHistory(cwd, [
+      {
+        name: "head",
+        message: "PR documentation",
+        parents: [ancestor],
+        files: guideFiles,
+      },
+      {
+        name: "base",
+        message: "base change",
+        parents: [ancestor],
+        files: baseFiles,
+      },
+      {
+        name: "tested",
+        message: "merge the PR into the base",
+        parents: ["base", "head"],
+        files: docsMergeFiles,
+      },
+      {
+        name: "stale",
+        message: "stale tested merge",
+        parents: ["base", ancestor],
+        files: docsMergeFiles,
+      },
+    ]);
+    const head = at("head");
+    const base = at("base");
+    const tested = at("tested");
+    const stale = at("stale");
 
     const runPrecheck = (testedSha: string) =>
       spawnSync(
@@ -763,23 +811,30 @@ test.each([
 ] as const)(
   "Changes includes %s from the advanced base of a docs-only PR",
   async (_description, path, contents) => {
-    await withRepo(async ({ git, write, commit, ancestor, manifest }) => {
-      git("checkout", "-qb", "head");
-      write("docs/guide.md");
-      const head = commit("PR documentation");
-
-      git("checkout", "-q", "base");
-      write(path, contents);
-      commit("change a path only on the tested base");
-      git(
-        "merge",
-        "-q",
-        "--no-ff",
-        "-m",
-        "test the PR on the advanced base",
-        head,
-      );
-      const tested = git("rev-parse", "HEAD");
+    await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+      const at = importHistory(cwd, [
+        {
+          name: "head",
+          message: "PR documentation",
+          parents: [ancestor],
+          files: guideFiles,
+        },
+        {
+          name: "advanced",
+          message: "change a path only on the tested base",
+          parents: [ancestor],
+          files: treeWith({ [path]: contents }),
+        },
+        {
+          name: "tested",
+          message: "test the PR on the advanced base",
+          parents: ["advanced", "head"],
+          files: treeWith({ "docs/guide.md": "export {};", [path]: contents }),
+        },
+      ]);
+      const head = at("head");
+      const tested = at("tested");
+      git("checkout", "-q", "--detach", tested);
       const result = await manifest(ancestor, head, tested);
 
       expect(result).toMatchObject({
@@ -816,18 +871,64 @@ test.each([
 ] as const)(
   "the source manifest reader validates a tested merge with %s",
   async (_description, kind) => {
-    await withRepo(async ({ cwd, git, write, commit, manifest }) => {
-      git("checkout", "-qb", "head");
-      write(workValue, "export const value = 2;");
-      const head = commit("PR source change");
-
-      git("checkout", "-q", "base");
-      write("docs/base.md");
-      const eventBase = commit("event base");
-      write("docs/advanced.md");
-      const testedBase = commit("advanced base");
-      git("merge", "-q", "--no-ff", "-m", "tested PR", head);
-      const tested = git("rev-parse", "HEAD");
+    await withRepo(async ({ cwd, git, write, ancestor, manifest }) => {
+      const at = importHistory(cwd, [
+        {
+          name: "head",
+          message: "PR source change",
+          parents: [ancestor],
+          files: headFiles,
+        },
+        {
+          name: "eventBase",
+          message: "event base",
+          parents: [ancestor],
+          files: baseFiles,
+        },
+        {
+          name: "testedBase",
+          message: "advanced base",
+          parents: ["eventBase"],
+          files: advancedFiles,
+        },
+        {
+          name: "tested",
+          message: "tested PR",
+          parents: ["testedBase", "head"],
+          files: mergedFiles,
+        },
+        ...(kind === "unrelated"
+          ? [
+              {
+                name: "root",
+                message: "unrelated root",
+                parents: [],
+                files: mergedFiles,
+              },
+              {
+                name: "invalid",
+                message: "invalid merge",
+                parents: ["root", "head"],
+                files: mergedFiles,
+              },
+            ]
+          : []),
+        ...(kind === "wrongHead"
+          ? [
+              {
+                name: "invalid",
+                message: "invalid merge",
+                parents: ["testedBase", "eventBase"],
+                files: mergedFiles,
+              },
+            ]
+          : []),
+      ]);
+      const eventBase = at("eventBase");
+      const head = at("head");
+      const testedBase = at("testedBase");
+      const tested = at("tested");
+      git("checkout", "-q", "--detach", tested);
       const { digest: _digest, ...payload } = await manifest(
         eventBase,
         head,
@@ -841,22 +942,7 @@ test.each([
         linuxMode: "affected",
       });
       if (kind === "unrelated" || kind === "wrongHead") {
-        const tree = git("rev-parse", "HEAD^{tree}");
-        const first =
-          kind === "unrelated"
-            ? git("commit-tree", tree, "-m", "unrelated root")
-            : testedBase;
-        const second = kind === "wrongHead" ? eventBase : head;
-        payload.testedSha = git(
-          "commit-tree",
-          tree,
-          "-p",
-          first,
-          "-p",
-          second,
-          "-m",
-          "invalid merge",
-        );
+        payload.testedSha = at("invalid");
         git("checkout", "-q", "--detach", payload.testedSha);
       }
       if (kind === "shallow") write(".git/shallow", testedBase + "\n");
@@ -911,29 +997,45 @@ test.each([
 ] as const)(
   "Changes rejects a tested commit with %s",
   async (_description, kind) => {
-    await withRepo(({ git, write, commit, ancestor, manifest }) => {
-      git("checkout", "-qb", "head");
-      write("docs/guide.md");
-      const head = commit("PR documentation");
-
-      git("checkout", "-q", "base");
-      write("docs/base.md");
-      const eventBase = commit("event base");
-      if (kind === "diverged") git("reset", "--hard", ancestor);
-      write("docs/advanced.md");
-      const testedBase = commit("tested base");
-
-      const parents = ["-p", testedBase];
-      if (kind !== "single")
-        parents.push("-p", kind === "wrongHead" ? ancestor : head);
-      if (kind === "octopus") parents.push("-p", ancestor);
-      const tested = git(
-        "commit-tree",
-        "HEAD^{tree}",
-        ...parents,
-        "-m",
-        "tested commit",
-      );
+    await withRepo(({ cwd, git, write, ancestor, manifest }) => {
+      const testedFiles = kind === "diverged" ? divergedFiles : advancedFiles;
+      const at = importHistory(cwd, [
+        {
+          name: "head",
+          message: "PR documentation",
+          parents: [ancestor],
+          files: guideFiles,
+        },
+        {
+          name: "eventBase",
+          message: "event base",
+          parents: [ancestor],
+          files: baseFiles,
+        },
+        {
+          name: "testedBase",
+          message: "tested base",
+          parents: [kind === "diverged" ? ancestor : "eventBase"],
+          files: testedFiles,
+        },
+        {
+          name: "tested",
+          message: "tested commit",
+          parents:
+            kind === "single"
+              ? ["testedBase"]
+              : kind === "wrongHead"
+                ? ["testedBase", ancestor]
+                : kind === "octopus"
+                  ? ["testedBase", "head", ancestor]
+                  : ["testedBase", "head"],
+          files: testedFiles,
+        },
+      ]);
+      const eventBase = at("eventBase");
+      const head = at("head");
+      const testedBase = at("testedBase");
+      const tested = at("tested");
       git("checkout", "-q", "--detach", tested);
       if (kind === "shallow") write(".git/shallow", testedBase + "\n");
 
