@@ -689,6 +689,35 @@ test("issue_orient maxBytes caps the page and reports the dropped comments", asy
   expect(bytes(next)).toBeLessThanOrEqual(3000);
 });
 
+test("issue_orient refuses when the fixed facts alone exceed maxBytes", async () => {
+  const mcp = await openProject();
+  resultOf(await mcp(holder, "issue.create", { title: '"'.repeat(200) }));
+  const refused = await mcp(other, "issue.orient", {
+    id: "forge-1",
+    maxBytes: 1024,
+  });
+  const error = (refused.body as { error: { code: string; message: string } })
+    .error;
+  expect(error.code).toBe("INPUT_INVALID");
+  expect(error.message).toContain("maxBytes");
+});
+
+test("issue_orient serves a maxBytes 1024 page when the facts fit", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: "Fits",
+      body: long("b", 300),
+    }),
+  );
+  resultOf(await mcp(holder, "issue.comment", { id: "forge-1", body: "note" }));
+  const orient = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1", maxBytes: 1024 }),
+  );
+  expect(bytes(orient)).toBeLessThanOrEqual(1024);
+  expect(orient.pack).toContain("Untrusted");
+});
+
 test("issue_orient refuses a maxBytes outside 1024 to 4096 or not an integer", async () => {
   const mcp = await openProject();
   resultOf(await mcp(holder, "issue.create", { title: "Invalid cap" }));
