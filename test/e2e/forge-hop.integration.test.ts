@@ -435,7 +435,7 @@ test("replay truncates a torn trailing journal record before recording the outco
     const replayed = await runHop(
       replayArgs(fixture, String(events[0]?.intent_id)),
     );
-    expect(replayed.exit).toBe(0);
+    expect(replayed.exit, replayed.stderr).toBe(0);
     expect(replayed.stderr).toBe("");
     expect(readFileSync(journalPath, "utf8")).not.toContain("broken-tail");
     const after = journalEvents(fixture.journalDir);

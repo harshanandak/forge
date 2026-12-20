@@ -33,7 +33,7 @@ const FAULTS = new Set([
 ]);
 const SESSION = /^[!-~]{1,200}$/;
 const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
-const APPEND = fs.constants.O_RDWR | fs.constants.O_APPEND | NOFOLLOW;
+const UPDATE = fs.constants.O_RDWR | NOFOLLOW;
 const JOURNAL_SCAN_BYTES = 64 * 1024;
 const LOCAL_PATHS = new Set<string>();
 const LOCK_WAIT = new Int32Array(new SharedArrayBuffer(4));
@@ -161,7 +161,7 @@ function journalLock(directory: string) {
 function appendLocked(directory: string, event: Event) {
   const target = stateLeaf(directory, "journal.jsonl");
   const fd = target.exists
-    ? fs.openSync(target.path, APPEND)
+    ? fs.openSync(target.path, UPDATE)
     : durable.createPrivateFile(target.path, false, "wx+");
   try {
     const complete = completeJournalLength(fd);
@@ -175,7 +175,12 @@ function appendLocked(directory: string, event: Event) {
       validateJournal([...readJournal(directory), event]);
     if ("replied" in event && faultMode() === "fail-outcome-append")
       throw failure("UNAVAILABLE", "injected journal outcome append failure");
-    durable.writeAllSync(fd, Buffer.from(`${JSON.stringify(event)}\n`));
+    durable.writeAllSync(
+      fd,
+      Buffer.from(`${JSON.stringify(event)}\n`),
+      (writeFd, chunk, offset, length) =>
+        fs.writeSync(writeFd, chunk, offset, length, complete + offset),
+    );
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
