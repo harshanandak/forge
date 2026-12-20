@@ -86,6 +86,116 @@ export function mustSucceed(step: string, result: ProcessResult): void {
   if (result.timedOut || result.exitCode !== 0) stepFailure(step, result);
 }
 
+const PROBE_TIMEOUT_MS = 10_000;
+const UNREADABLE: HeadProbe = { known: false };
+
+export type HeadProbe =
+  | { readonly known: true; readonly sha: string | null }
+  | { readonly known: false };
+
+export function probeGit(root: string): GitRunner {
+  return gitRunner(root, PROBE_TIMEOUT_MS);
+}
+
+export function wasInterrupted(result: ProcessResult): boolean {
+  return result.timedOut || result.exitCode === null;
+}
+
+export async function probeHead(git: GitRunner): Promise<HeadProbe> {
+  const result = await git
+    .run("rev-parse HEAD", ["rev-parse", "--verify", "-q", "HEAD"])
+    .catch(() => undefined);
+  if (
+    result === undefined ||
+    result.timedOut ||
+    result.truncated ||
+    result.exitCode === null
+  )
+    return UNREADABLE;
+  if (result.exitCode === 1) return { known: true, sha: null };
+  const sha = result.stdout.trim();
+  if (result.exitCode !== 0 || !COMMIT_SHA.test(sha)) return UNREADABLE;
+  return { known: true, sha };
+}
+
+export function headUnavailable(step: string): ForgeFailure {
+  return new ForgeFailure({
+    code: "UNAVAILABLE",
+    message: `git ${step} failed.`,
+    retry: "never",
+  });
+}
+
+function headReport(
+  head: HeadProbe,
+  step: string,
+  before: string | null,
+  moved: "committed" | "changed",
+  verb: string,
+  extra: Readonly<Record<string, unknown>>,
+): ForgeFailure {
+  const observed = head.known
+    ? {
+        before,
+        after: head.sha,
+        [moved]: head.sha !== before,
+        uncertain: false,
+        ...extra,
+      }
+    : { before, uncertain: true, ...extra };
+  const state = head.known
+    ? `HEAD is ${head.sha !== before ? "moved" : "unchanged"}.`
+    : "HEAD could not be read, so its state is uncertain.";
+  return new ForgeFailure({
+    code: "UNAVAILABLE",
+    message: `git ${step} ${verb}; ${state}`,
+    observed,
+    retry: "never",
+  });
+}
+
+export async function interruptedHead(
+  probe: GitRunner,
+  step: string,
+  before: string | null,
+  moved: "committed" | "changed",
+  extra: Readonly<Record<string, unknown>> = {},
+): Promise<ForgeFailure> {
+  return headReport(
+    await probeHead(probe),
+    step,
+    before,
+    moved,
+    "did not finish",
+    extra,
+  );
+}
+
+export async function completedHead(
+  probe: GitRunner,
+  step: string,
+  before: string | null,
+  moved: "committed" | "changed",
+): Promise<string> {
+  const head = await probeHead(probe);
+  if (head.known && head.sha !== null) return head.sha;
+  throw headReport(head, step, before, moved, "completed", {});
+}
+
+export async function runMutation(
+  git: GitRunner,
+  probe: GitRunner,
+  step: string,
+  args: readonly string[],
+  before: string | null,
+  moved: "committed" | "changed",
+  extra: Readonly<Record<string, unknown>> = {},
+): Promise<ProcessResult> {
+  const result = await git.run(step, args).catch(() => undefined);
+  if (result !== undefined && !wasInterrupted(result)) return result;
+  throw await interruptedHead(probe, step, before, moved, extra);
+}
+
 export async function commitSha(
   git: GitRunner,
   ref: "HEAD" | "@{upstream}" = "HEAD",

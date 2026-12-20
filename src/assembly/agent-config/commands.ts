@@ -54,7 +54,13 @@ import {
   assertNoUnrelatedStagedPaths,
   gitRunner,
   commitSha,
+  completedHead,
+  headUnavailable,
+  interruptedHead,
   mustSucceed,
+  probeGit,
+  probeHead,
+  runMutation,
   stagePaths,
   stepFailure,
   unstagePaths,
@@ -799,6 +805,7 @@ async function pull(
   const profile = loadAndRender(root).bundle.manifest.profile.name;
   requireBoundProfile(profile, deviceRoot);
   const git = gitRunner(root, 55_000, signal);
+  const probe = probeGit(root);
   const before = await commitSha(git);
   const statusStep = "status --porcelain";
   const status = await git.run(statusStep, ["status", "--porcelain"]);
@@ -847,22 +854,22 @@ async function pull(
       "Upstream configuration belongs to a different profile.",
     );
   const mergeStep = "merge --ff-only";
-  const merge = await git.run(mergeStep, ["merge", "--ff-only", target]);
-  if (merge.timedOut || merge.exitCode === null) {
-    const after = await commitSha(gitRunner(root, 10_000));
-    throw new ForgeFailure({
-      code: "UNAVAILABLE",
-      message: `git ${mergeStep} was interrupted; HEAD is ${after === before ? "unchanged" : "moved"}.`,
-      observed: { before, after, changed: before !== after },
-      retry: "never",
-    });
-  }
+  const merge = await runMutation(
+    git,
+    probe,
+    mergeStep,
+    ["merge", "--ff-only", target],
+    before,
+    "changed",
+  );
   if (merge.exitCode !== 0)
     refuse(
       "INPUT_CONFLICT",
       "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
     );
-  const after = await commitSha(git);
+  const after = await completedHead(probe, mergeStep, before, "changed");
+  if (signal?.aborted)
+    throw await interruptedHead(probe, mergeStep, before, "changed");
   return { before, after, changed: before !== after };
 }
 
@@ -913,11 +920,36 @@ async function push(
   if (staged.timedOut || (staged.exitCode !== 0 && staged.exitCode !== 1))
     stepFailure(diffStep, staged);
   const committed = staged.exitCode === 1;
-  if (committed)
-    mustSucceed("commit", await git.run("commit", ["commit", "-m", message]));
-  const commit = await commitSha(git);
-  const pushed = await git.run("push", ["push"]);
-  if (pushed.timedOut || pushed.exitCode !== 0)
+  const head = await probeHead(git);
+  if (!head.known || (head.sha === null && !committed))
+    throw headUnavailable("rev-parse HEAD");
+  const before = head.sha;
+  const probe = probeGit(root);
+  if (committed) {
+    const commitStep = "commit";
+    mustSucceed(
+      commitStep,
+      await runMutation(
+        git,
+        probe,
+        commitStep,
+        ["commit", "-m", message],
+        before,
+        "committed",
+      ),
+    );
+  }
+  const commit = await completedHead(probe, "commit", before, "committed");
+  const pushed = await runMutation(
+    git,
+    probe,
+    "push",
+    ["push"],
+    before,
+    "committed",
+    { pushed: false },
+  );
+  if (pushed.exitCode !== 0)
     throw new ForgeFailure({
       code: "UNAVAILABLE",
       message: committed

@@ -87,6 +87,12 @@ function writeText(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
+function abortWhenHeadMoves(head: () => string, from: string): AbortSignal {
+  const { signal } = new AbortController();
+  Object.defineProperty(signal, "aborted", { get: () => head() !== from });
+  return signal;
+}
+
 function world(subdirectory = "") {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-agent-config-sync-")),
@@ -134,6 +140,7 @@ function world(subdirectory = "") {
       op: string,
       input: Record<string, unknown> = {},
       approval?: () => Promise<OwnerApproval | undefined>,
+      signal?: AbortSignal,
     ): Promise<ResultEnvelope> => {
       const request: InvocationRequest = {
         schemaVersion: "forge.invocation/1",
@@ -147,13 +154,18 @@ function world(subdirectory = "") {
         },
       };
       try {
-        return await foreground.get(op)!(request, targetFor(op), {
-          root,
-          stateRoot: root,
-          manifestRoot: root,
-          deviceRoot,
-          ...(approval ? { attendedApproval: approval } : {}),
-        });
+        return await foreground.get(op)!(
+          request,
+          targetFor(op),
+          {
+            root,
+            stateRoot: root,
+            manifestRoot: root,
+            deviceRoot,
+            ...(approval ? { attendedApproval: approval } : {}),
+          },
+          signal,
+        );
       } catch (error) {
         if (error instanceof ForgeFailure)
           return {
@@ -694,4 +706,82 @@ test("setup push reports the local commit when the push step fails and a retry u
     result: { commit: a.head(), committed: false, pushed: true },
   });
   expect(w.headOfBare()).toBe(a.head());
+});
+
+test("setup push cancelled after the commit reports committed with the after sha and a rerun uploads it without a second commit", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  a.writeConfig("instructions/shared/behavior.md", "Be direct and brief.\n");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+
+  const before = a.head();
+  const cancelled = await a.run(
+    "setup.push",
+    { message: "Tighten behavior" },
+    approve,
+    abortWhenHeadMoves(a.head, before),
+  );
+  const committedHead = a.head();
+  expect(committedHead).not.toBe(before);
+  expect(cancelled).toMatchObject({
+    ok: false,
+    error: {
+      code: "UNAVAILABLE",
+      observed: {
+        before,
+        after: committedHead,
+        committed: true,
+        uncertain: false,
+      },
+    },
+  });
+  expect(w.headOfBare()).toBe(w.seedSha);
+
+  expect(
+    await a.run("setup.push", { message: "Tighten behavior" }, approve),
+  ).toMatchObject({
+    ok: true,
+    result: { commit: committedHead, committed: false, pushed: true },
+  });
+  expect(a.head()).toBe(committedHead);
+  expect(w.headOfBare()).toBe(committedHead);
+});
+
+test("setup pull cancelled after the fast-forward reports changed with the after sha and a rerun converges", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  a.writeConfig("instructions/shared/behavior.md", "Be direct and brief.\n");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  expect(
+    (await a.run("setup.push", { message: "Tighten behavior" }, approve)).ok,
+  ).toBe(true);
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+
+  const before = b.head();
+  const cancelled = await b.run(
+    "setup.pull",
+    {},
+    undefined,
+    abortWhenHeadMoves(b.head, before),
+  );
+  const pulledHead = b.head();
+  expect(pulledHead).toBe(a.head());
+  expect(cancelled).toMatchObject({
+    ok: false,
+    error: {
+      code: "UNAVAILABLE",
+      observed: {
+        before,
+        after: pulledHead,
+        changed: true,
+        uncertain: false,
+      },
+    },
+  });
+
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: true,
+    result: { before: pulledHead, after: pulledHead, changed: false },
+  });
 });
