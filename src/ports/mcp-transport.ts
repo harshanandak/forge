@@ -15,11 +15,48 @@ export interface McpHandlers {
   ): Promise<ResultEnvelope | undefined>;
 }
 
+export interface McpPromptArgument {
+  readonly name: string;
+  readonly description: string;
+  readonly required: boolean;
+}
+
+export interface McpPrompt {
+  readonly name: string;
+  readonly description: string;
+  readonly arguments: readonly McpPromptArgument[];
+}
+
+export type McpPromptContent =
+  | { readonly type: "text"; readonly text: string }
+  | {
+      readonly type: "resource";
+      readonly resource: {
+        readonly uri: string;
+        readonly mimeType: string;
+        readonly text: string;
+      };
+    };
+
+export interface McpPromptMessage {
+  readonly role: "user";
+  readonly content: McpPromptContent;
+}
+
+export interface McpPromptProvider {
+  list(): readonly McpPrompt[];
+  get(
+    name: string,
+    args: Readonly<Record<string, string>>,
+  ): Promise<readonly McpPromptMessage[]>;
+}
+
 export interface McpServeOptions {
   readonly handlers: McpHandlers;
   readonly instructions?: () => string;
   readonly skills?: SkillResourceProvider;
   readonly contextDocs?: ContextResourceProvider;
+  readonly prompts?: McpPromptProvider;
   readonly serverName: string;
   readonly serverVersion: string;
   readonly input: ReadableStream<Uint8Array>;

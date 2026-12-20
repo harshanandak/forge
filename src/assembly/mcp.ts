@@ -12,6 +12,7 @@ import { StateUnavailable } from "./state.ts";
 import { localIdentityResolver } from "./identity.ts";
 import { belongsToReport, isReportFiling, REPORT_OP } from "./reports.ts";
 import { createProjectContextResources } from "./context-resources.ts";
+import { createMcpPrompts } from "./mcp-prompts.ts";
 
 /** Hidden, unadmitted names still reach the same runtime refusal through direct MCP calls. */
 export function assemblyMcp(assembly: Assembly): McpTransportPort {
@@ -111,10 +112,45 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           routeTool: toolFor("route.get"),
           keyedWrites,
           skills: assembly.mcpSkills !== undefined,
+          promptFetch: orient.served()
+            ? "prompts/get orient {issue}"
+            : undefined,
           hosted: false,
           multiProject: false,
         });
       };
+      const orientOperation = () => {
+        const { candidates, exposure, handlers } = request();
+        const listed = new Set(handlers.listTools().map((tool) => tool.name));
+        return candidates.find((entry) => {
+          const name = mcpToolName(entry.op, exposure.toolPrefix);
+          return (
+            entry.blockId === "forge/work" &&
+            entry.declaredOp === "issue.orient" &&
+            name !== undefined &&
+            listed.has(name)
+          );
+        })?.op;
+      };
+      const orient = {
+        served: () => orientOperation() !== undefined,
+        run: async (issue: string) => {
+          const op = orientOperation();
+          if (op === undefined) throw new Error("Unknown prompt.");
+          const answer = await dispatch(
+            assembly.catalog,
+            op,
+            { id: issue },
+            { caller: "agent", context, resolveContext, readOnly: true },
+          );
+          if (!answer.ok) throw new ForgeFailure(answer.error);
+          return answer.result;
+        },
+      };
+      const prompts = await createMcpPrompts({
+        skills: assembly.mcpSkills,
+        orient,
+      });
       const { createMcpTransport } =
         await import("../adapters/mcp-transport/index.ts");
       return createMcpTransport().open({
@@ -125,6 +161,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           assembly.root,
           issueSpelling,
         ),
+        prompts,
         handlers: {
           listTools: () => request().handlers.listTools(),
           async callTool(name, args, signal) {

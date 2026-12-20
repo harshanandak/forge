@@ -155,6 +155,31 @@ const SURFACES: readonly {
       "setup_route",
     ],
   },
+  {
+    name: "local with prompts served",
+    surface: {
+      orientTool: "issue_orient",
+      keyedWrites: false,
+      skills: false,
+      promptFetch: "prompts/get orient {issue}",
+      hosted: false,
+      multiProject: false,
+    },
+    expected: ["Prompts: prompts/list, then prompts/get orient {issue}."],
+    forbidden: ["skills/list"],
+  },
+  {
+    name: "local without prompts served",
+    surface: {
+      orientTool: "issue_orient",
+      keyedWrites: false,
+      skills: false,
+      hosted: false,
+      multiProject: false,
+    },
+    expected: ["issue_orient {id}"],
+    forbidden: ["Prompts:", "prompts/list"],
+  },
 ];
 
 for (const row of SURFACES) {
@@ -177,6 +202,7 @@ test("mcpGuide stays within byte limit for the largest surface", () => {
     projectsTool: "forge_list_projects",
     keyedWrites: true,
     skills: true,
+    promptFetch: "prompts/get forge_orient {issue}",
     hosted: true,
     multiProject: true,
   });

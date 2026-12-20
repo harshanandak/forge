@@ -8,6 +8,7 @@ export interface McpGuideSurface {
   readonly projectsTool?: string | undefined;
   readonly keyedWrites: boolean;
   readonly skills: boolean;
+  readonly promptFetch?: string | undefined;
   readonly hosted: boolean;
   readonly multiProject: boolean;
 }
@@ -32,6 +33,8 @@ export function mcpGuide(surface: McpGuideSurface): string {
     lines.push(
       "Skills: call skills/list, then skills/get or resources/read on skill:// URIs.",
     );
+  if (surface.promptFetch !== undefined)
+    lines.push(`Prompts: prompts/list, then ${surface.promptFetch}.`);
   if (surface.routeTool !== undefined)
     lines.push(`Choose a model or route with ${surface.routeTool} {role}.`);
   if (surface.keyedWrites)
