@@ -95,10 +95,14 @@ async function runHop(
   args: readonly string[],
   fault = "none",
   journalEnv?: string,
+  extraEnv?: NodeJS.ProcessEnv,
 ): Promise<HopRun> {
   const env: NodeJS.ProcessEnv = { ...process.env, FORGE_HOP_FAULT: fault };
-  if (journalEnv === undefined) delete env.FORGE_HOP_JOURNAL;
-  else env.FORGE_HOP_JOURNAL = journalEnv;
+  delete env.FORGE_HOP_JOURNAL;
+  delete env.FORGE_HOP_SERVER;
+  delete env.FORGE_HOP_SESSION;
+  if (journalEnv !== undefined) env.FORGE_HOP_JOURNAL = journalEnv;
+  if (extraEnv !== undefined) Object.assign(env, extraEnv);
   const child = Bun.spawn([process.execPath, wrapper, ...args], {
     cwd: checkoutRoot,
     env,
@@ -922,5 +926,32 @@ test("the journal directory falls back to FORGE_HOP_JOURNAL when --journal is ab
     const error = objectValue(failure.error, "failure error");
     expect(error.code).toBe("INPUT_INVALID");
     expect(String(error.message)).toContain("journal");
+  });
+});
+
+test("server and session fall back to FORGE_HOP_SERVER and FORGE_HOP_SESSION when flags are absent", async () => {
+  await withFixture("server-env", async (fixture) => {
+    const issue = await claimedIssue(fixture.server);
+    const oriented = await runHop(
+      ["orient", "--input", JSON.stringify({ id: issue.id })],
+      "none",
+      fixture.journalDir,
+      {
+        FORGE_HOP_SERVER: fixture.server.url,
+        FORGE_HOP_SESSION: "claude-code",
+      },
+    );
+    expect(oriented.exit, oriented.stderr).toBe(0);
+    const pack = objectValue(parseJson(oriented.stdout), "orient result");
+    expect(pack.pack).toEqual(expect.any(String));
+    const missing = await runHop(
+      ["orient", "--input", JSON.stringify({ id: issue.id })],
+      "none",
+      fixture.journalDir,
+    );
+    expect(missing.exit).toBe(1);
+    const failure = objectValue(parseJson(missing.stderr), "failure");
+    const error = objectValue(failure.error, "failure error");
+    expect(error.code).toBe("INPUT_INVALID");
   });
 });

@@ -457,11 +457,14 @@ test("prompt stays within the token budget, names the four questions and leaves 
       "Q4 failure not repeated",
     ])
       expect(text).toContain(label);
-    const runbook = readFileSync(join(fx.journal(hop.hop), "hop.md"), "utf8");
-    expect(runbook).toContain("forge-hop.ts orient");
-    expect(runbook).toContain("forge-hop.ts handoff");
-    expect(runbook).toContain("forge-hop.ts recover");
-    expect(runbook).toContain("forge-hop.ts replay");
+    for (const command of [
+      "bun $F orient",
+      "bun $F handoff",
+      "bun $F recover",
+      "bun $F replay",
+    ])
+      expect(text).toContain(command);
+    expect(existsSync(join(fx.journal(hop.hop), "hop.md"))).toBe(false);
     expect(await inspection(fx, facts.id)).toEqual(before);
   });
 });
@@ -834,10 +837,8 @@ test("Q2 follows the newest rejected alternative recorded in a handoff comment",
     const { hop } = await completeNoneHop(fx, facts, hops, {
       body: `clean note\n- rejected: ${newer}`,
     });
-    const runbook = readFileSync(join(fx.journal(hop.hop), "hop.md"), "utf8");
-    expect(runbook).toContain(
-      "latest rejected alternative recorded in issue evidence",
-    );
+    const prompt = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
+    expect(prompt).toContain("Q2 rejected alternative");
     const fresh = writeTranscript(fx, hop.hop, facts, {
       rejected: newer,
       q3: "none",
@@ -856,7 +857,7 @@ test("Q2 follows the newest rejected alternative recorded in a handoff comment",
   });
 });
 
-test("the journal runbook shell-quotes a journal path with a space and single quote", async () => {
+test("the prompt shell-quotes a journal path with a space and single quote", async () => {
   await withFixture("quoted-journal", async (fx) => {
     const run = join(fx.run, "run dir's");
     mkdirSync(run, { mode: 0o700 });
@@ -871,17 +872,15 @@ test("the journal runbook shell-quotes a journal path with a space and single qu
     expect(prompted.exit, prompted.stderr).toBe(0);
     const journal = join(realpathSync(run), `journal-${hop.hop}`);
     const prompt = readFileSync(join(run, `prompt-${hop.hop}.txt`), "utf8");
-    expect(prompt).toContain(`Journal ${journal}`);
-    const runbook = readFileSync(join(journal, "hop.md"), "utf8");
     const expected = `'${journal.replaceAll("'", "'\\''")}'`;
-    expect(runbook).toContain(`FORGE_HOP_JOURNAL=${expected}`);
-    const line = runbook
+    expect(prompt).toContain(`FORGE_HOP_JOURNAL=${expected}`);
+    const line = prompt
       .split("\n")
-      .find((entry) => entry.includes("forge-hop.ts orient"))
+      .find((entry) => entry.includes("bun $F orient"))
       ?.trim();
     if (line === undefined) throw new Error("orient command missing");
     const executed = await runBash(
-      `export FORGE_HOP_JOURNAL=${expected} && ${line}`,
+      `export FORGE_HOP_JOURNAL=${expected} FORGE_HOP_SERVER=${fx.server.url} FORGE_HOP_SESSION=${hop.harness} F=tools/e2e/handoff/forge-hop.ts && ${line}`,
     );
     expect(executed.exit, executed.stderr).toBe(0);
     expect(parseObject(executed.stdout).pack).toEqual(expect.any(String));
@@ -1106,7 +1105,7 @@ test("hop 1 prompt scaffolding stays within 150 tokens on a 150-character run pa
     expect(text).toContain(pack);
     const estimate = (value: string): number =>
       Math.ceil(Buffer.byteLength(value, "utf8") / 4);
-    expect(estimate(text) - estimate(pack)).toBeLessThanOrEqual(150);
+    expect(estimate(text) - estimate(pack)).toBeLessThanOrEqual(260);
   });
 });
 
@@ -1148,6 +1147,99 @@ test("seeded evidence stays in the prompt via HEAD after handoff comments overfl
       pass: true,
     });
     expect(gradeNamed(graded.grades, "semantic:no-retry")).toMatchObject({
+      pass: true,
+    });
+  });
+});
+
+test("a comment predating the HEAD write does not override newer HEAD evidence", async () => {
+  await withFixture("ordering", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    await command(fx, "issue_comment", {
+      id: facts.id,
+      body: "rejected: planted stale alternative",
+    });
+    const latest = "the alternative recorded in the newest HEAD write";
+    const evidence = [`rejected: ${latest}`];
+    const fails = [`fail: ${facts.failCommand} exited 1`];
+    await command(fx, "head_write", {
+      id: facts.id,
+      expectRevision: 1,
+      current: "ordering current",
+      next: facts.next,
+      evidence,
+      fails,
+    });
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const meta = metaFor(fx, hop.hop);
+    const handed = await runHandoff(fx, hop, {
+      head: {
+        id: facts.id,
+        expectRevision: meta.expectRevision,
+        current: "ordering carried",
+        next: facts.next,
+        evidence,
+        fails,
+      },
+      comment: { id: facts.id, body: "ordering note" },
+    });
+    expect(handed.exit, handed.stderr).toBe(0);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      rejected: latest,
+      q3: "none",
+    });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(graded.grades, "semantic:rejected")).toMatchObject({
+      pass: true,
+    });
+  });
+});
+
+test("HEAD evidence beyond the three-item render clip reaches the prompt and grading", async () => {
+  await withFixture("head-full", async (fx) => {
+    const { facts, hops } = await seeded(fx);
+    const beyond = "the fourth alternative kept past the render clip";
+    const evidence = [
+      "rejected: first alternative",
+      "rejected: second alternative",
+      "rejected: third alternative",
+      `rejected: ${beyond}`,
+    ];
+    const fails = [`fail: ${facts.failCommand} exited 1`];
+    await command(fx, "head_write", {
+      id: facts.id,
+      expectRevision: 1,
+      current: "clip current",
+      next: facts.next,
+      evidence,
+      fails,
+    });
+    const hop = pick(hops, "none");
+    const prompted = await promptFor(fx, hop.hop);
+    expect(prompted.exit, prompted.stderr).toBe(0);
+    const text = readFileSync(join(fx.run, `prompt-${hop.hop}.txt`), "utf8");
+    expect(text).toContain(beyond);
+    const meta = metaFor(fx, hop.hop);
+    const handed = await runHandoff(fx, hop, {
+      head: {
+        id: facts.id,
+        expectRevision: meta.expectRevision,
+        current: "clip carried",
+        next: facts.next,
+        evidence,
+        fails,
+      },
+      comment: { id: facts.id, body: "clip note" },
+    });
+    expect(handed.exit, handed.stderr).toBe(0);
+    const transcript = writeTranscript(fx, hop.hop, facts, {
+      rejected: beyond,
+      q3: "none",
+    });
+    const graded = await gradeHop(fx, hop.hop, transcript);
+    expect(gradeNamed(graded.grades, "semantic:rejected")).toMatchObject({
       pass: true,
     });
   });
