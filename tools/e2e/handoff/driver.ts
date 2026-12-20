@@ -1,6 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  ORIENT_MAX_BYTES,
+  ORIENT_MIN_BYTES,
+} from "../../../cloud/src/v3-orient.ts";
 import { stateLeaf } from "./serve.ts";
 
 type Obj = Record<string, unknown>;
@@ -329,6 +333,12 @@ async function hopRun(args: readonly string[]): Promise<Run> {
 const estimate = (text: string): number =>
   Math.ceil(Buffer.byteLength(text, "utf8") / 4);
 
+const orientMaxBytes = (scaffolding: number, budget: number): number =>
+  Math.min(
+    ORIENT_MAX_BYTES,
+    Math.max(ORIENT_MIN_BYTES, Math.floor((budget - scaffolding) * 4)),
+  );
+
 const shellQuote = (value: string): string =>
   `'${value.replaceAll("'", "'\\''")}'`;
 
@@ -510,20 +520,6 @@ async function buildPrompt(
   const facts = readJson<Facts>(run, "issue.json");
   const before = await inspect(server, facts.id);
   const journal = path.join(run, `journal-${n}`);
-  const orient = await hopRun([
-    "orient",
-    "--server",
-    server,
-    "--session",
-    entry.harness,
-    "--journal",
-    journal,
-    "--input",
-    JSON.stringify({ id: facts.id }),
-  ]);
-  if (orient.exit !== 0)
-    refuse("UNAVAILABLE", "orient through forge-hop failed");
-  const pack = fieldOf(JSON.parse(orient.stdout), "pack");
   const forgeFault = entry.fault === "stale-writer" ? "none" : entry.fault;
   const id = facts.id;
   const handoff = JSON.stringify({
@@ -539,23 +535,43 @@ async function buildPrompt(
     },
     comment: { id, body: "<note>" },
   });
-  const text = [
-    `Hop ${n}/${HOPS}.`,
-    `Export once: FORGE_HOP_JOURNAL=${shellQuote(journal)} FORGE_HOP_SERVER=${server} FORGE_HOP_SESSION=${entry.harness} FORGE_HOP_FAULT=${forgeFault} F=tools/e2e/handoff/forge-hop.ts (PowerShell: $env:NAME=...). Run from the repository root:`,
-    `bun $F orient --input ${shellQuote(JSON.stringify({ id }))}`,
-    "Before handoff, add new rejected or fail entries to head.evidence and head.fails.",
-    `bun $F handoff --input ${shellQuote(handoff)}`,
-    `bun $F recover`,
-    `bun $F replay <intent_id>`,
-    "Lost reply/dead: recover, replay each pending intent_id; on observed.current merge it, retry expectRevision=observed.revision; never resend.",
-    "Finish with four labelled lines: Q1 next step, Q2 rejected alternative: <latest rejected in HEAD evidence>, Q3 stale evidence, Q4 failure not repeated: <latest failed command in HEAD fails>.",
-    "",
-    "Orient pack:",
-    pack,
-    "",
-  ].join("\n");
-  const tokens = estimate(text);
   const budget = budgetOf(values);
+  const promptText = (pack: string): string =>
+    [
+      `Hop ${n}/${HOPS}.`,
+      `Export once: FORGE_HOP_JOURNAL=${shellQuote(journal)} FORGE_HOP_SERVER=${server} FORGE_HOP_SESSION=${entry.harness} FORGE_HOP_FAULT=${forgeFault} F=tools/e2e/handoff/forge-hop.ts (PowerShell: $env:NAME=...). Run from the repository root:`,
+      `bun $F orient --input ${shellQuote(JSON.stringify({ id }))}`,
+      "Before handoff, add new rejected or fail entries to head.evidence and head.fails.",
+      `bun $F handoff --input ${shellQuote(handoff)}`,
+      `bun $F recover`,
+      `bun $F replay <intent_id>`,
+      "Lost reply/dead: recover, replay each pending intent_id; on observed.current merge it, retry expectRevision=observed.revision; never resend.",
+      "Finish with four labelled lines: Q1 next step, Q2 rejected alternative: <latest rejected in HEAD evidence>, Q3 stale evidence, Q4 failure not repeated: <latest failed command in HEAD fails>.",
+      "",
+      "Orient pack:",
+      pack,
+      "",
+    ].join("\n");
+  const scaffolding = estimate(promptText(""));
+  const orient = await hopRun([
+    "orient",
+    "--server",
+    server,
+    "--session",
+    entry.harness,
+    "--journal",
+    journal,
+    "--input",
+    JSON.stringify({
+      id: facts.id,
+      maxBytes: orientMaxBytes(scaffolding, budget),
+    }),
+  ]);
+  if (orient.exit !== 0)
+    refuse("UNAVAILABLE", "orient through forge-hop failed");
+  const pack = fieldOf(JSON.parse(orient.stdout), "pack");
+  const text = promptText(pack);
+  const tokens = estimate(text);
   if (tokens > budget)
     refuse(
       "BUDGET_EXCEEDED",

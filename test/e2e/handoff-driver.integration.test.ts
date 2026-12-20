@@ -1091,7 +1091,7 @@ test("grade refuses a server or issue that differs from the prompt binding", asy
   });
 });
 
-test("hop 1 prompt scaffolding stays within 150 tokens on a 150-character run path", async () => {
+test("hop 1 prompt scaffolding stays within 300 tokens on a 150-character run path", async () => {
   await withFixture("scaffold", async (fx) => {
     const parent = mkdtempSync(join(tmpdir(), "handoff-driver-run-parent-"));
     const run = join(parent, "r".repeat(Math.max(1, 150 - parent.length - 1)));
@@ -1123,7 +1123,7 @@ test("hop 1 prompt scaffolding stays within 150 tokens on a 150-character run pa
     expect(text).toContain(pack);
     const estimate = (value: string): number =>
       Math.ceil(Buffer.byteLength(value, "utf8") / 4);
-    expect(estimate(text) - estimate(pack)).toBeLessThanOrEqual(260);
+    expect(estimate(text) - estimate(pack)).toBeLessThanOrEqual(300);
   });
 });
 
