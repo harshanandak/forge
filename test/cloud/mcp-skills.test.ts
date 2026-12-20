@@ -309,6 +309,7 @@ test("initialize advertises resources and skills extension without subscribe or 
     expect(init.result.capabilities).toEqual({
       tools: {},
       resources: {},
+      prompts: {},
       extensions: { "io.modelcontextprotocol/skills": {} },
     });
     expect(init.result.capabilities.resources).not.toHaveProperty("subscribe");
