@@ -1075,6 +1075,18 @@ test("CLAIM_BLOCKED keeps exactly the blocker edges in server order, with no inv
   } as never);
 }, 10_000);
 
+test("CLAIM_BLOCKED accepts an unclear head without keeping its untrusted questions", async () => {
+  const result = await ask(
+    blocked({ headRevision: 1, unclear: ["q1", TOKEN] }),
+    claimWire(),
+  );
+  expect(result).toStrictEqual({
+    kind: "refused",
+    code: "CLAIM_BLOCKED",
+  } as never);
+  expect(JSON.stringify(result)).not.toContain(TOKEN);
+}, 10_000);
+
 test("a plain approval refusal with a reason ID still rejects another extra error key", async () => {
   await unusable(
     refused("APPROVAL_REQUIRED", 409, { reasonId: null, extra: true }),
@@ -1138,6 +1150,11 @@ const badBlockers: [string, unknown][] = [
   ["holderUnverified without a holder", edge({ holderUnverified: true })],
   ["holderUnverified false", edge({ holder: OWNER, holderUnverified: false })],
   ["an invented state", edge({ state: "open" })],
+  ["an unclear head with no questions", { headRevision: 1, unclear: [] }],
+  [
+    "an unclear head with an extra key",
+    { headRevision: 1, unclear: ["q1"], note: 1 },
+  ],
 ];
 for (const [name, observed] of badBlockers)
   test(`CLAIM_BLOCKED with ${name} is the fixed unavailable with no partial list`, async () => {

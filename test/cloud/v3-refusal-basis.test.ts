@@ -1164,3 +1164,61 @@ for (const [name, input, basis, error] of witnessed)
     expect((await f.send(probe)).status).toBe(200);
     await checkpoint(f);
   });
+
+async function writeUnclearHead(f: Fixture, leaseGeneration?: number) {
+  const reply = await send(f, {
+    op: "cloud.head-write",
+    requestId:
+      leaseGeneration === undefined ? "unclear-head" : "unclear-held-head",
+    input: {
+      id: "forge-1",
+      expectRevision: 0,
+      current: "Blocked on q1",
+      unclear: ["q1"],
+      ...(leaseGeneration === undefined ? {} : { leaseGeneration }),
+    },
+    context: { actor, session },
+  });
+  expect(reply.status).toBe(200);
+}
+
+async function recordedClaim(leasedSetup: boolean) {
+  const source = guardFixture(env);
+  using _db = source.db;
+  await provision(source);
+  if (leasedSetup) await leasedIssue(source);
+  else await fixtureIssue(source);
+  const reply = await send(source, typedClaim);
+  expect(reply.status).toBe(leasedSetup ? 409 : 200);
+  return last(source);
+}
+
+test("v3 cold recovery replays a LEASE_HELD claim refusal recorded on an unclear head", async () => {
+  const recorded = await recordedClaim(true);
+  const f = guardFixture(env);
+  using _db = f.db;
+  await provision(f);
+  await leasedIssue(f);
+  await writeUnclearHead(f, 1);
+  install(f, recorded);
+  const loaded = await f.send(probe);
+  expect(loaded.status).toBe(200);
+  expect(loaded.body).toMatchObject({
+    value: { image: { head: frames(f).length } },
+  });
+});
+
+test("v3 cold recovery folds a successful claim admitted on an unclear head", async () => {
+  const recorded = await recordedClaim(false);
+  const f = guardFixture(env);
+  using _db = f.db;
+  await provision(f);
+  await fixtureIssue(f);
+  await writeUnclearHead(f);
+  install(f, recorded);
+  const loaded = await f.send(probe);
+  expect(loaded.status).toBe(200);
+  expect(loaded.body).toMatchObject({
+    value: { image: { head: frames(f).length } },
+  });
+});
