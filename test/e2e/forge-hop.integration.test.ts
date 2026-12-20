@@ -1,6 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   appendFileSync,
+  chmodSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -32,6 +34,16 @@ const checkoutRoot = fileURLToPath(new URL("../../", import.meta.url));
 const wrapper = "tools/e2e/handoff/forge-hop.ts";
 
 const parseJson = (text: string): unknown => JSON.parse(text);
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+function objectValue(value: unknown, label: string): Record<string, unknown> {
+  if (!isRecord(value)) throw new Error(`${label} was not an object`);
+  return value;
+}
+function arrayValue(value: unknown, label: string): unknown[] {
+  if (!Array.isArray(value)) throw new Error(`${label} was not an array`);
+  return value;
+}
 const resultOf = <T>(reply: Reply): T => {
   expect(reply.status).toBe(200);
   return (reply.body as { result: T }).result;
@@ -97,7 +109,12 @@ async function runHop(
   return { exit, stdout, stderr };
 }
 
-function hopArgs(fixture: Fixture, op: string, input: Obj): string[] {
+function hopArgs(
+  fixture: Fixture,
+  op: string,
+  input: Obj,
+  journalDir = fixture.journalDir,
+): string[] {
   return [
     op,
     "--server",
@@ -105,7 +122,7 @@ function hopArgs(fixture: Fixture, op: string, input: Obj): string[] {
     "--session",
     "claude-code",
     "--journal",
-    fixture.journalDir,
+    journalDir,
     "--input",
     JSON.stringify(input),
   ];
@@ -155,9 +172,15 @@ function journalEvents(dir: string): Obj[] {
   }
 }
 
-async function claimedIssue(server: HandoffServer): Promise<Issue> {
+async function claimedIssue(
+  server: HandoffServer,
+  body?: string,
+): Promise<Issue> {
   const created = resultOf<{ id: string }>(
-    await command(server, "issue_create", { title: "forge-hop acceptance" }),
+    await command(server, "issue_create", {
+      title: "forge-hop acceptance",
+      ...(body === undefined ? {} : { body }),
+    }),
   );
   const claim = resultOf<{ generation: number }>(
     await command(server, "issue_claim", {
@@ -396,6 +419,62 @@ test("replay truncates a torn trailing journal record before recording the outco
   });
 });
 
+test("outcome persistence failure preserves the remote receipt and leaves normal and replayed intents pending", async () => {
+  await withFixture("outcome-persistence", async (fixture) => {
+    const issue = await claimedIssue(fixture.server);
+    const input = headInput(issue, "persisted-current");
+    const failed = await runHop(
+      hopArgs(fixture, "head-write", input),
+      "fail-outcome-append",
+    );
+    expect(failed.exit).toBe(1);
+    expect(failed.stdout).toBe("");
+    const events = journalEvents(fixture.journalDir);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.replied).toBeUndefined();
+    const failure = objectValue(parseJson(failed.stderr), "failure");
+    const error = objectValue(failure.error, "failure error");
+    const details = objectValue(error.details, "failure details");
+    const result = objectValue(details.result, "persisted remote result");
+    expect(error.code).toBe("JOURNAL_WRITE_FAILED");
+    expect(details.intent_id).toBe(events[0]?.intent_id);
+    expect(result.revision).toBe(1);
+    expect(await headRevision(fixture.server, issue.id)).toBe(1);
+    const recovered = await unreplied(fixture);
+    const pending = arrayValue(parseJson(recovered.stdout), "pending intents");
+    expect(pending).toHaveLength(1);
+    const replayFailed = await runHop(
+      replayArgs(fixture, String(events[0]?.intent_id)),
+      "fail-outcome-append",
+    );
+    expect(replayFailed.exit).toBe(1);
+    expect(replayFailed.stdout).toBe("");
+    const replayFailure = objectValue(
+      parseJson(replayFailed.stderr),
+      "replay failure",
+    );
+    const replayError = objectValue(replayFailure.error, "replay error");
+    const replayDetails = objectValue(
+      replayError.details,
+      "replay failure details",
+    );
+    const replayResult = objectValue(
+      replayDetails.result,
+      "replayed remote result",
+    );
+    expect(replayError.code).toBe("JOURNAL_WRITE_FAILED");
+    expect(replayDetails.intent_id).toBe(events[0]?.intent_id);
+    expect(replayResult.revision).toBe(1);
+    expect(journalEvents(fixture.journalDir)).toHaveLength(1);
+    const replayed = await runHop(
+      replayArgs(fixture, String(events[0]?.intent_id)),
+    );
+    expect(replayed.exit).toBe(0);
+    expect(journalEvents(fixture.journalDir)).toHaveLength(2);
+    expect(parseJson((await unreplied(fixture)).stdout)).toEqual([]);
+  });
+});
+
 test("verify compares complete multi-line comment bodies and still rejects exact duplicates", async () => {
   await withFixture("comment-bodies", async (fixture) => {
     const issue = await claimedIssue(fixture.server);
@@ -447,6 +526,105 @@ test("verify compares complete multi-line comment bodies and still rejects exact
     expect(failure.error?.details?.failures).toEqual([
       "duplicate comment bodies",
     ]);
+  });
+});
+
+test("verify ignores comment-looking lines in the issue body", async () => {
+  await withFixture("body-comments", async (fixture) => {
+    const issue = await claimedIssue(
+      fixture.server,
+      [
+        "issue body text",
+        "- [member] fake timestamp: injected",
+        "- [unknown] copied 2026-01-01: detail",
+      ].join("\n"),
+    );
+    const empty = await runHop(
+      verifyArgs(fixture, issue.id, { headRevision: 0, commentCount: 0 }),
+    );
+    expect(empty.exit).toBe(0);
+    expect(empty.stderr).toBe("");
+    expect(parseJson(empty.stdout)).toMatchObject({
+      ok: true,
+      revision: 0,
+      commentCount: 0,
+    });
+    resultOf<unknown>(
+      await command(fixture.server, "issue_comment", {
+        id: issue.id,
+        body: "real comment",
+        intent_id: "fh-comment-real-body-check",
+      }),
+    );
+    const passed = await runHop(
+      verifyArgs(fixture, issue.id, { headRevision: 0, commentCount: 1 }),
+    );
+    expect(passed.exit).toBe(0);
+    expect(passed.stderr).toBe("");
+    expect(parseJson(passed.stdout)).toMatchObject({
+      ok: true,
+      revision: 0,
+      commentCount: 1,
+    });
+  });
+});
+
+test("verify is incomplete when a comment body contains a comment-looking continuation", async () => {
+  await withFixture("ambiguous-comment", async (fixture) => {
+    const issue = await claimedIssue(fixture.server);
+    resultOf<unknown>(
+      await command(fixture.server, "issue_comment", {
+        id: issue.id,
+        body: "outer\n- [unknown] copied 2026-01-01: detail",
+        intent_id: "fh-comment-ambiguous-line",
+      }),
+    );
+    for (const commentCount of [1, 2]) {
+      const checked = await runHop(
+        verifyArgs(fixture, issue.id, { headRevision: 0, commentCount }),
+      );
+      expect(checked.exit).toBe(2);
+      expect(checked.stdout).toBe("");
+      const failure = objectValue(parseJson(checked.stderr), "failure");
+      const error = objectValue(failure.error, "failure error");
+      expect(failure.status).toBe("INCOMPLETE");
+      expect(error.code).toBe("INCOMPLETE");
+      expect(error.message).toBe(
+        "orient comment boundaries are ambiguous; cloud/src/v3-orient.ts:217 renders comment bodies verbatim and cloud/src/v3-orient.ts:278 renders the issue body verbatim",
+      );
+    }
+  });
+});
+
+test("a read-only journal error preserves its code without an absolute path", async () => {
+  await withFixture("read-only-journal", async (fixture) => {
+    const issue = await claimedIssue(fixture.server);
+    const journalDir = join(fixture.journalDir, "read only [journal]");
+    mkdirSync(journalDir, { recursive: true, mode: 0o700 });
+    const journalPath = join(journalDir, "journal.jsonl");
+    writeFileSync(journalPath, "", { mode: 0o600 });
+    chmodSync(journalPath, 0o400);
+    try {
+      const run = await runHop(
+        hopArgs(
+          fixture,
+          "head-write",
+          headInput(issue, "read-only"),
+          journalDir,
+        ),
+      );
+      expect(run.exit).toBe(1);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).not.toContain(journalPath);
+      expect(run.stderr).not.toContain(journalDir);
+      expect(run.stderr).toContain("journal.jsonl");
+      const failure = objectValue(parseJson(run.stderr), "failure");
+      const error = objectValue(failure.error, "failure error");
+      expect(["EACCES", "EPERM"]).toContain(String(error.code));
+      expect(String(error.message)).toContain("journal.jsonl");
+    } finally {
+      chmodSync(journalPath, 0o600);
+    }
   });
 });
 

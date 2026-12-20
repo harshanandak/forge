@@ -27,11 +27,13 @@ const FAULTS = new Set([
   "lost-reply",
   "kill-before-send",
   "kill-between-head-and-comment",
+  "fail-outcome-append",
 ]);
 const SESSION = /^[!-~]{1,200}$/;
 const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const APPEND = fs.constants.O_RDWR | fs.constants.O_APPEND | NOFOLLOW;
 const JOURNAL_SCAN_BYTES = 64 * 1024;
+const LOCAL_PATHS = new Set<string>();
 const encoder = new TextEncoder();
 const isObject = (value: unknown): value is Obj =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -95,6 +97,10 @@ function sessionName(text: string | undefined): string {
     throw invalid("session must be printable ASCII without spaces");
   return text;
 }
+function rememberLocalPath(value: string) {
+  LOCAL_PATHS.add(value);
+  LOCAL_PATHS.add(path.resolve(value));
+}
 function journalDirectory(text: string | undefined): string {
   if (text === undefined) throw invalid("journal is required");
   const root = fs.realpathSync(
@@ -112,6 +118,8 @@ function journalDirectory(text: string | undefined): string {
       "INPUT_INVALID",
       "journal directory must be outside the repository",
     );
+  rememberLocalPath(resolved);
+  rememberLocalPath(path.join(resolved, "journal.jsonl"));
   return resolved;
 }
 function completeJournalLength(fd: number): number {
@@ -141,6 +149,8 @@ function appendJournal(directory: string, event: Event) {
       fs.ftruncateSync(fd, complete);
       fs.fsyncSync(fd);
     }
+    if ("replied" in event && faultMode() === "fail-outcome-append")
+      throw failure("UNAVAILABLE", "injected journal outcome append failure");
     durable.writeAllSync(fd, Buffer.from(`${JSON.stringify(event)}\n`));
     fs.fsyncSync(fd);
   } finally {
@@ -247,6 +257,47 @@ function resultOf(reply: Reply): unknown {
   if (committed(reply) && "result" in reply.body) return reply.body.result;
   fail("COMMAND_FAILED", "handoff command failed", { reply });
 }
+type CommandResult =
+  { ok: true; result: unknown } | { ok: false; error: unknown };
+function commandResult(reply: Reply): CommandResult {
+  try {
+    return { ok: true, result: resultOf(reply) };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+function persistenceDetail(error: unknown): Obj {
+  const value = isObject(error) ? error : {};
+  return {
+    code: typeof value.code === "string" ? value.code : "UNAVAILABLE",
+    message:
+      typeof value.message === "string"
+        ? value.message
+        : "journal outcome persistence failed",
+  };
+}
+function persistOutcome(journal: string, intent: Intent, reply: Reply) {
+  const remote = commandResult(reply);
+  try {
+    appendJournal(journal, outcome(intent.intent_id, reply));
+  } catch (error) {
+    if (remote.ok)
+      throw failure(
+        "JOURNAL_WRITE_FAILED",
+        "the handoff write succeeded but its outcome could not be persisted; replay the pending intent",
+        {
+          details: {
+            intent_id: intent.intent_id,
+            result: remote.result,
+            persistence: persistenceDetail(error),
+          },
+        },
+      );
+    throw error;
+  }
+  if (!remote.ok) throw remote.error;
+  return remote.result;
+}
 function killSelf(): never {
   if (process.platform !== "win32") process.kill(process.pid, "SIGKILL");
   process.exit(1);
@@ -277,8 +328,7 @@ async function runOperation(op: string, values: Map<string, string>) {
       index === 0 &&
       fault === "kill-between-head-and-comment";
     if (committed(reply) && (fault === "lost-reply" || killBetween)) killSelf();
-    appendJournal(journal, outcome(intent.intent_id, reply));
-    results.push(resultOf(reply));
+    results.push(persistOutcome(journal, intent, reply));
   }
   print(
     op === "handoff" ? { head: results[0], comment: results[1] } : results[0],
@@ -313,8 +363,7 @@ async function runReplay(intentId: string, values: Map<string, string>) {
   if (intent === undefined)
     throw failure("NOT_FOUND", "journal intent was not found");
   const reply = await post(server, intent.tool, intent.payload, intent.session);
-  appendJournal(journal, outcome(intent.intent_id, reply));
-  print(resultOf(reply));
+  print(persistOutcome(journal, intent, reply));
 }
 async function readResult(server: string, tool: string, input: Obj) {
   const result = resultOf(await post(server, tool, input, "forge-hop-verify"));
@@ -332,8 +381,12 @@ type CommentFragment = {
 const ORIENT_CURSOR = /^([a-z]+):(\d+):([0-9a-f]{8})$/;
 const COMMENTS_HEADING = "## Comments (untrusted, oldest first)\n";
 const COMMENT_START = /^- \[(?:member|claimed|unknown)\] \S+ \S+: (.*)$/;
+const COMMENT_RECORD =
+  /^- \[(?:member|claimed|unknown)\] comment:work-([1-9]\d*):([1-9]\d*) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z): (.*)$/;
 const COMMENTS_SUFFIX = /^\((\d+) of (\d+) comments shown\)$/;
 const SNAPSHOT_CAP_SOURCE = "cloud/src/v3-reads.ts:666";
+const COMMENT_RENDER_SOURCE = "cloud/src/v3-orient.ts:217";
+const ISSUE_BODY_RENDER_SOURCE = "cloud/src/v3-orient.ts:278";
 function orientCursor(text: string): OrientCursor | undefined {
   const match = ORIENT_CURSOR.exec(text);
   if (match === null) return undefined;
@@ -430,37 +483,98 @@ function joinedComments(
   }
   return final ? text : undefined;
 }
+type RenderedComments = {
+  text: string;
+  ambiguousSection: boolean;
+};
+function commentsHeadingOffsets(text: string): number[] {
+  const offsets: number[] = [];
+  let at = 0;
+  while (at < text.length) {
+    const found = text.indexOf(COMMENTS_HEADING, at);
+    if (found < 0) return offsets;
+    if (found === 0 || text[found - 1] === "\n") offsets.push(found);
+    at = found + 1;
+  }
+  return offsets;
+}
 function renderedComments(
   packs: readonly string[],
   fragments: readonly CommentFragment[],
-): string {
+): RenderedComments {
   const joined = joinedComments(fragments);
-  if (joined !== undefined) return joined;
+  if (joined !== undefined) {
+    if (!joined.startsWith(COMMENTS_HEADING))
+      throw failure("UNAVAILABLE", "orient comments section is malformed");
+    return {
+      text: joined.slice(COMMENTS_HEADING.length),
+      ambiguousSection: commentsHeadingOffsets(joined).length > 1,
+    };
+  }
   const first = packs[0];
-  if (first === undefined) return "";
-  const at = first.indexOf(COMMENTS_HEADING);
-  return at < 0 ? "" : first.slice(at + COMMENTS_HEADING.length);
+  if (first === undefined) return { text: "", ambiguousSection: false };
+  const offsets = commentsHeadingOffsets(first);
+  const at = offsets[0];
+  if (at === undefined) return { text: "", ambiguousSection: false };
+  return {
+    text: first.slice(at + COMMENTS_HEADING.length),
+    ambiguousSection: offsets.length > 1,
+  };
 }
 type RenderedCommentState = {
   bodies: string[];
   shown: number | undefined;
   total: number | undefined;
+  ambiguous: boolean;
 };
-function renderedCommentState(text: string): RenderedCommentState {
+function issueNumber(issue: string): number | undefined {
+  const text = /^[a-z0-9]+(?:-[a-z0-9]+)*-([1-9]\d*)$/i.exec(issue)?.[1];
+  if (text === undefined) return undefined;
+  const number = Number(text);
+  return Number.isSafeInteger(number) ? number : undefined;
+}
+function commentStart(
+  line: string,
+  issue: number | undefined,
+  expected: number,
+): { body: string } | undefined {
+  const match = COMMENT_RECORD.exec(line);
+  if (match === null) return undefined;
+  const issueText = match[1];
+  const numberText = match[2];
+  const body = match[4];
+  if (
+    issueText === undefined ||
+    numberText === undefined ||
+    body === undefined ||
+    issue === undefined ||
+    Number(issueText) !== issue ||
+    Number(numberText) !== expected
+  )
+    return undefined;
+  return { body };
+}
+function renderedCommentState(
+  text: string,
+  issue: number | undefined,
+): RenderedCommentState {
   const bodies: string[] = [];
   let current: string[] | undefined;
   let shown: number | undefined;
   let total: number | undefined;
+  let ambiguous = false;
+  let expectedComment = 1;
   const flush = () => {
     if (current === undefined) return;
     bodies.push(current.join("\n"));
     current = undefined;
   };
   for (const line of text.split("\n")) {
-    const match = COMMENT_START.exec(line);
-    if (match !== null) {
+    const start = commentStart(line, issue, expectedComment);
+    if (start !== undefined) {
       flush();
-      current = [match[1] ?? ""];
+      current = [start.body];
+      expectedComment += 1;
       continue;
     }
     const suffix = COMMENTS_SUFFIX.exec(line);
@@ -474,17 +588,23 @@ function renderedCommentState(text: string): RenderedCommentState {
       }
       continue;
     }
+    if (COMMENT_START.test(line)) ambiguous = true;
     if (current !== undefined) current.push(line);
   }
   flush();
-  return { bodies, shown, total };
+  return { bodies, shown, total, ambiguous };
 }
-function orientState(packs: readonly string[], commentsText: string) {
+function orientState(
+  packs: readonly string[],
+  comments: RenderedComments,
+  issue: string,
+) {
   const text = packs.join("\n");
   const head = /- Issue HEAD: revision (\d+)/.exec(text)?.[1];
   return {
     revision: Number(head ?? 0),
-    ...renderedCommentState(commentsText),
+    ambiguousSection: comments.ambiguousSection,
+    ...renderedCommentState(comments.text, issueNumber(issue)),
   };
 }
 function expectation(input: Obj) {
@@ -507,10 +627,8 @@ async function runVerify(values: Map<string, string>) {
     throw invalid("issue must be a bounded id");
   const expected = expectation(jsonObject(values.get("expect"), "expect"));
   const orient = await orientPageCheck(server, issue);
-  const { revision, bodies, shown, total } = orientState(
-    orient.packs,
-    orient.comments,
-  );
+  const { revision, bodies, shown, total, ambiguous, ambiguousSection } =
+    orientState(orient.packs, orient.comments, issue);
   if (shown !== undefined && total !== undefined && shown < total)
     fail(
       "INCOMPLETE",
@@ -520,6 +638,18 @@ async function runVerify(values: Map<string, string>) {
           shown,
           total,
           source: SNAPSHOT_CAP_SOURCE,
+          orientPages: orient.pages,
+        },
+      },
+    );
+  if (ambiguousSection || ambiguous)
+    fail(
+      "INCOMPLETE",
+      `orient comment boundaries are ambiguous; ${COMMENT_RENDER_SOURCE} renders comment bodies verbatim and ${ISSUE_BODY_RENDER_SOURCE} renders the issue body verbatim`,
+      {
+        details: {
+          source: ISSUE_BODY_RENDER_SOURCE,
+          commentSource: COMMENT_RENDER_SOURCE,
           orientPages: orient.pages,
         },
       },
@@ -551,8 +681,47 @@ async function runVerify(values: Map<string, string>) {
     maxOrientBytes: orient.maxBytes,
   });
 }
+function displayedPath(value: string): string {
+  const parts = value
+    .replace(/[\\/]+$/, "")
+    .split(/[\\/]/)
+    .filter((part) => part !== "");
+  const base = parts[parts.length - 1];
+  return base === undefined ? "[redacted path]" : base;
+}
+function redactPaths(text: string): string {
+  let redacted = text;
+  for (const local of [...LOCAL_PATHS].sort((a, b) => b.length - a.length)) {
+    const spellings = [
+      local,
+      local.replaceAll("/", "\\"),
+      local.replaceAll("\\", "/"),
+    ];
+    for (const spelling of spellings)
+      redacted = redacted.replaceAll(spelling, displayedPath(local));
+  }
+  redacted = redacted.replace(
+    /(["'])((?:\/|[A-Za-z]:[\\/])[^\r\n]*?)\1/g,
+    (_match, quote: string, value: string) =>
+      `${quote}${displayedPath(value)}${quote}`,
+  );
+  return redacted.replace(
+    /(^|[\s([=])((?:\/|[A-Za-z]:[\\/])[^\s"'`),;\]]+)/g,
+    (_match, prefix: string, value: string) =>
+      `${prefix}${displayedPath(value)}`,
+  );
+}
+function redactedValue(value: unknown): unknown {
+  if (typeof value === "string") return redactPaths(value);
+  if (Array.isArray(value)) return value.map((entry) => redactedValue(entry));
+  if (!isObject(value)) return value;
+  const output: Obj = {};
+  for (const [key, entry] of Object.entries(value))
+    output[redactPaths(key)] = redactedValue(entry);
+  return output;
+}
 function writeError(body: unknown, exitCode = 1) {
-  process.stderr.write(`${JSON.stringify(body)}\n`);
+  process.stderr.write(`${JSON.stringify(redactedValue(body))}\n`);
   process.exitCode = exitCode;
 }
 async function main(args: readonly string[]) {
