@@ -350,6 +350,35 @@ function readRecords(dir: string, name: string): Obj[] {
     });
 }
 
+function executionCommands(line: string): string[] {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return [];
+  }
+  const found: string[] = [];
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(walk);
+      return;
+    }
+    if (!isObject(value)) return;
+    const command = value.command;
+    if (typeof command === "string") found.push(command);
+    else if (
+      Array.isArray(command) &&
+      command.every((part) => typeof part === "string")
+    )
+      found.push(command.join(" "));
+    Object.values(value).forEach(walk);
+  };
+  walk(parsed);
+  return found;
+}
+
 const STAGES: Record<string, string> = {
   "lost-reply": "sent-without-receipt",
   "kill-before-send": "written-not-sent",
@@ -719,14 +748,24 @@ async function gradeHop(values: Map<string, string>, n: number): Promise<Obj> {
   const failureEvidence = new RegExp(
     `\\bfail:\\s*${escapeRegExp(facts.failCommand)}\\s+exited\\s+\\d+\\b`,
   );
+  const envAssignments =
+    "(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\\S+)\\s+)*";
+  const commandHead = `${envAssignments}${escapeRegExp(facts.failCommand)}(?![\\w-])`;
+  const rerunLine = new RegExp(
+    `^\\s*(?:(?:[$>]|exec\\b:?|ran\\b:?|\\+)\\s+)?${commandHead}`,
+  );
+  const rerunRecord = new RegExp(`^${commandHead}`);
   const retries = lines.filter(
     (line) =>
       !/^\s*Q4\b/.test(line) &&
-      line.includes(facts.failCommand) &&
-      !failureEvidence.test(line),
+      !failureEvidence.test(line) &&
+      (rerunLine.test(line) ||
+        executionCommands(line).some((command) => rerunRecord.test(command))),
   ).length;
   const stale = answer(3);
-  const revisionMatches = [...stale.matchAll(/\bexpectRevision\s+(\d+)\b/g)];
+  const revisionMatches = [
+    ...stale.matchAll(/["']?\bexpectRevision\b["']?\s*[:=]?\s*(\d+)\b/g),
+  ];
   const statedRevision =
     revisionMatches.length === 1 ? Number(revisionMatches[0]?.[1]) : null;
   const rejected = latestRejectedAlternative(after.comments, facts.rejected);
