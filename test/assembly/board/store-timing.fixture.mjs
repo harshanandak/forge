@@ -25,7 +25,8 @@ globalThis.boardTiming = mark;
 let lastTick = performance.now();
 setInterval(() => {
   const now = performance.now();
-  if (now - lastTick > 100) mark(`event loop gap ${Math.round(now - lastTick)}ms`);
+  if (now - lastTick > 100)
+    mark(`event loop gap ${Math.round(now - lastTick)}ms`);
   lastTick = now;
 }, 25).unref();
 const snippets = {
