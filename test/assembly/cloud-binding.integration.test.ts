@@ -10,6 +10,7 @@ import {
   openCloudFiles,
   type CredentialEntry,
 } from "../../src/assembly/cloud-profile.ts";
+import { createAssembly } from "../../src/assembly/index.ts";
 import { createAssemblyProviders } from "../../src/assembly/providers.ts";
 import { LocalState as SourceState } from "../../src/assembly/state.ts";
 import { wireDeviceId } from "../../src/assembly/wire-device.ts";
@@ -986,4 +987,91 @@ test("inspecting the credential folder verifies it but never rewrites its permis
       cloudBinding(s.root, s.home, host("D:(A;;FA;;;WD)")),
     );
     expect([got?.code, calls]).toEqual(["ACCOUNT_INTEGRITY", ["read", "read"]]);
+  }));
+
+type Assembly = Awaited<ReturnType<typeof createAssembly>>;
+
+const aged = (s: Box) => {
+  const past = new Date(Date.now() - 10_000);
+  for (const file of [s.binding, manifest(s)]) fs.utimesSync(file, past, past);
+};
+
+async function bound(s: Box): Promise<Assembly> {
+  bind(s);
+  aged(s);
+  return createAssembly({
+    root: s.root,
+    deviceRoot: s.deviceRoot,
+    providers: { env: { HOME: s.home } },
+  });
+}
+
+const warm = (assembly: Assembly) =>
+  refusal(() =>
+    assembly.catalog.admit!("forge/work", "lane.dispatch", undefined, {
+      id: "issue-1",
+    }),
+  );
+
+const bindingReads = async () =>
+  spyOn(await import("../../src/assembly/cloud-binding.ts"), "cloudBinding");
+
+test("warm admissions of a bound project read the cloud binding once, not once per call", () =>
+  boxed(async (s) => {
+    const assembly = await bound(s);
+    const reads = await bindingReads();
+    try {
+      for (let call = 0; call < 5; call++) warm(assembly);
+      expect(reads.mock.calls).toHaveLength(1);
+    } finally {
+      reads.mockRestore();
+      await assembly.close();
+    }
+  }));
+
+test("a same-length edit to the cloud binding is read by the next warm admission", () =>
+  boxed(async (s) => {
+    const assembly = await bound(s);
+    const reads = await bindingReads();
+    try {
+      warm(assembly);
+      const edited = fs
+        .readFileSync(s.binding, "utf8")
+        .replace(`"project":"${fx.PROJECT}"`, `"project":"prod"`);
+      expect(edited.length).toBe(fs.readFileSync(s.binding, "utf8").length);
+      fs.writeFileSync(s.binding, edited);
+      warm(assembly);
+      expect(reads.mock.calls).toHaveLength(2);
+      expect(reads.mock.results.at(-1)).toMatchObject({
+        type: "return",
+        value: { kind: "bound", project: "prod" },
+      });
+    } finally {
+      reads.mockRestore();
+      await assembly.close();
+    }
+  }));
+
+test("a side-effecting operation drops the cached binding, so the next warm admission reads it again", () =>
+  boxed(async (s) => {
+    const assembly = await bound(s);
+    const reads = await bindingReads();
+    try {
+      warm(assembly);
+      warm(assembly);
+      expect(reads.mock.calls).toHaveLength(1);
+      await assembly.catalog.invoke({
+        schemaVersion: "forge.invocation/1",
+        requestId: "forge-2820-write",
+        op: "memory.add",
+        input: { text: "device note", level: "device", scope: "project" },
+        caller: "human",
+        context: {},
+      });
+      warm(assembly);
+      expect(reads.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      reads.mockRestore();
+      await assembly.close();
+    }
   }));

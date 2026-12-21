@@ -1,5 +1,13 @@
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import {
   existsSync,
@@ -1006,6 +1014,88 @@ async function assemble(
   function clearSetupCache(): void {
     setupGeneration += 1;
     setupEntries.clear();
+  }
+  type AuthorityPaths = {
+    readonly files: readonly string[];
+    readonly parents: readonly string[];
+    readonly identity: readonly string[];
+  };
+  let cloudBindingCache:
+    | (RecordedSetup & {
+        readonly generation: number;
+        readonly value: CloudBinding.CloudBindingState;
+      })
+    | undefined;
+  let authorityPaths: AuthorityPaths | undefined;
+  function authorityFilePaths(): AuthorityPaths {
+    if (authorityPaths !== undefined) return authorityPaths;
+    const roots = projectAuthorityRoots(root, stateRoot);
+    const files = new Set<string>();
+    const parents = new Set<string>();
+    const identity = new Set<string>();
+    for (const base of new Set([roots.checkout, roots.shared])) {
+      parents.add(base);
+      parents.add(join(base, ".forge"));
+      for (const name of ["cloud.json", "project.json"])
+        files.add(join(base, ".forge", name));
+      identity.add(join(base, ".forge", "state.sqlite"));
+    }
+    if (home !== undefined && home !== "") {
+      parents.add(home);
+      parents.add(join(home, ".forge"));
+      parents.add(join(home, ".forge", "cloud"));
+      files.add(join(home, ".forge", "cloud", "credentials.json"));
+    }
+    for (let base = realpathSync.native(root); ; base = dirname(base)) {
+      files.add(join(base, ".git"));
+      if (dirname(base) === base) break;
+    }
+    const checkoutGit = join(roots.checkout, ".git");
+    if (roots.gitDir === checkoutGit) {
+      files.delete(checkoutGit);
+      identity.add(checkoutGit);
+    }
+    if (roots.gitDir !== undefined) {
+      files.add(join(roots.gitDir, "commondir"));
+      files.add(join(roots.gitDir, "gitdir"));
+      const common =
+        basename(dirname(roots.gitDir)) === "worktrees"
+          ? dirname(dirname(roots.gitDir))
+          : roots.gitDir;
+      for (const base of new Set([roots.gitDir, common])) {
+        files.add(join(base, "config"));
+        files.add(join(base, "config.worktree"));
+        files.add(join(base, "forge", "accounts.gitconfig"));
+      }
+    }
+    authorityPaths = {
+      files: [...files],
+      parents: [...parents],
+      identity: [...identity],
+    };
+    return authorityPaths;
+  }
+  function cachedProjectBinding(
+    bindingMod: typeof CloudBinding,
+  ): CloudBinding.CloudBindingState {
+    const cached = cloudBindingCache;
+    if (
+      cached !== undefined &&
+      cached.generation === setupGeneration &&
+      recordedPathsUnchanged(cached.paths, cached.capturedAtNs, callPathRecord)
+    )
+      return cached.value;
+    const generation = setupGeneration;
+    const recorder = new SetupFileRecorder(callPathRecord);
+    const paths = authorityFilePaths();
+    for (const parent of paths.parents) recorder.record(parent, true);
+    for (const file of paths.identity) recorder.record(file, true);
+    for (const file of paths.files) recorder.record(file);
+    const value = bindingMod.cloudBinding(root, home, undefined, stateRoot);
+    const recorded = recorder.finish();
+    cloudBindingCache =
+      recorded === undefined ? undefined : { ...recorded, generation, value };
+    return value;
   }
   let invoking = 0;
   function countedCommands(catalog: Assembly["catalog"]): Assembly["catalog"] {
@@ -2158,9 +2248,15 @@ async function assemble(
     diagnostic?: { call: CallScope; current: ReturnType<typeof snapshot> },
   ): Assembly["catalog"] => ({
     admit(blockId, declaredOp, dryRun, input) {
-      if (cloudAuthorityMod !== undefined) {
+      if (cloudAuthorityMod !== undefined && cloudBindingMod !== undefined) {
+        const bindingMod = cloudBindingMod;
         cloudAuthorityMod.admitCloud(
-          { root, stateRoot, env },
+          {
+            root,
+            stateRoot,
+            env,
+            binding: () => cachedProjectBinding(bindingMod),
+          },
           blockId,
           declaredOp,
           dryRun,
@@ -2169,9 +2265,14 @@ async function assemble(
         return;
       }
       if (hasCloudProjectFiles(root, stateRoot)) {
-        return ensureCloud().then(({ authority }) =>
+        return ensureCloud().then(({ authority, binding }) =>
           authority.admitCloud(
-            { root, stateRoot, env },
+            {
+              root,
+              stateRoot,
+              env,
+              binding: () => cachedProjectBinding(binding),
+            },
             blockId,
             declaredOp,
             dryRun,
@@ -3397,13 +3498,17 @@ async function assemble(
             target.declaredOp === "store.reinit");
         const fromCloud = async (runtime: Pick<Runtime, "preflight">) => {
           if (!cloudNeeded) return undefined;
-          const { selectCloud } =
-            cloudAuthorityMod ?? (await ensureCloud()).authority;
+          const cloud =
+            cloudAuthorityMod !== undefined && cloudBindingMod !== undefined
+              ? { authority: cloudAuthorityMod, binding: cloudBindingMod }
+              : await ensureCloud();
+          const { selectCloud } = cloud.authority;
           return selectCloud(
             {
               root,
               stateRoot,
               deviceRoot,
+              binding: () => cachedProjectBinding(cloud.binding),
               scope: ownContext,
               env: options.providers?.env ?? process.env,
               cloud: options.providers?.cloudLogin,
@@ -3493,12 +3598,8 @@ async function assemble(
             refuse("INPUT_INVALID", `Invalid ${request.op} input`);
           if (
             hasCloudProjectFiles(root, stateRoot) &&
-            (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
-              root,
-              home,
-              undefined,
-              stateRoot,
-            ).kind === "bound"
+            cachedProjectBinding(cloudBindingMod ?? (await loadCloudBinding()))
+              .kind === "bound"
           )
             refuse(
               "UNSUPPORTED",
@@ -3741,11 +3842,8 @@ async function assemble(
             {
               cloudBound:
                 hasCloudProjectFiles(root, stateRoot) &&
-                (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
-                  root,
-                  home,
-                  undefined,
-                  stateRoot,
+                cachedProjectBinding(
+                  cloudBindingMod ?? (await loadCloudBinding()),
                 ).kind === "bound",
               realPath: realpathSync.native,
               runGit,

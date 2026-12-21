@@ -17,7 +17,7 @@ import type {
   ResultEnvelope,
   Warning,
 } from "../generated/types.ts";
-import { cloudBinding } from "./cloud-binding.ts";
+import { cloudBinding, type CloudBindingState } from "./cloud-binding.ts";
 import { CloudCommandFailure, resolveCredential } from "./cloud-credential.ts";
 import { cloudCredentialStore } from "./cloud-credential-store.ts";
 import type { CloudLoginDeps } from "./cloud-login.ts";
@@ -74,6 +74,7 @@ export interface CloudAuthorityDeps {
   /** The runtime's own check that a context is this project's; it throws the refusal. */
   readonly scope: (context: BoundContext) => void;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly binding?: () => CloudBindingState;
   /** Network, clock and private-file seams, the same ones cloud login takes. */
   readonly cloud?:
     | Partial<
@@ -159,9 +160,13 @@ const isDispatch = (blockId: string | undefined, op: string | undefined) =>
 const noDispatchBinding = () =>
   fail("UNAVAILABLE", "Lane dispatch requires a cloud-bound project");
 
-type ProjectAuthority = Pick<CloudAuthorityDeps, "root" | "stateRoot" | "env">;
+type ProjectAuthority = Pick<
+  CloudAuthorityDeps,
+  "root" | "stateRoot" | "env" | "binding"
+>;
 
-const projectBinding = ({ root, stateRoot, env }: ProjectAuthority) =>
+const projectBinding = ({ root, stateRoot, env, binding }: ProjectAuthority) =>
+  binding?.() ??
   cloudBinding(root, env.HOME ?? env.USERPROFILE, undefined, stateRoot);
 
 /** Bound work uses CLOUD_SERVED; other work and store recovery refuse a second writer. Other blocks stay local. */
