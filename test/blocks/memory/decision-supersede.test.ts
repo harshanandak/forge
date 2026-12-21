@@ -560,6 +560,30 @@ test("superseding again preserves pending obligations from earlier decisions", a
   ]);
 }, 60_000);
 
+test("supersede with unshown assumptions is refused before approval or write", async () => {
+  const { h: harness, adopted } = await setupAdopted();
+  const refused = await harness.invoke(
+    "decision.supersede",
+    {
+      id: adopted.id,
+      expectRevision: adopted.revision,
+      title: "Second",
+      text: "Two.",
+      assumptions: ["hidden assumption"],
+      approval: { by: "owner", quote: "anything" },
+    },
+    agent,
+  );
+  expect(refused.ok).toBe(false);
+  if (!refused.ok) expect(refused.error.code).toBe("INPUT_INVALID");
+  const all = done(await harness.call("decision.list", {}, agent)) as {
+    decisions: { id: string; status: string }[];
+  };
+  expect(all.decisions.map((d) => [d.id, d.status])).toEqual([
+    ["D-001", "adopted"],
+  ]);
+}, 60_000);
+
 test("supersede schemas validate expected shapes", () => {
   const inputProblems = blockSchema("memory", "supersede.input.json");
   expect(
@@ -568,9 +592,28 @@ test("supersede schemas validate expected shapes", () => {
       expectRevision: 1,
       title: "Second",
       text: "Two.",
+      consequences: "New behavior.",
       docTargets: ["docs/a.md"],
     }),
   ).toEqual([]);
+  for (const field of [
+    "premises",
+    "assumptions",
+    "evidence",
+    "rejectedAlternatives",
+    "revisitTrigger",
+    "rawTrail",
+  ]) {
+    expect(
+      inputProblems({
+        id: "D-001",
+        expectRevision: 1,
+        title: "Second",
+        text: "Two.",
+        [field]: field === "revisitTrigger" ? "never" : ["x"],
+      }).length,
+    ).toBeGreaterThan(0);
+  }
   const outputProblems = blockSchema("memory", "supersede.output.json");
   expect(
     outputProblems({
