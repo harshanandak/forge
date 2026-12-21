@@ -398,7 +398,10 @@ test("issue_orient minTrust member reports the comments beyond a fully filtered 
   }));
   const newer = Array.from({ length: 20 }, (_, index) =>
     index % 2 === 0
-      ? { body: `newer claimed ${index}`, updatedBy: { kind: "agent", id: "agent-1" } }
+      ? {
+          body: `newer claimed ${index}`,
+          updatedBy: { kind: "agent", id: "agent-1" },
+        }
       : { body: `newer unknown ${index}` },
   );
   const { f, db, image } = await trustImage([...older, ...newer]);
