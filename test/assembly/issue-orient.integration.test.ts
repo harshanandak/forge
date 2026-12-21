@@ -255,6 +255,32 @@ test("issue orient refuses a malformed id with INPUT_INVALID", async () => {
   expect(refused.error?.code).toBe("INPUT_INVALID");
 }, 60_000);
 
+test("issue orient accepts an optional minTrust and refuses a tier it does not know", async () => {
+  const id = await created({ title: "Trust filter" });
+  const filtered = await forge([
+    "issue",
+    "orient",
+    "--input",
+    JSON.stringify({ id, minTrust: "member" }),
+  ]);
+  expect(filtered.ok).toBe(true);
+  const plain = await forge([
+    "issue",
+    "orient",
+    "--input",
+    JSON.stringify({ id }),
+  ]);
+  expect(filtered.result?.pack).toBe(plain.result?.pack);
+  const refused = await forge([
+    "issue",
+    "orient",
+    "--input",
+    JSON.stringify({ id, minTrust: "owner" }),
+  ]);
+  expect(refused.ok).toBe(false);
+  expect(refused.error?.code).toBe("INPUT_INVALID");
+}, 60_000);
+
 test("issue orient is exposed as an MCP tool like other issue ops", async () => {
   const id = await created({ title: "MCP orient" });
   const handlers = (expose: readonly string[], readOnly = false) =>
