@@ -184,9 +184,7 @@ else {
         "$basedir=",
       ],
     ];
-    const present = shims.filter(([suffix]) => existsSync(`${entry}${suffix}`));
-    assert.ok(present.length);
-    for (const [suffix, patterns, fallback] of present) {
+    for (const [suffix, patterns, fallback] of shims) {
       const text = readFileSync(`${entry}${suffix}`, "utf8");
       for (const pattern of patterns) assert.ok(text.includes(pattern));
       assert.ok(text.indexOf(patterns[0]) < text.indexOf(fallback));
