@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Untrusted": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "untrusted" },
+        "source": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "receivedAt": { "type": "string", "maxLength": 40 },
+        "text": { "type": "string" }
+      },
+      "required": ["kind", "source", "text"],
+      "additionalProperties": false
+    },
+    "Decision": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "revision": { "type": "integer", "minimum": 1 },
+        "title": { "$ref": "#/$defs/Untrusted" },
+        "summary": { "$ref": "#/$defs/Untrusted" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "revision", "title", "summary"],
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "project": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "incarnation": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "visibility": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "snapshot_rev": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "decisions": { "type": "array", "items": { "$ref": "#/$defs/Decision" } },
+    "notes": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "text": { "$ref": "#/$defs/Untrusted" },
+          "updatedAt": { "type": "string", "maxLength": 40 }
+        },
+        "required": ["id", "text", "updatedAt"],
+        "additionalProperties": false
+      }
+    },
+    "priorities": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "priority": { "type": "integer", "minimum": 0 },
+          "title": { "$ref": "#/$defs/Untrusted" },
+          "updatedAt": { "type": "string", "maxLength": 40 }
+        },
+        "required": ["id", "priority", "title", "updatedAt"],
+        "additionalProperties": false
+      }
+    },
+    "doc_drift": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "path": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "reason": { "$ref": "#/$defs/Untrusted" }
+        },
+        "required": ["id", "path", "reason"],
+        "additionalProperties": false
+      }
+    },
+    "mandatoryRules": { "type": "array", "items": { "type": "string" } },
+    "reorient": { "type": "boolean" },
+    "delta": {
+      "type": "object",
+      "properties": {
+        "fromRev": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "added": { "type": "array", "items": { "$ref": "#/$defs/Decision" } },
+        "changed": { "type": "array", "items": { "$ref": "#/$defs/Decision" } },
+        "retired": { "type": "array", "items": { "$ref": "#/$defs/Decision" } }
+      },
+      "required": ["fromRev", "added", "changed", "retired"],
+      "additionalProperties": false
+    },
+    "omissions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "section": {
+            "enum": ["decisions", "delta", "priorities", "notes", "doc_drift"]
+          },
+          "count": { "type": "integer", "minimum": 1 },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "reason": { "enum": ["byte_cap", "count_cap"] }
+        },
+        "required": ["section", "count", "bytes", "reason"],
+        "additionalProperties": false
+      }
+    },
+    "pack": { "type": "string", "minLength": 1 }
+  },
+  "required": [
+    "project",
+    "incarnation",
+    "visibility",
+    "snapshot_rev",
+    "decisions",
+    "notes",
+    "priorities",
+    "doc_drift",
+    "mandatoryRules",
+    "reorient",
+    "omissions",
+    "pack"
+  ],
+  "additionalProperties": false
+}
