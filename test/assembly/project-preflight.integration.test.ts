@@ -322,17 +322,22 @@ test("fresh read after adopting a decision includes it and updates snapshot_rev"
     const id = (proposed.envelope.result as unknown as { id: string }).id;
     const rev = (proposed.envelope.result as unknown as { revision: number })
       .revision;
+    const claim = { by: "owner", quote: "yes" };
     const firstAdopt = ws.cli([
       "decision",
       "adopt",
       "--input",
-      JSON.stringify({ id, expectRevision: rev }),
+      JSON.stringify({ id, expectRevision: rev, approval: claim }),
       "--json",
     ]);
-    const approval = approvalReply(firstAdopt.envelope, {
-      harness: "fixture",
-      thread: "fixture",
-    });
+    const approval = approvalReply(
+      firstAdopt.envelope,
+      {
+        harness: "fixture",
+        thread: "fixture",
+      },
+      claim.quote,
+    );
     const adopted = ws.cli([
       "decision",
       "adopt",

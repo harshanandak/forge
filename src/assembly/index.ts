@@ -3880,16 +3880,6 @@ async function assemble(
           const { block, operation } = current.catalog.resolve(request.op);
           if (!block.validate(operation.declaration.input, request.input))
             refuse("INPUT_INVALID", `Invalid ${request.op} input`);
-          if (
-            hasCloudProjectFiles(root, stateRoot) &&
-            (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
-              root,
-              home,
-              undefined,
-              stateRoot,
-            ).kind === "bound"
-          )
-            refuse("UNSUPPORTED", "issue.preflight is local-only.");
           const deadline = invocationDeadline(
             {
               declared: target.declaration.timeoutMs,

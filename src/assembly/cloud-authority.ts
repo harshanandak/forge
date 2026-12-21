@@ -172,12 +172,7 @@ export function cloudRoute(
   if (blockId === "forge/core")
     return declared === "store.reinit" ? notServed(declared) : "local";
   if (blockId !== "forge/work") return "local";
-  if (
-    declared === "issue.orient" ||
-    declared === "issue.why" ||
-    declared === "issue.preflight"
-  )
-    return "local";
+  if (declared === "issue.orient" || declared === "issue.why") return "local";
   if (BOUND_LANES.has(declared)) return "coordinator";
   return CLOUD_SERVED.has(declared) ? "cloud" : notServed(declared);
 }
