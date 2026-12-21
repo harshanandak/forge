@@ -165,7 +165,9 @@ export function packProjectPreflight(
       ...input.mandatoryRules.map((r) => `- ${r}`),
     );
   }
-  let used = utf8(out.join("\n"));
+  const reorientBlock = "\n\n## Delta\n- reorient: true";
+  let used =
+    utf8(out.join("\n")) + (deltaState.reorient ? utf8(reorientBlock) : 0);
   const append = (
     sec: PreflightSection,
     head: string,
@@ -194,7 +196,6 @@ export function packProjectPreflight(
   );
   if (deltaState.reorient) {
     out.push("", "## Delta", "- reorient: true");
-    used += utf8("\n\n## Delta\n- reorient: true");
   } else if (deltaState.delta) {
     const { added, changed, retired } = deltaState.delta;
     append("delta", "Delta", [
