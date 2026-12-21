@@ -67,6 +67,9 @@ const configText = (expose: readonly string[] = ["project.preflight"]) =>
     "  memory:",
     "    source:",
     "      builtin: forge/memory",
+    "    config:",
+    "      decisions:",
+    "        idPattern: D-NNN",
     "mcp:",
     "  expose:",
     ...expose.map((op) => `    - ${op}`),
@@ -313,7 +316,7 @@ test("fresh read after adopting a decision includes it and updates snapshot_rev"
       "--input",
       JSON.stringify({
         title: "Use local preflight",
-        summary: "Read bound project state in one shot.",
+        text: "Read bound project state in one shot.",
       }),
       "--json",
     ]);

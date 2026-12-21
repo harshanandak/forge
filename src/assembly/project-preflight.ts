@@ -34,18 +34,13 @@ const itemsOf = (page: unknown, key: string) =>
   Array.isArray(rec(page)?.[key]) ? (rec(page)![key] as unknown[]) : [];
 
 function priorityFromLabels(labels: unknown): number {
-  let best = 2;
-  if (!Array.isArray(labels)) return best;
-  let found = false;
-  for (const label of labels) {
-    const match =
-      typeof label === "string" ? PRIORITY_LABEL.exec(label.trim()) : null;
-    if (match && (!found || Number(match[1]) < best)) {
-      best = Number(match[1]);
-      found = true;
-    }
-  }
-  return best;
+  const hits = Array.isArray(labels)
+    ? labels.flatMap((l) => {
+        const m = typeof l === "string" ? PRIORITY_LABEL.exec(l.trim()) : null;
+        return m ? [Number(m[1])] : [];
+      })
+    : [];
+  return hits.length ? Math.min(...hits) : 2;
 }
 
 export function resolvePreflightProject(input: {
@@ -172,37 +167,33 @@ export async function runProjectPreflight(input: {
           });
       });
   }
-  const notes: PreflightNoteInput[] = noteRows.flatMap((raw) => {
-    const r = rec(raw);
-    const id = str(r?.id);
-    return id
-      ? [
-          {
-            id,
-            text: str(rec(r?.text)?.text) ?? str(r?.text) ?? "",
-            source: str(rec(r?.text)?.source) || `memory:${id}`,
-            updatedAt: str(r?.updatedAt) ?? "",
-          },
-        ]
-      : [];
-  });
-  const priorities: PreflightPriorityInput[] = issueRows.flatMap((raw) => {
-    const r = rec(raw);
-    const id = str(r?.id);
-    const title = str(r?.title);
-    const s = str(r?.status);
-    return id && title && (s === "open" || s === "closed")
-      ? [
-          {
-            id,
-            title,
-            status: s,
-            priority: priorityFromLabels(r?.labels),
-            updatedAt: str(r?.updatedAt) ?? "",
-          },
-        ]
-      : [];
-  });
+  const notes: PreflightNoteInput[] = [];
+  for (const raw of noteRows) {
+    const r = rec(raw),
+      id = str(r?.id);
+    if (id)
+      notes.push({
+        id,
+        text: str(rec(r?.text)?.text) ?? str(r?.text) ?? "",
+        source: str(rec(r?.text)?.source) || `memory:${id}`,
+        updatedAt: str(r?.updatedAt) ?? "",
+      });
+  }
+  const priorities: PreflightPriorityInput[] = [];
+  for (const raw of issueRows) {
+    const r = rec(raw),
+      id = str(r?.id),
+      title = str(r?.title),
+      s = str(r?.status);
+    if (id && title && (s === "open" || s === "closed"))
+      priorities.push({
+        id,
+        title,
+        status: s,
+        priority: priorityFromLabels(r?.labels),
+        updatedAt: str(r?.updatedAt) ?? "",
+      });
+  }
   const packed = packProjectPreflight({
     project,
     incarnation: manifest.id,

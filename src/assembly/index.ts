@@ -39,6 +39,7 @@ import {
   type CapturedBlock,
 } from "../core/catalog/index.ts";
 import {
+  DEFAULT_RUNTIME_LIMITS,
   Runtime,
   refuseDryRun,
   type RuntimeOptions,
@@ -3930,6 +3931,13 @@ async function assemble(
           });
           checkCancellation(signal);
           deadline.remaining();
+          const bytes = Buffer.byteLength(JSON.stringify(result));
+          const maxBytes = DEFAULT_RUNTIME_LIMITS.maxOutputBytes;
+          if (bytes > maxBytes)
+            refuse(
+              "LIMIT_EXCEEDED",
+              `output exceeds maxOutputBytes ${maxBytes}`,
+            );
           if (!block.validate(operation.declaration.output, result))
             refuse("OUTPUT_INVALID", "Invalid project.preflight result.");
           return success(request.op, result);

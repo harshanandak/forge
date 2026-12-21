@@ -63,7 +63,7 @@ const CONFIG = JSON.stringify({
       config: { decisions: { idPattern: "ADR-NNN" } },
     },
   },
-  mcp: { expose: ["issue", "memory", "decision"], budget: 100 },
+  mcp: { expose: ["issue", "memory", "decision", "project"], budget: 100 },
 });
 
 function localProject() {
