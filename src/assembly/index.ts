@@ -3869,17 +3869,14 @@ async function assemble(
           target.blockId === "forge/work" &&
           target.declaredOp === "issue.preflight"
         ) {
-          if (
-            route instanceof ForgeFailure &&
-            hasCloudProjectFiles(root, stateRoot) &&
-            (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
-              root,
-              home,
+          if (cloudNeeded)
+            (cloudAuthorityMod ?? (await ensureCloud()).authority).admitCloud(
+              { root, stateRoot, env },
+              "forge/work",
+              "issue.preflight",
               undefined,
-              stateRoot,
-            ).kind === "bound"
-          )
-            throw route;
+              request.input,
+            );
           if (!target.declaration.callers.includes(request.caller))
             refuse(
               "ADMISSION_REQUIRED",
