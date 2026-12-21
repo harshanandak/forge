@@ -945,7 +945,7 @@
           "blockId": "forge/memory",
           "declaredOp": "decision.supersede",
           "cli": "forge decision supersede",
-          "mcp": { "exposure": "tool", "name": "decision_supersede" }
+          "mcp": { "exposure": "conditional", "name": "decision_supersede" }
         },
         {
           "blockId": "forge/memory",
