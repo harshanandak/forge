@@ -291,3 +291,19 @@ test("reserves byte budget for reorient marker when active decisions fill the ca
     ),
   ).toBe(true);
 });
+
+test("refuses BUDGET_TOO_SMALL when header and mandatory rules exceed maxBytes", () => {
+  const result = packProjectPreflight(
+    baseState({
+      decisions: [],
+      notes: [],
+      priorities: [],
+      doc_drift: [],
+      mandatoryRules: ["R".repeat(PREFLIGHT_MAX_BYTES)],
+    }),
+  );
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.refusal.code).toBe("BUDGET_TOO_SMALL");
+  }
+});
