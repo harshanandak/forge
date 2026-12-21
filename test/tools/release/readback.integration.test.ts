@@ -591,7 +591,7 @@ function writeEntry(active: boolean): void {
       ? 'forge_native="$forge_dir/../@southbrick/forge/dist/bin/forge-native.exe"\nif [ -f "$forge_native" ]; then\n  exec "$forge_native" "$@"\nfi\n#!/bin/sh\nexec node "$basedir/../@southbrick/forge/dist/bin/forge.js" "$@"\n'
       : "#!/bin/sh\nexec node forge.js\n";
     const cmd = active
-      ? '@IF EXIST "%~dp0\\..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" GOTO forge_native\r\n:forge_native\r\n@"%~dp0\\..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" %*\r\n@ECHO off\r\nforge.js\r\n'
+      ? '@IF EXIST "%~dp0..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" GOTO forge_native\r\n:forge_native\r\n@"%~dp0..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" %*\r\n@ECHO off\r\nforge.js\r\n'
       : "@ECHO off\r\nforge.js\r\n";
     const ps1 = active
       ? "$forge_native=Join-Path $forge_dir '..\\@southbrick\\forge\\dist\\bin\\forge-native.exe'\nif (Test-Path $forge_native) {\n  & $forge_native $args\n  exit $LASTEXITCODE\n}\n#!/usr/bin/env pwsh\nforge.js\n"
@@ -600,6 +600,30 @@ function writeEntry(active: boolean): void {
     writeFileSync(`${entryPath}.cmd`, cmd);
     writeFileSync(`${entryPath}.ps1`, ps1);
   } else symlinkSync(active ? activatedPath : nodeEntryPath, entryPath);
+}
+function moveEntryTarget(): void {
+  if (process.platform === "win32") {
+    for (const suffix of ["", ".cmd", ".ps1"]) {
+      const file = `${entryPath}${suffix}`;
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8")
+          .replaceAll(
+            "dist\\bin\\forge-native.exe",
+            "dist\\bin\\missing\\forge-native.exe",
+          )
+          .replaceAll(
+            "dist/bin/forge-native.exe",
+            "dist/bin/missing/forge-native.exe",
+          ),
+      );
+    }
+  } else {
+    const wrong = join(installedDist, "bin", "wrong-native");
+    writeFileSync(wrong, platformBinary);
+    rmSync(entryPath, { force: true });
+    symlinkSync(wrong, entryPath);
+  }
 }
 function writeNativeLayout(): void {
   writeFileSync(
@@ -713,6 +737,7 @@ const rows: [string, (f: Fixture) => void, string?][] = [
     "missing activated native binary",
     () => rmSync(activatedPath, { force: true }),
   ],
+  ["entry target misses activated native", moveEntryTarget],
   ["entry remains on node", () => writeEntry(false)],
   ["verify mode leaves the package unexecuted", () => {}],
   [
