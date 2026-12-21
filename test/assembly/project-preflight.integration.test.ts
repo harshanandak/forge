@@ -361,10 +361,10 @@ test("preflight issues bounded store calls regardless of record count", async ()
       decisionListOp: "decision.list",
       memoryListOp: "memory.list",
       issueListOp: "issue.list",
-      invoke: async (opName) => {
+      invoke: (opName) => {
         calls.push(opName);
         if (opName === "decision.list") {
-          return {
+          return Promise.resolve({
             truncated: false,
             decisions: Array.from({ length: 25 }, (_, i) => ({
               id: `d-${i + 1}`,
@@ -378,10 +378,10 @@ test("preflight issues bounded store calls regardless of record count", async ()
               updatedAt: "2026-12-21T00:00:00Z",
               pendingDocTargets: i === 0 ? ["docs/arch.md"] : [],
             })),
-          };
+          });
         }
         if (opName === "memory.list") {
-          return {
+          return Promise.resolve({
             truncated: false,
             notes: Array.from({ length: 15 }, (_, i) => ({
               id: `n:${i + 1}`,
@@ -392,9 +392,9 @@ test("preflight issues bounded store calls regardless of record count", async ()
               },
               updatedAt: `2026-12-21T00:00:${String(i).padStart(2, "0")}Z`,
             })),
-          };
+          });
         }
-        return {
+        return Promise.resolve({
           truncated: false,
           items: Array.from({ length: 30 }, (_, i) => ({
             id: `pf-${i + 1}`,
@@ -403,7 +403,7 @@ test("preflight issues bounded store calls regardless of record count", async ()
             labels: i === 0 ? ["p0"] : ["p2"],
             updatedAt: "2026-12-21T00:00:00Z",
           })),
-        };
+        });
       },
     });
     expect(calls).toEqual(["decision.list", "memory.list", "issue.list"]);
@@ -437,12 +437,12 @@ test("multi-page decision list includes every page in snapshot_rev and refuses p
     let page2Title = "Decision page 2 v1";
     let page2Rev = 1;
     const calls: unknown[] = [];
-    const invoke = async (opName: string, payload: unknown) => {
+    const invoke = (opName: string, payload: unknown) => {
       calls.push([opName, payload]);
       if (opName === "decision.list") {
         const after = (payload as { after?: number }).after;
         if (after === undefined) {
-          return {
+          return Promise.resolve({
             truncated: true,
             next: 1,
             decisions: [
@@ -454,9 +454,9 @@ test("multi-page decision list includes every page in snapshot_rev and refuses p
                 updatedAt: "2026-12-21T00:00:00Z",
               },
             ],
-          };
+          });
         }
-        return {
+        return Promise.resolve({
           truncated: false,
           decisions: [
             {
@@ -467,10 +467,11 @@ test("multi-page decision list includes every page in snapshot_rev and refuses p
               updatedAt: "2026-12-21T00:01:00Z",
             },
           ],
-        };
+        });
       }
-      if (opName === "memory.list") return { truncated: false, notes: [] };
-      return { truncated: false, items: [] };
+      if (opName === "memory.list")
+        return Promise.resolve({ truncated: false, notes: [] });
+      return Promise.resolve({ truncated: false, items: [] });
     };
     const first = await runProjectPreflight({
       root: ws.root,
@@ -500,14 +501,20 @@ test("multi-page decision list includes every page in snapshot_rev and refuses p
         decisionListOp: "decision.list",
         memoryListOp: "memory.list",
         issueListOp: "issue.list",
-        invoke: async (opName) => {
+        invoke: (opName) => {
           if (opName === "decision.list") {
             page += 1;
-            return { truncated: true, next: page, decisions: [] };
+            return Promise.resolve({
+              truncated: true,
+              next: page,
+              decisions: [],
+            });
           }
-          return opName === "memory.list"
-            ? { truncated: false, notes: [] }
-            : { truncated: false, items: [] };
+          return Promise.resolve(
+            opName === "memory.list"
+              ? { truncated: false, notes: [] }
+              : { truncated: false, items: [] },
+          );
         },
       }),
     ).rejects.toThrow(/bound|limit/i);
@@ -532,10 +539,11 @@ test("top priority p0 beyond position 100 is still selected", async () => {
       decisionListOp: "decision.list",
       memoryListOp: "memory.list",
       issueListOp: "issue.list",
-      invoke: async (opName, payload) => {
+      invoke: (opName, payload) => {
         if (opName === "decision.list")
-          return { truncated: false, decisions: [] };
-        if (opName === "memory.list") return { truncated: false, notes: [] };
+          return Promise.resolve({ truncated: false, decisions: [] });
+        if (opName === "memory.list")
+          return Promise.resolve({ truncated: false, notes: [] });
         const input = payload as { labels?: string[]; limit?: number };
         const matched = input.labels?.length
           ? items.filter((item) =>
@@ -543,10 +551,10 @@ test("top priority p0 beyond position 100 is still selected", async () => {
             )
           : items;
         const limit = input.limit ?? 50;
-        return {
+        return Promise.resolve({
           truncated: matched.length > limit,
           items: matched.slice(0, limit),
-        };
+        });
       },
     });
     expect(packet.priorities[0]?.id).toBe("pf-140");
@@ -587,16 +595,17 @@ test("old note edited after three newer notes appears in top three notes", async
       decisionListOp: "decision.list",
       memoryListOp: "memory.list",
       issueListOp: "issue.list",
-      invoke: async (opName, payload) => {
+      invoke: (opName, payload) => {
         if (opName === "decision.list")
-          return { truncated: false, decisions: [] };
-        if (opName === "issue.list") return { truncated: false, items: [] };
+          return Promise.resolve({ truncated: false, decisions: [] });
+        if (opName === "issue.list")
+          return Promise.resolve({ truncated: false, items: [] });
         const limit = (payload as { limit?: number }).limit ?? 50;
-        return {
+        return Promise.resolve({
           truncated: allNotes.length > limit,
           next: allNotes.length > limit ? allNotes[limit - 1]!.id : undefined,
           notes: allNotes.slice(0, limit),
-        };
+        });
       },
     });
     expect(packet.notes.map((n) => n.id)).toEqual(["n:1", "n:4", "n:3"]);
@@ -624,17 +633,18 @@ test("unlabeled open issues and alternate priority spellings are ranked accurate
       decisionListOp: "decision.list",
       memoryListOp: "memory.list",
       issueListOp: "issue.list",
-      invoke: async (opName, payload) => {
+      invoke: (opName, payload) => {
         if (opName === "decision.list")
-          return { truncated: false, decisions: [] };
-        if (opName === "memory.list") return { truncated: false, notes: [] };
+          return Promise.resolve({ truncated: false, decisions: [] });
+        if (opName === "memory.list")
+          return Promise.resolve({ truncated: false, notes: [] });
         const labels = (payload as { labels?: string[] }).labels;
         const matched = labels?.length
           ? unlabeled.filter((i) =>
               labels.every((l) => (i.labels as string[]).includes(l)),
             )
           : unlabeled;
-        return { truncated: false, items: matched };
+        return Promise.resolve({ truncated: false, items: matched });
       },
     });
     expect(fromUnlabeled.priorities.map((p) => p.id)).toEqual(["pf-1"]);
@@ -669,15 +679,16 @@ test("unlabeled open issues and alternate priority spellings are ranked accurate
       decisionListOp: "decision.list",
       memoryListOp: "memory.list",
       issueListOp: "issue.list",
-      invoke: async (opName, payload) => {
+      invoke: (opName, payload) => {
         if (opName === "decision.list")
-          return { truncated: false, decisions: [] };
-        if (opName === "memory.list") return { truncated: false, notes: [] };
+          return Promise.resolve({ truncated: false, decisions: [] });
+        if (opName === "memory.list")
+          return Promise.resolve({ truncated: false, notes: [] });
         const labels = (payload as { labels?: string[] }).labels;
         const matched = labels?.length
           ? mixed.filter((i) => labels.every((l) => i.labels.includes(l)))
           : mixed;
-        return { truncated: false, items: matched };
+        return Promise.resolve({ truncated: false, items: matched });
       },
     });
     expect(fromMixed.priorities.map((p) => p.id)).toEqual([
@@ -704,11 +715,11 @@ test("unavailable configured memory block refuses instead of returning empty pac
         decisionListOp: undefined,
         memoryListOp: undefined,
         issueListOp: "issue.list",
-        invoke: async () => {
+        invoke: () => {
           called = true;
-          return { truncated: false, items: [] };
+          return Promise.resolve({ truncated: false, items: [] });
         },
-      } as Parameters<typeof runProjectPreflight>[0]),
+      }),
     ).rejects.toMatchObject({
       error: { code: "UNAVAILABLE" },
     });
