@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "expectRevision": { "type": "integer", "minimum": 1 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "text": { "type": "string", "minLength": 1, "maxLength": 8000 },
+    "consequences": { "type": "string", "minLength": 1, "maxLength": 4000 },
+    "approval": {
+      "type": "object",
+      "anyOf": [
+        { "$ref": "defs.json#/$defs/Approval" },
+        { "$ref": "defs.json#/$defs/RelayedApproval" }
+      ]
+    },
+    "docTargets": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+    }
+  },
+  "additionalProperties": false,
+  "required": ["id", "expectRevision", "title", "text"]
+}

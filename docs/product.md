@@ -188,6 +188,7 @@ Record and search scoped notes, review proposed changes, and adopt decisions.
 - `forge/memory` / `decision.list` · CLI `forge decision list` · MCP tool `decision_list`
 - `forge/memory` / `decision.propose` · CLI `forge decision propose` · MCP tool `decision_propose`
 - `forge/memory` / `decision.show` · CLI `forge decision show` · MCP tool `decision_show`
+- `forge/memory` / `decision.supersede` · CLI `forge decision supersede` · MCP conditional `decision_supersede`
 - `forge/memory` / `memory.accept` · CLI `forge memory accept` · MCP tool `memory_accept`
 - `forge/memory` / `memory.add` · CLI `forge memory add` · MCP tool `memory_add`
 - `forge/memory` / `memory.attach` · CLI `forge memory attach` · MCP tool `memory_attach`

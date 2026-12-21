@@ -535,6 +535,7 @@ export const ONLY: Readonly<
       reason: "Review and upkeep of notes and decisions stored on this device",
       tools: [
         "decision_adopt",
+        "decision_supersede",
         "memory_accept",
         "memory_attach",
         "memory_export",

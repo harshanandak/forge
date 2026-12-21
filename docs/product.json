@@ -943,6 +943,12 @@
         },
         {
           "blockId": "forge/memory",
+          "declaredOp": "decision.supersede",
+          "cli": "forge decision supersede",
+          "mcp": { "exposure": "conditional", "name": "decision_supersede" }
+        },
+        {
+          "blockId": "forge/memory",
           "declaredOp": "decision.show",
           "cli": "forge decision show",
           "mcp": { "exposure": "tool", "name": "decision_show" }

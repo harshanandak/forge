@@ -4,7 +4,7 @@
   "properties": {
     "status": {
       "type": "string",
-      "enum": ["proposed", "adopted"]
+      "enum": ["proposed", "adopted", "superseded"]
     },
     "after": {
       "type": "integer",

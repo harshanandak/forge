@@ -448,6 +448,7 @@ const RELAYED_OPS = new Set([
   "memory.accept",
   "memory.reject",
   "decision.adopt",
+  "decision.supersede",
 ]);
 /** Forget, restore, accept, reject and adopt need Forge's request first, then the owner's relayed reply. */
 function humanRepair(op: string): string {

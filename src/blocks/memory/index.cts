@@ -27,7 +27,7 @@ interface Services {
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
   readonly levels: StoreLevels;
-  readonly crypto: { randomUUID(): string };
+  readonly crypto: { randomUUID(): string; sha256(text: string): string };
 }
 interface Untrusted {
   kind: "untrusted";
@@ -143,9 +143,12 @@ interface DecisionValue {
   readonly rejectedAlternatives?: readonly RejectedAlternative[];
   readonly revisitTrigger?: string;
   readonly rawTrail?: readonly string[];
-  readonly status: "proposed" | "adopted";
+  readonly status: "proposed" | "adopted" | "superseded";
   readonly proposedAt?: string;
   readonly approval?: Approval & { readonly at: string };
+  readonly supersedes?: string;
+  readonly supersededBy?: string;
+  readonly pendingDocTargets?: readonly string[];
 }
 interface DecisionFormat {
   readonly idPattern?: string;
@@ -200,6 +203,7 @@ const DECISION_PREFIX = "decision/";
 const DECISION_END = "decision/\u{10FFFF}";
 const DECISION_ID_PREFIX = "decision-id/";
 const DECISION_COUNTER = "meta/decision-counter";
+const DOC_OBLIGATION_PREFIX = "doc-sync/";
 // The longest text that waits for an owner accept. The accept schema caps item text at the same
 // 8000 characters, so a restored proposal can always be accepted unchanged.
 const MAX_TEXT_CHARS = 8000;
@@ -1281,9 +1285,30 @@ function decisionRow(state: ExtendedStateClient, record: StateRecord) {
       ? {}
       : { revisitTrigger: value.revisitTrigger }),
     ...(value.rawTrail === undefined ? {} : { rawTrail: [...value.rawTrail] }),
+    ...(value.supersedes ? { supersedes: value.supersedes } : {}),
+    ...(value.supersededBy ? { supersededBy: value.supersededBy } : {}),
+    ...(value.pendingDocTargets?.length
+      ? { pendingDocTargets: [...value.pendingDocTargets] }
+      : {}),
     ...audit(value.approval, `decision:${value.id}`),
   };
 }
+function normalizeDocTargets(raw: readonly string[] | undefined): string[] {
+  const seen = new Set<string>();
+  for (const item of raw ?? []) {
+    if (!item.trim() || /[\0\\]|^\/|\/$|^[A-Za-z]:/.test(item))
+      fail("INPUT_INVALID", "Invalid doc target path");
+    const parts = item.split("/").filter((part) => {
+      if (part === ".." || part === "")
+        fail("INPUT_INVALID", "Invalid doc target path");
+      return part !== ".";
+    });
+    if (!parts.length) fail("INPUT_INVALID", "Invalid doc target path");
+    seen.add(parts.join("/"));
+  }
+  return [...seen];
+}
+
 function decisionById(
   state: ExtendedStateClient,
   id: string,
@@ -3977,6 +4002,8 @@ module.exports = {
     const value = decisionOf(match);
     if (value.status === "adopted")
       return { status: "already_adopted" as const, id: input.id };
+    if (value.status === "superseded")
+      fail("INPUT_CONFLICT", `Decision ${input.id} is already superseded`);
     const record = state.put(
       match.key,
       { ...value, status: "adopted", approval },
@@ -3987,6 +4014,136 @@ module.exports = {
       id: input.id,
       revision: record.revision,
     };
+  },
+
+  "decision.supersede": ({
+    input,
+    config = {},
+    services,
+  }: {
+    input: {
+      id: string;
+      expectRevision: number;
+      title: string;
+      text: string;
+      consequences?: string;
+      approval?: Approval;
+      docTargets?: string[];
+    };
+    config?: MemoryConfig;
+    services: Services;
+  }) => {
+    const targets = normalizeDocTargets(input.docTargets);
+    const approval = approved(
+      input.approval,
+      "decision.supersede",
+      config.approval?.adopt === "agent" ? undefined : "adopt",
+    );
+    const format = config.decisions;
+    if (format?.idPattern === undefined)
+      return {
+        status: "format_missing" as const,
+        repair: "Set /blocks/memory/config/decisions/idPattern.",
+      };
+    const { state } = services;
+    const obligationKey = (id: string, rev: number, target: string) =>
+      `${DOC_OBLIGATION_PREFIX}${id}/${numberKey("r", rev)}/${services.crypto.sha256(target)}`;
+    const reply = (rec: StateRecord, predId: string, predRev: number) => {
+      const value = decisionOf(rec);
+      const list = value.pendingDocTargets ?? [];
+      return {
+        status: "superseded" as const,
+        id: value.id,
+        revision: rec.revision,
+        predecessorId: predId,
+        predecessorRevision: predRev,
+        docTargets: [...list],
+        obligations: list.map((target) => ({
+          key: obligationKey(value.id, rec.revision, target),
+          target,
+          decisionId: value.id,
+          decisionRevision: rec.revision,
+          status: "pending" as const,
+        })),
+      };
+    };
+    return committed(() => {
+      const prior = retrying(state).prior?.(DECISION_PREFIX);
+      if (prior) {
+        const predId = decisionOf(prior).supersedes ?? input.id;
+        return reply(
+          prior,
+          predId,
+          decisionById(state, predId)?.revision ?? input.expectRevision + 1,
+        );
+      }
+      const match = decisionById(state, input.id);
+      if (!match) fail("NOT_FOUND", `Decision ${input.id} was not found`);
+      if (match.revision !== input.expectRevision)
+        fail(
+          "REVISION_CONFLICT",
+          `Decision ${input.id} revision is ${match.revision}`,
+        );
+      const old = decisionOf(match);
+      if (old.status !== "adopted")
+        fail("INPUT_CONFLICT", `Decision ${input.id} is ${old.status}`);
+      const counter = readCounter(state, DECISION_COUNTER);
+      const number = Math.max(counter.last, format.highest ?? 0) + 1;
+      const id = formatId(format.idPattern as string, number);
+      const docTargets = [
+        ...new Set([...(old.pendingDocTargets ?? []), ...targets]),
+      ];
+      const value: DecisionValue = {
+        id,
+        number,
+        title: input.title,
+        text: input.text,
+        ...(input.consequences === undefined
+          ? {}
+          : { consequences: input.consequences }),
+        status: "adopted",
+        proposedAt: approval.at,
+        approval,
+        supersedes: input.id,
+        ...(docTargets.length ? { pendingDocTargets: docTargets } : {}),
+      };
+      const receiptKey = numberKey(DECISION_PREFIX, number);
+      const [, record, , predecessor] = retrying(state).putMany(
+        [
+          {
+            key: DECISION_COUNTER,
+            value: { last: number },
+            expectRevision: counter.revision,
+          },
+          { key: receiptKey, value, expectRevision: 0 },
+          {
+            key: `${DECISION_ID_PREFIX}${id}`,
+            value: { number },
+            expectRevision: 0,
+          },
+          {
+            key: match.key,
+            value: { ...old, status: "superseded", supersededBy: id },
+            expectRevision: input.expectRevision,
+          },
+          ...docTargets.map((target) => ({
+            key: obligationKey(id, 1, target),
+            value: {
+              decisionId: id,
+              decisionRevision: 1,
+              target,
+              status: "pending" as const,
+              supersedes: input.id,
+            },
+            expectRevision: 0,
+          })),
+        ],
+        { receiptKey },
+      );
+      if (!record || !predecessor)
+        throw new Error("decision supersession was not written");
+      return reply(record, input.id, predecessor.revision);
+    });
   },
 
   "decision.show": ({
@@ -4014,7 +4171,7 @@ module.exports = {
     input,
     services,
   }: {
-    input: { status?: "proposed" | "adopted"; after?: number };
+    input: { status?: "proposed" | "adopted" | "superseded"; after?: number };
     services: Services;
   }) => {
     // Read one page after the cursor; the status filter runs on what was read.

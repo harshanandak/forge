@@ -14,6 +14,7 @@ const memoryGated = new Set([
   "memory.accept",
   "memory.reject",
   "decision.adopt",
+  "decision.supersede",
 ]);
 
 export function approvalReply(
