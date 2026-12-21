@@ -167,3 +167,37 @@ test("returns reorient true and omits delta when prior revision is outside bound
   expect(result.reorient).toBe(true);
   expect(result.delta).toBeUndefined();
 });
+
+test("buildPreflightDelta filters raw current decisions to adopted rows", () => {
+  const priorDecisions = [
+    decision({ id: "D-001", revision: 1, title: "Old rule" }),
+  ];
+  const priorRev = computeSnapshotRev("inc-1", "project", priorDecisions);
+  const rawCurrent = [
+    decision({
+      id: "D-001",
+      revision: 2,
+      status: "superseded",
+      title: "Old rule",
+    }),
+    decision({
+      id: "D-002",
+      revision: 1,
+      status: "adopted",
+      title: "New rule",
+    }),
+    decision({ id: "D-099", revision: 1, status: "proposed", title: "Draft" }),
+  ];
+  const currentRev = computeSnapshotRev(
+    "inc-1",
+    "project",
+    activeOrderedDecisions(rawCurrent),
+  );
+  const result = buildPreflightDelta(rawCurrent, priorRev, currentRev, [
+    { rev: priorRev, decisions: priorDecisions },
+  ]);
+  expect(result.reorient).toBe(false);
+  expect(result.delta?.retired.map((d) => d.id)).toEqual(["D-001"]);
+  expect(result.delta?.added.map((d) => d.id)).toEqual(["D-002"]);
+  expect(result.delta?.changed).toEqual([]);
+});
