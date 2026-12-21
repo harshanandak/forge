@@ -140,6 +140,7 @@ assert.deepEqual(
   { version, commit, dirty: false, runId },
   "installed build identity record must match the reviewed CI run",
 );
+// Check the approved bytes and signer before executing the installed package.
 const activated = join(dirname(bin), executable);
 const proof = {
   version,
@@ -191,7 +192,6 @@ else {
     assert.ok(lstatSync(entry).isSymbolicLink());
     assert.equal(realpathSync(entry), realpathSync(activated));
   }
-  // Check the approved bytes and signer before executing the installed package.
   const args = [bin, "--version", "--json"];
   const options = { timeout: 30_000, windowsHide: true };
   const identity = JSON.parse(execFileSync(process.execPath, args, options));
