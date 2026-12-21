@@ -119,6 +119,34 @@ function publishing<T>(
   }
 }
 
+function trimmedSchema(schema: SchemaObject, output: boolean): SchemaObject {
+  const trim = (value: unknown): unknown => {
+    if (!isObject(value)) return value;
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(
+          ([key]) => key !== "$schema" && !(output && key === "description"),
+        )
+        .map(([key, child]) => [
+          key,
+          DIRECT_SUBSCHEMAS.has(key)
+            ? trim(child)
+            : COMPOSITIONS.has(key) && Array.isArray(child)
+              ? child.map(trim)
+              : MAPS.has(key) && isObject(child)
+                ? Object.fromEntries(
+                    Object.entries(child).map(([name, entry]) => [
+                      name,
+                      trim(entry),
+                    ]),
+                  )
+                : child,
+        ]),
+    );
+  };
+  return trim(schema) as SchemaObject;
+}
+
 function project(
   candidate: McpCandidate,
   side: "input" | "output",
@@ -184,7 +212,7 @@ function enveloped(candidate: McpCandidate): McpCandidate {
           properties: {
             ok: { const: false },
             status: { enum: ["FAIL", "INCOMPLETE"] },
-            result,
+            result: {},
           },
           required: ["ok", "status", "error", "warnings"],
         },
@@ -255,10 +283,17 @@ export function createMcpHandlers(
   const listed = (candidate: McpCandidate, prefix?: string) => {
     const tool = projectMcpTool(publishable(candidate), prefix);
     if (tool === undefined) return [];
-    checkProjection(tool.name, "input", tool.inputSchema);
-    if (tool.outputSchema !== undefined)
-      checkProjection(tool.name, "output", tool.outputSchema);
-    return [tool];
+    const trimmed = {
+      ...tool,
+      inputSchema: trimmedSchema(tool.inputSchema, false),
+      ...(tool.outputSchema === undefined
+        ? {}
+        : { outputSchema: trimmedSchema(tool.outputSchema, true) }),
+    };
+    checkProjection(trimmed.name, "input", trimmed.inputSchema);
+    if (trimmed.outputSchema !== undefined)
+      checkProjection(trimmed.name, "output", trimmed.outputSchema);
+    return [trimmed];
   };
   const coreTools = discoveryOperations.flatMap((entry) => {
     if (!exposure.readOnly || entry.declaration.effects.length === 0)
