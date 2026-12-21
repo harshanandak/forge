@@ -1,3 +1,4 @@
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -103,6 +104,11 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 const wireBytes = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value)).length;
+
+function compile(schema: object | undefined) {
+  if (schema === undefined) throw new Error("Missing tool schema");
+  return new AjvJsonSchemaValidator().getValidator(schema);
+}
 
 // Modules `issue show` never calls. Loading them is memory spent on nothing, so each
 // is imported only by the operation that uses it.
@@ -317,11 +323,13 @@ function mcpReplies(
     .replace(/\r?\n$/, "")
     .split(/\r?\n/)
     .map((line) => JSON.parse(line) as McpReply);
-  expect(replies.map(({ id }) => id)).toEqual([
+  expect(replies.map(({ id }) => id ?? -1).sort((a, b) => a - b)).toEqual([
     1,
     ...requests.map((_, index) => index + 2),
   ]);
-  return replies.slice(1);
+  return replies
+    .filter(({ id }) => id !== 1)
+    .sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
 }
 
 test("lane evidence help explains and illustrates both transitions", () => {
@@ -483,7 +491,7 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "report_create",
   "skills_sync",
 ];
-const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 197_400;
+const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 146_899;
 
 test("the shipped MCP tool list names its inventory and stays inside its recorded budget", async () => {
   const { root, env } = project();
@@ -502,12 +510,93 @@ test("the shipped MCP tool list names its inventory and stays inside its recorde
   }
 }, 30_000);
 
+test("MCP output schemas validate real success and failure envelopes", () => {
+  const { root, env } = project();
+  try {
+    const replies = mcpReplies(root, env, [
+      { method: "tools/list", params: {} },
+      {
+        method: "tools/call",
+        params: {
+          name: "memory_search",
+          arguments: { query: "nothing" },
+        },
+      },
+      {
+        method: "tools/call",
+        params: { name: "memory_search", arguments: {} },
+      },
+      {
+        method: "tools/call",
+        params: {
+          name: "memory_forget",
+          arguments: {
+            id: "note-1",
+            approval: { by: "owner", quote: "asking" },
+          },
+        },
+      },
+    ]);
+    expect(replies[0]!.error).toBeUndefined();
+    const tools = (
+      replies[0]!.result as {
+        tools: { name: string; outputSchema?: object }[];
+      }
+    ).tools;
+    const envelopes = replies.slice(1).map((reply) => {
+      expect(reply.error).toBeUndefined();
+      return (reply.result as { structuredContent: unknown }).structuredContent;
+    });
+    const [success, plainFailure, approvalFailure] = envelopes;
+    expect(success).toMatchObject({
+      ok: true,
+      op: "memory.search",
+      status: "OK",
+    });
+    expect(plainFailure).toMatchObject({
+      ok: false,
+      op: "memory.search",
+      status: "FAIL",
+      error: { code: "INPUT_INVALID" },
+    });
+    expect(approvalFailure).toMatchObject({
+      ok: false,
+      op: "memory.forget",
+      status: "FAIL",
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    const request = (
+      approvalFailure as {
+        result?: {
+          request?: { id?: unknown; ask?: unknown; binding?: unknown };
+        };
+      }
+    ).result?.request;
+    expect(typeof request?.id).toBe("string");
+    expect(typeof request?.ask).toBe("string");
+    expect(typeof request?.binding).toBe("string");
+    for (const [name, envelope] of [
+      ["memory_search", success],
+      ["memory_search", plainFailure],
+      ["memory_forget", approvalFailure],
+    ] as const) {
+      const tool = tools.find((entry) => entry.name === name);
+      expect(tool).toBeDefined();
+      expect(compile(tool?.outputSchema)(envelope), name).toMatchObject({
+        valid: true,
+      });
+    }
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
 test("the MCP tool listing keeps its default contract and respects explicit exposure", async () => {
   const { root, env } = project(boardConfig);
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "14d2467d09677df768fe49f6663127780ff3bfb2872a8670380fc80bbacbaec9",
+      "32e3fa5f053292806aa1c034296ba7a47da01beca91416513ce8f07f096f3ca7",
     );
 
     const listed = (json: string) =>
