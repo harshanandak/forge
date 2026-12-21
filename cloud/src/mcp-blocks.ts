@@ -21,7 +21,7 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
     op: "cloud.block-register",
     name: "block_register",
     description:
-      "Sync a custom block manifest into the project's cloud registry. The server validates the manifest, computes its digest, and stores that version; registering the same id and version with the same digest returns exists, and a changed manifest needs a version bump. Execution stays local: the cloud holds the manifest, local Forge runs the block.",
+      "Sync a custom block manifest into the project registry; execution stays local.",
     inputSchema: BlockRegisterInput,
     annotations: IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   },
@@ -69,7 +69,7 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
     op: ORIENT_AND_CLAIM_OP,
     name: "orient_and_claim",
     description:
-      "Start work on an issue in one call: the issue_orient packet as it stood before the claim, plus the claim. When someone holds the issue or a blocker, claimed is false with the reason and any holder; retry later with a new intent_id.",
+      "Orient and claim an issue in one call; claimed is false when held or blocked.",
     inputSchema: OrientAndClaimInput,
     annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   },

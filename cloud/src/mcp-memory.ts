@@ -121,22 +121,20 @@ const DECLARED: readonly {
   },
   {
     op: "memory.search",
-    description:
-      "Search the project's cloud memory notes by keywords. Returns matching notes with scores, newest first among equal scores.",
+    description: "Search cloud memory notes by keywords.",
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
     fields: ["query", "scope", "tag", "limit"],
   },
   {
     op: "memory.show",
-    description:
-      "Show one cloud memory note by id, for example note-3. Qualified device/note-3 and project/<id>/note-3 ids map to this project's note-3.",
+    description: "Show one cloud memory note by id.",
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
     fields: ["id"],
   },
   {
     op: "memory.propose-forget",
     description:
-      "Propose forgetting a cloud memory note. This marks the note as proposed for deletion; it does not delete or hide the note or change its text, and the owner decides whether to forget it. Pass withdraw: true to remove the proposal mark.",
+      "Propose forgetting a cloud note; the owner decides. withdraw: true removes the proposal.",
     annotations: IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
     fields: ["id", "withdraw"],
   },
