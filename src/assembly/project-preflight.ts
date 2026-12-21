@@ -1,6 +1,5 @@
 import { ForgeFailure } from "../contract/failure.ts";
 import {
-  PREFLIGHT_MAX_PRIORITIES,
   packProjectPreflight,
   type PreflightPacket,
 } from "../blocks/work/project-preflight.ts";
@@ -19,7 +18,7 @@ import {
 const PRIORITY_LABEL = /^(?:priority[:/])?p([0-4])$/i;
 const MAX_PAGES = 10;
 const MAX_NOTES_PAGE = 200;
-const PRIORITY_LABELS = ["p0", "p1", "p2", "p3", "p4"] as const;
+const MAX_ISSUES_PAGE = 1000;
 
 const fail = (code: string, message: string, repair?: string): never => {
   throw new ForgeFailure({
@@ -112,30 +111,6 @@ async function collectPages(
   );
 }
 
-async function collectIssues(
-  op: string | undefined,
-  invoke: Invoke,
-): Promise<unknown[]> {
-  if (!op) return [];
-  const byId = new Map<string, unknown>();
-  for (const label of PRIORITY_LABELS) {
-    if (byId.size >= PREFLIGHT_MAX_PRIORITIES) break;
-    const rows = itemsOf(
-      await invoke(op, {
-        status: "open",
-        labels: [label],
-        limit: PREFLIGHT_MAX_PRIORITIES,
-      }),
-      "items",
-    );
-    for (const raw of rows) {
-      const id = str(rec(raw)?.id);
-      if (id && !byId.has(id)) byId.set(id, raw);
-    }
-  }
-  return [...byId.values()];
-}
-
 export async function runProjectPreflight(input: {
   readonly root: string;
   readonly manifestRoot: string;
@@ -159,7 +134,12 @@ export async function runProjectPreflight(input: {
       "notes",
       input.invoke,
     ),
-    collectIssues(input.issueListOp, input.invoke),
+    collectPages(
+      input.issueListOp,
+      { status: "open", limit: MAX_ISSUES_PAGE },
+      "items",
+      input.invoke,
+    ),
   ]);
   const decisions: PreflightDecisionInput[] = [];
   const docDrift: PreflightDocDriftInput[] = [];
