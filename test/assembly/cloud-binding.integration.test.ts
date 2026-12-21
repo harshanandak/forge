@@ -1060,16 +1060,84 @@ test("a side-effecting operation drops the cached binding, so the next warm admi
       warm(assembly);
       warm(assembly);
       expect(reads.mock.calls).toHaveLength(1);
-      await assembly.catalog.invoke({
+      const write = await assembly.catalog.invoke({
         schemaVersion: "forge.invocation/1",
         requestId: "forge-2820-write",
         op: "memory.add",
         input: { text: "device note", level: "device", scope: "project" },
-        caller: "human",
-        context: {},
+        caller: "agent",
+        context: {
+          actor: { kind: "agent", id: "test" },
+          device: { id: assembly.deviceRoot },
+        },
       });
+      expect(write.ok).toBe(true);
       warm(assembly);
       expect(reads.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      reads.mockRestore();
+      await assembly.close();
+    }
+  }));
+
+test("a checkout that gains Git metadata is validated against its new layout on the next read", () =>
+  boxed(async (s) => {
+    const assembly = await bound(s);
+    const reads = await bindingReads();
+    try {
+      const first = warm(assembly);
+      git(s.root, "init", "--quiet");
+      const past = new Date(Date.now() - 10_000);
+      for (const path of [join(s.root, ".git"), join(s.root, ".git", "config")])
+        fs.utimesSync(path, past, past);
+      expect(warm(assembly)).toEqual(first);
+      expect(reads.mock.calls).toHaveLength(2);
+      fs.appendFileSync(
+        join(s.root, ".git", "config"),
+        "\n[core]\n\tworktree = ../elsewhere\n",
+      );
+      expect(warm(assembly)).toEqual(missingAuthority.error);
+      expect(reads.mock.calls).toHaveLength(3);
+    } finally {
+      reads.mockRestore();
+      await assembly.close();
+    }
+  }));
+
+test("retargeting the checkout link makes the next read resolve the new checkout", () =>
+  boxed(async (s) => {
+    bind(s);
+    aged(s);
+    const other = join(s.dir, "other");
+    fs.mkdirSync(join(other, ".forge"), { recursive: true });
+    fs.writeFileSync(
+      join(other, ".forge", "project.json"),
+      JSON.stringify({ schema: 1, id: fx.OTHER_PROJECT_ID }),
+    );
+    fs.writeFileSync(
+      join(other, ".forge", "cloud.json"),
+      JSON.stringify(fx.bindingFor({ identity: fx.OTHER_PROJECT_ID })),
+    );
+    const link = join(s.dir, "link");
+    fx.directoryLink(s.root, link);
+    const assembly = await createAssembly({
+      root: link,
+      deviceRoot: s.deviceRoot,
+      providers: { env: { HOME: s.home } },
+    });
+    const reads = await bindingReads();
+    try {
+      const first = warm(assembly);
+      expect(reads.mock.calls).toHaveLength(1);
+      if (process.platform === "win32") fs.rmdirSync(link);
+      else fs.unlinkSync(link);
+      fx.directoryLink(other, link);
+      expect(warm(assembly)).toEqual(first);
+      expect(reads.mock.calls).toHaveLength(2);
+      expect(reads.mock.results.at(-1)).toMatchObject({
+        type: "return",
+        value: { kind: "bound", identity: fx.OTHER_PROJECT_ID },
+      });
     } finally {
       reads.mockRestore();
       await assembly.close();

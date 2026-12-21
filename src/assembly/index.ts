@@ -1023,12 +1023,11 @@ async function assemble(
   let cloudBindingCache:
     | (RecordedSetup & {
         readonly generation: number;
+        readonly resolvedRoot: string;
         readonly value: CloudBinding.CloudBindingState;
       })
     | undefined;
-  let authorityPaths: AuthorityPaths | undefined;
   function authorityFilePaths(): AuthorityPaths {
-    if (authorityPaths !== undefined) return authorityPaths;
     const roots = projectAuthorityRoots(root, stateRoot);
     const files = new Set<string>();
     const parents = new Set<string>();
@@ -1068,19 +1067,28 @@ async function assemble(
         files.add(join(base, "forge", "accounts.gitconfig"));
       }
     }
-    authorityPaths = {
+    return {
       files: [...files],
       parents: [...parents],
       identity: [...identity],
     };
-    return authorityPaths;
+  }
+  function resolvedRoot(): string | undefined {
+    try {
+      return realpathSync.native(root);
+    } catch {
+      return undefined;
+    }
   }
   function cachedProjectBinding(
     bindingMod: typeof CloudBinding,
   ): CloudBinding.CloudBindingState {
     const cached = cloudBindingCache;
+    const resolved = resolvedRoot();
     if (
       cached !== undefined &&
+      resolved !== undefined &&
+      cached.resolvedRoot === resolved &&
       cached.generation === setupGeneration &&
       recordedPathsUnchanged(cached.paths, cached.capturedAtNs, callPathRecord)
     )
@@ -1094,7 +1102,9 @@ async function assemble(
     const value = bindingMod.cloudBinding(root, home, undefined, stateRoot);
     const recorded = recorder.finish();
     cloudBindingCache =
-      recorded === undefined ? undefined : { ...recorded, generation, value };
+      recorded === undefined || resolved === undefined
+        ? undefined
+        : { ...recorded, generation, resolvedRoot: resolved, value };
     return value;
   }
   let invoking = 0;
