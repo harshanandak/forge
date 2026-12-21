@@ -314,13 +314,17 @@ test("readback verifies before activation and runs only the Forge postinstall", 
   const npmRebuild = at("npm rebuild @southbrick/forge --foreground-scripts");
   const npmNative = at('"$GITHUB_WORKSPACE/platform-packed" native');
   const npmVersion = at(
-    '[[ $("./node_modules/.bin/forge" --version) == "$VERSION" ]]',
+    'forge_version=$("./node_modules/.bin/forge" --version)',
   );
   assert.ok(npmInstall < npmAudit);
   assert.ok(npmAudit < npmVerify);
   assert.ok(npmVerify < npmRebuild);
   assert.ok(npmRebuild < npmNative);
   assert.ok(npmNative < npmVersion);
+  assert.ok(
+    run.indexOf('[[ "$forge_version" == "$VERSION" ]]', npmVersion) >
+      npmVersion,
+  );
   const bunAdd = at('bun add --ignore-scripts "@southbrick/forge@$VERSION"');
   const bunVerify = run.indexOf(
     '"$GITHUB_WORKSPACE/platform-packed" verify',
@@ -334,13 +338,17 @@ test("readback verifies before activation and runs only the Forge postinstall", 
     bunPostinstall,
   );
   const bunVersion = run.indexOf(
-    '[[ $("./node_modules/.bin/forge" --version) == "$VERSION" ]]',
+    'forge_version=$("./node_modules/.bin/forge" --version)',
     bunNative,
   );
   assert.ok(bunAdd < bunVerify);
   assert.ok(bunVerify < bunPostinstall);
   assert.ok(bunPostinstall < bunNative);
   assert.ok(bunNative < bunVersion);
+  assert.ok(
+    run.indexOf('[[ "$forge_version" == "$VERSION" ]]', bunVersion) >
+      bunVersion,
+  );
   assert.equal(run.match(/npm rebuild/g)?.length, 1);
   assert.equal(
     run.match(/npm --prefix node_modules\/@southbrick\/forge run postinstall/g)
