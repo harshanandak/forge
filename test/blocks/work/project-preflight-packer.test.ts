@@ -243,3 +243,51 @@ test("reports omissions under UTF-8 byte caps without truncating mandatory rules
     new TextEncoder().encode(result.packet.pack).length,
   ).toBeLessThanOrEqual(1024);
 });
+
+test("reserves byte budget for reorient marker when active decisions fill the cap", () => {
+  const maxBytes = 512;
+  const encoder = new TextEncoder();
+  const fillerDecisions = [
+    decision({ id: "D-001", revision: 1, title: "a".repeat(120) }),
+    decision({ id: "D-002", revision: 1, title: "b".repeat(120) }),
+  ];
+  const withoutReorient = packProjectPreflight(
+    baseState({
+      decisions: fillerDecisions,
+      notes: [],
+      priorities: [],
+      doc_drift: [],
+      mandatoryRules: [],
+      maxBytes,
+    }),
+  );
+  expect(withoutReorient.ok).toBe(true);
+  if (!withoutReorient.ok) return;
+
+  const tightCap = encoder.encode(withoutReorient.packet.pack).length;
+  const withReorient = packProjectPreflight(
+    baseState({
+      decisions: fillerDecisions,
+      notes: [],
+      priorities: [],
+      doc_drift: [],
+      mandatoryRules: [],
+      priorRev: `sha256:${"0".repeat(64)}`,
+      history: [],
+      maxBytes: tightCap,
+    }),
+  );
+  expect(withReorient.ok).toBe(true);
+  if (!withReorient.ok) return;
+
+  expect(withReorient.packet.reorient).toBe(true);
+  expect(withReorient.packet.pack).toContain("- reorient: true");
+  expect(encoder.encode(withReorient.packet.pack).length).toBeLessThanOrEqual(
+    tightCap,
+  );
+  expect(
+    withReorient.packet.omissions.some(
+      (item) => item.section === "decisions" && item.reason === "byte_cap",
+    ),
+  ).toBe(true);
+});
