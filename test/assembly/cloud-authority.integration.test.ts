@@ -1,4 +1,5 @@
 import { open as openReportAssembly } from "../blocks/report/fixtures.ts";
+import { cliOperation } from "../../src/contract/mcp.ts";
 import {
   afterAll,
   beforeAll,
@@ -6285,6 +6286,8 @@ test.each(acceptance)(
         ) => {
           const before = snapshot(allow),
             context = localContext(assembly, human);
+          const entry = assembly.catalog.list().find((item) => item.op === op);
+          const cliWords = (entry ? cliOperation(entry) : op).split(".");
           const result =
             surface === "MCP"
               ? (await createMcpHandlers(
@@ -6297,7 +6300,7 @@ test.each(acceptance)(
                     await runCli(
                       assembly.catalog,
                       [
-                        ...op.split("."),
+                        ...cliWords,
                         "--input",
                         JSON.stringify(input),
                         ...(surface === "CLI text" ? ["--text"] : []),

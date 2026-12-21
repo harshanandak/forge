@@ -100,6 +100,17 @@
       "args": ["target"],
       "cli": "why"
     },
+    "issue.preflight": {
+      "input": "schemas/project-preflight.input.json",
+      "output": "schemas/project-preflight.output.json",
+      "context": "project",
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental",
+      "cli": "preflight"
+    },
     "issue.list": {
       "input": "schemas/ListItemsInput.json",
       "output": "schemas/ListItemsOutput.json",

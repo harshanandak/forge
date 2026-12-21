@@ -513,6 +513,7 @@ export const ONLY: Readonly<
         "issue_dep",
         "issue_events",
         "issue_lint",
+        "issue_preflight",
         "issue_ready",
         "issue_renew",
         "issue_resume",

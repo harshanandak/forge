@@ -39,6 +39,7 @@ import {
   type CapturedBlock,
 } from "../core/catalog/index.ts";
 import {
+  DEFAULT_RUNTIME_LIMITS,
   Runtime,
   refuseDryRun,
   type RuntimeOptions,
@@ -246,6 +247,7 @@ const loadIssueOrient = lazy(() => import("./issue-orient.ts"));
 const loadRecheck = lazy(() => import("./recheck.ts"));
 const loadIssueIds = lazy(() => import("./issue-ids.ts"));
 const loadIssueWhy = lazy(() => import("./issue-why.ts"));
+const loadProjectPreflight = lazy(() => import("./project-preflight.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
@@ -3860,6 +3862,88 @@ async function assemble(
           deadline.remaining();
           if (!block.validate(operation.declaration.output, result))
             refuse("OUTPUT_INVALID", "Invalid issue.why result.");
+          return success(request.op, result);
+        }
+        if (
+          target?.admitted === true &&
+          target.blockId === "forge/work" &&
+          target.declaredOp === "issue.preflight"
+        ) {
+          if (cloudNeeded)
+            (cloudAuthorityMod ?? (await ensureCloud()).authority).admitCloud(
+              { root, stateRoot, env },
+              "forge/work",
+              "issue.preflight",
+              undefined,
+              request.input,
+            );
+          if (!target.declaration.callers.includes(request.caller))
+            refuse(
+              "ADMISSION_REQUIRED",
+              `${request.op} is not callable by ${request.caller}`,
+            );
+          const bound = bindContext(target.declaration, request.context);
+          if (!bound.ok) throw new ForgeFailure(bound.error);
+          ownContext(bound.context);
+          const { block, operation } = current.catalog.resolve(request.op);
+          if (!block.validate(operation.declaration.input, request.input))
+            refuse("INPUT_INVALID", `Invalid ${request.op} input`);
+          const deadline = invocationDeadline(
+            {
+              declared: target.declaration.timeoutMs,
+              configured:
+                current.document.blocks[operation.instance]
+                  ?.operationTimeouts?.[operation.declaredOp],
+              host: current.document.runtime?.timeoutMs,
+              embedding: undefined,
+            },
+            { now: Date.now },
+          );
+          const findOp = (d: string) =>
+            current.candidates.find(
+              (c) => c.blockId === "forge/memory" && c.declaredOp === d,
+            )?.op;
+          const requestedProject = record(request.input)?.project;
+          const { runProjectPreflight } = await loadProjectPreflight();
+          const result = await runProjectPreflight({
+            root,
+            manifestRoot,
+            requestedProject:
+              typeof requestedProject === "string"
+                ? requestedProject
+                : undefined,
+            memoryUnavailable: current.unavailable.some(isMemoryBlock),
+            decisionListOp: findOp("decision.list"),
+            memoryListOp: findOp("memory.list"),
+            issueListOp: current.catalog.list().find((n) => {
+              const o = current.catalog.resolve(n).operation;
+              return (
+                o.instance === operation.instance &&
+                o.declaredOp === "issue.list"
+              );
+            }),
+            invoke: async (opName, payload) => {
+              const timeout = AbortSignal.timeout(deadline.remaining());
+              const answer = await (mcp ? mcpCatalog : catalog).invoke(
+                { ...request, op: opName, input: payload },
+                signal ? AbortSignal.any([signal, timeout]) : timeout,
+              );
+              deadline.remaining();
+              if (!answer.ok) throw new ForgeFailure(answer.error);
+              return answer.result;
+            },
+          });
+          checkCancellation(signal);
+          deadline.remaining();
+          const bytes = Buffer.byteLength(JSON.stringify(result));
+          const maxBytes = DEFAULT_RUNTIME_LIMITS.maxOutputBytes;
+          if (bytes > maxBytes)
+            refuse(
+              "LIMIT_EXCEEDED",
+              `output exceeds maxOutputBytes ${maxBytes}`,
+            );
+          if (!block.validate(operation.declaration.output, result))
+            refuse("OUTPUT_INVALID", "Invalid issue.preflight result.");
           return success(request.op, result);
         }
         const validationTarget = current.candidates.find(
