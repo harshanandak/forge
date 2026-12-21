@@ -954,7 +954,13 @@ const cases = {
           () => owner.initialize(),
           (error) => {
             assert.equal(error.name, "NewerStoreError");
-            assert.equal(error.newestKnownVersion, "012_state_retired");
+            assert.equal(
+              error.newestKnownVersion,
+              stateMigrations
+                .map(({ id }) => id)
+                .sort()
+                .at(-1),
+            );
             assert.equal(
               error.foundVersion,
               future === "schema" ? "schema:999" : future,
