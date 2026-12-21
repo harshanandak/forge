@@ -4021,11 +4021,13 @@ module.exports = {
     config = {},
     services,
   }: {
-    input: Partial<DecisionValue> & {
+    input: {
       id: string;
+      expectRevision: number;
       title: string;
       text: string;
-      expectRevision: number;
+      consequences?: string;
+      approval?: Approval;
       docTargets?: string[];
     };
     config?: MemoryConfig;
@@ -4089,11 +4091,14 @@ module.exports = {
       const docTargets = [
         ...new Set([...(old.pendingDocTargets ?? []), ...targets]),
       ];
-      const { expectRevision, approval: _ap, docTargets: _dt, ...body } = input;
       const value: DecisionValue = {
-        ...body,
         id,
         number,
+        title: input.title,
+        text: input.text,
+        ...(input.consequences === undefined
+          ? {}
+          : { consequences: input.consequences }),
         status: "adopted",
         proposedAt: approval.at,
         approval,
@@ -4117,7 +4122,7 @@ module.exports = {
           {
             key: match.key,
             value: { ...old, status: "superseded", supersededBy: id },
-            expectRevision,
+            expectRevision: input.expectRevision,
           },
           ...docTargets.map((target) => ({
             key: `${DOC_OBLIGATION_PREFIX}${id}/${numberKey("r", 1)}/${target}`,

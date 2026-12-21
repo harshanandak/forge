@@ -7,44 +7,6 @@
     "title": { "type": "string", "minLength": 1, "maxLength": 200 },
     "text": { "type": "string", "minLength": 1, "maxLength": 8000 },
     "consequences": { "type": "string", "minLength": 1, "maxLength": 4000 },
-    "premises": {
-      "type": "array",
-      "items": { "type": "string", "minLength": 1, "maxLength": 1000 },
-      "maxItems": 32
-    },
-    "assumptions": {
-      "type": "array",
-      "items": { "type": "string", "minLength": 1, "maxLength": 1000 },
-      "maxItems": 32
-    },
-    "evidence": {
-      "type": "array",
-      "items": { "type": "string", "minLength": 1, "maxLength": 1000 },
-      "maxItems": 32
-    },
-    "rejectedAlternatives": {
-      "type": "array",
-      "maxItems": 16,
-      "items": {
-        "type": "object",
-        "properties": {
-          "alternative": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 1000
-          },
-          "reason": { "type": "string", "minLength": 1, "maxLength": 1000 }
-        },
-        "required": ["alternative", "reason"],
-        "additionalProperties": false
-      }
-    },
-    "revisitTrigger": { "type": "string", "minLength": 1, "maxLength": 1000 },
-    "rawTrail": {
-      "type": "array",
-      "items": { "type": "string", "minLength": 1, "maxLength": 2000 },
-      "maxItems": 32
-    },
     "approval": {
       "type": "object",
       "anyOf": [
