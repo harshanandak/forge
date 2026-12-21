@@ -43,7 +43,10 @@ export type PreflightPacket = {
 
 export type PreflightResult =
   | { ok: true; packet: PreflightPacket }
-  | { ok: false; refusal: PreflightRefusal };
+  | {
+      ok: false;
+      refusal: PreflightRefusal | { code: "BUDGET_TOO_SMALL"; message: string };
+    };
 
 const encoder = new TextEncoder();
 const utf8 = (s: string) => encoder.encode(s).length;
@@ -168,6 +171,15 @@ export function packProjectPreflight(
   const reorientBlock = "\n\n## Delta\n- reorient: true";
   let used =
     utf8(out.join("\n")) + (deltaState.reorient ? utf8(reorientBlock) : 0);
+  if (used > maxBytes) {
+    return {
+      ok: false,
+      refusal: {
+        code: "BUDGET_TOO_SMALL",
+        message: `Mandatory packet content needs ${used} bytes, exceeding maxBytes ${maxBytes}`,
+      },
+    };
+  }
   const append = (
     sec: PreflightSection,
     head: string,
