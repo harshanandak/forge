@@ -634,9 +634,10 @@ posixRelease(
       const excerpt = result.stderr
         .slice(result.stderr.indexOf(marker) + marker.length)
         .trimEnd();
+      const tail = (index: number) =>
+        `npm error tail ${index} ${"y".repeat(80)}`;
       expect(excerpt.length).toBeLessThanOrEqual(600);
-      expect(excerpt).toContain("npm error tail 11");
-      expect(excerpt).not.toContain("npm error tail 0");
+      expect(excerpt).toBe([6, 7, 8, 9, 10, 11].map(tail).join(" / "));
       expect(excerpt).not.toContain("xxxx");
       expect(excerpt).not.toContain("\n");
       expect(result.calls).toHaveLength(1);

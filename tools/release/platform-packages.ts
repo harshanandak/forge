@@ -109,7 +109,9 @@ function npmDetail(error: unknown): string {
     stderr?: Buffer;
   };
   const text = (output: Buffer | undefined) => output?.toString("utf8") ?? "";
-  const output = `${text(stderr)}\n${text(stdout)}`;
+  const errorText = text(stderr);
+  const outputText = text(stdout);
+  const output = `${errorText}\n${outputText}`;
   const code = npmCode.exec(output)?.[1];
   const http = npmHttp.exec(output)?.[1];
   const outcome = [
@@ -121,7 +123,35 @@ function npmDetail(error: unknown): string {
   const fallback = outcome.length
     ? outcome.join(" ")
     : `exit ${status ?? "unknown"}`;
-  return `no npm error code (${fallback})`;
+  const redacted = (errorText.trim() ? errorText : outputText)
+    .replace(/\/\/registry\.npmjs\.org\/:_authToken=\S+/g, "[redacted]")
+    .replace(/\bBearer\s+\S+/gi, "[redacted]")
+    .replace(/\bnpm_[A-Za-z0-9]+\b/g, "[redacted]")
+    .replace(
+      /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g,
+      "[redacted]",
+    );
+  const lines = redacted
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const npmLines = lines.filter((line) => line.startsWith("npm error"));
+  const preferred = npmLines.length ? npmLines : lines;
+  const chosen: string[] = [];
+  let size = 0;
+  for (let index = preferred.length - 1; index >= 0; index -= 1) {
+    const line = preferred[index]!;
+    const added = size === 0 ? line.length : line.length + 3;
+    if (size + added > 600) break;
+    chosen.unshift(line);
+    size += added;
+  }
+  const excerpt = chosen.length
+    ? chosen.join(" / ")
+    : (preferred.at(-1)?.slice(-600) ?? "");
+  return excerpt
+    ? `no npm error code (${fallback}): ${excerpt}`
+    : `no npm error code (${fallback})`;
 }
 function npm(args: string[], name: string, action: string): void {
   const env = { ...process.env };
