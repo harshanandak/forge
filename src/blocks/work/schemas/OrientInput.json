@@ -19,7 +19,7 @@
     },
     "minTrust": {
       "enum": ["member", "claimed", "unknown"],
-      "description": "Minimum comment author tier."
+      "description": "Min comment author tier."
     }
   },
   "additionalProperties": false

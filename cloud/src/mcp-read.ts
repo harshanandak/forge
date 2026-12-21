@@ -73,8 +73,7 @@ const FIELD_DESCRIPTIONS: Readonly<Record<string, string>> = {
   status: "Only issues with this status.",
   kind: "Issue kind segment.",
   ttlSeconds: "Lease duration in seconds.",
-  cursor:
-    "Cursor from a previous issue_orient result; reads the next part of the omitted section.",
+  cursor: "Reads the next part of an omitted issue_orient section.",
   maxBytes: "Page cap in bytes.",
   dependsOn: "Ids of issues this issue depends on.",
   title: "Issue title.",
@@ -173,19 +172,18 @@ function publishedSchema(path: string): SchemaObject {
         type: "string",
         enum: ["updated", "id"],
         description:
-          "Result order: updated is newest updatedAt first with higher numeric issue ids first on ties; id is ascending numeric issue id.",
+          "Order: updated is newest updatedAt first, higher numeric issue ids first on ties; id is ascending numeric issue id.",
       };
       next.after = {
         type: "string",
         maxLength: 256,
         description:
-          "Continue after this opaque cursor from a previous page's next value, using the same order.",
+          "Opaque cursor from a previous page's next value; same order.",
       };
       if (isRecord(next.limit))
         next.limit = {
           ...next.limit,
-          description:
-            "Maximum number of items to return; 50 when omitted on MCP, at most 1000.",
+          description: "Max items; 50 when omitted on MCP, at most 1000.",
         };
     }
     const descriptions: Readonly<Record<string, string>> = {
@@ -225,7 +223,7 @@ const DECLARED: readonly Omit<McpTool, "name" | "inputSchema">[] = [
   {
     op: "issue.orient",
     description:
-      "Facts, links, body and comments for one issue (untrusted), at most maxBytes bytes. Omitted sections list a cursor.",
+      "Facts, links, body and comments for one issue (untrusted). Omitted sections list a cursor.",
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
   },
   {
@@ -291,7 +289,7 @@ export const LIST_PROJECTS_TOOL: McpTool = {
 export const PROJECT_PROPERTY = {
   type: "string",
   description:
-    "Project name from list_projects; required when you are authorized for more than one.",
+    "Project name from list_projects; required when authorized for more than one.",
 } as const;
 
 export function withProjectParameter(tool: McpTool): McpTool {
