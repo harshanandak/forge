@@ -672,6 +672,43 @@ posixRelease(
 );
 
 posixRelease(
+  "publish redacts POSIX absolute paths and keeps registry URLs in unstructured npm output",
+  async () => {
+    await withRegistry(async (server, bin) => {
+      failingNpm(bin, [
+        "printf '%s\\n' 'npm error A complete log of this run can be found in: /home/runner/.npm/_logs/debug-0.log' >&2",
+        "printf '%s\\n' 'npm error audit endpoint https://registry.npmjs.org/-/npm/v1/security/advisories/bulk unreachable' >&2",
+      ]);
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toBe(
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: no npm error code (exit 1): npm error A complete log of this run can be found in: [path] / npm error audit endpoint https://registry.npmjs.org/-/npm/v1/security/advisories/bulk unreachable\n`,
+      );
+      expect(result.stderr).not.toContain("/home/runner");
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
+
+posixRelease(
+  "publish redacts Windows absolute paths with spaces in unstructured npm output",
+  async () => {
+    await withRegistry(async (server, bin) => {
+      failingNpm(bin, [
+        "printf '%s\\n' 'npm error A complete log of this run can be found in: C:\\Users\\runner user\\.npm\\_logs\\debug-0.log' >&2",
+      ]);
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toBe(
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: no npm error code (exit 1): npm error A complete log of this run can be found in: [path]\n`,
+      );
+      expect(result.stderr).not.toContain("C:\\Users");
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
+
+posixRelease(
   "publish leaves fallback detail empty when npm is silent",
   async () => {
     await withRegistry(async (server, bin) => {

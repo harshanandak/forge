@@ -130,6 +130,11 @@ function npmDetail(error: unknown): string {
     .replace(
       /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g,
       "[redacted]",
+    )
+    .replace(/(?<![^\s([{<"'=,;`>|])[a-z]:[\\/][^\r\n]*/gi, "[path]")
+    .replace(
+      /(?<![^\s([{<"'=,;`>|])\/(?:[^\s/()[\]{}"'`<>]+\/)+[^\s/()[\]{}"'`<>]+/g,
+      "[path]",
     );
   const lines = redacted
     .split(/\r?\n/)
