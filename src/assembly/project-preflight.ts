@@ -9,11 +9,7 @@ import type {
   PreflightNoteInput,
   PreflightPriorityInput,
 } from "../blocks/work/project-preflight-rev.ts";
-import {
-  PROJECT_MANIFEST,
-  readProjectManifest,
-  type ProjectManifest,
-} from "./project-manifest.ts";
+import { PROJECT_MANIFEST, readProjectManifest } from "./project-manifest.ts";
 
 const PRIORITY_LABEL = /^(?:priority[:/])?p([0-4])$/i;
 const MAX_PAGES = 10;
@@ -47,7 +43,10 @@ export function resolvePreflightProject(input: {
   readonly root: string;
   readonly manifestRoot: string;
   readonly requestedProject?: string | undefined;
-}): { readonly project: string; readonly manifest: ProjectManifest } {
+}): {
+  readonly project: string;
+  readonly manifest: NonNullable<ReturnType<typeof readProjectManifest>>;
+} {
   const bound = readProjectManifest(input.manifestRoot);
   if (input.manifestRoot !== input.root) {
     const nested = readProjectManifest(input.root);

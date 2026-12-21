@@ -3901,9 +3901,9 @@ async function assemble(
             },
             { now: Date.now },
           );
-          const findOp = (b: string, d: string) =>
+          const findOp = (d: string) =>
             current.candidates.find(
-              (c) => c.blockId === b && c.declaredOp === d,
+              (c) => c.blockId === "forge/memory" && c.declaredOp === d,
             )?.op;
           const requestedProject = record(request.input)?.project;
           const { runProjectPreflight } = await loadProjectPreflight();
@@ -3915,9 +3915,15 @@ async function assemble(
                 ? requestedProject
                 : undefined,
             memoryUnavailable: current.unavailable.some(isMemoryBlock),
-            decisionListOp: findOp("forge/memory", "decision.list"),
-            memoryListOp: findOp("forge/memory", "memory.list"),
-            issueListOp: findOp("forge/work", "issue.list"),
+            decisionListOp: findOp("decision.list"),
+            memoryListOp: findOp("memory.list"),
+            issueListOp: current.catalog.list().find((n) => {
+              const o = current.catalog.resolve(n).operation;
+              return (
+                o.instance === operation.instance &&
+                o.declaredOp === "issue.list"
+              );
+            }),
             invoke: async (opName, payload) => {
               const timeout = AbortSignal.timeout(deadline.remaining());
               const answer = await (mcp ? mcpCatalog : catalog).invoke(
