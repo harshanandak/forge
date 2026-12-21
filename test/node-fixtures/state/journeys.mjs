@@ -28,6 +28,7 @@ const { StateOwner, withState } = await import(
 );
 const { baseline, migrate, stateMigrations, execMigrationStatement } =
   await load("core/state/migrations.js");
+const { readStoreGeneration } = await load("core/state/generation.js");
 const { trimTrailingSeparators, assertFilesystem, classifyFilesystem } =
   await load("core/state/fs-class.js");
 const { inspectRecoveryFile, withRecoveryFence } = await load(
@@ -940,6 +941,10 @@ const cases = {
     }
   },
   async newerstore() {
+    const newestKnownVersion = stateMigrations
+      .map((migration) => migration.id)
+      .sort()
+      .at(-1);
     for (const future of ["999_future", "000_unknown", "schema"]) {
       const handle = await store();
       try {
@@ -954,7 +959,7 @@ const cases = {
           () => owner.initialize(),
           (error) => {
             assert.equal(error.name, "NewerStoreError");
-            assert.equal(error.newestKnownVersion, "012_state_retired");
+            assert.equal(error.newestKnownVersion, newestKnownVersion);
             assert.equal(
               error.foundVersion,
               future === "schema" ? "schema:999" : future,
@@ -1004,9 +1009,23 @@ const cases = {
           .client(ns, holder.actor)
           .put("same", { text: "same" }, { expectRevision: 0 });
       }
+      const exportAtStoreIdentity = (db, identity) => {
+        const exported = new StateOwner(db, { now: () => 1000 }).export();
+        const current = readStoreGeneration(db).identity;
+        const image = Buffer.from(exported.image, "base64");
+        const at = image.indexOf(current);
+        assert.notEqual(at, -1);
+        assert.equal(image.indexOf(current, at + current.length), -1);
+        assert.equal(
+          image.write(identity, at, identity.length, "utf8"),
+          identity.length,
+        );
+        return { ...exported, image: image.toString("base64") };
+      };
+      const identity = readStoreGeneration(a.value).identity;
       assert.deepEqual(
-        new StateOwner(a.value, { now: () => 1000 }).export(),
-        new StateOwner(b.value, { now: () => 1000 }).export(),
+        exportAtStoreIdentity(a.value, identity),
+        exportAtStoreIdentity(b.value, identity),
       );
       const native = new Error("original ADD failure");
       for (const post of ["present", "absent", "throws"]) {

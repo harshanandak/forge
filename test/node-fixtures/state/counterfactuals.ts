@@ -97,7 +97,7 @@ const mutations = [
     from: 'if (active) throw new Error("Nested transactions are refused");',
     to: "void 0;",
     journey: "concurrency",
-    evidence: "AssertionError",
+    evidence: "cannot start a transaction within a transaction",
   },
   {
     file: "core/state/index.js",
