@@ -223,7 +223,7 @@ const DECLARED: readonly Omit<McpTool, "name" | "inputSchema">[] = [
   {
     op: "issue.orient",
     description:
-      "Facts, links, body and comments for one issue (untrusted). Omitted sections list a cursor.",
+      "Untrusted issue facts, links, body and comments; cursor reads omissions.",
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
   },
   {
@@ -276,8 +276,7 @@ export const MCP_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
 export const LIST_PROJECTS_TOOL: McpTool = {
   op: "project.list",
   name: "list_projects",
-  description:
-    "List the projects this caller is authorized to use on the unified /mcp endpoint.",
+  description: "List authorized projects.",
   inputSchema: {
     type: "object",
     properties: {},
@@ -288,8 +287,7 @@ export const LIST_PROJECTS_TOOL: McpTool = {
 
 export const PROJECT_PROPERTY = {
   type: "string",
-  description:
-    "Project name from list_projects; required when authorized for more than one.",
+  description: "Project name from list_projects.",
 } as const;
 
 export function withProjectParameter(tool: McpTool): McpTool {

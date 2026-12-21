@@ -7,14 +7,9 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
-import {
-  LIST_PROJECTS_TOOL,
-  MCP_TOOLS,
-  withProjectParameter,
-} from "../../cloud/src/mcp-read.ts";
-import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
-import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
-import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
+import { hostedMcpTools } from "../../cloud/src/clerk-mcp.ts";
+import type { McpTool } from "../../cloud/src/mcp-read.ts";
+import { mcpRpc, type McpRun } from "../../cloud/src/mcp-rpc.ts";
 import { commentAuthorTrust } from "../../cloud/src/v3-author-trust.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { orientMcpV3Issue } from "../../cloud/src/v3-orient.ts";
@@ -118,6 +113,32 @@ type Orient = {
 
 const bytes = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value)).length;
+
+type ListedTool = { readonly name: string };
+
+const listRequest = (): Request =>
+  new Request("https://forge.example/mcp", {
+    method: "POST",
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+    }),
+  });
+
+const listRun: McpRun = () => Promise.resolve(new Response("{}"));
+
+async function servedTools(
+  tools: readonly McpTool[],
+): Promise<readonly ListedTool[]> {
+  const response = await mcpRpc(listRequest(), listRun, undefined, { tools });
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as {
+    result?: { tools?: ListedTool[] };
+  };
+  expect(body.result?.tools).toBeDefined();
+  return body.result!.tools!;
+}
 const long = (word: string, count: number) => `${word} `.repeat(count).trim();
 const textBytes = (value: string) => new TextEncoder().encode(value).length;
 const headSection = (pack: string) => pack.slice(pack.indexOf("## Issue HEAD"));
@@ -878,23 +899,37 @@ test("a capped cited head reads back exactly once through its section cursor", a
   expect(page.cursor).toBeUndefined();
 });
 
-test("the cloud tool list and the orient output stay inside their recorded budgets", () => {
-  const listed = [
-    LIST_PROJECTS_TOOL,
-    ...MCP_TOOLS.map(withProjectParameter),
-    ...MEMORY_TOOLS.map(withProjectParameter),
-    ...BLOCK_TOOLS.map(withProjectParameter),
-    withProjectParameter(FEEDBACK_TOOL),
-  ].map(({ name, description, inputSchema, annotations }) => ({
-    name,
-    description,
-    inputSchema,
-    annotations,
+test("the hosted tool lists and orient variants stay inside their recorded budgets", async () => {
+  const [unified, pinned] = await Promise.all([
+    servedTools(hostedMcpTools("unified")),
+    servedTools(hostedMcpTools("pinned")),
+  ]);
+  const orientMeasurements = [
+    { surface: "unified issue_orient", tools: unified },
+    { surface: "pinned issue_orient", tools: pinned },
+  ].map(({ surface, tools }) => ({
+    surface,
+    size: bytes(tools.find((tool) => tool.name === "issue_orient")!),
+    budget: ORIENT_TOOL_BUDGET_BYTES,
   }));
-  expect(bytes(listed)).toBeLessThanOrEqual(TOOL_LIST_BUDGET_BYTES);
+  const measurements = [
+    {
+      surface: "/mcp tools/list",
+      size: bytes(unified),
+      budget: TOOL_LIST_BUDGET_BYTES,
+    },
+    {
+      surface: "/p/a/mcp tools/list",
+      size: bytes(pinned),
+      budget: TOOL_LIST_BUDGET_BYTES,
+    },
+    ...orientMeasurements,
+  ];
   expect(
-    bytes(MCP_TOOLS.find((tool) => tool.name === "issue_orient")),
-  ).toBeLessThanOrEqual(ORIENT_TOOL_BUDGET_BYTES);
+    measurements
+      .filter(({ size, budget }) => size > budget)
+      .map(({ surface, size, budget }) => `${surface}: ${size} > ${budget}`),
+  ).toEqual([]);
 });
 
 test("an overflow cursor is refused after the section changed", async () => {

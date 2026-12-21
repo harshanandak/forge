@@ -11,6 +11,11 @@ const NOT_IDEMPOTENT_OPS: ReadonlySet<string> = new Set([
   "feedback.submit",
 ]);
 
+const HOSTED_INTENT_ID_PROPERTY = {
+  ...INTENT_ID_PROPERTY,
+  description: "Retry key for safe write replay.",
+} as const;
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -26,7 +31,7 @@ export function withIntentId(tool: McpTool): McpTool {
       ...tool.inputSchema,
       properties: {
         ...(isRecord(properties) ? properties : {}),
-        intent_id: INTENT_ID_PROPERTY,
+        intent_id: HOSTED_INTENT_ID_PROPERTY,
       },
     },
   };
