@@ -1,6 +1,7 @@
 import type { SqlDatabase } from "../../ports/store.ts";
 import { checkpointTables } from "./checkpoint.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
+import { STORE_GENERATION_MIGRATION_ID } from "./generation.ts";
 
 export function assertStoreSchema(
   db: SqlDatabase,
@@ -253,6 +254,13 @@ export const stateMigrations: readonly Migration[] = [
     statements: [
       "CREATE TABLE state_retired (namespace TEXT PRIMARY KEY NOT NULL, through_sequence INTEGER NOT NULL CHECK(typeof(through_sequence)='integer' AND through_sequence BETWEEN 1 AND 9007199254740991), at TEXT NOT NULL)",
       "CREATE TRIGGER state_retired_namespace BEFORE INSERT ON state_events WHEN EXISTS(SELECT 1 FROM state_retired WHERE namespace=NEW.namespace) BEGIN SELECT RAISE(ABORT,'State namespace is retired'); END",
+    ],
+  },
+  {
+    id: STORE_GENERATION_MIGRATION_ID,
+    statements: [
+      "CREATE TABLE state_store_generation (id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT NOT NULL CHECK(length(identity)=32), generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation BETWEEN 1 AND 9223372036854775807))",
+      "INSERT INTO state_store_generation(id,identity,generation) VALUES (1,lower(hex(randomblob(16))),1)",
     ],
   },
 ];

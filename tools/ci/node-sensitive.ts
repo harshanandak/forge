@@ -35,6 +35,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for filesystem warning coverage.",
   "test/adapters/l5-state/restore-writer.integration.test.ts":
     "Launches selected Node for restore writer coverage.",
+  "test/adapters/l5-state/store-generation.integration.test.ts":
+    "Launches selected Node for concurrent store generation coverage.",
   "test/adapters/package-manager/package-manager.integration.test.ts":
     "Runs real npm scripts, which launch the selected Node.",
   "test/adapters/process/node-program.integration.test.ts":

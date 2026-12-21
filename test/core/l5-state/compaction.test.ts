@@ -424,16 +424,29 @@ test("checkpoint commitments and mutation costs scale with bounded prefixes", as
         requestId: `r${i}`,
       });
     const writes = () => Number(s.db.get("SELECT total_changes() AS n")?.n);
+    const generation = () =>
+      Number(
+        s.db.get(
+          "SELECT generation AS n FROM state_store_generation WHERE id=1",
+        )?.n,
+      );
     const before = writes();
+    const beforeGeneration = generation();
     expect(compact(s.owner, 16)).toBe(16);
-    expect(writes() - before).toBe(5 * 16 + 3);
+    const compactedGeneration = generation();
+    expect(compactedGeneration - beforeGeneration).toBe(2);
+    expect(writes() - before - (compactedGeneration - beforeGeneration)).toBe(
+      5 * 16 + 3,
+    );
     s.owner.put(ns, "item:17", 17, actor, {
       expectRevision: 0,
       requestId: "r17",
     });
     const next = writes();
+    const nextGeneration = generation();
     expect(compact(s.owner, 16)).toBe(1);
-    expect(writes() - next).toBe(9);
+    expect(generation() - nextGeneration).toBe(2);
+    expect(writes() - next - 2).toBe(9);
     expect(readReplayStart(s.db, 1, true).checkpoint?.receipts).toHaveLength(
       17,
     );

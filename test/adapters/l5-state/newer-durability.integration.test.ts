@@ -35,7 +35,7 @@ test("read-only verification returns definitive refusals without retrying on a c
         message: "Fixture project identity conflict",
         retry: "never",
       }),
-      new NewerStoreError("012_state_retired", "013_fixture"),
+      new NewerStoreError("013_store_generation", "014_fixture"),
     ]) {
       let calls = 0;
       await expect(
@@ -91,7 +91,7 @@ test("newer ledgers and schema versions refuse initialization without writes", a
       }
       expect(caught).toMatchObject({
         name: "NewerStoreError",
-        newestKnownVersion: "012_state_retired",
+        newestKnownVersion: "013_store_generation",
         foundVersion: future === "schema" ? "schema:999" : future,
       });
       expect(String(caught)).toContain("Store written by a newer Forge");

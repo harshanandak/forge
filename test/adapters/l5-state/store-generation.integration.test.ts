@@ -1,0 +1,92 @@
+import { expect, test } from "bun:test";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
+import { StateOwner } from "../../../src/core/state/index.ts";
+
+const fixture = join(
+  import.meta.dirname,
+  "../../node-fixtures/state/store-generation-writer.mjs",
+);
+const namespace = "forge/test";
+const actor = { kind: "agent" as const, id: "parent" };
+const rounds = 12;
+
+type Child = {
+  readonly process: ChildProcess;
+  readonly ready: Promise<void>;
+  readonly done: Promise<void>;
+  output(): string;
+};
+
+function writer(runtime: string, directory: string, label: string): Child {
+  const child = spawn(runtime, [fixture, directory, label], {
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+    windowsHide: true,
+  });
+  let output = "";
+  child.stdout?.on("data", (chunk: Buffer) => (output += chunk.toString()));
+  child.stderr?.on("data", (chunk: Buffer) => (output += chunk.toString()));
+  const ready = new Promise<void>((resolve, reject) => {
+    child.once("message", (message: unknown) => {
+      if (message === "ready") resolve();
+      else reject(new Error(`unexpected writer message ${String(message)}`));
+    });
+    child.once("error", reject);
+  });
+  const done = new Promise<void>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      if (code === 0 && signal === null) resolve();
+      else
+        reject(
+          new Error(
+            `writer ${label} exited code=${String(code)} signal=${String(signal)}\n${output}`,
+          ),
+        );
+    });
+  });
+  return { process: child, ready, done, output: () => output };
+}
+
+for (const runtime of [process.execPath, Bun.which("node")!]) {
+  test(`integration: concurrent processes cannot lose or duplicate a generation (${runtime})`, async () => {
+    const directory = mkdtempSync(join(tmpdir(), "forge-generation-race-"));
+    const path = join(directory, "state.sqlite");
+    const opened = await createSqliteStore(directory).open({
+      path,
+      readOnly: false,
+    });
+    if (!opened.ok) throw new Error(opened.unavailable.reason);
+    try {
+      const owner = new StateOwner(opened.handle.value, { now: () => 1000 });
+      owner.initialize();
+      owner.put(namespace, "seed", true, actor, { expectRevision: 0 });
+      const before = owner.readSnapshot(() => undefined);
+      const first = writer(runtime, directory, "first");
+      const second = writer(runtime, directory, "second");
+      try {
+        await Promise.all([first.ready, second.ready]);
+        first.process.send("start");
+        second.process.send("start");
+        await Promise.all([first.done, second.done]);
+      } catch (error) {
+        first.process.kill();
+        second.process.kill();
+        throw new Error(
+          `first:\n${first.output()}\nsecond:\n${second.output()}`,
+          { cause: error },
+        );
+      }
+      const after = owner.readSnapshot(() => undefined);
+      expect(after.identity).toBe(before.identity);
+      expect(after.generation).toBe(before.generation + BigInt(rounds * 2));
+      expect(owner.list(namespace, "child-")).toHaveLength(rounds * 2);
+    } finally {
+      await opened.handle.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 30_000);
+}

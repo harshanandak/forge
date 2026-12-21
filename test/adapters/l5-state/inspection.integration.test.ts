@@ -415,7 +415,7 @@ for (const refusal of [
     message: "foreign",
     retry: "never",
   }),
-  new NewerStoreError("012_state_retired", "013_fixture"),
+  new NewerStoreError("013_store_generation", "014_fixture"),
 ])
   test(`inspection preserves ${refusal.name} when cleanup sync fails`, async () => {
     await withRecoveryStore(api, "wal", false, async (path) => {
@@ -605,7 +605,7 @@ for (const drift of [
     let copiedUnderAuthority = false;
     let verified = 0;
     let afterWrite: Buffer | undefined;
-    const newer = new NewerStoreError("012_state_retired", "013_fixture");
+    const newer = new NewerStoreError("013_store_generation", "014_fixture");
     try {
       for (const name of [path, replacement]) {
         writeFileSync(name, "");

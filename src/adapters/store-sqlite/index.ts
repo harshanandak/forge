@@ -53,6 +53,11 @@ import type {
 import { assertFilesystem } from "../../core/state/fs-class.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { NewerStoreError } from "../../core/state/migrations.ts";
+import {
+  parseStoreGeneration,
+  STORE_GENERATION_MAX,
+  STORE_GENERATION_TABLE,
+} from "../../core/state/generation.ts";
 import type { PrivateFileGuard } from "./private-files.ts";
 
 interface Binding {
@@ -77,6 +82,80 @@ export function statementColumnCount(statement: {
   columnNames?: readonly string[];
 }): number {
   return statement.columns?.().length ?? statement.columnNames?.length ?? 0;
+}
+
+function readOne(
+  raw: Binding,
+  sql: string,
+  params: readonly SqlValue[] = [],
+): SqlRow | undefined {
+  const statement = raw.prepare(sql);
+  statement.setReadBigInts?.(true);
+  try {
+    return (statement.get(...params) ?? undefined) as SqlRow | undefined;
+  } finally {
+    statement.finalize?.();
+  }
+}
+
+function integer(value: SqlValue | undefined): bigint {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number" && Number.isSafeInteger(value))
+    return BigInt(value);
+  throw new Error("SQLite integer read failed");
+}
+
+function transactionState(raw: Binding) {
+  const row = readOne(
+    raw,
+    `SELECT total_changes() AS total, EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='${STORE_GENERATION_TABLE}') AS generation`,
+  );
+  return {
+    total: integer(row?.total),
+    generation: integer(row?.generation) !== 0n,
+  };
+}
+
+function advanceStoreGeneration(raw: Binding): void {
+  const statement = raw.prepare(
+    `UPDATE ${STORE_GENERATION_TABLE} SET generation=generation+1 WHERE id=1 AND generation<?`,
+  );
+  try {
+    if (Number(statement.run(STORE_GENERATION_MAX).changes) !== 1)
+      throw new Error("Store generation metadata requires repair");
+  } finally {
+    statement.finalize?.();
+  }
+}
+
+function transactionWithGeneration<T>(
+  raw: Binding,
+  body: () => T,
+  locked?: () => void,
+  beforeCommit?: () => void,
+): T {
+  raw.exec("BEGIN IMMEDIATE");
+  try {
+    locked?.();
+    const before = transactionState(raw);
+    const result = body();
+    if (before.generation && transactionState(raw).total > before.total)
+      advanceStoreGeneration(raw);
+    beforeCommit?.();
+    raw.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      raw.exec("ROLLBACK");
+    } catch (rollback) {
+      throw new AggregateError(
+        [error, rollback],
+        "Transaction and rollback failed",
+        { cause: rollback },
+      );
+    }
+    throw error;
+  }
 }
 
 export interface SqliteLockHandle {
@@ -560,13 +639,7 @@ function wrap(raw: Binding): SqlDatabase {
       }
     },
     get(sql, params = []) {
-      const statement = raw.prepare(sql);
-      statement.setReadBigInts?.(true);
-      try {
-        return (statement.get(...params) ?? undefined) as SqlRow | undefined;
-      } finally {
-        statement.finalize?.();
-      }
+      return readOne(raw, sql, params);
     },
     all(sql, params = []) {
       const statement = raw.prepare(sql);
@@ -610,15 +683,7 @@ function wrap(raw: Binding): SqlDatabase {
       };
     },
     transaction(body) {
-      raw.exec("BEGIN IMMEDIATE");
-      try {
-        const result = body();
-        raw.exec("COMMIT");
-        return result;
-      } catch (error) {
-        raw.exec("ROLLBACK");
-        throw error;
-      }
+      return transactionWithGeneration(raw, body);
     },
   };
 }
@@ -1022,6 +1087,7 @@ export function createSqliteStore(
         };
         let closed = false;
         let active = false;
+        let snapshotActive = false;
         const assertOpen = (): void => {
           if (closed) throw new Error("Store is closed");
           if (
@@ -1061,6 +1127,8 @@ export function createSqliteStore(
         const transact = <T>(body: () => T): T => {
           assertOpen();
           if (active) throw new Error("Nested transactions are refused");
+          if (snapshotActive)
+            throw new Error("Writes cannot share a read snapshot");
           hooks.step?.("write-pre-lock");
           const exit = options.guard?.();
           try {
@@ -1071,33 +1139,28 @@ export function createSqliteStore(
         };
         const write = <T>(body: () => T, exit?: StoreGuardExit): T => {
           hooks.step?.("write-lock-attempt");
-          db.exec("BEGIN IMMEDIATE");
           active = true;
           try {
-            hooks.step?.("write-locked");
-            assertOpen();
-            const result = body();
-            if (
-              result !== null &&
-              (typeof result === "object" || typeof result === "function") &&
-              "then" in result
-            )
-              throw new Error("Transaction body must be synchronous");
-            assertOpen();
-            exit?.verify?.();
-            db.exec("COMMIT");
-            return result;
-          } catch (error) {
-            try {
-              db.exec("ROLLBACK");
-            } catch (rollback) {
-              throw new AggregateError(
-                [error, rollback],
-                "Transaction and rollback failed",
-                { cause: rollback },
-              );
-            }
-            throw error;
+            return transactionWithGeneration(
+              db,
+              () => {
+                assertOpen();
+                const result = body();
+                if (
+                  result !== null &&
+                  (typeof result === "object" ||
+                    typeof result === "function") &&
+                  "then" in result
+                )
+                  throw new Error("Transaction body must be synchronous");
+                return result;
+              },
+              () => hooks.step?.("write-locked"),
+              () => {
+                assertOpen();
+                exit?.verify?.();
+              },
+            );
           } finally {
             active = false;
           }
@@ -1105,7 +1168,7 @@ export function createSqliteStore(
         const execute = <T>(body: () => T): T =>
           storeCall(() => {
             assertOpen();
-            if (active) return body();
+            if (active || snapshotActive) return body();
             if (!options.readOnly) return transact(body);
             const exit = options.guard?.();
             try {
@@ -1119,7 +1182,8 @@ export function createSqliteStore(
         const value: StateImageStore = {
           exportImage(inspect) {
             assertOpen();
-            if (active) throw new Error("Cannot export during a transaction");
+            if (active || snapshotActive)
+              throw new Error("Cannot export during a transaction");
             const directory = makePrivateTempDirectory(
               join(tmpdir(), ".forge-export-"),
               hooks.fs,
@@ -1155,7 +1219,7 @@ export function createSqliteStore(
           // rename: an out-of-band commit cancels restore, preserving that write.
           restoreImage(image, validate, prepareCandidate, verify) {
             assertOpen();
-            if (options.readOnly || active)
+            if (options.readOnly || active || snapshotActive)
               throw new Error("Restore requires an idle writable store");
             const exit = options.guard?.();
             using _section = { [Symbol.dispose]: () => exit?.() };
@@ -1349,6 +1413,57 @@ export function createSqliteStore(
                   hooks.fs,
                 );
             }
+          },
+          readSnapshot(read) {
+            return storeCall(() => {
+              assertOpen();
+              if (active)
+                throw new Error("Cannot read a snapshot during a transaction");
+              if (snapshotActive)
+                throw new Error("Nested snapshots are refused");
+              const exit = options.guard?.();
+              let queryOnly = false;
+              let began = false;
+              try {
+                db.exec("PRAGMA query_only=ON");
+                queryOnly = true;
+                db.exec("BEGIN");
+                began = true;
+                snapshotActive = true;
+                const metadata = parseStoreGeneration(
+                  readOne(
+                    db,
+                    `SELECT identity,generation FROM ${STORE_GENERATION_TABLE} WHERE id=1`,
+                  ),
+                );
+                const value = read();
+                if (
+                  value !== null &&
+                  (typeof value === "object" || typeof value === "function") &&
+                  "then" in value
+                )
+                  throw new Error("Snapshot read must be synchronous");
+                exit?.verify?.();
+                db.exec("COMMIT");
+                began = false;
+                return { ...metadata, value };
+              } catch (error) {
+                try {
+                  if (began) db.exec("ROLLBACK");
+                } catch (rollback) {
+                  throw new AggregateError(
+                    [error, rollback],
+                    "Snapshot read and rollback failed",
+                    { cause: rollback },
+                  );
+                }
+                throw error;
+              } finally {
+                snapshotActive = false;
+                if (queryOnly) db.exec("PRAGMA query_only=OFF");
+                exit?.();
+              }
+            });
           },
           exec(sql) {
             execute(() => db.exec(sql));
