@@ -68,10 +68,9 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
         )
           assembly.reportCapture.capture(failure, "mcp");
       };
-      const request = () => {
-        void assembly.reportCapture.ingest("mcp");
-        const candidates = assembly.mcpCatalog.list();
-        const exposure = assembly.exposure;
+      const buildRequest = () => {
+        const metadata = assembly.mcpMetadata();
+        const { candidates, exposure, revision } = metadata;
         const catalog = { ...assembly.mcpCatalog, list: () => candidates };
         const handlers = createMcpHandlers(catalog, exposure, {
           context,
@@ -79,7 +78,24 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           onReportFailure,
           captureSilentNouns: [REPORT_OP.split(".")[0]!],
         });
-        return { candidates, catalog, exposure, handlers };
+        return { revision, candidates, catalog, exposure, handlers };
+      };
+      let cachedRequest: ReturnType<typeof buildRequest> | undefined;
+      const request = () => {
+        void assembly.reportCapture.ingest("mcp");
+        const revision = assembly.mcpSetupRevision();
+        if (
+          cachedRequest !== undefined &&
+          revision !== undefined &&
+          cachedRequest.revision === revision
+        )
+          return cachedRequest;
+        const built = buildRequest();
+        cachedRequest =
+          revision !== undefined && built.revision === revision
+            ? built
+            : undefined;
+        return built;
       };
       const issueShowOperation = () =>
         assembly.mcpCatalog
@@ -173,50 +189,55 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
         ),
         prompts,
         handlers: {
-          listTools: () => request().handlers.listTools(),
+          listTools: () =>
+            assembly.warmCall(() => request().handlers.listTools()),
           async callTool(name, args, signal) {
-            const { candidates, catalog, exposure, handlers } = request();
-            const result = await handlers.callTool(name, args, signal);
-            if (result !== undefined) return result;
-            const reachable = new Set(
-              selectMcpTools(
-                candidates.map((entry) => ({ ...entry, admitted: true })),
-                { ...exposure, budget: 0 },
-              ).overflow,
-            );
-            const named = (entry: (typeof candidates)[number]) =>
-              isAgentCallable(entry.declaration) &&
-              mcpToolName(entry.op, exposure.toolPrefix) === name;
-            const exactReadOnlyReport = (entry: (typeof candidates)[number]) =>
-              entry.admitted &&
-              exposure.readOnly === true &&
-              exposure.expose?.includes(entry.op) === true &&
-              isReportFiling(entry);
-            const candidate =
-              candidates.find(
-                (entry) =>
-                  !entry.admitted &&
-                  reachable.has(entry.op) &&
-                  (!exposure.readOnly ||
-                    entry.declaration.effects.length === 0) &&
-                  named(entry),
-              ) ??
-              candidates.find(
-                (entry) => exactReadOnlyReport(entry) && named(entry),
+            return assembly.warmCall(async () => {
+              const { candidates, catalog, exposure, handlers } = request();
+              const result = await handlers.callTool(name, args, signal);
+              if (result !== undefined) return result;
+              const reachable = new Set(
+                selectMcpTools(
+                  candidates.map((entry) => ({ ...entry, admitted: true })),
+                  { ...exposure, budget: 0 },
+                ).overflow,
               );
-            return candidate === undefined
-              ? undefined
-              : dispatch(catalog, candidate.op, args, {
-                  caller: "agent",
-                  context,
-                  resolveContext,
-                  onReportFailure,
-                  captureSilentNouns: [REPORT_OP.split(".")[0]!],
-                  ...(signal === undefined ? {} : { signal }),
-                  ...(exposure.readOnly === undefined
-                    ? {}
-                    : { readOnly: exposure.readOnly }),
-                });
+              const named = (entry: (typeof candidates)[number]) =>
+                isAgentCallable(entry.declaration) &&
+                mcpToolName(entry.op, exposure.toolPrefix) === name;
+              const exactReadOnlyReport = (
+                entry: (typeof candidates)[number],
+              ) =>
+                entry.admitted &&
+                exposure.readOnly === true &&
+                exposure.expose?.includes(entry.op) === true &&
+                isReportFiling(entry);
+              const candidate =
+                candidates.find(
+                  (entry) =>
+                    !entry.admitted &&
+                    reachable.has(entry.op) &&
+                    (!exposure.readOnly ||
+                      entry.declaration.effects.length === 0) &&
+                    named(entry),
+                ) ??
+                candidates.find(
+                  (entry) => exactReadOnlyReport(entry) && named(entry),
+                );
+              return candidate === undefined
+                ? undefined
+                : dispatch(catalog, candidate.op, args, {
+                    caller: "agent",
+                    context,
+                    resolveContext,
+                    onReportFailure,
+                    captureSilentNouns: [REPORT_OP.split(".")[0]!],
+                    ...(signal === undefined ? {} : { signal }),
+                    ...(exposure.readOnly === undefined
+                      ? {}
+                      : { readOnly: exposure.readOnly }),
+                  });
+            });
           },
         },
       });

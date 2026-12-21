@@ -28,9 +28,11 @@ import {
   type Assembly,
 } from "../../src/assembly/index.ts";
 import { assemblyMcp } from "../../src/assembly/mcp.ts";
+import * as setupCache from "../../src/assembly/setup-cache.ts";
 import { Runtime } from "../../src/core/runtime/index.ts";
 import * as validators from "../../src/generated/validators.ts";
 import type { ProcessPort } from "../../src/ports/process.ts";
+import * as mcpSurface from "../../src/surface/mcp.ts";
 import { relay } from "../fixtures/owner-approval.ts";
 
 setDefaultTimeout(30_000);
@@ -245,6 +247,43 @@ function configReads() {
   return { spy, reads: () => reads };
 }
 
+function constructionCounts() {
+  let handlers = 0;
+  let names = 0;
+  const create = mcpSurface.createMcpHandlers;
+  const validate = validators.validateMcpToolName;
+  const handlersSpy = spyOn(mcpSurface, "createMcpHandlers").mockImplementation(
+    (...args) => {
+      handlers += 1;
+      return create(...args);
+    },
+  );
+  const namesSpy = spyOn(validators, "validateMcpToolName").mockImplementation(
+    (...args) => {
+      names += 1;
+      return validate(...args);
+    },
+  );
+  return {
+    handlersSpy,
+    namesSpy,
+    handlers: () => handlers,
+    names: () => names,
+  };
+}
+
+function recordedValidationCounts() {
+  let validations = 0;
+  const validate = setupCache.recordedPathsUnchanged;
+  const spy = spyOn(setupCache, "recordedPathsUnchanged").mockImplementation(
+    (...args) => {
+      validations += 1;
+      return validate(...args);
+    },
+  );
+  return { spy, validations: () => validations };
+}
+
 test("MCP reuses validated setup across read calls", async () => {
   await withProject(workConfig(true), async ({ assembly }) => {
     const counted = configReads();
@@ -269,6 +308,67 @@ test("MCP reuses validated setup across read calls", async () => {
     } finally {
       counted.spy.mockRestore();
       compositions.spy.mockRestore();
+    }
+  });
+});
+
+test("MCP reuses constructed handlers and validated names on an unchanged warm call", async () => {
+  await withProject(workConfig(true), async ({ assembly }) => {
+    const counted = constructionCounts();
+    try {
+      await withConnection(assembly, async (wire) => {
+        const firstReply = await wire.tool("issue_list");
+        expect(structured(firstReply)).toMatchObject({ ok: true });
+        expect(counted.handlers()).toBeGreaterThan(0);
+        const handlers = counted.handlers();
+        const names = counted.names();
+        const secondReply = await wire.tool("issue_list");
+        expect(structured(secondReply)).toMatchObject({ ok: true });
+        expect(JSON.stringify(secondReply.result)).toBe(
+          JSON.stringify(firstReply.result),
+        );
+        expect(counted.handlers()).toBe(handlers);
+        expect(counted.names()).toBe(names);
+      });
+    } finally {
+      counted.handlersSpy.mockRestore();
+      counted.namesSpy.mockRestore();
+    }
+  });
+});
+
+test("one warm MCP call validates recorded setup once", async () => {
+  await withProject(workConfig(true), async ({ assembly }) => {
+    await withConnection(assembly, async (wire) => {
+      expect(await wire.ok("issue_list")).toMatchObject({ ok: true });
+      const counted = recordedValidationCounts();
+      try {
+        expect(await wire.ok("issue_list")).toMatchObject({ ok: true });
+        expect(counted.validations()).toBe(1);
+      } finally {
+        counted.spy.mockRestore();
+      }
+    });
+  });
+});
+
+test("MCP rebuilds handlers exactly once after a config edit", async () => {
+  await withProject(workConfig(true), async ({ assembly, file }) => {
+    const counted = constructionCounts();
+    try {
+      await withConnection(assembly, async (wire) => {
+        expect(await wire.ok("issue_list")).toMatchObject({ ok: true });
+        const handlers = counted.handlers();
+        writeFileSync(file, workConfig(true, ["issue.list"]));
+        aged(file);
+        expect(await wire.ok("issue_list")).toMatchObject({ ok: true });
+        expect(counted.handlers()).toBe(handlers + 1);
+        expect(await wire.ok("issue_list")).toMatchObject({ ok: true });
+        expect(counted.handlers()).toBe(handlers + 1);
+      });
+    } finally {
+      counted.handlersSpy.mockRestore();
+      counted.namesSpy.mockRestore();
     }
   });
 });

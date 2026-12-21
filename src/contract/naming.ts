@@ -96,14 +96,27 @@ export function isReservedPublisher(publisher: string): boolean {
   return labels[0] === "forge" || labels[1] === "forge";
 }
 
+const MCP_NAME_LIMIT = 4096;
+const mcpNames = new Map<string, string | undefined>();
+const operationsFromMcpNames = new Map<string, string | undefined>();
+const mcpNameKey = (name: string, prefix: string | undefined) =>
+  `${name.length}:${name}${prefix === undefined ? "" : `\0${prefix.length}:${prefix}`}`;
+
 /** MCP tool name for an operation: `noun_verb`, optionally behind a configured prefix. */
 export function mcpToolName(op: string, prefix?: string): string | undefined {
+  const key = mcpNameKey(op, prefix);
+  if (mcpNames.has(key)) return mcpNames.get(key);
+  let name: string | undefined;
   const parsed = parseOperationName(op);
-  if (parsed === undefined) return undefined;
-  const base = `${parsed.noun}_${parsed.verb}`;
-  if (!validateMcpToolName(base).ok) return undefined;
-  const name = prefix === undefined ? base : `${prefix}_${base}`;
-  return name.length <= 64 ? name : undefined;
+  if (parsed !== undefined) {
+    const base = `${parsed.noun}_${parsed.verb}`;
+    if (validateMcpToolName(base).ok) {
+      const converted = prefix === undefined ? base : `${prefix}_${base}`;
+      name = converted.length <= 64 ? converted : undefined;
+    }
+  }
+  if (mcpNames.size < MCP_NAME_LIMIT) mcpNames.set(key, name);
+  return name;
 }
 
 /** The operation an MCP tool name projects, or undefined when it is not a projected name. */
@@ -111,13 +124,17 @@ export function operationFromMcpToolName(
   name: string,
   prefix?: string,
 ): string | undefined {
+  const key = mcpNameKey(name, prefix);
+  if (operationsFromMcpNames.has(key)) return operationsFromMcpNames.get(key);
   let base = name;
-  if (prefix !== undefined) {
-    if (!name.startsWith(`${prefix}_`)) return undefined;
-    base = name.slice(prefix.length + 1);
+  let operation: string | undefined;
+  if (prefix === undefined || name.startsWith(`${prefix}_`)) {
+    if (prefix !== undefined) base = name.slice(prefix.length + 1);
+    if (validateMcpToolName(base).ok) operation = base.replace("_", ".");
   }
-  if (!validateMcpToolName(base).ok) return undefined;
-  return base.replace("_", ".");
+  if (operationsFromMcpNames.size < MCP_NAME_LIMIT)
+    operationsFromMcpNames.set(key, operation);
+  return operation;
 }
 
 export function cliWords(
