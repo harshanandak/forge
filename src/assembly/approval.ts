@@ -360,6 +360,7 @@ const MEMORY_OWNER_OPS = new Set([
   "memory.accept",
   "memory.reject",
   "decision.adopt",
+  "decision.supersede",
 ]);
 /** Memory forget, restore, accept, reject and adopt claim the owner's words, so they need a relayed reply. */
 export function memoryOwnerOp(candidate: {
@@ -419,6 +420,11 @@ function memoryAsk(
   const id = display ? quoteDisplayText(rawId) : rawId;
   if (declaredOp === "decision.adopt")
     return `Adopt decision ${id} so it becomes a binding standing rule.`;
+  if (declaredOp === "decision.supersede") {
+    const rawTitle = typeof fields?.title === "string" ? fields.title : "";
+    const title = display ? quoteDisplayText(rawTitle) : shown(rawTitle);
+    return `Supersede decision ${id} with "${title}" so it replaces the standing rule.`;
+  }
   if (declaredOp === "memory.accept" || declaredOp === "memory.reject") {
     // What the owner sees is what the call binds: each note's id, revision and its whole proposed
     // text, never a first line or a cut. One call holds at most 10 items, so the ask stays bounded.

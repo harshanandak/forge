@@ -175,17 +175,7 @@
       "title": "Supersede a decision",
       "summary": "Atomically supersede an adopted decision and record pending doc-sync obligations.",
       "description": "Takes an adopted decision id and expectRevision, successor content, approval using the same policy as decision.adopt, and optional repo-relative docTargets. Marks the predecessor superseded, writes the approved successor with backlinks, and writes one pending doc-sync record per target in one atomic batch. Carries predecessor pending docTargets forward. Supports intent_id for idempotent replay.",
-      "examples": [
-        {
-          "input": {
-            "id": "D-001",
-            "expectRevision": 2,
-            "title": "Updated decision",
-            "text": "Replacement text.",
-            "docTargets": ["docs/arch.md"]
-          }
-        }
-      ]
+      "examples": [{ "input": { "id": "D-001", "expectRevision": 2 } }]
     },
     "decision.show": {
       "title": "Show a decision",
