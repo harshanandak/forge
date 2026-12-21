@@ -13,7 +13,11 @@ import {
   openDeviceTrustReadGuard,
   type AuthorityLock,
 } from "../adapters/store-sqlite/authority-lock.ts";
-import { resolveIn } from "../adapters/fs/index.ts";
+import {
+  pathRecord,
+  resolveIn,
+  type PathRecord,
+} from "../adapters/fs/index.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import {
   privateFileGuard,
@@ -92,11 +96,21 @@ export class StateUnavailable extends ForgeFailure {
   }
 }
 
+function sameFileIdentity(a: PathRecord, b: PathRecord): boolean {
+  return (
+    Array.isArray(a) &&
+    Array.isArray(b) &&
+    a.length === b.length &&
+    a.every((part, index) => part === b[index])
+  );
+}
+
 interface Entry {
   readonly authority: AuthorityLock | undefined;
   readonly handle: OwnedHandle<SqlDatabase>;
   readonly owner: StateOwner;
   readonly write: boolean;
+  readonly identity: PathRecord | undefined;
   readonly drained: Promise<void>;
   finish(): void;
   refs: number;
@@ -113,11 +127,13 @@ export class LocalState {
   readonly #beforeWrite: (() => void) | undefined;
   readonly #verifyOwner: ((owner: StateOwner) => void) | undefined;
   readonly #entries = new Map<boolean, Entry>();
+  readonly #retired = new Set<Entry>();
   readonly #queue = new Set<() => void>();
   #closed = false;
   #deviceRecords = false;
   #strictDeviceRead = false;
   #initializing = false;
+  #retainReads = false;
   readonly #authority: (() => Promise<AuthorityLock>) | undefined;
   #readAuthority: (() => Promise<() => StoreGuardExit>) | undefined;
   constructor(
@@ -138,6 +154,9 @@ export class LocalState {
     this.#beforeWrite = beforeWrite;
     this.#verifyOwner = verifyOwner;
     this.#authority = authority;
+  }
+  retainReads(): void {
+    this.#retainReads = true;
   }
   static deviceRecords(root: string, strictRead = false): LocalState {
     const state = new LocalState(join(root, "records.sqlite"));
@@ -286,7 +305,19 @@ export class LocalState {
     const current =
       (write || !this.#readAuthority ? this.#entries.get(true) : undefined) ??
       (!write ? this.#entries.get(false) : undefined);
-    if (current) return current;
+    if (current) {
+      if (current.write || !this.#retainReads) return current;
+      const unchanged =
+        current.identity === undefined ||
+        sameFileIdentity(current.identity, pathRecord(this.#path));
+      if (unchanged) return current;
+      this.#entries.delete(current.write);
+      if ((current.pinned ? 1 : 0) < current.refs) this.#retired.add(current);
+      if (current.pinned) {
+        current.pinned = false;
+        await this.#release(current);
+      }
+    }
     const readGuard = write ? undefined : await this.#readAuthority?.();
     let exists = false;
     if (!this.#deviceRecords) {
@@ -386,15 +417,20 @@ export class LocalState {
       const drained = new Promise<void>((resolve) => {
         finish = resolve;
       });
+      const retain = !write && this.#retainReads;
       const entry: Entry = {
         authority,
         handle: result.handle,
         owner,
         write,
+        identity:
+          retain && this.#path !== ":memory:"
+            ? pathRecord(this.#path)
+            : undefined,
         drained,
         finish,
-        refs: 0,
-        pinned: false,
+        refs: retain ? 1 : 0,
+        pinned: retain,
       };
       this.#entries.set(write, entry);
       return entry;
@@ -458,12 +494,14 @@ export class LocalState {
   }
   async #release(entry: Entry): Promise<void> {
     if (--entry.refs !== 0) return;
-    this.#entries.delete(entry.write);
+    if (this.#entries.get(entry.write) === entry)
+      this.#entries.delete(entry.write);
     try {
       await entry.handle.close();
     } finally {
       entry.authority?.close();
       entry.finish();
+      this.#retired.delete(entry);
     }
   }
   get current(): StateOwner | undefined {
@@ -475,7 +513,7 @@ export class LocalState {
   async close(): Promise<void> {
     this.#closed = true;
     const draining = await this.#serial(undefined, async () => {
-      const entries = [...this.#entries.values()];
+      const entries = [...this.#entries.values(), ...this.#retired.values()];
       const outcomes = await Promise.allSettled(
         entries
           .filter((entry) => entry.pinned)

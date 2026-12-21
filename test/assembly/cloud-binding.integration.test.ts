@@ -10,6 +10,7 @@ import {
   openCloudFiles,
   type CredentialEntry,
 } from "../../src/assembly/cloud-profile.ts";
+import { createAssembly } from "../../src/assembly/index.ts";
 import { createAssemblyProviders } from "../../src/assembly/providers.ts";
 import { LocalState as SourceState } from "../../src/assembly/state.ts";
 import { wireDeviceId } from "../../src/assembly/wire-device.ts";
@@ -121,6 +122,51 @@ test("a nested folder and a linked worktree resolve to the same binding", () =>
 
 const built = (module: string) =>
   new URL(`../../dist/src/${module}.js`, import.meta.url).href;
+
+test("cloud admission reuses a file-stat-validated binding until authority files change", () =>
+  boxed(async (s) => {
+    bind(s);
+    const age = (path: string) => {
+      const at = new Date(Date.now() - 10_000);
+      fs.utimesSync(path, at, at);
+    };
+    age(s.binding);
+    age(manifest(s));
+    const assembly = await createAssembly({
+      root: s.root,
+      deviceRoot: s.deviceRoot,
+      providers: { env: { HOME: s.home } },
+    });
+    const cloud = await import("../../src/assembly/cloud-binding.ts");
+    const native = cloud.cloudBinding;
+    let reads = 0;
+    const counted = spyOn(cloud, "cloudBinding").mockImplementation(
+      (...args: Parameters<typeof native>) => {
+        reads += 1;
+        return native(...args);
+      },
+    );
+    const admit = async () => {
+      await assembly.catalog.admit?.("forge/work", "lane.dispatch", undefined, {
+        id: "issue-1",
+      });
+    };
+    try {
+      await admit();
+      expect(reads).toBe(1);
+      await admit();
+      expect(reads).toBe(1);
+      bind(s, { project: "changed-project" });
+      age(s.binding);
+      await admit();
+      expect(reads).toBe(2);
+      await admit();
+      expect(reads).toBe(2);
+    } finally {
+      counted.mockRestore();
+      await assembly.close();
+    }
+  }));
 
 test("an older linked checkout sees main's binding while its local lease is live", async () => {
   const [

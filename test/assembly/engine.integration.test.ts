@@ -143,6 +143,7 @@ function fixture() {
     answered,
     matches,
     compare,
+    engine,
   };
 }
 
@@ -191,6 +192,17 @@ test("integration: a warm engine answers reads per caller folder like the in-pro
   expect(titles(listed.stdout)).toEqual(titles(local.stdout));
   expect(process.cwd()).toBe(ownCwd);
   expect(process.env.PATH).toBe(ownPath);
+}, 120_000);
+
+test("integration: closing a warm engine releases the project folder", async () => {
+  const { project, call, engine } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const listed = await call(alpha, ["issue", "list", "--json"]);
+  if (listed.kind !== "done" || listed.exitCode !== 0)
+    throw new Error("list was not answered");
+  await engine.close();
+  rmSync(alpha, { recursive: true, force: true });
+  expect(lstatSync(alpha, { throwIfNoEntry: false })).toBeUndefined();
 }, 120_000);
 
 test("integration: a warm engine declines a write and runs nothing", async () => {
