@@ -134,7 +134,7 @@ const DECLARED: readonly {
   {
     op: "memory.propose-forget",
     description:
-      "Propose forgetting a cloud note; the owner decides. withdraw: true removes the proposal.",
+      "Propose forgetting a cloud note; this does not delete or hide it, and the owner decides. withdraw: true removes the proposal.",
     annotations: IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
     fields: ["id", "withdraw"],
   },
