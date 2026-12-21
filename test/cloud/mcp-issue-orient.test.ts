@@ -16,7 +16,16 @@ import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
 import { commentAuthorTrust } from "../../cloud/src/v3-author-trust.ts";
-import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import { orientMcpV3Issue } from "../../cloud/src/v3-orient.ts";
+import { digestValue } from "../../src/core/config/pointer.ts";
+import {
+  fixture,
+  guardFixture,
+  newKey,
+  probe,
+  recovered,
+} from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
@@ -102,6 +111,7 @@ type Orient = {
     cursor: string;
     partial?: true;
     count?: number;
+    beyondWindow?: number;
   }[];
   cursor?: string;
 };
@@ -241,6 +251,286 @@ test("claimed comments drop before member comments over budget and remain readab
   for (const body of claimedBodies) expect(text).toContain(body);
   expect(text).toContain("- [claimed] ");
   expect(text).toContain("- [member] ");
+});
+
+const memberPrincipal = digestValue(["owner", holder, holder]);
+
+type TrustComment = {
+  body: string;
+  updatedBy?: unknown;
+  principal?: string;
+};
+
+async function trustImage(comments: readonly TrustComment[]) {
+  const f = fixture();
+  expect((await f.send(probe, {})).status).toBe(200);
+  const db = writableStore(f.storage);
+  const image = recovered(db, f.seal());
+  const createdAt = new Date(time).toISOString();
+  image.entries.record.set("r1", {
+    revision: 1,
+    updatedAt: createdAt,
+    value: {
+      id: "work-1",
+      title: "Trust filter",
+      status: "open",
+      labels: [],
+      dependsOn: [],
+      createdAt,
+    },
+  });
+  comments.forEach((comment, index) => {
+    const n = index + 1;
+    image.entries.comment.set(`c1.${n}`, {
+      revision: 1,
+      value: {
+        id: "work-1",
+        body: comment.body,
+        updatedAt: new Date(time + n).toISOString(),
+        ...(comment.updatedBy === undefined
+          ? {}
+          : { updatedBy: comment.updatedBy }),
+      },
+    });
+    if (comment.principal !== undefined)
+      image.entries.outcome.set(`o${n}`, {
+        revision: 1,
+        value: {
+          time: time + n,
+          outcome: {
+            id: `o${n}`,
+            status: "ok",
+            scope: { family: "command", principal: comment.principal },
+            result: { commentId: `comment:work-1:${n}` },
+          },
+        },
+      });
+  });
+  image.head = comments.length + 1;
+  return { f, db, image };
+}
+
+const mixedComments: readonly TrustComment[] = [
+  {
+    body: "member note",
+    updatedBy: { kind: "agent", id: holder },
+    principal: memberPrincipal,
+  },
+  { body: "claimed note", updatedBy: { kind: "agent", id: "agent-1" } },
+  { body: "anonymous note" },
+];
+
+const commentOmission = (orient: Orient) =>
+  orient.omitted?.find((item) => item.section === "comments");
+
+test("issue_orient minTrust member keeps only member comments and counts the filtered ones", async () => {
+  const { f, db, image } = await trustImage(mixedComments);
+  try {
+    const filtered = orientMcpV3Issue(
+      db,
+      image,
+      { id: "forge-1", minTrust: "member" },
+      time,
+      "forge",
+    );
+    expect(filtered.pack).toContain("- [member] comment:work-1:1 ");
+    expect(filtered.pack).not.toContain("claimed note");
+    expect(filtered.pack).not.toContain("anonymous note");
+    expect(commentOmission(filtered)?.partial).toBe(true);
+    expect(commentOmission(filtered)?.count).toBe(2);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("issue_orient minTrust claimed keeps member and claimed and counts unknown", async () => {
+  const { f, db, image } = await trustImage(mixedComments);
+  try {
+    const filtered = orientMcpV3Issue(
+      db,
+      image,
+      { id: "forge-1", minTrust: "claimed" },
+      time,
+      "forge",
+    );
+    expect(filtered.pack).toContain("- [member] comment:work-1:1 ");
+    expect(filtered.pack).toContain("- [claimed] comment:work-1:2 ");
+    expect(filtered.pack).not.toContain("anonymous note");
+    expect(commentOmission(filtered)?.count).toBe(1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("issue_orient minTrust member with no member comments omits the section with the filtered count and its cursor still reads it", async () => {
+  const { f, db, image } = await trustImage(mixedComments.slice(1));
+  try {
+    const filtered = orientMcpV3Issue(
+      db,
+      image,
+      { id: "forge-1", minTrust: "member" },
+      time,
+      "forge",
+    );
+    expect(filtered.pack).not.toContain("## Comments");
+    const entry = commentOmission(filtered);
+    expect(entry?.partial).toBeUndefined();
+    expect(entry?.count).toBe(2);
+    const paged = orientMcpV3Issue(
+      db,
+      image,
+      { id: "forge-1", cursor: entry!.cursor },
+      time,
+      "forge",
+    );
+    expect(paged.pack).toContain("claimed note");
+    expect(paged.pack).toContain("anonymous note");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("issue_orient minTrust member reports the comments beyond a fully filtered window", async () => {
+  const older = Array.from({ length: 5 }, (_, index) => ({
+    body: `older member ${index}`,
+    updatedBy: { kind: "agent", id: holder },
+    principal: memberPrincipal,
+  }));
+  const newer = Array.from({ length: 20 }, (_, index) =>
+    index % 2 === 0
+      ? {
+          body: `newer claimed ${index}`,
+          updatedBy: { kind: "agent", id: "agent-1" },
+        }
+      : { body: `newer unknown ${index}` },
+  );
+  const { f, db, image } = await trustImage([...older, ...newer]);
+  try {
+    const filtered = orientMcpV3Issue(
+      db,
+      image,
+      { id: "forge-1", minTrust: "member" },
+      time,
+      "forge",
+    );
+    expect(filtered.pack).not.toContain("## Comments");
+    expect(filtered.pack).not.toContain("older member");
+    const entry = commentOmission(filtered);
+    expect(entry?.count).toBe(20);
+    expect(entry?.beyondWindow).toBe(5);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("issue_orient without minTrust is unchanged and minTrust unknown keeps every tier", async () => {
+  const { f, db, image } = await trustImage(mixedComments);
+  try {
+    const plain = orientMcpV3Issue(db, image, { id: "forge-1" }, time, "forge");
+    const lowest = orientMcpV3Issue(
+      db,
+      image,
+      { id: "forge-1", minTrust: "unknown" },
+      time,
+      "forge",
+    );
+    expect(lowest).toEqual(plain);
+    expect(plain.omitted).toBeUndefined();
+    expect(plain.pack).toContain("- [unknown] comment:work-1:3 ");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("issue_orient minTrust keeps the byte cap and the comments cursor reads every tier back", async () => {
+  const memberBody = `member-proof ${"m".repeat(3800)}`;
+  const { f, db, image } = await trustImage([
+    {
+      body: memberBody,
+      updatedBy: { kind: "agent", id: holder },
+      principal: memberPrincipal,
+    },
+    {
+      body: `claimed-0 ${"c".repeat(1300)}`,
+      updatedBy: { kind: "agent", id: "agent-1" },
+    },
+    {
+      body: `claimed-1 ${"c".repeat(1300)}`,
+      updatedBy: { kind: "agent", id: "agent-1" },
+    },
+  ]);
+  try {
+    const filtered = orientMcpV3Issue(
+      db,
+      image,
+      { id: "forge-1", minTrust: "member" },
+      time,
+      "forge",
+    );
+    expect(bytes(filtered)).toBeLessThanOrEqual(4096);
+    expect(filtered.pack).not.toContain("member-proof");
+    const entry = commentOmission(filtered);
+    expect(entry?.partial).toBeUndefined();
+    expect(entry?.count).toBe(3);
+    let text = "";
+    let cursor: string | undefined = entry?.cursor;
+    while (cursor !== undefined) {
+      const next = orientMcpV3Issue(
+        db,
+        image,
+        { id: "forge-1", cursor },
+        time,
+        "forge",
+      );
+      expect(bytes(next)).toBeLessThanOrEqual(4096);
+      text += next.pack.split("\n\n").slice(1).join("\n\n");
+      cursor = next.cursor;
+    }
+    expect(text).toContain(memberBody);
+    expect(text).toContain("claimed-0");
+    expect(text).toContain("claimed-1");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("issue_orient minTrust member on the wire hides a claimed comment and counts it", async () => {
+  const { f, mcp } = await openProjectFixture();
+  const device = await deviceCommands(f);
+  resultOf(await mcp(holder, "issue.create", { title: "Trust filter" }));
+  const forged = await device({
+    op: "issue.comment",
+    requestId: "claimed-for-filter",
+    input: { id: "forge-1", body: "claimed wire note" },
+    context: { actor: { kind: "agent", id: holder } },
+  });
+  expect(forged.status).toBe(200);
+  resultOf(
+    await mcp(holder, "issue.comment", {
+      id: "forge-1",
+      body: "member wire note",
+    }),
+  );
+  const filtered = resultOf<Orient>(
+    await mcp(other, "issue.orient", { id: "forge-1", minTrust: "member" }),
+  );
+  expect(filtered.pack).toContain("- [member] comment:work-1:2 ");
+  expect(filtered.pack).not.toContain("claimed wire note");
+  expect(commentOmission(filtered)?.count).toBe(1);
+});
+
+test("issue_orient refuses a minTrust outside the declared tiers", async () => {
+  const mcp = await openProject();
+  resultOf(await mcp(holder, "issue.create", { title: "Trust" }));
+  for (const minTrust of ["owner", "MEMBER", 3]) {
+    const refused = await mcp(other, "issue.orient", {
+      id: "forge-1",
+      minTrust,
+    });
+    expect((refused.body as { error: { code: string } }).error.code).toBe(
+      "INPUT_INVALID",
+    );
+  }
 });
 
 test("a long issue body is omitted before short claimed comments", async () => {

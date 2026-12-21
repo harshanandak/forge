@@ -16,6 +16,10 @@
       "minimum": 1024,
       "maximum": 4096,
       "default": 4096
+    },
+    "minTrust": {
+      "enum": ["member", "claimed", "unknown"],
+      "description": "Min comment author tier."
     }
   },
   "additionalProperties": false
