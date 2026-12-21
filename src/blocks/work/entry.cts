@@ -407,6 +407,10 @@ type WorkOperations = TrackerOperations<"issue"> & {
     { readonly id: string; readonly pack: string },
   ];
   readonly "issue.why": readonly [{ readonly target: string }, unknown];
+  readonly "project.preflight": readonly [
+    { readonly project?: string },
+    unknown,
+  ];
   readonly "issue.dep": readonly [DepInput, TrackerItem];
   readonly "issue.link": readonly [LinkInput, StateRecord];
   readonly "issue.links": readonly [
@@ -6656,6 +6660,12 @@ const operations: Operations<WorkOperations> = {
       "UNAVAILABLE",
       "issue.why is served by the assembled Forge host, which pairs local git history with issue and decision state",
       { repair: "Run forge why through the forge CLI or MCP." },
+    ),
+  "project.preflight": () =>
+    fail(
+      "UNAVAILABLE",
+      "project.preflight is served by the assembled Forge host, which packs local project state into a preflight packet",
+      { repair: "Run forge project preflight through the forge CLI or MCP." },
     ),
   "issue.list": listOperation(),
   "issue.tree": ({ input, services, config }) => {

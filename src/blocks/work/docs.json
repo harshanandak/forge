@@ -239,6 +239,11 @@
       "summary": "Trace a file line to its commit, squash PR, the issues its message names or that link the PR, and adopted decisions naming them. Read-only, local git only, no network; missing links are explicit statuses. Commit and issue text is marked untrusted; output capped at 4 KB.",
       "examples": [{ "input": { "target": "src/index.ts:42" } }]
     },
+    "project.preflight": {
+      "title": "Project preflight",
+      "summary": "Return a deterministic read-only preflight packet for the bound project with adopted decisions, recent project memories, open priorities, doc-sync obligations, and snapshot_rev.",
+      "examples": [{ "input": {} }]
+    },
     "issue.list": {
       "title": "List",
       "summary": "AND filters; ready=open+deps closed+unheld; blocked=open+missing/open dep; stale=open+expired unreleased lease. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches.",

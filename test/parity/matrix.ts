@@ -519,6 +519,7 @@ export const ONLY: Readonly<
         "issue_stale",
         "issue_tree",
         "issue_why",
+        "project_preflight",
       ],
     },
     {

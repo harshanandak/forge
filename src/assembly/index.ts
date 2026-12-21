@@ -246,6 +246,7 @@ const loadIssueOrient = lazy(() => import("./issue-orient.ts"));
 const loadRecheck = lazy(() => import("./recheck.ts"));
 const loadIssueIds = lazy(() => import("./issue-ids.ts"));
 const loadIssueWhy = lazy(() => import("./issue-why.ts"));
+const loadProjectPreflight = lazy(() => import("./project-preflight.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
@@ -3860,6 +3861,85 @@ async function assemble(
           deadline.remaining();
           if (!block.validate(operation.declaration.output, result))
             refuse("OUTPUT_INVALID", "Invalid issue.why result.");
+          return success(request.op, result);
+        }
+        if (
+          target?.admitted === true &&
+          target.blockId === "forge/work" &&
+          target.declaredOp === "project.preflight"
+        ) {
+          if (!target.declaration.callers.includes(request.caller))
+            refuse(
+              "ADMISSION_REQUIRED",
+              `${request.op} is not callable by ${request.caller}`,
+            );
+          const bound = bindContext(target.declaration, request.context);
+          if (!bound.ok) throw new ForgeFailure(bound.error);
+          ownContext(bound.context);
+          const { block, operation } = current.catalog.resolve(request.op);
+          if (!block.validate(operation.declaration.input, request.input))
+            refuse("INPUT_INVALID", `Invalid ${request.op} input`);
+          if (
+            hasCloudProjectFiles(root, stateRoot) &&
+            (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
+              root,
+              home,
+              undefined,
+              stateRoot,
+            ).kind === "bound"
+          )
+            refuse(
+              "UNSUPPORTED",
+              "project.preflight is a local-only read and is not served on cloud-bound projects",
+            );
+          const deadline = invocationDeadline(
+            {
+              declared: target.declaration.timeoutMs,
+              configured:
+                current.document.blocks[operation.instance]
+                  ?.operationTimeouts?.[operation.declaredOp],
+              host: current.document.runtime?.timeoutMs,
+              embedding: undefined,
+            },
+            { now: Date.now },
+          );
+          deadline.remaining();
+          checkCancellation(signal);
+          const findOp = (blockId: string, declaredOp: string) =>
+            current.candidates.find(
+              (candidate) =>
+                candidate.blockId === blockId &&
+                candidate.declaredOp === declaredOp,
+            )?.op;
+          const requestedProject = record(request.input)?.project;
+          const { runProjectPreflight } = await loadProjectPreflight();
+          const result = await runProjectPreflight({
+            root,
+            manifestRoot,
+            requestedProject:
+              typeof requestedProject === "string"
+                ? requestedProject
+                : undefined,
+            decisionListOp: findOp("forge/memory", "decision.list"),
+            memoryListOp: findOp("forge/memory", "memory.list"),
+            issueListOp: findOp("forge/work", "issue.list"),
+            invoke: async (opName, payload) => {
+              const timeout = AbortSignal.timeout(deadline.remaining());
+              const answer = await (mcp ? mcpCatalog : catalog).invoke(
+                { ...request, op: opName, input: payload },
+                signal === undefined
+                  ? timeout
+                  : AbortSignal.any([signal, timeout]),
+              );
+              deadline.remaining();
+              if (!answer.ok) throw new ForgeFailure(answer.error);
+              return answer.result;
+            },
+          });
+          checkCancellation(signal);
+          deadline.remaining();
+          if (!block.validate(operation.declaration.output, result))
+            refuse("OUTPUT_INVALID", "Invalid project.preflight result.");
           return success(request.op, result);
         }
         const validationTarget = current.candidates.find(

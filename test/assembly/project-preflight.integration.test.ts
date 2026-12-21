@@ -1,21 +1,21 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
 import {
-  createAssembly,
-  localCall,
-  localContext,
-} from "../../src/assembly/index.ts";
-import { localIdentityResolver } from "../../src/assembly/identity.ts";
-import { resolvePreflightProject } from "../../src/assembly/project-preflight.ts";
-import { createMcpHandlers } from "../../src/surface/mcp.ts";
-import { runCli } from "../../src/surface/cli.ts";
-import { relay } from "../fixtures/owner-approval.ts";
+  resolvePreflightProject,
+  runProjectPreflight,
+} from "../../src/assembly/project-preflight.ts";
+import { approvalReply } from "../fixtures/owner-approval.mjs";
 
 setDefaultTimeout(30_000);
+
+const found = Bun.which("node");
+if (!found) throw new Error("Node runtime required");
+const node: string = found;
+const bin = resolve("dist/bin/forge.js");
 
 type PreflightEnvelope = {
   ok: boolean;
@@ -52,7 +52,7 @@ type PreflightEnvelope = {
     omissions: readonly unknown[];
     pack: string;
   };
-  error?: { code?: string; message?: string };
+  error?: { code: string; message?: string };
 };
 
 const configText = (expose: readonly string[] = ["project.preflight"]) =>
@@ -80,10 +80,12 @@ function makeWorkspace(options: {
   deviceRoot?: string;
 }) {
   const root = mkdtempSync(join(tmpdir(), "forge-pf-"));
-  const device = options.deviceRoot ?? mkdtempSync(join(tmpdir(), "forge-pf-dev-"));
+  const device =
+    options.deviceRoot ?? mkdtempSync(join(tmpdir(), "forge-pf-dev-"));
   const ownsDevice = options.deviceRoot === undefined;
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(join(root, ".forge", "config.yaml"), configText());
+  writeFileSync(join(root, "gitconfig"), "");
   const projectId = options.id ?? randomUUID();
   const projectName = options.name ?? "demo-proj";
   if (options.withManifest !== false) {
@@ -92,108 +94,96 @@ function makeWorkspace(options: {
       JSON.stringify({ schema: 1, id: projectId, name: projectName }),
     );
   }
-  const previous = process.env.FORGE_DEVICE_ROOT;
-  process.env.FORGE_DEVICE_ROOT = device;
+  const inherited: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)),
+  );
+  const env = {
+    ...inherited,
+    FORGE_DEVICE_ROOT: device,
+    FORGE_DEVICE_ID: "pf-test",
+    FORGE_SESSION: "pf-test",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
+  };
+  const cli = (argv: readonly string[]) => {
+    const result = spawnSync(node, [bin, ...argv], {
+      cwd: root,
+      env,
+      encoding: "utf8",
+      timeout: 20_000,
+      windowsHide: true,
+    });
+    expect(result.error).toBeUndefined();
+    return {
+      exitCode: result.status ?? 1,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      envelope: JSON.parse(result.stdout) as PreflightEnvelope,
+    };
+  };
+  const mcpCall = (name: string, args: object = {}) => {
+    const result = spawnSync(node, [bin, "--mcp"], {
+      cwd: root,
+      env,
+      input:
+        [
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-11-25",
+              capabilities: {},
+              clientInfo: { name: "pf-test", version: "1" },
+            },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "notifications/initialized",
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name, arguments: args },
+          }),
+        ].join("\n") + "\n",
+      encoding: "utf8",
+      timeout: 20_000,
+      windowsHide: true,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+    const line = result.stdout
+      .split(/\r?\n/)
+      .find((text) => text.includes('"id":2'));
+    expect(line).toBeDefined();
+    const reply = JSON.parse(line!) as {
+      result?: { structuredContent?: PreflightEnvelope };
+    };
+    return reply.result?.structuredContent;
+  };
   const cleanup = () => {
-    if (previous === undefined) delete process.env.FORGE_DEVICE_ROOT;
-    else process.env.FORGE_DEVICE_ROOT = previous;
     rmSync(root, { recursive: true, force: true });
     if (ownsDevice) rmSync(device, { recursive: true, force: true });
   };
-  return { root, device, projectId, projectName, cleanup };
+  return { root, device, projectId, projectName, cli, mcpCall, cleanup };
 }
 
-async function runForge(
-  root: string,
-  argv: readonly string[],
-  session = "pf-test",
-  options?: { human?: boolean },
-) {
-  const previous = process.env.FORGE_SESSION;
-  process.env.FORGE_SESSION = session;
-  const assembly = createAssembly(root);
-  try {
-    const base = localCall(assembly);
-    const callOptions = options?.human
-      ? { ...base, caller: "human" as const }
-      : base;
-    const response = await runCli(assembly.catalog, argv, callOptions);
-    return {
-      exitCode: response.exitCode,
-      envelope: JSON.parse(response.stdout) as PreflightEnvelope,
-    };
-  } finally {
-    if (previous === undefined) delete process.env.FORGE_SESSION;
-    else process.env.FORGE_SESSION = previous;
-    assembly.close?.();
-  }
-}
-
-async function proposeAndAdoptDecision(
-  root: string,
-  title: string,
-  session = "pf-test",
-) {
-  const assembly = createAssembly(root);
-  const previous = process.env.FORGE_SESSION;
-  process.env.FORGE_SESSION = session;
-  try {
-    const proposeRes = await runCli(
-      assembly.catalog,
-      [
-        "decision",
-        "propose",
-        "--input",
-        JSON.stringify({ title, summary: `Summary for ${title}` }),
-      ],
-      localCall(assembly),
-    );
-    const proposed = JSON.parse(proposeRes.stdout) as {
-      ok: boolean;
-      result?: { id: string; revision: number };
-    };
-    expect(proposed.ok, proposeRes.stdout).toBe(true);
-    const id = proposed.result!.id;
-    const adoptInput = { id, expectRevision: proposed.result!.revision };
-    const approval = relay(
-      assembly,
-      "decision.adopt",
-      adoptInput,
-      "approve",
-    );
-    const adoptRes = await runCli(
-      assembly.catalog,
-      [
-        "decision",
-        "adopt",
-        "--input",
-        JSON.stringify({ ...adoptInput, approval }),
-      ],
-      localCall(assembly),
-    );
-    const adopted = JSON.parse(adoptRes.stdout) as { ok: boolean };
-    expect(adopted.ok, adoptRes.stdout).toBe(true);
-    return id;
-  } finally {
-    if (previous === undefined) delete process.env.FORGE_SESSION;
-    else process.env.FORGE_SESSION = previous;
-    assembly.close?.();
-  }
-}
-
-test("happy path is deterministic and performs no writes or claims", async () => {
+test("happy path is deterministic and performs no writes or claims", () => {
   const ws = makeWorkspace({ name: "alpha-app" });
   try {
-    const first = await runForge(ws.root, ["project", "preflight", "--json"]);
-    const second = await runForge(ws.root, ["project", "preflight", "--json"]);
-    expect(first.exitCode).toBe(0);
-    expect(second.exitCode).toBe(0);
+    const first = ws.cli(["project", "preflight", "--json"]);
+    const second = ws.cli(["project", "preflight", "--json"]);
+    expect(first.exitCode, first.stdout + first.stderr).toBe(0);
+    expect(second.exitCode, second.stdout + second.stderr).toBe(0);
     expect(first.envelope.ok).toBe(true);
-    expect(second.envelope.ok).toBe(true);
     expect(first.envelope.result?.project).toBe("alpha-app");
     expect(first.envelope.result?.incarnation).toBe(ws.projectId);
     expect(first.envelope.result?.visibility).toBe("local");
-    expect(first.envelope.result?.snapshot_rev).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(first.envelope.result?.snapshot_rev).toMatch(
+      /^sha256:[0-9a-f]{64}$/,
+    );
     expect(first.envelope.result?.pack).toBe(second.envelope.result?.pack);
     expect(first.envelope.result?.snapshot_rev).toBe(
       second.envelope.result?.snapshot_rev,
@@ -203,29 +193,29 @@ test("happy path is deterministic and performs no writes or claims", async () =>
   }
 });
 
-test("explicit matching project returns the same packet as omitted", async () => {
+test("explicit matching project returns the same packet as omitted", () => {
   const ws = makeWorkspace({ name: "beta-app" });
   try {
-    const omitted = await runForge(ws.root, ["project", "preflight", "--json"]);
-    const explicit = await runForge(ws.root, [
+    const omitted = ws.cli(["project", "preflight", "--json"]);
+    const explicit = ws.cli([
       "project",
       "preflight",
       "--input",
       JSON.stringify({ project: "beta-app" }),
       "--json",
     ]);
-    expect(omitted.exitCode).toBe(0);
-    expect(explicit.exitCode).toBe(0);
+    expect(omitted.exitCode, omitted.stdout).toBe(0);
+    expect(explicit.exitCode, explicit.stdout).toBe(0);
     expect(explicit.envelope.result).toEqual(omitted.envelope.result);
   } finally {
     ws.cleanup();
   }
 });
 
-test("wrong explicit project is refused with WRONG_SCOPE", async () => {
+test("wrong explicit project is refused with WRONG_SCOPE", () => {
   const ws = makeWorkspace({ name: "gamma-app" });
   try {
-    const res = await runForge(ws.root, [
+    const res = ws.cli([
       "project",
       "preflight",
       "--input",
@@ -234,19 +224,19 @@ test("wrong explicit project is refused with WRONG_SCOPE", async () => {
     ]);
     expect(res.exitCode).not.toBe(0);
     expect(res.envelope.ok).toBe(false);
-    expect(res.envelope.error?.code).toBe("WRONG_SCOPE");
+    expect(res.envelope.error?.code, res.stdout).toBe("WRONG_SCOPE");
   } finally {
     ws.cleanup();
   }
 });
 
-test("missing project manifest is refused with CONTEXT_MISSING", async () => {
+test("missing project manifest is refused with CONTEXT_MISSING", () => {
   const ws = makeWorkspace({ withManifest: false });
   try {
-    const res = await runForge(ws.root, ["project", "preflight", "--json"]);
+    const res = ws.cli(["project", "preflight", "--json"]);
     expect(res.exitCode).not.toBe(0);
     expect(res.envelope.ok).toBe(false);
-    expect(res.envelope.error?.code).toBe("CONTEXT_MISSING");
+    expect(res.envelope.error?.code, res.stdout).toBe("CONTEXT_MISSING");
   } finally {
     ws.cleanup();
   }
@@ -274,31 +264,31 @@ test("conflicting project manifests across two roots refuse with INPUT_CONFLICT"
   }
 });
 
-test("notes from another project root or device are excluded", async () => {
+test("notes from another project root or device are excluded", () => {
   const sharedDevice = mkdtempSync(join(tmpdir(), "forge-pf-shared-dev-"));
   const wsA = makeWorkspace({ name: "proj-a", deviceRoot: sharedDevice });
   const wsB = makeWorkspace({ name: "proj-b", deviceRoot: sharedDevice });
   try {
-    const addNote = async (root: string, text: string, level: string) => {
-      const res = await runForge(root, [
+    const addNote = (
+      ws: ReturnType<typeof makeWorkspace>,
+      text: string,
+      level: string,
+    ) => {
+      const res = ws.cli([
         "memory",
         "add",
         "--input",
         JSON.stringify({ text, level }),
         "--json",
       ]);
-      expect(res.exitCode).toBe(0);
+      expect(res.exitCode, res.stdout).toBe(0);
     };
-    await addNote(wsA.root, "alpha-only-project-note", "project");
-    await addNote(wsA.root, "device-wide-secret-note", "device");
-    await addNote(wsB.root, "beta-only-project-note", "project");
+    addNote(wsA, "alpha-only-project-note", "project");
+    addNote(wsA, "device-wide-secret-note", "device");
+    addNote(wsB, "beta-only-project-note", "project");
 
-    const preflightA = await runForge(wsA.root, [
-      "project",
-      "preflight",
-      "--json",
-    ]);
-    expect(preflightA.exitCode).toBe(0);
+    const preflightA = wsA.cli(["project", "preflight", "--json"]);
+    expect(preflightA.exitCode, preflightA.stdout).toBe(0);
     const texts = preflightA.envelope.result?.notes.map((n) => n.text.text);
     expect(texts).toContain("alpha-only-project-note");
     expect(texts).not.toContain("device-wide-secret-note");
@@ -310,17 +300,49 @@ test("notes from another project root or device are excluded", async () => {
   }
 });
 
-test("fresh read after adopting a decision includes it and updates snapshot_rev", async () => {
+test("fresh read after adopting a decision includes it and updates snapshot_rev", () => {
   const ws = makeWorkspace({ name: "delta-app" });
   try {
-    const before = await runForge(ws.root, ["project", "preflight", "--json"]);
-    expect(before.exitCode).toBe(0);
+    const before = ws.cli(["project", "preflight", "--json"]);
+    expect(before.exitCode, before.stdout).toBe(0);
     const beforeRev = before.envelope.result?.snapshot_rev;
 
-    const id = await proposeAndAdoptDecision(ws.root, "Use local preflight");
+    const proposed = ws.cli([
+      "decision",
+      "propose",
+      "--input",
+      JSON.stringify({
+        title: "Use local preflight",
+        summary: "Read bound project state in one shot.",
+      }),
+      "--json",
+    ]);
+    expect(proposed.exitCode, proposed.stdout).toBe(0);
+    const id = (proposed.envelope.result as unknown as { id: string }).id;
+    const rev = (proposed.envelope.result as unknown as { revision: number })
+      .revision;
+    const firstAdopt = ws.cli([
+      "decision",
+      "adopt",
+      "--input",
+      JSON.stringify({ id, expectRevision: rev }),
+      "--json",
+    ]);
+    const approval = approvalReply(firstAdopt.envelope, {
+      harness: "fixture",
+      thread: "fixture",
+    });
+    const adopted = ws.cli([
+      "decision",
+      "adopt",
+      "--input",
+      JSON.stringify({ id, expectRevision: rev, approval }),
+      "--json",
+    ]);
+    expect(adopted.exitCode, adopted.stdout).toBe(0);
 
-    const after = await runForge(ws.root, ["project", "preflight", "--json"]);
-    expect(after.exitCode).toBe(0);
+    const after = ws.cli(["project", "preflight", "--json"]);
+    expect(after.exitCode, after.stdout).toBe(0);
     expect(after.envelope.result?.snapshot_rev).not.toBe(beforeRev);
     expect(after.envelope.result?.decisions.map((d) => d.id)).toContain(id);
   } finally {
@@ -331,112 +353,78 @@ test("fresh read after adopting a decision includes it and updates snapshot_rev"
 test("preflight issues bounded store calls regardless of record count", async () => {
   const ws = makeWorkspace({ name: "bound-app" });
   try {
-    for (let i = 0; i < 6; i += 1) {
-      await runForge(ws.root, [
-        "memory",
-        "add",
-        "--input",
-        JSON.stringify({ text: `note-${i}`, level: "project" }),
-        "--json",
-      ]);
-      await runForge(ws.root, [
-        "issue",
-        "create",
-        "--input",
-        JSON.stringify({ title: `issue-${i}` }),
-        "--json",
-      ]);
-    }
-    const assembly = createAssembly(ws.root);
-    const invoked: string[] = [];
-    const originalInvoke = assembly.catalog.invoke.bind(assembly.catalog);
-    assembly.catalog.invoke = (req, signal) => {
-      invoked.push(req.op);
-      return originalInvoke(req, signal);
-    };
-    try {
-      const response = await runCli(
-        assembly.catalog,
-        ["project", "preflight", "--json"],
-        localCall(assembly),
-      );
-      expect(response.exitCode).toBe(0);
-      const nestedReads = invoked.filter((op) => op !== "project.preflight");
-      expect(nestedReads.length).toBeLessThanOrEqual(4);
-    } finally {
-      assembly.close?.();
-    }
+    const calls: string[] = [];
+    const packet = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: async (opName) => {
+        calls.push(opName);
+        if (opName === "decision.list") {
+          return {
+            truncated: false,
+            decisions: Array.from({ length: 25 }, (_, i) => ({
+              id: `d-${i + 1}`,
+              revision: 1,
+              status: "adopted",
+              title: {
+                kind: "untrusted",
+                source: `decision/d-${i + 1}`,
+                text: `Decision ${i + 1}`,
+              },
+              updatedAt: "2026-12-21T00:00:00Z",
+              pendingDocTargets: i === 0 ? ["docs/arch.md"] : [],
+            })),
+          };
+        }
+        if (opName === "memory.list") {
+          return {
+            truncated: false,
+            notes: Array.from({ length: 15 }, (_, i) => ({
+              id: `n:${i + 1}`,
+              text: {
+                kind: "untrusted",
+                source: `memory:n:${i + 1}`,
+                text: `Note ${i + 1}`,
+              },
+              updatedAt: `2026-12-21T00:00:${String(i).padStart(2, "0")}Z`,
+            })),
+          };
+        }
+        return {
+          truncated: false,
+          items: Array.from({ length: 30 }, (_, i) => ({
+            id: `pf-${i + 1}`,
+            title: `Issue ${i + 1}`,
+            status: "open",
+            labels: i === 0 ? ["p0"] : ["p2"],
+            updatedAt: "2026-12-21T00:00:00Z",
+          })),
+        };
+      },
+    });
+    expect(calls).toEqual(["decision.list", "memory.list", "issue.list"]);
+    expect(packet.decisions.length).toBe(25);
+    expect(packet.notes.length).toBe(3);
+    expect(packet.priorities.length).toBe(3);
+    expect(packet.priorities[0]?.id).toBe("pf-1");
+    expect(packet.doc_drift.length).toBe(1);
+    expect(packet.doc_drift[0]?.path).toBe("docs/arch.md");
   } finally {
     ws.cleanup();
   }
 });
 
-test("CLI and MCP stdio surfaces return the same preflight packet", async () => {
+test("CLI and MCP stdio surfaces return the same preflight packet", () => {
   const ws = makeWorkspace({ name: "parity-app" });
-  const bin = resolve("dist/bin/forge.js");
-  const node = Bun.which("node")!;
   try {
-    const cli = await runForge(ws.root, ["project", "preflight", "--json"]);
-    expect(cli.exitCode).toBe(0);
-    const assembly = createAssembly(ws.root);
-    try {
-      const handlers = createMcpHandlers(assembly.mcpCatalog, assembly.exposure, {
-        context: localContext(assembly, { kind: "agent", id: "mcp" }),
-        resolveContext: localIdentityResolver(ws.device, { ...process.env }, false),
-      });
-      const mcp = await handlers.callTool("project_preflight", {});
-      const parsed = JSON.parse(
-        (mcp.content[0] as { text: string }).text,
-      ) as PreflightEnvelope;
-      expect(parsed.ok).toBe(true);
-      expect(parsed.result).toEqual(cli.envelope.result);
-    } finally {
-      assembly.close?.();
-    }
-    const stdio = spawnSync(node, [bin, "--mcp"], {
-      cwd: ws.root,
-      env: {
-        ...process.env,
-        FORGE_DEVICE_ROOT: ws.device,
-        FORGE_DEVICE_ID: "pf-stdio",
-        FORGE_SESSION: "pf-stdio",
-      },
-      input: [
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "initialize",
-          params: {
-            protocolVersion: "2025-11-25",
-            capabilities: {},
-            clientInfo: { name: "pf-test", version: "1" },
-          },
-        }),
-        JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: 2,
-          method: "tools/call",
-          params: { name: "project_preflight", arguments: {} },
-        }),
-      ].join("\n") + "\n",
-      encoding: "utf8",
-      timeout: 20_000,
-      windowsHide: true,
-    });
-    expect(stdio.status, stdio.stderr + stdio.stdout).toBe(0);
-    const line = stdio.stdout
-      .split(/\r?\n/)
-      .find((text) => text.includes('"id":2'));
-    expect(line).toBeDefined();
-    const reply = JSON.parse(line!) as {
-      result?: { content?: { text: string }[] };
-    };
-    const stdioEnvelope = JSON.parse(
-      reply.result?.content?.[0]?.text ?? "{}",
-    ) as PreflightEnvelope;
-    expect(stdioEnvelope.ok).toBe(true);
-    expect(stdioEnvelope.result).toEqual(cli.envelope.result);
+    const cli = ws.cli(["project", "preflight", "--json"]);
+    expect(cli.exitCode, cli.stdout).toBe(0);
+    const mcp = ws.mcpCall("project_preflight", {});
+    expect(mcp?.ok).toBe(true);
+    expect(mcp?.result).toEqual(cli.envelope.result);
   } finally {
     ws.cleanup();
   }
