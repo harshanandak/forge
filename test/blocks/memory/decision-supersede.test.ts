@@ -91,7 +91,9 @@ test("supersede replaces adopted decision and creates pending doc-sync obligatio
     docTargets: ["docs/arch.md", "docs/guide/setup.md"],
   });
   expect(result.obligations).toHaveLength(2);
-  expect(result.obligations.map((o) => [o.decisionId, o.target, o.status])).toEqual([
+  expect(
+    result.obligations.map((o) => [o.decisionId, o.target, o.status]),
+  ).toEqual([
     ["D-002", "docs/arch.md", "pending"],
     ["D-002", "docs/guide/setup.md", "pending"],
   ]);
@@ -190,7 +192,10 @@ test("fault after counter read leaves counter and decisions unchanged and retry 
   let injected = true;
   const faultState = {
     ...state,
-    putMany(entries: Parameters<typeof state.putMany>[0], options?: Parameters<typeof state.putMany>[1]) {
+    putMany(
+      entries: Parameters<typeof state.putMany>[0],
+      options?: Parameters<typeof state.putMany>[1],
+    ) {
       if (injected) {
         injected = false;
         throw new Error("injected fault before batch");
@@ -221,9 +226,9 @@ test("fault after counter read leaves counter and decisions unchanged and retry 
   expect(state.get("meta/decision-counter")?.value).toEqual({ last: 1 });
   expect(state.get("decision-id/D-002")).toBeUndefined();
   expect(state.list("doc-sync/")).toHaveLength(0);
-  expect((state.get("decision/000000001")?.value as { status: string }).status).toBe(
-    "adopted",
-  );
+  expect(
+    (state.get("decision/000000001")?.value as { status: string }).status,
+  ).toBe("adopted");
 
   const retried = entry["decision.supersede"]!({
     input: {
@@ -253,12 +258,16 @@ test("idempotent retry with same intent_id returns original result without extra
     docTargets: ["docs/a.md"],
     intent_id: "supersede-intent-1",
   };
-  const first = done(await dispatchCall(harness, "decision.supersede", payload)) as {
+  const first = done(
+    await dispatchCall(harness, "decision.supersede", payload),
+  ) as {
     id: string;
     revision: number;
     predecessorId: string;
   };
-  const second = done(await dispatchCall(harness, "decision.supersede", payload)) as {
+  const second = done(
+    await dispatchCall(harness, "decision.supersede", payload),
+  ) as {
     id: string;
     revision: number;
     predecessorId: string;
@@ -323,7 +332,11 @@ test("stale expectRevision is refused without changing records", async () => {
 test("proposed and already superseded predecessors are refused", async () => {
   const { h: harness, adopted } = await setupAdopted();
   const proposed = done(
-    await harness.call("decision.propose", { title: "Draft", text: "Draft." }, agent),
+    await harness.call(
+      "decision.propose",
+      { title: "Draft", text: "Draft." },
+      agent,
+    ),
   ) as { id: string; revision: number };
 
   const fromProposed = await harness.call("decision.supersede", {
@@ -356,7 +369,8 @@ test("proposed and already superseded predecessors are refused", async () => {
     approval: ownerApproval,
   });
   expect(fromSuperseded.ok).toBe(false);
-  if (!fromSuperseded.ok) expect(fromSuperseded.error.code).toBe("INPUT_CONFLICT");
+  if (!fromSuperseded.ok)
+    expect(fromSuperseded.error.code).toBe("INPUT_CONFLICT");
 }, 60_000);
 
 test("invalid docTargets are refused before any write", async () => {

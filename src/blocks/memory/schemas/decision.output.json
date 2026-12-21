@@ -11,7 +11,7 @@
       "minimum": 1
     },
     "status": {
-      "enum": ["proposed", "adopted"]
+      "enum": ["proposed", "adopted", "superseded"]
     },
     "revision": {
       "type": "integer",
@@ -100,6 +100,12 @@
     },
     "consequences": {
       "$ref": "defs.json#/$defs/Untrusted"
+    },
+    "supersedes": { "type": "string", "maxLength": 40 },
+    "supersededBy": { "type": "string", "maxLength": 40 },
+    "pendingDocTargets": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 400 }
     }
   },
   "additionalProperties": false,

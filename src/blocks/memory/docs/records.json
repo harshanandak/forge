@@ -171,6 +171,22 @@
       "description": "Approval defaults to owner. /blocks/memory/config/approval/adopt can be agent to accept an agent reason; decision list returns the adoption audit. Supply approval {by:\"owner\",quote:\"their words\"} to ask for the owner's approval: Forge returns APPROVAL_REQUIRED with a request id and a plain question. Ask the owner, then retry the same input with approval {request,quote,source:{harness,thread}}, the quote copied exactly from their reply. A request is single use and bound to this operation and its arguments. Supply {by:\"agent\",reason:\"why\"} for an agent decision where policy allows. Missing approval returns HUMAN_REQUIRED with the next step. Approval words are untrusted data, returned fenced with a stable timestamp. /blocks/memory/config/approval/ownerTags defaults to rule, preference and decision; forgetting or undoing these tags, restoring them as new notes, or removing one on edit requires owner approval.",
       "examples": [{ "input": { "id": "D-001", "expectRevision": 1 } }]
     },
+    "decision.supersede": {
+      "title": "Supersede a decision",
+      "summary": "Atomically supersede an adopted decision and record pending doc-sync obligations.",
+      "description": "Takes an adopted decision id and expectRevision, successor content, approval using the same policy as decision.adopt, and optional repo-relative docTargets. Marks the predecessor superseded, writes the approved successor with backlinks, and writes one pending doc-sync record per target in one atomic batch. Carries predecessor pending docTargets forward. Supports intent_id for idempotent replay.",
+      "examples": [
+        {
+          "input": {
+            "id": "D-001",
+            "expectRevision": 2,
+            "title": "Updated decision",
+            "text": "Replacement text.",
+            "docTargets": ["docs/arch.md"]
+          }
+        }
+      ]
+    },
     "decision.show": {
       "title": "Show a decision",
       "summary": "Show one decision by id with its full text and reasoning.",

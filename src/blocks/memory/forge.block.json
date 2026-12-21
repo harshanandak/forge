@@ -199,6 +199,18 @@
       "stability": "stable",
       "timeoutMs": 15000
     },
+    "decision.supersede": {
+      "input": "schemas/supersede.input.json",
+      "output": "schemas/supersede.output.json",
+      "context": "project",
+      "effects": ["decision:write"],
+      "args": ["id"],
+      "idempotent": false,
+      "retryKey": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 15000
+    },
     "decision.show": {
       "input": "schemas/decision.input.json",
       "output": "schemas/decision.output.json",

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "status": { "enum": ["superseded", "format_missing"] },
+    "id": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "revision": { "type": "integer", "minimum": 1 },
+    "predecessorId": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "predecessorRevision": { "type": "integer", "minimum": 1 },
+    "docTargets": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+    },
+    "obligations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "target": { "type": "string", "minLength": 1, "maxLength": 400 },
+          "decisionId": { "type": "string", "minLength": 1, "maxLength": 40 },
+          "decisionRevision": { "type": "integer", "minimum": 1 },
+          "status": { "const": "pending" }
+        },
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "target",
+          "decisionId",
+          "decisionRevision",
+          "status"
+        ]
+      }
+    },
+    "repair": { "type": "string" }
+  },
+  "additionalProperties": false,
+  "required": ["status"]
+}
