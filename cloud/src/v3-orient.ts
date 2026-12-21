@@ -198,7 +198,12 @@ type OrientComment = {
   updatedBy: unknown;
 };
 type CommentLine = { tier: AuthorTrust; text: string; bytes: number };
-type CommentText = { full: string; lines: CommentLine[]; suffix: string };
+type CommentText = {
+  full: string;
+  lines: CommentLine[];
+  suffix: string;
+  beyondWindow: number;
+};
 
 const renderComments = (
   lines: readonly CommentLine[],
@@ -212,13 +217,19 @@ function commentText(
   items: readonly OrientComment[],
   proofs: AuthorProofs,
   suffix: string,
+  beyondWindow: number,
 ): CommentText {
   const lines = items.map((entry) => {
     const tier = commentAuthorTrust(entry.commentId, entry.updatedBy, proofs);
     const text = `- [${tier}] ${oneLine(entry.commentId)} ${oneLine(entry.updatedAt)}: ${String(entry.body)}`;
     return { tier, text, bytes: encoder.encode(text).length };
   });
-  return { full: renderComments(lines, suffix), lines, suffix };
+  return {
+    full: renderComments(lines, suffix),
+    lines,
+    suffix,
+    beyondWindow,
+  };
 }
 
 function sections(
@@ -264,7 +275,16 @@ function sections(
     shown.truncated === true
       ? `(${shownItems.length} of ${String(shown.total)} comments shown)`
       : "";
-  const comments = commentText(commentItems, proofsFor(commentItems), suffix);
+  const beyondWindow =
+    shown.truncated === true
+      ? Math.max(0, Number(shown.total) - shownItems.length)
+      : 0;
+  const comments = commentText(
+    commentItems,
+    proofsFor(commentItems),
+    suffix,
+    beyondWindow,
+  );
   return {
     facts,
     comments,
@@ -292,6 +312,7 @@ interface Orient {
     cursor: string;
     partial?: true;
     count?: number;
+    beyondWindow?: number;
   }[];
   cursor?: string;
 }
@@ -351,7 +372,12 @@ function packet(
           bytes: givenBytes[name],
           cursor: cursorOf(name),
           ...(name === "comments" && filteredCount > 0
-            ? { count: filteredCount + droppedCount }
+            ? {
+                count: filteredCount + droppedCount,
+                ...(commentSection.beyondWindow > 0
+                  ? { beyondWindow: commentSection.beyondWindow }
+                  : {}),
+              }
             : {}),
         });
       } else if (name === "comments" && droppedCount + filteredCount > 0) {

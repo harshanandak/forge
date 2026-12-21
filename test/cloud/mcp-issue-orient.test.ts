@@ -111,6 +111,7 @@ type Orient = {
     cursor: string;
     partial?: true;
     count?: number;
+    beyondWindow?: number;
   }[];
   cursor?: string;
 };
@@ -384,6 +385,36 @@ test("issue_orient minTrust member with no member comments omits the section wit
     );
     expect(paged.pack).toContain("claimed note");
     expect(paged.pack).toContain("anonymous note");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("issue_orient minTrust member reports the comments beyond a fully filtered window", async () => {
+  const older = Array.from({ length: 5 }, (_, index) => ({
+    body: `older member ${index}`,
+    updatedBy: { kind: "agent", id: holder },
+    principal: memberPrincipal,
+  }));
+  const newer = Array.from({ length: 20 }, (_, index) =>
+    index % 2 === 0
+      ? { body: `newer claimed ${index}`, updatedBy: { kind: "agent", id: "agent-1" } }
+      : { body: `newer unknown ${index}` },
+  );
+  const { f, db, image } = await trustImage([...older, ...newer]);
+  try {
+    const filtered = orientMcpV3Issue(
+      db,
+      image,
+      { id: "forge-1", minTrust: "member" },
+      time,
+      "forge",
+    );
+    expect(filtered.pack).not.toContain("## Comments");
+    expect(filtered.pack).not.toContain("older member");
+    const entry = commentOmission(filtered);
+    expect(entry?.count).toBe(20);
+    expect(entry?.beyondWindow).toBe(5);
   } finally {
     f.db.close();
   }
