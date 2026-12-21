@@ -713,7 +713,7 @@ const rows: [string, (f: Fixture) => void, string?][] = [
     "missing activated native binary",
     () => rmSync(activatedPath, { force: true }),
   ],
-  ["node entry remains", () => writeEntry(false)],
+  ["entry remains on node", () => writeEntry(false)],
   ["verify mode leaves the package unexecuted", () => {}],
   [
     "missing platform provenance",
