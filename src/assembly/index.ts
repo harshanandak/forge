@@ -1,4 +1,5 @@
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import {
@@ -428,6 +429,12 @@ export interface UnavailableBlock {
   readonly error: ForgeError;
   readonly remedy: string;
 }
+export interface AssemblyMcpMetadata {
+  readonly revision: number | undefined;
+  readonly candidates: readonly McpCandidate[];
+  readonly exposure: McpExposure;
+}
+
 export interface Assembly {
   readonly catalog: SurfaceCatalog & {
     unavailable(): readonly UnavailableBlock[];
@@ -438,9 +445,11 @@ export interface Assembly {
   readonly deviceRoot: string;
   readonly reportCapture: ReportCapture;
   readonly exposure: McpExposure;
+  readonly mcpSetupRevision: () => number | undefined;
+  readonly mcpMetadata: () => AssemblyMcpMetadata;
   /** Stateful discovery consumers load admission; plain help stays store-free. */
   prepareTrust(): Promise<void>;
-  warmCall<T>(run: () => Promise<T>): Promise<T>;
+  warmCall<T>(run: () => T): T;
   close(): Promise<void>;
 }
 function trustRecord(value: unknown): TrustRecord | undefined {
@@ -872,39 +881,85 @@ async function assemble(
   type SetupWarning = { name: string; paths: readonly string[] };
   type SetupEntry = RecordedSetup & {
     readonly generation: number;
+    readonly revision: number;
+    readonly pathsKey: string;
     readonly show: ShowResult;
     snapshot?: ReturnType<typeof buildSnapshot>;
     snapshotWarnings: readonly SetupWarning[];
     deviceSnapshot?: ReturnType<typeof buildSnapshot>;
     deviceSnapshotWarnings: readonly SetupWarning[];
   };
+  type WarmSetup = {
+    readonly pathRecord: ReadPathRecord;
+    readonly paths: Map<
+      string,
+      { readonly generation: number; readonly capturedAtNs: bigint }
+    >;
+  };
   const setupEntries = new Map<string, SetupEntry>();
+  const warmSetup = new AsyncLocalStorage<WarmSetup>();
   let setupGeneration = 0;
-  let callPathRecord: ReadPathRecord | undefined;
+  let setupRevision = 0;
   let activeSetupRecorder: SetupFileRecorder | undefined;
   const setupKey = (
     derived: readonly DetectionObservation[],
     inProject: boolean,
   ) => JSON.stringify([inProject, derived]);
+  const setupPathRecord = () => warmSetup.getStore()?.pathRecord;
+  function setupPathsKey(paths: RecordedSetup["paths"]): string {
+    return [...paths]
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(
+        ([path, record]) =>
+          `${JSON.stringify(path)}:${typeof record === "string" ? record : `[${record.map(String).join(",")}]`}`,
+      )
+      .join("\n");
+  }
   function validSetup(key: string) {
     const found = setupEntries.get(key);
     if (found === undefined) return undefined;
     setupEntries.delete(key);
-    if (
-      found.generation !== setupGeneration ||
-      !recordedPathsUnchanged(found.paths, found.capturedAtNs, callPathRecord)
-    )
-      return undefined;
+    let valid = found.generation === setupGeneration;
+    if (valid) {
+      const warm = warmSetup.getStore();
+      if (warm === undefined) {
+        valid = recordedPathsUnchanged(found.paths, found.capturedAtNs);
+      } else {
+        const shared = warm.paths.get(found.pathsKey);
+        valid =
+          shared?.generation === setupGeneration &&
+          found.capturedAtNs >= shared.capturedAtNs
+            ? true
+            : recordedPathsUnchanged(
+                found.paths,
+                found.capturedAtNs,
+                warm.pathRecord,
+              );
+        if (
+          valid &&
+          (shared === undefined ||
+            shared.generation !== setupGeneration ||
+            found.capturedAtNs < shared.capturedAtNs)
+        )
+          warm.paths.set(found.pathsKey, {
+            generation: setupGeneration,
+            capturedAtNs: found.capturedAtNs,
+          });
+      }
+    }
+    if (!valid) return undefined;
     setupEntries.set(key, found);
     return found;
   }
-  async function warmCall<T>(run: () => Promise<T>): Promise<T> {
-    callPathRecord = rememberedPathRecords();
-    try {
-      return await run();
-    } finally {
-      callPathRecord = undefined;
-    }
+  function warmCall<T>(run: () => T): T {
+    if (warmSetup.getStore() !== undefined) return run();
+    return warmSetup.run(
+      {
+        pathRecord: rememberedPathRecords(),
+        paths: new Map(),
+      },
+      run,
+    );
   }
   function storeSetup(key: string, setup: SetupEntry): void {
     if (setup.generation !== setupGeneration) return;
@@ -983,7 +1038,7 @@ async function assemble(
     const key = setupKey(derived, inProject);
     const cached = validSetup(key);
     if (cached !== undefined) return structuredClone(cached.show);
-    const recorder = new SetupFileRecorder(callPathRecord);
+    const recorder = new SetupFileRecorder(setupPathRecord());
     recorder.record(root);
     recordProjectPath(join(root, ".forge", "config.yaml"), recorder);
     activeSetupRecorder = recorder;
@@ -994,6 +1049,8 @@ async function assemble(
         storeSetup(key, {
           ...recorded,
           generation,
+          revision: ++setupRevision,
+          pathsKey: setupPathsKey(recorded.paths),
           show: structuredClone(show),
           snapshotWarnings: [],
           deviceSnapshotWarnings: [],
@@ -1208,7 +1265,7 @@ async function assemble(
       activeSetupRecorder?.merge(beforeExecution.detectedRecorder);
       return beforeExecution.detected;
     }
-    const recorder = new SetupFileRecorder(callPathRecord);
+    const recorder = new SetupFileRecorder(setupPathRecord());
     const observations = detectProject(detectionFiles(recorder)).observations;
     if (beforeExecution !== undefined) {
       beforeExecution.detected = observations;
@@ -1312,6 +1369,39 @@ async function assemble(
   function mcpSnapshot(call: CallScope): ReturnType<typeof snapshot> {
     mcpConfig(call);
     return snapshot(call);
+  }
+  function mcpListedCandidates(
+    current: ReturnType<typeof snapshot>,
+  ): readonly McpCandidate[] {
+    return [
+      ...configCandidates(),
+      grantCandidate,
+      ...current.candidates.filter(
+        (entry) =>
+          exposesReport(entry, current.document.mcp) || isReportFiling(entry),
+      ),
+    ];
+  }
+  function cachedMcpRevision(call: CallScope): number | undefined {
+    const setup = setupEntries.get(setupKey(call.derived, call.inProject));
+    return setup?.snapshot === undefined ? undefined : setup.revision;
+  }
+  function mcpSetupRevision(): number | undefined {
+    const call = callScope();
+    const key = setupKey(call.derived, call.inProject);
+    const cached = validSetup(key);
+    if (cached?.snapshot !== undefined) return cached.revision;
+    mcpSnapshot(call);
+    return cachedMcpRevision(call);
+  }
+  function mcpMetadata(): AssemblyMcpMetadata {
+    const call = callScope();
+    const current = mcpSnapshot(call);
+    return {
+      revision: cachedMcpRevision(call),
+      candidates: mcpListedCandidates(current),
+      exposure: current.document.mcp ?? {},
+    };
   }
   function requireMcpEffects(
     exposure: McpExposure | undefined,
@@ -2367,15 +2457,7 @@ async function assemble(
       const call = callScope();
       if (mcp) {
         const current = mcpSnapshot(call);
-        return [
-          ...configCandidates(),
-          grantCandidate,
-          ...current.candidates.filter(
-            (entry) =>
-              exposesReport(entry, current.document.mcp) ||
-              isReportFiling(entry),
-          ),
-        ];
+        return mcpListedCandidates(current);
       }
       const candidates = [...snapshot(call, true).candidates];
       if (
@@ -4769,6 +4851,8 @@ async function assemble(
     get exposure() {
       return mcpSnapshot(callScope()).document.mcp ?? {};
     },
+    mcpSetupRevision,
+    mcpMetadata,
     async prepareTrust() {
       await trustState.open(false);
     },
