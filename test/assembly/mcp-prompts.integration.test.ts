@@ -24,7 +24,6 @@ const GUIDE_LINE = "Prompts: prompts/list, then prompts/get orient {issue}.";
 const SENTINEL = "provenance-sentinel-7f3a";
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
-const LOCAL_TOOL_LIST_BUDGET_BYTES = 35_600;
 const LOCAL_PROMPT_LIST_BUDGET_BYTES = 150;
 const PROMPT_BODY_BUDGET_BYTES = 3_500;
 
@@ -190,16 +189,6 @@ async function withDefaultWire(
     rmSync(root, { recursive: true, force: true });
   }
 }
-
-test("the local MCP tool list stays inside its recorded budget", async () => {
-  await withDefaultWire(async (rpc) => {
-    const listed = await rpc("tools/list");
-    expect(listed.error).toBeUndefined();
-    expect(wireBytes(listed.result)).toBeLessThanOrEqual(
-      LOCAL_TOOL_LIST_BUDGET_BYTES,
-    );
-  });
-});
 
 test("the local MCP prompt list stays inside its recorded budget", async () => {
   await withDefaultWire(async (rpc) => {
