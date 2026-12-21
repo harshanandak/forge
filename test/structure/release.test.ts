@@ -172,10 +172,18 @@ function requiredReadback(w: ReturnType<typeof workflow>) {
   const runs = steps.map((s) => s.run ?? "").join("\n");
   for (const command of [
     "npm install --ignore-scripts",
+    "allow-scripts=@southbrick/forge",
+    "npm rebuild @southbrick/forge --foreground-scripts",
     "npm audit signatures",
+    "node dist/bin/install-native.js",
+    "./node_modules/.bin/forge",
     "tools/release/readback.mjs",
   ])
     assert.ok(runs.includes(command), `required readback command: ${command}`);
+  assert.doesNotMatch(runs, /--allow-scripts(?:=|\s|$)/);
+  assert.doesNotMatch(runs, /--dangerously-allow-all-scripts/);
+  assert.doesNotMatch(runs, /bun pm trust/);
+  assert.doesNotMatch(runs, /npx --yes/);
 }
 test("release approvals, dependency chain and OIDC cannot be bypassed", () => {
   const w = workflow();
@@ -260,7 +268,9 @@ test("release actions are immutable and no npm token is configured", () => {
 test("cold installs use runner-scoped caches and a private Windows consumer root", () => {
   const job = workflow().jobs.readback;
   expect(job?.env).toBeUndefined();
-  const cold = job?.steps.find((step) => step.run?.includes("npx --yes"));
+  const cold = job?.steps.find((step) =>
+    step.run?.includes("npm install --ignore-scripts"),
+  );
   expect(cold?.env).toEqual({
     CI_RUN: "${{ inputs.run_id }}",
     EXPECTED_COMMIT: "${{ needs.verify.outputs.source_sha }}",
@@ -282,6 +292,56 @@ test("cold installs use runner-scoped caches and a private Windows consumer root
       `cd "$FORGE_RELEASE_READBACK_ROOT/${consumer}"`,
     );
   expect(cold?.run).not.toMatch(/\$RUNNER_TEMP\/(npm|bun)-smoke/);
+}, 1000);
+
+test("readback verifies before activation and runs only the Forge postinstall", () => {
+  const cold = workflow().jobs.readback?.steps.find((step) =>
+    step.run?.includes("npm install --ignore-scripts"),
+  );
+  assert.ok(cold?.run);
+  const run = cold.run!;
+  const at = (command: string) => {
+    const index = run.indexOf(command);
+    assert.notEqual(index, -1, command);
+    return index;
+  };
+  const npmInstall = at(
+    'npm install --ignore-scripts "@southbrick/forge@$VERSION"',
+  );
+  const npmAudit = at("npm audit signatures --json --include-attestations");
+  const npmVerify = at('"$GITHUB_WORKSPACE/platform-packed" verify');
+  const npmRebuild = at("npm rebuild @southbrick/forge --foreground-scripts");
+  const npmNative = at('"$GITHUB_WORKSPACE/platform-packed" native');
+  const npmVersion = at(
+    '[[ $("./node_modules/.bin/forge" --version) == "$VERSION" ]]',
+  );
+  assert.ok(npmInstall < npmAudit);
+  assert.ok(npmAudit < npmVerify);
+  assert.ok(npmVerify < npmRebuild);
+  assert.ok(npmRebuild < npmNative);
+  assert.ok(npmNative < npmVersion);
+  const bunAdd = at('bun add --ignore-scripts "@southbrick/forge@$VERSION"');
+  const bunVerify = run.indexOf(
+    '"$GITHUB_WORKSPACE/platform-packed" verify',
+    bunAdd,
+  );
+  const bunPostinstall = at(
+    'npm_config_user_agent="npm/readback" node dist/bin/install-native.js',
+  );
+  const bunNative = run.indexOf(
+    '"$GITHUB_WORKSPACE/platform-packed" native',
+    bunPostinstall,
+  );
+  const bunVersion = run.indexOf(
+    '[[ $("./node_modules/.bin/forge" --version) == "$VERSION" ]]',
+    bunNative,
+  );
+  assert.ok(bunAdd < bunVerify);
+  assert.ok(bunVerify < bunPostinstall);
+  assert.ok(bunPostinstall < bunNative);
+  assert.ok(bunNative < bunVersion);
+  assert.equal(run.match(/npm rebuild/g)?.length, 1);
+  assert.equal(run.match(/node dist\/bin\/install-native\.js/g)?.length, 1);
 }, 1000);
 
 test("promotion derives the channel and polls the tag after the write", () => {
@@ -339,9 +399,12 @@ test("promotion requires the installed registry journey and exact identity/prove
   const runs = job.steps.map((step) => step.run ?? "").join("\n");
   expect(runs).toContain("--include-attestations");
   expect(runs).toContain("tools/release/readback.mjs");
-  expect(runs.match(/readback\.mjs[^\n]*platform-packed/g)).toHaveLength(2);
+  expect(runs.match(/readback\.mjs[^\n]*platform-packed/g)).toHaveLength(4);
   const proof = new URL("../../tools/release/readback.mjs", import.meta.url);
-  expect(readFileSync(proof, "utf8")).toContain('"--version", "--json"');
+  const proofText = readFileSync(proof, "utf8");
+  expect(proofText).toContain('"--version", "--json"');
+  expect(proofText).toContain("gunzipSync");
+  expect(proofText).toContain('".bin", "forge"');
   const journeys = new URL("../../tools/release/journeys.mjs", import.meta.url);
   expect(readFileSync(journeys, "utf8")).toMatch(/\b480_000\b/);
   expect(workflow().jobs.promote?.needs).toContain("readback");
@@ -367,7 +430,7 @@ for (const change of [
   test(`release guard refuses ${change}`, () => {
     const w = workflow();
     const cold = w.jobs.readback!.steps.find((s) =>
-      s.run?.includes("npx --yes"),
+      s.run?.includes("npm install --ignore-scripts"),
     )!;
     if (change === "omitted")
       cold.run = cold.run!.replaceAll(

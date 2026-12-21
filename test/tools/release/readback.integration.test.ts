@@ -7,10 +7,12 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { parse } from "yaml";
 import { version } from "../../../src/version.ts";
 import {
@@ -37,9 +39,59 @@ const targetKeys = [
 const platformPackage = (key: string) => `@southbrick/forge-${key}`;
 const platformKey = `${process.platform}-${process.arch}`;
 const platformName = platformPackage(platformKey);
-const platformBytes = Buffer.from(`reviewed platform ${platformName}`);
-const platformDigest = hash("sha512", platformBytes);
-const platformIntegrity = "sha512-" + hash("sha512", platformBytes, "base64");
+const nativeExecutable =
+  process.platform === "win32" ? "forge-native.exe" : "forge-native";
+type Entry = { name: string; mode: number; data: Buffer };
+function numberField(
+  header: Buffer,
+  value: number,
+  offset: number,
+  length: number,
+): void {
+  header.write(value.toString(8).padStart(length - 1, "0"), offset, length - 1);
+}
+function tar(entries: Entry[]): Buffer {
+  const parts: Buffer[] = [];
+  for (const entry of entries) {
+    const header = Buffer.alloc(512);
+    header.write(entry.name, 0, 100);
+    numberField(header, entry.mode, 100, 8);
+    numberField(header, 0, 108, 8);
+    numberField(header, 0, 116, 8);
+    numberField(header, entry.data.length, 124, 12);
+    numberField(header, 0, 136, 12);
+    header.write("        ", 148, 8);
+    header.write("0", 156, 1);
+    header.write("ustar\0", 257, 6);
+    header.write("00", 263, 2);
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8);
+    const padding = Buffer.alloc((512 - (entry.data.length % 512)) % 512);
+    parts.push(header, entry.data, padding);
+  }
+  return gzipSync(Buffer.concat([...parts, Buffer.alloc(1024)]));
+}
+const targetExecutable = (key: string) =>
+  key.startsWith("win32") ? "forge-native.exe" : "forge-native";
+function makePlatformArchive(key: string, binary: Buffer): Buffer {
+  const executable = targetExecutable(key);
+  return tar([
+    {
+      name: "package/package.json",
+      mode: 0o644,
+      data: Buffer.from(
+        JSON.stringify({ name: platformPackage(key), version }),
+      ),
+    },
+    { name: "package/LICENSE", mode: 0o644, data: Buffer.from("fixture") },
+    { name: `package/${executable}`, mode: 0o755, data: binary },
+  ]);
+}
+const platformBinary = Buffer.from(`reviewed native ${platformName}`);
+const platformArchive = makePlatformArchive(platformKey, platformBinary);
+const platformDigest = hash("sha512", platformArchive);
+const platformIntegrity = "sha512-" + hash("sha512", platformArchive, "base64");
 const platformDir = join(dir, "platform-artifacts");
 const registryCwd = join(dir, "registry-cwd");
 const foreignPlatformName = platformPackage(
@@ -75,7 +127,7 @@ beforeAll(() => {
       const name = platformPackage(key);
       writeFileSync(
         join(parent, `southbrick-forge-${key}-${version}.tgz`),
-        `reviewed platform ${name}`,
+        makePlatformArchive(key, Buffer.from(`reviewed native ${name}`)),
       );
     }
   }
@@ -527,6 +579,37 @@ function fixture() {
   };
 }
 type Fixture = ReturnType<typeof fixture>;
+const platformRoot = join(installedModules, platformName);
+const activatedPath = join(installedDist, "bin", nativeExecutable);
+const nodeEntryPath = join(installedDist, "bin", "forge.js");
+const entryPath = join(installedModules, ".bin", "forge");
+function writeEntry(active: boolean): void {
+  mkdirSync(join(installedModules, ".bin"), { recursive: true });
+  rmSync(entryPath, { force: true });
+  if (process.platform === "win32") {
+    const sh = active
+      ? 'forge_native="$forge_dir/../@southbrick/forge/dist/bin/forge-native.exe"\nif [ -f "$forge_native" ]; then\n  exec "$forge_native" "$@"\nfi\n#!/bin/sh\nexec node "$basedir/../@southbrick/forge/dist/bin/forge.js" "$@"\n'
+      : "#!/bin/sh\nexec node forge.js\n";
+    const cmd = active
+      ? '@IF EXIST "%~dp0\\..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" GOTO forge_native\r\n:forge_native\r\n@"%~dp0\\..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" %*\r\n@ECHO off\r\nforge.js\r\n'
+      : "@ECHO off\r\nforge.js\r\n";
+    const ps1 = active
+      ? "$forge_native=Join-Path $forge_dir '..\\@southbrick\\forge\\dist\\bin\\forge-native.exe'\nif (Test-Path $forge_native) {\n  & $forge_native $args\n  exit $LASTEXITCODE\n}\n#!/usr/bin/env pwsh\nforge.js\n"
+      : "#!/usr/bin/env pwsh\nforge.js\n";
+    writeFileSync(entryPath, sh);
+    writeFileSync(`${entryPath}.cmd`, cmd);
+    writeFileSync(`${entryPath}.ps1`, ps1);
+  } else symlinkSync(active ? activatedPath : nodeEntryPath, entryPath);
+}
+function writeNativeLayout(): void {
+  writeFileSync(
+    join(platformRoot, "package.json"),
+    JSON.stringify({ name: platformName, version }),
+  );
+  writeFileSync(join(platformRoot, nativeExecutable), platformBinary);
+  writeFileSync(activatedPath, platformBinary);
+  writeEntry(true);
+}
 const workflow = (f: Fixture) =>
   f.statement.predicate.buildDefinition.externalParameters.workflow;
 const rows: [string, (f: Fixture) => void, string?][] = [
@@ -618,6 +701,20 @@ const rows: [string, (f: Fixture) => void, string?][] = [
     (f) =>
       Reflect.deleteProperty(f.lock.packages, `node_modules/${platformName}`),
   ],
+  [
+    "substituted installed platform binary",
+    () => writeFileSync(join(platformRoot, nativeExecutable), "foreign binary"),
+  ],
+  [
+    "substituted activated native binary",
+    () => writeFileSync(activatedPath, "foreign binary"),
+  ],
+  [
+    "missing activated native binary",
+    () => rmSync(activatedPath, { force: true }),
+  ],
+  ["node entry remains", () => writeEntry(false)],
+  ["verify mode leaves the package unexecuted", () => {}],
   [
     "missing platform provenance",
     (f) => {
@@ -743,6 +840,7 @@ for (const [name, change, expectedCommit] of rows)
     mkdirSync(join(installedDist, "bin"), { recursive: true });
     writeFileSync(join(installedDist, "package.json"), '{"type":"module"}');
     mkdirSync(join(dir, "node_modules", platformName), { recursive: true });
+    writeNativeLayout();
     change(f);
     const recordPath = join(installedDist, "build.json");
     if (f.record) writeFileSync(recordPath, JSON.stringify(f.record));
@@ -773,6 +871,9 @@ for (const [name, change, expectedCommit] of rows)
         resolve(import.meta.dirname, "../../../tools/release/readback.mjs"),
         ...paths,
         platformDir,
+        name === "verify mode leaves the package unexecuted"
+          ? "verify"
+          : "native",
       ],
       {
         env: {
@@ -788,13 +889,15 @@ for (const [name, change, expectedCommit] of rows)
         timeout: 10_000,
       },
     );
+    const verifyOnly = name === "verify mode leaves the package unexecuted";
     expect(out.exitCode === 0, out.stderr.toString()).toBe(
-      name.startsWith("accepted"),
+      name.startsWith("accepted") || verifyOnly,
     );
     expect(existsSync(marker)).toBe(
-      name.startsWith("accepted") ||
-        name.startsWith("wrong installed") ||
-        name === "dirty build",
+      !verifyOnly &&
+        (name.startsWith("accepted") ||
+          name.startsWith("wrong installed") ||
+          name === "dirty build"),
     );
     if (name.startsWith("accepted"))
       expect(out.stdout.toString()).toContain('"runId":"12345"');
@@ -821,16 +924,19 @@ for (const [name, change, expectedCommit] of rows)
       expect(removed).not.toBe(source);
       const mutant = join(dir, "guard-removed.mjs");
       writeFileSync(mutant, removed);
-      const unguarded = Bun.spawnSync([bun, mutant, ...paths, platformDir], {
-        env: {
-          ...process.env,
-          VERSION: version,
-          GITHUB_SHA: commit,
-          CI_RUN: "12345",
-          TARBALL: tarball,
+      const unguarded = Bun.spawnSync(
+        [bun, mutant, ...paths, platformDir, "native"],
+        {
+          env: {
+            ...process.env,
+            VERSION: version,
+            GITHUB_SHA: commit,
+            CI_RUN: "12345",
+            TARBALL: tarball,
+          },
+          timeout: 10_000,
         },
-        timeout: 10_000,
-      });
+      );
       expect(unguarded.exitCode, unguarded.stderr.toString()).toBe(0);
       expect(existsSync(marker)).toBe(true);
     }
