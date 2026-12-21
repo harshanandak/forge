@@ -208,7 +208,7 @@
       "idempotent": false,
       "retryKey": true,
       "callers": ["agent", "human"],
-      "stability": "stable",
+      "stability": "experimental",
       "timeoutMs": 15000
     },
     "decision.show": {
