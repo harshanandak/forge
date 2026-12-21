@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { parse } from "yaml";
 import { version } from "../../../src/version.ts";
@@ -730,6 +730,10 @@ const rows: [string, (f: Fixture) => void, string?][] = [
     () => writeFileSync(join(platformRoot, nativeExecutable), "foreign binary"),
   ],
   [
+    "missing installed platform binary",
+    () => rmSync(join(platformRoot, nativeExecutable), { force: true }),
+  ],
+  [
     "substituted activated native binary",
     () => writeFileSync(activatedPath, "foreign binary"),
   ],
@@ -926,6 +930,17 @@ for (const [name, change, expectedCommit] of rows)
     );
     if (name.startsWith("accepted"))
       expect(out.stdout.toString()).toContain('"runId":"12345"');
+    if (name === "missing installed platform binary") {
+      const stderr = out.stderr.toString();
+      expect(stderr).toContain(
+        relative(
+          dirname(installedModules),
+          join(platformRoot, nativeExecutable),
+        ),
+      );
+      expect(stderr).not.toContain(installedModules);
+      expect(stderr).not.toContain(dir);
+    }
     if (
       name.startsWith("record ") ||
       name === "substituted installed archive" ||
@@ -937,7 +952,7 @@ for (const [name, change, expectedCommit] of rows)
       );
       const removed = name.startsWith("record ")
         ? source.replace(
-            /assert\.deepEqual\(\s*read\(resolve\(dirname\(bin\), "\.\.\/build\.json"\)\),[\s\S]*?\);/,
+            /assert\.deepEqual\(\s*installedOp\(resolve\(dirname\(bin\), "\.\.\/build\.json"\), read\),[\s\S]*?\);/,
             "",
           )
         : name === "local archive"

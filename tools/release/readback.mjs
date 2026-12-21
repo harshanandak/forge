@@ -8,10 +8,18 @@ import {
   readFileSync,
   realpathSync,
 } from "node:fs";
-import { basename, dirname, join, resolve, win32 } from "node:path";
+import { basename, dirname, join, relative, resolve, win32 } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
+const scrubErrorPath = (error, pairs) => {
+  if (!(error instanceof Error)) return;
+  for (const [spelling, label] of pairs)
+    if (typeof spelling === "string" && spelling !== "")
+      error.message = error.message.split(spelling).join(label);
+  for (const key of ["path", "dest", "stdout", "stderr", "output"])
+    delete error[key];
+};
 const [bin, auditFile, lockFile, platformDir, phase] = process.argv.slice(2);
 const {
   VERSION: version,
@@ -45,7 +53,22 @@ const platformIntegrity =
 const executable =
   process.platform === "win32" ? "forge-native.exe" : "forge-native";
 const tarEntry = (file, wanted) => {
-  const tar = gunzipSync(readFileSync(file));
+  let tar;
+  try {
+    tar = gunzipSync(readFileSync(file));
+  } catch (error) {
+    const detail = error?.code ?? error?.name;
+    scrubErrorPath(error, [
+      [error?.path, basename(file)],
+      [error?.dest, basename(file)],
+      [file, basename(file)],
+    ]);
+    throw new Error(
+      `approved platform archive unreadable: ${basename(file)}` +
+        (detail === undefined ? "" : ` (${detail})`),
+      { cause: error },
+    );
+  }
   for (let offset = 0; offset + 512 <= tar.length && tar[offset] !== 0;) {
     const header = tar.subarray(offset, offset + 512);
     const name = header.toString("utf8", 0, 100).split("\0")[0];
@@ -84,14 +107,34 @@ for (let folder = dirname(packageRoot); ; folder = dirname(folder)) {
 }
 const platformRoot = platformCandidates.find(existsSync);
 assert.ok(platformRoot);
+const installRoot = dirname(modules);
+const installedOp = (file, op) => {
+  const target = relative(installRoot, file);
+  try {
+    return op(file);
+  } catch (error) {
+    const detail = error?.code ?? error?.status ?? error?.signal ?? error?.name;
+    scrubErrorPath(error, [
+      [error?.path, target],
+      [error?.dest, target],
+      [file, target],
+      [installRoot, ""],
+    ]);
+    throw new Error(
+      `installed package proof failed: ${target}` +
+        (detail === undefined || detail === null ? "" : ` (${detail})`),
+      { cause: error },
+    );
+  }
+};
 for (const file of files)
   if (file !== platformFile)
     assert.ok(!existsSync(join(modules, packageNameForFile(file))));
-const installedPlatform = read(join(platformRoot, "package.json"));
+const installedPlatform = installedOp(join(platformRoot, "package.json"), read);
 assert.equal(installedPlatform.name, platformName);
 assert.equal(installedPlatform.version, version);
 assert.equal(
-  hash("sha512", readFileSync(join(platformRoot, executable))),
+  hash("sha512", installedOp(join(platformRoot, executable), readFileSync)),
   approvedBinaryDigest,
 );
 const audit = read(auditFile);
@@ -136,7 +179,7 @@ function assertAttested(name, sha512) {
 assertAttested(packageName, digest);
 assertAttested(platformName, platformDigest);
 assert.deepEqual(
-  read(resolve(dirname(bin), "../build.json")),
+  installedOp(resolve(dirname(bin), "../build.json"), read),
   { version, commit, dirty: false, runId },
   "installed build identity record must match the reviewed CI run",
 );
@@ -151,12 +194,15 @@ const proof = {
   platform: platformName,
   platformIntegrity,
   node: process.version,
-  bin: resolve(bin),
+  bin: relative(installRoot, resolve(bin)),
   phase,
 };
 if (phase === "verify") console.log(JSON.stringify(proof));
 else {
-  assert.equal(hash("sha512", readFileSync(activated)), approvedBinaryDigest);
+  assert.equal(
+    hash("sha512", installedOp(activated, readFileSync)),
+    approvedBinaryDigest,
+  );
   const entry = join(modules, ".bin", "forge");
   if (process.platform === "win32") {
     const target = win32.relative(win32.dirname(entry), activated);
@@ -185,18 +231,29 @@ else {
       ],
     ];
     for (const [suffix, patterns, fallback] of shims) {
-      const text = readFileSync(`${entry}${suffix}`, "utf8");
+      const text = installedOp(`${entry}${suffix}`, (file) =>
+        readFileSync(file, "utf8"),
+      );
       const lines = text.split(/\r?\n/);
       for (const pattern of patterns) assert.ok(lines.includes(pattern));
       assert.ok(text.indexOf(patterns[0]) < text.indexOf(fallback));
     }
   } else {
-    assert.ok(lstatSync(entry).isSymbolicLink());
-    assert.equal(realpathSync(entry), realpathSync(activated));
+    assert.ok(
+      installedOp(entry, (file) => lstatSync(file).isSymbolicLink()),
+      "installed forge entry is not a symbolic link",
+    );
+    assert.ok(
+      installedOp(entry, realpathSync) === installedOp(activated, realpathSync),
+      "installed forge entry does not resolve to the activated native binary",
+    );
   }
-  const args = [bin, "--version", "--json"];
   const options = { timeout: 30_000, windowsHide: true };
-  const identity = JSON.parse(execFileSync(process.execPath, args, options));
+  const identity = JSON.parse(
+    installedOp(bin, (file) =>
+      execFileSync(process.execPath, [file, "--version", "--json"], options),
+    ),
+  );
   assert.deepEqual(identity, { version, commit, dirty: false });
   console.log(JSON.stringify({ ...proof, ...identity }));
 }
