@@ -429,3 +429,178 @@ test("CLI and MCP stdio surfaces return the same preflight packet", () => {
     ws.cleanup();
   }
 });
+
+test("multi-page decision list includes every page in snapshot_rev and refuses past page bound", async () => {
+  const ws = makeWorkspace({ name: "paged-decisions" });
+  try {
+    let page2Title = "Decision page 2 v1";
+    let page2Rev = 1;
+    const calls: unknown[] = [];
+    const invoke = async (opName: string, payload: unknown) => {
+      calls.push([opName, payload]);
+      if (opName === "decision.list") {
+        const after = (payload as { after?: number }).after;
+        if (after === undefined) {
+          return {
+            truncated: true,
+            next: 1,
+            decisions: [
+              {
+                id: "d-1",
+                revision: 1,
+                status: "adopted",
+                title: { kind: "untrusted", source: "d-1", text: "Page 1" },
+                updatedAt: "2026-12-21T00:00:00Z",
+              },
+            ],
+          };
+        }
+        return {
+          truncated: false,
+          decisions: [
+            {
+              id: "d-2",
+              revision: page2Rev,
+              status: "adopted",
+              title: { kind: "untrusted", source: "d-2", text: page2Title },
+              updatedAt: "2026-12-21T00:01:00Z",
+            },
+          ],
+        };
+      }
+      if (opName === "memory.list") return { truncated: false, notes: [] };
+      return { truncated: false, items: [] };
+    };
+    const first = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke,
+    });
+    expect(first.decisions.map((d) => d.id)).toEqual(["d-1", "d-2"]);
+    page2Title = "Decision page 2 v2";
+    page2Rev = 2;
+    const second = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke,
+    });
+    expect(second.snapshot_rev).not.toBe(first.snapshot_rev);
+    let page = 0;
+    await expect(
+      runProjectPreflight({
+        root: ws.root,
+        manifestRoot: ws.root,
+        decisionListOp: "decision.list",
+        memoryListOp: "memory.list",
+        issueListOp: "issue.list",
+        invoke: async (opName) => {
+          if (opName === "decision.list") {
+            page += 1;
+            return { truncated: true, next: page, decisions: [] };
+          }
+          return opName === "memory.list"
+            ? { truncated: false, notes: [] }
+            : { truncated: false, items: [] };
+        },
+      }),
+    ).rejects.toThrow(/bound|limit/i);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("top priority p0 beyond position 100 is still selected", async () => {
+  const ws = makeWorkspace({ name: "prio-150" });
+  try {
+    const items = Array.from({ length: 150 }, (_, i) => ({
+      id: `pf-${i + 1}`,
+      title: `Issue ${i + 1}`,
+      status: "open",
+      labels: i === 139 ? ["p0"] : ["p2"],
+      updatedAt: "2026-12-21T00:00:00Z",
+    }));
+    const packet = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: async (opName, payload) => {
+        if (opName === "decision.list")
+          return { truncated: false, decisions: [] };
+        if (opName === "memory.list") return { truncated: false, notes: [] };
+        const input = payload as { labels?: string[]; limit?: number };
+        const matched = input.labels?.length
+          ? items.filter((item) =>
+              input.labels!.every((label) => item.labels.includes(label)),
+            )
+          : items;
+        const limit = input.limit ?? 50;
+        return {
+          truncated: matched.length > limit,
+          items: matched.slice(0, limit),
+        };
+      },
+    });
+    expect(packet.priorities[0]?.id).toBe("pf-140");
+    expect(packet.priorities[0]?.priority).toBe(0);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("old note edited after three newer notes appears in top three notes", async () => {
+  const ws = makeWorkspace({ name: "notes-order" });
+  try {
+    const allNotes = [
+      {
+        id: "n:4",
+        text: { kind: "untrusted", source: "memory:n:4", text: "New 4" },
+        updatedAt: "2026-12-21T00:04:00Z",
+      },
+      {
+        id: "n:3",
+        text: { kind: "untrusted", source: "memory:n:3", text: "New 3" },
+        updatedAt: "2026-12-21T00:03:00Z",
+      },
+      {
+        id: "n:2",
+        text: { kind: "untrusted", source: "memory:n:2", text: "New 2" },
+        updatedAt: "2026-12-21T00:02:00Z",
+      },
+      {
+        id: "n:1",
+        text: { kind: "untrusted", source: "memory:n:1", text: "Old edited" },
+        updatedAt: "2026-12-21T00:10:00Z",
+      },
+    ];
+    const packet = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: async (opName, payload) => {
+        if (opName === "decision.list")
+          return { truncated: false, decisions: [] };
+        if (opName === "issue.list") return { truncated: false, items: [] };
+        const limit = (payload as { limit?: number }).limit ?? 50;
+        return {
+          truncated: allNotes.length > limit,
+          next: allNotes.length > limit ? allNotes[limit - 1]!.id : undefined,
+          notes: allNotes.slice(0, limit),
+        };
+      },
+    });
+    expect(packet.notes.map((n) => n.id)).toEqual(["n:1", "n:4", "n:3"]);
+    expect(packet.notes[0]?.text.text).toBe("Old edited");
+  } finally {
+    ws.cleanup();
+  }
+});
