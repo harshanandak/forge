@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   memoryOwnerAsk,
   memoryOwnerDisplayAsk,
@@ -197,10 +198,14 @@ test("concurrent supersede calls allow only one successor", async () => {
 test("fault after counter read leaves counter and decisions unchanged and retry succeeds", () => {
   const state = memoryState();
   const entry = loadEntry("memory");
+  const crypto = {
+    randomUUID: () => "u1",
+    sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
+  };
   const proposed = entry["decision.propose"]!({
     input: { title: "First", text: "One." },
     config,
-    services: { state, levels: state, crypto: { randomUUID: () => "u1" } },
+    services: { state, levels: state, crypto },
   }) as { id: string; revision: number };
   const adopted = entry["decision.adopt"]!({
     input: {
@@ -209,7 +214,7 @@ test("fault after counter read leaves counter and decisions unchanged and retry 
       approval: ownerApproval,
     },
     config,
-    services: { state, levels: state, crypto: { randomUUID: () => "u2" } },
+    services: { state, levels: state, crypto },
   }) as { id: string; revision: number };
 
   const origPutMany = state.putMany.bind(state);
@@ -242,7 +247,7 @@ test("fault after counter read leaves counter and decisions unchanged and retry 
       services: {
         state: faultState,
         levels: faultState,
-        crypto: { randomUUID: () => "u3" },
+        crypto,
       },
     }),
   ).toThrow("injected fault before batch");
@@ -264,11 +269,61 @@ test("fault after counter read leaves counter and decisions unchanged and retry 
       docTargets: ["docs/a.md"],
     },
     config,
-    services: { state, levels: state, crypto: { randomUUID: () => "u4" } },
+    services: { state, levels: state, crypto },
   }) as { status: string; id: string };
   expect(retried.status).toBe("superseded");
   expect(retried.id).toBe("D-002");
   expect(state.get("meta/decision-counter")?.value).toEqual({ last: 2 });
+}, 30_000);
+
+test("supersede with a 255-code-point emoji docTarget keeps obligation key within store limit", () => {
+  const state = memoryState();
+  const entry = loadEntry("memory");
+  const crypto = {
+    randomUUID: () => "u-emoji",
+    sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
+  };
+  const proposed = entry["decision.propose"]!({
+    input: { title: "First", text: "One." },
+    config,
+    services: { state, levels: state, crypto },
+  }) as { id: string; revision: number };
+  const adopted = entry["decision.adopt"]!({
+    input: {
+      id: proposed.id,
+      expectRevision: proposed.revision,
+      approval: ownerApproval,
+    },
+    config,
+    services: { state, levels: state, crypto },
+  }) as { id: string; revision: number };
+  const emojiTarget = "😀".repeat(255);
+  expect(emojiTarget.length).toBe(510);
+  const res = entry["decision.supersede"]!({
+    input: {
+      id: adopted.id,
+      expectRevision: adopted.revision,
+      title: "Emoji",
+      text: "Unicode target.",
+      approval: ownerApproval,
+      docTargets: [emojiTarget],
+    },
+    config,
+    services: { state, levels: state, crypto },
+  }) as {
+    status: string;
+    obligations: { key: string; target: string; status: string }[];
+  };
+  expect(res.status).toBe("superseded");
+  expect(res.obligations).toHaveLength(1);
+  expect(res.obligations[0]!.key.length).toBeLessThanOrEqual(500);
+  expect(res.obligations[0]!.target).toBe(emojiTarget);
+  const stored = state.get(res.obligations[0]!.key)?.value as {
+    target: string;
+    status: string;
+  };
+  expect(stored.target).toBe(emojiTarget);
+  expect(stored.status).toBe("pending");
 }, 30_000);
 
 test("idempotent retry with same intent_id returns original result without extra records", async () => {
