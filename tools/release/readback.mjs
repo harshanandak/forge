@@ -12,13 +12,22 @@ import { basename, dirname, join, relative, resolve, win32 } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
-const scrubErrorPath = (error, pairs) => {
-  if (!(error instanceof Error)) return;
-  for (const [spelling, label] of pairs)
-    if (typeof spelling === "string" && spelling !== "")
-      error.message = error.message.split(spelling).join(label);
-  for (const key of ["path", "dest", "stdout", "stderr", "output"])
-    delete error[key];
+const redactedError = (raw, pairs) => {
+  const redact = (text) => {
+    if (typeof text !== "string") return "";
+    let out = text;
+    for (const [spelling, label] of pairs)
+      if (typeof spelling === "string" && spelling !== "")
+        out = out.split(spelling).join(label);
+    return out;
+  };
+  const clean = new Error(redact(raw?.message ?? String(raw)));
+  if (!(raw instanceof Error)) return clean;
+  clean.name = raw.name;
+  if (typeof raw.stack === "string") clean.stack = redact(raw.stack);
+  for (const key of ["errno", "code", "syscall", "status", "signal"])
+    if (raw[key] !== undefined) clean[key] = raw[key];
+  return clean;
 };
 const [bin, auditFile, lockFile, platformDir, phase] = process.argv.slice(2);
 const {
@@ -53,20 +62,24 @@ const platformIntegrity =
 const executable =
   process.platform === "win32" ? "forge-native.exe" : "forge-native";
 const tarEntry = (file, wanted) => {
-  let tar;
+  const archive = basename(file);
+  let failure, tar;
   try {
     tar = gunzipSync(readFileSync(file));
   } catch (error) {
-    const detail = error?.code ?? error?.name;
-    scrubErrorPath(error, [
-      [error?.path, basename(file)],
-      [error?.dest, basename(file)],
-      [file, basename(file)],
+    failure = error;
+  }
+  if (failure !== undefined) {
+    const detail = failure?.code ?? failure?.name;
+    const cause = redactedError(failure, [
+      [failure?.path, archive],
+      [failure?.dest, archive],
+      [file, archive],
     ]);
     throw new Error(
-      `approved platform archive unreadable: ${basename(file)}` +
+      `approved platform archive unreadable: ${archive}` +
         (detail === undefined ? "" : ` (${detail})`),
-      { cause: error },
+      { cause },
     );
   }
   for (let offset = 0; offset + 512 <= tar.length && tar[offset] !== 0;) {
@@ -110,22 +123,25 @@ assert.ok(platformRoot);
 const installRoot = dirname(modules);
 const installedOp = (file, op) => {
   const target = relative(installRoot, file);
+  let failure;
   try {
     return op(file);
   } catch (error) {
-    const detail = error?.code ?? error?.status ?? error?.signal ?? error?.name;
-    scrubErrorPath(error, [
-      [error?.path, target],
-      [error?.dest, target],
-      [file, target],
-      [installRoot, ""],
-    ]);
-    throw new Error(
-      `installed package proof failed: ${target}` +
-        (detail === undefined || detail === null ? "" : ` (${detail})`),
-      { cause: error },
-    );
+    failure = error;
   }
+  const detail =
+    failure?.code ?? failure?.status ?? failure?.signal ?? failure?.name;
+  const cause = redactedError(failure, [
+    [failure?.path, target],
+    [failure?.dest, target],
+    [file, target],
+    [installRoot, ""],
+  ]);
+  throw new Error(
+    `installed package proof failed: ${target}` +
+      (detail === undefined || detail === null ? "" : ` (${detail})`),
+    { cause },
+  );
 };
 for (const file of files)
   if (file !== platformFile)
