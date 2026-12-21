@@ -156,7 +156,7 @@ export function buildPreflightDelta(
   const pMap = new Map(
     activeOrderedDecisions(prior.decisions).map((d) => [d.id, d]),
   );
-  const cMap = new Map(current.map((d) => [d.id, d]));
+  const cMap = new Map(activeOrderedDecisions(current).map((d) => [d.id, d]));
   const added: PreflightDeltaItem[] = [];
   const changed: PreflightDeltaItem[] = [];
   const retired: PreflightDeltaItem[] = [];
