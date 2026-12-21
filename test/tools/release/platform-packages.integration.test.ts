@@ -588,25 +588,98 @@ posixRelease("publish reads an npm HTTP status from stdout", async () => {
 });
 
 posixRelease(
-  "publish emits no credential or path text when npm has no structured error",
+  "publish quotes npm error lines without a structured code",
   async () => {
     await withRegistry(async (server, bin) => {
-      const token = "npm_abcd1234abcd1234";
-      const posixPath = "/home/runner/.npm/_logs/debug-0.log";
-      const windowsPath =
-        "C:\\Users\\Release User\\AppData\\Local\\npm-cache\\_logs\\debug-0.log";
+      failingNpm(bin, ["printf 'npm error OIDC token exchange failed\\n' >&2"]);
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toBe(
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: no npm error code (exit 1): npm error OIDC token exchange failed\n`,
+      );
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
+
+posixRelease(
+  "publish reads unstructured npm error lines from stdout",
+  async () => {
+    await withRegistry(async (server, bin) => {
       failingNpm(bin, [
-        `printf '%s\\n' 'npm error credential token=${token} at ${posixPath} ${windowsPath} in ${process.cwd()}' >&2`,
+        "printf 'npm error trusted publisher exchange failed\\n'",
       ]);
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toBe(
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: no npm error code (exit 1): npm error trusted publisher exchange failed\n`,
+      );
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
+
+posixRelease(
+  "publish bounds fallback detail to the last npm error lines",
+  async () => {
+    await withRegistry(async (server, bin) => {
+      failingNpm(bin, [
+        `node -e 'process.stdout.write("x".repeat(${1024 * 1024 - 2_000})+"\\n")'`,
+        `node -e 'process.stderr.write(Array.from({length:12},function(_,index){return "npm error tail "+index+" "+"y".repeat(80)}).join("\\n")+"\\n")'`,
+      ]);
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      const marker = "no npm error code (exit 1): ";
+      expect(result.stderr).toContain(marker);
+      const excerpt = result.stderr
+        .slice(result.stderr.indexOf(marker) + marker.length)
+        .trimEnd();
+      expect(excerpt.length).toBeLessThanOrEqual(600);
+      expect(excerpt).toContain("npm error tail 11");
+      expect(excerpt).not.toContain("npm error tail 0");
+      expect(excerpt).not.toContain("xxxx");
+      expect(excerpt).not.toContain("\n");
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
+
+posixRelease(
+  "publish redacts credential material in unstructured npm output",
+  async () => {
+    await withRegistry(async (server, bin) => {
+      const authToken = "registry-auth-secret";
+      const bearerToken = "bearer-token-secret";
+      const npmToken = "npm_abcd1234abcd1234";
+      const jwt =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6InRva2VuIn0.SflKxwRJS66w8Vg6c5Y5s0e4y0p5o5r5e5r5e5r5e5r5";
+      failingNpm(bin, [
+        `printf '%s\\n' 'npm error publish failed //registry.npmjs.org/:_authToken=${authToken} Bearer ${bearerToken} ${npmToken} ${jwt}' >&2`,
+      ]);
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toBe(
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: no npm error code (exit 1): npm error publish failed [redacted] [redacted] [redacted] [redacted]\n`,
+      );
+      expect(result.stderr).not.toContain(authToken);
+      expect(result.stderr).not.toContain(bearerToken);
+      expect(result.stderr).not.toContain(npmToken);
+      expect(result.stderr).not.toContain(jwt);
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
+
+posixRelease(
+  "publish leaves fallback detail empty when npm is silent",
+  async () => {
+    await withRegistry(async (server, bin) => {
+      failingNpm(bin, []);
       const result = await runTool("publish", server.url, bin, server.tagsFile);
       expect(result.code).toBe(1);
       expect(result.stderr).toBe(
         `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: no npm error code (exit 1)\n`,
       );
-      expect(result.stderr).not.toContain(token);
-      expect(result.stderr).not.toContain(posixPath);
-      expect(result.stderr).not.toContain(windowsPath);
-      expect(result.stderr).not.toContain(process.cwd());
       expect(result.calls).toHaveLength(1);
     });
   },
