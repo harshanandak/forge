@@ -1,4 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import {
+  memoryOwnerAsk,
+  memoryOwnerDisplayAsk,
+} from "../../../src/assembly/approval.ts";
 import { dispatch } from "../../../src/surface/dispatch.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
 import {
@@ -455,17 +459,16 @@ test("missing or unauthorized approval is refused using adopt policy", async () 
 
 test("unverified owner claim on decision.supersede is refused and writes nothing", async () => {
   const { h: harness, adopted } = await setupAdopted();
-  const unverified = await harness.invoke(
-    "decision.supersede",
-    {
-      id: adopted.id,
-      expectRevision: adopted.revision,
-      title: "Hijack",
-      text: "Unapproved replacement.",
-      approval: { by: "owner", quote: "anything" },
-    },
-    agent,
-  );
+  const payload = {
+    id: adopted.id,
+    expectRevision: adopted.revision,
+    title: "Hijack",
+    text: "Unapproved replacement.\nSecond line of replacement.",
+    consequences: "Drops prior guarantee.",
+    docTargets: ["docs/a.md", "docs/b.md"],
+    approval: { by: "owner", quote: "anything" },
+  };
+  const unverified = await harness.invoke("decision.supersede", payload, agent);
   expect(unverified.ok).toBe(false);
   if (!unverified.ok) {
     expect(unverified.error.code).toBe("APPROVAL_REQUIRED");
@@ -473,8 +476,27 @@ test("unverified owner claim on decision.supersede is refused and writes nothing
       unverified.result as { request?: { ask?: string } } | undefined
     )?.request?.ask;
     expect(ask).toContain(adopted.id);
+    expect(ask).toContain(String(adopted.revision));
     expect(ask).toContain("Hijack");
+    expect(ask).toContain("Unapproved replacement.");
+    expect(ask).toContain("Second line of replacement.");
+    expect(ask).toContain("Drops prior guarantee.");
+    expect(ask).toContain("docs/a.md");
+    expect(ask).toContain("docs/b.md");
   }
+  const rawAsk = memoryOwnerAsk("decision.supersede", payload);
+  expect(rawAsk).toContain(
+    "Unapproved replacement.\n    Second line of replacement.",
+  );
+  expect(rawAsk).toContain("Drops prior guarantee.");
+  expect(rawAsk).toContain("docs/a.md");
+  expect(rawAsk).toContain("docs/b.md");
+  const displayAsk = memoryOwnerDisplayAsk("decision.supersede", payload);
+  expect(displayAsk).toContain("Unapproved replacement.");
+  expect(displayAsk).toContain("Second line of replacement.");
+  expect(displayAsk).toContain("Drops prior guarantee.");
+  expect(displayAsk).toContain("docs/a.md");
+  expect(displayAsk).toContain("docs/b.md");
   const all = done(await harness.call("decision.list", {}, agent)) as {
     decisions: { id: string; status: string }[];
   };
