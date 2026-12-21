@@ -421,9 +421,23 @@ function memoryAsk(
   if (declaredOp === "decision.adopt")
     return `Adopt decision ${id} so it becomes a binding standing rule.`;
   if (declaredOp === "decision.supersede") {
-    const rawTitle = typeof fields?.title === "string" ? fields.title : "";
-    const title = display ? quoteDisplayText(rawTitle) : shown(rawTitle);
-    return `Supersede decision ${id} with "${title}" so it replaces the standing rule.`;
+    const field = (v: unknown) =>
+      display ? quoteDisplayText(String(v)) : shown(v);
+    const block = (v: unknown) =>
+      typeof v === "string"
+        ? display
+          ? quoteDisplayText(v)
+          : v.split(/\r?\n/u).map(shown).join("\n    ")
+        : "(not shown)";
+    const targets = Array.isArray(fields?.docTargets)
+      ? fields.docTargets.map(field)
+      : [];
+    const cons =
+      typeof fields?.consequences === "string"
+        ? `\nconsequences:\n    ${block(fields.consequences)}`
+        : "";
+    const docs = targets.length ? `\ndoc targets: ${targets.join(", ")}` : "";
+    return `Supersede decision ${id} (revision ${field(fields?.expectRevision)}) with "${field(fields?.title ?? "")}":\n    ${block(fields?.text)}${cons}${docs}`;
   }
   if (declaredOp === "memory.accept" || declaredOp === "memory.reject") {
     // What the owner sees is what the call binds: each note's id, revision and its whole proposed

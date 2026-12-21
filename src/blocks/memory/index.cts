@@ -1285,35 +1285,24 @@ function decisionRow(state: ExtendedStateClient, record: StateRecord) {
       ? {}
       : { revisitTrigger: value.revisitTrigger }),
     ...(value.rawTrail === undefined ? {} : { rawTrail: [...value.rawTrail] }),
-    ...(value.supersedes === undefined ? {} : { supersedes: value.supersedes }),
-    ...(value.supersededBy === undefined
-      ? {}
-      : { supersededBy: value.supersededBy }),
-    ...(value.pendingDocTargets === undefined ||
-    value.pendingDocTargets.length === 0
-      ? {}
-      : { pendingDocTargets: [...value.pendingDocTargets] }),
+    ...(value.supersedes ? { supersedes: value.supersedes } : {}),
+    ...(value.supersededBy ? { supersededBy: value.supersededBy } : {}),
+    ...(value.pendingDocTargets?.length
+      ? { pendingDocTargets: [...value.pendingDocTargets] }
+      : {}),
     ...audit(value.approval, `decision:${value.id}`),
   };
 }
 function normalizeDocTargets(raw: readonly string[] | undefined): string[] {
-  if (!raw) return [];
   const seen = new Set<string>();
-  for (const item of raw) {
-    if (
-      !item.trim() ||
-      /[\0\\]/.test(item) ||
-      item.startsWith("/") ||
-      item.endsWith("/") ||
-      /^[A-Za-z]:/.test(item)
-    )
+  for (const item of raw ?? []) {
+    if (!item.trim() || /[\0\\]|^\/|\/$|^[A-Za-z]:/.test(item))
       fail("INPUT_INVALID", "Invalid doc target path");
-    const parts: string[] = [];
-    for (const part of item.split("/")) {
+    const parts = item.split("/").filter((part) => {
       if (part === ".." || part === "")
         fail("INPUT_INVALID", "Invalid doc target path");
-      if (part !== ".") parts.push(part);
-    }
+      return part !== ".";
+    });
     if (!parts.length) fail("INPUT_INVALID", "Invalid doc target path");
     seen.add(parts.join("/"));
   }
@@ -4032,16 +4021,13 @@ module.exports = {
     config = {},
     services,
   }: {
-    input: Omit<
-      DecisionValue,
-      | "number"
-      | "status"
-      | "proposedAt"
-      | "approval"
-      | "supersedes"
-      | "supersededBy"
-      | "pendingDocTargets"
-    > & { expectRevision: number; approval?: Approval; docTargets?: string[] };
+    input: Partial<DecisionValue> & {
+      id: string;
+      title: string;
+      text: string;
+      expectRevision: number;
+      docTargets?: string[];
+    };
     config?: MemoryConfig;
     services: Services;
   }) => {

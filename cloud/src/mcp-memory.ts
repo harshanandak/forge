@@ -202,7 +202,10 @@ const CLOUD_FIELDS: Readonly<
     consequences: { description: "What follows from adopting the decision." },
   },
   "decision.list": {
-    status: { description: "Only decisions with this status." },
+    status: {
+      enum: ["proposed", "adopted"],
+      description: "Only decisions with this status.",
+    },
     after: {
       description:
         "Continue from this decision number: the next value of the previous page, read in the same order.",
