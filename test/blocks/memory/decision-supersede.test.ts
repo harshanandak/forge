@@ -562,18 +562,18 @@ test("superseding again preserves pending obligations from earlier decisions", a
 
 test("supersede with unshown assumptions is refused before approval or write", async () => {
   const { h: harness, adopted } = await setupAdopted();
-  const refused = await harness.invoke(
-    "decision.supersede",
-    {
-      id: adopted.id,
-      expectRevision: adopted.revision,
-      title: "Second",
-      text: "Two.",
-      assumptions: ["hidden assumption"],
-      approval: { by: "owner", quote: "anything" },
-    },
-    agent,
-  );
+  const payload = {
+    id: adopted.id,
+    expectRevision: adopted.revision,
+    title: "Second",
+    text: "Two.",
+    assumptions: ["hidden assumption"],
+    approval: { by: "owner", quote: "anything" },
+  };
+  const unrelayed = await harness.invoke("decision.supersede", payload, agent);
+  expect(unrelayed.ok).toBe(false);
+  if (!unrelayed.ok) expect(unrelayed.error.code).toBe("APPROVAL_REQUIRED");
+  const refused = await harness.call("decision.supersede", payload, agent);
   expect(refused.ok).toBe(false);
   if (!refused.ok) expect(refused.error.code).toBe("INPUT_INVALID");
   const all = done(await harness.call("decision.list", {}, agent)) as {
