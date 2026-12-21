@@ -120,6 +120,7 @@ test("an existing store gains the index when it is next opened for writing", asy
       "010_internal_namespaces",
       "011_state_private",
       "012_state_retired",
+      "013_store_generation",
     ]);
     // Opening again changes nothing, and history still reads.
     owner.initialize();

@@ -25,6 +25,13 @@ export interface SqlDatabase {
   /** Runs `body` in one immediate transaction; a throw rolls everything back. */
   transaction<T>(body: () => T): T;
   withoutBusyWait?<T>(body: () => T): T;
+  readSnapshot?<T>(read: () => T): StoreSnapshotRead<T>;
+}
+
+export interface StoreSnapshotRead<T> {
+  readonly value: T;
+  readonly identity: string;
+  readonly generation: bigint;
 }
 
 export type StoreGuardExit = (() => void) & { verify?: () => void };

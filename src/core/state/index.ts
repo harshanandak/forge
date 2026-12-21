@@ -31,7 +31,12 @@ import type {
   PutOptions,
   RangeOptions,
 } from "../../ports/state.ts";
-import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
+import type {
+  SqlDatabase,
+  SqlRow,
+  SqlValue,
+  StoreSnapshotRead,
+} from "../../ports/store.ts";
 import type { Handle } from "../../ports/lifetime.ts";
 import {
   baseline,
@@ -62,6 +67,13 @@ import {
   readReplayStart,
   checkpointFormat,
 } from "./checkpoint.ts";
+import {
+  nextStoreGeneration,
+  readStoreGeneration,
+  STORE_GENERATION_MIGRATION_ID,
+  STORE_GENERATION_TABLE,
+  writeStoreGeneration,
+} from "./generation.ts";
 
 /** Optional storage capability supplied by trusted assembly; the locked SQL port stays unchanged. */
 export interface StateImageStore extends SqlDatabase {
@@ -1374,6 +1386,7 @@ export function verifyEventDerivedState(
 const metadataTables = new Set([
   "state_migrations",
   "state_domains",
+  STORE_GENERATION_TABLE,
   ...retentionTables,
 ]);
 const stateDataTables = new Set([
@@ -1597,6 +1610,12 @@ export class StateOwner {
     return this.#db.withoutBusyWait(body);
   }
 
+  readSnapshot<T>(read: () => T): StoreSnapshotRead<T> {
+    if (!this.#db.readSnapshot)
+      throw new Error("Consistent store snapshot reads are unavailable");
+    return this.#db.readSnapshot(read);
+  }
+
   /** Explicit write setup; stagedRestore is only for unpublished restore pages. */
   initialize(
     domains: readonly ReviewedDomain[] = [],
@@ -1615,6 +1634,17 @@ export class StateOwner {
       this.#db,
       [...stateMigrations, ...domains.flatMap((domain) => domain.migrations)],
       () => {
+        const generationTable = !!this.#db.get(
+          "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
+          [STORE_GENERATION_TABLE],
+        );
+        const generationMigration = !!this.#db.get(
+          "SELECT 1 FROM state_migrations WHERE id=?",
+          [STORE_GENERATION_MIGRATION_ID],
+        );
+        if (generationTable !== generationMigration)
+          invalid("Store generation metadata requires repair");
+        if (generationTable) readStoreGeneration(this.#db);
         registerTables(
           this.#db,
           domains.flatMap((domain) =>
@@ -3183,6 +3213,11 @@ export class StateOwner {
           invalid("Restore target must be empty");
     };
     empty();
+    const targetGeneration = readStoreGeneration(this.#db);
+    const restoredGeneration = {
+      identity: targetGeneration.identity,
+      generation: nextStoreGeneration(targetGeneration.generation),
+    };
     let eventHighWaterMark = snapshot.eventHighWaterMark;
     const validate = (candidate: SqlDatabase): void => {
       const newest = [...this.#knownMigrations].sort().at(-1);
@@ -3215,6 +3250,8 @@ export class StateOwner {
         undefined,
         applied.some((row) => row.id === "004_state_checkpoint"),
       );
+      if (applied.some((row) => row.id === STORE_GENERATION_MIGRATION_ID))
+        readStoreGeneration(candidate);
       if (applied.some((row) => row.id === RETIRED_NAMESPACE_MIGRATION_ID))
         verifyRetirementLedger(candidate, eventHighWaterMark, pageSize);
       for (const row of restoredRows(
@@ -3246,12 +3283,19 @@ export class StateOwner {
           this.#clock,
           this.#families,
         ).releaseRestoredLeases(pageSize);
+        writeStoreGeneration(candidate, restoredGeneration);
         validate(candidate);
       },
       () => {
         empty();
         if (signature(this.#db) !== expected)
           invalid("Restore target schema changed");
+        const current = readStoreGeneration(this.#db);
+        if (
+          current.identity !== targetGeneration.identity ||
+          current.generation !== targetGeneration.generation
+        )
+          invalid("Restore target changed during restore");
         verifyRecovery?.();
       },
     );
