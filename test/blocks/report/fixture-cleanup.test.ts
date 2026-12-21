@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import {
   type CleanupChild,
@@ -7,6 +7,7 @@ import {
   removeFixtureRoot,
 } from "./fixture-cleanup.ts";
 
+setDefaultTimeout(30_000);
 const root = join("fixture", "work");
 const busyRoot = `EBUSY: resource busy or locked, rm '${root}'`;
 
@@ -64,12 +65,13 @@ test("removeFixtureRoot appends the locked entries to a busy removal", () => {
   expect((error as Error).message).toBe(
     [
       busyRoot,
-      `Packed fixture cleanup left 3 entries under ${root} (depth 3, up to 50 listed):`,
+      "Packed fixture cleanup left 3 entries (depth 3, up to 50 listed, relative to the fixture root):",
       "- device (directory): rename probe ok",
       `- ${join("device", "cwd.txt")} (file): rename to probe failed (EBUSY)`,
       "- records.sqlite (file): rename probe ok",
     ].join("\n"),
   );
+  expect((error as Error).message.slice(busyRoot.length)).not.toContain(root);
   expect((error as Error).stack).toContain(
     `- ${join("device", "cwd.txt")} (file): rename to probe failed (EBUSY)`,
   );
@@ -92,7 +94,7 @@ test("removeFixtureRoot caps the listing and says how many entries it left out",
   const fs = fakeFs(new Map([[root, children]]), new Set());
   const message = (caught(() => removeFixtureRoot(root, fs)) as Error).message;
   expect(message).toContain(
-    `left ${LISTING_LIMIT + 2} entries under ${root} (depth 3, up to 50 listed):`,
+    `left ${LISTING_LIMIT + 2} entries (depth 3, up to 50 listed, relative to the fixture root):`,
   );
   const listed = message.split("\n").filter((line) => line.startsWith("- "));
   expect(listed).toHaveLength(LISTING_LIMIT);

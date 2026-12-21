@@ -70,7 +70,7 @@ function remainingEntries(
   return { entries, more, unreadable };
 }
 
-function lockState(entry: Entry, fs: CleanupFs): string {
+function lockState(entry: Entry, root: string, fs: CleanupFs): string {
   const probe = `${entry.path}.lock-probe`;
   try {
     fs.rename(entry.path, probe);
@@ -80,7 +80,7 @@ function lockState(entry: Entry, fs: CleanupFs): string {
   try {
     fs.rename(probe, entry.path);
   } catch (error) {
-    return `renamed to probe, rename back failed (${codeOf(error)}), left at ${probe}`;
+    return `renamed to probe, rename back failed (${codeOf(error)}), left at ${relative(root, probe)}`;
   }
   return "rename probe ok";
 }
@@ -89,12 +89,12 @@ export function lockedEntriesListing(root: string, fs: CleanupFs): string {
   const { entries, more, unreadable } = remainingEntries(root, fs);
   const lines = entries.map(
     (entry) =>
-      `- ${relative(root, entry.path)} (${entry.directory ? "directory" : "file"}): ${lockState(entry, fs)}`,
+      `- ${relative(root, entry.path)} (${entry.directory ? "directory" : "file"}): ${lockState(entry, root, fs)}`,
   );
   if (more > 0) lines.push(`+${more} more not listed`);
   lines.push(...unreadable.map((note) => `- unreadable ${note}`));
   return [
-    `Packed fixture cleanup left ${entries.length + more} entries under ${root} (depth ${LISTING_DEPTH}, up to ${LISTING_LIMIT} listed):`,
+    `Packed fixture cleanup left ${entries.length + more} entries (depth ${LISTING_DEPTH}, up to ${LISTING_LIMIT} listed, relative to the fixture root):`,
     ...lines,
   ].join("\n");
 }
