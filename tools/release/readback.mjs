@@ -195,7 +195,5 @@ else {
   const options = { timeout: 30_000, windowsHide: true };
   const identity = JSON.parse(execFileSync(process.execPath, args, options));
   assert.deepEqual(identity, { version, commit, dirty: false });
-  console.log(
-    JSON.stringify({ ...proof, ...identity, native: resolve(activated) }),
-  );
+  console.log(JSON.stringify({ ...proof, ...identity }));
 }
