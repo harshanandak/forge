@@ -167,6 +167,16 @@ const UNIFIED_WRITE_NAMES: ReadonlySet<string> = new Set(
   ),
 );
 
+export function hostedMcpTools(
+  surface: "unified" | "pinned",
+  customTools: readonly McpTool[] = [],
+): readonly McpTool[] {
+  if (surface === "unified") return UNIFIED_TOOLS;
+  return customTools.length === 0
+    ? PINNED_ALL_TOOLS
+    : [...PINNED_ALL_TOOLS, ...customTools];
+}
+
 const json = (
   body: unknown,
   status: number,
@@ -663,6 +673,7 @@ export async function clerkMcpRoute(
   if (isUnified) {
     const allowedProjects = authorized!;
     const admittedList = admittedProjects(env);
+    const unifiedTools = hostedMcpTools("unified");
     const run: McpRun = (op, input, toolName) => {
       if (!isObject(input))
         return Promise.resolve(
@@ -684,7 +695,7 @@ export async function clerkMcpRoute(
           : resolveProject(input, admittedList, allowedProjects);
       if ("error" in resolved) return Promise.resolve(resolved.error);
       if (
-        writeTool(UNIFIED_TOOLS, toolName) &&
+        writeTool(unifiedTools, toolName) &&
         !roleAllows(resolved.role, "write")
       )
         return Promise.resolve(viewerWriteRefusal());
@@ -693,16 +704,13 @@ export async function clerkMcpRoute(
         : forwardIntent(resolved.project, op, withoutProject(input));
     };
     return mcpRpc(request, run, policy, {
-      tools: UNIFIED_TOOLS,
-      visibleTools: visibleTools(UNIFIED_TOOLS, [...allowedProjects.values()]),
+      tools: unifiedTools,
+      visibleTools: visibleTools(unifiedTools, [...allowedProjects.values()]),
       projectArg: allowedProjects.size > 1 ? "required" : "optional",
     });
   }
   const pinnedProject = project!;
-  const pinnedTools =
-    customTools.length === 0
-      ? PINNED_ALL_TOOLS
-      : [...PINNED_ALL_TOOLS, ...customTools];
+  const pinnedTools = hostedMcpTools("pinned", customTools);
   const run: McpRun = (op, input, toolName) => {
     if (writeTool(pinnedTools, toolName) && !roleAllows(pinnedRole!, "write"))
       return Promise.resolve(viewerWriteRefusal());
