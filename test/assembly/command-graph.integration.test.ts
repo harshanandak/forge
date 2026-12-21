@@ -288,6 +288,54 @@ test("the default command list fits in 12 KB and names every command", () => {
   }
 }, 30_000);
 
+const SHIPPED_MCP_TOOL_NAMES = [
+  "block_add",
+  "block_check",
+  "catalog_call",
+  "catalog_describe",
+  "catalog_list",
+  "decision_adopt",
+  "decision_list",
+  "decision_propose",
+  "decision_show",
+  "memory_accept",
+  "memory_add",
+  "memory_attach",
+  "memory_export",
+  "memory_forget",
+  "memory_list",
+  "memory_move",
+  "memory_proposals",
+  "memory_propose-forget",
+  "memory_reject",
+  "memory_restore",
+  "memory_rules",
+  "memory_scope",
+  "memory_search",
+  "memory_show",
+  "memory_withdraw",
+  "report_create",
+  "skills_sync",
+];
+const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 197_400;
+
+test("the shipped MCP tool list names its inventory and stays inside its recorded budget", async () => {
+  const { root, env } = project();
+  try {
+    const { result } = JSON.parse(await mcpTools(root, env)) as {
+      result: { tools: { name: string }[] };
+    };
+    expect(result.tools.map(({ name }) => name).sort()).toEqual(
+      SHIPPED_MCP_TOOL_NAMES,
+    );
+    expect(
+      new TextEncoder().encode(JSON.stringify(result)).length,
+    ).toBeLessThanOrEqual(SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES);
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
 test("the MCP tool listing keeps its default contract and respects explicit exposure", async () => {
   const { root, env } = project(boardConfig);
   try {
