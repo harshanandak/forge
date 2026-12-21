@@ -27,7 +27,7 @@ interface Services {
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
   readonly levels: StoreLevels;
-  readonly crypto: { randomUUID(): string };
+  readonly crypto: { randomUUID(): string; sha256(text: string): string };
 }
 interface Untrusted {
   kind: "untrusted";
@@ -4046,6 +4046,8 @@ module.exports = {
         repair: "Set /blocks/memory/config/decisions/idPattern.",
       };
     const { state } = services;
+    const obligationKey = (id: string, rev: number, target: string) =>
+      `${DOC_OBLIGATION_PREFIX}${id}/${numberKey("r", rev)}/${services.crypto.sha256(target)}`;
     const reply = (rec: StateRecord, predId: string, predRev: number) => {
       const value = decisionOf(rec);
       const list = value.pendingDocTargets ?? [];
@@ -4057,7 +4059,7 @@ module.exports = {
         predecessorRevision: predRev,
         docTargets: [...list],
         obligations: list.map((target) => ({
-          key: `${DOC_OBLIGATION_PREFIX}${value.id}/${numberKey("r", rec.revision)}/${target}`,
+          key: obligationKey(value.id, rec.revision, target),
           target,
           decisionId: value.id,
           decisionRevision: rec.revision,
@@ -4125,7 +4127,7 @@ module.exports = {
             expectRevision: input.expectRevision,
           },
           ...docTargets.map((target) => ({
-            key: `${DOC_OBLIGATION_PREFIX}${id}/${numberKey("r", 1)}/${target}`,
+            key: obligationKey(id, 1, target),
             value: {
               decisionId: id,
               decisionRevision: 1,
