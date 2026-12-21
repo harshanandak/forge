@@ -8,10 +8,10 @@ import {
   migrate,
   stateMigrations,
 } from "../../../src/core/state/migrations.ts";
-import { STORE_GENERATION_MIGRATION_ID } from "../../../src/core/state/generation.ts";
 import type { StoreGuardExit } from "../../../src/ports/store.ts";
 import { instrument } from "./numbered-fixture.ts";
 
+const generationMigration = "013_store_generation";
 const namespace = "forge/test";
 const actor = { kind: "agent" as const, id: "generation" };
 const holder = { actor, session: { id: "generation-session" } };
@@ -51,7 +51,7 @@ test("generation migration upgrades an existing store and later migrations advan
     migrate(
       db,
       stateMigrations.filter(
-        (migration) => migration.id !== STORE_GENERATION_MIGRATION_ID,
+        (migration) => migration.id !== generationMigration,
       ),
     );
     owner.put(namespace, "pre-upgrade", true, actor, { expectRevision: 0 });
@@ -420,7 +420,7 @@ test("restore accepts a pre-generation image and advances the target generation"
     migrate(
       source.db,
       stateMigrations.filter(
-        (migration) => migration.id !== STORE_GENERATION_MIGRATION_ID,
+        (migration) => migration.id !== generationMigration,
       ),
     );
     source.owner.put(namespace, "legacy", true, actor, { expectRevision: 0 });
