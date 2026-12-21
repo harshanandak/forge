@@ -8,7 +8,7 @@ import {
   readFileSync,
   realpathSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -159,26 +159,25 @@ else {
   assert.equal(hash("sha512", readFileSync(activated)), approvedBinaryDigest);
   const entry = join(modules, ".bin", "forge");
   if (process.platform === "win32") {
+    const target = win32.relative(win32.dirname(entry), activated);
+    const forward = target.replaceAll("\\", "/");
     const shims = [
       [
         "",
-        [
-          /^forge_native="\$forge_dir\/[^\r\n"]*forge-native\.exe"/m,
-          /^\s*exec "\$forge_native" "\$@"/m,
-        ],
+        [`forge_native="$forge_dir/${forward}"`, 'exec "$forge_native" "$@"'],
       ],
       [
         ".cmd",
         [
-          /^@IF EXIST "%~dp0[^\r\n"]*forge-native\.exe" GOTO forge_native/m,
-          /^@"%~dp0[^\r\n"]*forge-native\.exe" %\*/m,
+          `@IF EXIST "%~dp0${target}" GOTO forge_native`,
+          `@"%~dp0${target}" %*`,
         ],
       ],
       [
         ".ps1",
         [
-          /^\$forge_native=Join-Path \$forge_dir '[^\r\n']*forge-native\.exe'/m,
-          /^\s*& \$forge_native \$args/m,
+          `$forge_native=Join-Path $forge_dir '${target}'`,
+          "& $forge_native $args",
         ],
       ],
     ];
@@ -186,7 +185,7 @@ else {
     assert.ok(present.length);
     for (const [suffix, patterns] of present) {
       const text = readFileSync(`${entry}${suffix}`, "utf8");
-      for (const pattern of patterns) assert.match(text, pattern);
+      for (const pattern of patterns) assert.ok(text.includes(pattern));
     }
   } else {
     assert.ok(lstatSync(entry).isSymbolicLink());
