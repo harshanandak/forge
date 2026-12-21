@@ -277,9 +277,9 @@ jobs:
           node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/@southbrick/forge/dist/bin/forge.js "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/audit.json" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/package-lock.json" "$GITHUB_WORKSPACE/platform-packed" verify
           npm --prefix node_modules/@southbrick/forge run postinstall
           node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/@southbrick/forge/dist/bin/forge.js "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/audit.json" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/package-lock.json" "$GITHUB_WORKSPACE/platform-packed" native
-          forge_version=$("./node_modules/.bin/forge" --version)
+          forge_version=$(bun run forge --version)
           [[ "$forge_version" == "$VERSION" ]]
-          "./node_modules/.bin/forge" help >/dev/null
+          bun run forge help >/dev/null
       - name: Required registry journeys
         run: node tools/release/journeys.mjs "$GITHUB_WORKSPACE" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke" "$TARBALL"
   promote:

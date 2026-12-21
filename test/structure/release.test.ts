@@ -338,7 +338,7 @@ test("readback verifies before activation and runs only the Forge postinstall", 
     bunPostinstall,
   );
   const bunVersion = run.indexOf(
-    'forge_version=$("./node_modules/.bin/forge" --version)',
+    "forge_version=$(bun run forge --version)",
     bunNative,
   );
   assert.ok(bunAdd < bunVerify);
