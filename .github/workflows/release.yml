@@ -262,17 +262,24 @@ jobs:
           mkdir -p "$FORGE_RELEASE_READBACK_ROOT/npm-smoke" "$FORGE_RELEASE_READBACK_ROOT/bun-smoke"
           cd "$FORGE_RELEASE_READBACK_ROOT/npm-smoke"
           npm init -y
+          printf 'allow-scripts=@southbrick/forge\n' > .npmrc
           npm install --ignore-scripts "@southbrick/forge@$VERSION"
           npm audit signatures --json --include-attestations > audit.json
-          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/@southbrick/forge/dist/bin/forge.js audit.json package-lock.json "$GITHUB_WORKSPACE/platform-packed"
-          npx --yes "@southbrick/forge@$VERSION" --version
-          npx --yes "@southbrick/forge@$VERSION" help
+          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/@southbrick/forge/dist/bin/forge.js audit.json package-lock.json "$GITHUB_WORKSPACE/platform-packed" verify
+          npm rebuild @southbrick/forge --foreground-scripts
+          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/@southbrick/forge/dist/bin/forge.js audit.json package-lock.json "$GITHUB_WORKSPACE/platform-packed" native
+          forge_version=$("./node_modules/.bin/forge" --version)
+          [[ "$forge_version" == "$VERSION" ]]
+          "./node_modules/.bin/forge" help >/dev/null
           cd "$FORGE_RELEASE_READBACK_ROOT/bun-smoke"
           bun init -y
           bun add --ignore-scripts "@southbrick/forge@$VERSION"
-          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/@southbrick/forge/dist/bin/forge.js "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/audit.json" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/package-lock.json" "$GITHUB_WORKSPACE/platform-packed"
-          bun run forge --version
-          bun run forge help
+          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/@southbrick/forge/dist/bin/forge.js "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/audit.json" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/package-lock.json" "$GITHUB_WORKSPACE/platform-packed" verify
+          npm --prefix node_modules/@southbrick/forge run postinstall
+          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/@southbrick/forge/dist/bin/forge.js "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/audit.json" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/package-lock.json" "$GITHUB_WORKSPACE/platform-packed" native
+          forge_version=$(bun run forge --version)
+          [[ "$forge_version" == "$VERSION" ]]
+          bun run forge help >/dev/null
       - name: Required registry journeys
         run: node tools/release/journeys.mjs "$GITHUB_WORKSPACE" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke" "$TARBALL"
   promote:

@@ -325,6 +325,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches the platform release tool with stubbed npm against a loopback registry.",
   "test/tools/release/install-native.integration.test.ts":
     "Launches the installer copy through the current runtime for retarget coverage.",
+  "test/tools/release/readback.integration.test.ts":
+    "Conservatively retains npm-shaped Node shim fixtures for activation proof.",
   "test/tools/release/journeys.integration.test.ts":
     "Launches selected Node and real Bun tests to refuse missing, failed and skipped release journeys.",
   "test/tools/source-selection.test.ts":

@@ -1,11 +1,35 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { hash, X509Certificate } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
+import { basename, dirname, join, relative, resolve, win32 } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
-const [bin, auditFile, lockFile, platformDir] = process.argv.slice(2);
+const redactedError = (raw, pairs) => {
+  const redact = (text) => {
+    if (typeof text !== "string") return "";
+    let out = text;
+    for (const [spelling, label] of pairs)
+      if (typeof spelling === "string" && spelling !== "")
+        out = out.split(spelling).join(label);
+    return out;
+  };
+  const clean = new Error(redact(raw?.message ?? String(raw)));
+  if (!(raw instanceof Error)) return clean;
+  clean.name = raw.name;
+  if (typeof raw.stack === "string") clean.stack = redact(raw.stack);
+  for (const key of ["errno", "code", "syscall", "status", "signal"])
+    if (raw[key] !== undefined) clean[key] = raw[key];
+  return clean;
+};
+const [bin, auditFile, lockFile, platformDir, phase] = process.argv.slice(2);
 const {
   VERSION: version,
   EXPECTED_COMMIT: commit = process.env.GITHUB_SHA,
@@ -14,6 +38,7 @@ const {
 } = process.env;
 assert.match(commit ?? "", /^[a-f0-9]{40}$/);
 assert.ok(platformDir);
+assert.ok(phase === "verify" || phase === "native");
 const digest = hash("sha512", readFileSync(tarball));
 const integrity = "sha512-" + Buffer.from(digest, "hex").toString("base64");
 const suffix = `-${version}.tgz`;
@@ -34,6 +59,44 @@ const platformDigest = hash(
 );
 const platformIntegrity =
   "sha512-" + Buffer.from(platformDigest, "hex").toString("base64");
+const executable =
+  process.platform === "win32" ? "forge-native.exe" : "forge-native";
+const tarEntry = (file, wanted) => {
+  const archive = basename(file);
+  let failure, tar;
+  try {
+    tar = gunzipSync(readFileSync(file));
+  } catch (error) {
+    failure = error;
+  }
+  if (failure !== undefined) {
+    const detail = failure?.code ?? failure?.name;
+    const cause = redactedError(failure, [
+      [failure?.path, archive],
+      [failure?.dest, archive],
+      [file, archive],
+    ]);
+    throw new Error(
+      `approved platform archive unreadable: ${archive}` +
+        (detail === undefined ? "" : ` (${detail})`),
+      { cause },
+    );
+  }
+  for (let offset = 0; offset + 512 <= tar.length && tar[offset] !== 0;) {
+    const header = tar.subarray(offset, offset + 512);
+    const name = header.toString("utf8", 0, 100).split("\0")[0];
+    const size = Number.parseInt(header.toString("utf8", 124, 136), 8);
+    const start = offset + 512;
+    assert.ok(Number.isSafeInteger(size) && start + size <= tar.length);
+    if (name === wanted) return tar.subarray(start, start + size);
+    offset = start + Math.ceil(size / 512) * 512;
+  }
+  assert.fail(`approved platform archive is missing ${wanted}`);
+};
+const approvedBinaryDigest = hash(
+  "sha512",
+  tarEntry(join(platformDir, platformFile), `package/${executable}`),
+);
 const lockPackages = read(lockFile).packages;
 const installed = lockPackages[`node_modules/${packageName}`];
 assert.equal(installed.version, version);
@@ -48,10 +111,48 @@ assert.equal(
   `${version} ${platformIntegrity} https://registry.npmjs.org/${platformName}/-/forge-${platformSuffix}-${version}.tgz`,
 );
 const modules = resolve(dirname(bin), "../../../..");
-assert.ok(existsSync(join(modules, platformName)));
+const packageRoot = resolve(dirname(bin), "../..");
+const platformCandidates = [join(packageRoot, "node_modules", platformName)];
+for (let folder = dirname(packageRoot); ; folder = dirname(folder)) {
+  if (basename(folder) === "node_modules")
+    platformCandidates.push(join(folder, platformName));
+  if (dirname(folder) === folder) break;
+}
+const platformRoot = platformCandidates.find(existsSync);
+assert.ok(platformRoot);
+const installRoot = dirname(modules);
+const installedOp = (file, op) => {
+  const target = relative(installRoot, file);
+  let failure;
+  try {
+    return op(file);
+  } catch (error) {
+    failure = error;
+  }
+  const detail =
+    failure?.code ?? failure?.status ?? failure?.signal ?? failure?.name;
+  const cause = redactedError(failure, [
+    [failure?.path, target],
+    [failure?.dest, target],
+    [file, target],
+    [installRoot, ""],
+  ]);
+  throw new Error(
+    `installed package proof failed: ${target}` +
+      (detail === undefined || detail === null ? "" : ` (${detail})`),
+    { cause },
+  );
+};
 for (const file of files)
   if (file !== platformFile)
     assert.ok(!existsSync(join(modules, packageNameForFile(file))));
+const installedPlatform = installedOp(join(platformRoot, "package.json"), read);
+assert.equal(installedPlatform.name, platformName);
+assert.equal(installedPlatform.version, version);
+assert.equal(
+  hash("sha512", installedOp(join(platformRoot, executable), readFileSync)),
+  approvedBinaryDigest,
+);
 const audit = read(auditFile);
 assert.deepEqual(audit.invalid, []);
 assert.deepEqual(audit.missing, []);
@@ -94,23 +195,88 @@ function assertAttested(name, sha512) {
 assertAttested(packageName, digest);
 assertAttested(platformName, platformDigest);
 assert.deepEqual(
-  read(resolve(dirname(bin), "../build.json")),
+  installedOp(resolve(dirname(bin), "../build.json"), read),
   { version, commit, dirty: false, runId },
   "installed build identity record must match the reviewed CI run",
 );
 // Check the approved bytes and signer before executing the installed package.
-const args = [bin, "--version", "--json"];
-const options = { timeout: 30_000, windowsHide: true };
-const identity = JSON.parse(execFileSync(process.execPath, args, options));
-assert.deepEqual(identity, { version, commit, dirty: false });
-console.log(
-  JSON.stringify({
-    ...identity,
-    runId,
-    integrity,
-    platform: platformName,
-    platformIntegrity,
-    node: process.version,
-    bin: resolve(bin),
-  }),
-);
+const activated = join(dirname(bin), executable);
+const proof = {
+  version,
+  commit,
+  dirty: false,
+  runId,
+  integrity,
+  platform: platformName,
+  platformIntegrity,
+  node: process.version,
+  bin: relative(installRoot, resolve(bin)),
+  phase,
+};
+if (phase === "verify") console.log(JSON.stringify(proof));
+else {
+  assert.equal(
+    hash("sha512", installedOp(activated, readFileSync)),
+    approvedBinaryDigest,
+  );
+  const entry = join(modules, ".bin", "forge");
+  if (process.platform === "win32") {
+    const target = win32.relative(win32.dirname(entry), activated);
+    const forward = target.replaceAll("\\", "/");
+    const shims = [
+      [
+        "",
+        [`forge_native="$forge_dir/${forward}"`, '  exec "$forge_native" "$@"'],
+        "exec node",
+        ["  */*) forge_dir=${forge_self%/*} ;;", "  *) forge_dir=. ;;"],
+      ],
+      [
+        ".cmd",
+        [
+          `@IF EXIST "%~dp0${target}" GOTO forge_native`,
+          `@"%~dp0${target}" %*`,
+        ],
+        "@ECHO off",
+        [],
+      ],
+      [
+        ".ps1",
+        [
+          `$forge_native=Join-Path $forge_dir '${target}'`,
+          "    & $forge_native $args",
+        ],
+        "$basedir=",
+        ["$forge_dir=Split-Path $MyInvocation.MyCommand.Definition -Parent"],
+      ],
+    ];
+    for (const [suffix, patterns, fallback, init] of shims) {
+      const text = installedOp(`${entry}${suffix}`, (file) =>
+        readFileSync(file, "utf8"),
+      );
+      const lines = text.split(/\r?\n/);
+      for (const pattern of init) {
+        assert.ok(lines.includes(pattern));
+        assert.ok(text.indexOf(pattern) < text.indexOf(patterns[0]));
+      }
+      for (const pattern of patterns) assert.ok(lines.includes(pattern));
+      assert.ok(text.indexOf(patterns[0]) < text.indexOf(fallback));
+    }
+  } else {
+    assert.ok(
+      installedOp(entry, (file) => lstatSync(file).isSymbolicLink()),
+      "installed forge entry is not a symbolic link",
+    );
+    assert.ok(
+      installedOp(entry, realpathSync) === installedOp(activated, realpathSync),
+      "installed forge entry does not resolve to the activated native binary",
+    );
+  }
+  const options = { timeout: 30_000, windowsHide: true };
+  const identity = JSON.parse(
+    installedOp(bin, (file) =>
+      execFileSync(process.execPath, [file, "--version", "--json"], options),
+    ),
+  );
+  assert.deepEqual(identity, { version, commit, dirty: false });
+  console.log(JSON.stringify({ ...proof, ...identity }));
+}
