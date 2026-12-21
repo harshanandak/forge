@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   bunFreeNodeExecutable,
@@ -9,6 +9,7 @@ import {
 } from "../../../tools/pack-smoke/environment.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { packedConsumer } from "../../integration/packed-consumer.ts";
+import { removeFixtureRoot } from "./fixture-cleanup.ts";
 import { readDeviceReport, reportFixture } from "./fixtures.ts";
 
 const envelope = (text: string) => JSON.parse(text) as ResultEnvelope;
@@ -35,6 +36,7 @@ export function packedReportFixture() {
   const options = { cwd: f.root, env, windowsHide: true, timeout: 20_000 };
   return {
     ...f,
+    [Symbol.dispose]: () => removeFixtureRoot(dirname(f.root)),
     node,
     env,
     installed,
