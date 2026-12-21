@@ -17,9 +17,6 @@ import {
 
 const PRIORITY_LABEL = /^(?:priority[:/])?p([0-4])$/i;
 const MAX_PAGES = 10;
-const MAX_NOTES_PAGE = 200;
-const MAX_ISSUES_PAGE = 1000;
-
 const fail = (code: string, message: string, repair?: string): never => {
   throw new ForgeFailure({
     code,
@@ -115,11 +112,14 @@ export async function runProjectPreflight(input: {
   readonly root: string;
   readonly manifestRoot: string;
   readonly requestedProject?: string | undefined;
+  readonly memoryUnavailable?: boolean | undefined;
   readonly decisionListOp?: string | undefined;
   readonly memoryListOp?: string | undefined;
   readonly issueListOp?: string | undefined;
   readonly invoke: Invoke;
 }): Promise<PreflightPacket> {
+  if (input.memoryUnavailable)
+    return fail("UNAVAILABLE", "memory block unavailable");
   const { project, manifest } = resolvePreflightProject(input);
   const [decisionRows, noteRows, issueRows] = await Promise.all([
     collectPages(
@@ -130,13 +130,13 @@ export async function runProjectPreflight(input: {
     ),
     collectPages(
       input.memoryListOp,
-      { level: "project", limit: MAX_NOTES_PAGE },
+      { level: "project", limit: 200 },
       "notes",
       input.invoke,
     ),
     collectPages(
       input.issueListOp,
-      { status: "open", limit: MAX_ISSUES_PAGE },
+      { status: "open", limit: 1000 },
       "items",
       input.invoke,
     ),

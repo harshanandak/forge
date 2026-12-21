@@ -3913,6 +3913,7 @@ async function assemble(
               typeof requestedProject === "string"
                 ? requestedProject
                 : undefined,
+            memoryUnavailable: current.unavailable.some(isMemoryBlock),
             decisionListOp: findOp("forge/memory", "decision.list"),
             memoryListOp: findOp("forge/memory", "memory.list"),
             issueListOp: findOp("forge/work", "issue.list"),
