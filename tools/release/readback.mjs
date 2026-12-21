@@ -212,6 +212,7 @@ else {
         "",
         [`forge_native="$forge_dir/${forward}"`, '  exec "$forge_native" "$@"'],
         "exec node",
+        ["  */*) forge_dir=${forge_self%/*} ;;", "  *) forge_dir=. ;;"],
       ],
       [
         ".cmd",
@@ -220,6 +221,7 @@ else {
           `@"%~dp0${target}" %*`,
         ],
         "@ECHO off",
+        [],
       ],
       [
         ".ps1",
@@ -228,13 +230,18 @@ else {
           "    & $forge_native $args",
         ],
         "$basedir=",
+        ["$forge_dir=Split-Path $MyInvocation.MyCommand.Definition -Parent"],
       ],
     ];
-    for (const [suffix, patterns, fallback] of shims) {
+    for (const [suffix, patterns, fallback, init] of shims) {
       const text = installedOp(`${entry}${suffix}`, (file) =>
         readFileSync(file, "utf8"),
       );
       const lines = text.split(/\r?\n/);
+      for (const pattern of init) {
+        assert.ok(lines.includes(pattern));
+        assert.ok(text.indexOf(pattern) < text.indexOf(patterns[0]));
+      }
       for (const pattern of patterns) assert.ok(lines.includes(pattern));
       assert.ok(text.indexOf(patterns[0]) < text.indexOf(fallback));
     }

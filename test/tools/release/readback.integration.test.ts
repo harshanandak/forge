@@ -583,18 +583,27 @@ const platformRoot = join(installedModules, platformName);
 const activatedPath = join(installedDist, "bin", nativeExecutable);
 const nodeEntryPath = join(installedDist, "bin", "forge.js");
 const entryPath = join(installedModules, ".bin", "forge");
-function writeEntry(active: boolean): void {
+function writeEntry(
+  active: boolean,
+  omit: { sh?: boolean; ps1?: boolean } = {},
+): void {
   mkdirSync(join(installedModules, ".bin"), { recursive: true });
   rmSync(entryPath, { force: true });
   if (process.platform === "win32") {
+    const shInit = omit.sh
+      ? ""
+      : "forge_self=$0\ncase $forge_self in\n  */*) forge_dir=${forge_self%/*} ;;\n  *) forge_dir=. ;;\nesac\n";
     const sh = active
-      ? '#!/bin/sh\nforge_native="$forge_dir/../@southbrick/forge/dist/bin/forge-native.exe"\nif [ -f "$forge_native" ]; then\n  exec "$forge_native" "$@"\nfi\nbasedir=fixture\nexec node "$basedir/../@southbrick/forge/dist/bin/forge.js" "$@"\n'
+      ? `#!/bin/sh\n${shInit}forge_native="$forge_dir/../@southbrick/forge/dist/bin/forge-native.exe"\nif [ -f "$forge_native" ]; then\n  exec "$forge_native" "$@"\nfi\nbasedir=fixture\nexec node "$basedir/../@southbrick/forge/dist/bin/forge.js" "$@"\n`
       : "#!/bin/sh\nexec node forge.js\n";
     const cmd = active
       ? '@IF EXIST "%~dp0..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" GOTO forge_native\r\n:forge_native\r\n@"%~dp0..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" %*\r\n@ECHO off\r\nforge.js\r\n'
       : "@ECHO off\r\nforge.js\r\n";
+    const ps1Init = omit.ps1
+      ? ""
+      : "$forge_dir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n";
     const ps1 = active
-      ? "#!/usr/bin/env pwsh\n$forge_native=Join-Path $forge_dir '..\\@southbrick\\forge\\dist\\bin\\forge-native.exe'\nif (Test-Path $forge_native) {\n  if ($MyInvocation.ExpectingInput) {\n    $input | & $forge_native $args\n  } else {\n    & $forge_native $args\n  }\n  exit $LASTEXITCODE\n}\n$basedir=fixture\nforge.js\n"
+      ? `#!/usr/bin/env pwsh\n${ps1Init}$forge_native=Join-Path $forge_dir '..\\@southbrick\\forge\\dist\\bin\\forge-native.exe'\nif (Test-Path $forge_native) {\n  if ($MyInvocation.ExpectingInput) {\n    $input | & $forge_native $args\n  } else {\n    & $forge_native $args\n  }\n  exit $LASTEXITCODE\n}\n$basedir=fixture\nforge.js\n`
       : "#!/usr/bin/env pwsh\nforge.js\n";
     writeFileSync(entryPath, sh);
     writeFileSync(`${entryPath}.cmd`, cmd);
@@ -743,6 +752,20 @@ const rows: [string, (f: Fixture) => void, string?][] = [
   ],
   ["entry target misses activated native", moveEntryTarget],
   ["entry remains on node", () => writeEntry(false)],
+  [
+    "entry shell launcher misses native directory init",
+    () =>
+      process.platform === "win32"
+        ? writeEntry(true, { sh: true })
+        : rmSync(entryPath, { force: true }),
+  ],
+  [
+    "entry PowerShell launcher misses native directory init",
+    () =>
+      process.platform === "win32"
+        ? writeEntry(true, { ps1: true })
+        : rmSync(entryPath, { force: true }),
+  ],
   ["verify mode leaves the package unexecuted", () => {}],
   [
     "missing platform provenance",
