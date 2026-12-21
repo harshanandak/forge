@@ -165,6 +165,7 @@ else {
       [
         "",
         [`forge_native="$forge_dir/${forward}"`, 'exec "$forge_native" "$@"'],
+        "exec node",
       ],
       [
         ".cmd",
@@ -172,6 +173,7 @@ else {
           `@IF EXIST "%~dp0${target}" GOTO forge_native`,
           `@"%~dp0${target}" %*`,
         ],
+        "@ECHO off",
       ],
       [
         ".ps1",
@@ -179,13 +181,15 @@ else {
           `$forge_native=Join-Path $forge_dir '${target}'`,
           "& $forge_native $args",
         ],
+        "$basedir=",
       ],
     ];
     const present = shims.filter(([suffix]) => existsSync(`${entry}${suffix}`));
     assert.ok(present.length);
-    for (const [suffix, patterns] of present) {
+    for (const [suffix, patterns, fallback] of present) {
       const text = readFileSync(`${entry}${suffix}`, "utf8");
       for (const pattern of patterns) assert.ok(text.includes(pattern));
+      assert.ok(text.indexOf(patterns[0]) < text.indexOf(fallback));
     }
   } else {
     assert.ok(lstatSync(entry).isSymbolicLink());

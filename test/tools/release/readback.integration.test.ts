@@ -588,13 +588,13 @@ function writeEntry(active: boolean): void {
   rmSync(entryPath, { force: true });
   if (process.platform === "win32") {
     const sh = active
-      ? 'forge_native="$forge_dir/../@southbrick/forge/dist/bin/forge-native.exe"\nif [ -f "$forge_native" ]; then\n  exec "$forge_native" "$@"\nfi\n#!/bin/sh\nexec node "$basedir/../@southbrick/forge/dist/bin/forge.js" "$@"\n'
+      ? '#!/bin/sh\nforge_native="$forge_dir/../@southbrick/forge/dist/bin/forge-native.exe"\nif [ -f "$forge_native" ]; then\n  exec "$forge_native" "$@"\nfi\nbasedir=fixture\nexec node "$basedir/../@southbrick/forge/dist/bin/forge.js" "$@"\n'
       : "#!/bin/sh\nexec node forge.js\n";
     const cmd = active
       ? '@IF EXIST "%~dp0..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" GOTO forge_native\r\n:forge_native\r\n@"%~dp0..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" %*\r\n@ECHO off\r\nforge.js\r\n'
       : "@ECHO off\r\nforge.js\r\n";
     const ps1 = active
-      ? "$forge_native=Join-Path $forge_dir '..\\@southbrick\\forge\\dist\\bin\\forge-native.exe'\nif (Test-Path $forge_native) {\n  & $forge_native $args\n  exit $LASTEXITCODE\n}\n#!/usr/bin/env pwsh\nforge.js\n"
+      ? "#!/usr/bin/env pwsh\n$forge_native=Join-Path $forge_dir '..\\@southbrick\\forge\\dist\\bin\\forge-native.exe'\nif (Test-Path $forge_native) {\n  & $forge_native $args\n  exit $LASTEXITCODE\n}\n$basedir=fixture\nforge.js\n"
       : "#!/usr/bin/env pwsh\nforge.js\n";
     writeFileSync(entryPath, sh);
     writeFileSync(`${entryPath}.cmd`, cmd);
