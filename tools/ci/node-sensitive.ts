@@ -113,6 +113,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for leased coverage.",
   "test/assembly/memory-recovery.integration.test.ts":
     "Launches selected Node for memory recovery coverage.",
+  "test/assembly/project-preflight.integration.test.ts":
+    "Launches selected Node for project preflight CLI and stdio MCP coverage.",
   "test/assembly/memory-search-input.integration.test.ts":
     "Launches selected Node to compare memory search input from flags, stdin and inline JSON.",
   "test/assembly/mcp-setup-reuse.integration.test.ts":
