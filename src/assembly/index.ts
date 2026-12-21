@@ -3869,6 +3869,7 @@ async function assemble(
           target.blockId === "forge/work" &&
           target.declaredOp === "issue.preflight"
         ) {
+          if (route instanceof ForgeFailure) throw route;
           if (!target.declaration.callers.includes(request.caller))
             refuse(
               "ADMISSION_REQUIRED",
