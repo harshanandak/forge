@@ -423,6 +423,30 @@ test("issue_orient minTrust member reports the comments beyond a fully filtered 
   }
 });
 
+test("issue_orient reports the comments beyond the window when the byte cap alone drops every shown comment", async () => {
+  const comments = Array.from({ length: 25 }, (_, index) => ({
+    body: `capped ${index} ${"x".repeat(4200)}`,
+  }));
+  const { f, db, image } = await trustImage(comments);
+  try {
+    const capped = orientMcpV3Issue(
+      db,
+      image,
+      { id: "forge-1" },
+      time,
+      "forge",
+    );
+    expect(bytes(capped)).toBeLessThanOrEqual(4096);
+    expect(capped.pack).not.toContain("## Comments");
+    const entry = commentOmission(capped);
+    expect(entry?.partial).toBeUndefined();
+    expect(entry?.count).toBe(20);
+    expect(entry?.beyondWindow).toBe(5);
+  } finally {
+    f.db.close();
+  }
+});
+
 test("issue_orient without minTrust is unchanged and minTrust unknown keeps every tier", async () => {
   const { f, db, image } = await trustImage(mixedComments);
   try {

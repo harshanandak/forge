@@ -367,13 +367,14 @@ function packet(
     const entries: NonNullable<Orient["omitted"]> = [];
     for (const name of SECTIONS) {
       if (omittedSections.has(name)) {
+        const omittedCount = filteredCount + droppedCount;
         entries.push({
           section: name,
           bytes: givenBytes[name],
           cursor: cursorOf(name),
-          ...(name === "comments" && filteredCount > 0
+          ...(name === "comments" && omittedCount > 0
             ? {
-                count: filteredCount + droppedCount,
+                count: omittedCount,
                 ...(commentSection.beyondWindow > 0
                   ? { beyondWindow: commentSection.beyondWindow }
                   : {}),
