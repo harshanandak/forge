@@ -175,7 +175,7 @@ function requiredReadback(w: ReturnType<typeof workflow>) {
     "allow-scripts=@southbrick/forge",
     "npm rebuild @southbrick/forge --foreground-scripts",
     "npm audit signatures",
-    "node dist/bin/install-native.js",
+    "npm --prefix node_modules/@southbrick/forge run postinstall",
     "./node_modules/.bin/forge",
     "tools/release/readback.mjs",
   ])
@@ -298,8 +298,9 @@ test("readback verifies before activation and runs only the Forge postinstall", 
   const cold = workflow().jobs.readback?.steps.find((step) =>
     step.run?.includes("npm install --ignore-scripts"),
   );
-  assert.ok(cold?.run);
-  const run = cold.run!;
+  assert.ok(cold);
+  assert.ok(cold.run);
+  const run = cold.run;
   const at = (command: string) => {
     const index = run.indexOf(command);
     assert.notEqual(index, -1, command);
@@ -326,7 +327,7 @@ test("readback verifies before activation and runs only the Forge postinstall", 
     bunAdd,
   );
   const bunPostinstall = at(
-    'npm_config_user_agent="npm/readback" node dist/bin/install-native.js',
+    "npm --prefix node_modules/@southbrick/forge run postinstall",
   );
   const bunNative = run.indexOf(
     '"$GITHUB_WORKSPACE/platform-packed" native',
@@ -341,7 +342,11 @@ test("readback verifies before activation and runs only the Forge postinstall", 
   assert.ok(bunPostinstall < bunNative);
   assert.ok(bunNative < bunVersion);
   assert.equal(run.match(/npm rebuild/g)?.length, 1);
-  assert.equal(run.match(/node dist\/bin\/install-native\.js/g)?.length, 1);
+  assert.equal(
+    run.match(/npm --prefix node_modules\/@southbrick\/forge run postinstall/g)
+      ?.length,
+    1,
+  );
 }, 1000);
 
 test("promotion derives the channel and polls the tag after the write", () => {
