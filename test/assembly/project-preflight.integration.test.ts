@@ -690,3 +690,29 @@ test("unlabeled open issues and alternate priority spellings are ranked accurate
     ws.cleanup();
   }
 });
+
+test("unavailable configured memory block refuses instead of returning empty packet", async () => {
+  const ws = makeWorkspace({ name: "mem-down" });
+  try {
+    let called = false;
+    await expect(
+      runProjectPreflight({
+        root: ws.root,
+        manifestRoot: ws.root,
+        memoryUnavailable: true,
+        decisionListOp: undefined,
+        memoryListOp: undefined,
+        issueListOp: "issue.list",
+        invoke: async () => {
+          called = true;
+          return { truncated: false, items: [] };
+        },
+      } as Parameters<typeof runProjectPreflight>[0]),
+    ).rejects.toMatchObject({
+      error: { code: "UNAVAILABLE" },
+    });
+    expect(called).toBe(false);
+  } finally {
+    ws.cleanup();
+  }
+});
