@@ -28,6 +28,8 @@ const ORIENT_INPUT = { id: "forge-2981" };
 const ISSUE_SENTINEL = "Sentinel issue title 7f3a";
 const TOOL_SENTINEL = "Sentinel tool description 9c2d";
 const ORIENT_PACKET = `# forge-2981: ${ISSUE_SENTINEL}`;
+const HOSTED_PROMPT_LIST_BUDGET_BYTES = 560;
+const PROMPT_BODY_BUDGET_BYTES = 3_500;
 
 type Forwarded = { project: string; op: string; input: unknown };
 
@@ -77,6 +79,8 @@ const rpc = (method: string, params?: unknown, id = 1) =>
 const body = async (response: Response): Promise<Rpc> =>
   (await response.json()) as Rpc;
 
+const wireBytes = (value: unknown) =>
+  new TextEncoder().encode(JSON.stringify(value)).length;
 const promptsOf = (rpc: Rpc) => rpc.result?.prompts ?? [];
 const names = (rpc: Rpc): string[] =>
   promptsOf(rpc).map((prompt) => prompt.name);
@@ -409,4 +413,37 @@ test("project-published tool descriptions appear only in the forge resource, nev
   );
   expect(promptText(got)).not.toContain(TOOL_SENTINEL);
   expect(promptResource(got)?.text).toContain(TOOL_SENTINEL);
+}, 30_000);
+
+test("the hosted MCP prompt list stays inside its recorded budget", async () => {
+  const f = await setup({});
+  const listed = await body(
+    await f.send("/mcp", await f.token("/mcp"), "prompts/list"),
+  );
+  expect(listed.error).toBeUndefined();
+  expect(wireBytes(listed.result)).toBeLessThanOrEqual(
+    HOSTED_PROMPT_LIST_BUDGET_BYTES,
+  );
+}, 30_000);
+
+test("every hosted MCP prompt body stays inside the prompt body budget", async () => {
+  const f = await setup({});
+  for (const path of ["/mcp", "/p/a/mcp"]) {
+    const token = await f.token(path);
+    const calls = [
+      { name: "forge" },
+      {
+        name: "orient",
+        arguments:
+          path === "/mcp" ? { ...ORIENT_ARGS, project: "a" } : ORIENT_ARGS,
+      },
+    ];
+    for (const params of calls) {
+      const got = await body(await f.send(path, token, "prompts/get", params));
+      expect(got.error).toBeUndefined();
+      expect(wireBytes(got.result)).toBeLessThanOrEqual(
+        PROMPT_BODY_BUDGET_BYTES,
+      );
+    }
+  }
 }, 30_000);
