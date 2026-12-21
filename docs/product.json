@@ -324,9 +324,9 @@
         },
         {
           "blockId": "forge/work",
-          "declaredOp": "project.preflight",
-          "cli": "forge project preflight",
-          "mcp": { "exposure": "conditional", "name": "project_preflight" }
+          "declaredOp": "issue.preflight",
+          "cli": "forge preflight",
+          "mcp": { "exposure": "conditional", "name": "issue_preflight" }
         },
         {
           "blockId": "forge/work",

@@ -175,7 +175,7 @@ export function cloudRoute(
   if (
     declared === "issue.orient" ||
     declared === "issue.why" ||
-    declared === "project.preflight"
+    declared === "issue.preflight"
   )
     return "local";
   if (BOUND_LANES.has(declared)) return "coordinator";

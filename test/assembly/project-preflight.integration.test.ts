@@ -55,7 +55,7 @@ type PreflightEnvelope = {
   error?: { code: string; message?: string };
 };
 
-const configText = (expose: readonly string[] = ["project.preflight"]) =>
+const configText = (expose: readonly string[] = ["issue.preflight"]) =>
   [
     "schemaVersion: forge.config/1",
     "blocks:",
@@ -176,8 +176,8 @@ function makeWorkspace(options: {
 test("happy path is deterministic and performs no writes or claims", () => {
   const ws = makeWorkspace({ name: "alpha-app" });
   try {
-    const first = ws.cli(["project", "preflight", "--json"]);
-    const second = ws.cli(["project", "preflight", "--json"]);
+    const first = ws.cli(["preflight", "--json"]);
+    const second = ws.cli(["preflight", "--json"]);
     expect(first.exitCode, first.stdout + first.stderr).toBe(0);
     expect(second.exitCode, second.stdout + second.stderr).toBe(0);
     expect(first.envelope.ok).toBe(true);
@@ -199,9 +199,8 @@ test("happy path is deterministic and performs no writes or claims", () => {
 test("explicit matching project returns the same packet as omitted", () => {
   const ws = makeWorkspace({ name: "beta-app" });
   try {
-    const omitted = ws.cli(["project", "preflight", "--json"]);
+    const omitted = ws.cli(["preflight", "--json"]);
     const explicit = ws.cli([
-      "project",
       "preflight",
       "--input",
       JSON.stringify({ project: "beta-app" }),
@@ -219,7 +218,6 @@ test("wrong explicit project is refused with WRONG_SCOPE", () => {
   const ws = makeWorkspace({ name: "gamma-app" });
   try {
     const res = ws.cli([
-      "project",
       "preflight",
       "--input",
       JSON.stringify({ project: "other-project" }),
@@ -236,7 +234,7 @@ test("wrong explicit project is refused with WRONG_SCOPE", () => {
 test("missing project manifest is refused with CONTEXT_MISSING", () => {
   const ws = makeWorkspace({ withManifest: false });
   try {
-    const res = ws.cli(["project", "preflight", "--json"]);
+    const res = ws.cli(["preflight", "--json"]);
     expect(res.exitCode).not.toBe(0);
     expect(res.envelope.ok).toBe(false);
     expect(res.envelope.error?.code, res.stdout).toBe("CONTEXT_MISSING");
@@ -290,7 +288,7 @@ test("notes from another project root or device are excluded", () => {
     addNote(wsA, "device-wide-secret-note", "device");
     addNote(wsB, "beta-only-project-note", "project");
 
-    const preflightA = wsA.cli(["project", "preflight", "--json"]);
+    const preflightA = wsA.cli(["preflight", "--json"]);
     expect(preflightA.exitCode, preflightA.stdout).toBe(0);
     const texts = preflightA.envelope.result?.notes.map((n) => n.text.text);
     expect(texts).toContain("alpha-only-project-note");
@@ -306,7 +304,7 @@ test("notes from another project root or device are excluded", () => {
 test("fresh read after adopting a decision includes it and updates snapshot_rev", () => {
   const ws = makeWorkspace({ name: "delta-app" });
   try {
-    const before = ws.cli(["project", "preflight", "--json"]);
+    const before = ws.cli(["preflight", "--json"]);
     expect(before.exitCode, before.stdout).toBe(0);
     const beforeRev = before.envelope.result?.snapshot_rev;
 
@@ -344,7 +342,7 @@ test("fresh read after adopting a decision includes it and updates snapshot_rev"
     ]);
     expect(adopted.exitCode, adopted.stdout).toBe(0);
 
-    const after = ws.cli(["project", "preflight", "--json"]);
+    const after = ws.cli(["preflight", "--json"]);
     expect(after.exitCode, after.stdout).toBe(0);
     expect(after.envelope.result?.snapshot_rev).not.toBe(beforeRev);
     expect(after.envelope.result?.decisions.map((d) => d.id)).toContain(id);
@@ -423,9 +421,9 @@ test("preflight issues bounded store calls regardless of record count", async ()
 test("CLI and MCP stdio surfaces return the same preflight packet", () => {
   const ws = makeWorkspace({ name: "parity-app" });
   try {
-    const cli = ws.cli(["project", "preflight", "--json"]);
+    const cli = ws.cli(["preflight", "--json"]);
     expect(cli.exitCode, cli.stdout).toBe(0);
-    const mcp = ws.mcpCall("project_preflight", {});
+    const mcp = ws.mcpCall("issue_preflight", {});
     expect(mcp?.ok).toBe(true);
     expect(mcp?.result).toEqual(cli.envelope.result);
   } finally {

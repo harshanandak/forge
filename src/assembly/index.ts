@@ -3867,7 +3867,7 @@ async function assemble(
         if (
           target?.admitted === true &&
           target.blockId === "forge/work" &&
-          target.declaredOp === "project.preflight"
+          target.declaredOp === "issue.preflight"
         ) {
           if (!target.declaration.callers.includes(request.caller))
             refuse(
@@ -3889,7 +3889,7 @@ async function assemble(
               stateRoot,
             ).kind === "bound"
           )
-            refuse("UNSUPPORTED", "project.preflight is local-only.");
+            refuse("UNSUPPORTED", "issue.preflight is local-only.");
           const deadline = invocationDeadline(
             {
               declared: target.declaration.timeoutMs,
@@ -3939,7 +3939,7 @@ async function assemble(
               `output exceeds maxOutputBytes ${maxBytes}`,
             );
           if (!block.validate(operation.declaration.output, result))
-            refuse("OUTPUT_INVALID", "Invalid project.preflight result.");
+            refuse("OUTPUT_INVALID", "Invalid issue.preflight result.");
           return success(request.op, result);
         }
         const validationTarget = current.candidates.find(
