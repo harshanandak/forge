@@ -164,7 +164,7 @@ else {
     const shims = [
       [
         "",
-        [`forge_native="$forge_dir/${forward}"`, 'exec "$forge_native" "$@"'],
+        [`forge_native="$forge_dir/${forward}"`, '  exec "$forge_native" "$@"'],
         "exec node",
       ],
       [
@@ -179,14 +179,15 @@ else {
         ".ps1",
         [
           `$forge_native=Join-Path $forge_dir '${target}'`,
-          "& $forge_native $args",
+          "    & $forge_native $args",
         ],
         "$basedir=",
       ],
     ];
     for (const [suffix, patterns, fallback] of shims) {
       const text = readFileSync(`${entry}${suffix}`, "utf8");
-      for (const pattern of patterns) assert.ok(text.includes(pattern));
+      const lines = text.split(/\r?\n/);
+      for (const pattern of patterns) assert.ok(lines.includes(pattern));
       assert.ok(text.indexOf(patterns[0]) < text.indexOf(fallback));
     }
   } else {

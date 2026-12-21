@@ -594,7 +594,7 @@ function writeEntry(active: boolean): void {
       ? '@IF EXIST "%~dp0..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" GOTO forge_native\r\n:forge_native\r\n@"%~dp0..\\@southbrick\\forge\\dist\\bin\\forge-native.exe" %*\r\n@ECHO off\r\nforge.js\r\n'
       : "@ECHO off\r\nforge.js\r\n";
     const ps1 = active
-      ? "#!/usr/bin/env pwsh\n$forge_native=Join-Path $forge_dir '..\\@southbrick\\forge\\dist\\bin\\forge-native.exe'\nif (Test-Path $forge_native) {\n  & $forge_native $args\n  exit $LASTEXITCODE\n}\n$basedir=fixture\nforge.js\n"
+      ? "#!/usr/bin/env pwsh\n$forge_native=Join-Path $forge_dir '..\\@southbrick\\forge\\dist\\bin\\forge-native.exe'\nif (Test-Path $forge_native) {\n  if ($MyInvocation.ExpectingInput) {\n    $input | & $forge_native $args\n  } else {\n    & $forge_native $args\n  }\n  exit $LASTEXITCODE\n}\n$basedir=fixture\nforge.js\n"
       : "#!/usr/bin/env pwsh\nforge.js\n";
     writeFileSync(entryPath, sh);
     writeFileSync(`${entryPath}.cmd`, cmd);
