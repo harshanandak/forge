@@ -940,6 +940,10 @@ const cases = {
     }
   },
   async newerstore() {
+    const newestKnownVersion = stateMigrations
+      .map((migration) => migration.id)
+      .sort()
+      .at(-1);
     for (const future of ["999_future", "000_unknown", "schema"]) {
       const handle = await store();
       try {
@@ -954,7 +958,7 @@ const cases = {
           () => owner.initialize(),
           (error) => {
             assert.equal(error.name, "NewerStoreError");
-            assert.equal(error.newestKnownVersion, "012_state_retired");
+            assert.equal(error.newestKnownVersion, newestKnownVersion);
             assert.equal(
               error.foundVersion,
               future === "schema" ? "schema:999" : future,
