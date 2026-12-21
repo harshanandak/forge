@@ -301,21 +301,32 @@ jobs:
             TAG=latest
           fi
           read_tag() {
-            GH_TOKEN= TAG="$TAG" READ_MODE="$1" bun run - <<'JS'
-          const {TAG: tag, VERSION: version, READ_MODE: mode} = process.env;
-          const url = `https://registry.npmjs.org/-/package/${encodeURIComponent('@southbrick/forge')}/dist-tags?nocache=${crypto.randomUUID()}`;
-          const response = await fetch(url, {
-            cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10000), headers: {'Cache-Control': 'no-cache'},
-          });
-          const cache = response.headers.get('cf-cache-status'), age = response.headers.get('age');
-          if (response.status !== 200 || !/^(DYNAMIC|MISS|BYPASS)$/i.test(cache ?? '') || (age !== null && !/^0+$/.test(age)))
-            throw Error(`unproven registry response: HTTP ${response.status}, CF-Cache-Status=${cache}, Age=${age}`);
-          const tags = await response.json();
-          if (!tags || typeof tags !== 'object' || Array.isArray(tags)) throw Error('invalid registry dist-tags');
-          const current = tags[tag];
-          if (mode === 'before' && current !== undefined && Bun.semver.order(current, version) > 0)
-            throw Error(`refusing to downgrade ${tag} from ${current} to ${version}`);
-          if (mode === 'after' && current !== version) throw Error(`registry ${tag}: expected ${version}, got ${current}`);
+            GH_TOKEN= TAG="$TAG" READ_MODE="$1" STATE="$RUNNER_TEMP/forge-dist-tag-$TAG" bun run - <<'JS'
+          import {readFileSync, writeFileSync} from 'node:fs';
+          import {afterTag, beforeTag} from './tools/release/dist-tag.ts';
+          const {TAG: tag, VERSION: version, READ_MODE: mode, STATE: state} = process.env;
+          const read = async (signal) => {
+            const response = await fetch(`https://registry.npmjs.org/-/package/${encodeURIComponent('@southbrick/forge')}/dist-tags?nocache=${crypto.randomUUID()}`, {
+              cache: 'no-store', redirect: 'error', signal, headers: {'Cache-Control': 'no-cache'},
+            }).catch(() => undefined);
+            const cache = response?.headers.get('cf-cache-status'), age = response?.headers.get('age');
+            if (response?.status !== 200 || !/^(DYNAMIC|MISS|BYPASS)$/i.test(cache ?? '') || (age !== null && !/^0+$/.test(age)))
+              return {proven: false, detail: `unproven registry response: HTTP ${response?.status}, CF-Cache-Status=${cache}, Age=${age}`};
+            const tags = await response.json();
+            if (!tags || typeof tags !== 'object' || Array.isArray(tags)) throw Error('invalid registry dist-tags');
+            return {proven: true, current: tags[tag]};
+          };
+          if (mode === 'before') {
+            writeFileSync(state, (await beforeTag(tag, version, {read})) ?? '');
+          } else if (mode === 'after') {
+            let before;
+            try {
+              before = readFileSync(state, 'utf8') || undefined;
+            } catch {
+              throw Error('missing before read');
+            }
+            await afterTag(tag, version, before, {read, log: console.error});
+          } else throw Error(`unknown read_tag mode ${mode}`);
           JS
           }
           read_tag before
