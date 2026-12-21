@@ -604,3 +604,89 @@ test("old note edited after three newer notes appears in top three notes", async
     ws.cleanup();
   }
 });
+
+test("unlabeled open issues and alternate priority spellings are ranked accurately", async () => {
+  const ws = makeWorkspace({ name: "prio-spellings" });
+  try {
+    const unlabeled = [
+      {
+        id: "pf-1",
+        title: "Unlabeled task",
+        status: "open",
+        labels: [],
+        updatedAt: "2026-12-21T00:00:00Z",
+      },
+    ];
+    const fromUnlabeled = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: async (opName, payload) => {
+        if (opName === "decision.list")
+          return { truncated: false, decisions: [] };
+        if (opName === "memory.list") return { truncated: false, notes: [] };
+        const labels = (payload as { labels?: string[] }).labels;
+        const matched = labels?.length
+          ? unlabeled.filter((i) =>
+              labels.every((l) => (i.labels as string[]).includes(l)),
+            )
+          : unlabeled;
+        return { truncated: false, items: matched };
+      },
+    });
+    expect(fromUnlabeled.priorities.map((p) => p.id)).toEqual(["pf-1"]);
+    expect(fromUnlabeled.priorities[0]?.priority).toBe(2);
+
+    const mixed = [
+      {
+        id: "pf-low",
+        title: "Normal",
+        status: "open",
+        labels: ["p2"],
+        updatedAt: "2026-12-21T00:00:00Z",
+      },
+      {
+        id: "pf-colon",
+        title: "Colon p0",
+        status: "open",
+        labels: ["priority:p0"],
+        updatedAt: "2026-12-21T00:02:00Z",
+      },
+      {
+        id: "pf-upper",
+        title: "Upper P0",
+        status: "open",
+        labels: ["P0"],
+        updatedAt: "2026-12-21T00:01:00Z",
+      },
+    ];
+    const fromMixed = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: async (opName, payload) => {
+        if (opName === "decision.list")
+          return { truncated: false, decisions: [] };
+        if (opName === "memory.list") return { truncated: false, notes: [] };
+        const labels = (payload as { labels?: string[] }).labels;
+        const matched = labels?.length
+          ? mixed.filter((i) => labels.every((l) => i.labels.includes(l)))
+          : mixed;
+        return { truncated: false, items: matched };
+      },
+    });
+    expect(fromMixed.priorities.map((p) => p.id)).toEqual([
+      "pf-colon",
+      "pf-upper",
+      "pf-low",
+    ]);
+    expect(fromMixed.priorities[0]?.priority).toBe(0);
+    expect(fromMixed.priorities[1]?.priority).toBe(0);
+  } finally {
+    ws.cleanup();
+  }
+});
