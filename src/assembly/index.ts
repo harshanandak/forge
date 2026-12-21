@@ -3888,10 +3888,7 @@ async function assemble(
               stateRoot,
             ).kind === "bound"
           )
-            refuse(
-              "UNSUPPORTED",
-              "project.preflight is a local-only read and is not served on cloud-bound projects",
-            );
+            refuse("UNSUPPORTED", "project.preflight is local-only.");
           const deadline = invocationDeadline(
             {
               declared: target.declaration.timeoutMs,
@@ -3903,13 +3900,9 @@ async function assemble(
             },
             { now: Date.now },
           );
-          deadline.remaining();
-          checkCancellation(signal);
-          const findOp = (blockId: string, declaredOp: string) =>
+          const findOp = (b: string, d: string) =>
             current.candidates.find(
-              (candidate) =>
-                candidate.blockId === blockId &&
-                candidate.declaredOp === declaredOp,
+              (c) => c.blockId === b && c.declaredOp === d,
             )?.op;
           const requestedProject = record(request.input)?.project;
           const { runProjectPreflight } = await loadProjectPreflight();
@@ -3927,9 +3920,7 @@ async function assemble(
               const timeout = AbortSignal.timeout(deadline.remaining());
               const answer = await (mcp ? mcpCatalog : catalog).invoke(
                 { ...request, op: opName, input: payload },
-                signal === undefined
-                  ? timeout
-                  : AbortSignal.any([signal, timeout]),
+                signal ? AbortSignal.any([signal, timeout]) : timeout,
               );
               deadline.remaining();
               if (!answer.ok) throw new ForgeFailure(answer.error);

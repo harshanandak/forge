@@ -19,8 +19,7 @@ import {
 const PRIORITY_LABEL = /^(?:priority[:/])?p([0-4])$/i;
 const MAX_PAGES = 10;
 const MAX_NOTES_PAGE = 200;
-const MAX_ISSUES_PAGE = 1000;
-const DEFAULT_PRIORITY = 2;
+const PRIORITY_LABELS = ["p0", "p1", "p2", "p3", "p4"] as const;
 
 const fail = (code: string, message: string, repair?: string): never => {
   throw new ForgeFailure({
@@ -30,27 +29,27 @@ const fail = (code: string, message: string, repair?: string): never => {
     ...(repair ? { repair } : {}),
   });
 };
-const rec = (v: unknown): Record<string, unknown> | undefined =>
+const rec = (v: unknown) =>
   typeof v === "object" && v !== null && !Array.isArray(v)
     ? (v as Record<string, unknown>)
     : undefined;
-const str = (v: unknown): string | undefined =>
-  typeof v === "string" ? v : undefined;
-const textOf = (v: unknown): string => str(rec(v)?.text) ?? str(v) ?? "";
-const sourceOf = (v: unknown, fb: string): string => str(rec(v)?.source) || fb;
-const itemsOf = (page: unknown, key: string): unknown[] =>
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+const itemsOf = (page: unknown, key: string) =>
   Array.isArray(rec(page)?.[key]) ? (rec(page)![key] as unknown[]) : [];
 
 function priorityFromLabels(labels: unknown): number {
-  if (!Array.isArray(labels)) return DEFAULT_PRIORITY;
-  let best: number | undefined;
+  let best = 2;
+  if (!Array.isArray(labels)) return best;
+  let found = false;
   for (const label of labels) {
     const match =
       typeof label === "string" ? PRIORITY_LABEL.exec(label.trim()) : null;
-    if (match && (best === undefined || Number(match[1]) < best))
+    if (match && (!found || Number(match[1]) < best)) {
       best = Number(match[1]);
+      found = true;
+    }
   }
-  return best ?? DEFAULT_PRIORITY;
+  return best;
 }
 
 export function resolvePreflightProject(input: {
@@ -118,29 +117,20 @@ async function collectIssues(
   invoke: Invoke,
 ): Promise<unknown[]> {
   if (!op) return [];
-  const first = rec(
-    await invoke(op, { status: "open", limit: MAX_ISSUES_PAGE }),
-  );
   const byId = new Map<string, unknown>();
-  const add = (rows: unknown[]) => {
+  for (const label of PRIORITY_LABELS) {
+    if (byId.size >= PREFLIGHT_MAX_PRIORITIES) break;
+    const rows = itemsOf(
+      await invoke(op, {
+        status: "open",
+        labels: [label],
+        limit: PREFLIGHT_MAX_PRIORITIES,
+      }),
+      "items",
+    );
     for (const raw of rows) {
       const id = str(rec(raw)?.id);
       if (id && !byId.has(id)) byId.set(id, raw);
-    }
-  };
-  add(itemsOf(first, "items"));
-  if (first?.truncated === true) {
-    for (const label of ["p0", "p1", "p2", "p3", "p4"]) {
-      add(
-        itemsOf(
-          await invoke(op, {
-            status: "open",
-            labels: [label],
-            limit: PREFLIGHT_MAX_PRIORITIES,
-          }),
-          "items",
-        ),
-      );
     }
   }
   return [...byId.values()];
@@ -174,29 +164,27 @@ export async function runProjectPreflight(input: {
   const decisions: PreflightDecisionInput[] = [];
   const docDrift: PreflightDocDriftInput[] = [];
   for (const raw of decisionRows) {
-    const row = rec(raw);
-    const id = str(row?.id);
-    const status = str(row?.status);
+    const r = rec(raw);
+    const id = str(r?.id);
+    const s = str(r?.status);
     if (
       !id ||
-      (status !== "adopted" &&
-        status !== "proposed" &&
-        status !== "superseded") ||
-      typeof row?.revision !== "number"
+      (s !== "adopted" && s !== "proposed" && s !== "superseded") ||
+      typeof r?.revision !== "number"
     )
       continue;
-    const title = textOf(row?.title);
+    const title = str(rec(r?.title)?.text) ?? str(r?.title) ?? "";
     decisions.push({
       id,
-      revision: row.revision,
-      status,
+      revision: r.revision,
+      status: s,
       title,
       summary: title,
-      updatedAt: str(row?.updatedAt) ?? "",
+      updatedAt: str(r?.updatedAt) ?? "",
     });
-    if (Array.isArray(row?.pendingDocTargets))
-      row.pendingDocTargets.forEach((t, i) => {
-        if (typeof t === "string" && t.length > 0)
+    if (Array.isArray(r?.pendingDocTargets))
+      r.pendingDocTargets.forEach((t, i) => {
+        if (typeof t === "string" && t)
           docDrift.push({
             id: `${id}-doc-${i + 1}`,
             path: t,
@@ -205,32 +193,32 @@ export async function runProjectPreflight(input: {
       });
   }
   const notes: PreflightNoteInput[] = noteRows.flatMap((raw) => {
-    const row = rec(raw);
-    const id = str(row?.id);
+    const r = rec(raw);
+    const id = str(r?.id);
     return id
       ? [
           {
             id,
-            text: textOf(row?.text),
-            source: sourceOf(row?.text, `memory:${id}`),
-            updatedAt: str(row?.updatedAt) ?? "",
+            text: str(rec(r?.text)?.text) ?? str(r?.text) ?? "",
+            source: str(rec(r?.text)?.source) || `memory:${id}`,
+            updatedAt: str(r?.updatedAt) ?? "",
           },
         ]
       : [];
   });
   const priorities: PreflightPriorityInput[] = issueRows.flatMap((raw) => {
-    const row = rec(raw);
-    const id = str(row?.id);
-    const title = str(row?.title);
-    const status = str(row?.status);
-    return id && title && (status === "open" || status === "closed")
+    const r = rec(raw);
+    const id = str(r?.id);
+    const title = str(r?.title);
+    const s = str(r?.status);
+    return id && title && (s === "open" || s === "closed")
       ? [
           {
             id,
             title,
-            status,
-            priority: priorityFromLabels(row?.labels),
-            updatedAt: str(row?.updatedAt) ?? "",
+            status: s,
+            priority: priorityFromLabels(r?.labels),
+            updatedAt: str(r?.updatedAt) ?? "",
           },
         ]
       : [];
