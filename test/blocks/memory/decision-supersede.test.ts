@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { dispatch } from "../../../src/surface/dispatch.ts";
+import { approvalReply } from "../../fixtures/owner-approval.mjs";
 import {
   blockSchema,
   done,
@@ -21,7 +22,7 @@ const config = { decisions: { idPattern: "D-NNN" } };
 
 async function setupAdopted(settings: Readonly<Record<string, unknown>> = {}) {
   h = await openHarness(["memory"], {
-    decisions: { idPattern: "D-NNN" },
+    "memory.decisions": { idPattern: "D-NNN" },
     ...settings,
   });
   const proposed = done(
@@ -37,23 +38,42 @@ async function setupAdopted(settings: Readonly<Record<string, unknown>> = {}) {
   return { h, adopted };
 }
 
-function dispatchCall(
+async function dispatchCall(
   harness: Harness,
   op: string,
-  input: unknown,
+  input: Record<string, unknown>,
   caller: "agent" | "human" = "human",
 ) {
-  return dispatch(harness.assembly.catalog, op, input, {
-    caller,
-    context: {
-      actor:
-        caller === "human"
-          ? { kind: "human", id: "tester" }
-          : { kind: "agent", id: "agent-one" },
-      project: { id: harness.root, root: harness.root },
-      device: { id: harness.deviceRoot },
-    },
-  });
+  const send = (payload: Record<string, unknown>) =>
+    dispatch(harness.assembly.catalog, op, payload, {
+      caller,
+      context: {
+        actor:
+          caller === "human"
+            ? { kind: "human", id: "tester" }
+            : { kind: "agent", id: "agent-one" },
+        project: { id: harness.root, root: harness.root },
+        device: { id: harness.deviceRoot },
+      },
+    });
+  const first = await send(input);
+  const claim = input.approval as { by?: string; request?: string } | undefined;
+  if (
+    !first.ok &&
+    first.error.code === "APPROVAL_REQUIRED" &&
+    claim?.by === "owner" &&
+    claim.request === undefined
+  ) {
+    return send({
+      ...input,
+      approval: approvalReply(
+        first,
+        { harness: "packed-fixture", thread: "packed-owner-chat" },
+        (input.approval as { quote?: string }).quote ?? "yes",
+      ),
+    });
+  }
+  return first;
 }
 
 test("supersede replaces adopted decision and creates pending doc-sync obligations atomically", async () => {
@@ -431,6 +451,36 @@ test("missing or unauthorized approval is refused using adopt policy", async () 
   );
   expect(agentOnly.ok).toBe(false);
   if (!agentOnly.ok) expect(agentOnly.error.code).toBe("HUMAN_REQUIRED");
+}, 60_000);
+
+test("unverified owner claim on decision.supersede is refused and writes nothing", async () => {
+  const { h: harness, adopted } = await setupAdopted();
+  const unverified = await harness.invoke(
+    "decision.supersede",
+    {
+      id: adopted.id,
+      expectRevision: adopted.revision,
+      title: "Hijack",
+      text: "Unapproved replacement.",
+      approval: { by: "owner", quote: "anything" },
+    },
+    agent,
+  );
+  expect(unverified.ok).toBe(false);
+  if (!unverified.ok) {
+    expect(unverified.error.code).toBe("APPROVAL_REQUIRED");
+    const ask = (
+      unverified.result as { request?: { ask?: string } } | undefined
+    )?.request?.ask;
+    expect(ask).toContain(adopted.id);
+    expect(ask).toContain("Hijack");
+  }
+  const all = done(await harness.call("decision.list", {}, agent)) as {
+    decisions: { id: string; status: string }[];
+  };
+  expect(all.decisions.map((d) => [d.id, d.status])).toEqual([
+    ["D-001", "adopted"],
+  ]);
 }, 60_000);
 
 test("re-adoption of a superseded decision is refused", async () => {
