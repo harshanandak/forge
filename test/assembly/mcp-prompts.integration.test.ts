@@ -24,8 +24,6 @@ const GUIDE_LINE = "Prompts: prompts/list, then prompts/get orient {issue}.";
 const SENTINEL = "provenance-sentinel-7f3a";
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
-const LOCAL_PROMPT_LIST_BUDGET_BYTES = 150;
-const PROMPT_BODY_BUDGET_BYTES = 3_500;
 
 type Reply = {
   readonly id: number;
@@ -168,49 +166,6 @@ function promptNames(reply: Reply): string[] {
     (prompt) => prompt.name,
   );
 }
-
-const wireBytes = (value: unknown) =>
-  new TextEncoder().encode(JSON.stringify(value)).length;
-
-async function withDefaultWire(
-  run: (rpc: Rpc) => Promise<void>,
-): Promise<void> {
-  const root = mkdtempSync(join(tmpdir(), "forge-prompts-budget-"));
-  const restore = prepare(root);
-  try {
-    const running = await boot(root);
-    try {
-      await withWire(running, (rpc) => run(rpc));
-    } finally {
-      await running.close();
-    }
-  } finally {
-    restore();
-    rmSync(root, { recursive: true, force: true });
-  }
-}
-
-test("the local MCP prompt list stays inside its recorded budget", async () => {
-  await withDefaultWire(async (rpc) => {
-    const listed = await rpc("prompts/list");
-    expect(listed.error).toBeUndefined();
-    expect(wireBytes(listed.result)).toBeLessThanOrEqual(
-      LOCAL_PROMPT_LIST_BUDGET_BYTES,
-    );
-  });
-});
-
-test("every local MCP prompt body stays inside the prompt body budget", async () => {
-  await withDefaultWire(async (rpc) => {
-    for (const name of promptNames(await rpc("prompts/list"))) {
-      const got = await rpc("prompts/get", { name, arguments: {} });
-      expect(got.error).toBeUndefined();
-      expect(wireBytes(got.result)).toBeLessThanOrEqual(
-        PROMPT_BODY_BUDGET_BYTES,
-      );
-    }
-  });
-});
 
 test("MCP prompts list orient and the template skill, never generated noun skills, identically on every connection", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-prompts-wire-"));

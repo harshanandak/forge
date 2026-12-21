@@ -68,7 +68,41 @@ function project(document = config) {
   return { root, env, cli, run };
 }
 
+const PROMPT_SKILL_SOURCE =
+  '---\nname: review\ndescription: "Review changes."\n---\nReview body.\n';
+
+function promptDocument(expose?: readonly string[]) {
+  return JSON.stringify({
+    schemaVersion: "forge.config/1",
+    blocks: {
+      work: {
+        source: { builtin: "forge/work" },
+        config: { idPrefix: "p" },
+      },
+    },
+    ...(expose === undefined ? {} : { mcp: { expose } }),
+    templates: [
+      {
+        template: "acme/review@1.0.0",
+        digest: `sha256:${"0".repeat(64)}`,
+        source: "template/forge.template.json",
+      },
+    ],
+  });
+}
+
+function promptProject(expose?: readonly string[]) {
+  const fixture = project(promptDocument(expose));
+  const folder = join(fixture.root, "template", "skills", "review");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "SKILL.md"), PROMPT_SKILL_SOURCE);
+  return fixture;
+}
+
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+const wireBytes = (value: unknown) =>
+  new TextEncoder().encode(JSON.stringify(value)).length;
 
 // Modules `issue show` never calls. Loading them is memory spent on nothing, so each
 // is imported only by the operation that uses it.
@@ -235,6 +269,61 @@ async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
   }
 }
 
+type McpRequest = {
+  readonly method: string;
+  readonly params?: object;
+};
+
+type McpReply = {
+  readonly id?: number;
+  readonly result?: unknown;
+  readonly error?: unknown;
+};
+
+function mcpReplies(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  requests: readonly McpRequest[],
+): McpReply[] {
+  const messages = [
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "graph", version: "1" },
+      },
+    },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    ...requests.map((request, index) => ({
+      jsonrpc: "2.0",
+      id: index + 2,
+      ...request,
+    })),
+  ];
+  const result = spawnSync(node, [bin, "--mcp"], {
+    cwd: root,
+    env,
+    input: `${messages.map((message) => JSON.stringify(message)).join("\n")}\n`,
+    encoding: "utf8",
+    timeout: 20_000,
+    windowsHide: true,
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr + result.stdout).toBe(0);
+  const replies = result.stdout
+    .replace(/\r?\n$/, "")
+    .split(/\r?\n/)
+    .map((line) => JSON.parse(line) as McpReply);
+  expect(replies.map(({ id }) => id)).toEqual([
+    1,
+    ...requests.map((_, index) => index + 2),
+  ]);
+  return replies.slice(1);
+}
+
 test("lane evidence help explains and illustrates both transitions", () => {
   const { root, cli } = project();
   try {
@@ -283,6 +372,83 @@ test("the default command list fits in 12 KB and names every command", () => {
         (entry) => entry.op,
       );
     expect(ops(compact)).toEqual(ops(cli(["catalog", "list", "--full"])));
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
+const SHIPPED_MCP_PROMPT_NAMES = ["review"];
+const SHIPPED_MCP_PROMPT_LIST_BUDGET_BYTES = 149;
+const SHIPPED_MCP_PROMPT_BODY_BUDGET_BYTES = 543;
+const SHIPPED_MCP_ORIENT_BODY_BUDGET_BYTES = 563;
+
+function listedPromptNames(reply: McpReply): string[] {
+  expect(reply.error).toBeUndefined();
+  return (reply.result as { prompts: { name: string }[] }).prompts.map(
+    (prompt) => prompt.name,
+  );
+}
+
+test("the shipped MCP prompt list names its inventory and stays inside its recorded budget", () => {
+  const { root, env } = promptProject();
+  try {
+    const listed = mcpReplies(root, env, [
+      { method: "prompts/list", params: {} },
+    ])[0]!;
+    expect(listedPromptNames(listed)).toEqual(SHIPPED_MCP_PROMPT_NAMES);
+    expect(wireBytes(listed.result)).toBeLessThanOrEqual(
+      SHIPPED_MCP_PROMPT_LIST_BUDGET_BYTES,
+    );
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
+test("every shipped MCP prompt body stays inside its recorded budget", () => {
+  const { root, env } = promptProject();
+  try {
+    const replies = mcpReplies(root, env, [
+      { method: "prompts/list", params: {} },
+      ...SHIPPED_MCP_PROMPT_NAMES.map((name) => ({
+        method: "prompts/get",
+        params: { name, arguments: {} },
+      })),
+    ]);
+    expect(listedPromptNames(replies[0]!)).toEqual(SHIPPED_MCP_PROMPT_NAMES);
+    const sizes = SHIPPED_MCP_PROMPT_NAMES.map((_, index) => {
+      const got = replies[index + 1]!;
+      expect(got.error).toBeUndefined();
+      return wireBytes(got.result);
+    });
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(
+      SHIPPED_MCP_PROMPT_BODY_BUDGET_BYTES,
+    );
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
+test("the shipped orient prompt body stays inside its recorded budget", () => {
+  const { root, env, cli } = promptProject(["issue.orient"]);
+  try {
+    const created = JSON.parse(
+      cli(["issue", "create", "--input", '{"title":"Prompt budget"}']),
+    ) as { result: { id: string } };
+    const issue = created.result.id;
+    const replies = mcpReplies(root, env, [
+      { method: "prompts/list", params: {} },
+      {
+        method: "prompts/get",
+        params: { name: "orient", arguments: { issue } },
+      },
+    ]);
+    expect(listedPromptNames(replies[0]!)).toEqual(["orient", "review"]);
+    const orient = replies[1]!;
+    expect(orient.error).toBeUndefined();
+    expect(JSON.stringify(orient.result)).toContain(`# ${issue}:`);
+    expect(wireBytes(orient.result)).toBeLessThanOrEqual(
+      SHIPPED_MCP_ORIENT_BODY_BUDGET_BYTES,
+    );
   } finally {
     removeQuietly(root);
   }
