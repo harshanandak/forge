@@ -284,7 +284,7 @@ test("cold installs use runner-scoped caches and a private Windows consumer root
   expect(cold?.run).not.toMatch(/\$RUNNER_TEMP\/(npm|bun)-smoke/);
 }, 1000);
 
-test("promotion derives the channel and verifies tags around the write", () => {
+test("promotion derives the channel and polls the tag after the write", () => {
   const promote = workflow().jobs.promote?.steps.find((step) =>
     step.run?.includes("npm dist-tag add"),
   );
@@ -295,11 +295,42 @@ test("promotion derives the channel and verifies tags around the write", () => {
   expect(run).toContain('npm dist-tag add "@southbrick/forge@$VERSION" "$TAG"');
   assert.match(run, /dist-tags\?nocache=\$\{crypto\.randomUUID\(\)\}/);
   assert.match(run, /'Cache-Control': 'no-cache'/);
-  expect(run).toContain("Bun.semver.order(current, version) > 0)");
   assert.match(run, /read_tag before\n[^]*npm dist-tag add.*\nread_tag after/);
-  assert.match(run, /mode === 'after' && current !== version/);
+  assert.match(
+    run,
+    /READ_MODE="\$1" STATE="\$RUNNER_TEMP\/forge-dist-tag-\$TAG" bun run -/,
+  );
+  assert.match(
+    run,
+    /import \{afterTag, beforeTag\} from '\.\/tools\/release\/dist-tag\.ts'/,
+  );
+  assert.match(
+    run,
+    /writeFileSync\(state, \(await beforeTag\(tag, version, \{read\}\)\) \?\? ''\)/,
+  );
+  assert.match(run, /readFileSync\(state, 'utf8'\) \|\| undefined/);
+  assert.match(
+    run,
+    /await afterTag\(tag, version, before, \{read, log: console\.error\}\)/,
+  );
   expect(run).not.toMatch(/npm view/);
   expect(run).not.toMatch(/npm dist-tag add[^\n]*\blatest\b/);
+  const helper = readFileSync(
+    new URL("../../tools/release/dist-tag.ts", import.meta.url),
+    "utf8",
+  );
+  expect(helper).toContain("Bun.semver.order(current, version) > 0)");
+  expect(helper).toContain("180_000");
+  expect(helper).toContain("10_000");
+  expect(helper).toContain("seen.current !== before");
+  expect(helper).toContain(
+    "registry ${tag}: expected ${version}, got ${seen.current}",
+  );
+  assert.match(
+    helper,
+    /expected \$\{version\}, got \$\{[^}]+\} after \$\{elapsed\}ms/,
+  );
+  expect(helper).toContain("unproven for ${elapsed}ms");
 }, 1000);
 
 test("promotion requires the installed registry journey and exact identity/provenance policy", () => {
