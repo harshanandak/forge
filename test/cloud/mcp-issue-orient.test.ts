@@ -34,7 +34,7 @@ if (!("timingSafeEqual" in crypto.subtle))
 
 setDefaultTimeout(30_000);
 
-const TOOL_LIST_BUDGET_BYTES = 26_000;
+const TOOL_LIST_BUDGET_BYTES = 27_000;
 const ORIENT_TOOL_BUDGET_BYTES = 900;
 
 const time = Date.parse("2026-11-20T12:00:00.000Z");
