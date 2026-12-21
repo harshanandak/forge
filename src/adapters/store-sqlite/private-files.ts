@@ -190,6 +190,9 @@ export function privateFileGuard(
         `^D:${directory && !borrowedDirectory ? "P(?:AI)?" : "(?:P)?(?:AI)?"}\\(A;${directory ? (borrowedDirectory ? "OICI(?:ID)?" : "OICI") : "(?:ID)?"};FA;;;(?:${trustees})\\)$`,
       ).test(sddl);
     try {
+      console.log(
+        `DIAG try path=${path} sddl=${native.read(path)} info.dev=${info.dev} info.ino=${info.ino}`,
+      );
       if (!privateAcl(native.read(path))) {
         if (
           options.verifyOnly ||
@@ -205,6 +208,31 @@ export function privateFileGuard(
       const after = lstatSync(path, { bigint: true });
       if (after.dev !== info.dev || after.ino !== info.ino) fail(path);
     } catch (error) {
+      const diagRead = (() => {
+        try {
+          return native.read(path);
+        } catch (e) {
+          return `read-threw ${String(e)}`;
+        }
+      })();
+      const diagOwner = (() => {
+        try {
+          return native.owner(path);
+        } catch (e) {
+          return `owner-threw ${String(e)}`;
+        }
+      })();
+      const diagNow = lstatSync(path, { bigint: true });
+      console.log(
+        `DIAG catch path=${path} directory=${directory} created=${created} owner=${diagOwner} sid=${native.sid}`,
+      );
+      console.log(`DIAG catch sddl=${diagRead}`);
+      console.log(
+        `DIAG catch info.dev=${info.dev} info.ino=${info.ino} now.dev=${diagNow.dev} now.ino=${diagNow.ino}`,
+      );
+      console.log(
+        `DIAG catch error=${String(error)} cause=${String((error as Error).cause)} stack=${(error as Error).stack}`,
+      );
       const prefix = `Private ACL verification failed for ${path}.`;
       if (directory)
         throw new Error(

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sqliteStore } from "../../src/adapters/store-sqlite/index.ts";
 import { LocalState, warmFileSecurity } from "../../src/assembly/state.ts";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import type { StorePort } from "../../src/ports/store.ts";
 
 setDefaultTimeout(30_000);
@@ -76,7 +77,20 @@ test("a retained read handle is reused, reopened after a foreign commit, and rel
     expect(readCloses).toBe(0);
     const foreignState = new LocalState(path);
     try {
-      const foreign = await foreignState.acquire(true);
+      const dirDiag = (label: string) => {
+        try {
+          console.log(
+            `DIAG ${label} forge-dir=${windowsPrivateFiles().read(join(root, ".forge"))}`,
+          );
+        } catch (e) {
+          console.log(`DIAG ${label} forge-dir read-threw ${String(e)}`);
+        }
+      };
+      dirDiag("before-foreign");
+      const foreign = await foreignState.acquire(true).catch((e: unknown) => {
+        dirDiag("after-foreign-failed");
+        throw e;
+      });
       try {
         foreign.value!.put("forge/test", "retained", "after", actor, {
           expectRevision: 1,
