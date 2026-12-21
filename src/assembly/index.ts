@@ -3871,6 +3871,7 @@ async function assemble(
         ) {
           if (
             route instanceof ForgeFailure &&
+            hasCloudProjectFiles(root, stateRoot) &&
             (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
               root,
               home,
