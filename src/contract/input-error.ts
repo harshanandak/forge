@@ -82,6 +82,20 @@ export function formatProblem(
   return `${field} ${problem.message}`;
 }
 
+function safeReceived(received: string | undefined): string {
+  if (received === undefined) return "missing";
+  if (
+    received === "missing" ||
+    received === "[redacted]" ||
+    received === "true" ||
+    received === "false" ||
+    received === "null" ||
+    /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(received)
+  )
+    return received;
+  return "[redacted]";
+}
+
 /** The validator owns the facts; every transport renders the same diagnostics and docs example. */
 export function inputError(
   op: string,
@@ -104,7 +118,7 @@ export function inputError(
             ? "unknown property"
             : "not allowed",
     expected: problem.expected ?? problem.message,
-    received: problem.received ?? "missing",
+    received: safeReceived(problem.received),
     ...(problem.suggestion === undefined
       ? {}
       : { suggestion: problem.suggestion }),
