@@ -35,6 +35,7 @@ import {
 export const DEVICE_STATE_PREFIX = "forge-device.";
 const COOKIE = "__Host-forge_device";
 const STATE_TTL_MS = 900_000;
+const UPSTREAM_STATE_TTL_MS = 600_000;
 const MAX_PENDING_STATES = 256;
 const PER_CHALLENGE = 3;
 const bindName = (stateHash: string) =>
@@ -281,6 +282,7 @@ export async function deviceRoute(
   project: string,
   options: DeviceBrowserOptions,
   body: string,
+  incarnation?: string,
 ): Promise<Response> {
   const url = new URL(request.url);
   const deviceMatch = DEVICE_PATH.exec(url.pathname);
@@ -328,6 +330,8 @@ export async function deviceRoute(
   if (needsClerk && (address === null || address === "")) throw noAddress();
   const login = createDeviceLogin({
     store,
+    project,
+    ...(incarnation === undefined ? {} : { incarnation }),
     userCodeKey,
     now: () => Date.now(),
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),
@@ -492,7 +496,7 @@ export async function deviceRoute(
       if (row === undefined) return "refused";
       held.browser = held.browser!.filter((entry) => now < entry.expiresAt);
       delete row.tickets;
-      row.expiresAt = now + STATE_TTL_MS;
+      row.expiresAt = now + UPSTREAM_STATE_TTL_MS;
       row.decided = {
         stateHash,
         bindHash,
