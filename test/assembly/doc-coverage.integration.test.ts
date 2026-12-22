@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createProcessPort } from "../../src/adapters/process/index.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import { hash } from "../../src/blocks/check/receipt.ts";
 import type { ProcessPort, ProcessResult } from "../../src/ports/process.ts";
@@ -75,13 +76,23 @@ function fakePort(opts: {
 }) {
   const calls: string[][] = [];
   let prViewCalls = 0;
+  const real = createProcessPort({
+    supervision: {
+      cleanupTimeoutMs: 1_000,
+      pollIntervalMs: 25,
+      drainTimeoutMs: 1_000,
+      maxConcurrent: 1,
+    },
+  });
   const processPort: ProcessPort = {
     capability: "forge.process/v1",
-    resolve: (executable) => ({
-      kind: "resolved",
-      path: `/usr/bin/${executable}`,
-    }),
-    run: (_exe, argv) => {
+    resolve: (executable, env) =>
+      executable === "gh"
+        ? { kind: "resolved", path: "/usr/bin/gh" }
+        : real.resolve(executable, env),
+    run: (executable, argv, options) => {
+      if (executable.path !== "/usr/bin/gh" && argv[0] !== "config")
+        return real.run(executable, argv, options);
       calls.push([...argv]);
       const joined = argv.join(" ");
       if (argv[0] === "config")
@@ -177,19 +188,17 @@ function fakePort(opts: {
       if (argv[0] === "api" && argv[1]?.includes("/compare/")) {
         return Promise.resolve(
           ok(
-            JSON.stringify([
-              {
-                base_commit: { sha: BASE_SHA },
-                status: "ahead",
-                files: opts.files.map((f) => ({
-                  filename: f.filename,
-                  status: f.status,
-                  ...(f.previous_filename
-                    ? { previous_filename: f.previous_filename }
-                    : {}),
-                })),
-              },
-            ]),
+            JSON.stringify({
+              base_commit: { sha: BASE_SHA },
+              status: "ahead",
+              files: opts.files.map((f) => ({
+                filename: f.filename,
+                status: f.status,
+                ...(f.previous_filename
+                  ? { previous_filename: f.previous_filename }
+                  : {}),
+              })),
+            }),
           ),
         );
       }
@@ -231,35 +240,40 @@ async function setup(opts: {
   secondPageLinked?: boolean;
   breakMemory?: boolean;
   linkIssueToPr?: boolean;
+  renamedFrom?: string;
 }) {
   const root = mkdtempSync(join(tmpdir(), "forge-doc-cov-"));
-  const deviceRoot = join(root, "device");
+  const deviceRoot = mkdtempSync(join(tmpdir(), "forge-doc-cov-device-"));
+  const init = Bun.spawnSync(["git", "init", "--quiet", root]);
+  if (init.exitCode !== 0) throw new Error(init.stderr.toString());
   mkdirSync(join(root, ".forge"), { recursive: true });
-  writeFileSync(
-    join(root, ".forge/config.yaml"),
-    [
-      "schemaVersion: forge.config/1",
-      "blocks:",
-      "  work:",
-      "    source:",
-      "      builtin: forge/work",
-      "  memory:",
-      "    source:",
-      opts.breakMemory
-        ? "      builtin: forge/missing-memory"
-        : "      builtin: forge/memory",
-      "    config:",
-      "      decisions:",
-      "        idPattern: ADR-{number}",
-      "  check:",
-      "    source:",
-      "      builtin: forge/check",
-      "    config:",
-      "      commands:",
-      "        probe: node --version",
-      "",
-    ].join("\n"),
-  );
+  const configure = (idPrefix: string) =>
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      [
+        "schemaVersion: forge.config/1",
+        "blocks:",
+        "  work:",
+        "    source:",
+        "      builtin: forge/work",
+        "    config:",
+        `      idPrefix: ${idPrefix}`,
+        "  memory:",
+        "    source:",
+        "      builtin: forge/memory",
+        "    config:",
+        "      decisions:",
+        `        idPattern: ${opts.breakMemory ? "ADR-{number}" : "ADR-N"}`,
+        "  check:",
+        "    source:",
+        "      builtin: forge/check",
+        "    config:",
+        "      commands:",
+        "        probe: node --version",
+        "",
+      ].join("\n"),
+    );
+  configure(opts.renamedFrom ?? "widget");
   const { processPort, calls } = fakePort(opts);
   const assembly = await createAssembly({
     root,
@@ -268,14 +282,42 @@ async function setup(opts: {
   });
   const receiptId = "11111111-1111-4111-8111-111111111111";
   const checkedAt = "2026-12-20T00:00:00.000Z";
-  const baseReceipt = {
+  const stream = {
+    head: "",
+    tail: "",
+    encoding: "base64",
+    totalBytes: 0,
+    digest: hash(""),
+    complete: true,
+  };
+  const receipt = {
+    version: 1,
     id: receiptId,
-    subject: HEAD_A,
     status: "PASS",
-    reason: "",
+    subject: HEAD_A,
     checkedAt,
-    checked: [{ name: "probe", status: "PASS", reason: "" }],
-    runs: [{ name: "probe", status: "PASS", exitCode: 0, durationMs: 1 }],
+    checked: [{ name: "probe", status: "PASS" }],
+    reason: "All checks passed",
+    inputsDigest: hash("inputs"),
+    runs: [
+      {
+        name: "probe",
+        argv: ["node", "--version"],
+        executable: "node",
+        status: "PASS",
+        testCount: null,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        truncated: false,
+        stdout: "",
+        stderr: "",
+        stdoutEvidence: stream,
+        stderrEvidence: stream,
+        durationMs: 1,
+        reason: "",
+      },
+    ],
   };
   const state = new LocalState(join(root, ".forge", "state.sqlite"));
   const lease = await state.acquire(true);
@@ -285,10 +327,7 @@ async function setup(opts: {
     owner.put(
       "forge/check",
       `runs/${receiptId}`,
-      {
-        ...baseReceipt,
-        inputsDigest: hash(baseReceipt),
-      },
+      { ...receipt, digest: hash(receipt) },
       actor,
       { expectRevision: 0 },
     );
@@ -373,12 +412,17 @@ async function setup(opts: {
     );
     return res.envelope;
   };
+  const must = async (op: string, input: Record<string, unknown>) => {
+    const answer = await callOp(op, input);
+    if (!answer.ok) throw new Error(`${op} failed: ${JSON.stringify(answer)}`);
+    return answer.result as Record<string, unknown>;
+  };
   if (opts.linkIssueToPr) {
-    const created = await callOp("issue.create", { title: "Issue 1" });
-    if (!created.ok)
-      throw new Error(`issue.create failed: ${JSON.stringify(created)}`);
-    const id = (created as { result: { id: string } }).result.id;
-    await callOp("issue.link", { id, relation: "delivers", url: PR_URL });
+    const created = await must("issue.create", { title: "Issue 1" });
+    if (opts.renamedFrom) configure("widget");
+    const id = String(created.id).replace(/^.*-/, "widget-");
+    await must("issue.claim", { id });
+    await must("issue.link", { id, relation: "delivers", url: PR_URL });
   }
   return {
     root,
@@ -388,6 +432,7 @@ async function setup(opts: {
     cleanup: async () => {
       await assembly.close();
       rmSync(root, { recursive: true, force: true });
+      rmSync(deviceRoot, { recursive: true, force: true });
     },
   };
 }
@@ -397,7 +442,7 @@ test("check.gate refuses missing target linked through delivers link", async () 
     files: [{ filename: "src/app.ts", status: "modified" }],
     decision: {
       id: "ADR-1",
-      evidence: ["work-1"],
+      evidence: ["widget-1"],
       pendingDocTargets: ["docs/guide.md"],
     },
     linkIssueToPr: true,
@@ -613,7 +658,7 @@ test("multiple decision pages with nothing linked pass with no pulls/files call"
   }
 });
 
-test("invalid pr.merge input makes no git or gh call from doc coverage", async () => {
+test("invalid pr.merge input reads only the origin for the issue prefix", async () => {
   const ctx = await setup({
     files: [{ filename: "src/app.ts", status: "modified" }],
     decision: {
@@ -625,7 +670,7 @@ test("invalid pr.merge input makes no git or gh call from doc coverage", async (
   try {
     const res = await ctx.callOp("pr.merge", { pr: 0 });
     expect(res.ok).toBe(false);
-    expect(ctx.calls).toHaveLength(0);
+    expect(ctx.calls).toEqual([["config", "--get", "remote.origin.url"]]);
   } finally {
     await ctx.cleanup();
   }
@@ -640,6 +685,7 @@ test("older issue id alias in decision evidence refuses check.gate", async () =>
       pendingDocTargets: ["docs/guide.md"],
     },
     linkIssueToPr: true,
+    renamedFrom: "forge",
   });
   try {
     const res = await ctx.callOp("check.gate", { pr: PR_NUM });
