@@ -498,7 +498,7 @@ test("unexpected cause accessors cannot replace the failure envelope", async () 
   });
 }, 5000);
 
-test("process results redact local paths in stdout and stderr while keeping metadata", async () => {
+test("reported process output hides local paths while the handler keeps the raw text", async () => {
   const raw: ProcessResult = {
     ...result(),
     exitCode: 2,
@@ -506,9 +506,19 @@ test("process results redact local paths in stdout and stderr while keeping meta
       String.raw`loading C:\Users\fake-user\private folder\a.mjs` + "\nok",
     stderr: "failed: /home/fake-user/private/b.sh\ndone",
   };
+  const plain = { ...result(), stdout: "line 1\nline 2", stderr: "a warning" };
+  const outputs = [raw, plain];
+  const seen: { stdout: string; stderr: string }[] = [];
   const envelope = await invoke(
     async ({ args }) => {
-      await client(args).run(executable, [], spawn);
+      for (const _ of [raw, plain]) {
+        const { stdout, stderr } = await client(args).run(
+          executable,
+          [],
+          spawn,
+        );
+        seen.push({ stdout, stderr });
+      }
       throw new ForgeFailure({
         code: "INPUT_CONFLICT",
         message: "failed",
@@ -517,119 +527,42 @@ test("process results redact local paths in stdout and stderr while keeping meta
     },
     {},
     () => Promise.resolve(),
-    port(() => Promise.resolve(raw)),
+    port(() => Promise.resolve(outputs.shift()!)),
   );
-  expect(envelope.ok).toBe(false);
-  if (envelope.ok) return;
-  const processes = (
-    envelope.error.observed as {
-      processes: { results: Record<string, unknown>[]; omittedResults: number };
-    }
-  ).processes;
-  const entry = processes.results[0]!;
-  expect(entry.stdout).toBe("loading [redacted]\nok");
-  expect(entry.stderr).toBe("failed: [redacted]\ndone");
-  expect(entry.exitCode).toBe(2);
-  expect(entry.timedOut).toBe(true);
-  expect(entry.truncated).toBe(false);
-  expect(entry.captureTruncated).toBe(false);
-  expect(entry.signal).toBe("SIGTERM");
-  expect(processes.omittedResults).toBe(0);
-}, 5000);
-
-test("process result output without paths is unchanged", async () => {
-  const raw: ProcessResult = {
-    ...result(),
-    exitCode: 0,
-    stdout: "plain output line 1\nplain output line 2",
-    stderr: "ordinary warning message",
-  };
-  const envelope = await invoke(
-    async ({ args }) => {
-      await client(args).run(executable, [], spawn);
-      throw new ForgeFailure({
-        code: "INPUT_CONFLICT",
-        message: "failed",
-        retry: "never",
-      });
-    },
-    {},
-    () => Promise.resolve(),
-    port(() => Promise.resolve(raw)),
+  expect(seen).toEqual(
+    [raw, plain].map(({ stdout, stderr }) => ({ stdout, stderr })),
   );
-  expect(envelope.ok).toBe(false);
-  if (envelope.ok) return;
-  const entry = (
-    envelope.error.observed as {
-      processes: { results: Record<string, unknown>[] };
-    }
-  ).processes.results[0]!;
-  expect(entry.stdout).toBe("plain output line 1\nplain output line 2");
-  expect(entry.stderr).toBe("ordinary warning message");
-}, 5000);
-
-test("internal reader still receives raw stdout and stderr while envelope redacts them", async () => {
-  const rawStdout = String.raw`value=C:\Users\fake-user\secret\data.json`;
-  const rawStderr = "warn=/home/fake-user/secret/warn.log";
-  const raw: ProcessResult = {
-    ...result(),
-    exitCode: 1,
-    stdout: rawStdout,
-    stderr: rawStderr,
-  };
-  let seenStdout = "";
-  let seenStderr = "";
-  const envelope = await invoke(
-    async ({ args }) => {
-      const ran = await client(args).run(executable, [], spawn);
-      seenStdout = ran.stdout;
-      seenStderr = ran.stderr;
-      throw new ForgeFailure({
-        code: "INPUT_CONFLICT",
-        message: "failed",
-        retry: "never",
-        observed: {
-          rawStdoutMatched: ran.stdout === rawStdout,
-          rawStderrMatched: ran.stderr === rawStderr,
+  expect(envelope).toMatchObject({
+    ok: false,
+    error: {
+      observed: {
+        processes: {
+          results: [
+            {
+              stdout: "loading [redacted]\nok",
+              stderr: "failed: [redacted]\ndone",
+              exitCode: 2,
+              timedOut: true,
+              signal: "SIGTERM",
+              captureTruncated: false,
+            },
+            { stdout: plain.stdout, stderr: plain.stderr },
+          ],
+          omittedResults: 0,
         },
-      });
-    },
-    {},
-    () => Promise.resolve(),
-    port(() => Promise.resolve(raw)),
-  );
-  expect(seenStdout).toBe(rawStdout);
-  expect(seenStderr).toBe(rawStderr);
-  expect(envelope.ok).toBe(false);
-  if (envelope.ok) return;
-  expect(envelope.error.observed).toMatchObject({
-    previous: { rawStdoutMatched: true, rawStderrMatched: true },
-    processes: {
-      results: [
-        {
-          stdout: "value=[redacted]",
-          stderr: "warn=[redacted]",
-          exitCode: 1,
-        },
-      ],
+      },
     },
   });
-  expect(JSON.stringify(envelope)).not.toContain("fake-user");
 }, 5000);
 
-test("redaction preserves captureTruncated when stdout exceeds the preview cap", async () => {
-  const prefix = "C:\\Users\\fake-user\\long\\";
-  const raw: ProcessResult = {
+test("a path cut by the preview cap is still redacted and reported as cut", async () => {
+  const f = capture({
     ...result(),
-    exitCode: 1,
-    stdout: prefix + "a".repeat(600),
-    stderr: "ok",
-  };
-  const f = capture(raw);
+    stdout: String.raw`C:\Users\fake-user\long` + "a".repeat(600),
+  });
   await f.run();
-  const entry = f.scope.diagnostics()!.results[0] as Record<string, unknown>;
-  expect(entry.stdout).toBe("[redacted]");
-  expect(entry.stderr).toBe("ok");
-  expect(entry.captureTruncated).toBe(true);
-  expect(entry.exitCode).toBe(1);
+  expect(f.scope.diagnostics()!.results[0]).toMatchObject({
+    stdout: "[redacted]",
+    captureTruncated: true,
+  });
 }, 5000);

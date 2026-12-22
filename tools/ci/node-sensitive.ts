@@ -143,6 +143,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for built agent configuration mandate apply and rollback coverage.",
   "test/blocks/agent/memory.test.ts":
     "Conservatively retains Node command/configuration literals.",
+  "test/blocks/agent/route-envelope.integration.test.ts":
+    "Launches selected Node for route failure envelope coverage.",
   "test/blocks/agent/wait-guard.test.ts":
     "Conservatively retains Node command/configuration literals.",
   "test/blocks/l7-work/autopilot-guard.integration.test.ts":
