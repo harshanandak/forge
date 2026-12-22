@@ -215,7 +215,7 @@ const legacyWorker = {
     env: Env,
     auth?: AuthComposition,
     forward?: ProjectForward,
-    _pilot = false,
+    pilot = false,
     clerkMcp?: (
       env: Readonly<Record<string, unknown>>,
     ) => ClerkMcpPort | undefined,
@@ -382,7 +382,8 @@ const legacyWorker = {
       }
     }
     const lease = LEASE_ROUTES.has(routeName);
-    if (!isAdmitted(env, project)) return refuseUnadmitted(request);
+    if ((pilot || !isAdminRoute(routeName)) && !isAdmitted(env, project))
+      return refuseUnadmitted(request);
     const presented = bearer(request);
     if (presented === undefined)
       return unauthorized(
@@ -392,6 +393,8 @@ const legacyWorker = {
       );
     const memberAdminDevice =
       MEMBER_ADMIN_ROUTES.has(routeName) && wellFormed(presented);
+    if (memberAdminDevice && !isAdmitted(env, project))
+      return refuseUnadmitted(request);
     if (
       isAdminRoute(routeName) &&
       !memberAdminDevice &&

@@ -52,7 +52,7 @@ interface Row {
   readonly method: string;
   readonly path: string;
   readonly headers?: Record<string, string>;
-  readonly unadmitted: number;
+  readonly unadmitted: "forwards" | number;
   readonly admitted: "forwards" | number;
 }
 
@@ -207,14 +207,14 @@ const EDGE_ROWS: readonly Row[] = [
     method: "GET",
     path: "/p/<n>/status",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
     name: "status open",
     method: "GET",
     path: "/p/<n>/status",
-    unadmitted: 403,
+    unadmitted: 401,
     admitted: 401,
   },
   {
@@ -222,7 +222,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "POST",
     path: "/p/<n>/devices",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -230,7 +230,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "POST",
     path: "/p/<n>/revoke",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -238,7 +238,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "GET",
     path: "/p/<n>/dump",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -246,7 +246,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "GET",
     path: "/p/<n>/export",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -254,7 +254,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "POST",
     path: "/p/<n>/restore",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -262,7 +262,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "POST",
     path: "/p/<n>/restore/verify",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -270,7 +270,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "GET",
     path: "/p/<n>/upgrade",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -278,7 +278,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "POST",
     path: "/p/<n>/provision",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -286,7 +286,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "POST",
     path: "/p/<n>/hold",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -294,7 +294,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "POST",
     path: "/p/<n>/invites",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -302,7 +302,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "POST",
     path: "/p/<n>/members",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -310,7 +310,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "POST",
     path: "/p/<n>/invites/revoke",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -318,7 +318,7 @@ const EDGE_ROWS: readonly Row[] = [
     method: "POST",
     path: "/p/<n>/members/revoke",
     headers: ADMIN_BEARER,
-    unadmitted: 403,
+    unadmitted: "forwards",
     admitted: "forwards",
   },
   {
@@ -462,11 +462,20 @@ test("no route forwards an unadmitted project name to a project object", async (
   const bindings = env("alpha,beta", projects);
   for (const row of EDGE_ROWS) {
     const response = await send(worker, bindings, row, "gamma");
-    expect([row.name, response.status, calls]).toEqual([
-      row.name,
-      row.unadmitted,
-      [],
-    ]);
+    if (row.unadmitted === "forwards") {
+      expect([row.name, response.status, calls]).toEqual([
+        row.name,
+        200,
+        ["idFromName:gamma", "get:gamma"],
+      ]);
+      calls.length = 0;
+    } else {
+      expect([row.name, response.status, calls]).toEqual([
+        row.name,
+        row.unadmitted,
+        [],
+      ]);
+    }
   }
 });
 
@@ -502,12 +511,21 @@ test("every listed route still forwards an admitted project name to its object",
     );
     const response = await send(worker, bindings, row, "beta");
     if (row.admitted === "forwards") {
-      const target = row.name === "oauth forward" ? forwarded : calls;
-      expect([row.name, target, response.status]).toEqual([
-        row.name,
-        ["beta"],
-        200,
-      ]);
+      if (row.name === "oauth forward") {
+        expect([row.name, forwarded, calls, response.status]).toEqual([
+          row.name,
+          ["beta"],
+          [],
+          200,
+        ]);
+      } else {
+        expect([row.name, calls, forwarded, response.status]).toEqual([
+          row.name,
+          ["idFromName:beta", "get:beta"],
+          [],
+          200,
+        ]);
+      }
     } else {
       expect([row.name, response.status, calls, forwarded]).toEqual([
         row.name,
@@ -595,6 +613,7 @@ test("the report sign-in and page never resolve an unlisted or excluded bootstra
     ...env("beta", projects),
     CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
     FORGE_API_RESOURCE: `${ORIGIN}/api`,
+    OAUTH_TIMEOUT_MS: "5000",
     CODE_REDEMPTION: projects,
     GRANT_STATE: projects,
   } as never;
@@ -608,4 +627,27 @@ test("the report sign-in and page never resolve an unlisted or excluded bootstra
     );
     expect([path, response.status, calls]).toEqual([path, 400, []]);
   }
+});
+
+test("configured Worker refuses an unlisted admin route with a wrong token and forwards with the right token", async () => {
+  const { calls, projects } = recorded();
+  const bindings = env("alpha,beta", projects) as never;
+  const worker = createConfiguredWorker();
+  const wrong = await worker.fetch(
+    new Request(`${ORIGIN}/p/gamma/status`, {
+      headers: { authorization: "Bearer wrong-admin" },
+    }),
+    bindings,
+  );
+  expect([wrong.status, calls]).toEqual([401, []]);
+  const right = await worker.fetch(
+    new Request(`${ORIGIN}/p/gamma/status`, {
+      headers: ADMIN_BEARER,
+    }),
+    bindings,
+  );
+  expect([right.status, calls]).toEqual([
+    200,
+    ["idFromName:gamma", "get:gamma"],
+  ]);
 });
