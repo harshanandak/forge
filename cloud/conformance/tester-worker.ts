@@ -1,4 +1,5 @@
 import { createDefaultWorker } from "../src/adapters/workers-oauth/compose.ts";
+import type { ClerkMcpPort, ClerkMcpVerification } from "../src/clerk-mcp.ts";
 import {
   durableRedemption,
   type RedemptionNamespace,
@@ -113,7 +114,61 @@ export class Project extends BaseProject {
   }
 }
 
-const worker = createDefaultWorker();
+interface ConformanceMcpEntry {
+  readonly subject: string;
+  readonly agent?: string;
+}
+
+function conformanceMcpTokens(
+  env: unknown,
+): Readonly<Record<string, ConformanceMcpEntry>> {
+  const vars = (env ?? {}) as Readonly<Record<string, unknown>>;
+  const raw = vars.CONFORMANCE_MCP_TOKENS;
+  if (typeof raw !== "string" || raw === "") return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+      return {};
+    const table: Record<string, ConformanceMcpEntry> = {};
+    for (const [token, entry] of Object.entries(parsed)) {
+      if (
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as ConformanceMcpEntry).subject === "string"
+      )
+        table[token] = entry as ConformanceMcpEntry;
+    }
+    return table;
+  } catch {
+    return {};
+  }
+}
+
+const conformanceMcp = (env: unknown): ClerkMcpPort | undefined => {
+  const table = conformanceMcpTokens(env);
+  if (Object.keys(table).length === 0) return undefined;
+  return {
+    verify: (request: Request): Promise<ClerkMcpVerification> => {
+      const presented = /^Bearer (\S+)$/i.exec(
+        request.headers.get("authorization") ?? "",
+      )?.[1];
+      const entry = presented === undefined ? undefined : table[presented];
+      return Promise.resolve(
+        entry === undefined
+          ? { kind: "invalid_token" }
+          : {
+              kind: "verified",
+              subject: entry.subject,
+              agent: {
+                id: entry.agent ?? "agt_two-agent-conformance",
+              },
+            },
+      );
+    },
+  };
+};
+
+const worker = createDefaultWorker(conformanceMcp);
 
 export default {
   fetch(

@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import {
-  closeSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-} from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import {
+  cookiePair,
+  deviceLogin as fixtureLogin,
+  jsonOf,
+  removeDir,
+  resultCode,
+  send as fixtureSend,
+  startWorker,
+  stateOf,
+  stopWorker,
+  storedOf,
+  type Reply,
+} from "./tester-fixture.ts";
 
 const ORIGIN = "http://127.0.0.1:8789";
 const PROJECT = "ci-tester-v3";
@@ -23,137 +28,28 @@ const OWNED_DIR =
   process.env.TESTER_STATE_DIR ?? mkdtempSync(join(tmpdir(), "forge-tester-"));
 const TEMP_OWNED = process.env.TESTER_STATE_DIR === undefined;
 
-const ready = () =>
-  fetch(`${ORIGIN}/fixture/ready`, { signal: AbortSignal.timeout(1000) });
-
 let worker: ChildProcess | undefined;
 
 async function start(): Promise<void> {
-  mkdirSync(OWNED_DIR, { recursive: true });
-  const logPath = join(OWNED_DIR, "wrangler-tester.log");
-  const log = openSync(logPath, "w");
-  worker = spawn(
-    "bun",
-    [
-      "x",
-      "wrangler",
-      "dev",
-      "--local",
-      "--config",
-      "wrangler.tester-test.jsonc",
-      "--var",
-      `ADMIN_TOKEN:${ADMIN_TOKEN}`,
-      "--var",
-      `V3_SEAL_KEY:${V3_SEAL_KEY}`,
-      "--persist-to",
-      join(OWNED_DIR, "state"),
-    ],
-    {
-      detached: process.platform !== "win32",
-      stdio: ["ignore", log, log],
-      windowsHide: true,
-    },
-  );
-  closeSync(log);
-  for (let n = 0; n < 60; n++) {
-    try {
-      if ((await ready()).ok) return;
-    } catch {
-      void 0;
-    }
-    await delay(1000);
-  }
-  const tail = readFileSync(logPath, "utf8").slice(-2000);
-  throw new Error(`tester fixture startup failed:\n${tail}`);
+  worker = await startWorker({
+    origin: ORIGIN,
+    config: "wrangler.tester-test.jsonc",
+    vars: { ADMIN_TOKEN, V3_SEAL_KEY },
+    stateDir: OWNED_DIR,
+    logName: "wrangler-tester.log",
+  });
 }
 
 async function stop(): Promise<void> {
   const child = worker;
   worker = undefined;
-  if (child?.pid === undefined) return;
-  try {
-    if (process.platform === "win32")
-      spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-    else process.kill(-child.pid, "SIGTERM");
-  } catch {
-    void 0;
-  }
-  for (let n = 0; n < 40; n++) {
-    try {
-      await ready();
-    } catch {
-      return;
-    }
-    await delay(250);
-  }
+  await stopWorker(child, ORIGIN);
 }
 
-interface Reply {
-  status: number;
-  text: string;
-  headers: Headers;
-}
-
-const send = async (
+const send = (
   path: string,
-  init: {
-    method?: string;
-    form?: Record<string, string>;
-    json?: unknown;
-    cookie?: string;
-    ip?: string;
-    bearer?: string;
-  } = {},
-): Promise<Reply> => {
-  const method =
-    init.method ?? (init.form || init.json !== undefined ? "POST" : "GET");
-  const headers: Record<string, string> = {
-    "CF-Connecting-IP": init.ip ?? "203.0.113.10",
-  };
-  if (init.cookie !== undefined) headers.Cookie = init.cookie;
-  if (init.bearer !== undefined)
-    headers.Authorization = `Bearer ${init.bearer}`;
-  if (method === "POST") headers.Origin = ORIGIN;
-  if (init.form !== undefined)
-    headers["Content-Type"] = "application/x-www-form-urlencoded";
-  const body =
-    init.form !== undefined
-      ? new URLSearchParams(init.form).toString()
-      : init.json === undefined
-        ? undefined
-        : JSON.stringify(init.json);
-  const response = await fetch(`${ORIGIN}${path}`, {
-    method,
-    headers,
-    redirect: "manual",
-    ...(body === undefined ? {} : { body }),
-    signal: AbortSignal.timeout(15_000),
-  });
-  return {
-    status: response.status,
-    text: await response.text(),
-    headers: response.headers,
-  };
-};
-
-const jsonOf = <T>(reply: Reply): T => JSON.parse(reply.text) as T;
-const cookiePair = (reply: Reply): string =>
-  (reply.headers.get("set-cookie") ?? "").split(";")[0]!;
-const stateOf = (reply: Reply): string =>
-  new URL(
-    reply.headers.get("location") ?? "https://invalid.test/",
-  ).searchParams.get("s") ?? "";
-const inputValue = (html: string, name: string): string => {
-  const match = new RegExp(`name="${name}" value="([^"]+)"`).exec(html);
-  assert(match?.[1], `missing form field ${name}`);
-  return match[1];
-};
-const resultCode = (html: string): string =>
-  /<code[^>]*\bclass="result"[^>]*>([^<]+)<\/code>/.exec(html)?.[1] ?? "";
-const storedOf = (shown: string): string => shown.replace(/^[^-]+-/, "work-");
+  init: Parameters<typeof fixtureSend>[2] = {},
+): Promise<Reply> => fixtureSend(ORIGIN, path, init);
 
 async function runStep(name: string, fn: () => Promise<void>): Promise<void> {
   try {
@@ -174,61 +70,12 @@ interface Credential {
   session?: string;
 }
 
-async function deviceLogin(
+const deviceLogin = (
   device: string,
   session: string,
   code: string,
   ip: string,
-): Promise<{ deviceCode: string; callback: Reply; poll: Reply }> {
-  const startReply = await send(`/p/${PROJECT}/loginstart`, {
-    json: { device, session },
-    ip,
-  });
-  assert.equal(
-    startReply.status,
-    200,
-    `loginstart status ${startReply.status}`,
-  );
-  const started = jsonOf<{
-    ok: boolean;
-    device_code: string;
-    user_code: string;
-    verification_uri: string;
-  }>(startReply);
-  assert.equal(started.ok, true);
-  const page = await send(
-    `${started.verification_uri}?code=${encodeURIComponent(started.user_code)}`,
-    { ip },
-  );
-  assert.equal(page.status, 200);
-  const pageCookie = cookiePair(page);
-  const csrf = inputValue(page.text, "csrf");
-  const preview = await send(started.verification_uri, {
-    form: { csrf, code: started.user_code },
-    cookie: pageCookie,
-    ip,
-  });
-  assert.equal(preview.status, 200);
-  const ticket = inputValue(preview.text, "ticket");
-  const challenge = inputValue(preview.text, "challenge");
-  const approve = await send(`${started.verification_uri}/approve`, {
-    form: { csrf, ticket, challenge, confirm: "yes" },
-    cookie: pageCookie,
-    ip,
-  });
-  assert.equal(approve.status, 302);
-  const state = stateOf(approve);
-  const bind = cookiePair(approve);
-  const callback = await send(
-    `/callback?${new URLSearchParams({ state, code })}`,
-    { cookie: bind, ip },
-  );
-  const poll = await send(`/p/${PROJECT}/loginpoll`, {
-    json: { device_code: started.device_code },
-    ip,
-  });
-  return { deviceCode: started.device_code, callback, poll };
-}
+) => fixtureLogin(ORIGIN, PROJECT, device, session, code, ip);
 
 async function main(): Promise<void> {
   try {
@@ -597,7 +444,7 @@ async function main(): Promise<void> {
     await stop();
     if (TEMP_OWNED) {
       try {
-        rmSync(OWNED_DIR, { recursive: true, force: true });
+        await removeDir(OWNED_DIR);
       } catch {
         void 0;
       }

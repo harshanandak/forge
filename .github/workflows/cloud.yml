@@ -195,6 +195,13 @@ jobs:
           WRANGLER_SEND_METRICS: "false"
           TESTER_STATE_DIR: ${{ runner.temp }}/tester-journey
         run: bun conformance/tester-journey.ts
+      - name: Two agents share hosted memory (device token + MCP)
+        working-directory: cloud
+        timeout-minutes: 10
+        env:
+          WRANGLER_SEND_METRICS: "false"
+          TESTER_STATE_DIR: ${{ runner.temp }}/two-agent-memory
+        run: bun conformance/two-agent-memory.ts
       - name: Capacity pages
         working-directory: cloud
         run: node conformance/capacity.ts pages "$RUNNER_TEMP/capacity" real

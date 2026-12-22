@@ -741,6 +741,24 @@ A live `main` run keeps the Worker's production limits, so it does not run the j
 
 In the CI live simulation, with `FORGE_CLOUD_PROJECT` set, that is 56 skipped journeys in `main` and only the one local journey that names no project runs; CI still runs all the original journeys against the small limits, and a CI job fails if any of them is skipped there. A live `main` currently exercises no deployed-Worker route: its one running row is local and sends no request to the deployed Worker. The `COVERAGE ran=` line is the evidence of what ran. The in-CI `journey-v3` phase is the workerd end-to-end check for a selected v3 project, and no live phase yet exercises a production Worker's admitted project. The two-machine runbook remains the live proof, with its step-by-step dump and restore comparison of every table.
 
+### Two agents sharing one project's memory
+
+`conformance/two-agent-memory.ts` proves a device-token client (`/p/<project>/command`, the same envelope the CLI sends) and an MCP client (`/p/<project>/mcp`, JSON-RPC `tools/call`) can share one hosted project's memory without losing, hiding or leaking a write. In CI it runs its own `wrangler dev` (see `wrangler.two-agent-test.jsonc`) and needs no environment. Against a deployed Worker it never starts or deploys one, reads tokens only from the files named below, and exits non-zero naming every missing variable before sending anything:
+
+```sh
+TWO_AGENT_LIVE=1 \
+  TWO_AGENT_BASE=https://<worker>.workers.dev \
+  TWO_AGENT_PROJECT=<project> \
+  TWO_AGENT_PROJECT_B=<second admitted project> \
+  TWO_AGENT_DEVICE_TOKEN_FILE=<file> \
+  TWO_AGENT_MCP_TOKEN_FILE=<file> \
+  TWO_AGENT_PEER_TOKEN_FILE=<file> \
+  TWO_AGENT_LOG_FILE=<growing worker log> \
+  bun conformance/two-agent-memory.ts
+```
+
+Each token file holds either the bare token or the credential JSON a device login returns (the `token` field is read). `TWO_AGENT_DEVICE_TOKEN_FILE` is a device token minted on `TWO_AGENT_PROJECT`, `TWO_AGENT_PEER_TOKEN_FILE` one minted on `TWO_AGENT_PROJECT_B`, and `TWO_AGENT_MCP_TOKEN_FILE` a bearer the Worker's MCP port accepts for the first project. If the device token is session-bound, set `TWO_AGENT_DEVICE_SESSION` to that session or the held-lease rows fail. `TWO_AGENT_LOG_FILE` must point at a file that is still receiving the Worker's output during the run, because only lines added after the run starts count; without it `auth-logs` fails rather than skips. The `storage-budget-refusal` row writes large notes until the project refuses with `STORAGE_LIMIT_EXCEEDED`; that consumes a real project's storage budget, so it runs locally always and live only with `TWO_AGENT_FILL_BUDGET=1` — otherwise the run prints `NOT RUN storage-budget-refusal: <reason>`, counts it separately from passed and failed checks, and exits 2 (incomplete) when every check that ran passed. When the Worker answers `429 RATE_LIMITED` (a `/command` reply) or a `RATE_LIMITED` tool error (MCP), the client waits the server-given `Retry-After` seconds and resends the identical request, at most twice per call; the final line reports how many waits happened. Every check prints `PASS <name>` or `FAIL <name>: <reason>`; the run ends with a count and exits 0 when every check passed, 1 on any failure, and 2 when setup failed or a check was not run. Records it creates carry a unique run scope and are proposed-forgotten afterwards; nothing else is touched.
+
 ## Delete
 
 From `cloud/`: `bun x wrangler delete --config wrangler.local.jsonc`. This removes the Worker and
