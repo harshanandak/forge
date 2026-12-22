@@ -20,10 +20,19 @@ const escape = (text: string) =>
     .replaceAll("'", "&#39;");
 
 type Login = { issue?: string };
-export async function appPage(signedIn: boolean, body = "", login?: Login) {
+export async function appPage(
+  signedIn: boolean,
+  body = "",
+  login?: Login,
+  project?: string,
+) {
   const page = reportPage(signedIn);
   const issue = login?.issue;
-  const query = issue ? `?${new URLSearchParams({ issue })}` : "";
+  const params = new URLSearchParams();
+  if (issue) params.set("issue", issue);
+  if (project) params.set("project", project);
+  const search = params.toString();
+  const query = search ? `?${search}` : "";
   const html = (await page.text())
     .replace("<title>", head + "<title>")
     .replace('href="/app/sign-in"', `href="/app/sign-in${escape(query)}"`)

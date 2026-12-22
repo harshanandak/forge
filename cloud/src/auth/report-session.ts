@@ -190,12 +190,14 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
   const { until, mismatch } = await probe();
   if (mismatch) return appReply(403);
   const [issue, duplicate] = url.searchParams.getAll("issue");
-  if (issue === undefined) return appPage(until !== undefined);
+  if (issue === undefined)
+    return appPage(until !== undefined, "", undefined, requested);
   const valid = duplicate === undefined && validIssue(issue);
-  if (until === undefined) return appPage(false, "", valid ? { issue } : {});
+  if (until === undefined)
+    return appPage(false, "", valid ? { issue } : {}, requested);
   if (!valid) return appReply(400);
   const reply = await fetchReport(selected, issue, until);
   if ((await probe()).until === until) return reply;
   void reply.body?.cancel().catch(() => undefined);
-  return appPage(false, "", {});
+  return appPage(false, "", {}, requested);
 }
