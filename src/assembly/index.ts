@@ -4116,6 +4116,7 @@ async function assemble(
             (scope) => providers.runnerOutput(scope),
           ],
         ];
+        let replayedIntent = false;
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
@@ -4265,7 +4266,8 @@ async function assemble(
                   interfaceSatisfies(PROJECT_STATE, binding.interface);
                 const operation = current.catalog.resolve(scope.op).operation;
                 const noun = operation.declaredOp.split(".")[0]!;
-                const write = scope.effects.includes(`${noun}:write`);
+                const write =
+                  scope.effects.includes(`${noun}:write`) && !replayedIntent;
                 const projectWrite = context.variant !== "device" && write;
                 const retryInput = operation.declaration.retryKey === true &&
                   isIntentRequest(request.requestId) && {
@@ -4576,31 +4578,75 @@ async function assemble(
             );
           const refused = await checkDecision();
           if (refused) return refused;
-          const ask = (display: boolean) => {
-            const format = display ? quoteDisplayText : String;
-            return laneOwnerChannelOp(target!, request.input)
-              ? laneOwnerChannelAsk(request.input, format)
-              : laneResumeOp(target!)
-                ? laneResumeAsk(request.input, target!.declaredOp, format)
-                : (display ? memoryOwnerDisplayAsk : memoryOwnerAsk)(
-                    target!.declaredOp!,
-                    request.input,
-                  );
-          };
-          await approve(
-            { ...request, input: owned.input },
-            ask(false),
-            ask(true),
-            laneOwned,
-          );
-          if (owned.relayed && !laneOwned)
-            request = {
-              ...request,
-              input: {
-                ...(request.input as Record<string, unknown>),
-                approval: { by: "owner", quote: owned.quote },
-              },
+          if (
+            target?.blockId === "forge/memory" &&
+            target.declaredOp === "decision.supersede" &&
+            target.declaration.retryKey === true &&
+            isIntentRequest(request.requestId) &&
+            !laneOwned &&
+            (!owned.relayed || typeof owned.quote === "string")
+          ) {
+            const flight = runtime.preflight(request);
+            ownContext(flight.context);
+            if (flight.context.variant === "stateless")
+              refuse(
+                "CONTEXT_MISSING",
+                "Project state needs an actor in the operation's context",
+              );
+            const normalizedInput = owned.relayed
+              ? {
+                  ...(flight.request.input as Record<string, unknown>),
+                  approval: { by: "owner", quote: owned.quote },
+                }
+              : (flight.request.input as Record<string, unknown>);
+            const namespace = selectStateNamespace(
+              current.blocks.get(flight.operation.instance)!,
+              current.document.blocks[flight.operation.instance]!.source,
+            );
+            const lease = await projectState.acquire(false, signal);
+            try {
+              const prior = lease.value?.priorNumbered(
+                namespace,
+                "decision/",
+                flight.context.actor,
+                { id: request.requestId, input: normalizedInput },
+              );
+              if (prior !== undefined) {
+                replayedIntent = true;
+                if (owned.relayed)
+                  request = { ...request, input: normalizedInput };
+              }
+            } finally {
+              await lease.close();
+            }
+          }
+          if (!replayedIntent) {
+            const ask = (display: boolean) => {
+              const format = display ? quoteDisplayText : String;
+              return laneOwnerChannelOp(target!, request.input)
+                ? laneOwnerChannelAsk(request.input, format)
+                : laneResumeOp(target!)
+                  ? laneResumeAsk(request.input, target!.declaredOp, format)
+                  : (display ? memoryOwnerDisplayAsk : memoryOwnerAsk)(
+                      target!.declaredOp!,
+                      request.input,
+                    );
             };
+            await approve(
+              { ...request, input: owned.input },
+              ask(false),
+              ask(true),
+              laneOwned,
+            );
+            if (owned.relayed && !laneOwned)
+              request = {
+                ...request,
+                input: {
+                  ...(request.input as Record<string, unknown>),
+                  approval: { by: "owner", quote: owned.quote },
+                },
+              };
+          }
         } else if (
           target &&
           memoryOwnerOp(target) &&
