@@ -1610,6 +1610,10 @@ export class StateOwner {
     return this.#db.withoutBusyWait(body);
   }
 
+  get supportsSnapshots(): boolean {
+    return this.#db.readSnapshot !== undefined;
+  }
+
   readSnapshot<T>(read: () => T): StoreSnapshotRead<T> {
     if (!this.#db.readSnapshot)
       throw new Error("Consistent store snapshot reads are unavailable");
