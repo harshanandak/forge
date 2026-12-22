@@ -12,7 +12,7 @@ import {
 import { mcpObjectInput } from "../../contract/mcp.ts";
 import { SkillCatalogLimit } from "../../contract/skill-resource.ts";
 import type {
-  McpPromptProvider,
+  McpTransportPrompts,
   McpTransportPort,
 } from "../../ports/mcp-transport.ts";
 import type { ContextResourceProvider } from "../../ports/context-resources.ts";
@@ -87,21 +87,23 @@ async function loadPrompt<T>(load: () => Promise<T>): Promise<T> {
   }
 }
 
-function registerPrompts(server: Server, provider: McpPromptProvider): void {
+function registerPrompts(server: Server, provider: McpTransportPrompts): void {
   server.setRequestHandler(
     "prompts/list",
     { params: specTypeSchemas.PaginatedRequestParams },
-    ({ cursor }) => {
+    async ({ cursor }) => {
       if (cursor !== undefined && cursor !== "")
         throw new ProtocolError(-32602, "Unknown cursor.");
-      return { ...PRIVATE_RESOURCE, prompts: [...provider.list()] };
+      return { ...PRIVATE_RESOURCE, prompts: [...(await provider.list())] };
     },
   );
   server.setRequestHandler(
     "prompts/get",
     { params: specTypeSchemas.GetPromptRequestParams },
     async ({ name, arguments: args }) => {
-      const prompt = provider.list().find((entry) => entry.name === name);
+      const prompt = (await provider.list()).find(
+        (entry) => entry.name === name,
+      );
       if (prompt === undefined)
         throw new ProtocolError(-32602, "Unknown prompt.");
       const values: Readonly<Record<string, string>> = args ?? {};
@@ -289,11 +291,11 @@ export function createMcpTransport(): McpTransportPort {
             server.setRequestHandler(
               "tools/list",
               { params: specTypeSchemas.PaginatedRequestParams },
-              ({ cursor }) => {
+              async ({ cursor }) => {
                 if (cursor !== undefined && cursor !== "")
                   throw new ProtocolError(-32602, "Unknown cursor.");
                 return {
-                  tools: options.handlers.listTools().map((tool) => ({
+                  tools: (await options.handlers.listTools()).map((tool) => ({
                     ...tool,
                     inputSchema: mcpObjectInput(tool.inputSchema),
                   })),

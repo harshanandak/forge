@@ -121,6 +121,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to compare memory search input from flags, stdin and inline JSON.",
   "test/assembly/mcp-setup-reuse.integration.test.ts":
     "Conservatively retains a Node command in the package-manager detection fixture.",
+  "test/assembly/mcp-trust-lifetime.integration.test.ts":
+    "Captures the work entry with the Node-targeted shared-check build helper.",
   "test/assembly/mcp-stdout.integration.test.ts":
     "Launches selected Node for mcp stdout coverage.",
   "test/assembly/product-profiles.integration.test.ts":

@@ -457,6 +457,7 @@ export interface Assembly {
   readonly mcpMetadata: () => AssemblyMcpMetadata;
   /** Stateful discovery consumers load admission; plain help stays store-free. */
   prepareTrust(): Promise<void>;
+  withTrust<T>(run: () => T | Promise<T>): Promise<T>;
   warmCall<T>(run: () => T): T;
   close(): Promise<void>;
 }
@@ -576,6 +577,52 @@ async function assemble(
     deviceRoot,
   });
   const trustState = LocalState.deviceTrust(deviceRoot);
+  type TrustLease = Awaited<ReturnType<LocalState["acquire"]>>;
+  interface TrustLeaseScope {
+    readonly handles: TrustLease[];
+    readonly pending: Map<boolean, Promise<TrustLease>>;
+  }
+  const trustScope = new AsyncLocalStorage<TrustLeaseScope>();
+  async function withTrustScope<T>(run: () => T | Promise<T>): Promise<T> {
+    if (trustScope.getStore() !== undefined) return run();
+    const scope: TrustLeaseScope = { handles: [], pending: new Map() };
+    try {
+      return await trustScope.run(scope, run);
+    } finally {
+      const settled = await Promise.allSettled(scope.pending.values());
+      const extra = settled.flatMap((result) =>
+        result.status === "fulfilled" && !scope.handles.includes(result.value)
+          ? [result.value]
+          : [],
+      );
+      await Promise.allSettled(
+        [...scope.handles, ...extra].map((handle) => handle.close()),
+      );
+    }
+  }
+  async function ensureTrust(write: boolean): Promise<TrustLease["value"]> {
+    const scope = trustScope.getStore();
+    if (scope === undefined) return trustState.open(write);
+    let lease = scope.pending.get(write);
+    if (lease === undefined) {
+      lease = trustState.acquire(write);
+      scope.pending.set(write, lease);
+    }
+    try {
+      const handle = await lease;
+      if (!scope.handles.includes(handle)) scope.handles.push(handle);
+      return handle.value;
+    } catch (error) {
+      if (scope.pending.get(write) === lease) scope.pending.delete(write);
+      throw error;
+    }
+  }
+  function withTrust<T>(run: () => T | Promise<T>): Promise<T> {
+    return withTrustScope(async () => {
+      await ensureTrust(false);
+      return run();
+    });
+  }
   // Every git worktree of one repository shares one store; config and files stay at `root`.
   const stateRoot = await projectStateRoot(root, options.providers);
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
@@ -778,7 +825,7 @@ async function assemble(
     request: Parameters<Assembly["catalog"]["invoke"]>[0],
     privateFailure = false,
   ) {
-    const owner = (await trustState.open(true).catch((error: unknown) => {
+    const owner = (await ensureTrust(true).catch((error: unknown) => {
       if (!privateFailure) throw error;
       refuse(
         error instanceof ForgeFailure ? error.error.code : "INTERNAL",
@@ -2894,7 +2941,7 @@ async function assemble(
             if (!validateConfigValue(entry.declaration, "input", request.input))
               refuse("INPUT_INVALID", "Invalid config input");
             if (request.op === "config.show" || request.op === "laws.check")
-              await trustState.open(false);
+              await ensureTrust(false);
             checkCancellation(signal);
             const handled = configHandler(request.input);
             const deviceOnly = !call.inProject && !record(handled)?.configured;
@@ -2977,7 +3024,7 @@ async function assemble(
             return { ...success(request.op, output), warnings: call.warnings };
           }
           if (request.op === "skills.sync") {
-            await trustState.open(false);
+            await ensureTrust(false);
             const show = call.config.show();
             const current = snapshot(call);
             const invalid = current.unavailable.find(
@@ -3091,7 +3138,7 @@ async function assemble(
             return { ...success(request.op, synced), warnings };
           }
           if (request.op === "block.check" || request.op === "block.add") {
-            await trustState.open(false);
+            await ensureTrust(false);
             checkCancellation(signal);
             const spec = String(input.path);
             const source = sourceFor(spec);
@@ -3242,7 +3289,7 @@ async function assemble(
             return success(request.op, { unattended });
           }
           if (request.op === "block.admit" || request.op === "config.grant") {
-            await trustState.open(false);
+            await ensureTrust(false);
             const digest = String(input.digest);
             const candidates = [...snapshot(call).blocks.values()].filter(
               (block) => block.digest === digest,
@@ -3413,7 +3460,7 @@ async function assemble(
             `${request.op} requires a Forge project; initialize this folder with config.apply first`,
           );
         if (target && !target.admitted) {
-          await trustState.open(false);
+          await ensureTrust(false);
           current = load();
           target = current.candidates.find(
             (candidate) => candidate.op === request.op,
@@ -4952,21 +4999,25 @@ async function assemble(
     mcpCatalog,
     mcpSkills: {
       async catalog() {
-        const call = callScope();
-        const { candidates, document, show } = mcpSnapshot(call);
-        const { renderSkillCatalog } = await loadSkills();
-        const files = renderSkillCatalog(
-          candidates,
-          document.mcp?.toolPrefix,
-          templateSkillsFor(call, show),
-          candidates.filter((entry) => exposesReportSkill(entry, document.mcp)),
-        );
-        return new Map(
-          files.map((file) => {
-            const path = file.path.split("/").map(encodeURIComponent);
-            return [`skill://${path.join("/")}`, file];
-          }),
-        );
+        return withTrust(async () => {
+          const call = callScope();
+          const { candidates, document, show } = mcpSnapshot(call);
+          const { renderSkillCatalog } = await loadSkills();
+          const files = renderSkillCatalog(
+            candidates,
+            document.mcp?.toolPrefix,
+            templateSkillsFor(call, show),
+            candidates.filter((entry) =>
+              exposesReportSkill(entry, document.mcp),
+            ),
+          );
+          return new Map(
+            files.map((file) => {
+              const path = file.path.split("/").map(encodeURIComponent);
+              return [`skill://${path.join("/")}`, file];
+            }),
+          );
+        });
       },
       async manifests(uri) {
         const { skillManifests } = await loadSkillManifests();
@@ -4984,6 +5035,7 @@ async function assemble(
     async prepareTrust() {
       await trustState.open(false);
     },
+    withTrust,
     warmCall,
     async close() {
       await reportCapture.close().catch(() => undefined);
