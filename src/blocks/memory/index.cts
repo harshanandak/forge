@@ -2148,14 +2148,15 @@ module.exports = {
         newTags.filter((tag) => !old.tags.includes(tag)),
         config,
       );
+      const scope =
+        input.scope === undefined ? old.scope : (input.scope ?? undefined);
       if (
         old.status === undefined &&
         (taggedNow !== undefined ||
           removed !== undefined ||
-          (ownerTag(old.tags, config) !== undefined && input.text !== old.text))
+          (ownerTag(old.tags, config) !== undefined &&
+            (input.text !== old.text || scope !== old.scope)))
       ) {
-        const scope =
-          input.scope === undefined ? old.scope : (input.scope ?? undefined);
         const twins =
           ownerTag(newTags, config) === undefined
             ? undefined
@@ -2194,7 +2195,7 @@ module.exports = {
           status: "updated" as const,
           id: editing,
           note: present(source, editing, record, waiting, old.text),
-          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${removed === undefined ? "" : `, and add removedOwnerTags [${dropped.join(", ")}] to the item`}, then ask the owner and follow the approval request it returns.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
+          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${removed === undefined ? "" : `, and add removedOwnerTags [${dropped.join(", ")}] to the item`}, then ask the owner and follow the approval request it returns.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
           ...(hint.similarTo === undefined
             ? {}
             : { similarTo: hint.similarTo }),
