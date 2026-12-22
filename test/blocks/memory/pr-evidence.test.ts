@@ -5,7 +5,12 @@ import {
   pullReference,
   repositoryPin,
   verifyMergedPr,
+  type Refuse,
 } from "../../../src/blocks/memory/pr-evidence.ts";
+
+const fail: Refuse = (code, message) => {
+  throw new ForgeFailure({ code, message, retry: "never" });
+};
 
 const MERGE_SHA = "a".repeat(40);
 const PR_URL = "https://github.com/acme/widgets/pull/7";
@@ -90,9 +95,10 @@ function verify(over: ProviderOverrides = {}, pr: number | string = 7) {
   return verifyMergedPr({
     process: proc as never,
     environment,
-    ref: pullReference(pr),
+    ref: pullReference(pr, fail),
     signal: new AbortController().signal,
     deadline: Date.now() + 30_000,
+    fail,
   });
 }
 
@@ -124,9 +130,9 @@ test("repositoryPin parses https, ssh, and pull URLs", () => {
 });
 
 test("pullReference accepts a number, numeric string, or https pull URL", () => {
-  expect(pullReference(7)).toEqual({ number: 7 });
-  expect(pullReference("7")).toEqual({ number: 7 });
-  expect(pullReference(PR_URL)).toEqual({
+  expect(pullReference(7, fail)).toEqual({ number: 7 });
+  expect(pullReference("7", fail)).toEqual({ number: 7 });
+  expect(pullReference(PR_URL, fail)).toEqual({
     number: 7,
     repository: "github.com/acme/widgets",
   });
@@ -134,16 +140,22 @@ test("pullReference accepts a number, numeric string, or https pull URL", () => 
 
 test("pullReference refuses numbers and URLs it cannot read", async () => {
   expect(
-    (await refusalOf(Promise.resolve().then(() => pullReference(0)))).code,
-  ).toBe("INPUT_INVALID");
-  expect(
-    (await refusalOf(Promise.resolve().then(() => pullReference("docs/pr"))))
+    (await refusalOf(Promise.resolve().then(() => pullReference(0, fail))))
       .code,
   ).toBe("INPUT_INVALID");
   expect(
     (
       await refusalOf(
-        Promise.resolve().then(() => pullReference("https://github.com/acme")),
+        Promise.resolve().then(() => pullReference("docs/pr", fail)),
+      )
+    ).code,
+  ).toBe("INPUT_INVALID");
+  expect(
+    (
+      await refusalOf(
+        Promise.resolve().then(() =>
+          pullReference("https://github.com/acme", fail),
+        ),
       )
     ).code,
   ).toBe("INPUT_INVALID");
@@ -171,9 +183,10 @@ test("the PR view is scoped to the pinned origin repository", async () => {
   await verifyMergedPr({
     process: proc as never,
     environment,
-    ref: pullReference(7),
+    ref: pullReference(7, fail),
     signal: new AbortController().signal,
     deadline: Date.now() + 30_000,
+    fail,
   });
   const view = calls.find((argv) => argv[0] === "pr");
   expect(view?.slice(0, 5)).toEqual([
@@ -314,7 +327,9 @@ test("a truncated changed-file list is refused and clears nothing", async () => 
     verify({
       origin: "https://github.com/acme/widgets",
       view: { changedFiles: 2 },
-      files: [{ filename: "docs/a.md", status: "modified" }],
+      files: [
+        { filename: "docs/a.md", status: "modified", previous_filename: null },
+      ],
     }),
   );
   expect(error.code).toBe("UNAVAILABLE");
@@ -322,8 +337,8 @@ test("a truncated changed-file list is refused and clears nothing", async () => 
 
 test("unknown or malformed file entries are refused", async () => {
   for (const files of [
-    [{ filename: "docs/a.md", status: "invented" }],
-    [{ status: "modified" }],
+    [{ filename: "docs/a.md", status: "invented", previous_filename: null }],
+    [{ status: "modified", previous_filename: null }],
     ["docs/a.md"],
     [{ filename: "docs/a.md", status: "renamed", previous_filename: 3 }],
   ] as const) {
@@ -361,22 +376,31 @@ test("the changed-file call projects fields and reads one entry per line", async
     origin: "https://github.com/acme/widgets",
     view: { changedFiles: 3 },
     filesStdout: [
-      JSON.stringify({ filename: "a/one.md", status: "added" }),
+      JSON.stringify({
+        filename: "a/one.md",
+        status: "added",
+        previous_filename: null,
+      }),
       JSON.stringify({
         filename: "a/two.md",
         status: "renamed",
         previous_filename: "a/old.md",
       }),
       "",
-      JSON.stringify({ filename: "a/three.md", status: "removed" }),
+      JSON.stringify({
+        filename: "a/three.md",
+        status: "removed",
+        previous_filename: null,
+      }),
     ].join("\n"),
   });
   const { files } = await verifyMergedPr({
     process: proc as never,
     environment,
-    ref: pullReference(7),
+    ref: pullReference(7, fail),
     signal: new AbortController().signal,
     deadline: Date.now() + 30_000,
+    fail,
   });
   const api = calls.find((argv) => argv[0] === "api");
   expect(api).toEqual([
@@ -418,9 +442,10 @@ test("a deadline already passed is refused before any provider call", async () =
     verifyMergedPr({
       process: proc as never,
       environment,
-      ref: pullReference(7),
+      ref: pullReference(7, fail),
       signal: new AbortController().signal,
       deadline: Date.now() - 1,
+      fail,
     }),
   );
   expect(error.code).toBe("INVOCATION_TIMEOUT");

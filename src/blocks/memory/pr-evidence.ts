@@ -1,4 +1,3 @@
-import { ForgeFailure } from "../../contract/failure.ts";
 import type {
   ProcessResult,
   ResolvedExecutable,
@@ -64,11 +63,7 @@ export const CLEARING_STATUSES: ReadonlySet<string> = new Set([
 ]);
 const FILE_STATUSES = new Set([...CLEARING_STATUSES, "removed", "unchanged"]);
 
-function refuse(code: string, message: string): never {
-  throw new ForgeFailure({ code, message, retry: "never" });
-}
-const unreadable = (what: string): never =>
-  refuse("UNAVAILABLE", `Provider returned ${what}`);
+export type Refuse = (code: string, message: string) => never;
 
 export function repositoryPin(url: string): string | undefined {
   const text = url
@@ -87,7 +82,7 @@ export function repositoryPin(url: string): string | undefined {
   return ssh ? `${ssh[1]}/${ssh[2]}`.toLowerCase() : undefined;
 }
 
-export function pullReference(pr: number | string): PullRef {
+export function pullReference(pr: number | string, fail: Refuse): PullRef {
   const text = String(pr);
   const number =
     typeof pr === "number"
@@ -101,7 +96,7 @@ export function pullReference(pr: number | string): PullRef {
     number < 1 ||
     (text.includes("/") && repository === undefined)
   )
-    refuse("INPUT_INVALID", "pr must be a pull request number or https URL");
+    fail("INPUT_INVALID", "pr must be a pull request number or https URL");
   return repository === undefined ? { number } : { number, repository };
 }
 
@@ -113,10 +108,11 @@ async function runProvider(
   signal: AbortSignal,
   deadline: number,
   maxOutputBytes: number,
+  fail: Refuse,
 ): Promise<ProcessResult> {
   const left = deadline - Date.now();
   if (left <= 0)
-    refuse("INVOCATION_TIMEOUT", "decision.doc-sync deadline expired");
+    fail("INVOCATION_TIMEOUT", "decision.doc-sync deadline expired");
   const result = await proc.run(exe, argv, {
     cwd: proc.cwd,
     env,
@@ -130,11 +126,15 @@ async function runProvider(
     result.signal !== null ||
     result.exitCode !== 0
   )
-    refuse("UNAVAILABLE", "Provider evidence could not be read; retry");
+    fail("UNAVAILABLE", "Provider evidence could not be read; retry");
   return result;
 }
 
-function parsedJson(text: string, what: string): Record<string, unknown> {
+function parsedJson(
+  text: string,
+  what: string,
+  unreadable: (what: string) => never,
+): Record<string, unknown> {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -152,8 +152,12 @@ export async function verifyMergedPr(args: {
   ref: PullRef;
   signal: AbortSignal;
   deadline: number;
+  fail: Refuse;
 }): Promise<{ evidence: PrEvidence; files: readonly ChangedFile[] }> {
-  const { process: proc, environment, ref, signal, deadline } = args;
+  const { process: proc, environment, ref, signal, deadline, fail } = args;
+  const refuse = fail;
+  const unreadable = (what: string): never =>
+    refuse("UNAVAILABLE", `Provider returned ${what}`);
   const env = environment.select(DOC_SYNC_ENV);
   const gh = proc.resolve("gh", env);
   const git = proc.resolve("git", env);
@@ -182,6 +186,7 @@ export async function verifyMergedPr(args: {
       )
     ).stdout,
     "the repository default branch",
+    unreadable,
   );
   const defaultBranch = (repoView.defaultBranchRef as { name?: unknown } | null)
     ?.name;
@@ -206,6 +211,7 @@ export async function verifyMergedPr(args: {
       )
     ).stdout,
     "pull request data Forge cannot read",
+    unreadable,
   );
   if (
     !["OPEN", "CLOSED", "MERGED"].includes(row.state as string) ||
@@ -258,7 +264,11 @@ export async function verifyMergedPr(args: {
   const files: ChangedFile[] = [];
   for (const line of listed.stdout.split("\n")) {
     if (line.trim().length === 0) continue;
-    const entry = parsedJson(line, "an unreadable changed-file entry");
+    const entry = parsedJson(
+      line,
+      "an unreadable changed-file entry",
+      unreadable,
+    );
     const filename = entry.filename;
     const status = entry.status;
     const previous = entry.previous_filename;
@@ -266,7 +276,9 @@ export async function verifyMergedPr(args: {
       typeof filename !== "string" ||
       typeof status !== "string" ||
       !FILE_STATUSES.has(status) ||
-      (previous !== undefined && typeof previous !== "string")
+      (previous !== undefined &&
+        previous !== null &&
+        typeof previous !== "string")
     )
       unreadable("an unreadable changed-file entry");
     files.push({ filename: filename as string, status: status as string });
