@@ -289,11 +289,11 @@ export function createMcpTransport(): McpTransportPort {
             server.setRequestHandler(
               "tools/list",
               { params: specTypeSchemas.PaginatedRequestParams },
-              ({ cursor }) => {
+              async ({ cursor }) => {
                 if (cursor !== undefined && cursor !== "")
                   throw new ProtocolError(-32602, "Unknown cursor.");
                 return {
-                  tools: options.handlers.listTools().map((tool) => ({
+                  tools: (await options.handlers.listTools()).map((tool) => ({
                     ...tool,
                     inputSchema: mcpObjectInput(tool.inputSchema),
                   })),
