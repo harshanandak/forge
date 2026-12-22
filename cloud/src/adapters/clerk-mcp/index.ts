@@ -113,6 +113,36 @@ function isUnavailableFailure(
   return UNAVAILABLE_REASONS.has(reason) || NETWORK_FAILURE_CODES.has(reason);
 }
 
+const MAX_CLERK_CLIENTS = 4;
+type ClerkClient = ReturnType<typeof createClerkClient>;
+const clerkClients = new Map<string, ClerkClient>();
+
+function cachedClerkClient(
+  publishableKey: string,
+  secretKey: string,
+  jwtKey: string | undefined,
+): ClerkClient {
+  const key = JSON.stringify([publishableKey, secretKey, jwtKey ?? ""]);
+  const cached = clerkClients.get(key);
+  if (cached !== undefined) {
+    clerkClients.delete(key);
+    clerkClients.set(key, cached);
+    return cached;
+  }
+  const client = createClerkClient({
+    publishableKey,
+    secretKey,
+    telemetry: { disabled: true },
+    ...(jwtKey === undefined ? {} : { jwtKey }),
+  });
+  if (clerkClients.size >= MAX_CLERK_CLIENTS) {
+    const oldest = clerkClients.keys().next().value;
+    if (oldest !== undefined) clerkClients.delete(oldest);
+  }
+  clerkClients.set(key, client);
+  return client;
+}
+
 export function createClerkMcpPort(
   publishableKey: string,
   secretKey: string,
@@ -120,12 +150,7 @@ export function createClerkMcpPort(
 ): ClerkMcpPort {
   const client =
     options.authenticate === undefined
-      ? createClerkClient({
-          publishableKey,
-          secretKey,
-          telemetry: { disabled: true },
-          ...(options.jwtKey === undefined ? {} : { jwtKey: options.jwtKey }),
-        })
+      ? cachedClerkClient(publishableKey, secretKey, options.jwtKey)
       : undefined;
   const run: ClerkAuthenticate =
     options.authenticate ??
