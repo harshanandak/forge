@@ -220,10 +220,10 @@ function makeV3Fixture(commandRateLimit?: CommandRateLimitOptions) {
       get: () => ({ fetch: (req: Request) => project.fetch(req) }),
     },
   };
-  const mcpCall = async (
+  const mcpMethod = async (
     subject: string,
-    name: string,
-    args: Readonly<Record<string, unknown>>,
+    method: string,
+    params: Readonly<Record<string, unknown>>,
     sessionTag = "session-1",
   ) => {
     const port: ClerkMcpPort = {
@@ -244,8 +244,8 @@ function makeV3Fixture(commandRateLimit?: CommandRateLimitOptions) {
         body: JSON.stringify({
           jsonrpc: "2.0",
           id: 1,
-          method: "tools/call",
-          params: { name, arguments: args },
+          method,
+          params,
         }),
       }),
       mcpEnv,
@@ -254,6 +254,12 @@ function makeV3Fixture(commandRateLimit?: CommandRateLimitOptions) {
     expect(response).toBeDefined();
     return response!;
   };
+  const mcpCall = (
+    subject: string,
+    name: string,
+    args: Readonly<Record<string, unknown>>,
+    sessionTag?: string,
+  ) => mcpMethod(subject, "tools/call", { name, arguments: args }, sessionTag);
   return {
     base,
     project,
@@ -262,6 +268,7 @@ function makeV3Fixture(commandRateLimit?: CommandRateLimitOptions) {
     command,
     mcp,
     mcpCall,
+    mcpMethod,
     advance: (ms: number) => {
       now += ms;
     },
@@ -556,6 +563,37 @@ test(
       result?: { isError?: boolean };
     };
     expect(afterBody.result?.isError).toBe(false);
+  },
+  { timeout },
+);
+
+test(
+  "a rate-limited tool registry is reported as RATE_LIMITED, never as a shorter tool list or an unknown tool",
+  async () => {
+    const f = makeV3Fixture({ windowMs: 60_000, tokenLimit: 1 });
+    await f.provision();
+    const list = async (method = "tools/list") =>
+      (await (await f.mcpMethod("user_owner", method, {})).json()) as {
+        result?: { tools?: unknown[] };
+        error?: { code: number; message: string };
+      };
+    const first = await list();
+    expect(first.error).toBeUndefined();
+    expect(first.result?.tools?.length).toBeGreaterThan(0);
+    for (const method of ["tools/list", "prompts/list", "resources/list"]) {
+      const refused = await list(method);
+      expect(refused.result).toBeUndefined();
+      expect(refused.error?.code).toBe(-32000);
+      expect(refused.error?.message).toMatch(
+        /^RATE_LIMITED: .*wait [1-9][0-9]* seconds? and retry$/,
+      );
+    }
+    await expectMcpRateLimited(
+      await f.mcpCall("user_owner", "hello_say", { name: "a" }),
+    );
+    expect((await list("initialize")).error).toBeUndefined();
+    f.advance(60_000);
+    expect((await list()).result).toEqual(first.result);
   },
   { timeout },
 );

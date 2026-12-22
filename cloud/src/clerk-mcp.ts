@@ -37,6 +37,7 @@ import { compareVersions, type BlockValue } from "./v3-block.ts";
 import {
   PROMPT_METHODS,
   SKILL_RESOURCE_METHODS,
+  mcpErrorText,
   mcpRpc,
   parseBoundedMcpBody,
   type McpRun,
@@ -575,6 +576,7 @@ export async function clerkMcpRoute(
   let customTools: readonly McpTool[] = [];
   let customTargets: ReadonlyMap<string, CustomBlockTarget> = new Map();
   let parsedBody: PreParsedMcpBody | undefined;
+  let refusal: string | undefined;
   if (!isUnified) {
     {
       parsedBody = await parseBoundedMcpBody(request);
@@ -617,8 +619,13 @@ export async function clerkMcpRoute(
                     truncated?: unknown;
                     next?: unknown;
                   };
+                  error?: { code?: unknown; message?: unknown };
                 }
               | undefined;
+            if (registry.status === 429) {
+              refusal = mcpErrorText(envelope?.error);
+              break;
+            }
             if (
               envelope?.ok !== true ||
               !isObject(envelope.result) ||
@@ -741,5 +748,6 @@ export async function clerkMcpRoute(
     tools: pinnedTools,
     visibleTools: visibleTools(pinnedTools, [pinnedRole!]),
     ...(parsedBody === undefined ? {} : { parsedBody }),
+    ...(refusal === undefined ? {} : { refusal }),
   });
 }
