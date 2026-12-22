@@ -439,6 +439,8 @@ export function runCommand(
 ): Response | Promise<Response> {
   const call = parseCommand(text, host);
   const { requestId, op, input, context } = call;
+  if (call.snapshotRev !== undefined)
+    throw fail("INPUT_INVALID", "This project does not support snapshot_rev");
   const read =
     op === "issue.show"
       ? readIssue

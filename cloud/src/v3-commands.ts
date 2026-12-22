@@ -1196,7 +1196,7 @@ export function commandV3(
         ...(refusal && { basis: refusal.basis }),
       },
     ],
-    refusal === undefined && call.snapshotRev !== undefined
+    call.snapshotRev !== undefined
       ? (txDb, txImage, incarnation) =>
           assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev!)
       : undefined,

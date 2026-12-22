@@ -14,6 +14,7 @@ import {
   PREFLIGHT_MAX_BYTES,
   type PreflightPacket,
 } from "../../src/blocks/work/project-preflight.ts";
+import { runCommand } from "../../cloud/src/issue-commands.ts";
 import { MAX_SCAN_BYTES } from "../../cloud/src/issue-list.ts";
 import {
   preflightV3Project,
@@ -742,6 +743,64 @@ test("snapshot_rev rejects malformed values at adapter and command layers", asyn
   } finally {
     local.db.close();
   }
+});
+
+test("a stale write that would also be refused records nothing, so a fresh retry can reuse its id", async () => {
+  const { f, db, image } = await openImage();
+  try {
+    seedDecision(image, 1, "Initial rule");
+    const first = preflightV3Project(db, image, {}, time, "forge", "a");
+    seedDecision(image, 2, "Second rule");
+    const headBefore = image.head;
+    const comment = (snapshotRev: string) =>
+      failureOf(() =>
+        commandV3(
+          db,
+          f.seal(),
+          image,
+          cmdBody(
+            "issue.comment",
+            { id: "forge-99", body: "On a missing issue" },
+            "snap-missing",
+            snapshotRev,
+          ),
+          hostOf(),
+        ),
+      );
+    expect(comment(first.snapshot_rev).code).toBe("STALE_SNAPSHOT");
+    expect(image.head).toBe(headBefore);
+    const fresh = preflightV3Project(db, image, {}, time, "forge", "a");
+    expect(comment(fresh.snapshot_rev).code).toBe("NOT_FOUND");
+    expect(image.head).toBe(headBefore + 1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("a project on the older store refuses snapshot_rev instead of ignoring it", () => {
+  const opened: string[] = [];
+  const refused = failureOf(() =>
+    runCommand(
+      cmdBody(
+        "issue.create",
+        { title: "Unchecked" },
+        "snap-older",
+        `sha256:${"a".repeat(64)}`,
+      ),
+      {
+        ...hostOf(),
+        idPrefix: "forge",
+        recheck: () => undefined,
+        open: () => {
+          opened.push("store");
+          throw new Error("The store must stay closed");
+        },
+      } as never,
+    ),
+  );
+  expect(refused.code).toBe("INPUT_INVALID");
+  expect(refused.message).toContain("snapshot_rev");
+  expect(opened).toEqual([]);
 });
 
 test("committed replay still replays after active decisions move on", async () => {
