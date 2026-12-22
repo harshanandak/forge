@@ -62,6 +62,19 @@ hours ago can no longer be replayed: check whether the earlier write
 happened, then send a new `intent_id`. Typed `command` calls keep their
 separate `requestId` receipt rules (see [Routes](#routes)).
 
+**Refuse a write after decisions change with `snapshot_rev`.** Every hosted
+write tool that accepts `intent_id` also accepts an optional `snapshot_rev`:
+the value `project_preflight` returned, in the form `sha256:` plus 64
+lowercase hex characters. If the project's adopted decisions have changed
+since then, the write is refused with `STALE_SNAPSHOT` and nothing is
+recorded. The refusal carries the current `snapshot_rev` and up to 20 active
+decision ids. Run `project_preflight` again, then retry with the new value.
+Without `snapshot_rev` the write is not checked. It
+covers decisions only: issue edits still need `expectRevision`, and repeating
+a write that already succeeded still returns its original result. Hosted
+tools can propose decisions but not adopt them yet, so today the value
+changes only when the project's stored state is replaced.
+
 Forge coexists with GitHub Issues, Linear, Jira, T3 Code, Claude Code,
 Codex, and Cursor: hosted Forge is the shared claims/checks/memory layer
 those tools call, not a replacement tracker. The public Mintlify page

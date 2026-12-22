@@ -2613,6 +2613,11 @@ function append(
   seal: Seal,
   image: V3Image,
   batch: readonly unknown[],
+  snapshotCheck?: (
+    db: SqlDatabase,
+    image: V3Image,
+    incarnation: string,
+  ) => void,
 ) {
   if (!batch.every(validAppendFrame))
     throw fail("INPUT_INVALID", "Invalid v3 frame");
@@ -2735,6 +2740,8 @@ function append(
       };
     });
     admitFrames(db, image, prepared);
+    if (snapshotCheck !== undefined)
+      snapshotCheck(db, image, incarnation as string);
     image.stale = true;
     for (const [i, body] of bodies.entries()) {
       const sequence = head + i + 1;

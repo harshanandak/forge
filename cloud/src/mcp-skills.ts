@@ -137,7 +137,7 @@ function buildHostedSkill(tools: readonly McpTool[]): HostedSkill {
     "Use the Forge MCP tools below to coordinate work, memory, and decisions.",
     ...(writes.some(acceptsIntentId)
       ? [
-          "Keyed write tools (those with `intent_id` in `reference.md`) accept an optional `intent_id` for safe retries.",
+          "Keyed write tools (those with `intent_id` in `reference.md`) accept an optional `intent_id` for safe retries and an optional `snapshot_rev` from `project_preflight`.",
         ]
       : []),
     ...(unkeyed.length === 0 ? [] : [noRetryLine(unkeyed)]),
