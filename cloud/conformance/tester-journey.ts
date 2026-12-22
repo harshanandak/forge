@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -28,6 +29,7 @@ const ready = () =>
 let worker: ChildProcess | undefined;
 
 async function start(): Promise<void> {
+  mkdirSync(OWNED_DIR, { recursive: true });
   const logPath = join(OWNED_DIR, "wrangler-tester.log");
   const log = openSync(logPath, "w");
   worker = spawn(
