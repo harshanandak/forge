@@ -176,6 +176,27 @@ reviewing the new code. Bad manifests return `INPUT_INVALID`, exit 6, the manife
 path and one sentence per failing field, including spelling suggestions. Fix
 every reported field and rerun `check` before proceeding.
 
+## Second machine or resumed VM
+
+Git carries your block source files and relative-path configuration in
+`.forge/config.yaml`. Approval and effect grants stay per device in that
+machine's trust store, keyed by the captured digest. A rebuilt VM starts with an
+empty trust store, so every custom block starts unapproved there.
+
+After checking out the repository or waking a VM:
+
+1. Run `npx forge block reconcile` to see each configured custom block's status
+   (`ready`, `source_missing`, `invalid`, `admission_required` or
+   `grants_required`), any missing effects, and the exact commands to fix it.
+   `reconcile` is read-only: it never runs block handlers or changes config,
+   trust or grants.
+2. Approve each block and grant any missing effects using the `next` commands
+   it prints (`npx forge block admit <digest>` and `npx forge config grant ...`).
+   On a cloud-connected project, `reconcile` also lists project-state write
+   operations that stay blocked because the block has no cloud version.
+3. Run your block command as usual. Running a block still rechecks trust itself
+   regardless of what `reconcile` reported.
+
 Forge's own built-in blocks follow the same manifest and schema rules, but
 they are checked once, at Forge build time, and shipped packed (metadata and
 schemas in one bundled file inside the `@southbrick/forge` package) instead
