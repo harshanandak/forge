@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
 import {
   createAssembly,
@@ -76,6 +76,21 @@ export async function memoryTimings(run: () => Promise<void>) {
 
 const repo = resolve(import.meta.dirname, "../../..");
 const transpiler = new Bun.Transpiler({ loader: "ts" });
+function inlineRequires(code: string, file: string): string {
+  return code.replace(
+    /require\("((?:\.\.?\/)[^"]+)"\)/g,
+    (_marker, specifier: string) => {
+      const target = join(dirname(file), specifier);
+      const bundled = inlineRequires(
+        transpiler.transformSync(readFileSync(target, "utf8")),
+        target,
+      );
+      return `(() => { const module = { exports: {} }; const exports = module.exports;
+${bundled}
+return module.exports; })()`;
+    },
+  );
+}
 
 export type BlockName = "memory";
 export const ownerApproval = {
@@ -147,7 +162,13 @@ export function stageBlock(name: BlockName, into: string): string {
     join(repo, "src/blocks", name, "index.cts"),
     "utf8",
   );
-  writeFileSync(join(target, "index.cjs"), transpiler.transformSync(source));
+  writeFileSync(
+    join(target, "index.cjs"),
+    inlineRequires(
+      transpiler.transformSync(source),
+      join(repo, "src/blocks", name, "index.cts"),
+    ),
+  );
   return target;
 }
 
@@ -181,9 +202,10 @@ export function loadEntry(
     if (!source.includes(fix.from)) throw new Error("fix to remove not found");
     source = source.replace(fix.from, fix.to);
   }
+
   const module = { exports: {} as Record<string, Handler> };
   const wrapped = runInNewContext(
-    `(function (module, exports) {${transpiler.transformSync(source)}
+    `(function (module, exports) {${inlineRequires(transpiler.transformSync(source), join(repo, "src/blocks", name, "index.cts"))}
 })`,
     {
       // The runtime gives every block this way to refuse with a typed error.

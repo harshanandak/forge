@@ -38,44 +38,56 @@ export async function inlineWorkPrimitives(
 
 if (import.meta.main) {
   const root = resolve(import.meta.dirname, "..");
-  for (const { block, module, specifier } of [
+  for (const { block, entry, module, specifier } of [
     {
       block: "work",
+      entry: "entry.cjs",
       module: "blocks/work/record-primitives.ts",
       specifier: "./record-primitives",
     },
     {
       block: "work",
+      entry: "entry.cjs",
       module: "blocks/work/file-declarations.ts",
       specifier: "./file-declarations",
     },
     {
+      block: "memory",
+      entry: "index.cjs",
+      module: "blocks/memory/pr-evidence.ts",
+      specifier: "./pr-evidence",
+    },
+    {
       block: "report",
+      entry: "entry.cjs",
       module: "blocks/report/store.ts",
       specifier: "./store",
     },
     {
       block: "agent",
+      entry: "entry.cjs",
       module: "contract/rooted-paths.ts",
       specifier: "../../contract/rooted-paths",
     },
     {
       block: "agent",
+      entry: "entry.cjs",
       module: "contract/env-value.ts",
       specifier: "../../contract/env-value",
     },
     {
       block: "accounts",
+      entry: "entry.cjs",
       module: "contract/display-text.ts",
       specifier: "../../contract/display-text",
     },
   ]) {
-    const entry = join(root, "dist/src/blocks", block, "entry.cjs");
+    const entryPath = join(root, "dist/src/blocks", block, entry);
     const marker = `require("${specifier}.ts")`;
     writeGenerated(
-      entry,
+      entryPath,
       await inlineModule(
-        readFileSync(entry, "utf8").replaceAll(
+        readFileSync(entryPath, "utf8").replaceAll(
           `require("${specifier}.js")`,
           marker,
         ),
