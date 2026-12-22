@@ -790,11 +790,20 @@ test("lane.close passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and gh config f
       base: "main",
       baseCommit: "d".repeat(40),
       brief: ".worktrees/briefs/work-1.md",
-      attempt: "1",
       status: "open",
     };
     const rows = new Map<string, { value: Record<string, unknown> }>([
-      ["issue:work-1", { value: { id: "work-1", status: "open", links: [] } }],
+      [
+        "issue:work-1",
+        {
+          value: {
+            id: "work-1",
+            title: "Deliver",
+            status: "open",
+            dependsOn: [],
+          },
+        },
+      ],
     ]);
     const files = new Map<string, string>([
       ["forge-lanes.json", JSON.stringify([lane])],
@@ -807,6 +816,10 @@ test("lane.close passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and gh config f
         put: (key: string, value: Record<string, unknown>) =>
           rows.set(key, { value }),
         count: () => 0,
+        lease: () => ({ generation: 1 }),
+        acquire() {},
+        putMany() {},
+        now: () => 0,
       },
       receipts: {
         get: () => ({ id: "proof", status: "PASS", subject: merge }),
@@ -865,15 +878,17 @@ test("lane.close passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and gh config f
         },
       },
     };
-    await Promise.resolve(
-      operations["lane.close"]!({
-        input: { id: "work-1", pr: 1, receipt: "proof" },
-        services,
-        signal: new AbortController().signal,
-        deadline: Number.MAX_SAFE_INTEGER,
-      } as never),
-    ).catch(() => undefined);
-    expect(seenEnvs.length).toBeGreaterThan(0);
+    await expect(
+      Promise.resolve(
+        operations["lane.close"]!({
+          input: { id: "work-1", pr: 1, receipt: "proof" },
+          services,
+          signal: new AbortController().signal,
+          deadline: Number.MAX_SAFE_INTEGER,
+        } as never),
+      ),
+    ).rejects.toThrow("INPUT_CONFLICT");
+    expect(seenEnvs).toHaveLength(1);
     for (const env of seenEnvs) {
       for (const name of ghNames) {
         if (name in row.expected) expect(env[name]).toBe(row.expected[name]);
