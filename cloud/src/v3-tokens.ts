@@ -2,7 +2,14 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
 import { TABLE_PROBE } from "./store.ts";
 import { pseudonymizeTokenAudit } from "./safe-log.ts";
-import { type DeviceInput, holderOf, mint, same, sha256 } from "./tokens.ts";
+import {
+  type DeviceInput,
+  holderOf,
+  isReservedDevice,
+  mint,
+  same,
+  sha256,
+} from "./tokens.ts";
 import * as store from "./v3-store.ts";
 import {
   type Seal,
@@ -289,6 +296,8 @@ export function liveV3Token(
     });
     return fail(code, message);
   };
+  if (isReservedDevice(token.device))
+    throw refuse("AUTH_INVALID", "Token device label is reserved");
   if (token.revokedAt !== null)
     throw refuse("AUTH_REVOKED", "Token was revoked");
   if (token.expiresAt <= now) throw refuse("AUTH_EXPIRED", "Token expired");
@@ -339,6 +348,8 @@ export async function issueV3Token(
       (value === "" || /\p{Surrogate}/u.test(value) || [...value].length > max)
     )
       throw fail("INPUT_INVALID", "device labels must be well-formed text");
+  if (isReservedDevice(device))
+    throw fail("INPUT_INVALID", "device label is reserved");
   const { id, secret } = mint();
   const fields: TokenFields = {
     id,

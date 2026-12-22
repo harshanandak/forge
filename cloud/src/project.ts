@@ -160,6 +160,7 @@ import {
   approverOf,
   authorize,
   authorizeToken,
+  isReservedDevice,
   issueToken,
   revokeToken,
   revokeTokensByApprover,
@@ -442,8 +443,11 @@ function deviceFields(input: Record<string, unknown>) {
       );
     approver = rawApprover;
   }
+  const device = text(input, "device");
+  if (isReservedDevice(device))
+    throw fail("INPUT_INVALID", "device label is reserved");
   return {
-    device: text(input, "device"),
+    device,
     session: optional(input, "session"),
     agent: optional(input, "agent"),
     harness: optional(input, "harness"),
