@@ -147,6 +147,7 @@ for (const [message, code] of limits) {
         if (!verified.ok) throw new Error("Synthetic identity refused");
         const login = createDeviceLogin({
           store: loginStore(db),
+          project: env.FORGE_CLOUD_PROJECT,
           userCodeKey: await importLoginKey(env.DEVICE_LOGIN_HMAC_KEY),
           now: () => now,
           random: (length) => crypto.getRandomValues(new Uint8Array(length)),

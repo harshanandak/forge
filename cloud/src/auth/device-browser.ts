@@ -281,6 +281,7 @@ export async function deviceRoute(
   project: string,
   options: DeviceBrowserOptions,
   body: string,
+  incarnation?: string,
 ): Promise<Response> {
   const url = new URL(request.url);
   const deviceMatch = DEVICE_PATH.exec(url.pathname);
@@ -328,6 +329,8 @@ export async function deviceRoute(
   if (needsClerk && (address === null || address === "")) throw noAddress();
   const login = createDeviceLogin({
     store,
+    project,
+    ...(incarnation === undefined ? {} : { incarnation }),
     userCodeKey,
     now: () => Date.now(),
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),

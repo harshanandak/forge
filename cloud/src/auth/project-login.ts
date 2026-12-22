@@ -665,6 +665,7 @@ export async function loginRoute(
     };
   },
   assertion: string | null = null,
+  incarnation?: string,
 ): Promise<Response> {
   if (!isAdmitted(env, project))
     throw new ForgeFailure({
@@ -696,6 +697,8 @@ export async function loginRoute(
   const report: FanoutStatus[] = [];
   const login = createDeviceLogin({
     store,
+    project,
+    ...(incarnation === undefined ? {} : { incarnation }),
     userCodeKey,
     now: () => Date.now(),
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),

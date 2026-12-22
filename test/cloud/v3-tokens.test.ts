@@ -20,6 +20,7 @@ import { createWorker } from "../../cloud/src/worker.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { approverOf, tokenParts } from "../../cloud/src/tokens.ts";
 import { type TokenFields, verifyToken } from "../../cloud/src/v3-seal.ts";
+import { readV3Root } from "../../cloud/src/v3-store.ts";
 import {
   authorizeV3Token,
   issueV3Token,
@@ -233,8 +234,11 @@ const ownerApprover = () =>
     subject: loginEnv.FORGE_OWNER_SUBJECT,
   });
 async function approveLogin(f: Base, userCode: string) {
+  const db = store(f);
   const engine = createDeviceLogin({
-    store: loginStore(store(f)),
+    store: loginStore(db),
+    project: loginEnv.FORGE_CLOUD_PROJECT,
+    incarnation: String(readV3Root(db, f.seal()).incarnation),
     userCodeKey: await importLoginKey(LOGIN_KEY),
     now: () => Date.now(),
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),
@@ -4685,3 +4689,34 @@ browserCase(
     expect(ports.claims).toHaveLength(1);
   },
 );
+
+test("v3 poll refuses unkeyed approval edit in domain_cloud_login and mints no token", async () => {
+  const f = guardFixture(loginEnv);
+  const started = await f.send(
+    "loginstart",
+    { device: "laptop", session: "run-1" },
+    { "CF-Connecting-IP": "203.0.113.1" },
+  );
+  expect(started.status).toBe(200);
+  const row = f.db
+    .query<{ state: string }, []>(
+      "SELECT state FROM domain_cloud_login WHERE id=1",
+    )
+    .get()!;
+  const state = JSON.parse(row.state) as {
+    challenges: Record<string, unknown>[];
+  };
+  state.challenges[0]!.status = "approved";
+  state.challenges[0]!.identity = ownerClaims();
+  f.db
+    .query("UPDATE domain_cloud_login SET state=? WHERE id=1")
+    .run(JSON.stringify(state));
+  const before = tokenInventory(store(f), f.seal()).length;
+  const polled = await f.send(
+    "loginpoll",
+    { device_code: (started.body as { device_code: string }).device_code },
+    { "CF-Connecting-IP": "203.0.113.1" },
+  );
+  expect(polled.body).toEqual({ ok: false, error: "access_denied" });
+  expect(tokenInventory(store(f), f.seal())).toHaveLength(before);
+}, 30_000);

@@ -2852,6 +2852,8 @@ export class Project {
         const db = v3 ? writableStore(this.#storage) : this.#public(LOGIN).db;
         if (!v3 && !this.#hasTokenApprover())
           throw fail("UNAVAILABLE", "Project maintenance is required");
+        const seal = v3 ? this.#seal() : undefined;
+        const incarnation = seal ? readV3Root(db, seal).incarnation : undefined;
         return await loginRoute(
           db,
           this.#env,
@@ -2859,8 +2861,9 @@ export class Project {
           input,
           request.headers.get("CF-Connecting-IP"),
           url.pathname.split("/")[2] ?? "",
-          v3 ? this.#v3LoginMinter(db, this.#seal()) : undefined,
+          seal ? this.#v3LoginMinter(db, seal) : undefined,
           request.headers.get(MINT_HEADER),
+          typeof incarnation === "string" ? incarnation : undefined,
         );
       }
       if (
@@ -2943,6 +2946,9 @@ export class Project {
             "",
           this.#browser,
           request.method === "POST" ? await bounded(request, 2048) : "",
+          v3 && !(request.method === "GET" && isDeviceRoute(request))
+            ? String(readV3Root(db, this.#seal()).incarnation)
+            : undefined,
         );
       }
       if (commandProject(request) !== undefined)

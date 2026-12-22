@@ -147,6 +147,7 @@ function fixture(
     if (!verified.ok) throw new Error("Fixture identity refused");
     const engine = createDeviceLogin({
       store: loginStore(durableStore(storage)),
+      project: env.FORGE_CLOUD_PROJECT!,
       userCodeKey: await importLoginKey(KEY),
       now: () => t,
       random: (n) => crypto.getRandomValues(new Uint8Array(n)),
@@ -579,4 +580,40 @@ test("the login store writes the row only when the state changed", () => {
     state.attempts.x = { failed: 1, resetAt: 5 };
   });
   expect(writes).toHaveLength(1);
+}, 30_000);
+
+test("v2 poll refuses unkeyed approval edit in domain_cloud_login and mints no token", async () => {
+  const f = fixture();
+  await f.provision();
+  const started = await f.send("loginstart", {
+    device: "laptop",
+    session: "s1",
+  });
+  expect(started.status).toBe(200);
+  const beforeTokens = f.rows("SELECT id FROM domain_cloud_tokens").length;
+  const row = f.rows("SELECT state FROM domain_cloud_login WHERE id=1")[0]!;
+  const state = JSON.parse(String(row.state)) as {
+    challenges: Record<string, unknown>[];
+  };
+  state.challenges[0]!.status = "approved";
+  state.challenges[0]!.identity = {
+    issuer: vars.CLERK_ISSUER,
+    subject: vars.FORGE_OWNER_SUBJECT,
+    audience: vars.CLERK_CLIENT_ID,
+    expiresAt: start + day,
+    authenticatedAt: start - 1_000,
+  };
+  f.rows(
+    `UPDATE domain_cloud_login SET state='${JSON.stringify(state).replaceAll("'", "''")}' WHERE id=1`,
+  );
+  const polled = await f.send("loginpoll", {
+    device_code: started.body.device_code,
+  });
+  expect({ ok: polled.body.ok, error: polled.body.error }).toEqual({
+    ok: false,
+    error: "access_denied",
+  });
+  expect(f.rows("SELECT id FROM domain_cloud_tokens")).toHaveLength(
+    beforeTokens,
+  );
 }, 30_000);

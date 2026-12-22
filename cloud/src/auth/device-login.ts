@@ -37,6 +37,7 @@ export type LoginDecision = { readonly ok: true } | LoginRefusal;
 export type LoginResult =
   { readonly ok: true; readonly credential: string } | LoginRefusal;
 export interface ChallengeRecord {
+  id?: string;
   deviceHash: string;
   userHash: string;
   deviceInfo: DeviceInfo;
@@ -45,6 +46,7 @@ export interface ChallengeRecord {
   nextPoll: number;
   status: "pending" | "approved" | "denied" | "consumed";
   identity?: IdentityClaims;
+  approvalMac?: string;
 }
 export interface ChallengeState {
   challenges: ChallengeRecord[];
@@ -62,6 +64,8 @@ export interface ChallengeStore {
 }
 export interface DeviceLoginOptions {
   readonly store: ChallengeStore;
+  readonly project: string;
+  readonly incarnation?: string;
   /** Maximum unexpired pending or approved records per store; defaults to 1,024. */
   readonly maxLiveChallenges?: number;
   readonly now: () => number;
@@ -92,6 +96,92 @@ const LIFETIME = 900;
 const INTERVAL = 5;
 const ATTEMPTS = 5;
 const WINDOW_MS = 60_000;
+const APPROVAL_MAC_DOMAIN = "forge/device-login/approval/v1\0";
+
+type ApprovalTuple = readonly [
+  string,
+  string,
+  string,
+  string,
+  string,
+  string | null,
+  boolean,
+  string,
+  string,
+  string,
+  number,
+  number,
+  number,
+  string | null,
+];
+
+const hex = (bytes: Uint8Array): string =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+const isPlainIdentity = (value: unknown): value is IdentityClaims => {
+  if (typeof value !== "object" || value === null) return false;
+  const r = value as Record<string, unknown>;
+  return (
+    typeof r.issuer === "string" &&
+    typeof r.subject === "string" &&
+    typeof r.audience === "string" &&
+    Number.isFinite(r.expiresAt) &&
+    Number.isFinite(r.authenticatedAt)
+  );
+};
+
+const copyDevice = (info: DeviceInfo): DeviceInfo => ({
+  label: info.label,
+  ...(typeof info.session === "string" ? { session: info.session } : {}),
+  ...(info.fanout === true ? { fanout: true as const } : {}),
+});
+
+const bindingOf = (
+  project: string,
+  incarnation: string | null,
+  record: ChallengeRecord,
+  identity: IdentityClaims,
+): ApprovalTuple | undefined => {
+  if (typeof record.id !== "string" || record.id.length === 0) return undefined;
+  const c = identityClaims(identity);
+  return [
+    project,
+    record.id,
+    record.deviceHash,
+    record.userHash,
+    record.deviceInfo.label,
+    typeof record.deviceInfo.session === "string"
+      ? record.deviceInfo.session
+      : null,
+    record.deviceInfo.fanout === true,
+    c.issuer,
+    c.subject,
+    c.audience,
+    c.expiresAt,
+    c.authenticatedAt,
+    record.expiresAt,
+    incarnation,
+  ];
+};
+
+const sameBinding = (a: ApprovalTuple, b: ApprovalTuple): boolean =>
+  a.every((v, i) =>
+    typeof v === "string" && typeof b[i] === "string"
+      ? same(v, b[i])
+      : v === b[i],
+  );
+
+async function approvalMacFor(
+  key: Parameters<typeof crypto.subtle.sign>[1],
+  binding: ApprovalTuple,
+): Promise<string> {
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(APPROVAL_MAC_DOMAIN + JSON.stringify(binding)),
+  );
+  return hex(new Uint8Array(sig));
+}
 
 const refuse = (error: LoginError, interval?: number): LoginRefusal =>
   interval === undefined
@@ -119,13 +209,19 @@ export async function userCodeHash(
     key,
     new TextEncoder().encode("forge/device-login/user-code/v1\0" + code),
   );
-  return Array.from(new Uint8Array(signature), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return hex(new Uint8Array(signature));
 }
 
 export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
-  const { store, now, random, issue, userCodeKey } = options;
+  const { store, now, random, issue, userCodeKey, project } = options;
+  const incarnation = options.incarnation ?? null;
+  if (typeof project !== "string" || project.length === 0)
+    throw new DeviceLoginFailure("unavailable");
+  if (
+    incarnation !== null &&
+    (typeof incarnation !== "string" || incarnation.length === 0)
+  )
+    throw new DeviceLoginFailure("unavailable");
   const maxLiveChallenges = options.maxLiveChallenges ?? 1_024;
   if (!Number.isSafeInteger(maxLiveChallenges) || maxLiveChallenges < 1)
     throw new DeviceLoginFailure("unavailable");
@@ -166,7 +262,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
     approve: boolean,
   ): Promise<LoginDecision> {
     const presented = await keyedUserHash(code);
-    return store.conditionalUpdate((state) => {
+    const first = store.conditionalUpdate((state) => {
       const time = now();
       if (
         !isVerifiedIdentity(identity) ||
@@ -204,8 +300,42 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
       }
       if (record.status !== "pending") return refuse("invalid_user_code");
       if (time >= record.expiresAt) return refuse("expired_token");
-      record.status = approve ? "approved" : "denied";
-      if (approve) record.identity = identityClaims(identity);
+      if (!approve) {
+        record.status = "denied";
+        return { ok: true as const, snapshot: undefined };
+      }
+      const claims = identityClaims(identity);
+      const snapshot = bindingOf(project, incarnation, record, claims);
+      if (snapshot === undefined) return refuse("invalid_user_code");
+      return { ok: true as const, snapshot, claims };
+    });
+    if (!first.ok || first.snapshot === undefined) return first;
+    const mac = await approvalMacFor(userCodeKey, first.snapshot);
+    const { snapshot, claims } = first;
+    return store.conditionalUpdate((state) => {
+      const time = now();
+      if (!Number.isFinite(time) || time >= claims.expiresAt)
+        return refuse("access_denied");
+      const principal = JSON.stringify([claims.issuer, claims.subject]);
+      const budget = state.attempts[principal];
+      if (
+        budget !== undefined &&
+        time < budget.resetAt &&
+        budget.failed >= ATTEMPTS
+      )
+        return refuse("rate_limited");
+      const record = state.challenges.find((row) =>
+        same(row.userHash, presented),
+      );
+      if (record === undefined || record.status !== "pending")
+        return refuse("invalid_user_code");
+      if (time >= record.expiresAt) return refuse("expired_token");
+      const current = bindingOf(project, incarnation, record, claims);
+      if (current === undefined || !sameBinding(current, snapshot))
+        return refuse("invalid_user_code");
+      record.status = "approved";
+      record.identity = claims;
+      record.approvalMac = mac;
       return { ok: true };
     });
   }
@@ -241,15 +371,10 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
           )
             return false;
           state.challenges.push({
+            id: hex(bytes(16)),
             deviceHash,
             userHash,
-            deviceInfo: {
-              label: device.label,
-              ...(device.session === undefined
-                ? {}
-                : { session: device.session }),
-              ...(device.fanout === true ? { fanout: true as const } : {}),
-            },
+            deviceInfo: copyDevice(device),
             expiresAt: time + LIFETIME * 1_000,
             interval: INTERVAL,
             nextPoll: time,
@@ -273,7 +398,18 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
     deny: (code, identity) => decide(code, identity, false),
     async poll(code) {
       const deviceHash = await hash(code);
-      const result = store.conditionalUpdate((state) => {
+      const approved = (
+        state: ChallengeState,
+        advancePoll: boolean,
+      ):
+        | {
+            ok: true;
+            record: ChallengeRecord;
+            time: number;
+            snapshot: ApprovalTuple;
+            identity: IdentityClaims;
+          }
+        | LoginRefusal => {
         const record = state.challenges.find((row) =>
           same(row.deviceHash, deviceHash),
         );
@@ -288,23 +424,52 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
           record.nextPoll = time + record.interval * 1_000;
           return refuse("slow_down", record.interval);
         }
-        record.nextPoll = time + record.interval * 1_000;
-        if (record.status === "pending") return refuse("authorization_pending");
-        if (record.identity === undefined) return refuse("access_denied");
-        // This conditional transition commits before issuance starts or awaits.
-        record.status = "consumed";
+        if (record.status === "pending") {
+          if (advancePoll) record.nextPoll = time + record.interval * 1_000;
+          return refuse("authorization_pending");
+        }
+        const identity = isPlainIdentity(record.identity)
+          ? identityClaims(record.identity)
+          : undefined;
+        const snapshot = identity
+          ? bindingOf(project, incarnation, record, identity)
+          : undefined;
+        if (
+          identity === undefined ||
+          snapshot === undefined ||
+          typeof record.approvalMac !== "string"
+        )
+          return refuse("access_denied");
+        return { ok: true, record, time, snapshot, identity };
+      };
+      const first = store.conditionalUpdate((state) => {
+        const checked = approved(state, true);
+        return checked.ok
+          ? {
+              ok: true as const,
+              approvalMac: checked.record.approvalMac!,
+              snapshot: checked.snapshot,
+            }
+          : checked;
+      });
+      if (!first.ok) return first;
+      const expected = await approvalMacFor(userCodeKey, first.snapshot);
+      if (!same(first.approvalMac, expected)) return refuse("access_denied");
+      const result = store.conditionalUpdate((state) => {
+        const checked = approved(state, false);
+        if (!checked.ok) return checked;
+        if (
+          !same(checked.record.approvalMac!, first.approvalMac) ||
+          !sameBinding(checked.snapshot, first.snapshot)
+        )
+          return refuse("access_denied");
+        checked.record.nextPoll =
+          checked.time + checked.record.interval * 1_000;
+        checked.record.status = "consumed";
         return {
           ok: true as const,
-          identity: identityClaims(record.identity),
-          device: {
-            label: record.deviceInfo.label,
-            ...(record.deviceInfo.session === undefined
-              ? {}
-              : { session: record.deviceInfo.session }),
-            ...(record.deviceInfo.fanout === true
-              ? { fanout: true as const }
-              : {}),
-          },
+          identity: checked.identity,
+          device: copyDevice(checked.record.deviceInfo),
         };
       });
       if (!result.ok) return result;

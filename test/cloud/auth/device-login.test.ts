@@ -50,6 +50,7 @@ async function fixture(maxLiveChallenges?: number) {
   if (!verified.ok) throw new Error("Fixture identity refused");
   const options = {
     store,
+    project: "p",
     ...(maxLiveChallenges === undefined ? {} : { maxLiveChallenges }),
     userCodeKey: await crypto.subtle.generateKey(
       { name: "HMAC", hash: "SHA-256", length: 256 },
@@ -563,4 +564,173 @@ test("start cleanup preserves unexpired pending and approved challenges", async 
     credential: "forge-device-credential",
   });
   expect(f.calls).toHaveLength(1);
+}, 1_000);
+
+test("poll refuses pending row edited to approved without a MAC", async () => {
+  const f = await fixture();
+  const c = await f.login.start(device);
+  const record = f.state.challenges[0]!;
+  record.status = "approved";
+  record.identity = {
+    issuer: f.identity.issuer,
+    subject: f.identity.subject,
+    audience: f.identity.audience,
+    expiresAt: f.identity.expiresAt,
+    authenticatedAt: f.identity.authenticatedAt,
+  };
+  refused(await f.login.poll(c.device_code), "access_denied");
+  expect(f.calls).toHaveLength(0);
+}, 1_000);
+
+test("poll refuses an approved row with a missing MAC", async () => {
+  const f = await fixture();
+  const c = await f.login.start(device);
+  expect(await f.login.approve(c.user_code, f.identity)).toEqual({ ok: true });
+  delete f.state.challenges[0]!.approvalMac;
+  refused(await f.login.poll(c.device_code), "access_denied");
+  expect(f.calls).toHaveLength(0);
+}, 1_000);
+
+test("poll refuses a MAC copied from another challenge", async () => {
+  const f = await fixture();
+  const a = await f.login.start(device);
+  const b = await f.login.start(device);
+  expect(await f.login.approve(a.user_code, f.identity)).toEqual({ ok: true });
+  expect(await f.login.approve(b.user_code, f.identity)).toEqual({ ok: true });
+  f.state.challenges[1]!.approvalMac = f.state.challenges[0]!.approvalMac!;
+  refused(await f.login.poll(b.device_code), "access_denied");
+  expect(f.calls).toHaveLength(0);
+}, 1_000);
+
+test("poll refuses every tampered bound field on an approved row", async () => {
+  const mutations: [string, (r: ChallengeState["challenges"][0]) => void][] = [
+    [
+      "id",
+      (r) => {
+        r.id = "0".repeat(32);
+      },
+    ],
+    [
+      "deviceHash",
+      (r) => {
+        r.deviceHash = "0".repeat(64);
+      },
+    ],
+    [
+      "userHash",
+      (r) => {
+        r.userHash = "0".repeat(64);
+      },
+    ],
+    [
+      "device",
+      (r) => {
+        r.deviceInfo = { ...r.deviceInfo, label: "other" };
+      },
+    ],
+    [
+      "session",
+      (r) => {
+        r.deviceInfo = { ...r.deviceInfo, session: "other-s" };
+      },
+    ],
+    [
+      "fanout",
+      (r) => {
+        r.deviceInfo = { ...r.deviceInfo, fanout: true };
+      },
+    ],
+    [
+      "issuer",
+      (r) => {
+        r.identity = { ...r.identity!, issuer: "https://evil.example" };
+      },
+    ],
+    [
+      "subject",
+      (r) => {
+        r.identity = { ...r.identity!, subject: "evil" };
+      },
+    ],
+    [
+      "audience",
+      (r) => {
+        r.identity = { ...r.identity!, audience: "other" };
+      },
+    ],
+    [
+      "identity.expiresAt",
+      (r) => {
+        r.identity = { ...r.identity!, expiresAt: r.identity!.expiresAt + 1 };
+      },
+    ],
+    [
+      "identity.authenticatedAt",
+      (r) => {
+        r.identity = {
+          ...r.identity!,
+          authenticatedAt: r.identity!.authenticatedAt + 1,
+        };
+      },
+    ],
+    [
+      "expiresAt",
+      (r) => {
+        r.expiresAt += 1;
+      },
+    ],
+  ];
+  for (const [, mutate] of mutations) {
+    const f = await fixture();
+    const c = await f.login.start({ label: "laptop", session: "s1" });
+    expect(await f.login.approve(c.user_code, f.identity)).toEqual({
+      ok: true,
+    });
+    const record = f.state.challenges[0]!;
+    const expectedHash = record.deviceHash;
+    mutate(record);
+    if (record.deviceHash !== expectedHash) {
+      refused(await f.login.poll(c.device_code), "invalid_grant");
+    } else {
+      refused(await f.login.poll(c.device_code), "access_denied");
+    }
+    expect(f.calls).toHaveLength(0);
+  }
+}, 5_000);
+
+test("poll verifies project and incarnation bindings", async () => {
+  const f = await fixture();
+  const c = await f.login.start(device);
+  expect(await f.login.approve(c.user_code, f.identity)).toEqual({ ok: true });
+  refused(
+    await createDeviceLogin({ ...f.options, project: "other" }).poll(
+      c.device_code,
+    ),
+    "access_denied",
+  );
+  refused(
+    await createDeviceLogin({ ...f.options, incarnation: "inc-1" }).poll(
+      c.device_code,
+    ),
+    "access_denied",
+  );
+  expect(f.calls).toHaveLength(0);
+  const v3 = await fixture();
+  const v3Login = createDeviceLogin({ ...v3.options, incarnation: "inc-1" });
+  const v3c = await v3Login.start(device);
+  expect(await v3Login.approve(v3c.user_code, v3.identity)).toEqual({
+    ok: true,
+  });
+  refused(
+    await createDeviceLogin({ ...v3.options, incarnation: "inc-2" }).poll(
+      v3c.device_code,
+    ),
+    "access_denied",
+  );
+  expect(v3.calls).toHaveLength(0);
+  expect(await v3Login.poll(v3c.device_code)).toEqual({
+    ok: true,
+    credential: "forge-device-credential",
+  });
+  expect(v3.calls).toHaveLength(1);
 }, 1_000);
