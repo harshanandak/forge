@@ -1,3 +1,4 @@
+import { canonicalJson } from "../core/config/pointer.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
   packProjectPreflight,
@@ -7,11 +8,17 @@ import { preflightRows } from "../blocks/work/project-preflight-rows.ts";
 import { PROJECT_MANIFEST, readProjectManifest } from "./project-manifest.ts";
 
 const MAX_PAGES = 10;
-const fail = (code: string, message: string, repair?: string): never => {
+const MAX_DECISION_READS = 3;
+const fail = (
+  code: string,
+  message: string,
+  repair?: string,
+  retry: "never" | "safe" = "never",
+): never => {
   throw new ForgeFailure({
     code,
     message,
-    retry: "never",
+    retry,
     ...(repair ? { repair } : {}),
   });
 };
@@ -66,8 +73,8 @@ async function collectPages(
   base: Record<string, unknown>,
   field: string,
   invoke: Invoke,
-): Promise<unknown[]> {
-  if (!op) return [];
+): Promise<{ rows: unknown[]; pages: number }> {
+  if (!op) return { rows: [], pages: 0 };
   const all: unknown[] = [];
   let after: unknown;
   for (let i = 0; i < MAX_PAGES; i += 1) {
@@ -75,13 +82,39 @@ async function collectPages(
       await invoke(op, after === undefined ? base : { ...base, after }),
     );
     all.push(...itemsOf(page, field));
-    if (page?.truncated !== true) return all;
+    if (page?.truncated !== true) return { rows: all, pages: i + 1 };
     if (page.next === undefined || page.next === after) break;
     after = page.next;
   }
   return fail(
     "LIMIT_EXCEEDED",
     `${op} exceeds the preflight page bound (${MAX_PAGES}).`,
+  );
+}
+
+async function collectStableDecisions(
+  op: string | undefined,
+  invoke: Invoke,
+): Promise<unknown[]> {
+  if (!op) return [];
+  let prev: string | undefined;
+  for (let i = 0; i < MAX_DECISION_READS; i += 1) {
+    const { rows, pages } = await collectPages(
+      op,
+      { status: "adopted" },
+      "decisions",
+      invoke,
+    );
+    if (pages <= 1) return rows;
+    const key = canonicalJson(rows);
+    if (key === prev) return rows;
+    prev = key;
+  }
+  return fail(
+    "REVISION_CONFLICT",
+    "Adopted decisions changed while preflight read multiple pages.",
+    "Run preflight again.",
+    "safe",
   );
 }
 
@@ -103,13 +136,8 @@ export async function runProjectPreflight(input: {
       "Memory block is not enabled; enable forge/memory in .forge/config.yaml",
     );
   const { project, manifest } = resolvePreflightProject(input);
-  const [decisionRows, noteRows, issueRows] = await Promise.all([
-    collectPages(
-      input.decisionListOp,
-      { status: "adopted" },
-      "decisions",
-      input.invoke,
-    ),
+  const [decisionRows, notePage, issuePage] = await Promise.all([
+    collectStableDecisions(input.decisionListOp, input.invoke),
     collectPages(
       input.memoryListOp,
       { level: "project", limit: 200 },
@@ -125,8 +153,8 @@ export async function runProjectPreflight(input: {
   ]);
   const { decisions, docDrift, notes, priorities } = preflightRows({
     decisionRows,
-    noteRows,
-    issueRows,
+    noteRows: notePage.rows,
+    issueRows: issuePage.rows,
   });
   const packed = packProjectPreflight({
     project,

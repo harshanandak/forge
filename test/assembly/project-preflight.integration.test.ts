@@ -544,6 +544,246 @@ test("multi-page decision list includes every page in snapshot_rev and refuses p
   }
 });
 
+test("write between decision pages returns the settled state and never the mixed one", async () => {
+  const ws = makeWorkspace({ name: "torn-decision-write" });
+  try {
+    let version = 1;
+    let mutated = false;
+    const packet = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: (opName, payload) => {
+        if (opName === "decision.list") {
+          const after = (payload as { after?: number }).after;
+          if (after === undefined) {
+            const rev = version;
+            if (!mutated) {
+              mutated = true;
+              version = 2;
+            }
+            return Promise.resolve({
+              truncated: true,
+              next: 1,
+              decisions: [
+                {
+                  id: "d-1",
+                  revision: rev,
+                  status: "adopted",
+                  title: {
+                    kind: "untrusted",
+                    source: "d-1",
+                    text: `Decision 1 v${rev}`,
+                  },
+                  updatedAt: "2026-12-21T00:00:00Z",
+                },
+              ],
+            });
+          }
+          const rev = version;
+          return Promise.resolve({
+            truncated: false,
+            decisions: [
+              {
+                id: "d-2",
+                revision: rev,
+                status: "adopted",
+                title: {
+                  kind: "untrusted",
+                  source: "d-2",
+                  text: `Decision 2 v${rev}`,
+                },
+                updatedAt: "2026-12-21T00:01:00Z",
+              },
+            ],
+          });
+        }
+        return Promise.resolve(
+          opName === "memory.list"
+            ? { truncated: false, notes: [] }
+            : { truncated: false, items: [] },
+        );
+      },
+    });
+    expect(packet.decisions.map((d) => [d.id, d.revision])).toEqual([
+      ["d-1", 2],
+      ["d-2", 2],
+    ]);
+  } finally {
+    ws.cleanup();
+  }
+}, 10_000);
+
+test("decision list that changes on every multi-page read refuses with no packet", async () => {
+  const ws = makeWorkspace({ name: "churning-decisions" });
+  try {
+    let read = 0;
+    let decisionCalls = 0;
+    await expect(
+      runProjectPreflight({
+        root: ws.root,
+        manifestRoot: ws.root,
+        decisionListOp: "decision.list",
+        memoryListOp: "memory.list",
+        issueListOp: "issue.list",
+        invoke: (opName, payload) => {
+          if (opName === "decision.list") {
+            decisionCalls += 1;
+            const after = (payload as { after?: number }).after;
+            if (after === undefined) {
+              read += 1;
+              return Promise.resolve({
+                truncated: true,
+                next: 1,
+                decisions: [
+                  {
+                    id: "d-1",
+                    revision: read,
+                    status: "adopted",
+                    title: {
+                      kind: "untrusted",
+                      source: "d-1",
+                      text: `Decision 1 v${read}`,
+                    },
+                    updatedAt: "2026-12-21T00:00:00Z",
+                  },
+                ],
+              });
+            }
+            return Promise.resolve({
+              truncated: false,
+              decisions: [
+                {
+                  id: "d-2",
+                  revision: read,
+                  status: "adopted",
+                  title: {
+                    kind: "untrusted",
+                    source: "d-2",
+                    text: `Decision 2 v${read}`,
+                  },
+                  updatedAt: "2026-12-21T00:01:00Z",
+                },
+              ],
+            });
+          }
+          return Promise.resolve(
+            opName === "memory.list"
+              ? { truncated: false, notes: [] }
+              : { truncated: false, items: [] },
+          );
+        },
+      }),
+    ).rejects.toMatchObject({
+      error: {
+        code: "REVISION_CONFLICT",
+        retry: "safe",
+      },
+    });
+    expect(decisionCalls).toBe(6);
+  } finally {
+    ws.cleanup();
+  }
+}, 10_000);
+
+test("stable multi-page decision list succeeds with exactly two full reads", async () => {
+  const ws = makeWorkspace({ name: "stable-paged-decisions" });
+  try {
+    let decisionCalls = 0;
+    const packet = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: (opName, payload) => {
+        if (opName === "decision.list") {
+          decisionCalls += 1;
+          const after = (payload as { after?: number }).after;
+          if (after === undefined) {
+            return Promise.resolve({
+              truncated: true,
+              next: 1,
+              decisions: [
+                {
+                  id: "d-1",
+                  revision: 1,
+                  status: "adopted",
+                  title: { kind: "untrusted", source: "d-1", text: "Page 1" },
+                  updatedAt: "2026-12-21T00:00:00Z",
+                },
+              ],
+            });
+          }
+          return Promise.resolve({
+            truncated: false,
+            decisions: [
+              {
+                id: "d-2",
+                revision: 1,
+                status: "adopted",
+                title: { kind: "untrusted", source: "d-2", text: "Page 2" },
+                updatedAt: "2026-12-21T00:01:00Z",
+              },
+            ],
+          });
+        }
+        return Promise.resolve(
+          opName === "memory.list"
+            ? { truncated: false, notes: [] }
+            : { truncated: false, items: [] },
+        );
+      },
+    });
+    expect(packet.decisions.map((d) => d.id)).toEqual(["d-1", "d-2"]);
+    expect(decisionCalls).toBe(4);
+  } finally {
+    ws.cleanup();
+  }
+}, 10_000);
+
+test("one-page decision list makes exactly one decision call", async () => {
+  const ws = makeWorkspace({ name: "single-page-decisions" });
+  try {
+    let decisionCalls = 0;
+    const packet = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: (opName) => {
+        if (opName === "decision.list") {
+          decisionCalls += 1;
+          return Promise.resolve({
+            truncated: false,
+            decisions: [
+              {
+                id: "d-1",
+                revision: 1,
+                status: "adopted",
+                title: { kind: "untrusted", source: "d-1", text: "Only" },
+                updatedAt: "2026-12-21T00:00:00Z",
+              },
+            ],
+          });
+        }
+        return Promise.resolve(
+          opName === "memory.list"
+            ? { truncated: false, notes: [] }
+            : { truncated: false, items: [] },
+        );
+      },
+    });
+    expect(packet.decisions.map((d) => d.id)).toEqual(["d-1"]);
+    expect(decisionCalls).toBe(1);
+  } finally {
+    ws.cleanup();
+  }
+}, 10_000);
+
 test("top priority p0 beyond position 100 is still selected", async () => {
   const ws = makeWorkspace({ name: "prio-150" });
   try {
