@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -75,6 +75,7 @@ interface Cfg {
   readonly tokenP: string;
   readonly sessionA: string;
   readonly logPath: string | undefined;
+  readonly logStart: number;
 }
 let cfg: Cfg;
 let worker: ChildProcess | undefined;
@@ -351,6 +352,10 @@ function setupLive(): void {
     tokenP: tokenP!,
     sessionA: process.env.TWO_AGENT_DEVICE_SESSION ?? `a-${RUN}`,
     logPath,
+    logStart:
+      logPath === undefined
+        ? 0
+        : (statSync(logPath, { throwIfNoEntry: false })?.size ?? 0),
   };
 }
 
@@ -429,6 +434,7 @@ async function setupLocal(): Promise<void> {
     tokenP: credP.token,
     sessionA,
     logPath: join(ownedDir, "two-agent-worker.log"),
+    logStart: 0,
   };
 }
 
@@ -908,7 +914,12 @@ async function isolation(): Promise<void> {
 
 function authLogs(): void {
   expect(cfg.logPath !== undefined, "no log path (set TWO_AGENT_LOG_FILE)");
-  const log = readFileSync(cfg.logPath!, "utf8");
+  const captured = readFileSync(cfg.logPath!);
+  expect(
+    captured.length > cfg.logStart,
+    "worker log gained nothing during this run",
+  );
+  const log = captured.subarray(cfg.logStart).toString("utf8");
   const authLines = log
     .split(/\r?\n/)
     .filter((line) => line.includes('"auth":"'));
@@ -940,7 +951,7 @@ function authLogs(): void {
     "a granted event lacks a keyed pseudonym",
   );
   for (const secret of secrets) {
-    expect(!log.includes(secret), "worker log contains a secret");
+    expect(!captured.includes(secret), "worker log contains a secret");
   }
 }
 
