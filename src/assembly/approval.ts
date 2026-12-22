@@ -454,7 +454,16 @@ function memoryAsk(
               ? quoteDisplayText(item.text)
               : item.text.split(/\r?\n/u).map(shown).join("\n    ")
             : "(text not shown)";
-        return `- ${field(item?.id)} (revision ${field(item?.revision)}):\n    ${text}${declaredOp === "memory.accept" && Array.isArray(item?.removedOwnerTags) && item.removedOwnerTags.length > 0 ? `\nremoves owner tags: ${item.removedOwnerTags.map(field).join(", ")}` : ""}`;
+        const scopeLine =
+          declaredOp === "memory.accept" &&
+          item !== undefined &&
+          Object.hasOwn(item, "changedScope") &&
+          item.changedScope !== undefined
+            ? item.changedScope === null
+              ? "\nchanges scope: note will have no scope"
+              : `\nchanges scope: ${field(item.changedScope)}`
+            : "";
+        return `- ${field(item?.id)} (revision ${field(item?.revision)}):\n    ${text}${declaredOp === "memory.accept" && Array.isArray(item?.removedOwnerTags) && item.removedOwnerTags.length > 0 ? `\nremoves owner tags: ${item.removedOwnerTags.map(field).join(", ")}` : ""}${scopeLine}`;
       },
     );
     return declaredOp === "memory.accept"

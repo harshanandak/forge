@@ -25,6 +25,7 @@ interface Item {
   scope?: string;
   tags: string[];
   removedOwnerTags?: string[];
+  changedScope?: string | null;
   text: { kind: string; text: string };
   proposedBy: { kind: string; id: string };
   proposedAt: string;
@@ -56,12 +57,15 @@ const ids = (queue: Queue) =>
 /** What the owner is shown, as memory.accept takes it. */
 const acceptItems = (queue: Queue) =>
   queue.groups.flatMap((group) =>
-    group.items.map(({ id, revision, text, removedOwnerTags }) => ({
-      id,
-      revision,
-      text: text.text,
-      ...(removedOwnerTags === undefined ? {} : { removedOwnerTags }),
-    })),
+    group.items.map(
+      ({ id, revision, text, removedOwnerTags, changedScope }) => ({
+        id,
+        revision,
+        text: text.text,
+        ...(removedOwnerTags === undefined ? {} : { removedOwnerTags }),
+        ...(changedScope === undefined ? {} : { changedScope }),
+      }),
+    ),
   );
 
 test("an empty queue returns nothing", async () => {
@@ -317,6 +321,98 @@ test("the queue omits removedOwnerTags when no owner tag is removed", async () =
     [fresh, textOnly, nonOwner].sort(),
   );
   for (const item of items) expect(item).not.toHaveProperty("removedOwnerTags");
+});
+
+test("the queue reports changedScope only when an accepted note's scope changes", async () => {
+  const { call, queue } = setup();
+  const { id: fresh } = await call<{ id: string }>("memory.add", {
+    level: "device",
+    text: "Fresh scoped rule.",
+    scope: "alpha",
+    tags: ["rule"],
+  });
+  const textOnly = await call<{ id: string; note: { revision: number } }>(
+    "memory.add",
+    {
+      level: "device",
+      text: "Stay in alpha.",
+      scope: "alpha",
+      tags: ["rule"],
+    },
+  );
+  await call("memory.accept", {
+    items: [
+      {
+        id: textOnly.id,
+        revision: textOnly.note.revision,
+        text: "Stay in alpha.",
+      },
+    ],
+    approval: ownerApproval,
+  });
+  await call("memory.add", {
+    id: textOnly.id,
+    text: "Still stay in alpha.",
+    scope: "alpha",
+  });
+  const changed = await call<{ id: string; note: { revision: number } }>(
+    "memory.add",
+    {
+      level: "device",
+      text: "Move to general.",
+      scope: "alpha",
+      tags: ["rule"],
+    },
+  );
+  await call("memory.accept", {
+    items: [
+      {
+        id: changed.id,
+        revision: changed.note.revision,
+        text: "Move to general.",
+      },
+    ],
+    approval: ownerApproval,
+  });
+  await call("memory.add", {
+    id: changed.id,
+    text: "Move to general.",
+    scope: "general",
+  });
+  const cleared = await call<{ id: string; note: { revision: number } }>(
+    "memory.add",
+    {
+      level: "device",
+      text: "Drop scope.",
+      scope: "alpha",
+      tags: ["rule"],
+    },
+  );
+  await call("memory.accept", {
+    items: [
+      { id: cleared.id, revision: cleared.note.revision, text: "Drop scope." },
+    ],
+    approval: ownerApproval,
+  });
+  await call("memory.add", {
+    id: cleared.id,
+    text: "Drop scope.",
+    scope: null,
+  });
+  const batch = await queue();
+  const items = listItems(batch);
+  expect(items.find(({ id }) => id === fresh)).not.toHaveProperty(
+    "changedScope",
+  );
+  expect(items.find(({ id }) => id === textOnly.id)).not.toHaveProperty(
+    "changedScope",
+  );
+  expect(items.find(({ id }) => id === changed.id)?.changedScope).toBe(
+    "general",
+  );
+  expect(items.find(({ id }) => id === cleared.id)?.changedScope).toBeNull();
+  const validate = blockSchema("memory", "proposals.output.json");
+  expect(validate(JSON.parse(JSON.stringify(batch)))).toEqual([]);
 });
 
 test("only proposals that still wait are listed", async () => {
