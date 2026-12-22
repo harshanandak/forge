@@ -121,7 +121,7 @@ import {
 } from "./v3-issue-head.ts";
 import { showV3IssueHead } from "./v3-issue-head-reads.ts";
 import { orientMcpV3Issue } from "./v3-orient.ts";
-import { preflightV3Project } from "./v3-preflight.ts";
+import { assertSnapshotRev, preflightV3Project } from "./v3-preflight.ts";
 import {
   type Links,
   shownLinks,
@@ -655,19 +655,20 @@ const commands: Readonly<Record<string, Command>> = {
   },
   "issue.claim": {
     refusalCodes: CLAIM_REFUSALS,
-    write({ image, call, device, principal, prefix, now, expiresAt }) {
+    write(state) {
+      const { image, call, principal, prefix, now, expiresAt } = state;
       store.countWork(image, "decisions.typed");
-      const { op, requestId, input, context } = call;
+      const { requestId, input, context } = call;
       const checked = validateClaimInput(input);
       if (!checked.ok) throw store.fail("INPUT_INVALID", CLAIM_INVALID);
       const { id: given, ttlSeconds = DEFAULT_TTL_SECONDS } = checked.value;
       storedId(given, prefix, () => true);
-      const identity = prepareReceipt("command", principal, requestId, {
-        op,
-        input,
-        context,
-        device,
-      });
+      const identity = prepareReceipt(
+        "command",
+        principal,
+        requestId,
+        receiptPayload(call, state),
+      );
       const basis = {
         stage: "state",
         id: given,
@@ -942,6 +943,9 @@ function receiptPayload(call: api.PreparedCommand, host: Host) {
     ...(call.op === "issue.close" && typeof call.closeRevision === "number"
       ? { closeRevision: call.closeRevision }
       : {}),
+    ...(call.snapshotRev === undefined
+      ? {}
+      : { snapshotRev: call.snapshotRev }),
   };
 }
 
@@ -1083,6 +1087,11 @@ export function commandV3(
         ? reads[op]
         : undefined;
   if (read) {
+    if (call.snapshotRev !== undefined)
+      throw store.fail(
+        "INPUT_INVALID",
+        "snapshot_rev is only supported on write commands",
+      );
     const value = read(db, image, input, now, prefix, host.project);
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
@@ -1174,15 +1183,24 @@ export function commandV3(
     result,
     retryUntil: expiresAt,
   };
-  store.append(db, seal, image, [
-    {
-      operation: op,
-      time: now,
-      ...changes,
-      outcome,
-      ...(refusal && { basis: refusal.basis }),
-    },
-  ]);
+  store.append(
+    db,
+    seal,
+    image,
+    [
+      {
+        operation: op,
+        time: now,
+        ...changes,
+        outcome,
+        ...(refusal && { basis: refusal.basis }),
+      },
+    ],
+    refusal === undefined && call.snapshotRev !== undefined
+      ? (txDb, txImage, incarnation) =>
+          assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev!)
+      : undefined,
+  );
   store.publishV3(image);
   if (refusal) throw replyFailure(settled(refusal.error));
   return respond(result);
@@ -1227,6 +1245,9 @@ export async function prepareCloseProof(
       ...(typeof call.closeRevision === "number"
         ? { closeRevision: call.closeRevision }
         : {}),
+      ...(call.snapshotRev === undefined
+        ? {}
+        : { snapshotRev: call.snapshotRev }),
     },
   );
   if (store.readV3Value(db, image, "outcome", outcomeId) !== undefined)

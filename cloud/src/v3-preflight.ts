@@ -1,5 +1,11 @@
 import { packProjectPreflight } from "../../src/blocks/work/project-preflight.ts";
+import {
+  activeOrderedDecisions,
+  computeSnapshotRev,
+  type PreflightDecisionInput,
+} from "../../src/blocks/work/project-preflight-rev.ts";
 import { preflightRows } from "../../src/blocks/work/project-preflight-rows.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
@@ -9,9 +15,89 @@ import { rowUpdatedAt, scanV3Records } from "./v3-reads.ts";
 import * as store from "./v3-store.ts";
 
 const VISIBILITY = "cloud";
+export const STALE_SNAPSHOT_MAX_DECISIONS = 20;
 const encoder = new TextEncoder();
 const overBudget = () =>
   fail("UNAVAILABLE", "Preflight is over its read budget");
+
+function decisionRowOf(
+  key: string,
+  value: unknown,
+): PreflightDecisionInput | undefined {
+  if (!isObject(value) || !memorySlotValid(key, value))
+    throw store.unavailable();
+  const row = value as unknown as DecisionValue;
+  if (row.status !== "adopted") return undefined;
+  return {
+    id: row.id,
+    revision: 1,
+    status: row.status,
+    title: row.title,
+    summary: row.title,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function activeDecisionSnapshot(
+  db: SqlDatabase,
+  image: store.V3Image,
+  incarnation: string,
+): {
+  readonly snapshotRev: string;
+  readonly activeDecisionIds: readonly string[];
+} {
+  let scanBytes = 0;
+  const charge = (bytes: number): void => {
+    scanBytes += bytes;
+    if (scanBytes > MAX_SCAN_BYTES) throw overBudget();
+  };
+  const decisionRows: PreflightDecisionInput[] = [];
+  for (const [key, slot] of image.entries.memory) {
+    if ("deleted" in slot || !key.startsWith("decision-")) continue;
+    if ("length" in slot) charge(slot.length);
+  }
+  for (const [key, slot] of image.entries.memory) {
+    if ("deleted" in slot || !key.startsWith("decision-")) continue;
+    const value = store.readV3Value(db, image, "memory", key);
+    if (value === undefined) throw store.unavailable();
+    if (!("length" in slot))
+      charge(encoder.encode(canonicalJson(value)).length);
+    const row = decisionRowOf(key, value);
+    if (row !== undefined) decisionRows.push(row);
+  }
+  const active = activeOrderedDecisions(decisionRows);
+  return {
+    snapshotRev: computeSnapshotRev(incarnation, VISIBILITY, active),
+    activeDecisionIds: active.map((decision) => decision.id),
+  };
+}
+
+export function assertSnapshotRev(
+  db: SqlDatabase,
+  image: store.V3Image,
+  incarnation: string,
+  expectedRev: string,
+): void {
+  const active = activeDecisionSnapshot(db, image, incarnation);
+  if (active.snapshotRev === expectedRev) return;
+  const shown = active.activeDecisionIds.slice(0, STALE_SNAPSHOT_MAX_DECISIONS);
+  const omitted = active.activeDecisionIds.length - shown.length;
+  const listed = shown.length === 0 ? "none" : shown.join(", ");
+  const more = omitted > 0 ? ` (+${omitted} more)` : "";
+  throw new ForgeFailure({
+    code: "STALE_SNAPSHOT",
+    message: `Project snapshot changed (${active.snapshotRev}; active decisions: ${listed}${more}). Run project_preflight again, then retry with the new snapshot_rev.`,
+    retry: "reconcile_first",
+    expected: expectedRev,
+    observed: {
+      snapshot_rev: active.snapshotRev,
+      active_decision_ids: shown,
+      ...(omitted > 0 ? { omitted } : {}),
+    },
+    repair:
+      "Run project_preflight again, then retry with the new snapshot_rev.",
+  });
+}
 
 export function preflightV3Project(
   db: SqlDatabase,

@@ -26,6 +26,7 @@ import {
 import {
   explainIntentConflict,
   resolveIntent,
+  resolveSnapshotRev,
   withIntentId,
 } from "./mcp-idempotency.ts";
 import {
@@ -575,6 +576,7 @@ export async function clerkMcpRoute(
     op: string,
     input: unknown,
     requestId?: string,
+    snapshotRev?: string,
   ): Promise<Response> => {
     const projects = projectsOf(env);
     if (projects === undefined)
@@ -587,7 +589,7 @@ export async function clerkMcpRoute(
           "X-Forge-Owner": owner,
           "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
         },
-        body: mcpCommandBody(op, input, owner, requestId),
+        body: mcpCommandBody(op, input, owner, requestId, snapshotRev),
       }),
     );
   };
@@ -596,12 +598,24 @@ export async function clerkMcpRoute(
     op: string,
     input: Record<string, unknown>,
   ): Promise<Response> => {
-    const intent = await resolveIntent(targetProject, op, input);
+    const snapshot = resolveSnapshotRev(op, input);
+    if (snapshot.kind === "invalid")
+      return toolError(400, "INPUT_INVALID", snapshot.message);
+    const snapshotRev =
+      snapshot.kind === "valid" ? snapshot.snapshotRev : undefined;
+    const intent = await resolveIntent(targetProject, op, snapshot.input);
     if (intent.kind === "invalid")
       return toolError(400, "INPUT_INVALID", intent.message);
-    if (intent.kind === "none") return forward(targetProject, op, input);
+    if (intent.kind === "none")
+      return forward(targetProject, op, snapshot.input, undefined, snapshotRev);
     return explainIntentConflict(
-      await forward(targetProject, op, intent.input, intent.requestId),
+      await forward(
+        targetProject,
+        op,
+        intent.input,
+        intent.requestId,
+        snapshotRev,
+      ),
     );
   };
   const agent = result.agent;

@@ -45,6 +45,10 @@ import { listIssues } from "./issue-list.ts";
 import { updateIssue } from "./issue-update.ts";
 import { laneCommand } from "./lane-commands.ts";
 import { dispatchLane } from "./lane-dispatch.ts";
+import {
+  SNAPSHOT_REV_INVALID_MESSAGE,
+  SNAPSHOT_REV_PATTERN,
+} from "./mcp-idempotency.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { requireTokenSession } from "./token-session.ts";
 import { carriesToken } from "./tokens.ts";
@@ -68,6 +72,7 @@ const FIELDS = [
   "dryRun",
   "closeRevision",
   "includeDeliveryPolicy",
+  "snapshotRev",
 ];
 export const LIMITS = {
   maxBytes: MAX_COMMAND_BODY,
@@ -179,6 +184,7 @@ export interface PreparedCommand {
   readonly dryRun?: true;
   readonly closeRevision?: WriteCall["closeRevision"];
   readonly includeDeliveryPolicy?: true;
+  readonly snapshotRev?: string;
 }
 
 /**
@@ -216,7 +222,12 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     declarationOf(op) === undefined
   )
     throw fail("UNKNOWN_COMMAND", "No such command");
-  const { closeRevision, includeDeliveryPolicy, input } = call;
+  const { closeRevision, includeDeliveryPolicy, snapshotRev, input } = call;
+  if (
+    snapshotRev !== undefined &&
+    (typeof snapshotRev !== "string" || !SNAPSHOT_REV_PATTERN.test(snapshotRev))
+  )
+    throw fail("INPUT_INVALID", SNAPSHOT_REV_INVALID_MESSAGE);
   if (
     closeRevision !== undefined &&
     (op !== "issue.close" ||
@@ -297,6 +308,7 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     ...(call.dryRun === true ? { dryRun: true as const } : {}),
     ...(closeRevision === undefined ? {} : { closeRevision }),
     ...(includeDeliveryPolicy === undefined ? {} : { includeDeliveryPolicy }),
+    ...(snapshotRev === undefined ? {} : { snapshotRev }),
   };
 }
 
