@@ -269,7 +269,7 @@ async function setup(opts: {
         "      builtin: forge/check",
         "    config:",
         "      commands:",
-        "        probe: node --version",
+        "        probe: git --version",
         "",
       ].join("\n"),
     );
@@ -302,8 +302,8 @@ async function setup(opts: {
     runs: [
       {
         name: "probe",
-        argv: ["node", "--version"],
-        executable: "node",
+        argv: ["git", "--version"],
+        executable: "git",
         status: "PASS",
         testCount: null,
         exitCode: 0,
