@@ -213,6 +213,7 @@ function makeV3Fixture(commandRateLimit?: CommandRateLimitOptions) {
     CLERK_PUBLISHABLE_KEY: publishableKey,
     CLERK_SECRET_KEY: "sk_test_stub",
     CLERK_ISSUER: issuer,
+    CLERK_REDIRECT_URI: "https://cloud.test/callback",
     FORGE_OWNER_SUBJECT: "user_owner",
     PROJECTS: {
       idFromName: (name: string) => name,
