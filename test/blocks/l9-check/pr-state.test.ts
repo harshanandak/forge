@@ -997,3 +997,115 @@ test("racing reads preserve verified news but never advance same-time remark IDs
   expect(stable.verdict).toBe("gone");
   expect(await f.read(stable.next)).toBeNull();
 });
+
+test("pr.state passes token aliases and strips enterprise names on cross-repository github.com reads", async () => {
+  const signInNames = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+  ] as const;
+  const cases: ReadonlyArray<{
+    readonly input: Record<string, unknown>;
+    readonly source: Record<string, string>;
+    readonly expected: Record<string, string>;
+    readonly forbidden?: readonly string[];
+  }> = [
+    {
+      input: { pr: 7 },
+      source: { PATH: "fixture", GITHUB_TOKEN: "placeholder-github-token" },
+      expected: { GITHUB_TOKEN: "placeholder-github-token" },
+    },
+    {
+      input: { pr: 7 },
+      source: {
+        PATH: "fixture",
+        GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token",
+      },
+      expected: { GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token" },
+    },
+    {
+      input: { pr: 7 },
+      source: { PATH: "fixture" },
+      expected: {},
+    },
+    {
+      input: { url: address },
+      source: {
+        PATH: "fixture",
+        GITHUB_TOKEN: "placeholder-github-token",
+        GH_ENTERPRISE_TOKEN: "placeholder-gh-enterprise-token",
+        GITHUB_ENTERPRISE_TOKEN: "placeholder-github-enterprise-token",
+      },
+      expected: { GITHUB_TOKEN: "placeholder-github-token" },
+      forbidden: ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"],
+    },
+    {
+      input: { url: address },
+      source: {
+        PATH: "fixture",
+        GH_ENTERPRISE_TOKEN: "placeholder-gh-enterprise-token",
+        GITHUB_ENTERPRISE_TOKEN: "placeholder-github-enterprise-token",
+      },
+      expected: {},
+      forbidden: ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"],
+    },
+  ];
+  const handler = (
+    entry as unknown as Record<
+      string,
+      (args: unknown) => Promise<Result | null>
+    >
+  )["pr.state"]!;
+  for (const row of cases) {
+    const selectedNames: string[][] = [];
+    const seenEnvs: Array<Readonly<Record<string, string>>> = [];
+    const process: ProcessPort = {
+      capability: "forge.process/v1",
+      resolve: (path) => ({ kind: "resolved", path }),
+      run(_executable, _args, options) {
+        seenEnvs.push(options.env);
+        return Promise.resolve({
+          exitCode: 1,
+          signal: null,
+          stdout: "",
+          stderr: "",
+          timedOut: false,
+          truncated: false,
+          durationMs: 1,
+        });
+      },
+    };
+    await handler({
+      input: row.input,
+      config: { timeoutMs: 1000, environment: ["PATH"], review: { rounds: 2 } },
+      signal: new AbortController().signal,
+      deadline: Date.now() + 10000,
+      services: {
+        process,
+        files: { root: "/fixture" },
+        environment: {
+          select(names: readonly string[]) {
+            selectedNames.push([...names]);
+            return Object.fromEntries(
+              names
+                .filter((name) => name in row.source)
+                .map((name) => [name, row.source[name]!]),
+            );
+          },
+        },
+        crypto: checkCrypto,
+      },
+    }).catch(() => undefined);
+    expect(seenEnvs.length).toBeGreaterThan(0);
+    for (const name of row.forbidden ?? []) {
+      for (const names of selectedNames) expect(names).not.toContain(name);
+    }
+    for (const env of seenEnvs) {
+      for (const name of signInNames) {
+        if (name in row.expected) expect(env[name]).toBe(row.expected[name]);
+        else expect(name in env).toBe(false);
+      }
+    }
+  }
+}, 5000);

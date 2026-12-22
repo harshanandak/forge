@@ -113,8 +113,9 @@ still requires a PASS receipt with at least one run. `check.list` returns `recei
 alongside command names. Door patterns use repository-relative `/` paths: `*` and `?`
 match within a segment, and `**` spans segments (`**/release.yml` also matches the root).
 Leading `/` or `./`, braces, backslashes and control characters are rejected by the config schema.
-The gate selects the configured environment plus `GH_TOKEN`, `GH_HOST` and
-`GH_ENTERPRISE_TOKEN` for `gh`; values are never included in the result.
+The gate selects the configured environment plus `GH_TOKEN`, `GITHUB_TOKEN`,
+`GH_HOST`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` for `gh`; values
+are never included in the result.
 
 `forge check run` derives its envelope from the accepted receipt: PASS is `ok:true`
 and exit 0; FAIL is `ok:false` and exit 1; INCOMPLETE and NOT_EXECUTED are `ok:false`

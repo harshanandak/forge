@@ -33,7 +33,17 @@ export async function inlineWorkPrimitives(
   const recordRequire = 'require("./record-primitives.ts")';
   const withRecords = await inlineModule(entry, path, recordRequire);
   const files = join(dirname(path), "file-declarations.ts");
-  return inlineModule(withRecords, files, 'require("./file-declarations.ts")');
+  const withFiles = await inlineModule(
+    withRecords,
+    files,
+    'require("./file-declarations.ts")',
+  );
+  const githubEnv = join(dirname(path), "../../contract/github-env.ts");
+  return inlineModule(
+    withFiles,
+    githubEnv,
+    'require("../../contract/github-env.ts")',
+  );
 }
 
 if (import.meta.main) {
@@ -68,6 +78,16 @@ if (import.meta.main) {
       block: "accounts",
       module: "contract/display-text.ts",
       specifier: "../../contract/display-text",
+    },
+    {
+      block: "work",
+      module: "contract/github-env.ts",
+      specifier: "../../contract/github-env",
+    },
+    {
+      block: "check",
+      module: "contract/github-env.ts",
+      specifier: "../../contract/github-env",
     },
   ]) {
     const entry = join(root, "dist/src/blocks", block, "entry.cjs");

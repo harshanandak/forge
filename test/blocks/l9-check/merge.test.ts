@@ -308,8 +308,10 @@ function fixture() {
         expect(names).toEqual([
           "PATH",
           "GH_TOKEN",
+          "GITHUB_TOKEN",
           "GH_HOST",
           "GH_ENTERPRISE_TOKEN",
+          "GITHUB_ENTERPRISE_TOKEN",
         ]);
         return services.environment;
       },

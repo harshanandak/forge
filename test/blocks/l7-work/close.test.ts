@@ -747,3 +747,132 @@ test("state-only work closes with a stored explicit exemption", async () => {
   });
   expect(harness.read().receipt).toBeUndefined();
 });
+
+test("lane.close passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and omits unset sign-in names", async () => {
+  const signInNames = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+  ] as const;
+  const cases: ReadonlyArray<{
+    readonly source: Record<string, string>;
+    readonly expected: Record<string, string>;
+  }> = [
+    {
+      source: { PATH: "tools", GITHUB_TOKEN: "placeholder-github-token" },
+      expected: { GITHUB_TOKEN: "placeholder-github-token" },
+    },
+    {
+      source: {
+        PATH: "tools",
+        GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token",
+      },
+      expected: { GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token" },
+    },
+    {
+      source: { PATH: "tools" },
+      expected: {},
+    },
+  ];
+  for (const row of cases) {
+    const lane = {
+      id: "work-1",
+      issue: "work-1",
+      branch: "feat/one",
+      worktree: "/project/.worktrees/one",
+      base: "main",
+      baseCommit: "d".repeat(40),
+      brief: ".worktrees/briefs/work-1.md",
+      attempt: "1",
+      status: "open",
+    };
+    const rows = new Map<string, { value: Record<string, unknown> }>([
+      ["issue:work-1", { value: { id: "work-1", status: "open", links: [] } }],
+    ]);
+    const files = new Map<string, string>([
+      ["forge-lanes.json", JSON.stringify([lane])],
+    ]);
+    const seenEnvs: Array<Readonly<Record<string, string>>> = [];
+    const services = {
+      state: {
+        get: (key: string) => rows.get(key),
+        list: () => [],
+        put: (key: string, value: Record<string, unknown>) =>
+          rows.set(key, { value }),
+        count: () => 0,
+      },
+      receipts: {
+        get: () => ({ id: "proof", status: "PASS", subject: merge }),
+      },
+      crypto: { randomUUID: () => "00000000-0000-4000-8000-000000000001" },
+      files: {
+        root: "/project",
+        read: (path: string) => files.get(path),
+        write: files.set.bind(files),
+        remove: files.delete.bind(files),
+        inspect() {},
+        lane: () => "worktree",
+        list: () => [...files.keys()],
+        lock: () => ({ release() {} }),
+      },
+      environment: {
+        select: (names: readonly string[]) =>
+          Object.fromEntries(
+            names
+              .filter((name) => name in row.source)
+              .map((name) => [name, row.source[name]!]),
+          ),
+      },
+      process: {
+        cwd: "/project",
+        resolve: (path: string) => ({ kind: "resolved", path }),
+        run: (
+          executable: { path: string },
+          args: string[],
+          options: { env: Readonly<Record<string, string>> },
+        ) => {
+          if (executable.path === "gh") seenEnvs.push(options.env);
+          const stdout =
+            args[0] === "pr"
+              ? JSON.stringify({
+                  state: "MERGED",
+                  headRefName: lane.branch,
+                  headRefOid: head,
+                  baseRefName: "main",
+                  mergeCommit: { oid: merge },
+                  mergedAt: "2026-10-16T00:00:00Z",
+                  url: pr,
+                })
+              : "";
+          return Promise.resolve({
+            stdout,
+            exitCode: executable.path === "gh" ? 1 : 0,
+            stderr: "",
+            timedOut: false,
+            truncated: false,
+            outputEvidence: {
+              stdout: { complete: true },
+              stderr: { complete: true },
+            },
+          });
+        },
+      },
+    };
+    await Promise.resolve(
+      operations["lane.close"]!({
+        input: { id: "work-1", pr: 1, receipt: "proof" },
+        services,
+        signal: new AbortController().signal,
+        deadline: Number.MAX_SAFE_INTEGER,
+      } as never),
+    ).catch(() => undefined);
+    expect(seenEnvs.length).toBeGreaterThan(0);
+    for (const env of seenEnvs) {
+      for (const name of signInNames) {
+        if (name in row.expected) expect(env[name]).toBe(row.expected[name]);
+        else expect(name in env).toBe(false);
+      }
+    }
+  }
+}, 5000);
