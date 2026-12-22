@@ -8,6 +8,11 @@ import type {
 import { Project, STATUS } from "../../../cloud/src/project.ts";
 import { Directory } from "../../../cloud/src/adapters/workers-oauth/directory.ts";
 import {
+  CodeRedemption,
+  durableRedemption,
+  type ClaimStore,
+} from "../../../cloud/src/adapters/workers-oauth/redemption.ts";
+import {
   durableDirectory,
   revokeMemberEverywhere,
   type DirectoryPort,
@@ -150,6 +155,8 @@ function fixture(
   };
   const redemption = {
     claimOnce: (hash: string, until: number) => {
+      if (!Number.isFinite(until) || until <= t || until > t + 660_000)
+        return Promise.resolve(false);
       if ((claims.get(hash) ?? 0) > t) return Promise.resolve(false);
       claims.set(hash, until);
       return Promise.resolve(true);
@@ -1101,10 +1108,10 @@ test("a callback state is used once, only by its own browser, before its deadlin
   expect(refused(await lost.done())).toEqual([400, "access_denied"]);
   expect(f.seen.verified).toHaveLength(2);
   const late = await f.through("approve", "owner");
-  f.advance(899_999);
+  f.advance(599_999);
   expect((await late.done()).status).toBe(200);
   const expired = await f.through("approve", "owner");
-  f.advance(900_000);
+  f.advance(600_000);
   expect(refused(await expired.done())).toEqual([400, "access_denied"]);
   expect(f.seen.verified).toHaveLength(3);
 }, 30_000);
@@ -1117,11 +1124,11 @@ test("the sixth failed decision by the owner within a minute is rate limited", a
   const logins: Body[] = [];
   for (let n = 0; n < 6; n++)
     logins.push(body(await f.begin("laptop-1", ip(n))));
-  f.advance(5_000);
+  f.advance(305_000);
   const states: Reply[] = [];
   for (const [n, login] of logins.entries())
     states.push(await f.decide("approve", login.user_code, jar, ip(n)));
-  f.advance(896_000);
+  f.advance(596_000);
   await f.begin("laptop-2", ip(9));
   const results: Reply[] = [];
   for (const [n, decision] of states.entries())
@@ -1164,7 +1171,7 @@ test("a device state never reaches the OAuth callback, and an OAuth state never 
   expect((await replayed.done()).status).toBe(200);
   expect(refused(await replayed.done())).toEqual([400, "access_denied"]);
   const expired = await f.through("approve", "owner");
-  f.advance(900_000);
+  f.advance(600_000);
   expect(refused(await expired.done())).toEqual([400, "access_denied"]);
   expect(kv.get).not.toHaveBeenCalled();
   const verified = f.seen.verified.length;
@@ -1566,7 +1573,7 @@ test("a wrong browser cannot burn a callback state, and a refused callback write
     pair(await f.callback(flow.state, "owner", flow.bind, f.fresh())),
   ).toEqual([200, "approved"]);
   const late = await f.through("approve", "owner");
-  f.advance(900_000);
+  f.advance(600_000);
   const expired = f.frozen();
   for (const state of [flow.state, "forge-device.unknown", late.state]) {
     expect(
@@ -1925,7 +1932,7 @@ const incompleteCallback: Record<
       f.callback("forge-device.unknown", "owner", flow.bind, ip),
   },
   "expired state": {
-    prepare: (f) => f.advance(900_000),
+    prepare: (f) => f.advance(600_000),
     attempt: (f, flow, ip) => f.callback(flow.state, "owner", flow.bind, ip),
   },
   "replayed state": {
@@ -2426,6 +2433,49 @@ test("a token minted as its member is revoked is revoked again after the insert"
     expect(f.tokens()).toBe(2);
     const again = await f.through("approve", "member");
     expect((await again.done()).status).toBe(403);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("device approve callback succeeds through the real CodeRedemption class and durableRedemption", async () => {
+  const f = fixture();
+  const held = new Map<string, number | string>();
+  const store: ClaimStore = {
+    get: <T>(key: string) => Promise.resolve(held.get(key) as T | undefined),
+    put: (key: string, value: number | string) => {
+      held.set(key, value);
+      return Promise.resolve();
+    },
+    setAlarm: () => Promise.resolve(),
+  };
+  const object = new CodeRedemption(
+    {
+      storage: {
+        ...store,
+        deleteAll: () => {
+          held.clear();
+          return Promise.resolve();
+        },
+        transaction: (run) => run(store),
+      },
+    },
+    undefined,
+    { now: () => f.now() },
+  );
+  const real = durableRedemption({
+    idFromName: (hash) => hash,
+    get: () => object,
+  });
+  f.redemption.claimOnce = (hash, until) => real.claimOnce(hash, until);
+  try {
+    expect((await f.provision()).status).toBe(200);
+    const flow = await f.through("approve", "owner");
+    const done = await flow.done();
+    expect([done.status, outcome(done)]).toEqual([200, "approved"]);
+    expect(held.size).toBe(1);
+    const polled = await f.poll(flow.login.device_code);
+    expect([polled.status, body(polled).ok]).toEqual([200, true]);
   } finally {
     f.close();
   }

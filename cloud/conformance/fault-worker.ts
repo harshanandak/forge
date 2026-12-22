@@ -176,10 +176,14 @@ interface Pair {
   readonly entered: Gate;
 }
 
+const MAX_CLAIM_MS = 660_000;
 const redeemed = new Map<string, number>();
 const redemption = {
   claimOnce: (hash: string, until: number): Promise<boolean> => {
-    if ((redeemed.get(hash) ?? 0) > Date.now()) return Promise.resolve(false);
+    const now = Date.now();
+    if (!Number.isFinite(until) || until <= now || until > now + MAX_CLAIM_MS)
+      return Promise.resolve(false);
+    if ((redeemed.get(hash) ?? 0) > now) return Promise.resolve(false);
     redeemed.set(hash, until);
     return Promise.resolve(true);
   },

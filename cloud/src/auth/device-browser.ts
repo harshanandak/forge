@@ -35,6 +35,7 @@ import {
 export const DEVICE_STATE_PREFIX = "forge-device.";
 const COOKIE = "__Host-forge_device";
 const STATE_TTL_MS = 900_000;
+const UPSTREAM_STATE_TTL_MS = 600_000;
 const MAX_PENDING_STATES = 256;
 const PER_CHALLENGE = 3;
 const bindName = (stateHash: string) =>
@@ -492,7 +493,7 @@ export async function deviceRoute(
       if (row === undefined) return "refused";
       held.browser = held.browser!.filter((entry) => now < entry.expiresAt);
       delete row.tickets;
-      row.expiresAt = now + STATE_TTL_MS;
+      row.expiresAt = now + UPSTREAM_STATE_TTL_MS;
       row.decided = {
         stateHash,
         bindHash,

@@ -113,6 +113,8 @@ function fixture(env: Record<string, string> = vars) {
   };
   const redemption = {
     claimOnce: (hash: string, until: number) => {
+      if (!Number.isFinite(until) || until <= t || until > t + 660_000)
+        return Promise.resolve(false);
       if ((claims.get(hash) ?? 0) > t) return Promise.resolve(false);
       claims.set(hash, until);
       return Promise.resolve(true);
