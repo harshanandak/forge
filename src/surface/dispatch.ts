@@ -490,30 +490,19 @@ async function dispatchRaw(
       result.error.missing?.length === 1 &&
       result.error.missing[0] === "leaseGeneration"
     ) {
-      const id = record(call.input)?.id;
-      const noun = op.split(".")[0];
-      const acquire =
-        typeof id === "string" && noun
-          ? catalog
-              .list()
-              .find(
-                (candidate) =>
-                  candidate.op.startsWith(`${noun}.`) &&
-                  candidate.declaration.context === "leased" &&
-                  candidate.declaration.leaseMode === "acquire",
-              )
-          : undefined;
-      if (typeof id === "string" && acquire !== undefined) {
-        const verb = acquire.op.split(".")[1]!;
-        return {
-          ...result,
-          error: {
-            ...result.error,
-            message: `The ${verb} on ${id} expired or is not held.`,
-            repair: `Run \`${acquire.op.replace(".", " ")} ${id}\` and try again.`,
-          },
-        };
-      }
+      const id = String(record(call.input)?.id);
+      const acquire = acquireById(catalog, op);
+      return {
+        ...result,
+        error: {
+          ...result.error,
+          message: `The ${acquire?.split(".")[1] ?? "lease"} on ${id} expired or is not held.`,
+          repair:
+            acquire === undefined
+              ? "Take the lease again and try again."
+              : `Run \`${acquire.replace(".", " ")} ${id}\` and try again.`,
+        },
+      };
     }
     if (!result.ok && result.error.code === "INTERNAL")
       notifyReportFailure(options, {
@@ -598,6 +587,21 @@ function namedLease(
         context: { ...context, leaseGeneration: leaseGeneration as number },
       }
     : { input, context };
+}
+
+function acquireById(catalog: SurfaceCatalog, op: string): string | undefined {
+  const noun = `${op.split(".")[0]}.`;
+  return catalog.list().find(({ op: candidate, declaration, inputSchema }) => {
+    const { required } = inputSchema;
+    return (
+      candidate.startsWith(noun) &&
+      declaration.context === "leased" &&
+      declaration.leaseMode === "acquire" &&
+      Array.isArray(required) &&
+      required.length === 1 &&
+      required[0] === "id"
+    );
+  })?.op;
 }
 
 /**

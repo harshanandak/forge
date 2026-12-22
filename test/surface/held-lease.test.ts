@@ -224,6 +224,45 @@ test("expired claim then close and renew guide the user to claim again without a
   expect(shown.result?.status).toBe("open");
 }, 30_000);
 
+test("a missing lane lease never suggests a command that needs more than the id", async () => {
+  await useFixture("main");
+  const id = await created();
+  const catalog: SurfaceCatalog = {
+    list: () => assembly.catalog.list(),
+    invoke: async (request) =>
+      request.op === "lane.show"
+        ? {
+            schemaVersion: "forge.result/1",
+            requestId: request.requestId,
+            op: request.op,
+            ok: true,
+            status: "OK",
+            result: { id },
+            warnings: [],
+          }
+        : assembly.catalog.invoke(request),
+  };
+  const options = localCall(assembly);
+  const refused = await dispatch(
+    catalog,
+    "lane.close",
+    { id },
+    {
+      ...options,
+      context: { ...options.context, session: { id: "agent-one" } },
+      explicitContext: true,
+    },
+  );
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      code: "CONTEXT_MISSING",
+      message: `The lease on ${id} expired or is not held.`,
+      repair: "Take the lease again and try again.",
+    },
+  });
+}, 30_000);
+
 test("an explicit wrong leaseGeneration keeps the existing lease error code", async () => {
   await useFixture("main");
   const id = await created();
