@@ -31,6 +31,7 @@ type Step = {
     "sparse-checkout"?: string;
     "artifact-ids"?: string;
     "if-no-files-found"?: string;
+    "retention-days"?: number;
     "node-version"?: string;
     "bun-version"?: string;
   };
@@ -1127,3 +1128,60 @@ for (const flag of [
     }
   }, 10_000);
 }
+
+test("cloud conformance redacts and uploads worker logs on failure and cancellation", () => {
+  const cloudPath = new URL(
+    "../../.github/workflows/cloud.yml",
+    import.meta.url,
+  );
+  const cloud = parse(readFileSync(cloudPath, "utf8"), {
+    maxAliasCount: 200,
+  }) as { jobs: Record<string, Job> };
+  const conformance = cloud.jobs.conformance!;
+  const logIndex = conformance.steps.findIndex(
+    (step) => step.name === "wrangler log",
+  );
+  const redactIndex = conformance.steps.findIndex(
+    (step) => step.name === "Redact worker logs",
+  );
+  const uploadIndex = conformance.steps.findIndex(
+    (step) => step.name === "Upload worker logs",
+  );
+  assert.ok(logIndex >= 0);
+  assert.ok(redactIndex > logIndex);
+  assert.ok(uploadIndex > redactIndex);
+  const logStep = conformance.steps[logIndex]!;
+  const redactStep = conformance.steps[redactIndex]!;
+  const uploadStep = conformance.steps[uploadIndex]!;
+  assert.equal(logStep.if, "failure() || cancelled()");
+  assert.equal(redactStep.id, "redact-worker-logs");
+  assert.equal(redactStep.if, "failure() || cancelled()");
+  assert.equal(
+    redactStep.run,
+    'node cloud/scripts/redact-worker-logs.mjs "$RUNNER_TEMP" "$RUNNER_TEMP/worker-logs"',
+  );
+  assert.equal(
+    uploadStep.if,
+    "${{ (failure() || cancelled()) && steps.redact-worker-logs.outcome == 'success' }}",
+  );
+  const costUpload = conformance.steps.find(
+    (step) => step.name === "Restore write-cost evidence",
+  );
+  assert.equal(uploadStep.uses, costUpload?.uses);
+  assert.match(
+    uploadStep.uses ?? "",
+    /^actions\/upload-artifact@[a-f0-9]{40}$/,
+  );
+  assert.equal(
+    uploadStep.with?.name,
+    "worker-logs-${{ github.run_id }}-${{ github.run_attempt }}",
+  );
+  assert.equal(uploadStep.with?.path, "${{ runner.temp }}/worker-logs");
+  assert.equal(uploadStep.with?.["retention-days"], 7);
+  assert.equal(uploadStep.with?.["if-no-files-found"], "warn");
+  for (const jobName of ["capacity", "bundle"]) {
+    const names = cloud.jobs[jobName]!.steps.map((step) => step.name);
+    assert.ok(!names.includes("Redact worker logs"));
+    assert.ok(!names.includes("Upload worker logs"));
+  }
+}, 1_000);
