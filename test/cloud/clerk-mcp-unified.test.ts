@@ -6,7 +6,11 @@ import { isClerkMcpRoute } from "../../cloud/src/clerk-mcp.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
-import { LIST_PROJECTS_TOOL, MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
+import {
+  LIST_PROJECTS_TOOL,
+  MCP_TOOLS,
+  PROJECT_PREFLIGHT_TOOL,
+} from "../../cloud/src/mcp-read.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";
 import { guardFixture, probe } from "./v3-project.fixture.ts";
@@ -370,6 +374,7 @@ test("a unified viewer sees only metadata-marked read-only tools and cannot writ
     ...MCP_TOOLS,
     ...MEMORY_TOOLS,
     ...BLOCK_TOOLS,
+    PROJECT_PREFLIGHT_TOOL,
     FEEDBACK_TOOL,
   ];
   const readOnly = catalog

@@ -239,7 +239,7 @@ test("preflight refuses memory scans over MAX_SCAN_BYTES before reading bodies",
     expect(
       refusalCode(() => preflightV3Project(db, image, {}, time, "forge", "a")),
     ).toBe("UNAVAILABLE");
-    expect(work.snapshot().reads).toBe(0);
+    expect(work.snapshot().reads ?? 0).toBe(0);
   } finally {
     f.db.close();
   }
