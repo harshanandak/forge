@@ -572,7 +572,7 @@ function sameIntendedPath(a: string, b: string): boolean {
 }
 
 export function assertDeleted(home: string, path: string): void {
-  let missing = false;
+  let missing: boolean;
   try {
     missing = entryKind(home, path, true) === "missing";
   } catch {
