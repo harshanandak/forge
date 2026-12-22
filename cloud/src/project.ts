@@ -11,6 +11,7 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   commandRateLimitResponse,
   createCommandRateLimiter,
+  mcpRateLimitKey,
   type CommandRateLimitOptions,
   type CommandRateLimiter,
 } from "./command-rate-limit.ts";
@@ -3660,11 +3661,21 @@ export class Project {
       const subject = input.subject;
       if (typeof subject !== "string" || subject === "" || subject.length > 256)
         throw fail("INPUT_INVALID", "subject must be a bounded string");
-      tokenLive(expiresAt, Date.now());
+      const now = this.#clock();
+      tokenLive(expiresAt, now);
+      const approver = owner.startsWith("oauth-owner:")
+        ? owner.slice("oauth-owner:".length)
+        : owner;
+      const rate = this.#commandRateLimit.take(
+        mcpRateLimitKey(approver),
+        now,
+        true,
+      );
+      if (!rate.allowed) return commandRateLimitResponse(rate.retryAfter);
       const allowed = feedbackBucketTake(
         writableStore(this.#storage),
         subject,
-        Date.now(),
+        now,
       );
       return Response.json({ ok: true, value: { allowed } });
     } catch (caught) {
@@ -3714,8 +3725,14 @@ export class Project {
         throw fail("INPUT_INVALID", "body must be JSON");
       }
       if (!isMcpOp(op)) throw fail("UNKNOWN_COMMAND", "No such MCP command");
-      const now = Date.now();
+      const now = this.#clock();
       tokenLive(expiresAt, now);
+      const rate = this.#commandRateLimit.take(
+        mcpRateLimitKey(approver),
+        now,
+        !isReadCommand(body),
+      );
+      if (!rate.allowed) return commandRateLimitResponse(rate.retryAfter);
       const seal = this.#seal();
       const db = writableStore(this.#storage);
       const image = this.#image(db, seal);

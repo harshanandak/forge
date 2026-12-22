@@ -82,10 +82,14 @@ export function createCommandRateLimiter(
   };
 }
 
+export const mcpRateLimitKey = (approver: string): string =>
+  `oauth-owner:${approver}`;
+
 export function commandRateLimitResponse(retryAfter: number): Response {
+  const unit = retryAfter === 1 ? "second" : "seconds";
   const error: ForgeError = {
     code: "RATE_LIMITED",
-    message: "Command rate limit exceeded; retry after the window resets",
+    message: `Command rate limit exceeded; wait ${retryAfter} ${unit} and retry`,
     retry: "safe",
   };
   return Response.json(

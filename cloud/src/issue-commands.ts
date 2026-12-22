@@ -133,6 +133,7 @@ export function isReadCommand(text: string): boolean {
   const op = (parsed.value as { op?: unknown }).op;
   if (
     typeof op !== "string" ||
+    op === "cloud.block-invoke" ||
     Object.hasOwn(issueWriters, op) ||
     !EXPOSED.includes(op)
   )
