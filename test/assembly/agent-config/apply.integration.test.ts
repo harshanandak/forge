@@ -38,7 +38,7 @@ setDefaultTimeout(60_000);
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 const applyDriver = resolve(import.meta.dirname, "apply-driver.mjs");
-const { foreground } = (await import(
+const { assertDeleted, foreground } = (await import(
   new URL(
     "../../../dist/src/assembly/agent-config/commands.js",
     import.meta.url,
@@ -1385,6 +1385,20 @@ profile:
   expect(existsSync(join(f.home, ".agents/skills/unowned/SKILL.md"))).toBe(
     true,
   );
+}, 60_000);
+
+test("a deleted file counts as gone only when nothing is left at its path", () => {
+  using f = fixture();
+  const path = ".agents/skills/extra/SKILL.md";
+  const target = join(f.home, path);
+  expect(() => assertDeleted(f.home, path)).not.toThrow();
+
+  mkdirSync(target, { recursive: true });
+  expect(() => assertDeleted(f.home, path)).toThrow("Post-delete verification");
+  rmSync(target, { recursive: true });
+
+  linkDir(join(f.home, "elsewhere"), target);
+  expect(() => assertDeleted(f.home, path)).toThrow("Post-delete verification");
 }, 60_000);
 
 const linkDir = (target: string, link: string) =>

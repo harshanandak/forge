@@ -9,6 +9,7 @@ import {
   nodeFallbackFiles,
 } from "../../adapters/fs/durable-io.ts";
 import {
+  entryKind,
   nodeConfigFiles,
   resolveIn,
   writeDurableIfExpected,
@@ -570,6 +571,20 @@ function sameIntendedPath(a: string, b: string): boolean {
   }
 }
 
+export function assertDeleted(home: string, path: string): void {
+  let missing = false;
+  try {
+    missing = entryKind(home, path, true) === "missing";
+  } catch {
+    missing = false;
+  }
+  if (!missing)
+    refuse(
+      "ACCOUNT_INTEGRITY",
+      "Post-delete verification failed; inspect agent-config-journal.json.",
+    );
+}
+
 function claudeSkillNamesFromPaths(paths: Iterable<string>): Set<string> {
   const names = new Set<string>();
   for (const path of paths) {
@@ -860,19 +875,15 @@ async function apply(
         );
       }
       for (const write of changedWrites) {
+        if (write.action === "delete") {
+          assertDeleted(home, write.path);
+          continue;
+        }
         let actual: Uint8Array | undefined;
         try {
           actual = homeFiles.read(write.path, INSTALLED_BYTES);
         } catch {
           actual = undefined;
-        }
-        if (write.action === "delete") {
-          if (actual !== undefined)
-            refuse(
-              "ACCOUNT_INTEGRITY",
-              "Post-delete verification failed; inspect agent-config-journal.json.",
-            );
-          continue;
         }
         if (actual === undefined || digestBytes(actual) !== write.afterSha256)
           refuse(
