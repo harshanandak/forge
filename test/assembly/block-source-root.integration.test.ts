@@ -606,6 +606,8 @@ test("block.reconcile keeps configuration, provider and path failures distinct a
         requires: [{ slot: "remote", interface: "example.remote@1.0.0" }],
       }),
     );
+    mkdirSync(join(root, "blocks", "broken"));
+    writeFileSync(join(root, "blocks", "broken", "forge.block.json"), "{}");
     const config = join(root, ".forge/config.yaml");
     writeFileSync(
       config,
@@ -615,6 +617,7 @@ test("block.reconcile keeps configuration, provider and path failures distinct a
           linked: { source: { package: "linked" } },
           pathname: { source: { package: outside.replaceAll("\\", "/") } },
           slotted: { source: { path: "./blocks/it's slotted" } },
+          unprefixed: { source: { path: "blocks/broken" } },
           uninstalled: { source: { package: "not-installed" } },
         },
       }),
@@ -638,6 +641,11 @@ test("block.reconcile keeps configuration, provider and path failures distinct a
             next: ["npx forge block check './blocks/it'\\''s slotted'"],
           },
           { instance: "uninstalled", status: "source_missing" },
+          {
+            instance: "unprefixed",
+            status: "invalid",
+            next: ["npx forge block check ./blocks/broken"],
+          },
         ],
       },
     });

@@ -196,7 +196,13 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
       status === "invalid" &&
       "path" in source &&
       source.path !== OUTSIDE_PROJECT
-        ? [localForgeCommand(["block", "check", source.path])]
+        ? [
+            localForgeCommand([
+              "block",
+              "check",
+              source.path.startsWith(".") ? source.path : `./${source.path}`,
+            ]),
+          ]
         : [];
     blocks.push({
       instance: name,
