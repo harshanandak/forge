@@ -9,8 +9,11 @@ if (!("timingSafeEqual" in crypto.subtle))
   });
 
 await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
-const { RegistrationLimiter, REGISTRATION_LIMITS: limits } =
-  await import("../../../cloud/src/adapters/workers-oauth/registration.ts");
+const {
+  RegistrationLimiter,
+  AUTHORIZATION_START_LIMITS: authLimits,
+  REGISTRATION_LIMITS: limits,
+} = await import("../../../cloud/src/adapters/workers-oauth/registration.ts");
 const { createConfiguredWorker } =
   await import("../../../cloud/src/adapters/workers-oauth/compose.ts");
 const redirect = "https://client.example/callback";
@@ -156,6 +159,7 @@ test("per-IP admission is atomic, has Retry-After, and leaves another IP room", 
     responses = await Promise.all(
       Array.from({ length: limits.perIP + 1 }, () => f.register()),
     );
+  expect(limits.perIP).toBe(20);
   expect(responses.filter((r) => r.status === 201)).toHaveLength(limits.perIP);
   await refused(responses.find((r) => r.status !== 201)!);
   expect((await f.register("203.0.113.8")).status).toBe(201);
@@ -264,18 +268,18 @@ test("authorization ordinary, last, N+1 and another address", async () => {
     total: 1,
     ips: { [await sha256(ip)]: 1 },
   });
-  await f.seed(9, 9);
+  await f.seed(authLimits.perIP - 1, authLimits.perIP - 1);
   await authAdmitted(f);
   await authRefused(f, () => f.start());
   await authAdmitted(f, other);
-  expect(f.counts().ips[await sha256(ip)]).toBe(10);
+  expect(f.counts().ips[await sha256(ip)]).toBe(20);
 });
 test("authorization cookies, clients and varied OAuth inputs never bypass either ceiling", async () => {
   const f = await authFixture(),
     second = ((await (await f.register()).json()) as { client_id: string })
       .client_id;
   await authAdmitted(f);
-  await f.seed(10, 10);
+  await f.seed(authLimits.perIP, authLimits.perIP);
   for (const [patch, cookie] of [
     [{}, undefined],
     [{}, ""],
@@ -283,13 +287,13 @@ test("authorization cookies, clients and varied OAuth inputs never bypass either
     [{ state: "new", code_challenge: "x".repeat(43) }, undefined],
   ] as const)
     await authRefused(f, () => f.start(ip, patch, cookie));
-  await f.seed(100);
+  await f.seed(authLimits.global);
   await authRefused(f, () => f.start(other));
   expect(f.counts().ips[await sha256(other)]).toBeUndefined();
 });
 for (const [name, total, count, addresses] of [
-  ["address", 9, 9, [ip, ip]],
-  ["global", 99, 0, [other, "203.0.113.9"]],
+  ["address", authLimits.perIP - 1, authLimits.perIP - 1, [ip, ip]],
+  ["global", authLimits.global - 1, 0, [other, "203.0.113.9"]],
 ] as const)
   test(`authorization concurrent ${name} boundary across two workers/limiters`, async () => {
     const f = await authFixture();
@@ -305,13 +309,14 @@ for (const [name, total, count, addresses] of [
     const writes = f.mutations.slice(before.mutations.length).sort();
     expect(writes).toEqual(["authorizations", "kv.put"]);
     expect(f.counts().total).toBe(total + 1);
-    if (name === "address") expect(f.counts().ips[await sha256(ip)]).toBe(10);
+    if (name === "address")
+      expect(f.counts().ips[await sha256(ip)]).toBe(authLimits.perIP);
     else
       expect(Object.values(f.counts().ips).reduce((a, b) => a + b, 0)).toBe(1);
   });
 test("authorization retry rounds up and exact window rollover replaces the old record", async () => {
   const f = await authFixture();
-  await f.seed(100);
+  await f.seed(authLimits.global);
   f.time(7 * windowMs - 1);
   await authRefused(f, () => f.start(), 1);
   f.time(7 * windowMs);
@@ -348,7 +353,7 @@ for (const [canonical, equivalent] of [
   test(`authorization canonical ingress quota: ${canonical}`, async () => {
     const f = await authFixture();
     await authAdmitted(f, canonical);
-    await f.seed(10, 10, canonical);
+    await f.seed(authLimits.perIP, authLimits.perIP, canonical);
     await authRefused(f, () => f.start(equivalent));
     expect(JSON.stringify([...f.counters])).not.toContain(canonical);
   });
@@ -367,7 +372,7 @@ for (const patch of [
     expect(f.mutations.slice(before.mutations.length)).toEqual([
       "authorizations",
     ]);
-    await f.seed(100);
+    await f.seed(authLimits.global);
     await authRefused(f, () => f.start(ip, patch));
   });
 for (const fault of [
@@ -404,10 +409,10 @@ for (const fault of [
   });
 test("authorization and registration quotas are independent in both directions", async () => {
   const f = await authFixture();
-  await f.seed(100, 5, ip, "registrations:window");
+  await f.seed(limits.global, limits.perIP, ip, "registrations:window");
   await authAdmitted(f);
   await f.seed(0, 0, ip, "registrations:window");
-  await f.seed(100);
+  await f.seed(authLimits.global);
   const before = structuredClone(f.counts());
   expect((await f.register()).status).toBe(201);
   expect(f.counts()).toEqual(before);
@@ -419,7 +424,7 @@ test("global admission is atomic across IPs and a missing trusted IP is refused"
   expect(f.ttls).toHaveLength(0);
   const responses = await Promise.all(
     Array.from({ length: limits.global + 1 }, (_, i) =>
-      f.register(`203.0.113.${i}`),
+      f.register(i < 256 ? `203.0.113.${i}` : `198.51.100.${i - 256}`),
     ),
   );
   expect(responses.filter((r) => r.status === 201)).toHaveLength(limits.global);

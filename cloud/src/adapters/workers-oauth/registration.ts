@@ -3,13 +3,13 @@ import type { RedemptionNamespace } from "./redemption.ts";
 import { BODY_LIMIT_BYTES, boundedBody } from "./body.ts";
 import { configUnavailable } from "../../auth/compose.ts";
 export const AUTHORIZATION_START_LIMITS = {
-  perIP: 10,
-  global: 100,
+  perIP: 20,
+  global: 200,
   windowMs: 600_000,
 } as const;
 export const REGISTRATION_LIMITS = {
-  perIP: 5,
-  global: 100,
+  perIP: 20,
+  global: 400,
   windowMs: 3_600_000,
   bodyBytes: BODY_LIMIT_BYTES,
   redirects: 5,
