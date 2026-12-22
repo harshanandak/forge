@@ -2,6 +2,11 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
+export const NO_BACKGROUND_WORKTREE_PRUNE = [
+  "-c",
+  "maintenance.auto=false",
+] as const;
+
 export type HistoryCommit = {
   name: string;
   message: string;

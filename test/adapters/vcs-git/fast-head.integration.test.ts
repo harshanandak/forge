@@ -17,6 +17,7 @@ import {
 } from "../../../src/adapters/vcs-git/index.ts";
 import type { ProcessPort } from "../../../src/ports/process.ts";
 import { childStep } from "../../child-step.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
 import { fakeProcess } from "../process/fake-process.ts";
 
 setDefaultTimeout(60_000);
@@ -34,6 +35,7 @@ for (const [name, value] of Object.entries(process.env)) {
   if (value !== undefined) baseEnv[name] = value;
 }
 const identity = [
+  ...NO_BACKGROUND_WORKTREE_PRUNE,
   "-c",
   "user.name=Forge Test",
   "-c",

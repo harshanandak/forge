@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { originRepositoryName } from "../../../src/adapters/vcs-git/index.ts";
 import { fakeProcess } from "../process/fake-process.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
 
 setDefaultTimeout(60_000);
 
@@ -20,7 +21,7 @@ const base = mkdtempSync(join(tmpdir(), "forge-origin-config-"));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
 function git(cwd: string, ...args: string[]): string {
-  const result = spawnSync("git", args, {
+  const result = spawnSync("git", [...NO_BACKGROUND_WORKTREE_PRUNE, ...args], {
     cwd,
     encoding: "utf8",
     windowsHide: true,

@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runLocalCli } from "../local-cli.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 
 type Engine = typeof import("../../src/assembly/engine.ts");
 type AssemblyIndex = typeof import("../../src/assembly/index.ts");
@@ -266,7 +267,14 @@ test("integration: a folder that becomes a linked worktree is read from the shar
   const git = (cwd: string, args: readonly string[]) => {
     const result = spawnSync(
       "git",
-      ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args],
+      [
+        ...NO_BACKGROUND_WORKTREE_PRUNE,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        ...args,
+      ],
       { cwd, encoding: "utf8" },
     );
     expect(result.status, result.stderr).toBe(0);

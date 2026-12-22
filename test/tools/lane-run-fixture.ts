@@ -23,6 +23,7 @@ import { RepositoryFixtures } from "./lane-fixture.ts";
 import { FixtureChildren } from "../fixture-children.ts";
 import { cleanupAttribution } from "./cleanup-attribution.ts";
 import { executablesUnder } from "./fixture-executables.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 
 export const script = resolve(import.meta.dirname, "../../tools/lane.ts");
 export const template = resolve(
@@ -278,13 +279,17 @@ export function laneRunFixtures() {
     function git(args: string[], cwd = main) {
       pristine = false;
       childLaunches++;
-      const result = spawnSync("git", args, {
-        cwd,
-        env,
-        encoding: "utf8",
-        timeout: 15_000,
-        windowsHide: true,
-      });
+      const result = spawnSync(
+        "git",
+        [...NO_BACKGROUND_WORKTREE_PRUNE, ...args],
+        {
+          cwd,
+          env,
+          encoding: "utf8",
+          timeout: 15_000,
+          windowsHide: true,
+        },
+      );
       if (result.status !== 0)
         throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
       return result.stdout.trim();

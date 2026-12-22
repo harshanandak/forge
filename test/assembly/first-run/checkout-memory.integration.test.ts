@@ -17,6 +17,7 @@ import { blockCapture } from "../../../src/assembly/capture.ts";
 import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
 import { runCli } from "../../../src/surface/cli.ts";
 import { done, stageBlock } from "../../blocks/memory/lib.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
 
 const env: Record<string, string> = {};
 for (const name of ["PATH", "Path", "PATHEXT", "SystemRoot", "TEMP", "TMP"])
@@ -25,6 +26,7 @@ function git(root: string, ...args: string[]) {
   const result = spawnSync(
     "git",
     [
+      ...NO_BACKGROUND_WORKTREE_PRUNE,
       "-c",
       "user.name=Forge Test",
       "-c",

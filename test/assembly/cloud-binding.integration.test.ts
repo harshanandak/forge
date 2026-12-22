@@ -21,6 +21,7 @@ import {
   openEvidenceStore,
 } from "../blocks/work/lane-evidence-fixture.ts";
 import { cliFixture, seededDevice } from "../tools/lane-seeded-fixture.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 import * as fx from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -65,7 +66,6 @@ const bind = (s: Box, change = {}) =>
 const save = (s: Box, saved: CredentialEntry) =>
   credentialStore(openCloudFiles(s.home)).save(saved);
 const manifest = (s: Box) => join(s.root, ".forge", "project.json");
-const NO_BACKGROUND_WORKTREE_PRUNE = ["-c", "maintenance.auto=false"];
 const git = (cwd: string, ...args: string[]) => {
   const run = spawnSync(
     "git",

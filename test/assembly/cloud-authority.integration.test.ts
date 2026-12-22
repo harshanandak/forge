@@ -68,6 +68,7 @@ import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { exitCode, respond } from "../../src/surface/result.ts";
 import { done, stageBlock } from "../blocks/memory/lib.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 import * as fx from "./cloud-fixture.ts";
 import * as scopedGit from "../../src/assembly/providers.ts";
 import * as launch from "../../src/adapters/process/run.ts";
@@ -5153,7 +5154,13 @@ function addWorktree(s: fx.Sandbox): string {
     ["commit", "--quiet", "-m", "p"],
     ["worktree", "add", "--quiet", linked],
   ]) {
-    const git = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+    const git = [
+      ...NO_BACKGROUND_WORKTREE_PRUNE,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.test",
+    ];
     const run = spawnSync("git", [...git, ...args], {
       cwd: s.root,
       windowsHide: true,
