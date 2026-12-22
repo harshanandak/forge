@@ -8,6 +8,12 @@
 // claim race is decided in arrival order and exactly one caller wins.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import {
+  commandRateLimitResponse,
+  createCommandRateLimiter,
+  type CommandRateLimitOptions,
+  type CommandRateLimiter,
+} from "./command-rate-limit.ts";
 import { safeErrorLog } from "./safe-log.ts";
 import { storageFailure } from "./storage-failure.ts";
 import {
@@ -373,6 +379,7 @@ export const STATUS: Record<string, number> = {
   UNAVAILABLE: 503,
   KMS_UNAVAILABLE: 503,
   QUOTA_EXHAUSTED: 503,
+  RATE_LIMITED: 429,
   STORAGE_LIMIT_EXCEEDED: 503,
   INPUT_CONFLICT: 409,
   APPROVAL_REQUIRED: 409,
@@ -850,8 +857,15 @@ export function syncCommitIssues(
     .map((number) => `${prefix}-${number}`);
 }
 
+export interface ProjectOptions {
+  readonly commandRateLimit?: CommandRateLimitOptions;
+  readonly clock?: () => number;
+}
+
 export class Project {
   readonly #storage: DurableStorage;
+  readonly #commandRateLimit: CommandRateLimiter;
+  readonly #clock: () => number;
   #opened: { db: SqlDatabase; owner: StateOwner } | undefined;
   #initialized = false;
   #provisioned = false;
@@ -903,8 +917,11 @@ export class Project {
     ctx: DurableState,
     env?: unknown,
     browser: DeviceBrowserOptions = {},
+    options: ProjectOptions = {},
   ) {
     this.#storage = ctx.storage;
+    this.#commandRateLimit = createCommandRateLimiter(options.commandRateLimit);
+    this.#clock = options.clock ?? Date.now;
     this.#limits = limitsFrom(env);
     this.#transcriptPages = transcriptPagesFrom(env);
     this.#bucketFillBytes = bucketFillBytesFrom(env);
@@ -3766,8 +3783,10 @@ export class Project {
         const readOnly =
           commandRole !== undefined && !roleAllows(commandRole, "write");
         const body = await bounded(request, MAX_COMMAND_BODY);
-        const now = Date.now();
+        const now = this.#clock();
         const token = authorizeV3Token(db, seal, parts, now);
+        const rate = this.#commandRateLimit.take(token.id, now);
+        if (!rate.allowed) return commandRateLimitResponse(rate.retryAfter);
         this.#presence.touch(token.device, token.session, now);
         let image = this.#image(db, seal);
         let head = image.head;
@@ -3823,7 +3842,10 @@ export class Project {
       const v2ReadOnly = v2Role !== undefined && !roleAllows(v2Role, "write");
       const body = await bounded(request, MAX_COMMAND_BODY);
       // Synchronous commands stay current; PR verification rechecks inside its commit transaction.
-      const token = authorizeToken(db, parts, Date.now(), this.#auditKey());
+      const now = this.#clock();
+      const token = authorizeToken(db, parts, now, this.#auditKey());
+      const rate = this.#commandRateLimit.take(token.id, now);
+      if (!rate.allowed) return commandRateLimitResponse(rate.retryAfter);
       let writable = false;
       try {
         return await runCommand(body, {
@@ -3834,7 +3856,7 @@ export class Project {
           storage: this.#storage,
           idPrefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: unknown })
             .FORGE_CLOUD_ID_PREFIX,
-          now: Date.now(),
+          now,
           recheck: () => {
             authorize(db, parts, Date.now(), this.#auditKey());
           },
