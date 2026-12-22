@@ -2,7 +2,11 @@ import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createCloneFilesLease } from "../../../src/adapters/fs/clone-files.ts";
+import {
+  createCloneFilesLease,
+  lockDirectory,
+} from "../../../src/adapters/fs/clone-files.ts";
+import { ForgeFailure } from "../../../src/contract/failure.ts";
 
 test("lock release distinguishes adjacent 64-bit identities and matches identical ones", () => {
   const owned = 2n ** 60n;
@@ -124,3 +128,35 @@ for (const timestamp of ["mtimeNs", "ctimeNs"] as const) {
     }
   }, 1000);
 }
+
+for (const [state, code, gone, expected] of [
+  ["a lock folder removed before it is read", "ENOENT", true, "INPUT_CONFLICT"],
+  ["a lock folder being deleted", "EPERM", true, "INPUT_CONFLICT"],
+  ["a present but unreadable lock folder", "EPERM", false, "EPERM"],
+] as const)
+  test(`${state} reports ${expected}`, () => {
+    const base = fs.mkdtempSync(join(tmpdir(), "forge-lock-vanish-"));
+    const target = join(base, "lock");
+    fs.mkdirSync(target);
+    const read = spyOn(fs, "readdirSync").mockImplementation(() => {
+      if (gone) fs.rmdirSync(target);
+      throw Object.assign(new Error(code), { code });
+    });
+    try {
+      let caught: unknown;
+      try {
+        lockDirectory(target);
+      } catch (error) {
+        caught = error;
+      }
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(
+        caught instanceof ForgeFailure
+          ? caught.error.code
+          : (caught as NodeJS.ErrnoException | undefined)?.code,
+      ).toBe(expected);
+    } finally {
+      read.mockRestore();
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  }, 5_000);
