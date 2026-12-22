@@ -4692,6 +4692,8 @@ browserCase(
 
 test("v3 poll refuses unkeyed approval edit in domain_cloud_login and mints no token", async () => {
   const f = guardFixture(loginEnv);
+  using _db = f.db;
+  await provision(f);
   const started = await f.send(
     "loginstart",
     { device: "laptop", session: "run-1" },
@@ -4723,6 +4725,8 @@ test("v3 poll refuses unkeyed approval edit in domain_cloud_login and mints no t
 
 test("v3 approve refuses deviceHash swap onto victim pending row and attacker poll mints no token", async () => {
   const f = guardFixture(loginEnv);
+  using _db = f.db;
+  await provision(f);
   const attacker = await f.send(
     "loginstart",
     { device: "attacker", session: "s-a" },
