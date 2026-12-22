@@ -567,6 +567,7 @@ export const ONLY: Readonly<
         "catalog_call",
         "catalog_describe",
         "catalog_list",
+        "catalog_search",
         "skills_sync",
       ],
     },

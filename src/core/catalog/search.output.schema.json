@@ -1,0 +1,15 @@
+{
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["op", "summary", "effects", "call"],
+    "properties": {
+      "op": { "type": "string" },
+      "declaredOp": { "type": "string" },
+      "summary": { "type": "string" },
+      "effects": { "type": "array", "items": { "type": "string" } },
+      "call": { "type": "string" }
+    },
+    "additionalProperties": false
+  }
+}

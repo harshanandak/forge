@@ -242,7 +242,11 @@ export function createMcpTransport(): McpTransportPort {
           signal: AbortSignal,
         ) => {
           signal.throwIfAborted();
-          if (name === "catalog_list" || name === "catalog_describe")
+          if (
+            name === "catalog_list" ||
+            name === "catalog_describe" ||
+            name === "catalog_search"
+          )
             return options.handlers.callTool(name, args, signal);
           if (activeToolCalls >= MCP_TOOL_CONCURRENCY_LIMIT) return MCP_BUSY;
           activeToolCalls++;
