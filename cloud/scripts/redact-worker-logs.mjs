@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 const TOP_LEVEL_LOG = /^(?:wrangler|oauth)-[A-Za-z0-9._-]+\.log$/;
 const NESTED_LOGS = [
@@ -17,6 +18,9 @@ const NESTED_LOGS = [
 ];
 const EXPORT_MARKER =
   /"tables"\s*:\s*\{|"state_records"\s*:\s*\[|"state_events"\s*:\s*\[/;
+
+const BINDING_ROW = /\benv\.[A-Za-z0-9_]+(?=\W)/;
+const BINDING_VALUE = /(\benv\.[A-Za-z0-9_]+\s*\().*$/;
 
 const REDACTIONS = [
   [/\bfct_[0-9a-f]{8,}\.[A-Za-z0-9_-]{8,}/g, "[REDACTED]"],
@@ -45,11 +49,15 @@ const REDACTIONS = [
 ];
 
 export function redactText(text, extraValues = []) {
-  return text
+  let afterBinding = false;
+  return stripVTControlCharacters(text)
     .split(/\r?\n/)
     .map((line) => {
+      const wrappedValue = afterBinding && /^\s+\S/.test(line);
+      afterBinding = BINDING_ROW.test(line);
       if (EXPORT_MARKER.test(line)) return "[REDACTED_EXPORT_CONTENT]";
-      let out = line;
+      if (wrappedValue && !afterBinding) return "  [REDACTED]";
+      let out = line.replace(BINDING_VALUE, "$1[REDACTED])");
       for (const secret of extraValues) {
         if (secret) out = out.replaceAll(secret, "[REDACTED]");
       }

@@ -58,6 +58,33 @@ test("redactText removes tokens, cookies, headers, keys, query secrets and expor
   assert.ok(out.includes("[REDACTED_EXPORT_CONTENT]"));
 }, 5_000);
 
+test("redactText masks every value in the Wrangler bindings table, on one line, coloured or wrapped", () => {
+  const out = redactText(
+    [
+      "Your Worker has access to the following bindings:",
+      "Binding                                        Resource                  Mode",
+      `env.ADMIN_TOKEN ("${FAKE_ADMIN}")              Environment Variable      local`,
+      `env.V3_SEAL_KEY ("${FAKE_SEAL.slice(0, 37)}...")   Environment Variable      local`,
+      `\u001b[37menv.NEW_NAME\u001b[39m (\u001b[2m"fake-coloured-value"\u001b[22m)   Environment Variable   local`,
+      "env.PROJECT                Durable Object            local",
+      "env.WRAPPED_NAME           Environment Variable      local",
+      '  "fake-wrapped-value"',
+      "",
+      "[wrangler:err] Error: boom on durable object",
+    ].join("\n"),
+  );
+  for (const secret of [
+    FAKE_ADMIN,
+    FAKE_SEAL.slice(0, 12),
+    "fake-coloured-value",
+    "fake-wrapped-value",
+  ])
+    assert.ok(!out.includes(secret), `leaked ${secret}`);
+  assert.ok(out.includes("env.ADMIN_TOKEN ([REDACTED])"));
+  assert.ok(out.includes("env.PROJECT                Durable Object"));
+  assert.ok(out.includes("[wrangler:err] Error: boom on durable object"));
+}, 5_000);
+
 test("redactWorkerLogs uploads only named log files and skips state dirs and unrelated files", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-redact-"));
   try {
