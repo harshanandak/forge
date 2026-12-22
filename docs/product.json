@@ -955,6 +955,12 @@
         },
         {
           "blockId": "forge/memory",
+          "declaredOp": "decision.doc-sync",
+          "cli": "forge decision doc-sync",
+          "mcp": { "exposure": "conditional", "name": "decision_doc_sync" }
+        },
+        {
+          "blockId": "forge/memory",
           "declaredOp": "decision.show",
           "cli": "forge decision show",
           "mcp": { "exposure": "tool", "name": "decision_show" }

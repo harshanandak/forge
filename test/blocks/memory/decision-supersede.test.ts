@@ -1,9 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   memoryOwnerAsk,
   memoryOwnerDisplayAsk,
 } from "../../../src/assembly/approval.ts";
+import { ForgeFailure } from "../../../src/contract/author.ts";
+import * as fx from "../../assembly/cloud-fixture.ts";
 import { dispatch } from "../../../src/surface/dispatch.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
 import {
@@ -687,6 +691,842 @@ test("supersede schemas validate expected shapes", () => {
           status: "pending",
         },
       ],
+    }),
+  ).toEqual([]);
+}, 30_000);
+
+const DOC_SYNC_MERGE = "f".repeat(40);
+const DOC_SYNC_URL = "https://github.com/acme/widgets/pull/7";
+
+interface DocSyncResult {
+  status: "cleared" | "open" | "replayed" | "none";
+  id: string;
+  revision: number;
+  pr?: {
+    number: number;
+    url: string;
+    repository: string;
+    base: string;
+    mergeCommit: string;
+    mergedAt: string;
+  };
+  cleared: { target: string; obligation: string; receipt: string }[];
+  receipts: {
+    key: string;
+    target: string;
+    number: number;
+    url: string;
+    mergeCommit: string;
+    mergedAt: string;
+  }[];
+  stillOpen: string[];
+}
+
+interface ProviderOverrides {
+  origin?: string;
+  base?: string | null;
+  view?: Record<string, unknown>;
+  files?: unknown[][];
+  viewFail?: boolean;
+  filesFail?: boolean;
+  missing?: readonly string[];
+}
+
+function docSyncProvider(over: ProviderOverrides = {}) {
+  const calls: string[][] = [];
+  const ok = (stdout: string, exitCode = 0) => ({
+    exitCode,
+    signal: null,
+    stdout,
+    stderr: "",
+    timedOut: false,
+    truncated: false,
+    durationMs: 1,
+  });
+  const refused = () => ok("", 1);
+  const view = {
+    state: "MERGED",
+    baseRefName: "main",
+    mergedAt: "2026-12-01T00:00:00Z",
+    mergeCommit: { oid: DOC_SYNC_MERGE },
+    url: DOC_SYNC_URL,
+    changedFiles: 1,
+    ...over.view,
+  };
+  const pages = over.files ?? [[{ filename: "docs/a.md", status: "modified" }]];
+  const proc = {
+    cwd: "/project",
+    resolve(executable: string) {
+      return over.missing?.includes(executable)
+        ? {
+            kind: "unavailable",
+            reason: `no ${executable}`,
+            remedy: `Install ${executable} and put it on PATH`,
+          }
+        : { kind: "resolved", path: `tools/${executable}` };
+    },
+    run(_executable: unknown, argv: readonly string[]) {
+      calls.push([...argv]);
+      if (argv[0] === "config")
+        return Promise.resolve(
+          over.origin === undefined ? refused() : ok(over.origin),
+        );
+      if (argv[0] === "symbolic-ref")
+        return Promise.resolve(
+          over.base === null
+            ? refused()
+            : ok(`origin/${over.base ?? "main"}\n`),
+        );
+      if (argv[0] === "pr")
+        return Promise.resolve(
+          over.viewFail ? refused() : ok(JSON.stringify(view)),
+        );
+      if (argv[0] === "api")
+        return Promise.resolve(
+          over.filesFail ? refused() : ok(JSON.stringify(pages)),
+        );
+      return Promise.resolve(refused());
+    },
+  };
+  return { proc, environment: { select: () => ({ PATH: "tools" }) }, calls };
+}
+
+function setupPending(targets: readonly string[] = ["docs/a.md"]) {
+  const state = memoryState();
+  const entry = loadEntry("memory");
+  const crypto = {
+    randomUUID: () => "u-doc-sync",
+    sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
+  };
+  const services = (extra: Record<string, unknown> = {}) => ({
+    state,
+    levels: state,
+    crypto,
+    ...extra,
+  });
+  const proposed = entry["decision.propose"]!({
+    input: { title: "First", text: "One." },
+    config,
+    services: services(),
+  }) as { id: string; revision: number };
+  const adopted = entry["decision.adopt"]!({
+    input: {
+      id: proposed.id,
+      expectRevision: proposed.revision,
+      approval: ownerApproval,
+    },
+    config,
+    services: services(),
+  }) as { id: string; revision: number };
+  const next = entry["decision.supersede"]!({
+    input: {
+      id: adopted.id,
+      expectRevision: adopted.revision,
+      title: "Second",
+      text: "Two.",
+      approval: ownerApproval,
+      docTargets: [...targets],
+    },
+    config,
+    services: services(),
+  }) as { id: string; revision: number; docTargets: string[] };
+  return { state, entry, crypto, next };
+}
+
+function callDocSync(
+  entry: Record<
+    string,
+    (args: {
+      input: unknown;
+      config?: unknown;
+      services: unknown;
+      deadline?: number;
+    }) => unknown
+  >,
+  state: unknown,
+  crypto: unknown,
+  provider: ReturnType<typeof docSyncProvider>,
+  input: Record<string, unknown>,
+): Promise<DocSyncResult> {
+  return entry["decision.doc-sync"]!({
+    input,
+    config,
+    deadline: Date.now() + 30_000,
+    services: {
+      state,
+      levels: state,
+      crypto,
+      process: provider.proc,
+      environment: provider.environment,
+    },
+  }) as Promise<DocSyncResult>;
+}
+
+async function refusal(
+  promise: Promise<unknown>,
+): Promise<{ code: string; message: string }> {
+  try {
+    await promise;
+  } catch (error) {
+    return (error as { error: { code: string; message: string } }).error;
+  }
+  throw new Error("expected a refusal");
+}
+
+function pendingTargets(state: ReturnType<typeof memoryState>) {
+  return state
+    .list("doc-sync/")
+    .filter(
+      (record) => (record.value as { status: string }).status === "pending",
+    )
+    .map((record) => (record.value as { target: string }).target);
+}
+
+test("doc-sync clears matched obligations from verified merged PR evidence in one write", async () => {
+  const { state, entry, crypto, next } = setupPending([
+    "docs/a.md",
+    "docs/guide.md",
+  ]);
+  const provider = docSyncProvider({
+    origin: "git@github.com:Acme/Widgets.git",
+    files: [
+      [
+        { filename: "docs/a.md", status: "modified" },
+        { filename: "docs/guide.md", status: "added" },
+        { filename: "src/code.ts", status: "modified" },
+      ],
+    ],
+    view: { changedFiles: 3 },
+  });
+  const before = state.counts.putMany;
+  const result = await callDocSync(entry, state, crypto, provider, {
+    id: next.id,
+    expectRevision: next.revision,
+    pr: 7,
+  });
+  expect(result.status).toBe("cleared");
+  expect(result.id).toBe(next.id);
+  expect(result.revision).toBe(2);
+  expect(result.cleared.map((row) => row.target)).toEqual([
+    "docs/a.md",
+    "docs/guide.md",
+  ]);
+  expect(result.stillOpen).toEqual([]);
+  expect(result.pr).toEqual({
+    number: 7,
+    url: DOC_SYNC_URL,
+    repository: "github.com/acme/widgets",
+    base: "main",
+    mergeCommit: DOC_SYNC_MERGE,
+    mergedAt: "2026-12-01T00:00:00Z",
+  });
+  expect(state.counts.putMany - before).toBe(1);
+  const obligations = state.list("doc-sync/");
+  expect(obligations).toHaveLength(2);
+  for (const record of obligations) {
+    const value = record.value as { status: string; receipt?: string };
+    expect(value.status).toBe("cleared");
+    expect(value.receipt).toBe(record.key.replace("doc-sync/", "doc-receipt/"));
+  }
+  const receipts = state.list("doc-receipt/");
+  expect(receipts).toHaveLength(2);
+  for (const record of receipts) {
+    const value = record.value as {
+      decisionId: string;
+      target: string;
+      pr: { mergeCommit: string; url: string };
+      obligation: string;
+    };
+    expect(value.decisionId).toBe(next.id);
+    expect(value.pr.mergeCommit).toBe(DOC_SYNC_MERGE);
+    expect(value.pr.url).toBe(DOC_SYNC_URL);
+  }
+  const decision = state.get("decision/000000002")?.value as {
+    pendingDocTargets?: string[];
+    status: string;
+  };
+  expect(decision.status).toBe("adopted");
+  expect(decision.pendingDocTargets).toBeUndefined();
+}, 30_000);
+
+test("doc-sync partial coverage clears matched targets and lists the rest open", async () => {
+  const { state, entry, crypto, next } = setupPending([
+    "docs/a.md",
+    "docs/b.md",
+    "docs/c.md",
+  ]);
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    files: [
+      [
+        { filename: "docs/a.md", status: "modified" },
+        { filename: "docs/b.md", status: "added" },
+      ],
+    ],
+    view: { changedFiles: 2 },
+  });
+  const result = await callDocSync(entry, state, crypto, provider, {
+    id: next.id,
+    expectRevision: next.revision,
+    pr: DOC_SYNC_URL,
+  });
+  expect(result.status).toBe("cleared");
+  expect(result.cleared.map((row) => row.target)).toEqual([
+    "docs/a.md",
+    "docs/b.md",
+  ]);
+  expect(result.stillOpen).toEqual(["docs/c.md"]);
+  expect(pendingTargets(state)).toEqual(["docs/c.md"]);
+  expect(state.list("doc-receipt/")).toHaveLength(2);
+  const decision = state.get("decision/000000002")?.value as {
+    pendingDocTargets?: string[];
+  };
+  expect(decision.pendingDocTargets).toEqual(["docs/c.md"]);
+}, 30_000);
+
+test("doc-sync refuses a PR reported for a different repository", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    view: { url: "https://github.com/other/elsewhere/pull/7" },
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("INPUT_CONFLICT");
+  expect(error.message).toContain("project repository");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+  expect(state.list("doc-receipt/")).toHaveLength(0);
+}, 30_000);
+
+test("doc-sync refuses a PR URL argument naming a different repository", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: "https://github.com/other/elsewhere/pull/7",
+    }),
+  );
+  expect(error.code).toBe("INPUT_CONFLICT");
+  expect(provider.calls.some((argv) => argv[0] === "pr")).toBe(false);
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+}, 30_000);
+
+test("doc-sync refuses a PR merged into the wrong base branch", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    base: "release",
+    view: { baseRefName: "feature-x" },
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("PR_NOT_MERGED");
+  expect(error.message).toContain("feature-x");
+  expect(error.message).toContain("release");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+}, 30_000);
+
+test("doc-sync refuses a PR merged before the decision was recorded", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    view: { mergedAt: "2026-01-01T00:00:00Z" },
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("PR_NOT_MERGED");
+  expect(error.message).toContain("before");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+}, 30_000);
+
+test("doc-sync refuses a closed unmerged PR", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    view: { state: "CLOSED", mergeCommit: null, mergedAt: null },
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("PR_NOT_MERGED");
+  expect(error.message).toContain("CLOSED");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+  expect(state.list("doc-receipt/")).toHaveLength(0);
+}, 30_000);
+
+test("doc-sync refuses a truncated changed-file list and clears nothing", async () => {
+  const { state, entry, crypto, next } = setupPending([
+    "docs/a.md",
+    "docs/b.md",
+  ]);
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    files: [[{ filename: "docs/a.md", status: "modified" }]],
+    view: { changedFiles: 2 },
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("UNAVAILABLE");
+  expect(error.message).toContain("incomplete");
+  expect(pendingTargets(state)).toEqual(["docs/a.md", "docs/b.md"]);
+  expect(state.list("doc-receipt/")).toHaveLength(0);
+}, 30_000);
+
+test("doc-sync refuses a changed-file list longer than the provider count", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    files: [
+      [
+        { filename: "docs/a.md", status: "modified" },
+        { filename: "docs/extra.md", status: "modified" },
+      ],
+    ],
+    view: { changedFiles: 1 },
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("UNAVAILABLE");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+}, 30_000);
+
+test("doc-sync refuses a spoofed merge commit SHA", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    view: { mergeCommit: { oid: "not-a-sha" } },
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("UNAVAILABLE");
+  expect(error.message).toContain("merge commit");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+}, 30_000);
+
+test("doc-sync refuses provider evidence for a different pull request number", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    view: { url: "https://github.com/acme/widgets/pull/99" },
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("UNAVAILABLE");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+}, 30_000);
+
+test("doc-sync does not clear a target whose file was deleted", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    files: [[{ filename: "docs/a.md", status: "removed" }]],
+  });
+  const result = await callDocSync(entry, state, crypto, provider, {
+    id: next.id,
+    expectRevision: next.revision,
+    pr: 7,
+  });
+  expect(result.status).toBe("open");
+  expect(result.cleared).toEqual([]);
+  expect(result.stillOpen).toEqual(["docs/a.md"]);
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+  expect(state.list("doc-receipt/")).toHaveLength(0);
+}, 30_000);
+
+test("doc-sync clears the post-rename path but not the pre-rename path", async () => {
+  const renamed = setupPending(["docs/new-name.md"]);
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+    files: [
+      [
+        {
+          filename: "docs/new-name.md",
+          status: "renamed",
+          previous_filename: "docs/old-name.md",
+        },
+      ],
+    ],
+  });
+  const result = await callDocSync(
+    renamed.entry,
+    renamed.state,
+    renamed.crypto,
+    provider,
+    { id: renamed.next.id, expectRevision: renamed.next.revision, pr: 7 },
+  );
+  expect(result.status).toBe("cleared");
+  expect(result.cleared.map((row) => row.target)).toEqual(["docs/new-name.md"]);
+
+  const oldPath = setupPending(["docs/old-name.md"]);
+  const replay = await callDocSync(
+    oldPath.entry,
+    oldPath.state,
+    oldPath.crypto,
+    provider,
+    { id: oldPath.next.id, expectRevision: oldPath.next.revision, pr: 7 },
+  );
+  expect(replay.status).toBe("open");
+  expect(replay.stillOpen).toEqual(["docs/old-name.md"]);
+  expect(pendingTargets(oldPath.state)).toEqual(["docs/old-name.md"]);
+}, 30_000);
+
+test("doc-sync replay of the same PR returns the existing receipt without writing", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+  });
+  const first = await callDocSync(entry, state, crypto, provider, {
+    id: next.id,
+    expectRevision: next.revision,
+    pr: 7,
+  });
+  expect(first.status).toBe("cleared");
+  const writes = state.counts.putMany;
+  const callsMade = provider.calls.length;
+  const second = await callDocSync(entry, state, crypto, provider, {
+    id: next.id,
+    expectRevision: next.revision,
+    pr: 7,
+  });
+  expect(second.status).toBe("replayed");
+  expect(second.receipts).toEqual(first.receipts);
+  expect(second.cleared).toEqual([]);
+  expect(state.counts.putMany).toBe(writes);
+  expect(provider.calls.length).toBe(callsMade);
+}, 30_000);
+
+test("doc-sync fails its conditional write when the decision was superseded concurrently", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+  });
+  const origPutMany = state.putMany.bind(state);
+  let raced = false;
+  const racedState = {
+    ...state,
+    putMany(
+      entries: Parameters<typeof state.putMany>[0],
+      options?: Parameters<typeof state.putMany>[1],
+    ) {
+      if (!raced) {
+        raced = true;
+        const current = state.get("decision/000000002")!;
+        origPutMany(
+          [
+            {
+              key: current.key,
+              value: current.value,
+              expectRevision: current.revision,
+            },
+          ],
+          options,
+        );
+      }
+      return origPutMany(entries, options);
+    },
+  };
+  const error = await refusal(
+    callDocSync(entry, racedState, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("REVISION_CONFLICT");
+  expect(error.message).toContain("nothing was cleared");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+  expect(state.list("doc-receipt/")).toHaveLength(0);
+}, 30_000);
+
+test("doc-sync fails its conditional write when an obligation changed under it", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+  });
+  const obligationKey = state.list("doc-sync/")[0]!.key;
+  const origPutMany = state.putMany.bind(state);
+  let raced = false;
+  const racedState = {
+    ...state,
+    putMany(
+      entries: Parameters<typeof state.putMany>[0],
+      options?: Parameters<typeof state.putMany>[1],
+    ) {
+      if (!raced) {
+        raced = true;
+        const current = state.get(obligationKey)!;
+        origPutMany(
+          [
+            {
+              key: obligationKey,
+              value: current.value,
+              expectRevision: current.revision,
+            },
+          ],
+          options,
+        );
+      }
+      return origPutMany(entries, options);
+    },
+  };
+  const error = await refusal(
+    callDocSync(entry, racedState, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("REVISION_CONFLICT");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+  expect(state.list("doc-receipt/")).toHaveLength(0);
+}, 30_000);
+
+test("doc-sync propagates a cloud-bound write refusal without clearing", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+  });
+  const refusedState = {
+    ...state,
+    putMany(): never {
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        message:
+          "This project is connected to Forge cloud. Local project-state writes are unavailable because this block has no cloud version.",
+        retry: "never",
+      });
+    },
+  };
+  const error = await refusal(
+    callDocSync(entry, refusedState, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("UNAVAILABLE");
+  expect(error.message).toContain("connected to Forge cloud");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+  expect(state.list("doc-receipt/")).toHaveLength(0);
+}, 30_000);
+
+test("doc-sync refuses when process or environment services are missing", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const result = entry["decision.doc-sync"]!({
+    input: { id: next.id, expectRevision: next.revision, pr: 7 },
+    config,
+    deadline: Date.now() + 30_000,
+    services: { state, levels: state, crypto },
+  }) as Promise<unknown>;
+  const error = await refusal(result);
+  expect(error.code).toBe("UNAVAILABLE");
+  expect(error.message).toContain("process and environment");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+}, 30_000);
+
+test("doc-sync reports none for a decision with no pending obligations", async () => {
+  const { state, entry, crypto, next } = setupPending([]);
+  const provider = docSyncProvider();
+  const result = await callDocSync(entry, state, crypto, provider, {
+    id: next.id,
+    expectRevision: next.revision,
+    pr: 7,
+  });
+  expect(result.status).toBe("none");
+  expect(result.stillOpen).toEqual([]);
+  expect(provider.calls).toEqual([]);
+}, 30_000);
+
+test("doc-sync refuses a superseded decision", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  entry["decision.supersede"]!({
+    input: {
+      id: next.id,
+      expectRevision: next.revision,
+      title: "Third",
+      text: "Three.",
+      approval: ownerApproval,
+    },
+    config,
+    services: { state, levels: state, crypto },
+  });
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision + 1,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("INPUT_CONFLICT");
+  expect(error.message).toContain("superseded");
+  expect(
+    state
+      .list("doc-sync/D-002/")
+      .map((record) => (record.value as { status: string }).status),
+  ).toEqual(["pending"]);
+  expect(state.list("doc-receipt/")).toHaveLength(0);
+}, 30_000);
+
+test("doc-sync refuses a stale expectRevision with no prior receipts", async () => {
+  const { state, entry, crypto, next } = setupPending();
+  const provider = docSyncProvider({
+    origin: "https://github.com/acme/widgets.git",
+  });
+  const error = await refusal(
+    callDocSync(entry, state, crypto, provider, {
+      id: next.id,
+      expectRevision: next.revision + 9,
+      pr: 7,
+    }),
+  );
+  expect(error.code).toBe("REVISION_CONFLICT");
+  expect(pendingTargets(state)).toEqual(["docs/a.md"]);
+}, 30_000);
+
+test("doc-sync on a cloud-bound project is refused before any provider read", async () => {
+  const { h: harness, adopted } = await setupAdopted();
+  const superseded = done(
+    await harness.call("decision.supersede", {
+      id: adopted.id,
+      expectRevision: adopted.revision,
+      title: "Second",
+      text: "Two.",
+      approval: ownerApproval,
+      docTargets: ["docs/a.md"],
+    }),
+  ) as { id: string; revision: number };
+  const forgeDir = join(harness.root, ".forge");
+  const manifestPath = join(forgeDir, "project.json");
+  if (!existsSync(manifestPath))
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ schema: 1, id: fx.PROJECT_ID }),
+    );
+  const identity = (
+    JSON.parse(readFileSync(manifestPath, "utf8")) as { id: string }
+  ).id;
+  writeFileSync(
+    join(forgeDir, "cloud.json"),
+    JSON.stringify(fx.bindingFor({ identity })),
+  );
+  const result = await harness.call("decision.doc-sync", {
+    id: superseded.id,
+    expectRevision: superseded.revision,
+    pr: 7,
+  });
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.error.code).toBe("UNAVAILABLE");
+    expect(result.error.message).toContain("connected to Forge cloud");
+  }
+}, 30_000);
+
+test("doc-sync schemas validate expected shapes", () => {
+  const inputProblems = blockSchema("memory", "doc-sync.input.json");
+  expect(inputProblems({ id: "D-002", expectRevision: 1, pr: 7 })).toEqual([]);
+  expect(
+    inputProblems({
+      id: "D-002",
+      expectRevision: 1,
+      pr: "https://github.com/acme/widgets/pull/7",
+    }),
+  ).toEqual([]);
+  for (const field of [
+    "mergeCommit",
+    "verified",
+    "receipt",
+    "sha",
+    "bypass",
+    "changedFiles",
+  ]) {
+    expect(
+      inputProblems({
+        id: "D-002",
+        expectRevision: 1,
+        pr: 7,
+        [field]: "spoof",
+      }).length,
+    ).toBeGreaterThan(0);
+  }
+  expect(inputProblems({ id: "D-002", pr: 7 }).length).toBeGreaterThan(0);
+  const outputProblems = blockSchema("memory", "doc-sync.output.json");
+  expect(
+    outputProblems({
+      status: "cleared",
+      id: "D-002",
+      revision: 2,
+      pr: {
+        number: 7,
+        url: DOC_SYNC_URL,
+        repository: "github.com/acme/widgets",
+        base: "main",
+        mergeCommit: DOC_SYNC_MERGE,
+        mergedAt: "2026-12-01T00:00:00Z",
+      },
+      cleared: [
+        {
+          target: "docs/a.md",
+          obligation: "doc-sync/D-002/r000000001/abc",
+          receipt: "doc-receipt/D-002/r000000001/abc",
+        },
+      ],
+      receipts: [
+        {
+          key: "doc-receipt/D-002/r000000001/abc",
+          target: "docs/a.md",
+          number: 7,
+          url: DOC_SYNC_URL,
+          mergeCommit: DOC_SYNC_MERGE,
+          mergedAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+      stillOpen: [],
     }),
   ).toEqual([]);
 }, 30_000);

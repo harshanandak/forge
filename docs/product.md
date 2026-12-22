@@ -185,6 +185,7 @@ Record and search scoped notes, review proposed changes, and adopt decisions.
 - Main witness `1e2d07dd40ddda4a21e8da17bdec3bd360704adf` · source `src/blocks/memory/index.cts` · tests `test/blocks/memory/conflict-check.test.ts`
 - Docs `README.md`
 - `forge/memory` / `decision.adopt` · CLI `forge decision adopt` · MCP tool `decision_adopt`
+- `forge/memory` / `decision.doc-sync` · CLI `forge decision doc-sync` · MCP conditional `decision_doc_sync`
 - `forge/memory` / `decision.list` · CLI `forge decision list` · MCP tool `decision_list`
 - `forge/memory` / `decision.propose` · CLI `forge decision propose` · MCP tool `decision_propose`
 - `forge/memory` / `decision.show` · CLI `forge decision show` · MCP tool `decision_show`

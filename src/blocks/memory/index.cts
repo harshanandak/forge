@@ -9,9 +9,13 @@
 import type {
   BatchEntry,
   ExtendedStateClient,
+  ProcessResult,
+  ResolvedExecutable,
+  SpawnOptions,
   StateClient,
   StateRecord,
 } from "../../contract/author.ts";
+import type { Unavailable } from "../../generated/types.ts";
 import type {
   PeerLookup,
   ProjectIdentity,
@@ -22,12 +26,28 @@ import type { RetryStateClient } from "../../assembly/state-client.ts";
 declare const fail: (code: string, message: string) => never;
 
 type Level = "device" | "project";
+interface DocSyncProcess {
+  readonly cwd: string;
+  resolve(
+    executable: string,
+    env: Readonly<Record<string, string>>,
+  ): ResolvedExecutable | Unavailable;
+  run(
+    executable: ResolvedExecutable,
+    args: readonly string[],
+    options: SpawnOptions,
+  ): Promise<ProcessResult>;
+}
 interface Services {
   /** The store of the operation's declared context: the device's, or the project's for decisions. */
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
   readonly levels: StoreLevels;
   readonly crypto: { randomUUID(): string; sha256(text: string): string };
+  readonly process?: DocSyncProcess;
+  readonly environment?: {
+    select(names: readonly string[]): Readonly<Record<string, string>>;
+  };
 }
 interface Untrusted {
   kind: "untrusted";
@@ -156,6 +176,29 @@ interface DecisionFormat {
   readonly layout?: "file-per-record" | "single-file";
   readonly path?: string;
 }
+interface DocObligation {
+  readonly decisionId: string;
+  readonly decisionRevision: number;
+  readonly target: string;
+  readonly status: "pending" | "cleared";
+  readonly supersedes?: string;
+  readonly receipt?: string;
+}
+interface DocReceipt {
+  readonly decisionId: string;
+  readonly decisionRevision: number;
+  readonly target: string;
+  readonly pr: {
+    readonly number: number;
+    readonly url: string;
+    readonly repository: string;
+    readonly base: string;
+    readonly mergeCommit: string;
+    readonly mergedAt: string;
+  };
+  readonly obligation: string;
+}
+type DocSyncEvidence = DocReceipt["pr"];
 /** What a caller gets when it does not say a level: refused, or a level chosen for it. */
 type LevelDefault = "required" | "nearest" | "project" | "device";
 interface MemoryConfig {
@@ -204,6 +247,7 @@ const DECISION_END = "decision/\u{10FFFF}";
 const DECISION_ID_PREFIX = "decision-id/";
 const DECISION_COUNTER = "meta/decision-counter";
 const DOC_OBLIGATION_PREFIX = "doc-sync/";
+const DOC_RECEIPT_PREFIX = "doc-receipt/";
 // The longest text that waits for an owner accept. The accept schema caps item text at the same
 // 8000 characters, so a restored proposal can always be accepted unchanged.
 const MAX_TEXT_CHARS = 8000;
@@ -1307,6 +1351,61 @@ function normalizeDocTargets(raw: readonly string[] | undefined): string[] {
     seen.add(parts.join("/"));
   }
   return [...seen];
+}
+
+const DOC_SYNC_ENV =
+  "PATH PATHEXT SystemRoot windir ComSpec TEMP TMP TMPDIR HOME USERPROFILE APPDATA LOCALAPPDATA GH_TOKEN GH_HOST GH_ENTERPRISE_TOKEN".split(
+    " ",
+  );
+const CLEARING_STATUSES = new Set(
+  "added modified renamed copied changed".split(" "),
+);
+const FILE_STATUSES = new Set([...CLEARING_STATUSES, "removed", "unchanged"]);
+
+const obligationOf = (record: StateRecord) => record.value as DocObligation;
+const receiptOf = (record: StateRecord) => record.value as DocReceipt;
+function repositoryPin(url: string): string | undefined {
+  const text = url
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "");
+  const https =
+    /^https:\/\/(?:[^/@\s]+@)?([^/\s]+\/[^/\s]+\/[^/\s]+?)(?:\/pull\/\d+)?$/.exec(
+      text,
+    );
+  if (https) return https[1]!.toLowerCase();
+  const ssh =
+    /^(?:git@|ssh:\/\/)(?:[^/@\s]+@)?([^/\s:]+)[:/]([^/\s]+\/[^/\s]+)$/.exec(
+      text,
+    );
+  return ssh ? `${ssh[1]}/${ssh[2]}`.toLowerCase() : undefined;
+}
+function pullReference(pr: number | string): {
+  number: number;
+  repository?: string | undefined;
+} {
+  const text = String(pr);
+  const number =
+    typeof pr === "number"
+      ? pr
+      : Number(
+          /^[0-9]+$/.test(text) ? text : /\/pull\/([0-9]+)\/?$/.exec(text)?.[1],
+        );
+  const repository = text.includes("/") ? repositoryPin(text) : undefined;
+  if (
+    !Number.isSafeInteger(number) ||
+    number < 1 ||
+    (text.includes("/") && repository === undefined)
+  )
+    fail("INPUT_INVALID", "pr must be a pull request number or https URL");
+  return repository === undefined ? { number } : { number, repository };
+}
+function normalizedChangedPath(path: string): string | undefined {
+  try {
+    return normalizeDocTargets([path])[0];
+  } catch {
+    return undefined;
+  }
 }
 
 function decisionById(
@@ -4144,6 +4243,338 @@ module.exports = {
         throw new Error("decision supersession was not written");
       return reply(record, input.id, predecessor.revision);
     });
+  },
+
+  "decision.doc-sync": async ({
+    input,
+    services,
+    signal,
+    deadline,
+  }: {
+    input: { id: string; expectRevision: number; pr: number | string };
+    services: Services;
+    signal: AbortSignal;
+    deadline: number;
+  }) => {
+    const proc = services.process;
+    const environment = services.environment;
+    if (!proc || !environment)
+      fail(
+        "UNAVAILABLE",
+        "decision.doc-sync needs the optional process and environment slots",
+      );
+    const ref = pullReference(input.pr);
+    const { state } = services;
+    const match = decisionById(state, input.id);
+    if (!match) fail("NOT_FOUND", `Decision ${input.id} was not found`);
+    const pending = state
+      .list(`${DOC_OBLIGATION_PREFIX}${input.id}/`)
+      .filter((record) => obligationOf(record).status === "pending");
+    const prior = state
+      .list(`${DOC_RECEIPT_PREFIX}${input.id}/`)
+      .filter((record) => receiptOf(record).pr.number === ref.number);
+    const rows = (records: readonly StateRecord[]) =>
+      records.map((record) => {
+        const { target, pr } = receiptOf(record);
+        return {
+          key: record.key,
+          target,
+          number: pr.number,
+          url: pr.url,
+          mergeCommit: pr.mergeCommit,
+          mergedAt: pr.mergedAt,
+        };
+      });
+    const open = () => pending.map((record) => obligationOf(record).target);
+    if (match.revision !== input.expectRevision) {
+      if (prior.length > 0)
+        return {
+          status: "replayed" as const,
+          id: input.id,
+          revision: match.revision,
+          cleared: [],
+          receipts: rows(prior),
+          stillOpen: open(),
+        };
+      fail(
+        "REVISION_CONFLICT",
+        `Decision ${input.id} revision is ${match.revision}`,
+      );
+    }
+    const value = decisionOf(match);
+    if (value.status !== "adopted")
+      fail(
+        "INPUT_CONFLICT",
+        `Decision ${input.id} is ${value.status}; pending doc-sync moved to its successor`,
+      );
+    if (pending.length === 0)
+      return {
+        status: prior.length > 0 ? "replayed" : "none",
+        id: input.id,
+        revision: match.revision,
+        cleared: [],
+        receipts: rows(prior),
+        stillOpen: [],
+      };
+    const env = environment.select(DOC_SYNC_ENV);
+    const gh = proc.resolve("gh", env);
+    const git = proc.resolve("git", env);
+    if (gh.kind !== "resolved" || git.kind !== "resolved")
+      fail("UNAVAILABLE", "Install gh and git and put them on PATH");
+    const unreadable = (what: string): never =>
+      fail("UNAVAILABLE", `Provider returned ${what}`);
+    const run = async (
+      exe: ResolvedExecutable,
+      argv: readonly string[],
+      maxOutputBytes: number,
+      tolerateExit = false,
+    ) => {
+      const left = deadline - Date.now();
+      if (left <= 0)
+        fail("INVOCATION_TIMEOUT", "decision.doc-sync deadline expired");
+      const result = await proc.run(exe, argv, {
+        cwd: proc.cwd,
+        env,
+        signal,
+        timeoutMs: Math.min(20000, left),
+        maxOutputBytes,
+      });
+      if (
+        result.timedOut ||
+        result.truncated ||
+        result.signal !== null ||
+        (!tolerateExit && result.exitCode !== 0)
+      )
+        fail("UNAVAILABLE", "Provider evidence could not be read; retry");
+      return result;
+    };
+    const parsed = (text: string, what: string): Record<string, unknown> => {
+      let value: unknown;
+      try {
+        value = JSON.parse(text);
+      } catch {
+        value = undefined;
+      }
+      return value !== null && typeof value === "object"
+        ? (value as Record<string, unknown>)
+        : unreadable(what);
+    };
+    const pinned =
+      repositoryPin(
+        (await run(git, ["config", "--get", "remote.origin.url"], 8192)).stdout,
+      ) ?? unreadable("no repository in the project origin remote");
+    if (ref.repository !== undefined && ref.repository !== pinned)
+      fail(
+        "INPUT_CONFLICT",
+        `PR ${ref.repository} is not in the project repository ${pinned}`,
+      );
+    const head = await run(
+      git,
+      ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+      8192,
+      true,
+    );
+    const base =
+      head.exitCode === 0
+        ? head.stdout.trim().replace(/^origin\//, "")
+        : "main";
+    const row = parsed(
+      (
+        await run(
+          gh,
+          [
+            "pr",
+            "view",
+            String(ref.number),
+            "--repo",
+            pinned,
+            "--json",
+            "state,baseRefName,mergedAt,mergeCommit,url,changedFiles",
+          ],
+          65536,
+        )
+      ).stdout,
+      "pull request data Forge cannot read",
+    );
+    if (
+      !["OPEN", "CLOSED", "MERGED"].includes(row.state as string) ||
+      typeof row.url !== "string"
+    )
+      unreadable("pull request data Forge cannot read");
+    if (repositoryPin(row.url as string) !== pinned)
+      fail(
+        "INPUT_CONFLICT",
+        `PR #${ref.number} is not in the project repository ${pinned}`,
+      );
+    if (Number(/\/pull\/([0-9]+)$/.exec(row.url as string)?.[1]) !== ref.number)
+      unreadable("data for a different pull request");
+    if (row.state !== "MERGED")
+      fail("PR_NOT_MERGED", `PR #${ref.number} is ${String(row.state)}`);
+    if (row.baseRefName !== base)
+      fail(
+        "PR_NOT_MERGED",
+        `PR #${ref.number} merged into ${String(row.baseRefName)}, not ${base}`,
+      );
+    const mergeOid = (row.mergeCommit as { oid?: unknown } | null)?.oid;
+    const mergedAt = Date.parse(row.mergedAt as string);
+    if (
+      typeof mergeOid !== "string" ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(mergeOid) ||
+      !Number.isFinite(mergedAt)
+    )
+      unreadable("no verifiable merge commit or merge time");
+    const oid = mergeOid as string;
+    if (
+      typeof row.changedFiles !== "number" ||
+      !Number.isSafeInteger(row.changedFiles) ||
+      row.changedFiles < 0
+    )
+      unreadable("no readable changed-file count");
+    if (
+      !(
+        mergedAt >
+        Math.max(...pending.map((record) => Date.parse(record.updatedAt)))
+      )
+    )
+      fail(
+        "PR_NOT_MERGED",
+        `PR #${ref.number} merged before decision ${input.id} was recorded`,
+      );
+    const [host, ...repoParts] = pinned.split("/");
+    const listed = await run(
+      gh,
+      [
+        "api",
+        "--paginate",
+        "--slurp",
+        "--hostname",
+        host!,
+        `repos/${repoParts.join("/")}/pulls/${ref.number}/files?per_page=100`,
+      ],
+      4_000_000,
+    );
+    let pages: unknown;
+    try {
+      pages = JSON.parse(listed.stdout);
+    } catch {
+      pages = undefined;
+    }
+    if (!Array.isArray(pages) || !pages.every(Array.isArray))
+      unreadable("an unreadable changed-file list");
+    const changed: { filename: string; status: string }[] = [];
+    for (const file of (pages as unknown[][]).flat()) {
+      const entry = file as Record<string, unknown> | null;
+      if (
+        !entry ||
+        typeof entry.filename !== "string" ||
+        typeof entry.status !== "string" ||
+        !FILE_STATUSES.has(entry.status) ||
+        (entry.previous_filename !== undefined &&
+          typeof entry.previous_filename !== "string")
+      )
+        unreadable("an unreadable changed-file entry");
+      changed.push(entry as { filename: string; status: string });
+    }
+    const fileCount = row.changedFiles as number;
+    if (changed.length !== fileCount)
+      fail(
+        "UNAVAILABLE",
+        `Provider changed-file list is incomplete: ${changed.length} of ${fileCount}; nothing was cleared`,
+      );
+    const paths = new Set(
+      changed
+        .filter((file) => CLEARING_STATUSES.has(file.status))
+        .map((file) => normalizedChangedPath(file.filename))
+        .filter((path): path is string => path !== undefined),
+    );
+    const evidence: DocSyncEvidence = {
+      number: ref.number,
+      url: row.url as string,
+      repository: pinned,
+      base,
+      mergeCommit: oid,
+      mergedAt: row.mergedAt as string,
+    };
+    const written = pending
+      .filter((record) => paths.has(obligationOf(record).target))
+      .map((record) => ({
+        record,
+        obligation: obligationOf(record),
+        receipt: record.key.replace(DOC_OBLIGATION_PREFIX, DOC_RECEIPT_PREFIX),
+      }));
+    if (written.length === 0)
+      return {
+        status: "open" as const,
+        id: input.id,
+        revision: match.revision,
+        pr: evidence,
+        cleared: [],
+        receipts: rows(prior),
+        stillOpen: open(),
+      };
+    const hit = new Set(written.map(({ obligation }) => obligation.target));
+    const { pendingDocTargets: _dropped, ...rest } = value;
+    const remaining = (value.pendingDocTargets ?? []).filter(
+      (target) => !hit.has(target),
+    );
+    const records = attemptedOnce(
+      "REVISION_CONFLICT",
+      `Decision ${input.id} or its doc-sync obligations changed while the PR was verified; nothing was cleared`,
+      () =>
+        state.putMany([
+          {
+            key: match.key,
+            value: {
+              ...rest,
+              ...(remaining.length ? { pendingDocTargets: remaining } : {}),
+            },
+            expectRevision: match.revision,
+          },
+          ...written.flatMap(({ record, obligation, receipt }) => [
+            {
+              key: record.key,
+              value: { ...obligation, status: "cleared" as const, receipt },
+              expectRevision: record.revision,
+            },
+            {
+              key: receipt,
+              value: {
+                decisionId: obligation.decisionId,
+                decisionRevision: obligation.decisionRevision,
+                target: obligation.target,
+                pr: evidence,
+                obligation: record.key,
+              },
+              expectRevision: 0,
+            },
+          ]),
+        ]),
+    );
+    return {
+      status: "cleared" as const,
+      id: input.id,
+      revision: records[0]?.revision ?? match.revision,
+      pr: evidence,
+      cleared: written.map(({ record, obligation, receipt }) => ({
+        target: obligation.target,
+        obligation: record.key,
+        receipt,
+      })),
+      receipts: [
+        ...rows(prior),
+        ...written.map(({ obligation, receipt }) => ({
+          key: receipt,
+          target: obligation.target,
+          number: ref.number,
+          url: evidence.url,
+          mergeCommit: evidence.mergeCommit,
+          mergedAt: evidence.mergedAt,
+        })),
+      ],
+      stillOpen: pending
+        .filter((record) => !hit.has(obligationOf(record).target))
+        .map((record) => obligationOf(record).target),
+    };
   },
 
   "decision.show": ({
