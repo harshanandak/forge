@@ -395,10 +395,22 @@ function recoverableLock(
     removeEmpty();
   };
   const existing = stat(target);
+  const lockEntries = () => {
+    try {
+      return readdirSync(target);
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === "ENOENT") conflict();
+      if (code !== "EPERM") throw error;
+      const current = stat(target);
+      if (!current || !sameFile(current, existing!)) conflict();
+      throw error;
+    }
+  };
   if (existing !== null) {
     if (!existing.isDirectory() || existing.isSymbolicLink()) conflict();
-    const names = readdirSync(target),
-      name = names.length === 1 ? names[0] : undefined;
+    const names = lockEntries();
+    const name = names.length === 1 ? names[0] : undefined;
     const match = name?.match(/^owner-([1-9]\d*)-[0-9a-f-]{36}$/);
     if (!match) {
       checkUnpublishedLockOwner(target, names, relativePath);
