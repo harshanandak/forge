@@ -59,7 +59,7 @@ function escape(path: string, why: string): Error {
   return new Error(`refusing "${path}": ${why}`);
 }
 
-const realpath = (path: string): string => realpathSync.native(path);
+export const realpath = (path: string): string => realpathSync.native(path);
 
 function within(realRoot: string, candidate: string): boolean {
   const rel = relative(realRoot, candidate);

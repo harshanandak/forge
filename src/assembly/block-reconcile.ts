@@ -1,5 +1,5 @@
-import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { realpath } from "../adapters/fs/index.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { renamedOperation } from "../contract/mcp.ts";
@@ -59,7 +59,7 @@ interface RootSpelling {
 
 function safeRealpath(path: string): string {
   try {
-    return realpathSync.native(path);
+    return realpath(path);
   } catch {
     return resolve(path);
   }
