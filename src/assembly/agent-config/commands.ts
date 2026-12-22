@@ -733,7 +733,6 @@ async function apply(
         bundleDigest: bundle.bundleDigest,
         sections: plan.sections,
         files: plan.ownership,
-        fileKinds: plan.fileKinds,
         updatedAt: now,
       };
       assertPrivateRecordValid(

@@ -850,7 +850,7 @@ test("planApply emits MANUAL_STEP notices for external skills and none for empty
   expect(listedPlan.notices[0]?.instruction).toContain("beta-skill");
 }, 15_000);
 
-test("parseAppliedState and parseApplyJournal accept old records without fileKinds or action", () => {
+test("parseAppliedState and parseApplyJournal accept old records without an action", () => {
   const oldApplied = JSON.stringify({
     schemaVersion: APPLIED_SCHEMA_VERSION,
     profile: "personal",

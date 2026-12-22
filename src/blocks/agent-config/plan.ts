@@ -113,12 +113,6 @@ const APPLIED_STATE_SCHEMA: SchemaObject = {
       type: "object",
       additionalProperties: { type: "string", pattern: DIGEST_RE },
     },
-    fileKinds: {
-      type: "object",
-      additionalProperties: {
-        enum: ["standalone", "block", "json-keys", "yaml-keys"],
-      },
-    },
     updatedAt: { type: "string", minLength: 1, maxLength: 64 },
   },
 };
@@ -185,7 +179,6 @@ export interface AppliedStateRecord {
   readonly bundleDigest: string;
   readonly sections: Readonly<Record<ChangeSection, string>>;
   readonly files: Readonly<Record<string, string>>;
-  readonly fileKinds?: Readonly<Record<string, WriteKind>>;
   readonly updatedAt: string;
 }
 
@@ -242,7 +235,6 @@ export type ApplyPlanResult =
       readonly sections: Readonly<Record<ChangeSection, string>>;
       readonly changedSections: readonly ChangeSection[];
       readonly ownership: Readonly<Record<string, string>>;
-      readonly fileKinds: Readonly<Record<string, WriteKind>>;
       readonly notices: readonly ApplyNotice[];
     }
   | { readonly ok: false; readonly refusals: readonly PlanRefusal[] };
@@ -415,16 +407,6 @@ function bundleStandaloneTargets(
   return targets;
 }
 
-function isRemovableOwnedStandalone(
-  path: string,
-  previous: AppliedStateRecord | undefined,
-): boolean {
-  if (path.includes("#") || path in MCP_KEY_BY_PATH) return false;
-  if (!isRemovableStandalonePath(path)) return false;
-  const kind = previous?.fileKinds?.[path];
-  return kind === undefined || kind === "standalone";
-}
-
 function externalSkillNotices(bundle: CompiledSystemBundle): ApplyNotice[] {
   const notices: ApplyNotice[] = [];
   for (const file of bundle.externalSkills) {
@@ -484,8 +466,7 @@ export function planTargetPaths(
   previous?: AppliedStateRecord,
 ): string[] {
   const prevOwned = Object.keys(previous?.files ?? {}).filter(
-    (path) =>
-      path in MCP_KEY_BY_PATH || isRemovableOwnedStandalone(path, previous),
+    (path) => path in MCP_KEY_BY_PATH || isRemovableStandalonePath(path),
   );
   return [
     ...new Set([
@@ -1081,8 +1062,7 @@ export function planApply(options: {
     ...hygiene.patches.map(({ path }) => path),
   ]);
   for (const [path, prevOwned] of Object.entries(previous?.files ?? {})) {
-    if (activePaths.has(path) || !isRemovableOwnedStandalone(path, previous))
-      continue;
+    if (activePaths.has(path) || !isRemovableStandalonePath(path)) continue;
     const cur = readEntry(path);
     if (!cur.ok || cur.bytes === undefined) continue;
     const beforeSha256 = digestBytes(cur.bytes);
@@ -1107,11 +1087,6 @@ export function planApply(options: {
   }
 
   if (refusals.length > 0) return { ok: false, refusals };
-  const fileKinds: Record<string, WriteKind> = {};
-  for (const write of writes) {
-    if (write.action !== "delete" && write.path in ownership)
-      fileKinds[write.path] = write.kind;
-  }
   const sections = sectionDigests(bundle);
   return {
     ok: true,
@@ -1123,7 +1098,6 @@ export function planApply(options: {
       sections,
     ),
     ownership,
-    fileKinds,
     notices: [...hygiene.notices, ...externalSkillNotices(bundle)],
   };
 }
