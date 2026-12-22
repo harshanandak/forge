@@ -753,7 +753,9 @@ function docSyncProvider(over: ProviderOverrides = {}) {
     changedFiles: 1,
     ...over.view,
   };
-  const pages = over.files ?? [[{ filename: "docs/a.md", status: "modified" }]];
+  const pages = over.files ?? [
+    [{ filename: "docs/a.md", status: "modified", previous_filename: null }],
+  ];
   const proc = {
     cwd: "/project",
     resolve(executable: string) {
@@ -902,9 +904,13 @@ test("doc-sync clears matched obligations from verified merged PR evidence in on
     origin: "git@github.com:Acme/Widgets.git",
     files: [
       [
-        { filename: "docs/a.md", status: "modified" },
-        { filename: "docs/guide.md", status: "added" },
-        { filename: "src/code.ts", status: "modified" },
+        { filename: "docs/a.md", status: "modified", previous_filename: null },
+        { filename: "docs/guide.md", status: "added", previous_filename: null },
+        {
+          filename: "src/code.ts",
+          status: "modified",
+          previous_filename: null,
+        },
       ],
     ],
     view: { changedFiles: 3 },
@@ -970,8 +976,8 @@ test("doc-sync partial coverage clears matched targets and lists the rest open",
     origin: "https://github.com/acme/widgets.git",
     files: [
       [
-        { filename: "docs/a.md", status: "modified" },
-        { filename: "docs/b.md", status: "added" },
+        { filename: "docs/a.md", status: "modified", previous_filename: null },
+        { filename: "docs/b.md", status: "added", previous_filename: null },
       ],
     ],
     view: { changedFiles: 2 },
@@ -1095,7 +1101,9 @@ test("doc-sync refuses a truncated changed-file list and clears nothing", async 
   ]);
   const provider = docSyncProvider({
     origin: "https://github.com/acme/widgets.git",
-    files: [[{ filename: "docs/a.md", status: "modified" }]],
+    files: [
+      [{ filename: "docs/a.md", status: "modified", previous_filename: null }],
+    ],
     view: { changedFiles: 2 },
   });
   const error = await refusal(
@@ -1117,8 +1125,12 @@ test("doc-sync refuses a changed-file list longer than the provider count", asyn
     origin: "https://github.com/acme/widgets.git",
     files: [
       [
-        { filename: "docs/a.md", status: "modified" },
-        { filename: "docs/extra.md", status: "modified" },
+        { filename: "docs/a.md", status: "modified", previous_filename: null },
+        {
+          filename: "docs/extra.md",
+          status: "modified",
+          previous_filename: null,
+        },
       ],
     ],
     view: { changedFiles: 1 },
@@ -1173,7 +1185,9 @@ test("doc-sync does not clear a target whose file was deleted", async () => {
   const { state, entry, crypto, next } = setupPending();
   const provider = docSyncProvider({
     origin: "https://github.com/acme/widgets.git",
-    files: [[{ filename: "docs/a.md", status: "removed" }]],
+    files: [
+      [{ filename: "docs/a.md", status: "removed", previous_filename: null }],
+    ],
   });
   const result = await callDocSync(entry, state, crypto, provider, {
     id: next.id,

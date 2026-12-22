@@ -4197,7 +4197,7 @@ module.exports = {
         "UNAVAILABLE",
         "decision.doc-sync needs the optional process and environment slots",
       );
-    const ref = pullReference(input.pr);
+    const ref = pullReference(input.pr, fail);
     const { state } = services;
     const match = decisionById(state, input.id);
     if (!match) fail("NOT_FOUND", `Decision ${input.id} was not found`);
@@ -4256,6 +4256,7 @@ module.exports = {
       ref,
       signal,
       deadline,
+      fail,
     });
     const mergedAt = Date.parse(evidence.mergedAt);
     if (

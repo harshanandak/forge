@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
 import {
   createAssembly,
@@ -25,6 +25,7 @@ import {
   type AssemblyOptions,
 } from "../../../src/assembly/index.ts";
 import { ForgeFailure } from "../../../src/contract/author.ts";
+import { bundleModuleCode } from "../../../tools/bundle-work-primitives.ts";
 import {
   SchemaRegistry,
   type SchemaObject,
@@ -76,20 +77,11 @@ export async function memoryTimings(run: () => Promise<void>) {
 
 const repo = resolve(import.meta.dirname, "../../..");
 const transpiler = new Bun.Transpiler({ loader: "ts" });
-function inlineRequires(code: string, file: string): string {
-  return code.replace(
-    /require\("((?:\.\.?\/)[^"]+)"\)/g,
-    (_marker, specifier: string) => {
-      const target = join(dirname(file), specifier);
-      const bundled = inlineRequires(
-        transpiler.transformSync(readFileSync(target, "utf8")),
-        target,
-      );
-      return `(() => { const module = { exports: {} }; const exports = module.exports;
-${bundled}
-return module.exports; })()`;
-    },
-  );
+const prEvidenceBundle = await bundleModuleCode(
+  join(repo, "src/blocks/memory/pr-evidence.ts"),
+);
+function inlineRequires(code: string): string {
+  return code.replace('require("./pr-evidence.ts")', () => prEvidenceBundle);
 }
 
 export type BlockName = "memory";
@@ -164,10 +156,7 @@ export function stageBlock(name: BlockName, into: string): string {
   );
   writeFileSync(
     join(target, "index.cjs"),
-    inlineRequires(
-      transpiler.transformSync(source),
-      join(repo, "src/blocks", name, "index.cts"),
-    ),
+    inlineRequires(transpiler.transformSync(source)),
   );
   return target;
 }
@@ -205,7 +194,7 @@ export function loadEntry(
 
   const module = { exports: {} as Record<string, Handler> };
   const wrapped = runInNewContext(
-    `(function (module, exports) {${inlineRequires(transpiler.transformSync(source), join(repo, "src/blocks", name, "index.cts"))}
+    `(function (module, exports) {${inlineRequires(transpiler.transformSync(source))}
 })`,
     {
       // The runtime gives every block this way to refuse with a typed error.
