@@ -113,7 +113,6 @@ async function runProvider(
   signal: AbortSignal,
   deadline: number,
   maxOutputBytes: number,
-  tolerateExit = false,
 ): Promise<ProcessResult> {
   const left = deadline - Date.now();
   if (left <= 0)
@@ -129,7 +128,7 @@ async function runProvider(
     result.timedOut ||
     result.truncated ||
     result.signal !== null ||
-    (!tolerateExit && result.exitCode !== 0)
+    result.exitCode !== 0
   )
     refuse("UNAVAILABLE", "Provider evidence could not be read; retry");
   return result;
@@ -164,18 +163,7 @@ export async function verifyMergedPr(args: {
     exe: ResolvedExecutable,
     argv: readonly string[],
     maxOutputBytes: number,
-    tolerateExit = false,
-  ) =>
-    runProvider(
-      proc,
-      exe,
-      argv,
-      env,
-      signal,
-      deadline,
-      maxOutputBytes,
-      tolerateExit,
-    );
+  ) => runProvider(proc, exe, argv, env, signal, deadline, maxOutputBytes);
   const pinned =
     repositoryPin(
       (await run(git, ["config", "--get", "remote.origin.url"], 8192)).stdout,
@@ -185,14 +173,22 @@ export async function verifyMergedPr(args: {
       "INPUT_CONFLICT",
       `PR ${ref.repository} is not in the project repository ${pinned}`,
     );
-  const head = await run(
-    git,
-    ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
-    8192,
-    true,
+  const repoView = parsedJson(
+    (
+      await run(
+        gh,
+        ["repo", "view", pinned, "--json", "defaultBranchRef"],
+        8192,
+      )
+    ).stdout,
+    "the repository default branch",
   );
+  const defaultBranch = (repoView.defaultBranchRef as { name?: unknown } | null)
+    ?.name;
   const base =
-    head.exitCode === 0 ? head.stdout.trim().replace(/^origin\//, "") : "main";
+    typeof defaultBranch === "string" && defaultBranch.length > 0
+      ? defaultBranch
+      : unreadable("no readable default branch name");
   const row = parsedJson(
     (
       await run(
@@ -251,27 +247,21 @@ export async function verifyMergedPr(args: {
     [
       "api",
       "--paginate",
-      "--slurp",
       "--hostname",
       host!,
+      "--jq",
+      ".[] | {filename: .filename, status: .status, previous_filename: .previous_filename}",
       `repos/${repoParts.join("/")}/pulls/${ref.number}/files?per_page=100`,
     ],
     4_000_000,
   );
-  let pages: unknown;
-  try {
-    pages = JSON.parse(listed.stdout);
-  } catch {
-    pages = undefined;
-  }
-  if (!Array.isArray(pages) || !pages.every(Array.isArray))
-    unreadable("an unreadable changed-file list");
   const files: ChangedFile[] = [];
-  for (const file of (pages as unknown[][]).flat()) {
-    const entry = file as Record<string, unknown> | null;
-    const filename = entry?.filename;
-    const status = entry?.status;
-    const previous = entry?.previous_filename;
+  for (const line of listed.stdout.split("\n")) {
+    if (line.trim().length === 0) continue;
+    const entry = parsedJson(line, "an unreadable changed-file entry");
+    const filename = entry.filename;
+    const status = entry.status;
+    const previous = entry.previous_filename;
     if (
       typeof filename !== "string" ||
       typeof status !== "string" ||

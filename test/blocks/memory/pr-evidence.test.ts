@@ -15,7 +15,8 @@ interface ProviderOverrides {
   readonly base?: string | null;
   readonly view?: Record<string, unknown>;
   readonly viewFail?: boolean;
-  readonly files?: unknown;
+  readonly files?: readonly unknown[];
+  readonly filesStdout?: string;
   readonly filesFail?: boolean;
   readonly missing?: readonly string[];
 }
@@ -41,7 +42,11 @@ function provider(over: ProviderOverrides = {}) {
     changedFiles: 1,
     ...over.view,
   };
-  const pages = over.files ?? [[{ filename: "docs/a.md", status: "modified" }]];
+  const entries = over.files ?? [{ filename: "docs/a.md", status: "modified" }];
+  const repoView =
+    over.base === null
+      ? { defaultBranchRef: {} }
+      : { defaultBranchRef: { name: over.base ?? "main" } };
   const proc = {
     cwd: "/project",
     resolve(executable: string) {
@@ -59,17 +64,20 @@ function provider(over: ProviderOverrides = {}) {
         return Promise.resolve(
           over.origin === undefined ? failed() : ok(over.origin),
         );
-      if (argv[0] === "symbolic-ref")
-        return Promise.resolve(
-          over.base === null ? failed() : ok(`origin/${over.base ?? "main"}\n`),
-        );
+      if (argv[0] === "repo")
+        return Promise.resolve(ok(JSON.stringify(repoView)));
       if (argv[0] === "pr")
         return Promise.resolve(
           over.viewFail ? failed() : ok(JSON.stringify(view)),
         );
       if (argv[0] === "api")
         return Promise.resolve(
-          over.filesFail ? failed() : ok(JSON.stringify(pages)),
+          over.filesFail
+            ? failed()
+            : ok(
+                over.filesStdout ??
+                  entries.map((entry) => JSON.stringify(entry)).join("\n"),
+              ),
         );
       return Promise.resolve(failed());
     },
@@ -255,12 +263,28 @@ test("a PR merged into another base branch is refused", async () => {
   expect(error.code).toBe("PR_NOT_MERGED");
 });
 
-test("a missing remote HEAD falls back to main as the base", async () => {
+test("the provider default branch is the required base", async () => {
+  const error = await refusalOf(
+    verify({
+      origin: "https://github.com/acme/widgets",
+      base: "develop",
+      view: { baseRefName: "main" },
+    }),
+  );
+  expect(error.code).toBe("PR_NOT_MERGED");
   const { evidence } = await verify({
     origin: "https://github.com/acme/widgets",
-    base: null,
+    base: "develop",
+    view: { baseRefName: "develop" },
   });
-  expect(evidence.base).toBe("main");
+  expect(evidence.base).toBe("develop");
+});
+
+test("a repository view without a default branch name is refused", async () => {
+  const error = await refusalOf(
+    verify({ origin: "https://github.com/acme/widgets", base: null }),
+  );
+  expect(error.code).toBe("UNAVAILABLE");
 });
 
 test("a merge commit that is not a full SHA is refused", async () => {
@@ -290,7 +314,7 @@ test("a truncated changed-file list is refused and clears nothing", async () => 
     verify({
       origin: "https://github.com/acme/widgets",
       view: { changedFiles: 2 },
-      files: [[{ filename: "docs/a.md", status: "modified" }]],
+      files: [{ filename: "docs/a.md", status: "modified" }],
     }),
   );
   expect(error.code).toBe("UNAVAILABLE");
@@ -298,16 +322,23 @@ test("a truncated changed-file list is refused and clears nothing", async () => 
 
 test("unknown or malformed file entries are refused", async () => {
   for (const files of [
-    [[{ filename: "docs/a.md", status: "invented" }]],
-    [[{ status: "modified" }]],
-    [["docs/a.md"]],
-    [[{ filename: "docs/a.md", status: "renamed", previous_filename: 3 }]],
-  ]) {
+    [{ filename: "docs/a.md", status: "invented" }],
+    [{ status: "modified" }],
+    ["docs/a.md"],
+    [{ filename: "docs/a.md", status: "renamed", previous_filename: 3 }],
+  ] as const) {
     const error = await refusalOf(
       verify({ origin: "https://github.com/acme/widgets", files }),
     );
     expect(error.code).toBe("UNAVAILABLE");
   }
+  const malformed = await refusalOf(
+    verify({
+      origin: "https://github.com/acme/widgets",
+      filesStdout: "{not json",
+    }),
+  );
+  expect(malformed.code).toBe("UNAVAILABLE");
 });
 
 test("a renamed file still reports its new path for matching", async () => {
@@ -315,16 +346,53 @@ test("a renamed file still reports its new path for matching", async () => {
     origin: "https://github.com/acme/widgets",
     view: { changedFiles: 1 },
     files: [
-      [
-        {
-          filename: "docs/new.md",
-          status: "renamed",
-          previous_filename: "docs/old.md",
-        },
-      ],
+      {
+        filename: "docs/new.md",
+        status: "renamed",
+        previous_filename: "docs/old.md",
+      },
     ],
   });
   expect(files[0]!.filename).toBe("docs/new.md");
+});
+
+test("the changed-file call projects fields and reads one entry per line", async () => {
+  const { proc, environment, calls } = provider({
+    origin: "https://github.com/acme/widgets",
+    view: { changedFiles: 3 },
+    filesStdout: [
+      JSON.stringify({ filename: "a/one.md", status: "added" }),
+      JSON.stringify({
+        filename: "a/two.md",
+        status: "renamed",
+        previous_filename: "a/old.md",
+      }),
+      "",
+      JSON.stringify({ filename: "a/three.md", status: "removed" }),
+    ].join("\n"),
+  });
+  const { files } = await verifyMergedPr({
+    process: proc as never,
+    environment,
+    ref: pullReference(7),
+    signal: new AbortController().signal,
+    deadline: Date.now() + 30_000,
+  });
+  const api = calls.find((argv) => argv[0] === "api");
+  expect(api).toEqual([
+    "api",
+    "--paginate",
+    "--hostname",
+    "github.com",
+    "--jq",
+    ".[] | {filename: .filename, status: .status, previous_filename: .previous_filename}",
+    "repos/acme/widgets/pulls/7/files?per_page=100",
+  ]);
+  expect(files).toEqual([
+    { filename: "a/one.md", status: "added" },
+    { filename: "a/two.md", status: "renamed" },
+    { filename: "a/three.md", status: "removed" },
+  ]);
 });
 
 test("provider call failures are refused as unreadable evidence", async () => {
