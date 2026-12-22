@@ -1,7 +1,7 @@
 import { sessionStart, preToolUse, postToolUse, stop } from "./orientation.ts";
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import {
   attempt,
@@ -540,9 +540,31 @@ function restorePreviousAppliedState(
   else writeAppliedState(deviceRoot, journal.previousApplied);
 }
 
-function sameRealPath(a: string, b: string): boolean {
+const MAX_LINK_DEPTH = 40;
+
+function intendedPath(path: string, depth = 0): string {
   try {
-    return realpathSync.native(a) === realpathSync.native(b);
+    return realpathSync.native(path);
+  } catch (error) {
+    const parent = dirname(path);
+    if (
+      (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+      depth >= MAX_LINK_DEPTH ||
+      parent === path
+    )
+      throw error;
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
+      return intendedPath(
+        resolve(intendedPath(parent, depth + 1), readlinkSync(path)),
+        depth + 1,
+      );
+    return join(intendedPath(parent, depth + 1), basename(path));
+  }
+}
+
+function sameIntendedPath(a: string, b: string): boolean {
+  try {
+    return intendedPath(a) === intendedPath(b);
   } catch {
     return false;
   }
@@ -573,7 +595,7 @@ function detectLinkedClaudeSkills(
   }
   if (rootInfo.isSymbolicLink())
     return {
-      allLinked: sameRealPath(claudeSkills, agentsSkills),
+      allLinked: sameIntendedPath(claudeSkills, agentsSkills),
       names,
     };
   if (!rootInfo.isDirectory()) return { allLinked: false, names };
@@ -582,7 +604,7 @@ function detectLinkedClaudeSkills(
     try {
       if (
         lstatSync(candidate).isSymbolicLink() &&
-        sameRealPath(candidate, join(agentsSkills, name))
+        sameIntendedPath(candidate, join(agentsSkills, name))
       )
         names.add(name);
     } catch {

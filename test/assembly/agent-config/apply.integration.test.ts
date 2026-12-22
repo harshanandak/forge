@@ -1390,6 +1390,32 @@ profile:
 const linkDir = (target: string, link: string) =>
   symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
 
+test.each(["", "/review"])(
+  "first setup apply fills .agents/skills%s when the Claude link to it was made first",
+  async (suffix) => {
+    using f = fixture();
+    const agentsSkills = join(f.home, `.agents/skills${suffix}`);
+    const claudeSkills = join(f.home, `.claude/skills${suffix}`);
+    mkdirSync(dirname(claudeSkills), { recursive: true });
+    linkDir(agentsSkills, claudeSkills);
+    expect(existsSync(agentsSkills)).toBe(false);
+    expect((await f.approveOp("setup.init")).ok).toBe(true);
+    expect((await f.approveOp("setup.trust")).ok).toBe(true);
+
+    const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+      DOCS_TOKEN: "ok",
+    });
+    expect(applied.exitCode).toBe(0);
+    expect(
+      readFileSync(join(f.home, ".claude/skills/review/SKILL.md"), "utf8"),
+    ).toContain("Reviews changes.");
+    expect(realpathSync.native(claudeSkills)).toBe(
+      realpathSync.native(agentsSkills),
+    );
+  },
+  60_000,
+);
+
 test("setup apply skips linked Claude skill folder when it points to .agents/skills", async () => {
   using f = fixture();
   const agentsSkill = join(f.home, ".agents/skills/review");
