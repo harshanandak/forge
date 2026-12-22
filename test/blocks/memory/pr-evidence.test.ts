@@ -485,3 +485,76 @@ test("CLEARING_STATUSES admits edits and renames but never removals", () => {
   expect(CLEARING_STATUSES.has("removed")).toBe(false);
   expect(CLEARING_STATUSES.has("unchanged")).toBe(false);
 });
+
+test("verifyMergedPr passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and gh config folders and omits unset names", async () => {
+  const ghNames = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+  ] as const;
+  const cases: ReadonlyArray<{
+    readonly source: Record<string, string>;
+    readonly expected: Record<string, string>;
+  }> = [
+    {
+      source: { PATH: "tools", GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+      expected: { GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+    },
+    {
+      source: { PATH: "tools", GITHUB_TOKEN: "placeholder-github-token" },
+      expected: { GITHUB_TOKEN: "placeholder-github-token" },
+    },
+    {
+      source: {
+        PATH: "tools",
+        GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token",
+      },
+      expected: { GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token" },
+    },
+    {
+      source: { PATH: "tools" },
+      expected: {},
+    },
+  ];
+  for (const row of cases) {
+    const seenEnvs: Array<Readonly<Record<string, string>>> = [];
+    const base = provider({ origin: "https://github.com/acme/widgets.git" });
+    const proc = {
+      ...base.proc,
+      run(
+        executable: { path: string },
+        argv: readonly string[],
+        options: { env: Readonly<Record<string, string>> },
+      ) {
+        if (executable.path.endsWith("gh")) seenEnvs.push(options.env);
+        return base.proc.run(executable, argv);
+      },
+    };
+    const environment = {
+      select: (names: readonly string[]) =>
+        Object.fromEntries(
+          names
+            .filter((name) => name in row.source)
+            .map((name) => [name, row.source[name]!]),
+        ),
+    };
+    await verifyMergedPr({
+      process: proc as never,
+      environment,
+      ref: pullReference(7, fail),
+      signal: new AbortController().signal,
+      deadline: Date.now() + 30_000,
+      fail,
+    });
+    expect(seenEnvs.length).toBeGreaterThan(0);
+    for (const env of seenEnvs) {
+      for (const name of ghNames) {
+        if (name in row.expected) expect(env[name]).toBe(row.expected[name]);
+        else expect(name in env).toBe(false);
+      }
+    }
+  }
+}, 5000);

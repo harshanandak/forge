@@ -22,6 +22,8 @@ import type {
   PullRequestAddress,
 } from "./types.ts";
 import type { SpawnOptions } from "../../ports/process.ts";
+const { GH_COM_ENV, GH_ENV } =
+  require("../../contract/github-env.ts") as typeof import("../../contract/github-env.ts");
 
 /** Sorted records make bindings independent of object insertion order. */
 function canonical(value: unknown): string {
@@ -1527,12 +1529,7 @@ function gateServices(args: Call<GateInput>) {
     crypto: services.crypto,
     root: services.files.root,
     environment: services.environment.select([
-      ...new Set([
-        ...args.config.environment,
-        "GH_TOKEN",
-        "GH_HOST",
-        "GH_ENTERPRISE_TOKEN",
-      ]),
+      ...new Set([...args.config.environment, ...GH_ENV]),
     ]),
     clock: { now: () => Date.now() },
   };
@@ -1894,9 +1891,7 @@ async function prState(args: Call<PrStateInput>) {
   const routed = address ? ["--repo", `github.com/${address.repository}`] : [];
   const selected = services.environment.select([
     ...args.config.environment,
-    "GH_TOKEN",
-    "GH_HOST",
-    ...(address ? ["GITHUB_TOKEN"] : ["GH_ENTERPRISE_TOKEN"]),
+    ...(address ? GH_COM_ENV : GH_ENV),
   ]);
   const env = address
     ? {

@@ -30,6 +30,8 @@ const {
   overFileDeclarationBudget,
 } =
   require("./file-declarations.ts") as typeof import("./file-declarations.ts");
+const { GH_ENV } =
+  require("../../contract/github-env.ts") as typeof import("../../contract/github-env.ts");
 import type {
   ReceiptsService,
   ProcessService,
@@ -1546,7 +1548,7 @@ const ENV_HOME = ["HOME", "USERPROFILE"];
 const ENV_TEMP = ["TEMP", "TMP", "TMPDIR"];
 const ENV_ROAMING = ["APPDATA", "LOCALAPPDATA"];
 const ENV_SSH = ["SSH_AUTH_SOCK"];
-const ENV_GITHUB = ["GH_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN"];
+const ENV_GITHUB = [...GH_ENV];
 const PROBE_ENV = [...ENV_CORE, ...ENV_HOME];
 const RELEASE_ENV = [...ENV_CORE, ...ENV_TEMP, ...ENV_HOME];
 const START_ENV = [...RELEASE_ENV, ...ENV_ROAMING, ...ENV_SSH];

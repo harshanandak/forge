@@ -956,3 +956,109 @@ test("gate envelope preserves refusals with exit 1 and passes with exit 0 throug
     expect(envelope.result).toBe(result);
   }
 }, 1000);
+
+test("gate passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and gh config folders and omits unset names", async () => {
+  const ghNames = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+  ] as const;
+  const cases: ReadonlyArray<{
+    readonly source: Record<string, string>;
+    readonly expected: Record<string, string>;
+  }> = [
+    {
+      source: { PATH: "tools", GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+      expected: { GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+    },
+    {
+      source: { PATH: "tools", GITHUB_TOKEN: "placeholder-github-token" },
+      expected: { GITHUB_TOKEN: "placeholder-github-token" },
+    },
+    {
+      source: {
+        PATH: "tools",
+        GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token",
+      },
+      expected: { GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token" },
+    },
+    {
+      source: { PATH: "tools" },
+      expected: {},
+    },
+  ];
+  const handlers = entry as unknown as {
+    "check.gate"(
+      args: HandlerArgs<{ pr: number }, CheckConfig, CatalogServices>,
+    ): Promise<GateResult>;
+  };
+  for (const row of cases) {
+    const f = fixture();
+    await f.receipt();
+    const seenEnvs: Array<Readonly<Record<string, string>>> = [];
+    const services: CatalogServices = {
+      process: {
+        capability: "forge.process/v1",
+        resolve: (path) => ({ kind: "resolved", path }),
+        run(executable, args, options) {
+          if (executable.path === "gh") {
+            seenEnvs.push(options.env);
+            return Promise.resolve(
+              captured(
+                {
+                  exitCode: 0,
+                  signal: null,
+                  stdout: JSON.stringify({
+                    headRefOid: head,
+                    state: "OPEN",
+                    mergeStateStatus: "CLEAN",
+                    url: "https://github.com/org/repo/pull/7",
+                  }),
+                  stderr: "",
+                  timedOut: false,
+                  truncated: false,
+                  durationMs: 1,
+                },
+                options,
+              ),
+            );
+          }
+          return f.services.process.run(executable, args, options);
+        },
+      },
+      state: f.services.state,
+      output: f.services.output,
+      crypto: checkCrypto,
+      files: {
+        root: f.services.root,
+        read: () => undefined,
+        snapshot: f.services.snapshot,
+      },
+      environment: {
+        select: (names) =>
+          Object.fromEntries(
+            names
+              .filter((name) => name in row.source)
+              .map((name) => [name, row.source[name]!]),
+          ),
+      },
+    };
+    await handlers["check.gate"]({
+      services,
+      config,
+      input: { pr: 7 },
+      signal: new AbortController().signal,
+      deadline: Date.now() + 1000,
+    });
+    expect(seenEnvs.length).toBeGreaterThan(0);
+    for (const env of seenEnvs) {
+      for (const name of ghNames) {
+        if (name in row.expected) expect(env[name]).toBe(row.expected[name]);
+        else expect(name in env).toBe(false);
+      }
+    }
+  }
+}, 5000);

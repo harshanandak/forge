@@ -3,6 +3,7 @@ import type {
   ResolvedExecutable,
   SpawnOptions,
 } from "../../contract/author.ts";
+import { GH_ENV } from "../../contract/github-env.ts";
 import type { Unavailable } from "../../generated/types.ts";
 
 export interface PullRef {
@@ -50,9 +51,7 @@ export const DOC_SYNC_ENV: readonly string[] = [
   "USERPROFILE",
   "APPDATA",
   "LOCALAPPDATA",
-  "GH_TOKEN",
-  "GH_HOST",
-  "GH_ENTERPRISE_TOKEN",
+  ...GH_ENV,
 ];
 export const CLEARING_STATUSES: ReadonlySet<string> = new Set([
   "added",
