@@ -87,6 +87,20 @@ export interface WorkerOptions {
   readonly attempts?: number;
 }
 
+function killWorkerTree(worker: ChildProcess | undefined): void {
+  if (worker?.pid === undefined) return;
+  try {
+    if (process.platform === "win32")
+      spawn("taskkill", ["/PID", String(worker.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    else process.kill(-worker.pid, "SIGTERM");
+  } catch {
+    void 0;
+  }
+}
+
 export async function startWorker(
   options: WorkerOptions,
 ): Promise<ChildProcess> {
@@ -122,6 +136,11 @@ export async function startWorker(
     }
     await delay(1000);
   }
+  killWorkerTree(worker);
+  for (let n = 0; n < 40; n++) {
+    if (worker.exitCode !== null || worker.signalCode !== null) break;
+    await delay(250);
+  }
   const tail = readFileSync(logPath, "utf8").slice(-2000);
   throw new Error(`tester fixture startup failed:\n${tail}`);
 }
@@ -155,18 +174,7 @@ export async function stopWorker(
   origin: string,
   readyPath = "/fixture/ready",
 ): Promise<void> {
-  if (worker?.pid !== undefined) {
-    try {
-      if (process.platform === "win32")
-        spawn("taskkill", ["/PID", String(worker.pid), "/T", "/F"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
-      else process.kill(-worker.pid, "SIGTERM");
-    } catch {
-      void 0;
-    }
-  }
+  killWorkerTree(worker);
   for (let n = 0; n < 40; n++) {
     try {
       await fetch(`${origin}${readyPath}`, {

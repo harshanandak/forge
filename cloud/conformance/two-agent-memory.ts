@@ -1018,7 +1018,8 @@ async function main(): Promise<void> {
     `${checks} checks, ${failures} failed, ${notRun} not run, ` +
       `${rateWaits.count} rate-limit waits (${rateWaits.seconds}s)`,
   );
-  process.exit(failures === 0 && checks > 0 ? 0 : 1);
+  if (failures > 0 || checks === 0) process.exit(1);
+  process.exit(notRun > 0 ? 2 : 0);
 }
 
 await main();
