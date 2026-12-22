@@ -9,6 +9,7 @@ import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
 import {
   LIST_PROJECTS_TOOL,
   MCP_TOOLS,
+  PROJECT_PREFLIGHT_TOOL,
   type McpTool,
 } from "../../cloud/src/mcp-read.ts";
 import {
@@ -34,6 +35,7 @@ const ALL_PINNED: readonly McpTool[] = [
   ...MCP_TOOLS,
   ...MEMORY_TOOLS,
   ...BLOCK_TOOLS,
+  PROJECT_PREFLIGHT_TOOL,
   FEEDBACK_TOOL,
 ];
 const ALL_UNIFIED: readonly McpTool[] = [LIST_PROJECTS_TOOL, ...ALL_PINNED];

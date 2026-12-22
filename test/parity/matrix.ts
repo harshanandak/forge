@@ -499,6 +499,10 @@ export const ONLY: Readonly<
       reason: "Issue HEAD is stored by the hosted authority",
       tools: ["head_write", "orient_and_claim"],
     },
+    {
+      reason: "Reads the hosted project's preflight packet under its own name",
+      tools: ["project_preflight"],
+    },
     { reason: "Sends hosted feedback", tools: ["submit_feedback"] },
   ],
   local: [
