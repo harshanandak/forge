@@ -22,7 +22,7 @@ import type {
   PullRequestAddress,
 } from "./types.ts";
 import type { SpawnOptions } from "../../ports/process.ts";
-const { GH_COM_TOKEN_ENV, GH_ENV } =
+const { GH_COM_ENV, GH_ENV } =
   require("../../contract/github-env.ts") as typeof import("../../contract/github-env.ts");
 
 /** Sorted records make bindings independent of object insertion order. */
@@ -1891,7 +1891,7 @@ async function prState(args: Call<PrStateInput>) {
   const routed = address ? ["--repo", `github.com/${address.repository}`] : [];
   const selected = services.environment.select([
     ...args.config.environment,
-    ...(address ? [...GH_COM_TOKEN_ENV, "GH_HOST"] : GH_ENV),
+    ...(address ? GH_COM_ENV : GH_ENV),
   ]);
   const env = address
     ? {

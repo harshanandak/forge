@@ -312,6 +312,8 @@ function fixture() {
           "GH_HOST",
           "GH_ENTERPRISE_TOKEN",
           "GITHUB_ENTERPRISE_TOKEN",
+          "GH_CONFIG_DIR",
+          "XDG_CONFIG_HOME",
         ]);
         return services.environment;
       },

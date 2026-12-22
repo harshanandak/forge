@@ -748,17 +748,23 @@ test("state-only work closes with a stored explicit exemption", async () => {
   expect(harness.read().receipt).toBeUndefined();
 });
 
-test("lane.close passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and omits unset sign-in names", async () => {
-  const signInNames = [
+test("lane.close passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and gh config folders and omits unset names", async () => {
+  const ghNames = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
+    "GH_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
   ] as const;
   const cases: ReadonlyArray<{
     readonly source: Record<string, string>;
     readonly expected: Record<string, string>;
   }> = [
+    {
+      source: { PATH: "tools", GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+      expected: { GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+    },
     {
       source: { PATH: "tools", GITHUB_TOKEN: "placeholder-github-token" },
       expected: { GITHUB_TOKEN: "placeholder-github-token" },
@@ -869,7 +875,7 @@ test("lane.close passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and omits unset
     ).catch(() => undefined);
     expect(seenEnvs.length).toBeGreaterThan(0);
     for (const env of seenEnvs) {
-      for (const name of signInNames) {
+      for (const name of ghNames) {
         if (name in row.expected) expect(env[name]).toBe(row.expected[name]);
         else expect(name in env).toBe(false);
       }

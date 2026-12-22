@@ -999,11 +999,13 @@ test("racing reads preserve verified news but never advance same-time remark IDs
 });
 
 test("pr.state passes token aliases and strips enterprise names on cross-repository github.com reads", async () => {
-  const signInNames = [
+  const ghNames = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
+    "GH_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
   ] as const;
   const cases: ReadonlyArray<{
     readonly input: Record<string, unknown>;
@@ -1011,6 +1013,16 @@ test("pr.state passes token aliases and strips enterprise names on cross-reposit
     readonly expected: Record<string, string>;
     readonly forbidden?: readonly string[];
   }> = [
+    {
+      input: { pr: 7 },
+      source: { PATH: "fixture", GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+      expected: { GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+    },
+    {
+      input: { url: address },
+      source: { PATH: "fixture", GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+      expected: { GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+    },
     {
       input: { pr: 7 },
       source: { PATH: "fixture", GITHUB_TOKEN: "placeholder-github-token" },
@@ -1102,7 +1114,7 @@ test("pr.state passes token aliases and strips enterprise names on cross-reposit
       for (const names of selectedNames) expect(names).not.toContain(name);
     }
     for (const env of seenEnvs) {
-      for (const name of signInNames) {
+      for (const name of ghNames) {
         if (name in row.expected) expect(env[name]).toBe(row.expected[name]);
         else expect(name in env).toBe(false);
       }
