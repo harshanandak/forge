@@ -17,10 +17,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, win32 } from "node:path";
 import {
-  patchBunxShim,
   patchWindowsShim,
   readCmdShimTarget,
 } from "../../../bin/install-native.ts";
+import { patchPackageLauncher } from "../../../src/adapters/package-manager/windows-launcher.ts";
 
 setDefaultTimeout(5_000);
 
@@ -87,6 +87,20 @@ function fixture(options: {
       "adapters",
       "package-manager",
       "install-script.ts",
+    ),
+  );
+  copyFileSync(
+    join(
+      import.meta.dirname,
+      "../../../src/adapters/package-manager/windows-launcher.ts",
+    ),
+    join(
+      packageRoot,
+      "dist",
+      "src",
+      "adapters",
+      "package-manager",
+      "windows-launcher.ts",
     ),
   );
   writeFileSync(
@@ -219,6 +233,18 @@ unixOnly(
     expect(realpathSync(run.globalEntry)).toBe(realpathSync(run.nativeTarget));
   },
 );
+
+unixOnly("retargets npm symlinks for a bun installer", () => {
+  const run = fixture({
+    platform: "matching",
+    binary: "matching",
+    global: "npm",
+    local: "npm",
+  });
+  install(run, "bun/1.4.5 npm/? node/v26 test");
+  for (const entry of [run.globalEntry, run.localEntry])
+    expect(realpathSync(entry)).toBe(realpathSync(run.nativeTarget));
+});
 
 unixOnly("leaves npm-shaped entries alone for a non-npm installer", () => {
   const run = fixture({
@@ -386,7 +412,7 @@ const realLocalBunxHex =
 const realGlobalBunxHex =
   "69006e007300740061006c006c005c0067006c006f00620061006c005c006e006f00640065005f006d006f00640075006c00650073005c00400073006f0075007400680062007200690063006b005c0066006f007200670065005c0064006900730074005c00620069006e005c0066006f007200670065002e006a007300220000006e006f006400650020007e0000000a00000037ab";
 
-test("patchBunxShim matches real Bun v1.4.5 local and global launcher bytes and re-runs as a no-op", () => {
+test("patchPackageLauncher matches real Bun v1.4.5 local and global launcher bytes and re-runs as a no-op", () => {
   const localRoot = "C:\\project\\node_modules\\@southbrick\\forge";
   const localFile = "C:\\project\\node_modules\\.bin\\forge.bunx";
   const localStock = buildBunxShebang(
@@ -394,11 +420,13 @@ test("patchBunxShim matches real Bun v1.4.5 local and global launcher bytes and 
     "node ",
   );
   expect(localStock.toString("hex")).toBe(realLocalBunxHex);
-  const localPatched = patchBunxShim(localFile, localStock, localRoot);
+  const localPatched = patchPackageLauncher(localFile, localStock, localRoot);
   expect(localPatched).toEqual(
     buildBunxDirect("@southbrick\\forge\\dist\\bin\\forge-native.exe"),
   );
-  expect(patchBunxShim(localFile, localPatched!, localRoot)).toBe(localPatched);
+  expect(patchPackageLauncher(localFile, localPatched!, localRoot)).toBe(
+    localPatched,
+  );
 
   const globalRoot =
     "C:\\bun\\install\\global\\node_modules\\@southbrick\\forge";
@@ -408,18 +436,22 @@ test("patchBunxShim matches real Bun v1.4.5 local and global launcher bytes and 
     "node ",
   );
   expect(globalStock.toString("hex")).toBe(realGlobalBunxHex);
-  const globalPatched = patchBunxShim(globalFile, globalStock, globalRoot);
+  const globalPatched = patchPackageLauncher(
+    globalFile,
+    globalStock,
+    globalRoot,
+  );
   expect(globalPatched).toEqual(
     buildBunxDirect(
       "install\\global\\node_modules\\@southbrick\\forge\\dist\\bin\\forge-native.exe",
     ),
   );
-  expect(patchBunxShim(globalFile, globalPatched!, globalRoot)).toBe(
+  expect(patchPackageLauncher(globalFile, globalPatched!, globalRoot)).toBe(
     globalPatched,
   );
 });
 
-test("patchBunxShim rejects foreign targets, unknown versions, absolute flags and malformed files", () => {
+test("patchPackageLauncher rejects foreign targets, unknown versions, absolute flags and malformed files", () => {
   const root = "C:\\project\\node_modules\\@southbrick\\forge";
   const file = "C:\\project\\node_modules\\.bin\\forge.bunx";
   const stock = buildBunxShebang(
@@ -427,21 +459,21 @@ test("patchBunxShim rejects foreign targets, unknown versions, absolute flags an
     "node ",
   );
   expect(
-    patchBunxShim(
+    patchPackageLauncher(
       file,
       buildBunxShebang("other\\dist\\bin\\forge.js", "node "),
       root,
     ),
   ).toBeUndefined();
   expect(
-    patchBunxShim(
+    patchPackageLauncher(
       file,
       buildBunxDirect("@southbrick\\forge\\dist\\bin\\other.exe"),
       root,
     ),
   ).toBeUndefined();
   expect(
-    patchBunxShim(
+    patchPackageLauncher(
       file,
       buildBunxShebang(
         "@southbrick\\forge\\dist\\bin\\forge.js",
@@ -452,7 +484,7 @@ test("patchBunxShim rejects foreign targets, unknown versions, absolute flags an
     ),
   ).toBeUndefined();
   expect(
-    patchBunxShim(
+    patchPackageLauncher(
       file,
       buildBunxShebang(
         "@southbrick\\forge\\dist\\bin\\forge.js",
@@ -463,23 +495,23 @@ test("patchBunxShim rejects foreign targets, unknown versions, absolute flags an
     ),
   ).toBeUndefined();
   expect(
-    patchBunxShim(
+    patchPackageLauncher(
       file,
       buildBunxShebang("@southbrick\\forge\\dist\\bin\\forge.js", "node"),
       root,
     ),
   ).toBeUndefined();
   expect(
-    patchBunxShim(file, stock.subarray(0, stock.length - 1), root),
+    patchPackageLauncher(file, stock.subarray(0, stock.length - 1), root),
   ).toBeUndefined();
   expect(
-    patchBunxShim(file, stock.subarray(0, stock.length - 4), root),
+    patchPackageLauncher(file, stock.subarray(0, stock.length - 4), root),
   ).toBeUndefined();
-  expect(patchBunxShim(file, Buffer.alloc(4), root)).toBeUndefined();
+  expect(patchPackageLauncher(file, Buffer.alloc(4), root)).toBeUndefined();
   const badTerminator = Buffer.from(stock);
   badTerminator.writeUInt16LE(0x21, 70);
-  expect(patchBunxShim(file, badTerminator, root)).toBeUndefined();
+  expect(patchPackageLauncher(file, badTerminator, root)).toBeUndefined();
   const badLen = Buffer.from(stock);
   badLen.writeUInt32LE(68, badLen.length - 10);
-  expect(patchBunxShim(file, badLen, root)).toBeUndefined();
+  expect(patchPackageLauncher(file, badLen, root)).toBeUndefined();
 });

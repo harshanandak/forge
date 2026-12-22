@@ -704,14 +704,14 @@ async function bunLocalProof(
   workflowTarball: string,
 ): Promise<void> {
   if (!isWindows) return;
-  const folder = join(work, "bun-local");
-  mkdirSync(folder, { recursive: true });
+  const untrusted = join(work, "bun-untrusted");
+  mkdirSync(untrusted, { recursive: true });
   writeFileSync(
-    join(folder, "package.json"),
-    `${JSON.stringify({ name: "native-bun-consumer", version: "0.0.0", private: true })}\n`,
+    join(untrusted, "package.json"),
+    `${JSON.stringify({ name: "native-bun-untrusted", version: "0.0.0", private: true })}\n`,
   );
   writeFileSync(
-    join(folder, "bunfig.toml"),
+    join(untrusted, "bunfig.toml"),
     `[install]\nregistry = "http://127.0.0.1:${registry.port}/"\n`,
   );
   const env: NodeJS.ProcessEnv = {
@@ -721,9 +721,68 @@ async function bunLocalProof(
     FORGE_DAEMON: "0",
   };
   await mustAsync(
-    "bun local install",
+    "bun untrusted local install",
     process.execPath,
-    ["add", "--ignore-scripts", workflowTarball],
+    ["add", workflowTarball],
+    untrusted,
+    env,
+    120_000,
+  );
+  const untrustedBin = join(untrusted, "node_modules", ".bin");
+  const untrustedExe = join(untrustedBin, "forge.exe");
+  const untrustedBunx = join(untrustedBin, "forge.bunx");
+  assert(existsSync(untrustedExe), "untrusted bun forge.exe is missing");
+  assert(existsSync(untrustedBunx), "untrusted bun forge.bunx is missing");
+  const untrustedBytes = readFileSync(untrustedBunx);
+  assert(
+    untrustedBytes.length >= 16 &&
+      untrustedBytes.readUInt16LE(untrustedBytes.length - 2) >> 4 === 2739 &&
+      (untrustedBytes.readUInt16LE(untrustedBytes.length - 2) & 0b0100) !== 0,
+    "untrusted bun forge.bunx should stay on the stock shebang launcher",
+  );
+  assert(
+    !existsSync(
+      join(
+        untrusted,
+        "node_modules",
+        "@southbrick",
+        "forge",
+        "dist",
+        "bin",
+        executable,
+      ),
+    ),
+    "untrusted bun install should not activate the native binary",
+  );
+  const untrustedVersion = run(untrustedExe, ["--version"], untrusted, env);
+  assert(
+    !untrustedVersion.error &&
+      untrustedVersion.status === 0 &&
+      untrustedVersion.stdout.trim() === version,
+    `untrusted bun forge.exe version failed with status ${untrustedVersion.status}`,
+  );
+  say("untrusted bun local install stays on working Node");
+  rmSync(untrusted, { recursive: true, force: true });
+
+  const folder = join(work, "bun-local");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, "package.json"),
+    `${JSON.stringify({
+      name: "native-bun-consumer",
+      version: "0.0.0",
+      private: true,
+      trustedDependencies: ["@southbrick/forge"],
+    })}\n`,
+  );
+  writeFileSync(
+    join(folder, "bunfig.toml"),
+    `[install]\nregistry = "http://127.0.0.1:${registry.port}/"\n`,
+  );
+  await mustAsync(
+    "bun trusted local install",
+    process.execPath,
+    ["add", workflowTarball],
     folder,
     env,
     120_000,
@@ -733,20 +792,7 @@ async function bunLocalProof(
   const bunxFile = join(binDir, "forge.bunx");
   assert(existsSync(bunExe), "bun forge.exe is missing");
   assert(existsSync(bunxFile), "bun forge.bunx is missing");
-  const stockBytes = readFileSync(bunxFile);
-  assert(
-    stockBytes.length >= 16 &&
-      stockBytes.readUInt16LE(stockBytes.length - 2) >> 4 === 2739 &&
-      (stockBytes.readUInt16LE(stockBytes.length - 2) & 0b0100) !== 0,
-    "bun forge.bunx should start as a stock shebang launcher",
-  );
   const packageRoot = join(folder, "node_modules", "@southbrick", "forge");
-  await npmRun(
-    "bun local postinstall",
-    ["--prefix", packageRoot, "run", "postinstall"],
-    folder,
-    npmEnv(registry.port),
-  );
   const patchedBytes = readFileSync(bunxFile);
   assert(
     patchedBytes.length >= 8 &&
@@ -812,7 +858,7 @@ async function bunLocalProof(
     rmSync(native, { force: true });
     renameSync(aside, native);
   }
-  say("bun local entry reaches the native binary");
+  say("trusted bun local entry reaches the native binary");
   rmSync(folder, { recursive: true, force: true });
 }
 
