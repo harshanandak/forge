@@ -42,6 +42,8 @@ const CANARY_AGENT = "CANARY_AGENT_LABEL_4420";
 const CANARY_HARNESS = "CANARY_HARNESS_LABEL_5531";
 const CANARY_PROJECT = "canary-private-project-881";
 const CANARY_CUSTOM_TOOL = "canary_internal_deploy_prod_6642";
+const TEST_AUDIT_KEY = Buffer.alloc(32, 7);
+const OTHER_AUDIT_KEY = Buffer.alloc(32, 9);
 
 function memoryDb(): { readonly db: SqlDatabase; readonly close: () => void } {
   const raw = new Database(":memory:");
@@ -131,7 +133,71 @@ test("safeErrorPayload and safeErrorLog strip messages, stacks, unsafe names, un
   });
 }, 10_000);
 
-test("v2 authorizeToken pseudonymizes device, session, agent and harness in granted and refused logs", async () => {
+test("pseudonymizeTokenAudit uses purpose-derived keyed HMAC, separates fields, correlates per key and omits hashes without a valid key", () => {
+  const expiresAt = "2026-11-20T13:00:00.000Z";
+  const sameText = "laptop";
+  const first = pseudonymizeTokenAudit(
+    {
+      device: sameText,
+      session: "fixture",
+      agent: sameText,
+      harness: "codex",
+      expiresAt,
+    },
+    TEST_AUDIT_KEY,
+  );
+  const correlated = pseudonymizeTokenAudit(
+    {
+      device: sameText,
+      session: "fixture",
+      agent: sameText,
+      harness: "codex",
+      expiresAt,
+    },
+    TEST_AUDIT_KEY,
+  );
+  const otherKey = pseudonymizeTokenAudit(
+    {
+      device: sameText,
+      session: "fixture",
+      agent: sameText,
+      harness: "codex",
+      expiresAt,
+    },
+    OTHER_AUDIT_KEY,
+  );
+  expect(first).toEqual(correlated);
+  expect(first.deviceHash).toMatch(/^[0-9a-f]{64}$/);
+  expect(first.sessionHash).toMatch(/^[0-9a-f]{64}$/);
+  expect(first.agentHash).toMatch(/^[0-9a-f]{64}$/);
+  expect(first.harnessHash).toMatch(/^[0-9a-f]{64}$/);
+  expect(first.expiresAt).toBe(expiresAt);
+  expect(first.deviceHash).not.toBe(first.agentHash);
+  expect(first.deviceHash).not.toBe(otherKey.deviceHash);
+  expect(first.sessionHash).not.toBe(otherKey.sessionHash);
+  expect(first.agentHash).not.toBe(otherKey.agentHash);
+  expect(first.harnessHash).not.toBe(otherKey.harnessHash);
+  const serialized = JSON.stringify(first);
+  for (const label of ["laptop", "claude", "codex", "fixture"])
+    expect(serialized).not.toContain(sha256Hex(label));
+  expect(pseudonymizeTokenAudit({ device: sameText, expiresAt })).toEqual({
+    expiresAt,
+  });
+  expect(
+    pseudonymizeTokenAudit(
+      {
+        device: sameText,
+        session: "fixture",
+        agent: "claude",
+        harness: "codex",
+        expiresAt,
+      },
+      Buffer.alloc(16, 1),
+    ),
+  ).toEqual({ expiresAt });
+}, 10_000);
+
+test("v2 authorizeToken pseudonymizes device, session, agent and harness in granted and refused logs and omits hashes without a key", async () => {
   const { db, close } = memoryDb();
   try {
     for (const stmt of [
@@ -157,9 +223,13 @@ test("v2 authorizeToken pseudonymizes device, session, agent and harness in gran
       lines.push(args.map(String).join(" "));
     });
     try {
-      authorizeToken(db, parts, now + 1);
-      revokeToken(db, issued.id, now + 2);
-      expect(() => authorizeToken(db, parts, now + 3)).toThrow();
+      authorizeToken(db, parts, now + 1, TEST_AUDIT_KEY);
+      authorizeToken(db, parts, now + 2);
+      authorizeToken(db, parts, now + 3, Buffer.alloc(8, 1));
+      revokeToken(db, issued.id, now + 4);
+      expect(() =>
+        authorizeToken(db, parts, now + 5, TEST_AUDIT_KEY),
+      ).toThrow();
     } finally {
       spy.mockRestore();
     }
@@ -170,19 +240,33 @@ test("v2 authorizeToken pseudonymizes device, session, agent and harness in gran
       CANARY_AGENT,
       CANARY_HARNESS,
       issued.token,
+      sha256Hex(CANARY_DEVICE),
+      sha256Hex(CANARY_SESSION),
+      sha256Hex(CANARY_AGENT),
+      sha256Hex(CANARY_HARNESS),
+      sha256Hex("laptop"),
+      sha256Hex("claude"),
+      sha256Hex("codex"),
+      sha256Hex("fixture"),
     ])
       expect(combined).not.toContain(canary);
-    const expectedHolder = pseudonymizeTokenAudit({
-      device: CANARY_DEVICE,
-      session: CANARY_SESSION,
-      agent: CANARY_AGENT,
-      harness: CANARY_HARNESS,
-      expiresAt: new Date(now + 60_000).toISOString(),
-    });
+    const expiresAt = new Date(now + 60_000).toISOString();
+    const expectedHolder = pseudonymizeTokenAudit(
+      {
+        device: CANARY_DEVICE,
+        session: CANARY_SESSION,
+        agent: CANARY_AGENT,
+        harness: CANARY_HARNESS,
+        expiresAt,
+      },
+      TEST_AUDIT_KEY,
+    );
     expect(
       lines.map((line) => JSON.parse(line) as Record<string, unknown>),
     ).toEqual([
       { auth: "granted", ...expectedHolder },
+      { auth: "granted", expiresAt },
+      { auth: "granted", expiresAt },
       { auth: "refused", code: "AUTH_REVOKED", ...expectedHolder },
     ]);
   } finally {
@@ -194,7 +278,7 @@ test("v3 authorizeV3Token pseudonymizes device, session, agent and harness in gr
   const { db, close } = memoryDb();
   try {
     const seal = sealOf(
-      { V3_SEAL_KEY: Buffer.alloc(32, 7).toString("base64url") },
+      { V3_SEAL_KEY: TEST_AUDIT_KEY.toString("base64url") },
       "do-log-scrub-v3",
     );
     const image = provisionV3(
@@ -240,15 +324,26 @@ test("v3 authorizeV3Token pseudonymizes device, session, agent and harness in gr
       CANARY_AGENT,
       CANARY_HARNESS,
       issued.token,
+      sha256Hex(CANARY_DEVICE),
+      sha256Hex(CANARY_SESSION),
+      sha256Hex(CANARY_AGENT),
+      sha256Hex(CANARY_HARNESS),
+      sha256Hex("laptop"),
+      sha256Hex("claude"),
+      sha256Hex("codex"),
+      sha256Hex("fixture"),
     ])
       expect(combined).not.toContain(canary);
-    const expectedHolder = pseudonymizeTokenAudit({
-      device: CANARY_DEVICE,
-      session: CANARY_SESSION,
-      agent: CANARY_AGENT,
-      harness: CANARY_HARNESS,
-      expiresAt: new Date(now + 60_000).toISOString(),
-    });
+    const expectedHolder = pseudonymizeTokenAudit(
+      {
+        device: CANARY_DEVICE,
+        session: CANARY_SESSION,
+        agent: CANARY_AGENT,
+        harness: CANARY_HARNESS,
+        expiresAt: new Date(now + 60_000).toISOString(),
+      },
+      seal.keys[0].bytes,
+    );
     expect(
       lines.map((line) => JSON.parse(line) as Record<string, unknown>),
     ).toEqual([

@@ -229,6 +229,7 @@ import {
   type Seal,
   type TokenFields,
   approvalIdPattern,
+  sealKeys,
   sealOf,
 } from "./v3-seal.ts";
 import {
@@ -1255,6 +1256,10 @@ export class Project {
     return sealOf(this.#env, this.#id);
   }
 
+  #auditKey(): Buffer | undefined {
+    return sealKeys(this.#env.V3_SEAL_KEY)?.[0].bytes;
+  }
+
   #image(db: SqlDatabase, seal: Seal): V3Image {
     if (this.#v3Image === undefined || this.#v3Image.stale)
       this.#v3Image = recoverV3(
@@ -1386,7 +1391,7 @@ export class Project {
         );
       const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
       if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
-      return authorizeToken(db, parts, Date.now());
+      return authorizeToken(db, parts, Date.now(), this.#auditKey());
     };
     if (!v3 && !(await this.#isProvisioned()))
       throw fail("AUTH_INVALID", "Token is not valid");
@@ -3300,7 +3305,7 @@ export class Project {
       if (parts !== undefined) {
         if (view === undefined)
           throw fail("AUTH_INVALID", "Token is not valid");
-        authorize(view, parts, Date.now());
+        authorize(view, parts, Date.now(), this.#auditKey());
       }
       const body = writes ? await bounded(request) : "";
       let requireArm = () => {};
@@ -3311,7 +3316,8 @@ export class Project {
               Date.now() + RETENTION_MS,
               parts === undefined
                 ? Number(request.headers.get("X-Forge-Owner-Expires"))
-                : authorizeToken(view!, parts, Date.now()).expiresAt,
+                : authorizeToken(view!, parts, Date.now(), this.#auditKey())
+                    .expiresAt,
             ),
           );
         } catch (error) {
@@ -3328,7 +3334,7 @@ export class Project {
       const checked =
         parts === undefined
           ? undefined
-          : authorizeToken(view!, parts, Date.now());
+          : authorizeToken(view!, parts, Date.now(), this.#auditKey());
       if (checked !== undefined) {
         const roleV2 = await this.#assertApproverCurrent(
           url.pathname.split("/")[2]!,
@@ -3340,7 +3346,7 @@ export class Project {
       const token =
         parts === undefined
           ? undefined
-          : authorizeToken(view!, parts, Date.now());
+          : authorizeToken(view!, parts, Date.now(), this.#auditKey());
       const device = token?.device ?? owner!;
       if (reads) {
         const subject = url.searchParams.get("subject");
@@ -3361,7 +3367,8 @@ export class Project {
           ? ["owner", owner!, device]
           : ["token", token.id, device],
         () => {
-          if (parts !== undefined) authorize(view!, parts, Date.now());
+          if (parts !== undefined)
+            authorize(view!, parts, Date.now(), this.#auditKey());
         },
         requireArm,
         token?.expiresAt ??
@@ -3436,7 +3443,7 @@ export class Project {
         throw fail("AUTH_INVALID", "Token is not valid");
       const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
       if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
-      const checked = authorizeToken(db, parts, Date.now());
+      const checked = authorizeToken(db, parts, Date.now(), this.#auditKey());
       const stateRole = await this.#assertApproverCurrent(
         route.project,
         checked.approver,
@@ -3450,7 +3457,7 @@ export class Project {
         true,
       );
       // Recheck after the stream; no writable owner is opened by admission.
-      const token = authorizeToken(db, parts, Date.now());
+      const token = authorizeToken(db, parts, Date.now(), this.#auditKey());
       const input = parseStateInput(body);
       if (input.kind !== route.kind)
         throw fail("INPUT_INVALID", "State route and kind must agree");
@@ -3462,7 +3469,7 @@ export class Project {
       );
       if (input.kind === "read") {
         const epoch = await this.#storage.get(STATE_EPOCH);
-        authorizeToken(db, parts, Date.now());
+        authorizeToken(db, parts, Date.now(), this.#auditKey());
         return readState(
           this.#storage,
           input,
@@ -3481,7 +3488,7 @@ export class Project {
           (this.#env as { FORGE_STATE_NAMESPACES?: unknown })
             .FORGE_STATE_NAMESPACES,
         recheck: () => {
-          authorizeToken(db, parts, Date.now());
+          authorizeToken(db, parts, Date.now(), this.#auditKey());
         },
         open: () => this.#openWrite(),
       });
@@ -3808,7 +3815,7 @@ export class Project {
       // The view runs only the token lookup; nothing from the request names a statement.
       const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
       if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
-      const checked = authorizeToken(db, parts, Date.now());
+      const checked = authorizeToken(db, parts, Date.now(), this.#auditKey());
       const v2Role = await this.#assertApproverCurrent(
         commandProject(request)!,
         checked.approver,
@@ -3816,7 +3823,7 @@ export class Project {
       const v2ReadOnly = v2Role !== undefined && !roleAllows(v2Role, "write");
       const body = await bounded(request, MAX_COMMAND_BODY);
       // Synchronous commands stay current; PR verification rechecks inside its commit transaction.
-      const token = authorizeToken(db, parts, Date.now());
+      const token = authorizeToken(db, parts, Date.now(), this.#auditKey());
       let writable = false;
       try {
         return await runCommand(body, {
@@ -3829,7 +3836,7 @@ export class Project {
             .FORGE_CLOUD_ID_PREFIX,
           now: Date.now(),
           recheck: () => {
-            authorize(db, parts, Date.now());
+            authorize(db, parts, Date.now(), this.#auditKey());
           },
           open: () => {
             if (v2ReadOnly)

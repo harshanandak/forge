@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 
 const SAFE_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const SAFE_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const AUDIT_KEY_PURPOSE = "forge/cloud/auth-log-pseudonym/1";
 
 export function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -57,22 +58,39 @@ export interface PseudonymizedTokenAudit {
   readonly expiresAt?: string;
 }
 
+function deriveAuditKey(key: Uint8Array | undefined): Buffer | undefined {
+  if (!(key instanceof Uint8Array) || key.byteLength < 32) return undefined;
+  return createHmac("sha256", key).update(AUDIT_KEY_PURPOSE, "utf8").digest();
+}
+
+function pseudonymizeField(
+  derivedKey: Buffer,
+  field: string,
+  value: string,
+): string {
+  return createHmac("sha256", derivedKey)
+    .update(JSON.stringify([field, value]), "utf8")
+    .digest("hex");
+}
+
 export function pseudonymizeTokenAudit(
   holder: Readonly<Record<string, unknown>>,
+  key?: Uint8Array,
 ): PseudonymizedTokenAudit {
+  const derived = deriveAuditKey(key);
+  const hash = (field: string, value: unknown): string | undefined =>
+    derived !== undefined && typeof value === "string" && value !== ""
+      ? pseudonymizeField(derived, field, value)
+      : undefined;
+  const deviceHash = hash("device", holder.device);
+  const sessionHash = hash("session", holder.session);
+  const agentHash = hash("agent", holder.agent);
+  const harnessHash = hash("harness", holder.harness);
   return {
-    ...(typeof holder.device === "string" && holder.device !== ""
-      ? { deviceHash: sha256Hex(holder.device) }
-      : {}),
-    ...(typeof holder.session === "string" && holder.session !== ""
-      ? { sessionHash: sha256Hex(holder.session) }
-      : {}),
-    ...(typeof holder.agent === "string" && holder.agent !== ""
-      ? { agentHash: sha256Hex(holder.agent) }
-      : {}),
-    ...(typeof holder.harness === "string" && holder.harness !== ""
-      ? { harnessHash: sha256Hex(holder.harness) }
-      : {}),
+    ...(deviceHash === undefined ? {} : { deviceHash }),
+    ...(sessionHash === undefined ? {} : { sessionHash }),
+    ...(agentHash === undefined ? {} : { agentHash }),
+    ...(harnessHash === undefined ? {} : { harnessHash }),
     ...(typeof holder.expiresAt === "string"
       ? { expiresAt: holder.expiresAt }
       : {}),

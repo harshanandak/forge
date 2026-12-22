@@ -280,14 +280,22 @@ export function liveV3Token(
     audit({ auth: "refused", code: "AUTH_INVALID" });
     throw invalid();
   }
+  const auditKey = seal.keys[0].bytes;
   const refuse = (code: string, message: string) => {
-    audit({ auth: "refused", code, ...pseudonymizeTokenAudit(holder(token)) });
+    audit({
+      auth: "refused",
+      code,
+      ...pseudonymizeTokenAudit(holder(token), auditKey),
+    });
     return fail(code, message);
   };
   if (token.revokedAt !== null)
     throw refuse("AUTH_REVOKED", "Token was revoked");
   if (token.expiresAt <= now) throw refuse("AUTH_EXPIRED", "Token expired");
-  audit({ auth: "granted", ...pseudonymizeTokenAudit(holder(token)) });
+  audit({
+    auth: "granted",
+    ...pseudonymizeTokenAudit(holder(token), auditKey),
+  });
   return token;
 }
 
