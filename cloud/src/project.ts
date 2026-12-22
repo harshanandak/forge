@@ -61,6 +61,12 @@ import {
   type DurableStorage,
 } from "./store.ts";
 import {
+  checkStoredFormat,
+  formatStampedStorage,
+  storageFormatRefusal,
+  WORKER_FORMAT_VERSION,
+} from "./format-guard.ts";
+import {
   deviceCallbackProject,
   deviceProjectOf,
   deviceRoute,
@@ -852,6 +858,7 @@ export function syncCommitIssues(
 
 export class Project {
   readonly #storage: DurableStorage;
+  readonly #format: number;
   #opened: { db: SqlDatabase; owner: StateOwner } | undefined;
   #initialized = false;
   #provisioned = false;
@@ -904,7 +911,8 @@ export class Project {
     env?: unknown,
     browser: DeviceBrowserOptions = {},
   ) {
-    this.#storage = ctx.storage;
+    this.#format = ctx.formatVersion ?? WORKER_FORMAT_VERSION;
+    this.#storage = formatStampedStorage(ctx.storage, this.#format);
     this.#limits = limitsFrom(env);
     this.#transcriptPages = transcriptPagesFrom(env);
     this.#bucketFillBytes = bucketFillBytesFrom(env);
@@ -913,7 +921,7 @@ export class Project {
     this.#kmsFetch = ctx.kmsFetch;
     this.#objects = portableObjectStore(
       env,
-      ctx.storage,
+      this.#storage,
       () => this.#dekScope(),
       ctx.kmsFetch,
     );
@@ -947,6 +955,7 @@ export class Project {
   async alarm(): Promise<void> {
     this.#probe = undefined;
     try {
+      if (!checkStoredFormat(this.#storage, this.#format).ok) return;
       const { root, stage } = this.#v3Data();
       await this.#loadRowCipher(root || stage, true);
       await this.#maintain();
@@ -2006,6 +2015,10 @@ export class Project {
   }
 
   webSocketMessage(socket: DurableSocket, message: unknown): void {
+    if (!checkStoredFormat(this.#storage, this.#format).ok) {
+      this.#closeSyncSocket(socket, "superseded");
+      return;
+    }
     if (this.#pendingRevokes > 0) {
       const pending = this.#pendingFor(socket);
       const frame = parseSyncFrame(message);
@@ -2133,6 +2146,12 @@ export class Project {
       let backing: PortableBackingPages | undefined;
       const sqlOnly = request.method === "GET" && routeName === "devices";
       try {
+        const formatRefusal = storageFormatRefusal(
+          request,
+          this.#storage,
+          this.#format,
+        );
+        if (formatRefusal !== undefined) return formatRefusal;
         await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {

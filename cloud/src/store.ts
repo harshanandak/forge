@@ -34,6 +34,7 @@ export interface DurableSockets {
 export interface DurableState {
   readonly storage: DurableStorage;
   readonly testV3?: boolean;
+  readonly formatVersion?: number;
   readonly id?: { toString(): string };
   readonly sockets?: DurableSockets;
   readonly socketPair?: () => readonly [DurableSocket, DurableSocket];
