@@ -27,6 +27,7 @@ The approved absolute gh path, size and modification time are checked on later c
 
 Private device files live under `~/.forge/accounts`. The clone gets one marked include in the
 common Git config, a hashed owned identity file and an applied record referring to the approval audit.
+`audit.jsonl` stays a single append-only JSONL file scanned with a bounded buffer and single-line limit, with durable tail repair on the next append. An older Forge still reads `audit.jsonl` until it passes 1 MiB, then refuses as it does today.
 Another clone of the exact origin inherits the same approval. A changed or orphaned include refuses.
 An interrupted apply resumes on `plan` or `use` only when the clone files are an exact ordered prefix of the approved binding's bytes. Recovery checks the account fingerprint and approval audit, takes over only locks whose recorded owner process is dead, holds both locks, completes missing writes with compare-and-write guards, and appends one apply audit entry. Live or unproven lock owners still refuse. All three exact files already present count as complete and need no recovery audit. `check` stays read-only and names `forge accounts plan` as the repair for a recoverable interruption. Changed, orphaned, declined or out-of-order files still refuse without rewriting them.
 
