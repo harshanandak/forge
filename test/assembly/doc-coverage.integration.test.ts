@@ -377,28 +377,32 @@ async function setup(opts: {
       }
     }
     if (opts.decisionsCount && !opts.breakMemory) {
-      for (let i = 1; i <= opts.decisionsCount; i += 1) {
-        const id = `ADR-${i}`;
-        const isTarget = opts.secondPageLinked && i === opts.decisionsCount;
-        owner.put("forge/memory", `decision-id/${id}`, { number: i }, actor, {
-          expectRevision: 0,
-        });
-        owner.put(
-          "forge/memory",
-          `decision/${String(i).padStart(9, "0")}`,
-          {
-            id,
-            number: i,
-            title: `Decision ${id}`,
-            text: "text",
-            status: "adopted",
-            evidence: isTarget ? [PR_URL] : [],
-            pendingDocTargets: isTarget ? ["docs/guide.md"] : [],
-          },
-          actor,
-          { expectRevision: 0 },
-        );
-      }
+      const entries = Array.from(
+        { length: opts.decisionsCount },
+        (_, index) => {
+          const number = index + 1;
+          const id = `ADR-${number}`;
+          const isTarget =
+            opts.secondPageLinked && number === opts.decisionsCount;
+          return [
+            { key: `decision-id/${id}`, value: { number }, expectRevision: 0 },
+            {
+              key: `decision/${String(number).padStart(9, "0")}`,
+              value: {
+                id,
+                number,
+                title: `Decision ${id}`,
+                text: "text",
+                status: "adopted",
+                evidence: isTarget ? [PR_URL] : [],
+                pendingDocTargets: isTarget ? ["docs/guide.md"] : [],
+              },
+              expectRevision: 0,
+            },
+          ];
+        },
+      ).flat();
+      owner.putMany("forge/memory", entries, actor);
     }
   } finally {
     await lease.close();
