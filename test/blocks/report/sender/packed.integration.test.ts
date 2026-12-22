@@ -3,7 +3,11 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { openWindowsJob } from "../../../../src/adapters/process/windows-job.ts";
+import {
+  openWindowsJob,
+  waitForExit,
+  windowsProcessStartTime,
+} from "../../../../src/adapters/process/windows-job.ts";
 import { session } from "../../../adapters/process/report-handoff.fixture.ts";
 import { packedReportFixture } from "../packed-fixtures.ts";
 import {
@@ -44,35 +48,50 @@ test("packed_sender_outlives_parent_without_console_or_inherited_handles", async
   );
   expect(parent.status, parent.stderr).toBe(0);
   const pid = Number(readFileSync(pidFile, "utf8"));
-  await waitFor(
-    () =>
-      jsonLines(run.info).length === 1 && jsonLines(run.requests).length === 1,
-  );
-  expect(pidAlive(pid), "sender outlives parent").toBe(true);
-  const info = jsonLines(run.info)[0]!;
-  expect(info.argv).toEqual([run.device]);
-  expect(info.ipc).toBe(false);
-  if (!windows) {
-    const observed = await session(pid);
-    expect([observed.pid, observed.group, Number(observed.session)]).toEqual([
-      pid,
-      pid,
-      pid,
-    ]);
+  const exitTarget = windows
+    ? { pid, started: windowsProcessStartTime(pid) }
+    : undefined;
+  let exited = false;
+  const finishSender = async () => {
+    if (exited) return;
+    writeFileSync(run.release, "go");
+    if (exitTarget) await waitForExit([exitTarget], { deadlineMs: 12_000 });
+    else await waitFor(() => !pidAlive(pid));
+    exited = true;
+  };
+  try {
+    await waitFor(
+      () =>
+        jsonLines(run.info).length === 1 &&
+        jsonLines(run.requests).length === 1,
+    );
+    expect(pidAlive(pid), "sender outlives parent").toBe(true);
+    const info = jsonLines(run.info)[0]!;
+    expect(info.argv).toEqual([run.device]);
+    expect(info.ipc).toBe(false);
+    if (!windows) {
+      const observed = await session(pid);
+      expect([observed.pid, observed.group, Number(observed.session)]).toEqual([
+        pid,
+        pid,
+        pid,
+      ]);
+    }
+    await finishSender();
+    const after = await readSenderState(run.device);
+    expect(after.sender?.value).toMatchObject({
+      attempts: 1,
+      code: "acknowledged",
+    });
+    expect(after.pendingDays).toEqual([]);
+    const requests = jsonLines(run.requests);
+    expect(requests[0]).toMatchObject({ day: closedText, method: "POST" });
+    expect(
+      JSON.stringify([info, requests, after, parent.stdout, parent.stderr]),
+    ).not.toContain(SENDER_SECRET);
+  } finally {
+    await finishSender();
   }
-  writeFileSync(run.release, "go");
-  await waitFor(() => !pidAlive(pid));
-  const after = await readSenderState(run.device);
-  expect(after.sender?.value).toMatchObject({
-    attempts: 1,
-    code: "acknowledged",
-  });
-  expect(after.pendingDays).toEqual([]);
-  const requests = jsonLines(run.requests);
-  expect(requests[0]).toMatchObject({ day: closedText, method: "POST" });
-  expect(
-    JSON.stringify([info, requests, after, parent.stdout, parent.stderr]),
-  ).not.toContain(SENDER_SECRET);
 }, 30_000);
 
 test("packed_sender_exits_within_eight_seconds_and_never_recurses", async () => {
