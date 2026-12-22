@@ -227,6 +227,9 @@ test("a write that starts with a common table expression stamps the marker and a
   f.db.run("CREATE TABLE sample (id INTEGER)");
   const storage = formatStampedStorage(f.storage);
   storage.sql.exec("WITH rows AS (SELECT 1 AS id) SELECT id FROM rows");
+  storage.sql.exec(
+    "WITH rows AS (SELECT 'it''s update' AS \"delete\") SELECT * FROM rows -- insert\n/* replace into */",
+  );
   expect(checkStoredFormat(f.storage)).toEqual({
     ok: true,
     requiredVersion: undefined,

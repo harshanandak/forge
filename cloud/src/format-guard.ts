@@ -21,8 +21,11 @@ const BINARY_TOO_OLD =
 const INVALID_MARKER = "Cloud project storage format marker is invalid";
 const STORAGE_TOO_NEW =
   "Cloud Worker binary is older than the project storage format version";
-const READ_STATEMENT =
-  /^\s*(?:SELECT|VALUES|EXPLAIN|WITH(?![\s\S]*\b(?:INSERT|UPDATE|DELETE|REPLACE\s+INTO)\b))\b/i;
+const READ_STATEMENT = /^\s*(?:SELECT|VALUES|EXPLAIN)\b/i;
+const WITH_STATEMENT = /^\s*WITH\b/i;
+const WRITE_KEYWORD = /\b(?:INSERT|UPDATE|DELETE|REPLACE\s+INTO)\b/i;
+const QUOTED_OR_COMMENT =
+  /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\//g;
 const MIN_READER_SCHEMA = `CREATE TABLE IF NOT EXISTS ${PRAGMA_TABLE} (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`;
 const MIN_READER_READ = `SELECT value FROM ${PRAGMA_TABLE} WHERE name=?`;
 const MIN_READER_STAMP = `INSERT INTO ${PRAGMA_TABLE} (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=MAX(value, excluded.value)`;
@@ -120,6 +123,14 @@ export function storageFormatRefusal(
   return checked.ok ? undefined : refusal(request, checked.message);
 }
 
+function readsOnly(statement: string): boolean {
+  if (READ_STATEMENT.test(statement)) return true;
+  return (
+    WITH_STATEMENT.test(statement) &&
+    !WRITE_KEYWORD.test(statement.replace(QUOTED_OR_COMMENT, " "))
+  );
+}
+
 export function formatStampedStorage(
   storage: DurableStorage,
   version = WORKER_FORMAT_VERSION,
@@ -134,7 +145,7 @@ export function formatStampedStorage(
   const wrapped: DurableStorage = {
     sql: {
       exec: (statement, ...bindings) => {
-        if (!READ_STATEMENT.test(statement)) stamp();
+        if (!readsOnly(statement)) stamp();
         return storage.sql.exec(statement, ...bindings);
       },
     },

@@ -1,3 +1,4 @@
+import { STAMPED_GUARD_COST } from "./format-guard-reads.ts";
 import { requestConflict } from "../../cloud/src/lease-command.ts";
 import { prepareReceipt } from "../../cloud/src/command-write.ts";
 import { parseCommand } from "../../cloud/src/issue-commands.ts";
@@ -218,7 +219,7 @@ async function prefix(f: Fixture, previous: number, head: number) {
     fixedRows: reads - 2 * (coveredHead - previous),
     bytes: f.reads.bytes - bytes,
   });
-  expect(reads).toBeLessThanOrEqual(68);
+  expect(reads).toBeLessThanOrEqual(68 + STAMPED_GUARD_COST.rows);
   expect(f.reads.bytes - bytes).toBeLessThanOrEqual(4 * MiB);
   return coveredHead;
 }
