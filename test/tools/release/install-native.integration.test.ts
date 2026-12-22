@@ -20,6 +20,7 @@ import {
   patchWindowsShim,
   readCmdShimTarget,
 } from "../../../bin/install-native.ts";
+import { patchPackageLauncher } from "../../../src/adapters/package-manager/windows-launcher.ts";
 
 setDefaultTimeout(5_000);
 
@@ -86,6 +87,20 @@ function fixture(options: {
       "adapters",
       "package-manager",
       "install-script.ts",
+    ),
+  );
+  copyFileSync(
+    join(
+      import.meta.dirname,
+      "../../../src/adapters/package-manager/windows-launcher.ts",
+    ),
+    join(
+      packageRoot,
+      "dist",
+      "src",
+      "adapters",
+      "package-manager",
+      "windows-launcher.ts",
     ),
   );
   writeFileSync(
@@ -219,6 +234,18 @@ unixOnly(
   },
 );
 
+unixOnly("retargets npm symlinks for a bun installer", () => {
+  const run = fixture({
+    platform: "matching",
+    binary: "matching",
+    global: "npm",
+    local: "npm",
+  });
+  install(run, "bun/1.4.5 npm/? node/v26 test");
+  for (const entry of [run.globalEntry, run.localEntry])
+    expect(realpathSync(entry)).toBe(realpathSync(run.nativeTarget));
+});
+
 unixOnly("leaves npm-shaped entries alone for a non-npm installer", () => {
   const run = fixture({
     platform: "matching",
@@ -351,4 +378,140 @@ test("the Windows fast paths keep shell, cmd and PowerShell argument and exit ha
   )!;
   expect(ps1).toContain("$input | & $forge_native $args");
   expect(ps1).toContain("exit $LASTEXITCODE");
+});
+
+function buildBunxShebang(
+  binPath: string,
+  launcher: string,
+  flags = 0xab37,
+): Buffer {
+  const binBytes = Buffer.from(binPath, "utf16le");
+  const launcherBytes = Buffer.from(launcher, "utf16le");
+  const trailer = Buffer.alloc(10);
+  trailer.writeUInt32LE(binBytes.length, 0);
+  trailer.writeUInt32LE(launcherBytes.length, 4);
+  trailer.writeUInt16LE(flags, 8);
+  return Buffer.concat([
+    binBytes,
+    Buffer.from([0x22, 0x00, 0x00, 0x00]),
+    launcherBytes,
+    trailer,
+  ]);
+}
+
+function buildBunxDirect(binPath: string, flags = 0xab30): Buffer {
+  const trailer = Buffer.alloc(6);
+  trailer.writeUInt16LE(0x22, 0);
+  trailer.writeUInt16LE(0, 2);
+  trailer.writeUInt16LE(flags, 4);
+  return Buffer.concat([Buffer.from(binPath, "utf16le"), trailer]);
+}
+
+const realLocalBunxHex =
+  "400073006f0075007400680062007200690063006b005c0066006f007200670065005c0064006900730074005c00620069006e005c0066006f007200670065002e006a007300220000006e006f00640065002000460000000a00000037ab";
+const realGlobalBunxHex =
+  "69006e007300740061006c006c005c0067006c006f00620061006c005c006e006f00640065005f006d006f00640075006c00650073005c00400073006f0075007400680062007200690063006b005c0066006f007200670065005c0064006900730074005c00620069006e005c0066006f007200670065002e006a007300220000006e006f006400650020007e0000000a00000037ab";
+
+test("patchPackageLauncher matches real Bun v1.4.5 local and global launcher bytes and re-runs as a no-op", () => {
+  const localRoot = "C:\\project\\node_modules\\@southbrick\\forge";
+  const localFile = "C:\\project\\node_modules\\.bin\\forge.bunx";
+  const localStock = buildBunxShebang(
+    "@southbrick\\forge\\dist\\bin\\forge.js",
+    "node ",
+  );
+  expect(localStock.toString("hex")).toBe(realLocalBunxHex);
+  const localPatched = patchPackageLauncher(localFile, localStock, localRoot);
+  expect(localPatched).toEqual(
+    buildBunxDirect("@southbrick\\forge\\dist\\bin\\forge-native.exe"),
+  );
+  expect(patchPackageLauncher(localFile, localPatched!, localRoot)).toBe(
+    localPatched,
+  );
+
+  const globalRoot =
+    "C:\\bun\\install\\global\\node_modules\\@southbrick\\forge";
+  const globalFile = "C:\\bun\\bin\\forge.bunx";
+  const globalStock = buildBunxShebang(
+    "install\\global\\node_modules\\@southbrick\\forge\\dist\\bin\\forge.js",
+    "node ",
+  );
+  expect(globalStock.toString("hex")).toBe(realGlobalBunxHex);
+  const globalPatched = patchPackageLauncher(
+    globalFile,
+    globalStock,
+    globalRoot,
+  );
+  expect(globalPatched).toEqual(
+    buildBunxDirect(
+      "install\\global\\node_modules\\@southbrick\\forge\\dist\\bin\\forge-native.exe",
+    ),
+  );
+  expect(patchPackageLauncher(globalFile, globalPatched!, globalRoot)).toBe(
+    globalPatched,
+  );
+});
+
+test("patchPackageLauncher rejects foreign targets, unknown versions, absolute flags and malformed files", () => {
+  const root = "C:\\project\\node_modules\\@southbrick\\forge";
+  const file = "C:\\project\\node_modules\\.bin\\forge.bunx";
+  const stock = buildBunxShebang(
+    "@southbrick\\forge\\dist\\bin\\forge.js",
+    "node ",
+  );
+  expect(
+    patchPackageLauncher(
+      file,
+      buildBunxShebang("other\\dist\\bin\\forge.js", "node "),
+      root,
+    ),
+  ).toBeUndefined();
+  expect(
+    patchPackageLauncher(
+      file,
+      buildBunxDirect("@southbrick\\forge\\dist\\bin\\other.exe"),
+      root,
+    ),
+  ).toBeUndefined();
+  expect(
+    patchPackageLauncher(
+      file,
+      buildBunxShebang(
+        "@southbrick\\forge\\dist\\bin\\forge.js",
+        "node ",
+        (2738 << 4) | 0b0111,
+      ),
+      root,
+    ),
+  ).toBeUndefined();
+  expect(
+    patchPackageLauncher(
+      file,
+      buildBunxShebang(
+        "@southbrick\\forge\\dist\\bin\\forge.js",
+        "node ",
+        (2739 << 4) | 0b1111,
+      ),
+      root,
+    ),
+  ).toBeUndefined();
+  expect(
+    patchPackageLauncher(
+      file,
+      buildBunxShebang("@southbrick\\forge\\dist\\bin\\forge.js", "node"),
+      root,
+    ),
+  ).toBeUndefined();
+  expect(
+    patchPackageLauncher(file, stock.subarray(0, stock.length - 1), root),
+  ).toBeUndefined();
+  expect(
+    patchPackageLauncher(file, stock.subarray(0, stock.length - 4), root),
+  ).toBeUndefined();
+  expect(patchPackageLauncher(file, Buffer.alloc(4), root)).toBeUndefined();
+  const badTerminator = Buffer.from(stock);
+  badTerminator.writeUInt16LE(0x21, 70);
+  expect(patchPackageLauncher(file, badTerminator, root)).toBeUndefined();
+  const badLen = Buffer.from(stock);
+  badLen.writeUInt32LE(68, badLen.length - 10);
+  expect(patchPackageLauncher(file, badLen, root)).toBeUndefined();
 });

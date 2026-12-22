@@ -108,13 +108,20 @@ function placeBinary(
   return good;
 }
 
-function candidates(root: string): string[] {
+function candidates(
+  root: string,
+  extraWindows: (modules: string, bin: string) => string[],
+): string[] {
   const parent = dirname(root);
   const modules = basename(parent).startsWith("@") ? dirname(parent) : parent;
   const bin = join(modules, ".bin");
   const found = [join(bin, "forge")];
   if (process.platform === "win32") {
-    found.push(join(bin, "forge.cmd"), join(bin, "forge.ps1"));
+    found.push(
+      join(bin, "forge.cmd"),
+      join(bin, "forge.ps1"),
+      ...extraWindows(modules, bin),
+    );
     if (basename(modules).toLowerCase() === "node_modules") {
       const prefix = dirname(modules);
       found.push(
@@ -218,9 +225,29 @@ export function patchWindowsShim(
   return text.slice(0, insertAt) + fast + text.slice(insertAt);
 }
 
-function retargetWindows(entry: string, root: string): void {
+function retargetWindows(
+  entry: string,
+  root: string,
+  isPackageLauncher: (entry: string) => boolean,
+  patchPackageLauncher: (
+    file: string,
+    bytes: Buffer,
+    root: string,
+  ) => Buffer | undefined,
+): void {
   const temporary = join(dirname(entry), `.forge-${process.pid}.new`);
   try {
+    if (isPackageLauncher(entry)) {
+      const bytes = readFileSync(entry);
+      const patched = patchPackageLauncher(entry, bytes, root);
+      if (patched === undefined || patched.equals(bytes)) return;
+      const mode = statSync(entry).mode;
+      rmSync(temporary, { force: true });
+      writeFileSync(temporary, patched);
+      chmodSync(temporary, mode);
+      renameSync(temporary, entry);
+      return;
+    }
     const text = readFileSync(entry, "utf8");
     const patched = patchWindowsShim(entry, text, root);
     if (patched === undefined || patched === text) return;
@@ -238,8 +265,13 @@ async function install(): Promise<void> {
   try {
     const own = ownPackage();
     if (!own) return;
-    const { nativeBinaryWorks, stockInstallScript } =
-      await import("../src/assembly/install-native.ts");
+    const {
+      isPackageLauncher,
+      nativeBinaryWorks,
+      packageLauncherCandidates,
+      patchPackageLauncher,
+      stockInstallScript,
+    } = await import("../src/assembly/install-native.ts");
     if (!stockInstallScript(process.env)) return;
     if (process.env.FORGE_RUNTIME === "node") return;
     const installed = installedNativeFiles(own.root);
@@ -255,8 +287,14 @@ async function install(): Promise<void> {
       process.platform === "win32" ? "forge-native.exe" : "forge-native",
     );
     if (!placeBinary(source, native, own.version, nativeBinaryWorks)) return;
-    for (const entry of candidates(own.root)) {
-      if (process.platform === "win32") retargetWindows(entry, own.root);
+    for (const entry of candidates(own.root, packageLauncherCandidates)) {
+      if (process.platform === "win32")
+        retargetWindows(
+          entry,
+          own.root,
+          isPackageLauncher,
+          patchPackageLauncher,
+        );
       else retargetUnix(entry, own.root, native);
     }
   } catch {

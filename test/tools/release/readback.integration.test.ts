@@ -1004,3 +1004,160 @@ for (const [name, change, expectedCommit] of rows)
       expect(existsSync(marker)).toBe(true);
     }
   }, 15_000);
+
+function bunxShebang(
+  binPath: string,
+  launcher: string,
+  flags = 0xab37,
+): Buffer {
+  const binBytes = Buffer.from(binPath, "utf16le");
+  const launcherBytes = Buffer.from(launcher, "utf16le");
+  const trailer = Buffer.alloc(10);
+  trailer.writeUInt32LE(binBytes.length, 0);
+  trailer.writeUInt32LE(launcherBytes.length, 4);
+  trailer.writeUInt16LE(flags, 8);
+  return Buffer.concat([
+    binBytes,
+    Buffer.from([0x22, 0x00, 0x00, 0x00]),
+    launcherBytes,
+    trailer,
+  ]);
+}
+
+function bunxDirect(binPath: string, flags = 0xab30): Buffer {
+  const trailer = Buffer.alloc(6);
+  trailer.writeUInt16LE(0x22, 0);
+  trailer.writeUInt16LE(0, 2);
+  trailer.writeUInt16LE(flags, 4);
+  return Buffer.concat([Buffer.from(binPath, "utf16le"), trailer]);
+}
+
+if (process.platform === "win32") {
+  const bunRows: [string, () => void, boolean][] = [
+    ["accepted bun launcher", () => {}, true],
+    [
+      "missing bun launcher exe",
+      () => rmSync(`${entryPath}.exe`, { force: true }),
+      false,
+    ],
+    [
+      "missing bun launcher metadata",
+      () => rmSync(`${entryPath}.bunx`, { force: true }),
+      false,
+    ],
+    [
+      "stock bun launcher remains on node",
+      () =>
+        writeFileSync(
+          `${entryPath}.bunx`,
+          bunxShebang("@southbrick\\forge\\dist\\bin\\forge.js", "node "),
+        ),
+      false,
+    ],
+    [
+      "bun launcher points elsewhere",
+      () =>
+        writeFileSync(
+          `${entryPath}.bunx`,
+          bunxDirect("@southbrick\\forge\\dist\\bin\\other.exe"),
+        ),
+      false,
+    ],
+    [
+      "bun launcher truncated",
+      () => writeFileSync(`${entryPath}.bunx`, Buffer.alloc(6)),
+      false,
+    ],
+    [
+      "bun launcher unknown version",
+      () =>
+        writeFileSync(
+          `${entryPath}.bunx`,
+          bunxDirect(
+            "@southbrick\\forge\\dist\\bin\\forge-native.exe",
+            2738 << 4,
+          ),
+        ),
+      false,
+    ],
+    [
+      "bun install with only npm shims",
+      () => {
+        rmSync(`${entryPath}.exe`, { force: true });
+        rmSync(`${entryPath}.bunx`, { force: true });
+        writeEntry(true);
+      },
+      false,
+    ],
+  ];
+  for (const [name, mutate, pass] of bunRows)
+    test(`release readback (Windows Bun): ${name}`, () => {
+      const f = fixture();
+      rmSync(installedModules, { recursive: true, force: true });
+      mkdirSync(join(installedModules, platformName), { recursive: true });
+      mkdirSync(join(installedDist, "bin"), { recursive: true });
+      mkdirSync(join(installedModules, ".bin"), { recursive: true });
+      writeFileSync(join(installedDist, "package.json"), '{"type":"module"}');
+      writeFileSync(join(dirname(installedModules), "bun.lock"), "{}");
+      writeFileSync(
+        join(platformRoot, "package.json"),
+        JSON.stringify({ name: platformName, version }),
+      );
+      writeFileSync(join(platformRoot, nativeExecutable), platformBinary);
+      writeFileSync(activatedPath, platformBinary);
+      writeFileSync(`${entryPath}.exe`, "stub");
+      writeFileSync(
+        `${entryPath}.bunx`,
+        bunxDirect("@southbrick\\forge\\dist\\bin\\forge-native.exe"),
+      );
+      mutate();
+      writeFileSync(
+        join(installedDist, "build.json"),
+        JSON.stringify(f.record),
+      );
+      f.bundle.bundle.dsseEnvelope.payload = Buffer.from(
+        JSON.stringify(f.statement),
+      ).toString("base64");
+      f.platformBundle.bundle.dsseEnvelope.payload = Buffer.from(
+        JSON.stringify(f.platformStatement),
+      ).toString("base64");
+      const entryJs = join(installedDist, "bin", "forge.js");
+      writeFileSync(
+        entryJs,
+        `process.stdout.write(${JSON.stringify(JSON.stringify(f.identity))});`,
+      );
+      const auditPath = join(dir, "bun-audit.json");
+      const lockPath = join(dir, "bun-lock.json");
+      writeFileSync(auditPath, JSON.stringify(f.audit));
+      writeFileSync(lockPath, JSON.stringify(f.lock));
+      const bun = Bun.which("bun");
+      if (!bun) throw new Error("Bun required for release policy tests");
+      const out = Bun.spawnSync(
+        [
+          bun,
+          resolve(import.meta.dirname, "../../../tools/release/readback.mjs"),
+          entryJs,
+          auditPath,
+          lockPath,
+          platformDir,
+          "native",
+        ],
+        {
+          env: {
+            ...process.env,
+            VERSION: version,
+            GITHUB_SHA: commit,
+            CI_RUN: "12345",
+            TARBALL: tarball,
+          },
+          timeout: 10_000,
+        },
+      );
+      expect(out.exitCode === 0, out.stderr.toString()).toBe(pass);
+      if (name === "bun launcher points elsewhere") {
+        const output = `${out.stdout.toString()}\n${out.stderr.toString()}`;
+        expect(output).not.toContain(installedModules);
+        expect(output).not.toContain(dir);
+      }
+    }, 15_000);
+}

@@ -1,4 +1,9 @@
 export { stockInstallScript } from "../adapters/package-manager/install-script.ts";
+export {
+  isPackageLauncher,
+  packageLauncherCandidates,
+  patchPackageLauncher,
+} from "../adapters/package-manager/windows-launcher.ts";
 import { probeExecutable } from "../adapters/process/probe.ts";
 
 export function nativeBinaryWorks(target: string, version: string): boolean {
