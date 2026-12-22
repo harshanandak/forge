@@ -9,6 +9,7 @@ import {
 } from "../../adapters/fs/durable-io.ts";
 import {
   nodeConfigFiles,
+  resolveIn,
   writeDurableIfExpected,
 } from "../../adapters/fs/index.ts";
 import { readNamedFiles } from "../../adapters/fs/named-files.ts";
@@ -31,6 +32,7 @@ import {
 import {
   APPLIED_SCHEMA_VERSION,
   buildApplyJournal,
+  isRemovableStandalonePath,
   parseAppliedState,
   parseApplyJournal,
   planApply,
@@ -731,6 +733,7 @@ async function apply(
         bundleDigest: bundle.bundleDigest,
         sections: plan.sections,
         files: plan.ownership,
+        fileKinds: plan.fileKinds,
         updatedAt: now,
       };
       assertPrivateRecordValid(
@@ -747,6 +750,18 @@ async function apply(
 
       for (const write of changedWrites) {
         const before = existing.get(write.path);
+        if (write.action === "delete") {
+          if (before instanceof Uint8Array) {
+            if (!isRemovableStandalonePath(write.path))
+              refuse(
+                "ACCOUNT_INTEGRITY",
+                "Refused to delete outside removable standalone roots.",
+              );
+            resolveIn(homedir(), write.path, "refuse-all");
+            homeFiles.remove(write.path, before);
+          }
+          continue;
+        }
         writeDurableIfExpected(
           homedir(),
           write.path,
@@ -761,6 +776,14 @@ async function apply(
           actual = homeFiles.read(write.path, INSTALLED_BYTES);
         } catch {
           actual = undefined;
+        }
+        if (write.action === "delete") {
+          if (actual !== undefined)
+            refuse(
+              "ACCOUNT_INTEGRITY",
+              "Post-delete verification failed; inspect agent-config-journal.json.",
+            );
+          continue;
         }
         if (actual === undefined || digestBytes(actual) !== write.afterSha256)
           refuse(

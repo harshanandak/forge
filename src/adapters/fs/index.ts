@@ -459,7 +459,11 @@ export function nodeConfigFiles(
       }
     },
     remove(path, expected) {
-      const target = resolveIn(root, path, "keep");
+      const target = resolveIn(
+        root,
+        path,
+        options.strict ? "refuse-all" : "keep",
+      );
       const claimed = join(
         dirname(target),
         `.${basename(target)}.${randomUUID()}.claim`,

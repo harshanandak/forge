@@ -1272,3 +1272,116 @@ test("setup route stays fail-open when the quota snapshot path is untraversable 
     expect(quota.warning).toMatch(/^quota snapshot/);
   }
 });
+
+test("setup apply writes Claude skills, deletes removed standalone files, refuses edited or unowned removals, and emits external skill notices", async () => {
+  using f = fixture();
+  f.config(
+    "agent-config.yaml",
+    `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/*]
+  workflows: [workflows/dispatch.ts]
+  hooks: [hooks/guard.js]
+`,
+  );
+  f.config(
+    "skills/extra/SKILL.md",
+    "---\nname: extra\ndescription: Extra skill.\n---\nExtra.\n",
+  );
+  f.config(
+    "skills/external.json",
+    JSON.stringify({ skills: ["ext-alpha", { name: "ext-beta" }] }),
+  );
+  f.config("workflows/dispatch.ts", "export const run = true;\n");
+  f.config("hooks/guard.js", "export const guard = true;\n");
+  f.write(join(f.home, ".agents/skills/unowned/SKILL.md"), "Unowned.\n");
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+
+  const first = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  expect(first.exitCode).toBe(0);
+  expect(
+    readFileSync(join(f.home, ".agents/skills/review/SKILL.md"), "utf8"),
+  ).toContain("Reviews changes.");
+  expect(
+    readFileSync(join(f.home, ".claude/skills/review/SKILL.md"), "utf8"),
+  ).toContain("Reviews changes.");
+  expect(
+    readFileSync(join(f.home, ".claude/skills/extra/SKILL.md"), "utf8"),
+  ).toContain("Extra.");
+  expect(
+    readFileSync(join(f.home, ".agents/hooks/guard.js"), "utf8"),
+  ).toContain("guard");
+  expect(
+    readFileSync(join(f.home, ".t3/workflows/dispatch.ts"), "utf8"),
+  ).toContain("run");
+  expect(first.envelope).toMatchObject({
+    ok: true,
+    result: {
+      notices: [
+        {
+          code: "MANUAL_STEP",
+          flag: "externalSkills",
+        },
+      ],
+    },
+  });
+  if (!first.envelope.ok) throw new Error("apply failed");
+  const notices = (
+    first.envelope.result as { notices: readonly { instruction: string }[] }
+  ).notices;
+  expect(notices[0]?.instruction).toContain("ext-alpha");
+  expect(notices[0]?.instruction).toContain("ext-beta");
+
+  f.config(
+    "agent-config.yaml",
+    `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/review]
+`,
+  );
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+
+  f.write(join(f.home, ".agents/hooks/guard.js"), "local edit\n");
+  const refused = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  expect(refused.exitCode).not.toBe(0);
+  expect(refused.envelope).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      observed: {
+        refusals: [
+          expect.objectContaining({
+            code: "DRIFT_LOCAL_EDIT",
+            path: ".agents/hooks/guard.js",
+          }),
+        ],
+      },
+    },
+  });
+  expect(existsSync(join(f.home, ".agents/skills/extra/SKILL.md"))).toBe(true);
+
+  f.write(
+    join(f.home, ".agents/hooks/guard.js"),
+    "export const guard = true;\n",
+  );
+  const second = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  expect(second.exitCode).toBe(0);
+  expect(existsSync(join(f.home, ".agents/skills/extra/SKILL.md"))).toBe(false);
+  expect(existsSync(join(f.home, ".claude/skills/extra/SKILL.md"))).toBe(false);
+  expect(existsSync(join(f.home, ".agents/hooks/guard.js"))).toBe(false);
+  expect(existsSync(join(f.home, ".t3/workflows/dispatch.ts"))).toBe(false);
+  expect(existsSync(join(f.home, ".agents/skills/review/SKILL.md"))).toBe(true);
+  expect(existsSync(join(f.home, ".claude/skills/review/SKILL.md"))).toBe(true);
+  expect(existsSync(join(f.home, ".agents/skills/unowned/SKILL.md"))).toBe(
+    true,
+  );
+}, 60_000);

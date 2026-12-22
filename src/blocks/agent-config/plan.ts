@@ -43,6 +43,37 @@ export const CHANGE_SECTIONS = [
 ] as const;
 export type ChangeSection = (typeof CHANGE_SECTIONS)[number];
 export type WriteKind = "standalone" | "block" | "json-keys" | "yaml-keys";
+export type ApplyNotice =
+  | HygieneNotice
+  | {
+      readonly code: "MANUAL_STEP";
+      readonly harness: string;
+      readonly flag: "externalSkills";
+      readonly instruction: string;
+    };
+
+export const REMOVABLE_STANDALONE_ROOTS = [
+  ".agents/skills/",
+  ".agents/hooks/",
+  ".claude/skills/",
+  ".t3/workflows/",
+] as const;
+
+export function isRemovableStandalonePath(path: string): boolean {
+  if (!REMOVABLE_STANDALONE_ROOTS.some((root) => path.startsWith(root)))
+    return false;
+  const segments = path.split("/");
+  return (
+    segments.length >= 3 &&
+    !segments.some(
+      (segment) =>
+        segment === "" ||
+        segment === "." ||
+        segment === ".." ||
+        segment.includes("\\"),
+    )
+  );
+}
 
 const DIGEST_RE = "^sha256:[0-9a-f]{64}$";
 const PROFILE_SCHEMA = {
@@ -81,6 +112,12 @@ const APPLIED_STATE_SCHEMA: SchemaObject = {
     files: {
       type: "object",
       additionalProperties: { type: "string", pattern: DIGEST_RE },
+    },
+    fileKinds: {
+      type: "object",
+      additionalProperties: {
+        enum: ["standalone", "block", "json-keys", "yaml-keys"],
+      },
     },
     updatedAt: { type: "string", minLength: 1, maxLength: 64 },
   },
@@ -124,6 +161,7 @@ const JOURNAL_SCHEMA: SchemaObject = {
         properties: {
           path: { type: "string", minLength: 1, maxLength: 512 },
           kind: { enum: ["standalone", "block", "json-keys", "yaml-keys"] },
+          action: { enum: ["write", "delete"] },
           keysPatched: {
             type: "array",
             items: JOURNAL_KEY_SCHEMA,
@@ -147,6 +185,7 @@ export interface AppliedStateRecord {
   readonly bundleDigest: string;
   readonly sections: Readonly<Record<ChangeSection, string>>;
   readonly files: Readonly<Record<string, string>>;
+  readonly fileKinds?: Readonly<Record<string, WriteKind>>;
   readonly updatedAt: string;
 }
 
@@ -159,6 +198,7 @@ export interface JournalKeyValue {
 export interface JournalEntry {
   readonly path: string;
   readonly kind: WriteKind;
+  readonly action?: "write" | "delete";
   readonly keysPatched?: readonly (readonly string[])[];
   readonly beforeSha256?: string;
   readonly expectedAfterSha256: string;
@@ -187,6 +227,7 @@ export interface PlanRefusal {
 export interface PlannedWrite {
   readonly path: string;
   readonly kind: WriteKind;
+  readonly action?: "write" | "delete";
   readonly changed: boolean;
   readonly beforeSha256: string | undefined;
   readonly afterSha256: string;
@@ -201,7 +242,8 @@ export type ApplyPlanResult =
       readonly sections: Readonly<Record<ChangeSection, string>>;
       readonly changedSections: readonly ChangeSection[];
       readonly ownership: Readonly<Record<string, string>>;
-      readonly notices: readonly HygieneNotice[];
+      readonly fileKinds: Readonly<Record<string, WriteKind>>;
+      readonly notices: readonly ApplyNotice[];
     }
   | { readonly ok: false; readonly refusals: readonly PlanRefusal[] };
 
@@ -265,6 +307,7 @@ export function buildApplyJournal(options: {
       return {
         path: write.path,
         kind: write.kind,
+        ...(write.action === "delete" ? { action: "delete" as const } : {}),
         ...(states.length > 0
           ? { keysPatched: states.map(({ key }) => key) }
           : {}),
@@ -350,9 +393,13 @@ function bundleStandaloneTargets(
   bundle: CompiledSystemBundle,
 ): readonly { readonly path: string; readonly content: Uint8Array }[] {
   const targets: { path: string; content: Uint8Array }[] = [];
+  const hasClaude = bundle.manifest.profile.harnesses.includes("claude");
   for (const skill of bundle.skills)
-    for (const file of skill.files)
+    for (const file of skill.files) {
       targets.push({ path: `.agents/${file.path}`, content: file.content });
+      if (hasClaude)
+        targets.push({ path: `.claude/${file.path}`, content: file.content });
+    }
   const routingFile = bundle.routing.find(
     ({ path }) => path === bundle.manifest.profile.routing,
   );
@@ -368,14 +415,77 @@ function bundleStandaloneTargets(
   return targets;
 }
 
+function isRemovableOwnedStandalone(
+  path: string,
+  previous: AppliedStateRecord | undefined,
+): boolean {
+  if (path.includes("#") || path in MCP_KEY_BY_PATH) return false;
+  if (!isRemovableStandalonePath(path)) return false;
+  const kind = previous?.fileKinds?.[path];
+  return kind === undefined || kind === "standalone";
+}
+
+function externalSkillNotices(bundle: CompiledSystemBundle): ApplyNotice[] {
+  const notices: ApplyNotice[] = [];
+  for (const file of bundle.externalSkills) {
+    const text = decodeUtf8(file.content);
+    let names: string[] | undefined;
+    if (text !== undefined) {
+      try {
+        const parsed: unknown = parseJsonWithUniqueNames(text);
+        const list = Array.isArray(parsed)
+          ? parsed
+          : parsed !== null &&
+              typeof parsed === "object" &&
+              Array.isArray((parsed as { skills?: unknown }).skills)
+            ? (parsed as { skills: unknown[] }).skills
+            : undefined;
+        if (list !== undefined) {
+          if (list.length === 0) continue;
+          names = [
+            ...new Set(
+              list.flatMap((entry) => {
+                if (typeof entry === "string" && entry.trim() !== "")
+                  return [entry.trim()];
+                if (entry !== null && typeof entry === "object") {
+                  const record = entry as { name?: unknown; id?: unknown };
+                  if (typeof record.name === "string" && record.name.trim())
+                    return [record.name.trim()];
+                  if (typeof record.id === "string" && record.id.trim())
+                    return [record.id.trim()];
+                }
+                return [];
+              }),
+            ),
+          ];
+        }
+      } catch {
+        names = undefined;
+      }
+    }
+    const label =
+      names !== undefined && names.length > 0
+        ? `: ${names.join(", ")}`
+        : " (entries could not be enumerated)";
+    notices.push({
+      code: "MANUAL_STEP",
+      harness: "all",
+      flag: "externalSkills",
+      instruction: `Install external skills manually from ${file.path}${label}. Forge does not install external skills.`,
+    });
+  }
+  return notices;
+}
+
 export function planTargetPaths(
   bundle: CompiledSystemBundle,
   instructions: readonly RenderedFile[],
   mcp: readonly RenderedServers[],
   previous?: AppliedStateRecord,
 ): string[] {
-  const prevMcp = Object.keys(previous?.files ?? {}).filter(
-    (path) => path in MCP_KEY_BY_PATH,
+  const prevOwned = Object.keys(previous?.files ?? {}).filter(
+    (path) =>
+      path in MCP_KEY_BY_PATH || isRemovableOwnedStandalone(path, previous),
   );
   return [
     ...new Set([
@@ -383,7 +493,7 @@ export function planTargetPaths(
       ...bundleStandaloneTargets(bundle).map(({ path }) => path),
       ...mcp.map(({ path }) => path),
       ...hygieneTargetPaths(bundle),
-      ...prevMcp,
+      ...prevOwned,
     ]),
   ].sort();
 }
@@ -964,7 +1074,44 @@ export function planApply(options: {
     else writes.push(nextWrite);
   }
 
+  const activePaths = new Set<string>([
+    ...instructions.map(({ path }) => path),
+    ...bundleStandaloneTargets(bundle).map(({ path }) => path),
+    ...mcp.map(({ path }) => path),
+    ...hygiene.patches.map(({ path }) => path),
+  ]);
+  for (const [path, prevOwned] of Object.entries(previous?.files ?? {})) {
+    if (activePaths.has(path) || !isRemovableOwnedStandalone(path, previous))
+      continue;
+    const cur = readEntry(path);
+    if (!cur.ok || cur.bytes === undefined) continue;
+    const beforeSha256 = digestBytes(cur.bytes);
+    if (beforeSha256 !== prevOwned) {
+      refuse(
+        "DRIFT_LOCAL_EDIT",
+        path,
+        "Local file has unowned edits; reconcile before removing.",
+      );
+      continue;
+    }
+    writes.push({
+      path,
+      kind: "standalone",
+      action: "delete",
+      changed: true,
+      beforeSha256,
+      afterSha256: beforeSha256,
+      ownershipDigest: beforeSha256,
+      content: new Uint8Array(),
+    });
+  }
+
   if (refusals.length > 0) return { ok: false, refusals };
+  const fileKinds: Record<string, WriteKind> = {};
+  for (const write of writes) {
+    if (write.action !== "delete" && write.path in ownership)
+      fileKinds[write.path] = write.kind;
+  }
   const sections = sectionDigests(bundle);
   return {
     ok: true,
@@ -976,6 +1123,7 @@ export function planApply(options: {
       sections,
     ),
     ownership,
-    notices: hygiene.notices,
+    fileKinds,
+    notices: [...hygiene.notices, ...externalSkillNotices(bundle)],
   };
 }

@@ -347,6 +347,12 @@ function restoreStandaloneEntry(
   current: Uint8Array | undefined,
 ): void {
   const digest = current ? digestBytes(current) : undefined;
+  if (entry.action === "delete") {
+    if (digest === entry.beforeSha256) return;
+    if (current !== undefined && !context.force) return conflict(entry.path);
+    writeRestored(context, entry, backupBytes(context, entry), current);
+    return;
+  }
   const created = entry.backupFile === undefined;
   if ((current === undefined && created) || digest === entry.beforeSha256)
     return;
