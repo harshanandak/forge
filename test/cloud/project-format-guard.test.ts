@@ -239,3 +239,46 @@ test("a write that starts with a common table expression stamps the marker and a
   );
   expect(markerOf(f)).toBe(WORKER_FORMAT_VERSION);
 });
+
+test("a storage limit hit while reading the marker is named in each route's own reply shape", async () => {
+  const f = guardFixture(env);
+  const exec = f.storage.sql.exec;
+  for (const [message, error] of [
+    [
+      "Exceeded allowed rows read in Durable Objects free tier.",
+      {
+        code: "QUOTA_EXHAUSTED",
+        message: "Durable Object daily quota exhausted; retry after 00:00 UTC",
+        retry: "safe",
+      },
+    ],
+    [
+      "database or disk is full: SQLITE_FULL",
+      {
+        code: "STORAGE_LIMIT_EXCEEDED",
+        message: "Project storage limit exceeded",
+        retry: "never",
+      },
+    ],
+  ] as const) {
+    f.storage.sql.exec = () => {
+      throw new Error(message);
+    };
+    for (const [route, body] of [
+      ["status", undefined],
+      ["dump", undefined],
+      ["devices", { device: "laptop", ttlMs: 60_000 }],
+      ["restore", {}],
+    ] as const) {
+      const reply = await f.send(route, body);
+      expect(reply.status).toBe(503);
+      expect(reply.body).toEqual({ ok: false, error });
+    }
+    for (const route of ["state/read", "command"])
+      expect(await f.send(route, create)).toMatchObject({
+        status: 503,
+        body: { ok: false, status: "FAIL", warnings: [], error },
+      });
+  }
+  f.storage.sql.exec = exec;
+});

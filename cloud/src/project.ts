@@ -16,7 +16,7 @@ import {
   type CommandRateLimiter,
 } from "./command-rate-limit.ts";
 import { safeErrorLog } from "./safe-log.ts";
-import { storageFailure } from "./storage-failure.ts";
+import { storageFailure, storageResponse } from "./storage-failure.ts";
 import {
   canonicalJson,
   digestBytes,
@@ -865,6 +865,12 @@ export function syncCommitIssues(
     .sort((a, b) => Number(a) - Number(b))
     .map((number) => `${prefix}-${number}`);
 }
+
+const repliesTyped = (request: Request): boolean =>
+  isStatePath(request) ||
+  commandProject(request) !== undefined ||
+  mcpProject(request) !== undefined ||
+  feedbackBucketProject(request) !== undefined;
 
 export interface ProjectOptions {
   readonly commandRateLimit?: CommandRateLimitOptions;
@@ -2157,6 +2163,19 @@ export class Project {
     }
   }
 
+  #formatRefusal(request: Request): Response | undefined {
+    try {
+      return storageFormatRefusal(request, this.#storage, this.#format);
+    } catch (error) {
+      const reply = repliesTyped(request)
+        ? undefined
+        : storageResponse(error, false, undefined, STATUS);
+      if (reply === undefined) throw error;
+      void request.body?.cancel().catch(() => undefined);
+      return reply;
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
     const revoking = request.method === "POST" && routeName === "revoke";
@@ -2166,11 +2185,7 @@ export class Project {
       let backing: PortableBackingPages | undefined;
       const sqlOnly = request.method === "GET" && routeName === "devices";
       try {
-        const formatRefusal = storageFormatRefusal(
-          request,
-          this.#storage,
-          this.#format,
-        );
+        const formatRefusal = this.#formatRefusal(request);
         if (formatRefusal !== undefined) return formatRefusal;
         await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
@@ -2234,12 +2249,7 @@ export class Project {
           "AUTH_FORBIDDEN",
           "The requested project does not match this object",
         );
-        if (
-          isStatePath(request) ||
-          commandProject(request) !== undefined ||
-          mcpProject(request) !== undefined ||
-          feedbackBucketProject(request) !== undefined
-        )
+        if (repliesTyped(request))
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
       }
@@ -2255,12 +2265,7 @@ export class Project {
             if (publicRoute) throw fail("AUTH_FORBIDDEN", LOGIN_REFUSAL);
             if (ADMIN_ROUTE.test(subroute) || !this.#id?.toString()) {
               const refusal = this.#refusal();
-              if (
-                isStatePath(request) ||
-                commandProject(request) !== undefined ||
-                mcpProject(request) !== undefined ||
-                feedbackBucketProject(request) !== undefined
-              )
+              if (repliesTyped(request))
                 return Response.json(failed(refusal.error), {
                   status: STATUS[refusal.error.code] ?? 500,
                 });
