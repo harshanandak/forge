@@ -11,7 +11,10 @@ import {
 } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { gitExecutable } from "../../tools/git-executable.ts";
-import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
+import {
+  inlineGithubEnv,
+  inlineWorkPrimitives,
+} from "../../tools/bundle-work-primitives.ts";
 import {
   cpSync,
   existsSync,
@@ -359,7 +362,7 @@ beforeAll(async () => {
     ),
     join(work!, "record-primitives.ts"),
   );
-  const compiled = (source: string, name: string) => {
+  const compiled = async (source: string, name: string) => {
     const target = join(staging, name);
     cpSync(source, target, {
       recursive: true,
@@ -370,16 +373,20 @@ beforeAll(async () => {
     );
     writeFileSync(
       join(target, "entry.cjs"),
-      name === "work" ? workEntry : entry,
+      name === "work"
+        ? workEntry
+        : name === "check"
+          ? await inlineGithubEnv(entry, source)
+          : entry,
     );
     return target;
   };
   const check = fileURLToPath(firstPartyBlocks["forge/check"]!);
   const stages = new Map([
     [memory!, stageBlock("memory", staging)],
-    [work!, compiled(work!, "work")],
-    [cloud!, compiled(cloud!, "cloud")],
-    [check, compiled(check, "check")],
+    [work!, await compiled(work!, "work")],
+    [cloud!, await compiled(cloud!, "cloud")],
+    [check, await compiled(check, "check")],
   ]);
   const open = blockCapture.open.bind(blockCapture);
   capture = spyOn(blockCapture, "open").mockImplementation((path) =>

@@ -38,10 +38,13 @@ export async function inlineWorkPrimitives(
     files,
     'require("./file-declarations.ts")',
   );
-  const githubEnv = join(dirname(path), "../../contract/github-env.ts");
+  return inlineGithubEnv(withFiles, dirname(path));
+}
+
+export function inlineGithubEnv(entry: string, block: string): Promise<string> {
   return inlineModule(
-    withFiles,
-    githubEnv,
+    entry,
+    join(block, "../../contract/github-env.ts"),
     'require("../../contract/github-env.ts")',
   );
 }
