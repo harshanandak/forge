@@ -159,15 +159,19 @@ export async function verifyMergedPr(args: {
   const unreadable = (what: string): never =>
     refuse("UNAVAILABLE", `Provider returned ${what}`);
   const env = environment.select(DOC_SYNC_ENV);
-  const gh = proc.resolve("gh", env);
-  const git = proc.resolve("git", env);
-  if (gh.kind !== "resolved" || git.kind !== "resolved")
-    refuse("UNAVAILABLE", "Install gh and git and put them on PATH");
+  const missing = "Install gh and git and put them on PATH";
+  const ghProbe = proc.resolve("gh", env);
+  const gh =
+    ghProbe.kind === "resolved" ? ghProbe : refuse("UNAVAILABLE", missing);
+  const gitProbe = proc.resolve("git", env);
+  const git =
+    gitProbe.kind === "resolved" ? gitProbe : refuse("UNAVAILABLE", missing);
   const run = (
     exe: ResolvedExecutable,
     argv: readonly string[],
     maxOutputBytes: number,
-  ) => runProvider(proc, exe, argv, env, signal, deadline, maxOutputBytes);
+  ) =>
+    runProvider(proc, exe, argv, env, signal, deadline, maxOutputBytes, fail);
   const pinned =
     repositoryPin(
       (await run(git, ["config", "--get", "remote.origin.url"], 8192)).stdout,
