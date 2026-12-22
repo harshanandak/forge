@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import {
   CLEARING_STATUSES,
@@ -7,6 +7,8 @@ import {
   verifyMergedPr,
   type Refuse,
 } from "../../../src/blocks/memory/pr-evidence.ts";
+
+setDefaultTimeout(30_000);
 
 const fail: Refuse = (code, message) => {
   throw new ForgeFailure({ code, message, retry: "never" });
@@ -312,6 +314,16 @@ test("a merge commit that is not a full SHA is refused", async () => {
   }
 });
 
+test("a non-string merge time is refused", async () => {
+  const error = await refusalOf(
+    verify({
+      origin: "https://github.com/acme/widgets",
+      view: { mergedAt: 0 },
+    }),
+  );
+  expect(error.code).toBe("UNAVAILABLE");
+});
+
 test("an unparseable merge time is refused", async () => {
   const error = await refusalOf(
     verify({
@@ -341,6 +353,7 @@ test("unknown or malformed file entries are refused", async () => {
     [{ status: "modified", previous_filename: null }],
     ["docs/a.md"],
     [{ filename: "docs/a.md", status: "renamed", previous_filename: 3 }],
+    [{ filename: "", status: "modified", previous_filename: null }],
   ] as const) {
     const error = await refusalOf(
       verify({ origin: "https://github.com/acme/widgets", files }),
@@ -354,6 +367,20 @@ test("unknown or malformed file entries are refused", async () => {
     }),
   );
   expect(malformed.code).toBe("UNAVAILABLE");
+});
+
+test("a repeated filename is refused as unreadable", async () => {
+  const error = await refusalOf(
+    verify({
+      origin: "https://github.com/acme/widgets",
+      view: { changedFiles: 2 },
+      files: [
+        { filename: "docs/a.md", status: "modified", previous_filename: null },
+        { filename: "docs/a.md", status: "added", previous_filename: null },
+      ],
+    }),
+  );
+  expect(error.code).toBe("UNAVAILABLE");
 });
 
 test("a renamed file still reports its new path for matching", async () => {

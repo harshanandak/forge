@@ -237,7 +237,8 @@ export async function verifyMergedPr(args: {
       `PR #${ref.number} merged into ${String(row.baseRefName)}, not ${base}`,
     );
   const mergeOid = (row.mergeCommit as { oid?: unknown } | null)?.oid;
-  const mergedAt = Date.parse(row.mergedAt as string);
+  const mergedAt =
+    typeof row.mergedAt === "string" ? Date.parse(row.mergedAt) : Number.NaN;
   if (
     typeof mergeOid !== "string" ||
     !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(mergeOid) ||
@@ -266,6 +267,7 @@ export async function verifyMergedPr(args: {
     4_000_000,
   );
   const files: ChangedFile[] = [];
+  const seen = new Set<string>();
   for (const line of listed.stdout.split("\n")) {
     if (line.trim().length === 0) continue;
     const entry = parsedJson(
@@ -278,6 +280,7 @@ export async function verifyMergedPr(args: {
     const previous = entry.previous_filename;
     if (
       typeof filename !== "string" ||
+      filename.length === 0 ||
       typeof status !== "string" ||
       !FILE_STATUSES.has(status) ||
       (previous !== undefined &&
@@ -285,7 +288,10 @@ export async function verifyMergedPr(args: {
         typeof previous !== "string")
     )
       unreadable("an unreadable changed-file entry");
-    files.push({ filename: filename as string, status: status as string });
+    const name = filename as string;
+    if (seen.has(name)) unreadable("an unreadable changed-file entry");
+    seen.add(name);
+    files.push({ filename: name, status: status as string });
   }
   const fileCount = row.changedFiles as number;
   if (files.length !== fileCount)
