@@ -153,6 +153,7 @@ const inputValue = (html: string, name: string): string => {
 };
 const resultCode = (html: string): string =>
   /<code[^>]*\bclass="result"[^>]*>([^<]+)<\/code>/.exec(html)?.[1] ?? "";
+const storedOf = (shown: string): string => shown.replace(/^[^-]+-/, "work-");
 
 async function runStep(name: string, fn: () => Promise<void>): Promise<void> {
   try {
@@ -458,6 +459,38 @@ async function main(): Promise<void> {
     await runStep(
       "6. owner revokes tester; token, new approval, portal read refused and claim released",
       async () => {
+        interface HolderLease {
+          subject: string;
+          generation: number;
+          releasedAt?: string;
+          holder: { session: { id: string; device?: string } };
+        }
+        const subject = `issue:${storedOf(issueId)}`;
+        const ownerDevice = await send(`/p/${PROJECT}/devices`, {
+          json: { device: "owner-check", session: "owner-s", ttlMs: 3_600_000 },
+          bearer: ADMIN_TOKEN,
+        });
+        assert.equal(ownerDevice.status, 200);
+        const ownerToken = jsonOf<{ value: { token: string } }>(ownerDevice)
+          .value.token;
+        const beforeHolder = await send(
+          `/p/${PROJECT}/holder?subject=${encodeURIComponent(subject)}`,
+          { bearer: ownerToken },
+        );
+        assert.equal(beforeHolder.status, 200, beforeHolder.text);
+        const beforeBody = jsonOf<{
+          ok: boolean;
+          value: HolderLease | null;
+        }>(beforeHolder);
+        assert.equal(beforeBody.ok, true, beforeHolder.text);
+        assert(beforeBody.value !== null, beforeHolder.text);
+        assert.equal(beforeBody.value.subject, subject, beforeHolder.text);
+        assert.equal(
+          beforeBody.value.holder.session.device,
+          token1!.device,
+          beforeHolder.text,
+        );
+        assert.equal(beforeBody.value.releasedAt, undefined, beforeHolder.text);
         const revoked = await send(`/p/${PROJECT}/members/revoke`, {
           json: { issuer: ISSUER, subject: TESTER_SUBJECT },
           bearer: ADMIN_TOKEN,
@@ -493,27 +526,31 @@ async function main(): Promise<void> {
           ip: "203.0.113.2",
         });
         assert.equal(portal.status, 403);
-        const ownerDevice = await send(`/p/${PROJECT}/devices`, {
-          json: { device: "owner-check", session: "owner-s", ttlMs: 3_600_000 },
-          bearer: ADMIN_TOKEN,
-        });
-        assert.equal(ownerDevice.status, 200);
-        const ownerToken = jsonOf<{ value: { token: string } }>(ownerDevice)
-          .value.token;
         const holder = await send(
-          `/p/${PROJECT}/holder?subject=${encodeURIComponent(`issue:${issueId}`)}`,
+          `/p/${PROJECT}/holder?subject=${encodeURIComponent(subject)}`,
           { bearer: ownerToken },
         );
         assert.equal(holder.status, 200, holder.text);
         const holderBody = jsonOf<{
           ok: boolean;
-          value: { releasedAt?: string } | null;
+          value: HolderLease | null;
         }>(holder);
-        assert(
-          holderBody.value === null ||
-            typeof holderBody.value.releasedAt === "string",
+        assert.equal(holderBody.ok, true, holder.text);
+        assert(holderBody.value !== null, holder.text);
+        assert.equal(holderBody.value.subject, subject, holder.text);
+        assert.equal(
+          holderBody.value.generation,
+          beforeBody.value.generation,
           holder.text,
         );
+        assert.equal(
+          holderBody.value.holder.session.device,
+          token1!.device,
+          holder.text,
+        );
+        const { releasedAt } = holderBody.value;
+        assert(typeof releasedAt === "string", holder.text);
+        assert.equal(Number.isNaN(Date.parse(releasedAt)), false, holder.text);
       },
     );
 
