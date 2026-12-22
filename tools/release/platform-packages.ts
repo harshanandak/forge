@@ -101,6 +101,8 @@ async function get(path: string, name: string): Promise<Response> {
 }
 const npmCode = /^npm error code ((?:E[A-Z0-9_]+|ERR_[A-Z0-9_]+))\r?$/m;
 const npmHttp = /^npm error ([45]\d{2})(?:\s|$)/m;
+const npmAuthEntry =
+  /(?:(?<![^\s"'([{<])\/\/[^\s]*?:|:)?(?<![A-Za-z0-9_])_(?:authToken|auth|password)[ \t]*=[ \t]*(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r?\n)|$)|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r?\n)|$)|(?:[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+)?\S+)/g;
 function npmDetail(error: unknown): string {
   const { status, signal, stdout, stderr } = error as {
     status?: number | null;
@@ -124,7 +126,7 @@ function npmDetail(error: unknown): string {
     ? outcome.join(" ")
     : `exit ${status ?? "unknown"}`;
   const redacted = (errorText.trim() ? errorText : outputText)
-    .replace(/\/\/registry\.npmjs\.org\/:_authToken=\S+/g, "[redacted]")
+    .replace(npmAuthEntry, "[redacted]")
     .replace(/\bBearer\s+\S+/gi, "[redacted]")
     .replace(/\bnpm_[A-Za-z0-9]+\b/g, "[redacted]")
     .replace(
