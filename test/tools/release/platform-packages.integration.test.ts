@@ -19,7 +19,10 @@ import {
   packBasename,
 } from "../../../tools/release/native-packages.ts";
 import { packedOptionalDependencies } from "../../../tools/release/packed-manifest.ts";
-import { verifyPlatformPackages } from "../../../tools/release/platform-packages.ts";
+import {
+  npmDetail,
+  verifyPlatformPackages,
+} from "../../../tools/release/platform-packages.ts";
 
 setDefaultTimeout(10_000);
 const posixRelease = test.skipIf(process.platform === "win32");
@@ -670,6 +673,32 @@ posixRelease(
     });
   },
 );
+
+test("npmDetail redacts npm_config__ auth env entries in any case, quoted or unquoted", () => {
+  const cases = [
+    ["npm_config__authtoken=fake-value-1", "fake-value-1"],
+    ["NPM_CONFIG__AUTHTOKEN=fake-value-2", "fake-value-2"],
+    ['Npm_Config__AuthToken="fake-value-3"', "fake-value-3"],
+    ["npm_config__auth='fake-value-4'", "fake-value-4"],
+    ["NPM_CONFIG__AUTH=fake-value-5", "fake-value-5"],
+    ['Npm_Config__Auth="fake-value-6"', "fake-value-6"],
+    ["npm_config__password=fake-value-7", "fake-value-7"],
+    ["NPM_CONFIG__PASSWORD='fake-value-8'", "fake-value-8"],
+    ['Npm_Config__Password="fake-value-9"', "fake-value-9"],
+  ] as const;
+  for (const [entry, secret] of cases) {
+    const detail = npmDetail({
+      status: 1,
+      stderr: Buffer.from(`npm error ${entry}\n`),
+    });
+    expect(detail).toBe("no npm error code (exit 1): npm error [redacted]");
+    expect(detail).not.toContain(secret);
+  }
+  const kept = "npm error npm_config__auth_mode=keep-value-1";
+  expect(npmDetail({ status: 1, stderr: Buffer.from(`${kept}\n`) })).toBe(
+    `no npm error code (exit 1): ${kept}`,
+  );
+}, 1000);
 
 posixRelease(
   "publish redacts npm auth keys for any registry host, bare keys and quoted values",
