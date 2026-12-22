@@ -702,6 +702,35 @@ posixRelease(
 );
 
 posixRelease(
+  "publish redacts Bearer auth values and keeps lines intact after empty values",
+  async () => {
+    await withRegistry(async (server, bin) => {
+      const host = "//npm.example.test:8443/team/";
+      const fakeHostBearer = ["fake", "host", "bearer"].join("-");
+      const fakeBareBearer = ["fake", "bare", "bearer"].join("-");
+      const fakeLowerBearer = ["fake", "lower", "bearer"].join("-");
+      const fakeQuotedBearer = ["fake", "quoted", "bearer"].join("-");
+      failingNpm(bin, [
+        `printf '%s\\n' 'npm error ${host}:_authToken=Bearer ${fakeHostBearer} _authToken=Bearer ${fakeBareBearer}' >&2`,
+        `printf '%s\\n' 'npm error :_authToken=bearer ${fakeLowerBearer} _authToken="Bearer ${fakeQuotedBearer}"' >&2`,
+        "printf '%s\\n' 'npm error _password=' >&2",
+        "printf '%s\\n' 'npm error registry connection failed' >&2",
+      ]);
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toBe(
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: no npm error code (exit 1): npm error [redacted] [redacted] / npm error [redacted] [redacted] / npm error _password= / npm error registry connection failed\n`,
+      );
+      expect(result.stderr).not.toContain(fakeHostBearer);
+      expect(result.stderr).not.toContain(fakeBareBearer);
+      expect(result.stderr).not.toContain(fakeLowerBearer);
+      expect(result.stderr).not.toContain(fakeQuotedBearer);
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
+
+posixRelease(
   "publish redacts POSIX absolute paths and keeps registry URLs in unstructured npm output",
   async () => {
     await withRegistry(async (server, bin) => {
