@@ -771,11 +771,15 @@ function docSyncProvider(over: ProviderOverrides = {}) {
         return Promise.resolve(
           over.origin === undefined ? refused() : ok(over.origin),
         );
-      if (argv[0] === "symbolic-ref")
+      if (argv[0] === "repo")
         return Promise.resolve(
-          over.base === null
-            ? refused()
-            : ok(`origin/${over.base ?? "main"}\n`),
+          ok(
+            JSON.stringify(
+              over.base === null
+                ? { defaultBranchRef: {} }
+                : { defaultBranchRef: { name: over.base ?? "main" } },
+            ),
+          ),
         );
       if (argv[0] === "pr")
         return Promise.resolve(
@@ -783,7 +787,14 @@ function docSyncProvider(over: ProviderOverrides = {}) {
         );
       if (argv[0] === "api")
         return Promise.resolve(
-          over.filesFail ? refused() : ok(JSON.stringify(pages)),
+          over.filesFail
+            ? refused()
+            : ok(
+                pages
+                  .flat()
+                  .map((entry) => JSON.stringify(entry))
+                  .join("\n"),
+              ),
         );
       return Promise.resolve(refused());
     },
