@@ -2156,8 +2156,21 @@ export class Project {
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
         const error = storageFailure(caught) ?? caught;
-        if (!(error instanceof ForgeFailure)) throw error;
         await discard(request);
+        if (!(error instanceof ForgeFailure)) {
+          safeErrorLog("project.internal_error", error);
+          return Response.json(
+            {
+              ok: false,
+              error: {
+                code: "INTERNAL",
+                message: "Server error",
+                retry: "safe",
+              },
+            },
+            { status: 500 },
+          );
+        }
         return Response.json(failed(error.error, error.reasonId), {
           status: STATUS[error.error.code] ?? 500,
         });

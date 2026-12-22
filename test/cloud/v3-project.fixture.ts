@@ -12,7 +12,13 @@ import {
   digestBytes,
   digestValue,
 } from "../../src/core/config/pointer.ts";
-import { type DurableState, writableStore } from "../../cloud/src/store.ts";
+import { MIN_READER_RECORD } from "../../cloud/src/format-guard.ts";
+import {
+  type DurableState,
+  PRAGMA_TABLE,
+  writableStore,
+} from "../../cloud/src/store.ts";
+import { GUARD_MARKER_READ, GUARD_TABLE_PROBE } from "./format-guard-reads.ts";
 import {
   authenticateManifest,
   type Manifest,
@@ -207,7 +213,12 @@ export function fixture(
   const exec = storage.sql.exec.bind(storage.sql);
   storage.sql.exec = (statement, ...bindings) => {
     const rows = exec(statement, ...bindings).toArray();
-    if (statement === ROOT_OR_STAGE_PROBE) return { toArray: () => rows };
+    if (
+      statement === ROOT_OR_STAGE_PROBE ||
+      (statement === GUARD_TABLE_PROBE && bindings[0] === PRAGMA_TABLE) ||
+      (statement === GUARD_MARKER_READ && bindings[0] === MIN_READER_RECORD)
+    )
+      return { toArray: () => rows };
     reads.rows += rows.length;
     for (const value of rows.flatMap((row) => Object.values(row)))
       reads.bytes +=

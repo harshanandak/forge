@@ -330,6 +330,7 @@ test(
         "cloud_v3_commits",
         "cloud_v3_pages",
         "cloud_v3_root",
+        "domain_cloud_pragma",
       ]);
       const dump = await f.send("dump");
       expect(dump.status).toBe(409);
@@ -2287,7 +2288,7 @@ for (const [fault, tamper] of [
           restoreRefusal,
         ]);
         expect(tableNames(target)).not.toContain("cloud_v3_restore");
-        expect(tableNames(target)).toEqual(tables);
+        expect(tableNames(target)).toEqual([...tables, "domain_cloud_pragma"]);
         expect(target.snapshot().kv).toEqual(kv);
       }),
     timeout,
@@ -2308,7 +2309,7 @@ test(
       expect(tableNames(target)).not.toContain("cloud_v3_restore");
       await unprovisioned(target);
       expect(tableNames(target)).not.toContain("cloud_v3_pages");
-      expect(tableNames(target)).toEqual(tables);
+      expect(tableNames(target)).toEqual([...tables, "domain_cloud_pragma"]);
       expect(target.snapshot().kv).toEqual(kv);
       expect(kv).toEqual([]);
     }),
@@ -2432,7 +2433,7 @@ test.each(["before commit", "after commit"] as const)(
         expect(restoreExit(retry)).toBe(1);
       }
       expect(tableNames(target)).not.toContain("cloud_v3_restore");
-      expect(tableNames(target)).toEqual(tables);
+      expect(tableNames(target)).toEqual([...tables, "domain_cloud_pragma"]);
       expect(target.snapshot().kv).toEqual(staged.kv);
       expect(effects().alarmWrites).toBe(0);
     }),
@@ -2459,6 +2460,7 @@ test(
         "cloud_v3_commits",
         "cloud_v3_pages",
         "cloud_v3_root",
+        "domain_cloud_pragma",
       ]);
       expect(commits(target)).toEqual([]);
       expect(pages(target)).toEqual([
@@ -2547,7 +2549,11 @@ test(
   "v3 restore keeps staging if the transaction replaces the verification refusal",
   () =>
     withPortable(async (target, data) => {
-      const tables = [...tableNames(target), "cloud_v3_restore"];
+      const tables = [
+        ...tableNames(target),
+        "cloud_v3_restore",
+        "domain_cloud_pragma",
+      ];
       data.recordFloor = 2;
       const upload = await stageRestore(target, data);
       const staged = target.snapshot();
@@ -3446,6 +3452,7 @@ test(
         "cloud_v3_pages",
         "cloud_v3_restore",
         "cloud_v3_root",
+        "domain_cloud_pragma",
       ]);
       expect([...target.values]).toEqual([]);
       expect(

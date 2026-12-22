@@ -1,6 +1,13 @@
 import { failed } from "./issue-commands.ts";
 import { isStatePath } from "./state-access.ts";
-import { PRAGMA_TABLE, TABLE_PROBE, type DurableStorage } from "./store.ts";
+import {
+  PRAGMA_TABLE,
+  registerRawStorage,
+  TABLE_PROBE,
+  type DurableStorage,
+} from "./store.ts";
+
+const stampedMarks = new WeakMap<DurableStorage, (value: boolean) => void>();
 
 export const WORKER_FORMAT_VERSION = 2;
 export const MIN_FORMAT_VAR = "FORGE_CLOUD_MIN_FORMAT_VERSION";
@@ -56,12 +63,18 @@ export function checkStoredFormat(
   storage: DurableStorage,
   supportedVersion = WORKER_FORMAT_VERSION,
 ): FormatGuardResult {
-  if (storage.sql.exec(TABLE_PROBE, PRAGMA_TABLE).toArray().length === 0)
+  const mark = stampedMarks.get(storage);
+  if (storage.sql.exec(TABLE_PROBE, PRAGMA_TABLE).toArray().length === 0) {
+    mark?.(false);
     return { ok: true, requiredVersion: undefined };
+  }
   const raw = storage.sql
     .exec(MIN_READER_READ, MIN_READER_RECORD)
     .toArray()[0]?.value;
-  if (raw === undefined) return { ok: true, requiredVersion: undefined };
+  if (raw === undefined) {
+    mark?.(false);
+    return { ok: true, requiredVersion: undefined };
+  }
   const stored = typeof raw === "bigint" ? Number(raw) : raw;
   if (
     typeof stored !== "number" ||
@@ -72,6 +85,7 @@ export function checkStoredFormat(
     return { ok: false, reason: "invalid_marker", message: INVALID_MARKER };
   if (stored > supportedVersion)
     return { ok: false, reason: "binary_too_old", message: STORAGE_TOO_NEW };
+  mark?.(stored >= supportedVersion);
   return { ok: true, requiredVersion: stored };
 }
 
@@ -117,7 +131,7 @@ export function formatStampedStorage(
     storage.sql.exec(MIN_READER_STAMP, MIN_READER_RECORD, version);
     stamped = true;
   };
-  return {
+  const wrapped: DurableStorage = {
     sql: {
       exec: (statement, ...bindings) => {
         if (!READ_STATEMENT.test(statement)) stamp();
@@ -133,7 +147,9 @@ export function formatStampedStorage(
         throw error;
       }
     },
-    ...(storage.sync === undefined ? {} : { sync: () => storage.sync!() }),
+    get sync() {
+      return storage.sync?.bind(storage) as () => Promise<void>;
+    },
     get: (key) => storage.get(key),
     put: (key, value) => {
       stamp();
@@ -143,11 +159,16 @@ export function formatStampedStorage(
       stamp();
       return storage.delete(key);
     },
-    ...(storage.getAlarm === undefined
-      ? {}
-      : { getAlarm: () => storage.getAlarm!() }),
-    ...(storage.setAlarm === undefined
-      ? {}
-      : { setAlarm: (time: number) => storage.setAlarm!(time) }),
+    get getAlarm() {
+      return storage.getAlarm?.bind(storage) as () => Promise<number | null>;
+    },
+    get setAlarm() {
+      return storage.setAlarm?.bind(storage) as (time: number) => Promise<void>;
+    },
   };
+  registerRawStorage(wrapped, storage);
+  stampedMarks.set(wrapped, (value) => {
+    stamped = value;
+  });
+  return wrapped;
 }
