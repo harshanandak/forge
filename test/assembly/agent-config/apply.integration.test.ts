@@ -9,6 +9,7 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -17,7 +18,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { yamlConfigCodec } from "../../../src/adapters/config-yaml/index.ts";
-import { writeDurableIfExpected } from "../../../src/adapters/fs/index.ts";
+import {
+  pointsToSamePath,
+  writeDurableIfExpected,
+} from "../../../src/adapters/fs/index.ts";
 import type { McpCandidate } from "../../../src/contract/mcp.ts";
 import type { SchemaObject } from "../../../src/contract/schema.ts";
 import type { OwnerApproval } from "../../../src/core/trust/index.ts";
@@ -1482,6 +1486,57 @@ test("setup apply skips whole .claude/skills link when it points to .agents/skil
   ) as { files: Record<string, string> };
   expect(state.files[".agents/skills/review/SKILL.md"]).toMatch(/^sha256:/);
   expect(state.files[".claude/skills/review/SKILL.md"]).toBeUndefined();
+}, 60_000);
+
+test("a missing link target is followed through links before its parent steps are applied", () => {
+  using f = fixture();
+  const inner = join(f.work, "outside/inner");
+  const middle = join(f.home, "middle");
+  const link = join(f.home, "link");
+  mkdirSync(inner, { recursive: true });
+  linkDir(inner, middle);
+  linkDir(`${middle}/../skill`, link);
+  const reached = readlinkSync(link).includes("..")
+    ? join(f.work, "outside/skill")
+    : join(f.home, "skill");
+
+  for (const candidate of [
+    join(f.work, "outside/skill"),
+    join(f.home, "skill"),
+  ])
+    expect(pointsToSamePath(link, candidate)).toBe(candidate === reached);
+});
+
+test("setup apply records Claude copies that replaced a link even when no file changes", async () => {
+  using f = fixture();
+  const agentsSkill = join(f.home, ".agents/skills/review");
+  const claudeSkill = join(f.home, ".claude/skills/review");
+  mkdirSync(agentsSkill, { recursive: true });
+  mkdirSync(dirname(claudeSkill), { recursive: true });
+  linkDir(agentsSkill, claudeSkill);
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  const apply = () =>
+    f.cli(["setup", "apply", "--non-interactive", "--json"], {
+      DOCS_TOKEN: "ok",
+    }).exitCode;
+  const owned = () =>
+    (
+      JSON.parse(
+        readFileSync(join(f.deviceRoot, "agent-config-applied.json"), "utf8"),
+      ) as { files: Record<string, string> }
+    ).files[".claude/skills/review/SKILL.md"];
+  expect(apply()).toBe(0);
+  expect(owned()).toBeUndefined();
+
+  rmSync(claudeSkill);
+  mkdirSync(claudeSkill);
+  writeFileSync(
+    join(claudeSkill, "SKILL.md"),
+    readFileSync(join(agentsSkill, "SKILL.md")),
+  );
+  expect(apply()).toBe(0);
+  expect(owned()).toMatch(/^sha256:/);
 }, 60_000);
 
 test("setup apply refuses a .claude/skills link pointing to an unrelated folder", async () => {

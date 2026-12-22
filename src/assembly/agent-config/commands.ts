@@ -1,7 +1,6 @@
 import { sessionStart, preToolUse, postToolUse, stop } from "./orientation.ts";
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import {
   attempt,
@@ -11,6 +10,7 @@ import {
 import {
   entryKind,
   nodeConfigFiles,
+  pointsToSamePath,
   resolveIn,
   writeDurableIfExpected,
 } from "../../adapters/fs/index.ts";
@@ -541,36 +541,6 @@ function restorePreviousAppliedState(
   else writeAppliedState(deviceRoot, journal.previousApplied);
 }
 
-const MAX_LINK_DEPTH = 40;
-
-function intendedPath(path: string, depth = 0): string {
-  try {
-    return realpathSync.native(path);
-  } catch (error) {
-    const parent = dirname(path);
-    if (
-      (error as NodeJS.ErrnoException).code !== "ENOENT" ||
-      depth >= MAX_LINK_DEPTH ||
-      parent === path
-    )
-      throw error;
-    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
-      return intendedPath(
-        resolve(intendedPath(parent, depth + 1), readlinkSync(path)),
-        depth + 1,
-      );
-    return join(intendedPath(parent, depth + 1), basename(path));
-  }
-}
-
-function sameIntendedPath(a: string, b: string): boolean {
-  try {
-    return intendedPath(a) === intendedPath(b);
-  } catch {
-    return false;
-  }
-}
-
 export function assertDeleted(home: string, path: string): void {
   let missing: boolean;
   try {
@@ -595,37 +565,39 @@ function claudeSkillNamesFromPaths(paths: Iterable<string>): Set<string> {
   return names;
 }
 
+function pathKind(home: string, path: string): string | undefined {
+  try {
+    return entryKind(home, path);
+  } catch {
+    return undefined;
+  }
+}
+
+function sameOwnership(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const paths = Object.keys(a);
+  return (
+    paths.length === Object.keys(b).length &&
+    paths.every((path) => a[path] === b[path])
+  );
+}
+
 function detectLinkedClaudeSkills(
   home: string,
   skillNames: ReadonlySet<string>,
 ): LinkedClaudeSkills {
-  const claudeSkills = join(home, ".claude", "skills");
-  const agentsSkills = join(home, ".agents", "skills");
   const names = new Set<string>();
-  let rootInfo;
-  try {
-    rootInfo = lstatSync(claudeSkills);
-  } catch {
-    return { allLinked: false, names };
-  }
-  if (rootInfo.isSymbolicLink())
-    return {
-      allLinked: sameIntendedPath(claudeSkills, agentsSkills),
-      names,
-    };
-  if (!rootInfo.isDirectory()) return { allLinked: false, names };
-  for (const name of skillNames) {
-    const candidate = join(claudeSkills, name);
-    try {
-      if (
-        lstatSync(candidate).isSymbolicLink() &&
-        sameIntendedPath(candidate, join(agentsSkills, name))
-      )
-        names.add(name);
-    } catch {
-      continue;
-    }
-  }
+  const linked = (suffix: string): boolean =>
+    pathKind(home, `.claude/skills${suffix}`) === "link" &&
+    pointsToSamePath(
+      join(home, `.claude/skills${suffix}`),
+      join(home, `.agents/skills${suffix}`),
+    );
+  if (pathKind(home, ".claude/skills") !== "directory")
+    return { allLinked: linked(""), names };
+  for (const name of skillNames) if (linked(`/${name}`)) names.add(name);
   return { allLinked: false, names };
 }
 
@@ -809,7 +781,8 @@ async function apply(
     const unchangedState =
       changedWrites.length === 0 &&
       applied?.bundleDigest === bundle.bundleDigest &&
-      applied.revision === verified.revision;
+      applied.revision === verified.revision &&
+      sameOwnership(applied.files, plan.ownership);
     if (!unchangedState) {
       const now = new Date().toISOString();
       const backup = createApplyBackup(deviceRoot, changedWrites, existing);

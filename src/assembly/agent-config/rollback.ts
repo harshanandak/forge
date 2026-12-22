@@ -386,6 +386,22 @@ export function deleteApplyBackup(deviceRoot: string, backupId: string): void {
   removeDurable(directory, { recursive: true });
 }
 
+function sharedSkillRestored(
+  context: RestoreContext,
+  entry: JournalEntry,
+): boolean {
+  if (entry.beforeSha256 === undefined) return true;
+  try {
+    const bytes = context.homeFiles.read(
+      entry.path.replace(".claude/", ".agents/"),
+      1_048_576,
+    );
+    return bytes !== undefined && digestBytes(bytes) === entry.beforeSha256;
+  } catch {
+    return false;
+  }
+}
+
 export function restoreApplyJournal(options: {
   readonly deviceRoot: string;
   readonly home: string;
@@ -406,12 +422,15 @@ export function restoreApplyJournal(options: {
   };
   const refused: string[] = [];
   const deferred: Array<() => void> = [];
+  const linked: JournalEntry[] = [];
   const entries = [...options.journal.entries].sort(
     (a, b) => Number(isPiTools(b)) - Number(isPiTools(a)),
   );
   for (const entry of entries) {
-    if (isLinkedClaudeSkillPath(entry.path, options.linkedClaudeSkills))
+    if (isLinkedClaudeSkillPath(entry.path, options.linkedClaudeSkills)) {
+      linked.push(entry);
       continue;
+    }
     if ((entry.beforeSha256 === undefined) !== (entry.backupFile === undefined))
       integrity("Agent-config journal backup metadata is inconsistent.");
     let current: Uint8Array | undefined;
@@ -445,6 +464,9 @@ export function restoreApplyJournal(options: {
       } else throw error;
     }
   }
+  if (!context.force)
+    for (const entry of linked)
+      if (!sharedSkillRestored(context, entry)) refused.push(entry.path);
   if (!refused.length) for (const restore of deferred) restore();
   return refused;
 }
