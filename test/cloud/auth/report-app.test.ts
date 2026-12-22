@@ -411,3 +411,56 @@ reportTest(
     }
   },
 );
+
+reportTest(
+  "signed-out report page keeps the requested project in its sign-in link",
+  async () => {
+    const f = fixture();
+    const admitted = { FORGE_V3_PROJECTS: "beta" };
+    const jar = new Jar();
+    const plain = await checked(
+      f.send("/app/?project=beta", jar, {}, admitted),
+      200,
+    );
+    const plainHref = signInLink.exec(await plain.text())?.[1];
+    expect(plainHref).toBe("/app/sign-in?project=beta");
+    const plainStart = await checked(
+      f.send(plainHref!, jar, {}, admitted),
+      302,
+    );
+    expect(plainStart.headers.get("Location")?.split("?")[0]).toBe(
+      "https://clerk.example/oauth/authorize",
+    );
+
+    const issueJar = new Jar();
+    const withIssue = await checked(
+      f.send("/app/?project=beta&issue=fixture-1", issueJar, {}, admitted),
+      401,
+    );
+    const issueHref = signInLink.exec(await withIssue.text())?.[1];
+    expect(issueHref).toBe("/app/sign-in?issue=fixture-1&amp;project=beta");
+    const issueStart = await checked(
+      f.send(issueHref!.replaceAll("&amp;", "&"), issueJar, {}, admitted),
+      302,
+    );
+    expect(issueStart.headers.get("Location")?.split("?")[0]).toBe(
+      "https://clerk.example/oauth/authorize",
+    );
+
+    const badIssueJar = new Jar();
+    const badIssue = await checked(
+      f.send("/app/?project=beta&issue=bad", badIssueJar, {}, admitted),
+      401,
+    );
+    expect(signInLink.exec(await badIssue.text())?.[1]).toBe(
+      "/app/sign-in?project=beta",
+    );
+
+    const defaultPage = await checked(f.send("/app/", new Jar()), 200);
+    expect(signInLink.exec(await defaultPage.text())?.[1]).toBe("/app/sign-in");
+    const defaultIssue = await checked(f.send(issue, new Jar()), 401);
+    expect(signInLink.exec(await defaultIssue.text())?.[1]).toBe(
+      "/app/sign-in?issue=fixture-1",
+    );
+  },
+);
