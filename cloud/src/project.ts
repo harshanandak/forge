@@ -2916,25 +2916,6 @@ export class Project {
         !hasUnsupportedCallbackState(url) &&
         (isDeviceRoute(request) || isDeviceCallback(request))
       ) {
-        const deviceProject =
-          deviceProjectOf(url.pathname) ??
-          deviceCallbackProject(request) ??
-          (this.#ownProjects.length === 1
-            ? this.#ownProjects[0]
-            : undefined) ??
-          (typeof this.#env.FORGE_CLOUD_PROJECT === "string"
-            ? this.#env.FORGE_CLOUD_PROJECT
-            : undefined) ??
-          this.#ownProjects[0] ??
-          "";
-        if (
-          this.#ownProjects.length > 0 &&
-          !this.#ownProjects.includes(deviceProject)
-        )
-          throw fail(
-            "AUTH_FORBIDDEN",
-            "The requested project does not match this object",
-          );
         const v3 = this.#selection.selected && this.#hasV3Root();
         if (!v3 && !(await this.#isProvisioned()))
           throw fail(
@@ -2950,7 +2931,16 @@ export class Project {
           db,
           this.#env,
           request,
-          deviceProject,
+          deviceProjectOf(url.pathname) ??
+            deviceCallbackProject(request) ??
+            (this.#ownProjects.length === 1
+              ? this.#ownProjects[0]
+              : undefined) ??
+            (typeof this.#env.FORGE_CLOUD_PROJECT === "string"
+              ? this.#env.FORGE_CLOUD_PROJECT
+              : undefined) ??
+            this.#ownProjects[0] ??
+            "",
           this.#browser,
           request.method === "POST" ? await bounded(request, 2048) : "",
         );
