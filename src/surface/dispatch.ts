@@ -503,7 +503,7 @@ async function dispatchRaw(
                   candidate.declaration.leaseMode === "acquire",
               )
           : undefined;
-      if (acquire !== undefined) {
+      if (typeof id === "string" && acquire !== undefined) {
         const verb = acquire.op.split(".")[1]!;
         return {
           ...result,
