@@ -3,6 +3,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { Project } from "../../cloud/src/project.ts";
 import {
   checkStoredFormat,
+  formatStampedStorage,
   MIN_READER_RECORD,
   WORKER_FORMAT_VERSION,
 } from "../../cloud/src/format-guard.ts";
@@ -205,4 +206,33 @@ test("a malformed stored marker refuses requests while leaving storage untouched
   const response = await command(create);
   expect(response.status).toBe(503);
   expect(observed()).toEqual(noWrites);
+});
+
+test("a rolled back first write leaves the next write to stamp the marker", () => {
+  const f = guardFixture(env);
+  const storage = formatStampedStorage(f.storage);
+  expect(() =>
+    storage.transactionSync(() => {
+      storage.sql.exec("CREATE TABLE sample (id INTEGER)");
+      throw new Error("abort");
+    }),
+  ).toThrow("abort");
+  expect(f.db.query("SELECT name FROM sqlite_schema").all()).toEqual([]);
+  storage.sql.exec("CREATE TABLE sample (id INTEGER)");
+  expect(markerOf(f)).toBe(WORKER_FORMAT_VERSION);
+});
+
+test("a write that starts with a common table expression stamps the marker and a read does not", () => {
+  const f = guardFixture(env);
+  f.db.run("CREATE TABLE sample (id INTEGER)");
+  const storage = formatStampedStorage(f.storage);
+  storage.sql.exec("WITH rows AS (SELECT 1 AS id) SELECT id FROM rows");
+  expect(checkStoredFormat(f.storage)).toEqual({
+    ok: true,
+    requiredVersion: undefined,
+  });
+  storage.sql.exec(
+    "WITH rows AS (SELECT 1 AS id) INSERT INTO sample SELECT id FROM rows",
+  );
+  expect(markerOf(f)).toBe(WORKER_FORMAT_VERSION);
 });

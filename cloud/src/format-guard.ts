@@ -14,7 +14,8 @@ const BINARY_TOO_OLD =
 const INVALID_MARKER = "Cloud project storage format marker is invalid";
 const STORAGE_TOO_NEW =
   "Cloud Worker binary is older than the project storage format version";
-const READ_STATEMENT = /^\s*(?:SELECT|VALUES|EXPLAIN|WITH)\b/i;
+const READ_STATEMENT =
+  /^\s*(?:SELECT|VALUES|EXPLAIN|WITH(?![\s\S]*\b(?:INSERT|UPDATE|DELETE|REPLACE\s+INTO)\b))\b/i;
 const MIN_READER_SCHEMA = `CREATE TABLE IF NOT EXISTS ${PRAGMA_TABLE} (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`;
 const MIN_READER_READ = `SELECT value FROM ${PRAGMA_TABLE} WHERE name=?`;
 const MIN_READER_STAMP = `INSERT INTO ${PRAGMA_TABLE} (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=MAX(value, excluded.value)`;
@@ -123,7 +124,15 @@ export function formatStampedStorage(
         return storage.sql.exec(statement, ...bindings);
       },
     },
-    transactionSync: (body) => storage.transactionSync(body),
+    transactionSync: (body) => {
+      const before = stamped;
+      try {
+        return storage.transactionSync(body);
+      } catch (error) {
+        stamped = before;
+        throw error;
+      }
+    },
     ...(storage.sync === undefined ? {} : { sync: () => storage.sync!() }),
     get: (key) => storage.get(key),
     put: (key, value) => {
