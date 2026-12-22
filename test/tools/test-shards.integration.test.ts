@@ -1046,6 +1046,7 @@ test("Windows admission and the main matrices use their Changes selections", () 
     "tools/bun-builtin.ts",
     "tools/bun-lint-version.json",
     "test/structure/no-comments.integration.test.ts",
+    "test/support/project-temp.ts",
     "package.json",
     "bun.lock",
     "bunfig.toml",
