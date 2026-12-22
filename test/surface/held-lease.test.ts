@@ -111,7 +111,7 @@ afterAll(async () => {
 type Envelope = {
   ok: boolean;
   result?: Record<string, unknown>;
-  error?: { code: string };
+  error?: { code: string; message?: string; repair?: string };
 };
 async function forge(argv: readonly string[], session = "agent-one") {
   const previous = process.env.FORGE_SESSION;
@@ -189,6 +189,66 @@ test("a held command on an unclaimed item still names the missing lease", async 
   expect(refused).toMatchObject({
     ok: false,
     error: { code: "CONTEXT_MISSING" },
+  });
+  expect(refused.error?.message).toMatch(/expired or is not held/i);
+  expect(refused.error?.repair).toContain(`issue claim ${id}`);
+  expect(refused.error?.repair).not.toContain("leaseGeneration");
+}, 30_000);
+
+test("expired claim then close and renew guide the user to claim again without acting on the lease", async () => {
+  await useFixture("main");
+  const id = await created();
+  const claimed = await forge([
+    "issue",
+    "claim",
+    "--input",
+    JSON.stringify({ id, ttlSeconds: 1 }),
+  ]);
+  expect(claimed.ok).toBe(true);
+  await Bun.sleep(1_200);
+  const withoutReceipt = "Lease fixture completed without delivery checks";
+  for (const argv of [
+    ["issue", "close", "--input", JSON.stringify({ id, withoutReceipt })],
+    ["issue", "renew", id],
+  ]) {
+    const refused = await forge(argv);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "CONTEXT_MISSING" },
+    });
+    expect(refused.error?.message).toMatch(/expired or is not held/i);
+    expect(refused.error?.repair).toContain(`issue claim ${id}`);
+    expect(refused.error?.repair).not.toContain("leaseGeneration");
+  }
+  const shown = await forge(["issue", "show", id]);
+  expect(shown.result?.status).toBe("open");
+}, 30_000);
+
+test("an explicit wrong leaseGeneration keeps the existing lease error code", async () => {
+  await useFixture("main");
+  const id = await created();
+  const claimed = await forge(["issue", "claim", id]);
+  expect(claimed.ok).toBe(true);
+  const previous = process.env.FORGE_SESSION;
+  process.env.FORGE_SESSION = "agent-one";
+  const options = localCall(assembly);
+  if (previous === undefined) delete process.env.FORGE_SESSION;
+  else process.env.FORGE_SESSION = previous;
+  const refused = await dispatch(
+    assembly.catalog,
+    "issue.renew",
+    { id },
+    {
+      ...options,
+      context: {
+        ...options.context,
+        leaseGeneration: 99,
+      },
+    },
+  );
+  expect(refused).toMatchObject({
+    ok: false,
+    error: { code: "LEASE_STALE" },
   });
 }, 30_000);
 

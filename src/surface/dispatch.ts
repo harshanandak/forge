@@ -465,16 +465,17 @@ async function dispatchRaw(
             options.explicitContext === true,
           );
     const call = namedLease(entry, input, context);
+    const held = await heldContext(catalog, op, call.input, {
+      ...options,
+      context: call.context,
+    });
     const request = {
       schemaVersion: "forge.invocation/1",
       requestId: options.requestId ?? randomUUID(),
       op,
       input: call.input,
       caller: options.caller,
-      context: await heldContext(catalog, op, call.input, {
-        ...options,
-        context: call.context,
-      }),
+      context: held.context,
       ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
     } as const;
     const result = await catalog.invoke(
@@ -482,6 +483,38 @@ async function dispatchRaw(
       options.signal,
       options.cacheReplies === true ? { cacheReplies: true } : undefined,
     );
+    if (
+      held.leaseMissing &&
+      !result.ok &&
+      result.error.code === "CONTEXT_MISSING" &&
+      result.error.missing?.length === 1 &&
+      result.error.missing[0] === "leaseGeneration"
+    ) {
+      const id = record(call.input)?.id;
+      const noun = op.split(".")[0];
+      const acquire =
+        typeof id === "string" && noun
+          ? catalog
+              .list()
+              .find(
+                (candidate) =>
+                  candidate.op.startsWith(`${noun}.`) &&
+                  candidate.declaration.context === "leased" &&
+                  candidate.declaration.leaseMode === "acquire",
+              )
+          : undefined;
+      if (acquire !== undefined) {
+        const verb = acquire.op.split(".")[1]!;
+        return {
+          ...result,
+          error: {
+            ...result.error,
+            message: `The ${verb} on ${id} expired or is not held.`,
+            repair: `Run \`${acquire.op.replace(".", " ")} ${id}\` and try again.`,
+          },
+        };
+      }
+    }
     if (!result.ok && result.error.code === "INTERNAL")
       notifyReportFailure(options, {
         op,
@@ -578,7 +611,10 @@ async function heldContext(
   op: string,
   input: unknown,
   options: CallOptions,
-): Promise<AmbientContext> {
+): Promise<{
+  readonly context: AmbientContext;
+  readonly leaseMissing?: boolean;
+}> {
   const context = options.context ?? {};
   const declaration = catalog.list().find((c) => c.op === op)?.declaration;
   const id = record(input)?.id;
@@ -590,7 +626,7 @@ async function heldContext(
     context.leaseGeneration !== undefined ||
     typeof id !== "string"
   )
-    return context;
+    return { context };
   // A failed hidden lookup (thrown or rejected) must not replace the write's own result or leak its diagnostics.
   let shown: ResultEnvelope | undefined;
   try {
@@ -609,14 +645,16 @@ async function heldContext(
     } as const;
     shown = await catalog.invoke(request, options.signal);
   } catch {
-    return context;
+    return { context };
   }
   const generation = shown.ok
     ? record(record(shown.result)?.lease)?.generation
     : undefined;
   return typeof generation === "number"
-    ? { ...context, leaseGeneration: generation }
-    : context;
+    ? { context: { ...context, leaseGeneration: generation } }
+    : shown.ok
+      ? { context, leaseMissing: true }
+      : { context };
 }
 
 export function record(
