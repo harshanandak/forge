@@ -1127,9 +1127,7 @@ async function assemble(
       async invoke(request, signal, invoked) {
         invoking += 1;
         try {
-          return await withTrustScope(() =>
-            catalog.invoke(request, signal, invoked),
-          );
+          return await catalog.invoke(request, signal, invoked);
         } finally {
           invoking -= 1;
           if (invoking === 0) beforeExecution = undefined;
