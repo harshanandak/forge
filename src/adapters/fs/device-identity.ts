@@ -418,7 +418,7 @@ export function createDeviceFiles(
           position += count;
           let start = 0;
           while (start < count) {
-            const nl = chunk.indexOf(0x0a, start);
+            const nl = chunk.subarray(0, count).indexOf(0x0a, start);
             const end = nl < 0 ? count : nl;
             const part = chunk.subarray(start, end);
             if (pending.length + part.length > DEVICE_FILE_LIMIT) refuse();

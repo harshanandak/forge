@@ -313,6 +313,25 @@ test("truncated half-written tail is ignored on check and cut back on next appen
   }
 }, 20_000);
 
+test("a short final read never picks up bytes left over from the previous read", () => {
+  const home = makeTempHome();
+  try {
+    const f = setupFixture(home, { bound: false });
+    const row = `${JSON.stringify({ id: "row", pad: "x".repeat(972) })}\n`;
+    const text = row.repeat(Math.ceil((2 * 65536) / row.length));
+    const record = JSON.stringify({ id: "tail" });
+    for (const tail of ['{"id":"tail","kind":"u', record]) {
+      writeFileSync(f.auditPath, text + tail, { mode: 0o600 });
+      const seen: [string, boolean][] = [];
+      f.device.scanAudit!((line, terminated) => seen.push([line, terminated]));
+      expect(seen.length).toBe(text.length / row.length + 1);
+      expect(seen.at(-1)).toEqual([tail, false]);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 20_000);
+
 test("valid last record missing a newline is accepted and terminated on next append", async () => {
   const home = makeTempHome();
   try {
