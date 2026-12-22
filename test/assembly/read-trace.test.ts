@@ -101,14 +101,29 @@ function session(
   return attached;
 }
 
+function recordPass(
+  store: ReturnType<typeof createReadTraceStore>,
+  rig: Awaited<ReturnType<typeof open>>,
+  key = showKey(":memory:"),
+) {
+  const records = readTraceDiagnostics.records;
+  const attached = session(store, rig, key);
+  showReads(attached.client);
+  attached.finish();
+  expect(readTraceDiagnostics.records).toBe(records + 1);
+}
+
 function warm(
   store: ReturnType<typeof createReadTraceStore>,
   rig: Awaited<ReturnType<typeof open>>,
   key = showKey(":memory:"),
 ) {
+  recordPass(store, rig, key);
+  const fills = readTraceDiagnostics.fills;
   const attached = session(store, rig, key);
   showReads(attached.client);
   attached.finish();
+  expect(readTraceDiagnostics.fills).toBe(fills + 1);
 }
 
 test("a warm hit replays every recorded read byte-identically with zero record queries", async () => {
@@ -167,7 +182,6 @@ test("a same-process write forces a miss and fresh values", async () => {
     const store = createReadTraceStore();
     const key = showKey(":memory:");
     warm(store, rig, key);
-    warm(store, rig, key);
     rig.owner.put(namespace, "issue:work-1", { title: "new" }, actor, {
       expectRevision: 1,
     });
@@ -195,7 +209,6 @@ test("another process's write forces a miss", async () => {
     });
     const store = createReadTraceStore();
     const key = showKey(path);
-    warm(store, first, key);
     warm(store, first, key);
     const second = await open(root, path);
     try {
@@ -227,7 +240,6 @@ test("a store file replaced with the same counter misses on identity", async () 
   });
   const store = createReadTraceStore();
   const key = showKey(path);
-  warm(store, rig, key);
   warm(store, rig, key);
   await rig.close();
   rmSync(path);
@@ -389,10 +401,12 @@ test("a hit leaves the store file deletable", async () => {
     const store = createReadTraceStore();
     const key = showKey(path);
     warm(store, rig, key);
-    warm(store, rig, key);
+    const hits = readTraceDiagnostics.hits;
     const hit = session(store, rig, key);
-    hit.client.get("issue:work-1");
+    showReads(hit.client);
     hit.finish();
+    expect(readTraceDiagnostics.hits).toBe(hits + 1);
+    await rig.close();
     rmSync(path);
   } finally {
     await rig.close();
@@ -409,7 +423,6 @@ test("a rolled-back write leaves the trace valid and the hit replays", async () 
     });
     const store = createReadTraceStore();
     const key = showKey(":memory:");
-    warm(store, rig, key);
     warm(store, rig, key);
     rig.hooks.fail = ({ sql }) => sql.startsWith("INSERT INTO state_events");
     expect(() =>
@@ -440,7 +453,6 @@ test("a lease expiring without a store write still hits and recomputes time", as
     const store = createReadTraceStore();
     const key = showKey(":memory:");
     warm(store, rig, key);
-    warm(store, rig, key);
     tick = 5000;
     rig.log.length = 0;
     const hit = session(store, rig, key);
@@ -466,7 +478,7 @@ test("a peer commit inside the fill snapshot is locked out and its later commit 
     });
     const store = createReadTraceStore();
     const key = showKey(path);
-    warm(store, rig, key);
+    recordPass(store, rig, key);
     const peer = await open(root, path);
     try {
       let injected = false;
@@ -528,7 +540,7 @@ test("an abandoned attach closes its snapshot and a later write and read stay fr
     });
     const store = createReadTraceStore();
     const key = showKey(":memory:");
-    warm(store, rig, key);
+    recordPass(store, rig, key);
     const abandoned = attachReadTrace(store, {
       owner: rig.owner,
       client: client(rig.owner),
@@ -560,7 +572,6 @@ test("a restore advances generation and forces a miss", async () => {
     });
     const store = createReadTraceStore();
     const key = showKey(":memory:");
-    warm(store, rig, key);
     warm(store, rig, key);
     image.owner.put(namespace, "issue:work-9", { title: "restored" }, actor, {
       expectRevision: 0,

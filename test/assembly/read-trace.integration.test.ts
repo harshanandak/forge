@@ -81,10 +81,15 @@ test("a diverging replay retries uncached and returns the fresh result", async (
         ),
       ),
     );
+    const before = { ...readTraceDiagnostics };
     const diverged = await r.call("issue.show", { id });
+    const change = delta(before);
     expect(diverged.ok).toBe(true);
     const result = done(diverged) as { mode?: string };
     expect(result.mode).toBe("collaborative");
+    expect(change.fills).toBe(1);
+    expect(change.drops).toBe(1);
+    expect(change.hits).toBe(0);
     const replayed = done(await r.call("issue.show", { id }));
     expect(JSON.stringify(result)).toBe(JSON.stringify(replayed));
   });
