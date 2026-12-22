@@ -29,7 +29,7 @@ import { recordWrite, type StatementProfile } from "./write-profile.ts";
 import { populateCost, COST_CLOCK } from "./cost-fixture.ts";
 import { StateOwner } from "../../src/core/state/index.ts";
 import { durableStore, writableStore } from "../src/store.ts";
-import { createWorker } from "../src/worker.ts";
+import { createWorker, isAdminRoute, routeOf } from "../src/worker.ts";
 import { PROJECT_NAME, isProjectName } from "../src/project-name.ts";
 import { sealOf } from "../src/v3-seal.ts";
 import { parseV3Projects } from "../src/v3-selector.ts";
@@ -37,7 +37,10 @@ import { writeV3CostSeed } from "./v3-cost-seed.ts";
 
 const worker = createWorker();
 export { Directory } from "../src/adapters/workers-oauth/compose.ts";
-const raw = new RegExp(`^/p/${PROJECT_NAME}/(claim|renew|release|holder)$`);
+const raw = new RegExp(
+  `^/p/${PROJECT_NAME}/(claim|renew|release|holder|nowhere)$`,
+);
+const conformanceAdmin = /^(?:c\d+(?:-|$)|rows-\d+-|cost-\d+-)/;
 const selector = "x-conformance-project";
 const v3Selector = "x-conformance-v3";
 const v3Selected = "1";
@@ -90,16 +93,19 @@ export default {
     const listed = parseV3Projects(env.FORGE_V3_PROJECTS).names.includes(
       project,
     );
-    const selected =
-      headerProject !== null && raw.test(new URL(request.url).pathname)
-        ? {
-            ...env,
-            FORGE_CLOUD_PROJECT: project,
-            ...(listed ? {} : { FORGE_V3_PROJECTS: "" }),
-          }
-        : listed
-          ? env
-          : { ...env, FORGE_V3_PROJECTS: "" };
+    const adminRoute = isAdminRoute(routeOf(pathname));
+    const admitForConformance =
+      (headerProject !== null && (raw.test(pathname) || adminRoute)) ||
+      (adminRoute && conformanceAdmin.test(project));
+    const selected = admitForConformance
+      ? {
+          ...env,
+          FORGE_CLOUD_PROJECT: project,
+          ...(listed ? {} : { FORGE_V3_PROJECTS: "" }),
+        }
+      : listed
+        ? env
+        : { ...env, FORGE_V3_PROJECTS: "" };
     return worker.fetch(new Request(request, { headers }), selected);
   },
 };

@@ -2938,6 +2938,12 @@ if (phase === "main") {
         );
         assert.equal(reply.status, 401, JSON.stringify(reply.body));
       }
+      const unlisted = await admin("unlisted-admin-check", "devices", {
+        device: "x",
+        ttlMs: 1_000,
+      });
+      assert.equal(unlisted.status, 403, JSON.stringify(unlisted.body));
+      assert.equal(unlisted.body.error?.code, "AUTH_FORBIDDEN");
       const revoke = await admin(
         project,
         "revoke",
