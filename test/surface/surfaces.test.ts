@@ -516,6 +516,29 @@ test("catalog_search finds an operation beyond the MCP budget and catalog_call r
   });
 }, 30_000);
 
+test("catalog_search names catalog commands directly because catalog_call refuses them", async () => {
+  const handlers = createMcpHandlers(fakeCatalog([]), { budget: 0 });
+  const searched = await handlers.callTool("catalog_search", {
+    query: "catalog",
+    limit: 20,
+  });
+  const found = (
+    (searched?.ok ? searched.result : []) as Array<{ op: string; call: string }>
+  ).filter((item) => item.op.startsWith("catalog."));
+  expect(found.map((item) => item.op).sort()).toEqual([
+    "catalog.call",
+    "catalog.describe",
+    "catalog.list",
+    "catalog.search",
+  ]);
+  for (const item of found) {
+    expect(item.call).toBe(item.op);
+    expect(
+      await handlers.callTool("catalog_call", { op: item.op, input: {} }),
+    ).toMatchObject({ ok: false, error: { code: "INPUT_INVALID" } });
+  }
+}, 30_000);
+
 test("catalog_search enforces visibility, readOnly, caller and admission rules", async () => {
   const catalog = fakeCatalog([
     candidate("sample.allowed"),

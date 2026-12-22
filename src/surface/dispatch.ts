@@ -128,7 +128,7 @@ function searchEntry(entry: McpCandidate): {
     ...(declaredOp !== undefined && declaredOp !== op ? { declaredOp } : {}),
     summary: oneLineSummary(docs.summary),
     effects: declaration.effects,
-    call: `catalog.call { op: "${op}" }`,
+    call: op.startsWith("catalog.") ? op : `catalog.call { op: "${op}" }`,
   };
 }
 
