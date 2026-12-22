@@ -215,12 +215,17 @@ export async function tokenParts(presented: string) {
 }
 
 // Every refusal and grant leaves one audit line that names the holder.
-function refuse(code: string, what: string, row: SqlRow): ForgeFailure {
+function refuse(
+  code: string,
+  what: string,
+  row: SqlRow,
+  auditKey?: Uint8Array,
+): ForgeFailure {
   console.log(
     JSON.stringify({
       auth: "refused",
       code,
-      ...pseudonymizeTokenAudit(holderOf(row)),
+      ...pseudonymizeTokenAudit(holderOf(row), auditKey),
     }),
   );
   return denied(code, `Token ${what}: ${naming(row)}`);
@@ -234,6 +239,7 @@ export function authorizeToken(
   db: SqlDatabase,
   parts: { id: string; hash: string },
   now: number,
+  auditKey?: Uint8Array,
 ): {
   id: string;
   device: string;
@@ -248,13 +254,13 @@ export function authorizeToken(
   );
   if (row === undefined || !match)
     throw denied("AUTH_INVALID", "Token is not valid");
-  if (revoked(row)) throw refuse("AUTH_REVOKED", "was revoked", row);
+  if (revoked(row)) throw refuse("AUTH_REVOKED", "was revoked", row, auditKey);
   if (Number(row.expires_at) <= now)
-    throw refuse("AUTH_EXPIRED", "expired", row);
+    throw refuse("AUTH_EXPIRED", "expired", row, auditKey);
   console.log(
     JSON.stringify({
       auth: "granted",
-      ...pseudonymizeTokenAudit(holderOf(row)),
+      ...pseudonymizeTokenAudit(holderOf(row), auditKey),
     }),
   );
   return {
@@ -271,4 +277,5 @@ export const authorize = (
   db: SqlDatabase,
   parts: { id: string; hash: string },
   now: number,
-): string => authorizeToken(db, parts, now).device;
+  auditKey?: Uint8Array,
+): string => authorizeToken(db, parts, now, auditKey).device;

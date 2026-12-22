@@ -14,7 +14,7 @@ import {
 } from "../../cloud/src/issue-request-id.ts";
 import { leaseFingerprint } from "../../cloud/src/lease-command.ts";
 import { Project } from "../../cloud/src/project.ts";
-import { sha256Hex } from "../../cloud/src/safe-log.ts";
+import { pseudonymizeTokenAudit, sha256Hex } from "../../cloud/src/safe-log.ts";
 import { TABLE_PROBE, writableStore } from "../../cloud/src/store.ts";
 import { authorityFault } from "../../cloud/src/v3-authority.ts";
 import { verifyToken } from "../../cloud/src/v3-seal.ts";
@@ -927,11 +927,11 @@ test(
     using _db = f.db;
     await provision(f);
     const iso = new Date(time + ttlMs).toISOString();
-    const holderLine = {
-      deviceHash: sha256Hex("laptop"),
-      sessionHash: sha256Hex("fixture"),
-      expiresAt: iso,
-    };
+    const auditKey = f.seal().keys[0].bytes;
+    const holderLine = pseudonymizeTokenAudit(
+      { device: "laptop", session: "fixture", expiresAt: iso },
+      auditKey,
+    );
     const granted = { auth: "granted", ...holderLine };
     const refused = (code: string) => ({
       auth: "refused",
@@ -942,17 +942,19 @@ test(
       agent: "claude",
       harness: "codex",
     });
-    const labels = {
-      agentHash: sha256Hex("claude"),
-      harnessHash: sha256Hex("codex"),
-    };
+    const labels = pseudonymizeTokenAudit(
+      { agent: "claude", harness: "codex" },
+      auditKey,
+    );
     const labeledLines = await logged(() => post(f, create, t));
     expect(labeledLines).toEqual([
       { ...granted, ...labels },
       { ...granted, ...labels },
     ]);
-    for (const secret of ["laptop", "fixture", "claude", "codex"])
+    for (const secret of ["laptop", "fixture", "claude", "codex"]) {
       expect(JSON.stringify(labeledLines)).not.toContain(secret);
+      expect(JSON.stringify(labeledLines)).not.toContain(sha256Hex(secret));
+    }
     const plain = await issue(f);
     expect(
       await logged(() => post(f, { ...create, requestId: "two" }, plain)),
@@ -1817,9 +1819,14 @@ test.each([false, true])(
       {
         auth: "refused",
         code: "AUTH_REVOKED",
-        deviceHash: sha256Hex("laptop"),
-        sessionHash: sha256Hex("fixture"),
-        expiresAt: new Date(time + ttlMs).toISOString(),
+        ...pseudonymizeTokenAudit(
+          {
+            device: "laptop",
+            session: "fixture",
+            expiresAt: new Date(time + ttlMs).toISOString(),
+          },
+          f.seal().keys[0].bytes,
+        ),
       },
     ]);
   },
