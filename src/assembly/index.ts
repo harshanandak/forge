@@ -254,6 +254,7 @@ const loadRecheck = lazy(() => import("./recheck.ts"));
 const loadIssueIds = lazy(() => import("./issue-ids.ts"));
 const loadIssueWhy = lazy(() => import("./issue-why.ts"));
 const loadProjectPreflight = lazy(() => import("./project-preflight.ts"));
+const loadDocCoverage = lazy(() => import("./doc-coverage.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
@@ -4116,6 +4117,7 @@ async function assemble(
             (scope) => providers.runnerOutput(scope),
           ],
         ];
+        let replayedIntent = false;
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
@@ -4265,7 +4267,8 @@ async function assemble(
                   interfaceSatisfies(PROJECT_STATE, binding.interface);
                 const operation = current.catalog.resolve(scope.op).operation;
                 const noun = operation.declaredOp.split(".")[0]!;
-                const write = scope.effects.includes(`${noun}:write`);
+                const write =
+                  scope.effects.includes(`${noun}:write`) && !replayedIntent;
                 const projectWrite = context.variant !== "device" && write;
                 const retryInput = operation.declaration.retryKey === true &&
                   isIntentRequest(request.requestId) && {
@@ -4576,31 +4579,75 @@ async function assemble(
             );
           const refused = await checkDecision();
           if (refused) return refused;
-          const ask = (display: boolean) => {
-            const format = display ? quoteDisplayText : String;
-            return laneOwnerChannelOp(target!, request.input)
-              ? laneOwnerChannelAsk(request.input, format)
-              : laneResumeOp(target!)
-                ? laneResumeAsk(request.input, target!.declaredOp, format)
-                : (display ? memoryOwnerDisplayAsk : memoryOwnerAsk)(
-                    target!.declaredOp!,
-                    request.input,
-                  );
-          };
-          await approve(
-            { ...request, input: owned.input },
-            ask(false),
-            ask(true),
-            laneOwned,
-          );
-          if (owned.relayed && !laneOwned)
-            request = {
-              ...request,
-              input: {
-                ...(request.input as Record<string, unknown>),
-                approval: { by: "owner", quote: owned.quote },
-              },
+          if (
+            target?.blockId === "forge/memory" &&
+            target.declaredOp === "decision.supersede" &&
+            target.declaration.retryKey === true &&
+            isIntentRequest(request.requestId) &&
+            !laneOwned &&
+            (!owned.relayed || typeof owned.quote === "string")
+          ) {
+            const flight = runtime.preflight(request);
+            ownContext(flight.context);
+            if (flight.context.variant === "stateless")
+              refuse(
+                "CONTEXT_MISSING",
+                "Project state needs an actor in the operation's context",
+              );
+            const normalizedInput = owned.relayed
+              ? {
+                  ...(flight.request.input as Record<string, unknown>),
+                  approval: { by: "owner", quote: owned.quote },
+                }
+              : (flight.request.input as Record<string, unknown>);
+            const namespace = selectStateNamespace(
+              current.blocks.get(flight.operation.instance)!,
+              current.document.blocks[flight.operation.instance]!.source,
+            );
+            const lease = await projectState.acquire(false, signal);
+            try {
+              const prior = lease.value?.priorNumbered(
+                namespace,
+                "decision/",
+                flight.context.actor,
+                { id: request.requestId, input: normalizedInput },
+              );
+              if (prior !== undefined) {
+                replayedIntent = true;
+                if (owned.relayed)
+                  request = { ...request, input: normalizedInput };
+              }
+            } finally {
+              await lease.close();
+            }
+          }
+          if (!replayedIntent) {
+            const ask = (display: boolean) => {
+              const format = display ? quoteDisplayText : String;
+              return laneOwnerChannelOp(target!, request.input)
+                ? laneOwnerChannelAsk(request.input, format)
+                : laneResumeOp(target!)
+                  ? laneResumeAsk(request.input, target!.declaredOp, format)
+                  : (display ? memoryOwnerDisplayAsk : memoryOwnerAsk)(
+                      target!.declaredOp!,
+                      request.input,
+                    );
             };
+            await approve(
+              { ...request, input: owned.input },
+              ask(false),
+              ask(true),
+              laneOwned,
+            );
+            if (owned.relayed && !laneOwned)
+              request = {
+                ...request,
+                input: {
+                  ...(request.input as Record<string, unknown>),
+                  approval: { by: "owner", quote: owned.quote },
+                },
+              };
+          }
         } else if (
           target &&
           memoryOwnerOp(target) &&
@@ -4751,10 +4798,71 @@ async function assemble(
         }
         if (target !== undefined && target.declaration.effects.length > 0)
           clearSetupCache();
-        let result = await runtime.invoke(
-          request,
-          signal === undefined ? undefined : { signal },
-        );
+        const invokeTarget = (head?: string) =>
+          runtime.invoke(
+            head === undefined
+              ? request
+              : { ...request, input: { ...record(request.input), head } },
+            signal === undefined ? undefined : { signal },
+          );
+        let result: import("../generated/types.ts").ResultEnvelope;
+        if (checkOp === "check.gate" || checkOp === "pr.merge") {
+          let preflightOk = true;
+          try {
+            runtime.preflight(request);
+          } catch {
+            preflightOk = false;
+          }
+          if (!preflightOk) result = await invokeTarget();
+          else {
+            const findWork = (d: string) =>
+              current.candidates.find(
+                (c) => c.blockId === "forge/work" && c.declaredOp === d,
+              )?.op;
+            const scope: ServiceScope = {
+              op: request.op,
+              effects: ["external:process", "environment:read"],
+              signal: signal ?? new AbortController().signal,
+              deadline: Date.now() + 30_000,
+              processContainment: "supervised",
+            };
+            const { runWithDocCoverage } = await loadDocCoverage();
+            result = await runWithDocCoverage({
+              checkOp,
+              input: record(request.input),
+              op: request.op,
+              cloudBound:
+                hasCloudProjectFiles(root, stateRoot) &&
+                (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
+                  root,
+                  home,
+                  undefined,
+                  stateRoot,
+                ).kind === "bound",
+              memoryUnavailable: current.unavailable.some(isMemoryBlock),
+              decisionListOps: memoryDecisionLists(current.candidates),
+              issueLinksOp: findWork("issue.links"),
+              issueShowOp: findWork("issue.show"),
+              gateOp: current.candidates.find(
+                (c) =>
+                  c.blockId === "forge/check" && c.declaredOp === "check.gate",
+              )?.op,
+              runNested: (op, input) =>
+                runtime.invoke(
+                  { ...request, op, input },
+                  signal === undefined ? undefined : { signal },
+                ),
+              process: {
+                cwd: root,
+                resolve: (e, ev) => providers.process(scope).resolve(e, ev),
+                run: (e, a, o) => providers.process(scope).run(e, a, o),
+              },
+              environment: providers.environment(scope),
+              signal: scope.signal,
+              runTarget: invokeTarget,
+            });
+          }
+        } else result = await invokeTarget();
         if (traceable && !result.ok && result.error.code === READ_TRACE_MISS)
           result = await runtime.invoke(
             request,
