@@ -12,7 +12,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../support/project-temp.ts";
 import {
   checkComments,
   type CommentCheckResult,
@@ -232,7 +232,7 @@ const gitOptions = {
 let baselineRoot: string | undefined;
 function baseline(): string {
   if (baselineRoot !== undefined) return baselineRoot;
-  const root = mkdtempSync(join(tmpdir(), "forge-comments-baseline-"));
+  const root = mkdtempSync(join(projectTemp(), "forge-comments-baseline-"));
   const git = (...args: string[]): void => {
     execFileSync("git", args, { cwd: root, ...gitOptions });
   };
@@ -265,7 +265,7 @@ function repository(
   ) => void,
 ): void {
   const source = baseline();
-  const root = mkdtempSync(join(tmpdir(), "forge-comments-"));
+  const root = mkdtempSync(join(projectTemp(), "forge-comments-"));
   const git = (...args: string[]): string =>
     execFileSync("git", args, { cwd: root, ...gitOptions }).trim();
   const put = (file: string, text: string): void => {
@@ -372,7 +372,7 @@ test(
   30_000,
 );
 test("a failed git read is incomplete", () => {
-  expect(checkComments({ root: tmpdir(), base: "HEAD" }).status).toBe(
+  expect(checkComments({ root: projectTemp(), base: "HEAD" }).status).toBe(
     "INCOMPLETE",
   );
 }, 30_000);

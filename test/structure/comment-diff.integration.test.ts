@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import * as childProcess from "node:child_process";
 import { dirname, join } from "node:path";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../support/project-temp.ts";
 
 const nativeChildProcess = { ...childProcess };
 const nativeExecFileSync = nativeChildProcess.execFileSync;
@@ -59,7 +59,7 @@ function put(root: string, file: string, text: string): void {
   writeFileSync(join(root, file), text);
 }
 function repository(headFiles: Readonly<Record<string, string>>): string {
-  const root = mkdtempSync(join(tmpdir(), "forge-comment-diff-"));
+  const root = mkdtempSync(join(projectTemp(), "forge-comment-diff-"));
   roots.push(root);
   git(root, "init", "-q");
   git(root, "config", "user.name", "Fixture");
@@ -76,7 +76,7 @@ function repository(headFiles: Readonly<Record<string, string>>): string {
   return root;
 }
 function symlinkRepository(): { root: string; head: string } {
-  const root = mkdtempSync(join(tmpdir(), "forge-comment-diff-"));
+  const root = mkdtempSync(join(projectTemp(), "forge-comment-diff-"));
   git(root, "init", "-q");
   git(root, "config", "user.name", "Fixture");
   git(root, "config", "user.email", "fixture@example.invalid");
