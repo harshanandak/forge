@@ -497,3 +497,72 @@ test("unexpected cause accessors cannot replace the failure envelope", async () 
     },
   });
 }, 5000);
+
+test("reported process output hides local paths while the handler keeps the raw text", async () => {
+  const raw: ProcessResult = {
+    ...result(),
+    exitCode: 2,
+    stdout:
+      String.raw`loading C:\Users\fake-user\private folder\a.mjs` + "\nok",
+    stderr: "failed: /home/fake-user/private/b.sh\ndone",
+  };
+  const plain = { ...result(), stdout: "line 1\nline 2", stderr: "a warning" };
+  const outputs = [raw, plain];
+  const seen: { stdout: string; stderr: string }[] = [];
+  const envelope = await invoke(
+    async ({ args }) => {
+      for (const _ of [raw, plain]) {
+        const { stdout, stderr } = await client(args).run(
+          executable,
+          [],
+          spawn,
+        );
+        seen.push({ stdout, stderr });
+      }
+      throw new ForgeFailure({
+        code: "INPUT_CONFLICT",
+        message: "failed",
+        retry: "never",
+      });
+    },
+    {},
+    () => Promise.resolve(),
+    port(() => Promise.resolve(outputs.shift()!)),
+  );
+  expect(seen).toEqual(
+    [raw, plain].map(({ stdout, stderr }) => ({ stdout, stderr })),
+  );
+  expect(envelope).toMatchObject({
+    ok: false,
+    error: {
+      observed: {
+        processes: {
+          results: [
+            {
+              stdout: "loading [redacted]\nok",
+              stderr: "failed: [redacted]\ndone",
+              exitCode: 2,
+              timedOut: true,
+              signal: "SIGTERM",
+              captureTruncated: false,
+            },
+            { stdout: plain.stdout, stderr: plain.stderr },
+          ],
+          omittedResults: 0,
+        },
+      },
+    },
+  });
+}, 5000);
+
+test("a path cut by the preview cap is still redacted and reported as cut", async () => {
+  const f = capture({
+    ...result(),
+    stdout: String.raw`C:\Users\fake-user\long` + "a".repeat(600),
+  });
+  await f.run();
+  expect(f.scope.diagnostics()!.results[0]).toMatchObject({
+    stdout: "[redacted]",
+    captureTruncated: true,
+  });
+}, 5000);
