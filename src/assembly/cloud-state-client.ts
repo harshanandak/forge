@@ -96,6 +96,8 @@ const refusalMessages = Object.freeze({
   LEASE_STALE: "The lease generation is stale.",
   LEASE_EXPIRED: "The lease has expired.",
   INTERNAL: "The Forge cloud encountered an internal error.",
+  RATE_LIMITED:
+    "The Forge cloud rate limit was reached. Wait up to a minute and try again.",
   UNAVAILABLE: "The Forge cloud is unavailable.",
   AUTH_REQUIRED: "The Forge cloud requires a device credential.",
   AUTH_INVALID: "The cloud credential is invalid.",
@@ -155,19 +157,28 @@ function cloudExchange(
     const bad = result as unknown as {
       code: string;
       reasonId?: CloudRefusalReasonId;
+      retryAfter?: number;
     } & RefusalDetails;
     const storage = storageRefusal(bad.code, bad.storage);
     if (storage) throw new Refusal(storage);
-    const { code, reasonId } = bad;
-    const message = isCloudRefusalReasonId(reasonId)
-      ? reasonMessages[reasonId]
-      : Object.hasOwn(refusalMessages, code)
-        ? refusalMessages[code as keyof typeof refusalMessages]
-        : "The Forge cloud refused the request.";
+    const { code, reasonId, retryAfter } = bad;
+    const message =
+      code === "RATE_LIMITED" && retryAfter !== undefined
+        ? `The Forge cloud rate limit was reached. Wait ${retryAfter} ${retryAfter === 1 ? "second" : "seconds"} and try again.`
+        : isCloudRefusalReasonId(reasonId)
+          ? reasonMessages[reasonId]
+          : Object.hasOwn(refusalMessages, code)
+            ? refusalMessages[code as keyof typeof refusalMessages]
+            : "The Forge cloud refused the request.";
     throw new Refusal({
       code,
       message,
-      retry: bad.code.startsWith("LEASE_") ? "reconcile_first" : "never",
+      retry:
+        code === "RATE_LIMITED"
+          ? "safe"
+          : code.startsWith("LEASE_")
+            ? "reconcile_first"
+            : "never",
       ...(bad.lease === undefined ? {} : { lease: bad.lease }),
       ...(bad.observed === undefined ? {} : { observed: bad.observed }),
       ...(bad.repair === undefined ? {} : { repair: bad.repair }),
