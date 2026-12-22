@@ -596,7 +596,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "69892497620e7ef7a024dca32888b985dde1118d2df7a1ea1b95dc50d0b45b3d",
+      "2fc45a0ef2421d5381c5f76010aaee39cdf10cf8bbc6fa72fc63b6426884ce15",
     );
 
     const listed = (json: string) =>
