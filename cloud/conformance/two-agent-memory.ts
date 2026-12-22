@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   deviceLogin,
   jsonOf,
@@ -37,6 +38,7 @@ const scrub = (line: string): string =>
 
 let failures = 0;
 let checks = 0;
+let notRun = 0;
 const report = (name: string, reason?: string): void => {
   checks += 1;
   if (reason === undefined) console.log(`PASS ${name}`);
@@ -44,6 +46,10 @@ const report = (name: string, reason?: string): void => {
     failures += 1;
     console.log(`FAIL ${name}: ${scrub(reason)}`);
   }
+};
+const reportNotRun = (name: string, reason: string): void => {
+  notRun += 1;
+  console.log(`NOT RUN ${name}: ${scrub(reason)}`);
 };
 const check = async (
   name: string,
@@ -106,6 +112,30 @@ interface Outcome {
   readonly value?: unknown;
 }
 
+const RATE_LIMIT_MAX_RETRIES = 2;
+const rateWaits = { count: 0, seconds: 0 };
+
+const retryWaitSeconds = (
+  raw: string | null | undefined,
+): number | undefined => {
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (!/^[1-9][0-9]*$/.test(trimmed)) return undefined;
+  const seconds = Number(trimmed);
+  return seconds >= 1 && seconds <= 60 ? seconds : undefined;
+};
+
+const mcpWaitSeconds = (text: string): number | undefined => {
+  const match = /wait\s+(\d+)\s+seconds?/i.exec(text);
+  return match === null ? undefined : retryWaitSeconds(match[1]);
+};
+
+const waitAndCount = async (seconds: number): Promise<void> => {
+  rateWaits.count += 1;
+  rateWaits.seconds += seconds;
+  await delay(seconds * 1000);
+};
+
 let requestSeq = 0;
 const command = async (
   project: string,
@@ -114,19 +144,31 @@ const command = async (
   input: unknown,
   context?: Record<string, unknown>,
 ): Promise<Outcome> => {
-  const reply = await send(cfg.base, `/p/${project}/command`, {
-    bearer: token,
-    raw: JSON.stringify({
-      requestId: `${RUN}-a${++requestSeq}`,
-      op,
-      input,
-      context: {
-        actor: { kind: "agent", id: ACTOR },
-        ...context,
-      },
-    }),
+  const raw = JSON.stringify({
+    requestId: `${RUN}-a${++requestSeq}`,
+    op,
+    input,
+    context: {
+      actor: { kind: "agent", id: ACTOR },
+      ...context,
+    },
   });
-  return outcomeOf(reply);
+  for (let attempt = 0; ; attempt++) {
+    const reply = await send(cfg.base, `/p/${project}/command`, {
+      bearer: token,
+      raw,
+    });
+    const outcome = outcomeOf(reply);
+    if (
+      reply.status !== 429 ||
+      outcome.code !== "RATE_LIMITED" ||
+      attempt >= RATE_LIMIT_MAX_RETRIES
+    )
+      return outcome;
+    const wait = retryWaitSeconds(reply.headers.get("Retry-After"));
+    if (wait === undefined) return outcome;
+    await waitAndCount(wait);
+  }
 };
 
 const outcomeOf = (reply: Reply): Outcome => {
@@ -165,22 +207,7 @@ const TOOL: Readonly<Record<string, string>> = {
   "issue.close": "issue_close",
 };
 
-let rpcSeq = 0;
-const mcp = async (
-  project: string,
-  token: string,
-  op: string,
-  input: unknown,
-): Promise<Outcome> => {
-  const reply = await send(cfg.base, `/p/${project}/mcp`, {
-    bearer: token,
-    raw: JSON.stringify({
-      jsonrpc: "2.0",
-      id: `m${++rpcSeq}`,
-      method: "tools/call",
-      params: { name: TOOL[op] ?? op, arguments: input },
-    }),
-  });
+const mcpOutcome = (reply: Reply): Outcome => {
   if (reply.status !== 200)
     return { ok: false, status: reply.status, code: `HTTP_${reply.status}` };
   let body: {
@@ -226,6 +253,35 @@ const mcp = async (
     };
   } catch {
     return { ok: true, status: 200, value: text };
+  }
+};
+
+let rpcSeq = 0;
+const mcp = async (
+  project: string,
+  token: string,
+  op: string,
+  input: unknown,
+): Promise<Outcome> => {
+  const raw = JSON.stringify({
+    jsonrpc: "2.0",
+    id: `m${++rpcSeq}`,
+    method: "tools/call",
+    params: { name: TOOL[op] ?? op, arguments: input },
+  });
+  for (let attempt = 0; ; attempt++) {
+    const reply = await send(cfg.base, `/p/${project}/mcp`, {
+      bearer: token,
+      raw,
+    });
+    const outcome = mcpOutcome(reply);
+    const limited = outcome.code === "RATE_LIMITED" || reply.status === 429;
+    if (!limited || attempt >= RATE_LIMIT_MAX_RETRIES) return outcome;
+    const wait =
+      retryWaitSeconds(reply.headers.get("Retry-After")) ??
+      mcpWaitSeconds(String(outcome.value ?? ""));
+    if (wait === undefined) return outcome;
+    await waitAndCount(wait);
   }
 };
 
@@ -705,14 +761,16 @@ async function longBodies(): Promise<void> {
 }
 
 async function storageBudgetRefusal(): Promise<void> {
+  const trail = Array.from({ length: 32 }, (_, i) => `tr${i} ` + "z".repeat(1940));
   const bigText = (i: number): string =>
-    `zqx${RUN} budget${i} 🧠 ` + "y".repeat(7000);
+    `zqx${RUN} budget${i} 🧠 ` + "y".repeat(7950);
   let refused: Outcome | undefined;
   let added = 0;
-  for (let i = 0; i < 300 && refused === undefined; i++) {
+  for (let i = 0; i < 40 && refused === undefined; i++) {
     const o = await call("a", "memory.add", {
       text: bigText(i),
       scope: BIG_SCOPE,
+      rawTrail: trail,
     });
     if (o.ok) {
       added++;
@@ -939,9 +997,9 @@ async function main(): Promise<void> {
     if (!LIVE || process.env.TWO_AGENT_FILL_BUDGET === "1")
       await check("storage-budget-refusal", storageBudgetRefusal);
     else
-      report(
+      reportNotRun(
         "storage-budget-refusal",
-        "skipped: set TWO_AGENT_FILL_BUDGET=1 for the live budget probe",
+        "set TWO_AGENT_FILL_BUDGET=1 to let the probe fill a real project's storage budget",
       );
   } finally {
     await cleanup().catch(() => undefined);
@@ -951,7 +1009,10 @@ async function main(): Promise<void> {
     }
     if (tempOwned && ownedDir !== undefined) await removeDir(ownedDir);
   }
-  console.log(`${checks} checks, ${failures} failed`);
+  console.log(
+    `${checks} checks, ${failures} failed, ${notRun} not run, ` +
+      `${rateWaits.count} rate-limit waits (${rateWaits.seconds}s)`,
+  );
   process.exit(failures === 0 && checks > 0 ? 0 : 1);
 }
 
