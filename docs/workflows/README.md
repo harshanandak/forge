@@ -1,0 +1,57 @@
+# Workflows
+
+One-command routines. Add one when friction recurs or a change makes work more than 2x faster: script it in `tools/workflows/` and list it in `AGENTS.md` in the same pull request.
+
+## Before a push: `pr-preflight`
+
+```sh
+bun tools/workflows/pr-preflight.ts
+bun tools/workflows/pr-preflight.ts --filter <pattern>
+bun tools/workflows/pr-preflight.ts --all
+```
+
+Runs typecheck, lint, format check, then tests, and stops at the first failure. Lint and format run at the Bun canary in `tools/bun-lint-version.json`, fetched by `bun x` if yours differs. The typecheck covers `cloud/`, so first run `bun install --frozen-lockfile` and `bun install --cwd=cloud --frozen-lockfile`.
+
+- Default: `test:changed`, the tests that import files changed since your local `origin/main`. Fetch first.
+- `--filter`: build, then the test files matching the pattern.
+- `--all`: the whole `test` script. It is slow; CI remains the full gate.
+
+It checks the working tree, so commit before you push. Exit 0 is PASS, 1 is FAIL, 2 is INCOMPLETE.
+
+## CI state: `ci-drain`
+
+```sh
+bun tools/workflows/ci-drain.ts
+bun tools/workflows/ci-drain.ts --cancel-stale --branch <name> --dry-run
+bun tools/workflows/ci-drain.ts --cancel-stale --branch main
+```
+
+With no flag it prints one snapshot of open pull requests: `CI Gate` and the Codex review of the exact head. It does not poll or check review threads, so it is not a merge verdict.
+
+`--cancel-stale` cancels unfinished `ci.yml` and `cloud.yml` runs whose commit is no longer the branch head. The branch defaults to the current one. On the default branch only push runs are cancelled. Release and deploy runs are never touched. Cancelling a run on `main` leaves that commit unverified, so use `--dry-run` first. Undo with `gh run rerun <id>`.
+
+## Concurrency
+
+| Runs                    | A newer run                                                      |
+| ----------------------- | ---------------------------------------------------------------- |
+| CI on a pull request    | cancels the older one (`cancel-in-progress: true`)               |
+| Cloud on a pull request | cancels the older one                                            |
+| CI on a push to `main`  | waits; the running one finishes, an older waiting one is dropped |
+| Release, deploy         | waits                                                            |
+
+Never rerun CI for an old pull request head: the rerun joins the pull request's group and cancels the new head's jobs.
+
+## Which OS runs
+
+`.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests get the quick tier. The Windows test shards run only when `tools/ci/windows-risk.ts` says the change can affect Windows. The native client matrix (Linux, macOS, Windows) runs only for native changes. `ci-macos-nightly.yml` runs the full workflow every night.
+
+## Waking the Forge box
+
+From the owner's automation repository:
+
+```sh
+node boxes/boxes-power.mjs wake --box forge-new
+ssh boxes-forge
+```
+
+The box draws on a shared machine-hours budget, and `wake` refuses when it is spent.
