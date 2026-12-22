@@ -813,20 +813,41 @@ function replaceRefs(value: NoteValue) {
   return replaces ? { replaces } : {};
 }
 
-function readReplacements(source: Source, notes: readonly Note[]) {
+function readReplacements(
+  source: Source,
+  notes: readonly Note[],
+  known?: readonly Note[],
+) {
   const index: Replacements = new Map();
   if (!notes.length || !source.state.count(REPLACED_BY)) return index;
-  const first = notes[0]!.number;
-  const last = notes.at(-1)!.number;
-  let from = numberKey(REPLACED_BY, Math.min(first, last));
-  const to = numberKey(REPLACED_BY, Math.max(first, last)) + "~";
+  const targets = new Set(notes.map((note) => note.number));
+  const cached = known
+    ? new Map(known.map((note) => [note.number, note]))
+    : undefined;
+  let first = notes[0]!.number;
+  let last = first;
+  for (const note of notes) {
+    if (note.number < first) first = note.number;
+    if (note.number > last) last = note.number;
+  }
+  let from = numberKey(REPLACED_BY, first);
+  const to = numberKey(REPLACED_BY, last) + "~";
   const seen = new Set<number>();
   for (;;) {
     const page = source.state.listRange({ from, to, limit: LIST_LIMIT });
     for (const marker of page) {
+      const target = Number(
+        marker.key.slice(REPLACED_BY.length, REPLACED_BY.length + 9),
+      );
+      if (!targets.has(target)) continue;
       const number = marker.value as number;
       if (seen.has(number)) continue;
       seen.add(number);
+      const existing = cached?.get(number);
+      if (existing) {
+        indexNotes([existing], index);
+        continue;
+      }
       const record = source.state.get(noteKey(number));
       if (record) indexNotes([noteOf(source, record)], index);
     }
@@ -2462,43 +2483,82 @@ module.exports = {
         index,
         bound,
         records,
-        replacements:
-          bound === 0 ? indexNotes(records) : readReplacements(source, records),
         older: records.length === window,
       };
     });
-    const documents = pages.flatMap((page) =>
-      page.records
-        .filter(
-          (note) =>
-            note.value.deleted !== true &&
-            (input.scope === undefined ||
-              note.value.scope === input.scope ||
-              note.value.proposal?.scope === input.scope) &&
-            (input.tag === undefined ||
-              note.value.tags.includes(input.tag) ||
-              note.value.proposal?.tags.includes(input.tag) === true) &&
-            (input.trust === undefined ||
-              searchText(note, wanted).trust === input.trust),
+    const wantedSet = new Set(wanted);
+    const candidates: {
+      note: Note;
+      source: Source;
+      order: number;
+      served?: { text: string; trust: Trust };
+    }[] = [];
+    for (const page of pages) {
+      for (const note of page.records) {
+        if (note.value.deleted === true) continue;
+        if (
+          input.scope !== undefined &&
+          note.value.scope !== input.scope &&
+          note.value.proposal?.scope !== input.scope
         )
-        .map((note) => {
-          return {
+          continue;
+        if (
+          input.tag !== undefined &&
+          !note.value.tags.includes(input.tag) &&
+          note.value.proposal?.tags.includes(input.tag) !== true
+        )
+          continue;
+        if (input.trust !== undefined) {
+          const served = searchText(note, wanted);
+          if (served.trust !== input.trust) continue;
+          candidates.push({
             note,
             source: page.source,
             order: page.index,
-            hidden: replacers(page.replacements, note, config).length > 0,
+            served,
+          });
+          continue;
+        }
+        candidates.push({ note, source: page.source, order: page.index });
+      }
+    }
+    const documents =
+      wanted.length === 0
+        ? []
+        : candidates.map((candidate) => ({
+            ...candidate,
             ...countTerms(
-              `${note.value.text} ${note.value.tags.join(" ")} ${note.value.proposal?.text ?? ""} ${note.value.proposal?.tags.join(" ") ?? ""}`,
+              `${candidate.note.value.text} ${candidate.note.value.tags.join(" ")} ${candidate.note.value.proposal?.text ?? ""} ${candidate.note.value.proposal?.tags.join(" ") ?? ""}`,
+              wantedSet,
             ),
-          };
-        }),
-    );
+          }));
     const scored = scoreDocuments(documents, wanted).sort(
       (a, b) =>
         b.score - a.score ||
         b.document.note.number - a.document.note.number ||
         a.document.order - b.document.order,
     );
+    const hidden = new Set<Note>();
+    for (const page of pages) {
+      if (scored.length === 0) break;
+      const targets: Note[] = [];
+      for (const entry of scored) {
+        if (
+          entry.document.order === page.index &&
+          !ownerTag(entry.document.note.value.tags ?? [], config)
+        )
+          targets.push(entry.document.note);
+      }
+      if (!targets.length) continue;
+      const replacements =
+        page.bound === 0
+          ? indexNotes(page.records)
+          : readReplacements(page.source, targets, page.records);
+      for (const target of targets) {
+        if (replacers(replacements, target, config).length > 0)
+          hidden.add(target);
+      }
+    }
     const limit = input.limit ?? DEFAULT_LIMIT;
     // The walk is pinned to where it began: the first page's cursor carries, per source, a bound
     // just above its newest note then, so notes written during the walk are never in a later page
@@ -2520,12 +2580,13 @@ module.exports = {
         : olderBounds.some((bound) => bound !== -1)
           ? encode(olderBounds, 0)
           : undefined;
-    const visible = (row: (typeof scored)[number]) => !row.document.hidden;
+    const visible = (entry: (typeof scored)[number]) =>
+      !hidden.has(entry.document.note);
     const hits = scored.slice(skip, skip + limit).filter(visible);
     return {
       hits: hits.map(({ document, score }) => {
         const { note, source } = document;
-        const served = searchText(note, wanted);
+        const served = document.served ?? searchText(note, wanted);
         return {
           ...row(source, note),
           score: Math.round(score * 1000) / 1000,
@@ -2538,7 +2599,7 @@ module.exports = {
         };
       }),
       matched: scored.filter(visible).length,
-      scanned: documents.length,
+      scanned: candidates.length,
       ...(unreachable.length === 0 ? {} : { unreachable }),
       truncated: next !== undefined,
       ...(next === undefined ? {} : { next }),
