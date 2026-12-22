@@ -7,6 +7,7 @@ import type {
   DeleteOptions,
 } from "../../ports/state.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
+import { redactDiagnosticPaths } from "../../contract/rooted-paths.ts";
 import { refuse } from "../trust/index.ts";
 import type {
   ProcessPort,
@@ -52,7 +53,11 @@ function processSnapshot(result: ProcessResult): string {
     0,
   );
   Object.assign(copy, fields(result, ["signal"], 64));
-  Object.assign(copy, fields(result, ["stdout", "stderr"], 512));
+  const output = fields(result, ["stdout", "stderr"], 512);
+  for (const key of ["stdout", "stderr"] as const)
+    if (typeof output[key] === "string")
+      output[key] = redactDiagnosticPaths(output[key]);
+  Object.assign(copy, output);
   const evidence = data(result, "outputEvidence");
   if (evidence !== undefined) {
     const streams: Record<string, unknown> = {};
