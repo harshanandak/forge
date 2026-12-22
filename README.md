@@ -351,8 +351,9 @@ project folder.
 
 Forge admits up to eight concurrent tool executions per stdio connection.
 When all slots are occupied, a new execution receives `MCP_BUSY` immediately.
-Wait for a call to finish, then try again. Protocol checks, tool listing, and
-`catalog_list` and `catalog_describe` stay available while the server is full.
+Wait for a call to finish, then try again. Protocol checks, tool listing,
+`catalog_list`, `catalog_describe` and `catalog_search` stay available while the
+server is full.
 
 Cancelling a request stops its runtime invocation and releases its slot after
 cleanup. Any writes already committed at the cancellation point remain in
