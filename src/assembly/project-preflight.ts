@@ -68,7 +68,7 @@ export function resolvePreflightProject(input: {
 
 type Invoke = (opName: string, payload: unknown) => Promise<unknown>;
 
-async function collectPages(
+export async function collectPages(
   op: string | undefined,
   base: Record<string, unknown>,
   field: string,
@@ -92,7 +92,7 @@ async function collectPages(
   );
 }
 
-async function collectStableDecisions(
+export async function collectStableDecisions(
   op: string | undefined,
   invoke: Invoke,
 ): Promise<unknown[]> {

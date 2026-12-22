@@ -254,6 +254,7 @@ const loadRecheck = lazy(() => import("./recheck.ts"));
 const loadIssueIds = lazy(() => import("./issue-ids.ts"));
 const loadIssueWhy = lazy(() => import("./issue-why.ts"));
 const loadProjectPreflight = lazy(() => import("./project-preflight.ts"));
+const loadDocCoverage = lazy(() => import("./doc-coverage.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
@@ -4797,10 +4798,69 @@ async function assemble(
         }
         if (target !== undefined && target.declaration.effects.length > 0)
           clearSetupCache();
-        let result = await runtime.invoke(
-          request,
-          signal === undefined ? undefined : { signal },
-        );
+        const invokeTarget = () =>
+          runtime.invoke(
+            request,
+            signal === undefined ? undefined : { signal },
+          );
+        let result: import("../generated/types.ts").ResultEnvelope;
+        if (checkOp === "check.gate" || checkOp === "pr.merge") {
+          let preflightOk = true;
+          try {
+            runtime.preflight(request);
+          } catch {
+            preflightOk = false;
+          }
+          if (!preflightOk) result = await invokeTarget();
+          else {
+            const findWork = (d: string) =>
+              current.candidates.find(
+                (c) => c.blockId === "forge/work" && c.declaredOp === d,
+              )?.op;
+            const scope: ServiceScope = {
+              op: request.op,
+              effects: ["external:process", "environment:read"],
+              signal: signal ?? new AbortController().signal,
+              deadline: Date.now() + 30_000,
+              processContainment: "supervised",
+            };
+            const { runWithDocCoverage } = await loadDocCoverage();
+            result = await runWithDocCoverage({
+              checkOp,
+              input: record(request.input),
+              op: request.op,
+              cloudBound:
+                hasCloudProjectFiles(root, stateRoot) &&
+                (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
+                  root,
+                  home,
+                  undefined,
+                  stateRoot,
+                ).kind === "bound",
+              memoryUnavailable: current.unavailable.some(isMemoryBlock),
+              decisionListOps: memoryDecisionLists(current.candidates),
+              issueLinksOp: findWork("issue.links"),
+              issueShowOp: findWork("issue.show"),
+              gateOp: current.candidates.find(
+                (c) =>
+                  c.blockId === "forge/check" && c.declaredOp === "check.gate",
+              )?.op,
+              runNested: (op, input) =>
+                runtime.invoke(
+                  { ...request, op, input },
+                  signal === undefined ? undefined : { signal },
+                ),
+              process: {
+                cwd: root,
+                resolve: (e, ev) => providers.process(scope).resolve(e, ev),
+                run: (e, a, o) => providers.process(scope).run(e, a, o),
+              },
+              environment: providers.environment(scope),
+              signal: scope.signal,
+              runTarget: invokeTarget,
+            });
+          }
+        } else result = await invokeTarget();
         if (traceable && !result.ok && result.error.code === READ_TRACE_MISS)
           result = await runtime.invoke(
             request,
