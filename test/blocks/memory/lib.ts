@@ -118,10 +118,12 @@ export async function accepted<T extends { id: string }>(
 
 interface Shown {
   note: {
+    status?: string;
     revision: number;
+    scope?: string;
     tags?: string[];
     text: { text: string };
-    proposal?: { text: { text: string }; tags?: string[] };
+    proposal?: { scope?: string; text: { text: string }; tags?: string[] };
   };
 }
 const OWNER_TAGS = ["rule", "preference", "decision"];
@@ -134,11 +136,18 @@ export function decisionItem(id: string, shown: Shown) {
       proposal?.tags !== undefined &&
       !proposal.tags.includes(tag),
   );
+  const changedScope =
+    shown.note.status === undefined &&
+    proposal !== undefined &&
+    proposal.scope !== shown.note.scope
+      ? { changedScope: proposal.scope ?? null }
+      : {};
   return {
     id,
     revision: shown.note.revision,
     text: (proposal ?? shown.note).text.text,
     ...(removedOwnerTags.length === 0 ? {} : { removedOwnerTags }),
+    ...changedScope,
   };
 }
 /** The items memory.accept and memory.reject bind the owner's approval to, read with a direct call. */

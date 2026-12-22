@@ -1409,6 +1409,7 @@ interface DecideItem {
   readonly revision: number;
   readonly text?: string;
   readonly removedOwnerTags?: readonly string[];
+  readonly changedScope?: string | null;
 }
 interface DecideArgs {
   input: { items: DecideItem[]; approval?: Approval };
@@ -1491,6 +1492,20 @@ async function decide(
       fail(
         "PROPOSAL_CHANGED",
         `${id} removes the owner tags [${dropped.join(", ")}]; ${outcome}. Retry with removedOwnerTags set to that list.`,
+      );
+    const expectedScope =
+      decision === "accept" &&
+      old.status === undefined &&
+      old.proposal !== undefined &&
+      old.proposal.scope !== old.scope
+        ? (old.proposal.scope ?? null)
+        : undefined;
+    if (decision === "accept" && item.changedScope !== expectedScope)
+      fail(
+        "PROPOSAL_CHANGED",
+        expectedScope === undefined
+          ? `${id} does not change its scope; ${outcome}. Retry without changedScope.`
+          : `${id} changes its scope to ${JSON.stringify(expectedScope)}; ${outcome}. Retry with changedScope set to ${JSON.stringify(expectedScope)}.`,
       );
     if (written.has(id)) continue;
     written.add(id);
@@ -2191,11 +2206,19 @@ module.exports = {
         const record = source.state.put(key, waiting, {
           expectRevision: input.expectRevision ?? existing.revision,
         });
+        const extra = [
+          ...(removed === undefined
+            ? []
+            : [`removedOwnerTags [${dropped.join(", ")}]`]),
+          ...(scope !== old.scope
+            ? [`changedScope ${JSON.stringify(scope ?? null)}`]
+            : []),
+        ];
         return {
           status: "updated" as const,
           id: editing,
           note: present(source, editing, record, waiting, old.text),
-          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${removed === undefined ? "" : `, and add removedOwnerTags [${dropped.join(", ")}] to the item`}, then ask the owner and follow the approval request it returns.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
+          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ask the owner and follow the approval request it returns.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
           ...(hint.similarTo === undefined
             ? {}
             : { similarTo: hint.similarTo }),
@@ -3815,6 +3838,7 @@ module.exports = {
       scope?: string;
       tags: readonly string[];
       removedOwnerTags: string[];
+      changedScope?: string | null;
       text: string;
       proposedBy: { kind: string; id: string };
       value: NoteValue;
@@ -3846,6 +3870,11 @@ module.exports = {
               waiting?.tags ?? value.tags,
               config,
             ),
+            ...(value.status === undefined &&
+            waiting !== undefined &&
+            waiting.scope !== value.scope
+              ? { changedScope: waiting.scope ?? null }
+              : {}),
             text: waiting === undefined ? value.text : waiting.text,
             value,
             proposedBy: {

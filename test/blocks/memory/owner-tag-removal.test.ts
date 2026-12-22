@@ -462,3 +462,238 @@ test(
   },
   TIMEOUT,
 );
+
+test(
+  "memory.accept refuses missing, wrong and unneeded changedScope without writing",
+  async () => {
+    const { call, state } = setup();
+    const added = await call<{ id: string }>("memory.add", {
+      level: "device",
+      text: "scoped rule",
+      scope: "alpha",
+      tags: ["rule"],
+    });
+    await call("memory.accept", {
+      items: await decisionItems(call, [added.id]),
+      approval: ownerApproval,
+    });
+    const edited = await call<{ notice?: string }>("memory.add", {
+      id: added.id,
+      text: "scoped rule",
+      scope: "general",
+    });
+    expect(edited.notice).toContain('changedScope "general"');
+    const [item] = await decisionItems(call, [added.id]);
+    expect(item).toMatchObject({ changedScope: "general" });
+    const { changedScope: _scope, ...withoutScope } = item!;
+    const writes = state.counts.put + state.counts.putMany;
+    for (const candidate of [
+      withoutScope,
+      { ...withoutScope, changedScope: "other" },
+      { ...withoutScope, changedScope: null },
+    ]) {
+      for (const op of ["memory.accept", "memory.accept#check"]) {
+        await expect(
+          call(op, { items: [candidate], approval: ownerApproval }),
+        ).rejects.toMatchObject({
+          error: {
+            code: "PROPOSAL_CHANGED",
+            message: expect.stringContaining(
+              'changes its scope to "general"',
+            ) as unknown,
+          },
+        });
+      }
+    }
+    expect(state.counts.put + state.counts.putMany).toBe(writes);
+    expect(
+      await call("memory.accept", { items: [item!], approval: ownerApproval }),
+    ).toEqual({ results: [{ id: added.id, status: "accepted" }] });
+    expect(await call("memory.show", { id: added.id })).toMatchObject({
+      note: { scope: "general" },
+    });
+
+    const textEdit = await call<{ notice?: string }>("memory.add", {
+      id: added.id,
+      text: "scoped rule v2",
+    });
+    expect(textEdit.notice).not.toContain("changedScope");
+    const [textItem] = await decisionItems(call, [added.id]);
+    expect(textItem).not.toHaveProperty("changedScope");
+    const writesBeforeText = state.counts.put + state.counts.putMany;
+    for (const op of ["memory.accept", "memory.accept#check"]) {
+      await expect(
+        call(op, {
+          items: [{ ...textItem!, changedScope: "general" }],
+          approval: ownerApproval,
+        }),
+      ).rejects.toMatchObject({
+        error: {
+          code: "PROPOSAL_CHANGED",
+          message: expect.stringContaining(
+            "does not change its scope",
+          ) as unknown,
+        },
+      });
+    }
+    expect(state.counts.put + state.counts.putMany).toBe(writesBeforeText);
+    expect(
+      await call("memory.accept", {
+        items: [textItem!],
+        approval: ownerApproval,
+      }),
+    ).toEqual({ results: [{ id: added.id, status: "accepted" }] });
+  },
+  TIMEOUT,
+);
+
+test(
+  "memory.accept requires changedScope null when removing a rule's scope",
+  async () => {
+    const { call, state } = setup();
+    const added = await call<{ id: string }>("memory.add", {
+      level: "device",
+      text: "removable scope rule",
+      scope: "alpha",
+      tags: ["rule"],
+    });
+    await call("memory.accept", {
+      items: await decisionItems(call, [added.id]),
+      approval: ownerApproval,
+    });
+    const edited = await call<{ notice?: string }>("memory.add", {
+      id: added.id,
+      text: "removable scope rule",
+      scope: null,
+    });
+    expect(edited.notice).toContain("changedScope null");
+    const [item] = await decisionItems(call, [added.id]);
+    expect(item).toMatchObject({ changedScope: null });
+    const { changedScope: _scope, ...withoutScope } = item!;
+    const writes = state.counts.put + state.counts.putMany;
+    for (const candidate of [
+      withoutScope,
+      { ...withoutScope, changedScope: "alpha" },
+    ]) {
+      await expect(
+        call("memory.accept", { items: [candidate], approval: ownerApproval }),
+      ).rejects.toMatchObject({
+        error: {
+          code: "PROPOSAL_CHANGED",
+          message: expect.stringContaining(
+            "changes its scope to null",
+          ) as unknown,
+        },
+      });
+    }
+    expect(state.counts.put + state.counts.putMany).toBe(writes);
+    expect(
+      await call("memory.accept", { items: [item!], approval: ownerApproval }),
+    ).toEqual({ results: [{ id: added.id, status: "accepted" }] });
+    const shown = await call<{ note: { scope?: string } }>("memory.show", {
+      id: added.id,
+    });
+    expect(shown.note.scope).toBeUndefined();
+  },
+  TIMEOUT,
+);
+
+test(
+  "the owner's accept ask names changedScope, escapes controls and handles null",
+  () => {
+    const item = { id: "device/note-1", revision: 2, text: "use bun" };
+    expect(
+      memoryOwnerAsk("memory.accept", {
+        items: [{ ...item, changedScope: "general" }],
+      }),
+    ).toEndWith("\nchanges scope: general");
+    expect(
+      approval.memoryOwnerDisplayAsk("memory.accept", {
+        items: [{ ...item, changedScope: "general" }],
+      }),
+    ).toEndWith('\nchanges scope: "general"');
+    expect(
+      memoryOwnerAsk("memory.accept", {
+        items: [{ ...item, changedScope: null }],
+      }),
+    ).toEndWith("\nchanges scope: note will have no scope");
+    expect(
+      approval.memoryOwnerDisplayAsk("memory.accept", {
+        items: [{ ...item, changedScope: null }],
+      }),
+    ).toEndWith("\nchanges scope: note will have no scope");
+    const hostile = "alpha\u001b[8m\n";
+    expect(
+      memoryOwnerAsk("memory.accept", {
+        items: [{ ...item, changedScope: hostile }],
+      }),
+    ).toEndWith("\nchanges scope: alpha\\u001b[8m\\u000a");
+    expect(
+      approval.memoryOwnerDisplayAsk("memory.accept", {
+        items: [{ ...item, changedScope: hostile }],
+      }),
+    ).toEndWith('\nchanges scope: "alpha\\u001b[8m\\u000a"');
+    expect(
+      memoryOwnerAsk("memory.reject", {
+        items: [{ ...item, changedScope: "general" }],
+      }),
+    ).not.toContain("changes scope:");
+  },
+  TIMEOUT,
+);
+
+test(
+  "an approval request bound to one changedScope refuses another changedScope",
+  () => {
+    const records = new Map<string, { revision: number; value: unknown }>();
+    const state = {
+      get: (key: string) => records.get(key),
+      put: (key: string, value: unknown) => {
+        const revision = (records.get(key)?.revision ?? 0) + 1;
+        records.set(key, { revision, value });
+        return { key, revision, value };
+      },
+    };
+    const base = {
+      state: state as never,
+      op: "memory.accept",
+      deviceRoot: "/device",
+      projectRoot: "/project",
+      ask: "Accept scope change",
+      relay: { harness: "test", id: "thread-1", pid: 1 },
+    };
+    const items = (changedScope: string | null) => ({
+      items: [
+        { id: "device/note-1", revision: 2, text: "use bun", changedScope },
+      ],
+    });
+    let requestId: string | undefined;
+    try {
+      approval.ownerApproval({ ...base, input: items("alpha") });
+    } catch (error) {
+      expect(error).toBeInstanceOf(approval.ApprovalRequired);
+      requestId = (error as approval.ApprovalRequired).request?.id;
+    }
+    expect(requestId).toBeString();
+    const relayApproval = {
+      request: requestId!,
+      quote: "approved",
+      source: { harness: "test", thread: "thread-1" },
+    };
+    for (const wrongScope of ["general", null]) {
+      expect(() =>
+        approval.ownerApproval({
+          ...base,
+          input: { ...items(wrongScope), approval: relayApproval },
+        }),
+      ).toThrow("bound to different arguments");
+    }
+    expect(
+      approval.ownerApproval({
+        ...base,
+        input: { ...items("alpha"), approval: relayApproval },
+      }),
+    ).toBeDefined();
+  },
+  TIMEOUT,
+);
