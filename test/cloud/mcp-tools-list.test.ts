@@ -82,6 +82,7 @@ const cloudEnv = {
   CLERK_PUBLISHABLE_KEY: publishableKey,
   CLERK_SECRET_KEY: "fixture-secret",
   CLERK_ISSUER: FRONTEND,
+  CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
   FORGE_OWNER_SUBJECT: "user_test",
 };
 

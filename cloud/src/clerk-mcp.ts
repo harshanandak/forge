@@ -66,6 +66,7 @@ export interface ClerkMcpConfig {
   readonly publishableKey: string;
   readonly secretKey: string;
   readonly frontendApiUrl: string;
+  readonly origin: string;
 }
 
 const HOST =
@@ -105,6 +106,24 @@ export function clerkFrontendApiUrl(
   return host === undefined ? undefined : `https://${host}`;
 }
 
+function canonicalOrigin(value: unknown): string | undefined {
+  if (typeof value !== "string" || value === "" || /[\s\\]/.test(value))
+    return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+    return undefined;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash)
+    return undefined;
+  if (parsed.pathname !== "/callback") return undefined;
+  if (value !== `${parsed.origin}/callback`) return undefined;
+  return parsed.origin;
+}
+
 export function clerkMcpConfig(env: ClerkMcpEnv): ClerkMcpConfig | undefined {
   const publishableKey = env.CLERK_PUBLISHABLE_KEY;
   const secretKey = env.CLERK_SECRET_KEY;
@@ -112,7 +131,9 @@ export function clerkMcpConfig(env: ClerkMcpEnv): ClerkMcpConfig | undefined {
   if (typeof secretKey !== "string" || secretKey === "") return undefined;
   const frontendApiUrl = clerkFrontendApiUrl(publishableKey);
   if (frontendApiUrl === undefined) return undefined;
-  return { publishableKey, secretKey, frontendApiUrl };
+  const origin = canonicalOrigin(env.CLERK_REDIRECT_URI);
+  if (origin === undefined) return undefined;
+  return { publishableKey, secretKey, frontendApiUrl, origin };
 }
 
 const METADATA_ROUTE = new RegExp(
@@ -410,9 +431,13 @@ export async function clerkMcpRoute(
     drop();
     return notFound();
   }
+  if (url.origin !== config.origin) {
+    drop();
+    return notFound();
+  }
   const resource = isUnified
-    ? `${url.origin}${UNIFIED_PATH}`
-    : `${url.origin}/p/${project}/mcp`;
+    ? `${config.origin}${UNIFIED_PATH}`
+    : `${config.origin}/p/${project}/mcp`;
   if (metadata !== null || unifiedMetadata) {
     if (request.method !== "GET" && request.method !== "OPTIONS")
       return json({ error: "method_not_allowed" }, 405, {
@@ -441,8 +466,8 @@ export async function clerkMcpRoute(
   if (request.method !== "POST")
     return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });
   const metadataUrl = isUnified
-    ? `${url.origin}${UNIFIED_METADATA_PATH}`
-    : `${url.origin}/.well-known/oauth-protected-resource/p/${project}/mcp`;
+    ? `${config.origin}${UNIFIED_METADATA_PATH}`
+    : `${config.origin}/.well-known/oauth-protected-resource/p/${project}/mcp`;
   const challenge = (error?: string): Response => {
     drop();
     return json(

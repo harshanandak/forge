@@ -28,6 +28,7 @@ const envFor = (project: string) => ({
   CLERK_PUBLISHABLE_KEY: publishableKey("clerk.example.com"),
   CLERK_SECRET_KEY: "fixture-secret",
   CLERK_ISSUER: FRONTEND,
+  CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
   FORGE_OWNER_SUBJECT: "user_test",
 });
 
@@ -505,6 +506,7 @@ test("the production default export serves MCP metadata and challenges", async (
     FORGE_CLOUD_PROJECT: "a",
     CLERK_PUBLISHABLE_KEY: publishableKey("clerk.example.com"),
     CLERK_SECRET_KEY: "sk_test_fixture",
+    CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
     PROJECTS: {
       idFromName: (name: string) => name,
       get: () => ({
@@ -539,3 +541,172 @@ test("the production default export serves MCP metadata and challenges", async (
   );
   expect(off.status).toBe(404);
 }, 30_000);
+
+test("another host is refused on pinned, unified, and metadata routes before verify, Project, or Directory", async () => {
+  const other = "https://other.example";
+  const calls = { verify: 0, project: 0, directory: 0 };
+  const port: ClerkMcpPort = {
+    verify: () => {
+      calls.verify += 1;
+      return Promise.resolve({ kind: "verified", subject: "user_other" });
+    },
+  };
+  const env = {
+    ...envFor("a"),
+    FORGE_V3_PROJECTS: "a,b",
+    PROJECTS: {
+      idFromName: (name: string) => {
+        calls.project += 1;
+        return name;
+      },
+      get: () => ({
+        fetch: () => {
+          calls.project += 1;
+          return Promise.resolve(new Response("unused"));
+        },
+      }),
+    },
+    DIRECTORY: {
+      idFromName: (name: string) => {
+        calls.directory += 1;
+        return name;
+      },
+      get: () => ({
+        fetch: () => {
+          calls.directory += 1;
+          return Promise.resolve(new Response("unused"));
+        },
+      }),
+    },
+  };
+  const requests = [
+    new Request(`${other}/p/a/mcp`, {
+      method: "POST",
+      headers: { Authorization: "Bearer tok" },
+      body: INITIALIZE,
+    }),
+    new Request(`${other}/mcp`, {
+      method: "POST",
+      headers: { Authorization: "Bearer tok" },
+      body: INITIALIZE,
+    }),
+    new Request(`${other}/.well-known/oauth-protected-resource/p/a/mcp`),
+    new Request(`${other}/.well-known/oauth-protected-resource/mcp`),
+  ];
+  for (const request of requests) {
+    const response = await clerkMcpRoute(request, env, port);
+    expect(response?.status).toBe(404);
+    const body = await response!.text();
+    expect(JSON.parse(body)).toEqual({ error: "not_found" });
+    expect(body).not.toContain("w.example");
+    expect(response!.headers.get("WWW-Authenticate")).toBeNull();
+  }
+  expect(calls).toEqual({ verify: 0, project: 0, directory: 0 });
+}, 5_000);
+
+test("the verify port receives the configured audience on pinned and unified MCP", async () => {
+  const seen: string[] = [];
+  const env = { ...envFor("a"), FORGE_V3_PROJECTS: "a,b" };
+  const pinned = await clerkMcpRoute(post("a", "tok"), env, audiencePort(seen));
+  expect(pinned?.status).toBe(401);
+  expect(pinned!.headers.get("WWW-Authenticate")).toBe(
+    `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/p/a/mcp", error="invalid_token"`,
+  );
+  const unified = await clerkMcpRoute(
+    new Request(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: { Authorization: "Bearer tok" },
+      body: INITIALIZE,
+    }),
+    env,
+    audiencePort(seen),
+  );
+  expect(unified?.status).toBe(401);
+  expect(unified!.headers.get("WWW-Authenticate")).toBe(
+    `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp", error="invalid_token"`,
+  );
+  expect(seen).toEqual([`${ORIGIN}/p/a/mcp`, `${ORIGIN}/mcp`]);
+}, 5_000);
+
+test("missing or malformed CLERK_REDIRECT_URI refuses hosted MCP without fallback", async () => {
+  const calls = { verify: 0, project: 0, directory: 0 };
+  const port: ClerkMcpPort = {
+    verify: () => {
+      calls.verify += 1;
+      return Promise.resolve({ kind: "invalid_token" });
+    },
+  };
+  const base = {
+    ...envFor("a"),
+    PROJECTS: {
+      idFromName: (name: string) => {
+        calls.project += 1;
+        return name;
+      },
+      get: () => ({
+        fetch: () => {
+          calls.project += 1;
+          return Promise.resolve(new Response("unused"));
+        },
+      }),
+    },
+    DIRECTORY: {
+      idFromName: (name: string) => {
+        calls.directory += 1;
+        return name;
+      },
+      get: () => ({
+        fetch: () => {
+          calls.directory += 1;
+          return Promise.resolve(new Response("unused"));
+        },
+      }),
+    },
+  };
+  const invalidValues: readonly unknown[] = [
+    undefined,
+    "",
+    "not-a-url",
+    "ftp://w.example/callback",
+    "https://w.example/other",
+    "https://w.example/callback/",
+    "https://w.example/callback?x=1",
+    "https://w.example/callback#h",
+    "https://user@w.example/callback",
+    "https://w.example/callback ",
+    "HTTPS://W.EXAMPLE/callback",
+  ];
+  for (const CLERK_REDIRECT_URI of invalidValues) {
+    const env = { ...base, CLERK_REDIRECT_URI };
+    expect(clerkMcpConfig(env)).toBeUndefined();
+    const response = await clerkMcpRoute(post("a", "tok"), env, port);
+    expect(response?.status).toBe(404);
+    expect(await response!.json()).toEqual({ error: "not_found" });
+  }
+  expect(calls).toEqual({ verify: 0, project: 0, directory: 0 });
+}, 5_000);
+
+test("local http conformance origin is accepted when configured verbatim", async () => {
+  const localOrigin = "http://127.0.0.1:8787";
+  const env = {
+    ...envFor("a"),
+    CLERK_REDIRECT_URI: `${localOrigin}/callback`,
+  };
+  expect(clerkMcpConfig(env)?.origin).toBe(localOrigin);
+  const metadata = await clerkMcpRoute(
+    new Request(`${localOrigin}/.well-known/oauth-protected-resource/p/a/mcp`),
+    env,
+  );
+  expect(metadata?.status).toBe(200);
+  expect(await metadata!.json()).toEqual({
+    resource: `${localOrigin}/p/a/mcp`,
+    authorization_servers: [FRONTEND],
+    bearer_methods_supported: ["header"],
+  });
+  expect(metadata!.headers.get("ETag")).toMatch(/^W\/"[0-9a-f]+"$/);
+  const mismatched = await clerkMcpRoute(
+    new Request(`${ORIGIN}/.well-known/oauth-protected-resource/p/a/mcp`),
+    env,
+  );
+  expect(mismatched?.status).toBe(404);
+}, 5_000);
