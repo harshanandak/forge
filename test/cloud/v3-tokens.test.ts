@@ -4720,3 +4720,45 @@ test("v3 poll refuses unkeyed approval edit in domain_cloud_login and mints no t
   expect(polled.body).toEqual({ ok: false, error: "access_denied" });
   expect(tokenInventory(store(f), f.seal())).toHaveLength(before);
 }, 30_000);
+
+test("v3 approve refuses deviceHash swap onto victim pending row and attacker poll mints no token", async () => {
+  const f = guardFixture(loginEnv);
+  const attacker = await f.send(
+    "loginstart",
+    { device: "attacker", session: "s-a" },
+    { "CF-Connecting-IP": "203.0.113.1" },
+  );
+  const victim = await f.send(
+    "loginstart",
+    { device: "victim", session: "s-v" },
+    { "CF-Connecting-IP": "203.0.113.1" },
+  );
+  expect(attacker.status).toBe(200);
+  expect(victim.status).toBe(200);
+  const row = f.db
+    .query<{ state: string }, []>(
+      "SELECT state FROM domain_cloud_login WHERE id=1",
+    )
+    .get()!;
+  const state = JSON.parse(row.state) as {
+    challenges: Record<string, unknown>[];
+  };
+  state.challenges[1]!.deviceHash = state.challenges[0]!.deviceHash;
+  f.db
+    .query("UPDATE domain_cloud_login SET state=? WHERE id=1")
+    .run(JSON.stringify(state));
+  const before = tokenInventory(store(f), f.seal()).length;
+  expect(
+    await approveLogin(f, (victim.body as { user_code: string }).user_code),
+  ).toEqual({
+    ok: false,
+    error: "invalid_user_code",
+  });
+  const polled = await f.send(
+    "loginpoll",
+    { device_code: (attacker.body as { device_code: string }).device_code },
+    { "CF-Connecting-IP": "203.0.113.1" },
+  );
+  expect(polled.body).toEqual({ ok: false, error: "authorization_pending" });
+  expect(tokenInventory(store(f), f.seal())).toHaveLength(before);
+}, 30_000);

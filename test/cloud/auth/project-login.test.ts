@@ -617,3 +617,41 @@ test("v2 poll refuses unkeyed approval edit in domain_cloud_login and mints no t
     beforeTokens,
   );
 }, 30_000);
+
+test("v2 approve refuses deviceHash swap onto victim pending row and attacker poll mints no token", async () => {
+  const f = fixture();
+  await f.provision();
+  const attacker = await f.send("loginstart", {
+    device: "attacker",
+    session: "s-a",
+  });
+  const victim = await f.send("loginstart", {
+    device: "victim",
+    session: "s-v",
+  });
+  expect(attacker.status).toBe(200);
+  expect(victim.status).toBe(200);
+  const beforeTokens = f.rows("SELECT id FROM domain_cloud_tokens").length;
+  const row = f.rows("SELECT state FROM domain_cloud_login WHERE id=1")[0]!;
+  const state = JSON.parse(String(row.state)) as {
+    challenges: Record<string, unknown>[];
+  };
+  state.challenges[1]!.deviceHash = state.challenges[0]!.deviceHash;
+  f.rows(
+    `UPDATE domain_cloud_login SET state='${JSON.stringify(state).replaceAll("'", "''")}' WHERE id=1`,
+  );
+  expect(await f.approve(victim.body.user_code)).toEqual({
+    ok: false,
+    error: "invalid_user_code",
+  });
+  const polled = await f.send("loginpoll", {
+    device_code: attacker.body.device_code,
+  });
+  expect({ ok: polled.body.ok, error: polled.body.error }).toEqual({
+    ok: false,
+    error: "authorization_pending",
+  });
+  expect(f.rows("SELECT id FROM domain_cloud_tokens")).toHaveLength(
+    beforeTokens,
+  );
+}, 30_000);

@@ -734,3 +734,118 @@ test("poll verifies project and incarnation bindings", async () => {
   });
   expect(v3.calls).toHaveLength(1);
 }, 1_000);
+
+test("approve refuses a pending row without a challenge MAC while deny still works", async () => {
+  const f = await fixture();
+  const c = await f.login.start(device);
+  delete f.state.challenges[0]!.challengeMac;
+  refused(await f.login.approve(c.user_code, f.identity), "invalid_user_code");
+  expect(f.state.challenges[0]!.status).toBe("pending");
+  expect(f.state.challenges[0]!.identity).toBeUndefined();
+  expect(await f.login.deny(c.user_code, f.identity)).toEqual({ ok: true });
+  expect(f.state.challenges[0]!.status).toBe("denied");
+  expect(f.calls).toHaveLength(0);
+}, 1_000);
+
+test("approve refuses a challenge MAC copied from another pending row", async () => {
+  const f = await fixture();
+  const a = await f.login.start(device);
+  const b = await f.login.start(device);
+  f.state.challenges[1]!.challengeMac = f.state.challenges[0]!.challengeMac!;
+  refused(await f.login.approve(b.user_code, f.identity), "invalid_user_code");
+  expect(f.state.challenges[1]!.status).toBe("pending");
+  expect(await f.login.approve(a.user_code, f.identity)).toEqual({ ok: true });
+}, 1_000);
+
+test("approve refuses every tampered bound field on a pending row", async () => {
+  const mutations: [string, (r: ChallengeState["challenges"][0]) => void][] = [
+    [
+      "id",
+      (r) => {
+        r.id = "0".repeat(32);
+      },
+    ],
+    [
+      "deviceHash",
+      (r) => {
+        r.deviceHash = "0".repeat(64);
+      },
+    ],
+    [
+      "userHash",
+      (r) => {
+        r.userHash = "0".repeat(64);
+      },
+    ],
+    [
+      "device",
+      (r) => {
+        r.deviceInfo = { ...r.deviceInfo, label: "other" };
+      },
+    ],
+    [
+      "session",
+      (r) => {
+        r.deviceInfo = { ...r.deviceInfo, session: "other-s" };
+      },
+    ],
+    [
+      "fanout",
+      (r) => {
+        r.deviceInfo = { ...r.deviceInfo, fanout: true };
+      },
+    ],
+    [
+      "expiresAt",
+      (r) => {
+        r.expiresAt += 1;
+      },
+    ],
+  ];
+  for (const [, mutate] of mutations) {
+    const f = await fixture();
+    const c = await f.login.start({ label: "laptop", session: "s1" });
+    mutate(f.state.challenges[0]!);
+    refused(
+      await f.login.approve(c.user_code, f.identity),
+      "invalid_user_code",
+    );
+    expect(f.state.challenges[0]!.status).toBe("pending");
+    expect(f.state.challenges[0]!.approvalMac).toBeUndefined();
+    expect(f.calls).toHaveLength(0);
+  }
+}, 5_000);
+
+test("approve verifies project and incarnation bindings on pending rows", async () => {
+  const f = await fixture();
+  const c = await f.login.start(device);
+  refused(
+    await createDeviceLogin({ ...f.options, project: "other" }).approve(
+      c.user_code,
+      f.identity,
+    ),
+    "invalid_user_code",
+  );
+  refused(
+    await createDeviceLogin({ ...f.options, incarnation: "inc-1" }).approve(
+      c.user_code,
+      f.identity,
+    ),
+    "invalid_user_code",
+  );
+  expect(f.state.challenges[0]!.status).toBe("pending");
+  const v3 = await fixture();
+  const v3Login = createDeviceLogin({ ...v3.options, incarnation: "inc-1" });
+  const v3c = await v3Login.start(device);
+  refused(
+    await createDeviceLogin({ ...v3.options, incarnation: "inc-2" }).approve(
+      v3c.user_code,
+      v3.identity,
+    ),
+    "invalid_user_code",
+  );
+  expect(v3.state.challenges[0]!.status).toBe("pending");
+  expect(await v3Login.approve(v3c.user_code, v3.identity)).toEqual({
+    ok: true,
+  });
+}, 1_000);
