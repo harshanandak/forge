@@ -1,4 +1,5 @@
 import { sessionStart, preToolUse, postToolUse, stop } from "./orientation.ts";
+import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
@@ -39,6 +40,7 @@ import {
   planKeyStates,
   planTargetPaths,
   type AppliedStateRecord,
+  type LinkedClaudeSkills,
 } from "../../blocks/agent-config/plan.ts";
 import {
   parseQuotaSnapshot,
@@ -538,16 +540,74 @@ function restorePreviousAppliedState(
   else writeAppliedState(deviceRoot, journal.previousApplied);
 }
 
+function sameRealPath(a: string, b: string): boolean {
+  try {
+    return realpathSync.native(a) === realpathSync.native(b);
+  } catch {
+    return false;
+  }
+}
+
+function claudeSkillNamesFromPaths(paths: Iterable<string>): Set<string> {
+  const names = new Set<string>();
+  for (const path of paths) {
+    if (!path.startsWith(".claude/skills/")) continue;
+    const name = path.slice(".claude/skills/".length).split("/", 1)[0];
+    if (name) names.add(name);
+  }
+  return names;
+}
+
+function detectLinkedClaudeSkills(
+  home: string,
+  skillNames: ReadonlySet<string>,
+): LinkedClaudeSkills {
+  const claudeSkills = join(home, ".claude", "skills");
+  const agentsSkills = join(home, ".agents", "skills");
+  const names = new Set<string>();
+  let rootInfo;
+  try {
+    rootInfo = lstatSync(claudeSkills);
+  } catch {
+    return { allLinked: false, names };
+  }
+  if (rootInfo.isSymbolicLink())
+    return {
+      allLinked: sameRealPath(claudeSkills, agentsSkills),
+      names,
+    };
+  if (!rootInfo.isDirectory()) return { allLinked: false, names };
+  for (const name of skillNames) {
+    const candidate = join(claudeSkills, name);
+    try {
+      if (
+        lstatSync(candidate).isSymbolicLink() &&
+        sameRealPath(candidate, join(agentsSkills, name))
+      )
+        names.add(name);
+    } catch {
+      continue;
+    }
+  }
+  return { allLinked: false, names };
+}
+
 function recoverPendingApply(
   deviceRoot: string,
   journal: NonNullable<ReturnType<typeof readApplyJournal>>,
   force = false,
 ): void {
+  const home = homedir();
+  const linkedClaudeSkills = detectLinkedClaudeSkills(
+    home,
+    claudeSkillNamesFromPaths(journal.entries.map((entry) => entry.path)),
+  );
   const recovered = restoreApplyJournal({
     deviceRoot,
-    home: homedir(),
+    home,
     journal,
     force,
+    linkedClaudeSkills,
   });
   if (recovered.length > 0)
     refuse("INPUT_CONFLICT", "Previous apply could not be unwound cleanly.", {
@@ -653,13 +713,20 @@ async function apply(
       envPresent,
       profile,
     } = prepared;
-    const homeFiles = nodeConfigFiles(homedir(), { strict: true });
+    const home = homedir();
+    const skillNames = claudeSkillNamesFromPaths([
+      ...bundle.skills.map(({ name }) => `.claude/skills/${name}/`),
+      ...Object.keys(applied?.files ?? {}),
+    ]);
+    const linkedClaudeSkills = detectLinkedClaudeSkills(home, skillNames);
+    const homeFiles = nodeConfigFiles(home, { strict: true });
     const existing = new Map<string, Uint8Array | "unreadable">();
     for (const path of planTargetPaths(
       bundle,
       instructions.files,
       mcp.rendered,
       applied,
+      linkedClaudeSkills,
     )) {
       try {
         const bytes = homeFiles.read(path, INSTALLED_BYTES);
@@ -677,6 +744,7 @@ async function apply(
       existing,
       previous: applied,
       codec: yamlConfigCodec,
+      linkedClaudeSkills,
     });
     if (!plan.ok)
       throw new ForgeFailure({
@@ -834,11 +902,17 @@ async function rollback(
     const journal = readApplyJournal(deviceRoot);
     if (!journal || journal.backupId !== selected.backupId)
       refuse("ACCOUNT_INTEGRITY", "Apply journal changed during approval.");
+    const home = homedir();
+    const linkedClaudeSkills = detectLinkedClaudeSkills(
+      home,
+      claudeSkillNamesFromPaths(journal.entries.map((entry) => entry.path)),
+    );
     const refused = restoreApplyJournal({
       deviceRoot,
-      home: homedir(),
+      home,
       journal,
       force: args.force === true,
+      linkedClaudeSkills,
     });
     if (refused.length > 0)
       refuse("INPUT_CONFLICT", "Rollback refused changed entries.", {

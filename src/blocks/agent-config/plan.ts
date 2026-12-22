@@ -381,16 +381,33 @@ export function computeChangedSections(
   return CHANGE_SECTIONS.filter((name) => populated[name]);
 }
 
+export interface LinkedClaudeSkills {
+  readonly allLinked: boolean;
+  readonly names: ReadonlySet<string>;
+}
+
+export function isLinkedClaudeSkillPath(
+  path: string,
+  linked: LinkedClaudeSkills | undefined,
+): boolean {
+  if (!linked || !path.startsWith(".claude/skills/")) return false;
+  if (linked.allLinked) return true;
+  const name = path.slice(".claude/skills/".length).split("/", 1)[0];
+  return name !== undefined && linked.names.has(name);
+}
+
 function bundleStandaloneTargets(
   bundle: CompiledSystemBundle,
+  linkedClaudeSkills?: LinkedClaudeSkills,
 ): readonly { readonly path: string; readonly content: Uint8Array }[] {
   const targets: { path: string; content: Uint8Array }[] = [];
   const hasClaude = bundle.manifest.profile.harnesses.includes("claude");
   for (const skill of bundle.skills)
     for (const file of skill.files) {
       targets.push({ path: `.agents/${file.path}`, content: file.content });
-      if (hasClaude)
-        targets.push({ path: `.claude/${file.path}`, content: file.content });
+      const claudePath = `.claude/${file.path}`;
+      if (hasClaude && !isLinkedClaudeSkillPath(claudePath, linkedClaudeSkills))
+        targets.push({ path: claudePath, content: file.content });
     }
   const routingFile = bundle.routing.find(
     ({ path }) => path === bundle.manifest.profile.routing,
@@ -464,14 +481,20 @@ export function planTargetPaths(
   instructions: readonly RenderedFile[],
   mcp: readonly RenderedServers[],
   previous?: AppliedStateRecord,
+  linkedClaudeSkills?: LinkedClaudeSkills,
 ): string[] {
   const prevOwned = Object.keys(previous?.files ?? {}).filter(
-    (path) => path in MCP_KEY_BY_PATH || isRemovableStandalonePath(path),
+    (path) =>
+      path in MCP_KEY_BY_PATH ||
+      (isRemovableStandalonePath(path) &&
+        !isLinkedClaudeSkillPath(path, linkedClaudeSkills)),
   );
   return [
     ...new Set([
       ...instructions.map(({ path }) => path),
-      ...bundleStandaloneTargets(bundle).map(({ path }) => path),
+      ...bundleStandaloneTargets(bundle, linkedClaudeSkills).map(
+        ({ path }) => path,
+      ),
       ...mcp.map(({ path }) => path),
       ...hygieneTargetPaths(bundle),
       ...prevOwned,
@@ -601,6 +624,7 @@ export function planApply(options: {
   readonly existing: ReadonlyMap<string, Uint8Array | "unreadable">;
   readonly previous: AppliedStateRecord | undefined;
   readonly codec: ConfigCodecPort;
+  readonly linkedClaudeSkills?: LinkedClaudeSkills;
 }): ApplyPlanResult {
   const {
     bundle,
@@ -611,6 +635,7 @@ export function planApply(options: {
     existing,
     previous,
     codec,
+    linkedClaudeSkills,
   } = options;
   const refusals: PlanRefusal[] = [];
   const writes: PlannedWrite[] = [];
@@ -748,7 +773,7 @@ export function planApply(options: {
       addBlock(file.path, file.content, BLOCK_START, BLOCK_END);
     else addStandalone(file.path, encoder.encode(file.content));
   }
-  for (const target of bundleStandaloneTargets(bundle))
+  for (const target of bundleStandaloneTargets(bundle, linkedClaudeSkills))
     addStandalone(target.path, target.content);
 
   for (const entry of mcp) {
@@ -1057,12 +1082,19 @@ export function planApply(options: {
 
   const activePaths = new Set<string>([
     ...instructions.map(({ path }) => path),
-    ...bundleStandaloneTargets(bundle).map(({ path }) => path),
+    ...bundleStandaloneTargets(bundle, linkedClaudeSkills).map(
+      ({ path }) => path,
+    ),
     ...mcp.map(({ path }) => path),
     ...hygiene.patches.map(({ path }) => path),
   ]);
   for (const [path, prevOwned] of Object.entries(previous?.files ?? {})) {
-    if (activePaths.has(path) || !isRemovableStandalonePath(path)) continue;
+    if (
+      activePaths.has(path) ||
+      !isRemovableStandalonePath(path) ||
+      isLinkedClaudeSkillPath(path, linkedClaudeSkills)
+    )
+      continue;
     const cur = readEntry(path);
     if (!cur.ok || cur.bytes === undefined) continue;
     const beforeSha256 = digestBytes(cur.bytes);

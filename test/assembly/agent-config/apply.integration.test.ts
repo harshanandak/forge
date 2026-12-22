@@ -11,6 +11,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1384,4 +1385,147 @@ profile:
   expect(existsSync(join(f.home, ".agents/skills/unowned/SKILL.md"))).toBe(
     true,
   );
+}, 60_000);
+
+const linkDir = (target: string, link: string) =>
+  symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+
+test("setup apply skips linked Claude skill folder when it points to .agents/skills", async () => {
+  using f = fixture();
+  const agentsSkill = join(f.home, ".agents/skills/review");
+  const claudeSkill = join(f.home, ".claude/skills/review");
+  mkdirSync(agentsSkill, { recursive: true });
+  mkdirSync(dirname(claudeSkill), { recursive: true });
+  linkDir(agentsSkill, claudeSkill);
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+
+  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(applied.exitCode).toBe(0);
+  expect(readFileSync(join(agentsSkill, "SKILL.md"), "utf8")).toContain(
+    "Reviews changes.",
+  );
+  expect(realpathSync.native(claudeSkill)).toBe(
+    realpathSync.native(agentsSkill),
+  );
+  const state = JSON.parse(
+    readFileSync(join(f.deviceRoot, "agent-config-applied.json"), "utf8"),
+  ) as { files: Record<string, string> };
+  expect(state.files[".agents/skills/review/SKILL.md"]).toMatch(/^sha256:/);
+  expect(state.files[".claude/skills/review/SKILL.md"]).toBeUndefined();
+}, 60_000);
+
+test("setup apply skips whole .claude/skills link when it points to .agents/skills", async () => {
+  using f = fixture();
+  const agentsSkills = join(f.home, ".agents/skills");
+  const claudeSkills = join(f.home, ".claude/skills");
+  mkdirSync(agentsSkills, { recursive: true });
+  mkdirSync(dirname(claudeSkills), { recursive: true });
+  linkDir(agentsSkills, claudeSkills);
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+
+  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(applied.exitCode).toBe(0);
+  expect(readFileSync(join(agentsSkills, "review/SKILL.md"), "utf8")).toContain(
+    "Reviews changes.",
+  );
+  expect(realpathSync.native(claudeSkills)).toBe(
+    realpathSync.native(agentsSkills),
+  );
+  const state = JSON.parse(
+    readFileSync(join(f.deviceRoot, "agent-config-applied.json"), "utf8"),
+  ) as { files: Record<string, string> };
+  expect(state.files[".agents/skills/review/SKILL.md"]).toMatch(/^sha256:/);
+  expect(state.files[".claude/skills/review/SKILL.md"]).toBeUndefined();
+}, 60_000);
+
+test("setup apply refuses a .claude/skills link pointing to an unrelated folder", async () => {
+  using f = fixture();
+  const other = join(f.work, "other-skills");
+  const claudeSkill = join(f.home, ".claude/skills/review");
+  mkdirSync(other, { recursive: true });
+  mkdirSync(dirname(claudeSkill), { recursive: true });
+  linkDir(other, claudeSkill);
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+
+  const refused = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(refused.exitCode).not.toBe(0);
+  expect(refused.envelope).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      observed: {
+        refusals: [
+          { code: "TARGET_UNREADABLE", path: ".claude/skills/review/SKILL.md" },
+        ],
+      },
+    },
+  });
+}, 60_000);
+
+test("dropping a skill while its Claude folder is linked removes .agents once and never deletes through the link", async () => {
+  using f = fixture();
+  f.config(
+    "skills/extra/SKILL.md",
+    "---\nname: extra\ndescription: Extra skill.\n---\nExtra.\n",
+  );
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"], {
+      DOCS_TOKEN: "ok",
+    }).exitCode,
+  ).toBe(0);
+
+  const agentsExtra = join(f.home, ".agents/skills/extra");
+  const claudeExtra = join(f.home, ".claude/skills/extra");
+  rmSync(claudeExtra, { recursive: true, force: true });
+  linkDir(agentsExtra, claudeExtra);
+
+  f.config(
+    "agent-config.yaml",
+    `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/review]
+  mcp: mcp/servers.json
+`,
+  );
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  const removed = f.cli(["setup", "apply", "--non-interactive", "--json"], {
+    DOCS_TOKEN: "ok",
+  });
+  expect(removed.exitCode).toBe(0);
+  expect(existsSync(join(agentsExtra, "SKILL.md"))).toBe(false);
+  expect(realpathSync.native(claudeExtra)).toBe(
+    realpathSync.native(agentsExtra),
+  );
+  const state = JSON.parse(
+    readFileSync(join(f.deviceRoot, "agent-config-applied.json"), "utf8"),
+  ) as { files: Record<string, string> };
+  expect(state.files[".agents/skills/extra/SKILL.md"]).toBeUndefined();
+  expect(state.files[".claude/skills/extra/SKILL.md"]).toBeUndefined();
+  const journal = JSON.parse(
+    readFileSync(join(f.deviceRoot, "agent-config-journal.json"), "utf8"),
+  ) as { entries: { path: string; action?: string }[] };
+  const extraEntries = journal.entries.filter((entry) =>
+    entry.path.includes("skills/extra/"),
+  );
+  expect(extraEntries).toHaveLength(1);
+  expect(extraEntries[0]).toMatchObject({
+    path: ".agents/skills/extra/SKILL.md",
+    action: "delete",
+    kind: "standalone",
+  });
 }, 60_000);

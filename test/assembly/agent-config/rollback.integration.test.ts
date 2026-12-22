@@ -873,6 +873,43 @@ profile:
   expect(readFileSync(workflowPath).equals(workflowBytes)).toBe(true);
 }, 60_000);
 
+test("rollback skips a .claude/skills entry that is now behind a link to .agents/skills", async () => {
+  using f = fixture();
+  f.config(
+    "skills/extra/SKILL.md",
+    "---\nname: extra\ndescription: Extra skill.\n---\nExtra body.\n",
+  );
+  f.config(
+    "agent-config.yaml",
+    `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/*]
+`,
+  );
+  expect((await f.runHandler("setup.init")).ok).toBe(true);
+  await applyCurrent(f);
+
+  const agentsExtra = join(f.home, ".agents/skills/extra");
+  const claudeExtra = join(f.home, ".claude/skills/extra");
+  rmSync(claudeExtra, { recursive: true, force: true });
+  symlinkSync(
+    agentsExtra,
+    claudeExtra,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+
+  const rolled = f.operation("setup.rollback", {});
+  expect(rolled.envelope).toMatchObject({ ok: true });
+  expect(existsSync(join(agentsExtra, "SKILL.md"))).toBe(false);
+  expect(realpathSync.native(claudeExtra)).toBe(
+    realpathSync.native(agentsExtra),
+  );
+}, 60_000);
+
 test("forced block rollback preserves surrounding user content", async () => {
   using f = fixture();
   await prepareTwoApplies(f);

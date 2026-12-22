@@ -21,10 +21,12 @@ import {
 } from "../../blocks/agent-config/instructions.ts";
 import {
   digestJournalKeys,
+  isLinkedClaudeSkillPath,
   removeManagedBlock,
   type ApplyJournalRecord,
   type JournalEntry,
   type JournalKeyValue,
+  type LinkedClaudeSkills,
   type PlannedWrite,
   deleteNestedKey,
 } from "../../blocks/agent-config/plan.ts";
@@ -389,6 +391,7 @@ export function restoreApplyJournal(options: {
   readonly home: string;
   readonly journal: ApplyJournalRecord;
   readonly force?: boolean;
+  readonly linkedClaudeSkills?: LinkedClaudeSkills;
 }): string[] {
   const backupId = options.journal.backupId;
   if (backupId === undefined)
@@ -407,6 +410,8 @@ export function restoreApplyJournal(options: {
     (a, b) => Number(isPiTools(b)) - Number(isPiTools(a)),
   );
   for (const entry of entries) {
+    if (isLinkedClaudeSkillPath(entry.path, options.linkedClaudeSkills))
+      continue;
     if ((entry.beforeSha256 === undefined) !== (entry.backupFile === undefined))
       integrity("Agent-config journal backup metadata is inconsistent.");
     let current: Uint8Array | undefined;
