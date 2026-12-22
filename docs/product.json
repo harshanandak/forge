@@ -37,6 +37,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "catalog.search",
+          "cli": "forge catalog search",
+          "mcp": { "exposure": "conditional", "name": "catalog_search" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "skills.sync",
           "cli": "forge skills sync",
           "mcp": { "exposure": "conditional", "name": "skills_sync" }

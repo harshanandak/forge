@@ -41,6 +41,7 @@ export const SURFACE_NOUNS: readonly string[] = [
 export const CATALOG_TOOL_NAMES: readonly string[] = [
   "catalog_list",
   "catalog_describe",
+  "catalog_search",
   "catalog_call",
 ];
 

@@ -468,6 +468,7 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "catalog_call",
   "catalog_describe",
   "catalog_list",
+  "catalog_search",
   "decision_adopt",
   "decision_list",
   "decision_propose",

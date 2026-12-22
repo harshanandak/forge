@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "required": ["query"],
+  "properties": {
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Plain words to match against operation names, summaries and docs."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20,
+      "description": "Maximum matches to return (default 10, max 20)."
+    }
+  },
+  "additionalProperties": false
+}

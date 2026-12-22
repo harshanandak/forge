@@ -100,6 +100,94 @@ function publicEntry(entry: McpCandidate): McpCandidate {
   return shown;
 }
 
+const DEFAULT_SEARCH_LIMIT = 10;
+const MAX_SEARCH_LIMIT = 20;
+
+function oneLineSummary(summary: string): string {
+  const firstSentence = /^.*?[.!?](?=\s|$)/s.exec(summary)?.[0];
+  return (firstSentence ?? summary).replace(/\s+/g, " ").trim();
+}
+
+function wordTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function searchEntry(entry: McpCandidate): {
+  op: string;
+  declaredOp?: string;
+  summary: string;
+  effects: readonly string[];
+  call: string;
+} {
+  const { op, declaredOp, declaration, docs } = entry;
+  return {
+    op,
+    ...(declaredOp !== undefined && declaredOp !== op ? { declaredOp } : {}),
+    summary: oneLineSummary(docs.summary),
+    effects: declaration.effects,
+    call: `catalog.call { op: "${op}" }`,
+  };
+}
+
+function scoreCandidate(
+  entry: McpCandidate,
+  tokens: readonly string[],
+): { matchedTokens: number; score: number } {
+  const opText = `${entry.op} ${entry.declaredOp ?? ""}`.toLowerCase();
+  const opWords = new Set(wordTokens(opText));
+  const titleText = entry.docs.title.toLowerCase();
+  const titleWords = new Set(wordTokens(titleText));
+  const summaryText = entry.docs.summary.toLowerCase();
+  const summaryWords = new Set(wordTokens(summaryText));
+  const descriptionText = (entry.docs.description ?? "").toLowerCase();
+  const descriptionWords = new Set(wordTokens(descriptionText));
+  let matchedTokens = 0;
+  let score = 0;
+  for (const token of tokens) {
+    let tokenScore = 0;
+    if (opWords.has(token)) tokenScore += 10;
+    else if (opText.includes(token)) tokenScore += 5;
+    if (titleWords.has(token)) tokenScore += 4;
+    else if (titleText.includes(token)) tokenScore += 1;
+    if (summaryWords.has(token)) tokenScore += 3;
+    else if (summaryText.includes(token)) tokenScore += 1;
+    if (descriptionWords.has(token)) tokenScore += 2;
+    else if (descriptionText.includes(token)) tokenScore += 1;
+    if (tokenScore > 0) {
+      matchedTokens += 1;
+      score += tokenScore;
+    }
+  }
+  return { matchedTokens, score };
+}
+
+function searchCatalog(
+  entries: readonly McpCandidate[],
+  query: string,
+  requestedLimit?: number,
+) {
+  const tokens = [...new Set(wordTokens(query))];
+  if (tokens.length === 0) return [];
+  const limit = Math.min(
+    requestedLimit ?? DEFAULT_SEARCH_LIMIT,
+    MAX_SEARCH_LIMIT,
+  );
+  return entries
+    .map((entry) => ({ entry, ...scoreCandidate(entry, tokens) }))
+    .filter((item) => item.matchedTokens > 0)
+    .sort(
+      (a, b) =>
+        b.matchedTokens - a.matchedTokens ||
+        b.score - a.score ||
+        (a.entry.op < b.entry.op ? -1 : a.entry.op > b.entry.op ? 1 : 0),
+    )
+    .slice(0, limit)
+    .map((item) => searchEntry(item.entry));
+}
+
 function compactEntry({ op, declaredOp, docs }: McpCandidate): {
   op: string;
   declaredOp?: string;
@@ -238,6 +326,11 @@ async function dispatchRaw(
         ? entries.map(publicEntry)
         : entries.map(compactEntry),
     );
+  }
+  if (op === "catalog.search") {
+    const args = input as { query: string; limit?: number };
+    const entries = visible(catalog, options.caller, options.readOnly);
+    return success(op, searchCatalog(entries, args.query, args.limit));
   }
   if (op === "catalog.describe") {
     const { op: name } = input as { op: string };
