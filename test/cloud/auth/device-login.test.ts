@@ -371,8 +371,10 @@ test("a transaction throwing after approval or consumption rolls back without is
       store: {
         conditionalUpdate: (mutate) =>
           f.options.store.conditionalUpdate((state) => {
-            mutate(state);
+            const prior = state.challenges[0]!.status;
+            const outcome = mutate(state);
             mutatedStatus = state.challenges[0]!.status;
+            if (mutatedStatus === prior) return outcome;
             throw new Error(sentinel);
           }),
       },
