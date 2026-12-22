@@ -10,6 +10,7 @@ import {
   createWorker,
   isAdminRoute,
   auditRouteOf,
+  refuseUnadmitted,
   routeOf,
   stripAgentHeaders,
   type ProjectForward,
@@ -65,6 +66,7 @@ import { reportRequest } from "../../report-app.ts";
 import { directoryClient } from "../../auth/directory.ts";
 import { siteResponse } from "../../web/site.ts";
 import { clerkMcpRoute, type ClerkMcpPort } from "../../clerk-mcp.ts";
+import { isAdmitted } from "../../v3-selector.ts";
 import { writeAgentAudit } from "../../agent-audit.ts";
 import { ingressFormatRefusal } from "../../format-guard.ts";
 import type { AgentIdentity } from "../../../../src/ports/agent-identity.ts";
@@ -288,6 +290,7 @@ async function webPages(
           : "Invite configuration unavailable",
       );
     }
+    if (!isAdmitted(env, project)) return refuseUnadmitted(request);
     try {
       return await env.PROJECTS.get(
         env.PROJECTS.idFromName(String(project)),

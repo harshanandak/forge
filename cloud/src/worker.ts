@@ -106,6 +106,10 @@ const unauthorized = (
   );
 };
 
+export function refuseUnadmitted(request: Request): Response {
+  return unauthorized(request, ...NOT_ADMITTED);
+}
+
 async function holderAccepts(
   env: Env,
   project: string,
@@ -325,6 +329,7 @@ const legacyWorker = {
           "FORGE_CLOUD_PROJECT",
           "Promotion approval configuration unavailable",
         );
+      if (!isAdmitted(env, project)) return refuseUnadmitted(request);
       try {
         return await env.PROJECTS.get(
           env.PROJECTS.idFromName(String(project)),
@@ -377,15 +382,8 @@ const legacyWorker = {
       }
     }
     const lease = LEASE_ROUTES.has(routeName);
-    if (
-      (pilot ||
-        lease ||
-        routeName === "promotion" ||
-        routeName === "promote" ||
-        routeName === "resume") &&
-      !isAdmitted(env, project)
-    )
-      return unauthorized(request, ...NOT_ADMITTED);
+    if ((pilot || !isAdminRoute(routeName)) && !isAdmitted(env, project))
+      return refuseUnadmitted(request);
     const presented = bearer(request);
     if (presented === undefined)
       return unauthorized(
@@ -396,7 +394,7 @@ const legacyWorker = {
     const memberAdminDevice =
       MEMBER_ADMIN_ROUTES.has(routeName) && wellFormed(presented);
     if (memberAdminDevice && !isAdmitted(env, project))
-      return unauthorized(request, ...NOT_ADMITTED);
+      return refuseUnadmitted(request);
     if (
       isAdminRoute(routeName) &&
       !memberAdminDevice &&
@@ -465,8 +463,6 @@ const legacyWorker = {
         }
         return forwarded;
       }
-      if (!isAdmitted(env, project))
-        return unauthorized(request, ...NOT_ADMITTED);
       const access = await auth!.authorize(request, project, routeName);
       if (!access.decision.allowed || forward === undefined)
         return unauthorized(

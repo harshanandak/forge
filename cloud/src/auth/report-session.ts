@@ -102,8 +102,7 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
     if (issue !== undefined && !validIssue(issue)) return appReply(400);
     const [requested, projectDuplicate] = url.searchParams.getAll("project");
     if (projectDuplicate !== undefined) return appReply(400);
-    if (requested !== undefined && !isAdmitted(env, requested))
-      return appReply(400);
+    if (!isAdmitted(env, requested ?? bootstrap)) return appReply(400);
     const state = "forge-report." + random(),
       verifier = random();
     const data = [
@@ -173,8 +172,7 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
   }
   const [requested, projectDuplicate] = url.searchParams.getAll("project");
   if (projectDuplicate !== undefined) return appReply(400);
-  if (requested !== undefined && !isAdmitted(env, requested))
-    return appReply(400);
+  if (!isAdmitted(env, requested ?? bootstrap)) return appReply(400);
   const selected = requested ?? bootstrap;
   const probe = async (): Promise<{
     until?: number;

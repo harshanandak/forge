@@ -37,7 +37,9 @@ import { writeV3CostSeed } from "./v3-cost-seed.ts";
 
 const worker = createWorker();
 export { Directory } from "../src/adapters/workers-oauth/compose.ts";
-const raw = new RegExp(`^/p/${PROJECT_NAME}/(claim|renew|release|holder)$`);
+const raw = new RegExp(
+  `^/p/${PROJECT_NAME}/(claim|renew|release|holder|nowhere)$`,
+);
 const selector = "x-conformance-project";
 const v3Selector = "x-conformance-v3";
 const v3Selected = "1";
@@ -91,7 +93,7 @@ export default {
       project,
     );
     const selected =
-      headerProject !== null && raw.test(new URL(request.url).pathname)
+      headerProject !== null && raw.test(pathname)
         ? {
             ...env,
             FORGE_CLOUD_PROJECT: project,
