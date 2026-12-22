@@ -18,6 +18,7 @@ import {
   opendirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmdirSync,
@@ -30,6 +31,7 @@ import {
   dirname,
   isAbsolute,
   join,
+  parse,
   relative,
   resolve,
   win32,
@@ -116,6 +118,53 @@ export function resolveIn(
     current = real;
   }
   return current;
+}
+
+const MAX_LINKS_FOLLOWED = 40;
+
+function pathParts(path: string): string[] {
+  return path.split(process.platform === "win32" ? /[\\/]/ : "/");
+}
+
+function intendedPath(path: string): string {
+  const absolute = resolve(path);
+  let current = parse(absolute).root;
+  const pending = pathParts(absolute.slice(current.length));
+  let followed = 0;
+  while (pending.length > 0) {
+    const part = pending.shift()!;
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      current = dirname(current);
+      continue;
+    }
+    const next = join(current, part);
+    if (!lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    followed += 1;
+    if (followed > MAX_LINKS_FOLLOWED)
+      throw escape(path, "too many symlinks to follow");
+    const target = readlinkSync(next);
+    const root = isAbsolute(target) ? parse(target).root : "";
+    if (root !== "") current = root;
+    pending.unshift(...pathParts(target.slice(root.length)));
+  }
+  const missing: string[] = [];
+  while (!existsSync(current) && dirname(current) !== current) {
+    missing.unshift(basename(current));
+    current = dirname(current);
+  }
+  return join(realpath(current), ...missing);
+}
+
+export function pointsToSamePath(a: string, b: string): boolean {
+  try {
+    return intendedPath(a) === intendedPath(b);
+  } catch {
+    return false;
+  }
 }
 
 /** Classify an entry without following its final link or opening its contents. */
@@ -459,7 +508,11 @@ export function nodeConfigFiles(
       }
     },
     remove(path, expected) {
-      const target = resolveIn(root, path, "keep");
+      const target = resolveIn(
+        root,
+        path,
+        options.strict ? "refuse-all" : "keep",
+      );
       const claimed = join(
         dirname(target),
         `.${basename(target)}.${randomUUID()}.claim`,

@@ -68,7 +68,8 @@
             "enum": [
               "disableBuiltinMemory",
               "enableCodeMode",
-              "enableToolSearch"
+              "enableToolSearch",
+              "externalSkills"
             ]
           },
           "instruction": {
