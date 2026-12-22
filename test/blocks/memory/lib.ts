@@ -76,6 +76,23 @@ export async function memoryTimings(run: () => Promise<void>) {
 
 const repo = resolve(import.meta.dirname, "../../..");
 const transpiler = new Bun.Transpiler({ loader: "ts" });
+async function bundlePrEvidence(): Promise<string> {
+  const path = join(repo, "src/blocks/memory/pr-evidence.ts");
+  const result = await Bun.build({
+    entrypoints: [path],
+    format: "cjs",
+  });
+  if (!result.success || result.outputs.length !== 1)
+    throw new AggregateError(result.logs, `Could not bundle ${path}`);
+  const code = await result.outputs[0]!.text();
+  if (new Bun.Transpiler({ loader: "js" }).scan(code).imports.length !== 0)
+    throw new Error(`${path} must be self-contained`);
+  return `(() => { const module = { exports: {} }; const exports = module.exports;\n${code}\nreturn module.exports; })()`;
+}
+const prEvidenceBundle = await bundlePrEvidence();
+function inlineRequires(code: string): string {
+  return code.replace('require("./pr-evidence.ts")', () => prEvidenceBundle);
+}
 
 export type BlockName = "memory";
 export const ownerApproval = {
@@ -147,7 +164,10 @@ export function stageBlock(name: BlockName, into: string): string {
     join(repo, "src/blocks", name, "index.cts"),
     "utf8",
   );
-  writeFileSync(join(target, "index.cjs"), transpiler.transformSync(source));
+  writeFileSync(
+    join(target, "index.cjs"),
+    inlineRequires(transpiler.transformSync(source)),
+  );
   return target;
 }
 
@@ -181,9 +201,10 @@ export function loadEntry(
     if (!source.includes(fix.from)) throw new Error("fix to remove not found");
     source = source.replace(fix.from, fix.to);
   }
+
   const module = { exports: {} as Record<string, Handler> };
   const wrapped = runInNewContext(
-    `(function (module, exports) {${transpiler.transformSync(source)}
+    `(function (module, exports) {${inlineRequires(transpiler.transformSync(source))}
 })`,
     {
       // The runtime gives every block this way to refuse with a typed error.
