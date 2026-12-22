@@ -242,7 +242,6 @@ test("a write that starts with a common table expression stamps the marker and a
 
 test("a storage limit hit while reading the marker is named in each route's own reply shape", async () => {
   const f = guardFixture(env);
-  const exec = f.storage.sql.exec;
   for (const [message, error] of [
     [
       "Exceeded allowed rows read in Durable Objects free tier.",
@@ -280,5 +279,4 @@ test("a storage limit hit while reading the marker is named in each route's own 
         body: { ok: false, status: "FAIL", warnings: [], error },
       });
   }
-  f.storage.sql.exec = exec;
 });
