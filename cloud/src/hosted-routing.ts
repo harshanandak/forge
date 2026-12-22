@@ -29,10 +29,13 @@ export type HostedRoutingInput = {
   readonly updatedAt: string;
 };
 
-export type HostedRoutingIdentity = {
+export type HostedRoutingProjectScope = {
   readonly tenant: string;
   readonly project: string;
-  readonly user?: string;
+};
+
+export type HostedRoutingIdentity = HostedRoutingProjectScope & {
+  readonly user: string;
 };
 
 export type HostedRoutingRefusalCode =
@@ -164,9 +167,10 @@ export function createHostedRoutingStore(): HostedRoutingStore {
   };
 }
 
-export function validateHostedRoutingInput(
+function validateInput(
   value: unknown,
-  expected: HostedRoutingIdentity,
+  expected: HostedRoutingProjectScope,
+  requiredUser: string | undefined,
   now: number,
 ): ValidatedHostedRouting {
   if (!isRec(value) || !only(value, INPUT_KEYS))
@@ -191,7 +195,7 @@ export function validateHostedRoutingInput(
     return fail("INVALID_INPUT", "Hosted routing scope is invalid.");
   if (
     value.scope.project !== expected.project ||
-    (expected.user !== undefined && value.scope.user !== expected.user)
+    (requiredUser !== undefined && value.scope.user !== requiredUser)
   )
     return fail("SCOPE_MISMATCH", "Scope does not match authorized identity.");
   if (value.policy === undefined || value.policy === null)
@@ -218,13 +222,30 @@ export function validateHostedRoutingInput(
   };
 }
 
+export function validateHostedRoutingInput(
+  value: unknown,
+  expected: HostedRoutingIdentity,
+  now: number,
+): ValidatedHostedRouting {
+  if (!isText(expected.user))
+    return fail("SCOPE_MISMATCH", "Authorized user must be non-empty.");
+  return validateInput(value, expected, expected.user, now);
+}
+
 export function loadHostedRoutingInput(
   store: HostedRoutingStore,
   expected: HostedRoutingIdentity,
   now: number,
 ): ValidatedHostedRouting {
-  if (!isText(expected.tenant) || !isText(expected.project))
-    return fail("SCOPE_MISMATCH", "Tenant and project must be non-empty.");
+  if (
+    !isText(expected.tenant) ||
+    !isText(expected.project) ||
+    !isText(expected.user)
+  )
+    return fail(
+      "SCOPE_MISMATCH",
+      "Tenant, project and user must be non-empty.",
+    );
   const stored = store.get(routingInputKey(expected.tenant, expected.project));
   if (stored === undefined)
     return fail("MISSING_POLICY", "No hosted routing input is stored.");
@@ -270,7 +291,7 @@ export function resolveHostedRoute(
 
 export function refreshHostedRoutingInput(
   store: HostedRoutingStore,
-  caller: HostedRoutingIdentity & { readonly isAdmin: boolean },
+  caller: HostedRoutingProjectScope & { readonly isAdmin: boolean },
   raw: unknown,
   now: number,
 ):
@@ -282,9 +303,10 @@ export function refreshHostedRoutingInput(
     } {
   if (!caller.isAdmin)
     return fail("ADMIN_REQUIRED", "Trusted admin authority is required.");
-  const validated = validateHostedRoutingInput(
+  const validated = validateInput(
     raw,
     { tenant: caller.tenant, project: caller.project },
+    undefined,
     now,
   );
   if (!validated.ok) return validated;

@@ -328,7 +328,7 @@ test("non-admin refresh is refused and leaves the stored input unchanged", () =>
 
   const loaded = loadHostedRoutingInput(
     store,
-    { tenant: "acme", project: "sample" },
+    { tenant: "acme", project: "sample", user: "sam" },
     NOW,
   );
   expect(loaded.ok).toBe(true);
@@ -358,9 +358,92 @@ test("admin refresh rejects stale or equal revision and leaves the stored input 
 
   const loaded = loadHostedRoutingInput(
     store,
-    { tenant: "acme", project: "sample" },
+    { tenant: "acme", project: "sample", user: "sam" },
     NOW,
   );
   expect(loaded.ok).toBe(true);
   if (loaded.ok) expect(loaded.input.revision).toBe(2);
+});
+
+test("missing, empty or mismatched user and mismatched scope.project refuse with SCOPE_MISMATCH", () => {
+  const store = createHostedRoutingStore();
+  refreshHostedRoutingInput(
+    store,
+    { tenant: "acme", project: "sample", isAdmin: true },
+    makeInput(),
+    NOW,
+  );
+
+  const missingUser = {
+    tenant: "acme",
+    project: "sample",
+  } as unknown as Parameters<typeof resolveHostedRoute>[1];
+  expect(resolveHostedRoute(store, missingUser, "build", NOW)).toMatchObject({
+    ok: false,
+    code: "SCOPE_MISMATCH",
+  });
+  expect(loadHostedRoutingInput(store, missingUser, NOW)).toMatchObject({
+    ok: false,
+    code: "SCOPE_MISMATCH",
+  });
+
+  expect(
+    resolveHostedRoute(
+      store,
+      { tenant: "acme", project: "sample", user: "" },
+      "build",
+      NOW,
+    ),
+  ).toMatchObject({ ok: false, code: "SCOPE_MISMATCH" });
+  expect(
+    resolveHostedRoute(
+      store,
+      { tenant: "acme", project: "sample", user: "other" },
+      "build",
+      NOW,
+    ),
+  ).toMatchObject({ ok: false, code: "SCOPE_MISMATCH" });
+
+  store.set(
+    routingInputKey("acme", "sample"),
+    makeInput({ scope: { ...SCOPE, project: "other-project" } }),
+  );
+  expect(
+    resolveHostedRoute(
+      store,
+      { tenant: "acme", project: "sample", user: "sam" },
+      "build",
+      NOW,
+    ),
+  ).toMatchObject({ ok: false, code: "SCOPE_MISMATCH" });
+});
+
+test("refused admin refresh with mismatched scope leaves the stored input unchanged", () => {
+  const store = createHostedRoutingStore();
+  refreshHostedRoutingInput(
+    store,
+    { tenant: "acme", project: "sample", isAdmin: true },
+    makeInput({ revision: 2 }),
+    NOW,
+  );
+
+  expect(
+    refreshHostedRoutingInput(
+      store,
+      { tenant: "acme", project: "sample", isAdmin: true },
+      makeInput({ revision: 3, scope: { ...SCOPE, project: "other-project" } }),
+      NOW,
+    ),
+  ).toMatchObject({ ok: false, code: "SCOPE_MISMATCH" });
+
+  const loaded = loadHostedRoutingInput(
+    store,
+    { tenant: "acme", project: "sample", user: "sam" },
+    NOW,
+  );
+  expect(loaded.ok).toBe(true);
+  if (loaded.ok) {
+    expect(loaded.input.revision).toBe(2);
+    expect(loaded.input.scope.project).toBe("sample");
+  }
 });
