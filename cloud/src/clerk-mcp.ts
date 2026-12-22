@@ -38,6 +38,7 @@ import { compareVersions, type BlockValue } from "./v3-block.ts";
 import {
   PROMPT_METHODS,
   SKILL_RESOURCE_METHODS,
+  mcpErrorText,
   mcpRpc,
   parseBoundedMcpBody,
   type McpRun,
@@ -526,31 +527,48 @@ export async function clerkMcpRoute(
     issuer: config.frontendApiUrl,
     subject: result.subject,
   })}`;
-  const takeBucket = async (bucketProject: string): Promise<boolean> => {
-    const projects = projectsOf(env);
-    if (projects === undefined) throw new Error("Projects binding unavailable");
-    const response = await projects
-      .get(projects.idFromName(bucketProject))
-      .fetch(
-        new Request(
-          `https://project.internal/p/${bucketProject}/feedback-bucket`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Forge-Owner": owner,
-              "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
-            },
-            body: JSON.stringify({ subject: result.subject }),
-          },
-        ),
-      );
-    if (!response.ok) throw new Error("Feedback bucket unavailable");
-    const body = (await response.json().catch(() => undefined)) as
-      { ok?: boolean; value?: { allowed?: unknown } } | undefined;
-    if (body?.ok !== true || typeof body.value?.allowed !== "boolean")
-      throw new Error("Feedback bucket unavailable");
-    return body.value.allowed;
+  const submit = async (
+    targetProject: string,
+    input: unknown,
+  ): Promise<Response> => {
+    let rateLimited: Response | undefined;
+    const outcome = await submitFeedback(input, {
+      secretKey: config.secretKey,
+      labels: [...admittedProjects(env), targetProject, "forge"],
+      takeBucket: async () => {
+        const projects = projectsOf(env);
+        if (projects === undefined)
+          throw new Error("Projects binding unavailable");
+        const response = await projects
+          .get(projects.idFromName(targetProject))
+          .fetch(
+            new Request(
+              `https://project.internal/p/${targetProject}/feedback-bucket`,
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Forge-Owner": owner,
+                  "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
+                },
+                body: JSON.stringify({ subject: result.subject }),
+              },
+            ),
+          );
+        if (response.status === 429) {
+          rateLimited = response;
+          return false;
+        }
+        if (!response.ok) throw new Error("Feedback bucket unavailable");
+        const body = (await response.json().catch(() => undefined)) as
+          { ok?: boolean; value?: { allowed?: unknown } } | undefined;
+        if (body?.ok !== true || typeof body.value?.allowed !== "boolean")
+          throw new Error("Feedback bucket unavailable");
+        return body.value.allowed;
+      },
+    });
+    if (rateLimited !== undefined) return rateLimited;
+    return feedbackResponse(outcome);
   };
   const forward = (
     targetProject: string,
@@ -586,16 +604,11 @@ export async function clerkMcpRoute(
       await forward(targetProject, op, intent.input, intent.requestId),
     );
   };
-  const submit = (targetProject: string, input: unknown): Promise<Response> =>
-    submitFeedback(input, {
-      secretKey: config.secretKey,
-      labels: [...admittedProjects(env), targetProject, "forge"],
-      takeBucket: () => takeBucket(targetProject),
-    }).then(feedbackResponse);
   const agent = result.agent;
   let customTools: readonly McpTool[] = [];
   let customTargets: ReadonlyMap<string, CustomBlockTarget> = new Map();
   let parsedBody: PreParsedMcpBody | undefined;
+  let refusal: string | undefined;
   if (!isUnified) {
     {
       parsedBody = await parseBoundedMcpBody(request);
@@ -638,8 +651,13 @@ export async function clerkMcpRoute(
                     truncated?: unknown;
                     next?: unknown;
                   };
+                  error?: { code?: unknown; message?: unknown };
                 }
               | undefined;
+            if (registry.status === 429) {
+              refusal = mcpErrorText(envelope?.error);
+              break;
+            }
             if (
               envelope?.ok !== true ||
               !isObject(envelope.result) ||
@@ -762,5 +780,6 @@ export async function clerkMcpRoute(
     tools: pinnedTools,
     visibleTools: visibleTools(pinnedTools, [pinnedRole!]),
     ...(parsedBody === undefined ? {} : { parsedBody }),
+    ...(refusal === undefined ? {} : { refusal }),
   });
 }
