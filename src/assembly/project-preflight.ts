@@ -95,13 +95,14 @@ export async function collectPages(
 export async function collectStableDecisions(
   op: string | undefined,
   invoke: Invoke,
+  status: "adopted" | "superseded" = "adopted",
 ): Promise<unknown[]> {
   if (!op) return [];
   let prev: string | undefined;
   for (let i = 0; i < MAX_DECISION_READS; i += 1) {
     const { rows, pages } = await collectPages(
       op,
-      { status: "adopted" },
+      { status },
       "decisions",
       invoke,
     );

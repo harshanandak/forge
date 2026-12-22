@@ -5,7 +5,11 @@ import {
   type DocSyncEnvironment,
   type DocSyncProcess,
 } from "../blocks/memory/pr-evidence.ts";
-import { decisionText, matchAdoptedDecisions } from "./decision-links.ts";
+import {
+  decisionText,
+  matchAdoptedDecisions,
+  withPredecessorLinks,
+} from "./decision-links.ts";
 import { pullRequestUrl } from "./issue-why.ts";
 import { collectStableDecisions } from "./project-preflight.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
@@ -16,7 +20,7 @@ type Missing = readonly {
   readonly paths: readonly string[];
 }[];
 export type DocCoverageResult =
-  | { readonly ok: true }
+  | { readonly ok: true; readonly head?: string }
   | {
       readonly ok: false;
       readonly code: ErrCode;
@@ -171,6 +175,7 @@ export async function checkDocCoverage(
     ).filter((t): t is string => typeof t === "string"),
   }));
   let changed: Set<string>;
+  let head: string;
   try {
     const prFiles = await readOpenPrFiles({
       process: input.process,
@@ -181,6 +186,7 @@ export async function checkDocCoverage(
       deadline: input.deadline,
       fail: failStop,
     });
+    head = prFiles.head;
     changed = new Set(
       prFiles.files
         .filter((f) => CLEARING_STATUSES.has(f.status))
@@ -195,7 +201,7 @@ export async function checkDocCoverage(
     const paths = item.targets.filter((t) => !changed.has(normPath(t) ?? t));
     return paths.length ? [{ decisionId: item.decisionId, paths }] : [];
   });
-  if (!missing.length) return { ok: true };
+  if (!missing.length) return { ok: true, head };
   return {
     ok: false,
     code: "INPUT_CONFLICT",
@@ -223,7 +229,7 @@ export async function runWithDocCoverage(args: {
   readonly process: DocSyncProcess;
   readonly environment: DocSyncEnvironment;
   readonly signal: AbortSignal;
-  readonly runTarget: () => Promise<ResultEnvelope>;
+  readonly runTarget: (head?: string) => Promise<ResultEnvelope>;
 }): Promise<ResultEnvelope> {
   const pr = args.input?.pr;
   if (
@@ -249,8 +255,11 @@ export async function runWithDocCoverage(args: {
       readDecisions: async () =>
         (
           await Promise.all(
-            args.decisionListOps.map((op) =>
-              collectStableDecisions(op, nestedValue),
+            args.decisionListOps.map(async (op) =>
+              withPredecessorLinks(
+                await collectStableDecisions(op, nestedValue),
+                () => collectStableDecisions(op, nestedValue, "superseded"),
+              ),
             ),
           )
         ).flat(),
@@ -275,6 +284,7 @@ export async function runWithDocCoverage(args: {
           }
         : {}),
     });
+  let checkedHead: string | undefined;
   if (args.checkOp === "pr.merge") {
     const head = typeof args.input?.head === "string" ? args.input.head : "";
     const pre = await check(head || undefined);
@@ -301,8 +311,9 @@ export async function runWithDocCoverage(args: {
         warnings: [],
       };
     }
+    if (!head) checkedHead = pre.head;
   }
-  const result = await args.runTarget();
+  const result = await args.runTarget(checkedHead);
   if (
     args.checkOp === "check.gate" &&
     result.ok &&

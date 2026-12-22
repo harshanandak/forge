@@ -2,15 +2,23 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAssembly, localCall } from "../../dist/src/assembly/index.js";
-import { runCli } from "../../dist/src/surface/cli.js";
 import { LocalState } from "../../src/assembly/state.ts";
 import { hash } from "../../src/blocks/check/receipt.ts";
 import type { ProcessPort, ProcessResult } from "../../src/ports/process.ts";
 
+const { createAssembly, localCall } = (await import(
+  new URL("../../dist/src/assembly/index.js", import.meta.url).href
+)) as typeof import("../../src/assembly/index.ts");
+const { runCli } = (await import(
+  new URL("../../dist/src/surface/cli.js", import.meta.url).href
+)) as typeof import("../../src/surface/cli.ts");
+
 setDefaultTimeout(30_000);
 
 const HEAD_A = "a".repeat(40);
+const HEAD_B = "b".repeat(40);
+const readsFiles = (argv: readonly string[]) =>
+  argv[0] === "api" && /\/pulls\/\d+\/files/.test(argv.at(-1) ?? "");
 const BASE_SHA = "c".repeat(40);
 const MERGE_SHA = "d".repeat(40);
 const REPO_URL = "https://github.com/acme/widget";
@@ -192,11 +200,7 @@ function fakePort(opts: {
       ) {
         return Promise.resolve(ok(`${REVIEW_LINE}\n`));
       }
-      if (
-        argv[0] === "api" &&
-        argv[1]?.includes("/pulls/") &&
-        argv[1]?.includes("/files")
-      ) {
+      if (readsFiles(argv)) {
         const lines = opts.files.map((f) => JSON.stringify(f)).join("\n");
         return Promise.resolve(ok(lines ? `${lines}\n` : ""));
       }
@@ -222,6 +226,7 @@ async function setup(opts: {
     evidence?: string[];
     pendingDocTargets?: string[];
   };
+  predecessorEvidence?: string[];
   decisionsCount?: number;
   secondPageLinked?: boolean;
   breakMemory?: boolean;
@@ -305,10 +310,31 @@ async function setup(opts: {
           pendingDocTargets: opts.decision.pendingDocTargets ?? [
             "docs/guide.md",
           ],
+          ...(opts.predecessorEvidence ? { supersedes: "ADR-2" } : {}),
         },
         actor,
         { expectRevision: 0 },
       );
+      if (opts.predecessorEvidence) {
+        owner.put("forge/memory", "decision-id/ADR-2", { number: 2 }, actor, {
+          expectRevision: 0,
+        });
+        owner.put(
+          "forge/memory",
+          "decision/000000002",
+          {
+            id: "ADR-2",
+            number: 2,
+            title: "Decision ADR-2",
+            text: "text",
+            status: "superseded",
+            supersededBy: id,
+            evidence: opts.predecessorEvidence,
+          },
+          actor,
+          { expectRevision: 0 },
+        );
+      }
     }
     if (opts.decisionsCount && !opts.breakMemory) {
       for (let i = 1; i <= opts.decisionsCount; i += 1) {
@@ -418,7 +444,7 @@ test("unrelated PR passes with no pulls/files call", async () => {
   try {
     const res = await ctx.callOp("check.gate", { pr: PR_NUM });
     expect(res.ok, JSON.stringify(res)).toBe(true);
-    expect(ctx.calls.some((argv) => argv[1]?.includes("/files"))).toBe(false);
+    expect(ctx.calls.some(readsFiles)).toBe(false);
   } finally {
     await ctx.cleanup();
   }
@@ -444,6 +470,49 @@ test("pr.merge refuses without running gh pr merge when target is missing", asyn
   }
 });
 
+test("a decision linked only through the one it replaced still refuses check.gate", async () => {
+  const ctx = await setup({
+    files: [{ filename: "src/app.ts", status: "modified" }],
+    decision: { id: "ADR-1", pendingDocTargets: ["docs/guide.md"] },
+    predecessorEvidence: [PR_URL],
+  });
+  try {
+    const res = await ctx.callOp("check.gate", { pr: PR_NUM });
+    expect(res.ok).toBe(false);
+    const detail =
+      (res as { result: { reasons: { detail: string }[] } }).result.reasons[0]
+        ?.detail ?? "";
+    expect(detail).toContain("ADR-1");
+    expect(detail).toContain("docs/guide.md");
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test("pr.merge without a head never merges a push made after doc coverage", async () => {
+  const ctx = await setup({
+    files: [{ filename: "docs/guide.md", status: "modified" }],
+    afterHead: HEAD_B,
+    decision: {
+      id: "ADR-1",
+      evidence: [PR_URL],
+      pendingDocTargets: ["docs/guide.md"],
+    },
+  });
+  try {
+    const res = await ctx.callOp("pr.merge", { pr: PR_NUM });
+    expect(ctx.calls.some(readsFiles)).toBe(true);
+    expect((res as { result: { outcome: string } }).result.outcome).toBe(
+      "HEAD_MOVED",
+    );
+    expect(
+      ctx.calls.some((argv) => argv[0] === "pr" && argv[1] === "merge"),
+    ).toBe(false);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 test("free-text #42 and other-repo PR URL do not link a decision", async () => {
   const ctx = await setup({
     files: [{ filename: "src/app.ts", status: "modified" }],
@@ -456,7 +525,7 @@ test("free-text #42 and other-repo PR URL do not link a decision", async () => {
   try {
     const res = await ctx.callOp("check.gate", { pr: PR_NUM });
     expect(res.ok, JSON.stringify(res)).toBe(true);
-    expect(ctx.calls.some((argv) => argv[1]?.includes("/files"))).toBe(false);
+    expect(ctx.calls.some(readsFiles)).toBe(false);
   } finally {
     await ctx.cleanup();
   }
@@ -538,7 +607,7 @@ test("multiple decision pages with nothing linked pass with no pulls/files call"
   try {
     const res = await ctx.callOp("check.gate", { pr: PR_NUM });
     expect(res.ok, JSON.stringify(res)).toBe(true);
-    expect(ctx.calls.some((argv) => argv[1]?.includes("/files"))).toBe(false);
+    expect(ctx.calls.some(readsFiles)).toBe(false);
   } finally {
     await ctx.cleanup();
   }

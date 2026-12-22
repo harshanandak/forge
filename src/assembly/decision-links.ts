@@ -12,6 +12,38 @@ export const decisionText = (d: Rec): string =>
     .filter((s): s is string => typeof s === "string")
     .join(" ");
 
+export async function withPredecessorLinks(
+  adopted: readonly unknown[],
+  readSuperseded: () => Promise<readonly unknown[]>,
+): Promise<readonly unknown[]> {
+  const needsHistory = (row: unknown) => {
+    const d = obj(row);
+    return (
+      typeof d?.supersedes === "string" && arr(d.pendingDocTargets).length > 0
+    );
+  };
+  if (!adopted.some(needsHistory)) return adopted;
+  const older = new Map(
+    (await readSuperseded()).map((row) => [obj(row)?.id, obj(row)] as const),
+  );
+  return adopted.map((row) => {
+    if (!needsHistory(row)) return row;
+    const d = obj(row)!;
+    const evidence = [...arr(d.evidence)];
+    const seen = new Set<unknown>([d.id]);
+    let id = d.supersedes;
+    while (typeof id === "string" && !seen.has(id)) {
+      seen.add(id);
+      const previous = older.get(id);
+      if (previous === undefined)
+        throw new Error(`Superseded decision ${id} could not be read`);
+      evidence.push(...arr(previous.evidence), ...arr(previous.rawTrail));
+      id = previous.supersedes;
+    }
+    return { ...d, evidence };
+  });
+}
+
 export async function matchAdoptedDecisions(
   rows: readonly unknown[],
   ids: readonly string[],

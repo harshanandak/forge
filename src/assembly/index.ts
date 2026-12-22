@@ -4798,9 +4798,11 @@ async function assemble(
         }
         if (target !== undefined && target.declaration.effects.length > 0)
           clearSetupCache();
-        const invokeTarget = () =>
+        const invokeTarget = (head?: string) =>
           runtime.invoke(
-            request,
+            head === undefined
+              ? request
+              : { ...request, input: { ...record(request.input), head } },
             signal === undefined ? undefined : { signal },
           );
         let result: import("../generated/types.ts").ResultEnvelope;
