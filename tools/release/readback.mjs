@@ -256,9 +256,9 @@ else {
         "installed bun forge launcher target is invalid",
       );
       const base = win32.dirname(win32.dirname(entry));
-      assert.equal(
-        win32.resolve(base, target).toLowerCase(),
-        win32.resolve(activated).toLowerCase(),
+      assert.ok(
+        win32.resolve(base, target).toLowerCase() ===
+          win32.resolve(activated).toLowerCase(),
         "installed bun forge launcher does not target the activated native binary",
       );
     } else {

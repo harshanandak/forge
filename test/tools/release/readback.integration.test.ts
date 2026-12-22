@@ -1154,5 +1154,10 @@ if (process.platform === "win32") {
         },
       );
       expect(out.exitCode === 0, out.stderr.toString()).toBe(pass);
+      if (name === "bun launcher points elsewhere") {
+        const output = `${out.stdout.toString()}\n${out.stderr.toString()}`;
+        expect(output).not.toContain(installedModules);
+        expect(output).not.toContain(dir);
+      }
     }, 15_000);
 }
