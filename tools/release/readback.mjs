@@ -221,45 +221,90 @@ else {
   );
   const entry = join(modules, ".bin", "forge");
   if (process.platform === "win32") {
-    const target = win32.relative(win32.dirname(entry), activated);
-    const forward = target.replaceAll("\\", "/");
-    const shims = [
-      [
-        "",
-        [`forge_native="$forge_dir/${forward}"`, '  exec "$forge_native" "$@"'],
-        "exec node",
-        ["  */*) forge_dir=${forge_self%/*} ;;", "  *) forge_dir=. ;;"],
-      ],
-      [
-        ".cmd",
-        [
-          `@IF EXIST "%~dp0${target}" GOTO forge_native`,
-          `@"%~dp0${target}" %*`,
-        ],
-        "@ECHO off",
-        [],
-      ],
-      [
-        ".ps1",
-        [
-          `$forge_native=Join-Path $forge_dir '${target}'`,
-          "    & $forge_native $args",
-        ],
-        "$basedir=",
-        ["$forge_dir=Split-Path $MyInvocation.MyCommand.Definition -Parent"],
-      ],
-    ];
-    for (const [suffix, patterns, fallback, init] of shims) {
-      const text = installedOp(`${entry}${suffix}`, (file) =>
-        readFileSync(file, "utf8"),
+    const isBun =
+      existsSync(join(installRoot, "bun.lock")) ||
+      existsSync(join(installRoot, "bun.lockb"));
+    if (isBun) {
+      assert.ok(
+        installedOp(`${entry}.exe`, (file) => lstatSync(file).isFile()),
+        "installed bun forge launcher is missing",
       );
-      const lines = text.split(/\r?\n/);
-      for (const pattern of init) {
-        assert.ok(lines.includes(pattern));
-        assert.ok(text.indexOf(pattern) < text.indexOf(patterns[0]));
+      const data = installedOp(`${entry}.bunx`, readFileSync);
+      assert.ok(
+        data.length >= 8 && data.length % 2 === 0,
+        "installed bun forge launcher is invalid",
+      );
+      assert.equal(
+        data.readUInt16LE(data.length - 2),
+        2739 << 4,
+        "installed bun forge launcher is not a direct native target",
+      );
+      const binLen = data.length - 6;
+      assert.equal(
+        data.readUInt16LE(binLen),
+        0x22,
+        "installed bun forge launcher terminator missing",
+      );
+      assert.equal(
+        data.readUInt16LE(binLen + 2),
+        0,
+        "installed bun forge launcher terminator missing",
+      );
+      const target = data.subarray(0, binLen).toString("utf16le");
+      assert.ok(
+        target.length > 0 && !/^[\\/]|["\0]/.test(target),
+        "installed bun forge launcher target is invalid",
+      );
+      const base = win32.dirname(win32.dirname(entry));
+      assert.equal(
+        win32.resolve(base, target).toLowerCase(),
+        win32.resolve(activated).toLowerCase(),
+        "installed bun forge launcher does not target the activated native binary",
+      );
+    } else {
+      const target = win32.relative(win32.dirname(entry), activated);
+      const forward = target.replaceAll("\\", "/");
+      const shims = [
+        [
+          "",
+          [
+            `forge_native="$forge_dir/${forward}"`,
+            '  exec "$forge_native" "$@"',
+          ],
+          "exec node",
+          ["  */*) forge_dir=${forge_self%/*} ;;", "  *) forge_dir=. ;;"],
+        ],
+        [
+          ".cmd",
+          [
+            `@IF EXIST "%~dp0${target}" GOTO forge_native`,
+            `@"%~dp0${target}" %*`,
+          ],
+          "@ECHO off",
+          [],
+        ],
+        [
+          ".ps1",
+          [
+            `$forge_native=Join-Path $forge_dir '${target}'`,
+            "    & $forge_native $args",
+          ],
+          "$basedir=",
+          ["$forge_dir=Split-Path $MyInvocation.MyCommand.Definition -Parent"],
+        ],
+      ];
+      for (const [suffix, patterns, fallback, init] of shims) {
+        const text = installedOp(`${entry}${suffix}`, (file) =>
+          readFileSync(file, "utf8"),
+        );
+        const lines = text.split(/\r?\n/);
+        for (const pattern of init) {
+          assert.ok(lines.includes(pattern));
+          assert.ok(text.indexOf(pattern) < text.indexOf(patterns[0]));
+        }
+        for (const pattern of patterns) assert.ok(lines.includes(pattern));
+        assert.ok(text.indexOf(patterns[0]) < text.indexOf(fallback));
       }
-      for (const pattern of patterns) assert.ok(lines.includes(pattern));
-      assert.ok(text.indexOf(patterns[0]) < text.indexOf(fallback));
     }
   } else {
     assert.ok(

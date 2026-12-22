@@ -699,12 +699,130 @@ async function negativeSet(
   }
 }
 
+async function bunLocalProof(
+  registry: Registry,
+  workflowTarball: string,
+): Promise<void> {
+  if (!isWindows) return;
+  const folder = join(work, "bun-local");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, "package.json"),
+    `${JSON.stringify({ name: "native-bun-consumer", version: "0.0.0", private: true })}\n`,
+  );
+  writeFileSync(
+    join(folder, "bunfig.toml"),
+    `[install]\nregistry = "http://127.0.0.1:${registry.port}/"\n`,
+  );
+  const env: NodeJS.ProcessEnv = {
+    BUN_INSTALL_CACHE_DIR: join(work, "bun-cache"),
+    NO_PROXY: "127.0.0.1,localhost",
+    no_proxy: "127.0.0.1,localhost",
+    FORGE_DAEMON: "0",
+  };
+  await mustAsync(
+    "bun local install",
+    process.execPath,
+    ["add", "--ignore-scripts", workflowTarball],
+    folder,
+    env,
+    120_000,
+  );
+  const binDir = join(folder, "node_modules", ".bin");
+  const bunExe = join(binDir, "forge.exe");
+  const bunxFile = join(binDir, "forge.bunx");
+  assert(existsSync(bunExe), "bun forge.exe is missing");
+  assert(existsSync(bunxFile), "bun forge.bunx is missing");
+  const stockBytes = readFileSync(bunxFile);
+  assert(
+    stockBytes.length >= 16 &&
+      stockBytes.readUInt16LE(stockBytes.length - 2) >> 4 === 2739 &&
+      (stockBytes.readUInt16LE(stockBytes.length - 2) & 0b0100) !== 0,
+    "bun forge.bunx should start as a stock shebang launcher",
+  );
+  const packageRoot = join(folder, "node_modules", "@southbrick", "forge");
+  await npmRun(
+    "bun local postinstall",
+    ["--prefix", packageRoot, "run", "postinstall"],
+    folder,
+    npmEnv(registry.port),
+  );
+  const patchedBytes = readFileSync(bunxFile);
+  assert(
+    patchedBytes.length >= 8 &&
+      patchedBytes.readUInt16LE(patchedBytes.length - 2) === 2739 << 4,
+    "bun forge.bunx was not rewritten to a direct native target",
+  );
+  const target = patchedBytes
+    .subarray(0, patchedBytes.length - 6)
+    .toString("utf16le");
+  const native = join(packageRoot, "dist", "bin", executable);
+  assert(
+    win32.resolve(join(folder, "node_modules"), target).toLowerCase() ===
+      win32.resolve(native).toLowerCase(),
+    "bun forge.bunx does not target the native binary",
+  );
+  const versionResult = run(bunExe, ["--version"], folder, env);
+  assert(
+    !versionResult.error &&
+      versionResult.status === 0 &&
+      versionResult.stdout.trim() === version,
+    `bun forge.exe version failed with status ${versionResult.status}`,
+  );
+  const failure = run(
+    bunExe,
+    ["definitely-not-a-command", "space arg"],
+    folder,
+    env,
+  );
+  const output = `${failure.stdout}\n${failure.stderr}`;
+  assert(
+    !failure.error &&
+      failure.status === 3 &&
+      output.includes("definitely-not-a-command.space arg") &&
+      !output.includes("definitely-not-a-command.space.arg"),
+    `bun forge.exe did not preserve spaced args and exit 3 (got ${failure.status})`,
+  );
+  const bunRunResult = run(
+    process.execPath,
+    ["run", "forge", "--version"],
+    folder,
+    env,
+  );
+  assert(
+    !bunRunResult.error &&
+      bunRunResult.status === 0 &&
+      bunRunResult.stdout.trim() === version,
+    `bun run forge --version failed with status ${bunRunResult.status}`,
+  );
+  const aside = join(dirname(native), `.forge-native-proof-${process.pid}`);
+  renameSync(native, aside);
+  try {
+    copyFileSync(node, native);
+    const nodeVersion = run(node, ["--version"], folder).stdout.trim();
+    const swapped = run(bunExe, ["--version"], folder, env);
+    assert(
+      !swapped.error &&
+        swapped.status === 0 &&
+        swapped.stdout.trim() === nodeVersion &&
+        swapped.stdout.trim() !== version,
+      "bun forge.exe did not run the native branch directly",
+    );
+  } finally {
+    rmSync(native, { force: true });
+    renameSync(aside, native);
+  }
+  say("bun local entry reaches the native binary");
+  rmSync(folder, { recursive: true, force: true });
+}
+
 async function main(): Promise<void> {
   const initialRegistry = await startRegistry(true);
   try {
     const env = npmEnv(initialRegistry.port);
     const workflowTarball = await packWorkflow(env);
     await installSet(initialRegistry, workflowTarball);
+    await bunLocalProof(initialRegistry, workflowTarball);
     rmSync(join(work, "main-global"), { recursive: true, force: true });
     rmSync(join(work, "main-local"), { recursive: true, force: true });
     await negativeSet(true, workflowTarball, true);
