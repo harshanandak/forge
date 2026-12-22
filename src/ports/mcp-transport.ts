@@ -55,12 +55,16 @@ export interface McpPromptProvider {
   ): Promise<readonly McpPromptMessage[]>;
 }
 
+export interface McpTransportPrompts extends Omit<McpPromptProvider, "list"> {
+  list(): readonly McpPrompt[] | Promise<readonly McpPrompt[]>;
+}
+
 export interface McpServeOptions {
   readonly handlers: McpTransportHandlers;
   readonly instructions?: () => string;
   readonly skills?: SkillResourceProvider;
   readonly contextDocs?: ContextResourceProvider;
-  readonly prompts?: McpPromptProvider;
+  readonly prompts?: McpTransportPrompts;
   readonly serverName: string;
   readonly serverVersion: string;
   readonly input: ReadableStream<Uint8Array>;

@@ -161,19 +161,18 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
       };
       const orient = {
         served: () => orientOperation() !== undefined,
-        run: async (issue: string) =>
-          assembly.withTrust(async () => {
-            const op = orientOperation();
-            if (op === undefined) throw new Error("Unknown prompt.");
-            const answer = await dispatch(
-              assembly.catalog,
-              op,
-              { id: issue },
-              { caller: "agent", context, resolveContext, readOnly: true },
-            );
-            if (!answer.ok) throw new ForgeFailure(answer.error);
-            return answer.result;
-          }),
+        run: async (issue: string) => {
+          const op = orientOperation();
+          if (op === undefined) throw new Error("Unknown prompt.");
+          const answer = await dispatch(
+            assembly.catalog,
+            op,
+            { id: issue },
+            { caller: "agent", context, resolveContext, readOnly: true },
+          );
+          if (!answer.ok) throw new ForgeFailure(answer.error);
+          return answer.result;
+        },
       };
       const { prompts, initialInstructions } = await assembly.withTrust(
         async () => {
@@ -194,7 +193,11 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           assembly.root,
           issueSpelling,
         ),
-        prompts,
+        prompts: {
+          list: () => assembly.withTrust(() => prompts.list()),
+          get: (name, args) =>
+            assembly.withTrust(() => prompts.get(name, args)),
+        },
         handlers: {
           listTools: () =>
             assembly.withTrust(() =>

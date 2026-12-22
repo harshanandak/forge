@@ -4,6 +4,7 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -15,6 +16,7 @@ import { PassThrough, Readable, Writable } from "node:stream";
 import { createAssembly } from "#built-assembly";
 import { assemblyMcp } from "../../src/assembly/mcp.ts";
 import { LocalState } from "../../src/assembly/state.ts";
+import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
 
 setDefaultTimeout(30_000);
 
@@ -33,7 +35,11 @@ const initParams = {
 
 interface RpcReply {
   id?: number;
-  result?: { tools?: { name: string }[]; structuredContent?: unknown };
+  result?: {
+    tools?: { name: string }[];
+    prompts?: { name: string }[];
+    structuredContent?: unknown;
+  };
   error?: { message?: string };
 }
 
@@ -196,7 +202,8 @@ test(
         await opened.handle.close();
         await assembly.close();
       }
-      writeFileSync(trustPath, "not-a-sqlite-database");
+      rmSync(trustPath);
+      mkdirSync(trustPath);
       const broken = await createAssembly({
         root,
         deviceRoot,
@@ -293,6 +300,101 @@ test(
         expect(tracker.stats().live).toBe(0);
         writeTrustFromPeer(trustPath, digest, false);
         expect(await toolNames()).not.toContain("hello_say");
+        expect(tracker.stats().live).toBe(0);
+      } finally {
+        await opened.handle.close();
+        await assembly.close();
+      }
+    } finally {
+      wire.close();
+      tracker.restore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  { timeout: 30_000 },
+);
+
+test(
+  "stdio MCP keeps serving the orient prompt of an admitted path-sourced work block",
+  async () => {
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "forge-mcp-trust-prompt-")),
+    );
+    const deviceRoot = join(root, "device");
+    const trustPath = join(deviceRoot, "trust.sqlite");
+    const wire = connectWire();
+    const tracker = trackHandles(trustPath);
+    try {
+      const source = join(import.meta.dirname, "../../src/blocks/work");
+      cpSync(source, join(root, "work"), {
+        recursive: true,
+        filter: (path) => !path.endsWith(".cts"),
+      });
+      writeFileSync(
+        join(root, "work", "entry.cjs"),
+        await inlineWorkPrimitives(
+          new Bun.Transpiler({ loader: "ts" }).transformSync(
+            readFileSync(join(source, "entry.cts"), "utf8"),
+          ),
+          join(source, "record-primitives.ts"),
+        ),
+      );
+      mkdirSync(join(root, ".forge"), { recursive: true });
+      writeFileSync(
+        join(root, ".forge", "config.yaml"),
+        JSON.stringify({
+          schemaVersion: "forge.config/1",
+          blocks: {
+            work: { source: { path: "./work" }, bind: { state: "core" } },
+          },
+          mcp: { expose: ["issue.orient"] },
+        }),
+      );
+      await seedTrust(trustPath);
+      const assembly = await createAssembly({
+        root,
+        deviceRoot,
+        project: true,
+        providers: { env: {} },
+      });
+      const opened = await assemblyMcp(assembly).open({
+        serverName: "forge-test",
+        serverVersion: "0.0.0",
+        handlers: noopHandlers,
+        input: wire.input,
+        output: wire.output,
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      try {
+        await wire.rpc("initialize", initParams);
+        const checked = (
+          await wire.rpc("tools/call", {
+            name: "block_check",
+            arguments: { path: "./work" },
+          })
+        ).result?.structuredContent as { result?: { digest?: string } };
+        const digest = checked.result?.digest;
+        if (!digest) throw new Error("Missing block digest");
+        const promptNames = async () =>
+          ((await wire.rpc("prompts/list", {})).result?.prompts ?? []).map(
+            (prompt) => prompt.name,
+          );
+        const fetchOrient = async () =>
+          (
+            await wire.rpc("prompts/get", {
+              name: "orient",
+              arguments: { issue: "work-1" },
+            })
+          ).error?.message;
+        expect(await promptNames()).not.toContain("orient");
+        expect(await fetchOrient()).toContain("Unknown prompt");
+        writeTrustFromPeer(trustPath, digest, true);
+        expect(await promptNames()).toContain("orient");
+        expect(await fetchOrient()).not.toContain("Unknown prompt");
+        expect(tracker.stats().live).toBe(0);
+        writeTrustFromPeer(trustPath, digest, false);
+        expect(await promptNames()).not.toContain("orient");
         expect(tracker.stats().live).toBe(0);
       } finally {
         await opened.handle.close();
