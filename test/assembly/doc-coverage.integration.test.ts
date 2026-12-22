@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
+import { localIdentityResolver } from "../../src/assembly/identity.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import { hash } from "../../src/blocks/check/receipt.ts";
 import type { ProcessPort, ProcessResult } from "../../src/ports/process.ts";
@@ -408,7 +409,14 @@ async function setup(opts: {
     const res = await runCli(
       assembly.catalog,
       [noun!, verb!, "--input", JSON.stringify(input)],
-      localCall(assembly),
+      {
+        ...localCall(assembly),
+        resolveContext: localIdentityResolver(
+          assembly.deviceRoot,
+          { FORGE_SESSION: "doc-coverage-test" },
+          false,
+        ),
+      },
     );
     return res.envelope;
   };

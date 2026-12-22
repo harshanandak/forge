@@ -1643,14 +1643,12 @@ test("replay of committed supersede returns original result without fresh approv
     ),
   );
   const before = await snapshotStores(harness);
-  const retryPlain = done(
-    await sendWithActor(
-      harness,
-      "decision.supersede",
-      payload,
-      "human",
-      "tester",
-    ),
+  const otherApproval = await sendWithActor(
+    harness,
+    "decision.supersede",
+    payload,
+    "human",
+    "tester",
   );
   const retryRelayed = done(
     await sendWithActor(
@@ -1662,7 +1660,10 @@ test("replay of committed supersede returns original result without fresh approv
     ),
   );
   const after = await snapshotStores(harness);
-  expect(retryPlain).toEqual(committed);
+  expect(otherApproval).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
   expect(retryRelayed).toEqual(committed);
   expect(after).toEqual(before);
 }, 60_000);
