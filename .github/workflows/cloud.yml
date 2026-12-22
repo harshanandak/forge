@@ -636,15 +636,15 @@ jobs:
             ${{ runner.temp }}/command-cost*.json
             ${{ runner.temp }}/v3-cost*.json
           if-no-files-found: error
-      - name: wrangler log
-        if: failure() || cancelled()
-        run: |
-          tail -n 100 "$RUNNER_TEMP"/wrangler-*.log || true
-          grep -Eih 'signal|SIGSEGV|Segmentation|panic|workerd.*exit.*[0-9]+' "$RUNNER_TEMP"/oauth-*.log || true
       - name: Redact worker logs
         id: redact-worker-logs
         if: failure() || cancelled()
         run: node cloud/scripts/redact-worker-logs.mjs "$RUNNER_TEMP" "$RUNNER_TEMP/worker-logs"
+      - name: wrangler log
+        if: ${{ (failure() || cancelled()) && steps.redact-worker-logs.outcome == 'success' }}
+        run: |
+          tail -n 100 "$RUNNER_TEMP"/worker-logs/wrangler-*.log || true
+          grep -Eih 'signal|SIGSEGV|Segmentation|panic|workerd.*exit.*[0-9]+' "$RUNNER_TEMP"/worker-logs/oauth-*.log || true
       - name: Upload worker logs
         if: ${{ (failure() || cancelled()) && steps.redact-worker-logs.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

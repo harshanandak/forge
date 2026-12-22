@@ -1147,13 +1147,15 @@ test("cloud conformance redacts and uploads worker logs on failure and cancellat
   const uploadIndex = conformance.steps.findIndex(
     (step) => step.name === "Upload worker logs",
   );
-  assert.ok(logIndex >= 0);
-  assert.ok(redactIndex > logIndex);
+  assert.ok(redactIndex >= 0);
+  assert.ok(logIndex > redactIndex);
   assert.ok(uploadIndex > redactIndex);
   const logStep = conformance.steps[logIndex]!;
   const redactStep = conformance.steps[redactIndex]!;
   const uploadStep = conformance.steps[uploadIndex]!;
-  assert.equal(logStep.if, "failure() || cancelled()");
+  assert.equal(logStep.if, uploadStep.if);
+  assert.match(logStep.run ?? "", /"\$RUNNER_TEMP"\/worker-logs\/wrangler-/);
+  assert.doesNotMatch(logStep.run ?? "", /"\$RUNNER_TEMP"\/(?!worker-logs\/)/);
   assert.equal(redactStep.id, "redact-worker-logs");
   assert.equal(redactStep.if, "failure() || cancelled()");
   assert.equal(

@@ -28,10 +28,7 @@ const REDACTIONS = [
     /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
     "[REDACTED]",
   ],
-  [
-    /\b((?:proxy-)?authorization\s*[:=]\s*)(?:(?:bearer|basic|digest|token)\s+)?[^\s"',;\r\n]+/gi,
-    "$1[REDACTED]",
-  ],
+  [/\b((?:proxy-)?authorization\s*[:=]\s*)[^\r\n]+/gi, "$1[REDACTED]"],
   [/\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]+/gi, "$1[REDACTED]"],
   [/\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]"],
   [
@@ -54,9 +51,10 @@ export function redactText(text, extraValues = []) {
     .split(/\r?\n/)
     .map((line) => {
       const wrappedValue = afterBinding && /^\s+\S/.test(line);
-      afterBinding = BINDING_ROW.test(line);
+      const bindingRow = BINDING_ROW.test(line);
+      afterBinding = bindingRow || wrappedValue;
       if (EXPORT_MARKER.test(line)) return "[REDACTED_EXPORT_CONTENT]";
-      if (wrappedValue && !afterBinding) return "  [REDACTED]";
+      if (wrappedValue && !bindingRow) return "  [REDACTED]";
       let out = line.replace(BINDING_VALUE, "$1[REDACTED])");
       for (const secret of extraValues) {
         if (secret) out = out.replaceAll(secret, "[REDACTED]");
