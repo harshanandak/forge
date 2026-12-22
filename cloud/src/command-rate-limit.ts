@@ -21,7 +21,12 @@ export type CommandRateDecision =
   | { readonly allowed: false; readonly retryAfter: number };
 
 export interface CommandRateLimiter {
-  take(tokenId: string, now: number, isWrite: boolean): CommandRateDecision;
+  take(
+    tokenId: string,
+    now: number,
+    isWrite: boolean,
+    skipProjectLimits?: boolean,
+  ): CommandRateDecision;
   readonly trackedTokens: number;
 }
 
@@ -43,7 +48,7 @@ export function createCommandRateLimiter(
   const writeTokens = new Map<string, number>();
 
   return {
-    take(tokenId, now, isWrite) {
+    take(tokenId, now, isWrite, skipProjectLimits = false) {
       const windowStart = Math.floor(now / windowMs) * windowMs;
       if (windowStart > currentWindow) {
         currentWindow = windowStart;
@@ -56,15 +61,18 @@ export function createCommandRateLimiter(
         1,
         Math.ceil((currentWindow + windowMs - now) / 1000),
       );
-      if (projectCount >= projectLimit) return { allowed: false, retryAfter };
+      if (
+        !skipProjectLimits &&
+        (projectCount >= projectLimit ||
+          (!tokens.has(tokenId) && tokens.size >= maxTrackedTokens))
+      )
+        return { allowed: false, retryAfter };
       const count = tokens.get(tokenId) ?? 0;
       if (count >= tokenLimit) return { allowed: false, retryAfter };
-      if (!tokens.has(tokenId) && tokens.size >= maxTrackedTokens)
-        return { allowed: false, retryAfter };
       const writeCount = writeTokens.get(tokenId) ?? 0;
       if (
         isWrite &&
-        (writeProjectCount >= writeProjectLimit ||
+        ((!skipProjectLimits && writeProjectCount >= writeProjectLimit) ||
           writeCount >= writeTokenLimit)
       )
         return { allowed: false, retryAfter };

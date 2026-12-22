@@ -108,7 +108,7 @@ import { MAX_FANOUT_PROJECTS } from "../../src/contract/fanout.ts";
 import {
   commandProject,
   failed,
-  isReadCommand,
+  commandKind,
   lazyViews,
   MAX_COMMAND_BODY,
   runCommand,
@@ -3730,7 +3730,7 @@ export class Project {
       const rate = this.#commandRateLimit.take(
         mcpRateLimitKey(approver),
         now,
-        !isReadCommand(body),
+        commandKind(body) !== "read",
       );
       if (!rate.allowed) return commandRateLimitResponse(rate.retryAfter);
       const seal = this.#seal();
@@ -3803,10 +3803,12 @@ export class Project {
         const body = await bounded(request, MAX_COMMAND_BODY);
         const now = this.#clock();
         const token = authorizeV3Token(db, seal, parts, now);
+        const kind = commandKind(body);
         const rate = this.#commandRateLimit.take(
           token.id,
           now,
-          !isReadCommand(body),
+          kind !== "read",
+          kind === "stop",
         );
         if (!rate.allowed) return commandRateLimitResponse(rate.retryAfter);
         this.#presence.touch(token.device, token.session, now);
@@ -3866,10 +3868,12 @@ export class Project {
       // Synchronous commands stay current; PR verification rechecks inside its commit transaction.
       const now = this.#clock();
       const token = authorizeToken(db, parts, now, this.#auditKey());
+      const kind = commandKind(body);
       const rate = this.#commandRateLimit.take(
         token.id,
         now,
-        !isReadCommand(body),
+        kind !== "read",
+        kind === "stop",
       );
       if (!rate.allowed) return commandRateLimitResponse(rate.retryAfter);
       let writable = false;

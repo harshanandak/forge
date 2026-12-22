@@ -121,7 +121,9 @@ const declarationOf = (op: string): OperationDeclaration | undefined =>
 export const commandProject = (request: Request): string | undefined =>
   COMMAND_ROUTE.exec(new URL(request.url).pathname)?.[1];
 
-export function isReadCommand(text: string): boolean {
+export type CommandKind = "read" | "write" | "stop";
+
+export function commandKind(text: string): CommandKind {
   const parsed = parseUntrustedJson(text, LIMITS);
   if (
     !parsed.ok ||
@@ -129,17 +131,17 @@ export function isReadCommand(text: string): boolean {
     parsed.value === null ||
     Array.isArray(parsed.value)
   )
-    return false;
+    return "write";
   const op = (parsed.value as { op?: unknown }).op;
+  if (op === "lane.stop") return "stop";
   if (
     typeof op !== "string" ||
     op === "cloud.block-invoke" ||
     Object.hasOwn(issueWriters, op) ||
     !EXPOSED.includes(op)
   )
-    return false;
-  const declaration = declarationOf(op);
-  return declaration !== undefined && declaration.effects.length === 0;
+    return "write";
+  return declarationOf(op)?.effects.length === 0 ? "read" : "write";
 }
 
 export const failed = (

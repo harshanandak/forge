@@ -16,7 +16,7 @@ import {
   mcpRateLimitKey,
   type CommandRateLimitOptions,
 } from "../../cloud/src/command-rate-limit.ts";
-import { isReadCommand } from "../../cloud/src/issue-commands.ts";
+import { commandKind } from "../../cloud/src/issue-commands.ts";
 import { Project } from "../../cloud/src/project.ts";
 import type { DurableStorage } from "../../cloud/src/store.ts";
 import { approverOf } from "../../cloud/src/tokens.ts";
@@ -96,7 +96,12 @@ function makeV2Fixture(commandRateLimit?: CommandRateLimitOptions) {
         body: JSON.stringify({
           requestId,
           op,
-          input: op === "issue.create" ? { title: requestId } : {},
+          input:
+            op === "issue.create"
+              ? { title: requestId }
+              : op === "lane.stop"
+                ? { all: true }
+                : {},
           context: { actor },
         }),
       }),
@@ -323,17 +328,18 @@ test(
 );
 
 test(
-  "isReadCommand classifies declared zero-effect exposed ops as reads and unknown, cloud.block-invoke or unparseable ops as writes",
+  "commandKind classifies declared zero-effect exposed ops as reads and unknown, cloud.block-invoke or unparseable ops as writes",
   () => {
-    expect(isReadCommand(JSON.stringify({ op: "issue.list" }))).toBe(true);
-    expect(isReadCommand(JSON.stringify({ op: "lane.control" }))).toBe(true);
-    expect(isReadCommand(JSON.stringify({ op: "memory.search" }))).toBe(true);
-    expect(isReadCommand(JSON.stringify({ op: "issue.create" }))).toBe(false);
-    expect(isReadCommand(JSON.stringify({ op: "cloud.block-invoke" }))).toBe(
-      false,
+    expect(commandKind(JSON.stringify({ op: "issue.list" }))).toBe("read");
+    expect(commandKind(JSON.stringify({ op: "lane.control" }))).toBe("read");
+    expect(commandKind(JSON.stringify({ op: "memory.search" }))).toBe("read");
+    expect(commandKind(JSON.stringify({ op: "issue.create" }))).toBe("write");
+    expect(commandKind(JSON.stringify({ op: "cloud.block-invoke" }))).toBe(
+      "write",
     );
-    expect(isReadCommand(JSON.stringify({ op: "issue.unknown" }))).toBe(false);
-    expect(isReadCommand("not-json")).toBe(false);
+    expect(commandKind(JSON.stringify({ op: "issue.unknown" }))).toBe("write");
+    expect(commandKind("not-json")).toBe("write");
+    expect(commandKind(JSON.stringify({ op: "lane.stop" }))).toBe("stop");
   },
   { timeout },
 );
@@ -594,6 +600,47 @@ test(
     expect((await list("initialize")).error).toBeUndefined();
     f.advance(60_000);
     expect((await list()).result).toEqual(first.result);
+  },
+  { timeout },
+);
+
+test(
+  "a lane stop passes full project limits but still counts against its own caller",
+  () => {
+    const limiter = createCommandRateLimiter({
+      windowMs: 60_000,
+      writeTokenLimit: 2,
+      writeProjectLimit: 1,
+      tokenLimit: 3,
+      projectLimit: 1,
+      maxTrackedTokens: 1,
+    });
+    expect(limiter.take("busy", baseTime, true).allowed).toBe(true);
+    expect(limiter.take("operator", baseTime, true).allowed).toBe(false);
+    expect(limiter.take("operator", baseTime, true, true).allowed).toBe(true);
+    expect(limiter.take("operator", baseTime, true, true).allowed).toBe(true);
+    expect(limiter.take("operator", baseTime, true, true).allowed).toBe(false);
+  },
+  { timeout },
+);
+
+test(
+  "lane.stop succeeds on v2 while another caller holds the whole project budget",
+  async () => {
+    const f = makeV2Fixture({
+      windowMs: 60_000,
+      writeProjectLimit: 1,
+      projectLimit: 1,
+    });
+    const [busy, operator] = await Promise.all([
+      f.issue("dev-1"),
+      f.issue("dev-2"),
+    ]);
+    expect((await f.command(busy.token, "busy")).status).toBe(200);
+    await expectRateLimited(await f.command(operator.token, "blocked"));
+    const stop = await f.command(operator.token, "stop", "lane.stop");
+    expect(stop.status).toBe(200);
+    expect(((await stop.json()) as { ok: boolean }).ok).toBe(true);
   },
   { timeout },
 );
