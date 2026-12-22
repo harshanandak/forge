@@ -153,6 +153,7 @@ import {
 } from "../adapters/process/index.ts";
 import {
   blockCapture,
+  blockSourceMissing,
   captureShippedBlock,
   resolveBlock,
   resolveConfiguredBlock,
@@ -3150,16 +3151,19 @@ async function assemble(
               undefined,
               "configured",
             );
+            if (!current.show.valid)
+              throw new ForgeFailure(configError(current.show.problems));
             const cloudBound =
               cloudBindingMod?.cloudBinding(root, home, undefined, stateRoot)
                 .kind === "bound";
             const { reconcileBlocks } = await loadBlockReconcile();
+            checkCancellation(signal);
             const reconciled = reconcileBlocks({
               root,
-              deviceRoot,
               blocks: current.document.blocks,
               captured: current.blocks,
               unavailable: current.unavailable,
+              sourceMissing: (source) => blockSourceMissing(root, source),
               trust,
               readTrust,
               cloudBound,

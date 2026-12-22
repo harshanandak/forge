@@ -194,6 +194,8 @@ After checking out the repository or waking a VM:
    it prints (`npx forge block admit <digest>` and `npx forge config grant ...`).
    On a cloud-connected project, `reconcile` also lists project-state write
    operations that stay blocked because the block has no cloud version.
+   The printed commands are quoted for POSIX shells and PowerShell 7.3 or later.
+   In Windows PowerShell 5.1, escape the inner quotes: `'[\"alpha:write\"]'`.
 3. Run your block command as usual. Running a block still rechecks trust itself
    regardless of what `reconcile` reported.
 

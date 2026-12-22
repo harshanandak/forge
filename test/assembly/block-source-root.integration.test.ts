@@ -549,7 +549,7 @@ test("block.reconcile reports missing source, missing grant, skips disabled, wri
             status: "grants_required",
             missingEffects: ["alpha:write"],
             next: [
-              `npx forge config grant --digest ${grantDigest} --effects ["alpha:write"]`,
+              `npx forge config grant --digest ${grantDigest} --effects '["alpha:write"]'`,
             ],
           },
           { instance: "missing", status: "source_missing" },
@@ -579,6 +579,79 @@ test("block.reconcile reports missing source, missing grant, skips disabled, wri
           { instance: "missing", status: "source_missing" },
         ],
       },
+    });
+  } finally {
+    await opened?.assembly.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("block.reconcile keeps configuration, provider and path failures distinct and private", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-reconcile-invalid-"));
+  const root = join(sandbox, "project");
+  const outside = join(sandbox, "Alice Smith (private)", "secret-block");
+  let opened: Awaited<ReturnType<typeof openDevice>> | undefined;
+  try {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    mkdirSync(join(root, "node_modules"), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, join(root, "node_modules", "linked"), "junction");
+    const slotted = join(root, "blocks", "it's slotted");
+    writeCustomBlock(slotted, { id: "example.org/slotted", op: "slotted.run" });
+    const manifestPath = join(slotted, "forge.block.json");
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        ...(JSON.parse(readFileSync(manifestPath, "utf8")) as object),
+        requires: [{ slot: "remote", interface: "example.remote@1.0.0" }],
+      }),
+    );
+    const config = join(root, ".forge/config.yaml");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: {
+          linked: { source: { package: "linked" } },
+          pathname: { source: { package: outside.replaceAll("\\", "/") } },
+          slotted: { source: { path: "./blocks/it's slotted" } },
+          uninstalled: { source: { package: "not-installed" } },
+        },
+      }),
+    );
+    opened = await openDevice(root, join(sandbox, "device"));
+    const result = await opened.call("block.reconcile");
+    expect(result).toMatchObject({
+      ok: true,
+      result: {
+        ready: false,
+        blocks: [
+          { instance: "linked", status: "invalid" },
+          {
+            instance: "pathname",
+            status: "invalid",
+            source: { package: "[invalid package name]" },
+          },
+          {
+            instance: "slotted",
+            status: "invalid",
+            next: ["npx forge block check './blocks/it'\\''s slotted'"],
+          },
+          { instance: "uninstalled", status: "source_missing" },
+        ],
+      },
+    });
+    const serialized = JSON.stringify(result);
+    for (const fragment of ["Alice", "Smith", "private)", "secret-block"])
+      expect(serialized).not.toContain(fragment);
+    await opened.assembly.close();
+    opened = undefined;
+
+    writeFileSync(config, "[]");
+    opened = await openDevice(root, join(sandbox, "device"));
+    expect(await opened.call("block.reconcile")).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_INVALID" },
     });
   } finally {
     await opened?.assembly.close();

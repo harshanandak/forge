@@ -1,11 +1,13 @@
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { realpath } from "../adapters/fs/index.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { renamedOperation } from "../contract/mcp.ts";
+import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import type { CapturedBlock } from "../core/catalog/index.ts";
 import type { TrustRecord, TrustStore } from "../core/trust/index.ts";
 import type { BlockInstance, BlockSource } from "../generated/types.ts";
+import { isPackageName } from "./capture.ts";
 import type { UnavailableBlock } from "./index.ts";
 
 export type ReconcileStatus =
@@ -35,26 +37,20 @@ export interface ReconcileResult {
 
 export interface ReconcileInput {
   readonly root: string;
-  readonly deviceRoot: string;
   readonly blocks: Readonly<Record<string, BlockInstance>>;
   readonly captured: ReadonlyMap<string, CapturedBlock>;
   readonly unavailable: readonly UnavailableBlock[];
+  readonly sourceMissing: (source: BlockSource) => boolean;
   readonly trust: TrustStore;
   readonly readTrust: (digest: string) => TrustRecord | undefined;
   readonly cloudBound: boolean;
 }
 
 const OUTSIDE_PROJECT = "[outside project]";
-const ABSOLUTE_PATH_PATTERN =
-  /(?:[A-Za-z]:[\\/][^\s"'`<>|*?]*|\/(?:[^\s"'`<>|*?/]+\/)+[^\s"'`<>|*?]*)/g;
+const INVALID_PACKAGE = "[invalid package name]";
 
 function normalizeSlashes(value: string): string {
   return value.replaceAll("\\", "/");
-}
-
-interface RootSpelling {
-  readonly text: string;
-  readonly label: "." | "[device]";
 }
 
 function safeRealpath(path: string): string {
@@ -65,51 +61,19 @@ function safeRealpath(path: string): string {
   }
 }
 
-function rootSpellings(
-  root: string,
-  deviceRoot: string,
-): readonly RootSpelling[] {
-  const seen = new Map<string, "." | "[device]">();
-  const add = (value: string, label: "." | "[device]") => {
-    const trimmed = value.replace(/[\\/]+$/, "");
-    if (!trimmed) return;
-    seen.set(trimmed, label);
-    seen.set(normalizeSlashes(trimmed), label);
-  };
-  add(root, ".");
-  add(deviceRoot, "[device]");
-  add(safeRealpath(root), ".");
-  add(safeRealpath(deviceRoot), "[device]");
-  return [...seen.entries()]
-    .map(([text, label]) => ({ text, label }))
-    .sort((a, b) => b.text.length - a.text.length);
-}
-
-function scrubText(
-  text: string,
-  root: string,
-  spellings: readonly RootSpelling[],
-): string {
-  let out = text;
-  for (const { text: spelling, label } of spellings) {
-    out = out.replaceAll(spelling, label);
-  }
-  const realRoot = safeRealpath(root);
-  return out.replace(ABSOLUTE_PATH_PATTERN, (match) => {
-    const rel = relative(realRoot, resolve(match));
-    if (rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
-      return `./${normalizeSlashes(rel)}`;
-    return OUTSIDE_PROJECT;
-  });
-}
-
 function relativeSource(
   root: string,
   source: Exclude<BlockSource, { readonly builtin: string }>,
 ): { readonly path: string } | { readonly package: string } {
-  if ("package" in source) return { package: source.package };
+  if ("package" in source)
+    return {
+      package: isPackageName(source.package) ? source.package : INVALID_PACKAGE,
+    };
   const raw = source.path;
-  if (!isAbsolute(raw)) return { path: normalizeSlashes(raw) };
+  if (!isAbsolute(raw))
+    return {
+      path: win32.isAbsolute(raw) ? OUTSIDE_PROJECT : normalizeSlashes(raw),
+    };
   const rel = relative(safeRealpath(root), safeRealpath(raw));
   if (rel === "" || rel === ".") return { path: "." };
   if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
@@ -147,7 +111,6 @@ function isCode(error: unknown, code: string): boolean {
 }
 
 export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
-  const spellings = rootSpellings(input.root, input.deviceRoot);
   const unavailableByName = new Map(
     input.unavailable.map((item) => [item.name, item] as const),
   );
@@ -226,10 +189,9 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
     }
     const unavailable = unavailableByName.get(name);
     if (unavailable === undefined) continue;
-    const status: ReconcileStatus =
-      unavailable.error.code === "PROVIDER_MISSING"
-        ? "source_missing"
-        : "invalid";
+    const status: ReconcileStatus = input.sourceMissing(instance.source)
+      ? "source_missing"
+      : "invalid";
     const next =
       status === "invalid" &&
       "path" in source &&
@@ -242,7 +204,7 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
       status,
       missingEffects: [],
       next,
-      reason: scrubText(unavailable.reason, input.root, spellings),
+      reason: redactDiagnosticPaths(unavailable.reason),
     });
   }
   return {
