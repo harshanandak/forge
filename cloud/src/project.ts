@@ -923,7 +923,7 @@ export class Project {
   ) {
     this.#storage = ctx.storage;
     this.#commandRateLimit = createCommandRateLimiter(options.commandRateLimit);
-    this.#clock = options.clock ?? Date.now;
+    this.#clock = options.clock ?? (() => Date.now());
     this.#limits = limitsFrom(env);
     this.#transcriptPages = transcriptPagesFrom(env);
     this.#bucketFillBytes = bucketFillBytesFrom(env);
