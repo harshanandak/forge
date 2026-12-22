@@ -374,6 +374,9 @@ test("over-long line refuses on scan and append before writing", async () => {
     await expect(f.call("check")).rejects.toMatchObject({
       error: { code: "ACCOUNT_INTEGRITY" },
     });
+    writeFileSync(f.auditPath, huge);
+    expectIntegrity(() => f.device.appendAudit?.(fillerAskLine(2, 1)));
+    expect(readFileSync(f.auditPath, "utf8") === huge).toBe(true);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

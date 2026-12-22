@@ -292,10 +292,7 @@ export function createDeviceFiles(
     if (last[0] === 0x0a) return { offset: size, prefix: "" };
     const start = findLastNewline(fd, size);
     const tailBytes = size - start;
-    if (tailBytes > DEVICE_FILE_LIMIT) {
-      ftruncateSync(fd, start);
-      return { offset: start, prefix: "" };
-    }
+    if (tailBytes > DEVICE_FILE_LIMIT) refuse();
     const tail = Buffer.alloc(tailBytes);
     let filled = 0;
     while (filled < tailBytes) {
@@ -417,7 +414,7 @@ export function createDeviceFiles(
             Math.min(chunk.length, size - position),
             position,
           );
-          if (count <= 0) break;
+          if (count <= 0) refuse();
           position += count;
           let start = 0;
           while (start < count) {
@@ -452,13 +449,15 @@ export function createDeviceFiles(
       ready(true);
       const path = target(AUDIT_FILE);
       if (!present(path)) {
-        const fd = createPrivateFile(path, false, "wx+");
+        const temporary = path + ".new";
+        const fd = createPrivateFile(temporary, false);
         try {
           writeAllSync(fd, Buffer.from(`${line}\n`));
           fsyncSync(fd);
         } finally {
           closeSync(fd);
         }
+        replaceDurable(temporary, path);
         return;
       }
       const { fd, size } = openVerified(path, constants.O_RDWR, null);
