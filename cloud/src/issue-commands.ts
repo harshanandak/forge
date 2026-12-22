@@ -121,6 +121,26 @@ const declarationOf = (op: string): OperationDeclaration | undefined =>
 export const commandProject = (request: Request): string | undefined =>
   COMMAND_ROUTE.exec(new URL(request.url).pathname)?.[1];
 
+export function isReadCommand(text: string): boolean {
+  const parsed = parseUntrustedJson(text, LIMITS);
+  if (
+    !parsed.ok ||
+    typeof parsed.value !== "object" ||
+    parsed.value === null ||
+    Array.isArray(parsed.value)
+  )
+    return false;
+  const op = (parsed.value as { op?: unknown }).op;
+  if (
+    typeof op !== "string" ||
+    Object.hasOwn(issueWriters, op) ||
+    !EXPOSED.includes(op)
+  )
+    return false;
+  const declaration = declarationOf(op);
+  return declaration !== undefined && declaration.effects.length === 0;
+}
+
 export const failed = (
   error: ForgeError,
   reasonId?: string,

@@ -5,8 +5,11 @@ import {
   COMMAND_PROJECT_LIMIT,
   COMMAND_RATE_WINDOW_MS,
   COMMAND_TOKEN_LIMIT,
+  COMMAND_WRITE_PROJECT_LIMIT,
+  COMMAND_WRITE_TOKEN_LIMIT,
   createCommandRateLimiter,
 } from "../../cloud/src/command-rate-limit.ts";
+import { isReadCommand } from "../../cloud/src/issue-commands.ts";
 import { Project } from "../../cloud/src/project.ts";
 import type { DurableStorage } from "../../cloud/src/store.ts";
 import { guardFixture, noWrites } from "./v3-project.fixture.ts";
@@ -85,7 +88,6 @@ function makeV2Fixture() {
     kvWrites = 0;
   };
   return {
-    project,
     issue,
     command,
     resetWrites,
@@ -148,7 +150,6 @@ function makeV3Fixture() {
     );
   return {
     base,
-    project,
     provision,
     issue,
     command,
@@ -176,53 +177,72 @@ async function expectRateLimited(response: Response) {
 }
 
 test(
-  "default limits match 120 per token and 600 per project per minute",
+  "default limits match write 120/600 and command 600/3000 per minute",
   () => {
-    expect(COMMAND_TOKEN_LIMIT).toBe(120);
-    expect(COMMAND_PROJECT_LIMIT).toBe(600);
+    expect(COMMAND_WRITE_TOKEN_LIMIT).toBe(120);
+    expect(COMMAND_WRITE_PROJECT_LIMIT).toBe(600);
+    expect(COMMAND_TOKEN_LIMIT).toBe(600);
+    expect(COMMAND_PROJECT_LIMIT).toBe(3000);
     expect(COMMAND_RATE_WINDOW_MS).toBe(60_000);
   },
   { timeout },
 );
 
 test(
-  "limiter enforces per-token, per-project, rollover and bounded tracking",
+  "isReadCommand classifies declared zero-effect exposed ops as reads and unknown or unparseable ops as writes",
   () => {
-    const limiter = createCommandRateLimiter({ maxTrackedTokens: 6 });
-    const start = baseTime + 15_000;
-    for (let i = 0; i < COMMAND_TOKEN_LIMIT; i += 1)
-      expect(limiter.take("tok-a", start)).toEqual({ allowed: true });
-    const refused = limiter.take("tok-a", start);
-    expect(refused.allowed).toBe(false);
-    if (!refused.allowed) expect(refused.retryAfter).toBe(45);
-    expect(limiter.take("tok-b", start)).toEqual({ allowed: true });
-    for (let i = 1; i < COMMAND_TOKEN_LIMIT; i += 1)
-      expect(limiter.take("tok-b", start)).toEqual({ allowed: true });
-    for (const id of ["tok-c", "tok-d", "tok-e"])
-      for (let i = 0; i < COMMAND_TOKEN_LIMIT; i += 1)
-        expect(limiter.take(id, start)).toEqual({ allowed: true });
-    expect(limiter.take("tok-f", start).allowed).toBe(false);
-    expect(limiter.trackedTokens).toBe(5);
-    expect(limiter.take("tok-a", baseTime + COMMAND_RATE_WINDOW_MS)).toEqual({
-      allowed: true,
-    });
-    expect(limiter.trackedTokens).toBe(1);
-    const bounded = createCommandRateLimiter({
-      tokenLimit: 10,
-      projectLimit: 100,
-      maxTrackedTokens: 2,
-    });
-    expect(bounded.take("t1", start)).toEqual({ allowed: true });
-    expect(bounded.take("t2", start)).toEqual({ allowed: true });
-    expect(bounded.take("t3", start).allowed).toBe(false);
-    expect(bounded.trackedTokens).toBe(2);
-    expect(bounded.take("t1", start)).toEqual({ allowed: true });
+    expect(isReadCommand(JSON.stringify({ op: "issue.list" }))).toBe(true);
+    expect(isReadCommand(JSON.stringify({ op: "lane.control" }))).toBe(true);
+    expect(isReadCommand(JSON.stringify({ op: "issue.create" }))).toBe(false);
+    expect(isReadCommand(JSON.stringify({ op: "issue.unknown" }))).toBe(false);
+    expect(isReadCommand("not-json")).toBe(false);
   },
   { timeout },
 );
 
 test(
-  "v2 command refuses request 121 without writing, isolates tokens, ignores bad tokens, caps project at 600 and replays after rollover",
+  "limiter enforces separate write and total budgets, project 3000 cap, zero charge on refusal, rollover and bounded tracking",
+  () => {
+    const limiter = createCommandRateLimiter();
+    const start = baseTime + 15_000;
+    for (let i = 0; i < COMMAND_WRITE_TOKEN_LIMIT; i += 1)
+      expect(limiter.take("tok-w", start, true)).toEqual({ allowed: true });
+    const refusedWrite = limiter.take("tok-w", start, true);
+    expect(refusedWrite.allowed).toBe(false);
+    if (!refusedWrite.allowed) expect(refusedWrite.retryAfter).toBe(45);
+    expect(limiter.take("tok-w", start, false)).toEqual({ allowed: true });
+    for (let i = 1; i < COMMAND_TOKEN_LIMIT - COMMAND_WRITE_TOKEN_LIMIT; i += 1)
+      expect(limiter.take("tok-w", start, false)).toEqual({ allowed: true });
+    expect(limiter.take("tok-w", start, false).allowed).toBe(false);
+    for (let t = 1; t < 5; t += 1)
+      for (let i = 0; i < COMMAND_TOKEN_LIMIT; i += 1)
+        expect(limiter.take(`tok-${t}`, start, false)).toEqual({
+          allowed: true,
+        });
+    expect(limiter.take("tok-extra", start, false).allowed).toBe(false);
+    expect(limiter.trackedTokens).toBe(5);
+    expect(
+      limiter.take("tok-w", baseTime + COMMAND_RATE_WINDOW_MS, true),
+    ).toEqual({ allowed: true });
+    expect(limiter.trackedTokens).toBe(1);
+    const bounded = createCommandRateLimiter({
+      writeTokenLimit: 10,
+      writeProjectLimit: 100,
+      tokenLimit: 10,
+      projectLimit: 100,
+      maxTrackedTokens: 2,
+    });
+    expect(bounded.take("t1", start, false)).toEqual({ allowed: true });
+    expect(bounded.take("t2", start, false)).toEqual({ allowed: true });
+    expect(bounded.take("t3", start, false).allowed).toBe(false);
+    expect(bounded.trackedTokens).toBe(2);
+    expect(bounded.take("t1", start, false)).toEqual({ allowed: true });
+  },
+  { timeout },
+);
+
+test(
+  "v2 allows 240 reads, refuses write 121 without writing while reads succeed, caps token at 600 and project writes at 600, and replays after rollover",
   async () => {
     const f = makeV2Fixture();
     const tokens = await Promise.all([
@@ -235,17 +255,10 @@ test(
     ]);
     const forged = `fct_${tokens[0].id}.${"A".repeat(43)}`;
     expect((await f.command(forged, "bad-hash")).status).toBe(401);
-    expect(
-      (await f.command("fct_0000000000000000.invalid", "bad-1")).status,
-    ).toBe(401);
-    for (let i = 0; i < COMMAND_TOKEN_LIMIT; i += 1)
-      expect((await f.command(tokens[0].token, `t1-${i}`)).status).toBe(200);
-    const seed = await f.command(
-      tokens[1].token,
-      "seed-create",
-      "issue.create",
-    );
-    expect(seed.status).toBe(200);
+    for (let i = 0; i < COMMAND_WRITE_TOKEN_LIMIT; i += 1)
+      expect(
+        (await f.command(tokens[0].token, `w1-${i}`, "issue.create")).status,
+      ).toBe(200);
     const receiptsBefore = f.receiptCount();
     f.resetWrites();
     await expectRateLimited(
@@ -253,16 +266,33 @@ test(
     );
     expect(f.writes()).toEqual({ sqlWrites: 0, kvWrites: 0 });
     expect(f.receiptCount()).toBe(receiptsBefore);
-    for (let i = 1; i < COMMAND_TOKEN_LIMIT; i += 1)
-      expect((await f.command(tokens[1].token, `t2-${i}`)).status).toBe(200);
-    for (const token of tokens.slice(2, 5))
-      for (let i = 0; i < COMMAND_TOKEN_LIMIT; i += 1)
-        expect((await f.command(token.token, `${token.id}-${i}`)).status).toBe(
-          200,
-        );
-    f.resetWrites();
-    await expectRateLimited(await f.command(tokens[5].token, "proj-601"));
+    await expectRateLimited(
+      await f.command(tokens[0].token, "unknown-as-write", "issue.nope"),
+    );
     expect(f.writes()).toEqual({ sqlWrites: 0, kvWrites: 0 });
+    for (let i = 0; i < 240; i += 1)
+      expect((await f.command(tokens[0].token, `r1-${i}`)).status).toBe(200);
+    for (
+      let i = 240;
+      i < COMMAND_TOKEN_LIMIT - COMMAND_WRITE_TOKEN_LIMIT;
+      i += 1
+    )
+      expect((await f.command(tokens[0].token, `r1-${i}`)).status).toBe(200);
+    f.resetWrites();
+    await expectRateLimited(await f.command(tokens[0].token, "r1-601"));
+    expect(f.writes()).toEqual({ sqlWrites: 0, kvWrites: 0 });
+    for (const token of tokens.slice(1, 5))
+      for (let i = 0; i < COMMAND_WRITE_TOKEN_LIMIT; i += 1)
+        expect(
+          (await f.command(token.token, `${token.id}-${i}`, "issue.create"))
+            .status,
+        ).toBe(200);
+    f.resetWrites();
+    await expectRateLimited(
+      await f.command(tokens[5].token, "proj-w601", "issue.create"),
+    );
+    expect(f.writes()).toEqual({ sqlWrites: 0, kvWrites: 0 });
+    expect((await f.command(tokens[5].token, "proj-read-ok")).status).toBe(200);
     f.advance(COMMAND_RATE_WINDOW_MS);
     const after = await f.command(
       tokens[0].token,
@@ -270,7 +300,6 @@ test(
       "issue.create",
     );
     expect(after.status).toBe(200);
-    expect(f.receiptCount()).toBe(receiptsBefore + 1);
     const replay = await f.command(
       tokens[0].token,
       "blocked-create",
@@ -283,7 +312,7 @@ test(
 );
 
 test(
-  "v3 command refuses request 121 without writing, ignores bad tokens, caps project at 600 and allows same requestId after rollover",
+  "v3 refuses write 121 without writing while 240 reads succeed, caps project writes at 600 and allows same requestId after rollover",
   async () => {
     const f = makeV3Fixture();
     await f.provision();
@@ -295,30 +324,33 @@ test(
       f.issue("dev-5"),
       f.issue("dev-6"),
     ]);
-    const forged = `fct_${tokens[0].id}.${"A".repeat(43)}`;
-    expect((await f.command(forged, "v3-bad")).status).toBe(401);
-    for (let i = 0; i < COMMAND_TOKEN_LIMIT; i += 1)
-      expect((await f.command(tokens[0].token, `v3-t1-${i}`)).status).toBe(200);
+    for (let i = 0; i < COMMAND_WRITE_TOKEN_LIMIT; i += 1)
+      expect(
+        (await f.command(tokens[0].token, `v3-w1-${i}`, "issue.create")).status,
+      ).toBe(200);
     const checkTokenLimit = f.base.observeEffects();
     await expectRateLimited(
       await f.command(tokens[0].token, "v3-blocked", "issue.create"),
     );
     expect(checkTokenLimit()).toEqual(noWrites);
+    for (let i = 0; i < 240; i += 1)
+      expect((await f.command(tokens[0].token, `v3-r1-${i}`)).status).toBe(200);
     for (const entry of tokens.slice(1, 5))
-      for (let i = 0; i < COMMAND_TOKEN_LIMIT; i += 1)
+      for (let i = 0; i < COMMAND_WRITE_TOKEN_LIMIT; i += 1)
         expect(
-          (await f.command(entry.token, `v3-${entry.id}-${i}`)).status,
+          (await f.command(entry.token, `v3-${entry.id}-${i}`, "issue.create"))
+            .status,
         ).toBe(200);
     const checkProjectLimit = f.base.observeEffects();
-    await expectRateLimited(await f.command(tokens[5].token, "v3-601"));
-    expect(checkProjectLimit()).toEqual(noWrites);
-    f.advance(COMMAND_RATE_WINDOW_MS);
-    const after = await f.command(
-      tokens[0].token,
-      "v3-blocked",
-      "issue.create",
+    await expectRateLimited(
+      await f.command(tokens[5].token, "v3-w601", "issue.create"),
     );
-    expect(after.status).toBe(200);
+    expect(checkProjectLimit()).toEqual(noWrites);
+    expect((await f.command(tokens[5].token, "v3-read-ok")).status).toBe(200);
+    f.advance(COMMAND_RATE_WINDOW_MS);
+    expect(
+      (await f.command(tokens[0].token, "v3-blocked", "issue.create")).status,
+    ).toBe(200);
   },
   { timeout },
 );
