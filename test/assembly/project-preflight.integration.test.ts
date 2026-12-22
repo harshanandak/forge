@@ -55,8 +55,24 @@ type PreflightEnvelope = {
   error?: { code: string; message?: string };
 };
 
-const configText = (expose: readonly string[] = ["issue.preflight"]) =>
-  [
+type MemoryMode = "enabled" | "disabled" | "omitted";
+const configText = (
+  memory: MemoryMode = "enabled",
+  expose: readonly string[] = ["issue.preflight"],
+) => {
+  const memoryLines =
+    memory === "omitted"
+      ? []
+      : [
+          "  memory:",
+          "    source:",
+          "      builtin: forge/memory",
+          ...(memory === "disabled" ? ["    enabled: false"] : []),
+          "    config:",
+          "      decisions:",
+          "        idPattern: D-NNN",
+        ];
+  return [
     "schemaVersion: forge.config/1",
     "blocks:",
     "  work:",
@@ -64,30 +80,30 @@ const configText = (expose: readonly string[] = ["issue.preflight"]) =>
     "      builtin: forge/work",
     "    config:",
     "      idPrefix: pf",
-    "  memory:",
-    "    source:",
-    "      builtin: forge/memory",
-    "    config:",
-    "      decisions:",
-    "        idPattern: D-NNN",
+    ...memoryLines,
     "mcp:",
     "  expose:",
     ...expose.map((op) => `    - ${op}`),
     "",
   ].join("\n");
+};
 
 function makeWorkspace(options: {
   name?: string;
   id?: string;
   withManifest?: boolean;
   deviceRoot?: string;
+  memory?: MemoryMode;
 }) {
   const root = mkdtempSync(join(tmpdir(), "forge-pf-"));
   const device =
     options.deviceRoot ?? mkdtempSync(join(tmpdir(), "forge-pf-dev-"));
   const ownsDevice = options.deviceRoot === undefined;
   mkdirSync(join(root, ".forge"), { recursive: true });
-  writeFileSync(join(root, ".forge", "config.yaml"), configText());
+  writeFileSync(
+    join(root, ".forge", "config.yaml"),
+    configText(options.memory),
+  );
   writeFileSync(join(root, "gitconfig"), "");
   const projectId = options.id ?? randomUUID();
   const projectName = options.name ?? "demo-proj";
@@ -729,6 +745,37 @@ test("unavailable configured memory block refuses instead of returning empty pac
       error: { code: "UNAVAILABLE" },
     });
     expect(called).toBe(false);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+for (const memory of ["omitted", "disabled"] as const)
+  test(`preflight refuses when the Memory block is ${memory}`, () => {
+    const ws = makeWorkspace({ name: `mem-${memory}`, memory });
+    try {
+      const res = ws.cli(["preflight", "--json"]);
+      expect(res.exitCode).not.toBe(0);
+      expect(res.envelope.ok).toBe(false);
+      expect(res.envelope.error?.code, res.stdout).toBe("UNAVAILABLE");
+      expect(res.envelope.error?.message).toContain(
+        "Memory block is not enabled",
+      );
+      expect(res.envelope.error?.message).toContain(".forge/config.yaml");
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+test("enabled empty Memory block still returns a packet", () => {
+  const ws = makeWorkspace({ name: "mem-empty", memory: "enabled" });
+  try {
+    const res = ws.cli(["preflight", "--json"]);
+    expect(res.exitCode, res.stdout + res.stderr).toBe(0);
+    expect(res.envelope.ok).toBe(true);
+    expect(res.envelope.result?.decisions).toEqual([]);
+    expect(res.envelope.result?.notes).toEqual([]);
+    expect(res.envelope.result?.doc_drift).toEqual([]);
   } finally {
     ws.cleanup();
   }

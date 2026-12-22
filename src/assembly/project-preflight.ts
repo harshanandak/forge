@@ -97,6 +97,11 @@ export async function runProjectPreflight(input: {
 }): Promise<PreflightPacket> {
   if (input.memoryUnavailable)
     return fail("UNAVAILABLE", "memory block unavailable");
+  if (input.decisionListOp === undefined || input.memoryListOp === undefined)
+    return fail(
+      "UNAVAILABLE",
+      "Memory block is not enabled; enable forge/memory in .forge/config.yaml",
+    );
   const { project, manifest } = resolvePreflightProject(input);
   const [decisionRows, noteRows, issueRows] = await Promise.all([
     collectPages(
