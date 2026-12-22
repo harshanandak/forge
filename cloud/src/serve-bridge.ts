@@ -32,6 +32,7 @@ import { Project } from "./project.ts";
 import type { DurableStorage } from "./store.ts";
 import {
   approverOf,
+  isReservedDevice,
   same,
   sha256,
   tokenParts,
@@ -768,8 +769,11 @@ function deviceFields(input: Record<string, unknown>): CloudDeviceInput {
     throw fail("INPUT_INVALID", "ttlMs must be a positive safe integer");
   if (ttlMs > V3_MAX_TTL_MS)
     throw fail("INPUT_INVALID", "ttlMs must be within 7 days");
+  const device = text(input, "device");
+  if (isReservedDevice(device))
+    throw fail("INPUT_INVALID", "device label is reserved");
   return {
-    device: text(input, "device"),
+    device,
     session: text(input, "session"),
     agent: optional(input, "agent"),
     harness: optional(input, "harness"),

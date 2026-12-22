@@ -344,12 +344,33 @@ test("a head-write that clears unclear without a lease generation allows the nex
 test("a live holder can write unclear and still renew and release", async () => {
   const { f, mcp } = await openProject();
   resultOf(await mcp(owner, "issue.create", { title: "Handoff" }));
+  const issued = await f.send("devices", {
+    device: "laptop",
+    session: "laptop-session",
+    ttlMs: 3_600_000,
+  });
+  const { token } = (issued.body as { value: { token: string } }).value;
+  let sequence = 0;
+  const command = (op: string, input: object, leaseGeneration?: number) =>
+    f.send(
+      "command",
+      {
+        op,
+        requestId: `unclear-live-${++sequence}`,
+        input: { id: "forge-1", ...input },
+        context: {
+          actor: { kind: "agent", id: "laptop" },
+          session: { id: "laptop-session" },
+          ...(leaseGeneration === undefined ? {} : { leaseGeneration }),
+        },
+      },
+      { authorization: `Bearer ${token}` },
+    );
   const claim = resultOf<{ generation: number }>(
-    await mcp(owner, "issue.claim", { id: "forge-1" }),
+    await command("issue.claim", {}),
   );
   const written = resultOf<Head>(
-    await mcp(owner, "cloud.head-write", {
-      id: "forge-1",
+    await command("cloud.head-write", {
       expectRevision: 0,
       current: "Blocked on q1",
       unclear: ["q1"],
@@ -357,30 +378,8 @@ test("a live holder can write unclear and still renew and release", async () => 
     }),
   );
   expect(written.leaseGeneration).toBe(claim.generation);
-  const issued = await f.send("devices", {
-    device: owner,
-    session: owner,
-    ttlMs: 3_600_000,
-  });
-  const { token } = (issued.body as { value: { token: string } }).value;
-  let sequence = 0;
-  const command = (op: "issue.renew" | "issue.release") =>
-    f.send(
-      "command",
-      {
-        op,
-        requestId: `unclear-live-${++sequence}`,
-        input: { id: "forge-1" },
-        context: {
-          actor: { kind: "agent", id: owner },
-          session: { id: owner },
-          leaseGeneration: claim.generation,
-        },
-      },
-      { authorization: `Bearer ${token}` },
-    );
-  expect((await command("issue.renew")).status).toBe(200);
-  expect((await command("issue.release")).status).toBe(200);
+  for (const op of ["issue.renew", "issue.release"])
+    expect((await command(op, {}, claim.generation)).status, op).toBe(200);
 });
 
 test("a keyed claim recorded before unclear was set replays its original result", async () => {
