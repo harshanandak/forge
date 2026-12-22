@@ -1321,16 +1321,22 @@ async function gate(
         "UNRESOLVED_THREADS",
         `${unresolvedThreads} unresolved review thread(s)`,
       );
-    const filePages: unknown = JSON.parse(
+    const compareJq =
+      '{status, base_commit: {sha: .base_commit.sha}} + (if has("files") then {files: (.files | if type == "array" then map({filename, status} + (if has("previous_filename") then {previous_filename} else {} end)) else . end)} else {} end)';
+    const filePages: unknown = (
       await gh([
         "api",
         `repos/${repository[2]}/${repository[3]}/compare/${pr.baseRefOid}...${head}?per_page=100`,
         "--paginate",
-        "--slurp",
         "--hostname",
         repository[1]!,
-      ]),
-    );
+        "--jq",
+        compareJq,
+      ])
+    )
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as unknown);
     if (!Array.isArray(filePages) || filePages.length === 0) invalid();
     const filenames = new Set<string>();
     for (const [index, page] of filePages.entries()) {

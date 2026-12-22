@@ -145,15 +145,16 @@ function gateFixture(options: {
               },
             },
           ]);
-        else if (args[1]?.includes("/compare/"))
-          stdout = JSON.stringify([
-            {
-              status: options.compare ?? "ahead",
-              base_commit: { sha: base },
-              files: [{ filename: "src/main.ts", status: "modified" }],
-            },
-          ]);
-        else if (args[1]?.includes("/issues/7/comments"))
+        else if (args[1]?.includes("/compare/")) {
+          if (args.includes("--slurp") && args.includes("--jq"))
+            throw new Error("gh api rejects --slurp with --jq");
+          const page = {
+            status: options.compare ?? "ahead",
+            base_commit: { sha: base },
+            files: [{ filename: "src/main.ts", status: "modified" }],
+          };
+          stdout = JSON.stringify(args.includes("--jq") ? page : [page]);
+        } else if (args[1]?.includes("/issues/7/comments"))
           // The real call filters with --jq; the fake returns what that filter prints.
           stdout = [
             ...(options.reviewed
