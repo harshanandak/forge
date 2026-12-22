@@ -91,6 +91,27 @@ test("redactText masks every value in the Wrangler bindings table, on one line, 
   assert.ok(out.includes("[wrangler:err] Error: boom on durable object"));
 }, 5_000);
 
+test("redactText hides machine paths, with spaces too, and keeps request paths and error context", () => {
+  const out = redactText(
+    [
+      "Error loading /home/ci user/my work/forge/cloud/wrangler.test.jsonc",
+      "    at run (file:///home/ci%20user/my%20work/forge/cloud/src/index.ts:12:3)",
+      "    at load (file:///opt/toolcache/bun/cli.js:4:1)",
+      "cache /usr/local/toolcache/bun and C:\\Users\\someone\\bun.exe",
+      "[wrangler:info] GET /p/demo/mcp 200 OK (4ms)",
+      "Ready on http://localhost:8787/fixture/ready",
+    ].join("\n"),
+    [],
+    [["/home/ci user/my work/forge", "[checkout]"]],
+  );
+  for (const hidden of ["ci user", "ci%20user", "toolcache", "someone"])
+    assert.ok(!out.includes(hidden), `leaked ${hidden}`);
+  assert.ok(out.includes("Error loading [checkout]/cloud/wrangler.test.jsonc"));
+  assert.ok(out.includes("cloud/src/index.ts:12:3"));
+  assert.ok(out.includes("GET /p/demo/mcp 200 OK"));
+  assert.ok(out.includes("http://localhost:8787/fixture/ready"));
+}, 5_000);
+
 test("redactWorkerLogs uploads only named log files and skips state dirs and unrelated files", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-redact-"));
   try {
