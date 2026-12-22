@@ -672,6 +672,36 @@ posixRelease(
 );
 
 posixRelease(
+  "publish redacts npm auth keys for any registry host, bare keys and quoted values",
+  async () => {
+    await withRegistry(async (server, bin) => {
+      const host = "//npm.example.test:8443/team/";
+      const fakeAuthToken = ["fake", "host", "token"].join("-");
+      const fakeAuth = ["fake", "host", "auth"].join("-");
+      const fakePassword = ["fake", "host", "pass"].join("-");
+      const fakeBareToken = ["fake", "bare", "token"].join("-");
+      const fakeQuoted = ["fake", "quoted", "value"].join(" ");
+      failingNpm(bin, [
+        `printf '%s\\n' 'npm error ${host}:_authToken=${fakeAuthToken} ${host}:_auth=${fakeAuth} ${host}:_password=${fakePassword}' >&2`,
+        `printf '%s\\n' 'npm error :_authToken=${fakeBareToken} _password = "${fakeQuoted}"' >&2`,
+        "printf '%s\\n' 'npm error publishing package metadata timed out' >&2",
+      ]);
+      const result = await runTool("publish", server.url, bin, server.tagsFile);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toBe(
+        `native package: platform packages: publish failed for ${nativeTarget(keys[0]!).package}: no npm error code (exit 1): npm error [redacted] [redacted] [redacted] / npm error [redacted] [redacted] / npm error publishing package metadata timed out\n`,
+      );
+      expect(result.stderr).not.toContain(fakeAuthToken);
+      expect(result.stderr).not.toContain(fakeAuth);
+      expect(result.stderr).not.toContain(fakePassword);
+      expect(result.stderr).not.toContain(fakeBareToken);
+      expect(result.stderr).not.toContain(fakeQuoted);
+      expect(result.calls).toHaveLength(1);
+    });
+  },
+);
+
+posixRelease(
   "publish redacts POSIX absolute paths and keeps registry URLs in unstructured npm output",
   async () => {
     await withRegistry(async (server, bin) => {
