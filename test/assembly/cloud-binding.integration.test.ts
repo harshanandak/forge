@@ -65,10 +65,18 @@ const bind = (s: Box, change = {}) =>
 const save = (s: Box, saved: CredentialEntry) =>
   credentialStore(openCloudFiles(s.home)).save(saved);
 const manifest = (s: Box) => join(s.root, ".forge", "project.json");
+const NO_BACKGROUND_WORKTREE_PRUNE = ["-c", "maintenance.auto=false"];
 const git = (cwd: string, ...args: string[]) => {
   const run = spawnSync(
     "git",
-    ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args],
+    [
+      ...NO_BACKGROUND_WORKTREE_PRUNE,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.test",
+      ...args,
+    ],
     { cwd, encoding: "utf8", windowsHide: true, timeout: 20_000 },
   );
   expect(run.error ?? ((run.status ?? 2) > 1 ? run.stderr : "")).toBe("");
