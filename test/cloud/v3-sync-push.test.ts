@@ -16,7 +16,7 @@ import { createWorker } from "../../cloud/src/worker.ts";
 import { Project, syncCommitIssues } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { SYNC_HISTORY_CAP } from "../../cloud/src/v3-push.ts";
-import { leaseV3 } from "../../cloud/src/v3-store.ts";
+import { leaseV3, readV3Root } from "../../cloud/src/v3-store.ts";
 import { type ApprovalFields, signApproval } from "../../cloud/src/v3-seal.ts";
 import { issueV3Token } from "../../cloud/src/v3-tokens.ts";
 import { digestBytes } from "../../src/core/config/pointer.ts";
@@ -932,8 +932,11 @@ async function approveLogin(f: Fixture, userCode: string, subject: string) {
     ]),
   ).verify("member", loginEnv.CLERK_CLIENT_ID, now);
   if (!verified.ok) throw new Error(verified.reason);
+  const db = writableStore(f.storage);
   const engine = createDeviceLogin({
-    store: loginStore(writableStore(f.storage)),
+    store: loginStore(db),
+    project: loginEnv.FORGE_CLOUD_PROJECT,
+    incarnation: String(readV3Root(db, f.seal()).incarnation),
     userCodeKey: await importLoginKey(LOGIN_KEY),
     now: () => Date.now(),
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),
