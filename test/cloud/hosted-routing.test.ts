@@ -79,7 +79,8 @@ function makeInput(
     readonly quota?: QuotaSnapshot | undefined;
   } = {},
 ): HostedRoutingInput {
-  const { quota = QUOTA, ...rest } = overrides;
+  const { quota, ...rest } = overrides;
+  const resolvedQuota = "quota" in overrides ? quota : QUOTA;
   return {
     schemaVersion: HOSTED_ROUTING_INPUT_VERSION,
     revision: 1,
@@ -90,7 +91,7 @@ function makeInput(
     expiresAt: EXPIRES_AT,
     updatedAt: UPDATED_AT,
     ...rest,
-    ...(quota === undefined ? {} : { quota }),
+    ...(resolvedQuota === undefined ? {} : { quota: resolvedQuota }),
   };
 }
 
