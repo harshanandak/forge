@@ -107,6 +107,12 @@ import type { InvokeOptions, SurfaceCatalog } from "../surface/catalog.ts";
 import { record } from "../surface/dispatch.ts";
 import { discoveryOperations } from "../generated/core-discovery.ts";
 import { createStateClient } from "./state-client.ts";
+import {
+  attachReadTrace,
+  createReadTraceStore,
+  READ_TRACE_MISS,
+  showReadTraceKey,
+} from "./read-trace.ts";
 import { selectStateNamespace } from "./state-namespace.ts";
 import {
   exposesReport,
@@ -739,6 +745,7 @@ async function assemble(
       openProjectAuthority,
     );
   const projectState = createProjectState(deviceState);
+  const showReads = createReadTraceStore();
   let trustActor: Actor | undefined;
   const readTrust = (digest: string) =>
     trustRecord(trustState.currentReader?.get(TRUST_NAMESPACE, digest)?.value);
@@ -3556,6 +3563,16 @@ async function assemble(
         )
           refuse("UNKNOWN_COMMAND", "Pinned tracker operation is unavailable");
         const routed = route === "cloud" || route === "coordinator";
+        const traceable =
+          workOperation === "issue.show" &&
+          request.dryRun !== true &&
+          (!routed ||
+            (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
+              root,
+              home,
+              undefined,
+              stateRoot,
+            ).kind !== "bound");
         if (
           target?.admitted === true &&
           target.blockId === "forge/work" &&
@@ -4082,6 +4099,7 @@ async function assemble(
               };
             const leases: import("../ports/lifetime.ts").OwnedHandle<unknown>[] =
               [];
+            const traceSessions: { finish(): void }[] = [];
             try {
               for (const binding of current.catalog.bindings(instance)) {
                 if (
@@ -4398,12 +4416,40 @@ async function assemble(
                         ),
                       })
                     : client;
+                const traced =
+                  traceable &&
+                  scope.checking !== true &&
+                  context.variant === "project" &&
+                  namespace === "forge/work" &&
+                  operation.declaredOp === "issue.show"
+                    ? attachReadTrace(showReads, {
+                        owner,
+                        client: stateClient,
+                        key: showReadTraceKey({
+                          store: stateRoot,
+                          namespace,
+                          op: scope.op,
+                          declaredOp: operation.declaredOp,
+                          version,
+                          visibility: {
+                            caller: request.caller,
+                            actor: context.actor,
+                          },
+                          input: request.input,
+                        }),
+                        wal: existsSync(
+                          join(stateRoot, ".forge", "state.sqlite-wal"),
+                        ),
+                      })
+                    : undefined;
+                if (traced !== undefined) traceSessions.push(traced);
+                const bound = traced?.client ?? stateClient;
                 clients[binding.slot] = interfaceSatisfies(
                   "forge.state@2.0.0",
                   binding.interface,
                 )
-                  ? createLocalAsyncStateClient(stateClient)
-                  : stateClient;
+                  ? createLocalAsyncStateClient(bound)
+                  : bound;
                 if (
                   namespace === "forge/work" &&
                   current.catalog.resolve(scope.op).operation.declaredOp ===
@@ -4422,6 +4468,7 @@ async function assemble(
                 ownership: "owned",
                 value: Object.freeze(clients),
                 async close() {
+                  for (const session of traceSessions) session.finish();
                   const closed = await Promise.allSettled(
                     leases.map(async (lease) => {
                       await lease.close();
@@ -4665,10 +4712,15 @@ async function assemble(
         }
         if (target !== undefined && target.declaration.effects.length > 0)
           clearSetupCache();
-        const result = await runtime.invoke(
+        let result = await runtime.invoke(
           request,
           signal === undefined ? undefined : { signal },
         );
+        if (traceable && !result.ok && result.error.code === READ_TRACE_MISS)
+          result = await runtime.invoke(
+            request,
+            signal === undefined ? undefined : { signal },
+          );
         observed?.finish(result);
         observed = undefined;
         const configured = options.providers;
