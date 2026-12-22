@@ -279,7 +279,9 @@ const mcp = async (
     if (!limited || attempt >= RATE_LIMIT_MAX_RETRIES) return outcome;
     const wait =
       retryWaitSeconds(reply.headers.get("Retry-After")) ??
-      mcpWaitSeconds(String(outcome.value ?? ""));
+      (typeof outcome.value === "string"
+        ? mcpWaitSeconds(outcome.value)
+        : undefined);
     if (wait === undefined) return outcome;
     await waitAndCount(wait);
   }
@@ -761,7 +763,10 @@ async function longBodies(): Promise<void> {
 }
 
 async function storageBudgetRefusal(): Promise<void> {
-  const trail = Array.from({ length: 32 }, (_, i) => `tr${i} ` + "z".repeat(1940));
+  const trail = Array.from(
+    { length: 32 },
+    (_, i) => `tr${i} ` + "z".repeat(1940),
+  );
   const bigText = (i: number): string =>
     `zqx${RUN} budget${i} 🧠 ` + "y".repeat(7950);
   let refused: Outcome | undefined;
