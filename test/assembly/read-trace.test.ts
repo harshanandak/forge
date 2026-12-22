@@ -105,10 +105,11 @@ function recordPass(
   store: ReturnType<typeof createReadTraceStore>,
   rig: Awaited<ReturnType<typeof open>>,
   key = showKey(":memory:"),
+  run: (state: ReturnType<typeof client>) => unknown = showReads,
 ) {
   const records = readTraceDiagnostics.records;
   const attached = session(store, rig, key);
-  showReads(attached.client);
+  run(attached.client);
   attached.finish();
   expect(readTraceDiagnostics.records).toBe(records + 1);
 }
@@ -117,11 +118,12 @@ function warm(
   store: ReturnType<typeof createReadTraceStore>,
   rig: Awaited<ReturnType<typeof open>>,
   key = showKey(":memory:"),
+  run: (state: ReturnType<typeof client>) => unknown = showReads,
 ) {
-  recordPass(store, rig, key);
+  recordPass(store, rig, key, run);
   const fills = readTraceDiagnostics.fills;
   const attached = session(store, rig, key);
-  showReads(attached.client);
+  run(attached.client);
   attached.finish();
   expect(readTraceDiagnostics.fills).toBe(fills + 1);
 }
@@ -396,6 +398,7 @@ test("a hit leaves the store file deletable", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-trace-delete-"));
   const path = join(root, "state.sqlite");
   const rig = await open(root, path);
+  let closed = false;
   try {
     rig.owner.initialize();
     const store = createReadTraceStore();
@@ -407,9 +410,10 @@ test("a hit leaves the store file deletable", async () => {
     hit.finish();
     expect(readTraceDiagnostics.hits).toBe(hits + 1);
     await rig.close();
+    closed = true;
     rmSync(path);
   } finally {
-    await rig.close();
+    if (!closed) await rig.close();
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
@@ -567,12 +571,19 @@ test("a restore advances generation and forces a miss", async () => {
   try {
     rig.owner.initialize();
     image.owner.initialize();
-    rig.owner.put(namespace, "issue:work-1", { title: "t" }, actor, {
-      expectRevision: 0,
+    const reads9 = (state: ReturnType<typeof client>) => ({
+      ...showReads(state),
+      restored: state.get("issue:work-9"),
     });
     const store = createReadTraceStore();
     const key = showKey(":memory:");
-    warm(store, rig, key);
+    warm(store, rig, key, reads9);
+    const hits = readTraceDiagnostics.hits;
+    const hit = session(store, rig, key);
+    const warmed = reads9(hit.client);
+    hit.finish();
+    expect(readTraceDiagnostics.hits).toBe(hits + 1);
+    expect(warmed.restored).toBeUndefined();
     image.owner.put(namespace, "issue:work-9", { title: "restored" }, actor, {
       expectRevision: 0,
     });
@@ -580,10 +591,13 @@ test("a restore advances generation and forces a miss", async () => {
     const drops = readTraceDiagnostics.drops;
     rig.log.length = 0;
     const after = session(store, rig, key);
-    showReads(after.client);
+    const out = reads9(after.client);
     after.finish();
     expect(readTraceDiagnostics.drops).toBe(drops + 1);
     expect(recordQueries(rig.log).length).toBeGreaterThan(0);
+    expect((out.restored as { value: { title: string } }).value.title).toBe(
+      "restored",
+    );
     expect(rig.owner.get(namespace, "issue:work-9")?.value).toEqual({
       title: "restored",
     });
