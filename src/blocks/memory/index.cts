@@ -1,6 +1,3 @@
-// forge/memory: project and device knowledge. One self-contained file: no imports at run time, no
-// files, only the bound state clients.
-//
 // Notes live at one of two levels. Device notes are in the device store and are visible from every
 // project on the device. Project notes are in the caller's project store and are visible only inside
 // that project; another project reads them only by naming the project, and gets them read-only.
@@ -18,8 +15,16 @@ import type {
   StoreLevels,
 } from "../../assembly/levels.ts";
 import type { RetryStateClient } from "../../assembly/state-client.ts";
+import type {
+  DocSyncEnvironment,
+  DocSyncProcess,
+  PrEvidence,
+} from "./pr-evidence.ts";
 
 declare const fail: (code: string, message: string) => never;
+
+const { CLEARING_STATUSES, pullReference, verifyMergedPr } =
+  require("./pr-evidence.ts") as typeof import("./pr-evidence.ts");
 
 type Level = "device" | "project";
 interface Services {
@@ -28,6 +33,8 @@ interface Services {
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
   readonly levels: StoreLevels;
   readonly crypto: { randomUUID(): string; sha256(text: string): string };
+  readonly process?: DocSyncProcess;
+  readonly environment?: DocSyncEnvironment;
 }
 interface Untrusted {
   kind: "untrusted";
@@ -156,6 +163,21 @@ interface DecisionFormat {
   readonly layout?: "file-per-record" | "single-file";
   readonly path?: string;
 }
+interface DocObligation {
+  readonly decisionId: string;
+  readonly decisionRevision: number;
+  readonly target: string;
+  readonly status: "pending" | "cleared";
+  readonly supersedes?: string;
+  readonly receipt?: string;
+}
+interface DocReceipt {
+  readonly decisionId: string;
+  readonly decisionRevision: number;
+  readonly target: string;
+  readonly pr: PrEvidence;
+  readonly obligation: string;
+}
 /** What a caller gets when it does not say a level: refused, or a level chosen for it. */
 type LevelDefault = "required" | "nearest" | "project" | "device";
 interface MemoryConfig {
@@ -204,6 +226,7 @@ const DECISION_END = "decision/\u{10FFFF}";
 const DECISION_ID_PREFIX = "decision-id/";
 const DECISION_COUNTER = "meta/decision-counter";
 const DOC_OBLIGATION_PREFIX = "doc-sync/";
+const DOC_RECEIPT_PREFIX = "doc-receipt/";
 // The longest text that waits for an owner accept. The accept schema caps item text at the same
 // 8000 characters, so a restored proposal can always be accepted unchanged.
 const MAX_TEXT_CHARS = 8000;
@@ -1307,6 +1330,16 @@ function normalizeDocTargets(raw: readonly string[] | undefined): string[] {
     seen.add(parts.join("/"));
   }
   return [...seen];
+}
+
+const obligationOf = (record: StateRecord) => record.value as DocObligation;
+const receiptOf = (record: StateRecord) => record.value as DocReceipt;
+function normalizedChangedPath(path: string): string | undefined {
+  try {
+    return normalizeDocTargets([path])[0];
+  } catch {
+    return undefined;
+  }
 }
 
 function decisionById(
@@ -4144,6 +4177,184 @@ module.exports = {
         throw new Error("decision supersession was not written");
       return reply(record, input.id, predecessor.revision);
     });
+  },
+
+  "decision.doc-sync": async ({
+    input,
+    services,
+    signal,
+    deadline,
+  }: {
+    input: { id: string; expectRevision: number; pr: number | string };
+    services: Services;
+    signal: AbortSignal;
+    deadline: number;
+  }) => {
+    const proc = services.process;
+    const environment = services.environment;
+    if (!proc || !environment)
+      fail(
+        "UNAVAILABLE",
+        "decision.doc-sync needs the optional process and environment slots",
+      );
+    const ref = pullReference(input.pr, fail);
+    const { state } = services;
+    const match = decisionById(state, input.id);
+    if (!match) fail("NOT_FOUND", `Decision ${input.id} was not found`);
+    const pending = state
+      .list(`${DOC_OBLIGATION_PREFIX}${input.id}/`)
+      .filter((record) => obligationOf(record).status === "pending");
+    const prior = state
+      .list(`${DOC_RECEIPT_PREFIX}${input.id}/`)
+      .filter((record) => receiptOf(record).pr.number === ref.number);
+    const rows = (records: readonly StateRecord[]) =>
+      records.map((record) => {
+        const { target, pr } = receiptOf(record);
+        return {
+          key: record.key,
+          target,
+          number: pr.number,
+          url: pr.url,
+          mergeCommit: pr.mergeCommit,
+          mergedAt: pr.mergedAt,
+        };
+      });
+    const open = () => pending.map((record) => obligationOf(record).target);
+    if (match.revision !== input.expectRevision) {
+      if (prior.length > 0)
+        return {
+          status: "replayed" as const,
+          id: input.id,
+          revision: match.revision,
+          cleared: [],
+          receipts: rows(prior),
+          stillOpen: open(),
+        };
+      fail(
+        "REVISION_CONFLICT",
+        `Decision ${input.id} revision is ${match.revision}`,
+      );
+    }
+    const value = decisionOf(match);
+    if (value.status !== "adopted")
+      fail(
+        "INPUT_CONFLICT",
+        `Decision ${input.id} is ${value.status}; pending doc-sync moved to its successor`,
+      );
+    if (pending.length === 0)
+      return {
+        status: prior.length > 0 ? "replayed" : "none",
+        id: input.id,
+        revision: match.revision,
+        cleared: [],
+        receipts: rows(prior),
+        stillOpen: [],
+      };
+    const { evidence, files } = await verifyMergedPr({
+      process: proc,
+      environment,
+      ref,
+      signal,
+      deadline,
+      fail,
+    });
+    const mergedAt = Date.parse(evidence.mergedAt);
+    if (
+      !(
+        mergedAt >
+        Math.max(...pending.map((record) => Date.parse(record.updatedAt)))
+      )
+    )
+      fail(
+        "PR_NOT_MERGED",
+        `PR #${ref.number} merged before decision ${input.id} was recorded`,
+      );
+    const paths = new Set(
+      files
+        .filter((file) => CLEARING_STATUSES.has(file.status))
+        .map((file) => normalizedChangedPath(file.filename))
+        .filter((path): path is string => path !== undefined),
+    );
+    const written = pending
+      .filter((record) => paths.has(obligationOf(record).target))
+      .map((record) => ({
+        record,
+        obligation: obligationOf(record),
+        receipt: record.key.replace(DOC_OBLIGATION_PREFIX, DOC_RECEIPT_PREFIX),
+      }));
+    if (written.length === 0)
+      return {
+        status: "open" as const,
+        id: input.id,
+        revision: match.revision,
+        pr: evidence,
+        cleared: [],
+        receipts: rows(prior),
+        stillOpen: open(),
+      };
+    const hit = new Set(written.map(({ obligation }) => obligation.target));
+    const { pendingDocTargets: _dropped, ...rest } = value;
+    const remaining = (value.pendingDocTargets ?? []).filter(
+      (target) => !hit.has(target),
+    );
+    const records = attemptedOnce(
+      "REVISION_CONFLICT",
+      `Decision ${input.id} or its doc-sync obligations changed while the PR was verified; nothing was cleared`,
+      () =>
+        state.putMany([
+          {
+            key: match.key,
+            value: {
+              ...rest,
+              ...(remaining.length ? { pendingDocTargets: remaining } : {}),
+            },
+            expectRevision: match.revision,
+          },
+          ...written.flatMap(({ record, obligation, receipt }) => [
+            {
+              key: record.key,
+              value: { ...obligation, status: "cleared" as const, receipt },
+              expectRevision: record.revision,
+            },
+            {
+              key: receipt,
+              value: {
+                decisionId: obligation.decisionId,
+                decisionRevision: obligation.decisionRevision,
+                target: obligation.target,
+                pr: evidence,
+                obligation: record.key,
+              },
+              expectRevision: 0,
+            },
+          ]),
+        ]),
+    );
+    return {
+      status: "cleared" as const,
+      id: input.id,
+      revision: records[0]?.revision ?? match.revision,
+      pr: evidence,
+      cleared: written.map(({ record, obligation, receipt }) => ({
+        target: obligation.target,
+        obligation: record.key,
+        receipt,
+      })),
+      receipts: [
+        ...rows(prior),
+        ...written.map(({ obligation, receipt }) => ({
+          key: receipt,
+          target: obligation.target,
+          number: ref.number,
+          url: evidence.url,
+          mergeCommit: evidence.mergeCommit,
+          mergedAt: evidence.mergedAt,
+        })),
+      ],
+      stillOpen: pending
+        .filter((record) => !hit.has(obligationOf(record).target))
+        .map((record) => obligationOf(record).target),
+    };
   },
 
   "decision.show": ({

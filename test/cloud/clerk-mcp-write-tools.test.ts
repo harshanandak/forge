@@ -174,6 +174,7 @@ test("tools/list shows the six write tools with input schemas", async () => {
     "block_show",
     "memory_list",
     "decision_show",
+    "project_preflight",
   ]);
   expect(f.objectCalls).toHaveLength(1);
   expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({

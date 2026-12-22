@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   classifyChange,
+  nativePackageScope,
   nativeScope,
   scopeOf,
 } from "../../tools/ci/change-scope.ts";
@@ -119,6 +120,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
       ...noRisks,
       ...noSubsystems,
       native: false,
+      native_packages: false,
     });
   }
   expect(
@@ -131,6 +133,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
     comment_guard: true,
     ...allSubsystems,
     native: false,
+    native_packages: false,
   });
   expect(
     classifyChange({ ...diff, EVENT: "merge_group" }, () => [
@@ -144,12 +147,30 @@ test("PR and merge group classify their own diff while merge groups keep full sc
   ).toMatchObject(teamOnly);
 }, 1_000);
 
+test("parity-only changes select native client without native packaging", () => {
+  expect(nativeScope(["test/parity/matrix.ts"])).toBe(true);
+  expect(nativePackageScope(["test/parity/matrix.ts"])).toBe(false);
+  expect(
+    classifyChange({ ...diff, EVENT: "pull_request" }, () => [
+      "test/parity/matrix.ts",
+    ]),
+  ).toMatchObject({ native: true, native_packages: false });
+}, 1_000);
+
+test("parity plus native changes select both native client and native packaging", () => {
+  const paths = ["test/parity/matrix.ts", "native/client/src/main.rs"];
+  expect(nativeScope(paths)).toBe(true);
+  expect(nativePackageScope(paths)).toBe(true);
+  expect(
+    classifyChange({ ...diff, EVENT: "pull_request" }, () => paths),
+  ).toMatchObject({ native: true, native_packages: true });
+}, 1_000);
+
 test.each([
   "native/client/src/main.rs",
   "tools/release/native-packages.ts",
   "tools/release/packed-manifest.ts",
   "src/assembly/daemon-client.ts",
-  "test/parity/matrix.ts",
   "src/version.ts",
   "bin/forge.ts",
   "bin/install-native.ts",
@@ -160,12 +181,13 @@ test.each([
   "test/tools/release/install-native.integration.test.ts",
   ".github/workflows/ci.yml",
 ])(
-  "native input %s selects the native job",
+  "native packaging input %s selects both native jobs",
   (path) => {
     expect(nativeScope([path])).toBe(true);
+    expect(nativePackageScope([path])).toBe(true);
     expect(
       classifyChange({ ...diff, EVENT: "pull_request" }, () => [path]),
-    ).toMatchObject({ native: true });
+    ).toMatchObject({ native: true, native_packages: true });
   },
   1_000,
 );
@@ -179,22 +201,25 @@ test.each([
   "non-native input %s does not select the native job",
   (path) => {
     expect(nativeScope([path])).toBe(false);
+    expect(nativePackageScope([path])).toBe(false);
     expect(
       classifyChange({ ...diff, EVENT: "pull_request" }, () => [path]),
-    ).toMatchObject({ native: false });
+    ).toMatchObject({ native: false, native_packages: false });
   },
   1_000,
 );
 
 test("native selection is empty for an empty diff and conservative for an unavailable diff", () => {
   expect(nativeScope([])).toBe(false);
+  expect(nativePackageScope([])).toBe(false);
   expect(nativeScope(null)).toBe(true);
+  expect(nativePackageScope(null)).toBe(true);
   expect(
     classifyChange({ ...diff, EVENT: "pull_request" }, () => []),
-  ).toMatchObject({ native: false });
+  ).toMatchObject({ native: false, native_packages: false });
   expect(
     classifyChange({ ...diff, EVENT: "pull_request" }, () => null),
-  ).toMatchObject({ native: true });
+  ).toMatchObject({ native: true, native_packages: true });
 }, 1_000);
 
 test("push and schedule select all jobs without reading a diff", () => {
@@ -203,7 +228,13 @@ test("push and schedule select all jobs without reading a diff", () => {
       classifyChange({ EVENT: event }, () => {
         throw new Error("unexpected diff");
       }),
-    ).toEqual({ scope: "full", ...allRisks, ...allSubsystems, native: true });
+    ).toEqual({
+      scope: "full",
+      ...allRisks,
+      ...allSubsystems,
+      native: true,
+      native_packages: true,
+    });
   }
 }, 1_000);
 
@@ -271,5 +302,11 @@ test("unavailable, empty or mixed diffs keep subsystem checks selected", () => {
 test("non-Markdown documentation selects subsystems without changing the legacy tier", () => {
   expect(
     classifyChange({ ...diff, EVENT: "pull_request" }, () => ["docs/moved.ts"]),
-  ).toEqual({ scope: "docs", ...noRisks, ...allSubsystems, native: false });
+  ).toEqual({
+    scope: "docs",
+    ...noRisks,
+    ...allSubsystems,
+    native: false,
+    native_packages: false,
+  });
 }, 1_000);

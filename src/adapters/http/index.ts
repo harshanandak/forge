@@ -124,8 +124,13 @@ export type CommandResult =
       readonly kind: "refused";
       readonly code: CommandRefusalCode;
       readonly reasonId?: CloudRefusalReasonId;
+      readonly retryAfter?: number;
     } & RefusalDetails);
-type Answer = { status: number; value: Record<string, unknown> };
+type Answer = {
+  status: number;
+  value: Record<string, unknown>;
+  retryAfter?: number;
+};
 export interface CloudHttp {
   /** The validated origin and project every request of this adapter goes to. */
   readonly origin: string;
@@ -191,6 +196,7 @@ const REFUSAL_STATUS = {
 // The refusals the command route sends, each with the one status the Worker gives it.
 export const COMMAND_STATUS = {
   QUOTA_EXHAUSTED: 503,
+  RATE_LIMITED: 429,
   STORAGE_LIMIT_EXCEEDED: 503,
   APPROVAL_REQUIRED: 409,
   INPUT_INVALID: 400,
@@ -413,8 +419,16 @@ function decodeLease(
 }
 
 /** A command answer: exactly { ok, op, status, result, warnings } or { ok, status, error, warnings }. Only the result, or the error code with its checked details, is kept. */
+function parseRetryAfter(raw: string | null): number | undefined {
+  if (raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (!/^[1-9][0-9]*$/.test(trimmed)) return undefined;
+  const seconds = Number(trimmed);
+  return seconds >= 1 && seconds <= 60 ? seconds : undefined;
+}
+
 function decodeCommand(
-  { status, value: body }: Answer,
+  { status, value: body, retryAfter }: Answer,
   call: CommandWire,
   token: string,
 ): CommandResult {
@@ -456,7 +470,14 @@ function decodeCommand(
   const details = refusalDetails(code, call, errorDetails, token);
   if (details === undefined) throw bad();
   const reasonId = checkedCloudRefusalReason(wireReasonId, code, op);
-  const refused = { kind: "refused" as const, code, ...details };
+  const refused = {
+    kind: "refused" as const,
+    code,
+    ...details,
+    ...(code === "RATE_LIMITED" && retryAfter !== undefined
+      ? { retryAfter }
+      : {}),
+  };
   return reasonId === undefined ? refused : { ...refused, reasonId };
 }
 
@@ -539,7 +560,12 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       }
       const value = object(parsed);
       if (value === undefined) throw unavailable("the answer is not an object");
-      return { status: response.status, value };
+      const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
+      return {
+        status: response.status,
+        value,
+        ...(retryAfter === undefined ? {} : { retryAfter }),
+      };
     } catch (error) {
       if (caller?.aborted === true) throw cancelled();
       if (error instanceof ForgeFailure && own.has(error)) throw error;

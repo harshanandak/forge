@@ -211,6 +211,22 @@
       "stability": "experimental",
       "timeoutMs": 15000
     },
+    "decision.doc-sync": {
+      "input": "schemas/doc-sync.input.json",
+      "output": "schemas/doc-sync.output.json",
+      "context": "project",
+      "effects": [
+        "decision:write",
+        "external:process",
+        "external:network",
+        "environment:read"
+      ],
+      "args": ["id", "pr"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental",
+      "timeoutMs": 30000
+    },
     "decision.show": {
       "input": "schemas/decision.input.json",
       "output": "schemas/decision.output.json",
@@ -245,6 +261,16 @@
     {
       "slot": "crypto",
       "interface": "forge.crypto@1"
+    },
+    {
+      "slot": "process",
+      "interface": "forge.process@1",
+      "optional": true
+    },
+    {
+      "slot": "environment",
+      "interface": "forge.environment@1",
+      "optional": true
     }
   ],
   "docs": "docs/records.json"

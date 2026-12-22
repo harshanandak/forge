@@ -186,6 +186,12 @@
         }
       ]
     },
+    "decision.doc-sync": {
+      "title": "Clear doc-sync obligations from a merged PR",
+      "summary": "Verify a pull request's merge evidence and clear the matching pending doc-sync obligations.",
+      "description": "Takes a decision id, expectRevision and a pull request number or URL. Reads the project's remote and default branch from git, verifies the pull request from provider evidence (merged, authorized repository and base, real merge SHA, merged after the decision was recorded, complete changed-file list), writes one immutable doc-receipt per matched documentation target, and clears only matched obligations in one conditional write. A deleted file never satisfies its target; a renamed file satisfies only its post-rename path. Replaying the same pull request returns the existing receipt. Unmatched targets stay open.",
+      "examples": [{ "input": { "id": "D-002", "expectRevision": 1, "pr": 7 } }]
+    },
     "decision.show": {
       "title": "Show a decision",
       "summary": "Show one decision by id with its full text and reasoning.",

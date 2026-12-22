@@ -22,9 +22,17 @@ export type ClerkAuthenticate = (
   readonly toAuth?: () => { readonly subject?: string | null };
 }>;
 
+export type ClerkClientFactory = (options: {
+  readonly publishableKey: string;
+  readonly secretKey: string;
+  readonly telemetry: { readonly disabled: true };
+  readonly jwtKey?: string;
+}) => ClerkClient;
+
 export interface ClerkMcpClientOptions {
   readonly jwtKey?: string;
   readonly authenticate?: ClerkAuthenticate;
+  readonly createClient?: ClerkClientFactory;
 }
 
 const UNAVAILABLE_REASONS = new Set([
@@ -114,13 +122,16 @@ function isUnavailableFailure(
 }
 
 const MAX_CLERK_CLIENTS = 4;
-type ClerkClient = ReturnType<typeof createClerkClient>;
+type ClerkClient =
+  | ReturnType<typeof createClerkClient>
+  | { readonly authenticateRequest: ClerkAuthenticate };
 const clerkClients = new Map<string, ClerkClient>();
 
 function cachedClerkClient(
   publishableKey: string,
   secretKey: string,
   jwtKey: string | undefined,
+  createClient: ClerkClientFactory,
 ): ClerkClient {
   const key = JSON.stringify([publishableKey, secretKey, jwtKey ?? ""]);
   const cached = clerkClients.get(key);
@@ -129,7 +140,7 @@ function cachedClerkClient(
     clerkClients.set(key, cached);
     return cached;
   }
-  const client = createClerkClient({
+  const client = createClient({
     publishableKey,
     secretKey,
     telemetry: { disabled: true },
@@ -150,7 +161,12 @@ export function createClerkMcpPort(
 ): ClerkMcpPort {
   const client =
     options.authenticate === undefined
-      ? cachedClerkClient(publishableKey, secretKey, options.jwtKey)
+      ? cachedClerkClient(
+          publishableKey,
+          secretKey,
+          options.jwtKey,
+          options.createClient ?? createClerkClient,
+        )
       : undefined;
   const run: ClerkAuthenticate =
     options.authenticate ??
