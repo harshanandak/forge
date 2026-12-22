@@ -544,6 +544,95 @@ test("multi-page decision list includes every page in snapshot_rev and refuses p
   }
 });
 
+async function decisionReads(
+  name: string,
+  pages: number,
+  revisionAt: (read: number, page: number) => number,
+) {
+  const ws = makeWorkspace({ name });
+  let calls = 0;
+  let read = 0;
+  try {
+    const packet = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: (opName, payload) => {
+        if (opName === "memory.list")
+          return Promise.resolve({ truncated: false, notes: [] });
+        if (opName !== "decision.list")
+          return Promise.resolve({ truncated: false, items: [] });
+        calls += 1;
+        const page = ((payload as { after?: number }).after ?? 0) + 1;
+        if (page === 1) read += 1;
+        const id = `d-${page}`;
+        const revision = revisionAt(read, page);
+        return Promise.resolve({
+          truncated: page < pages,
+          ...(page < pages ? { next: page } : {}),
+          decisions: [
+            {
+              id,
+              revision,
+              status: "adopted",
+              title: {
+                kind: "untrusted",
+                source: id,
+                text: `${id} v${revision}`,
+              },
+              updatedAt: `2026-12-21T00:0${page}:00Z`,
+            },
+          ],
+        });
+      },
+    }).catch((error: unknown) => error);
+    return { packet, calls };
+  } finally {
+    ws.cleanup();
+  }
+}
+
+test("write between decision pages returns the settled state and never the mixed one", async () => {
+  const { packet, calls } = await decisionReads(
+    "torn-decision-write",
+    2,
+    (read, page) => (read === 1 && page === 1 ? 1 : 2),
+  );
+  expect(packet).toMatchObject({
+    decisions: [
+      { id: "d-1", revision: 2 },
+      { id: "d-2", revision: 2 },
+    ],
+  });
+  expect(calls).toBe(6);
+}, 10_000);
+
+test("decision list that changes on every multi-page read refuses with no packet", async () => {
+  const { packet, calls } = await decisionReads(
+    "churning-decisions",
+    2,
+    (read) => read,
+  );
+  expect(packet).toMatchObject({
+    error: { code: "REVISION_CONFLICT", retry: "safe" },
+  });
+  expect(packet).not.toHaveProperty("decisions");
+  expect(calls).toBe(6);
+}, 10_000);
+
+test("stable decision list is read twice when paged and once when it fits one page", async () => {
+  const paged = await decisionReads("stable-paged-decisions", 2, () => 1);
+  expect(paged.packet).toMatchObject({
+    decisions: [{ id: "d-1" }, { id: "d-2" }],
+  });
+  expect(paged.calls).toBe(4);
+  const single = await decisionReads("single-page-decisions", 1, () => 1);
+  expect(single.packet).toMatchObject({ decisions: [{ id: "d-1" }] });
+  expect(single.calls).toBe(1);
+}, 10_000);
+
 test("top priority p0 beyond position 100 is still selected", async () => {
   const ws = makeWorkspace({ name: "prio-150" });
   try {
