@@ -957,7 +957,7 @@
           "blockId": "forge/memory",
           "declaredOp": "decision.doc-sync",
           "cli": "forge decision doc-sync",
-          "mcp": { "exposure": "conditional", "name": "decision_doc_sync" }
+          "mcp": { "exposure": "conditional", "name": "decision_doc-sync" }
         },
         {
           "blockId": "forge/memory",

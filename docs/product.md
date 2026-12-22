@@ -45,8 +45,10 @@ Check one folder of agent instructions, skills and MCP servers, and compare it w
 - Support limitation: Opt-in block. Outside the supported release.
 - Main witness `94b93fdbf4607183611efdc18fb6a6e92b7efa33` · source `src/blocks/agent-config/index.ts` · tests `test/blocks/agent-config/bundle.test.ts`
 - Docs `src/blocks/agent-config/README.md`
+- `forge/agent-config` / `hook.post-tool-use` · CLI `forge hook post-tool-use` · MCP human-only
 - `forge/agent-config` / `hook.pre-tool-use` · CLI `forge hook pre-tool-use` · MCP human-only
 - `forge/agent-config` / `hook.session-start` · CLI `forge hook session-start` · MCP human-only
+- `forge/agent-config` / `hook.stop` · CLI `forge hook stop` · MCP human-only
 - `forge/agent-config` / `setup.apply` · CLI `forge setup apply` · MCP human-only
 - `forge/agent-config` / `setup.backup-delete` · CLI `forge setup backup-delete` · MCP human-only
 - `forge/agent-config` / `setup.check` · CLI `forge setup check` · MCP human-only
@@ -185,7 +187,7 @@ Record and search scoped notes, review proposed changes, and adopt decisions.
 - Main witness `1e2d07dd40ddda4a21e8da17bdec3bd360704adf` · source `src/blocks/memory/index.cts` · tests `test/blocks/memory/conflict-check.test.ts`
 - Docs `README.md`
 - `forge/memory` / `decision.adopt` · CLI `forge decision adopt` · MCP tool `decision_adopt`
-- `forge/memory` / `decision.doc-sync` · CLI `forge decision doc-sync` · MCP conditional `decision_doc_sync`
+- `forge/memory` / `decision.doc-sync` · CLI `forge decision doc-sync` · MCP conditional `decision_doc-sync`
 - `forge/memory` / `decision.list` · CLI `forge decision list` · MCP tool `decision_list`
 - `forge/memory` / `decision.propose` · CLI `forge decision propose` · MCP tool `decision_propose`
 - `forge/memory` / `decision.show` · CLI `forge decision show` · MCP tool `decision_show`
@@ -314,6 +316,7 @@ Track issues, acquire and renew leases, and record delivery lane progress and at
 - `forge/work` / `issue.lint` · CLI `forge issue lint` · MCP conditional `issue_lint`
 - `forge/work` / `issue.list` · CLI `forge issue list` · MCP conditional `issue_list`
 - `forge/work` / `issue.orient` · CLI `forge issue orient` · MCP conditional `issue_orient`
+- `forge/work` / `issue.preflight` · CLI `forge preflight` · MCP conditional `issue_preflight`
 - `forge/work` / `issue.ready` · CLI `forge issue ready` · MCP conditional `issue_ready`
 - `forge/work` / `issue.release` · CLI `forge issue release` · MCP conditional `issue_release`
 - `forge/work` / `issue.renew` · CLI `forge issue renew` · MCP conditional `issue_renew`
@@ -323,7 +326,6 @@ Track issues, acquire and renew leases, and record delivery lane progress and at
 - `forge/work` / `issue.tree` · CLI `forge issue tree` · MCP conditional `issue_tree`
 - `forge/work` / `issue.update` · CLI `forge issue update` · MCP conditional `issue_update`
 - `forge/work` / `issue.why` · CLI `forge why` · MCP conditional `issue_why`
-- `forge/work` / `issue.preflight` · CLI `forge preflight` · MCP conditional `issue_preflight`
 - `forge/work` / `lane.attempt` · CLI `forge lane attempt` · MCP conditional `lane_attempt`
 - `forge/work` / `lane.close` · CLI `forge lane close` · MCP conditional `lane_close`
 - `forge/work` / `lane.control` · CLI `forge lane control` · MCP conditional `lane_control`
