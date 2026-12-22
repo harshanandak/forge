@@ -14,6 +14,7 @@ import {
   LIST_PROJECTS_TOOL,
   MCP_TOOLS,
   mcpCommandBody,
+  PROJECT_PREFLIGHT_TOOL,
   withProjectParameter,
   type McpTool,
 } from "./mcp-read.ts";
@@ -136,6 +137,7 @@ const PINNED_TOOLS: readonly McpTool[] = [
   ...MCP_TOOLS,
   ...MEMORY_TOOLS,
   ...BLOCK_TOOLS,
+  PROJECT_PREFLIGHT_TOOL,
 ].map(withIntentId);
 
 const PINNED_ALL_TOOLS: readonly McpTool[] = [...PINNED_TOOLS, FEEDBACK_TOOL];
@@ -148,9 +150,13 @@ const PINNED_WRITE_NAMES: ReadonlySet<string> = new Set(
   ),
 );
 const STATIC_TOOL_NAMES: ReadonlySet<string> = new Set(
-  [...MCP_TOOLS, ...MEMORY_TOOLS, ...BLOCK_TOOLS, FEEDBACK_TOOL].map(
-    (tool) => tool.name,
-  ),
+  [
+    ...MCP_TOOLS,
+    ...MEMORY_TOOLS,
+    ...BLOCK_TOOLS,
+    PROJECT_PREFLIGHT_TOOL,
+    FEEDBACK_TOOL,
+  ].map((tool) => tool.name),
 );
 
 const UNIFIED_TOOLS: readonly McpTool[] = [
@@ -210,6 +216,7 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "block_list",
   "block_show",
   "head_write",
+  "project_preflight",
   "submit_feedback",
 ]);
 

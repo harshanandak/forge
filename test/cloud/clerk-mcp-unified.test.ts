@@ -249,6 +249,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "decision_show",
     "head_write",
     "orient_and_claim",
+    "project_preflight",
     "submit_feedback",
   ]);
   const read = {
@@ -286,6 +287,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     read,
     write,
     write,
+    read,
     write,
   ]);
   expect(body.result.tools[0]!.inputSchema.properties).toEqual({});

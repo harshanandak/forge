@@ -6,6 +6,7 @@ import CreateItemInput from "../../src/blocks/work/schemas/CreateItemInput.json"
 import ItemRef from "../../src/blocks/work/schemas/ItemRef.json" with { type: "json" };
 import ListItemsInput from "../../src/blocks/work/schemas/ListItemsInput.json" with { type: "json" };
 import OrientInput from "../../src/blocks/work/schemas/OrientInput.json" with { type: "json" };
+import PreflightInput from "../../src/blocks/work/schemas/project-preflight.input.json" with { type: "json" };
 import ReleaseInput from "../../src/blocks/work/schemas/ReleaseInput.json" with { type: "json" };
 import UpdateItemInput from "../../src/blocks/work/schemas/UpdateItemInput.json" with { type: "json" };
 import { mcpToolName } from "../../src/contract/naming.ts";
@@ -50,6 +51,7 @@ const INPUTS: Readonly<Record<string, SchemaObject>> = {
   "schemas/ListItemsInput.json": ListItemsInput,
   "schemas/ItemRef.json": ItemRef,
   "schemas/OrientInput.json": OrientInput,
+  "schemas/project-preflight.input.json": PreflightInput,
   "schemas/CreateItemInput.json": CreateItemInput,
   "schemas/CommentInput.json": CommentInput,
   "schemas/claim.input.json": ClaimInput,
@@ -87,6 +89,7 @@ const FIELD_DESCRIPTIONS: Readonly<Record<string, string>> = {
   reason: "Close note stored on the issue.",
   withoutReceipt:
     "Reason for closing without a PASS receipt; required for a cloud close.",
+  project: "Project name.",
 };
 
 const BODY_DESCRIPTIONS: Readonly<Record<string, string>> = {
@@ -285,6 +288,18 @@ export const LIST_PROJECTS_TOOL: McpTool = {
   annotations: READ_ONLY_TOOL_ANNOTATIONS,
 };
 
+const { $schema: _preflightDraft, ...preflightInputSchema } = publishedSchema(
+  "schemas/project-preflight.input.json",
+);
+
+export const PROJECT_PREFLIGHT_TOOL: McpTool = {
+  op: "issue.preflight",
+  name: "project_preflight",
+  description: "Decisions, tasks, notes.",
+  inputSchema: preflightInputSchema,
+  annotations: READ_ONLY_TOOL_ANNOTATIONS,
+};
+
 export const PROJECT_PROPERTY = {
   type: "string",
   description: "Project name from list_projects.",
@@ -311,6 +326,7 @@ export const isMcpOp = (op: unknown): boolean =>
   MCP_TOOLS.some((tool) => tool.op === op) ||
   MEMORY_TOOLS.some((tool) => tool.op === op) ||
   BLOCK_TOOLS.some((tool) => tool.op === op) ||
+  op === PROJECT_PREFLIGHT_TOOL.op ||
   op === "cloud.block-invoke";
 
 export function mcpCommandBody(

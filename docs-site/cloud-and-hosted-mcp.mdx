@@ -70,6 +70,9 @@ parameter:
 - **Custom blocks:** `block_register`, `block_list`, and `block_show` sync a
   block manifest into the project registry. Execution stays local: the cloud
   holds the manifest, local Forge runs the block.
+- **Project preflight:** `project_preflight` returns the same packet as
+  `forge preflight` — adopted decisions, top priorities, recent notes, and
+  `snapshot_rev` — packed from one v3 snapshot of the project.
 - **Feedback:** `submit_feedback` files a report from the hosted surface.
 
 ## Retry writes safely with intent_id

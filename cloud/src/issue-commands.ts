@@ -83,6 +83,7 @@ const EXPOSED: readonly string[] = [
   "issue.comments",
   "issue.links",
   "issue.list",
+  "issue.preflight",
   "issue.ready",
   "issue.blocked",
   "issue.stale",
