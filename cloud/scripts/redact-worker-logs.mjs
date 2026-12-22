@@ -11,7 +11,10 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const TOP_LEVEL_LOG = /^(?:wrangler|oauth)-[A-Za-z0-9._-]+\.log$/;
-const NESTED_LOGS = [["tester-journey", "wrangler-tester.log"]];
+const NESTED_LOGS = [
+  ["tester-journey", "wrangler-tester.log"],
+  ["two-agent-memory", "two-agent-worker.log"],
+];
 const EXPORT_MARKER =
   /"tables"\s*:\s*\{|"state_records"\s*:\s*\[|"state_events"\s*:\s*\[/;
 

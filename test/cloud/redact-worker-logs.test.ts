@@ -77,25 +77,42 @@ test("redactWorkerLogs uploads only named log files and skips state dirs and unr
       join(testerDir, "wrangler-tester.log"),
       `--var ADMIN_TOKEN:${FAKE_ADMIN}\n`,
     );
+    mkdirSync(join(root, "two-agent-memory"));
+    writeFileSync(
+      join(root, "two-agent-memory", "two-agent-worker.log"),
+      `Authorization: Bearer ${FAKE_FORGE_TOKEN}\n`,
+    );
     writeFileSync(join(root, "conformance-state.json"), FAKE_ADMIN);
     writeFileSync(join(testerState, "db.sqlite"), "binary");
     assert.deepEqual(
       listWorkerLogs(root).map((file) => file.name),
-      ["oauth-green.log", "wrangler-first.log", "wrangler-tester.log"],
+      [
+        "oauth-green.log",
+        "wrangler-first.log",
+        "wrangler-tester.log",
+        "two-agent-worker.log",
+      ],
     );
     const written = redactWorkerLogs(root, outDir, [FAKE_ADMIN]);
     assert.deepEqual(written, [
       "oauth-green.log",
       "wrangler-first.log",
       "wrangler-tester.log",
+      "two-agent-worker.log",
     ]);
     assert.deepEqual(readdirSync(outDir).sort(), [
       "oauth-green.log",
+      "two-agent-worker.log",
       "wrangler-first.log",
       "wrangler-tester.log",
     ]);
     assert.ok(
       !readFileSync(join(outDir, "wrangler-first.log"), "utf8").includes(
+        FAKE_FORGE_TOKEN,
+      ),
+    );
+    assert.ok(
+      !readFileSync(join(outDir, "two-agent-worker.log"), "utf8").includes(
         FAKE_FORGE_TOKEN,
       ),
     );
