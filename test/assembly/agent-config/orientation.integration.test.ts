@@ -490,53 +490,25 @@ test("switching project in the same session shows and stamps each project separa
   expect(f.preflightStamp("one", other)).toBe(betaRev);
 }, 60_000);
 
+test("session start without the memory block says nothing about preflight", () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  const started = f.start();
+  expect(started.message).toContain("No active claim");
+  expect(started.message).not.toContain("preflight");
+  expect(f.preflightStamp("one", f.root)).toBeUndefined();
+}, 60_000);
+
 test("parsePreflightResult enforces PREFLIGHT_MAX_BYTES and rejects invalid snapshot_rev", () => {
   const rev = "sha256:" + "a".repeat(64);
   const atCap = "x".repeat(PREFLIGHT_MAX_BYTES);
-  expect(
-    parsePreflightResult(
-      {
-        exitCode: 0,
-        stdout: JSON.stringify({
-          ok: true,
-          result: { snapshot_rev: rev, pack: atCap },
-        }),
-      },
-      "forge issue preflight",
-    ),
-  ).toEqual({ ok: true, pack: atCap, snapshotRev: rev });
-  const fallback = {
-    ok: false as const,
-    line: "Project preflight unavailable; run forge issue preflight.",
-  };
-  expect(
-    parsePreflightResult(
-      {
-        exitCode: 0,
-        stdout: JSON.stringify({
-          ok: true,
-          result: { snapshot_rev: rev, pack: atCap + "x" },
-        }),
-      },
-      "forge issue preflight",
-    ),
-  ).toEqual(fallback);
-  expect(
-    parsePreflightResult(
-      {
-        exitCode: 0,
-        stdout: JSON.stringify({
-          ok: true,
-          result: { snapshot_rev: "invalid", pack: "ok" },
-        }),
-      },
-      "forge issue preflight",
-    ),
-  ).toEqual(fallback);
-  expect(
-    parsePreflightResult(
-      { exitCode: 1, stdout: JSON.stringify({ ok: false }) },
-      "forge issue preflight",
-    ),
-  ).toEqual(fallback);
+  const parse = (snapshot_rev: string, pack: string, ok = true) =>
+    parsePreflightResult({
+      exitCode: ok ? 0 : 1,
+      stdout: JSON.stringify({ ok, result: { snapshot_rev, pack } }),
+    });
+  expect(parse(rev, atCap)).toEqual({ pack: atCap, snapshotRev: rev });
+  expect(parse(rev, atCap + "x")).toBeUndefined();
+  expect(parse("invalid", "ok")).toBeUndefined();
+  expect(parse(rev, "")).toBeUndefined();
+  expect(parse(rev, "ok", false)).toBeUndefined();
 }, 5_000);

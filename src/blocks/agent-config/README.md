@@ -135,7 +135,7 @@ Deadbolt's documented install and release targets are macOS and Linux, so treat 
 
 ## Session orientation
 
-Enable the work and agent-config blocks. Send the session JSON with an absolute cwd and session_id to `forge --hook hook.session-start`. It runs the packaged issue commands with Node, reads up to 1,000 open issues for a live session claim, and returns its orientation pack or up to five ready issues. Retry the same hook after a failure.
+Enable the work and agent-config blocks. Send the session JSON with an absolute cwd and session_id to `forge --hook hook.session-start`. It runs the packaged issue commands with Node, reads up to 1,000 open issues for a live session claim, and returns its orientation pack or up to five ready issues. When the memory block is enabled, the project preflight comes first; if it cannot be read, one line says so and the session still starts. Retry the same hook after a failure.
 
 Send tool events to `forge --hook hook.pre-tool-use`. Check `result.decision` for allow or deny and show `result.message` on denial. The exit code reports invocation success. Each destination needs its own project and session stamp in the device orientation directory. Reads need none.
 

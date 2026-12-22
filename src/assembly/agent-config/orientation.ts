@@ -122,60 +122,43 @@ export function claimedContext(
 const snapshotRevPattern = /^sha256:[0-9a-f]{64}$/;
 const encoder = new TextEncoder();
 
-export type PreflightOutcome =
-  { ok: true; pack: string; snapshotRev: string } | { ok: false; line: string };
+type Run = { stdout: string; exitCode: number | null };
 
 export function parsePreflightResult(
-  run: { stdout: string; exitCode: number | null },
-  commandText: string,
-): PreflightOutcome {
-  const fallback: PreflightOutcome = {
-    ok: false,
-    line: `Project preflight unavailable; run ${commandText}.`,
+  run: Run,
+): { pack: string; snapshotRev: string } | undefined {
+  if (run.exitCode !== 0) return;
+  const { ok, result } = JSON.parse(run.stdout) as {
+    ok?: unknown;
+    result?: { snapshot_rev?: unknown; pack?: unknown };
   };
-  if (run.exitCode !== 0) return fallback;
-  try {
-    const response = JSON.parse(run.stdout) as {
-      ok?: unknown;
-      result?: { snapshot_rev?: unknown; pack?: unknown };
-    };
-    const rev = response.result?.snapshot_rev;
-    const pack = response.result?.pack;
-    if (
-      response.ok !== true ||
-      typeof rev !== "string" ||
-      !snapshotRevPattern.test(rev) ||
-      typeof pack !== "string" ||
-      pack.length === 0 ||
-      encoder.encode(pack).length > PREFLIGHT_MAX_BYTES
-    )
-      return fallback;
-    return { ok: true, pack, snapshotRev: rev };
-  } catch {
-    return fallback;
-  }
+  const rev = result?.snapshot_rev;
+  const pack = result?.pack;
+  if (
+    ok === true &&
+    typeof rev === "string" &&
+    snapshotRevPattern.test(rev) &&
+    typeof pack === "string" &&
+    pack.length > 0 &&
+    encoder.encode(pack).length <= PREFLIGHT_MAX_BYTES
+  )
+    return { pack, snapshotRev: rev };
 }
 
 async function readPreflight(
-  op: string[] | undefined,
-  command: (
-    args: string[],
-  ) => Promise<{ stdout: string; exitCode: number | null }>,
-  hasMemory: boolean,
-): Promise<PreflightOutcome> {
-  const parts = op && (op.length === 1 || op.length === 2) ? op : ["preflight"];
-  const commandText = `forge ${parts.join(" ")}`;
-  const fallback: PreflightOutcome = {
-    ok: false,
-    line: `Project preflight unavailable; run ${commandText}.`,
-  };
-  if (!hasMemory || !op || (op.length !== 1 && op.length !== 2))
-    return fallback;
-  try {
-    return parsePreflightResult(await command(parts), commandText);
-  } catch {
-    return fallback;
-  }
+  op: string | undefined,
+  command: (args: string[]) => Promise<Run>,
+): Promise<{ text: string; snapshotRev?: string } | undefined> {
+  if (op === undefined) return;
+  const args = op.split(".");
+  const read = await command(args)
+    .then(parsePreflightResult)
+    .catch(() => undefined);
+  return read
+    ? { text: read.pack, snapshotRev: read.snapshotRev }
+    : {
+        text: `Project preflight unavailable; run forge ${args.join(" ")}.`,
+      };
 }
 
 async function orient(root: string, session: string, signal?: AbortSignal) {
@@ -228,16 +211,15 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
     .map((entry) => entry.op.split(".")[0]);
   const noun = nouns.includes("issue") ? "issue" : nouns[0];
   if (!noun) throw new Error("Missing work block");
-  const preflightOp = operations
-    .find(
-      (entry) =>
-        entry.blockId === "forge/work" &&
-        entry.declaredOp === "issue.preflight",
-    )
-    ?.op.split(".");
-  const hasMemory = operations.some(
+  const preflightOp = operations.some(
     (entry) => entry.blockId === "forge/memory",
-  );
+  )
+    ? operations.find(
+        (entry) =>
+          entry.blockId === "forge/work" &&
+          entry.declaredOp === "issue.preflight",
+      )?.op
+    : undefined;
   const issue = (verb: string, args: string[]) =>
     command([noun, verb, ...args]);
   const list = async (verb: "list" | "ready", args: string[]) => {
@@ -261,7 +243,7 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
   if (claim)
     return {
       body: claimedContext(claim, await issue("orient", [claim.id])),
-      preflight: await readPreflight(preflightOp, command, hasMemory),
+      preflight: await readPreflight(preflightOp, command),
     };
   let incomplete = false;
   if (open.truncated) {
@@ -300,7 +282,7 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
       if (held)
         return {
           body: claimedContext(held, await issue("orient", [held.id])),
-          preflight: await readPreflight(preflightOp, command, hasMemory),
+          preflight: await readPreflight(preflightOp, command),
         };
       if (!page.truncated) break;
       if (!page.cursor || page.cursor === cursor)
@@ -319,7 +301,7 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
         ? []
         : ["No ready issues. Check forge " + noun + " blocked."]),
     ].join("\n"),
-    preflight: await readPreflight(preflightOp, command, hasMemory),
+    preflight: await readPreflight(preflightOp, command),
   };
 }
 
@@ -345,10 +327,12 @@ export async function sessionStart(
     signal?.throwIfAborted();
     ensurePrivateDirectory(dirname(file));
     writePrivateTextAtomic(file, "ready");
-    if (preflight.ok)
+    if (preflight?.snapshotRev)
       writePrivateTextAtomic(preflightFile, preflight.snapshotRev);
-    const header = preflight.ok ? preflight.pack : preflight.line;
-    return { decision: "context", message: `${header}\n\n${body}` };
+    return {
+      decision: "context",
+      message: preflight ? `${preflight.text}\n\n${body}` : body,
+    };
   } catch {
     return {
       decision: "context",
