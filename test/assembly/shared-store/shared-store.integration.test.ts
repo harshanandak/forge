@@ -36,6 +36,7 @@ import { idPrefixObservation } from "../../../src/assembly/providers.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { stageBlock } from "../../blocks/memory/lib.ts";
 import { childStep } from "../../child-step.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
 
 setDefaultTimeout(60_000);
 
@@ -56,7 +57,13 @@ async function git(cwd: string, ...args: string[]): Promise<void> {
   const found = processPort.resolve("git", env);
   if (found.kind !== "resolved") throw new Error("git is not installed");
   // Byte-identical checkouts keep the admitted block digest the same in both trees.
-  const identity = ["-c", "user.name=Forge Test", "-c", "core.autocrlf=false"];
+  const identity = [
+    ...NO_BACKGROUND_WORKTREE_PRUNE,
+    "-c",
+    "user.name=Forge Test",
+    "-c",
+    "core.autocrlf=false",
+  ];
   await childStep(`git ${args.join(" ")}`, async () => {
     const result = await processPort.run(
       found,

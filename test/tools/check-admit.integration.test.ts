@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 
 setDefaultTimeout(120000);
 interface Row {
@@ -52,7 +53,7 @@ function fixture(mode = "pass") {
   const observed = join(root, "observed.txt"),
     marker = join(root, "saw-break");
   const git = (...args: string[]) =>
-    execFileSync("git", args, {
+    execFileSync("git", [...NO_BACKGROUND_WORKTREE_PRUNE, ...args], {
       cwd: root,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
