@@ -3564,15 +3564,7 @@ async function assemble(
           refuse("UNKNOWN_COMMAND", "Pinned tracker operation is unavailable");
         const routed = route === "cloud" || route === "coordinator";
         const traceable =
-          workOperation === "issue.show" &&
-          request.dryRun !== true &&
-          (!routed ||
-            (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
-              root,
-              home,
-              undefined,
-              stateRoot,
-            ).kind !== "bound");
+          workOperation === "issue.show" && request.dryRun !== true;
         if (
           target?.admitted === true &&
           target.blockId === "forge/work" &&

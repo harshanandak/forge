@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { rmSync } from "node:fs";
+import { localContext } from "#built-assembly";
 import { done } from "../blocks/memory/lib.ts";
-import { STORE, using } from "./existing-store.fixture.ts";
+import { request as buildRequest } from "../contract/lib/fixtures.ts";
+import { human, STORE, using } from "./existing-store.fixture.ts";
 
 const { readTraceDiagnostics } = (await import(
   new URL("../../dist/src/assembly/read-trace.js", import.meta.url).href
@@ -49,6 +51,67 @@ test("a write between shows drops the trace and serves fresh state", async () =>
     };
     expect(shown.title).toBe("before");
     expect(readTraceDiagnostics.drops).toBe(before.drops + 1);
+  });
+}, 30_000);
+
+test("a diverging replay retries uncached and returns the fresh result", async () => {
+  await using({}, async (r) => {
+    const { id } = done(
+      await r.call("issue.create", { title: "diverge", kind: "task" }),
+    ) as { id: string };
+    done(await r.call("issue.show", { id }));
+    const grant = done(
+      await r.assembly.catalog.invoke(
+        buildRequest(
+          "issue.claim",
+          { id },
+          localContext(r.assembly, human, "s1"),
+        ),
+      ),
+    ) as { generation: number };
+    done(
+      await r.assembly.catalog.invoke(
+        buildRequest(
+          "issue.invite",
+          { id, session: "s1" },
+          {
+            ...localContext(r.assembly, human, "s1"),
+            leaseGeneration: grant.generation,
+          },
+        ),
+      ),
+    );
+    const diverged = await r.call("issue.show", { id });
+    expect(diverged.ok).toBe(true);
+    const result = done(diverged) as { mode?: string };
+    expect(result.mode).toBe("collaborative");
+    const replayed = done(await r.call("issue.show", { id }));
+    expect(JSON.stringify(result)).toBe(JSON.stringify(replayed));
+  });
+}, 30_000);
+
+test("an aborted show leaves the store writable and later shows fresh", async () => {
+  await using({}, async (r) => {
+    const { id } = done(
+      await r.call("issue.create", { title: "abort", kind: "task" }),
+    ) as { id: string };
+    done(await r.call("issue.show", { id }));
+    done(await r.call("issue.show", { id }));
+    const controller = new AbortController();
+    controller.abort();
+    expect(
+      (
+        await r.assembly.catalog.invoke(
+          r.request("issue.show", { id }),
+          controller.signal,
+        )
+      ).ok,
+    ).toBe(false);
+    done(await r.call("issue.create", { title: "after", kind: "task" }));
+    const shown = done(await r.call("issue.show", { id })) as {
+      title: string;
+    };
+    expect(shown.title).toBe("abort");
   });
 }, 30_000);
 

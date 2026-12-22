@@ -445,6 +445,100 @@ test("a lease expiring without a store write still hits and recomputes time", as
   }
 }, 30_000);
 
+test("a peer commit inside the fill snapshot is locked out and its later commit forces a miss", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-trace-fill-"));
+  const path = join(root, "state.sqlite");
+  const rig = await open(root, path);
+  try {
+    rig.owner.initialize();
+    rig.owner.put(namespace, "issue:work-1", { title: "old" }, actor, {
+      expectRevision: 0,
+    });
+    const store = createReadTraceStore();
+    const key = showKey(path);
+    session(store, rig, key).finish();
+    const peer = await open(root, path);
+    try {
+      let injected = false;
+      const inner = client(rig.owner);
+      const wrapped = {
+        ...inner,
+        list: (prefix?: string) => {
+          const value = inner.list(prefix);
+          if (!injected) {
+            injected = true;
+            expect(() =>
+              peer.owner.withoutBusyWait(() =>
+                peer.owner.put(
+                  namespace,
+                  "issue:work-1",
+                  { title: "new" },
+                  actor,
+                  { expectRevision: 1 },
+                ),
+              ),
+            ).toThrow(/locked/);
+          }
+          return value;
+        },
+      };
+      const fill = attachReadTrace(store, {
+        owner: rig.owner,
+        client: wrapped,
+        key,
+      });
+      if (fill === undefined) throw new Error("trace did not attach");
+      showReads(fill.client);
+      fill.finish();
+      expect(injected).toBe(true);
+      peer.owner.put(namespace, "issue:work-1", { title: "new" }, actor, {
+        expectRevision: 1,
+      });
+      const drops = readTraceDiagnostics.drops;
+      const after = session(store, rig, key);
+      const out = showReads(after.client);
+      after.finish();
+      expect((out.issue?.value as { title: string }).title).toBe("new");
+      expect(readTraceDiagnostics.drops).toBe(drops + 1);
+    } finally {
+      await peer.close();
+    }
+  } finally {
+    await rig.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("an abandoned attach closes its snapshot and a later write and read stay fresh", async () => {
+  const rig = await open();
+  try {
+    rig.owner.initialize();
+    rig.owner.put(namespace, "issue:work-1", { title: "old" }, actor, {
+      expectRevision: 0,
+    });
+    const store = createReadTraceStore();
+    const key = showKey(":memory:");
+    session(store, rig, key).finish();
+    const abandoned = attachReadTrace(store, {
+      owner: rig.owner,
+      client: client(rig.owner),
+      key,
+    });
+    if (abandoned === undefined) throw new Error("trace did not attach");
+    rig.owner.put(namespace, "issue:work-1", { title: "new" }, actor, {
+      expectRevision: 1,
+    });
+    const drops = readTraceDiagnostics.drops;
+    const after = session(store, rig, key);
+    const out = showReads(after.client);
+    after.finish();
+    expect((out.issue?.value as { title: string }).title).toBe("new");
+    expect(readTraceDiagnostics.drops).toBe(drops + 1);
+  } finally {
+    await rig.close();
+  }
+}, 30_000);
+
 test("a restore advances generation and forces a miss", async () => {
   const rig = await open();
   const image = await open();
