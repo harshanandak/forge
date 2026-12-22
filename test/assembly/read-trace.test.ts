@@ -101,6 +101,16 @@ function session(
   return attached;
 }
 
+function warm(
+  store: ReturnType<typeof createReadTraceStore>,
+  rig: Awaited<ReturnType<typeof open>>,
+  key = showKey(":memory:"),
+) {
+  const attached = session(store, rig, key);
+  showReads(attached.client);
+  attached.finish();
+}
+
 test("a warm hit replays every recorded read byte-identically with zero record queries", async () => {
   const rig = await open();
   try {
@@ -156,8 +166,8 @@ test("a same-process write forces a miss and fresh values", async () => {
     });
     const store = createReadTraceStore();
     const key = showKey(":memory:");
-    session(store, rig, key).finish();
-    session(store, rig, key).finish();
+    warm(store, rig, key);
+    warm(store, rig, key);
     rig.owner.put(namespace, "issue:work-1", { title: "new" }, actor, {
       expectRevision: 1,
     });
@@ -185,8 +195,8 @@ test("another process's write forces a miss", async () => {
     });
     const store = createReadTraceStore();
     const key = showKey(path);
-    session(store, first, key).finish();
-    session(store, first, key).finish();
+    warm(store, first, key);
+    warm(store, first, key);
     const second = await open(root, path);
     try {
       second.owner.put(namespace, "issue:work-1", { title: "new" }, actor, {
@@ -217,8 +227,8 @@ test("a store file replaced with the same counter misses on identity", async () 
   });
   const store = createReadTraceStore();
   const key = showKey(path);
-  session(store, rig, key).finish();
-  session(store, rig, key).finish();
+  warm(store, rig, key);
+  warm(store, rig, key);
   await rig.close();
   rmSync(path);
   rig = await open(root, path);
@@ -378,8 +388,8 @@ test("a hit leaves the store file deletable", async () => {
     rig.owner.initialize();
     const store = createReadTraceStore();
     const key = showKey(path);
-    session(store, rig, key).finish();
-    session(store, rig, key).finish();
+    warm(store, rig, key);
+    warm(store, rig, key);
     const hit = session(store, rig, key);
     hit.client.get("issue:work-1");
     hit.finish();
@@ -399,8 +409,8 @@ test("a rolled-back write leaves the trace valid and the hit replays", async () 
     });
     const store = createReadTraceStore();
     const key = showKey(":memory:");
-    session(store, rig, key).finish();
-    session(store, rig, key).finish();
+    warm(store, rig, key);
+    warm(store, rig, key);
     rig.hooks.fail = ({ sql }) => sql.startsWith("INSERT INTO state_events");
     expect(() =>
       rig.owner.put(namespace, "issue:work-2", { title: "x" }, actor, {
@@ -429,8 +439,8 @@ test("a lease expiring without a store write still hits and recomputes time", as
     rig.owner.acquire(namespace, "issue:work-1", holder, 500, "claim");
     const store = createReadTraceStore();
     const key = showKey(":memory:");
-    session(store, rig, key).finish();
-    session(store, rig, key).finish();
+    warm(store, rig, key);
+    warm(store, rig, key);
     tick = 5000;
     rig.log.length = 0;
     const hit = session(store, rig, key);
@@ -456,7 +466,7 @@ test("a peer commit inside the fill snapshot is locked out and its later commit 
     });
     const store = createReadTraceStore();
     const key = showKey(path);
-    session(store, rig, key).finish();
+    warm(store, rig, key);
     const peer = await open(root, path);
     try {
       let injected = false;
@@ -518,7 +528,7 @@ test("an abandoned attach closes its snapshot and a later write and read stay fr
     });
     const store = createReadTraceStore();
     const key = showKey(":memory:");
-    session(store, rig, key).finish();
+    warm(store, rig, key);
     const abandoned = attachReadTrace(store, {
       owner: rig.owner,
       client: client(rig.owner),
@@ -550,8 +560,8 @@ test("a restore advances generation and forces a miss", async () => {
     });
     const store = createReadTraceStore();
     const key = showKey(":memory:");
-    session(store, rig, key).finish();
-    session(store, rig, key).finish();
+    warm(store, rig, key);
+    warm(store, rig, key);
     image.owner.put(namespace, "issue:work-9", { title: "restored" }, actor, {
       expectRevision: 0,
     });
