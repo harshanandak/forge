@@ -373,6 +373,7 @@ export async function hostedMcp(): Promise<Surface> {
     CLERK_PUBLISHABLE_KEY: publishableKey,
     CLERK_SECRET_KEY: "fixture-secret",
     CLERK_ISSUER: "https://clerk.example.com",
+    CLERK_REDIRECT_URI: "https://w.example/callback",
     PROJECTS: {
       idFromName: (name: string) => name,
       get: () => ({ fetch: (request: Request) => project.fetch(request) }),

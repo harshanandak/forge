@@ -14,6 +14,7 @@ import {
   LIST_PROJECTS_TOOL,
   MCP_TOOLS,
   mcpCommandBody,
+  PROJECT_PREFLIGHT_TOOL,
   withProjectParameter,
   type McpTool,
 } from "./mcp-read.ts";
@@ -37,6 +38,7 @@ import { compareVersions, type BlockValue } from "./v3-block.ts";
 import {
   PROMPT_METHODS,
   SKILL_RESOURCE_METHODS,
+  mcpErrorText,
   mcpRpc,
   parseBoundedMcpBody,
   type McpRun,
@@ -66,6 +68,7 @@ export interface ClerkMcpConfig {
   readonly publishableKey: string;
   readonly secretKey: string;
   readonly frontendApiUrl: string;
+  readonly origin: string;
 }
 
 const HOST =
@@ -105,6 +108,24 @@ export function clerkFrontendApiUrl(
   return host === undefined ? undefined : `https://${host}`;
 }
 
+function canonicalOrigin(value: unknown): string | undefined {
+  if (typeof value !== "string" || value === "" || /[\s\\]/.test(value))
+    return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+    return undefined;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash)
+    return undefined;
+  if (parsed.pathname !== "/callback") return undefined;
+  if (value !== `${parsed.origin}/callback`) return undefined;
+  return parsed.origin;
+}
+
 export function clerkMcpConfig(env: ClerkMcpEnv): ClerkMcpConfig | undefined {
   const publishableKey = env.CLERK_PUBLISHABLE_KEY;
   const secretKey = env.CLERK_SECRET_KEY;
@@ -112,7 +133,9 @@ export function clerkMcpConfig(env: ClerkMcpEnv): ClerkMcpConfig | undefined {
   if (typeof secretKey !== "string" || secretKey === "") return undefined;
   const frontendApiUrl = clerkFrontendApiUrl(publishableKey);
   if (frontendApiUrl === undefined) return undefined;
-  return { publishableKey, secretKey, frontendApiUrl };
+  const origin = canonicalOrigin(env.CLERK_REDIRECT_URI);
+  if (origin === undefined) return undefined;
+  return { publishableKey, secretKey, frontendApiUrl, origin };
 }
 
 const METADATA_ROUTE = new RegExp(
@@ -136,6 +159,7 @@ const PINNED_TOOLS: readonly McpTool[] = [
   ...MCP_TOOLS,
   ...MEMORY_TOOLS,
   ...BLOCK_TOOLS,
+  PROJECT_PREFLIGHT_TOOL,
 ].map(withIntentId);
 
 const PINNED_ALL_TOOLS: readonly McpTool[] = [...PINNED_TOOLS, FEEDBACK_TOOL];
@@ -148,9 +172,13 @@ const PINNED_WRITE_NAMES: ReadonlySet<string> = new Set(
   ),
 );
 const STATIC_TOOL_NAMES: ReadonlySet<string> = new Set(
-  [...MCP_TOOLS, ...MEMORY_TOOLS, ...BLOCK_TOOLS, FEEDBACK_TOOL].map(
-    (tool) => tool.name,
-  ),
+  [
+    ...MCP_TOOLS,
+    ...MEMORY_TOOLS,
+    ...BLOCK_TOOLS,
+    PROJECT_PREFLIGHT_TOOL,
+    FEEDBACK_TOOL,
+  ].map((tool) => tool.name),
 );
 
 const UNIFIED_TOOLS: readonly McpTool[] = [
@@ -210,6 +238,7 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "block_list",
   "block_show",
   "head_write",
+  "project_preflight",
   "submit_feedback",
 ]);
 
@@ -410,9 +439,13 @@ export async function clerkMcpRoute(
     drop();
     return notFound();
   }
+  if (url.origin !== config.origin) {
+    drop();
+    return notFound();
+  }
   const resource = isUnified
-    ? `${url.origin}${UNIFIED_PATH}`
-    : `${url.origin}/p/${project}/mcp`;
+    ? `${config.origin}${UNIFIED_PATH}`
+    : `${config.origin}/p/${project}/mcp`;
   if (metadata !== null || unifiedMetadata) {
     if (request.method !== "GET" && request.method !== "OPTIONS")
       return json({ error: "method_not_allowed" }, 405, {
@@ -441,8 +474,8 @@ export async function clerkMcpRoute(
   if (request.method !== "POST")
     return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });
   const metadataUrl = isUnified
-    ? `${url.origin}${UNIFIED_METADATA_PATH}`
-    : `${url.origin}/.well-known/oauth-protected-resource/p/${project}/mcp`;
+    ? `${config.origin}${UNIFIED_METADATA_PATH}`
+    : `${config.origin}/.well-known/oauth-protected-resource/p/${project}/mcp`;
   const challenge = (error?: string): Response => {
     drop();
     return json(
@@ -494,31 +527,48 @@ export async function clerkMcpRoute(
     issuer: config.frontendApiUrl,
     subject: result.subject,
   })}`;
-  const takeBucket = async (bucketProject: string): Promise<boolean> => {
-    const projects = projectsOf(env);
-    if (projects === undefined) throw new Error("Projects binding unavailable");
-    const response = await projects
-      .get(projects.idFromName(bucketProject))
-      .fetch(
-        new Request(
-          `https://project.internal/p/${bucketProject}/feedback-bucket`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Forge-Owner": owner,
-              "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
-            },
-            body: JSON.stringify({ subject: result.subject }),
-          },
-        ),
-      );
-    if (!response.ok) throw new Error("Feedback bucket unavailable");
-    const body = (await response.json().catch(() => undefined)) as
-      { ok?: boolean; value?: { allowed?: unknown } } | undefined;
-    if (body?.ok !== true || typeof body.value?.allowed !== "boolean")
-      throw new Error("Feedback bucket unavailable");
-    return body.value.allowed;
+  const submit = async (
+    targetProject: string,
+    input: unknown,
+  ): Promise<Response> => {
+    let rateLimited: Response | undefined;
+    const outcome = await submitFeedback(input, {
+      secretKey: config.secretKey,
+      labels: [...admittedProjects(env), targetProject, "forge"],
+      takeBucket: async () => {
+        const projects = projectsOf(env);
+        if (projects === undefined)
+          throw new Error("Projects binding unavailable");
+        const response = await projects
+          .get(projects.idFromName(targetProject))
+          .fetch(
+            new Request(
+              `https://project.internal/p/${targetProject}/feedback-bucket`,
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Forge-Owner": owner,
+                  "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
+                },
+                body: JSON.stringify({ subject: result.subject }),
+              },
+            ),
+          );
+        if (response.status === 429) {
+          rateLimited = response;
+          return false;
+        }
+        if (!response.ok) throw new Error("Feedback bucket unavailable");
+        const body = (await response.json().catch(() => undefined)) as
+          { ok?: boolean; value?: { allowed?: unknown } } | undefined;
+        if (body?.ok !== true || typeof body.value?.allowed !== "boolean")
+          throw new Error("Feedback bucket unavailable");
+        return body.value.allowed;
+      },
+    });
+    if (rateLimited !== undefined) return rateLimited;
+    return feedbackResponse(outcome);
   };
   const forward = (
     targetProject: string,
@@ -554,16 +604,11 @@ export async function clerkMcpRoute(
       await forward(targetProject, op, intent.input, intent.requestId),
     );
   };
-  const submit = (targetProject: string, input: unknown): Promise<Response> =>
-    submitFeedback(input, {
-      secretKey: config.secretKey,
-      labels: [...admittedProjects(env), targetProject, "forge"],
-      takeBucket: () => takeBucket(targetProject),
-    }).then(feedbackResponse);
   const agent = result.agent;
   let customTools: readonly McpTool[] = [];
   let customTargets: ReadonlyMap<string, CustomBlockTarget> = new Map();
   let parsedBody: PreParsedMcpBody | undefined;
+  let refusal: string | undefined;
   if (!isUnified) {
     {
       parsedBody = await parseBoundedMcpBody(request);
@@ -606,8 +651,13 @@ export async function clerkMcpRoute(
                     truncated?: unknown;
                     next?: unknown;
                   };
+                  error?: { code?: unknown; message?: unknown };
                 }
               | undefined;
+            if (registry.status === 429) {
+              refusal = mcpErrorText(envelope?.error);
+              break;
+            }
             if (
               envelope?.ok !== true ||
               !isObject(envelope.result) ||
@@ -730,5 +780,6 @@ export async function clerkMcpRoute(
     tools: pinnedTools,
     visibleTools: visibleTools(pinnedTools, [pinnedRole!]),
     ...(parsedBody === undefined ? {} : { parsedBody }),
+    ...(refusal === undefined ? {} : { refusal }),
   });
 }

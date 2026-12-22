@@ -1490,3 +1490,139 @@ for (const [code, retry, message] of [
     }, 30_000);
   }
 }
+
+for (const [retryAfterHeader, expectedMessage] of [
+  [
+    "17",
+    "The Forge cloud rate limit was reached. Wait 17 seconds and try again.",
+  ],
+  ["1", "The Forge cloud rate limit was reached. Wait 1 second and try again."],
+  [
+    "61",
+    "The Forge cloud rate limit was reached. Wait up to a minute and try again.",
+  ],
+  [
+    undefined,
+    "The Forge cloud rate limit was reached. Wait up to a minute and try again.",
+  ],
+] as const) {
+  test(`HTTP 429 RATE_LIMITED reaches caller as safe retry (Retry-After: ${retryAfterHeader ?? "none"})`, async () => {
+    const http = createCloudHttp({
+      origin: KEY.origin,
+      project: KEY.project,
+      fetch: () =>
+        Promise.resolve(
+          Response.json(
+            {
+              ok: false,
+              status: "FAIL",
+              warnings: [],
+              error: {
+                code: "RATE_LIMITED",
+                message: "SERVER-WORDS",
+                retry: "safe",
+              },
+            },
+            {
+              status: 429,
+              headers:
+                retryAfterHeader === undefined
+                  ? {}
+                  : { "Retry-After": retryAfterHeader },
+            },
+          ),
+        ),
+    });
+    const lease = createCloudLeaseClient({
+      key: KEY,
+      http,
+      now: () => NOW,
+      credentials: credentialStore(filesWith([entry(NOW)])),
+    });
+    const failed = await failureOf(() => lease.command(cmd, () => true));
+    expect(exit(failed)).toBe(1);
+    expect(failed.error).toEqual({
+      code: "RATE_LIMITED",
+      message: expectedMessage,
+      retry: "safe",
+    });
+  }, 30_000);
+}
+
+test("HTTP 503 RATE_LIMITED is still refused as malformed UNAVAILABLE", async () => {
+  const http = createCloudHttp({
+    origin: KEY.origin,
+    project: KEY.project,
+    fetch: () =>
+      Promise.resolve(
+        Response.json(
+          {
+            ok: false,
+            status: "FAIL",
+            warnings: [],
+            error: {
+              code: "RATE_LIMITED",
+              message: "SERVER-WORDS",
+              retry: "safe",
+            },
+          },
+          { status: 503 },
+        ),
+      ),
+  });
+  const lease = createCloudLeaseClient({
+    key: KEY,
+    http,
+    now: () => NOW,
+    credentials: credentialStore(filesWith([entry(NOW)])),
+  });
+  const failed = await failureOf(() => lease.command(cmd, () => true));
+  expect(exit(failed)).toBe(1);
+  expect(failed.error).toEqual({
+    code: "UNAVAILABLE",
+    message: "The Forge cloud gave no usable answer.",
+    retry: "never",
+  });
+}, 30_000);
+
+test("refused issue.create with 429 RATE_LIMITED is not reported as created", async () => {
+  const http = createCloudHttp({
+    origin: KEY.origin,
+    project: KEY.project,
+    fetch: () =>
+      Promise.resolve(
+        Response.json(
+          {
+            ok: false,
+            status: "FAIL",
+            warnings: [],
+            error: {
+              code: "RATE_LIMITED",
+              message: "Command rate limit exceeded",
+              retry: "safe",
+            },
+          },
+          { status: 429, headers: { "Retry-After": "12" } },
+        ),
+      ),
+  });
+  const lease = createCloudLeaseClient({
+    key: KEY,
+    http,
+    now: () => NOW,
+    credentials: credentialStore(filesWith([entry(NOW)])),
+  });
+  const failed = await failureOf(() =>
+    lease.command(
+      {
+        ...cmd,
+        op: "issue.create",
+        input: { title: "Rate limited" },
+      },
+      () => true,
+    ),
+  );
+  expect(failed.error.code).toBe("RATE_LIMITED");
+  expect(failed.error.retry).toBe("safe");
+  expect(exit(failed)).toBe(1);
+}, 30_000);

@@ -223,6 +223,14 @@ export async function parseBoundedMcpBody(
   }
 }
 
+export const mcpErrorText = (
+  error: { code?: unknown; message?: unknown } | undefined,
+): string =>
+  `${textOr(error?.code, "ERROR")}: ${textOr(error?.message, "The command failed")}`;
+
+const toolFailure = (id: Id, text: string): Response =>
+  reply(id, { result: { content: [{ type: "text", text }], isError: true } });
+
 async function callTool(
   id: Id,
   params: unknown,
@@ -272,17 +280,7 @@ async function callTool(
         isError: true,
       },
     });
-  return reply(id, {
-    result: {
-      content: [
-        {
-          type: "text",
-          text: `${textOr(envelope.error?.code, "ERROR")}: ${textOr(envelope.error?.message, "The command failed")}`,
-        },
-      ],
-      isError: true,
-    },
-  });
+  return toolFailure(id, mcpErrorText(envelope.error));
 }
 
 const MAX_LIST_LIMIT = 100;
@@ -639,6 +637,7 @@ export async function mcpRpc(
     readonly visibleTools?: readonly McpTool[];
     readonly parsedBody?: PreParsedMcpBody;
     readonly projectArg?: PromptProjectArg;
+    readonly refusal?: string;
   },
 ): Promise<Response> {
   const tools = options?.tools ?? TOOLS;
@@ -690,6 +689,11 @@ export async function mcpRpc(
     });
   }
   if (method === "ping") return reply(answerId, { result: {} });
+  const refusal = options?.refusal;
+  if (refusal !== undefined)
+    return method === "tools/call"
+      ? toolFailure(answerId, refusal)
+      : failure(answerId, -32000, refusal);
   if (method === "tools/list")
     return listTools(request, answerId, params, visible, policy);
   if (method === "tools/call")

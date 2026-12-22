@@ -611,7 +611,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true\nnative=false`,
+        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true\nnative=false\nnative_packages=false`,
       );
     }
     expect(changedPaths(base, head, work).sort()).toEqual([
@@ -632,7 +632,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(main.status, main.stderr).toBe(0);
       expect(main.stdout.trim()).toBe(
-        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true\nnative=true",
+        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true\nnative=true\nnative_packages=true",
       );
     }
     const invalid = spawnSync(
@@ -1348,6 +1348,7 @@ test.each(
         CLOUD_CHANGED: subsystemChanged,
         TEAM_CHANGED: subsystemChanged,
         NATIVE_CHANGED: String(event !== "pull_request"),
+        NATIVE_PACKAGES_CHANGED: String(event !== "pull_request"),
         PACK: pack,
         SERVE_CONFORMANCE: pack,
         SPEED: speed,

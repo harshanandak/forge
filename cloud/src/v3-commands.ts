@@ -121,6 +121,7 @@ import {
 } from "./v3-issue-head.ts";
 import { showV3IssueHead } from "./v3-issue-head-reads.ts";
 import { orientMcpV3Issue } from "./v3-orient.ts";
+import { preflightV3Project } from "./v3-preflight.ts";
 import {
   type Links,
   shownLinks,
@@ -887,6 +888,7 @@ const reads: Readonly<
       input: unknown,
       now: number,
       prefix: string,
+      project: string,
     ) => unknown
   >
 > = {
@@ -898,6 +900,7 @@ const reads: Readonly<
   "issue.ready": readyV3Issues,
   "issue.blocked": blockedV3Issues,
   "issue.stale": staleV3Issues,
+  "issue.preflight": preflightV3Project,
   "memory.search": searchV3Notes,
   "cloud.memory-list": listV3Notes,
   "memory.show": showV3Note,
@@ -1080,7 +1083,7 @@ export function commandV3(
         ? reads[op]
         : undefined;
   if (read) {
-    const value = read(db, image, input, now, prefix);
+    const value = read(db, image, input, now, prefix, host.project);
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
     const base = settled(value) as Record<string, unknown>;

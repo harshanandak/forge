@@ -59,6 +59,7 @@ async function setupWorker() {
     CLERK_PUBLISHABLE_KEY: publishableKey,
     CLERK_SECRET_KEY: "fixture-secret",
     CLERK_ISSUER: FRONTEND,
+    CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
     FORGE_OWNER_SUBJECT: "user_owner",
     PROJECTS: {
       idFromName: (name: string) => name,
@@ -173,6 +174,7 @@ test("tools/list shows the six write tools with input schemas", async () => {
     "block_show",
     "memory_list",
     "decision_show",
+    "project_preflight",
   ]);
   expect(f.objectCalls).toHaveLength(1);
   expect(JSON.parse(f.objectBodies[0]!)).toMatchObject({

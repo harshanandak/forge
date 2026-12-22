@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "expectRevision": { "type": "integer", "minimum": 1 },
+    "pr": {
+      "description": "Pull request number or https://github.com pull URL.",
+      "anyOf": [
+        { "type": "integer", "minimum": 1, "maximum": 99999999 },
+        { "type": "string", "minLength": 1, "maxLength": 512 }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": ["id", "expectRevision", "pr"]
+}

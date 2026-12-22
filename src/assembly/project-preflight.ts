@@ -3,15 +3,9 @@ import {
   packProjectPreflight,
   type PreflightPacket,
 } from "../blocks/work/project-preflight.ts";
-import type {
-  PreflightDecisionInput,
-  PreflightDocDriftInput,
-  PreflightNoteInput,
-  PreflightPriorityInput,
-} from "../blocks/work/project-preflight-rev.ts";
+import { preflightRows } from "../blocks/work/project-preflight-rows.ts";
 import { PROJECT_MANIFEST, readProjectManifest } from "./project-manifest.ts";
 
-const PRIORITY_LABEL = /^(?:priority[:/])?p([0-4])$/i;
 const MAX_PAGES = 10;
 const fail = (code: string, message: string, repair?: string): never => {
   throw new ForgeFailure({
@@ -25,19 +19,8 @@ const rec = (v: unknown) =>
   typeof v === "object" && v !== null && !Array.isArray(v)
     ? (v as Record<string, unknown>)
     : undefined;
-const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 const itemsOf = (page: unknown, key: string) =>
   Array.isArray(rec(page)?.[key]) ? (rec(page)![key] as unknown[]) : [];
-
-function priorityFromLabels(labels: unknown): number {
-  const hits = Array.isArray(labels)
-    ? labels.flatMap((l) => {
-        const m = typeof l === "string" ? PRIORITY_LABEL.exec(l.trim()) : null;
-        return m ? [Number(m[1])] : [];
-      })
-    : [];
-  return hits.length ? Math.min(...hits) : 2;
-}
 
 export function resolvePreflightProject(input: {
   readonly root: string;
@@ -114,6 +97,11 @@ export async function runProjectPreflight(input: {
 }): Promise<PreflightPacket> {
   if (input.memoryUnavailable)
     return fail("UNAVAILABLE", "memory block unavailable");
+  if (input.decisionListOp === undefined || input.memoryListOp === undefined)
+    return fail(
+      "UNAVAILABLE",
+      "Memory block is not enabled; enable forge/memory in .forge/config.yaml",
+    );
   const { project, manifest } = resolvePreflightProject(input);
   const [decisionRows, noteRows, issueRows] = await Promise.all([
     collectPages(
@@ -135,64 +123,11 @@ export async function runProjectPreflight(input: {
       input.invoke,
     ),
   ]);
-  const decisions: PreflightDecisionInput[] = [];
-  const docDrift: PreflightDocDriftInput[] = [];
-  for (const raw of decisionRows) {
-    const r = rec(raw);
-    const id = str(r?.id);
-    const s = str(r?.status);
-    if (
-      !id ||
-      (s !== "adopted" && s !== "proposed" && s !== "superseded") ||
-      typeof r?.revision !== "number"
-    )
-      continue;
-    const title = str(rec(r?.title)?.text) ?? str(r?.title) ?? "";
-    decisions.push({
-      id,
-      revision: r.revision,
-      status: s,
-      title,
-      summary: title,
-      updatedAt: str(r?.updatedAt) ?? "",
-    });
-    if (Array.isArray(r?.pendingDocTargets))
-      r.pendingDocTargets.forEach((t, i) => {
-        if (typeof t === "string" && t)
-          docDrift.push({
-            id: `${id}-doc-${i + 1}`,
-            path: t,
-            reason: `Pending doc sync from decision ${id}`,
-          });
-      });
-  }
-  const notes: PreflightNoteInput[] = [];
-  for (const raw of noteRows) {
-    const r = rec(raw),
-      id = str(r?.id);
-    if (id)
-      notes.push({
-        id,
-        text: str(rec(r?.text)?.text) ?? str(r?.text) ?? "",
-        source: str(rec(r?.text)?.source) || `memory:${id}`,
-        updatedAt: str(r?.updatedAt) ?? "",
-      });
-  }
-  const priorities: PreflightPriorityInput[] = [];
-  for (const raw of issueRows) {
-    const r = rec(raw),
-      id = str(r?.id),
-      title = str(r?.title),
-      s = str(r?.status);
-    if (id && title && (s === "open" || s === "closed"))
-      priorities.push({
-        id,
-        title,
-        status: s,
-        priority: priorityFromLabels(r?.labels),
-        updatedAt: str(r?.updatedAt) ?? "",
-      });
-  }
+  const { decisions, docDrift, notes, priorities } = preflightRows({
+    decisionRows,
+    noteRows,
+    issueRows,
+  });
   const packed = packProjectPreflight({
     project,
     incarnation: manifest.id,

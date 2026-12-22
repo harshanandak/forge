@@ -388,7 +388,11 @@ function storedOf(id: string, value: Record<string, unknown>): Stored {
   };
 }
 
-function scanV3Records(db: SqlDatabase, image: store.V3Image): Row[] {
+export function scanV3Records(
+  db: SqlDatabase,
+  image: store.V3Image,
+  onInlineSize?: (bytes: number) => void,
+): Row[] {
   const rows: Row[] = [];
   for (const key of [...image.entries.record.keys()].sort()) {
     const slot = image.entries.record.get(key);
@@ -398,6 +402,11 @@ function scanV3Records(db: SqlDatabase, image: store.V3Image): Row[] {
     if (value === undefined) continue;
     if (!isObject(value) || slot.revision === undefined) throw invalid();
     const id = `work-${key.slice(1)}`;
+    const size =
+      "length" in slot
+        ? slot.length
+        : encoder.encode(canonicalJson(value)).length;
+    if (!("length" in slot)) onInlineSize?.(size);
     rows.push({
       id,
       key,
@@ -405,10 +414,7 @@ function scanV3Records(db: SqlDatabase, image: store.V3Image): Row[] {
       revision: slot.revision,
       value,
       stored: storedOf(id, value),
-      size:
-        "length" in slot
-          ? slot.length
-          : encoder.encode(canonicalJson(value)).length,
+      size,
       updatedAt: undefined,
     });
   }
@@ -454,7 +460,11 @@ function decodeCursor(after: string, order: ListOrder): Cursor | undefined {
     : undefined;
 }
 
-function rowUpdatedAt(db: SqlDatabase, image: store.V3Image, row: Row): string {
+export function rowUpdatedAt(
+  db: SqlDatabase,
+  image: store.V3Image,
+  row: Row,
+): string {
   if (row.updatedAt !== undefined) return row.updatedAt;
   const updatedAt = updatedAtOf(db, image, row.key, row.revision, row.value);
   if (typeof updatedAt !== "string") throw invalid();

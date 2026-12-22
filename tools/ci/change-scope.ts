@@ -66,25 +66,34 @@ const sha = /^[a-f0-9]{40}$/;
 const fullRisks = { windows: true, comment_guard: true };
 const nativeDaemon = /^src\/assembly\/daemon-[^/]*\.ts$/;
 
+function isNativePackageInput(path: string): boolean {
+  return (
+    path === "native" ||
+    path.startsWith("native/") ||
+    path === "tools/release/native-packages.ts" ||
+    path === "tools/release/packed-manifest.ts" ||
+    nativeDaemon.test(path) ||
+    path === "src/version.ts" ||
+    path === "bin/forge.ts" ||
+    path === "bin/install-native.ts" ||
+    path === "src/adapters/process/probe.ts" ||
+    path === "src/adapters/package-manager/install-script.ts" ||
+    path === "src/assembly/install-native.ts" ||
+    path === "test/tools/release/install-native-proof.ts" ||
+    path === "test/tools/release/install-native.integration.test.ts" ||
+    path === ".github/workflows/ci.yml"
+  );
+}
+
+export function nativePackageScope(paths: readonly string[] | null): boolean {
+  if (paths === null) return true;
+  return paths.some(isNativePackageInput);
+}
+
 export function nativeScope(paths: readonly string[] | null): boolean {
   if (paths === null) return true;
   return paths.some(
-    (path) =>
-      path === "native" ||
-      path.startsWith("native/") ||
-      path.startsWith("test/parity/") ||
-      path === "tools/release/native-packages.ts" ||
-      path === "tools/release/packed-manifest.ts" ||
-      nativeDaemon.test(path) ||
-      path === "src/version.ts" ||
-      path === "bin/forge.ts" ||
-      path === "bin/install-native.ts" ||
-      path === "src/adapters/process/probe.ts" ||
-      path === "src/adapters/package-manager/install-script.ts" ||
-      path === "src/assembly/install-native.ts" ||
-      path === "test/tools/release/install-native-proof.ts" ||
-      path === "test/tools/release/install-native.integration.test.ts" ||
-      path === ".github/workflows/ci.yml",
+    (path) => path.startsWith("test/parity/") || isNativePackageInput(path),
   );
 }
 const diffEvents = new Set(["pull_request", "merge_group"]);
@@ -553,6 +562,7 @@ export function classifyChange(
       comment_guard: true,
       ...subsystemScope(null),
       native: true,
+      native_packages: true,
     };
   if (EVENT !== "pull_request" && EVENT !== "merge_group")
     throw new Error("Changes requires a supported CI event");
@@ -576,12 +586,19 @@ export function classifyChange(
       ? subsystemScope(null)
       : scoped;
   if (paths === null)
-    return { scope: "full", ...fullRisks, ...subsystems, native: true };
+    return {
+      scope: "full",
+      ...fullRisks,
+      ...subsystems,
+      native: true,
+      native_packages: true,
+    };
   return {
     scope: EVENT === "pull_request" ? scopeOf(paths) : "full",
     ...windowsRisk(paths, guardPaths),
     ...subsystems,
     native: nativeScope(paths),
+    native_packages: nativePackageScope(paths),
   };
 }
 

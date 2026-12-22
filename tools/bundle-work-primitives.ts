@@ -2,13 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { writeGenerated } from "./gen/write.ts";
 
-async function inlineModule(
-  entry: string,
-  path: string,
-  marker: string,
-): Promise<string> {
-  if (entry.split(marker).length !== 2)
-    throw new Error(`Expected one import of ${path}`);
+export async function bundleModuleCode(path: string): Promise<string> {
   const result = await Bun.build({
     entrypoints: [path],
     target: "node",
@@ -19,11 +13,18 @@ async function inlineModule(
   const code = await result.outputs[0]!.text();
   if (new Bun.Transpiler({ loader: "js" }).scan(code).imports.length !== 0)
     throw new Error(`${path} must be self-contained`);
-  return entry.replace(
-    marker,
-    () =>
-      `(() => { const module = { exports: {} }; const exports = module.exports;\n${code}\nreturn module.exports; })()`,
-  );
+  return `(() => { const module = { exports: {} }; const exports = module.exports;\n${code}\nreturn module.exports; })()`;
+}
+
+async function inlineModule(
+  entry: string,
+  path: string,
+  marker: string,
+): Promise<string> {
+  if (entry.split(marker).length !== 2)
+    throw new Error(`Expected one import of ${path}`);
+  const bundled = await bundleModuleCode(path);
+  return entry.replace(marker, () => bundled);
 }
 
 export async function inlineWorkPrimitives(
@@ -51,54 +52,68 @@ export function inlineGithubEnv(entry: string, block: string): Promise<string> {
 
 if (import.meta.main) {
   const root = resolve(import.meta.dirname, "..");
-  for (const { block, module, specifier } of [
+  for (const { block, entry, module, specifier } of [
     {
       block: "work",
+      entry: "entry.cjs",
       module: "blocks/work/record-primitives.ts",
       specifier: "./record-primitives",
     },
     {
       block: "work",
+      entry: "entry.cjs",
       module: "blocks/work/file-declarations.ts",
       specifier: "./file-declarations",
     },
     {
+      block: "memory",
+      entry: "index.cjs",
+      module: "blocks/memory/pr-evidence.ts",
+      specifier: "./pr-evidence",
+    },
+    {
       block: "report",
+      entry: "entry.cjs",
       module: "blocks/report/store.ts",
       specifier: "./store",
     },
     {
       block: "agent",
+      entry: "entry.cjs",
       module: "contract/rooted-paths.ts",
       specifier: "../../contract/rooted-paths",
     },
     {
       block: "agent",
+      entry: "entry.cjs",
       module: "contract/env-value.ts",
       specifier: "../../contract/env-value",
     },
     {
       block: "accounts",
+      entry: "entry.cjs",
       module: "contract/display-text.ts",
       specifier: "../../contract/display-text",
     },
     {
       block: "work",
+      entry: "entry.cjs",
       module: "contract/github-env.ts",
       specifier: "../../contract/github-env",
     },
     {
       block: "check",
+      entry: "entry.cjs",
       module: "contract/github-env.ts",
       specifier: "../../contract/github-env",
     },
   ]) {
-    const entry = join(root, "dist/src/blocks", block, "entry.cjs");
+    const entryPath = join(root, "dist/src/blocks", block, entry);
     const marker = `require("${specifier}.ts")`;
     writeGenerated(
-      entry,
+      entryPath,
       await inlineModule(
-        readFileSync(entry, "utf8").replaceAll(
+        readFileSync(entryPath, "utf8").replaceAll(
           `require("${specifier}.js")`,
           marker,
         ),

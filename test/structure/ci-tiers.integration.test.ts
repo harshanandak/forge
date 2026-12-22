@@ -198,6 +198,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     cloud: "${{ steps.diff.outputs.cloud }}",
     team: "${{ steps.diff.outputs.team }}",
     native: "${{ steps.diff.outputs.native }}",
+    native_packages: "${{ steps.diff.outputs.native_packages }}",
     main_jobs:
       "${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
@@ -518,6 +519,7 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
     cloud: "CLOUD_CHANGED",
     team: "TEAM_CHANGED",
     native: "NATIVE_CHANGED",
+    native_packages: "NATIVE_PACKAGES_CHANGED",
   })) {
     assert.equal(
       jobs.changes?.outputs?.[output],
@@ -709,7 +711,7 @@ test("Native package CI builds, packs, checks, runs and uploads every table targ
   assert.equal(job.needs, "changes");
   assert.equal(
     job.if,
-    `(needs.changes.outputs.native == 'true' && ${outsideQuick}) || github.event_name == 'push'`,
+    `(needs.changes.outputs.native_packages == 'true' && ${outsideQuick}) || github.event_name == 'push'`,
   );
   const { include: rows = [] } = job.strategy?.matrix as {
     include?: Record<string, string>[];
@@ -890,6 +892,7 @@ const fixture = {
   CLOUD_CHANGED: "true",
   TEAM_CHANGED: "true",
   NATIVE_CHANGED: "false",
+  NATIVE_PACKAGES_CHANGED: "false",
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
@@ -904,6 +907,7 @@ const full = {
   TIER: "full",
   MAIN_JOBS: "true",
   NATIVE_CHANGED: "true",
+  NATIVE_PACKAGES_CHANGED: "true",
 };
 const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
 const fullJobs =
@@ -965,9 +969,14 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     { MAIN_JOBS: "true" },
   ],
   [
+    "parity-only PR",
+    `${ready} NATIVE`,
+    { NATIVE_CHANGED: "true", NATIVE_PACKAGES_CHANGED: "false" },
+  ],
+  [
     "native-change PR",
     `${ready} NATIVE NATIVE_PACKAGES`,
-    { NATIVE_CHANGED: "true" },
+    { NATIVE_CHANGED: "true", NATIVE_PACKAGES_CHANGED: "true" },
   ],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
   ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
@@ -975,7 +984,7 @@ const expectedJobs: [string, string, Record<string, string>][] = [
   [
     "native merge group",
     `${mergeJobs} NATIVE NATIVE_PACKAGES`,
-    { ...mergeGroup, NATIVE_CHANGED: "true" },
+    { ...mergeGroup, NATIVE_CHANGED: "true", NATIVE_PACKAGES_CHANGED: "true" },
   ],
   [
     "Windows-risk merge group",
@@ -1039,6 +1048,10 @@ const failures: [Record<string, string>, string][] = [
     { ...full, EVENT: "schedule", WINDOWS_CHANGED: "false" },
     "full tier selections",
   ],
+  [
+    { ...full, EVENT: "push", NATIVE_PACKAGES_CHANGED: "false" },
+    "full tier selections",
+  ],
   [{ ...full, EVENT: "push", NATIVE_CHANGED: "false" }, "full tier selections"],
 ];
 for (const [overrides, diagnostic] of failures) {
@@ -1070,7 +1083,37 @@ test("CI Gate accepts skipped subsystems for a packaged documentation PR", () =>
   assert.equal(result.exit, 0, result.log);
 }, 10_000);
 
-for (const flag of ["WINDOWS_CHANGED", "GUARD_CHANGED", "NATIVE_CHANGED"]) {
+test("CI Gate accepts only skipped native packaging for parity-only PRs and rejects non-skipped outcomes", () => {
+  const parityEnv = {
+    NATIVE_CHANGED: "true",
+    NATIVE_PACKAGES_CHANGED: "false",
+  };
+  const skipped = evaluateGate(`${ready} NATIVE`, {
+    ...parityEnv,
+    NATIVE_PACKAGES: "skipped",
+  });
+  assert.equal(skipped.exit, 0, skipped.log);
+  for (const outcome of ["success", "failure", "cancelled"]) {
+    const result = evaluateGate(`${ready} NATIVE`, {
+      ...parityEnv,
+      NATIVE_PACKAGES: outcome,
+    });
+    assert.ok(
+      result.log.includes(
+        `native-packages finished as '${outcome}', expected 'skipped'`,
+      ),
+      result.log,
+    );
+    assert.equal(result.exit, 1, result.log);
+  }
+}, 10_000);
+
+for (const flag of [
+  "WINDOWS_CHANGED",
+  "GUARD_CHANGED",
+  "NATIVE_CHANGED",
+  "NATIVE_PACKAGES_CHANGED",
+]) {
   test(`CI Gate rejects a malformed ${flag}`, () => {
     for (const [, passed, env] of expectedJobs) {
       for (const value of ["", "False", "0"]) {

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "status": { "enum": ["cleared", "open", "replayed", "none"] },
+    "id": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "revision": { "type": "integer", "minimum": 1 },
+    "pr": {
+      "type": "object",
+      "properties": {
+        "number": { "type": "integer", "minimum": 1 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "repository": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "base": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "mergeCommit": { "type": "string", "minLength": 40, "maxLength": 64 },
+        "mergedAt": { "type": "string", "minLength": 1, "maxLength": 40 }
+      },
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "url",
+        "repository",
+        "base",
+        "mergeCommit",
+        "mergedAt"
+      ]
+    },
+    "cleared": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string", "minLength": 1, "maxLength": 400 },
+          "obligation": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "receipt": { "type": "string", "minLength": 1, "maxLength": 500 }
+        },
+        "additionalProperties": false,
+        "required": ["target", "obligation", "receipt"]
+      }
+    },
+    "receipts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "target": { "type": "string", "minLength": 1, "maxLength": 400 },
+          "number": { "type": "integer", "minimum": 1 },
+          "url": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "mergeCommit": { "type": "string", "minLength": 40, "maxLength": 64 },
+          "mergedAt": { "type": "string", "minLength": 1, "maxLength": 40 }
+        },
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "target",
+          "number",
+          "url",
+          "mergeCommit",
+          "mergedAt"
+        ]
+      }
+    },
+    "stillOpen": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+    }
+  },
+  "additionalProperties": false,
+  "required": ["status", "id", "revision", "cleared", "receipts", "stillOpen"]
+}

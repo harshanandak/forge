@@ -109,6 +109,7 @@ test("Worker ingress holds every route unavailable before any Durable Object, MC
     POPPY_BROWSER_SESSION_ENDPOINT: "https://poppy.example/session",
     CLERK_PUBLISHABLE_KEY: `pk_test_${btoa("clerk.example.com$").replaceAll("=", "")}`,
     CLERK_SECRET_KEY: "sk_test_fixture",
+    CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
     PROJECTS: {
       idFromName: (name: string) => {
         objectCalls += 1;

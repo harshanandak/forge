@@ -102,8 +102,7 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
     if (issue !== undefined && !validIssue(issue)) return appReply(400);
     const [requested, projectDuplicate] = url.searchParams.getAll("project");
     if (projectDuplicate !== undefined) return appReply(400);
-    if (requested !== undefined && !isAdmitted(env, requested))
-      return appReply(400);
+    if (!isAdmitted(env, requested ?? bootstrap)) return appReply(400);
     const state = "forge-report." + random(),
       verifier = random();
     const data = [
@@ -173,8 +172,7 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
   }
   const [requested, projectDuplicate] = url.searchParams.getAll("project");
   if (projectDuplicate !== undefined) return appReply(400);
-  if (requested !== undefined && !isAdmitted(env, requested))
-    return appReply(400);
+  if (!isAdmitted(env, requested ?? bootstrap)) return appReply(400);
   const selected = requested ?? bootstrap;
   const probe = async (): Promise<{
     until?: number;
@@ -192,12 +190,14 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
   const { until, mismatch } = await probe();
   if (mismatch) return appReply(403);
   const [issue, duplicate] = url.searchParams.getAll("issue");
-  if (issue === undefined) return appPage(until !== undefined);
+  if (issue === undefined)
+    return appPage(until !== undefined, "", undefined, requested);
   const valid = duplicate === undefined && validIssue(issue);
-  if (until === undefined) return appPage(false, "", valid ? { issue } : {});
+  if (until === undefined)
+    return appPage(false, "", valid ? { issue } : {}, requested);
   if (!valid) return appReply(400);
   const reply = await fetchReport(selected, issue, until);
   if ((await probe()).until === until) return reply;
   void reply.body?.cancel().catch(() => undefined);
-  return appPage(false, "", {});
+  return appPage(false, "", {}, requested);
 }

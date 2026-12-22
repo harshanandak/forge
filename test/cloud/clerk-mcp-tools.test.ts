@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import manifestSchema from "../../src/blocks/work/schemas/ListItemsInput.json" with { type: "json" };
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
 import type { MemberRole } from "../../cloud/src/auth/directory.ts";
-import { MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
+import { MCP_TOOLS, PROJECT_PREFLIGHT_TOOL } from "../../cloud/src/mcp-read.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
@@ -62,6 +62,7 @@ async function setup(
     CLERK_PUBLISHABLE_KEY: publishableKey,
     CLERK_SECRET_KEY: "fixture-secret",
     CLERK_ISSUER: FRONTEND,
+    CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
     FORGE_OWNER_SUBJECT: "user_owner",
     PROJECTS: {
       idFromName: (name: string) => name,
@@ -265,6 +266,7 @@ test("the tool list is the nine MCP issue tools, the memory and block tools plus
     "decision_show",
     "head_write",
     "orient_and_claim",
+    "project_preflight",
     "submit_feedback",
   ]);
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
@@ -290,6 +292,7 @@ test("the tool list is the nine MCP issue tools, the memory and block tools plus
     "decision_show",
     "head_write",
     "orient_and_claim",
+    "project_preflight",
     "submit_feedback",
   ]);
   const read = {
@@ -326,6 +329,7 @@ test("the tool list is the nine MCP issue tools, the memory and block tools plus
     read,
     write,
     write,
+    read,
     write,
   ]);
   expect(Object.keys(body.result.tools[0]!.inputSchema.properties)).toEqual([
@@ -375,6 +379,7 @@ test("a viewer sees exactly the metadata-marked read-only tools", async () => {
     ...MCP_TOOLS,
     ...MEMORY_TOOLS,
     ...BLOCK_TOOLS,
+    PROJECT_PREFLIGHT_TOOL,
     FEEDBACK_TOOL,
   ];
   const readOnly = catalog

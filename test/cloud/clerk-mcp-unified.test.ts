@@ -6,7 +6,11 @@ import { isClerkMcpRoute } from "../../cloud/src/clerk-mcp.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
-import { LIST_PROJECTS_TOOL, MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
+import {
+  LIST_PROJECTS_TOOL,
+  MCP_TOOLS,
+  PROJECT_PREFLIGHT_TOOL,
+} from "../../cloud/src/mcp-read.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";
 import { guardFixture, probe } from "./v3-project.fixture.ts";
@@ -93,6 +97,7 @@ async function setup(
     CLERK_PUBLISHABLE_KEY: publishableKey,
     CLERK_SECRET_KEY: "fixture-secret",
     CLERK_ISSUER: FRONTEND,
+    CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
     FORGE_OWNER_SUBJECT: "user_owner",
     PROJECTS: {
       idFromName: (name: string) => name,
@@ -249,6 +254,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "decision_show",
     "head_write",
     "orient_and_claim",
+    "project_preflight",
     "submit_feedback",
   ]);
   const read = {
@@ -286,6 +292,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     read,
     write,
     write,
+    read,
     write,
   ]);
   expect(body.result.tools[0]!.inputSchema.properties).toEqual({});
@@ -368,6 +375,7 @@ test("a unified viewer sees only metadata-marked read-only tools and cannot writ
     ...MCP_TOOLS,
     ...MEMORY_TOOLS,
     ...BLOCK_TOOLS,
+    PROJECT_PREFLIGHT_TOOL,
     FEEDBACK_TOOL,
   ];
   const readOnly = catalog

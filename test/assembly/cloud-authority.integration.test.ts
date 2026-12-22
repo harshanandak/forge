@@ -5458,6 +5458,44 @@ const BOTH = JSON.stringify({
     cloud: { source: { builtin: "forge/cloud" } },
   },
 });
+const WORK_MEMORY = JSON.stringify({
+  schemaVersion: "forge.config/1",
+  blocks: {
+    work: { source: { builtin: "forge/work" } },
+    memory: { source: { builtin: "forge/memory" } },
+  },
+});
+test("issue.preflight through the catalog refuses on a bound project before nested reads", () =>
+  using({ config: WORK_MEMORY }, async (r) => {
+    const result = await r.assembly.catalog.invoke(
+      r.request("issue.preflight", {}),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_INVALID", message: notServed("issue.preflight") },
+    });
+    expect(r.net.calls).toHaveLength(0);
+    expect(r.sentinel?.mock.calls.length ?? 0).toBe(0);
+  }));
+test("issue.preflight through the catalog still packs local state on an unbound project", () =>
+  using(
+    { config: WORK_MEMORY, bind: false, creds: false, sentinel: false },
+    async (r) => {
+      const result = await r.assembly.catalog.invoke(
+        r.request("issue.preflight", {}),
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        result: {
+          visibility: "local",
+          decisions: [],
+          notes: [],
+          doc_drift: [],
+        },
+      });
+      expect(r.net.calls).toHaveLength(0);
+    },
+  ));
 /** What one real call saw: its envelope, and how often the runtime checked a request and ran one. */
 interface Refused {
   envelope: ResultEnvelope;
