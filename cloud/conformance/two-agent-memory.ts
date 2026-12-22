@@ -288,26 +288,43 @@ const mcp = async (
 };
 
 type Client = "a" | "b" | "p";
-const call = (
+const createdNotes = new Set<string>();
+const peerNotes = new Set<string>();
+const createdIssues = new Set<string>();
+
+const recordCreated = (client: Client, op: string, outcome: Outcome): void => {
+  const id = (outcome.value as { id?: unknown } | undefined)?.id;
+  if (!outcome.ok || typeof id !== "string") return;
+  if (op === "memory.add") (client === "p" ? peerNotes : createdNotes).add(id);
+  if (op === "issue.create") createdIssues.add(id);
+};
+
+const call = async (
   client: Client,
   op: string,
   input: unknown,
   context?: Record<string, unknown>,
-): Promise<Outcome> =>
-  client === "b"
+): Promise<Outcome> => {
+  const outcome = await (client === "b"
     ? mcp(cfg.project, cfg.tokenB, op, input)
     : client === "p"
       ? command(cfg.projectB, cfg.tokenP, op, input, context)
-      : command(cfg.project, cfg.tokenA, op, input, context);
+      : command(cfg.project, cfg.tokenA, op, input, context));
+  recordCreated(client, op, outcome);
+  return outcome;
+};
+
+const allSettledThenAll = async <T extends readonly unknown[] | []>(
+  jobs: T,
+) => {
+  await Promise.allSettled(jobs);
+  return Promise.all(jobs);
+};
 
 const sized = (n: number): string => "🧠" + "x".repeat(n - 1);
 const leaseCtx = (): Record<string, unknown> => ({
   session: { id: cfg.sessionA },
 });
-
-const createdNotes = new Set<string>();
-const peerNotes = new Set<string>();
-const createdIssues = new Set<string>();
 
 const show = async (client: Client, id: string): Promise<Outcome> =>
   call(client, "memory.show", { id });
@@ -449,7 +466,7 @@ async function concurrentAdds(): Promise<void> {
       );
     }
   }
-  const out = await Promise.all(jobs);
+  const out = await allSettledThenAll(jobs);
   for (const r of out) {
     expect(r.o.ok, `${r.client} add ${r.i}: ${r.o.status} ${r.o.code}`);
     const value = r.o.value as { id?: string; text?: string };
@@ -457,7 +474,6 @@ async function concurrentAdds(): Promise<void> {
     expect(typeof value?.id === "string", `${r.client} add ${r.i} no id`);
     expect(value.text === text, `${r.client} add ${r.i} text changed`);
     wanted.set(value.id!, text);
-    createdNotes.add(value.id!);
   }
   expect(wanted.size === 40, `${wanted.size} ids, expected 40`);
   const listed = await call("a", "cloud.memory-list", {
@@ -502,7 +518,6 @@ async function concurrentUpdates(): Promise<void> {
   expect(created.ok, `issue.create: ${created.code}`);
   const issue = (created.value as { id?: string }).id;
   expect(typeof issue === "string", "issue.create returned no id");
-  createdIssues.add(issue!);
   let aWins = 0;
   let bWins = 0;
   for (let round = 0; round < 6; round++) {
@@ -512,8 +527,7 @@ async function concurrentUpdates(): Promise<void> {
     });
     expect(created2.ok, `issue.create ${round}: ${created2.code}`);
     const id = (created2.value as { id?: string }).id!;
-    createdIssues.add(id);
-    const [ra, rb] = await Promise.all([
+    const [ra, rb] = await allSettledThenAll([
       call("a", "issue.claim", { id, ttlSeconds: 600 }, leaseCtx()),
       call("b", "issue.claim", { id, ttlSeconds: 600 }),
     ]);
@@ -584,12 +598,11 @@ async function concurrentUpdates(): Promise<void> {
   });
   expect(note.ok, `race note: ${note.code}`);
   const nid = (note.value as { id: string }).id;
-  createdNotes.add(nid);
   let proposed = 0;
   let withdrawn = 0;
   for (let round = 0; round < 8; round++) {
     const withdraw = round % 2 === 1;
-    const [ra, rb] = await Promise.all([
+    const [ra, rb] = await allSettledThenAll([
       call("a", "memory.propose-forget", { id: nid, withdraw }),
       call("b", "memory.propose-forget", { id: nid, withdraw }),
     ]);
@@ -627,7 +640,6 @@ async function crossAgentRecall(): Promise<void> {
   });
   expect(a.ok, `A add: ${a.code}`);
   const aId = (a.value as { id: string }).id;
-  createdNotes.add(aId);
   const bRead = await show("b", aId);
   expect(
     bRead.ok &&
@@ -640,7 +652,6 @@ async function crossAgentRecall(): Promise<void> {
   });
   expect(b.ok, `B add: ${b.code}`);
   const bId = (b.value as { id: string }).id;
-  createdNotes.add(bId);
   const aRead = await show("a", bId);
   expect(
     aRead.ok &&
@@ -675,7 +686,6 @@ async function longBodies(): Promise<void> {
     const wrote = await call(writer, "memory.add", { text, scope: SCOPE });
     expect(wrote.ok, `${name} write: ${wrote.code} ${wrote.status}`);
     const id = (wrote.value as { id: string }).id;
-    createdNotes.add(id);
     const read = await show(reader, id);
     expect(
       read.ok && (read.value as { text?: string }).text === text,
@@ -730,7 +740,7 @@ async function longBodies(): Promise<void> {
     return head + "y".repeat(2048 - [...head].length);
   };
   const wanted = new Map<string, string>();
-  const res = await Promise.all(
+  const res = await allSettledThenAll(
     Array.from({ length: 24 }, (_, i) =>
       call("a", "memory.add", { text: bigText(i), scope: BIG_SCOPE }),
     ),
@@ -738,7 +748,6 @@ async function longBodies(): Promise<void> {
   for (const [i, o] of res.entries()) {
     expect(o.ok, `big add ${i}: ${o.code}`);
     const value = o.value as { id: string };
-    createdNotes.add(value.id);
     wanted.set(value.id, bigText(i));
   }
   const listed = await call("a", "cloud.memory-list", {
@@ -779,7 +788,6 @@ async function storageBudgetRefusal(): Promise<void> {
     });
     if (o.ok) {
       added++;
-      createdNotes.add((o.value as { id: string }).id);
       continue;
     }
     expect(
@@ -813,7 +821,6 @@ async function isolation(): Promise<void> {
   });
   expect(marker.ok, `marker add: ${marker.code}`);
   const markerId = (marker.value as { id: string }).id;
-  peerNotes.add(markerId);
   const selfRead = await call("p", "memory.show", { id: markerId });
   expect(
     selfRead.ok && (selfRead.value as { text?: string }).text === markerText,
