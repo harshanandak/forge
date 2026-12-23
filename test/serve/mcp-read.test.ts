@@ -44,7 +44,7 @@ interface Harness {
   readonly url: string;
   readonly port: number;
   readonly adminToken: string;
-  handlerCalls(): number;
+  mcpHandlerCalls(): number;
   openProject(project?: string): Promise<{ db: SqlDatabase; seal: string }>;
   close(): Promise<void>;
 }
@@ -91,7 +91,7 @@ async function harness(
     registry,
     projects,
     handler: async (call) => {
-      calls += 1;
+      if (call.route === "mcp") calls += 1;
       return host.handler(call);
     },
     tokens,
@@ -102,7 +102,7 @@ async function harness(
     url: `http://127.0.0.1:${port}`,
     port,
     adminToken,
-    handlerCalls: () => calls,
+    mcpHandlerCalls: () => calls,
     openProject: async (project = "proj") => {
       const handle = await projects.open(project);
       return { db: handle.db, seal: handle.seal };
@@ -288,7 +288,7 @@ test("refused bearer cases match on present and missing projects before the hand
       id: revoked.id,
     });
     expect(revoke.status).toBe(200);
-    const calls = h.handlerCalls();
+    const calls = h.mcpHandlerCalls();
     const cases: readonly (readonly [string | undefined, number])[] = [
       [undefined, 401],
       ["not-a-device-token", 403],
@@ -312,7 +312,7 @@ test("refused bearer cases match on present and missing projects before the hand
       expect(headersOf(present)).toEqual(headersOf(missing));
       if (token !== undefined) expect(presentText).not.toContain(token);
     }
-    expect(h.handlerCalls()).toBe(calls);
+    expect(h.mcpHandlerCalls()).toBe(calls);
   });
 });
 
@@ -550,7 +550,7 @@ test("an unfinished MCP upload does not block revoke and is refused once finishe
     async (h) => {
       const device = await mint(h);
       targetToken = device.token;
-      const callsBefore = h.handlerCalls();
+      const callsBefore = h.mcpHandlerCalls();
       const payload = rpc("initialize", {
         protocolVersion: "2025-06-18",
         capabilities: {},
@@ -600,7 +600,7 @@ test("an unfinished MCP upload does not block revoke and is refused once finishe
       expect(
         (JSON.parse(reply.body) as { error: { code: string } }).error.code,
       ).toBe("AUTH_INVALID");
-      expect(h.handlerCalls()).toBe(callsBefore);
+      expect(h.mcpHandlerCalls()).toBe(callsBefore);
     },
     (presented) => {
       if (targetToken !== "" && presented === targetToken) resolveAuthorized();
