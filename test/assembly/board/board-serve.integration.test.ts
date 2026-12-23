@@ -23,6 +23,7 @@ import type { BoardCaller } from "../../../src/assembly/board/routes.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { bindingFor, PROJECT_ID } from "../cloud-fixture.ts";
 import { removeQuietly } from "../../spawn-budget.ts";
+import { projectTemp } from "../../support/project-temp.ts";
 import { comparePinnedBoardOutcomes } from "./conformance.ts";
 import outcomes from "./conformance-outcomes.json" with { type: "json" };
 
@@ -51,23 +52,14 @@ function enableBoard(root: string) {
   );
 }
 
-const ciWindowsOsDiskFlushCostTemp = "RUNNER_TEMP";
 const profileFixtureRoots: string[] = [];
 
 afterAll(() => {
   for (const profile of profileFixtureRoots) removeQuietly(profile);
 });
 
-function boardProjectTemp() {
-  return (
-    (process.platform === "win32"
-      ? process.env[ciWindowsOsDiskFlushCostTemp]
-      : undefined) || tmpdir()
-  );
-}
-
 function fixture() {
-  const root = mkdtempSync(join(boardProjectTemp(), "forge-board-serve-"));
+  const root = mkdtempSync(join(projectTemp(), "forge-board-serve-"));
   const profile = mkdtempSync(join(tmpdir(), "forge-board-profile-"));
   profileFixtureRoots.push(profile);
   enableBoard(root);

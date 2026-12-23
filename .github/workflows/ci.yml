@@ -35,6 +35,7 @@ env:
   COMMENT_GUARD_PATHS: >-
     tools/checks tools/lint tools/git-executable.ts tools/bun-builtin.ts
     tools/bun-lint-version.json test/structure/no-comments.integration.test.ts
+    test/support/project-temp.ts
     package.json bun.lock bunfig.toml .forge/config.yaml
 
 defaults:
