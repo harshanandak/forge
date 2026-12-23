@@ -74,6 +74,12 @@ const passingJson = '{"numTotalTests":1,"numFailedTests":0,"success":true}';
 const escape = String.fromCharCode(27);
 for (const [name, text] of [
   ["jest check title", `  ✓ handles ${failingJson}\nTests: 1 passed, 1 total`],
+  [
+    "windows jest check title",
+    `  √ handles ${failingJson}\nTests: 1 passed, 1 total`,
+  ],
+  ["jest todo title", `  ✎ handles ${failingJson}\nTests: 1 passed, 1 total`],
+  ["vitest todo title", ` □ handles ${failingJson}\nTests  1 passed (1)`],
   ["vitest check title", ` ✓ handles ${failingJson}\nTests  1 passed (1)`],
   [
     "colored jest check title",
@@ -106,6 +112,10 @@ for (const [name, text] of [
   [
     "jest check title beside a real failing report",
     `  ✓ handles ${failingJson}\n${failingJson}\nTests: 1 passed, 1 total`,
+  ],
+  [
+    "windows jest check title beside a real failing report",
+    `  √ handles ${failingJson}\n${failingJson}\nTests: 1 passed, 1 total`,
   ],
   [
     "vitest check title beside a real failing report",

@@ -187,7 +187,7 @@ class StructuredReports {
         if (this.prefix.length < 128) this.prefix.push(byte);
         if (
           byte !== 123 ||
-          /^\s*(?:\((?:pass|fail|skip|todo)\)|[✓✔✕✗✖×○↓])/.test(
+          /^\s*(?:\((?:pass|fail|skip|todo)\)|[✓✔√✕✗✖×○↓✎□])/.test(
             stripVTControlCharacters(Buffer.from(this.prefix).toString("utf8")),
           )
         )
