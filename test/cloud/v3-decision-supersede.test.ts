@@ -1,0 +1,408 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { canonicalJson } from "../../src/core/config/pointer.ts";
+import { AGENT_MCP_TOOLS } from "../../cloud/src/clerk-mcp.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
+import { authorityFault } from "../../cloud/src/v3-authority.ts";
+import {
+  obligationKey,
+  supersedeEffect,
+  validateSupersedeInput,
+  validateSupersedeWrites,
+  type SupersedeDecisionValue,
+  type SupersedeInput,
+  type SupersedeWrite,
+} from "../../cloud/src/v3-decision-supersede.ts";
+import { verifyRecordFrame } from "../../cloud/src/v3-record-transitions.ts";
+import type { Frame } from "../../cloud/src/v3-store.ts";
+
+setDefaultTimeout(30_000);
+
+const TIME = Date.parse("2026-12-23T06:00:00.000Z");
+const AT = new Date(TIME).toJSON();
+
+const adoptedPredecessor = (
+  overrides: Partial<SupersedeDecisionValue> = {},
+): SupersedeDecisionValue => ({
+  id: "ADR-001",
+  number: 1,
+  revision: 2,
+  title: "Use v1 storage",
+  text: "Original storage choice",
+  consequences: "Simple local layout",
+  premises: ["Single writer"],
+  status: "adopted",
+  proposedAt: "2026-12-20T00:00:00.000Z",
+  updatedAt: "2026-12-21T00:00:00.000Z",
+  pendingDocTargets: ["docs/old.md"],
+  ...overrides,
+});
+
+const validInput = (
+  overrides: Partial<SupersedeInput> = {},
+): SupersedeInput => ({
+  id: "ADR-001",
+  expectRevision: 2,
+  title: "Use v2 storage",
+  text: "Atomic supersession storage",
+  consequences: "Tracks doc obligations",
+  docTargets: ["docs/cloud.md", "docs/old.md"],
+  ...overrides,
+});
+
+const baseArgs = () => ({
+  predecessor: adoptedPredecessor(),
+  predecessorRevision: 2,
+  floor: 1,
+  input: validInput(),
+  time: TIME,
+});
+
+const replaceWrite = (
+  writes: readonly SupersedeWrite[],
+  key: string,
+  fn: (value: Record<string, unknown>) => Record<string, unknown>,
+): SupersedeWrite[] =>
+  writes.map((write) =>
+    write.key === key
+      ? {
+          key,
+          value: fn(
+            JSON.parse(canonicalJson(write.value)) as Record<string, unknown>,
+          ) as unknown as SupersedeWrite["value"],
+        }
+      : write,
+  );
+
+test("accepted supersede transition matches local record shape and revision steps field by field", () => {
+  const args = baseArgs();
+  const outcome = supersedeEffect(args);
+  expect(outcome.ok).toBe(true);
+  if (!outcome.ok) return;
+
+  const { writes, result } = outcome.value;
+  const targets = ["docs/old.md", "docs/cloud.md"];
+  const oldKey = obligationKey(2, "docs/old.md");
+  const cloudKey = obligationKey(2, "docs/cloud.md");
+
+  expect(result).toEqual({
+    status: "superseded",
+    id: "ADR-002",
+    revision: 1,
+    predecessorId: "ADR-001",
+    predecessorRevision: 3,
+    docTargets: targets,
+    obligations: [
+      {
+        key: oldKey,
+        target: "docs/old.md",
+        decisionId: "ADR-002",
+        decisionRevision: 1,
+        status: "pending",
+      },
+      {
+        key: cloudKey,
+        target: "docs/cloud.md",
+        decisionId: "ADR-002",
+        decisionRevision: 1,
+        status: "pending",
+      },
+    ],
+  });
+
+  expect(writes).toEqual([
+    { key: "decisions", value: { floor: 2 } },
+    {
+      key: "decision-1",
+      value: {
+        ...args.predecessor,
+        revision: 3,
+        status: "superseded",
+        supersededBy: "ADR-002",
+        updatedAt: AT,
+      },
+    },
+    {
+      key: "decision-2",
+      value: {
+        id: "ADR-002",
+        number: 2,
+        revision: 1,
+        title: "Use v2 storage",
+        text: "Atomic supersession storage",
+        consequences: "Tracks doc obligations",
+        status: "adopted",
+        proposedAt: AT,
+        updatedAt: AT,
+        supersedes: "ADR-001",
+        pendingDocTargets: targets,
+      },
+    },
+    {
+      key: oldKey,
+      value: {
+        decisionId: "ADR-002",
+        decisionRevision: 1,
+        target: "docs/old.md",
+        status: "pending",
+        supersedes: "ADR-001",
+      },
+    },
+    {
+      key: cloudKey,
+      value: {
+        decisionId: "ADR-002",
+        decisionRevision: 1,
+        target: "docs/cloud.md",
+        status: "pending",
+        supersedes: "ADR-001",
+      },
+    },
+  ]);
+
+  expect(validateSupersedeWrites({ ...args, writes })).toEqual({ ok: true });
+}, 30_000);
+
+test("refuses missing, already superseded, and proposed predecessors", () => {
+  const missing = supersedeEffect({
+    ...baseArgs(),
+    predecessor: undefined,
+    predecessorRevision: undefined,
+  });
+  expect(missing).toEqual({
+    ok: false,
+    code: "NOT_FOUND",
+    message: "Decision ADR-001 was not found",
+  });
+
+  const superseded = supersedeEffect({
+    ...baseArgs(),
+    predecessor: adoptedPredecessor({
+      status: "superseded",
+      supersededBy: "ADR-002",
+    }),
+  });
+  expect(superseded).toEqual({
+    ok: false,
+    code: "INPUT_CONFLICT",
+    message: "Decision ADR-001 is superseded",
+  });
+
+  const proposed = supersedeEffect({
+    ...baseArgs(),
+    predecessor: adoptedPredecessor({ status: "proposed" }),
+  });
+  expect(proposed).toEqual({
+    ok: false,
+    code: "INPUT_CONFLICT",
+    message: "Decision ADR-001 is proposed",
+  });
+}, 30_000);
+
+test("refuses expected revision mismatch and concurrent existing successor", () => {
+  const mismatch = supersedeEffect({
+    ...baseArgs(),
+    input: validInput({ expectRevision: 1 }),
+  });
+  expect(mismatch).toEqual({
+    ok: false,
+    code: "REVISION_CONFLICT",
+    message: "Decision ADR-001 revision is 2",
+  });
+
+  const concurrent = supersedeEffect({
+    ...baseArgs(),
+    existingSuccessor: { id: "ADR-002", number: 2 },
+  });
+  expect(concurrent).toEqual({
+    ok: false,
+    code: "INPUT_CONFLICT",
+    message: "Successor decision-2 already exists",
+  });
+}, 30_000);
+
+test("refuses successor not in required adopted revision-1 state", () => {
+  const args = baseArgs();
+  const effect = supersedeEffect(args);
+  if (!effect.ok) throw new Error("expected ok");
+
+  const notAdopted = replaceWrite(effect.value.writes, "decision-2", (v) => ({
+    ...v,
+    status: "proposed",
+  }));
+  expect(validateSupersedeWrites({ ...args, writes: notAdopted })).toEqual({
+    ok: false,
+    reason: "successor must be adopted at revision 1",
+  });
+
+  const badRevision = replaceWrite(effect.value.writes, "decision-2", (v) => ({
+    ...v,
+    revision: 2,
+  }));
+  expect(validateSupersedeWrites({ ...args, writes: badRevision })).toEqual({
+    ok: false,
+    reason: "successor must be adopted at revision 1",
+  });
+}, 30_000);
+
+test("refuses links naming another decision on predecessor, successor, or obligation", () => {
+  const args = baseArgs();
+  const effect = supersedeEffect(args);
+  if (!effect.ok) throw new Error("expected ok");
+  const cloudKey = obligationKey(2, "docs/cloud.md");
+
+  const badPredLink = replaceWrite(effect.value.writes, "decision-1", (v) => ({
+    ...v,
+    supersededBy: "ADR-099",
+  }));
+  expect(validateSupersedeWrites({ ...args, writes: badPredLink })).toEqual({
+    ok: false,
+    reason: "predecessor supersededBy must link to ADR-002",
+  });
+
+  const badSuccLink = replaceWrite(effect.value.writes, "decision-2", (v) => ({
+    ...v,
+    supersedes: "ADR-099",
+  }));
+  expect(validateSupersedeWrites({ ...args, writes: badSuccLink })).toEqual({
+    ok: false,
+    reason: "successor supersedes must link to ADR-001",
+  });
+
+  const badObDecision = replaceWrite(effect.value.writes, cloudKey, (v) => ({
+    ...v,
+    decisionId: "ADR-099",
+  }));
+  expect(validateSupersedeWrites({ ...args, writes: badObDecision })).toEqual({
+    ok: false,
+    reason: `obligation ${cloudKey} links another decision`,
+  });
+
+  const badObPred = replaceWrite(effect.value.writes, cloudKey, (v) => ({
+    ...v,
+    supersedes: "ADR-099",
+  }));
+  expect(validateSupersedeWrites({ ...args, writes: badObPred })).toEqual({
+    ok: false,
+    reason: `obligation ${cloudKey} links another decision`,
+  });
+}, 30_000);
+
+test("refuses partial, duplicate, and unexpected write sets", () => {
+  const args = baseArgs();
+  const effect = supersedeEffect(args);
+  if (!effect.ok) throw new Error("expected ok");
+  const { writes } = effect.value;
+
+  for (const dropKey of [
+    "decisions",
+    "decision-1",
+    "decision-2",
+    obligationKey(2, "docs/cloud.md"),
+  ]) {
+    const partial = writes.filter((write) => write.key !== dropKey);
+    expect(validateSupersedeWrites({ ...args, writes: partial })).toEqual({
+      ok: false,
+      reason: `missing write key ${dropKey}`,
+    });
+  }
+
+  const extra = [...writes, { key: "note-1", value: { floor: 1 } }];
+  expect(validateSupersedeWrites({ ...args, writes: extra })).toEqual({
+    ok: false,
+    reason: "unexpected write key note-1",
+  });
+
+  const duplicate = [...writes, writes[0]!];
+  expect(validateSupersedeWrites({ ...args, writes: duplicate })).toEqual({
+    ok: false,
+    reason: "duplicate write key decisions",
+  });
+}, 30_000);
+
+test("refuses any change to a predecessor field the transition does not own", () => {
+  const args = baseArgs();
+  const effect = supersedeEffect(args);
+  if (!effect.ok) throw new Error("expected ok");
+
+  for (const patch of [
+    { title: "Tampered title" },
+    { text: "Tampered body" },
+    { premises: ["Injected premise"] },
+    { proposedAt: AT },
+  ]) {
+    const mutated = replaceWrite(effect.value.writes, "decision-1", (v) => ({
+      ...v,
+      ...patch,
+    }));
+    expect(validateSupersedeWrites({ ...args, writes: mutated })).toEqual({
+      ok: false,
+      reason: "predecessor changed a field outside the transition",
+    });
+  }
+}, 30_000);
+
+test("validateSupersedeInput rejects self-asserted approval or project fields", () => {
+  expect(
+    validateSupersedeInput({
+      ...validInput(),
+      approval: { by: "owner", quote: "ok" },
+    }),
+  ).toBeUndefined();
+  expect(
+    validateSupersedeInput({
+      ...validInput(),
+      project: "proj-b",
+    }),
+  ).toBeUndefined();
+  expect(validateSupersedeInput(validInput())).toBeDefined();
+}, 30_000);
+
+test("hosted writer, authority checker, and MCP surfaces still refuse decision.supersede", () => {
+  const slots = new Map<string, unknown>([
+    ["decisions", { floor: 1 }],
+    ["decision-1", adoptedPredecessor()],
+  ]);
+  const snapshot = canonicalJson([...slots.entries()]);
+  const scope = {
+    family: "command",
+    principal: `sha256:${"b".repeat(64)}`,
+    version: 2,
+  };
+  const frame = {
+    format: "forge-cloud-commit/3",
+    sequence: 2,
+    operation: "decision.supersede",
+    time: TIME,
+    events: [],
+    outcome: {
+      id: `c2:${"c".repeat(64)}`,
+      fingerprint: canonicalJson({
+        scope: { principal: scope.principal, version: 2 },
+        input: `sha256:${"d".repeat(64)}`,
+      }),
+      scope,
+      status: "ok",
+      result: { status: "superseded" },
+      retryUntil: TIME + 86_400_000,
+    },
+  } as unknown as Frame;
+
+  expect(
+    authorityFault(frame as unknown as Record<string, unknown>),
+  ).toBeDefined();
+  expect(() =>
+    verifyRecordFrame(
+      frame,
+      0,
+      () => undefined,
+      () => new Error("REFUSED"),
+      (collection, key) =>
+        collection === "memory" ? slots.get(key) : undefined,
+    ),
+  ).toThrow();
+  expect(canonicalJson([...slots.entries()])).toBe(snapshot);
+  expect(MEMORY_TOOLS.some((tool) => tool.name === "decision_supersede")).toBe(
+    false,
+  );
+  expect(AGENT_MCP_TOOLS.has("decision_supersede")).toBe(false);
+}, 30_000);
