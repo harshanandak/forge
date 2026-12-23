@@ -102,16 +102,14 @@ export type ReceiptEvidence = {
 };
 export interface ReceiptsService {
   get(id: string): ReceiptEvidence | undefined;
-  supersededBy?(id: string): ReceiptEvidence | undefined;
+  supersededBy(id: string): ReceiptEvidence | undefined;
 }
 /** Exposes verified evidence, never the backing namespace or its write methods. */
 export function createReceiptsService(
   scope: ServiceScope,
-  state: Pick<StateClient, "get"> & { readonly list?: StateClient["list"] },
+  state: Pick<StateClient, "get" | "list">,
 ): ReceiptsService {
-  const read = (id: string): ReceiptSummary | undefined => {
-    const value = state.get(`runs/${id}`)?.value;
-    if (value === undefined) return undefined;
+  const verify = (id: string, value: unknown): ReceiptSummary => {
     if (
       typeof value !== "object" ||
       value === null ||
@@ -142,6 +140,10 @@ export function createReceiptsService(
       ),
     };
   };
+  const read = (id: string): ReceiptSummary | undefined => {
+    const value = state.get(`runs/${id}`)?.value;
+    return value === undefined ? undefined : verify(id, value);
+  };
   const evidence = (receipt: ReceiptSummary): ReceiptEvidence =>
     Object.freeze({
       id: receipt.id,
@@ -163,22 +165,24 @@ export function createReceiptsService(
     supersededBy(id: string) {
       active(scope);
       const presented = read(id);
-      if (presented === undefined || typeof state.list !== "function")
-        return undefined;
+      if (presented === undefined) return undefined;
+      const targetSubject = presented.subject.toLowerCase();
       const candidates = state.list("runs/").flatMap((record) => {
         const value = record.value;
         if (typeof value !== "object" || value === null) return [];
         const row = value as Record<string, unknown>;
         if (
+          typeof row.id !== "string" ||
+          typeof row.subject !== "string" ||
+          row.subject.toLowerCase() !== targetSubject ||
           typeof row.inputsDigest !== "string" ||
-          record.key !== `runs/${String(row.id)}` ||
+          record.key !== `runs/${row.id}` ||
           typeof row.checkedAt !== "string" ||
           !Number.isFinite(Date.parse(row.checkedAt))
         )
           return [];
         try {
-          const summary = read(String(row.id));
-          return summary === undefined ? [] : [summary];
+          return [verify(row.id, value)];
         } catch {
           return [];
         }

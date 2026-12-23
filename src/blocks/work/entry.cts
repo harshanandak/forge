@@ -164,7 +164,6 @@ type CloseIssue = (
   deliveredUrl?: string,
   hostedProof?: string,
   learnFiles?: LearnFiles,
-  allowSuperseded?: boolean,
 ) => Promise<TrackerItem>;
 type LaneRef = ItemRef & { attempt?: string };
 type CloseLaneInput = LaneRef & {
@@ -6445,7 +6444,6 @@ const operations: Operations<WorkOperations> = {
           pull.url,
           hostedProof,
           recovering ? undefined : learnFiles,
-          progress !== undefined,
         );
         if (keepOpen) current = checkedIssue;
         if (!linked)
@@ -6464,7 +6462,6 @@ const operations: Operations<WorkOperations> = {
           pull.url,
           hostedProof,
           learnFiles,
-          progress !== undefined,
         );
       if (!matching) {
         const written = recovering
@@ -7257,7 +7254,6 @@ const operations: Operations<WorkOperations> = {
     deliveredUrl?: string,
     hostedProof?: string,
     learnFiles?: LearnFiles,
-    allowSuperseded = false,
   ) => {
     services = withReadFence(services, input.id, config, [
       "slots",
@@ -7290,7 +7286,7 @@ const operations: Operations<WorkOperations> = {
         input.receipt,
         "Cannot verify receipt: the receipts slot is unbound; bind forge.receipts@1 or omit receipt and supply withoutReceipt",
         "Closing requires an existing verified PASS receipt",
-        !alreadyClosedWithReceipt && !allowSuperseded,
+        !alreadyClosedWithReceipt,
       );
       let link = deliveryLinks(state, id).findLast(
         (link) => deliveredUrl === undefined || link.url === deliveredUrl,

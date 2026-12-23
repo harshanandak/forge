@@ -44,7 +44,7 @@ const merged = {
   mergeCommit: { oid: merge },
 };
 
-test("lane close retries an injected landing-comment write failure exactly once", async () => {
+function laneCloseFixture(interrupt: "comment" | "close") {
   type Row = {
     key: string;
     value: Record<string, unknown>;
@@ -71,7 +71,12 @@ test("lane close retries an injected landing-comment write failure exactly once"
   put("link:work-1:1", { relation: "delivers", url: pr });
   const lane = { issue: "work-1", branch: "b", worktree: "/w", brief: "" };
   const files = new Map([["forge-lanes.json", JSON.stringify([lane])]]);
-  const flags = { fail: true, present: true, branch: true };
+  const flags = {
+    failComment: interrupt === "comment",
+    failClose: interrupt === "close",
+    present: true,
+    branch: true,
+  };
   const blockerRef: {
     current: { id: string; status: string; subject: string } | undefined;
   } = { current: undefined };
@@ -98,11 +103,21 @@ test("lane close retries an injected landing-comment write failure exactly once"
           put(prefix + (comments.length + 1), { id: input.id, body: note })
         );
       },
-      put: (key: string, value: Record<string, unknown>) => put(key, value),
+      put: (key: string, value: Record<string, unknown>) => {
+        if (
+          key === "issue:work-1" &&
+          value.status === "closed" &&
+          flags.failClose
+        ) {
+          flags.failClose = false;
+          throw new Error("injected close failure");
+        }
+        return put(key, value);
+      },
       // The landing note is a numbered write, so the injected failure fires at the numbered-write seam.
       putNext: (prefix: string, build: Parameters<typeof fakeNext>[2]) => {
-        if (prefix.startsWith("comment:") && flags.fail) {
-          flags.fail = false;
+        if (prefix.startsWith("comment:") && flags.failComment) {
+          flags.failComment = false;
           throw new Error("injected comment failure");
         }
         return fakeNext(
@@ -191,6 +206,12 @@ test("lane close retries an injected landing-comment write failure exactly once"
     signal: new AbortController().signal,
     deadline: Number.MAX_SAFE_INTEGER,
   };
+  return { rows, files, flags, blockerRef, services, call };
+}
+
+test("lane close retries an injected landing-comment write failure exactly once", async () => {
+  const { rows, flags, blockerRef, services, call } =
+    laneCloseFixture("comment");
   await expect(operations["lane.close"]!(call)).rejects.toThrow(
     "injected comment failure",
   );
@@ -203,6 +224,40 @@ test("lane close retries an injected landing-comment write failure exactly once"
   };
   await operations["lane.close"]!(call);
   expect(services.state.count("comment:")).toBe(1);
+  expect(flags.present).toBe(false);
+  expect(flags.branch).toBe(false);
+});
+test("lane close interrupted before issue close refuses a newer FAIL then succeeds after a newer PASS", async () => {
+  const { rows, files, flags, blockerRef, call } = laneCloseFixture("close");
+  await expect(operations["lane.close"]!(call)).rejects.toThrow(
+    "injected close failure",
+  );
+  expect(rows.get("issue:work-1")?.value.status).toBe("open");
+  expect([...files.keys()].some((name) => name !== "forge-lanes.json")).toBe(
+    true,
+  );
+  blockerRef.current = {
+    id: "newer-fail-receipt",
+    status: "FAIL",
+    subject: merge,
+  };
+  const previous = globals.fail;
+  globals.fail = refuse;
+  try {
+    await operations["lane.close"]!(call);
+    throw new Error("Expected superseded lane close resume to refuse");
+  } catch (error) {
+    expect(error).toBeInstanceOf(ForgeFailure);
+    expect((error as ForgeFailure).error).toMatchObject({
+      code: "RECEIPT_SUPERSEDED",
+    });
+  } finally {
+    globals.fail = previous;
+  }
+  expect(rows.get("issue:work-1")?.value.status).toBe("open");
+  blockerRef.current = undefined;
+  await operations["lane.close"]!(call);
+  expect(rows.get("issue:work-1")?.value.status).toBe("closed");
   expect(flags.present).toBe(false);
   expect(flags.branch).toBe(false);
 });

@@ -35,6 +35,7 @@ test("verified receipt reads preserve subject and reject a tampered subject", ()
               updatedBy: { kind: "human", id: "test" },
             }
           : undefined,
+      list: () => [],
     },
   );
   expect(service.get(body.id)).toEqual({
@@ -45,7 +46,7 @@ test("verified receipt reads preserve subject and reject a tampered subject", ()
   });
   expect(service.get("absent")).toBeUndefined();
   expect(Object.keys(service)).toEqual(["get", "supersededBy"]);
-  expect(service.supersededBy?.(body.id)).toBeUndefined();
+  expect(service.supersededBy(body.id)).toBeUndefined();
   value = { ...value, subject: "c".repeat(40) };
   expect(() => service.get(body.id)).toThrow("Receipt integrity failed");
 }, 1000);
@@ -135,6 +136,7 @@ test("supersededBy names a newer FAIL for the same check and subject only", () =
     updatedAt: "2026-10-28T00:00:00Z",
     updatedBy: { kind: "human", id: "test" } as const,
   });
+  const getCalls: string[] = [];
   const service = createReceiptsService(
     {
       op: "fixture.read",
@@ -145,6 +147,7 @@ test("supersededBy names a newer FAIL for the same check and subject only", () =
     },
     {
       get: (key) => {
+        getCalls.push(key);
         const id = key.slice(5);
         const value = values.get(id);
         return value === undefined ? undefined : record(key, value);
@@ -155,19 +158,20 @@ test("supersededBy names a newer FAIL for the same check and subject only", () =
           .map(([id, value]) => record(`runs/${id}`, value)),
     },
   );
-  expect(service.supersededBy?.(passId)).toMatchObject({
+  expect(service.supersededBy(passId)).toMatchObject({
     id: failId,
     status: "FAIL",
     subject,
   });
-  expect(service.supersededBy?.(failId)).toBeUndefined();
+  expect(getCalls).toEqual([`runs/${passId}`]);
+  expect(service.supersededBy(failId)).toBeUndefined();
   values.set(
     newerPassId,
     signedReceipt(newerPassId, "PASS", "2026-10-28T02:00:00Z", subject, [
       ["ci", "PASS"],
     ]),
   );
-  expect(service.supersededBy?.(passId)).toBeUndefined();
+  expect(service.supersededBy(passId)).toBeUndefined();
   values.set(
     otherCheckFailId,
     signedReceipt(otherCheckFailId, "FAIL", "2026-10-28T03:00:00Z", subject, [
@@ -184,6 +188,28 @@ test("supersededBy names a newer FAIL for the same check and subject only", () =
       [["ci", "FAIL"]],
     ),
   );
-  expect(service.supersededBy?.(newerPassId)).toBeUndefined();
-  expect(service.supersededBy?.(passId)).toBeUndefined();
+  expect(service.supersededBy(newerPassId)).toBeUndefined();
+  expect(service.supersededBy(passId)).toBeUndefined();
+  const damagedOtherId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa6";
+  const damagedSameId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa7";
+  values.set(damagedOtherId, {
+    ...signedReceipt(
+      damagedOtherId,
+      "FAIL",
+      "2026-10-28T05:00:00Z",
+      otherSubject,
+      [["ci", "FAIL"]],
+    ),
+    subject: otherSubject,
+    reason: "tampered",
+  });
+  values.set(damagedSameId, {
+    ...signedReceipt(damagedSameId, "FAIL", "2026-10-28T05:00:00Z", subject, [
+      ["ci", "FAIL"],
+    ]),
+    reason: "tampered",
+  });
+  getCalls.length = 0;
+  expect(service.supersededBy(passId)).toBeUndefined();
+  expect(getCalls).toEqual([`runs/${passId}`]);
 }, 1000);
