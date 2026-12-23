@@ -11,7 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNodeFileCapture } from "../../../src/adapters/node-runtime/capture.ts";
-import { Catalog, CapturedBlock } from "../../../src/core/catalog/index.ts";
+import {
+  Catalog,
+  CapturedBlock,
+  captureBlock,
+} from "../../../src/core/catalog/index.ts";
+import { TrustStore, admit, grant } from "../../fixtures/owner-approval.ts";
 import { INTERFACE_DOCUMENTS } from "../../../src/generated/schemas.ts";
 import type {
   BlockManifest,
@@ -201,4 +206,215 @@ test("Forge version constraints reject incompatible blocks and accept contract c
       ),
     /INPUT_INVALID/,
   );
+}, 5000);
+
+const capturedManifest = (extra: Record<string, unknown> = {}) => ({
+  schemaVersion: "forge.block/1",
+  id: "example.org/sample",
+  version: "1.0.0",
+  authorAbi: "forge.author/v1",
+  profile: "trusted-action-sync/v1",
+  entry: "index.cjs",
+  docs: "docs.json",
+  operations: { "sample.run": operation },
+  ...extra,
+});
+
+function capturedFiles(
+  manifest: unknown,
+  extra: Record<string, string> = {},
+): ReadonlyMap<string, string> {
+  return new Map<string, string>([
+    ["block.json", JSON.stringify(manifest)],
+    ["index.cjs", "module.exports = {};"],
+    ["docs.json", "{}"],
+    ["input.json", "{}"],
+    ["output.json", "{}"],
+    ...Object.entries(extra),
+  ]);
+}
+
+function captureFiles(files: ReadonlyMap<string, string>) {
+  return captureBlock("./sample", {
+    open: () => ({
+      ownership: "borrowed",
+      value: {
+        read: (name) => {
+          const text = files.get(name);
+          if (text === undefined) throw new Error(`ENOENT: ${name}`);
+          return new TextEncoder().encode(text);
+        },
+      },
+    }),
+  });
+}
+
+test("a manifest without distribution stays valid and keeps its captured digest", () => {
+  const block = captureFiles(capturedFiles(capturedManifest()));
+  assert.equal(block.manifest.distribution, undefined);
+  assert.equal(
+    block.digest,
+    "sha256:71232fec839afbe9d335bc3f12b8799c0ac6eddaf59c9354f35e8c0b82511933",
+  );
+}, 5000);
+
+test("capture accepts manifest-only and state distribution declarations", () => {
+  const manifestOnly = captureFiles(
+    capturedFiles(
+      capturedManifest({
+        distribution: {
+          schemaVersion: "forge.distribution/1",
+          manifest: { publish: false },
+        },
+      }),
+    ),
+  );
+  assert.equal(manifestOnly.manifest.distribution?.manifest.publish, false);
+  const withState = captureFiles(
+    capturedFiles(
+      capturedManifest({
+        distribution: {
+          schemaVersion: "forge.distribution/1",
+          manifest: { publish: true },
+          state: {
+            scope: "project",
+            protection: "e2ee",
+            schema: "state.schema.json",
+            containsSecrets: true,
+          },
+        },
+      }),
+      { "state.schema.json": JSON.stringify({ type: "object" }) },
+    ),
+  );
+  assert.equal(withState.manifest.distribution?.state?.scope, "project");
+  assert.equal(withState.validate("state.schema.json", {}), true);
+  assert.equal(withState.validate("state.schema.json", 1), false);
+}, 5000);
+
+for (const [name, distribution] of [
+  [
+    "an unknown property",
+    {
+      schemaVersion: "forge.distribution/1",
+      manifest: { publish: true },
+      gateway: {},
+    },
+  ],
+  [
+    "an rpc field",
+    {
+      schemaVersion: "forge.distribution/1",
+      manifest: { publish: true },
+      rpc: { url: "https://example.org" },
+    },
+  ],
+  [
+    "a wrong schemaVersion",
+    { schemaVersion: "forge.distribution/2", manifest: { publish: true } },
+  ],
+  [
+    "state with publish false",
+    {
+      schemaVersion: "forge.distribution/1",
+      manifest: { publish: false },
+      state: {
+        scope: "project",
+        protection: "standard",
+        schema: "state.json",
+      },
+    },
+  ],
+  [
+    "containsSecrets with standard protection",
+    {
+      schemaVersion: "forge.distribution/1",
+      manifest: { publish: true },
+      state: {
+        scope: "user",
+        protection: "standard",
+        schema: "state.json",
+        containsSecrets: true,
+      },
+    },
+  ],
+  [
+    "a state schema path that escapes the block",
+    {
+      schemaVersion: "forge.distribution/1",
+      manifest: { publish: true },
+      state: {
+        scope: "org",
+        protection: "e2ee",
+        schema: "../state.json",
+      },
+    },
+  ],
+] as const)
+  test(`capture refuses a distribution declaration with ${name}`, () => {
+    assert.throws(
+      () => captureFiles(capturedFiles(capturedManifest({ distribution }))),
+      /INPUT_INVALID/,
+    );
+  }, 5000);
+
+test("capture refuses a state schema file that was not captured", () => {
+  assert.throws(
+    () =>
+      captureFiles(
+        capturedFiles(
+          capturedManifest({
+            distribution: {
+              schemaVersion: "forge.distribution/1",
+              manifest: { publish: true },
+              state: {
+                scope: "org",
+                protection: "standard",
+                schema: "missing.schema.json",
+              },
+            },
+          }),
+        ),
+      ),
+    /missing\.schema\.json/,
+  );
+}, 5000);
+
+test("new manifest bytes need fresh admission and no grant carries over; old bytes roll back", () => {
+  const base = capturedFiles(capturedManifest());
+  const original = captureFiles(base);
+  const trust = new TrustStore();
+  admit(trust, original.digest);
+  grant(trust, original.digest, ["sample:write"]);
+  const declared = captureFiles(
+    capturedFiles(
+      capturedManifest({
+        version: "1.1.0",
+        distribution: {
+          schemaVersion: "forge.distribution/1",
+          manifest: { publish: true },
+        },
+      }),
+    ),
+  );
+  assert.notEqual(declared.digest, original.digest);
+  assert.throws(() => trust.check(declared.digest, []), /ADMISSION_REQUIRED/);
+  admit(trust, declared.digest);
+  assert.throws(
+    () => trust.check(declared.digest, ["sample:write"]),
+    /GRANT_REQUIRED/,
+  );
+  const withEffect = captureFiles(
+    capturedFiles(
+      capturedManifest({
+        version: "1.2.0",
+        operations: {
+          "sample.run": { ...operation, effects: ["sample:write"] },
+        },
+      }),
+    ),
+  );
+  assert.throws(() => trust.check(withEffect.digest, []), /ADMISSION_REQUIRED/);
+  assert.equal(captureFiles(base).digest, original.digest);
+  trust.check(original.digest, ["sample:write"]);
 }, 5000);

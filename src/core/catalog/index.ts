@@ -117,6 +117,8 @@ export class CapturedBlock {
     );
     if (manifest.configSchema !== undefined)
       schemaPaths.add(manifest.configSchema);
+    if (manifest.distribution?.state !== undefined)
+      schemaPaths.add(manifest.distribution.state.schema);
     const documents = new Map<
       string,
       import("../../contract/schema.ts").SchemaObject
@@ -415,6 +417,8 @@ function captureDetailed(
     ]),
   ]);
   if (manifest.configSchema !== undefined) paths.add(manifest.configSchema);
+  if (manifest.distribution?.state !== undefined)
+    paths.add(manifest.distribution.state.schema);
   for (const path of paths) read(path);
   const blockDigest = digest(
     JSON.stringify(
@@ -484,6 +488,23 @@ function requiredPackedPaths(
   if (manifest.configSchema !== undefined) {
     if (typeof manifest.configSchema !== "string") return undefined;
     paths.push(manifest.configSchema);
+  }
+  if (manifest.distribution !== undefined) {
+    const { distribution } = manifest;
+    if (
+      typeof distribution !== "object" ||
+      distribution === null ||
+      Array.isArray(distribution)
+    )
+      return undefined;
+    const state = (distribution as Record<string, unknown>).state;
+    if (state !== undefined) {
+      if (typeof state !== "object" || state === null || Array.isArray(state))
+        return undefined;
+      const schema = (state as Record<string, unknown>).schema;
+      if (typeof schema !== "string") return undefined;
+      paths.push(schema);
+    }
   }
   for (const op of Object.values(
     manifest.operations as Record<string, unknown>,

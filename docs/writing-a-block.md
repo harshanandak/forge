@@ -64,6 +64,15 @@ into a digest before executing code.
 - `callers: [human, agent]` allows both caller kinds to invoke it.
 - `stability: stable` marks the public operation contract stable.
 
+A block may also declare `distribution`, an optional `forge.distribution/1`
+object saying what it wants to distribute: `manifest.publish` asks to publish
+the block's manifest, and `state` names the state the block wants shared with
+its `scope` (`user`, `org` or `project`), `protection` (`standard` or `e2ee`)
+and a `schema` file captured inside the block directory; `containsSecrets`
+requires `e2ee`, and `state` requires `publish: true`. The declaration is a
+request only: it grants nothing, enables no sync and changes no runtime
+behaviour. Unknown fields, including any `rpc` declaration, are refused.
+
 For device-only records, declare `context: device` on the operation and obtain
 `forge.state@1` from core. That capability writes the device store. In Forge
 0.0.1, a project connected to Forge cloud refuses unsupported local project-state writes,
