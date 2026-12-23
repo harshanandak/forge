@@ -246,43 +246,79 @@ export function resolveComposition(
 
 const byName = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+function shortestCircle(
+  members: ReadonlySet<string>,
+  adj: ReadonlyMap<string, readonly string[]>,
+): string[] {
+  const root = [...members].reduce((a, b) => (b < a ? b : a));
+  const prev = new Map<string, string>();
+  const queue = [root];
+  for (const cur of queue) {
+    for (const next of adj.get(cur) ?? []) {
+      if (!members.has(next)) continue;
+      if (next === root) {
+        const cycle: string[] = [];
+        for (let n: string | undefined = cur; n !== undefined; n = prev.get(n))
+          cycle.push(n);
+        return cycle.reverse();
+      }
+      if (!prev.has(next)) {
+        prev.set(next, cur);
+        queue.push(next);
+      }
+    }
+  }
+  return [root];
+}
+
 function bindingCircleErrors(bindings: readonly SlotBinding[]): ForgeError[] {
   const edges = new Map<string, Set<string>>();
   for (const { instance, provider } of bindings) {
     if (provider === CORE_TARGET || provider === instance) continue;
-    edges.set(instance, (edges.get(instance) ?? new Set()).add(provider));
+    const targets = edges.get(instance) ?? new Set<string>();
+    edges.set(instance, targets.add(provider));
     if (!edges.has(provider)) edges.set(provider, new Set());
   }
   const adj = new Map([...edges].map(([k, v]) => [k, [...v].sort(byName)]));
-  const done = new Set<string>();
-  const onPath = new Map<string, number>();
-  const reported = new Set<string>();
-  const path: string[] = [];
+  const idx = new Map<string, number>();
+  const low = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
   const cycles: string[][] = [];
+  const lower = (node: string, value: number): void => {
+    low.set(node, Math.min(low.get(node) ?? value, value));
+  };
+  const visit = (node: string): { node: string; next: number } => {
+    const id = idx.size;
+    idx.set(node, id);
+    low.set(node, id);
+    stack.push(node);
+    onStack.add(node);
+    return { node, next: 0 };
+  };
   for (const start of [...adj.keys()].sort(byName)) {
-    if (done.has(start)) continue;
-    const stack = [{ node: start, next: 0 }];
-    onPath.set(start, path.push(start) - 1);
-    for (let top = stack.at(-1); top !== undefined; top = stack.at(-1)) {
-      const target = (adj.get(top.node) ?? [])[top.next++];
-      if (target === undefined) {
-        stack.pop();
-        path.pop();
-        onPath.delete(top.node);
-        done.add(top.node);
-      } else if (onPath.has(target)) {
-        const at = onPath.get(target);
-        if (at === undefined || reported.has(target)) continue;
-        const slice = path.slice(at);
-        const fresh = slice.every((node) => !reported.has(node));
-        for (const node of slice) reported.add(node);
-        if (!fresh) continue;
-        const pos = slice.indexOf(slice.reduce((a, b) => (b < a ? b : a)));
-        cycles.push([...slice.slice(pos), ...slice.slice(0, pos)]);
-      } else if (!done.has(target)) {
-        onPath.set(target, path.push(target) - 1);
-        stack.push({ node: target, next: 0 });
+    if (idx.has(start)) continue;
+    const dfs = [visit(start)];
+    for (let top = dfs.at(-1); top !== undefined; top = dfs.at(-1)) {
+      const target = adj.get(top.node)?.[top.next++];
+      if (target !== undefined) {
+        const targetIdx = idx.get(target);
+        if (targetIdx === undefined) dfs.push(visit(target));
+        else if (onStack.has(target)) lower(top.node, targetIdx);
+        continue;
       }
+      dfs.pop();
+      const parent = dfs.at(-1)?.node;
+      const topLow = low.get(top.node);
+      if (parent !== undefined && topLow !== undefined) lower(parent, topLow);
+      if (topLow !== idx.get(top.node)) continue;
+      const members = new Set<string>();
+      for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+        onStack.delete(node);
+        members.add(node);
+        if (node === top.node) break;
+      }
+      if (members.size > 1) cycles.push(shortestCircle(members, adj));
     }
   }
   return cycles

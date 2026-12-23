@@ -275,3 +275,40 @@ test("composition resolves a long chain of 5000 blocks without a circle", () => 
     expect(result.composition.bindings.length).toBe(count - 1);
   }
 }, 5000);
+
+test("composition reports one circle for a connected group with two subcircles", () => {
+  const twoPeer = (id: string, slots: string[]): BlockManifest =>
+    manifest(
+      id,
+      slots.map((slot) => ({
+        slot,
+        interface: "forge.peer@1",
+        optional: true,
+      })),
+      [{ interface: "forge.peer@1.0.0", noun: "peer" }],
+    );
+  const link = (name: string, targets: string[]) => ({
+    source: { path: name },
+    bind: Object.fromEntries(targets.map((t) => [t, t])),
+  });
+  const manifests = new Map([
+    ["a", twoPeer("test/a", ["b", "c"])],
+    ["b", twoPeer("test/b", ["a"])],
+    ["c", twoPeer("test/c", ["d"])],
+    ["d", twoPeer("test/d", ["c", "e"])],
+    ["e", twoPeer("test/e", ["a"])],
+  ]);
+  const result = resolveComposition(
+    config({
+      a: link("a", ["b", "c"]),
+      b: link("b", ["a"]),
+      c: link("c", ["d"]),
+      d: link("d", ["c", "e"]),
+      e: link("e", ["a"]),
+    }),
+    manifests,
+  );
+  const errors = errorsOf(result);
+  expect(errors.map((e) => e.code)).toEqual(["INPUT_INVALID"]);
+  expect(errors[0]?.message).toContain("a -> b -> a");
+}, 5000);
