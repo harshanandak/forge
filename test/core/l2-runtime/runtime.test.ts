@@ -323,6 +323,63 @@ for (const [name, code, expected] of [
     }
   }, 5000);
 
+test("an owned service resolving after the preparation deadline closes before the timeout reply", async () => {
+  const f = fixture();
+  let closed = 0;
+  try {
+    admit(f.trust, f.block.digest);
+    const runtime = new Runtime(f.catalog, f.trust, {
+      isolation: nodeRunIsolation,
+      limits: { timeoutMs: 20, maxOutputBytes: 1000 },
+      services: (_instance, _context, scope) =>
+        new Promise((resolve) => {
+          scope.signal.addEventListener(
+            "abort",
+            () => {
+              setImmediate(() => {
+                resolve({
+                  ownership: "owned" as const,
+                  value: {},
+                  close: () => {
+                    closed++;
+                    return Promise.resolve();
+                  },
+                });
+              });
+            },
+            { once: true },
+          );
+        }),
+    });
+    const result = await runtime.invoke(f.request);
+    assert.partialDeepStrictEqual(result, {
+      ok: false,
+      error: { code: "INVOCATION_TIMEOUT" },
+    });
+    assert.equal(closed, 1);
+  } finally {
+    f.close();
+  }
+}, 5000);
+
+test("a service factory that never resolves still returns the preparation timeout", async () => {
+  const f = fixture();
+  try {
+    admit(f.trust, f.block.digest);
+    const runtime = new Runtime(f.catalog, f.trust, {
+      isolation: nodeRunIsolation,
+      limits: { timeoutMs: 20, maxOutputBytes: 1000 },
+      services: () => new Promise(() => undefined),
+    });
+    assert.partialDeepStrictEqual(await runtime.invoke(f.request), {
+      ok: false,
+      error: { code: "INVOCATION_TIMEOUT" },
+    });
+  } finally {
+    f.close();
+  }
+}, 5000);
+
 for (const variant of ["device", "project", "acquire", "held"] as const)
   test(`${variant} enforces only declared context`, async () => {
     const leased = variant === "acquire" || variant === "held";

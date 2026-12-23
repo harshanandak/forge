@@ -83,6 +83,7 @@ export class InvocationServices {
   readonly controller: AbortController = new AbortController();
   #deadline: number;
   readonly #pending = new Set<Promise<unknown>>();
+  readonly #preparation = new Set<Promise<unknown>>();
   #unconfirmedProcesses = 0;
   readonly #finalizers: (() => void)[] = [];
   #finalizerState?: FinalizerState;
@@ -204,10 +205,33 @@ export class InvocationServices {
           }
         },
       );
-      if (drain) this.#pending.add(settled);
+      if (drain) this.#preparation.add(settled);
     });
   }
   async drain(): Promise<void> {
+    const preparation = [...this.#preparation];
+    if (preparation.length) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(preparation),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(
+              resolve,
+              Math.max(
+                0,
+                Math.min(
+                  this.#deadline - this.#clock.now(),
+                  this.#monotonicBound - this.#monotonic(),
+                ),
+              ),
+            );
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
     await Promise.allSettled([...this.#pending]);
     const finalizers = this.#finalizers.splice(0);
     if (!this.#active && this.#unconfirmedProcesses === 0)

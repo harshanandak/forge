@@ -545,7 +545,7 @@ export class Runtime {
         async (late) => {
           if (late?.ownership === "owned") await late.close();
         },
-        this.#options.drainServicePreparation,
+        this.#options.drainServicePreparation ?? true,
       );
       await scope.prepare(handle?.value);
       scope.check();
