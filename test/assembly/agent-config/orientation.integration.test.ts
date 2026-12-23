@@ -12,8 +12,11 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  evaluateStopFindings,
   parsePreflightResult,
   preToolUse,
+  recheckStop,
+  settleClaims,
 } from "../../../src/assembly/agent-config/orientation.ts";
 import { PREFLIGHT_MAX_BYTES } from "../../../src/blocks/work/project-preflight.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
@@ -543,4 +546,272 @@ test("parsePreflightResult enforces PREFLIGHT_MAX_BYTES and rejects invalid snap
   expect(parse("invalid", "ok")).toBeUndefined();
   expect(parse(rev, "")).toBeUndefined();
   expect(parse(rev, "ok", false)).toBeUndefined();
+}, 5_000);
+
+function writeStampFile(
+  device: string,
+  target: string,
+  session: string,
+  suffix: string,
+  content: string,
+) {
+  const key = createHash("sha256")
+    .update(JSON.stringify([target, session]))
+    .digest("hex");
+  const file = join(device, "orientation", key + suffix);
+  mkdirSync(join(device, "orientation"), { recursive: true });
+  writeFileSync(file, content);
+  return file;
+}
+
+async function claimAndWriteBack(
+  device: string,
+  target: string,
+  session: string,
+  id: string,
+) {
+  const baseEvent = {
+    session_id: session,
+    cwd: target,
+    tool_name: "Bash",
+  };
+  await settleClaims(
+    target,
+    device,
+    {
+      ...baseEvent,
+      tool_input: { command: "forge issue claim " + id },
+      tool_response: {
+        stdout: JSON.stringify({
+          ok: true,
+          op: "issue.claim",
+          result: { id, generation: 1 },
+        }),
+      },
+    },
+    () => Promise.resolve(undefined),
+  );
+  await settleClaims(
+    target,
+    device,
+    {
+      ...baseEvent,
+      tool_input: { command: "forge issue comment " + id + " --body done" },
+      tool_response: {
+        stdout: JSON.stringify({
+          ok: true,
+          op: "issue.comment",
+          result: { id, generation: 1 },
+        }),
+      },
+    },
+    () => Promise.resolve(undefined),
+  );
+}
+
+test("stop reports a decision changed after session start for touched work and ignores unrelated obligations", async () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  await claimAndWriteBack(f.device, f.root, "one", "demo-1");
+  writeStampFile(
+    f.device,
+    f.root,
+    "one",
+    ".decisions",
+    JSON.stringify([["D-001", 1, 0]]),
+  );
+  const unchanged = await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => Promise.resolve([{ id: "D-001", revision: 1 }]),
+  );
+  expect(unchanged).toEqual({ decision: "allow", message: "" });
+  const drifted = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    (_target, _session, touchedIds) => {
+      expect(touchedIds).toEqual(["demo-1"]);
+      return Promise.resolve([{ id: "D-002", revision: 1 }]);
+    },
+  )) as { decision: string; message: string };
+  expect(drifted.decision).toBe("block");
+  expect(drifted.message).toContain("D-002@r1 changed after session start");
+  const unrelated = await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => Promise.resolve([]),
+  );
+  expect(unrelated).toEqual({ decision: "allow", message: "" });
+  expect(
+    evaluateStopFindings(
+      [{ id: "D-001", revision: 2 }],
+      new Map([["D-001", { revision: 1, pendingCount: 0 }]]),
+    ),
+  ).toHaveLength(1);
+}, 5_000);
+
+test("switching project does not reuse the first project decision baseline at stop", async () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  const beta = join(f.root, "beta");
+  f.config(beta, true, undefined, true);
+  await claimAndWriteBack(f.device, f.root, "one", "demo-1");
+  await claimAndWriteBack(f.device, beta, "one", "demo-2");
+  writeStampFile(
+    f.device,
+    f.root,
+    "one",
+    ".decisions",
+    JSON.stringify([["D-001", 1, 0]]),
+  );
+  const alphaStop = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => Promise.resolve([{ id: "D-001", revision: 2 }]),
+  )) as { decision: string; message: string };
+  expect(alphaStop.decision).toBe("block");
+  expect(alphaStop.message).toContain("D-001@r2 changed after session start");
+  const betaStop = (await recheckStop(
+    beta,
+    f.device,
+    { session_id: "one", cwd: beta },
+    () => Promise.resolve([{ id: "D-001", revision: 2 }]),
+  )) as { decision: string; message: string };
+  expect(betaStop).toEqual({ decision: "allow", message: "" });
+}, 5_000);
+
+test("stop names missing docs after matching write-back and clears once receipt removes targets", async () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  await claimAndWriteBack(f.device, f.root, "one", "demo-1");
+  writeStampFile(
+    f.device,
+    f.root,
+    "one",
+    ".decisions",
+    JSON.stringify([["D-001", 1, 2]]),
+  );
+  const missingBoth = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () =>
+      Promise.resolve([
+        {
+          id: "D-001",
+          revision: 1,
+          pendingDocTargets: ["docs/guide.md", "docs/api.md"],
+        },
+      ]),
+  )) as { decision: string; message: string };
+  expect(missingBoth.decision).toBe("block");
+  expect(missingBoth.message).toContain("D-001@r1");
+  expect(missingBoth.message).toContain("docs/guide.md");
+  expect(missingBoth.message).toContain("docs/api.md");
+  expect(missingBoth.message).toContain("forge decision doc-sync D-001");
+  expect(missingBoth.message).toContain("pending-PR handoff");
+  const missingOne = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () =>
+      Promise.resolve([
+        {
+          id: "D-001",
+          revision: 2,
+          pendingDocTargets: ["docs/api.md"],
+        },
+      ]),
+  )) as { decision: string; message: string };
+  expect(missingOne.decision).toBe("block");
+  expect(missingOne.message).toContain("docs/api.md");
+  expect(missingOne.message).not.toContain("docs/guide.md");
+  const cleared = await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => Promise.resolve([{ id: "D-001", revision: 3 }]),
+  );
+  expect(cleared).toEqual({ decision: "allow", message: "" });
+}, 5_000);
+
+test("stop keeps existing write-back block first and never clears obligations on stop", async () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  await settleClaims(
+    f.root,
+    f.device,
+    {
+      session_id: "one",
+      cwd: f.root,
+      tool_name: "Bash",
+      tool_input: { command: "forge issue claim demo-1" },
+      tool_response: {
+        stdout: JSON.stringify({
+          ok: true,
+          op: "issue.claim",
+          result: { id: "demo-1", generation: 2 },
+        }),
+      },
+    },
+    () => Promise.resolve(undefined),
+  );
+  let called = false;
+  const blocked = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => {
+      called = true;
+      return Promise.resolve([]);
+    },
+  )) as { decision: string; message: string };
+  expect(blocked.decision).toBe("block");
+  expect(blocked.message).toContain("generation 2");
+  expect(called).toBe(false);
+  await claimAndWriteBack(f.device, f.root, "one", "demo-1");
+  const file = writeStampFile(
+    f.device,
+    f.root,
+    "one",
+    ".decisions",
+    JSON.stringify([["D-001", 1, 1]]),
+  );
+  const stillOpen = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () =>
+      Promise.resolve([
+        { id: "D-001", revision: 1, pendingDocTargets: ["docs/a.md"] },
+      ]),
+  )) as { decision: string; message: string };
+  expect(stillOpen.decision).toBe("block");
+  expect(stillOpen.message).toContain(
+    "obligations clear only on verified merge",
+  );
+  expect(readFileSync(file, "utf8")).toBe(JSON.stringify([["D-001", 1, 1]]));
+}, 5_000);
+
+test("failed or slow obligation recheck emits one line and lets the session stop", async () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  await claimAndWriteBack(f.device, f.root, "one", "demo-1");
+  const failed = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => Promise.reject(new Error("boom")),
+  )) as { decision: string; message: string };
+  expect(failed.decision).toBe("allow");
+  expect(failed.message).toContain("Obligation recheck unavailable");
+  expect(failed.message).not.toContain("\n");
+  const timedOut = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => Promise.reject(new Error("Issue command timed out")),
+  )) as { decision: string; message: string };
+  expect(timedOut.decision).toBe("allow");
+  expect(timedOut.message).toContain("Obligation recheck unavailable");
+  expect(timedOut.message).not.toContain("\n");
 }, 5_000);

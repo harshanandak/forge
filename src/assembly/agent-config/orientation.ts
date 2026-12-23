@@ -26,7 +26,12 @@ import {
 } from "../../blocks/agent-config/orientation.ts";
 import { PREFLIGHT_MAX_BYTES } from "../../blocks/work/project-preflight.ts";
 import type { TrackerItem } from "../../generated/types.ts";
+import {
+  matchAdoptedDecisions,
+  withPredecessorLinks,
+} from "../decision-links.ts";
 import { harnessIdentity, sessionIdentity } from "../identity.ts";
+import { collectStableDecisions } from "../project-preflight.ts";
 
 function stamp(device: string, root: string, session: string): string {
   const key = createHash("sha256")
@@ -121,8 +126,142 @@ export function claimedContext(
 
 const snapshotRevPattern = /^sha256:[0-9a-f]{64}$/;
 const encoder = new TextEncoder();
+const RECHECK_TIMEOUT_MS = 3500;
+const RECHECK_UNAVAILABLE = {
+  decision: "allow",
+  message:
+    "Obligation recheck unavailable; verify docs and decisions before merge.",
+};
 
 type Run = { stdout: string; exitCode: number | null };
+type Operation = { blockId: string; declaredOp: string; op: string };
+type BaselineEntry = { revision: number; pendingCount: number };
+export type DecisionBaseline = ReadonlyMap<string, BaselineEntry>;
+
+const pendingTargetsOf = (row: unknown): string[] =>
+  isObject(row) && Array.isArray(row.pendingDocTargets)
+    ? row.pendingDocTargets.filter(
+        (t): t is string => typeof t === "string" && t.length > 0,
+      )
+    : [];
+
+function baselineFromRows(rows: readonly unknown[]): DecisionBaseline {
+  const map = new Map<string, BaselineEntry>();
+  for (const row of rows) {
+    if (
+      isObject(row) &&
+      typeof row.id === "string" &&
+      typeof row.revision === "number"
+    )
+      map.set(row.id, {
+        revision: row.revision,
+        pendingCount: pendingTargetsOf(row).length,
+      });
+  }
+  return map;
+}
+
+function readBaseline(file: string): DecisionBaseline | undefined {
+  if (!entryIdentity(file)) return undefined;
+  try {
+    const raw: unknown = JSON.parse(
+      readPrivateText(dirname(file), file, 262144),
+    );
+    if (!Array.isArray(raw)) return undefined;
+    const map = new Map<string, BaselineEntry>();
+    for (const row of raw as unknown[]) {
+      if (!Array.isArray(row)) return undefined;
+      const [id, revision, pendingCount] = row as unknown[];
+      if (
+        typeof id !== "string" ||
+        typeof revision !== "number" ||
+        typeof pendingCount !== "number"
+      )
+        return undefined;
+      map.set(id, { revision, pendingCount });
+    }
+    return map;
+  } catch {
+    return undefined;
+  }
+}
+
+const findOp = (
+  ops: readonly Operation[],
+  blockId: string,
+  declaredOp: string,
+) => ops.find((e) => e.blockId === blockId && e.declaredOp === declaredOp)?.op;
+
+const serializeBaseline = (baseline: DecisionBaseline): string =>
+  JSON.stringify(
+    [...baseline].map(([id, e]) => [id, e.revision, e.pendingCount]),
+  );
+
+function createCliRunner(
+  root: string,
+  session: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      (pair): pair is [string, string] => pair[1] !== undefined,
+    ),
+  );
+  env.FORGE_SESSION = session;
+  env.FORGE_DAEMON = "0";
+  const cli = process.argv[1];
+  if (!cli || !isAbsolute(cli)) throw new Error("Missing Forge CLI entrypoint");
+  const port = createProcessPort({
+    supervision: {
+      cleanupTimeoutMs: 5000,
+      pollIntervalMs: 25,
+      drainTimeoutMs: 250,
+      maxConcurrent: 1,
+    },
+  });
+  return async (args: string[], remainingMs = timeoutMs): Promise<Run> => {
+    if (remainingMs <= 0) throw new Error("Issue command timed out");
+    const run = await port.run(
+      { kind: "resolved", path: process.execPath },
+      [cli, ...args, "--json"],
+      {
+        cwd: root,
+        env,
+        timeoutMs: remainingMs,
+        maxOutputBytes: 4194304,
+        ...(signal ? { signal } : {}),
+      },
+    );
+    if (run.truncated || run.timedOut) throw new Error("Issue command failed");
+    return run;
+  };
+}
+
+async function readOperations(
+  command: (args: string[]) => Promise<Run>,
+): Promise<Operation[]> {
+  const catalog = await command(["--help"]);
+  if (catalog.exitCode !== 0) throw new Error("Catalog unavailable");
+  return (JSON.parse(catalog.stdout) as { result: { operations: Operation[] } })
+    .result.operations;
+}
+
+async function invokeOp(
+  command: (args: string[]) => Promise<Run>,
+  op: string,
+  input: unknown,
+): Promise<unknown> {
+  const run = await command([
+    ...op.split("."),
+    "--input",
+    JSON.stringify(input),
+  ]);
+  if (run.exitCode !== 0) throw new Error("Operation failed: " + op);
+  const reply = JSON.parse(run.stdout) as { ok?: unknown; result?: unknown };
+  if (reply.ok !== true) throw new Error("Operation failed: " + op);
+  return reply.result;
+}
 
 export function parsePreflightResult(
   run: Run,
@@ -147,62 +286,38 @@ export function parsePreflightResult(
 
 async function readPreflight(
   op: string | undefined,
+  decisionListOp: string | undefined,
   command: (args: string[]) => Promise<Run>,
-): Promise<{ text: string; snapshotRev?: string } | undefined> {
+): Promise<
+  | { text: string; snapshotRev?: string; baseline?: DecisionBaseline }
+  | undefined
+> {
   if (op === undefined) return;
   const args = op.split(".");
   const read = await command(args)
     .then(parsePreflightResult)
     .catch(() => undefined);
-  return read
-    ? { text: read.pack, snapshotRev: read.snapshotRev }
-    : {
-        text: `Project preflight unavailable; run forge ${args.join(" ")}.`,
-      };
+  if (!read)
+    return {
+      text: `Project preflight unavailable; run forge ${args.join(" ")}.`,
+    };
+  const baseline = decisionListOp
+    ? await collectStableDecisions(decisionListOp, (name, input) =>
+        invokeOp(command, name, input),
+      )
+        .then(baselineFromRows)
+        .catch(() => undefined)
+    : undefined;
+  return {
+    text: read.pack,
+    snapshotRev: read.snapshotRev,
+    ...(baseline ? { baseline } : {}),
+  };
 }
 
 async function orient(root: string, session: string, signal?: AbortSignal) {
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      (pair): pair is [string, string] => pair[1] !== undefined,
-    ),
-  );
-  env.FORGE_SESSION = session;
-  env.FORGE_DAEMON = "0";
-  const cli = process.argv[1];
-  if (!cli || !isAbsolute(cli)) throw new Error("Missing Forge CLI entrypoint");
-  const port = createProcessPort({
-    supervision: {
-      cleanupTimeoutMs: 5000,
-      pollIntervalMs: 25,
-      drainTimeoutMs: 250,
-      maxConcurrent: 1,
-    },
-  });
-  const command = async (args: string[]) => {
-    const run = await port.run(
-      { kind: "resolved", path: process.execPath },
-      [cli, ...args, "--json"],
-      {
-        cwd: root,
-        env,
-        timeoutMs: 10000,
-        maxOutputBytes: 4194304,
-        ...(signal ? { signal } : {}),
-      },
-    );
-    if (run.truncated || run.timedOut) throw new Error("Issue command failed");
-    return run;
-  };
-  const catalog = await command(["--help"]);
-  if (catalog.exitCode !== 0) throw new Error("Catalog unavailable");
-  const {
-    result: { operations },
-  } = JSON.parse(catalog.stdout) as {
-    result: {
-      operations: { blockId: string; declaredOp: string; op: string }[];
-    };
-  };
+  const command = createCliRunner(root, session, 10000, signal);
+  const operations = await readOperations(command);
   const nouns = operations
     .filter(
       (entry) =>
@@ -211,14 +326,12 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
     .map((entry) => entry.op.split(".")[0]);
   const noun = nouns.includes("issue") ? "issue" : nouns[0];
   if (!noun) throw new Error("Missing work block");
-  const preflightOp = operations.some(
-    (entry) => entry.blockId === "forge/memory",
-  )
-    ? operations.find(
-        (entry) =>
-          entry.blockId === "forge/work" &&
-          entry.declaredOp === "issue.preflight",
-      )?.op
+  const hasMemory = operations.some((e) => e.blockId === "forge/memory");
+  const preflightOp = hasMemory
+    ? findOp(operations, "forge/work", "issue.preflight")
+    : undefined;
+  const decisionListOp = preflightOp
+    ? findOp(operations, "forge/memory", "decision.list")
     : undefined;
   const issue = (verb: string, args: string[]) =>
     command([noun, verb, ...args]);
@@ -243,7 +356,7 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
   if (claim)
     return {
       body: claimedContext(claim, await issue("orient", [claim.id])),
-      preflight: await readPreflight(preflightOp, command),
+      preflight: await readPreflight(preflightOp, decisionListOp, command),
     };
   let incomplete = false;
   if (open.truncated) {
@@ -282,7 +395,7 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
       if (held)
         return {
           body: claimedContext(held, await issue("orient", [held.id])),
-          preflight: await readPreflight(preflightOp, command),
+          preflight: await readPreflight(preflightOp, decisionListOp, command),
         };
       if (!page.truncated) break;
       if (!page.cursor || page.cursor === cursor)
@@ -301,7 +414,7 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
         ? []
         : ["No ready issues. Check forge " + noun + " blocked."]),
     ].join("\n"),
-    preflight: await readPreflight(preflightOp, command),
+    preflight: await readPreflight(preflightOp, decisionListOp, command),
   };
 }
 
@@ -318,16 +431,24 @@ export async function sessionStart(
     if (!session || !target) throw new Error("Missing session or project");
     const file = stamp(device, target, session);
     const preflightFile = file + ".preflight";
+    const decisionsFile = file + ".decisions";
     const rel = relative(target, file);
     if (!isAbsolute(rel) && !rel.startsWith(".." + sep))
       throw new Error("Device storage inside project");
     if (entryIdentity(file)) removeDurable(file);
     if (entryIdentity(preflightFile)) removeDurable(preflightFile);
+    if (entryIdentity(decisionsFile)) removeDurable(decisionsFile);
     const { body, preflight } = await orient(target, session, signal);
     signal?.throwIfAborted();
     ensurePrivateDirectory(dirname(file));
-    if (preflight?.snapshotRev)
+    if (preflight?.snapshotRev) {
       writePrivateTextAtomic(preflightFile, preflight.snapshotRev);
+      if (preflight.baseline)
+        writePrivateTextAtomic(
+          decisionsFile,
+          serializeBaseline(preflight.baseline),
+        );
+    }
     writePrivateTextAtomic(file, "ready");
     return {
       decision: "context",
@@ -528,4 +649,109 @@ function pending(
 export function stop(root: string, device: string, input: HookInput): object {
   const message = pending(root, device, input);
   return message ? { decision: "block", message } : allow;
+}
+
+export function evaluateStopFindings(
+  matched: readonly Readonly<Record<string, unknown>>[],
+  baseline: DecisionBaseline | undefined,
+): string[] {
+  const findings: string[] = [];
+  for (const decision of matched) {
+    const id = typeof decision.id === "string" ? decision.id : undefined;
+    const rev =
+      typeof decision.revision === "number" ? decision.revision : undefined;
+    if (!id || rev === undefined) continue;
+    const missing = pendingTargetsOf(decision);
+    if (missing.length > 0) {
+      findings.push(
+        `${id}@r${rev} missing docs: ${missing.join(", ")}. Next: update docs and run forge decision doc-sync ${id} --expect-revision ${rev} --pr <pr> after merge (or leave an explicit pending-PR handoff; obligations clear only on verified merge).`,
+      );
+      continue;
+    }
+    if (!baseline) continue;
+    const prior = baseline.get(id);
+    if (
+      prior === undefined ||
+      (prior.revision !== rev && prior.pendingCount === 0)
+    )
+      findings.push(
+        `${id}@r${rev} changed after session start. Next: review ${id} against the work before stopping.`,
+      );
+  }
+  return findings;
+}
+
+export type StopReader = (
+  target: string,
+  session: string,
+  touchedIds: readonly string[],
+  signal?: AbortSignal,
+) => Promise<readonly Readonly<Record<string, unknown>>[]>;
+
+async function readMatchedDecisions(
+  target: string,
+  session: string,
+  touchedIds: readonly string[],
+  signal?: AbortSignal,
+): Promise<readonly Readonly<Record<string, unknown>>[]> {
+  const deadline = Date.now() + RECHECK_TIMEOUT_MS;
+  const run = createCliRunner(target, session, RECHECK_TIMEOUT_MS, signal);
+  const command = (args: string[]) => run(args, deadline - Date.now());
+  const operations = await readOperations(command);
+  if (!operations.some((e) => e.blockId === "forge/memory")) return [];
+  const decisionListOp = findOp(operations, "forge/memory", "decision.list");
+  if (!decisionListOp) return [];
+  const issueShowOp = findOp(operations, "forge/work", "issue.show");
+  const invoke = (op: string, payload: unknown) =>
+    invokeOp(command, op, payload);
+  const adopted = await collectStableDecisions(decisionListOp, invoke);
+  const linked = await withPredecessorLinks(adopted, () =>
+    collectStableDecisions(decisionListOp, invoke, "superseded"),
+  );
+  return matchAdoptedDecisions(linked, touchedIds, async (id) => {
+    if (!issueShowOp) return undefined;
+    try {
+      const value = await invoke(issueShowOp, { id });
+      return isObject(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+}
+
+export async function recheckStop(
+  root: string,
+  device: string,
+  input: HookInput,
+  reader: StopReader = readMatchedDecisions,
+  signal?: AbortSignal,
+): Promise<object> {
+  const message = pending(root, device, input);
+  if (message) return { decision: "block", message };
+  const at = stateProject(root, input);
+  if (!at) return allow;
+  const touchedIds = [...claimsAt(claimFile(device, at)).keys()];
+  if (touchedIds.length === 0) return allow;
+  const decisionsFile = stamp(device, at.target, at.session) + ".decisions";
+  const baseline = readBaseline(decisionsFile);
+  let matched: readonly Readonly<Record<string, unknown>>[];
+  try {
+    matched = await reader(at.target, at.session, touchedIds, signal);
+  } catch {
+    return RECHECK_UNAVAILABLE;
+  }
+  const findings = evaluateStopFindings(matched, baseline);
+  return findings.length > 0
+    ? { decision: "block", message: findings.join(" ") }
+    : allow;
+}
+
+export function stopHook(
+  root: string,
+  device: string,
+  input: HookInput,
+  _approve?: unknown,
+  signal?: AbortSignal,
+): Promise<object> {
+  return recheckStop(root, device, input, readMatchedDecisions, signal);
 }
