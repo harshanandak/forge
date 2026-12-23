@@ -178,6 +178,15 @@ export function bindOrgProject(
   );
 }
 
+export const projectOrg = (
+  db: SqlDatabase,
+  project: string,
+): string | undefined =>
+  textOrNull(
+    db.get(`SELECT org_id FROM ${ORG_PROJECTS} WHERE project=?`, [project])
+      ?.org_id,
+  ) ?? undefined;
+
 export async function addOrgMember(
   db: SqlDatabase,
   orgId: string,
@@ -568,6 +577,7 @@ export interface DirectoryPort {
     project: string,
     approver: string,
   ): Promise<MemberRole | undefined>;
+  projectOrg?(project: string): Promise<string | undefined>;
   listMembers(
     project: string,
     actorApprover?: string,
@@ -757,6 +767,14 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       (await lookup("/approver-member", { project, approver })).active === true,
     approverRole: async (project, approver) =>
       roleOf(await lookup("/approver-member", { project, approver })),
+    projectOrg: async (project) => {
+      const value = (await call(withQuery("/org", { project }), "GET")) as {
+        orgId?: unknown;
+      };
+      return typeof value.orgId === "string" && value.orgId !== ""
+        ? value.orgId
+        : undefined;
+    },
     listMembers: async (project, actorApprover) =>
       (await call(
         withQuery("/members", {
