@@ -611,6 +611,7 @@ test("advancing an injected clock past the deadline ends a pending async block w
   const result = await f
     .runtime({
       clock: { now: () => now },
+      limits: { timeoutMs: 60_000 },
       services: () =>
         Promise.resolve({
           ownership: "borrowed",
@@ -626,4 +627,28 @@ test("advancing an injected clock past the deadline ends a pending async block w
     ok: false,
     error: { code: "INVOCATION_TIMEOUT" },
   });
+}, 5000);
+
+test("an injected clock that moves back 50 days does not fail a pending async block", async () => {
+  let now = 0;
+  const f = fixture(
+    "async ({ input, services }) => { await services.rewind(); return input; }",
+    { timeoutMs: 1000 },
+  );
+  const result = await f
+    .runtime({
+      clock: { now: () => now },
+      services: () =>
+        Promise.resolve({
+          ownership: "borrowed",
+          value: {
+            rewind() {
+              now = -50 * 24 * 60 * 60 * 1000;
+              return Promise.resolve();
+            },
+          },
+        }),
+    })
+    .invoke(f.request);
+  expect(result).toMatchObject({ ok: true, result: "hello" });
 }, 5000);
