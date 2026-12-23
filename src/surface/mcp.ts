@@ -16,7 +16,11 @@ import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
 import type { McpExposure } from "../generated/types.ts";
 import type { McpHandlers } from "../ports/mcp-transport.ts";
 import type { SurfaceCatalog } from "./catalog.ts";
-import { dispatch, type CallOptions } from "./dispatch.ts";
+import {
+  dispatch,
+  type CallOptions,
+  type CatalogCallPolicy,
+} from "./dispatch.ts";
 import { discoveryOperations } from "./discovery.ts";
 import { displayEnvelope } from "./result.ts";
 
@@ -225,19 +229,41 @@ function publishable(candidate: McpCandidate): McpCandidate {
   return enveloped(published(candidate));
 }
 
+export interface McpHandlerOptions extends Omit<CallOptions, "caller"> {
+  readonly compactOperations?: readonly string[];
+}
+
 /** Core discovery tools are generated alongside the configured operation budget. */
 export function createMcpHandlers(
   catalog: SurfaceCatalog,
   exposure: McpExposure = {},
-  options: Omit<CallOptions, "caller"> = {},
+  options: McpHandlerOptions = {},
 ): McpHandlers {
   if (
     exposure.budget !== undefined &&
     (!Number.isSafeInteger(exposure.budget) || exposure.budget < 0)
   )
     throw new RangeError("MCP budget must be a non-negative safe integer.");
+  if (
+    exposure.profile !== undefined &&
+    exposure.profile !== "legacy" &&
+    exposure.profile !== "compact"
+  )
+    throw new RangeError(
+      `Unknown MCP profile: ${String(exposure.profile)}. Expected "legacy" or "compact".`,
+    );
+  const { compactOperations, ...callOptions } = options;
+  const compact = exposure.profile === "compact";
   const catalogCandidates = catalog.list();
-  const selected = selectMcpTools(catalogCandidates, exposure);
+  const compactSet = new Set(compact ? (compactOperations ?? []) : []);
+  const selectionCandidates = compact
+    ? catalogCandidates.filter((candidate) => compactSet.has(candidate.op))
+    : catalogCandidates;
+  const selectionExposure =
+    compact && exposure.expose === undefined
+      ? { ...exposure, expose: [...compactSet] }
+      : exposure;
+  const selected = selectMcpTools(selectionCandidates, selectionExposure);
   const byName = new Map(
     selected.tools.map((tool) => [
       tool.name,
@@ -247,6 +273,11 @@ export function createMcpHandlers(
       }),
     ]),
   );
+  const listedNameByOp = new Map<string, string>();
+  for (const tool of selected.tools) {
+    const candidate = byName.get(tool.name);
+    if (candidate !== undefined) listedNameByOp.set(candidate.op, tool.name);
+  }
   // Discovery ignores the direct-tool budget. Keep unadmitted names callable so
   // the runtime can return ADMISSION_REQUIRED; visible() still hides their metadata.
   const reachable = new Set(
@@ -255,9 +286,37 @@ export function createMcpHandlers(
       { ...exposure, budget: 0 },
     ).overflow,
   );
+  if (compact) {
+    for (const op of listedNameByOp.keys()) reachable.add(op);
+  }
   const exposed = catalogCandidates.filter((candidate) =>
     reachable.has(candidate.op),
   );
+  const catalogCallPolicy: CatalogCallPolicy | undefined = compact
+    ? {
+        refuseWrite: (target) => {
+          const toolName = listedNameByOp.get(target.op);
+          return {
+            code: "UNAVAILABLE",
+            message: `Operation ${target.op} declares effects and cannot run through catalog.call under the compact MCP profile.`,
+            retry: "never",
+            repair:
+              toolName !== undefined
+                ? `Call the typed tool ${toolName} directly.`
+                : `Set mcp.profile to legacy in .forge/config.yaml and reconnect to call ${target.op}.`,
+          };
+        },
+        callHint: (entry) => {
+          if (entry.op.startsWith("catalog.")) return entry.op;
+          if (entry.declaration.effects.length === 0)
+            return `catalog.call { op: "${entry.op}" }`;
+          return (
+            listedNameByOp.get(entry.op) ??
+            "set mcp.profile to legacy and reconnect"
+          );
+        },
+      }
+    : undefined;
   const diagnose = (op: string) =>
     !exposure.readOnly && explicitlySelected(op, exposure.expose ?? [])
       ? catalog.diagnose?.(op)
@@ -313,7 +372,8 @@ export function createMcpHandlers(
       ...coreTools.flatMap((entry) => listed(entry)),
     ],
     callTool: async (name, args, signal) => {
-      const call = signal === undefined ? options : { ...options, signal };
+      const call =
+        signal === undefined ? callOptions : { ...callOptions, signal };
       const core = coreTools.find(
         (entry) =>
           entry.declaration.callers.includes("agent") &&
@@ -327,6 +387,7 @@ export function createMcpHandlers(
           ...(exposure.readOnly === undefined
             ? {}
             : { readOnly: exposure.readOnly }),
+          ...(catalogCallPolicy === undefined ? {} : { catalogCallPolicy }),
         });
       }
       const candidate = byName.get(name);

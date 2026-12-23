@@ -13,6 +13,7 @@ import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
 import type {
   AmbientContext,
   Caller,
+  ForgeError,
   ResultEnvelope,
   OperationDeclaration,
 } from "../generated/types.ts";
@@ -30,6 +31,11 @@ export interface ReportFailure {
   readonly message: string;
 }
 
+export interface CatalogCallPolicy {
+  readonly refuseWrite?: (entry: McpCandidate) => ForgeError | undefined;
+  readonly callHint?: (entry: McpCandidate) => string;
+}
+
 export interface CallOptions {
   readonly caller: Caller;
   readonly foreground?: boolean;
@@ -44,6 +50,7 @@ export interface CallOptions {
   readonly dryRun?: boolean;
   readonly explicitContext?: boolean;
   readonly cacheReplies?: boolean;
+  readonly catalogCallPolicy?: CatalogCallPolicy;
   /** The embedding resolves local identity only when the declared context needs it. */
   readonly resolveContext?: (
     declaration: OperationDeclaration,
@@ -115,7 +122,10 @@ function wordTokens(text: string): string[] {
     .filter(Boolean);
 }
 
-function searchEntry(entry: McpCandidate): {
+function searchEntry(
+  entry: McpCandidate,
+  callHint?: (entry: McpCandidate) => string,
+): {
   op: string;
   declaredOp?: string;
   summary: string;
@@ -128,7 +138,12 @@ function searchEntry(entry: McpCandidate): {
     ...(declaredOp !== undefined && declaredOp !== op ? { declaredOp } : {}),
     summary: oneLineSummary(docs.summary),
     effects: declaration.effects,
-    call: op.startsWith("catalog.") ? op : `catalog.call { op: "${op}" }`,
+    call:
+      callHint !== undefined
+        ? callHint(entry)
+        : op.startsWith("catalog.")
+          ? op
+          : `catalog.call { op: "${op}" }`,
   };
 }
 
@@ -168,6 +183,7 @@ function searchCatalog(
   entries: readonly McpCandidate[],
   query: string,
   requestedLimit?: number,
+  callHint?: (entry: McpCandidate) => string,
 ) {
   const tokens = [...new Set(wordTokens(query))];
   if (tokens.length === 0) return [];
@@ -185,7 +201,7 @@ function searchCatalog(
         (a.entry.op < b.entry.op ? -1 : a.entry.op > b.entry.op ? 1 : 0),
     )
     .slice(0, limit)
-    .map((item) => searchEntry(item.entry));
+    .map((item) => searchEntry(item.entry, callHint));
 }
 
 function compactEntry({ op, declaredOp, docs }: McpCandidate): {
@@ -330,7 +346,15 @@ async function dispatchRaw(
   if (op === "catalog.search") {
     const args = input as { query: string; limit?: number };
     const entries = visible(catalog, options.caller, options.readOnly);
-    return success(op, searchCatalog(entries, args.query, args.limit));
+    return success(
+      op,
+      searchCatalog(
+        entries,
+        args.query,
+        args.limit,
+        options.catalogCallPolicy?.callHint,
+      ),
+    );
   }
   if (op === "catalog.describe") {
     const { op: name } = input as { op: string };
@@ -359,6 +383,27 @@ async function dispatchRaw(
     if (!checked.ok)
       return failure("INPUT_INVALID", "Invalid catalog invocation request.");
     const request = checked.value;
+    if (options.catalogCallPolicy !== undefined && !options.readOnly) {
+      const target = catalog
+        .list(request.op)
+        .find((candidate) => candidate.op === request.op);
+      if (
+        target !== undefined &&
+        (target.declaration.callers?.includes(options.caller) ??
+          options.caller === "human") &&
+        target.declaration.effects.length > 0
+      ) {
+        const error = options.catalogCallPolicy.refuseWrite?.(target);
+        if (error !== undefined)
+          return {
+            ok: false,
+            op: request.op,
+            status: "FAIL",
+            error,
+            warnings: [],
+          };
+      }
+    }
     return dispatch(catalog, request.op, request.input, {
       caller: options.caller,
       ...(options.signal === undefined ? {} : { signal: options.signal }),

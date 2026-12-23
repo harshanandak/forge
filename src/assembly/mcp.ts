@@ -14,6 +14,16 @@ import { belongsToReport, isReportFiling, REPORT_OP } from "./reports.ts";
 import { createProjectContextResources } from "./context-resources.ts";
 import { createMcpPrompts } from "./mcp-prompts.ts";
 
+export const COMPACT_MCP_OPERATIONS: readonly string[] = [
+  "issue.orient",
+  "issue.preflight",
+  "issue.comment",
+  "issue.claim",
+  "issue.release",
+  "issue.close",
+  "memory.add",
+];
+
 /** Hidden, unadmitted names still reach the same runtime refusal through direct MCP calls. */
 export function assemblyMcp(assembly: Assembly): McpTransportPort {
   return {
@@ -77,6 +87,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           resolveContext,
           onReportFailure,
           captureSilentNouns: [REPORT_OP.split(".")[0]!],
+          compactOperations: COMPACT_MCP_OPERATIONS,
         });
         return { revision, candidates, catalog, exposure, handlers };
       };
@@ -208,7 +219,8 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
               assembly.warmCall(async () => {
                 const { candidates, catalog, exposure, handlers } = request();
                 const result = await handlers.callTool(name, args, signal);
-                if (result !== undefined) return result;
+                if (result !== undefined || exposure.profile === "compact")
+                  return result;
                 const reachable = new Set(
                   selectMcpTools(
                     candidates.map((entry) => ({ ...entry, admitted: true })),
