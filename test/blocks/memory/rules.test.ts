@@ -137,7 +137,7 @@ test("alias changes between pages do not reorder or repeat baseline search resul
       limit: 1,
     }),
   ) as { hits: { id: string }[]; next: string };
-  expect(first.next).toBe("3:1");
+  expect(first.next).toMatch(/^[0-9a-f]{16}:3:1$/);
   alias("beta");
   expect(done(await harness.call("memory.scope", {}))).toEqual({
     scope: "beta",
