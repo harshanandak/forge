@@ -294,7 +294,8 @@ export function createMcpHandlers(
     ).overflow,
   );
   if (compact) {
-    for (const op of listedNameByOp.keys()) reachable.add(op);
+    for (const op of [...listedNameByOp.keys(), ...selected.overflow])
+      reachable.add(op);
   }
   const exposed = catalogCandidates.filter((candidate) =>
     reachable.has(candidate.op),

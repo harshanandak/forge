@@ -159,6 +159,35 @@ for (const expose of [undefined, ["ticket", "memory"]])
     );
   });
 
+test("compact reads past the tool budget stay reachable through catalog_call and writes stay refused", async () => {
+  const catalog = trackedCatalog(sampleWorkEntries());
+  const handlers = createMcpHandlers(
+    catalog,
+    { profile: "compact", budget: 0 },
+    { compactOperations: COMPACT_MCP_OPERATIONS },
+  );
+  expect(
+    handlers
+      .listTools()
+      .map(({ name }) => name)
+      .sort(),
+  ).toEqual([...agentDiscoveryTools].sort());
+  expect(
+    await handlers.callTool("catalog_call", {
+      op: "issue.orient",
+      input: { value: "x" },
+    }),
+  ).toMatchObject({ ok: true });
+  expect(catalog.calls).toHaveLength(1);
+  expect(
+    await handlers.callTool("catalog_call", {
+      op: "issue.comment",
+      input: { value: "x" },
+    }),
+  ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(catalog.calls).toHaveLength(1);
+});
+
 test("compact catalog_call runs reads and refuses listed, unlisted, dry-run, and synthetic effectful ops", async () => {
   const entries: McpCandidate[] = [
     ...sampleWorkEntries(),
