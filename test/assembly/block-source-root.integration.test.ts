@@ -806,7 +806,9 @@ test("block.reconcile reports unsupported cloud project state apart from missing
   try {
     const unsupported = {
       instance: "writer",
-      reason: expect.stringContaining("cloud-bound projects do not support"),
+      reason: expect.stringContaining(
+        "cloud-bound projects do not support",
+      ) as string,
       cloudBlockedOperations: ["writer.save"],
     };
     await cloud.admit();
@@ -838,7 +840,7 @@ test("block.reconcile reports unsupported cloud project state apart from missing
       ok: false,
       error: {
         code: "UNAVAILABLE",
-        message: expect.stringContaining("connected to Forge cloud"),
+        message: expect.stringContaining("connected to Forge cloud") as string,
       },
     });
 
