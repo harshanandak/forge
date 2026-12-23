@@ -1545,7 +1545,7 @@ test("a stored stamp from the future is replaced by the next normal read", async
     expect(await rowTuple(r.cache)).toEqual([
       JSON.stringify(UPDATED),
       expectedAt,
-      expectedAt,
+      NOW,
     ]);
   } finally {
     r.close();
