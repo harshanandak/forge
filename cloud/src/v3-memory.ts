@@ -39,6 +39,7 @@ export interface NoteValue extends NoteInput {
 export interface DecisionValue extends DecisionInput {
   readonly id: string;
   readonly number: number;
+  readonly revision?: number;
   readonly status: "proposed" | "adopted";
   readonly proposedAt: string;
   readonly updatedAt: string;
@@ -355,6 +356,45 @@ export function forgetEffect({
 export const decisionId = (number: number): string =>
   `ADR-${String(number).padStart(3, "0")}`;
 
+export const decisionNumber = (id: unknown): number | undefined => {
+  if (typeof id !== "string" || !/^ADR-[0-9]{3,16}$/.test(id)) return undefined;
+  const number = Number(id.slice("ADR-".length));
+  return Number.isSafeInteger(number) &&
+    number >= 1 &&
+    decisionId(number) === id
+    ? number
+    : undefined;
+};
+
+export const decisionRevision = (value: {
+  readonly revision?: number;
+}): number => value.revision ?? 1;
+
+const validDecisionRevision = (value: unknown): boolean =>
+  value === undefined || (nat(value) && value >= 1);
+
+export function normalizeDocTargets(raw: unknown): string[] | undefined {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 32) return undefined;
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (
+      !text(item, 1, 400) ||
+      !item.trim() ||
+      /[\0\\]|^\/|\/$|^[A-Za-z]:/.test(item)
+    )
+      return undefined;
+    const parts = item.split("/").filter((part) => part !== ".");
+    if (
+      parts.length === 0 ||
+      parts.some((part) => part === ".." || part === "")
+    )
+      return undefined;
+    seen.add(parts.join("/"));
+  }
+  return [...seen];
+}
+
 export function decisionEffect(
   input: DecisionInput & { readonly number: number; readonly time: number },
 ) {
@@ -648,6 +688,7 @@ export function memorySlotValid(key: string, value: unknown): boolean {
       keysWithin(value, [
         "id",
         "number",
+        "revision",
         "title",
         "text",
         "consequences",
@@ -661,6 +702,7 @@ export function memorySlotValid(key: string, value: unknown): boolean {
         "proposedAt",
         "updatedAt",
       ]) &&
+      validDecisionRevision(value.revision) &&
       decisionFieldsValid(value) &&
       stamp(value.proposedAt) &&
       stamp(value.updatedAt)
@@ -696,7 +738,7 @@ export function noteOutcomeValid(result: unknown): boolean {
 
 export function decisionOutcomeValid(result: unknown): boolean {
   if (!isObject(result)) return false;
-  if (result.revision !== 1) return false;
+  if (!nat(result.revision) || result.revision < 1) return false;
   if (!nat(result.number) || result.number < 1) return false;
   return (
     result.id === decisionId(result.number) &&
