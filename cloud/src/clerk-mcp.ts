@@ -24,6 +24,12 @@ import {
   type CustomBlockTarget,
 } from "./mcp-blocks.ts";
 import {
+  CATALOG_TOOL_NAMES,
+  compactProfileTools,
+  parseToolListProfile,
+  withCatalogProfile,
+} from "./mcp-catalog.ts";
+import {
   explainIntentConflict,
   resolveIntent,
   resolveSnapshotRev,
@@ -241,6 +247,9 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "head_write",
   "project_preflight",
   "submit_feedback",
+  "catalog_search",
+  "catalog_describe",
+  "catalog_call",
 ]);
 
 interface Projects {
@@ -474,6 +483,11 @@ export async function clerkMcpRoute(
   }
   if (request.method !== "POST")
     return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });
+  const profile = parseToolListProfile(url);
+  if (profile === undefined) {
+    drop();
+    return json({ error: "invalid_profile" }, 400);
+  }
   const metadataUrl = isUnified
     ? `${config.origin}${UNIFIED_METADATA_PATH}`
     : `${config.origin}/.well-known/oauth-protected-resource/p/${project}/mcp`;
@@ -639,15 +653,19 @@ export async function clerkMcpRoute(
         };
       }
       const staticNames = STATIC_TOOL_NAMES;
-      if (
-        peeked.method === "tools/list" ||
-        (peeked.method !== undefined &&
-          (SKILL_RESOURCE_METHODS.has(peeked.method) ||
-            PROMPT_METHODS.has(peeked.method))) ||
-        (peeked.method === "tools/call" &&
-          peeked.name !== undefined &&
-          !staticNames.has(peeked.name))
-      ) {
+      const shouldFetchBlocks =
+        profile === "compact"
+          ? peeked.method === "tools/call" &&
+            peeked.name !== undefined &&
+            CATALOG_TOOL_NAMES.has(peeked.name)
+          : peeked.method === "tools/list" ||
+            (peeked.method !== undefined &&
+              (SKILL_RESOURCE_METHODS.has(peeked.method) ||
+                PROMPT_METHODS.has(peeked.method))) ||
+            (peeked.method === "tools/call" &&
+              peeked.name !== undefined &&
+              !staticNames.has(peeked.name));
+      if (shouldFetchBlocks) {
         try {
           const blocks: (BlockValue & { readonly latest?: boolean })[] = [];
           let complete = false;
@@ -738,6 +756,13 @@ export async function clerkMcpRoute(
     const allowedProjects = authorized!;
     const admittedList = admittedProjects(env);
     const unifiedTools = hostedMcpTools("unified");
+    const exposedTools =
+      profile === "compact"
+        ? compactProfileTools("unified", unifiedTools)
+        : unifiedTools;
+    const canWrite = [...allowedProjects.values()].some((role) =>
+      roleAllows(role, "write"),
+    );
     const run: McpRun = (op, input, toolName) => {
       if (!isObject(input))
         return Promise.resolve(
@@ -767,14 +792,30 @@ export async function clerkMcpRoute(
         ? submit(resolved.project, withoutProject(input))
         : forwardIntent(resolved.project, op, withoutProject(input));
     };
-    return mcpRpc(request, run, policy, {
-      tools: unifiedTools,
-      visibleTools: visibleTools(unifiedTools, [...allowedProjects.values()]),
-      projectArg: allowedProjects.size > 1 ? "required" : "optional",
-    });
+    return mcpRpc(
+      request,
+      withCatalogProfile(
+        profile,
+        unifiedTools,
+        customTargets,
+        canWrite,
+        policy,
+        run,
+      ),
+      policy,
+      {
+        tools: exposedTools,
+        visibleTools: visibleTools(exposedTools, [...allowedProjects.values()]),
+        projectArg: allowedProjects.size > 1 ? "required" : "optional",
+      },
+    );
   }
   const pinnedProject = project!;
   const pinnedTools = hostedMcpTools("pinned", customTools);
+  const exposedTools =
+    profile === "compact"
+      ? compactProfileTools("pinned", PINNED_ALL_TOOLS)
+      : pinnedTools;
   const run: McpRun = (op, input, toolName) => {
     if (writeTool(pinnedTools, toolName) && !roleAllows(pinnedRole!, "write"))
       return Promise.resolve(viewerWriteRefusal());
@@ -790,10 +831,22 @@ export async function clerkMcpRoute(
         ? forwardIntent(pinnedProject, op, input)
         : forward(pinnedProject, op, input);
   };
-  return mcpRpc(request, run, policy, {
-    tools: pinnedTools,
-    visibleTools: visibleTools(pinnedTools, [pinnedRole!]),
-    ...(parsedBody === undefined ? {} : { parsedBody }),
-    ...(refusal === undefined ? {} : { refusal }),
-  });
+  return mcpRpc(
+    request,
+    withCatalogProfile(
+      profile,
+      pinnedTools,
+      customTargets,
+      roleAllows(pinnedRole!, "write"),
+      policy,
+      run,
+    ),
+    policy,
+    {
+      tools: exposedTools,
+      visibleTools: visibleTools(exposedTools, [pinnedRole!]),
+      ...(parsedBody === undefined ? {} : { parsedBody }),
+      ...(refusal === undefined ? {} : { refusal }),
+    },
+  );
 }

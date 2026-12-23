@@ -49,6 +49,9 @@ const ALLOWLISTED_ACTIONS: Readonly<
     "block_show",
     "head_write",
     "submit_feedback",
+    "catalog_search",
+    "catalog_describe",
+    "catalog_call",
   ]),
   admin: new Set(ADMIN_ACTIONS),
   web: new Set([
