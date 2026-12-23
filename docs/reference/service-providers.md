@@ -17,7 +17,7 @@ providers are mechanisms shared by blocks, with no command or account policy.
 }
 ```
 
-Bind explicitly with `bind: { process: core, files: core, environment: core, crypto: core, output: core }`
+Only `core` is connected automatically when it is the sole provider. Non-core providers must be bound explicitly with `blocks.<name>.bind: { <slot>: <instance> }`; optional slots stay unbound when omitted. Bind core explicitly with `bind: { process: core, files: core, environment: core, crypto: core, output: core }`
 when a composition has competing providers. Ordinary imports use the exported types
 from `@southbrick/forge/runtime`; captured entry files use type-only imports.
 

@@ -499,3 +499,103 @@ test("composition: collisions, renames and slot bindings are resolved without im
   );
   expect(codes(ambiguous)).toEqual(["BINDING_AMBIGUOUS"]);
 }, 30_000);
+
+test("composition binds only core without configuration and requires explicit binds for non-core providers", () => {
+  const manifests = firstPartyManifests();
+  const baseContext = manifests.get("context") as BlockManifest;
+  const requiredContext: BlockManifest = {
+    ...baseContext,
+    requires: [
+      { slot: "tracker", interface: "forge.tracker@1" },
+      { slot: "state", interface: "forge.state@1" },
+    ],
+  };
+  const cfg = (blocks: ConfigDocument["blocks"]): ConfigDocument => ({
+    schemaVersion: "forge.config/1",
+    blocks,
+  });
+  const coreOnly = resolveComposition(
+    cfg({ work: { source: { builtin: "forge/work" } } }),
+    manifests,
+  );
+  expect(coreOnly.ok && coreOnly.composition.bindings).toEqual([
+    {
+      instance: "work",
+      slot: "state",
+      interface: "forge.state@1",
+      provider: "core",
+    },
+  ]);
+  const requiredUnbound = resolveComposition(
+    cfg({
+      context: { source: { builtin: "forge/context" } },
+      work: { source: { builtin: "forge/work" } },
+    }),
+    new Map([...manifests, ["context", requiredContext]]),
+  );
+  expect(requiredUnbound.ok).toBe(false);
+  if (!requiredUnbound.ok) {
+    expect(requiredUnbound.errors).toHaveLength(1);
+    expect(requiredUnbound.errors[0]).toMatchObject({
+      code: "PROVIDER_MISSING",
+      retry: "never",
+      repair: "blocks.context.bind: { tracker: work }",
+    });
+    for (const part of ["context.tracker", "forge.tracker@1", "work"])
+      expect(requiredUnbound.errors[0]?.message).toContain(part);
+  }
+  const optionalUnbound = resolveComposition(
+    cfg({
+      context: { source: { builtin: "forge/context" } },
+      work: { source: { builtin: "forge/work" } },
+    }),
+    manifests,
+  );
+  expect(optionalUnbound.ok && optionalUnbound.composition.bindings).toEqual([
+    {
+      instance: "context",
+      slot: "state",
+      interface: "forge.state@1",
+      provider: "core",
+    },
+    {
+      instance: "work",
+      slot: "state",
+      interface: "forge.state@1",
+      provider: "core",
+    },
+  ]);
+  const explicit = resolveComposition(
+    cfg({
+      context: {
+        source: { builtin: "forge/context" },
+        bind: { tracker: "work" },
+      },
+      work: { source: { builtin: "forge/work" } },
+    }),
+    new Map([...manifests, ["context", requiredContext]]),
+  );
+  expect(explicit.ok && explicit.composition.bindings).toContainEqual({
+    instance: "context",
+    slot: "tracker",
+    interface: "forge.tracker@1",
+    provider: "work",
+  });
+  const ambiguous = resolveComposition(
+    cfg({
+      context: { source: { builtin: "forge/context" } },
+      work: { source: { builtin: "forge/work" } },
+      "work-b": { source: { path: "t" }, rename: { issue: "ticket" } },
+    }),
+    new Map([
+      ...manifests,
+      [
+        "work-b",
+        { ...(manifests.get("work") as BlockManifest), id: "io.acme/tracker" },
+      ],
+    ]),
+  );
+  expect(ambiguous.ok ? [] : ambiguous.errors.map((e) => e.code)).toEqual([
+    "BINDING_AMBIGUOUS",
+  ]);
+}, 30_000);

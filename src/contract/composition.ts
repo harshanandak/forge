@@ -213,13 +213,22 @@ export function resolveComposition(
         ...enabled.map(([n]) => n).filter((n) => n !== name),
       ].filter(compatible);
       const [only] = candidates;
-      if (candidates.length === 1 && only !== undefined) {
+      if (candidates.length === 1 && only === CORE_TARGET) {
         bindings.push({
           instance: name,
           slot: required.slot,
           interface: required.interface,
-          provider: only,
+          provider: CORE_TARGET,
         });
+      } else if (candidates.length === 1 && only !== undefined) {
+        if (required.optional !== true) {
+          errors.push({
+            code: "PROVIDER_MISSING",
+            message: `${name}.${required.slot} needs ${required.interface}; "${only}" provides it, but non-core providers must be bound explicitly`,
+            retry: "never",
+            repair: `blocks.${name}.bind: { ${required.slot}: ${only} }`,
+          });
+        }
       } else if (candidates.length > 1) {
         errors.push({
           code: "BINDING_AMBIGUOUS",

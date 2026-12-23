@@ -99,7 +99,7 @@ test("composition refuses a three-block circle once, whatever the listing order"
   }
 }, 5000);
 
-test("composition refuses a circle formed by implicit bindings", () => {
+test("composition leaves optional unbound non-core slots empty without forming a circle", () => {
   const manifests = new Map([
     [
       "a",
@@ -122,9 +122,8 @@ test("composition refuses a circle formed by implicit bindings", () => {
     config({ a: unbound("a"), b: unbound("b") }),
     manifests,
   );
-  const errors = errorsOf(result);
-  expect(errors.map((e) => e.code)).toEqual(["INPUT_INVALID"]);
-  expect(errors[0]?.message).toContain("a -> b -> a");
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(result.composition.bindings).toEqual([]);
 }, 5000);
 
 test("composition resolves a chain without a circle", () => {
