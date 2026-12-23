@@ -176,7 +176,14 @@ export function resolveComposition(
         );
       const explicit = instance.bind?.[required.slot];
       if (explicit !== undefined) {
-        if (
+        if (explicit === name && explicit !== CORE_TARGET) {
+          errors.push({
+            code: "INPUT_INVALID",
+            message: `${name}.${required.slot} is bound to itself ("${name}"); a block cannot be its own provider`,
+            retry: "never",
+            repair: `bind ${name}.${required.slot} to another instance or to ${CORE_TARGET}, or remove the binding`,
+          });
+        } else if (
           explicit !== CORE_TARGET &&
           !enabled.some(([n]) => n === explicit)
         ) {
@@ -230,9 +237,98 @@ export function resolveComposition(
     }
   }
 
+  errors.push(...bindingCircleErrors(bindings));
+
   return errors.length === 0
     ? { ok: true, composition: { operations, bindings } }
     : { ok: false, errors };
+}
+
+const byName = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+function shortestCircle(
+  members: ReadonlySet<string>,
+  adj: ReadonlyMap<string, readonly string[]>,
+): string[] {
+  const root = [...members].reduce((a, b) => (b < a ? b : a));
+  const prev = new Map<string, string>();
+  const queue = [root];
+  for (const cur of queue) {
+    for (const next of adj.get(cur) ?? []) {
+      if (!members.has(next)) continue;
+      if (next === root) {
+        const cycle: string[] = [];
+        for (let n: string | undefined = cur; n !== undefined; n = prev.get(n))
+          cycle.push(n);
+        return cycle.reverse();
+      }
+      if (!prev.has(next)) {
+        prev.set(next, cur);
+        queue.push(next);
+      }
+    }
+  }
+  return [root];
+}
+
+function bindingCircleErrors(bindings: readonly SlotBinding[]): ForgeError[] {
+  const edges = new Map<string, Set<string>>();
+  for (const { instance, provider } of bindings) {
+    if (provider === CORE_TARGET || provider === instance) continue;
+    const targets = edges.get(instance) ?? new Set<string>();
+    edges.set(instance, targets.add(provider));
+    if (!edges.has(provider)) edges.set(provider, new Set());
+  }
+  const adj = new Map([...edges].map(([k, v]) => [k, [...v].sort(byName)]));
+  const idx = new Map<string, number>();
+  const low = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  const cycles: string[][] = [];
+  const lower = (node: string, value: number): void => {
+    low.set(node, Math.min(low.get(node) ?? value, value));
+  };
+  const visit = (node: string): { node: string; next: number } => {
+    const id = idx.size;
+    idx.set(node, id);
+    low.set(node, id);
+    stack.push(node);
+    onStack.add(node);
+    return { node, next: 0 };
+  };
+  for (const start of [...adj.keys()].sort(byName)) {
+    if (idx.has(start)) continue;
+    const dfs = [visit(start)];
+    for (let top = dfs.at(-1); top !== undefined; top = dfs.at(-1)) {
+      const target = adj.get(top.node)?.[top.next++];
+      if (target !== undefined) {
+        const targetIdx = idx.get(target);
+        if (targetIdx === undefined) dfs.push(visit(target));
+        else if (onStack.has(target)) lower(top.node, targetIdx);
+        continue;
+      }
+      dfs.pop();
+      const parent = dfs.at(-1)?.node;
+      const topLow = low.get(top.node);
+      if (parent !== undefined && topLow !== undefined) lower(parent, topLow);
+      if (topLow !== idx.get(top.node)) continue;
+      const members = new Set<string>();
+      for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+        onStack.delete(node);
+        members.add(node);
+        if (node === top.node) break;
+      }
+      if (members.size > 1) cycles.push(shortestCircle(members, adj));
+    }
+  }
+  return cycles
+    .sort((a, b) => byName(a.join(" -> "), b.join(" -> ")))
+    .map((cycle) => ({
+      code: "INPUT_INVALID",
+      message: `binding circle: ${[...cycle, cycle[0] ?? ""].join(" -> ")}; blocks in a circle cannot provide for each other`,
+      retry: "never",
+      repair: `break the circle by binding one of ${cycle.join(", ")} to a provider outside the circle`,
+    }));
 }
 
 /**
