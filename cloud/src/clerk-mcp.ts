@@ -799,23 +799,19 @@ export async function clerkMcpRoute(
         ? submit(resolved.project, withoutProject(input))
         : forwardIntent(resolved.project, op, withoutProject(input));
     };
-    return mcpRpc(
-      request,
-      withCatalogProfile(
-        profile,
-        unifiedTools,
-        customTargets,
-        canWrite,
-        policy,
-        run,
-      ),
+    const routed = withCatalogProfile(
+      profile,
+      unifiedTools,
+      customTargets,
+      canWrite,
       policy,
-      {
-        tools: exposedTools,
-        visibleTools: visibleTools(exposedTools, [...allowedProjects.values()]),
-        projectArg: allowedProjects.size > 1 ? "required" : "optional",
-      },
+      run,
     );
+    return mcpRpc(request, routed, policy, {
+      tools: exposedTools,
+      visibleTools: visibleTools(exposedTools, [...allowedProjects.values()]),
+      projectArg: allowedProjects.size > 1 ? "required" : "optional",
+    });
   }
   const pinnedProject = project!;
   const pinnedTools = hostedMcpTools("pinned", customTools);
@@ -836,22 +832,18 @@ export async function clerkMcpRoute(
         ? forwardIntent(pinnedProject, op, input)
         : forward(pinnedProject, op, input);
   };
-  return mcpRpc(
-    request,
-    withCatalogProfile(
-      profile,
-      pinnedTools,
-      customTargets,
-      roleAllows(pinnedRole!, "write"),
-      policy,
-      run,
-    ),
+  const routed = withCatalogProfile(
+    profile,
+    pinnedTools,
+    customTargets,
+    roleAllows(pinnedRole!, "write"),
     policy,
-    {
-      tools: exposedTools,
-      visibleTools: visibleTools(exposedTools, [pinnedRole!]),
-      ...(parsedBody === undefined ? {} : { parsedBody }),
-      ...(refusal === undefined ? {} : { refusal }),
-    },
+    run,
   );
+  return mcpRpc(request, routed, policy, {
+    tools: exposedTools,
+    visibleTools: visibleTools(exposedTools, [pinnedRole!]),
+    ...(parsedBody === undefined ? {} : { parsedBody }),
+    ...(refusal === undefined ? {} : { refusal }),
+  });
 }
