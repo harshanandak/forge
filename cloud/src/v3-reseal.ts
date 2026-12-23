@@ -1,13 +1,20 @@
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import { COMMITS, PAGE_BYTES, PAGES } from "./v3-store.ts";
+import {
+  COMMITS,
+  HOSTED_ROUTING_TABLE,
+  PAGE_BYTES,
+  PAGES,
+} from "./v3-store.ts";
 import { sealBody } from "./v3-rows.ts";
 
 export const RESEAL_ROW_LIMIT = 16;
 export const RESEAL_BYTE_LIMIT = PAGE_BYTES;
+export const HOSTED_ROUTING_KIND = "hosted-routing";
 
 const TABLES = [
   { table: PAGES, key: "id", kind: "page" },
   { table: COMMITS, key: "sequence", kind: "commit" },
+  { table: HOSTED_ROUTING_TABLE, key: "id", kind: HOSTED_ROUTING_KIND },
 ] as const;
 
 const localTables = (db: SqlDatabase) =>

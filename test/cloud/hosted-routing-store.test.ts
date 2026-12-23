@@ -1,0 +1,452 @@
+import { Database } from "bun:sqlite";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import {
+  createSqliteHostedRoutingStore,
+  hostedRoutingRowId,
+} from "../../cloud/src/hosted-routing-store.ts";
+import {
+  HOSTED_ROUTING_BODY_BYTES,
+  HOSTED_ROUTING_INPUT_VERSION,
+  loadHostedRoutingInput,
+  refreshHostedRoutingInput,
+  resolveHostedRoute,
+  type HostedRoutingInput,
+} from "../../cloud/src/hosted-routing.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import { exportV3 } from "../../cloud/src/v3-export.ts";
+import {
+  HOSTED_ROUTING_KIND,
+  plaintextRowsRemain,
+  resealPlaintextRows,
+} from "../../cloud/src/v3-reseal.ts";
+import {
+  bindStorageRowCipher,
+  sealBody,
+  type RowCipher,
+} from "../../cloud/src/v3-rows.ts";
+import {
+  hasPriorV3RestoreState,
+  HOSTED_ROUTING_TABLE,
+} from "../../cloud/src/v3-store.ts";
+import { canonicalJson } from "../../src/core/config/pointer.ts";
+import type { SqlDatabase } from "../../src/ports/store.ts";
+import { browserStorage } from "./browser-storage.fixture.ts";
+
+setDefaultTimeout(30_000);
+
+const NOW = Date.parse("2030-01-01T00:00:00Z");
+const UPDATED_AT = "2030-01-01T00:00:00Z";
+const EXPIRES_AT = "2030-01-01T06:00:00Z";
+const ADMIN = { tenant: "acme", project: "sample", isAdmin: true } as const;
+const SAM = { tenant: "acme", project: "sample", user: "sam" } as const;
+
+function makeInput(
+  overrides: Partial<HostedRoutingInput> & {
+    readonly user?: string;
+    readonly model?: string;
+  } = {},
+): HostedRoutingInput {
+  const { user = "sam", model = "alpha", ...rest } = overrides;
+  const project = rest.project ?? "sample";
+  return {
+    schemaVersion: HOSTED_ROUTING_INPUT_VERSION,
+    revision: 1,
+    tenant: "acme",
+    project,
+    scope: {
+      user,
+      zoneOrOrg: "personal",
+      project,
+      placements: {
+        base: { provider: "claude", model, zoneOrOrg: "personal" },
+      },
+      restrictions: { user: {}, zoneOrOrg: {}, project: {} },
+    },
+    policy: {
+      schemaVersion: "forge.routing-policy/2",
+      providers: {},
+      targets: {
+        base: { provider: "claude", model, options: { effort: "high" } },
+      },
+      roles: { build: { target: "base" } },
+    },
+    expiresAt: EXPIRES_AT,
+    updatedAt: UPDATED_AT,
+    ...rest,
+  };
+}
+
+const makeCipher = (key: Uint8Array = randomBytes(32)): RowCipher => ({
+  project: "sample",
+  scope: "do-sample",
+  version: 1,
+  key,
+  kekId: "kek-test",
+  cacheDeadline: undefined,
+});
+
+function setup(cipher: RowCipher | null = makeCipher()) {
+  const sqlite = new Database(":memory:");
+  const { storage } = browserStorage(sqlite);
+  const db = writableStore(storage);
+  bindStorageRowCipher(storage, cipher);
+  return { sqlite, storage, db };
+}
+
+const tableExists = (db: SqlDatabase): boolean =>
+  db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", [
+    HOSTED_ROUTING_TABLE,
+  ]) !== undefined;
+
+test("hosted routing input survives a restart of the project object", () => {
+  const { sqlite, storage, db } = setup();
+  try {
+    const first = createSqliteHostedRoutingStore(db, "epoch-1");
+    expect(
+      refreshHostedRoutingInput(first, ADMIN, makeInput({ revision: 3 }), NOW),
+    ).toEqual({ ok: true, revision: 3, expiresAt: EXPIRES_AT });
+
+    const reopened = writableStore(storage);
+    const restarted = createSqliteHostedRoutingStore(reopened, "epoch-1");
+    const resolved = resolveHostedRoute(restarted, SAM, "build", NOW);
+    expect(resolved.ok).toBe(true);
+    if (resolved.ok) {
+      expect(resolved.revision).toBe(3);
+      expect(resolved.primary.model).toBe("alpha");
+    }
+    const row = reopened.get(
+      `SELECT typeof(body) AS kind FROM ${HOSTED_ROUTING_TABLE}`,
+    );
+    expect(row?.kind).toBe("blob");
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("two members of one project read only their own input while another project or tenant reads nothing", () => {
+  const { sqlite, db } = setup();
+  try {
+    const store = createSqliteHostedRoutingStore(db, "epoch-1");
+    expect(
+      refreshHostedRoutingInput(
+        store,
+        ADMIN,
+        makeInput({ user: "sam", model: "alpha" }),
+        NOW,
+      ).ok,
+    ).toBe(true);
+    expect(
+      refreshHostedRoutingInput(
+        store,
+        ADMIN,
+        makeInput({ user: "kai", model: "beta" }),
+        NOW,
+      ).ok,
+    ).toBe(true);
+
+    const sam = resolveHostedRoute(store, SAM, "build", NOW);
+    const kai = resolveHostedRoute(
+      store,
+      { tenant: "acme", project: "sample", user: "kai" },
+      "build",
+      NOW,
+    );
+    expect(sam.ok && sam.primary.model).toBe("alpha");
+    expect(kai.ok && kai.primary.model).toBe("beta");
+    expect(
+      resolveHostedRoute(
+        store,
+        { tenant: "acme", project: "other", user: "sam" },
+        "build",
+        NOW,
+      ),
+    ).toMatchObject({ ok: false, code: "MISSING_POLICY" });
+    expect(
+      resolveHostedRoute(
+        store,
+        { tenant: "other", project: "sample", user: "sam" },
+        "build",
+        NOW,
+      ),
+    ).toMatchObject({ ok: false, code: "MISSING_POLICY" });
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("revisions strictly increase in one synchronous transaction and exactly one equal concurrent refresh succeeds", () => {
+  const { sqlite, db } = setup();
+  try {
+    let transactions = 0;
+    const counted: SqlDatabase = {
+      exec: (...args) => db.exec(...args),
+      run: (...args) => db.run(...args),
+      get: (...args) => db.get(...args),
+      all: (...args) => db.all(...args),
+      transaction: (body) => {
+        transactions += 1;
+        return db.transaction(body);
+      },
+    };
+    const store = createSqliteHostedRoutingStore(counted, "epoch-1");
+    const first = refreshHostedRoutingInput(
+      store,
+      ADMIN,
+      makeInput({ revision: 2 }),
+      NOW,
+    );
+    const second = refreshHostedRoutingInput(
+      store,
+      ADMIN,
+      makeInput({ revision: 2, model: "beta" }),
+      NOW,
+    );
+    const older = refreshHostedRoutingInput(
+      store,
+      ADMIN,
+      makeInput({ revision: 1, model: "gamma" }),
+      NOW,
+    );
+    expect(transactions).toBe(3);
+    expect([first.ok, second.ok].filter(Boolean)).toHaveLength(1);
+    expect(second).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+    expect(older).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+    const resolved = resolveHostedRoute(store, SAM, "build", NOW);
+    expect(resolved.ok && resolved.primary.model).toBe("alpha");
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("expired input is refused on refresh and on read while still blocking an older revision", () => {
+  const { sqlite, db } = setup();
+  try {
+    const store = createSqliteHostedRoutingStore(db, "epoch-1");
+    expect(
+      refreshHostedRoutingInput(
+        store,
+        ADMIN,
+        makeInput({ revision: 5, expiresAt: "2030-01-01T00:01:00Z" }),
+        NOW,
+      ).ok,
+    ).toBe(true);
+
+    const later = Date.parse("2030-01-01T00:02:00Z");
+    expect(
+      refreshHostedRoutingInput(
+        store,
+        ADMIN,
+        makeInput({ revision: 6, expiresAt: "2030-01-01T00:01:00Z" }),
+        later,
+      ),
+    ).toMatchObject({ ok: false, code: "EXPIRED_INPUT" });
+    expect(resolveHostedRoute(store, SAM, "build", later)).toMatchObject({
+      ok: false,
+      code: "EXPIRED_INPUT",
+    });
+    expect(
+      refreshHostedRoutingInput(
+        store,
+        ADMIN,
+        makeInput({ revision: 4 }),
+        later,
+      ),
+    ).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+    expect(
+      refreshHostedRoutingInput(
+        store,
+        ADMIN,
+        makeInput({ revision: 6 }),
+        later,
+      ),
+    ).toEqual({ ok: true, revision: 6, expiresAt: EXPIRES_AT });
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("refused refresh leaves the previous input unchanged and read without table creates nothing", () => {
+  const { sqlite, db } = setup();
+  try {
+    const store = createSqliteHostedRoutingStore(db, "epoch-1");
+    expect(resolveHostedRoute(store, SAM, "build", NOW)).toMatchObject({
+      ok: false,
+      code: "MISSING_POLICY",
+    });
+    expect(tableExists(db)).toBe(false);
+    expect(
+      refreshHostedRoutingInput(
+        store,
+        { ...ADMIN, isAdmin: false },
+        makeInput(),
+        NOW,
+      ),
+    ).toMatchObject({ ok: false, code: "ADMIN_REQUIRED" });
+    expect(tableExists(db)).toBe(false);
+    expect(
+      refreshHostedRoutingInput(store, ADMIN, makeInput({ revision: 2 }), NOW)
+        .ok,
+    ).toBe(true);
+    expect(
+      refreshHostedRoutingInput(
+        store,
+        ADMIN,
+        makeInput({ revision: 3, model: "beta", project: "wrong" }),
+        NOW,
+      ),
+    ).toMatchObject({ ok: false, code: "SCOPE_MISMATCH" });
+    const loaded = loadHostedRoutingInput(store, SAM, NOW);
+    expect(loaded.ok).toBe(true);
+    if (loaded.ok) {
+      expect(loaded.input.revision).toBe(2);
+      expect(loaded.input.scope.placements.base?.model).toBe("alpha");
+    }
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("corrupted ciphertext, envelope revision mismatch, and missing key refuse instead of returning missing policy", () => {
+  const { sqlite, storage, db } = setup();
+  try {
+    const store = createSqliteHostedRoutingStore(db, "epoch-1");
+    const id = hostedRoutingRowId("acme", "sample", "epoch-1", "sam");
+    refreshHostedRoutingInput(store, ADMIN, makeInput({ revision: 2 }), NOW);
+
+    const row = db.get(`SELECT body FROM ${HOSTED_ROUTING_TABLE} WHERE id=?`, [
+      id,
+    ]);
+    const corrupted = new Uint8Array(row!.body as Uint8Array);
+    corrupted[corrupted.length - 1] =
+      (corrupted[corrupted.length - 1] ?? 0) ^ 1;
+    db.run(`UPDATE ${HOSTED_ROUTING_TABLE} SET body=? WHERE id=?`, [
+      corrupted,
+      id,
+    ]);
+    expect(() => resolveHostedRoute(store, SAM, "build", NOW)).toThrow();
+
+    const mismatched = sealBody(
+      db,
+      HOSTED_ROUTING_KIND,
+      id,
+      canonicalJson(makeInput({ revision: 9 })),
+    );
+    db.run(`UPDATE ${HOSTED_ROUTING_TABLE} SET body=? WHERE id=?`, [
+      mismatched,
+      id,
+    ]);
+    expect(() => resolveHostedRoute(store, SAM, "build", NOW)).toThrow();
+
+    const valid = sealBody(
+      db,
+      HOSTED_ROUTING_KIND,
+      id,
+      canonicalJson(makeInput({ revision: 2 })),
+    );
+    db.run(`UPDATE ${HOSTED_ROUTING_TABLE} SET body=? WHERE id=?`, [valid, id]);
+    bindStorageRowCipher(storage, null);
+    expect(() => resolveHostedRoute(store, SAM, "build", NOW)).toThrow();
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("canonical stored body over 64 KiB is refused on refresh and on read", () => {
+  const { sqlite, db } = setup();
+  try {
+    const store = createSqliteHostedRoutingStore(db, "epoch-1");
+    const big = makeInput({
+      scope: {
+        user: "sam",
+        zoneOrOrg: "personal",
+        project: "sample",
+        placements: {
+          base: { provider: "claude", model: "alpha", zoneOrOrg: "personal" },
+        },
+        restrictions: {
+          user: { deniedTargets: ["x".repeat(HOSTED_ROUTING_BODY_BYTES)] },
+          zoneOrOrg: {},
+          project: {},
+        },
+      },
+    });
+    expect(refreshHostedRoutingInput(store, ADMIN, big, NOW)).toMatchObject({
+      ok: false,
+      code: "INVALID_INPUT",
+    });
+    expect(tableExists(db)).toBe(false);
+
+    const id = hostedRoutingRowId("acme", "sample", "epoch-1", "sam");
+    db.exec(
+      `CREATE TABLE ${HOSTED_ROUTING_TABLE} (id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision>0), body BLOB NOT NULL) WITHOUT ROWID`,
+    );
+    db.run(`INSERT INTO ${HOSTED_ROUTING_TABLE} VALUES (?, 1, ?)`, [
+      id,
+      sealBody(db, HOSTED_ROUTING_KIND, id, canonicalJson(big)),
+    ]);
+    expect(() => resolveHostedRoute(store, SAM, "build", NOW)).toThrow();
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("pre-restore input is unreadable after restore epoch change, restore target check detects table, and reseal seals plaintext rows", () => {
+  const { sqlite, storage, db } = setup(null);
+  try {
+    expect(hasPriorV3RestoreState(db)).toBe(false);
+    const before = createSqliteHostedRoutingStore(db, "epoch-1");
+    expect(refreshHostedRoutingInput(before, ADMIN, makeInput(), NOW).ok).toBe(
+      true,
+    );
+    expect(hasPriorV3RestoreState(db)).toBe(true);
+    expect(plaintextRowsRemain(db)).toBe(true);
+
+    bindStorageRowCipher(storage, makeCipher());
+    expect(resealPlaintextRows(db)).toBe(false);
+    expect(plaintextRowsRemain(db)).toBe(false);
+    expect(
+      db.get(`SELECT typeof(body) AS kind FROM ${HOSTED_ROUTING_TABLE}`)?.kind,
+    ).toBe("blob");
+
+    const after = createSqliteHostedRoutingStore(db, "epoch-2");
+    expect(resolveHostedRoute(after, SAM, "build", NOW)).toMatchObject({
+      ok: false,
+      code: "MISSING_POLICY",
+    });
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("one resolution performs exactly one indexed row read and no writes", () => {
+  const { sqlite, db } = setup();
+  try {
+    const writer = createSqliteHostedRoutingStore(db, "epoch-1");
+    expect(refreshHostedRoutingInput(writer, ADMIN, makeInput(), NOW).ok).toBe(
+      true,
+    );
+    const counts = { get: 0, all: 0, run: 0, exec: 0 };
+    const metered: SqlDatabase = {
+      get: (...args) => ((counts.get += 1), db.get(...args)),
+      all: (...args) => ((counts.all += 1), db.all(...args)),
+      run: (...args) => ((counts.run += 1), db.run(...args)),
+      exec: (...args) => ((counts.exec += 1), db.exec(...args)),
+      transaction: (body) => db.transaction(body),
+    };
+    const reader = createSqliteHostedRoutingStore(metered, "epoch-1");
+    expect(resolveHostedRoute(reader, SAM, "build", NOW).ok).toBe(true);
+    expect(counts).toEqual({ get: 1, all: 0, run: 0, exec: 0 });
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("exportV3 source does not reference cloud_hosted_routing", async () => {
+  expect(typeof exportV3).toBe("function");
+  const source = await Bun.file(
+    new URL("../../cloud/src/v3-export.ts", import.meta.url),
+  ).text();
+  expect(source).not.toContain(HOSTED_ROUTING_TABLE);
+  expect(source).not.toContain("hosted-routing");
+});
