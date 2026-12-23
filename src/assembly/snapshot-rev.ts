@@ -25,13 +25,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function snapshotRevFromInput(
+  blockId: string | undefined,
   op: string,
   input: unknown,
 ): string | undefined {
+  if (blockId !== "forge/memory" && blockId !== "forge/work") return undefined;
   if (!isRecord(input) || !("snapshot_rev" in input)) return undefined;
   const value = input.snapshot_rev;
   if (value === undefined) return undefined;
-  if (!SUPPORTED_SNAPSHOT_REV_OPS.has(op))
+  if (blockId !== "forge/memory" || !SUPPORTED_SNAPSHOT_REV_OPS.has(op))
     throw new ForgeFailure({
       code: "INPUT_INVALID",
       message: `Operation ${op} does not support snapshot_rev`,

@@ -4308,7 +4308,11 @@ async function assemble(
                   asyncLevels ||
                   interfaceSatisfies(PROJECT_STATE, binding.interface);
                 const operation = current.catalog.resolve(scope.op).operation;
+                const blockSource = current.document.blocks[instance]!.source;
+                const builtinBlock =
+                  "builtin" in blockSource ? blockSource.builtin : undefined;
                 const snapshotRev = snapshotRevFromInput(
+                  builtinBlock,
                   operation.declaredOp,
                   request.input,
                 );

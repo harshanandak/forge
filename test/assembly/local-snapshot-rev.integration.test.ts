@@ -92,7 +92,7 @@ function makeWorkspace(name = "proj-a") {
     };
   };
   const preflightRev = () => {
-    const res = cli(["issue", "preflight", "--json"]);
+    const res = cli(["preflight", "--json"]);
     expect(res.exitCode).toBe(0);
     return res.envelope.result!.snapshot_rev as string;
   };
@@ -328,17 +328,97 @@ test("omitting snapshot_rev behaves identically after decisions change", () => {
 });
 
 test("unsupported write paths refuse snapshot_rev by name and reject malformed tokens", () => {
-  const rev = `sha256:${"a".repeat(64)}`;
-  for (const op of ["memory.add", "issue.create", "issue.update"]) {
+  const ws = makeWorkspace("unsupported-proj");
+  try {
+    const rev = `sha256:${"a".repeat(64)}`;
+    for (const [blockId, op] of [
+      ["forge/memory", "memory.add"],
+      ["forge/work", "issue.create"],
+      ["forge/work", "issue.update"],
+      ["forge/work", "decision.propose"],
+    ] as const) {
+      expect(() =>
+        snapshotRevFromInput(blockId, op, { title: "x", snapshot_rev: rev }),
+      ).toThrow(new RegExp(`Operation ${op} does not support snapshot_rev`));
+    }
     expect(() =>
-      snapshotRevFromInput(op, { title: "x", snapshot_rev: rev }),
-    ).toThrow(new RegExp(`Operation ${op} does not support snapshot_rev`));
+      snapshotRevFromInput("forge/memory", "decision.propose", {
+        snapshot_rev: "bad-token",
+      }),
+    ).toThrow(SNAPSHOT_REV_INVALID_MESSAGE);
+    expect(
+      snapshotRevFromInput("forge/memory", "decision.propose", { title: "ok" }),
+    ).toBeUndefined();
+    const memoryCli = ws.cli([
+      "memory",
+      "add",
+      "--input",
+      JSON.stringify({ text: "x", snapshot_rev: rev }),
+    ]);
+    expect(memoryCli.exitCode).not.toBe(0);
+    expect(memoryCli.envelope.error?.code).toBe("INPUT_INVALID");
+    expect(memoryCli.envelope.error?.message).toContain("snapshot_rev");
+    const issueCli = ws.cli([
+      "issue",
+      "create",
+      "--input",
+      JSON.stringify({ title: "x", snapshot_rev: rev }),
+    ]);
+    expect(issueCli.exitCode).not.toBe(0);
+    expect(issueCli.envelope.error?.code).toBe("INPUT_INVALID");
+    expect(issueCli.envelope.error?.message).toContain("snapshot_rev");
+  } finally {
+    ws.cleanup();
   }
-  expect(() =>
-    snapshotRevFromInput("decision.propose", { snapshot_rev: "bad-token" }),
-  ).toThrow(SNAPSHOT_REV_INVALID_MESSAGE);
+});
+
+test("valid current snapshot_rev is accepted on adopt and supersede via CLI", () => {
+  const ws = makeWorkspace("valid-cli-proj");
+  try {
+    const proposed = ws.cli([
+      "decision",
+      "propose",
+      "--input",
+      JSON.stringify({ title: "First", text: "One" }),
+    ]);
+    expect(proposed.exitCode).toBe(0);
+    const id1 = proposed.envelope.result!.id as string;
+    const revBeforeAdopt = ws.preflightRev();
+    const adopted = ws.adopt(id1, { snapshot_rev: revBeforeAdopt });
+    expect(adopted.exitCode).toBe(0);
+    expect(adopted.envelope.result!.status).toBe("adopted");
+    const revBeforeSupersede = ws.preflightRev();
+    expect(revBeforeSupersede).not.toBe(revBeforeAdopt);
+    const superseded = ws.cli([
+      "decision",
+      "supersede",
+      "--input",
+      JSON.stringify({
+        id: id1,
+        expectRevision: adopted.envelope.result!.revision,
+        title: "Second",
+        text: "Two",
+        approval: { by: "agent", reason: "approved" },
+        snapshot_rev: revBeforeSupersede,
+      }),
+    ]);
+    expect(superseded.exitCode).toBe(0);
+    expect(superseded.envelope.result!.status).toBe("superseded");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("custom block with snapshot_rev input field is left untouched", () => {
   expect(
-    snapshotRevFromInput("decision.propose", { title: "ok" }),
+    snapshotRevFromInput(undefined, "custom.write", {
+      snapshot_rev: "not-a-sha",
+    }),
+  ).toBeUndefined();
+  expect(
+    snapshotRevFromInput("example.org/custom", "decision.propose", {
+      snapshot_rev: "custom-token",
+    }),
   ).toBeUndefined();
 });
 
