@@ -176,7 +176,14 @@ export function resolveComposition(
         );
       const explicit = instance.bind?.[required.slot];
       if (explicit !== undefined) {
-        if (
+        if (explicit === name) {
+          errors.push({
+            code: "INPUT_INVALID",
+            message: `${name}.${required.slot} is bound to itself ("${name}"); a block cannot be its own provider`,
+            retry: "never",
+            repair: `bind ${name}.${required.slot} to another instance or to ${CORE_TARGET}, or remove the binding`,
+          });
+        } else if (
           explicit !== CORE_TARGET &&
           !enabled.some(([n]) => n === explicit)
         ) {
@@ -230,9 +237,87 @@ export function resolveComposition(
     }
   }
 
+  errors.push(...bindingCircleErrors(bindings));
+
   return errors.length === 0
     ? { ok: true, composition: { operations, bindings } }
     : { ok: false, errors };
+}
+
+function bindingCircleErrors(bindings: readonly SlotBinding[]): ForgeError[] {
+  const edges = new Map<string, Set<string>>();
+  const ensure = (node: string): Set<string> => {
+    const targets = edges.get(node);
+    if (targets !== undefined) return targets;
+    const created = new Set<string>();
+    edges.set(node, created);
+    return created;
+  };
+  for (const binding of bindings) {
+    if (
+      binding.provider === CORE_TARGET ||
+      binding.provider === binding.instance
+    ) {
+      continue;
+    }
+    ensure(binding.instance).add(binding.provider);
+    ensure(binding.provider);
+  }
+  const sortedEdges = new Map<string, readonly string[]>(
+    [...edges.entries()].map(([node, targets]) => [node, [...targets].sort()]),
+  );
+  const cycles: string[][] = [];
+  const seen = new Set<string>();
+  for (const start of [...sortedEdges.keys()].sort()) {
+    const path: string[] = [start];
+    const inPath = new Set<string>([start]);
+    const stack: {
+      node: string;
+      neighbors: readonly string[];
+      index: number;
+    }[] = [{ node: start, neighbors: sortedEdges.get(start) ?? [], index: 0 }];
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (frame === undefined) break;
+      if (frame.index >= frame.neighbors.length) {
+        stack.pop();
+        path.pop();
+        inPath.delete(frame.node);
+        continue;
+      }
+      const neighbor = frame.neighbors[frame.index];
+      frame.index += 1;
+      if (neighbor === undefined) continue;
+      if (neighbor === start) {
+        if (path.length >= 2) {
+          const cycle = [...path];
+          const key = cycle.join("\0");
+          if (!seen.has(key)) {
+            seen.add(key);
+            cycles.push(cycle);
+          }
+        }
+      } else if (neighbor > start && !inPath.has(neighbor)) {
+        path.push(neighbor);
+        inPath.add(neighbor);
+        stack.push({
+          node: neighbor,
+          neighbors: sortedEdges.get(neighbor) ?? [],
+          index: 0,
+        });
+      }
+    }
+  }
+  cycles.sort((a, b) => a.join(" -> ").localeCompare(b.join(" -> ")));
+  return cycles.map((cycle) => {
+    const [first] = cycle;
+    return {
+      code: "INPUT_INVALID",
+      message: `binding circle: ${[...cycle, first ?? ""].join(" -> ")}; blocks in a circle cannot provide for each other`,
+      retry: "never",
+      repair: `break the circle by binding one of ${cycle.join(", ")} to a provider outside the circle`,
+    };
+  });
 }
 
 /**
