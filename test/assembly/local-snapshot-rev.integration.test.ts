@@ -240,8 +240,8 @@ test("unchanged retry of an accepted decision write returns earlier success afte
   const ws = makeWorkspace("retry-proj");
   try {
     const rev1 = ws.preflightRev();
-    const requestId = "intent-replay-1";
     const input = {
+      intent_id: "intent-replay-1",
       title: "Initial choice",
       text: "Use strict check",
       snapshot_rev: rev1,
@@ -249,8 +249,6 @@ test("unchanged retry of an accepted decision write returns earlier success afte
     const first = ws.cli([
       "decision",
       "propose",
-      "--request-id",
-      requestId,
       "--input",
       JSON.stringify(input),
     ]);
@@ -262,8 +260,6 @@ test("unchanged retry of an accepted decision write returns earlier success afte
     const retry = ws.cli([
       "decision",
       "propose",
-      "--request-id",
-      requestId,
       "--input",
       JSON.stringify(input),
     ]);
@@ -352,7 +348,9 @@ test("unsupported built-in write paths refuse snapshot_rev via CLI schema check"
     ]);
     expect(memoryCli.exitCode).not.toBe(0);
     expect(memoryCli.envelope.error?.code).toBe("INPUT_INVALID");
-    expect(memoryCli.envelope.error?.message).toContain("snapshot_rev");
+    expect(memoryCli.envelope.error?.message).toContain(
+      "input contains an unknown property",
+    );
     const issueCli = ws.cli([
       "issue",
       "create",
@@ -361,7 +359,9 @@ test("unsupported built-in write paths refuse snapshot_rev via CLI schema check"
     ]);
     expect(issueCli.exitCode).not.toBe(0);
     expect(issueCli.envelope.error?.code).toBe("INPUT_INVALID");
-    expect(issueCli.envelope.error?.message).toContain("snapshot_rev");
+    expect(issueCli.envelope.error?.message).toContain(
+      'Unknown field "snapshot_rev"',
+    );
     const malformed = ws.cli([
       "decision",
       "propose",
@@ -370,7 +370,9 @@ test("unsupported built-in write paths refuse snapshot_rev via CLI schema check"
     ]);
     expect(malformed.exitCode).not.toBe(0);
     expect(malformed.envelope.error?.code).toBe("INPUT_INVALID");
-    expect(malformed.envelope.error?.message).toContain("snapshot_rev");
+    expect(malformed.envelope.error?.message).toContain(
+      "snapshot_rev must match ^sha256:[0-9a-f]{64}$",
+    );
   } finally {
     ws.cleanup();
   }

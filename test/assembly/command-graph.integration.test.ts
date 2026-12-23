@@ -212,7 +212,7 @@ test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "2ed4e317f5feb0cbe46361bc704b369b19172ae71623e5b33f96be785c696d7b",
+      "d7161f643dc97a3b477dab15facedca8e73e238824d022f764da5ff5e1c40152",
     );
   } finally {
     removeQuietly(root);
@@ -597,7 +597,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "5d6bc46204320d1495f74607078a214cc7c2866e307dcfbd25ba2ec34ccb23d6",
+      "3c2232c171945887e08970561c66a93d21c07da9b1619e3fdd7553b8a286960a",
     );
 
     const listed = (json: string) =>
