@@ -373,28 +373,6 @@ export const decisionRevision = (value: {
 const validDecisionRevision = (value: unknown): boolean =>
   value === undefined || (nat(value) && value >= 1);
 
-export function normalizeDocTargets(raw: unknown): string[] | undefined {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.length > 32) return undefined;
-  const seen = new Set<string>();
-  for (const item of raw) {
-    if (
-      !text(item, 1, 400) ||
-      !item.trim() ||
-      /[\0\\]|^\/|\/$|^[A-Za-z]:/.test(item)
-    )
-      return undefined;
-    const parts = item.split("/").filter((part) => part !== ".");
-    if (
-      parts.length === 0 ||
-      parts.some((part) => part === ".." || part === "")
-    )
-      return undefined;
-    seen.add(parts.join("/"));
-  }
-  return [...seen];
-}
-
 export function decisionEffect(
   input: DecisionInput & { readonly number: number; readonly time: number },
 ) {
@@ -738,7 +716,7 @@ export function noteOutcomeValid(result: unknown): boolean {
 
 export function decisionOutcomeValid(result: unknown): boolean {
   if (!isObject(result)) return false;
-  if (!nat(result.revision) || result.revision < 1) return false;
+  if (result.revision !== 1) return false;
   if (!nat(result.number) || result.number < 1) return false;
   return (
     result.id === decisionId(result.number) &&

@@ -11,7 +11,7 @@ import {
   decisionOutcomeValid,
   decisionRevision,
   memorySlotValid,
-  normalizeDocTargets,
+  validateDecisionInput,
   type DecisionValue,
 } from "../../cloud/src/v3-memory.ts";
 import {
@@ -156,29 +156,35 @@ test("sealed authority and reads refuse invalid decision revisions", () => {
   }
 }, 30_000);
 
-test("shared decisionNumber and normalizeDocTargets match local rules", () => {
+test("decision.propose refuses caller-supplied revision and non-1 proposal outcomes", () => {
+  expect(
+    validateDecisionInput({
+      title: "Injected revision",
+      text: "Attempt to set revision on propose",
+      revision: 2,
+    }),
+  ).toBeUndefined();
+  expect(
+    validateDecisionInput({
+      title: "Injected revision 1",
+      text: "Attempt to set revision on propose",
+      revision: 1,
+    }),
+  ).toBeUndefined();
+  const effect = decisionEffect({
+    title: "Valid proposal",
+    text: "Always revision 1",
+    number: 1,
+    time: TIME,
+  });
+  expect(decisionOutcomeValid(effect.result)).toBe(true);
+  expect(decisionOutcomeValid({ ...effect.result, revision: 2 })).toBe(false);
+  expect(decisionOutcomeValid({ ...effect.result, revision: 5 })).toBe(false);
+}, 30_000);
+
+test("shared decisionNumber matches local rules", () => {
   expect(decisionNumber("ADR-001")).toBe(1);
   expect(decisionNumber("ADR-1000")).toBe(1000);
   for (const bad of ["ADR-000", "ADR-1", "ADR-01", "adr-001", 1, null])
     expect(decisionNumber(bad)).toBeUndefined();
-
-  expect(normalizeDocTargets(undefined)).toEqual([]);
-  expect(
-    normalizeDocTargets(["./docs/cloud.md", "docs/cloud.md", "docs/a/../b.md"]),
-  ).toBeUndefined();
-  expect(
-    normalizeDocTargets(["./docs/cloud.md", "docs/cloud.md", "docs/sub/a.md"]),
-  ).toEqual(["docs/cloud.md", "docs/sub/a.md"]);
-  for (const bad of [
-    [""],
-    ["   "],
-    ["/abs/path.md"],
-    ["docs/"],
-    ["C:\\docs\\a.md"],
-    ["docs\\a.md"],
-    ["docs/a\0b.md"],
-    ["docs//a.md"],
-    Array.from({ length: 33 }, (_, i) => `docs/${i}.md`),
-  ])
-    expect(normalizeDocTargets(bad)).toBeUndefined();
 }, 30_000);
