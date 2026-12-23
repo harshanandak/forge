@@ -372,7 +372,7 @@ test("admin refresh rejects stale or equal revision and leaves the stored input 
   if (loaded.ok) expect(loaded.input.revision).toBe(2);
 });
 
-test("missing, empty or mismatched user and mismatched scope.project refuse with SCOPE_MISMATCH", () => {
+test("missing or empty user refuses with SCOPE_MISMATCH, absent member gets MISSING_POLICY, and mismatched stored user or scope.project refuses with SCOPE_MISMATCH", () => {
   const store = createHostedRoutingStore();
   refreshHostedRoutingInput(
     store,
@@ -402,6 +402,16 @@ test("missing, empty or mismatched user and mismatched scope.project refuse with
       NOW,
     ),
   ).toMatchObject({ ok: false, code: "SCOPE_MISMATCH" });
+  expect(
+    resolveHostedRoute(
+      store,
+      { tenant: "acme", project: "sample", user: "other" },
+      "build",
+      NOW,
+    ),
+  ).toMatchObject({ ok: false, code: "MISSING_POLICY" });
+
+  store.set(routingInputKey("acme", "sample", "other"), makeInput());
   expect(
     resolveHostedRoute(
       store,
