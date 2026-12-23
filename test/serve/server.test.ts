@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -1277,6 +1277,58 @@ test("storage failure before auth matches missing project reply and notifies ope
     expect(adminBroken.status).toBe(500);
     expect(dirname(brokenPath)).toBe(h.dir);
   } finally {
+    await h.server.close();
+    h.cleanup();
+  }
+}, 30_000);
+
+test("a storage failure during the token check answers like a missing project and logs only its code", async () => {
+  const h = makeDiskHarness({
+    tokens: {
+      ...localDeviceTokenIssuer,
+      authorize: () =>
+        Promise.reject(
+          Object.assign(new Error("read fault at /private/place"), {
+            code: "SQLITE_IOERR",
+          }),
+        ),
+    },
+  });
+  const logged: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((line: unknown) => {
+    logged.push(String(line));
+  });
+  try {
+    const dbPath = join(h.dir, "faulty.sqlite");
+    h.registry.register("faulty", dbPath, 1);
+    const seed = makeDatabase(dbPath);
+    seed.exec("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)");
+    seed.close();
+    const { port } = await h.server.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    for (const route of ["command", "mcp"]) {
+      const missing = await post(url, `/p/ghost/${route}`, {
+        token: UNKNOWN_TOKEN,
+      });
+      const faulty = await post(url, `/p/faulty/${route}`, {
+        token: UNKNOWN_TOKEN,
+      });
+      expect(faulty.status, route).toBe(missing.status);
+      expect(await faulty.json(), route).toEqual(await missing.json());
+    }
+    expect(h.calls).toHaveLength(0);
+    expect(logged).toHaveLength(2);
+    for (const line of logged) {
+      expect(JSON.parse(line)).toMatchObject({
+        event: "serve.project_storage_failed",
+        errorCode: "SQLITE_IOERR",
+      });
+      expect(line).not.toContain("/private/place");
+      expect(line).not.toContain("faulty");
+      expect(line).not.toContain(UNKNOWN_TOKEN);
+    }
+  } finally {
+    log.mockRestore();
     await h.server.close();
     h.cleanup();
   }

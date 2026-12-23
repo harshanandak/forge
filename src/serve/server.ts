@@ -469,10 +469,17 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const logStorageError =
     options.onStorageError ??
     ((projectId: string, error: unknown) => {
+      const code: unknown =
+        error instanceof ForgeFailure
+          ? error.error.code
+          : (error as { code?: unknown } | null)?.code;
       console.error(
         JSON.stringify({
           ...scrubServeSweepError(projectId, error),
           event: "serve.project_storage_failed",
+          ...(typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
+            ? { errorCode: code }
+            : {}),
         }),
       );
     });
@@ -883,7 +890,8 @@ export function createServeServer(options: ServeOptions): ServeServer {
         } catch (error) {
           if (
             error instanceof ForgeFailure &&
-            error.error.code.startsWith("AUTH_")
+            (error.error.code.startsWith("AUTH_") ||
+              (maskStorage && error.error.code === "NOT_FOUND"))
           )
             throw fail("AUTH_INVALID", "Token is not valid");
           throw error;
