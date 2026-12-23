@@ -186,6 +186,31 @@ test("composition resolves a binding to core", () => {
   }
 }, 5000);
 
+test("composition resolves an instance named core explicitly bound to core", () => {
+  const result = resolveComposition(
+    config({
+      core: { source: { path: "core" }, bind: { state: "core" } },
+    }),
+    new Map([
+      [
+        "core",
+        manifest("test/state", [{ slot: "state", interface: "forge.state@1" }]),
+      ],
+    ]),
+  );
+  expect(result.ok).toBe(true);
+  if (result.ok) {
+    expect(result.composition.bindings).toEqual([
+      {
+        instance: "core",
+        slot: "state",
+        interface: "forge.state@1",
+        provider: "core",
+      },
+    ]);
+  }
+}, 5000);
+
 test("composition refuses two separate circles with two errors", () => {
   const manifests = new Map([
     ["a", peer("test/a")],

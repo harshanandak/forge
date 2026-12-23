@@ -176,7 +176,7 @@ export function resolveComposition(
         );
       const explicit = instance.bind?.[required.slot];
       if (explicit !== undefined) {
-        if (explicit === name) {
+        if (explicit === name && explicit !== CORE_TARGET) {
           errors.push({
             code: "INPUT_INVALID",
             message: `${name}.${required.slot} is bound to itself ("${name}"); a block cannot be its own provider`,
