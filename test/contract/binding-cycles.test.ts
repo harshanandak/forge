@@ -185,3 +185,93 @@ test("composition resolves a binding to core", () => {
     ]);
   }
 }, 5000);
+
+test("composition refuses two separate circles with two errors", () => {
+  const manifests = new Map([
+    ["a", peer("test/a")],
+    ["b", peer("test/b")],
+    ["c", peer("test/c")],
+    ["d", peer("test/d")],
+  ]);
+  const forward = resolveComposition(
+    config({
+      a: bound("a", "b"),
+      b: bound("b", "a"),
+      c: bound("c", "d"),
+      d: bound("d", "c"),
+    }),
+    manifests,
+  );
+  const reversed = resolveComposition(
+    config({
+      d: bound("d", "c"),
+      b: bound("b", "a"),
+      c: bound("c", "d"),
+      a: bound("a", "b"),
+    }),
+    manifests,
+  );
+  for (const result of [forward, reversed]) {
+    const errors = errorsOf(result);
+    expect(errors.map((e) => e.code)).toEqual([
+      "INPUT_INVALID",
+      "INPUT_INVALID",
+    ]);
+    expect(errors[0]?.message).toContain("a -> b -> a");
+    expect(errors[1]?.message).toContain("c -> d -> c");
+  }
+}, 5000);
+
+test("composition refuses 30 mutually bound blocks without hanging", () => {
+  const names = Array.from(
+    { length: 30 },
+    (_, i) => `b${String(i).padStart(2, "0")}`,
+  );
+  const blocks: Record<string, ConfigDocument["blocks"][string]> = {};
+  const manifests = new Map<string, BlockManifest>();
+  for (const name of names) {
+    const others = names.filter((other) => other !== name);
+    blocks[name] = {
+      source: { path: name },
+      bind: Object.fromEntries(others.map((other) => [other, other])),
+    };
+    manifests.set(
+      name,
+      manifest(
+        `test/${name}`,
+        others.map((other) => ({
+          slot: other,
+          interface: "forge.peer@1",
+          optional: true,
+        })),
+        [{ interface: "forge.peer@1.0.0", noun: "peer" }],
+      ),
+    );
+  }
+  const result = resolveComposition(config(blocks), manifests);
+  const errors = errorsOf(result);
+  expect(errors.map((e) => e.code)).toEqual(["INPUT_INVALID"]);
+  expect(errors[0]?.message).toContain("binding circle:");
+}, 5000);
+
+test("composition resolves a long chain of 5000 blocks without a circle", () => {
+  const count = 5000;
+  const blocks: Record<string, ConfigDocument["blocks"][string]> = {};
+  const manifests = new Map<string, BlockManifest>();
+  for (let i = 0; i < count; i += 1) {
+    const name = `b${String(i).padStart(4, "0")}`;
+    if (i === count - 1) {
+      blocks[name] = unbound(name);
+      manifests.set(name, provider(`test/${name}`));
+    } else {
+      const next = `b${String(i + 1).padStart(4, "0")}`;
+      blocks[name] = bound(name, next);
+      manifests.set(name, peer(`test/${name}`));
+    }
+  }
+  const result = resolveComposition(config(blocks), manifests);
+  expect(result.ok).toBe(true);
+  if (result.ok) {
+    expect(result.composition.bindings.length).toBe(count - 1);
+  }
+}, 5000);

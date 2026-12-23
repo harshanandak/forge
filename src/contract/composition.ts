@@ -244,80 +244,55 @@ export function resolveComposition(
     : { ok: false, errors };
 }
 
+const byName = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 function bindingCircleErrors(bindings: readonly SlotBinding[]): ForgeError[] {
   const edges = new Map<string, Set<string>>();
-  const ensure = (node: string): Set<string> => {
-    const targets = edges.get(node);
-    if (targets !== undefined) return targets;
-    const created = new Set<string>();
-    edges.set(node, created);
-    return created;
-  };
-  for (const binding of bindings) {
-    if (
-      binding.provider === CORE_TARGET ||
-      binding.provider === binding.instance
-    ) {
-      continue;
-    }
-    ensure(binding.instance).add(binding.provider);
-    ensure(binding.provider);
+  for (const { instance, provider } of bindings) {
+    if (provider === CORE_TARGET || provider === instance) continue;
+    edges.set(instance, (edges.get(instance) ?? new Set()).add(provider));
+    if (!edges.has(provider)) edges.set(provider, new Set());
   }
-  const sortedEdges = new Map<string, readonly string[]>(
-    [...edges.entries()].map(([node, targets]) => [node, [...targets].sort()]),
-  );
+  const adj = new Map([...edges].map(([k, v]) => [k, [...v].sort(byName)]));
+  const done = new Set<string>();
+  const onPath = new Map<string, number>();
+  const reported = new Set<string>();
+  const path: string[] = [];
   const cycles: string[][] = [];
-  const seen = new Set<string>();
-  for (const start of [...sortedEdges.keys()].sort()) {
-    const path: string[] = [start];
-    const inPath = new Set<string>([start]);
-    const stack: {
-      node: string;
-      neighbors: readonly string[];
-      index: number;
-    }[] = [{ node: start, neighbors: sortedEdges.get(start) ?? [], index: 0 }];
-    while (stack.length > 0) {
-      const frame = stack[stack.length - 1];
-      if (frame === undefined) break;
-      if (frame.index >= frame.neighbors.length) {
+  for (const start of [...adj.keys()].sort(byName)) {
+    if (done.has(start)) continue;
+    const stack = [{ node: start, next: 0 }];
+    onPath.set(start, path.push(start) - 1);
+    for (let top = stack.at(-1); top !== undefined; top = stack.at(-1)) {
+      const target = (adj.get(top.node) ?? [])[top.next++];
+      if (target === undefined) {
         stack.pop();
         path.pop();
-        inPath.delete(frame.node);
-        continue;
-      }
-      const neighbor = frame.neighbors[frame.index];
-      frame.index += 1;
-      if (neighbor === undefined) continue;
-      if (neighbor === start) {
-        if (path.length >= 2) {
-          const cycle = [...path];
-          const key = cycle.join("\0");
-          if (!seen.has(key)) {
-            seen.add(key);
-            cycles.push(cycle);
-          }
-        }
-      } else if (neighbor > start && !inPath.has(neighbor)) {
-        path.push(neighbor);
-        inPath.add(neighbor);
-        stack.push({
-          node: neighbor,
-          neighbors: sortedEdges.get(neighbor) ?? [],
-          index: 0,
-        });
+        onPath.delete(top.node);
+        done.add(top.node);
+      } else if (onPath.has(target)) {
+        const at = onPath.get(target);
+        if (at === undefined || reported.has(target)) continue;
+        const slice = path.slice(at);
+        const fresh = slice.every((node) => !reported.has(node));
+        for (const node of slice) reported.add(node);
+        if (!fresh) continue;
+        const pos = slice.indexOf(slice.reduce((a, b) => (b < a ? b : a)));
+        cycles.push([...slice.slice(pos), ...slice.slice(0, pos)]);
+      } else if (!done.has(target)) {
+        onPath.set(target, path.push(target) - 1);
+        stack.push({ node: target, next: 0 });
       }
     }
   }
-  cycles.sort((a, b) => a.join(" -> ").localeCompare(b.join(" -> ")));
-  return cycles.map((cycle) => {
-    const [first] = cycle;
-    return {
+  return cycles
+    .sort((a, b) => byName(a.join(" -> "), b.join(" -> ")))
+    .map((cycle) => ({
       code: "INPUT_INVALID",
-      message: `binding circle: ${[...cycle, first ?? ""].join(" -> ")}; blocks in a circle cannot provide for each other`,
+      message: `binding circle: ${[...cycle, cycle[0] ?? ""].join(" -> ")}; blocks in a circle cannot provide for each other`,
       retry: "never",
       repair: `break the circle by binding one of ${cycle.join(", ")} to a provider outside the circle`,
-    };
-  });
+    }));
 }
 
 /**
