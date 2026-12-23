@@ -24,7 +24,12 @@ import type {
 declare const fail: (
   code: string,
   message: string,
-  details?: { readonly observed?: unknown; readonly repair?: string },
+  details?: {
+    readonly observed?: unknown;
+    readonly repair?: string;
+    readonly retry?: "never" | "safe" | "reconcile_first";
+    readonly expected?: unknown;
+  },
 ) => never;
 
 const { CLEARING_STATUSES, pullReference, verifyMergedPr } =
@@ -504,6 +509,8 @@ async function decisionSnapshotGuard(
       "STALE_SNAPSHOT",
       `Project snapshot changed (${currentRev}; active decisions: ${listed}${more}). Run forge preflight again, then retry with the new snapshot_rev.`,
       {
+        retry: "reconcile_first",
+        expected: expectedRev,
         observed: {
           snapshot_rev: currentRev,
           active_decision_ids: shown,
@@ -514,6 +521,18 @@ async function decisionSnapshotGuard(
       },
     );
   };
+}
+function withDecisionSnapshot<T>(
+  services: Services,
+  expectedRev: string | undefined,
+  run: (guard: (() => void) | undefined) => T,
+): T | Promise<T> {
+  if (expectedRev === undefined) return run(undefined);
+  if (!SNAPSHOT_REV_PATTERN.test(expectedRev))
+    fail("INPUT_INVALID", SNAPSHOT_REV_INVALID_MESSAGE);
+  return decisionSnapshotGuard(services, expectedRev).then((guard) =>
+    run(guard),
+  );
 }
 /** The counter's last issued number and the revision to write it at. */
 function readCounter(
@@ -4095,7 +4114,7 @@ module.exports = {
     };
   },
 
-  "decision.propose": async ({
+  "decision.propose": ({
     input,
     config,
     services,
@@ -4123,90 +4142,90 @@ module.exports = {
           "Set /blocks/memory/config/decisions/idPattern to the project's record id shape (for example D-NNN). Run `forge project detect` to see the detected value under /blocks/project/detected/decisions/records.",
       };
     const { state } = services;
-    const guard = await decisionSnapshotGuard(services, input.snapshot_rev);
-    // The number, the record and the lookup by project id commit together.
-    const record = committed(() => {
-      const prior = retrying(state).prior?.(DECISION_PREFIX);
-      if (prior) return prior;
-      const counter = readCounter(state, DECISION_COUNTER);
-      const number = Math.max(counter.last, format.highest ?? 0) + 1;
-      const id = formatId(format.idPattern as string, number);
-      const value: DecisionValue = {
+    return withDecisionSnapshot(services, input.snapshot_rev, (guard) => {
+      const record = committed(() => {
+        const prior = retrying(state).prior?.(DECISION_PREFIX);
+        if (prior) return prior;
+        const counter = readCounter(state, DECISION_COUNTER);
+        const number = Math.max(counter.last, format.highest ?? 0) + 1;
+        const id = formatId(format.idPattern as string, number);
+        const value: DecisionValue = {
+          id,
+          number,
+          title: input.title,
+          text: input.text,
+          ...(input.consequences === undefined
+            ? {}
+            : { consequences: input.consequences }),
+          ...(input.premises === undefined ? {} : { premises: input.premises }),
+          ...(input.assumptions === undefined
+            ? {}
+            : { assumptions: input.assumptions }),
+          ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
+          ...(input.rejectedAlternatives === undefined
+            ? {}
+            : { rejectedAlternatives: input.rejectedAlternatives }),
+          ...(input.revisitTrigger === undefined
+            ? {}
+            : { revisitTrigger: input.revisitTrigger }),
+          ...(input.rawTrail === undefined ? {} : { rawTrail: input.rawTrail }),
+          status: "proposed",
+          proposedAt: new Date().toISOString(),
+        };
+        if (format.path !== undefined && format.layout !== undefined) {
+          const prefix = format.layout === "single-file" ? "\n## " : "# ";
+          if (prefix.length + decisionText(value, "proposed").length > 262_144)
+            fail(
+              "INPUT_INVALID",
+              "The rendered decision file exceeds the 262144-character runtime limit; shorten the reasoning fields and retry",
+            );
+        }
+        const receiptKey = numberKey(DECISION_PREFIX, number);
+        const [, record] = retrying(state).putMany(
+          [
+            {
+              key: DECISION_COUNTER,
+              value: { last: number },
+              expectRevision: counter.revision,
+            },
+            { key: receiptKey, value, expectRevision: 0 },
+            {
+              key: `${DECISION_ID_PREFIX}${id}`,
+              value: { number },
+              expectRevision: 0,
+            },
+          ],
+          { receiptKey, ...(guard === undefined ? {} : { guard }) },
+        );
+        if (!record) throw new Error("decision was not written");
+        return record;
+      });
+      const value = decisionOf(record);
+      const { id } = value;
+      const rendered =
+        format.path === undefined || format.layout === undefined
+          ? undefined
+          : format.layout === "single-file"
+            ? {
+                path: format.path,
+                mode: "append" as const,
+                content: `\n## ${decisionText(value, "proposed")}`,
+              }
+            : {
+                path: `${format.path}/${id}-${slug(input.title)}.md`,
+                mode: "create" as const,
+                content: `# ${decisionText(value, "proposed")}`,
+              };
+      return {
+        status: "proposed" as const,
         id,
-        number,
-        title: input.title,
-        text: input.text,
-        ...(input.consequences === undefined
-          ? {}
-          : { consequences: input.consequences }),
-        ...(input.premises === undefined ? {} : { premises: input.premises }),
-        ...(input.assumptions === undefined
-          ? {}
-          : { assumptions: input.assumptions }),
-        ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
-        ...(input.rejectedAlternatives === undefined
-          ? {}
-          : { rejectedAlternatives: input.rejectedAlternatives }),
-        ...(input.revisitTrigger === undefined
-          ? {}
-          : { revisitTrigger: input.revisitTrigger }),
-        ...(input.rawTrail === undefined ? {} : { rawTrail: input.rawTrail }),
-        status: "proposed",
-        proposedAt: new Date().toISOString(),
+        revision: record.revision,
+        ...(rendered === undefined ? {} : { file: rendered }),
       };
-      if (format.path !== undefined && format.layout !== undefined) {
-        const prefix = format.layout === "single-file" ? "\n## " : "# ";
-        if (prefix.length + decisionText(value, "proposed").length > 262_144)
-          fail(
-            "INPUT_INVALID",
-            "The rendered decision file exceeds the 262144-character runtime limit; shorten the reasoning fields and retry",
-          );
-      }
-      const receiptKey = numberKey(DECISION_PREFIX, number);
-      const [, record] = retrying(state).putMany(
-        [
-          {
-            key: DECISION_COUNTER,
-            value: { last: number },
-            expectRevision: counter.revision,
-          },
-          { key: receiptKey, value, expectRevision: 0 },
-          {
-            key: `${DECISION_ID_PREFIX}${id}`,
-            value: { number },
-            expectRevision: 0,
-          },
-        ],
-        { receiptKey, ...(guard === undefined ? {} : { guard }) },
-      );
-      if (!record) throw new Error("decision was not written");
-      return record;
     });
-    const value = decisionOf(record);
-    const { id } = value;
-    const rendered =
-      format.path === undefined || format.layout === undefined
-        ? undefined
-        : format.layout === "single-file"
-          ? {
-              path: format.path,
-              mode: "append" as const,
-              content: `\n## ${decisionText(value, "proposed")}`,
-            }
-          : {
-              path: `${format.path}/${id}-${slug(input.title)}.md`,
-              mode: "create" as const,
-              content: `# ${decisionText(value, "proposed")}`,
-            };
-    return {
-      status: "proposed" as const,
-      id,
-      revision: record.revision,
-      ...(rendered === undefined ? {} : { file: rendered }),
-    };
   },
 
-  "decision.adopt": async ({
+  "decision.adopt": ({
     input,
     config = {},
     services,
@@ -4233,23 +4252,24 @@ module.exports = {
       return { status: "already_adopted" as const, id: input.id };
     if (value.status === "superseded")
       fail("INPUT_CONFLICT", `Decision ${input.id} is already superseded`);
-    const guard = await decisionSnapshotGuard(services, input.snapshot_rev);
-    const record = retrying(state).put(
-      match.key,
-      { ...value, status: "adopted", approval },
-      {
-        expectRevision: input.expectRevision ?? match.revision,
-        ...(guard === undefined ? {} : { guard }),
-      },
-    );
-    return {
-      status: "adopted" as const,
-      id: input.id,
-      revision: record.revision,
-    };
+    return withDecisionSnapshot(services, input.snapshot_rev, (guard) => {
+      const record = retrying(state).put(
+        match.key,
+        { ...value, status: "adopted", approval },
+        {
+          expectRevision: input.expectRevision ?? match.revision,
+          ...(guard === undefined ? {} : { guard }),
+        },
+      );
+      return {
+        status: "adopted" as const,
+        id: input.id,
+        revision: record.revision,
+      };
+    });
   },
 
-  "decision.supersede": async ({
+  "decision.supersede": ({
     input,
     config = {},
     services,
@@ -4280,104 +4300,105 @@ module.exports = {
         repair: "Set /blocks/memory/config/decisions/idPattern.",
       };
     const { state } = services;
-    const guard = await decisionSnapshotGuard(services, input.snapshot_rev);
-    const obligationKey = (id: string, rev: number, target: string) =>
-      `${DOC_OBLIGATION_PREFIX}${id}/${numberKey("r", rev)}/${services.crypto.sha256(target)}`;
-    const reply = (rec: StateRecord, predId: string, predRev: number) => {
-      const value = decisionOf(rec);
-      const list = value.pendingDocTargets ?? [];
-      return {
-        status: "superseded" as const,
-        id: value.id,
-        revision: rec.revision,
-        predecessorId: predId,
-        predecessorRevision: predRev,
-        docTargets: [...list],
-        obligations: list.map((target) => ({
-          key: obligationKey(value.id, rec.revision, target),
-          target,
-          decisionId: value.id,
-          decisionRevision: rec.revision,
-          status: "pending" as const,
-        })),
-      };
-    };
-    return committed(() => {
-      const prior = retrying(state).prior?.(DECISION_PREFIX);
-      if (prior) {
-        const predId = decisionOf(prior).supersedes ?? input.id;
-        return reply(
-          prior,
-          predId,
-          decisionById(state, predId)?.revision ?? input.expectRevision + 1,
-        );
-      }
-      const match = decisionById(state, input.id);
-      if (!match) fail("NOT_FOUND", `Decision ${input.id} was not found`);
-      if (match.revision !== input.expectRevision)
-        fail(
-          "REVISION_CONFLICT",
-          `Decision ${input.id} revision is ${match.revision}`,
-        );
-      const old = decisionOf(match);
-      if (old.status !== "adopted")
-        fail("INPUT_CONFLICT", `Decision ${input.id} is ${old.status}`);
-      const counter = readCounter(state, DECISION_COUNTER);
-      const number = Math.max(counter.last, format.highest ?? 0) + 1;
-      const id = formatId(format.idPattern as string, number);
-      const docTargets = [
-        ...new Set([...(old.pendingDocTargets ?? []), ...targets]),
-      ];
-      const value: DecisionValue = {
-        id,
-        number,
-        title: input.title,
-        text: input.text,
-        ...(input.consequences === undefined
-          ? {}
-          : { consequences: input.consequences }),
-        status: "adopted",
-        proposedAt: approval.at,
-        approval,
-        supersedes: input.id,
-        ...(docTargets.length ? { pendingDocTargets: docTargets } : {}),
-      };
-      const receiptKey = numberKey(DECISION_PREFIX, number);
-      const [, record, , predecessor] = retrying(state).putMany(
-        [
-          {
-            key: DECISION_COUNTER,
-            value: { last: number },
-            expectRevision: counter.revision,
-          },
-          { key: receiptKey, value, expectRevision: 0 },
-          {
-            key: `${DECISION_ID_PREFIX}${id}`,
-            value: { number },
-            expectRevision: 0,
-          },
-          {
-            key: match.key,
-            value: { ...old, status: "superseded", supersededBy: id },
-            expectRevision: input.expectRevision,
-          },
-          ...docTargets.map((target) => ({
-            key: obligationKey(id, 1, target),
-            value: {
-              decisionId: id,
-              decisionRevision: 1,
-              target,
-              status: "pending" as const,
-              supersedes: input.id,
-            },
-            expectRevision: 0,
+    return withDecisionSnapshot(services, input.snapshot_rev, (guard) => {
+      const obligationKey = (id: string, rev: number, target: string) =>
+        `${DOC_OBLIGATION_PREFIX}${id}/${numberKey("r", rev)}/${services.crypto.sha256(target)}`;
+      const reply = (rec: StateRecord, predId: string, predRev: number) => {
+        const value = decisionOf(rec);
+        const list = value.pendingDocTargets ?? [];
+        return {
+          status: "superseded" as const,
+          id: value.id,
+          revision: rec.revision,
+          predecessorId: predId,
+          predecessorRevision: predRev,
+          docTargets: [...list],
+          obligations: list.map((target) => ({
+            key: obligationKey(value.id, rec.revision, target),
+            target,
+            decisionId: value.id,
+            decisionRevision: rec.revision,
+            status: "pending" as const,
           })),
-        ],
-        { receiptKey, ...(guard === undefined ? {} : { guard }) },
-      );
-      if (!record || !predecessor)
-        throw new Error("decision supersession was not written");
-      return reply(record, input.id, predecessor.revision);
+        };
+      };
+      return committed(() => {
+        const prior = retrying(state).prior?.(DECISION_PREFIX);
+        if (prior) {
+          const predId = decisionOf(prior).supersedes ?? input.id;
+          return reply(
+            prior,
+            predId,
+            decisionById(state, predId)?.revision ?? input.expectRevision + 1,
+          );
+        }
+        const match = decisionById(state, input.id);
+        if (!match) fail("NOT_FOUND", `Decision ${input.id} was not found`);
+        if (match.revision !== input.expectRevision)
+          fail(
+            "REVISION_CONFLICT",
+            `Decision ${input.id} revision is ${match.revision}`,
+          );
+        const old = decisionOf(match);
+        if (old.status !== "adopted")
+          fail("INPUT_CONFLICT", `Decision ${input.id} is ${old.status}`);
+        const counter = readCounter(state, DECISION_COUNTER);
+        const number = Math.max(counter.last, format.highest ?? 0) + 1;
+        const id = formatId(format.idPattern as string, number);
+        const docTargets = [
+          ...new Set([...(old.pendingDocTargets ?? []), ...targets]),
+        ];
+        const value: DecisionValue = {
+          id,
+          number,
+          title: input.title,
+          text: input.text,
+          ...(input.consequences === undefined
+            ? {}
+            : { consequences: input.consequences }),
+          status: "adopted",
+          proposedAt: approval.at,
+          approval,
+          supersedes: input.id,
+          ...(docTargets.length ? { pendingDocTargets: docTargets } : {}),
+        };
+        const receiptKey = numberKey(DECISION_PREFIX, number);
+        const [, record, , predecessor] = retrying(state).putMany(
+          [
+            {
+              key: DECISION_COUNTER,
+              value: { last: number },
+              expectRevision: counter.revision,
+            },
+            { key: receiptKey, value, expectRevision: 0 },
+            {
+              key: `${DECISION_ID_PREFIX}${id}`,
+              value: { number },
+              expectRevision: 0,
+            },
+            {
+              key: match.key,
+              value: { ...old, status: "superseded", supersededBy: id },
+              expectRevision: input.expectRevision,
+            },
+            ...docTargets.map((target) => ({
+              key: obligationKey(id, 1, target),
+              value: {
+                decisionId: id,
+                decisionRevision: 1,
+                target,
+                status: "pending" as const,
+                supersedes: input.id,
+              },
+              expectRevision: 0,
+            })),
+          ],
+          { receiptKey, ...(guard === undefined ? {} : { guard }) },
+        );
+        if (!record || !predecessor)
+          throw new Error("decision supersession was not written");
+        return reply(record, input.id, predecessor.revision);
+      });
     });
   },
 

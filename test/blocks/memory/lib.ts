@@ -76,8 +76,8 @@ export async function memoryTimings(run: () => Promise<void>) {
 
 const repo = resolve(import.meta.dirname, "../../..");
 const transpiler = new Bun.Transpiler({ loader: "ts" });
-async function bundlePrEvidence(): Promise<string> {
-  const path = join(repo, "src/blocks/memory/pr-evidence.ts");
+async function bundleModule(relPath: string): Promise<string> {
+  const path = join(repo, relPath);
   const result = await Bun.build({
     entrypoints: [path],
     format: "cjs",
@@ -89,9 +89,15 @@ async function bundlePrEvidence(): Promise<string> {
     throw new Error(`${path} must be self-contained`);
   return `(() => { const module = { exports: {} }; const exports = module.exports;\n${code}\nreturn module.exports; })()`;
 }
-const prEvidenceBundle = await bundlePrEvidence();
+const prEvidenceBundle = await bundleModule("src/blocks/memory/pr-evidence.ts");
+const snapshotRevBundle = await bundleModule("src/contract/snapshot-rev.ts");
 function inlineRequires(code: string): string {
-  return code.replace('require("./pr-evidence.ts")', () => prEvidenceBundle);
+  return code
+    .replace('require("./pr-evidence.ts")', () => prEvidenceBundle)
+    .replace(
+      'require("../../contract/snapshot-rev.ts")',
+      () => snapshotRevBundle,
+    );
 }
 
 export type BlockName = "memory";

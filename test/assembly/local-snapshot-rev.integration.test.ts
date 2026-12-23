@@ -11,6 +11,7 @@ import {
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { StateOwner } from "../../src/core/state/index.ts";
 import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
+import { loadEntry, memoryState } from "../blocks/memory/lib.ts";
 
 setDefaultTimeout(30_000);
 
@@ -298,6 +299,10 @@ test("snapshot_rev from another project is refused without disclosing either pro
     ]);
     expect(refused.exitCode).not.toBe(0);
     expect(refused.envelope.error?.code).toBe("STALE_SNAPSHOT");
+    expect(refused.envelope.error?.retry).toBe("reconcile_first");
+    expect(
+      (refused.envelope.error as { expected?: string } | undefined)?.expected,
+    ).toBe(revA);
     const text = JSON.stringify(refused.envelope.error);
     expect(text).not.toContain("alpha-secret");
     expect(text).not.toContain("beta-secret");
@@ -482,4 +487,53 @@ test("lease, expectRevision and approval checks stay unchanged ahead of snapshot
   } finally {
     await close();
   }
+});
+
+test("decision handlers stay synchronous when snapshot_rev is omitted", () => {
+  const entry = loadEntry("memory") as Record<
+    string,
+    (args: {
+      input: Record<string, unknown>;
+      config: Record<string, unknown>;
+      services: Record<string, unknown>;
+    }) => unknown
+  >;
+  const state = memoryState();
+  const services = {
+    state,
+    crypto: { randomUUID: () => randomUUID(), sha256 },
+    levels: {
+      caller: "agent" as const,
+      inProject: true,
+      project: () => Promise.reject(new Error("levels should not be called")),
+      peer: () => Promise.reject(new Error("peer should not be called")),
+    },
+  };
+  const proposed = entry["decision.propose"]!({
+    input: { title: "Sync", text: "Plain return" },
+    config: { decisions: { idPattern: "D-NNN" }, approval: { adopt: "agent" } },
+    services,
+  }) as { id: string; revision: number };
+  expect(proposed instanceof Promise).toBe(false);
+  expect(proposed.id).toBe("D-001");
+  const adopted = entry["decision.adopt"]!({
+    input: { id: proposed.id, approval: { by: "agent", reason: "ok" } },
+    config: { decisions: { idPattern: "D-NNN" }, approval: { adopt: "agent" } },
+    services,
+  }) as { status: string; revision: number };
+  expect(adopted instanceof Promise).toBe(false);
+  expect(adopted.status).toBe("adopted");
+  const superseded = entry["decision.supersede"]!({
+    input: {
+      id: proposed.id,
+      expectRevision: adopted.revision,
+      title: "Sync 2",
+      text: "Plain return 2",
+      approval: { by: "agent", reason: "ok" },
+    },
+    config: { decisions: { idPattern: "D-NNN" }, approval: { adopt: "agent" } },
+    services,
+  }) as { status: string };
+  expect(superseded instanceof Promise).toBe(false);
+  expect(superseded.status).toBe("superseded");
 });
