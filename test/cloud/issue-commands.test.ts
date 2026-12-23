@@ -6204,7 +6204,7 @@ test("a comments response is capped at 1 MiB of UTF-8 bytes, measured on the who
   }
 }, 60_000);
 
-test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE before any body is loaded, and other issues' comments are not counted", async () => {
+test("an issue over 10,000 comments is refused as UNAVAILABLE before any comment body is loaded, and one comment that fills the response cap is refused by it", async () => {
   const cap = 1_048_576;
   const budget = "Issue comments are over their read budget";
   const start12 = async () => {
@@ -6246,8 +6246,6 @@ test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE b
     );
     return f.send(readNotes({ id: "forge-12" }), { token });
   };
-  // Even empty records are over 1 MiB well before 10,000 of them, so the byte bound decides first. At 1 MiB the bodies
-  // are loaded and the response cap decides; one byte over is refused unread.
   for (const [name, got] of [
     ["10,001 rows", await rows(10_001)],
     ["1 MiB", await bytes(0)],
@@ -6266,7 +6264,10 @@ test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE b
       1,
       name === "10,001 rows" ? budget : "response too large",
     ]);
-    expect(got.touched.includes(ROWS)).toBe(false);
+    expect(
+      got.touched.filter((sql) => sql.includes("CASE WHEN")).length,
+      name,
+    ).toBe(name === "10,001 rows" ? 1 : 2);
   }
 }, 120_000);
 

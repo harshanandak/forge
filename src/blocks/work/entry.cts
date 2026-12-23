@@ -1221,12 +1221,7 @@ function board(services: unknown, input: BoardInput, config: unknown) {
   }
   let bytes = 0;
   for (let index = 0; index < items.length; index++) {
-    let next = index === 0 ? 0 : 1;
-    // The block VM has no Buffer or TextEncoder; JSON escapes lone surrogates.
-    for (const character of JSON.stringify(items[index])) {
-      const code = character.codePointAt(0)!;
-      next += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-    }
+    const next = (index === 0 ? 0 : 1) + jsonBytes(items[index]);
     if (index > 0 && bytes + next > BOARD_PAGE_BYTES) {
       items.splice(index);
       page.splice(index);
@@ -1365,6 +1360,7 @@ function update(
     ids,
   );
 }
+const COMMENTS_PAGE_BYTES = 1_044_480;
 function appended(
   state: LeaseStateClient,
   prefix: string,
@@ -7529,60 +7525,30 @@ const operations: Operations<WorkOperations> = {
   },
   "issue.comments": ({ input, services, config }) => {
     const { state, id } = existingIssue(services, config, input.id);
-    const after = (() => {
-      if (input.cursor === undefined) return undefined;
-      const match = /^c:(work-\d+):([1-9]\d*)$/.exec(input.cursor);
-      const value = match === null ? NaN : Number(match[2]);
-      if (
-        match === null ||
-        match[1] !== id ||
-        !Number.isSafeInteger(value) ||
-        value < 1
-      )
-        fail("INPUT_INVALID", "Invalid comments cursor");
-      return value;
-    })();
     const prefix = `comment:${id}:`;
-    const ordered = appended(state, prefix);
-    const remaining =
-      after === undefined
-        ? ordered
-        : ordered.filter((record) => {
-            const n = Number(record.key.slice(prefix.length));
-            return Number.isSafeInteger(n) && n > after;
-          });
-    const maxBytes = 1_048_576 - 4_096;
-    const records: StateRecord[] = [];
-    let bytes = 0;
-    let lastNumber: number | undefined;
-    let truncated = false;
-    for (let index = 0; index < remaining.length; index++) {
-      if (input.limit !== undefined && records.length >= input.limit) {
-        truncated = true;
-        break;
-      }
-      const record = remaining[index]!;
-      let next = records.length > 0 ? 1 : 0;
-      for (const character of JSON.stringify(record)) {
-        const code = character.codePointAt(0)!;
-        next += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-      }
-      if (records.length > 0 && bytes + next > maxBytes) {
-        truncated = true;
-        break;
-      }
-      records.push(record);
-      bytes += next;
-      const n = Number(record.key.slice(prefix.length));
-      if (Number.isSafeInteger(n) && n >= 1) lastNumber = n;
+    const numberOf = (record: StateRecord) =>
+      Number(record.key.slice(prefix.length));
+    const cursor = /^c:(work-\d+):([1-9]\d{0,15})$/.exec(input.cursor ?? "");
+    if (input.cursor !== undefined && cursor?.[1] !== id)
+      fail("INPUT_INVALID", "Invalid comments cursor");
+    const after = Number(cursor?.[2] ?? 0);
+    const remaining = appended(state, prefix).filter(
+      (record) => numberOf(record) > after,
+    );
+    const limit = input.limit ?? remaining.length;
+    let count = 0;
+    for (let bytes = 0; count < Math.min(limit, remaining.length); count++) {
+      bytes += jsonBytes(remaining[count]) + 1;
+      if (count > 0 && bytes > COMMENTS_PAGE_BYTES) break;
     }
-    if (truncated && lastNumber !== undefined)
-      return {
-        records,
-        truncated: true,
-        cursor: `c:${id}:${lastNumber}`,
-      };
-    return { records };
+    const records = remaining.slice(0, count);
+    return count < remaining.length
+      ? {
+          records,
+          truncated: true,
+          cursor: `c:${id}:${numberOf(records.at(-1)!)}`,
+        }
+      : { records };
   },
   "issue.events": ({ input, services, config }) => {
     const { state, id } = existingIssue(services, config, input.id);
