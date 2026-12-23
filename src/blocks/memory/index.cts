@@ -1106,7 +1106,7 @@ function terms(text: string): string[] {
     .normalize("NFKC")
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
-    .filter((term) => term.length > 1 && !STOPWORDS.has(term));
+    .filter((term) => term.length > 0 && !STOPWORDS.has(term));
 }
 function stem(term: string): string {
   return term.length > 3 && term.endsWith("s") ? term.slice(0, -1) : term;
