@@ -14,6 +14,7 @@ import { pathToFileURL } from "node:url";
 import { childStep } from "../child-step.ts";
 import { powerShellArgs } from "../powershell.ts";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
+import { cliOperation } from "../../src/contract/mcp.ts";
 
 const { createAssembly, localCall } = (await import(
   pathToFileURL(resolve("dist/src/assembly/index.js")).href
@@ -82,6 +83,15 @@ for (const shell of shells) {
         });
         expect(examples).toHaveLength(1);
         cases.push({ op, example: examples[0]! });
+      }
+      for (const entry of assembly.catalog.list()) {
+        const page = await runCli(
+          assembly.catalog,
+          [cliOperation(entry), "--help"],
+          localCall(assembly),
+        );
+        expect(page.stdout, entry.op).toContain("Arguments:");
+        expect(page.stdout, entry.op).not.toContain("undefined");
       }
       const bin = resolve("dist/bin/forge.js").replaceAll("\\", "/");
       const bash = windows
