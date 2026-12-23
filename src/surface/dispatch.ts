@@ -16,7 +16,7 @@ import type {
   ResultEnvelope,
   OperationDeclaration,
 } from "../generated/types.ts";
-import type { McpCandidate } from "../contract/mcp.ts";
+import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
 import type { SurfaceCatalog } from "./catalog.ts";
 import { displayEnvelope, failure } from "./result.ts";
 import { discoveryOperations } from "./discovery.ts";
@@ -496,11 +496,11 @@ async function dispatchRaw(
         ...result,
         error: {
           ...result.error,
-          message: `The ${acquire?.split(".")[1] ?? "lease"} on ${id} expired or is not held.`,
+          message: `The ${acquire?.op.split(".")[1] ?? "lease"} on ${id} expired or is not held.`,
           repair:
             acquire === undefined
               ? "Take the lease again and try again."
-              : `Run \`${acquire.replace(".", " ")} ${id}\` and try again.`,
+              : `Run \`${cliOperation(acquire).replaceAll(".", " ")} ${id}\` and try again.`,
         },
       };
     }
@@ -589,7 +589,10 @@ function namedLease(
     : { input, context };
 }
 
-function acquireById(catalog: SurfaceCatalog, op: string): string | undefined {
+function acquireById(
+  catalog: SurfaceCatalog,
+  op: string,
+): McpCandidate | undefined {
   const noun = `${op.split(".")[0]}.`;
   return catalog.list().find(({ op: candidate, declaration, inputSchema }) => {
     const { required } = inputSchema;
@@ -597,11 +600,12 @@ function acquireById(catalog: SurfaceCatalog, op: string): string | undefined {
       candidate.startsWith(noun) &&
       declaration.context === "leased" &&
       declaration.leaseMode === "acquire" &&
+      declaration.args?.[0] === "id" &&
       Array.isArray(required) &&
       required.length === 1 &&
       required[0] === "id"
     );
-  })?.op;
+  });
 }
 
 /**

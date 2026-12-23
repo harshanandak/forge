@@ -263,6 +263,49 @@ test("a missing lane lease never suggests a command that needs more than the id"
   });
 }, 30_000);
 
+for (const [label, change, repair] of [
+  [
+    "uses its CLI spelling",
+    { cli: "issue.lease.take" },
+    (id: string) => `Run \`issue lease take ${id}\` and try again.`,
+  ],
+  [
+    "is not suggested without a positional id",
+    { args: [] },
+    () => "Take the lease again and try again.",
+  ],
+] as const)
+  test(`the reclaim command ${label}`, async () => {
+    await useFixture("main");
+    const id = await created();
+    const catalog: SurfaceCatalog = {
+      list: () =>
+        assembly.catalog
+          .list()
+          .map((entry) =>
+            entry.op === "issue.claim"
+              ? { ...entry, declaration: { ...entry.declaration, ...change } }
+              : entry,
+          ),
+      invoke: (request) => assembly.catalog.invoke(request),
+    };
+    const options = localCall(assembly);
+    const refused = await dispatch(
+      catalog,
+      "issue.release",
+      { id },
+      {
+        ...options,
+        context: { ...options.context, session: { id: "agent-one" } },
+        explicitContext: true,
+      },
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "CONTEXT_MISSING", repair: repair(id) },
+    });
+  }, 30_000);
+
 test("an explicit wrong leaseGeneration keeps the existing lease error code", async () => {
   await useFixture("main");
   const id = await created();
