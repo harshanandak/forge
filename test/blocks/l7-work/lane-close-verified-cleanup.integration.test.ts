@@ -270,6 +270,118 @@ test("lane status reports a pending close until the same close resumes", async (
   }
 });
 
+test("pending closes keep recorded worktree folders after the display prefix changes", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    const attempt = "attempt-2";
+    const attemptPath = `${f.lanePath}-${attempt}`;
+    writeFileSync(
+      join(f.repo, `.git/forge-attempt-close-${f.id}-${attempt}.json`),
+      JSON.stringify({
+        branch: `feat/${f.id}-${attempt}`,
+        worktree: join(f.repo, attemptPath),
+        pr: 42,
+        receipt: "proof",
+      }),
+    );
+    const current = await f.commands.good("config.show");
+    await f.commands.good("config.apply", {
+      expectRevision: current.revision,
+      patch: [
+        { op: "set", path: "/blocks/work/config/idPrefix", value: "changed" },
+      ],
+    });
+    const shown = f.id.replace(/^sample-/, "changed-");
+    const pending = (await f.commands.good("lane.status")).pendingCloses as {
+      issue: string;
+      attempt?: string;
+      pr?: number;
+      worktree: string;
+      resume: string[];
+    }[];
+    const plain = pending.find(
+      (row) => row.issue === shown && row.attempt === undefined,
+    );
+    const retried = pending.find(
+      (row) => row.issue === shown && row.attempt === attempt,
+    );
+    expect(plain, JSON.stringify(pending)).toMatchObject({
+      issue: shown,
+      pr: 42,
+      worktree: f.lanePath,
+      resume: [
+        "forge",
+        "lane",
+        "close",
+        shown,
+        "--pr",
+        "42",
+        "--receipt",
+        "<receipt>",
+      ],
+    });
+    expect(retried, JSON.stringify(pending)).toMatchObject({
+      issue: shown,
+      attempt,
+      pr: 42,
+      worktree: attemptPath,
+      resume: [
+        "forge",
+        "lane",
+        "close",
+        shown,
+        "--attempt",
+        attempt,
+        "--pr",
+        "42",
+        "--receipt",
+        "<receipt>",
+      ],
+    });
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("pending close worktrees use only a validated portable journal basename", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    const progress = JSON.parse(readFileSync(f.journal, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const pattern = /^\.worktrees\/[^/\\]+$/;
+    const cases = [
+      ["/secret-root/outside/lane", f.lanePath],
+      ["C:\\secret-root\\outside\\lane", f.lanePath],
+      [
+        "C:\\secret-root\\.worktrees\\windows-lane\\",
+        ".worktrees/windows-lane",
+      ],
+      ["/secret-root/.worktrees/posix-lane/", ".worktrees/posix-lane"],
+      [".worktrees\\mixed-lane/", ".worktrees/mixed-lane"],
+      [".worktrees/..", f.lanePath],
+    ] as const;
+    for (const [recorded, expected] of cases) {
+      progress.worktree = recorded;
+      writeFileSync(f.journal, JSON.stringify(progress));
+      const pending = (await f.commands.good("lane.status")).pendingCloses as {
+        issue: string;
+        worktree: string;
+      }[];
+      const row = pending.find((close) => close.issue === f.id);
+      expect(row, JSON.stringify(pending)).toBeDefined();
+      expect(row!.worktree).toBe(expected);
+      expect(row!.worktree).toMatch(pattern);
+      expect(row!.worktree).not.toContain("secret-root");
+    }
+  } finally {
+    await f.dispose();
+  }
+});
+
 test("lane status carries discard-ignored through a pending close resume", async () => {
   const f = await fixture();
   try {

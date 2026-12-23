@@ -1973,6 +1973,14 @@ function closeJournal(
     value: value as Record<string, unknown> | undefined,
   };
 }
+function pendingCloseWorktree(recorded: string, fallback: string): string {
+  const trimmed = recorded.replace(/[\\/]+$/, ""),
+    match = /(?:^|[\\/])\.worktrees[\\/]([^\\/]+)$/.exec(trimmed),
+    base = match?.[1];
+  return base === undefined || base === "." || base === ".."
+    ? fallback
+    : `.worktrees/${base}`;
+}
 function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
   const rows: PendingClose[] = [],
     seen = new Set<string>();
@@ -2032,7 +2040,10 @@ function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
       issue,
       ...(attempt === undefined ? {} : { attempt }),
       ...(noPr || pr === undefined ? {} : { pr }),
-      worktree: `.worktrees/${issue}${attempt === undefined ? "" : `-${attempt}`}`,
+      worktree: pendingCloseWorktree(
+        worktree,
+        `.worktrees/${issue}${attempt === undefined ? "" : `-${attempt}`}`,
+      ),
       resume: [
         "forge",
         "lane",
