@@ -493,9 +493,15 @@ test("another project's blocks are never found or described", async () => {
       callTool("catalog_search", { query: "block-0" }),
     )
   ).json()) as CallReply;
-  expect(
-    (searchB.result.structuredContent as { items: unknown[] }).items,
-  ).toEqual([]);
+  expect(searchB.result.isError).toBe(false);
+  const foundInB = (
+    searchB.result.structuredContent as {
+      items: { name: string; availability: string }[];
+    }
+  ).items;
+  expect(foundInB.map((item) => item.name)).toContain("block_list");
+  expect(foundInB.filter((item) => item.availability !== "hosted")).toEqual([]);
+  expect(JSON.stringify(searchB)).not.toContain("example-org");
   const describeB = (await (
     await f.send(
       "/p/b/mcp?profile=compact",
@@ -527,7 +533,15 @@ test("custom block operations show as local only and are never executed", async 
       }[];
     }
   ).items;
-  expect(items).toHaveLength(1);
+  expect(
+    items
+      .filter((item) => item.availability === "local_only")
+      .map((item) => item.name),
+  ).toEqual([
+    "example-org-block-0_op-read-0",
+    "example-org-block-0_op-write-0",
+  ]);
+  expect(items[0]!.name).toBe("example-org-block-0_op-read-0");
   expect(items[0]!.availability).toBe("local_only");
   expect(items[0]!.untrusted).toBe(true);
   expect(items[0]!.operation).toBe("op.read-0");
