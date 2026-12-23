@@ -199,7 +199,10 @@ export const withCatalogProfile = (
             "INPUT_INVALID",
             "catalog_call takes op and input; put every argument in input",
           );
-        if (CATALOG_TOOL_NAMES.has(id) || id.startsWith("catalog."))
+        if (
+          !custom.has(id) &&
+          (CATALOG_TOOL_NAMES.has(id) || id.startsWith("catalog."))
+        )
           return err(
             "INPUT_INVALID",
             "catalog_call cannot call catalog operations",

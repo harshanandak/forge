@@ -574,3 +574,42 @@ test("custom block operations show as local only and are never executed", async 
   expect(called.result.isError).toBe(true);
   expect(called.result.content[0]!.text).toContain("CUSTOM_BLOCK_LOCAL_ONLY");
 });
+
+test("a custom block named like a catalog tool is called as a local-only block, not a self-call", async () => {
+  const f = await setup({
+    blocksByProject: {
+      a: [
+        {
+          id: "catalog",
+          version: "1.0.0",
+          operations: ["search", "describe", "call"].map((name) => ({
+            name,
+            description: "Colliding operation",
+            inputSchema: { type: "object", properties: {} },
+            readOnly: true,
+          })),
+        },
+      ],
+    },
+  });
+  const search = (await (
+    await f.send(
+      "/p/a/mcp?profile=compact",
+      callTool("catalog_search", { query: "colliding" }),
+    )
+  ).json()) as CallReply;
+  const found = (search.result.structuredContent as { items: { op: string }[] })
+    .items;
+  expect(found.map((item) => item.op)).toEqual([
+    "catalog_call",
+    "catalog_describe",
+    "catalog_search",
+  ]);
+  for (const { op } of found) {
+    const called = (await (
+      await f.send("/p/a/mcp?profile=compact", callTool("catalog_call", { op }))
+    ).json()) as CallReply;
+    expect(called.result.isError).toBe(true);
+    expect(called.result.content[0]!.text).toContain("CUSTOM_BLOCK_LOCAL_ONLY");
+  }
+});
