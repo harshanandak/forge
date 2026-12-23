@@ -1,14 +1,22 @@
 import { expect, test } from "bun:test";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { preToolUse } from "../../../src/assembly/agent-config/orientation.ts";
+import {
+  parsePreflightResult,
+  preToolUse,
+} from "../../../src/assembly/agent-config/orientation.ts";
+import { PREFLIGHT_MAX_BYTES } from "../../../src/blocks/work/project-preflight.ts";
+import { approvalReply } from "../../fixtures/owner-approval.mjs";
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 const edit = {
@@ -22,7 +30,7 @@ function fixture(identity: Record<string, string> = {}) {
   const device = join(base, "device");
   const home = join(base, "home");
   mkdirSync(home);
-  function config(repo: string, work = true, noun?: string) {
+  function config(repo: string, work = true, noun?: string, memory = false) {
     mkdirSync(join(repo, ".forge"), { recursive: true });
     writeFileSync(
       join(repo, ".forge", "config.yaml"),
@@ -39,16 +47,85 @@ function fixture(identity: Record<string, string> = {}) {
                 },
               }
             : {}),
+          ...(memory
+            ? {
+                memory: {
+                  source: { builtin: "forge/memory" },
+                  config: { decisions: { idPattern: "D-NNN" } },
+                },
+              }
+            : {}),
         },
       }),
     );
   }
+  function bindProject(repo: string, name: string, id = randomUUID()) {
+    mkdirSync(join(repo, ".forge"), { recursive: true });
+    writeFileSync(
+      join(repo, ".forge", "project.json"),
+      JSON.stringify({ schema: 1, id, name }),
+    );
+    return id;
+  }
+  function preflightFile(session: string, target = root) {
+    const key = createHash("sha256")
+      .update(JSON.stringify([target, session]))
+      .digest("hex");
+    return join(device, "orientation", key + ".preflight");
+  }
+  function preflightStamp(session: string, target = root) {
+    const file = preflightFile(session, target);
+    return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  }
+  function adoptDecision(target: string, title: string, text: string) {
+    const proposed = invokeIn(target, [
+      "decision",
+      "propose",
+      "--input",
+      JSON.stringify({ title, text }),
+      "--json",
+    ]).result as { id: string; revision: number };
+    const claim = { by: "owner", quote: "yes" };
+    const first = invokeIn(
+      target,
+      [
+        "decision",
+        "adopt",
+        "--input",
+        JSON.stringify({
+          id: proposed.id,
+          expectRevision: proposed.revision,
+          approval: claim,
+        }),
+        "--json",
+      ],
+      false,
+    );
+    const approval = approvalReply(
+      first,
+      { harness: "fixture", thread: "fixture" },
+      claim.quote,
+    );
+    const adopted = invokeIn(target, [
+      "decision",
+      "adopt",
+      "--input",
+      JSON.stringify({
+        id: proposed.id,
+        expectRevision: proposed.revision,
+        approval,
+      }),
+      "--json",
+    ]);
+    expect(adopted.ok).toBe(true);
+    return proposed.id;
+  }
   config(root);
   const node = Bun.which("node");
   if (!node) throw new Error("Node is required");
-  function invoke(args: string[], input: object = {}) {
-    const run = Bun.spawnSync([node!, bin, ...args], {
-      cwd: root,
+  function launch(cwd: string, input: object) {
+    return {
+      cwd,
       windowsHide: true,
       stdin: Buffer.from(JSON.stringify(input)),
       env: {
@@ -65,14 +142,26 @@ function fixture(identity: Record<string, string> = {}) {
         ...identity,
         FORGE_DAEMON: "0",
       },
-    });
-    expect(run.exitCode).toBe(0);
+    };
+  }
+  function invokeIn(
+    cwd: string,
+    args: string[],
+    expectOk = true,
+    input: object = {},
+  ) {
+    const run = Bun.spawnSync([node!, bin, ...args], launch(cwd, input));
+    if (expectOk) expect(run.exitCode).toBe(0);
     const reply = JSON.parse(run.stdout.toString()) as {
       ok: boolean;
       result: unknown;
+      error?: { code: string; message?: string };
     };
-    expect(reply.ok).toBe(true);
+    if (expectOk) expect(reply.ok).toBe(true);
     return reply;
+  }
+  function invoke(args: string[], input: object = {}) {
+    return invokeIn(root, args, true, input);
   }
   function call(args: string[], input: object = {}) {
     return invoke(args, input).result as {
@@ -87,8 +176,19 @@ function fixture(identity: Record<string, string> = {}) {
     root,
     device,
     config,
+    bindProject,
+    preflightFile,
+    preflightStamp,
+    startAsync: () =>
+      Bun.spawn([node, bin, "--hook", "hook.session-start"], {
+        ...launch(root, { session_id: "one", cwd: root }),
+        stdout: "pipe",
+        stderr: "ignore",
+      }),
+    adoptDecision,
     call,
     invoke,
+    invokeIn,
     start: (session_id = "one", target = root) =>
       call(["--hook", "hook.session-start"], { session_id, cwd: target }),
     before: (event: object) => call(["--hook", "hook.pre-tool-use"], event),
@@ -319,3 +419,128 @@ test("git -C checks claims in the push project and denies unresolved destination
   expect(push(f.root, "git -C nested push")).toBe("allow");
   expect(push(nested, "git -C missing push")).toBe("deny");
 }, 60_000);
+
+test("session start includes project preflight and stamps snapshot_rev", () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  f.config(f.root, true, undefined, true);
+  f.bindProject(f.root, "alpha-proj");
+  const decisionId = f.adoptDecision(
+    f.root,
+    "Keep preflight compact",
+    "Always bound startup context.",
+  );
+  f.call([
+    "memory",
+    "add",
+    "--input",
+    JSON.stringify({
+      text: "Prefer small slices.",
+      level: "project",
+      tags: ["fact"],
+    }),
+    "--json",
+  ]);
+  f.call(["issue", "create", "--title", "Ready priority task", "--json"]);
+  const expected = f.invoke(["preflight", "--json"]).result as {
+    snapshot_rev: string;
+  };
+  const started = f.start();
+  expect(started.message).toContain("# Project preflight: alpha-proj");
+  expect(started.message).toContain("snapshot_rev: " + expected.snapshot_rev);
+  expect(started.message).toContain(decisionId);
+  expect(started.message).toContain("Keep preflight compact");
+  expect(started.message).toContain("Prefer small slices.");
+  expect(started.message).toContain("Ready priority task");
+  expect(f.preflightStamp("one", f.root)).toBe(expected.snapshot_rev);
+  expect(f.before(edit).decision).toBe("allow");
+}, 60_000);
+
+test("failed preflight read leaves no snapshot_rev stamp and still allows writes", () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  f.config(f.root, true, undefined, true);
+  f.bindProject(f.root, "alpha-proj");
+  f.call(["issue", "create", "--title", "Ready task", "--json"]);
+  const ok = f.start();
+  expect(ok.message).toContain("# Project preflight: alpha-proj");
+  expect(f.preflightStamp("one", f.root)).toMatch(/^sha256:[0-9a-f]{64}$/);
+  rmSync(join(f.root, ".forge", "project.json"));
+  const degraded = f.start();
+  expect(degraded.message).toContain(
+    "Project preflight unavailable; run forge preflight.",
+  );
+  expect(degraded.message).toContain("Ready task");
+  expect(f.preflightStamp("one", f.root)).toBeUndefined();
+  expect(f.before(edit).decision).toBe("allow");
+}, 60_000);
+
+test("a snapshot_rev that cannot be saved leaves writes blocked", async () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  f.config(f.root, true, undefined, true);
+  f.bindProject(f.root, "alpha-proj");
+  const file = f.preflightFile("one");
+  f.start();
+  expect(existsSync(file)).toBe(true);
+  expect(f.before(edit).decision).toBe("allow");
+  const starting = f.startAsync();
+  while (existsSync(file) && starting.exitCode === null) await Bun.sleep(5);
+  mkdirSync(join(file, "blocked"), { recursive: true });
+  const reply = (await new Response(starting.stdout).json()) as {
+    result: { message: string };
+  };
+  expect(await starting.exited).toBe(0);
+  expect(reply.result.message).toContain("Forge orientation failed.");
+  expect(f.before(edit).decision).toBe("deny");
+}, 60_000);
+
+test("switching project in the same session shows and stamps each project separately", () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  f.config(f.root, true, undefined, true);
+  f.bindProject(f.root, "alpha-proj");
+  f.adoptDecision(f.root, "Alpha rule", "Only for alpha.");
+  const other = join(f.root, "beta");
+  f.config(other, true, undefined, true);
+  f.bindProject(other, "beta-proj");
+  f.adoptDecision(other, "Beta rule", "Only for beta.");
+  const alphaRev = (
+    f.invokeIn(f.root, ["preflight", "--json"]).result as {
+      snapshot_rev: string;
+    }
+  ).snapshot_rev;
+  const betaRev = (
+    f.invokeIn(other, ["preflight", "--json"]).result as {
+      snapshot_rev: string;
+    }
+  ).snapshot_rev;
+  expect(alphaRev).not.toBe(betaRev);
+  const startAlpha = f.start("one", f.root);
+  const startBeta = f.start("one", other);
+  expect(startAlpha.message).toContain("Alpha rule");
+  expect(startAlpha.message).not.toContain("Beta rule");
+  expect(startBeta.message).toContain("Beta rule");
+  expect(startBeta.message).not.toContain("Alpha rule");
+  expect(f.preflightStamp("one", f.root)).toBe(alphaRev);
+  expect(f.preflightStamp("one", other)).toBe(betaRev);
+}, 60_000);
+
+test("session start without the memory block says nothing about preflight", () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  const started = f.start();
+  expect(started.message).toContain("No active claim");
+  expect(started.message).not.toContain("preflight");
+  expect(f.preflightStamp("one", f.root)).toBeUndefined();
+}, 60_000);
+
+test("parsePreflightResult enforces PREFLIGHT_MAX_BYTES and rejects invalid snapshot_rev", () => {
+  const rev = "sha256:" + "a".repeat(64);
+  const atCap = "x".repeat(PREFLIGHT_MAX_BYTES);
+  const parse = (snapshot_rev: string, pack: string, ok = true) =>
+    parsePreflightResult({
+      exitCode: ok ? 0 : 1,
+      stdout: JSON.stringify({ ok, result: { snapshot_rev, pack } }),
+    });
+  expect(parse(rev, atCap)).toEqual({ pack: atCap, snapshotRev: rev });
+  expect(parse(rev, atCap + "x")).toBeUndefined();
+  expect(parse("invalid", "ok")).toBeUndefined();
+  expect(parse(rev, "")).toBeUndefined();
+  expect(parse(rev, "ok", false)).toBeUndefined();
+}, 5_000);
