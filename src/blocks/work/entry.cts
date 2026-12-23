@@ -639,6 +639,7 @@ function passReceipt(
   id: string,
   unavailable: string,
   invalid: string,
+  requireNewest = false,
 ) {
   const receipts = (services as { receipts?: ReceiptsService }).receipts;
   if (!receipts || typeof receipts.get !== "function")
@@ -647,10 +648,38 @@ function passReceipt(
   if (receipt?.reason?.startsWith("TRACKED_INPUTS_DIRTY:"))
     fail("TRACKED_INPUTS_DIRTY", receipt.reason);
   if (!receipt || receipt.status !== "PASS") fail("RECEIPT_INVALID", invalid);
+  if (requireNewest) refuseSupersededReceipt(services, id);
   return receipt;
+}
+function refuseSupersededReceipt(services: unknown, id: string): void {
+  const receipts = (services as { receipts?: ReceiptsService }).receipts;
+  if (!receipts || typeof receipts.supersededBy !== "function") return;
+  const blocker = receipts.supersededBy(id);
+  if (!blocker) return;
+  fail(
+    "RECEIPT_SUPERSEDED",
+    `Receipt ${id} is superseded by newer receipt ${blocker.id} (${blocker.status}) for ${blocker.subject}`,
+    {
+      observed: {
+        receipt: id,
+        supersededBy: blocker.id,
+        supersededStatus: blocker.status,
+      },
+      repair: "Run the checks again and close with the newest receipt id",
+    },
+  );
 }
 function stored(record: Pick<StateRecord, "value">): Stored {
   return record.value as Stored;
+}
+function closeReceiptNeedsNewest(
+  receiptId: string | undefined,
+  verifiedHosted: boolean | undefined,
+  record: StateRecord,
+): receiptId is string {
+  if (receiptId === undefined || verifiedHosted) return false;
+  const previous = stored(record);
+  return !(previous.status === "closed" && previous.receipt === receiptId);
 }
 function unreleased(state: LeaseStateClient, id: string) {
   const lease = state.lease(key(id));
@@ -2552,6 +2581,24 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
       "Run all the configured checks at the merge commit and record the new receipt id.",
       { receipt: journal.receipt, covers: covered, missing },
     );
+  const receipts = bound.receipts;
+  if (
+    issue.status !== "closed" &&
+    receipts !== undefined &&
+    typeof receipts.supersededBy === "function"
+  ) {
+    const blocker = receipts.supersededBy(journal.receipt);
+    if (blocker)
+      return pause(
+        `Receipt ${journal.receipt} is superseded by newer receipt ${blocker.id} (${blocker.status})`,
+        "Run the checks again at the merge commit and record the new receipt id.",
+        {
+          receipt: journal.receipt,
+          supersededBy: blocker.id,
+          supersededStatus: blocker.status,
+        },
+      );
+  }
   const registered = laneRegistry(files).lanes.some(
     (row) => laneIdentity(row) === id,
   );
@@ -7241,13 +7288,15 @@ const operations: Operations<WorkOperations> = {
         },
       );
     }
-    const verifiedHosted = deliveredUrl && input.receipt === hostedProof;
-    if (input.receipt !== undefined && !verifiedHosted) {
+    const receiptId = input.receipt;
+    const verifiedHosted = Boolean(deliveredUrl) && receiptId === hostedProof;
+    if (receiptId !== undefined && !verifiedHosted) {
       const receipt = passReceipt(
         services,
-        input.receipt,
+        receiptId,
         "Cannot verify receipt: the receipts slot is unbound; bind forge.receipts@1 or omit receipt and supply withoutReceipt",
         "Closing requires an existing verified PASS receipt",
+        closeReceiptNeedsNewest(receiptId, verifiedHosted, record),
       );
       let link = deliveryLinks(state, id).findLast(
         (link) => deliveredUrl === undefined || link.url === deliveredUrl,
@@ -7390,6 +7439,8 @@ const operations: Operations<WorkOperations> = {
       ? boundedItem(state, delivered, revision, ids)
       : candidate;
     if (validateOnly) return projection;
+    if (closeReceiptNeedsNewest(receiptId, verifiedHosted, record))
+      refuseSupersededReceipt(services, receiptId);
     return item(
       state,
       persist(state, key(id), delivered, record.revision),

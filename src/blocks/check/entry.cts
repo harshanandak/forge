@@ -212,6 +212,74 @@ function verify(
   return value.inputsDigest === expected && stored === digest(body, crypto);
 }
 
+type ReceiptSummary = {
+  readonly id: string;
+  readonly status: string;
+  readonly subject: string;
+  readonly checkedAt: string;
+  readonly reason?: string;
+  readonly checked: readonly {
+    readonly name: string;
+    readonly status: string;
+  }[];
+};
+function compareReceipts(a: ReceiptSummary, b: ReceiptSummary): number {
+  return (
+    Date.parse(b.checkedAt) - Date.parse(a.checkedAt) ||
+    Number(b.status !== "PASS") - Number(a.status !== "PASS") ||
+    b.id.localeCompare(a.id)
+  );
+}
+function rejectingReceipt(receipt: ReceiptSummary): boolean {
+  return (
+    receipt.status !== "PASS" ||
+    (receipt.reason?.startsWith("TRACKED_INPUTS_DIRTY:") ?? false)
+  );
+}
+function newestRejectingReceipt(
+  candidates: readonly ReceiptSummary[],
+  checkNames: readonly string[] | null,
+): ReceiptSummary | undefined {
+  const sorted = [...candidates].sort(compareReceipts);
+  if (checkNames === null || checkNames.length === 0) {
+    const newest = sorted[0];
+    return newest !== undefined && rejectingReceipt(newest)
+      ? newest
+      : undefined;
+  }
+  const rejecting = checkNames
+    .map((name) =>
+      sorted.find((receipt) =>
+        receipt.checked.some((check) => check.name === name),
+      ),
+    )
+    .filter(
+      (receipt): receipt is ReceiptSummary =>
+        receipt !== undefined && rejectingReceipt(receipt),
+    )
+    .sort(compareReceipts);
+  return rejecting[0];
+}
+function newestBlockingReceipt(
+  presented: ReceiptSummary,
+  candidates: readonly ReceiptSummary[],
+): ReceiptSummary | undefined {
+  const names = [...new Set(presented.checked.map((check) => check.name))];
+  const sameSubject = candidates.filter(
+    (receipt) =>
+      receipt.subject.toLowerCase() === presented.subject.toLowerCase(),
+  );
+  const blocker = newestRejectingReceipt(
+    sameSubject,
+    names.length ? names : null,
+  );
+  return blocker !== undefined &&
+    blocker.id !== presented.id &&
+    compareReceipts(blocker, presented) < 0
+    ? blocker
+    : undefined;
+}
+
 function blank(
   name: string,
   argv: readonly string[],
@@ -1050,33 +1118,19 @@ async function gate(
     });
     const current = verified
       .filter((value) => value.subject === head)
-      .sort(
-        (a, b) =>
-          Date.parse(b.checkedAt) - Date.parse(a.checkedAt) ||
-          Number(b.status !== "PASS") - Number(a.status !== "PASS") ||
-          b.id.localeCompare(a.id),
-      );
+      .sort(compareReceipts);
     const passing = current.filter((value) => value.status === "PASS");
     const receiptChecks = config.gate?.receiptChecks ?? [];
-    const latest = receiptChecks.length
-      ? receiptChecks.map((name) =>
-          current.find((value) =>
-            value.checked.some((check) => check.name === name),
-          ),
-        )
-      : [current[0]];
-    const rejected = latest.find(
-      (value) =>
-        value &&
-        (value.status !== "PASS" ||
-          value.reason.startsWith("TRACKED_INPUTS_DIRTY:")),
+    const rejected = newestRejectingReceipt(
+      current,
+      receiptChecks.length ? receiptChecks : null,
     );
     if (rejected)
       refuse(
-        rejected.reason.startsWith("TRACKED_INPUTS_DIRTY:")
+        rejected.reason?.startsWith("TRACKED_INPUTS_DIRTY:")
           ? "TRACKED_INPUTS_DIRTY"
           : "RECEIPT_NOT_PASS",
-        rejected.reason,
+        rejected.reason ?? rejected.status,
       );
     const eligible = passing.filter(
       (value) =>
@@ -1088,11 +1142,7 @@ async function gate(
           ),
         ),
     );
-    eligible.sort(
-      (a, b) =>
-        Date.parse(b.checkedAt) - Date.parse(a.checkedAt) ||
-        b.id.localeCompare(a.id),
-    );
+    eligible.sort(compareReceipts);
     receipt = rejected ? undefined : eligible[0]?.id;
     if (!hostedHead && !receipt && !rejected) {
       const code = !candidates.length
@@ -2357,6 +2407,7 @@ module.exports = {
   canonical,
   digest,
   verify,
+  newestBlockingReceipt,
   validateBudgets,
   runTimeoutMs,
   finalizationTimeoutMs,
