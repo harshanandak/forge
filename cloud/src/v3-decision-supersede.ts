@@ -10,8 +10,14 @@ import {
   type DecisionValue,
 } from "./v3-memory.ts";
 
+export type SupersedeApproval = (
+  | { readonly by: "owner"; readonly quote: string }
+  | { readonly by: "agent"; readonly reason: string }
+) & { readonly at: string };
+
 export interface SupersedeDecisionValue extends Omit<DecisionValue, "status"> {
   readonly status: "proposed" | "adopted" | "superseded";
+  readonly approval?: SupersedeApproval;
   readonly supersedes?: string;
   readonly supersededBy?: string;
   readonly pendingDocTargets?: readonly string[];
@@ -42,9 +48,9 @@ export interface SupersedeWrite {
 
 export interface SupersedeArgs {
   readonly predecessor: SupersedeDecisionValue | undefined;
-  readonly predecessorRevision: number | undefined;
   readonly floor: number;
   readonly input: SupersedeInput;
+  readonly approval: SupersedeApproval;
   readonly time: number;
   readonly existingSuccessor?: unknown;
 }
@@ -59,6 +65,18 @@ const fail = (code: string, message: string) => ({
   message,
 });
 const bad = (reason: string) => ({ ok: false as const, reason });
+const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
+const stamp = (v: unknown): v is string =>
+  typeof v === "string" && v.length <= 40 && !Number.isNaN(Date.parse(v));
+
+const validApproval = (v: unknown): v is SupersedeApproval => {
+  if (!isObject(v) || !stamp(v.at)) return false;
+  const keys = Object.keys(v).sort().join();
+  if (v.by === "owner") return keys === "at,by,quote" && text(v.quote, 1, 2000);
+  if (v.by === "agent")
+    return keys === "at,by,reason" && text(v.reason, 1, 2000);
+  return false;
+};
 
 export const obligationKey = (number: number, target: string): string =>
   `doc-sync-${number}-${digestBytes(target).slice(7, 23)}`;
@@ -90,6 +108,8 @@ const INPUT_KEYS = [
   "consequences",
   "docTargets",
 ];
+const optCons = (c: string | undefined) =>
+  c === undefined ? {} : { consequences: c };
 
 export function validateSupersedeInput(
   input: unknown,
@@ -115,25 +135,35 @@ export function validateSupersedeInput(
     expectRevision: input.expectRevision,
     title: input.title,
     text: input.text,
-    ...(input.consequences === undefined
-      ? {}
-      : { consequences: input.consequences }),
+    ...optCons(input.consequences),
     ...(docTargets.length === 0 ? {} : { docTargets }),
   };
 }
 
 export function supersedeEffect(args: SupersedeArgs) {
-  const { predecessor, floor, input, time, existingSuccessor } = args;
+  const { predecessor, floor, input, approval, time, existingSuccessor } = args;
   if (!nat(floor)) return fail("INPUT_INVALID", "Invalid decision floor");
+  if (!validApproval(approval))
+    return fail("INPUT_INVALID", "Invalid decision approval");
   if (!predecessor)
     return fail("NOT_FOUND", `Decision ${input.id} was not found`);
+  const p = predecessor;
+  if (p.id !== decisionId(p.number))
+    return fail(
+      "INPUT_CONFLICT",
+      `Predecessor id ${p.id} does not match number ${p.number}`,
+    );
+  if (p.number > floor)
+    return fail(
+      "INPUT_CONFLICT",
+      `Predecessor ${p.id} number ${p.number} exceeds floor ${floor}`,
+    );
   if (predecessor.id !== input.id)
     return fail(
       "INPUT_CONFLICT",
       `Predecessor ${predecessor.id} does not match ${input.id}`,
     );
-  const currentRevision =
-    args.predecessorRevision ?? decisionRevision(predecessor);
+  const currentRevision = decisionRevision(predecessor);
   if (currentRevision !== input.expectRevision)
     return fail(
       "REVISION_CONFLICT",
@@ -185,25 +215,18 @@ export function supersedeEffect(args: SupersedeArgs) {
         revision: 1,
         title: input.title,
         text: input.text,
-        ...(input.consequences === undefined
-          ? {}
-          : { consequences: input.consequences }),
+        ...optCons(input.consequences),
         status: "adopted",
-        proposedAt: at,
+        proposedAt: approval.at,
         updatedAt: at,
+        approval,
         supersedes: predecessor.id,
         ...(docTargets.length === 0 ? {} : { pendingDocTargets: docTargets }),
       },
     },
-    ...obligations.map(({ key, target }) => ({
+    ...obligations.map(({ key, ...item }) => ({
       key,
-      value: {
-        decisionId: id,
-        decisionRevision: 1 as const,
-        target,
-        status: "pending" as const,
-        supersedes: predecessor.id,
-      },
+      value: { ...item, supersedes: predecessor.id },
     })),
   ];
   return {
@@ -228,55 +251,46 @@ export function validateSupersedeWrites(
 ) {
   const expected = supersedeEffect(args);
   if (!expected.ok) return bad(expected.message);
-  const expectedByKey = new Map(
-    expected.value.writes.map((w) => [w.key, w.value]),
-  );
-  const actualByKey = new Map<string, unknown>();
+  const exp = new Map(expected.value.writes.map((w) => [w.key, w.value]));
+  const act = new Map<string, unknown>();
   for (const w of args.writes) {
-    if (actualByKey.has(w.key)) return bad(`duplicate write key ${w.key}`);
-    actualByKey.set(w.key, w.value);
+    if (act.has(w.key)) return bad(`duplicate write key ${w.key}`);
+    act.set(w.key, w.value);
   }
-  for (const k of expectedByKey.keys())
-    if (!actualByKey.has(k)) return bad(`missing write key ${k}`);
-  for (const k of actualByKey.keys())
-    if (!expectedByKey.has(k)) return bad(`unexpected write key ${k}`);
+  for (const k of exp.keys())
+    if (!act.has(k)) return bad(`missing write key ${k}`);
+  for (const k of act.keys())
+    if (!exp.has(k)) return bad(`unexpected write key ${k}`);
   const number = args.floor + 1;
-  const successorId = decisionId(number);
+  const succId = decisionId(number);
   const predKey = `decision-${args.predecessor!.number}`;
   const succKey = `decision-${number}`;
-  const actualPred = actualByKey.get(predKey);
-  const expectedPred = expectedByKey.get(predKey)! as SupersedeDecisionValue;
-  if (!isObject(actualPred))
-    return bad(`invalid predecessor record ${predKey}`);
-  if (actualPred.supersededBy !== successorId)
-    return bad(`predecessor supersededBy must link to ${successorId}`);
-  if (actualPred.status !== "superseded")
-    return bad("predecessor status must be superseded");
-  if (actualPred.revision !== expectedPred.revision)
-    return bad("predecessor revision mismatch");
-  if (canonicalJson(actualPred) !== canonicalJson(expectedPred))
+  const aPred = act.get(predKey);
+  if (!isObject(aPred)) return bad(`invalid predecessor record ${predKey}`);
+  if (aPred.supersededBy !== succId)
+    return bad(`predecessor supersededBy must link to ${succId}`);
+  if (!same(aPred, exp.get(predKey)))
     return bad("predecessor changed a field outside the transition");
-  const actualSucc = actualByKey.get(succKey);
-  const expectedSucc = expectedByKey.get(succKey)!;
-  if (!isObject(actualSucc)) return bad(`invalid successor record ${succKey}`);
-  if (actualSucc.supersedes !== args.predecessor!.id)
+  const aSucc = act.get(succKey);
+  if (!isObject(aSucc)) return bad(`invalid successor record ${succKey}`);
+  if (aSucc.supersedes !== args.predecessor!.id)
     return bad(`successor supersedes must link to ${args.predecessor!.id}`);
-  if (actualSucc.status !== "adopted" || actualSucc.revision !== 1)
+  if (aSucc.status !== "adopted" || aSucc.revision !== 1)
     return bad("successor must be adopted at revision 1");
-  if (canonicalJson(actualSucc) !== canonicalJson(expectedSucc))
+  if (!same(aSucc.approval, args.approval))
+    return bad("successor approval does not match expected approval");
+  if (!same(aSucc, exp.get(succKey)))
     return bad("successor record does not match expected state");
-  for (const [k, exp] of expectedByKey) {
+  for (const [k, e] of exp) {
     if (k === predKey || k === succKey) continue;
-    const act = actualByKey.get(k);
+    const a = act.get(k);
     if (
       k.startsWith("doc-sync-") &&
-      isObject(act) &&
-      (act.decisionId !== successorId ||
-        act.supersedes !== args.predecessor!.id)
+      isObject(a) &&
+      (a.decisionId !== succId || a.supersedes !== args.predecessor!.id)
     )
       return bad(`obligation ${k} links another decision`);
-    if (canonicalJson(act) !== canonicalJson(exp))
-      return bad(`write ${k} does not match expected state`);
+    if (!same(a, e)) return bad(`write ${k} does not match expected state`);
   }
   return { ok: true as const };
 }
