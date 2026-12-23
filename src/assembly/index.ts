@@ -1788,7 +1788,9 @@ async function assemble(
         if (required.optional && provider === undefined) continue;
         refuse(
           "PROVIDER_MISSING",
-          `No assembled provider for required slot ${required.slot} (${required.interface})`,
+          provider !== undefined && provider !== "core"
+            ? `${name}.${required.slot} (${required.interface}) is bound to "${provider}", but connecting blocks to each other is not supported yet`
+            : `No assembled provider for ${name}.${required.slot} (${required.interface})`,
         );
       }
       for (const [op, declaration] of Object.entries(

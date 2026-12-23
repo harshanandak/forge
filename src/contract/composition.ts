@@ -12,7 +12,11 @@ import { nounCollisions, parseOperationName } from "./naming.ts";
 import { operationTimeoutProblems } from "./operation-timeouts.ts";
 import { escapePointer } from "./schema.ts";
 import { formatConfigProblem } from "./input-error.ts";
-import { interfaceSatisfies, parseInterfaceVersionRef } from "./version.ts";
+import {
+  interfaceSatisfies,
+  parseInterfaceRef,
+  parseInterfaceVersionRef,
+} from "./version.ts";
 
 /** Interfaces core itself provides to every block; `core` is their binding target. */
 export const CORE_PROVIDES: readonly string[] = ["forge.state@1.0.0"];
@@ -174,6 +178,10 @@ export function resolveComposition(
         providers(target).some((p) =>
           interfaceSatisfies(p, required.interface),
         );
+      const candidates = [
+        CORE_TARGET,
+        ...enabled.map(([n]) => n).filter((n) => n !== name),
+      ].filter(compatible);
       const explicit = instance.bind?.[required.slot];
       if (explicit !== undefined) {
         if (explicit === name && explicit !== CORE_TARGET) {
@@ -191,12 +199,20 @@ export function resolveComposition(
             code: "PROVIDER_MISSING",
             message: `${name}.${required.slot} is bound to "${explicit}", which is not an enabled instance`,
             retry: "never",
+            repair:
+              candidates.length > 0
+                ? `bind to one of: ${candidates.join(", ")}, or enable "${explicit}"`
+                : `enable "${explicit}" or remove blocks.${name}.bind.${required.slot}`,
           });
         } else if (!compatible(explicit)) {
           errors.push({
             code: "INTERFACE_INCOMPATIBLE",
             message: `${name}.${required.slot} needs ${required.interface}; "${explicit}" provides ${providers(explicit).join(", ") || "nothing"}`,
             retry: "never",
+            repair:
+              candidates.length > 0
+                ? `bind to one of: ${candidates.join(", ")}`
+                : `remove blocks.${name}.bind.${required.slot}`,
           });
         } else {
           bindings.push({
@@ -208,10 +224,6 @@ export function resolveComposition(
         }
         continue;
       }
-      const candidates = [
-        CORE_TARGET,
-        ...enabled.map(([n]) => n).filter((n) => n !== name),
-      ].filter(compatible);
       const [only] = candidates;
       if (candidates.length === 1 && only === CORE_TARGET) {
         bindings.push({
@@ -237,9 +249,31 @@ export function resolveComposition(
           repair: `bind it: blocks.${name}.bind: { ${required.slot}: <instance> }`,
         });
       } else if (required.optional !== true) {
+        const req = parseInterfaceRef(required.interface);
+        const otherMajors =
+          req === undefined
+            ? []
+            : enabled
+                .map(([n]) => n)
+                .filter((n) => n !== name)
+                .flatMap((target) =>
+                  providers(target)
+                    .filter((p) => {
+                      const prov = parseInterfaceVersionRef(p);
+                      return (
+                        prov !== undefined &&
+                        prov.id === req.id &&
+                        prov.version.major !== req.major
+                      );
+                    })
+                    .map((p) => `${target} provides ${p}`),
+                );
         errors.push({
           code: "PROVIDER_MISSING",
-          message: `${name}.${required.slot} needs ${required.interface} and nothing in this config provides it`,
+          message:
+            otherMajors.length === 0
+              ? `${name}.${required.slot} needs ${required.interface} and nothing in this config provides it`
+              : `${name}.${required.slot} needs ${required.interface}, but only another major version is enabled: ${otherMajors.join(", ")}`,
           retry: "never",
         });
       }

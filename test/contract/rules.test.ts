@@ -599,3 +599,88 @@ test("composition binds only core without configuration and requires explicit bi
     "BINDING_AMBIGUOUS",
   ]);
 }, 30_000);
+
+test("composition errors report incompatible binds, disabled targets and other major versions", () => {
+  const manifests = firstPartyManifests();
+  const baseContext = manifests.get("context") as BlockManifest;
+  const requiredContext: BlockManifest = {
+    ...baseContext,
+    requires: [{ slot: "tracker", interface: "forge.tracker@1" }],
+  };
+  const v2Work: BlockManifest = {
+    ...(manifests.get("work") as BlockManifest),
+    provides: [{ interface: "forge.tracker@2.0.0", noun: "issue" }],
+  };
+  const cfg = (blocks: ConfigDocument["blocks"]): ConfigDocument => ({
+    schemaVersion: "forge.config/1",
+    blocks,
+  });
+
+  const incompatibleWithTarget = resolveComposition(
+    cfg({
+      context: {
+        source: { builtin: "forge/context" },
+        bind: { tracker: "memory" },
+      },
+      memory: { source: { builtin: "forge/memory" } },
+      work: { source: { builtin: "forge/work" } },
+    }),
+    new Map([...manifests, ["context", requiredContext]]),
+  );
+  expect(incompatibleWithTarget.ok).toBe(false);
+  if (!incompatibleWithTarget.ok) {
+    expect(incompatibleWithTarget.errors[0]?.code).toBe(
+      "INTERFACE_INCOMPATIBLE",
+    );
+    expect(incompatibleWithTarget.errors[0]?.repair).toContain("work");
+  }
+
+  const incompatibleNoTarget = resolveComposition(
+    cfg({
+      context: {
+        source: { builtin: "forge/context" },
+        bind: { tracker: "memory" },
+      },
+      memory: { source: { builtin: "forge/memory" } },
+    }),
+    new Map([...manifests, ["context", requiredContext]]),
+  );
+  expect(incompatibleNoTarget.ok).toBe(false);
+  if (!incompatibleNoTarget.ok) {
+    expect(incompatibleNoTarget.errors[0]?.code).toBe("INTERFACE_INCOMPATIBLE");
+    expect(incompatibleNoTarget.errors[0]?.repair).toContain("remove");
+    expect(incompatibleNoTarget.errors[0]?.repair).toContain(
+      "blocks.context.bind.tracker",
+    );
+  }
+
+  const disabledTarget = resolveComposition(
+    cfg({
+      context: {
+        source: { builtin: "forge/context" },
+        bind: { tracker: "work" },
+      },
+      work: { source: { builtin: "forge/work" }, enabled: false },
+    }),
+    new Map([...manifests, ["context", requiredContext]]),
+  );
+  expect(disabledTarget.ok).toBe(false);
+  if (!disabledTarget.ok) {
+    expect(disabledTarget.errors[0]?.code).toBe("PROVIDER_MISSING");
+    expect(disabledTarget.errors[0]?.repair).toContain("work");
+  }
+
+  const wrongMajor = resolveComposition(
+    cfg({
+      context: { source: { builtin: "forge/context" } },
+      work: { source: { builtin: "forge/work" } },
+    }),
+    new Map([...manifests, ["context", requiredContext], ["work", v2Work]]),
+  );
+  expect(wrongMajor.ok).toBe(false);
+  if (!wrongMajor.ok) {
+    expect(wrongMajor.errors[0]?.code).toBe("PROVIDER_MISSING");
+    expect(wrongMajor.errors[0]?.message).toContain("work");
+    expect(wrongMajor.errors[0]?.message).toContain("forge.tracker@2.0.0");
+  }
+}, 30_000);
