@@ -95,6 +95,9 @@ function scalar(db: Binding, sql: string): unknown {
   }
 }
 
+const REPLACE_REPLY =
+  "(excluded.fetched_at >= replies.fetched_at OR (excluded.read_at > 0 AND replies.fetched_at > excluded.read_at))";
+
 function openWrapped(db: Binding): ReplyCache {
   const readStatement = db.prepare(
     "SELECT result, fetched_at FROM replies WHERE op = ? AND input = ?",
@@ -103,7 +106,7 @@ function openWrapped(db: Binding): ReplyCache {
     `UPDATE replies SET read_at = ? WHERE op = ? AND input = ? AND read_at < ? - ${READ_THROTTLE_MS}`,
   );
   const writeStatement = db.prepare(
-    `INSERT INTO replies (op, input, result, fetched_at, read_at) SELECT ?, ?, ?, ?, ? WHERE (SELECT value FROM meta WHERE name = 'invalidations') = ? ON CONFLICT (op, input) DO UPDATE SET result = excluded.result, fetched_at = excluded.fetched_at, read_at = max(read_at, excluded.read_at)`,
+    `INSERT INTO replies (op, input, result, fetched_at, read_at) SELECT ?, ?, ?, ?, ? WHERE (SELECT value FROM meta WHERE name = 'invalidations') = ? ON CONFLICT (op, input) DO UPDATE SET result = CASE WHEN ${REPLACE_REPLY} THEN excluded.result ELSE replies.result END, fetched_at = CASE WHEN ${REPLACE_REPLY} THEN excluded.fetched_at ELSE replies.fetched_at END, read_at = max(replies.read_at, excluded.read_at) WHERE ${REPLACE_REPLY} OR excluded.read_at > replies.read_at`,
   );
   const lastReadStatement = db.prepare(
     "SELECT max(read_at) AS latest FROM replies",
