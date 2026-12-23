@@ -1,6 +1,15 @@
 import { isProjectName } from "../src/project-name.ts";
 
-export async function smoke(origin, project, bearer, request = fetch) {
+const COMPACT_BUDGET_BYTES = 12 * 1024;
+const CATALOG_TOOLS = ["catalog_search", "catalog_describe", "catalog_call"];
+
+export async function smoke(
+  origin,
+  project,
+  bearer,
+  request = fetch,
+  afterDeploy = false,
+) {
   const base = new URL(origin);
   if (
     base.protocol !== "https:" ||
@@ -53,9 +62,9 @@ export async function smoke(origin, project, bearer, request = fetch) {
   }
   if (!bearer)
     return "Landing, discovery and challenges passed. Authenticated MCP unverified.";
-  const rpc = async (id, method, params) => {
+  const rpc = async (id, method, params, path = "/mcp") => {
     const reply = await (
-      await read("/mcp", 200, post(id, method, params, bearer))
+      await read(path, 200, post(id, method, params, bearer))
     ).json();
     if (
       reply.jsonrpc !== "2.0" ||
@@ -64,7 +73,7 @@ export async function smoke(origin, project, bearer, request = fetch) {
       !reply.result ||
       reply.result.isError
     )
-      throw new Error(`MCP ${method} failed`);
+      throw new Error(`MCP ${method} failed on ${path}`);
     return reply.result;
   };
   const init = await rpc(1, "initialize", {
@@ -86,12 +95,59 @@ export async function smoke(origin, project, bearer, request = fetch) {
     !projects.structuredContent.projects.includes(project)
   )
     throw new Error("MCP project not visible");
-  return "Landing, discovery, challenges, initialize, tools/list and list_projects passed.";
+  if (!afterDeploy)
+    return "Landing, discovery, challenges, initialize, tools/list and list_projects passed.";
+  const encoder = new TextEncoder();
+  for (const path of [
+    "/mcp?profile=compact",
+    `/p/${project}/mcp?profile=compact`,
+  ]) {
+    const compact = await rpc(4, "tools/list", {}, path);
+    if (!Array.isArray(compact.tools))
+      throw new Error(`Invalid tools/list reply on ${path}`);
+    if (
+      encoder.encode(JSON.stringify(compact.tools)).length >
+      COMPACT_BUDGET_BYTES
+    )
+      throw new Error(
+        `Compact tools/list on ${path} exceeds ${COMPACT_BUDGET_BYTES} bytes`,
+      );
+    const names = new Set(compact.tools.map((tool) => tool?.name));
+    for (const name of CATALOG_TOOLS)
+      if (!names.has(name)) throw new Error(`Missing ${name} on ${path}`);
+  }
+  const search = await rpc(
+    5,
+    "tools/call",
+    {
+      name: "catalog_search",
+      arguments: { query: "list projects", limit: 20 },
+    },
+    "/mcp?profile=compact",
+  );
+  const items = search.structuredContent?.items;
+  if (
+    !Array.isArray(items) ||
+    !items.some((item) => item?.name === "list_projects")
+  )
+    throw new Error(
+      "catalog_search on /mcp?profile=compact did not find list_projects",
+    );
+  await read("/mcp?profile=unknown", 400, post(6, "tools/list", {}, bearer));
+  return "Landing, discovery, challenges, initialize, tools/list, list_projects, compact profile and unknown-profile rejection passed.";
 }
 
 if (import.meta.main) {
   const { CLOUD_ORIGIN, CLOUD_PROJECT, CLOUD_MCP_BEARER } = process.env;
   if (!CLOUD_MCP_BEARER)
     throw new Error("Authenticated MCP smoke requires a bearer");
-  console.log(await smoke(CLOUD_ORIGIN, CLOUD_PROJECT, CLOUD_MCP_BEARER));
+  console.log(
+    await smoke(
+      CLOUD_ORIGIN,
+      CLOUD_PROJECT,
+      CLOUD_MCP_BEARER,
+      fetch,
+      process.argv.includes("--after-deploy"),
+    ),
+  );
 }
