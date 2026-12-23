@@ -15,11 +15,13 @@ export const decisionText = (d: Rec): string =>
 export async function withPredecessorLinks(
   adopted: readonly unknown[],
   readSuperseded: () => Promise<readonly unknown[]>,
+  options?: { readonly allSuccessors?: boolean },
 ): Promise<readonly unknown[]> {
   const needsHistory = (row: unknown) => {
     const d = obj(row);
     return (
-      typeof d?.supersedes === "string" && arr(d.pendingDocTargets).length > 0
+      typeof d?.supersedes === "string" &&
+      (options?.allSuccessors === true || arr(d.pendingDocTargets).length > 0)
     );
   };
   if (!adopted.some(needsHistory)) return adopted;

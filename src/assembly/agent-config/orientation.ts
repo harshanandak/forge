@@ -25,6 +25,7 @@ import {
   type HookInput,
 } from "../../blocks/agent-config/orientation.ts";
 import { PREFLIGHT_MAX_BYTES } from "../../blocks/work/project-preflight.ts";
+import { computeSnapshotRev } from "../../blocks/work/project-preflight-rev.ts";
 import type { TrackerItem } from "../../generated/types.ts";
 import {
   matchAdoptedDecisions,
@@ -263,13 +264,23 @@ async function invokeOp(
   return reply.result;
 }
 
-export function parsePreflightResult(
-  run: Run,
-): { pack: string; snapshotRev: string } | undefined {
+export function parsePreflightResult(run: Run):
+  | {
+      pack: string;
+      snapshotRev: string;
+      incarnation?: string;
+      visibility?: string;
+    }
+  | undefined {
   if (run.exitCode !== 0) return;
   const { ok, result } = JSON.parse(run.stdout) as {
     ok?: unknown;
-    result?: { snapshot_rev?: unknown; pack?: unknown };
+    result?: {
+      snapshot_rev?: unknown;
+      pack?: unknown;
+      incarnation?: unknown;
+      visibility?: unknown;
+    };
   };
   const rev = result?.snapshot_rev;
   const pack = result?.pack;
@@ -280,11 +291,40 @@ export function parsePreflightResult(
     typeof pack === "string" &&
     pack.length > 0 &&
     encoder.encode(pack).length <= PREFLIGHT_MAX_BYTES
-  )
-    return { pack, snapshotRev: rev };
+  ) {
+    return {
+      pack,
+      snapshotRev: rev,
+      ...(typeof result?.incarnation === "string"
+        ? { incarnation: result.incarnation }
+        : {}),
+      ...(typeof result?.visibility === "string"
+        ? { visibility: result.visibility }
+        : {}),
+    };
+  }
 }
 
-async function readPreflight(
+function decisionSnapshotPairs(
+  rows: readonly unknown[],
+): { id: string; revision: number }[] {
+  const pairs: { id: string; revision: number }[] = [];
+  for (const row of rows) {
+    if (
+      isObject(row) &&
+      typeof row.id === "string" &&
+      typeof row.revision === "number" &&
+      (row.status === undefined || row.status === "adopted")
+    )
+      pairs.push({ id: row.id, revision: row.revision });
+  }
+  return pairs;
+}
+
+const BASELINE_MISMATCH_LINE =
+  "Decision changes will not be rechecked at stop because the baseline did not match the preflight snapshot.";
+
+export async function readPreflight(
   op: string | undefined,
   decisionListOp: string | undefined,
   command: (args: string[]) => Promise<Run>,
@@ -294,24 +334,40 @@ async function readPreflight(
 > {
   if (op === undefined) return;
   const args = op.split(".");
-  const read = await command(args)
-    .then(parsePreflightResult)
-    .catch(() => undefined);
-  if (!read)
-    return {
-      text: `Project preflight unavailable; run forge ${args.join(" ")}.`,
-    };
-  const baseline = decisionListOp
-    ? await collectStableDecisions(decisionListOp, (name, input) =>
-        invokeOp(command, name, input),
-      )
-        .then(baselineFromRows)
-        .catch(() => undefined)
-    : undefined;
+  let lastRead: ReturnType<typeof parsePreflightResult>;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const read = await command(args)
+      .then(parsePreflightResult)
+      .catch(() => undefined);
+    if (!read)
+      return {
+        text: `Project preflight unavailable; run forge ${args.join(" ")}.`,
+      };
+    lastRead = read;
+    if (!decisionListOp)
+      return { text: read.pack, snapshotRev: read.snapshotRev };
+    const rows = await collectStableDecisions(decisionListOp, (name, input) =>
+      invokeOp(command, name, input),
+    ).catch(() => undefined);
+    if (
+      rows !== undefined &&
+      read.incarnation !== undefined &&
+      read.visibility !== undefined &&
+      computeSnapshotRev(
+        read.incarnation,
+        read.visibility,
+        decisionSnapshotPairs(rows),
+      ) === read.snapshotRev
+    )
+      return {
+        text: read.pack,
+        snapshotRev: read.snapshotRev,
+        baseline: baselineFromRows(rows),
+      };
+  }
   return {
-    text: read.pack,
-    snapshotRev: read.snapshotRev,
-    ...(baseline ? { baseline } : {}),
+    text: `${lastRead!.pack}\n\n${BASELINE_MISMATCH_LINE}`,
+    snapshotRev: lastRead!.snapshotRev,
   };
 }
 
@@ -724,6 +780,36 @@ export type StopReader = (
   signal?: AbortSignal,
 ) => Promise<readonly Readonly<Record<string, unknown>>[]>;
 
+export async function readIssueForMatch(
+  command: (args: string[]) => Promise<Run>,
+  issueShowOp: string | undefined,
+  id: string,
+): Promise<Readonly<Record<string, unknown>> | undefined> {
+  if (!issueShowOp) return undefined;
+  const run = await command([
+    ...issueShowOp.split("."),
+    "--input",
+    JSON.stringify({ id }),
+  ]);
+  const reply = JSON.parse(run.stdout) as {
+    ok?: unknown;
+    result?: unknown;
+    error?: { code?: unknown; message?: unknown };
+  };
+  if (run.exitCode === 0 && reply.ok === true)
+    return isObject(reply.result) ? reply.result : undefined;
+  if (
+    reply.ok === false &&
+    (reply.error?.code === "NOT_FOUND" || reply.error?.code === "INPUT_INVALID")
+  )
+    return undefined;
+  throw new Error(
+    typeof reply.error?.message === "string"
+      ? reply.error.message
+      : "Issue lookup failed: " + id,
+  );
+}
+
 async function readMatchedDecisions(
   target: string,
   session: string,
@@ -741,18 +827,14 @@ async function readMatchedDecisions(
   const invoke = (op: string, payload: unknown) =>
     invokeOp(command, op, payload);
   const adopted = await collectStableDecisions(decisionListOp, invoke);
-  const linked = await withPredecessorLinks(adopted, () =>
-    collectStableDecisions(decisionListOp, invoke, "superseded"),
+  const linked = await withPredecessorLinks(
+    adopted,
+    () => collectStableDecisions(decisionListOp, invoke, "superseded"),
+    { allSuccessors: true },
   );
-  return matchAdoptedDecisions(linked, touchedIds, async (id) => {
-    if (!issueShowOp) return undefined;
-    try {
-      const value = await invoke(issueShowOp, { id });
-      return isObject(value) ? value : undefined;
-    } catch {
-      return undefined;
-    }
-  });
+  return matchAdoptedDecisions(linked, touchedIds, (id) =>
+    readIssueForMatch(command, issueShowOp, id),
+  );
 }
 
 export async function recheckStop(
@@ -761,6 +843,7 @@ export async function recheckStop(
   input: HookInput,
   reader: StopReader = readMatchedDecisions,
   signal?: AbortSignal,
+  now: () => number = Date.now,
 ): Promise<object> {
   const message = pending(root, device, input);
   if (message) return { decision: "block", message };
@@ -770,12 +853,14 @@ export async function recheckStop(
   if (touchedIds.length === 0) return allow;
   const base = stamp(device, at.target, at.session);
   const baseline = readBaseline(base + ".decisions");
+  const deadline = now() + RECHECK_TIMEOUT_MS;
   let matched: readonly Readonly<Record<string, unknown>>[];
   try {
     matched = await reader(at.target, at.session, touchedIds, signal);
   } catch {
     return RECHECK_UNAVAILABLE;
   }
+  if (now() >= deadline) return RECHECK_UNAVAILABLE;
   const { messages, keys } = collectStopFindings(matched, baseline);
   if (messages.length === 0) return allow;
   const reminder = messages.join(" ").replace(/\s+/g, " ").trim();
