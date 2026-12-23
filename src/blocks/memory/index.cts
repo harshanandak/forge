@@ -2649,12 +2649,16 @@ module.exports = {
               wantedSet,
             ),
           }));
-    const scored = scoreDocuments(documents, wanted).sort(
-      (a, b) =>
-        b.score - a.score ||
-        b.document.note.number - a.document.note.number ||
-        a.document.order - b.document.order,
-    );
+    const scored = scoreDocuments(documents, wanted).sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const byTime =
+        Date.parse(b.document.note.record.updatedAt) -
+        Date.parse(a.document.note.record.updatedAt);
+      if (byTime !== 0) return byTime;
+      if (a.document.source.prefix !== b.document.source.prefix)
+        return a.document.source.prefix < b.document.source.prefix ? -1 : 1;
+      return b.document.note.number - a.document.note.number;
+    });
     const hidden = new Set<Note>();
     for (const page of pages) {
       if (scored.length === 0) break;
