@@ -165,32 +165,17 @@ export function readCloudReplyRefresherConfig(
 const CLOUD_REPLY_REFRESH_STAMP_MS = CLOUD_REPLY_REFRESH_RESPAWN_MS / 2;
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
-const waitForStamp = (
-  ms: number,
-  injected: ((ms: number) => Promise<void>) | undefined,
-  waking: Promise<void>,
-): Promise<void> => {
-  if (injected !== undefined) return Promise.race([injected(ms), waking]);
-  return new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
-    void waking.then(() => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-};
 const swallow = (): void => {};
-const writeStampQuietly = (cache: ReplyCache, value: number): void => {
+const closeQuietly = (cache: ReplyCache): void => {
   try {
-    cache.writeMeta(CLOUD_REPLY_REFRESH_SPAWN_META, value);
+    cache.close();
   } catch {
     swallow();
   }
 };
-const closeQuietly = (cache: ReplyCache): void => {
+const writeStampQuietly = (cache: ReplyCache, value: number): void => {
   try {
-    cache.close();
+    cache.writeMeta(CLOUD_REPLY_REFRESH_SPAWN_META, value);
   } catch {
     swallow();
   }
@@ -219,7 +204,6 @@ interface ActiveProject {
   readonly refresher: CloudReplyRefresher;
   readonly sync: { dispose(): void };
   readonly running: Promise<WorkerOutcome>;
-  readonly stampDone: Promise<void>;
   readonly stop: () => void;
   settled: boolean;
 }
@@ -230,6 +214,7 @@ interface ManagedProject {
   readonly legacyLock: { release(): void } | undefined;
   active: ActiveProject | undefined;
   idleRead: number;
+  stampedAt: number | undefined;
   disabled: boolean;
 }
 
@@ -347,6 +332,7 @@ export async function runCloudReplyRefresherProcess(
       legacyLock,
       active: undefined,
       idleRead: servedUpTo.get(projectName(key)) ?? -1,
+      stampedAt: undefined,
       disabled: false,
     };
   }
@@ -435,11 +421,6 @@ export async function runCloudReplyRefresherProcess(
         reselect: swallow,
         onStop: swallow,
       });
-      const stop = (): void => {
-        stopped = true;
-        refresher.stop();
-        wake();
-      };
       const running = (async (): Promise<WorkerOutcome> => {
         try {
           await refresher.run();
@@ -448,27 +429,18 @@ export async function runCloudReplyRefresherProcess(
           return authRefresherFailure(error) ? "credentials" : "failed";
         }
       })();
-      const stampDone = (async (): Promise<void> => {
-        while (!stopped) {
-          writeStampQuietly(cache, now());
-          await waitForStamp(
-            CLOUD_REPLY_REFRESH_STAMP_MS,
-            options.wait,
-            waking,
-          );
-        }
-      })();
       const active: ActiveProject = {
         refresher,
         sync,
         running,
-        stampDone,
-        stop,
+        stop: () => {
+          stopped = true;
+          refresher.stop();
+          wake();
+        },
         settled: false,
       };
       void running.then(() => {
-        stopped = true;
-        wake();
         active.settled = true;
       });
       runtime.active = active;
@@ -485,10 +457,7 @@ export async function runCloudReplyRefresherProcess(
     }
   }
 
-  async function settleActive(
-    cache: ReplyCache,
-    active: ActiveProject,
-  ): Promise<WorkerOutcome> {
+  async function settleActive(active: ActiveProject): Promise<WorkerOutcome> {
     active.stop();
     try {
       active.sync.dispose();
@@ -497,8 +466,6 @@ export async function runCloudReplyRefresherProcess(
     }
     const outcome = await active.running;
     await active.refresher.settle().catch(swallow);
-    await active.stampDone;
-    writeStampQuietly(cache, 0);
     return outcome;
   }
 
@@ -506,7 +473,7 @@ export async function runCloudReplyRefresherProcess(
     const active = runtime.active;
     if (active === undefined || !active.settled) return false;
     runtime.active = undefined;
-    const outcome = await settleActive(runtime.cache, active);
+    const outcome = await settleActive(active);
     outcomes.push(outcome);
     try {
       runtime.idleRead = runtime.cache.lastRead();
@@ -515,7 +482,11 @@ export async function runCloudReplyRefresherProcess(
       setup.failed = true;
       return false;
     }
-    if (outcome === "idle") return false;
+    if (outcome === "idle") {
+      runtime.stampedAt = undefined;
+      writeStampQuietly(runtime.cache, 0);
+      return false;
+    }
     servedUpTo.set(projectName(runtime.key), runtime.idleRead);
     retryAt.set(
       projectName(runtime.key),
@@ -528,11 +499,19 @@ export async function runCloudReplyRefresherProcess(
   async function retireRuntime(runtime: ManagedProject): Promise<void> {
     const active = runtime.active;
     runtime.active = undefined;
-    if (active !== undefined) await settleActive(runtime.cache, active);
-    else writeStampQuietly(runtime.cache, 0);
+    if (active !== undefined) await settleActive(active);
     closeQuietly(runtime.cache);
     if (runtime.legacyLock !== undefined) releaseQuietly(runtime.legacyLock);
     runtimes.delete(projectName(runtime.key));
+  }
+
+  function stampActive(runtime: ManagedProject): void {
+    if (runtime.active === undefined || runtime.active.settled) return;
+    const at = now();
+    const elapsed = at - (runtime.stampedAt ?? -Infinity);
+    if (elapsed >= 0 && elapsed < CLOUD_REPLY_REFRESH_STAMP_MS) return;
+    runtime.stampedAt = at;
+    writeStampQuietly(runtime.cache, at);
   }
 
   function desiredProjects(): ReplyCacheKey[] {
@@ -618,6 +597,7 @@ export async function runCloudReplyRefresherProcess(
   try {
     for (;;) {
       await reconcile();
+      for (const runtime of runtimes.values()) stampActive(runtime);
       if (
         ![...runtimes.values()].some((runtime) => runtime.active !== undefined)
       )
