@@ -103,6 +103,8 @@ const vars = {
   FORGE_CLOUD_ID_PREFIX: "forge",
 };
 const needsId = "input must be { id } with a valid issue id";
+const commentNeedsId =
+  "input must be { id, limit?, cursor? } with a valid issue id";
 interface Envelope {
   ok: boolean;
   status?: string;
@@ -2447,11 +2449,11 @@ test("nesting and value limits hold at the boundary and name the limit", async (
   // The envelope is level 1 and holds 8 values of its own: the root, the request id, the op, the
   // input, the context, the actor and its two fields.
   const cases: [string, unknown, string][] = [
-    ["32 levels", deep(31), needsId],
+    ["32 levels", deep(31), commentNeedsId],
     ["33 levels", deep(32), "maxDepth limit of 32"],
-    ["5000 values", new Array(4992).fill(0), needsId],
+    ["5000 values", new Array(4992).fill(0), commentNeedsId],
     ["5001 values", new Array(4993).fill(0), "maxNodes limit of 5000"],
-    ["brackets inside a string", `${"[".repeat(100)}\\"{`, needsId],
+    ["brackets inside a string", `${"[".repeat(100)}\\"{`, commentNeedsId],
   ];
   for (const [name, input, message] of cases) {
     const got = await f.send(
@@ -6107,15 +6109,15 @@ test("bad comments input is INPUT_INVALID with no scan, whatever the extra key n
   const { f, token } = await noteRows();
   const before = f.snapshot();
   const cases: [string, unknown, string][] = [
-    ["no id", {}, needsId],
-    ["an extra field", { id: "forge-12", extra: 1 }, needsId],
-    ["limit", { id: "forge-12", limit: 1 }, needsId],
-    ["cursor", { id: "forge-12", cursor: "c" }, needsId],
-    ["offset", { id: "forge-12", offset: 1 }, needsId],
-    ["an id that is not text", { id: 12 }, needsId],
-    ["an empty id", { id: "" }, needsId],
-    ["an id over 200 characters", { id: "f".repeat(201) }, needsId],
-    ["an input that is not an object", [marker], needsId],
+    ["no id", {}, commentNeedsId],
+    ["an extra field", { id: "forge-12", extra: 1 }, commentNeedsId],
+    ["limit zero", { id: "forge-12", limit: 0 }, commentNeedsId],
+    ["cursor", { id: "forge-12", cursor: "c" }, "Invalid comments cursor"],
+    ["offset", { id: "forge-12", offset: 1 }, commentNeedsId],
+    ["an id that is not text", { id: 12 }, commentNeedsId],
+    ["an empty id", { id: "" }, commentNeedsId],
+    ["an id over 200 characters", { id: "f".repeat(201) }, commentNeedsId],
+    ["an input that is not an object", [marker], commentNeedsId],
     ["an invalid id", { id: "forge-x" }, "Invalid issue id"],
     ["an unknown prefix", { id: "zzz-1" }, "Unknown issue id prefix"],
   ];
@@ -6202,7 +6204,7 @@ test("a comments response is capped at 1 MiB of UTF-8 bytes, measured on the who
   }
 }, 60_000);
 
-test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE before any body is loaded, and other issues' comments are not counted", async () => {
+test("an issue over 10,000 comments is refused as UNAVAILABLE before any comment body is loaded, and one comment that fills the response cap is refused by it", async () => {
   const cap = 1_048_576;
   const budget = "Issue comments are over their read budget";
   const start12 = async () => {
@@ -6244,12 +6246,10 @@ test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE b
     );
     return f.send(readNotes({ id: "forge-12" }), { token });
   };
-  // Even empty records are over 1 MiB well before 10,000 of them, so the byte bound decides first. At 1 MiB the bodies
-  // are loaded and the response cap decides; one byte over is refused unread.
-  for (const [name, got, fits] of [
-    ["10,001 rows", await rows(10_001), false],
-    ["1 MiB", await bytes(0), true],
-    ["1 MiB and one byte", await bytes(1), false],
+  for (const [name, got] of [
+    ["10,001 rows", await rows(10_001)],
+    ["1 MiB", await bytes(0)],
+    ["1 MiB and one byte", await bytes(1)],
   ] as const) {
     expect([
       name,
@@ -6257,15 +6257,17 @@ test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE b
       got.code,
       got.exit,
       got.json.error?.message,
-      got.touched.includes(ROWS),
     ]).toEqual([
       name,
       503,
       "UNAVAILABLE",
       1,
-      fits ? "response too large" : budget,
-      fits,
+      name === "10,001 rows" ? budget : "response too large",
     ]);
+    expect(
+      got.touched.filter((sql) => sql.includes("CASE WHEN")).length,
+      name,
+    ).toBe(name === "10,001 rows" ? 1 : 2);
   }
 }, 120_000);
 

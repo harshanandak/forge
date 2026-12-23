@@ -397,8 +397,12 @@ type WorkOperations = TrackerOperations<"issue"> & {
     { items: readonly TrackerItem[] },
   ];
   readonly "issue.comments": readonly [
-    ItemRef,
-    { records: readonly StateRecord[] },
+    ItemRef & { readonly limit?: number; readonly cursor?: string },
+    {
+      readonly records: readonly StateRecord[];
+      readonly truncated?: true;
+      readonly cursor?: string;
+    },
   ];
   readonly "issue.events": readonly [
     ItemRef,
@@ -1217,12 +1221,7 @@ function board(services: unknown, input: BoardInput, config: unknown) {
   }
   let bytes = 0;
   for (let index = 0; index < items.length; index++) {
-    let next = index === 0 ? 0 : 1;
-    // The block VM has no Buffer or TextEncoder; JSON escapes lone surrogates.
-    for (const character of JSON.stringify(items[index])) {
-      const code = character.codePointAt(0)!;
-      next += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-    }
+    const next = (index === 0 ? 0 : 1) + jsonBytes(items[index]);
     if (index > 0 && bytes + next > BOARD_PAGE_BYTES) {
       items.splice(index);
       page.splice(index);
@@ -1361,6 +1360,7 @@ function update(
     ids,
   );
 }
+const COMMENTS_PAGE_BYTES = 1_044_480;
 function appended(
   state: LeaseStateClient,
   prefix: string,
@@ -1370,7 +1370,8 @@ function appended(
     .list(prefix)
     .toSorted(
       (a, b) =>
-        Number(a.key.slice(prefix.length)) - Number(b.key.slice(prefix.length)),
+        (Number(a.key.slice(prefix.length)) || 0) -
+        (Number(b.key.slice(prefix.length)) || 0),
     );
 }
 const CALL_WINDOW = 30 * 3600_000;
@@ -7525,7 +7526,28 @@ const operations: Operations<WorkOperations> = {
   },
   "issue.comments": ({ input, services, config }) => {
     const { state, id } = existingIssue(services, config, input.id);
-    return { records: appended(state, `comment:${id}:`) };
+    const all = appended(state, `comment:${id}:`);
+    const last =
+      input.cursor === undefined
+        ? -1
+        : all.findIndex((record) => record.key === input.cursor);
+    if (input.cursor !== undefined && last === -1)
+      fail("INPUT_INVALID", "Invalid comments cursor");
+    const remaining = all.slice(last + 1);
+    const limit = input.limit ?? remaining.length;
+    let count = 0;
+    for (let bytes = 0; count < Math.min(limit, remaining.length); count++) {
+      bytes += jsonBytes(remaining[count]) + 1;
+      if (count > 0 && bytes > COMMENTS_PAGE_BYTES) break;
+    }
+    const records = remaining.slice(0, count);
+    return count < remaining.length
+      ? {
+          records,
+          truncated: true,
+          cursor: records.at(-1)!.key,
+        }
+      : { records };
   },
   "issue.events": ({ input, services, config }) => {
     const { state, id } = existingIssue(services, config, input.id);

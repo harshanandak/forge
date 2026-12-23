@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  inspectComments,
   startHandoffServer,
   type HandoffServer,
 } from "../../tools/e2e/handoff/serve.ts";
@@ -307,4 +308,26 @@ test("two state dirs hold independent projects", async () => {
     rmSync(firstDir, { recursive: true, force: true });
     rmSync(secondDir, { recursive: true, force: true });
   }
+});
+
+test("inspection reads every page of a long comment history and refuses a malformed page", async () => {
+  const comment = (n: number) => ({
+    key: `comment:work-1:${n}`,
+    value: { body: `c${n}` },
+  });
+  const pages = new Map<unknown, unknown>([
+    [undefined, { records: [comment(1)], truncated: true, cursor: "p2" }],
+    ["p2", { records: [comment(2)], truncated: true, cursor: "p3" }],
+    ["p3", { records: [comment(3)] }],
+  ]);
+  const read = (input: Record<string, unknown>) =>
+    Promise.resolve(pages.get(input.cursor));
+  expect(await inspectComments(read, "forge-1")).toEqual(
+    [1, 2, 3].map((n) => ({ id: `comment:work-1:${n}`, body: `c${n}` })),
+  );
+  pages.set("p3", { records: "x" });
+  expect(await inspectComments(read, "forge-1")).toBeUndefined();
+  const refused = new Response(null, { status: 503 });
+  pages.set("p3", refused);
+  expect(await inspectComments(read, "forge-1")).toBe(refused);
 });
