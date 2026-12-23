@@ -159,6 +159,13 @@ export function flagName(property: string): string | undefined {
   return property.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 }
 
+const PARSER_FLAGS = ["text", "json", "dry-run", "help", "input"];
+
+export function inputFlag(property: string): string | undefined {
+  const flag = flagName(property);
+  return flag === undefined || PARSER_FLAGS.includes(flag) ? undefined : flag;
+}
+
 /** The input property a CLI flag maps back to: `pre-release` maps to `preRelease`. */
 export function propertyFromFlag(flag: string): string | undefined {
   const property = flag.replace(/-([a-z0-9])/g, (_m, c: string) =>

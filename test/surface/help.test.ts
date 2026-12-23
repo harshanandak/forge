@@ -176,9 +176,7 @@ test("input-only fields are named with the --input note and never render as flag
   };
   const catalog = fakeCatalog([entry]);
   const reply = await runCli(catalog, ["sample", "propose", "--help"]);
-  expect(reply.stdout).toContain(
-    "sample propose --title <title> intent_id <string> (required, --input only)",
-  );
+  expect(reply.stdout).toContain("  sample propose --input <JSON>\n");
   expect(reply.stdout).toContain(
     "intent_id <string> (required, --input only)  Retry key.",
   );
@@ -213,6 +211,40 @@ test("input-only fields are named with the --input note and never render as flag
       ])
     ).exitCode,
   ).toBe(0);
+}, 30_000);
+
+test("help shows a flag only where the CLI accepts one", async () => {
+  const base = candidate("sample.save");
+  const entry = {
+    ...base,
+    declaration: { ...base.declaration, args: ["text"] },
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "What to save." },
+        json: { type: "string", description: "Raw data." },
+        dryRun: { type: "boolean", description: "Only plan." },
+        project: { type: "string", description: "The project." },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+  };
+  const catalog = fakeCatalog([entry]);
+  const reply = await runCli(catalog, ["sample", "save", "--help"]);
+  for (const line of [
+    "  sample save <text>\n",
+    "  text <string> (required, positional)  What to save.",
+    "  json <string> (optional, --input only)  Raw data.",
+    "  dryRun <boolean> (optional, --input only)  Only plan.",
+    "  --project <string> (optional)  The project.",
+  ])
+    expect(reply.stdout).toContain(line);
+  const exit = async (...args: string[]) =>
+    (await runCli(catalog, ["sample", "save", ...args])).exitCode;
+  expect(await exit("note", "--project", "a")).toBe(0);
+  expect(await exit("--text", "note")).not.toBe(0);
+  expect(await exit("note", "--json", "x")).not.toBe(0);
 }, 30_000);
 
 test("complex examples name POSIX and PowerShell quoting separately", async () => {

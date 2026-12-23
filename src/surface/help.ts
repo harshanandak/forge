@@ -1,5 +1,5 @@
 import type { McpCandidate } from "../contract/mcp.ts";
-import { cliWords, flagName } from "../contract/naming.ts";
+import { cliWords, inputFlag } from "../contract/naming.ts";
 import { renderExample } from "../contract/example.ts";
 import { record } from "./dispatch.ts";
 
@@ -61,24 +61,19 @@ function synopsis(entry: McpCandidate): string {
   const schema = entry.argumentSchema ?? entry.inputSchema;
   const required = Array.isArray(schema.required) ? schema.required : [];
   const positional = entry.declaration.args ?? [];
+  const words = cliWords(entry.op) ?? [entry.op];
+  const flagged = required.filter(
+    (key): key is string =>
+      typeof key === "string" && !positional.includes(key),
+  );
+  if (flagged.some((key) => inputFlag(key) === undefined))
+    return [...words, "--input <JSON>"].join(" ");
   return [
-    ...(cliWords(entry.op) ?? [entry.op]),
+    ...words,
     ...positional.map((key) =>
       required.includes(key) ? `<${key}>` : `[${key}]`,
     ),
-    ...required
-      .filter(
-        (key): key is string =>
-          typeof key === "string" && !positional.includes(key),
-      )
-      .map((key) => {
-        const flag = flagName(key);
-        return flag === undefined
-          ? `${key} <${schemaType(
-              record(schema.properties)?.[key],
-            )}> (required, --input only)`
-          : `--${flag} <${key}>`;
-      }),
+    ...flagged.map((key) => `--${inputFlag(key)} <${key}>`),
   ].join(" ");
 }
 
@@ -146,12 +141,16 @@ export function renderHelp(
             property?.["x-cli-switch"] === true
               ? ""
               : ` <${schemaType(value)}>`;
-          const flag = flagName(key);
-          const marker = required.includes(key) ? "required" : "optional";
+          const flag = inputFlag(key);
+          const name = flag === undefined ? key : `--${flag}`;
+          const how =
+            flag !== undefined
+              ? ""
+              : entry.declaration.args?.includes(key)
+                ? ", positional"
+                : ", --input only";
           lines.push(
-            flag === undefined
-              ? `  ${key}${argument} (${marker}, --input only)  ${meaning}`
-              : `  --${flag}${argument} (${marker})  ${meaning}`,
+            `  ${name}${argument} (${required.includes(key) ? "required" : "optional"}${how})  ${meaning}`,
           );
         }
       }
