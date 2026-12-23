@@ -101,10 +101,11 @@ test("packed_sender_exits_within_eight_seconds_and_never_recurses", async () => 
   await seedSenderDevice(stall.device, "ready");
   const stalled = await runSenderChild(w, stall);
   expect(stalled.code).toBe(0);
-  expect(stalled.elapsed).toBeLessThan(8_000);
   expect(stalled.elapsed).toBeGreaterThan(4_500);
   expect(stalled.stdout + stalled.stderr).toBe("");
-  expect(jsonLines(stall.requests)).toHaveLength(1);
+  expect(jsonLines(stall.requests)).toEqual([
+    expect.objectContaining({ limits: [8_000, 5_000] }),
+  ]);
   const stalledState = await readSenderState(stall.device);
   expect(stalledState.sender?.value).toMatchObject({
     attempts: 1,

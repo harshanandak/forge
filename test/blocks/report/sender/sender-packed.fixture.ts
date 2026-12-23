@@ -98,6 +98,11 @@ import { Readable } from "node:stream";
 const { FORGE_SENDER_TEST_REQUESTS: logFile, FORGE_SENDER_TEST_INFO: infoFile, FORGE_SENDER_TEST_RELEASE: releaseFile, FORGE_SENDER_TEST_MODE: mode } = process.env;
 const now = Number(process.env.FORGE_SENDER_TEST_NOW);
 if (now > 0) Date.now = () => now;
+const limits = [];
+for (const [owner, name, at] of [[globalThis, "setTimeout", 1], [AbortSignal, "timeout", 0]]) {
+  const original = owner[name];
+  owner[name] = (...args) => { if (args[at] >= 1_000) limits.push(args[at]); return original.apply(owner, args); };
+}
 if (infoFile) appendFileSync(infoFile, JSON.stringify({ argv: process.argv.slice(2), pid: process.pid, ipc: typeof process.send === "function", stdinTTY: process.stdin.isTTY ?? null, stdoutTTY: process.stdout.isTTY ?? null }) + "\\n");
 globalThis.senderTestHttpsRequest = (url, options, cb) => {
   const req = new EventEmitter();
@@ -106,7 +111,7 @@ globalThis.senderTestHttpsRequest = (url, options, cb) => {
   async function serve() {
     const parsed = JSON.parse(body);
     const digest = createHash("sha256").update(body).digest("hex");
-    if (logFile) appendFileSync(logFile, JSON.stringify({ url: String(url), method: options.method, day: parsed.day, digest }) + "\\n");
+    if (logFile) appendFileSync(logFile, JSON.stringify({ url: String(url), method: options.method, day: parsed.day, digest, limits }) + "\\n");
     const signal = options.signal;
     signal?.addEventListener("abort", () => req.emit("error", new Error("aborted")), { once: true });
     if (mode === "stall") {
