@@ -497,7 +497,7 @@ test("hosted writer accepts decision.propose control and refuses decision.supers
   );
   expect(
     authorityFault(supersedeFrame as unknown as Record<string, unknown>),
-  ).toBe("outcome operation");
+  ).toBe("outcome scope");
   expect(() =>
     verifyRecordFrame(
       supersedeFrame,
