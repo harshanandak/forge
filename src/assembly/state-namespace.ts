@@ -14,10 +14,7 @@ export function operationWritesNamespace(
   declaredOp: string,
   effects: readonly string[],
 ): boolean {
-  const noun = declaredOp.split(".")[0];
-  return (
-    noun !== undefined && noun.length > 0 && effects.includes(`${noun}:write`)
-  );
+  return effects.includes(`${declaredOp.split(".")[0]}:write`);
 }
 
 export function writesProjectState(

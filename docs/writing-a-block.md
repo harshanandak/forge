@@ -192,10 +192,11 @@ After checking out the repository or waking a VM:
    changes config, trust or grants.
 2. Approve each block and grant any missing effects using the `next` commands
    it prints (`npx forge block admit <digest>` and `npx forge config grant ...`).
-   On a cloud-connected project, `reconcile` reports project-state write
-   operations separately as unsupported (`cloud_unsupported` once admitted and
-   granted) and omits grant commands for effects only used by those blocked
-   operations because granting does not fix them.
+   On a cloud-connected project, `reconcile` also lists operations that save
+   project state in `cloudBlockedOperations`. Those are not supported there yet,
+   and grants do not fix them, so it prints no grant command for them. A block
+   with nothing else left to fix has the status `cloud_unsupported`; its other
+   operations still work.
    The printed commands are quoted for POSIX shells and PowerShell 7.3 or later.
    In Windows PowerShell 5.1, escape the inner quotes: `'[\"alpha:write\"]'`.
 3. Run your block command as usual. Running a block still rechecks trust itself
