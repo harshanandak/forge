@@ -597,7 +597,7 @@ export class Runtime {
               fail: refuse,
               timeoutMs: Math.max(1, Math.floor(scope.remainingMs())),
               deadline: evaluationDeadline,
-              ...(inherited && { remainingMs: () => scope.remainingMs() }),
+              remainingMs: () => scope.remainingMs(),
               signal: scope.controller.signal,
               settled: () => scope.expire(),
             }),
