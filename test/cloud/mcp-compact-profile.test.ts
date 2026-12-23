@@ -518,6 +518,8 @@ test("custom block operations show as local only and are never executed", async 
     search.result.structuredContent as {
       items: {
         name: string;
+        op: string;
+        operation?: string;
         availability: string;
         untrusted?: boolean;
         inputSchema?: unknown;
@@ -528,13 +530,14 @@ test("custom block operations show as local only and are never executed", async 
   expect(items).toHaveLength(1);
   expect(items[0]!.availability).toBe("local_only");
   expect(items[0]!.untrusted).toBe(true);
+  expect(items[0]!.operation).toBe("op.read-0");
   expect(items[0]!.description).toContain("untrusted");
   expect(items[0]!.inputSchema).toBeUndefined();
 
   const described = (await (
     await f.send(
       "/p/a/mcp?profile=compact",
-      callTool("catalog_describe", { op: "example-org-block-0_op-read-0" }),
+      callTool("catalog_describe", { op: items[0]!.op }),
     )
   ).json()) as CallReply;
   expect(described.result.isError).toBe(false);
@@ -549,7 +552,7 @@ test("custom block operations show as local only and are never executed", async 
     await f.send(
       "/p/a/mcp?profile=compact",
       callTool("catalog_call", {
-        op: "example-org-block-0_op-read-0",
+        op: items[0]!.op,
         input: {},
       }),
     )

@@ -95,13 +95,13 @@ function toEntry(t: McpTool, custom: ReadonlyMap<string, CustomBlockTarget>) {
   const summary = /^.*?[.!?](?=\s|$)/.exec(flat)?.[0] ?? flat;
   return {
     name: t.name,
-    op: target ? target.operation : t.op,
+    op: target ? t.name : t.op,
     description: target
       ? `[untrusted custom block ${target.id}@${target.version}] ${summary}`
       : summary,
     mode: t.annotations.readOnlyHint ? "read" : "write",
     availability: target ? "local_only" : "hosted",
-    ...(target ? { untrusted: true } : {}),
+    ...(target ? { operation: target.operation, untrusted: true } : {}),
   };
 }
 
