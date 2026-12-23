@@ -546,11 +546,13 @@ for (const mode of [
       if (mode === "utf8") return new Response(new Uint8Array([0xff]));
       if (mode === "header stall") return new Promise<Response>(() => {});
       if (mode === "body stall" || mode === "abort") {
-        if (mode === "abort") setTimeout(() => controller.abort(), 5);
         return new Response(
           new ReadableStream({
             start(c) {
               c.enqueue(new TextEncoder().encode("{"));
+            },
+            pull() {
+              if (mode === "abort") controller.abort();
             },
           }),
         );
