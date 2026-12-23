@@ -361,7 +361,8 @@ When installed, admitted and allowed by your `expose`, `budget` and `readOnly`
 settings, compact lists the local discovery tools plus `issue_orient`,
 `issue_preflight`, `issue_comment`, `issue_claim`, `issue_release`,
 `issue_close` and `memory_add` (with your `toolPrefix` if set). Other
-operations are omitted from the tool list. Reads that your settings expose stay
+operations are omitted from the tool list. Listed tools carry no output schema;
+`catalog_describe` returns it for any operation it can show. Reads that your settings expose stay
 callable through `catalog_call`; add `expose: [issue]` to reach experimental
 ones such as `issue.show`. Any operation that declares effects is refused there,
 dry runs included, so per-tool approval prompts can tell reads from writes.

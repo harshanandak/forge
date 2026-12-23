@@ -9,7 +9,7 @@ import { discoveryOperations } from "../../src/surface/discovery.ts";
 
 setDefaultTimeout(30_000);
 
-const COMPACT_STDIO_BUDGET_BYTES = 45_000;
+const COMPACT_STDIO_BUDGET_BYTES = 37_000;
 const bin = resolve("dist/bin/forge.js");
 const node = Bun.which("node") ?? process.execPath;
 

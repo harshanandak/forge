@@ -10,7 +10,7 @@ import { candidate, fakeCatalog } from "./fixtures/catalog.ts";
 
 setDefaultTimeout(30_000);
 
-const COMPACT_TOOL_LIST_CEILING_BYTES = 45_000;
+const COMPACT_TOOL_LIST_CEILING_BYTES = 37_000;
 
 const agentDiscoveryTools = discoveryOperations
   .filter(({ declaration }) => declaration.callers.includes("agent"))
@@ -100,6 +100,9 @@ test("default and explicit legacy tool lists serialize identically", () => {
     profile: "legacy",
   }).listTools();
   expect(JSON.stringify(legacyTools)).toBe(JSON.stringify(defaultTools));
+  expect(
+    legacyTools.find((tool) => tool.name === "catalog_describe")?.outputSchema,
+  ).toBeDefined();
 });
 
 test("compact profile pins its names and stays under a byte ceiling", () => {
@@ -114,6 +117,7 @@ test("compact profile pins its names and stays under a byte ceiling", () => {
     ...COMPACT_MCP_OPERATIONS.map((op) => op.replaceAll(".", "_")),
   ].sort();
   expect(tools.map((tool) => tool.name).sort()).toEqual(expected);
+  expect(tools.filter((tool) => "outputSchema" in tool)).toEqual([]);
   expect(
     new TextEncoder().encode(JSON.stringify({ tools })).length,
   ).toBeLessThanOrEqual(COMPACT_TOOL_LIST_CEILING_BYTES);

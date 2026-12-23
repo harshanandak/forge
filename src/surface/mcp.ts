@@ -349,12 +349,13 @@ export function createMcpHandlers(
   const listed = (candidate: McpCandidate, prefix?: string) => {
     const tool = projectMcpTool(publishable(candidate), prefix);
     if (tool === undefined) return [];
+    const { outputSchema, ...rest } = tool;
     const trimmed = {
-      ...tool,
+      ...rest,
       inputSchema: trimmedSchema(tool.inputSchema, false),
-      ...(tool.outputSchema === undefined
+      ...(outputSchema === undefined || compact
         ? {}
-        : { outputSchema: trimmedSchema(tool.outputSchema, true) }),
+        : { outputSchema: trimmedSchema(outputSchema, true) }),
     };
     checkProjection(trimmed.name, "input", trimmed.inputSchema);
     if (trimmed.outputSchema !== undefined)
