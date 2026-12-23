@@ -261,13 +261,15 @@ test("lane close interrupted before issue close refuses a newer FAIL then succee
   expect(flags.present).toBe(false);
   expect(flags.branch).toBe(false);
 });
+type ReceiptBlocker = { id: string; status: string; subject: string };
 type Options = {
   links?: readonly { relation: string; url: string }[];
   pr?: unknown;
   process?: "missing" | "unbound" | "throw";
   environment?: "unbound";
   result?: Partial<ProcessResult>;
-  blocker?: { id: string; status: string; subject: string };
+  blocker?: ReceiptBlocker;
+  blockerDuringPr?: ReceiptBlocker;
 };
 function project(
   receipt?: { id: string; status: string; subject?: string },
@@ -294,7 +296,7 @@ function project(
       calls.push({ executable, args, spawn });
       if (options.process === "throw")
         return Promise.reject(new Error("network failure"));
-      return Promise.resolve({
+      const result = {
         exitCode: 0,
         signal: null,
         stdout: JSON.stringify(options.pr ?? merged),
@@ -303,7 +305,14 @@ function project(
         truncated: false,
         durationMs: 0,
         ...options.result,
-      });
+      };
+      const blocker = options.blockerDuringPr;
+      if (blocker)
+        return Promise.resolve().then(() => {
+          options.blocker = blocker;
+          return result;
+        });
+      return Promise.resolve(result);
     },
   };
   let record = {
@@ -486,6 +495,38 @@ test("close refuses a PASS receipt superseded by a newer FAIL and stays open", a
   } finally {
     globals.fail = previous;
   }
+  expect(harness.stored()).toEqual(before);
+  expect(harness.read().status).toBe("open");
+}, 10000);
+
+test("close refuses a receipt superseded while the delivered PR lookup is in flight", async () => {
+  const harness = project(
+    { id: "receipt", status: "PASS", subject: head },
+    {
+      blockerDuringPr: {
+        id: "newer-fail-receipt",
+        status: "FAIL",
+        subject: head,
+      },
+    },
+  );
+  const before = harness.stored(),
+    previous = globals.fail;
+  globals.fail = refuse;
+  try {
+    await harness.call({ receipt: "receipt" });
+    throw new Error("Expected late superseded close to refuse");
+  } catch (error) {
+    expect(error).toBeInstanceOf(ForgeFailure);
+    expect((error as ForgeFailure).error).toMatchObject({
+      code: "RECEIPT_SUPERSEDED",
+    });
+  } finally {
+    globals.fail = previous;
+  }
+  expect(harness.calls[1]).toMatchObject({
+    args: ["pr", "view", pr, "--json", "state,headRefOid,mergeCommit"],
+  });
   expect(harness.stored()).toEqual(before);
   expect(harness.read().status).toBe("open");
 }, 10000);
