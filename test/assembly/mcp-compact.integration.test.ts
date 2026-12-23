@@ -87,9 +87,22 @@ test("real stdio forge --mcp honours profile compact and blocks bypasses", async
 
     const read = await rpc("tools/call", {
       name: "catalog_call",
+      arguments: { op: "memory.search", input: { query: "compact" } },
+    });
+    expect(tools.map(({ name }) => name)).not.toContain("memory_search");
+    expect(read.result?.structuredContent).toMatchObject({
+      ok: true,
+      op: "memory.search",
+    });
+
+    const unexposed = await rpc("tools/call", {
+      name: "catalog_call",
       arguments: { op: "config.show", input: {} },
     });
-    expect(read.result?.structuredContent).toMatchObject({ ok: true });
+    expect(unexposed.result?.structuredContent).toMatchObject({
+      ok: false,
+      error: { code: "UNKNOWN_COMMAND" },
+    });
 
     const refused = await rpc("tools/call", {
       name: "catalog_call",
