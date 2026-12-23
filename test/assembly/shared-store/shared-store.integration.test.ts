@@ -608,7 +608,7 @@ test("assembled close verifies stored receipts and exposes no write capability",
   );
   expect(await call("proof.inspect", {})).toMatchObject({
     ok: true,
-    result: ["get"],
+    result: ["get", "supersededBy"],
   });
   const pass = done(await call("check.run", { checks: ["pass"] }));
   writeFileSync(
