@@ -350,9 +350,9 @@ export function createMcpHandlers(
   const listed = (candidate: McpCandidate, prefix?: string) => {
     const tool = projectMcpTool(publishable(candidate), prefix);
     if (tool === undefined) return [];
-    const { outputSchema, ...rest } = tool;
+    const { outputSchema, ...withoutOutput } = tool;
     const trimmed = {
-      ...rest,
+      ...(compact ? withoutOutput : tool),
       inputSchema: trimmedSchema(tool.inputSchema, false),
       ...(outputSchema === undefined || compact
         ? {}
