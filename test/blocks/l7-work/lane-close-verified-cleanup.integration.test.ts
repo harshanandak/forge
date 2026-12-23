@@ -344,7 +344,7 @@ test("pending closes keep recorded worktree folders after the display prefix cha
   }
 });
 
-test("pending close worktrees use only a validated portable journal basename", async () => {
+test("pending closes show a recorded folder only when it is that lane's own folder name", async () => {
   const f = await fixture();
   try {
     await f.refuseAfterRemoval();
@@ -353,16 +353,19 @@ test("pending close worktrees use only a validated portable journal basename", a
       unknown
     >;
     const pattern = /^\.worktrees\/[^/\\]+$/;
+    const own = `old-${f.id.replace(/^.*-/, "")}`;
     const cases = [
-      ["/secret-root/outside/lane", f.lanePath],
-      ["C:\\secret-root\\outside\\lane", f.lanePath],
-      [
-        "C:\\secret-root\\.worktrees\\windows-lane\\",
-        ".worktrees/windows-lane",
-      ],
-      ["/secret-root/.worktrees/posix-lane/", ".worktrees/posix-lane"],
-      [".worktrees\\mixed-lane/", ".worktrees/mixed-lane"],
-      [".worktrees/..", f.lanePath],
+      [`C:\\secret-root\\.worktrees\\${own}\\`, `.worktrees/${own}`],
+      [`/secret-root/.worktrees/${own}/`, `.worktrees/${own}`],
+      [`.worktrees\\${own}`, `.worktrees/${own}`],
+      [`/secret-root/outside/${own}`, f.lanePath],
+      [`C:\\secret-root\\outside\\${own}`, f.lanePath],
+      [`/secret-root/.worktrees/${own}9`, f.lanePath],
+      [`/secret-root/.worktrees/${own}-attempt-2`, f.lanePath],
+      [`/secret-root/.worktrees/Secret_${own}`, f.lanePath],
+      [`/secret-root/.worktrees/lane/${own}`, f.lanePath],
+      ["/secret-root/.worktrees/lane", f.lanePath],
+      ["/secret-root/.worktrees/..", f.lanePath],
     ] as const;
     for (const [recorded, expected] of cases) {
       progress.worktree = recorded;

@@ -1973,13 +1973,16 @@ function closeJournal(
     value: value as Record<string, unknown> | undefined,
   };
 }
-function pendingCloseWorktree(recorded: string, fallback: string): string {
-  const trimmed = recorded.replace(/[\\/]+$/, ""),
-    match = /(?:^|[\\/])\.worktrees[\\/]([^\\/]+)$/.exec(trimmed),
-    base = match?.[1];
-  return base === undefined || base === "." || base === ".."
-    ? fallback
-    : `.worktrees/${base}`;
+function pendingCloseWorktree(
+  recorded: string,
+  derived: string,
+  suffix: string,
+): string {
+  const folder =
+    /(?:^|[\\/])\.worktrees[\\/]([a-z0-9]+(?:-[a-z0-9]+)*)[\\/]?$/.exec(
+      recorded,
+    )?.[1];
+  return `.worktrees/${folder?.endsWith(suffix) ? folder : derived}`;
 }
 function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
   const rows: PendingClose[] = [],
@@ -2031,6 +2034,7 @@ function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
     if (!noPr && !hosted && dropped === "" && receipt === "") continue;
     seen.add(identity);
     const issue = ids.shown(stored),
+      tail = attempt === undefined ? "" : `-${attempt}`,
       evidence = hosted
         ? ["--hosted-evidence"]
         : dropped || noPr
@@ -2042,7 +2046,8 @@ function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
       ...(noPr || pr === undefined ? {} : { pr }),
       worktree: pendingCloseWorktree(
         worktree,
-        `.worktrees/${issue}${attempt === undefined ? "" : `-${attempt}`}`,
+        `${issue}${tail}`,
+        `-${match[1]}${tail}`,
       ),
       resume: [
         "forge",
