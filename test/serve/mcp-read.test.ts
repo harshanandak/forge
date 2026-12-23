@@ -608,6 +608,119 @@ test("an unfinished MCP upload does not block revoke and is refused once finishe
   );
 });
 
+test("an unfinished MCP upload delays only the same token and both succeed once finished", async () => {
+  let targetToken = "";
+  let firstAuthCount = 0;
+  let resolveFirstAuth: () => void = () => undefined;
+  const firstAuth = new Promise<void>((resolve) => {
+    resolveFirstAuth = resolve;
+  });
+  let resolveSecondAuth: () => void = () => undefined;
+  const secondAuth = new Promise<void>((resolve) => {
+    resolveSecondAuth = resolve;
+  });
+  await useHarness(
+    undefined,
+    async (h) => {
+      const firstDevice = await mint(h);
+      const otherDevice = await mint(h);
+      targetToken = firstDevice.token;
+      const events: string[] = [];
+      let sameSecondSettled = false;
+      const payload = rpc("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "slow-client", version: "1" },
+      });
+      let finishFirst: () => void = () => undefined;
+      const firstReplyPromise = new Promise<{ status: number; body: string }>(
+        (resolve, reject) => {
+          const req = httpRequest(
+            {
+              host: "127.0.0.1",
+              port: h.port,
+              path: "/p/proj/mcp",
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "content-length": String(Buffer.byteLength(payload)),
+                authorization: `Bearer ${firstDevice.token}`,
+              },
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on("data", (chunk: Buffer) => chunks.push(chunk));
+              res.on("end", () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  body: Buffer.concat(chunks).toString("utf8"),
+                }),
+              );
+            },
+          );
+          req.on("error", reject);
+          req.write(payload.slice(0, 12));
+          finishFirst = () => {
+            req.end(payload.slice(12));
+          };
+        },
+      );
+      await firstAuth;
+      const sameSecondPromise = mcp(
+        h,
+        firstDevice.token,
+        rpc("initialize", {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "same-token", version: "1" },
+        }),
+      ).then((response) => {
+        sameSecondSettled = true;
+        events.push("same-second-done");
+        return response;
+      });
+      await secondAuth;
+      const otherResponse = await mcp(
+        h,
+        otherDevice.token,
+        rpc("initialize", {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "other-token", version: "1" },
+        }),
+      );
+      events.push("other-token-done");
+      expect(otherResponse.status).toBe(200);
+      expect((await replyOf(otherResponse)).result?.serverInfo?.name).toBe(
+        "forge",
+      );
+      expect(sameSecondSettled).toBe(false);
+      expect(events).toEqual(["other-token-done"]);
+      finishFirst();
+      const [firstReply, sameSecondResponse] = await Promise.all([
+        firstReplyPromise,
+        sameSecondPromise,
+      ]);
+      expect(firstReply.status).toBe(200);
+      expect(
+        (JSON.parse(firstReply.body) as RpcReply).result?.serverInfo?.name,
+      ).toBe("forge");
+      expect(sameSecondResponse.status).toBe(200);
+      expect((await replyOf(sameSecondResponse)).result?.serverInfo?.name).toBe(
+        "forge",
+      );
+      expect(sameSecondSettled).toBe(true);
+      expect(events).toEqual(["other-token-done", "same-second-done"]);
+    },
+    (presented) => {
+      if (targetToken === "" || presented !== targetToken) return;
+      firstAuthCount += 1;
+      if (firstAuthCount === 1) resolveFirstAuth();
+      if (firstAuthCount === 2) resolveSecondAuth();
+    },
+  );
+});
+
 test("commandV3 with readOnly refuses a write op and changes nothing", async () => {
   await useHarness(undefined, async (h) => {
     const device = await mint(h);

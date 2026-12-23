@@ -196,6 +196,7 @@ function manifestDigestOf(request: IncomingMessage) {
 
 export function createServeServer(options: ServeOptions): ServeServer {
   const queue = new ProjectQueue();
+  const uploads = new ProjectQueue();
   const tokens = options.tokens ?? localDeviceTokenIssuer;
   const nowOf = options.now ?? Date.now;
   const inFlight = new Set<Promise<void>>();
@@ -788,9 +789,13 @@ export function createServeServer(options: ServeOptions): ServeServer {
       let reply: ServeReply;
       if (mcp) {
         const first = await queue.run(projectId, () => authorizeRequest(route));
+        if (first.kind !== "device")
+          throw fail("AUTH_FORBIDDEN", "MCP needs a device token");
         const body =
           request.method === "POST"
-            ? await readBounded(request, route.maxBody, route.bodyCode)
+            ? await uploads.run(`${projectId}\0${first.tokenId}`, () =>
+                readBounded(request, route.maxBody, route.bodyCode),
+              )
             : "";
         reply = await queue.run(projectId, () => finish(route, first, body));
       } else {
