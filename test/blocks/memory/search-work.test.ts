@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   decisionItems,
   loadEntry,
@@ -44,6 +45,12 @@ function summarize(result: SearchResult) {
     ...(result.next === undefined ? {} : { next: result.next }),
   };
 }
+
+const deviceCursor = (cursor: string) =>
+  `${createHash("sha256")
+    .update(JSON.stringify([null, "device"]))
+    .digest("hex")
+    .slice(0, 16)}:${cursor}`;
 
 function resetCounts(counts: Counts) {
   for (const key of Object.keys(counts) as (keyof Counts)[]) counts[key] = 0;
@@ -203,7 +210,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 8,
     scanned: 10,
     truncated: true,
-    next: "13:3",
+    next: deviceCursor("13:3"),
   });
 
   const p1 = await search({
@@ -232,7 +239,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: "13:2",
+    next: deviceCursor("13:2"),
   });
 
   const p2 = await search({
@@ -254,7 +261,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: "13:4",
+    next: deviceCursor("13:4"),
   });
 
   const p3 = await search({
@@ -284,7 +291,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: "13:6",
+    next: deviceCursor("13:6"),
   });
 
   expect(
@@ -481,7 +488,7 @@ test("memory.search skips non-query term entries and avoids redundant replacer r
       query: "nonexistenttermxyz",
       scope: "forge",
       limit: 5,
-      cursor: "1201:5",
+      cursor: deviceCursor("1201:5"),
     },
     services,
   })) as SearchResult;
@@ -527,7 +534,7 @@ test("memory.search still hides a scored note replaced by a newer out-of-window 
 
   resetCounts(state.counts);
   const oldWindow = (await entry["memory.search"]!({
-    input: { query: "rareneedle", scope: "forge", cursor: "6:0" },
+    input: { query: "rareneedle", scope: "forge", cursor: deviceCursor("6:0") },
     services,
   })) as SearchResult;
   expect(oldWindow.hits).toEqual([]);

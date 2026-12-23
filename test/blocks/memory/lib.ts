@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { join, resolve } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
@@ -230,6 +230,20 @@ export function loadEntry(
       restore({
         ...args,
         services: { crypto: { randomUUID }, ...(args.services as object) },
+      });
+  const search = module.exports["memory.search"];
+  if (search)
+    module.exports["memory.search"] = (args) =>
+      search({
+        ...args,
+        services: {
+          crypto: {
+            randomUUID,
+            sha256: (text: string) =>
+              createHash("sha256").update(text).digest("hex"),
+          },
+          ...(args.services as object),
+        },
       });
   return module.exports;
 }
