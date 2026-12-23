@@ -132,6 +132,21 @@ const fail = (
   ...(retryAt === undefined ? {} : { retryAt }),
 });
 
+function stripUndefined(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripUndefined);
+  if (isRec(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value))
+      if (v !== undefined) out[k] = stripUndefined(v);
+    return out;
+  }
+  return value;
+}
+
+export function canonicalHostedRoutingJson(value: HostedRoutingInput): string {
+  return canonicalJson(stripUndefined(value));
+}
+
 function isValidScope(value: unknown): value is VerifiedScope {
   if (!isRec(value) || !only(value, SCOPE_KEYS)) return false;
   if (!IDENTITY_KEYS.every((k) => isText(value[k]))) return false;
@@ -327,7 +342,7 @@ export function refreshHostedRoutingInput(
   );
   if (!validated.ok) return validated;
   if (
-    Buffer.byteLength(canonicalJson(validated.input)) >
+    Buffer.byteLength(canonicalHostedRoutingJson(validated.input)) >
     HOSTED_ROUTING_BODY_BYTES
   )
     return fail(

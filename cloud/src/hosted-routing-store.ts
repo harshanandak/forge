@@ -2,6 +2,7 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
 import {
+  canonicalHostedRoutingJson,
   HOSTED_ROUTING_BODY_BYTES,
   type HostedRoutingInput,
   type HostedRoutingStore,
@@ -112,7 +113,7 @@ export function createSqliteHostedRoutingStore(
 
     set(key: string, value: HostedRoutingInput): void {
       const id = rowIdForKey(restoreEpoch, key);
-      const text = canonicalJson(value);
+      const text = canonicalHostedRoutingJson(value);
       if (Buffer.byteLength(text) > HOSTED_ROUTING_BODY_BYTES)
         throw new ForgeFailure({
           code: "INVALID_INPUT",

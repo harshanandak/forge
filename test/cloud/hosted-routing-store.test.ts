@@ -1,11 +1,12 @@
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   createSqliteHostedRoutingStore,
   hostedRoutingRowId,
 } from "../../cloud/src/hosted-routing-store.ts";
 import {
+  canonicalHostedRoutingJson,
   HOSTED_ROUTING_BODY_BYTES,
   HOSTED_ROUTING_INPUT_VERSION,
   loadHostedRoutingInput,
@@ -13,7 +14,8 @@ import {
   resolveHostedRoute,
   type HostedRoutingInput,
 } from "../../cloud/src/hosted-routing.ts";
-import { writableStore } from "../../cloud/src/store.ts";
+import { Project } from "../../cloud/src/project.ts";
+import { inheritRowStore, writableStore } from "../../cloud/src/store.ts";
 import { exportV3 } from "../../cloud/src/v3-export.ts";
 import {
   HOSTED_ROUTING_KIND,
@@ -32,6 +34,12 @@ import {
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { browserStorage } from "./browser-storage.fixture.ts";
+import { guardFixture, probe } from "./v3-project.fixture.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: timingSafeEqual,
+  });
 
 setDefaultTimeout(30_000);
 
@@ -189,6 +197,7 @@ test("revisions strictly increase in one synchronous transaction and exactly one
         return db.transaction(body);
       },
     };
+    inheritRowStore(counted, db);
     const store = createSqliteHostedRoutingStore(counted, "epoch-1");
     const first = refreshHostedRoutingInput(
       store,
@@ -434,6 +443,7 @@ test("one resolution performs exactly one indexed row read and no writes", () =>
       exec: (...args) => ((counts.exec += 1), db.exec(...args)),
       transaction: (body) => db.transaction(body),
     };
+    inheritRowStore(metered, db);
     const reader = createSqliteHostedRoutingStore(metered, "epoch-1");
     expect(resolveHostedRoute(reader, SAM, "build", NOW).ok).toBe(true);
     expect(counts).toEqual({ get: 1, all: 0, run: 0, exec: 0 });
@@ -442,11 +452,99 @@ test("one resolution performs exactly one indexed row read and no writes", () =>
   }
 });
 
-test("exportV3 source does not reference cloud_hosted_routing", async () => {
-  expect(typeof exportV3).toBe("function");
-  const source = await Bun.file(
-    new URL("../../cloud/src/v3-export.ts", import.meta.url),
-  ).text();
-  expect(source).not.toContain(HOSTED_ROUTING_TABLE);
-  expect(source).not.toContain("hosted-routing");
+test("undefined properties at top level and nested inside scope round-trip durably without turning into null", () => {
+  const { sqlite, db } = setup();
+  try {
+    const store = createSqliteHostedRoutingStore(db, "epoch-1");
+    const input = makeInput({
+      scope: {
+        user: "sam",
+        zoneOrOrg: "personal",
+        project: "sample",
+        placements: {
+          base: { provider: "claude", model: "alpha", zoneOrOrg: "personal" },
+        },
+        restrictions: {
+          user: {
+            deniedProviders: undefined,
+            deniedTargets: undefined,
+          } as unknown as Record<string, string[]>,
+          zoneOrOrg: {},
+          project: {},
+        },
+      },
+    });
+    (input as Record<string, unknown>).quota = undefined;
+    expect(canonicalHostedRoutingJson(input)).not.toContain("null");
+    expect(refreshHostedRoutingInput(store, ADMIN, input, NOW)).toEqual({
+      ok: true,
+      revision: 1,
+      expiresAt: EXPIRES_AT,
+    });
+    const loaded = loadHostedRoutingInput(store, SAM, NOW);
+    expect(loaded.ok).toBe(true);
+    if (loaded.ok) expect(loaded.input.quota).toBeUndefined();
+    expect(resolveHostedRoute(store, SAM, "build", NOW).ok).toBe(true);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("exportV3 omits cloud_hosted_routing and its stored input", async () => {
+  const time = Date.parse("2026-12-15T02:00:00.000Z");
+  setSystemTime(time);
+  try {
+    const f = guardFixture({
+      FORGE_CLOUD_PROJECT: "a",
+      FORGE_CLOUD_ID_PREFIX: "forge",
+    });
+    expect((await f.send(probe, {})).status).toBe(200);
+    expect(
+      (
+        await f.send(
+          `${probe}/command`,
+          {
+            op: "issue.create",
+            requestId: "create",
+            input: { title: "Before", body: "Details" },
+            context: { actor: { kind: "agent", id: "fixture" } },
+          },
+          {
+            "X-Forge-Owner": "laptop",
+            "X-Forge-Owner-Expires": String(time + 7_200_000),
+          },
+        )
+      ).status,
+    ).toBe(200);
+    for (let i = 0; i < 8; i++) {
+      const reply = await f.send(`${probe}/checkpoint`, {});
+      expect(reply.status).toBe(200);
+      if (!(reply.body as { value: { more: boolean } }).value.more) break;
+    }
+    const db = writableStore(f.storage);
+    const store = createSqliteHostedRoutingStore(db, "epoch-1");
+    expect(
+      refreshHostedRoutingInput(
+        store,
+        ADMIN,
+        makeInput({ model: "sentinel-routing-model" }),
+        NOW,
+      ).ok,
+    ).toBe(true);
+    const exported = exportV3(
+      db,
+      f.seal(),
+      String(f.context.id),
+      Project.admitLeaseRequest,
+    );
+    const dump = canonicalJson({
+      manifest: exported.manifest,
+      pages: exported.pages,
+    });
+    expect(dump).not.toContain(HOSTED_ROUTING_TABLE);
+    expect(dump).not.toContain("hosted-routing");
+    expect(dump).not.toContain("sentinel-routing-model");
+  } finally {
+    setSystemTime();
+  }
 });
