@@ -288,12 +288,14 @@ export const hasV3Root = (db: SqlDatabase): boolean => hasTable(db, ROOT);
 export const V3_TOKENS = "cloud_v3_tokens";
 export const V3_APPROVALS = "cloud_v3_approvals";
 export const V3_APPROVAL_BROWSER = "cloud_v3_approval_browser";
+export const HOSTED_ROUTING_TABLE = "cloud_hosted_routing";
 const priorV3Tables = [
   ...tables,
   V3_TOKENS,
   V3_APPROVALS,
   V3_APPROVAL_BROWSER,
   BACKING,
+  HOSTED_ROUTING_TABLE,
 ];
 
 export const hasPriorV3RestoreState = (db: SqlDatabase): boolean =>
