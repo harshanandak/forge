@@ -854,3 +854,25 @@ test("an upload that never finishes is refused and frees its token", async () =>
     await h.close();
   }
 }, 30_000);
+
+test("uploads waiting behind an unfinished one share its time limit instead of adding to it", async () => {
+  const timeoutMs = 1_500;
+  const h = await harness({ uploadCap: 3, uploadTimeoutMs: timeoutMs });
+  const stuck: ReturnType<typeof openUpload>[] = [];
+  try {
+    const started = performance.now();
+    for (let index = 0; index < 3; index += 1)
+      stuck.push(openUpload(h.port, "/p/proj/command", h.deviceToken, "{}"));
+    const replies = await Promise.all(stuck.map(({ response }) => response));
+    expect(performance.now() - started).toBeLessThan(timeoutMs * 2.5);
+    expect(replies.map(({ status }) => status)).toEqual([400, 400, 400]);
+    expect(h.calls).toHaveLength(0);
+    const later = await post(h.url, "/p/proj/command", {
+      token: h.deviceToken,
+    });
+    expect(later.status).toBe(200);
+  } finally {
+    for (const upload of stuck) upload.finish();
+    await h.close();
+  }
+}, 30_000);

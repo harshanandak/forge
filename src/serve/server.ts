@@ -146,28 +146,25 @@ async function readBounded(
   return Buffer.concat(chunks, size).toString("utf8");
 }
 
-async function receivedWithin(
-  read: Promise<string>,
-  timeoutMs: number,
-): Promise<string> {
+function uploadDeadline(timeoutMs: number) {
+  let passed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          fail(
-            "INPUT_INVALID",
-            `Request body did not arrive within ${timeoutMs} ms`,
-          ),
+    timer = setTimeout(() => {
+      passed = true;
+      reject(
+        fail(
+          "INPUT_INVALID",
+          `Request body did not arrive within ${timeoutMs} ms`,
         ),
-      timeoutMs,
-    );
+      );
+    }, timeoutMs);
   });
-  try {
-    return await Promise.race([read, expired]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return {
+    expired,
+    passed: () => passed,
+    stop: () => clearTimeout(timer),
+  };
 }
 
 function send(response: ServerResponse, reply: ServeReply): void {
@@ -277,11 +274,15 @@ export function createServeServer(options: ServeOptions): ServeServer {
         retry: "safe",
       });
     openUploads.set(key, open + 1);
+    const deadline = uploadDeadline(uploadTimeoutMs);
+    const receive = () =>
+      deadline.passed()
+        ? deadline.expired
+        : Promise.race([read(), deadline.expired]);
     try {
-      return await uploads.run(key, () =>
-        receivedWithin(read(), uploadTimeoutMs),
-      );
+      return await Promise.race([uploads.run(key, receive), deadline.expired]);
     } finally {
+      deadline.stop();
       const left = (openUploads.get(key) ?? 1) - 1;
       if (left === 0) openUploads.delete(key);
       else openUploads.set(key, left);
