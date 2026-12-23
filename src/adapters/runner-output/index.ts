@@ -153,7 +153,7 @@ function nestedReport(text: string): OutputReport {
 
 /** One stream's object and string state, independent of summary-line buffering. */
 class StructuredReports {
-  private prefix = "";
+  private prefix: number[] = [];
   private depth = 0;
   private quoted = false;
   private escaped = false;
@@ -179,16 +179,16 @@ class StructuredReports {
       if (this.quoted && (byte === 10 || byte === 13)) {
         if (this.evidence) this.result = retainFailure(this.result, malformed);
         this.reset();
-        this.prefix = "";
+        this.prefix = [];
         continue;
       }
-      if (byte === 10) this.prefix = "";
+      if (byte === 10) this.prefix = [];
       if (!this.depth) {
-        if (this.prefix.length < 128) this.prefix += String.fromCharCode(byte);
+        if (this.prefix.length < 128) this.prefix.push(byte);
         if (
           byte !== 123 ||
-          /^\s*\((?:pass|fail|skip|todo)\)/.test(
-            stripVTControlCharacters(this.prefix),
+          /^\s*(?:\((?:pass|fail|skip|todo)\)|[✓✔✕✗✖×○↓])/.test(
+            stripVTControlCharacters(Buffer.from(this.prefix).toString("utf8")),
           )
         )
           continue;

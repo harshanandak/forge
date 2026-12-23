@@ -69,6 +69,74 @@ for (const [name, stdout, stderr] of [
   }, 1000);
 }
 
+const failingJson = '{"numTotalTests":1,"numFailedTests":1,"success":false}';
+const passingJson = '{"numTotalTests":1,"numFailedTests":0,"success":true}';
+const escape = String.fromCharCode(27);
+for (const [name, text] of [
+  ["jest check title", `  ✓ handles ${failingJson}\nTests: 1 passed, 1 total`],
+  ["vitest check title", ` ✓ handles ${failingJson}\nTests  1 passed (1)`],
+  [
+    "colored jest check title",
+    `${escape}[32m  ✓${escape}[39m handles ${failingJson}\nTests: 1 passed, 1 total`,
+  ],
+  [
+    "colored vitest cross title with passing summary",
+    `${escape}[31m ×${escape}[39m handles ${failingJson}\nTests  1 passed (1)`,
+  ],
+] as const)
+  for (const bytewise of [false, true])
+    test(`${name} is not structured evidence, ${bytewise ? "bytewise" : "whole"}`, () => {
+      const recognizer = output.recognize("auto");
+      const bytes = Buffer.from(text);
+      if (bytewise)
+        for (const byte of bytes)
+          recognizer.push("stdout", Uint8Array.of(byte));
+      else recognizer.push("stdout", bytes);
+      const report = recognizer.report();
+      expect(report).toEqual(output.parse(text, "", "auto"));
+      expect(report).toMatchObject({
+        kind: "recognized",
+        testCount: 1,
+        failed: 0,
+      });
+      expect(recognizer.report()).toEqual(report);
+    }, 1000);
+
+for (const [name, text] of [
+  [
+    "jest check title beside a real failing report",
+    `  ✓ handles ${failingJson}\n${failingJson}\nTests: 1 passed, 1 total`,
+  ],
+  [
+    "vitest check title beside a real failing report",
+    ` ✓ handles ${failingJson}\n${failingJson}\nTests  1 passed (1)`,
+  ],
+  [
+    "jest cross title with a failing summary",
+    `  ✕ handles ${passingJson}\nTests: 1 failed, 1 total`,
+  ],
+  [
+    "vitest cross title with a failing summary",
+    ` × handles ${passingJson}\nTests  1 failed (1)`,
+  ],
+] as const)
+  for (const bytewise of [false, true])
+    test(`${name} stays failing, ${bytewise ? "bytewise" : "whole"}`, () => {
+      const recognizer = output.recognize("auto");
+      const bytes = Buffer.from(text);
+      if (bytewise)
+        for (const byte of bytes)
+          recognizer.push("stdout", Uint8Array.of(byte));
+      else recognizer.push("stdout", bytes);
+      const report = recognizer.report();
+      expect(report).toEqual(output.parse(text, "", "auto"));
+      expect(
+        report.kind === "malformed" ||
+          (report.kind === "recognized" && (report.failed ?? 0) > 0),
+      ).toBe(true);
+      expect(report).not.toMatchObject({ kind: "recognized", failed: 0 });
+    }, 1000);
+
 for (const json of [
   '{"numTotalTests":1,"numFailedTests":1,"success":false}',
   '{"numTotalTests":0,"numFailedTests":0,"success":true}',
