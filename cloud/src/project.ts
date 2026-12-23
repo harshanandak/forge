@@ -2430,6 +2430,14 @@ export class Project {
           throw fail("INPUT_INVALID", "Exactly one user is required");
         if (!this.#hasV3Root())
           throw fail("INPUT_CONFLICT", "A v3 root is required");
+        const input = object(
+          await bounded(
+            request,
+            HOSTED_ROUTING_BODY_BYTES,
+            "INPUT_INVALID",
+            true,
+          ),
+        );
         const project = segments[2]!;
         const directory = directoryClient(this.#env) ?? this.#browser.directory;
         if (directory === undefined)
@@ -2447,14 +2455,7 @@ export class Project {
             readV3Root(db, this.#seal()).restoreEpoch as string,
           ),
           { tenant, project, isAdmin: true, user: users[0]! },
-          object(
-            await bounded(
-              request,
-              HOSTED_ROUTING_BODY_BYTES,
-              "INPUT_INVALID",
-              true,
-            ),
-          ),
+          input,
           Date.now(),
         );
         if (!refreshed.ok) throw fail(refreshed.code, refreshed.message);
