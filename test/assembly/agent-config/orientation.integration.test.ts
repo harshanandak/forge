@@ -67,11 +67,14 @@ function fixture(identity: Record<string, string> = {}) {
     );
     return id;
   }
-  function preflightStamp(session: string, target = root) {
+  function preflightFile(session: string, target = root) {
     const key = createHash("sha256")
       .update(JSON.stringify([target, session]))
       .digest("hex");
-    const file = join(device, "orientation", key + ".preflight");
+    return join(device, "orientation", key + ".preflight");
+  }
+  function preflightStamp(session: string, target = root) {
+    const file = preflightFile(session, target);
     return existsSync(file) ? readFileSync(file, "utf8") : undefined;
   }
   function adoptDecision(target: string, title: string, text: string) {
@@ -120,13 +123,8 @@ function fixture(identity: Record<string, string> = {}) {
   config(root);
   const node = Bun.which("node");
   if (!node) throw new Error("Node is required");
-  function invokeIn(
-    cwd: string,
-    args: string[],
-    expectOk = true,
-    input: object = {},
-  ) {
-    const run = Bun.spawnSync([node!, bin, ...args], {
+  function launch(cwd: string, input: object) {
+    return {
       cwd,
       windowsHide: true,
       stdin: Buffer.from(JSON.stringify(input)),
@@ -144,7 +142,15 @@ function fixture(identity: Record<string, string> = {}) {
         ...identity,
         FORGE_DAEMON: "0",
       },
-    });
+    };
+  }
+  function invokeIn(
+    cwd: string,
+    args: string[],
+    expectOk = true,
+    input: object = {},
+  ) {
+    const run = Bun.spawnSync([node!, bin, ...args], launch(cwd, input));
     if (expectOk) expect(run.exitCode).toBe(0);
     const reply = JSON.parse(run.stdout.toString()) as {
       ok: boolean;
@@ -171,7 +177,14 @@ function fixture(identity: Record<string, string> = {}) {
     device,
     config,
     bindProject,
+    preflightFile,
     preflightStamp,
+    startAsync: () =>
+      Bun.spawn([node, bin, "--hook", "hook.session-start"], {
+        ...launch(root, { session_id: "one", cwd: root }),
+        stdout: "pipe",
+        stderr: "ignore",
+      }),
     adoptDecision,
     call,
     invoke,
@@ -458,6 +471,25 @@ test("failed preflight read leaves no snapshot_rev stamp and still allows writes
   expect(degraded.message).toContain("Ready task");
   expect(f.preflightStamp("one", f.root)).toBeUndefined();
   expect(f.before(edit).decision).toBe("allow");
+}, 60_000);
+
+test("a snapshot_rev that cannot be saved leaves writes blocked", async () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  f.config(f.root, true, undefined, true);
+  f.bindProject(f.root, "alpha-proj");
+  const file = f.preflightFile("one");
+  f.start();
+  expect(existsSync(file)).toBe(true);
+  expect(f.before(edit).decision).toBe("allow");
+  const starting = f.startAsync();
+  while (existsSync(file) && starting.exitCode === null) await Bun.sleep(5);
+  mkdirSync(join(file, "blocked"), { recursive: true });
+  const reply = (await new Response(starting.stdout).json()) as {
+    result: { message: string };
+  };
+  expect(await starting.exited).toBe(0);
+  expect(reply.result.message).toContain("Forge orientation failed.");
+  expect(f.before(edit).decision).toBe("deny");
 }, 60_000);
 
 test("switching project in the same session shows and stamps each project separately", () => {

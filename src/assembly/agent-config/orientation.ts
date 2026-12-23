@@ -326,9 +326,9 @@ export async function sessionStart(
     const { body, preflight } = await orient(target, session, signal);
     signal?.throwIfAborted();
     ensurePrivateDirectory(dirname(file));
-    writePrivateTextAtomic(file, "ready");
     if (preflight?.snapshotRev)
       writePrivateTextAtomic(preflightFile, preflight.snapshotRev);
+    writePrivateTextAtomic(file, "ready");
     return {
       decision: "context",
       message: preflight ? `${preflight.text}\n\n${body}` : body,
