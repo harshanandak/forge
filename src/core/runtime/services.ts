@@ -37,7 +37,7 @@ function processSnapshot(result: ProcessResult): string {
       if (typeof field === "string") {
         shortened ||= field.length > cap;
         // A bounded prefix keeps JSON escaping and UTF-8 encoding work bounded too.
-        copy[key] = key === "tail" ? field.slice(-cap) : field.slice(0, cap);
+        copy[key] = field.slice(0, cap);
       } else if (
         field === null ||
         typeof field === "boolean" ||
@@ -64,11 +64,7 @@ function processSnapshot(result: ProcessResult): string {
     for (const stream of ["stdout", "stderr"]) {
       const value = data(evidence, stream);
       if (value === undefined) continue;
-      const preview = fields(
-        value,
-        ["head", "tail", "encoding", "totalBytes", "complete"],
-        128,
-      );
+      const preview = fields(value, ["totalBytes", "complete"], 0);
       const digest = data(value, "digest");
       // A partial digest must never look like a digest of the complete stream.
       if (typeof digest === "string" && digest.length <= 128)

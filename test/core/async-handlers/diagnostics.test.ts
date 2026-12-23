@@ -102,11 +102,17 @@ test("oversized Unicode and escaped previews have fixed prefixes and explicit tr
         stderr: "😀".repeat(256),
         captureTruncated: true,
         outputEvidence: {
-          stdout: { head: "YQ==".repeat(32), complete: false },
+          stdout: { totalBytes: 5, complete: false },
         },
       },
     ],
   });
+  const evidence = (
+    observed!.results[0] as { outputEvidence: Record<string, object> }
+  ).outputEvidence;
+  for (const stream of ["stdout", "stderr"])
+    for (const key of ["head", "tail", "encoding"])
+      expect(Object.hasOwn(evidence[stream]!, key)).toBe(false);
   expect(JSON.stringify(observed)).not.toContain('"digest":"xxx');
   expect(Buffer.byteLength(JSON.stringify(observed))).toBeLessThan(8192);
 });
@@ -142,6 +148,7 @@ test("total serialized captures stay within 32 KiB including JSON escaping", asy
 test("a result exceeding 8 KiB after escaping is omitted without retaining its source", async () => {
   const value = {
     ...result(),
+    signal: "\u0000".repeat(64),
     stdout: "\u0000".repeat(512),
     stderr: "\u0000".repeat(512),
   };
@@ -159,7 +166,7 @@ test("a result exceeding 8 KiB after escaping is omitted without retaining its s
   expect(f.scope.diagnostics()).toEqual({ results: [], omittedResults: 1 });
 });
 
-test("tail previews retain the available suffix and observation never invokes result getters", async () => {
+test("observation omits output evidence previews and never invokes result getters", async () => {
   const value = result();
   Object.assign(value.outputEvidence!.stdout, {
     tail: "YQ==".repeat(1000) + "Yg==",
@@ -171,15 +178,14 @@ test("tail previews retain the available suffix and observation never invokes re
   });
   const f = capture(value);
   await f.run();
-  expect(f.scope.diagnostics()).toMatchObject({
+  const reported = f.scope.diagnostics()!;
+  expect(reported).toMatchObject({
     results: [
-      {
-        captureTruncated: true,
-        outputEvidence: { stdout: { tail: "YQ==".repeat(31) + "Yg==" } },
-      },
+      { outputEvidence: { stdout: { totalBytes: 5, complete: false } } },
     ],
   });
-  expect(JSON.stringify(f.scope.diagnostics())).not.toContain('"stderr":"');
+  expect(JSON.stringify(reported)).not.toContain('"tail":');
+  expect(JSON.stringify(reported)).not.toContain('"stderr":"');
 });
 
 for (const outcome of ["timeout", "cancelled"] as const) {
@@ -278,9 +284,29 @@ test("pre-existing observed is preserved and detached from late failure mutation
       observed: previous,
     });
   });
+  const expected = result();
   expect(envelope).toMatchObject({
     ok: false,
-    error: { observed: { previous, processes: { results: [result()] } } },
+    error: {
+      observed: {
+        previous,
+        processes: {
+          results: [
+            {
+              ...expected,
+              outputEvidence: {
+                stdout: {
+                  totalBytes: 5,
+                  digest: "sha256:abc",
+                  complete: false,
+                },
+                stderr: { totalBytes: 0, digest: "sha256:def", complete: true },
+              },
+            },
+          ],
+        },
+      },
+    },
   });
   previous.detail.push("after");
   expect(envelope).toMatchObject({
@@ -565,4 +591,78 @@ test("a path cut by the preview cap is still redacted and reported as cut", asyn
     stdout: "[redacted]",
     captureTruncated: true,
   });
+}, 5000);
+
+test("reported output evidence omits base64 previews and oversized digests", async () => {
+  const winPath = String.raw`C:\Users\fake-user\private\a.mjs`;
+  const posixPath = "/home/fake-user/private/b.sh";
+  const b64 = (text: string) => Buffer.from(text).toString("base64");
+  const raw: ProcessResult = {
+    ...result(),
+    stdout: `win ${winPath}\n`,
+    stderr: `posix ${posixPath}\n`,
+    outputEvidence: {
+      stdout: {
+        head: b64(`win ${winPath}`),
+        tail: b64(String.raw`Users\fake-user\tail-cut\c.mjs`),
+        encoding: "base64",
+        totalBytes: 240,
+        digest: "sha256:" + "a".repeat(128),
+        complete: true,
+      },
+      stderr: {
+        head: b64(`posix ${posixPath}`),
+        tail: b64("x".repeat(80) + "/home/fake-user/bound-cut/d.sh"),
+        encoding: "base64",
+        totalBytes: 260,
+        digest: "sha256:stderrdigest",
+        complete: false,
+      },
+    },
+  };
+  let seen: ProcessResult | undefined;
+  const envelope = await invoke(
+    async ({ args }) => {
+      seen = await client(args).run(executable, [], spawn);
+      throw new ForgeFailure({
+        code: "INPUT_CONFLICT",
+        message: "failed",
+        retry: "never",
+      });
+    },
+    {},
+    () => Promise.resolve(),
+    port(() => Promise.resolve(raw)),
+  );
+  expect(seen?.outputEvidence).toEqual(raw.outputEvidence);
+  assert.equal(envelope.ok, false);
+  const reported = (
+    envelope.error.observed as { processes: { results: unknown[] } }
+  ).processes.results[0];
+  expect(reported).toMatchObject({
+    captureTruncated: true,
+    outputEvidence: {
+      stdout: { totalBytes: 240, complete: true },
+      stderr: {
+        totalBytes: 260,
+        digest: "sha256:stderrdigest",
+        complete: false,
+      },
+    },
+  });
+  const encoded = JSON.stringify(reported);
+  const strings: string[] = [];
+  JSON.parse(encoded, (_k, v: unknown) => {
+    if (typeof v === "string") strings.push(v);
+    return v;
+  });
+  const texts = [
+    encoded,
+    ...strings.map((s) => Buffer.from(s, "base64").toString("utf8")),
+  ];
+  for (const leaked of ["fake-user", "private", "tail-cut", "bound-cut"])
+    for (const text of texts) expect(text).not.toContain(leaked);
+  for (const key of ["head", "tail", "encoding"])
+    expect(encoded).not.toContain(`"${key}":`);
+  expect(encoded).not.toContain("sha256:" + "a".repeat(16));
 }, 5000);
