@@ -265,6 +265,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const readUpload = async (
     key: string,
     read: () => Promise<string>,
+    abandon: () => void,
   ): Promise<string> => {
     const open = openUploads.get(key) ?? 0;
     if (open >= uploadCap)
@@ -281,6 +282,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
         : Promise.race([read(), deadline.expired]);
     try {
       return await Promise.race([uploads.run(key, receive), deadline.expired]);
+    } catch (error) {
+      if (deadline.passed()) abandon();
+      throw error;
     } finally {
       deadline.stop();
       const left = (openUploads.get(key) ?? 1) - 1;
@@ -879,6 +883,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
             options.onBodyRead?.(routeName);
             return readBounded(request, maxBody, bodyCode);
           },
+          () => response.once("close", () => request.destroy()),
         );
         reply = await queue.run(projectId, () => finish(first, body));
       } else {

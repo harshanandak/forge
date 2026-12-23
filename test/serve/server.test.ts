@@ -832,7 +832,7 @@ test("a token at its unfinished upload limit is refused without blocking an admi
   }
 }, 30_000);
 
-test("an upload that never finishes is refused and frees its token", async () => {
+test("an upload that never finishes is refused, frees its token and does not hold up shutdown", async () => {
   const h = await harness({ uploadCap: 1, uploadTimeoutMs: 1000 });
   try {
     const stuck = openUpload(h.port, "/p/proj/command", h.deviceToken, "{}");
@@ -842,14 +842,15 @@ test("an upload that never finishes is refused and frees its token", async () =>
       expect(JSON.parse(reply.body)).toMatchObject({
         error: { code: "INPUT_INVALID" },
       });
+      expect(h.calls).toHaveLength(0);
+      const later = await post(h.url, "/p/proj/command", {
+        token: h.deviceToken,
+      });
+      expect(later.status).toBe(200);
+      await h.close();
     } finally {
       stuck.finish();
     }
-    expect(h.calls).toHaveLength(0);
-    const later = await post(h.url, "/p/proj/command", {
-      token: h.deviceToken,
-    });
-    expect(later.status).toBe(200);
   } finally {
     await h.close();
   }
