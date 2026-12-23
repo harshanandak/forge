@@ -119,6 +119,34 @@ test("compact profile pins its names and stays under a byte ceiling", () => {
   ).toBeLessThanOrEqual(COMPACT_TOOL_LIST_CEILING_BYTES);
 });
 
+for (const expose of [undefined, ["ticket", "memory"]])
+  test(`compact keeps its typed tools when a project renames the issue noun, expose ${expose === undefined ? "unset" : "set"}`, async () => {
+    const catalog = fakeCatalog(
+      sampleWorkEntries().map((entry) => ({
+        ...entry,
+        op: entry.op.replace(/^issue\./, "ticket."),
+      })),
+    );
+    const handlers = createMcpHandlers(
+      catalog,
+      { profile: "compact", ...(expose === undefined ? {} : { expose }) },
+      { compactOperations: COMPACT_MCP_OPERATIONS },
+    );
+    const names = handlers.listTools().map(({ name }) => name);
+    const typed = COMPACT_MCP_OPERATIONS.map((op) =>
+      op.replace(/^issue\./, "ticket.").replaceAll(".", "_"),
+    );
+    expect(typed.filter((name) => !names.includes(name))).toEqual([]);
+    expect(names).not.toContain("ticket_create");
+    const refused = await handlers.callTool("catalog_call", {
+      op: "ticket.comment",
+      input: { value: "hi" },
+    });
+    expect(JSON.stringify(refused)).toContain(
+      "Call the typed tool ticket_comment directly.",
+    );
+  });
+
 test("compact catalog_call runs reads and refuses listed, unlisted, dry-run, and synthetic effectful ops", async () => {
   const entries: McpCandidate[] = [
     ...sampleWorkEntries(),
