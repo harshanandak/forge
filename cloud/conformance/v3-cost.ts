@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 interface V3Measurement {
@@ -110,6 +110,38 @@ if (process.argv[2] === "report") {
   let sequence = 0;
   const results: V3Measurement[] = [];
 
+  function logWorkerdMem(step: string): void {
+    if (phase !== "r2") return;
+    let best: { pid: number; vmRssKb: number; vmHwmKb: number } | undefined;
+    let entries: string[];
+    try {
+      entries = readdirSync("/proc");
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        if (readFileSync(`/proc/${entry}/comm`, "utf8").trim() !== "workerd")
+          continue;
+        const status = readFileSync(`/proc/${entry}/status`, "utf8");
+        const hwm = /^VmHWM:\s*(\d+)\s*kB$/m.exec(status);
+        const rss = /^VmRSS:\s*(\d+)\s*kB$/m.exec(status);
+        if (hwm === null || rss === null) continue;
+        const vmHwmKb = Number(hwm[1]);
+        const vmRssKb = Number(rss[1]);
+        if (best === undefined || vmHwmKb > best.vmHwmKb)
+          best = { pid: Number(entry), vmRssKb, vmHwmKb };
+      } catch {
+        continue;
+      }
+    }
+    if (best !== undefined)
+      console.log(
+        `V3_COST_MEM ${JSON.stringify({ phase, size, step, ...best })}`,
+      );
+  }
+
   async function call(
     route: string,
     body: unknown,
@@ -174,6 +206,7 @@ if (process.argv[2] === "report") {
       assert.ok(Number.isSafeInteger(value) && value >= 0);
     results.push(row);
     console.log(`V3_COST ${JSON.stringify(row)}`);
+    logWorkerdMem(operation);
     writeFileSync(output(size, phase), JSON.stringify(results, null, 2));
     return reply.result ?? reply.value;
   }
@@ -430,6 +463,7 @@ if (process.argv[2] === "report") {
     await measure("checkpoint.ordinary", "test-v3/checkpoint", {});
   }
   if (phase === "r2") {
+    logWorkerdMem("start");
     const exportReply = await postEmpty(v3Project, "export");
     const exported = record(
       "export.r2",
@@ -500,6 +534,7 @@ if (process.argv[2] === "report") {
       ((await missing.json()) as { error?: { code?: string } }).error?.code,
       "PORTABLE_OBJECT_UNAVAILABLE",
     );
+    logWorkerdMem("fault.portable-missing.status");
 
     const tamperedTarget = `${target}-tampered`;
     const tampered = await call(
@@ -511,6 +546,7 @@ if (process.argv[2] === "report") {
     assert.equal(tampered.response.status, 400);
     assert.equal(tampered.reply.error?.code, "RESTORE_INVALID_ROW");
     assert.equal(tampered.response.headers.get("x-cloud-sql-writes"), "0");
+    logWorkerdMem("fault.portable-tamper.restore");
 
     const missingRestore = await call(
       "restore",
@@ -527,6 +563,7 @@ if (process.argv[2] === "report") {
       missingRestore.response.headers.get("x-cloud-sql-writes"),
       "0",
     );
+    logWorkerdMem("fault.portable-missing.restore");
 
     const tamperedRead = await fetch(`${v3Base}/p/${target}/status`, {
       headers: {
@@ -542,6 +579,7 @@ if (process.argv[2] === "report") {
         ?.code,
       "PORTABLE_OBJECT_UNAVAILABLE",
     );
+    logWorkerdMem("fault.portable-tamper.status");
 
     const issuedTarget = await call(
       "devices",
@@ -550,6 +588,7 @@ if (process.argv[2] === "report") {
       target,
     );
     assert.equal(issuedTarget.response.status, 200);
+    logWorkerdMem("devices.target");
     const targetToken = (issuedTarget.reply.value as { token: string }).token;
     const targetBearer = { authorization: `Bearer ${targetToken}` };
     const approvalReply = await call("promotion", {}, targetBearer, target);
@@ -559,6 +598,7 @@ if (process.argv[2] === "report") {
       url: string;
     };
     await approveOwner(approval, target);
+    logWorkerdMem("promote.approve");
     const promoted = (await measure(
       "promote.r2",
       "promote",
@@ -584,6 +624,7 @@ if (process.argv[2] === "report") {
       url: string;
     };
     await approveOwner(resumeApproval, target);
+    logWorkerdMem("resume.approve");
     const resumed = (await measure(
       "resume.r2",
       "resume",
