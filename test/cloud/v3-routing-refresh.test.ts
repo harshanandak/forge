@@ -127,8 +127,10 @@ test(
     await provision(f);
     const issued = await f.send("devices", {
       device: "laptop",
+      session: "fixture",
       ttlMs: 3_600_000,
     });
+    expect(issued.status).toBe(200);
     const member = value<{ token: string }>(issued).token;
     const memberAdmin = `fct_${"1".repeat(16)}.${"B".repeat(43)}`;
     let calls = 0;
