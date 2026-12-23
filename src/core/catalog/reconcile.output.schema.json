@@ -38,7 +38,8 @@
               "source_missing",
               "invalid",
               "admission_required",
-              "grants_required"
+              "grants_required",
+              "cloud_unsupported"
             ]
           },
           "missingEffects": {

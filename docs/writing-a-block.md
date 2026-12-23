@@ -186,14 +186,17 @@ empty trust store, so every custom block starts unapproved there.
 After checking out the repository or waking a VM:
 
 1. Run `npx forge block reconcile` to see each configured custom block's status
-   (`ready`, `source_missing`, `invalid`, `admission_required` or
-   `grants_required`), any missing effects, and the exact commands to fix it.
-   `reconcile` is read-only: it never runs block handlers or changes config,
-   trust or grants.
+   (`ready`, `source_missing`, `invalid`, `admission_required`,
+   `grants_required` or `cloud_unsupported`), any missing effects, and the exact
+   commands to fix it. `reconcile` is read-only: it never runs block handlers or
+   changes config, trust or grants.
 2. Approve each block and grant any missing effects using the `next` commands
    it prints (`npx forge block admit <digest>` and `npx forge config grant ...`).
-   On a cloud-connected project, `reconcile` also lists project-state write
-   operations that stay blocked because the block has no cloud version.
+   On a cloud-connected project, `reconcile` also lists operations that save
+   project state in `cloudBlockedOperations`. Those are not supported there yet,
+   and grants do not fix them, so it prints no grant command for them. A block
+   with nothing else left to fix has the status `cloud_unsupported`; its other
+   operations still work.
    The printed commands are quoted for POSIX shells and PowerShell 7.3 or later.
    In Windows PowerShell 5.1, escape the inner quotes: `'[\"alpha:write\"]'`.
 3. Run your block command as usual. Running a block still rechecks trust itself

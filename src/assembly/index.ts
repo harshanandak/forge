@@ -113,7 +113,10 @@ import {
   READ_TRACE_MISS,
   showReadTraceKey,
 } from "./read-trace.ts";
-import { selectStateNamespace } from "./state-namespace.ts";
+import {
+  operationWritesNamespace,
+  selectStateNamespace,
+} from "./state-namespace.ts";
 import {
   exposesReport,
   exposesReportSkill,
@@ -4301,9 +4304,11 @@ async function assemble(
                   asyncLevels ||
                   interfaceSatisfies(PROJECT_STATE, binding.interface);
                 const operation = current.catalog.resolve(scope.op).operation;
-                const noun = operation.declaredOp.split(".")[0]!;
                 const write =
-                  scope.effects.includes(`${noun}:write`) && !replayedIntent;
+                  operationWritesNamespace(
+                    operation.declaredOp,
+                    scope.effects,
+                  ) && !replayedIntent;
                 const projectWrite = context.variant !== "device" && write;
                 const retryInput = operation.declaration.retryKey === true &&
                   isIntentRequest(request.requestId) && {

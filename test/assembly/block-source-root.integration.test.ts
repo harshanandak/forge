@@ -253,9 +253,27 @@ function writeCustomBlock(
     context?: "stateless" | "project";
     effects?: readonly string[];
     markerPath?: string;
+    requires?: readonly { slot: string; interface: string }[];
+    readOp?: string;
   },
 ) {
   mkdirSync(target, { recursive: true });
+  const operation = (effects: readonly string[]) => ({
+    input: "input.schema.json",
+    output: "output.schema.json",
+    context: options.context ?? "stateless",
+    timeoutMs: 1000,
+    effects,
+    idempotent: true,
+    callers: ["human", "agent"],
+    stability: "stable",
+  });
+  const operations = {
+    [options.op]: operation(options.effects ?? []),
+    ...(options.readOp && {
+      [options.readOp]: operation([options.readOp.replace(".", ":")]),
+    }),
+  };
   writeFileSync(
     join(target, "forge.block.json"),
     JSON.stringify({
@@ -266,18 +284,8 @@ function writeCustomBlock(
       profile: "trusted-action/v2",
       entry: "index.cjs",
       docs: "docs.json",
-      operations: {
-        [options.op]: {
-          input: "input.schema.json",
-          output: "output.schema.json",
-          context: options.context ?? "stateless",
-          timeoutMs: 1000,
-          effects: [...(options.effects ?? [])],
-          idempotent: true,
-          callers: ["human", "agent"],
-          stability: "stable",
-        },
-      },
+      ...(options.requires && { requires: options.requires }),
+      operations,
     }),
   );
   writeFileSync(
@@ -300,13 +308,16 @@ function writeCustomBlock(
   writeFileSync(
     join(target, "docs.json"),
     JSON.stringify({
-      operations: {
-        [options.op]: {
-          title: options.op,
-          summary: `Run ${options.op}.`,
-          examples: [{ input: {}, output: { ok: true } }],
-        },
-      },
+      operations: Object.fromEntries(
+        Object.keys(operations).map((op) => [
+          op,
+          {
+            title: op,
+            summary: `Run ${op}.`,
+            examples: [{ input: {}, output: { ok: true } }],
+          },
+        ]),
+      ),
     }),
   );
   const marker = options.markerPath
@@ -314,7 +325,11 @@ function writeCustomBlock(
     : "";
   writeFileSync(
     join(target, "index.cjs"),
-    `module.exports = { ${JSON.stringify(options.op)}: async () => { ${marker} return { ok: true }; } };\n`,
+    `const run = async () => { ${marker} return { ok: true }; };\nmodule.exports = { ${Object.keys(
+      operations,
+    )
+      .map((op) => `${JSON.stringify(op)}: run`)
+      .join(", ")} };\n`,
   );
 }
 
@@ -671,28 +686,15 @@ test("block.reconcile names custom project-state write operations blocked on a c
   const sandbox = mkdtempSync(join(tmpdir(), "forge-reconcile-cloud-"));
   const root = join(sandbox, "project");
   const device = join(sandbox, "device");
-  const identity = "11111111-1111-4111-8111-111111111111";
   let opened: Awaited<ReturnType<typeof openDevice>> | undefined;
   try {
-    mkdirSync(join(root, ".forge"), { recursive: true });
-    writeFileSync(
-      join(root, ".forge/project.json"),
-      JSON.stringify({ schema: 1, id: identity }),
-    );
-    writeFileSync(
-      join(root, ".forge/cloud.json"),
-      JSON.stringify({
-        schema: 1,
-        identity,
-        origin: "https://cloud.example",
-        project: "sample-project",
-      }),
-    );
+    bindCloudProject(root);
     writeCustomBlock(join(root, "blocks", "writer"), {
       id: "example.org/writer",
       op: "writer.save",
       context: "project",
       effects: ["writer:write"],
+      requires: [{ slot: "state", interface: "forge.state@1" }],
     });
     writeFileSync(
       join(root, ".forge/config.yaml"),
@@ -721,6 +723,156 @@ test("block.reconcile names custom project-state write operations blocked on a c
     });
   } finally {
     await opened?.assembly.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30_000);
+
+function bindCloudProject(root: string): void {
+  const identity = "11111111-1111-4111-8111-111111111111";
+  mkdirSync(join(root, ".forge"), { recursive: true });
+  writeFileSync(
+    join(root, ".forge/project.json"),
+    JSON.stringify({ schema: 1, id: identity }),
+  );
+  writeFileSync(
+    join(root, ".forge/cloud.json"),
+    JSON.stringify({
+      schema: 1,
+      identity,
+      origin: "https://cloud.example",
+      project: "sample-project",
+    }),
+  );
+}
+
+async function openCustomBlock(
+  sandbox: string,
+  name: string,
+  state: boolean,
+  cloud: boolean,
+) {
+  const root = join(sandbox, `${name}-${cloud ? "cloud" : "local"}`);
+  if (cloud) bindCloudProject(root);
+  else mkdirSync(join(root, ".forge"), { recursive: true });
+  writeCustomBlock(join(root, "blocks", name), {
+    id: `example.org/${name}`,
+    op: `${name}.save`,
+    context: "project",
+    effects: [`${name}:write`],
+    ...(state
+      ? { requires: [{ slot: "state", interface: "forge.state@1" }] }
+      : {}),
+    readOp: `${name}.read`,
+  });
+  writeFileSync(
+    join(root, ".forge/config.yaml"),
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: {
+        work: { source: { builtin: "forge/work" } },
+        [name]: { source: { path: `./blocks/${name}` } },
+      },
+    }),
+  );
+  const { assembly, call } = await openDevice(root, `${root}-device`);
+  const checked = await call("block.check", { path: `./blocks/${name}` });
+  const { digest } = (checked as unknown as { result: { digest: string } })
+    .result;
+  return {
+    call,
+    digest,
+    close: () => assembly.close(),
+    admit: async () =>
+      expect(await relay(call, "block.admit", { digest })).toMatchObject({
+        ok: true,
+      }),
+    grant: async (...effects: string[]) =>
+      expect(
+        await relay(call, "config.grant", { digest, effects }),
+      ).toMatchObject({ ok: true }),
+    reconcile: async () =>
+      (
+        (await call("block.reconcile")) as unknown as {
+          result: { ready: boolean; blocks: Record<string, unknown>[] };
+        }
+      ).result,
+  };
+}
+
+test("block.reconcile reports unsupported cloud project state apart from missing grants, as the run-time refusal does", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-reconcile-unsupported-"));
+  const cloud = await openCustomBlock(sandbox, "writer", true, true);
+  const local = await openCustomBlock(sandbox, "writer", true, false);
+  try {
+    const unsupported = {
+      instance: "writer",
+      reason: expect.stringContaining(
+        "cloud-bound projects do not support",
+      ) as string,
+      cloudBlockedOperations: ["writer.save"],
+    };
+    await cloud.admit();
+    const both = await cloud.reconcile();
+    expect(both.blocks).toHaveLength(1);
+    expect(both.blocks[0]).toMatchObject({
+      ...unsupported,
+      status: "grants_required",
+      missingEffects: ["writer:read", "writer:write"],
+      next: [
+        `npx forge config grant --digest ${cloud.digest} --effects '["writer:read"]'`,
+      ],
+    });
+    await cloud.grant("writer:read");
+    expect((await cloud.reconcile()).blocks[0]).toMatchObject({
+      ...unsupported,
+      status: "cloud_unsupported",
+      missingEffects: ["writer:write"],
+      next: [],
+    });
+    await cloud.grant("writer:read", "writer:write");
+    expect(await cloud.reconcile()).toMatchObject({
+      ready: false,
+      blocks: [
+        { ...unsupported, status: "cloud_unsupported", missingEffects: [] },
+      ],
+    });
+    expect(await cloud.call("writer.save")).toMatchObject({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: expect.stringContaining("connected to Forge cloud") as string,
+      },
+    });
+
+    await local.admit();
+    await local.grant("writer:read", "writer:write");
+    const plain = await local.reconcile();
+    expect(plain).toMatchObject({ ready: true, blocks: [{ next: [] }] });
+    expect(plain.blocks[0]).not.toHaveProperty("reason");
+    expect(plain.blocks[0]).not.toHaveProperty("cloudBlockedOperations");
+    expect(await local.call("writer.save")).toMatchObject({ ok: true });
+  } finally {
+    await cloud.close();
+    await local.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("block.reconcile calls a cloud project's block ready when it declares a write but uses no project state, and it runs", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-reconcile-stateless-"));
+  const cloud = await openCustomBlock(sandbox, "logger", false, true);
+  try {
+    await cloud.admit();
+    await cloud.grant("logger:read", "logger:write");
+    expect(await cloud.call("logger.save")).toMatchObject({ ok: true });
+    const reconciled = await cloud.reconcile();
+    expect(reconciled).toMatchObject({
+      ready: true,
+      blocks: [{ instance: "logger", status: "ready", next: [] }],
+    });
+    expect(reconciled.blocks[0]).not.toHaveProperty("cloudBlockedOperations");
+  } finally {
+    await cloud.close();
     rmSync(sandbox, { recursive: true, force: true });
   }
 }, 30_000);
