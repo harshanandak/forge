@@ -134,12 +134,12 @@ const fail = (
 
 function stripUndefined(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripUndefined);
-  if (isRec(value)) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value))
-      if (v !== undefined) out[k] = stripUndefined(v);
-    return out;
-  }
+  if (isRec(value))
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => [k, stripUndefined(v)]),
+    );
   return value;
 }
 

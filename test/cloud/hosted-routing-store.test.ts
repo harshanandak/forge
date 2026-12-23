@@ -548,3 +548,26 @@ test("exportV3 omits cloud_hosted_routing and its stored input", async () => {
     setSystemTime();
   }
 });
+
+test("quota pool named __proto__ survives durable round-trip as an own key", () => {
+  const { sqlite, db } = setup();
+  try {
+    const store = createSqliteHostedRoutingStore(db, "epoch-1");
+    const quota = JSON.parse(
+      `{"schemaVersion":"forge.quota-snapshot/1","observedAt":"${UPDATED_AT}","pools":{"__proto__":{"usedPct":100}}}`,
+    ) as HostedRoutingInput["quota"];
+    expect(
+      refreshHostedRoutingInput(store, ADMIN, makeInput({ quota: quota! }), NOW)
+        .ok,
+    ).toBe(true);
+    const loaded = loadHostedRoutingInput(store, SAM, NOW);
+    expect(loaded.ok).toBe(true);
+    if (loaded.ok) {
+      const pools = loaded.input.quota!.pools;
+      expect(Object.hasOwn(pools, "__proto__")).toBe(true);
+      expect(pools["__proto__"]).toEqual({ usedPct: 100 });
+    }
+  } finally {
+    sqlite.close();
+  }
+});
