@@ -211,12 +211,22 @@ test("default tool lists stay byte-identical and unknown profile is refused", as
   const pinnedDefault = (await (
     await f.send("/p/a/mcp", rpc("tools/list"))
   ).json()) as ToolsReply;
-  expect(unifiedDefault.result.tools.map((t) => t.name)).toEqual(
-    hostedMcpTools("unified").map((t) => t.name),
-  );
-  expect(pinnedDefault.result.tools.map((t) => t.name)).toEqual(
-    hostedMcpTools("pinned").map((t) => t.name),
-  );
+  for (const [reply, surface] of [
+    [unifiedDefault, "unified"],
+    [pinnedDefault, "pinned"],
+  ] as const)
+    expect(JSON.stringify(reply.result.tools)).toBe(
+      JSON.stringify(
+        hostedMcpTools(surface).map(
+          ({ name, description, inputSchema, annotations }) => ({
+            name,
+            description,
+            inputSchema,
+            annotations,
+          }),
+        ),
+      ),
+    );
   expect(unifiedDefault.result.tools.map((t) => t.name)).not.toContain(
     "catalog_search",
   );
@@ -345,6 +355,53 @@ test("every role and agent sessions expose only what that caller can use", async
   expect(agentItems.every((item) => AGENT_MCP_TOOLS.has(item.name))).toBe(true);
 });
 
+test("catalog_describe finds exactly the tools each caller sees in the default list", async () => {
+  const callers = [
+    ...MEMBER_ROLES.map((role) => ({ role, claims: {} })),
+    { role: "member", claims: { agt: { id: "agt_1", tsk: "tsk_1" } } },
+    { role: "viewer", claims: { agt: { id: "agt_1", tsk: "tsk_1" } } },
+  ] as const;
+  for (const { role, claims } of callers) {
+    const f = await setup({ role });
+    const listed = (await (
+      await f.send("/p/a/mcp", rpc("tools/list"), claims)
+    ).json()) as ToolsReply;
+    const found: string[] = [];
+    for (const { name } of hostedMcpTools("pinned")) {
+      const described = (await (
+        await f.send(
+          "/p/a/mcp?profile=compact",
+          callTool("catalog_describe", { op: name }),
+          claims,
+        )
+      ).json()) as CallReply;
+      if (!described.result.isError) found.push(name);
+    }
+    expect(found).toEqual(listed.result.tools.map((tool) => tool.name));
+  }
+});
+
+test("built-in reads skip the block registry and misplaced arguments are refused", async () => {
+  const f = await setup({ blocksByProject: { a: [makeBlock(0)] } });
+  await f.send(
+    "/p/a/mcp?profile=compact",
+    callTool("catalog_call", { op: "issue.show", input: { id: "forge-1" } }),
+  );
+  expect(f.forwarded.map((entry) => entry.body.op)).toEqual(["issue.show"]);
+  for (const args of [
+    { op: "issue_show", project: "b", input: { id: "forge-1" } },
+    { op: "issue_show", id: "forge-1" },
+    { op: "issue_show", input: "forge-1" },
+  ]) {
+    const refused = (await (
+      await f.send("/mcp?profile=compact", callTool("catalog_call", args))
+    ).json()) as CallReply;
+    expect(refused.result.isError).toBe(true);
+    expect(refused.result.content[0]!.text).toContain("INPUT_INVALID");
+  }
+  expect(f.forwarded).toHaveLength(1);
+});
+
 test("catalog_call refuses writes and self-calls without side effects", async () => {
   const f = await setup({ role: "member" });
   const compactWrite = (await (
@@ -419,8 +476,7 @@ test("a read through catalog_call returns the same result as the direct tool", a
       "/mcp?profile=compact",
       callTool("catalog_call", {
         op: "issue.show",
-        project: "a",
-        input: { id: "forge-1" },
+        input: { project: "a", id: "forge-1" },
       }),
     )
   ).json()) as CallReply;

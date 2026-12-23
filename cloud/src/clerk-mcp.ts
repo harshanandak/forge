@@ -212,6 +212,9 @@ export function hostedMcpTools(
     : [...PINNED_ALL_TOOLS, ...customTools];
 }
 
+const UNIFIED_COMPACT_TOOLS = compactProfileTools(UNIFIED_TOOLS);
+const PINNED_COMPACT_TOOLS = compactProfileTools(PINNED_ALL_TOOLS);
+
 const json = (
   body: unknown,
   status: number,
@@ -640,7 +643,7 @@ export async function clerkMcpRoute(
   if (!isUnified) {
     {
       parsedBody = await parseBoundedMcpBody(request);
-      let peeked: { method?: string; name?: string } = {};
+      let peeked: { method?: string; name?: string; op?: unknown } = {};
       if (parsedBody.kind === "ok" && isObject(parsedBody.message)) {
         const parsed = parsedBody.message;
         peeked = {
@@ -650,6 +653,9 @@ export async function clerkMcpRoute(
           ...(isObject(parsed.params) && typeof parsed.params.name === "string"
             ? { name: parsed.params.name }
             : {}),
+          ...(isObject(parsed.params) && isObject(parsed.params.arguments)
+            ? { op: parsed.params.arguments.op }
+            : {}),
         };
       }
       const staticNames = STATIC_TOOL_NAMES;
@@ -657,7 +663,10 @@ export async function clerkMcpRoute(
         profile === "compact"
           ? peeked.method === "tools/call" &&
             peeked.name !== undefined &&
-            CATALOG_TOOL_NAMES.has(peeked.name)
+            CATALOG_TOOL_NAMES.has(peeked.name) &&
+            !PINNED_ALL_TOOLS.some(
+              (tool) => tool.name === peeked.op || tool.op === peeked.op,
+            )
           : peeked.method === "tools/list" ||
             (peeked.method !== undefined &&
               (SKILL_RESOURCE_METHODS.has(peeked.method) ||
@@ -757,9 +766,7 @@ export async function clerkMcpRoute(
     const admittedList = admittedProjects(env);
     const unifiedTools = hostedMcpTools("unified");
     const exposedTools =
-      profile === "compact"
-        ? compactProfileTools("unified", unifiedTools)
-        : unifiedTools;
+      profile === "compact" ? UNIFIED_COMPACT_TOOLS : unifiedTools;
     const canWrite = [...allowedProjects.values()].some((role) =>
       roleAllows(role, "write"),
     );
@@ -813,9 +820,7 @@ export async function clerkMcpRoute(
   const pinnedProject = project!;
   const pinnedTools = hostedMcpTools("pinned", customTools);
   const exposedTools =
-    profile === "compact"
-      ? compactProfileTools("pinned", PINNED_ALL_TOOLS)
-      : pinnedTools;
+    profile === "compact" ? PINNED_COMPACT_TOOLS : pinnedTools;
   const run: McpRun = (op, input, toolName) => {
     if (writeTool(pinnedTools, toolName) && !roleAllows(pinnedRole!, "write"))
       return Promise.resolve(viewerWriteRefusal());

@@ -1,6 +1,6 @@
 import { READ_ONLY_TOOL_ANNOTATIONS } from "./mcp-annotations.ts";
 import type { CustomBlockTarget } from "./mcp-blocks.ts";
-import { PROJECT_PROPERTY, type McpTool } from "./mcp-read.ts";
+import type { McpTool } from "./mcp-read.ts";
 import type { McpRun, McpToolPolicy } from "./mcp-rpc.ts";
 
 export type ToolListProfile = "default" | "compact";
@@ -49,7 +49,6 @@ const spec = (
 
 const CALL_DESC = "Run a read-only hosted op. Writes must be called directly.";
 export const compactProfileTools = (
-  surface: "unified" | "pinned",
   staticTools: readonly McpTool[],
 ): readonly McpTool[] => [
   ...staticTools.filter((t) => COMPACT_TOOLS.has(t.name)),
@@ -74,7 +73,6 @@ export const compactProfileTools = (
   spec("catalog.call", "catalog_call", CALL_DESC, ["op"], {
     op: { type: "string", minLength: 1 },
     input: { type: "object" },
-    ...(surface === "unified" ? { project: PROJECT_PROPERTY } : {}),
   }),
 ];
 
@@ -192,6 +190,15 @@ export const withCatalogProfile = (
               })
             : err("NOT_FOUND", `Operation ${id} was not found`);
         }
+        const args = input.input ?? {};
+        if (
+          !isObj(args) ||
+          Object.keys(input).some((key) => key !== "op" && key !== "input")
+        )
+          return err(
+            "INPUT_INVALID",
+            "catalog_call takes op and input; put every argument in input",
+          );
         if (CATALOG_TOOL_NAMES.has(id) || id.startsWith("catalog."))
           return err(
             "INPUT_INVALID",
@@ -208,22 +215,15 @@ export const withCatalogProfile = (
           await policy?.called(agentOk ? target.name : "unknown", false);
           return err("NOT_FOUND", `Operation ${id} was not found`);
         }
-        await policy?.called(target.name, true);
-        if (custom.has(target.name))
-          return runDirect(
-            target.op,
-            isObj(input.input) ? input.input : {},
-            target.name,
-          );
-        if (!target.annotations.readOnlyHint)
+        const refused =
+          !custom.has(target.name) && !target.annotations.readOnlyHint;
+        await policy?.called(target.name, !refused);
+        if (refused)
           return err(
             "WRITE_NOT_ALLOWED",
             COMPACT_TOOLS.has(target.name)
               ? `Write operation ${target.name} cannot run through catalog_call; call ${target.name} directly.`
               : `Write operation ${target.name} cannot run through catalog_call and is not in the compact profile; connect without ?profile=compact to call ${target.name}.`,
           );
-        const targetInput = isObj(input.input) ? { ...input.input } : {};
-        if (input.project !== undefined && targetInput.project === undefined)
-          targetInput.project = input.project;
-        return runDirect(target.op, targetInput, target.name);
+        return runDirect(target.op, args, target.name);
       };
