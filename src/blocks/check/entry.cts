@@ -1935,6 +1935,37 @@ function checksAtHead(pages: unknown[], head: string) {
   return [checks, checks.filter((check) => check.required)] as const;
 }
 
+type Cursor = Record<"r" | "h" | "t" | "v" | "u", string> &
+  Record<"p" | "c", boolean> &
+  Record<"f" | "i", string[]> & { n: number };
+function readCursor(token: string): Cursor {
+  const invalid = (): never =>
+    failure(
+      "INPUT_INVALID",
+      "Invalid pull request state cursor. Run pr.state again without since.",
+    );
+  if (!/^[A-Za-z0-9_-]+$/.test(token)) invalid();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(watchToken(token, true));
+  } catch {
+    invalid();
+  }
+  const strings = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every((item) => typeof item === "string");
+  if (
+    !isRecord(parsed) ||
+    !(["r", "h", "t", "v", "u"] as const).every(
+      (key) => typeof parsed[key] === "string",
+    ) ||
+    !(["p", "c"] as const).every((key) => typeof parsed[key] === "boolean") ||
+    !(["f", "i"] as const).every((key) => strings(parsed[key])) ||
+    !integer(parsed.n) ||
+    parsed.n < 0
+  )
+    invalid();
+  return parsed as Cursor;
+}
 async function prState(args: Call<PrStateInput>) {
   const { services, input } = args;
   const address =
@@ -1944,6 +1975,8 @@ async function prState(args: Call<PrStateInput>) {
   const number = address?.number ?? input.pr;
   if (number === undefined)
     failure("INPUT_INVALID", "Expected a pull request.");
+  const previous =
+    input.since === undefined ? undefined : readCursor(input.since);
   const routed = address ? ["--repo", `github.com/${address.repository}`] : [];
   const selected = services.environment.select([
     ...args.config.environment,
@@ -2022,14 +2055,11 @@ async function prState(args: Call<PrStateInput>) {
     mismatch();
   const [, , host, owner, repo] = pr.url!.split("/");
   const hash = (v: unknown) => services.crypto.sha256(JSON.stringify(v));
-  type Cursor = Record<"r" | "h" | "t" | "v" | "u", string> &
-    Record<"p" | "c", boolean> &
-    Record<"f" | "i", string[]> & { n: number };
-  const previous = input.since
-    ? (JSON.parse(watchToken(input.since, true)) as Cursor)
-    : undefined;
   if (previous && previous.r !== hash(pr.url))
-    throw new Error("Wrong pull request");
+    failure(
+      "INPUT_INVALID",
+      "Pull request state cursor belongs to another pull request. Run pr.state again without since.",
+    );
   const old = previous?.h === pr.head ? previous : undefined;
   const checkArgs = ["pr", "checks", String(number), "--json", "name,bucket"];
   const paging = ["--hostname", host!, "--paginate", "--jq"];
