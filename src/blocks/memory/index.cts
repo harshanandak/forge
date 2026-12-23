@@ -1101,10 +1101,12 @@ function contentTime(
   }
   return changed;
 }
+const CONTRACTION_ENDING = /(?<=\p{L})['’][a-z](?![\p{L}\p{N}])/gu;
 function terms(text: string): string[] {
   return text
     .normalize("NFKC")
     .toLowerCase()
+    .replace(CONTRACTION_ENDING, "")
     .split(/[^\p{L}\p{N}]+/u)
     .filter((term) => term.length > 0 && !STOPWORDS.has(term));
 }
@@ -1289,10 +1291,10 @@ function formatId(pattern: string, number: number): string {
   const first = pattern.indexOf("N");
   const width = pattern.length - first;
   const digits = String(number);
-  if (first === -1 || width < 1 || digits.length > width)
+  if (digits.length > width)
     fail(
       "INPUT_INVALID",
-      `Decision number ${number} does not fit idPattern ${pattern} (max ${width} digit${width === 1 ? "" : "s"}). Set /blocks/memory/config/decisions/idPattern to a wider pattern such as ${first === -1 ? "D-NNN" : `${pattern}N`}.`,
+      `Decision number ${number} does not fit idPattern ${pattern}. Set /blocks/memory/config/decisions/idPattern to a wider pattern such as ${pattern}N.`,
     );
   return pattern.slice(0, first) + digits.padStart(width, "0");
 }
@@ -2458,6 +2460,10 @@ module.exports = {
         sources.push(other);
     }
     const wanted = [...new Set(terms(input.query).map(stem))];
+    // Each source keeps its own bound: a page looks at the newest notes of each source below its
+    // bound, and the sources share one window of SEARCH_WINDOW records. The cursor continues inside
+    // the window (skip) and then on to each source's next older window, so every note can be
+    // reached; a source with nothing older is marked x.
     const cursorDigest = services.crypto
       .sha256(
         JSON.stringify([

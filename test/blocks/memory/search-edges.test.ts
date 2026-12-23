@@ -55,6 +55,11 @@ test("memory search finds one-character CJK, letter and digit terms while droppi
 
   const stopI = await search({ query: "i" });
   expect(stopI.matched).toBe(0);
+
+  await add("It's the owner's rule and we don't skip it");
+  for (const query of ["what's bravo", "can’t bravo"])
+    expect((await search({ query })).matched).toBe(1);
+  expect((await search({ query: "'C'" })).matched).toBe(1);
 });
 
 test("memory search refuses level device combined with projects before opening any peer store", async () => {
