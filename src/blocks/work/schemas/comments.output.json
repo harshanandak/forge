@@ -9,8 +9,8 @@
       }
     },
     "truncated": {
-      "description": "True when more comments follow this page.",
-      "type": "boolean"
+      "description": "Present only when more comments follow this page.",
+      "const": true
     },
     "cursor": {
       "description": "Pass back to read the next page of comments for this issue.",
