@@ -5,8 +5,7 @@ import * as validators from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import {
   COMMENTS_PAGE_BYTES,
-  encodeCommentCursor,
-  parseCommentCursor,
+  commentsAfter,
   validateCommentsInput,
 } from "./issue-comments.ts";
 import { MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
@@ -133,26 +132,27 @@ export function commentsV3(
   const number = id.slice(5);
   if (image.load("record", `r${number}`) === undefined)
     throw fail("NOT_FOUND", `Issue ${query.id} was not found`);
-  const after =
-    query.cursor === undefined
-      ? undefined
-      : parseCommentCursor(query.cursor, id);
-  const all = commentNumbers(image, number);
-  const remaining = after === undefined ? all : all.filter((n) => n > after);
+  const remaining = commentsAfter(
+    commentNumbers(image, number).map((commentNumber) => ({
+      key: `comment:${id}:${commentNumber}`,
+      commentNumber,
+    })),
+    query.cursor,
+  );
   const records: Record<string, unknown>[] = [];
   let bytes = 0;
-  let lastNumber: number | undefined;
+  let last: string | undefined;
   let truncated = false;
   for (let index = 0; index < remaining.length; index++) {
     if (query.limit !== undefined && records.length >= query.limit) {
       truncated = true;
       break;
     }
-    const commentNumber = remaining[index]!;
+    const { key, commentNumber } = remaining[index]!;
     const stored = loadComment(db, image, number, commentNumber);
     const record: Record<string, unknown> = {
       namespace: "forge/work",
-      key: `comment:${id}:${commentNumber}`,
+      key,
       revision: 1,
       value: { id: stored.id, body: stored.body },
       updatedAt: stored.updatedAt,
@@ -170,13 +170,13 @@ export function commentsV3(
     }
     records.push(record);
     bytes += next;
-    lastNumber = commentNumber;
+    last = key;
   }
   return truncated
     ? {
         records,
         truncated: true,
-        cursor: encodeCommentCursor(id, lastNumber!),
+        cursor: last!,
       }
     : { records };
 }

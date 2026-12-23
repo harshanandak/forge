@@ -342,3 +342,24 @@ test("local comments page by size and by limit without losing or repeating one",
       "INPUT_INVALID: Invalid comments cursor",
     );
 });
+
+test("a comment imported without a number is read first and never lost between pages", () => {
+  const call = project();
+  const { id } = call("issue.create", { title: "Imported" });
+  call("issue.comment", { id, body: "numbered" });
+  for (const name of ["draft", "note"])
+    call.records.set(`comment:work-1:${name}`, {
+      key: `comment:work-1:${name}`,
+      value: { id: "work-1", body: name },
+      revision: 1,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+  const read = (input: object) =>
+    call("issue.comments", { id, ...input }) as unknown as CommentPage;
+  const bodies = (page: CommentPage) =>
+    page.records.map(({ value }) => value.body);
+  expect(bodies(read({}))).toEqual(["draft", "note", "numbered"]);
+  const first = read({ limit: 1 });
+  expect(bodies(first)).toEqual(["draft"]);
+  expect(bodies(read({ cursor: first.cursor }))).toEqual(["note", "numbered"]);
+});

@@ -23,7 +23,6 @@ const NAMESPACE = "forge/work";
 const COMMENTS_ENVELOPE_HEADROOM = 4_096;
 export const COMMENTS_PAGE_BYTES =
   MAX_SHOW_RESPONSE_BYTES - COMMENTS_ENVELOPE_HEADROOM;
-const CURSOR_PATTERN = /^c:(work-\d+):([1-9]\d*)$/;
 const encoder = new TextEncoder();
 
 const comments = manifest.operations["issue.comments"];
@@ -58,18 +57,14 @@ export function validateCommentsInput(input: unknown): CommentsQuery {
   return input as CommentsQuery;
 }
 
-export function encodeCommentCursor(id: string, lastNumber: number): string {
-  return `c:${id}:${lastNumber}`;
-}
-
-export function parseCommentCursor(cursor: string, expectedId: string): number {
-  const match = CURSOR_PATTERN.exec(cursor);
-  if (match === null || match[1] !== expectedId)
-    throw fail("INPUT_INVALID", "Invalid comments cursor");
-  const after = Number(match[2]);
-  if (!Number.isSafeInteger(after) || after < 1)
-    throw fail("INPUT_INVALID", "Invalid comments cursor");
-  return after;
+export function commentsAfter<T extends { readonly key: string }>(
+  comments: readonly T[],
+  cursor: string | undefined,
+): readonly T[] {
+  if (cursor === undefined) return comments;
+  const last = comments.findIndex((comment) => comment.key === cursor);
+  if (last === -1) throw fail("INPUT_INVALID", "Invalid comments cursor");
+  return comments.slice(last + 1);
 }
 
 export function listComments(
@@ -83,29 +78,22 @@ export function listComments(
   const id = storedId(query.id, prefix, minted(views.records));
   if (issueRecord(views, id) === undefined)
     throw fail("NOT_FOUND", `Issue ${query.id} was not found`);
-  const after =
-    query.cursor === undefined
-      ? undefined
-      : parseCommentCursor(query.cursor, id);
   const start = `comment:${id}:`;
   const range = [NAMESPACE, start, `comment:${id};`, MAX_SCAN_ROWS + 1];
   const sizes = views.records?.all(SCAN, range) ?? [];
   if (sizes.some((row) => Number(row.size) > MAX_RECORD_BYTES)) throw invalid();
   if (sizes.length > MAX_SCAN_ROWS)
     throw fail("UNAVAILABLE", "Issue comments are over their read budget");
-  const ordered = sizes
-    .map((row) => {
-      const key = String(row.key);
-      const n = Number(key.slice(start.length));
-      if (!Number.isSafeInteger(n) || n < 1) throw invalid();
-      return { key, n, size: Number(row.size) };
-    })
-    .toSorted((a, b) => a.n - b.n);
-  const remaining =
-    after === undefined ? ordered : ordered.filter((row) => row.n > after);
+  const number = (key: string) => Number(key.slice(start.length)) || 0;
+  const remaining = commentsAfter(
+    sizes
+      .map((row) => ({ key: String(row.key), size: Number(row.size) }))
+      .toSorted((a, b) => number(a.key) - number(b.key)),
+    query.cursor,
+  );
   const records: object[] = [];
   let bytes = 0;
-  let lastNumber: number | undefined;
+  let last: string | undefined;
   let truncated = false;
   for (let index = 0; index < remaining.length; index++) {
     if (query.limit !== undefined && records.length >= query.limit) {
@@ -135,13 +123,13 @@ export function listComments(
     }
     records.push(record);
     bytes += next;
-    lastNumber = row.n;
+    last = row.key;
   }
   const result = truncated
     ? {
         records,
         truncated: true as const,
-        cursor: encodeCommentCursor(id, lastNumber!),
+        cursor: last!,
       }
     : { records };
   if (outputs().validate("#", result).length > 0) throw invalid();

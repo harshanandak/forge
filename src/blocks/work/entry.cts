@@ -1370,7 +1370,8 @@ function appended(
     .list(prefix)
     .toSorted(
       (a, b) =>
-        Number(a.key.slice(prefix.length)) - Number(b.key.slice(prefix.length)),
+        (Number(a.key.slice(prefix.length)) || 0) -
+        (Number(b.key.slice(prefix.length)) || 0),
     );
 }
 const CALL_WINDOW = 30 * 3600_000;
@@ -7525,16 +7526,14 @@ const operations: Operations<WorkOperations> = {
   },
   "issue.comments": ({ input, services, config }) => {
     const { state, id } = existingIssue(services, config, input.id);
-    const prefix = `comment:${id}:`;
-    const numberOf = (record: StateRecord) =>
-      Number(record.key.slice(prefix.length));
-    const cursor = /^c:(work-\d+):([1-9]\d{0,15})$/.exec(input.cursor ?? "");
-    if (input.cursor !== undefined && cursor?.[1] !== id)
+    const all = appended(state, `comment:${id}:`);
+    const last =
+      input.cursor === undefined
+        ? -1
+        : all.findIndex((record) => record.key === input.cursor);
+    if (input.cursor !== undefined && last === -1)
       fail("INPUT_INVALID", "Invalid comments cursor");
-    const after = Number(cursor?.[2] ?? 0);
-    const remaining = appended(state, prefix).filter(
-      (record) => numberOf(record) > after,
-    );
+    const remaining = all.slice(last + 1);
     const limit = input.limit ?? remaining.length;
     let count = 0;
     for (let bytes = 0; count < Math.min(limit, remaining.length); count++) {
@@ -7546,7 +7545,7 @@ const operations: Operations<WorkOperations> = {
       ? {
           records,
           truncated: true,
-          cursor: `c:${id}:${numberOf(records.at(-1)!)}`,
+          cursor: records.at(-1)!.key,
         }
       : { records };
   },

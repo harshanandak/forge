@@ -161,7 +161,11 @@ function openV2() {
       [`issue:${id}`, body],
     );
   };
-  const putComment = (issueNumber: number, n: number, text: string) => {
+  const putComment = (
+    issueNumber: number,
+    n: number | string,
+    text: string,
+  ) => {
     const id = `work-${issueNumber}`;
     const key = `comment:${id}:${n}`;
     const body = JSON.stringify({
@@ -169,7 +173,7 @@ function openV2() {
       key,
       revision: 1,
       value: { id, body: text },
-      updatedAt: iso(time + n),
+      updatedAt: iso(time),
       updatedBy: actor,
     });
     f.db.run(
@@ -397,10 +401,10 @@ test("v3 refuses wrong-issue and malformed comment cursors with INPUT_INVALID", 
 
   for (const bad of [
     "bad",
-    "c:work-1:0",
-    "c:work-1:-1",
-    "c:work-1:abc",
-    "c:x:1",
+    "comment:work-1:0",
+    "comment:work-1:3",
+    "comment:work-1:abc",
+    "comment:x:1",
   ]) {
     const reply = await run({
       op: "issue.comments",
@@ -508,4 +512,20 @@ test("v2 reads back all 16 max-size comments across pages and refuses bad cursor
   expect(
     thrownCode(() => v2.readDirect({ id: "forge-1", cursor: "bad" })),
   ).toBe("INPUT_INVALID");
+});
+
+test("v2 reads a comment imported without a number first and pages past it", () => {
+  const v2 = openV2();
+  using _db = v2.f.db;
+  v2.putIssue(1);
+  v2.putComment(1, 1, "numbered");
+  v2.putComment(1, "draft", "imported");
+  const read = (input: object) =>
+    v2.readDirect({ id: "forge-1", ...input }) as CommentsResult;
+  const bodies = (page: CommentsResult) =>
+    page.records.map((record) => record.value.body);
+  expect(bodies(read({}))).toEqual(["imported", "numbered"]);
+  const first = read({ limit: 1 });
+  expect(bodies(first)).toEqual(["imported"]);
+  expect(bodies(read({ cursor: first.cursor }))).toEqual(["numbered"]);
 });
