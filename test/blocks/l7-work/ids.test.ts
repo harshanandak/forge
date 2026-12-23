@@ -308,8 +308,8 @@ type CommentPage = {
 
 test("local comments page by size and by limit without losing or repeating one", () => {
   const call = project();
-  const { id } = call("issue.create", { title: "Long" }) as Item;
-  const other = call("issue.create", { title: "Other" }) as Item;
+  const { id } = call("issue.create", { title: "Long" });
+  const other = call("issue.create", { title: "Other" });
   const read = (input: object) =>
     call("issue.comments", { id, ...input }) as unknown as CommentPage;
   const bodies = Array.from({ length: 17 }, (_, index) =>

@@ -103,6 +103,8 @@ const vars = {
   FORGE_CLOUD_ID_PREFIX: "forge",
 };
 const needsId = "input must be { id } with a valid issue id";
+const commentNeedsId =
+  "input must be { id, limit?, cursor? } with a valid issue id";
 interface Envelope {
   ok: boolean;
   status?: string;
@@ -2447,11 +2449,11 @@ test("nesting and value limits hold at the boundary and name the limit", async (
   // The envelope is level 1 and holds 8 values of its own: the root, the request id, the op, the
   // input, the context, the actor and its two fields.
   const cases: [string, unknown, string][] = [
-    ["32 levels", deep(31), needsId],
+    ["32 levels", deep(31), commentNeedsId],
     ["33 levels", deep(32), "maxDepth limit of 32"],
-    ["5000 values", new Array(4992).fill(0), needsId],
+    ["5000 values", new Array(4992).fill(0), commentNeedsId],
     ["5001 values", new Array(4993).fill(0), "maxNodes limit of 5000"],
-    ["brackets inside a string", `${"[".repeat(100)}\\"{`, needsId],
+    ["brackets inside a string", `${"[".repeat(100)}\\"{`, commentNeedsId],
   ];
   for (const [name, input, message] of cases) {
     const got = await f.send(
@@ -6106,8 +6108,6 @@ test("comments need no lease, claim or show: another session's lease and a compe
 test("bad comments input is INPUT_INVALID with no scan, whatever the extra key names, and nothing is written", async () => {
   const { f, token } = await noteRows();
   const before = f.snapshot();
-  const commentNeedsId =
-    "input must be { id, limit?, cursor? } with a valid issue id";
   const cases: [string, unknown, string][] = [
     ["no id", {}, commentNeedsId],
     ["an extra field", { id: "forge-12", extra: 1 }, commentNeedsId],
