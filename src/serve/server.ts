@@ -110,6 +110,8 @@ export interface ServeOptions {
   readonly now?: () => number;
   readonly closeRegistry?: () => Promise<void> | void;
   readonly onBodyRead?: (route: string) => void;
+  readonly uploadCap?: number;
+  readonly uploadTimeoutMs?: number;
 }
 
 export interface ServeServer {
@@ -142,6 +144,30 @@ async function readBounded(
     chunks.push(buffer);
   }
   return Buffer.concat(chunks, size).toString("utf8");
+}
+
+async function receivedWithin(
+  read: Promise<string>,
+  timeoutMs: number,
+): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          fail(
+            "INPUT_INVALID",
+            `Request body did not arrive within ${timeoutMs} ms`,
+          ),
+        ),
+      timeoutMs,
+    );
+  });
+  try {
+    return await Promise.race([read, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function send(response: ServerResponse, reply: ServeReply): void {
@@ -236,6 +262,31 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const maxFrames = options.syncMaxFrames ?? 60;
   const frameWindowMs = options.syncFrameWindowMs ?? 10_000;
   const socketCap = options.syncSocketCap ?? SYNC_SOCKET_CAP;
+  const uploadCap = options.uploadCap ?? 16;
+  const uploadTimeoutMs = options.uploadTimeoutMs ?? 60_000;
+  const openUploads = new Map<string, number>();
+  const readUpload = async (
+    key: string,
+    read: () => Promise<string>,
+  ): Promise<string> => {
+    const open = openUploads.get(key) ?? 0;
+    if (open >= uploadCap)
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: "Too many unfinished request bodies for this token",
+        retry: "safe",
+      });
+    openUploads.set(key, open + 1);
+    try {
+      return await uploads.run(key, () =>
+        receivedWithin(read(), uploadTimeoutMs),
+      );
+    } finally {
+      const left = (openUploads.get(key) ?? 1) - 1;
+      if (left === 0) openUploads.delete(key);
+      else openUploads.set(key, left);
+    }
+  };
 
   const sendText = (record: SyncRecord, text: string): void => {
     if (record.closed || record.socket.readyState !== 1) return;
@@ -821,7 +872,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
           requireMcpDevice(auth);
           return auth;
         });
-        const body = await uploads.run(
+        const body = await readUpload(
           uploadKey(projectId, first, routeName),
           () => {
             options.onBodyRead?.(routeName);

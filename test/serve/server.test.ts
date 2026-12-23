@@ -50,6 +50,8 @@ async function harness(options?: {
   testV3?: boolean;
   closeRegistry?: () => Promise<void> | void;
   onBodyRead?: (route: string) => void;
+  uploadCap?: number;
+  uploadTimeoutMs?: number;
 }): Promise<Harness> {
   const registry = new Registry(makeDatabase());
   const adminToken = registry.init();
@@ -69,6 +71,12 @@ async function harness(options?: {
     ...(options?.onBodyRead === undefined
       ? {}
       : { onBodyRead: options.onBodyRead }),
+    ...(options?.uploadCap === undefined
+      ? {}
+      : { uploadCap: options.uploadCap }),
+    ...(options?.uploadTimeoutMs === undefined
+      ? {}
+      : { uploadTimeoutMs: options.uploadTimeoutMs }),
     closeRegistry: options?.closeRegistry ?? (() => undefined),
   });
   const { port } = await server.listen(0);
@@ -762,26 +770,86 @@ test("over-limit bodies keep their refusal codes and statuses outside the projec
   const h = await harness();
   try {
     const cases = [
-      ["/p/proj/claim", h.deviceToken, 8193, "INPUT_INVALID"],
-      ["/p/proj/command", h.deviceToken, 512 * 1024 + 1, "INPUT_INVALID"],
+      ["/p/proj/claim", h.deviceToken, 8193, 400, "INPUT_INVALID"],
+      ["/p/proj/command", h.deviceToken, 512 * 1024 + 1, 400, "INPUT_INVALID"],
       [
         "/p/proj/restore",
         h.adminToken,
         2 * 1024 * 1024 + 1,
+        413,
         "RESTORE_TOO_LARGE",
       ],
     ] as const;
-    for (const [path, token, length, code] of cases) {
+    for (const [path, token, length, status, code] of cases) {
       const response = await post(h.url, path, {
         token,
         body: "x".repeat(length),
       });
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(status);
       expect(
         ((await response.json()) as { error: { code: string } }).error.code,
       ).toBe(code);
     }
     expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("a token at its unfinished upload limit is refused without blocking an admin", async () => {
+  const readStarted = deferred();
+  const h = await harness({
+    uploadCap: 1,
+    onBodyRead: (route) => {
+      if (route === "command") readStarted.resolve();
+    },
+  });
+  try {
+    const first = openUpload(h.port, "/p/proj/command", h.deviceToken, "{}");
+    try {
+      await readStarted.promise;
+      const refused = await post(h.url, "/p/proj/command", {
+        token: h.deviceToken,
+      });
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({
+        error: { code: "UNAVAILABLE", retry: "safe" },
+      });
+      const admin = await post(h.url, "/p/proj/revoke", {
+        token: h.adminToken,
+      });
+      expect(admin.status).toBe(200);
+    } finally {
+      first.finish();
+    }
+    expect((await first.response).status).toBe(200);
+    const later = await post(h.url, "/p/proj/command", {
+      token: h.deviceToken,
+    });
+    expect(later.status).toBe(200);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("an upload that never finishes is refused and frees its token", async () => {
+  const h = await harness({ uploadCap: 1, uploadTimeoutMs: 1000 });
+  try {
+    const stuck = openUpload(h.port, "/p/proj/command", h.deviceToken, "{}");
+    try {
+      const reply = await stuck.response;
+      expect(reply.status).toBe(400);
+      expect(JSON.parse(reply.body)).toMatchObject({
+        error: { code: "INPUT_INVALID" },
+      });
+    } finally {
+      stuck.finish();
+    }
+    expect(h.calls).toHaveLength(0);
+    const later = await post(h.url, "/p/proj/command", {
+      token: h.deviceToken,
+    });
+    expect(later.status).toBe(200);
   } finally {
     await h.close();
   }
