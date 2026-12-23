@@ -1,8 +1,19 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { request as httpRequest } from "node:http";
+import { mcpCommandBody } from "../../cloud/src/mcp-read.ts";
+import { Project } from "../../cloud/src/project.ts";
 import {
   createV3Host,
   type V3HostOptions,
 } from "../../cloud/src/serve-bridge.ts";
+import { archivedCheck } from "../../cloud/src/v3-checkpoint.ts";
+import { commandV3 } from "../../cloud/src/v3-commands.ts";
+import { sealOf } from "../../cloud/src/v3-seal.ts";
+import { recoverV3 } from "../../cloud/src/v3-store.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import type { SqlDatabase } from "../../src/ports/store.ts";
+import { fail } from "../../src/serve/errors.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
 import { Registry } from "../../src/serve/registry.ts";
 import { createServeServer } from "../../src/serve/server.ts";
@@ -31,12 +42,17 @@ interface RpcReply {
 
 interface Harness {
   readonly url: string;
+  readonly port: number;
   readonly adminToken: string;
   handlerCalls(): number;
+  openProject(project?: string): Promise<{ db: SqlDatabase; seal: string }>;
   close(): Promise<void>;
 }
 
-async function harness(options?: V3HostOptions): Promise<Harness> {
+async function harness(
+  options?: V3HostOptions,
+  onAuthorize?: (presented: string) => void,
+): Promise<Harness> {
   const registryDb = makeDatabase();
   const registry = new Registry(registryDb);
   const adminToken = registry.init();
@@ -47,6 +63,29 @@ async function harness(options?: V3HostOptions): Promise<Harness> {
     (db as TestDatabase).close(),
   );
   const host = createV3Host(options ?? {});
+  const tokens =
+    onAuthorize === undefined
+      ? host.tokens
+      : {
+          ...host.tokens,
+          async authorize(
+            db: SqlDatabase,
+            seal: string,
+            presented: string,
+            now: number,
+            project?: string,
+          ) {
+            const identity = await host.tokens.authorize(
+              db,
+              seal,
+              presented,
+              now,
+              project,
+            );
+            onAuthorize(presented);
+            return identity;
+          },
+        };
   let calls = 0;
   const server = createServeServer({
     registry,
@@ -55,14 +94,19 @@ async function harness(options?: V3HostOptions): Promise<Harness> {
       calls += 1;
       return host.handler(call);
     },
-    tokens: host.tokens,
+    tokens,
     closeRegistry: () => registryDb.close(),
   });
   const { port } = await server.listen(0);
   return {
     url: `http://127.0.0.1:${port}`,
+    port,
     adminToken,
     handlerCalls: () => calls,
+    openProject: async (project = "proj") => {
+      const handle = await projects.open(project);
+      return { db: handle.db, seal: handle.seal };
+    },
     close: async () => {
       await server.close();
       await host.close();
@@ -73,8 +117,9 @@ async function harness(options?: V3HostOptions): Promise<Harness> {
 async function useHarness(
   options: V3HostOptions | undefined,
   run: (h: Harness) => Promise<void>,
+  onAuthorize?: (presented: string) => void,
 ): Promise<void> {
-  const h = await harness(options);
+  const h = await harness(options, onAuthorize);
   try {
     await run(h);
   } finally {
@@ -258,6 +303,13 @@ test("refused bearer cases match on present and missing projects before the hand
       expect(missing.status).toBe(status);
       const presentText = await present.text();
       expect(presentText).toBe(await missing.text());
+      const headersOf = (response: Response) =>
+        Object.fromEntries(
+          [...response.headers.entries()]
+            .filter(([name]) => name !== "date")
+            .sort(([a], [b]) => a.localeCompare(b)),
+        );
+      expect(headersOf(present)).toEqual(headersOf(missing));
       if (token !== undefined) expect(presentText).not.toContain(token);
     }
     expect(h.handlerCalls()).toBe(calls);
@@ -396,4 +448,213 @@ test("body bounds, rate limits, browser headers and existing serve routes hold",
       expect(((await holder.json()) as { value: unknown }).value).toBeNull();
     },
   );
+});
+
+const sealForTest = (sealText: string) => {
+  const scope = createHash("sha256").update(sealText, "utf8").digest("hex");
+  return sealOf({ V3_SEAL_KEY: sealText }, { toString: () => scope });
+};
+
+const imageForTest = (db: SqlDatabase, sealText: string) => {
+  const seal = sealForTest(sealText);
+  return {
+    seal,
+    image: recoverV3(
+      db,
+      seal,
+      archivedCheck(db, {
+        admit: Project.admitLeaseRequest,
+        failure: () => fail("UNAVAILABLE", "Archived v3 check failed"),
+      }),
+    ),
+  };
+};
+
+test("session-bound and sessionless command bodies preserve session rules", async () => {
+  await useHarness(undefined, async (h) => {
+    const device = await mint(h);
+    const issueId = await createIssue(h, device.token);
+    const bound = JSON.parse(
+      mcpCommandBody(
+        "issue.show",
+        { id: issueId },
+        "serve-mcp:tok",
+        "req-bound",
+        undefined,
+        "s1",
+      ),
+    ) as { context: { actor: { id: string }; session: { id: string } } };
+    expect(bound.context.session.id).toBe("s1");
+    for (const sessionId of [undefined, null, ""] as const) {
+      const parsed = JSON.parse(
+        mcpCommandBody(
+          "issue.show",
+          { id: issueId },
+          "owner",
+          "req-default",
+          "rev-1",
+          sessionId,
+        ),
+      ) as {
+        requestId: string;
+        snapshotRev: string;
+        context: { actor: { id: string }; session: { id: string } };
+      };
+      expect(parsed.requestId).toBe("req-default");
+      expect(parsed.snapshotRev).toBe("rev-1");
+      expect(parsed.context.session.id).toBe("owner");
+    }
+    const { db, seal: sealText } = await h.openProject("proj");
+    const { seal, image } = imageForTest(db, sealText);
+    const now = Date.now();
+    for (const op of ["issue.orient", "issue.show"] as const) {
+      const reply = commandV3(
+        db,
+        seal,
+        image,
+        mcpCommandBody(
+          op,
+          { id: issueId },
+          "serve-mcp:sessionless",
+          `req-sessionless-${op}`,
+          undefined,
+          null,
+        ),
+        {
+          project: "proj",
+          device: "proj-laptop",
+          session: null,
+          principal: ["token", "sessionless", "proj-laptop"],
+          prefix: "proj",
+          expiresAt: now + 60_000,
+          now,
+          approvalConfig: {},
+          fillHeldLease: true,
+          mcp: true,
+          readOnly: true,
+        },
+      );
+      expect(reply.status).toBe(200);
+    }
+  });
+});
+
+test("an unfinished MCP upload does not block revoke and is refused once finished", async () => {
+  let resolveAuthorized: () => void = () => undefined;
+  const authorized = new Promise<void>((resolve) => {
+    resolveAuthorized = resolve;
+  });
+  let targetToken = "";
+  await useHarness(
+    undefined,
+    async (h) => {
+      const device = await mint(h);
+      targetToken = device.token;
+      const callsBefore = h.handlerCalls();
+      const payload = rpc("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "slow-client", version: "1" },
+      });
+      const responsePromise = new Promise<{ status: number; body: string }>(
+        (resolve, reject) => {
+          const req = httpRequest(
+            {
+              host: "127.0.0.1",
+              port: h.port,
+              path: "/p/proj/mcp",
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "content-length": String(Buffer.byteLength(payload)),
+                authorization: `Bearer ${device.token}`,
+              },
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on("data", (chunk: Buffer) => chunks.push(chunk));
+              res.on("end", () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  body: Buffer.concat(chunks).toString("utf8"),
+                }),
+              );
+            },
+          );
+          req.on("error", reject);
+          req.write(payload.slice(0, 12));
+          void authorized.then(async () => {
+            try {
+              const revoke = await postJson(h, "/p/proj/revoke", h.adminToken, {
+                id: device.id,
+              });
+              expect(revoke.status).toBe(200);
+            } finally {
+              req.end(payload.slice(12));
+            }
+          });
+        },
+      );
+      const reply = await responsePromise;
+      expect(reply.status).toBe(401);
+      expect(
+        (JSON.parse(reply.body) as { error: { code: string } }).error.code,
+      ).toBe("AUTH_INVALID");
+      expect(h.handlerCalls()).toBe(callsBefore);
+    },
+    (presented) => {
+      if (targetToken !== "" && presented === targetToken) resolveAuthorized();
+    },
+  );
+});
+
+test("commandV3 with readOnly refuses a write op and changes nothing", async () => {
+  await useHarness(undefined, async (h) => {
+    const device = await mint(h);
+    await createIssue(h, device.token);
+    const { db, seal: sealText } = await h.openProject("proj");
+    const { seal, image } = imageForTest(db, sealText);
+    const now = Date.now();
+    let caught: unknown;
+    try {
+      commandV3(
+        db,
+        seal,
+        image,
+        JSON.stringify({
+          requestId: "ro-write",
+          op: "issue.create",
+          input: { title: "Blocked write" },
+          context: {
+            actor: { kind: "agent", id: "agent-1" },
+            session: { id: "s1" },
+          },
+        }),
+        {
+          project: "proj",
+          device: "proj-laptop",
+          session: "s1",
+          principal: ["token", device.id, "proj-laptop"],
+          prefix: "proj",
+          expiresAt: now + 60_000,
+          now,
+          approvalConfig: {},
+          readOnly: true,
+        },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ForgeFailure);
+    expect((caught as ForgeFailure).error.code).toBe("AUTH_FORBIDDEN");
+    expect((caught as ForgeFailure).error.message).toBe(
+      "Viewer role is read-only",
+    );
+    const after = await replyOf(
+      await catalog(h, device.token, "issue.list", {}),
+    );
+    const items = structured(after).items as Json[];
+    expect(items).toHaveLength(1);
+    expect(items[0]?.title).toBe("MCP read seed");
+  });
 });

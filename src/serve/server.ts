@@ -746,54 +746,34 @@ export function createServeServer(options: ServeOptions): ServeServer {
         throw error;
       }
       knownHandles.set(projectId, handle);
-      const reply = await queue.run(projectId, async () => {
-        if (route.kind === "test-v3") {
-          const auth: ServeAuth = { kind: "admin" };
-          const body =
-            request.method === "POST"
-              ? await readBounded(request, 8192, "INPUT_INVALID")
-              : "";
-          if (options.handler === undefined) return unknownCommand();
-          return options.handler({
-            project: projectId,
-            route: route.route === "" ? "test-v3" : `test-v3/${route.route}`,
-            state: false,
-            body,
-            db: handle.db,
-            seal: handle.seal,
-            auth,
-            now: nowOf(),
-            method: request.method ?? "",
-            search,
-            presented: presented ?? undefined,
-          });
+      const authorizeRequest = async (
+        target: Extract<Route, { kind: "project" }>,
+      ): Promise<ServeAuth> => {
+        if (!mcp) return authorize(target, handle, presented, nowOf());
+        try {
+          return await authorize(target, handle, presented, nowOf());
+        } catch (error) {
+          if (
+            error instanceof ForgeFailure &&
+            error.error.code.startsWith("AUTH_")
+          )
+            throw fail("AUTH_INVALID", "Token is not valid");
+          throw error;
         }
-        const authorizeRequest = async (): Promise<ServeAuth> => {
-          if (!mcp) return authorize(route, handle, presented, nowOf());
-          try {
-            return await authorize(route, handle, presented, nowOf());
-          } catch (error) {
-            if (
-              error instanceof ForgeFailure &&
-              error.error.code.startsWith("AUTH_")
-            )
-              throw fail("AUTH_INVALID", "Token is not valid");
-            throw error;
-          }
-        };
-        const first = await authorizeRequest();
-        const body =
-          request.method === "POST"
-            ? await readBounded(request, route.maxBody, route.bodyCode)
-            : "";
-        const auth = await authorizeRequest();
+      };
+      const finish = async (
+        target: Extract<Route, { kind: "project" }>,
+        first: ServeAuth,
+        body: string,
+      ) => {
+        const auth = await authorizeRequest(target);
         if (auth.kind !== first.kind)
           throw fail("AUTH_INVALID", "Token is not valid");
-        if (options.handler === undefined) return unknownCommand(route.state);
+        if (options.handler === undefined) return unknownCommand(target.state);
         return options.handler({
           project: projectId,
-          route: route.route,
-          state: route.state,
+          route: target.route,
+          state: target.state,
           body,
           db: handle.db,
           seal: handle.seal,
@@ -804,7 +784,46 @@ export function createServeServer(options: ServeOptions): ServeServer {
           presented: presented ?? undefined,
           ...manifestDigestOf(request),
         });
-      });
+      };
+      let reply: ServeReply;
+      if (mcp) {
+        const first = await queue.run(projectId, () => authorizeRequest(route));
+        const body =
+          request.method === "POST"
+            ? await readBounded(request, route.maxBody, route.bodyCode)
+            : "";
+        reply = await queue.run(projectId, () => finish(route, first, body));
+      } else {
+        reply = await queue.run(projectId, async () => {
+          if (route.kind === "test-v3") {
+            const auth: ServeAuth = { kind: "admin" };
+            const body =
+              request.method === "POST"
+                ? await readBounded(request, 8192, "INPUT_INVALID")
+                : "";
+            if (options.handler === undefined) return unknownCommand();
+            return options.handler({
+              project: projectId,
+              route: route.route === "" ? "test-v3" : `test-v3/${route.route}`,
+              state: false,
+              body,
+              db: handle.db,
+              seal: handle.seal,
+              auth,
+              now: nowOf(),
+              method: request.method ?? "",
+              search,
+              presented: presented ?? undefined,
+            });
+          }
+          const first = await authorizeRequest(route);
+          const body =
+            request.method === "POST"
+              ? await readBounded(request, route.maxBody, route.bodyCode)
+              : "";
+          return finish(route, first, body);
+        });
+      }
       send(response, reply);
     } catch (error) {
       if (error instanceof ForgeFailure) {

@@ -1243,7 +1243,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         );
         if (tool === undefined || !tool.annotations.readOnlyHint)
           return Promise.resolve(mcpFailure(MCP_WRITE_REFUSAL));
-        const text = mcpCommandBody(op, input, `serve-mcp:${token.id}`);
+        const text = mcpCommandBody(
+          op,
+          input,
+          `serve-mcp:${token.id}`,
+          undefined,
+          undefined,
+          token.session,
+        );
         const rate = commandRateLimitFor(call.project).take(
           token.id,
           now,
