@@ -710,7 +710,9 @@ test("stop names missing docs after matching write-back and clears once receipt 
   expect(missingBoth.message).toContain("docs/guide.md");
   expect(missingBoth.message).toContain("docs/api.md");
   expect(missingBoth.message).toContain("forge decision doc-sync D-001");
-  expect(missingBoth.message).toContain("pending-PR handoff");
+  expect(missingBoth.message).toContain(
+    "obligations clear only on verified merge",
+  );
   const missingOne = (await recheckStop(
     f.root,
     f.device,
@@ -815,3 +817,119 @@ test("failed or slow obligation recheck emits one line and lets the session stop
   expect(timedOut.message).toContain("Obligation recheck unavailable");
   expect(timedOut.message).not.toContain("\n");
 }, 5_000);
+
+test("second stop with the same or subset findings allows with a reminder and a new revision blocks once more", async () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  await claimAndWriteBack(f.device, f.root, "one", "demo-1");
+  writeStampFile(
+    f.device,
+    f.root,
+    "one",
+    ".decisions",
+    JSON.stringify([["D-001", 1, 2]]),
+  );
+  const both = [
+    {
+      id: "D-001",
+      revision: 1,
+      pendingDocTargets: ["docs/guide.md", "docs/api.md"],
+    },
+  ];
+  const first = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => Promise.resolve(both),
+  )) as { decision: string; message: string };
+  expect(first.decision).toBe("block");
+  expect(first.message).toContain("D-001@r1");
+  const second = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => Promise.resolve(both),
+  )) as { decision: string; message: string };
+  expect(second.decision).toBe("allow");
+  expect(second.message).toContain("D-001@r1");
+  expect(second.message).toContain("docs/guide.md");
+  expect(second.message).not.toContain("\n");
+  const subset = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () =>
+      Promise.resolve([
+        { id: "D-001", revision: 1, pendingDocTargets: ["docs/api.md"] },
+      ]),
+  )) as { decision: string; message: string };
+  expect(subset.decision).toBe("allow");
+  expect(subset.message).toContain("docs/api.md");
+  const bumped = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () =>
+      Promise.resolve([
+        { id: "D-001", revision: 2, pendingDocTargets: ["docs/api.md"] },
+      ]),
+  )) as { decision: string; message: string };
+  expect(bumped.decision).toBe("block");
+  expect(bumped.message).toContain("D-001@r2");
+  const bumpedAgain = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () =>
+      Promise.resolve([
+        { id: "D-001", revision: 2, pendingDocTargets: ["docs/api.md"] },
+      ]),
+  )) as { decision: string; message: string };
+  expect(bumpedAgain.decision).toBe("allow");
+  expect(bumpedAgain.message).toContain("D-001@r2");
+}, 5_000);
+
+test("a stop-shown digest that cannot be written or read allows with a reminder instead of blocking", async () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  await claimAndWriteBack(f.device, f.root, "one", "demo-1");
+  const key = createHash("sha256")
+    .update(JSON.stringify([f.root, "one"]))
+    .digest("hex");
+  const shown = join(f.device, "orientation", key + ".stop-shown");
+  mkdirSync(shown, { recursive: true });
+  const finding = [
+    { id: "D-001", revision: 1, pendingDocTargets: ["docs/a.md"] },
+  ];
+  const unreadable = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => Promise.resolve(finding),
+  )) as { decision: string; message: string };
+  expect(unreadable.decision).toBe("allow");
+  expect(unreadable.message).toContain("docs/a.md");
+  rmSync(shown, { recursive: true, force: true });
+  writeFileSync(shown, "not-json");
+  const corrupt = (await recheckStop(
+    f.root,
+    f.device,
+    { session_id: "one", cwd: f.root },
+    () => Promise.resolve(finding),
+  )) as { decision: string; message: string };
+  expect(corrupt.decision).toBe("allow");
+  expect(corrupt.message).toContain("docs/a.md");
+  expect(corrupt.message).not.toContain("\n");
+}, 5_000);
+
+test("session start removes the previous stop-shown digest for that session and root", () => {
+  using f = fixture({ FORGE_SESSION: "one" });
+  const shown = writeStampFile(
+    f.device,
+    f.root,
+    "one",
+    ".stop-shown",
+    JSON.stringify(["old-digest"]),
+  );
+  expect(existsSync(shown)).toBe(true);
+  f.start();
+  expect(existsSync(shown)).toBe(false);
+}, 60_000);

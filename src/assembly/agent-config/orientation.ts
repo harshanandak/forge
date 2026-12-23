@@ -432,12 +432,14 @@ export async function sessionStart(
     const file = stamp(device, target, session);
     const preflightFile = file + ".preflight";
     const decisionsFile = file + ".decisions";
+    const shownFile = file + ".stop-shown";
     const rel = relative(target, file);
     if (!isAbsolute(rel) && !rel.startsWith(".." + sep))
       throw new Error("Device storage inside project");
     if (entryIdentity(file)) removeDurable(file);
     if (entryIdentity(preflightFile)) removeDurable(preflightFile);
     if (entryIdentity(decisionsFile)) removeDurable(decisionsFile);
+    if (entryIdentity(shownFile)) removeDurable(shownFile);
     const { body, preflight } = await orient(target, session, signal);
     signal?.throwIfAborted();
     ensurePrivateDirectory(dirname(file));
@@ -651,11 +653,35 @@ export function stop(root: string, device: string, input: HookInput): object {
   return message ? { decision: "block", message } : allow;
 }
 
-export function evaluateStopFindings(
+const findingDigest = (id: string, rev: number, target: string): string =>
+  createHash("sha256")
+    .update(JSON.stringify([id, rev, target]))
+    .digest("hex");
+
+function readShownDigests(file: string): Set<string> | undefined {
+  if (!entryIdentity(file)) return new Set();
+  try {
+    const raw: unknown = JSON.parse(
+      readPrivateText(dirname(file), file, 262144),
+    );
+    if (!Array.isArray(raw)) return undefined;
+    const seen = new Set<string>();
+    for (const item of raw as unknown[]) {
+      if (typeof item !== "string") return undefined;
+      seen.add(item);
+    }
+    return seen;
+  } catch {
+    return undefined;
+  }
+}
+
+function collectStopFindings(
   matched: readonly Readonly<Record<string, unknown>>[],
   baseline: DecisionBaseline | undefined,
-): string[] {
-  const findings: string[] = [];
+): { messages: string[]; keys: string[] } {
+  const messages: string[] = [];
+  const keys: string[] = [];
   for (const decision of matched) {
     const id = typeof decision.id === "string" ? decision.id : undefined;
     const rev =
@@ -663,9 +689,10 @@ export function evaluateStopFindings(
     if (!id || rev === undefined) continue;
     const missing = pendingTargetsOf(decision);
     if (missing.length > 0) {
-      findings.push(
-        `${id}@r${rev} missing docs: ${missing.join(", ")}. Next: update docs and run forge decision doc-sync ${id} --expect-revision ${rev} --pr <pr> after merge (or leave an explicit pending-PR handoff; obligations clear only on verified merge).`,
+      messages.push(
+        `${id}@r${rev} missing docs: ${missing.join(", ")}. Next: update docs and run forge decision doc-sync ${id} --expect-revision ${rev} --pr <pr> after merge (obligations clear only on verified merge).`,
       );
+      for (const target of missing) keys.push(findingDigest(id, rev, target));
       continue;
     }
     if (!baseline) continue;
@@ -673,12 +700,21 @@ export function evaluateStopFindings(
     if (
       prior === undefined ||
       (prior.revision !== rev && prior.pendingCount === 0)
-    )
-      findings.push(
+    ) {
+      messages.push(
         `${id}@r${rev} changed after session start. Next: review ${id} against the work before stopping.`,
       );
+      keys.push(findingDigest(id, rev, ""));
+    }
   }
-  return findings;
+  return { messages, keys };
+}
+
+export function evaluateStopFindings(
+  matched: readonly Readonly<Record<string, unknown>>[],
+  baseline: DecisionBaseline | undefined,
+): string[] {
+  return collectStopFindings(matched, baseline).messages;
 }
 
 export type StopReader = (
@@ -732,18 +768,29 @@ export async function recheckStop(
   if (!at) return allow;
   const touchedIds = [...claimsAt(claimFile(device, at)).keys()];
   if (touchedIds.length === 0) return allow;
-  const decisionsFile = stamp(device, at.target, at.session) + ".decisions";
-  const baseline = readBaseline(decisionsFile);
+  const base = stamp(device, at.target, at.session);
+  const baseline = readBaseline(base + ".decisions");
   let matched: readonly Readonly<Record<string, unknown>>[];
   try {
     matched = await reader(at.target, at.session, touchedIds, signal);
   } catch {
     return RECHECK_UNAVAILABLE;
   }
-  const findings = evaluateStopFindings(matched, baseline);
-  return findings.length > 0
-    ? { decision: "block", message: findings.join(" ") }
-    : allow;
+  const { messages, keys } = collectStopFindings(matched, baseline);
+  if (messages.length === 0) return allow;
+  const reminder = messages.join(" ").replace(/\s+/g, " ").trim();
+  const shownFile = base + ".stop-shown";
+  const seen = readShownDigests(shownFile);
+  if (!seen || keys.every((key) => seen.has(key)))
+    return { decision: "allow", message: reminder };
+  const merged = new Set([...seen, ...keys]);
+  try {
+    ensurePrivateDirectory(dirname(shownFile));
+    writePrivateTextAtomic(shownFile, JSON.stringify([...merged]));
+  } catch {
+    return { decision: "allow", message: reminder };
+  }
+  return { decision: "block", message: reminder };
 }
 
 export function stopHook(
