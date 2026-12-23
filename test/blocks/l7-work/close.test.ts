@@ -72,6 +72,9 @@ test("lane close retries an injected landing-comment write failure exactly once"
   const lane = { issue: "work-1", branch: "b", worktree: "/w", brief: "" };
   const files = new Map([["forge-lanes.json", JSON.stringify([lane])]]);
   const flags = { fail: true, present: true, branch: true };
+  const blockerRef: {
+    current: { id: string; status: string; subject: string } | undefined;
+  } = { current: undefined };
   const services = {
     state: {
       formatComment,
@@ -120,7 +123,10 @@ test("lane close retries an injected landing-comment write failure exactly once"
         );
       },
     },
-    receipts: { get: () => ({ id: "proof", status: "PASS", subject: merge }) },
+    receipts: {
+      get: () => ({ id: "proof", status: "PASS", subject: merge }),
+      supersededBy: () => blockerRef.current,
+    },
     crypto: { randomUUID: () => "00000000-0000-4000-8000-000000000001" },
     files: {
       root: "/project",
@@ -190,6 +196,11 @@ test("lane close retries an injected landing-comment write failure exactly once"
   );
   expect(rows.get("issue:work-1")?.value.status).toBe("closed");
   expect(services.state.count("comment:")).toBe(0);
+  blockerRef.current = {
+    id: "newer-fail-receipt",
+    status: "FAIL",
+    subject: merge,
+  };
   await operations["lane.close"]!(call);
   expect(services.state.count("comment:")).toBe(1);
   expect(flags.present).toBe(false);
@@ -201,6 +212,7 @@ type Options = {
   process?: "missing" | "unbound" | "throw";
   environment?: "unbound";
   result?: Partial<ProcessResult>;
+  blocker?: { id: string; status: string; subject: string };
 };
 function project(
   receipt?: { id: string; status: string; subject?: string },
@@ -307,6 +319,7 @@ function project(
             get: (id: string) => {
               return receipt?.id === id ? receipt : undefined;
             },
+            supersededBy: () => options.blocker,
           },
         },
       }),
@@ -389,6 +402,59 @@ for (const subject of [head, merge]) {
     });
   });
 }
+
+test("close refuses a PASS receipt superseded by a newer FAIL and stays open", async () => {
+  const harness = project(
+    { id: "receipt", status: "PASS", subject: head },
+    {
+      blocker: {
+        id: "newer-fail-receipt",
+        status: "FAIL",
+        subject: head,
+      },
+    },
+  );
+  const before = harness.stored(),
+    previous = globals.fail;
+  globals.fail = refuse;
+  try {
+    await harness.call({ receipt: "receipt" });
+    throw new Error("Expected superseded close to refuse");
+  } catch (error) {
+    expect(error).toBeInstanceOf(ForgeFailure);
+    expect((error as ForgeFailure).error).toMatchObject({
+      code: "RECEIPT_SUPERSEDED",
+    });
+    expect((error as ForgeFailure).error.message).toContain(
+      "newer-fail-receipt",
+    );
+  } finally {
+    globals.fail = previous;
+  }
+  expect(harness.stored()).toEqual(before);
+  expect(harness.read().status).toBe("open");
+}, 10000);
+
+test("an issue already closed with a receipt can be closed again when superseded", async () => {
+  const options: Options = {};
+  const harness = project(
+    { id: "receipt", status: "PASS", subject: head },
+    options,
+  );
+  expect(await harness.call({ receipt: "receipt" })).toMatchObject({
+    status: "closed",
+    receipt: "receipt",
+  });
+  options.blocker = {
+    id: "newer-fail-receipt",
+    status: "FAIL",
+    subject: head,
+  };
+  expect(await harness.call({ receipt: "receipt" })).toMatchObject({
+    status: "closed",
+    receipt: "receipt",
+  });
+}, 10000);
 
 async function closeFailure(options: Options) {
   const harness = project(

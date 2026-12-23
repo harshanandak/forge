@@ -4256,6 +4256,10 @@ async function assemble(
                       configured
                         ? lease.value?.get("forge/check", key)
                         : undefined,
+                    list: (prefix) =>
+                      configured
+                        ? (lease.value?.list("forge/check", prefix) ?? [])
+                        : [],
                   });
                   continue;
                 }

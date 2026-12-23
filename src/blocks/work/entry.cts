@@ -164,6 +164,7 @@ type CloseIssue = (
   deliveredUrl?: string,
   hostedProof?: string,
   learnFiles?: LearnFiles,
+  allowSuperseded?: boolean,
 ) => Promise<TrackerItem>;
 type LaneRef = ItemRef & { attempt?: string };
 type CloseLaneInput = LaneRef & {
@@ -639,6 +640,7 @@ function passReceipt(
   id: string,
   unavailable: string,
   invalid: string,
+  requireNewest = false,
 ) {
   const receipts = (services as { receipts?: ReceiptsService }).receipts;
   if (!receipts || typeof receipts.get !== "function")
@@ -647,6 +649,22 @@ function passReceipt(
   if (receipt?.reason?.startsWith("TRACKED_INPUTS_DIRTY:"))
     fail("TRACKED_INPUTS_DIRTY", receipt.reason);
   if (!receipt || receipt.status !== "PASS") fail("RECEIPT_INVALID", invalid);
+  if (requireNewest && typeof receipts.supersededBy === "function") {
+    const blocker = receipts.supersededBy(id);
+    if (blocker)
+      fail(
+        "RECEIPT_SUPERSEDED",
+        `Receipt ${id} is superseded by newer receipt ${blocker.id} (${blocker.status}) for ${blocker.subject}`,
+        {
+          observed: {
+            receipt: id,
+            supersededBy: blocker.id,
+            supersededStatus: blocker.status,
+          },
+          repair: "Run the checks again and close with the newest receipt id",
+        },
+      );
+  }
   return receipt;
 }
 function stored(record: Pick<StateRecord, "value">): Stored {
@@ -2552,6 +2570,24 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
       "Run all the configured checks at the merge commit and record the new receipt id.",
       { receipt: journal.receipt, covers: covered, missing },
     );
+  const receipts = bound.receipts;
+  if (
+    issue.status !== "closed" &&
+    receipts !== undefined &&
+    typeof receipts.supersededBy === "function"
+  ) {
+    const blocker = receipts.supersededBy(journal.receipt);
+    if (blocker)
+      return pause(
+        `Receipt ${journal.receipt} is superseded by newer receipt ${blocker.id} (${blocker.status})`,
+        "Run the checks again at the merge commit and record the new receipt id.",
+        {
+          receipt: journal.receipt,
+          supersededBy: blocker.id,
+          supersededStatus: blocker.status,
+        },
+      );
+  }
   const registered = laneRegistry(files).lanes.some(
     (row) => laneIdentity(row) === id,
   );
@@ -6409,6 +6445,7 @@ const operations: Operations<WorkOperations> = {
           pull.url,
           hostedProof,
           recovering ? undefined : learnFiles,
+          progress !== undefined,
         );
         if (keepOpen) current = checkedIssue;
         if (!linked)
@@ -6427,6 +6464,7 @@ const operations: Operations<WorkOperations> = {
           pull.url,
           hostedProof,
           learnFiles,
+          progress !== undefined,
         );
       if (!matching) {
         const written = recovering
@@ -7219,6 +7257,7 @@ const operations: Operations<WorkOperations> = {
     deliveredUrl?: string,
     hostedProof?: string,
     learnFiles?: LearnFiles,
+    allowSuperseded = false,
   ) => {
     services = withReadFence(services, input.id, config, [
       "slots",
@@ -7243,11 +7282,15 @@ const operations: Operations<WorkOperations> = {
     }
     const verifiedHosted = deliveredUrl && input.receipt === hostedProof;
     if (input.receipt !== undefined && !verifiedHosted) {
+      const previous = stored(record);
+      const alreadyClosedWithReceipt =
+        previous.status === "closed" && previous.receipt === input.receipt;
       const receipt = passReceipt(
         services,
         input.receipt,
         "Cannot verify receipt: the receipts slot is unbound; bind forge.receipts@1 or omit receipt and supply withoutReceipt",
         "Closing requires an existing verified PASS receipt",
+        !alreadyClosedWithReceipt && !allowSuperseded,
       );
       let link = deliveryLinks(state, id).findLast(
         (link) => deliveredUrl === undefined || link.url === deliveredUrl,
