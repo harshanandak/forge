@@ -113,6 +113,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Captures the work entry with the Node-targeted shared-check build helper.",
   "test/assembly/l7-prereqs/leased.integration.test.ts":
     "Launches selected Node for leased coverage.",
+  "test/assembly/local-snapshot-rev.integration.test.ts":
+    "Launches selected Node to run the built CLI and check that stale decision snapshots are refused.",
   "test/assembly/memory-recovery.integration.test.ts":
     "Launches selected Node for memory recovery coverage.",
   "test/assembly/project-preflight.integration.test.ts":

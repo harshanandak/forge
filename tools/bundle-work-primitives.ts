@@ -72,6 +72,12 @@ if (import.meta.main) {
       specifier: "./pr-evidence",
     },
     {
+      block: "memory",
+      entry: "index.cjs",
+      module: "contract/snapshot-rev.ts",
+      specifier: "../../contract/snapshot-rev",
+    },
+    {
       block: "report",
       entry: "entry.cjs",
       module: "blocks/report/store.ts",

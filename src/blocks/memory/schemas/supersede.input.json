@@ -19,6 +19,11 @@
       "maxItems": 32,
       "uniqueItems": true,
       "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+    },
+    "snapshot_rev": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Decision revision token returned by forge preflight."
     }
   },
   "additionalProperties": false,

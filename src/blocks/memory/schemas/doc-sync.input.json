@@ -10,6 +10,11 @@
         { "type": "integer", "minimum": 1, "maximum": 99999999 },
         { "type": "string", "minLength": 1, "maxLength": 512 }
       ]
+    },
+    "snapshot_rev": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Decision revision token returned by forge preflight."
     }
   },
   "additionalProperties": false,

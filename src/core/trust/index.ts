@@ -6,7 +6,9 @@ import type { Caller, ForgeError, SecretRef } from "../../generated/types.ts";
 export function refuse(
   code: string,
   message: string,
-  details?: Pick<ForgeError, "observed" | "repair">,
+  details?: Partial<
+    Pick<ForgeError, "observed" | "repair" | "retry" | "expected">
+  >,
 ): never {
   throw new ForgeFailure({ code, message, retry: "never", ...details });
 }
