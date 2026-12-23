@@ -136,8 +136,9 @@ const readStored = (db: SqlDatabase, id: string, approver: boolean) =>
   tokenRow(db.get(approver ? TOKEN_READ : TOKEN_READ_LEGACY, [id]), id);
 
 function stored(db: SqlDatabase, id: string) {
-  if (!openTokenTable(db)) return undefined;
-  return readStored(db, id, true);
+  if (db.get(TABLE_PROBE, [V3_TOKENS]) === undefined) return undefined;
+  const approver = db.get(APPROVER_COLUMN) !== undefined;
+  return readStored(db, id, approver);
 }
 
 export function authenticV3Token(

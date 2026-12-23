@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   ensurePrivateDirectory,
@@ -187,6 +188,15 @@ async function openMeta(dataDir: string): Promise<OpenMeta> {
 
 function projectStores(meta: OpenMeta): Promise<ProjectStore> {
   return loadBinding().then((connect) => {
+    const configure = (binding: Binding): SqlDatabase => {
+      try {
+        binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+        return wrapBinding(binding);
+      } catch (error) {
+        binding.close();
+        throw error;
+      }
+    };
     const open = (path: string): Promise<SqlDatabase> => {
       ensurePrivateDirectory(dirname(path));
       try {
@@ -194,13 +204,27 @@ function projectStores(meta: OpenMeta): Promise<ProjectStore> {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
-      const binding = connect(path, false);
-      binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
-      return Promise.resolve(wrapBinding(binding));
+      return Promise.resolve(configure(connect(path, false)));
     };
-    return new ProjectStore(meta.registry, meta.dataDir, open, (db) => {
-      (db as unknown as { close(): void }).close();
-    });
+    const openExisting = (path: string): Promise<SqlDatabase | undefined> => {
+      try {
+        statSync(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+          return Promise.resolve(undefined);
+        throw error;
+      }
+      return Promise.resolve(configure(connect(path, false)));
+    };
+    return new ProjectStore(
+      meta.registry,
+      meta.dataDir,
+      open,
+      (db) => {
+        (db as unknown as { close(): void }).close();
+      },
+      openExisting,
+    );
   });
 }
 

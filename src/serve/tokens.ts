@@ -113,8 +113,13 @@ export const localDeviceTokenIssuer: DeviceTokenIssuer = {
   authorize(db, _seal, presented, now) {
     const match = TOKEN.exec(presented);
     if (match === null) throw fail("AUTH_INVALID", "Token is not valid");
-    ensureTokenTable(db);
-    const row = db.get(`SELECT * FROM ${TOKENS_TABLE} WHERE id=?`, [match[1]!]);
+    const hasTable =
+      db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", [
+        TOKENS_TABLE,
+      ]) !== undefined;
+    const row = hasTable
+      ? db.get(`SELECT * FROM ${TOKENS_TABLE} WHERE id=?`, [match[1]!])
+      : undefined;
     const matches = hashEqual(
       sha256Hex(match[2]!),
       row === undefined ? NO_ROW_HASH : String(row.hash),

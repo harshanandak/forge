@@ -1077,12 +1077,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     },
     async authorize(db, sealText, presented, now, project) {
       const parts = await tokenParts(presented);
-      const token = authorizeV3Token(
-        stateFor(db).db,
-        sealFor(sealText),
-        parts,
-        now,
-      );
+      const token = authorizeV3Token(db, sealFor(sealText), parts, now);
       if (project !== undefined)
         await assertApproverCurrent(stateFor(db), project, token.approver);
       return {

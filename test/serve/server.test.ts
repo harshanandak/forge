@@ -1,6 +1,24 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { V3Sync } from "#serve-bridge";
+import { createV3Host } from "../../cloud/src/serve-bridge.ts";
+import { sha256 as cloudSha256 } from "../../cloud/src/tokens.ts";
+import { sealOf, signToken } from "../../cloud/src/v3-seal.ts";
+import { V3_TOKENS } from "../../cloud/src/v3-store.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import type { WsServerPort } from "../../src/ports/ws-server.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
 import { ADMIN_ROUTES } from "../../src/serve/router.ts";
 import { Registry } from "../../src/serve/registry.ts";
@@ -852,5 +870,414 @@ test("an upload that never finishes is refused and frees its token", async () =>
     expect(later.status).toBe(200);
   } finally {
     await h.close();
+  }
+}, 30_000);
+
+const UNKNOWN_TOKEN = `fct_${"0".repeat(16)}.${"A".repeat(43)}`;
+
+const dummySync: V3Sync = {
+  info: () => ({ epoch: "e1", head: 0 }),
+  catchUp: () => ({ kind: "current", epoch: "e1", head: 0 }),
+  tokenState: () => "live",
+  touch: () => undefined,
+  sweep: () => 0,
+  rotateEpoch: () => undefined,
+  onPush: () => () => undefined,
+  onRevoke: () => () => undefined,
+};
+
+const dummySockets: WsServerPort = {
+  handleUpgrade: () => undefined,
+  close: () => Promise.resolve(),
+};
+
+function wsUpgrade(
+  port: number,
+  path: string,
+  token?: string,
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
+    const req = httpRequest({
+      host: "127.0.0.1",
+      port,
+      path,
+      method: "GET",
+      headers: {
+        connection: "Upgrade",
+        upgrade: "websocket",
+        "sec-websocket-version": "13",
+        "sec-websocket-key": Buffer.from("0123456789abcdef").toString("base64"),
+        ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+      },
+    });
+    req.setTimeout(5_000, () => {
+      req.destroy(new Error("upgrade timeout"));
+    });
+    req.on("response", (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () =>
+        done(() =>
+          resolve({
+            status: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        ),
+      );
+      res.on("error", (error) => done(() => reject(error)));
+    });
+    req.on("upgrade", (_res, socket) => {
+      socket.destroy();
+      done(() => resolve({ status: 101, body: "" }));
+    });
+    req.on("error", (error) => done(() => reject(error)));
+    req.end();
+  });
+}
+
+function makeDiskHarness(options?: {
+  tokens?: DeviceTokenIssuer;
+  onStorageError?: (projectId: string, error: unknown) => void;
+  handler?: ServeHandler;
+  openExistingOverride?: (
+    path: string,
+    fallback: (path: string) => Promise<TestDatabase | undefined>,
+  ) => Promise<TestDatabase | undefined>;
+}) {
+  const dir = mkdtempSync(join(tmpdir(), "forge-serve-3061-"));
+  const missingDir = join(dir, "missing-sub");
+  const missingPath = join(missingDir, "proj.sqlite");
+  const registry = new Registry(makeDatabase());
+  const adminToken = registry.init();
+  registry.register("proj", missingPath, 1);
+  const opened: string[] = [];
+  const openCreate = (path: string): Promise<TestDatabase> => {
+    opened.push(`create:${path}`);
+    return Promise.resolve(makeDatabase(path));
+  };
+  const baseOpenExisting = (
+    path: string,
+  ): Promise<TestDatabase | undefined> => {
+    try {
+      statSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT")
+        return Promise.resolve(undefined);
+      return Promise.reject(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+    opened.push(`existing:${path}`);
+    return Promise.resolve(makeDatabase(path));
+  };
+  const projects = new ProjectStore(
+    registry,
+    dir,
+    openCreate,
+    (db) => (db as TestDatabase).close(),
+    options?.openExistingOverride === undefined
+      ? baseOpenExisting
+      : (path) => options.openExistingOverride!(path, baseOpenExisting),
+  );
+  const calls: ServeCall[] = [];
+  const server = createServeServer({
+    registry,
+    projects,
+    handler: options?.handler ?? echoHandler(calls),
+    sync: dummySync,
+    sockets: dummySockets,
+    ...(options?.tokens === undefined ? {} : { tokens: options.tokens }),
+    ...(options?.onStorageError === undefined
+      ? {}
+      : { onStorageError: options.onStorageError }),
+    closeRegistry: () => undefined,
+  });
+  return {
+    dir,
+    missingDir,
+    missingPath,
+    registry,
+    adminToken,
+    opened,
+    calls,
+    projects,
+    server,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test("refused HTTP and WS requests on a missing project file create nothing", async () => {
+  const h = makeDiskHarness();
+  try {
+    const { port } = await h.server.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    expect((await post(url, "/p/proj/command")).status).toBe(401);
+    expect((await post(url, "/p/proj/command", { token: "junk" })).status).toBe(
+      403,
+    );
+    const unknown = await post(url, "/p/proj/command", {
+      token: UNKNOWN_TOKEN,
+    });
+    expect(unknown.status).toBe(401);
+    expect(
+      ((await unknown.json()) as { error: { code: string } }).error.code,
+    ).toBe("AUTH_INVALID");
+    expect(
+      (await post(url, "/p/proj/status", { token: UNKNOWN_TOKEN })).status,
+    ).toBe(401);
+    expect((await wsUpgrade(port, "/p/proj/sync")).status).toBe(401);
+    expect((await wsUpgrade(port, "/p/proj/sync", "junk")).status).toBe(403);
+    const wsUnknown = await wsUpgrade(port, "/p/proj/sync", UNKNOWN_TOKEN);
+    expect(wsUnknown.status).toBe(401);
+    expect(
+      (JSON.parse(wsUnknown.body) as { error: { code: string } }).error.code,
+    ).toBe("AUTH_INVALID");
+    expect(existsSync(h.missingDir)).toBe(false);
+    expect(existsSync(h.missingPath)).toBe(false);
+    expect(h.opened).toHaveLength(0);
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.server.close();
+    h.cleanup();
+  }
+}, 30_000);
+
+test("refused HTTP and WS requests leave an existing non-WAL file unchanged", async () => {
+  const h = makeDiskHarness();
+  try {
+    const dbPath = join(h.dir, "existing.sqlite");
+    h.registry.register("existing", dbPath, 1);
+    const seed = makeDatabase(dbPath);
+    seed.exec("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)");
+    seed.close();
+    const bytesBefore = readFileSync(dbPath);
+    const filesBefore = readdirSync(h.dir).sort();
+    const { port } = await h.server.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    expect(
+      (await post(url, "/p/existing/command", { token: UNKNOWN_TOKEN })).status,
+    ).toBe(401);
+    expect(
+      (await wsUpgrade(port, "/p/existing/sync", UNKNOWN_TOKEN)).status,
+    ).toBe(401);
+    expect(readdirSync(h.dir).sort()).toEqual(filesBefore);
+    expect(readFileSync(dbPath).equals(bytesBefore)).toBe(true);
+    const inspect = makeDatabase(dbPath);
+    try {
+      expect(
+        inspect
+          .all(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
+          )
+          .map((row) => String(row.name)),
+      ).toEqual(["unrelated"]);
+      expect(
+        String(inspect.get("PRAGMA journal_mode")?.journal_mode ?? ""),
+      ).not.toBe("wal");
+    } finally {
+      inspect.close();
+    }
+  } finally {
+    await h.server.close();
+    h.cleanup();
+  }
+}, 30_000);
+
+test("valid device token works on first request on non-WAL db and turns WAL on", async () => {
+  const h = makeDiskHarness();
+  try {
+    const dbPath = join(h.dir, "live.sqlite");
+    h.registry.register("live", dbPath, 1);
+    const seed = makeDatabase(dbPath);
+    const issued = await localDeviceTokenIssuer.issue(
+      seed,
+      "seal",
+      { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+      Date.now(),
+    );
+    seed.close();
+    const { port } = await h.server.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const res = await post(url, "/p/live/command", { token: issued.token });
+    expect(res.status).toBe(200);
+    expect(h.calls).toHaveLength(1);
+    const inspect = makeDatabase(dbPath);
+    try {
+      expect(
+        String(inspect.get("PRAGMA journal_mode")?.journal_mode ?? ""),
+      ).toBe("wal");
+    } finally {
+      inspect.close();
+    }
+  } finally {
+    await h.server.close();
+    h.cleanup();
+  }
+}, 30_000);
+
+test("valid admin token still creates storage on a missing file", async () => {
+  const h = makeDiskHarness();
+  try {
+    const dbPath = join(h.dir, "admin-new.sqlite");
+    h.registry.register("admin-new", dbPath, 1);
+    const { port } = await h.server.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const res = await post(url, "/p/admin-new/status", {
+      token: h.adminToken,
+    });
+    expect(res.status).toBe(200);
+    expect(existsSync(dbPath)).toBe(true);
+    const inspect = makeDatabase(dbPath);
+    try {
+      expect(
+        String(inspect.get("PRAGMA journal_mode")?.journal_mode ?? ""),
+      ).toBe("wal");
+    } finally {
+      inspect.close();
+    }
+  } finally {
+    await h.server.close();
+    h.cleanup();
+  }
+}, 30_000);
+
+test("v3 legacy token table without approver column is untouched on refused and valid auth", async () => {
+  const host = createV3Host();
+  const h = makeDiskHarness({ tokens: host.tokens });
+  try {
+    const dbPath = join(h.dir, "legacy.sqlite");
+    h.registry.register("legacy", dbPath, 1);
+    const sealText = h.registry.sealFor("legacy");
+    const scope = createHash("sha256").update(sealText, "utf8").digest("hex");
+    const seal = sealOf({ V3_SEAL_KEY: sealText }, { toString: () => scope });
+    const id = "0123456789abcdef";
+    const secret = "B".repeat(43);
+    const hash = await cloudSha256(secret);
+    const expiresAt = Date.now() + 3_600_000;
+    const mac = signToken(seal, {
+      id,
+      hash,
+      device: "laptop",
+      session: "s1",
+      agent: null,
+      harness: null,
+      expiresAt,
+      revokedAt: null,
+      approver: null,
+    });
+    const seed = makeDatabase(dbPath);
+    seed.exec(
+      `CREATE TABLE ${V3_TOKENS} (id TEXT PRIMARY KEY, hash TEXT NOT NULL, device TEXT NOT NULL, session TEXT NOT NULL, agent TEXT, harness TEXT, expires_at INTEGER NOT NULL, revoked_at INTEGER, mac TEXT NOT NULL) WITHOUT ROWID`,
+    );
+    seed.run(
+      `INSERT INTO ${V3_TOKENS} (id, hash, device, session, agent, harness, expires_at, revoked_at, mac) VALUES (?, ?, ?, ?, NULL, NULL, ?, NULL, ?)`,
+      [id, hash, "laptop", "s1", expiresAt, mac],
+    );
+    seed.close();
+    const bytesBefore = readFileSync(dbPath);
+    const filesBefore = readdirSync(h.dir).sort();
+    const { port } = await h.server.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    expect(
+      (await post(url, "/p/legacy/command", { token: UNKNOWN_TOKEN })).status,
+    ).toBe(401);
+    expect(readdirSync(h.dir).sort()).toEqual(filesBefore);
+    expect(readFileSync(dbPath).equals(bytesBefore)).toBe(true);
+    const validRes = await post(url, "/p/legacy/invites/redeem", {
+      token: `fct_${id}.${secret}`,
+    });
+    expect(validRes.status).toBe(200);
+    const inspect = makeDatabase(dbPath);
+    try {
+      const cols = inspect
+        .all(`SELECT name FROM pragma_table_info('${V3_TOKENS}')`)
+        .map((row) => String(row.name));
+      expect(cols).not.toContain("approver");
+    } finally {
+      inspect.close();
+    }
+  } finally {
+    await h.server.close();
+    await host.close();
+    h.cleanup();
+  }
+}, 30_000);
+
+test("concurrent first requests share one handle", async () => {
+  const h = makeDiskHarness();
+  try {
+    const dbPath = join(h.dir, "concurrent.sqlite");
+    h.registry.register("concurrent", dbPath, 1);
+    const seed = makeDatabase(dbPath);
+    const issued = await localDeviceTokenIssuer.issue(
+      seed,
+      "seal",
+      { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+      Date.now(),
+    );
+    seed.close();
+    const { port } = await h.server.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const [okRes, badRes] = await Promise.all([
+      post(url, "/p/concurrent/command", { token: issued.token }),
+      post(url, "/p/concurrent/command", { token: UNKNOWN_TOKEN }),
+    ]);
+    expect(okRes.status).toBe(200);
+    expect(badRes.status).toBe(401);
+    expect(h.opened).toHaveLength(1);
+  } finally {
+    await h.server.close();
+    h.cleanup();
+  }
+}, 30_000);
+
+test("storage failure before auth matches missing project reply and notifies operator", async () => {
+  const seen: { projectId: string; error: unknown }[] = [];
+  const h = makeDiskHarness({
+    onStorageError: (projectId, error) => seen.push({ projectId, error }),
+    openExistingOverride: (path, fallback) =>
+      path.includes("broken.sqlite")
+        ? Promise.reject(new Error(`disk fault at ${path}`))
+        : fallback(path),
+  });
+  try {
+    const brokenPath = join(h.dir, "broken.sqlite");
+    writeFileSync(brokenPath, "not a sqlite database");
+    h.registry.register("broken", brokenPath, 1);
+    const { port } = await h.server.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const ghostHttp = await post(url, "/p/ghost/command", {
+      token: UNKNOWN_TOKEN,
+    });
+    const brokenHttp = await post(url, "/p/broken/command", {
+      token: UNKNOWN_TOKEN,
+    });
+    const ghostBody = await ghostHttp.json();
+    const brokenBody = await brokenHttp.json();
+    expect(brokenHttp.status).toBe(ghostHttp.status);
+    expect(brokenBody).toEqual(ghostBody);
+    expect(JSON.stringify(brokenBody)).not.toContain(brokenPath);
+    expect(JSON.stringify(brokenBody)).not.toContain(UNKNOWN_TOKEN);
+    expect(seen.length).toBe(1);
+    expect(seen[0]?.projectId).toBe("broken");
+    expect((seen[0]?.error as Error).message).toContain("disk fault");
+    const ghostWs = await wsUpgrade(port, "/p/ghost/sync", UNKNOWN_TOKEN);
+    const brokenWs = await wsUpgrade(port, "/p/broken/sync", UNKNOWN_TOKEN);
+    expect(brokenWs.status).toBe(ghostWs.status);
+    expect(JSON.parse(brokenWs.body)).toEqual(JSON.parse(ghostWs.body));
+    const adminBroken = await post(url, "/p/broken/status", {
+      token: h.adminToken,
+    });
+    expect(adminBroken.status).toBe(500);
+    expect(dirname(brokenPath)).toBe(h.dir);
+  } finally {
+    await h.server.close();
+    h.cleanup();
   }
 }, 30_000);
