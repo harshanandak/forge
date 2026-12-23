@@ -19,9 +19,19 @@ export interface V3Call {
   readonly presented: string | undefined;
 }
 
+export interface ServeCommandRateLimitOptions {
+  readonly windowMs?: number;
+  readonly writeTokenLimit?: number;
+  readonly writeProjectLimit?: number;
+  readonly tokenLimit?: number;
+  readonly projectLimit?: number;
+  readonly maxTrackedTokens?: number;
+}
+
 export interface V3HostOptions {
   readonly prefix?: string;
   readonly env?: unknown;
+  readonly commandRateLimit?: ServeCommandRateLimitOptions;
 }
 
 export interface SyncPush {

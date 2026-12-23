@@ -148,6 +148,7 @@ function send(response: ServerResponse, reply: ServeReply): void {
   const body = JSON.stringify(reply.body);
   response.writeHead(reply.status, {
     "content-type": "application/json; charset=utf-8",
+    ...(reply.headers ?? {}),
     "cache-control": "no-store",
     connection: "close",
   });
@@ -195,6 +196,7 @@ function manifestDigestOf(request: IncomingMessage) {
 
 export function createServeServer(options: ServeOptions): ServeServer {
   const queue = new ProjectQueue();
+  const uploads = new ProjectQueue();
   const tokens = options.tokens ?? localDeviceTokenIssuer;
   const nowOf = options.now ?? Date.now;
   const inFlight = new Set<Promise<void>>();
@@ -696,6 +698,27 @@ export function createServeServer(options: ServeOptions): ServeServer {
     }
     const projectId = route.project;
     const presented = bearerOf(request);
+    const mcp =
+      route.kind === "project" && route.route === "mcp" && !route.state;
+    if (
+      mcp &&
+      (request.headers.origin !== undefined ||
+        request.headers["x-forge-owner"] !== undefined ||
+        request.headers["x-forge-owner-expires"] !== undefined)
+    ) {
+      send(response, refusal("AUTH_FORBIDDEN", "MCP needs a device token"));
+      return;
+    }
+    if (mcp) {
+      if (presented === undefined) {
+        send(response, refusal("AUTH_REQUIRED", "A bearer token is required"));
+        return;
+      }
+      if (presented === null || !tokens.wellFormed(presented)) {
+        send(response, refusal("AUTH_FORBIDDEN", "MCP needs a device token"));
+        return;
+      }
+    }
     if (route.kind === "test-v3") {
       if (!options.testV3) {
         send(response, unknownCommand());
@@ -711,43 +734,47 @@ export function createServeServer(options: ServeOptions): ServeServer {
       }
     }
     try {
-      const handle = await options.projects.open(projectId);
+      let handle: ProjectHandle;
+      try {
+        handle = await options.projects.open(projectId);
+      } catch (error) {
+        if (
+          mcp &&
+          error instanceof ForgeFailure &&
+          error.error.code === "NOT_FOUND"
+        )
+          throw fail("AUTH_INVALID", "Token is not valid");
+        throw error;
+      }
       knownHandles.set(projectId, handle);
-      const reply = await queue.run(projectId, async () => {
-        if (route.kind === "test-v3") {
-          const auth: ServeAuth = { kind: "admin" };
-          const body =
-            request.method === "POST"
-              ? await readBounded(request, 8192, "INPUT_INVALID")
-              : "";
-          if (options.handler === undefined) return unknownCommand();
-          return options.handler({
-            project: projectId,
-            route: route.route === "" ? "test-v3" : `test-v3/${route.route}`,
-            state: false,
-            body,
-            db: handle.db,
-            seal: handle.seal,
-            auth,
-            now: nowOf(),
-            method: request.method ?? "",
-            search,
-            presented: presented ?? undefined,
-          });
+      const authorizeRequest = async (
+        target: Extract<Route, { kind: "project" }>,
+      ): Promise<ServeAuth> => {
+        if (!mcp) return authorize(target, handle, presented, nowOf());
+        try {
+          return await authorize(target, handle, presented, nowOf());
+        } catch (error) {
+          if (
+            error instanceof ForgeFailure &&
+            error.error.code.startsWith("AUTH_")
+          )
+            throw fail("AUTH_INVALID", "Token is not valid");
+          throw error;
         }
-        const first = await authorize(route, handle, presented, nowOf());
-        const body =
-          request.method === "POST"
-            ? await readBounded(request, route.maxBody, route.bodyCode)
-            : "";
-        const auth = await authorize(route, handle, presented, nowOf());
+      };
+      const finish = async (
+        target: Extract<Route, { kind: "project" }>,
+        first: ServeAuth,
+        body: string,
+      ) => {
+        const auth = await authorizeRequest(target);
         if (auth.kind !== first.kind)
           throw fail("AUTH_INVALID", "Token is not valid");
-        if (options.handler === undefined) return unknownCommand(route.state);
+        if (options.handler === undefined) return unknownCommand(target.state);
         return options.handler({
           project: projectId,
-          route: route.route,
-          state: route.state,
+          route: target.route,
+          state: target.state,
           body,
           db: handle.db,
           seal: handle.seal,
@@ -758,12 +785,59 @@ export function createServeServer(options: ServeOptions): ServeServer {
           presented: presented ?? undefined,
           ...manifestDigestOf(request),
         });
-      });
+      };
+      let reply: ServeReply;
+      if (mcp) {
+        const first = await queue.run(projectId, () => authorizeRequest(route));
+        if (first.kind !== "device")
+          throw fail("AUTH_FORBIDDEN", "MCP needs a device token");
+        const body =
+          request.method === "POST"
+            ? await uploads.run(`${projectId}\0${first.tokenId}`, () =>
+                readBounded(request, route.maxBody, route.bodyCode),
+              )
+            : "";
+        reply = await queue.run(projectId, () => finish(route, first, body));
+      } else {
+        reply = await queue.run(projectId, async () => {
+          if (route.kind === "test-v3") {
+            const auth: ServeAuth = { kind: "admin" };
+            const body =
+              request.method === "POST"
+                ? await readBounded(request, 8192, "INPUT_INVALID")
+                : "";
+            if (options.handler === undefined) return unknownCommand();
+            return options.handler({
+              project: projectId,
+              route: route.route === "" ? "test-v3" : `test-v3/${route.route}`,
+              state: false,
+              body,
+              db: handle.db,
+              seal: handle.seal,
+              auth,
+              now: nowOf(),
+              method: request.method ?? "",
+              search,
+              presented: presented ?? undefined,
+            });
+          }
+          const first = await authorizeRequest(route);
+          const body =
+            request.method === "POST"
+              ? await readBounded(request, route.maxBody, route.bodyCode)
+              : "";
+          return finish(route, first, body);
+        });
+      }
       send(response, reply);
     } catch (error) {
       if (error instanceof ForgeFailure) {
         const state = route.kind === "project" && route.state;
-        send(response, fromFailure(error, state));
+        const failure =
+          mcp && error.error.code.startsWith("AUTH_")
+            ? fail("AUTH_INVALID", "Token is not valid")
+            : error;
+        send(response, fromFailure(failure, state));
         return;
       }
       send(response, refusal("INTERNAL", "Internal error"));
