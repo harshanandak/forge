@@ -5,6 +5,7 @@ import {
   reviewState,
   type Run,
   staleRuns,
+  unfinishedRuns,
 } from "../../tools/workflows/ci-drain.ts";
 import {
   preflightSteps,
@@ -18,13 +19,18 @@ const old = "b".repeat(40);
 
 test("preflight stops at the first failing step", () => {
   const ran: string[] = [];
+  const lines: string[] = [];
   const code = runSteps(
     preflightSteps([], undefined),
     (step) => (ran.push(step.name), step.name === "lint" ? 1 : 0),
-    () => {},
+    (line) => lines.push(line),
   );
   expect(code).toBe(1);
   expect(ran).toEqual(["typecheck", "lint"]);
+  expect(lines.slice(-2)).toEqual([
+    "preflight INCOMPLETE: format did not run",
+    "preflight INCOMPLETE: affected tests did not run",
+  ]);
 });
 
 test("preflight reports a step that never ran as incomplete", () => {
@@ -65,6 +71,19 @@ test("only superseded runs of cancellable workflows are stale", () => {
   expect(staleRuns([run], head, true)).toEqual([]);
 });
 
+test("unfinished runs come from every page and count once", () => {
+  const pages: Record<string, Run[][]> = {
+    queued: [[run], [{ ...run, id: 2 }]],
+    in_progress: [[run]],
+  };
+  const runs = unfinishedRuns((status) =>
+    JSON.stringify(
+      (pages[status] ?? [[]]).map((workflow_runs) => ({ workflow_runs })),
+    ),
+  );
+  expect(runs.map(({ id }) => id)).toEqual([1, 2]);
+});
+
 const pr = (body: string, login = "chatgpt-codex-connector"): PullRequest => ({
   number: 1,
   title: "t",
@@ -72,6 +91,7 @@ const pr = (body: string, login = "chatgpt-codex-connector"): PullRequest => ({
   headRefOid: head,
   statusCheckRollup: [],
   comments: [{ author: { login }, body }],
+  reviews: [],
 });
 const state = (sha: string) =>
   `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${sha}","status":"completed","has_unresolved_findings":false}} -->`;
@@ -80,7 +100,21 @@ test("a review counts only for the exact head and only from Codex", () => {
   expect(reviewState(pr(state(head)))).toBe("clean");
   expect(reviewState(pr(state(old)))).toBe("none for head");
   expect(reviewState(pr(state(head), "someone"))).toBe("none for head");
-  expect(reviewState(pr("**Reviewed commit:** `aaaaaaaaaa`"))).toBe("clean");
+  expect(reviewState(pr("**Reviewed commit:** `aaaaaaaaaa`"))).toBe(
+    "none for head",
+  );
+});
+
+test("a Codex review of the head without a state is a finding", () => {
+  const reviewed = (oid: string, body = "") => ({
+    ...pr(body),
+    reviews: [
+      { author: { login: "chatgpt-codex-connector" }, commit: { oid } },
+    ],
+  });
+  expect(reviewState(reviewed(head))).toBe("findings");
+  expect(reviewState(reviewed(old))).toBe("none for head");
+  expect(reviewState(reviewed(head, state(head)))).toBe("clean");
 });
 
 test("the latest CI Gate run wins", () => {

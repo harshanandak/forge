@@ -8,6 +8,14 @@ const CANCELLABLE_WORKFLOWS: readonly string[] = [
   ".github/workflows/cloud.yml",
 ];
 const CODEX = "chatgpt-codex-connector";
+const PULL_REQUEST_LIMIT = 1000;
+const UNFINISHED_IN_LIFECYCLE_ORDER = [
+  "requested",
+  "waiting",
+  "pending",
+  "queued",
+  "in_progress",
+];
 
 export type PullRequest = {
   number: number;
@@ -21,6 +29,10 @@ export type PullRequest = {
     startedAt?: string;
   }[];
   comments: { author: { login: string } | null; body: string }[];
+  reviews: {
+    author: { login: string } | null;
+    commit: { oid: string } | null;
+  }[];
 };
 
 export type Run = {
@@ -67,13 +79,11 @@ export function reviewState(pr: PullRequest): string {
     if (review.status !== "completed") return review.status ?? "unknown";
     return review.has_unresolved_findings === false ? "clean" : "findings";
   }
-  const receipt = bodies.some((body) => {
-    const reviewed = /\*\*Reviewed commit:\*\* `([0-9a-f]{7,40})`/.exec(
-      body,
-    )?.[1];
-    return reviewed !== undefined && pr.headRefOid.startsWith(reviewed);
-  });
-  return receipt ? "clean" : "none for head";
+  const suggestions = pr.reviews.some(
+    (review) =>
+      review.author?.login === CODEX && review.commit?.oid === pr.headRefOid,
+  );
+  return suggestions ? "findings" : "none for head";
 }
 
 export function staleRuns(
@@ -90,6 +100,16 @@ export function staleRuns(
       CANCELLABLE_WORKFLOWS.includes(run.path) &&
       run.head_repository?.full_name === run.repository.full_name,
   );
+}
+
+export function unfinishedRuns(fetchPages: (status: string) => string): Run[] {
+  const runs = new Map<number, Run>();
+  for (const status of UNFINISHED_IN_LIFECYCLE_ORDER)
+    for (const page of JSON.parse(fetchPages(status)) as {
+      workflow_runs: Run[];
+    }[])
+      for (const run of page.workflow_runs) runs.set(run.id, run);
+  return [...runs.values()];
 }
 
 function command(program: "gh" | "git", args: string[]): string {
@@ -114,11 +134,13 @@ function snapshot(): void {
       "--state",
       "open",
       "--limit",
-      "50",
+      String(PULL_REQUEST_LIMIT),
       "--json",
-      "number,title,isDraft,headRefOid,statusCheckRollup,comments",
+      "number,title,isDraft,headRefOid,statusCheckRollup,comments,reviews",
     ]),
   ) as PullRequest[];
+  if (prs.length >= PULL_REQUEST_LIMIT)
+    throw new Error(`INCOMPLETE: ${PULL_REQUEST_LIMIT} or more open PRs`);
   if (prs.length === 0) console.log("no open pull requests");
   for (const pr of prs)
     console.log(
@@ -130,9 +152,14 @@ function cancelStale(requested: string | undefined, dryRun: boolean): number {
   const branch = requested ?? command("git", ["branch", "--show-current"]);
   if (!branch) throw new Error("detached HEAD: pass --branch <name>");
   const query = `branch=${encodeURIComponent(branch)}&per_page=100`;
-  const { workflow_runs: runs } = JSON.parse(
-    command("gh", ["api", `repos/{owner}/{repo}/actions/runs?${query}`]),
-  ) as { workflow_runs: Run[] };
+  const runs = unfinishedRuns((status) =>
+    command("gh", [
+      "api",
+      "--paginate",
+      "--slurp",
+      `repos/{owner}/{repo}/actions/runs?${query}&status=${status}`,
+    ]),
+  );
   const head = command("gh", [
     "api",
     `repos/{owner}/{repo}/commits/${encodeURIComponent(branch)}`,

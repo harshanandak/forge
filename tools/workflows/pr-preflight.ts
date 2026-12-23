@@ -47,7 +47,7 @@ export function runSteps(
   run: (step: Step) => number | null,
   write: (line: string) => void,
 ): number {
-  for (const step of steps) {
+  for (const [index, step] of steps.entries()) {
     write(`preflight: ${step.name}`);
     const status = run(step);
     if (status === 0) continue;
@@ -55,6 +55,8 @@ export function runSteps(
     write(
       `preflight ${code === 2 ? "INCOMPLETE" : "FAIL"}: ${step.name}; do not push`,
     );
+    for (const skipped of steps.slice(index + 1))
+      write(`preflight INCOMPLETE: ${skipped.name} did not run`);
     return code;
   }
   write("preflight PASS");

@@ -10,7 +10,7 @@ bun tools/workflows/pr-preflight.ts --filter <pattern>
 bun tools/workflows/pr-preflight.ts --all
 ```
 
-Runs typecheck, lint, format check, then tests, and stops at the first failure. Lint and format run at the Bun canary in `tools/bun-lint-version.json`, fetched by `bun x` if yours differs. The typecheck covers `cloud/`, so first run `bun install --frozen-lockfile` and `bun install --cwd=cloud --frozen-lockfile`.
+Runs typecheck, lint, format check, then tests, and stops at the first failure, listing each skipped step as INCOMPLETE. Lint and format run at the Bun canary in `tools/bun-lint-version.json`, fetched by `bun x` if yours differs. The typecheck covers `cloud/`, so first run `bun install --frozen-lockfile` and `bun install --cwd=cloud --frozen-lockfile`.
 
 - Default: `test:changed`, the tests that import files changed since your local `origin/main`. Fetch first.
 - `--filter`: build, then the test files matching the pattern.
