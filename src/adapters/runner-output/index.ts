@@ -23,6 +23,8 @@ const malformed: OutputReport = {
 const LINE_LIMIT = 65_536;
 // A structured report is read whole; a larger one is reported, never guessed at.
 const REPORT_LIMIT = 8_388_608;
+const ZERO_TEST_LINE =
+  /^\s*(?:(?:=+\s*)?no tests (?:ran|collected)(?: \(\d+ deselected\))?(?:,\s+\d+ warnings?)?(?:\s+in\s+\d+(?:\.\d+)?s(?:\s+\([^)]+\))?)?(?:\s*=+)?|no test(?:s| files)? (?:found|collected)(?:\.|, exiting with code [01])?|no tests found!(?:\s+tests need\b.*)?|collected 0 items(?: \/ \d+ (?:errors?|deselected|skipped|selected))*)\s*$/i;
 const count = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 function jsonReport(text: string, statusOnly = false): OutputReport {
@@ -415,10 +417,7 @@ class SummaryLines {
         this.bunSummary(this.bunBailTotal, failed);
       this.bunBailTotal = undefined;
     }
-    if (
-      /no test(?:s| files)? (?:found|collected)|collected 0 items/i.test(text)
-    )
-      this.zero = true;
+    if (ZERO_TEST_LINE.test(text)) this.zero = true;
     const candidate =
       /^[\t ]*(.*?)[\t ]+in[\t ]+\d+(?:\.\d+)?s(?:[\t ]+\(.*\))?[\t ]*=*[\t ]*$/.exec(
         text,
