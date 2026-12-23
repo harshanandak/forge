@@ -52,6 +52,7 @@ interface Harness {
 async function harness(
   options?: V3HostOptions,
   onAuthorize?: (presented: string) => void,
+  onBodyRead?: (route: string) => void,
 ): Promise<Harness> {
   const registryDb = makeDatabase();
   const registry = new Registry(registryDb);
@@ -95,6 +96,7 @@ async function harness(
       return host.handler(call);
     },
     tokens,
+    ...(onBodyRead === undefined ? {} : { onBodyRead }),
     closeRegistry: () => registryDb.close(),
   });
   const { port } = await server.listen(0);
@@ -118,8 +120,9 @@ async function useHarness(
   options: V3HostOptions | undefined,
   run: (h: Harness) => Promise<void>,
   onAuthorize?: (presented: string) => void,
+  onBodyRead?: (route: string) => void,
 ): Promise<void> {
-  const h = await harness(options, onAuthorize);
+  const h = await harness(options, onAuthorize, onBodyRead);
   try {
     await run(h);
   } finally {
@@ -611,9 +614,10 @@ test("an unfinished MCP upload does not block revoke and is refused once finishe
 test("an unfinished MCP upload delays only the same token and both succeed once finished", async () => {
   let targetToken = "";
   let firstAuthCount = 0;
-  let resolveFirstAuth: () => void = () => undefined;
-  const firstAuth = new Promise<void>((resolve) => {
-    resolveFirstAuth = resolve;
+  let mcpReads = 0;
+  let resolveFirstRead: () => void = () => undefined;
+  const firstRead = new Promise<void>((resolve) => {
+    resolveFirstRead = resolve;
   });
   let resolveSecondAuth: () => void = () => undefined;
   const secondAuth = new Promise<void>((resolve) => {
@@ -661,42 +665,47 @@ test("an unfinished MCP upload delays only the same token and both succeed once 
           req.on("error", reject);
           req.write(payload.slice(0, 12));
           finishFirst = () => {
-            req.end(payload.slice(12));
+            if (!req.writableEnded) req.end(payload.slice(12));
           };
         },
       );
-      await firstAuth;
-      const sameSecondPromise = mcp(
-        h,
-        firstDevice.token,
-        rpc("initialize", {
-          protocolVersion: "2025-06-18",
-          capabilities: {},
-          clientInfo: { name: "same-token", version: "1" },
-        }),
-      ).then((response) => {
-        sameSecondSettled = true;
-        events.push("same-second-done");
-        return response;
-      });
-      await secondAuth;
-      const otherResponse = await mcp(
-        h,
-        otherDevice.token,
-        rpc("initialize", {
-          protocolVersion: "2025-06-18",
-          capabilities: {},
-          clientInfo: { name: "other-token", version: "1" },
-        }),
-      );
-      events.push("other-token-done");
-      expect(otherResponse.status).toBe(200);
-      expect((await replyOf(otherResponse)).result?.serverInfo?.name).toBe(
-        "forge",
-      );
-      expect(sameSecondSettled).toBe(false);
-      expect(events).toEqual(["other-token-done"]);
-      finishFirst();
+      let sameSecondPromise: Promise<Response> | undefined;
+      try {
+        await firstRead;
+        sameSecondPromise = mcp(
+          h,
+          firstDevice.token,
+          rpc("initialize", {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "same-token", version: "1" },
+          }),
+        ).then((response) => {
+          sameSecondSettled = true;
+          events.push("same-second-done");
+          return response;
+        });
+        await secondAuth;
+        const otherResponse = await mcp(
+          h,
+          otherDevice.token,
+          rpc("initialize", {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "other-token", version: "1" },
+          }),
+        );
+        events.push("other-token-done");
+        expect(otherResponse.status).toBe(200);
+        expect((await replyOf(otherResponse)).result?.serverInfo?.name).toBe(
+          "forge",
+        );
+        expect(mcpReads).toBe(2);
+        expect(sameSecondSettled).toBe(false);
+        expect(events).toEqual(["other-token-done"]);
+      } finally {
+        finishFirst();
+      }
       const [firstReply, sameSecondResponse] = await Promise.all([
         firstReplyPromise,
         sameSecondPromise,
@@ -709,14 +718,19 @@ test("an unfinished MCP upload delays only the same token and both succeed once 
       expect((await replyOf(sameSecondResponse)).result?.serverInfo?.name).toBe(
         "forge",
       );
+      expect(mcpReads).toBe(3);
       expect(sameSecondSettled).toBe(true);
       expect(events).toEqual(["other-token-done", "same-second-done"]);
     },
     (presented) => {
       if (targetToken === "" || presented !== targetToken) return;
       firstAuthCount += 1;
-      if (firstAuthCount === 1) resolveFirstAuth();
       if (firstAuthCount === 2) resolveSecondAuth();
+    },
+    (route) => {
+      if (route !== "mcp") return;
+      mcpReads += 1;
+      if (mcpReads === 1) resolveFirstRead();
     },
   );
 });
