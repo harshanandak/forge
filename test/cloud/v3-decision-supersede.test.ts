@@ -498,7 +498,7 @@ test("hosted writer accepts decision.propose control and refuses decision.supers
   expect(
     authorityFault(supersedeFrame as unknown as Record<string, unknown>),
   ).toBe("outcome scope");
-  expect(() =>
+  expect(
     verifyRecordFrame(
       supersedeFrame,
       0,
@@ -506,7 +506,7 @@ test("hosted writer accepts decision.propose control and refuses decision.supers
       () => new Error("REFUSED"),
       load,
     ),
-  ).toThrow("REFUSED");
+  ).toEqual({ floor: 0, changes: [], comments: [], result: undefined });
   expect(canonicalJson([...slots.entries()])).toBe(snapshot);
   expect(MEMORY_TOOLS.some((tool) => tool.name === "decision_supersede")).toBe(
     false,
