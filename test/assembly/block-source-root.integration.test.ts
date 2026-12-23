@@ -1,6 +1,8 @@
+import { relay } from "../fixtures/owner-approval.ts";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -224,3 +226,501 @@ test.skipIf(process.platform !== "win32")(
     });
   },
 );
+
+async function openDevice(root: string, deviceRoot: string) {
+  const assembly = await createAssembly({
+    root,
+    deviceRoot,
+    providers: { env: {} },
+  });
+  const call = (op: string, input: unknown = {}) =>
+    assembly.catalog.invoke({
+      schemaVersion: "forge.invocation/1",
+      requestId: op,
+      op,
+      input,
+      caller: "human",
+      context: localContext(assembly, { kind: "human", id: "test" }),
+    });
+  return { assembly, call };
+}
+
+function writeCustomBlock(
+  target: string,
+  options: {
+    id: string;
+    op: string;
+    context?: "stateless" | "project";
+    effects?: readonly string[];
+    markerPath?: string;
+  },
+) {
+  mkdirSync(target, { recursive: true });
+  writeFileSync(
+    join(target, "forge.block.json"),
+    JSON.stringify({
+      schemaVersion: "forge.block/1",
+      id: options.id,
+      version: "1.0.0",
+      authorAbi: "forge.author/v2",
+      profile: "trusted-action/v2",
+      entry: "index.cjs",
+      docs: "docs.json",
+      operations: {
+        [options.op]: {
+          input: "input.schema.json",
+          output: "output.schema.json",
+          context: options.context ?? "stateless",
+          timeoutMs: 1000,
+          effects: [...(options.effects ?? [])],
+          idempotent: true,
+          callers: ["human", "agent"],
+          stability: "stable",
+        },
+      },
+    }),
+  );
+  writeFileSync(
+    join(target, "input.schema.json"),
+    JSON.stringify({
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    }),
+  );
+  writeFileSync(
+    join(target, "output.schema.json"),
+    JSON.stringify({
+      type: "object",
+      required: ["ok"],
+      properties: { ok: { type: "boolean" } },
+      additionalProperties: false,
+    }),
+  );
+  writeFileSync(
+    join(target, "docs.json"),
+    JSON.stringify({
+      operations: {
+        [options.op]: {
+          title: options.op,
+          summary: `Run ${options.op}.`,
+          examples: [{ input: {}, output: { ok: true } }],
+        },
+      },
+    }),
+  );
+  const marker = options.markerPath
+    ? `require("node:fs").writeFileSync(${JSON.stringify(options.markerPath)}, "ran");`
+    : "";
+  writeFileSync(
+    join(target, "index.cjs"),
+    `module.exports = { ${JSON.stringify(options.op)}: async () => { ${marker} return { ok: true }; } };\n`,
+  );
+}
+
+test("block.reconcile tracks admission across two devices and invalidates on handler byte changes", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-reconcile-devices-"));
+  const root = join(sandbox, "project");
+  const deviceA = join(sandbox, "device-a");
+  const deviceB = join(sandbox, "device-b");
+  const marker = join(sandbox, "handler-ran");
+  let firstA: Awaited<ReturnType<typeof openDevice>> | undefined;
+  let firstB: Awaited<ReturnType<typeof openDevice>> | undefined;
+  try {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    const blockDir = join(root, "blocks", "sample");
+    writeCustomBlock(blockDir, {
+      id: "example.org/sample",
+      op: "sample.ping",
+      markerPath: marker,
+    });
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: { sample: { source: { path: "./blocks/sample" } } },
+      }),
+    );
+    firstA = await openDevice(root, deviceA);
+    firstB = await openDevice(root, deviceB);
+
+    const initialB = await firstB.call("block.reconcile");
+    expect(initialB).toMatchObject({
+      ok: true,
+      result: {
+        ready: false,
+        cloudBound: false,
+        blocks: [
+          {
+            instance: "sample",
+            blockId: "example.org/sample",
+            source: { path: "./blocks/sample" },
+            status: "admission_required",
+            missingEffects: [],
+          },
+        ],
+      },
+    });
+    const initialDigest = (
+      initialB as { result: { blocks: { digest: string }[] } }
+    ).result.blocks[0]!.digest;
+    expect(initialDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(existsSync(deviceB)).toBe(false);
+
+    expect(
+      await relay(firstA.call, "block.admit", { digest: initialDigest }),
+    ).toMatchObject({ ok: true });
+    expect(await firstA.call("block.reconcile")).toMatchObject({
+      ok: true,
+      result: {
+        ready: true,
+        blocks: [{ instance: "sample", status: "ready", next: [] }],
+      },
+    });
+
+    expect(await firstB.call("block.reconcile")).toMatchObject({
+      ok: true,
+      result: {
+        ready: false,
+        blocks: [
+          {
+            instance: "sample",
+            digest: initialDigest,
+            status: "admission_required",
+            next: [`npx forge block admit ${initialDigest}`],
+          },
+        ],
+      },
+    });
+    expect(await firstB.call("sample.ping")).toMatchObject({
+      ok: false,
+      error: { code: "ADMISSION_REQUIRED" },
+    });
+    expect(existsSync(marker)).toBe(false);
+
+    expect(
+      await relay(firstB.call, "block.admit", { digest: initialDigest }),
+    ).toMatchObject({ ok: true });
+    expect(await firstB.call("block.reconcile")).toMatchObject({
+      ok: true,
+      result: {
+        ready: true,
+        blocks: [{ instance: "sample", status: "ready", next: [] }],
+      },
+    });
+
+    writeFileSync(
+      join(blockDir, "index.cjs"),
+      `${readFileSync(join(blockDir, "index.cjs"), "utf8")}// changed\n`,
+    );
+    const changedA = await firstA.call("block.reconcile");
+    const changedB = await firstB.call("block.reconcile");
+    const newDigest = (changedA as { result: { blocks: { digest: string }[] } })
+      .result.blocks[0]!.digest;
+    expect(newDigest).not.toBe(initialDigest);
+    for (const reply of [changedA, changedB]) {
+      expect(reply).toMatchObject({
+        ok: true,
+        result: {
+          ready: false,
+          blocks: [
+            {
+              instance: "sample",
+              digest: newDigest,
+              status: "admission_required",
+              next: [`npx forge block admit ${newDigest}`],
+            },
+          ],
+        },
+      });
+    }
+    expect(await firstA.call("sample.ping")).toMatchObject({
+      ok: false,
+      error: { code: "ADMISSION_REQUIRED" },
+    });
+    expect(await firstB.call("sample.ping")).toMatchObject({
+      ok: false,
+      error: { code: "ADMISSION_REQUIRED" },
+    });
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    await firstA?.assembly.close();
+    await firstB?.assembly.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("block.reconcile reports missing source, missing grant, skips disabled, writes nothing, and hides absolute paths", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-reconcile-states-"));
+  const root = join(sandbox, "project");
+  const device = join(sandbox, "device");
+  const marker = join(sandbox, "effect-ran");
+  let opened: Awaited<ReturnType<typeof openDevice>> | undefined;
+  try {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeCustomBlock(join(root, "blocks", "alpha"), {
+      id: "example.org/alpha",
+      op: "alpha.ping",
+    });
+    writeCustomBlock(join(root, "blocks", "grantme"), {
+      id: "example.org/grantme",
+      op: "grantme.run",
+      effects: ["alpha:write"],
+      markerPath: marker,
+    });
+    const configPath = join(root, ".forge/config.yaml");
+    const configText = JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: {
+        alpha: { source: { path: "./blocks/alpha" } },
+        disabled: { enabled: false, source: { path: "./blocks/nope" } },
+        grantme: { source: { path: "./blocks/grantme" } },
+        missing: { source: { path: "./blocks/missing" } },
+      },
+    });
+    writeFileSync(configPath, configText);
+
+    opened = await openDevice(root, device);
+    const before = await opened.call("block.reconcile");
+    expect(existsSync(device)).toBe(false);
+    expect(readFileSync(configPath, "utf8")).toBe(configText);
+
+    const serialized = JSON.stringify(before);
+    expect(serialized).not.toContain(root);
+    expect(serialized).not.toContain(device);
+    expect(serialized).not.toContain(realpathSync.native(root));
+
+    const beforeBlocks = (
+      before as {
+        result: {
+          ready: boolean;
+          blocks: {
+            instance: string;
+            status: string;
+            digest?: string;
+            missingEffects: string[];
+            next: string[];
+          }[];
+        };
+      }
+    ).result;
+    expect(beforeBlocks.ready).toBe(false);
+    expect(beforeBlocks.blocks.map((b) => b.instance)).toEqual([
+      "alpha",
+      "grantme",
+      "missing",
+    ]);
+    expect(beforeBlocks.blocks[0]).toMatchObject({
+      instance: "alpha",
+      blockId: "example.org/alpha",
+      status: "admission_required",
+    });
+    expect(beforeBlocks.blocks[1]).toMatchObject({
+      instance: "grantme",
+      blockId: "example.org/grantme",
+      status: "admission_required",
+      missingEffects: ["alpha:write"],
+    });
+    expect(beforeBlocks.blocks[2]).toMatchObject({
+      instance: "missing",
+      source: { path: "./blocks/missing" },
+      status: "source_missing",
+      missingEffects: [],
+    });
+
+    const alphaDigest = beforeBlocks.blocks[0]!.digest!;
+    const grantDigest = beforeBlocks.blocks[1]!.digest!;
+    expect(
+      await relay(opened.call, "block.admit", { digest: alphaDigest }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await relay(opened.call, "block.admit", { digest: grantDigest }),
+    ).toMatchObject({ ok: true });
+
+    const afterAdmit = await opened.call("block.reconcile");
+    expect(afterAdmit).toMatchObject({
+      ok: true,
+      result: {
+        ready: false,
+        blocks: [
+          { instance: "alpha", status: "ready", missingEffects: [], next: [] },
+          {
+            instance: "grantme",
+            status: "grants_required",
+            missingEffects: ["alpha:write"],
+            next: [
+              `npx forge config grant --digest ${grantDigest} --effects '["alpha:write"]'`,
+            ],
+          },
+          { instance: "missing", status: "source_missing" },
+        ],
+      },
+    });
+    expect(existsSync(marker)).toBe(false);
+
+    expect(
+      await relay(opened.call, "config.grant", {
+        digest: grantDigest,
+        effects: ["alpha:write"],
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await opened.call("block.reconcile")).toMatchObject({
+      ok: true,
+      result: {
+        ready: false,
+        blocks: [
+          { instance: "alpha", status: "ready" },
+          {
+            instance: "grantme",
+            status: "ready",
+            missingEffects: [],
+            next: [],
+          },
+          { instance: "missing", status: "source_missing" },
+        ],
+      },
+    });
+  } finally {
+    await opened?.assembly.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("block.reconcile keeps configuration, provider and path failures distinct and private", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-reconcile-invalid-"));
+  const root = join(sandbox, "project");
+  const outside = join(sandbox, "Alice Smith (private)", "secret-block");
+  let opened: Awaited<ReturnType<typeof openDevice>> | undefined;
+  try {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    mkdirSync(join(root, "node_modules"), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, join(root, "node_modules", "linked"), "junction");
+    const slotted = join(root, "blocks", "it's slotted");
+    writeCustomBlock(slotted, { id: "example.org/slotted", op: "slotted.run" });
+    const manifestPath = join(slotted, "forge.block.json");
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        ...(JSON.parse(readFileSync(manifestPath, "utf8")) as object),
+        requires: [{ slot: "remote", interface: "example.remote@1.0.0" }],
+      }),
+    );
+    mkdirSync(join(root, "blocks", "broken"));
+    writeFileSync(join(root, "blocks", "broken", "forge.block.json"), "{}");
+    const config = join(root, ".forge/config.yaml");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: {
+          linked: { source: { package: "linked" } },
+          pathname: { source: { package: outside.replaceAll("\\", "/") } },
+          slotted: { source: { path: "./blocks/it's slotted" } },
+          unprefixed: { source: { path: "blocks/broken" } },
+          uninstalled: { source: { package: "not-installed" } },
+        },
+      }),
+    );
+    opened = await openDevice(root, join(sandbox, "device"));
+    const result = await opened.call("block.reconcile");
+    expect(result).toMatchObject({
+      ok: true,
+      result: {
+        ready: false,
+        blocks: [
+          { instance: "linked", status: "invalid" },
+          {
+            instance: "pathname",
+            status: "invalid",
+            source: { package: "[invalid package name]" },
+          },
+          {
+            instance: "slotted",
+            status: "invalid",
+            next: ["npx forge block check './blocks/it'\\''s slotted'"],
+          },
+          { instance: "uninstalled", status: "source_missing" },
+          {
+            instance: "unprefixed",
+            status: "invalid",
+            next: ["npx forge block check ./blocks/broken"],
+          },
+        ],
+      },
+    });
+    const serialized = JSON.stringify(result);
+    for (const fragment of ["Alice", "Smith", "private)", "secret-block"])
+      expect(serialized).not.toContain(fragment);
+    await opened.assembly.close();
+    opened = undefined;
+
+    writeFileSync(config, "[]");
+    opened = await openDevice(root, join(sandbox, "device"));
+    expect(await opened.call("block.reconcile")).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_INVALID" },
+    });
+  } finally {
+    await opened?.assembly.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("block.reconcile names custom project-state write operations blocked on a cloud-bound project", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-reconcile-cloud-"));
+  const root = join(sandbox, "project");
+  const device = join(sandbox, "device");
+  const identity = "11111111-1111-4111-8111-111111111111";
+  let opened: Awaited<ReturnType<typeof openDevice>> | undefined;
+  try {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeFileSync(
+      join(root, ".forge/project.json"),
+      JSON.stringify({ schema: 1, id: identity }),
+    );
+    writeFileSync(
+      join(root, ".forge/cloud.json"),
+      JSON.stringify({
+        schema: 1,
+        identity,
+        origin: "https://cloud.example",
+        project: "sample-project",
+      }),
+    );
+    writeCustomBlock(join(root, "blocks", "writer"), {
+      id: "example.org/writer",
+      op: "writer.save",
+      context: "project",
+      effects: ["writer:write"],
+    });
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: { writer: { source: { path: "./blocks/writer" } } },
+      }),
+    );
+
+    opened = await openDevice(root, device);
+    expect(await opened.call("block.reconcile")).toMatchObject({
+      ok: true,
+      result: {
+        ready: false,
+        cloudBound: true,
+        blocks: [
+          {
+            instance: "writer",
+            blockId: "example.org/writer",
+            status: "admission_required",
+            missingEffects: ["writer:write"],
+            cloudBlockedOperations: ["writer.save"],
+          },
+        ],
+      },
+    });
+  } finally {
+    await opened?.assembly.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30_000);

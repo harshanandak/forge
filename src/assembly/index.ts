@@ -153,6 +153,7 @@ import {
 } from "../adapters/process/index.ts";
 import {
   blockCapture,
+  blockSourceMissing,
   captureShippedBlock,
   resolveBlock,
   resolveConfiguredBlock,
@@ -259,6 +260,7 @@ const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
 const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
+const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
 const loadReportDebug = lazy(() => import("./report-debug.ts"));
 const loadReportTracker = lazy(() => import("./report-tracker.ts"));
 const loadReportSendRequest = lazy(() => import("./report-send-request.ts"));
@@ -3137,6 +3139,39 @@ async function assemble(
                 warnings,
               };
             return { ...success(request.op, synced), warnings };
+          }
+          if (request.op === "block.reconcile") {
+            if (existsSync(join(deviceRoot, "trust.sqlite")))
+              await ensureTrust(false);
+            checkCancellation(signal);
+            const current = snapshot(
+              call,
+              false,
+              false,
+              undefined,
+              "configured",
+            );
+            if (!current.show.valid)
+              throw new ForgeFailure(configError(current.show.problems));
+            const cloudBound =
+              cloudBindingMod?.cloudBinding(root, home, undefined, stateRoot)
+                .kind === "bound";
+            const { reconcileBlocks } = await loadBlockReconcile();
+            checkCancellation(signal);
+            const reconciled = reconcileBlocks({
+              root,
+              blocks: current.document.blocks,
+              captured: current.blocks,
+              unavailable: current.unavailable,
+              sourceMissing: (source) => blockSourceMissing(root, source),
+              trust,
+              readTrust,
+              cloudBound,
+            });
+            return {
+              ...success(request.op, reconciled),
+              warnings: call.warnings,
+            };
           }
           if (request.op === "block.check" || request.op === "block.add") {
             await ensureTrust(false);
