@@ -1288,7 +1288,7 @@ function slug(title: string): string {
   return words.slice(0, 60).replace(/-+$/g, "") || "decision";
 }
 function formatId(pattern: string, number: number): string {
-  const first = pattern.indexOf("N");
+  const first = pattern.search(/N+$/);
   const width = pattern.length - first;
   const digits = String(number);
   if (digits.length > width)

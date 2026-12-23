@@ -253,3 +253,21 @@ test("decision propose and supersede refuse numbers wider than idPattern before 
   })) as { status: string };
   expect(shown.status).toBe("adopted");
 });
+
+test("a decision id keeps a prefix that contains N and measures only the trailing digits", async () => {
+  const { entry, state } = setup();
+  const propose = (highest: number) =>
+    entry["decision.propose"]!({
+      input: { title: `After ${highest}`, text: "Prefix with N" },
+      config: { decisions: { idPattern: "NOTE-N", highest } },
+      services: { state, levels: state, crypto },
+    });
+  expect(await propose(0)).toMatchObject({ id: "NOTE-1" });
+  let caught: unknown;
+  try {
+    await propose(9);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toMatchObject({ error: { code: "INPUT_INVALID" } });
+});
