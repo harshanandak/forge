@@ -3319,8 +3319,6 @@ module.exports = {
     const { source, number } = found;
     if (source.readOnly)
       return { status: "read_only" as const, id: qualified(input.id) };
-    if (source.level === input.to)
-      return { status: "same_level" as const, id: qualified(input.id) };
     const key = noteKey(number);
     const existing = source.state.get(key);
     if (!existing)
@@ -3336,6 +3334,8 @@ module.exports = {
             to: value.movedTo,
             transfer: qualified(input.id),
           };
+    if (source.level === input.to)
+      return { status: "same_level" as const, id: qualified(input.id) };
     if (existing.revision !== input.expectRevision)
       fail(
         "REVISION_CONFLICT",
