@@ -101,6 +101,9 @@ function refresherOptions(
   return deps.cloud?.fetch === undefined ? {} : undefined;
 }
 
+export const UNSUPPORTED_PROJECT_WRITE_REPAIR =
+  "Use cloud-served forge issue commands for issue work. For device-only notes, use memory.add with level=device; block authors must declare context=device and use device state. Other project-state writes must wait until their blocks have cloud versions (forge-1345). Do not run forge store reinit or remove the cloud binding to bypass this refusal.";
+
 /** Recheck authority for every writable owner, including an already cached owner. */
 export function refuseUnsupportedProjectWrite(
   root: string,
@@ -113,8 +116,7 @@ export function refuseUnsupportedProjectWrite(
       message:
         "This project is connected to Forge cloud. Local project-state writes are unavailable because this block has no cloud version.",
       retry: checkingAuthority() ? "reconcile_first" : "never",
-      repair:
-        "Use cloud-served forge issue commands for issue work. For device-only notes, use memory.add with level=device; block authors must declare context=device and use device state. Other project-state writes must wait until their blocks have cloud versions (forge-1345). Do not run forge store reinit or remove the cloud binding to bypass this refusal.",
+      repair: UNSUPPORTED_PROJECT_WRITE_REPAIR,
     });
 }
 

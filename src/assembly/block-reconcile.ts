@@ -8,14 +8,20 @@ import type { CapturedBlock } from "../core/catalog/index.ts";
 import type { TrustRecord, TrustStore } from "../core/trust/index.ts";
 import type { BlockInstance, BlockSource } from "../generated/types.ts";
 import { isPackageName } from "./capture.ts";
+import { UNSUPPORTED_PROJECT_WRITE_REPAIR } from "./cloud-authority.ts";
 import type { UnavailableBlock } from "./index.ts";
+import { writesProjectState } from "./state-namespace.ts";
 
 export type ReconcileStatus =
   | "ready"
   | "source_missing"
   | "invalid"
   | "admission_required"
-  | "grants_required";
+  | "grants_required"
+  | "cloud_unsupported";
+
+const CLOUD_UNSUPPORTED_PROJECT_STATE_REASON =
+  "This block needs project state, which cloud-bound projects do not support yet.";
 
 export interface ReconcileBlockResult {
   readonly instance: string;
@@ -84,18 +90,27 @@ function relativeSource(
 function cloudBlockedOperations(
   block: CapturedBlock,
   instance: BlockInstance,
-): readonly string[] {
+): {
+  readonly blocked: readonly string[];
+  readonly unblockedEffects: ReadonlySet<string>;
+} {
   const blocked: string[] = [];
+  const unblockedEffects = new Set<string>();
   for (const [declaredOp, declaration] of Object.entries(
     block.manifest.operations,
   )) {
-    const writesProject =
-      (declaration.context === "project" || declaration.context === "leased") &&
-      declaration.effects.some((effect) => effect.endsWith(":write"));
-    if (writesProject)
+    if (
+      writesProjectState(declaredOp, declaration.context, declaration.effects)
+    ) {
       blocked.push(renamedOperation(declaredOp, instance.rename));
+      continue;
+    }
+    for (const effect of declaration.effects) unblockedEffects.add(effect);
   }
-  return blocked.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return {
+    blocked: blocked.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    unblockedEffects,
+  };
 }
 
 function declaredEffects(block: CapturedBlock): readonly string[] {
@@ -151,15 +166,27 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
           if (!granted.has(effect)) missingEffects.push(effect);
         }
       }
+      const cloud = input.cloudBound
+        ? cloudBlockedOperations(captured, instance)
+        : undefined;
+      const blocked = cloud?.blocked ?? [];
+      const grantableMissing =
+        blocked.length > 0
+          ? missingEffects.filter((effect) =>
+              cloud!.unblockedEffects.has(effect),
+            )
+          : missingEffects;
       const status: ReconcileStatus = !admitted
         ? "admission_required"
         : missingEffects.length > 0
           ? "grants_required"
-          : "ready";
+          : blocked.length > 0
+            ? "cloud_unsupported"
+            : "ready";
       const next: string[] = [];
       if (!admitted)
         next.push(localForgeCommand(["block", "admit", captured.digest]));
-      if (missingEffects.length > 0)
+      if (grantableMissing.length > 0)
         next.push(
           localForgeCommand([
             "config",
@@ -167,12 +194,10 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
             "--digest",
             captured.digest,
             "--effects",
-            JSON.stringify(missingEffects),
+            JSON.stringify(grantableMissing),
           ]),
         );
-      const blocked = input.cloudBound
-        ? cloudBlockedOperations(captured, instance)
-        : undefined;
+      if (blocked.length > 0) next.push(UNSUPPORTED_PROJECT_WRITE_REPAIR);
       blocks.push({
         instance: name,
         blockId: captured.manifest.id,
@@ -181,8 +206,11 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
         status,
         missingEffects,
         next,
-        ...(blocked && blocked.length > 0
-          ? { cloudBlockedOperations: blocked }
+        ...(blocked.length > 0
+          ? {
+              reason: CLOUD_UNSUPPORTED_PROJECT_STATE_REASON,
+              cloudBlockedOperations: blocked,
+            }
           : {}),
       });
       continue;
