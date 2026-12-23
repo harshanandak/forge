@@ -384,9 +384,9 @@ async function dispatchRaw(
       return failure("INPUT_INVALID", "Invalid catalog invocation request.");
     const request = checked.value;
     if (options.catalogCallPolicy !== undefined && !options.readOnly) {
-      const target = catalog
-        .list(request.op)
-        .find((candidate) => candidate.op === request.op);
+      const target = [...discoveryOperations, ...catalog.list(request.op)].find(
+        (candidate) => candidate.op === request.op,
+      );
       if (
         target !== undefined &&
         (target.declaration.callers?.includes(options.caller) ??

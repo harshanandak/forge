@@ -274,6 +274,11 @@ export function createMcpHandlers(
     ]),
   );
   const listedNameByOp = new Map<string, string>();
+  for (const entry of discoveryOperations) {
+    const name = mcpToolName(entry.op);
+    if (entry.declaration.callers.includes("agent") && name !== undefined)
+      listedNameByOp.set(entry.op, name);
+  }
   for (const tool of selected.tools) {
     const candidate = byName.get(tool.name);
     if (candidate !== undefined) listedNameByOp.set(candidate.op, tool.name);

@@ -343,3 +343,28 @@ test("compact respects custom prefix, explicit expose, readOnly, foregroundOnly,
     } as unknown as McpExposure),
   ).toThrow(RangeError);
 });
+
+test.each([
+  ["block.add", "block_add"],
+  ["skills.sync", "skills_sync"],
+])(
+  "compact catalog_call refuses the built-in write %s and names its tool",
+  async (op, tool) => {
+    const handlers = createMcpHandlers(
+      fakeCatalog(sampleWorkEntries()),
+      { profile: "compact", toolPrefix: "fx" },
+      { compactOperations: COMPACT_MCP_OPERATIONS },
+    );
+    expect(handlers.listTools().map(({ name }) => name)).toContain(tool);
+    expect(
+      await handlers.callTool("catalog_call", { op, input: {} }),
+    ).toMatchObject({
+      ok: false,
+      op,
+      error: {
+        code: "UNAVAILABLE",
+        repair: `Call the typed tool ${tool} directly.`,
+      },
+    });
+  },
+);
