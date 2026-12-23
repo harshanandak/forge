@@ -56,3 +56,34 @@ test("memory search finds one-character CJK, letter and digit terms while droppi
   const stopI = await search({ query: "i" });
   expect(stopI.matched).toBe(0);
 });
+
+test("memory search refuses level device combined with projects before opening any peer store", async () => {
+  const { entry, state } = setup();
+  const opened: string[] = [];
+  const levels = {
+    inProject: true,
+    caller: "agent" as const,
+    project: async () => undefined,
+    peer: async (ref: string) => {
+      opened.push(ref);
+      return { status: "not_found" as const };
+    },
+  };
+  let caught: unknown;
+  try {
+    await entry["memory.search"]!({
+      input: { query: "note", level: "device", projects: ["other-project"] },
+      services: { state, levels, crypto },
+    });
+  } catch (error) {
+    caught = error;
+  }
+  expect((caught as { error?: { code?: string; message?: string } })?.error?.code).toBe(
+    "INPUT_INVALID",
+  );
+  expect(
+    (caught as { error?: { message?: string } })?.error?.message,
+  ).toContain("omit level");
+  expect(opened).toEqual([]);
+});
+

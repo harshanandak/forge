@@ -2433,6 +2433,11 @@ module.exports = {
   }) => {
     // Inside a project a search covers that project and the device. Another project is searched
     // only when the caller names it, and its notes come back read-only.
+    if (input.level === "device" && (input.projects?.length ?? 0) > 0)
+      fail(
+        "INPUT_INVALID",
+        'level "device" cannot be combined with projects; omit level to search device and named projects, or omit projects for a device-only search',
+      );
     const sources: Source[] = [];
     const unreachable: Unreached[] = [];
     if (input.level !== "project") sources.push(deviceSource(services.state));
