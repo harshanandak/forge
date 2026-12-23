@@ -87,3 +87,77 @@ test("memory search refuses level device combined with projects before opening a
   expect(opened).toEqual([]);
 });
 
+test("memory search binds cursor to source set and order and refuses old-format cursors", async () => {
+  const { entry, state } = setup();
+  const peerA = memoryState();
+  const peerB = memoryState();
+  const peerC = memoryState();
+  const stores = new Map([
+    ["alpha", { id: "aaaaaaaaaaaaaaaa", name: "alpha", state: peerA }],
+    ["beta", { id: "bbbbbbbbbbbbbbbb", name: "beta", state: peerB }],
+    ["gamma", { id: "cccccccccccccccc", name: "gamma", state: peerC }],
+  ]);
+  for (const [name, store] of stores) {
+    for (let i = 0; i < 2; i += 1) {
+      await entry["memory.add"]!({
+        input: { level: "device", text: `cursorbind ${name} note ${i}` },
+        services: { state: store.state, levels: store.state, crypto },
+      });
+    }
+  }
+  const levels = {
+    inProject: false,
+    caller: "agent" as const,
+    project: async () => undefined,
+    peer: async (ref: string) => {
+      const found = stores.get(ref);
+      return found
+        ? {
+            status: "found" as const,
+            identity: { id: found.id, name: found.name },
+            state: found.state,
+          }
+        : { status: "not_found" as const };
+    },
+  };
+  const search = (input: Record<string, unknown>) =>
+    entry["memory.search"]!({
+      input,
+      services: { state, levels, crypto },
+    }) as Promise<{ next?: string; hits: unknown[] }>;
+  const first = await search({
+    query: "cursorbind",
+    projects: ["alpha", "beta"],
+    limit: 1,
+  });
+  expect(first.next).toBeDefined();
+  expect(first.next).not.toContain("alpha");
+  expect(first.next).not.toContain("beta");
+  expect(first.next).not.toContain("aaaaaaaaaaaaaaaa");
+  const sameSet = await search({
+    query: "cursorbind",
+    projects: ["alpha", "beta"],
+    limit: 1,
+    cursor: first.next,
+  });
+  expect(sameSet.hits).toHaveLength(1);
+  for (const bad of [
+    { query: "cursorbind", projects: ["alpha", "gamma"], limit: 1, cursor: first.next },
+    { query: "cursorbind", projects: ["beta", "alpha"], limit: 1, cursor: first.next },
+    { query: "cursorbind", projects: ["alpha", "beta"], limit: 1, cursor: "3.3.3:1" },
+  ]) {
+    let caught: unknown;
+    try {
+      await search(bad);
+    } catch (error) {
+      caught = error;
+    }
+    const err = (caught as { error?: { code?: string; message?: string } })?.error;
+    expect(err?.code).toBe("INPUT_INVALID");
+    expect(err?.message).toContain(
+      "This cursor belongs to a search over other levels or projects",
+    );
+  }
+});
+
+

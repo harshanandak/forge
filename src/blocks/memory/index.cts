@@ -2452,22 +2452,31 @@ module.exports = {
         sources.push(other);
     }
     const wanted = [...new Set(terms(input.query).map(stem))];
-    // Each source keeps its own bound: a page looks at the newest notes of each source below its
-    // bound, and the sources share one window of SEARCH_WINDOW records. The cursor continues inside
-    // the window (skip) and then on to each source's next older window, so every note can be
-    // reached; a source with nothing older is marked x.
-    const [boundText = "", skipText = "0"] = (input.cursor ?? "").split(":");
+    const cursorDigest = services.crypto
+      .sha256(
+        JSON.stringify([
+          input.level ?? null,
+          ...sources.map((source) => source.prefix),
+        ]),
+      )
+      .slice(0, 16);
+    const cursorMismatch =
+      "This cursor belongs to a search over other levels or projects; repeat that search's level and projects";
+    const parts = input.cursor === undefined ? [] : input.cursor.split(":");
+    if (
+      input.cursor !== undefined &&
+      (parts.length !== 3 || parts[0] !== cursorDigest)
+    )
+      fail("INPUT_INVALID", cursorMismatch);
+    const boundText = parts[1] ?? "";
+    const skipText = parts[2] ?? "0";
     const bounds =
       input.cursor === undefined
         ? sources.map(() => 0)
         : boundText
             .split(".")
             .map((bound) => (bound === "x" ? -1 : Number(bound)));
-    if (bounds.length !== sources.length)
-      fail(
-        "INPUT_INVALID",
-        "This cursor belongs to a search over other levels or projects; repeat that search's level and projects",
-      );
+    if (bounds.length !== sources.length) fail("INPUT_INVALID", cursorMismatch);
     const skip = Number(skipText);
     const window = Math.max(
       1,
@@ -2574,7 +2583,7 @@ module.exports = {
       return first ? first.number + 1 : -1;
     });
     const encode = (values: readonly number[], at: number) =>
-      `${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}`;
+      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}`;
     const olderBounds = pages.map((page) => {
       const oldest = page.records[page.records.length - 1];
       return page.older && oldest ? oldest.number : -1;

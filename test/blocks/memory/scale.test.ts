@@ -547,7 +547,11 @@ test("integration: a 1,200-note device restores page by page and is searched ins
   const older = done(
     await h.call(
       "memory.search",
-      { query: "topic3", limit: 5, cursor: "201:0" },
+      {
+        query: "topic3",
+        limit: 5,
+        cursor: `${found.next!.split(":")[0]}:201:0`,
+      },
       agent,
     ),
   ) as { scanned: number };
