@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   checkIngressFormat,
   MIN_FORMAT_VAR,
@@ -12,6 +13,7 @@ const { smoke } = (await import(path)) as {
     project: string,
     bearer: string,
     request: (url: string, init: RequestInit) => Promise<Response>,
+    afterDeploy?: boolean,
   ) => Promise<string>;
 };
 const origin = "https://worker.test";
@@ -105,9 +107,19 @@ function fakeWorker(visibleProject: string, flags: FakeFlags = {}) {
   return { request, requested, methods };
 }
 
-function probe(visibleProject = "demo", flags: FakeFlags = {}) {
+function probe(
+  visibleProject = "demo",
+  flags: FakeFlags = {},
+  afterDeploy = true,
+) {
   const fake = fakeWorker(visibleProject, flags);
-  const result = smoke(origin, "demo", flags.bearer ?? "fixture", fake.request);
+  const result = smoke(
+    origin,
+    "demo",
+    flags.bearer ?? "fixture",
+    fake.request,
+    afterDeploy,
+  );
   return { result, requested: fake.requested, methods: fake.methods };
 }
 
@@ -155,6 +167,29 @@ test("smoke fails when a compact check breaks and the message leaks no bearer", 
     expect(error).toMatch(pattern);
     expect(error).not.toContain("fixture");
   }
+}, 3000);
+
+test("the check before a deploy passes on a Worker without the compact list and only the check after it asks for one", async () => {
+  const { result, requested, methods } = probe(
+    "demo",
+    { allowUnknownProfile: true, dropCatalogTool: "catalog_search" },
+    false,
+  );
+  expect(await result).toContain("list_projects passed");
+  expect(methods).toEqual(["initialize", "tools/list", "tools/call"]);
+  expect(requested.filter((entry) => entry.includes("profile="))).toEqual([]);
+  const workflow = readFileSync(
+    new URL("../../.github/workflows/deploy-cloud.yml", import.meta.url),
+    "utf8",
+  );
+  const [before = "", after = ""] = workflow.split(
+    "- name: Deploy the reviewed Worker",
+  );
+  expect(before).toMatch(/run: node cloud\/scripts\/smoke\.mjs$/m);
+  expect(before).not.toContain("--after-deploy");
+  expect(after).toMatch(
+    /run: node cloud\/scripts\/smoke\.mjs --after-deploy$/m,
+  );
 }, 3000);
 
 test("without a bearer the smoke stops after anonymous checks", async () => {

@@ -3,7 +3,13 @@ import { isProjectName } from "../src/project-name.ts";
 const COMPACT_BUDGET_BYTES = 12 * 1024;
 const CATALOG_TOOLS = ["catalog_search", "catalog_describe", "catalog_call"];
 
-export async function smoke(origin, project, bearer, request = fetch) {
+export async function smoke(
+  origin,
+  project,
+  bearer,
+  request = fetch,
+  afterDeploy = false,
+) {
   const base = new URL(origin);
   if (
     base.protocol !== "https:" ||
@@ -89,6 +95,8 @@ export async function smoke(origin, project, bearer, request = fetch) {
     !projects.structuredContent.projects.includes(project)
   )
     throw new Error("MCP project not visible");
+  if (!afterDeploy)
+    return "Landing, discovery, challenges, initialize, tools/list and list_projects passed.";
   const encoder = new TextEncoder();
   for (const path of [
     "/mcp?profile=compact",
@@ -133,5 +141,13 @@ if (import.meta.main) {
   const { CLOUD_ORIGIN, CLOUD_PROJECT, CLOUD_MCP_BEARER } = process.env;
   if (!CLOUD_MCP_BEARER)
     throw new Error("Authenticated MCP smoke requires a bearer");
-  console.log(await smoke(CLOUD_ORIGIN, CLOUD_PROJECT, CLOUD_MCP_BEARER));
+  console.log(
+    await smoke(
+      CLOUD_ORIGIN,
+      CLOUD_PROJECT,
+      CLOUD_MCP_BEARER,
+      fetch,
+      process.argv.includes("--after-deploy"),
+    ),
+  );
 }

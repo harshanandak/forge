@@ -93,7 +93,7 @@ jobs:
       - name: Verify landing, OAuth and authenticated MCP after deployment
         env:
           CLOUD_MCP_BEARER: ${{ secrets.CLOUD_MCP_BEARER }}
-        run: node cloud/scripts/smoke.mjs
+        run: node cloud/scripts/smoke.mjs --after-deploy
       - if: always()
         working-directory: cloud
         run: node -e "require('node:fs').rmSync('wrangler.local.json', { force:true })"
