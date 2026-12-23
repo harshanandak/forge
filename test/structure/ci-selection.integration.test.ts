@@ -1,10 +1,11 @@
 import { afterAll, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { classifyChangeManifest } from "../../tools/ci/change-scope.ts";
+import { removeFixtureRoot } from "../blocks/report/fixture-cleanup.ts";
 import { importHistory } from "../support/git-history.ts";
 
 const workValue = "src/blocks/work/value.ts";
@@ -97,7 +98,7 @@ const mergedFiles = treeWith({
 let seededRepo: { cwd: string; ancestor: string } | undefined;
 
 afterAll(() => {
-  if (seededRepo) rmSync(seededRepo.cwd, { recursive: true, force: true });
+  if (seededRepo) removeFixtureRoot(seededRepo.cwd);
 });
 
 function baseRepo() {
@@ -114,7 +115,7 @@ async function withRepo(
     cpSync(base.cwd, cwd, { recursive: true });
     await run(fixture(cwd, base.ancestor));
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    removeFixtureRoot(cwd);
   }
 }
 
