@@ -118,6 +118,14 @@ test("compact profile pins its names and stays under a byte ceiling", () => {
   ].sort();
   expect(tools.map((tool) => tool.name).sort()).toEqual(expected);
   expect(tools.filter((tool) => "outputSchema" in tool)).toEqual([]);
+  const readOnly = (from: typeof tools, name: string) =>
+    from.find((tool) => tool.name === name)?.annotations?.readOnlyHint;
+  expect(readOnly(tools, "catalog_call")).toBe(true);
+  for (const write of ["block_add", "skills_sync", "issue_comment"])
+    expect(readOnly(tools, write)).toBe(false);
+  expect(readOnly(createMcpHandlers(catalog).listTools(), "catalog_call")).toBe(
+    false,
+  );
   expect(
     new TextEncoder().encode(JSON.stringify({ tools })).length,
   ).toBeLessThanOrEqual(COMPACT_TOOL_LIST_CEILING_BYTES);

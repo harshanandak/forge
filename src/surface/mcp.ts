@@ -363,11 +363,11 @@ export function createMcpHandlers(
     return [trimmed];
   };
   const coreTools = discoveryOperations.flatMap((entry) => {
-    if (!exposure.readOnly || entry.declaration.effects.length === 0)
-      return [entry];
-    return entry.op === "catalog.call"
-      ? [{ ...entry, declaration: { ...entry.declaration, effects: [] } }]
-      : [];
+    if (entry.op === "catalog.call" && (exposure.readOnly || compact))
+      return [{ ...entry, declaration: { ...entry.declaration, effects: [] } }];
+    return exposure.readOnly && entry.declaration.effects.length > 0
+      ? []
+      : [entry];
   });
   return {
     listTools: () => [
