@@ -46,17 +46,21 @@ export type Run = {
 };
 
 export function gateState(pr: PullRequest): string {
-  const gate = pr.statusCheckRollup
-    .filter((check) => check.name === "CI Gate")
-    .sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""))
-    .at(-1);
-  if (!gate)
-    return pr.statusCheckRollup.some(
+  const gates = pr.statusCheckRollup.filter(
+    (check) => check.name === "CI Gate",
+  );
+  const undecided = gates.length > 0 ? gates : pr.statusCheckRollup;
+  if (
+    undecided.some(
       (check) => check.status !== undefined && check.status !== "COMPLETED",
     )
-      ? "pending"
-      : "missing";
-  return (gate.conclusion || gate.status || "unknown").toLowerCase();
+  )
+    return "pending";
+  const latest = gates
+    .sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""))
+    .at(-1);
+  if (!latest) return "missing";
+  return (latest.conclusion || "unknown").toLowerCase();
 }
 
 type CodexState = {
