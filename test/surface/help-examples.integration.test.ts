@@ -83,6 +83,16 @@ for (const shell of shells) {
         expect(examples).toHaveLength(1);
         cases.push({ op, example: examples[0]! });
       }
+      for (const entry of assembly.catalog.list()) {
+        const page = await runCli(
+          assembly.catalog,
+          [entry.op, "--help"],
+          localCall(assembly),
+        );
+        expect(page.stdout, `forge ${entry.op} --help`).not.toContain(
+          "undefined",
+        );
+      }
       const bin = resolve("dist/bin/forge.js").replaceAll("\\", "/");
       const bash = windows
         ? join(

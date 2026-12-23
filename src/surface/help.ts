@@ -71,7 +71,14 @@ function synopsis(entry: McpCandidate): string {
         (key): key is string =>
           typeof key === "string" && !positional.includes(key),
       )
-      .map((key) => `--${flagName(key)} <${key}>`),
+      .map((key) => {
+        const flag = flagName(key);
+        return flag === undefined
+          ? `${key} <${schemaType(
+              record(schema.properties)?.[key],
+            )}> (required, --input only)`
+          : `--${flag} <${key}>`;
+      }),
   ].join(" ");
 }
 
@@ -139,8 +146,12 @@ export function renderHelp(
             property?.["x-cli-switch"] === true
               ? ""
               : ` <${schemaType(value)}>`;
+          const flag = flagName(key);
+          const marker = required.includes(key) ? "required" : "optional";
           lines.push(
-            `  --${flagName(key)}${argument} (${required.includes(key) ? "required" : "optional"})  ${meaning}`,
+            flag === undefined
+              ? `  ${key}${argument} (${marker}, --input only)  ${meaning}`
+              : `  --${flag}${argument} (${marker})  ${meaning}`,
           );
         }
       }
