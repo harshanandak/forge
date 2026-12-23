@@ -108,10 +108,6 @@ import { record } from "../surface/dispatch.ts";
 import { discoveryOperations } from "../generated/core-discovery.ts";
 import { createStateClient } from "./state-client.ts";
 import {
-  assertLocalSnapshotRev,
-  snapshotRevFromInput,
-} from "./snapshot-rev.ts";
-import {
   attachReadTrace,
   createReadTraceStore,
   READ_TRACE_MISS,
@@ -4308,15 +4304,6 @@ async function assemble(
                   asyncLevels ||
                   interfaceSatisfies(PROJECT_STATE, binding.interface);
                 const operation = current.catalog.resolve(scope.op).operation;
-                const blockSource = current.document.blocks[instance]!.source;
-                const builtinBlock =
-                  "builtin" in blockSource ? blockSource.builtin : undefined;
-                const snapshotRev = snapshotRevFromInput(
-                  builtinBlock,
-                  operation.declaredOp,
-                  request.input,
-                );
-                let snapshotIncarnation: string | undefined;
                 const write =
                   operationWritesNamespace(
                     operation.declaredOp,
@@ -4371,8 +4358,7 @@ async function assemble(
                     continue;
                   }
                   // Register ordinary project writes too, retaining their original lease context.
-                  const openedProject = await opened.levels.project();
-                  snapshotIncarnation = openedProject?.projectId;
+                  await opened.levels.project();
                 }
                 const storage =
                   context.variant === "device" ? deviceState : projectState;
@@ -4441,11 +4427,6 @@ async function assemble(
                   }
                   continue;
                 }
-                if (snapshotRev !== undefined && write && !snapshotIncarnation)
-                  refuse(
-                    "CONTEXT_MISSING",
-                    "No bound project id found for snapshot_rev check.",
-                  );
                 const client = createStateClient({
                   owner,
                   namespace,
@@ -4462,18 +4443,6 @@ async function assemble(
                     call.didCommit = true;
                   },
                   ...(tracker && { allocated: tracker.allocated }),
-                  ...(snapshotRev !== undefined &&
-                    write &&
-                    owner &&
-                    snapshotIncarnation && {
-                      writeGuard: () =>
-                        assertLocalSnapshotRev(
-                          owner,
-                          namespace!,
-                          snapshotIncarnation,
-                          snapshotRev,
-                        ),
-                    }),
                 });
                 if (filing) {
                   const host = reportHost(manifestRoot, scopeRoot, home, mcp);

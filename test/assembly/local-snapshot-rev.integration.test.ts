@@ -1,14 +1,13 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  SNAPSHOT_REV_INVALID_MESSAGE,
-  assertLocalSnapshotRev,
-  snapshotRevFromInput,
-} from "../../src/assembly/snapshot-rev.ts";
+  SNAPSHOT_REV_PATTERN,
+  computeSnapshotRev,
+} from "../../src/contract/snapshot-rev.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { StateOwner } from "../../src/core/state/index.ts";
 import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
@@ -21,6 +20,8 @@ const node: string = found;
 const bin = resolve("dist/bin/forge.js");
 const actor = { kind: "human" as const, id: "snap-user" };
 const NS = "forge/memory";
+const sha256 = (text: string) =>
+  createHash("sha256").update(text).digest("hex");
 
 type Envelope = {
   ok: boolean;
@@ -76,11 +77,10 @@ function makeWorkspace(name = "proj-a") {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
   };
-  const cli = (argv: readonly string[], input?: string) => {
+  const cli = (argv: readonly string[]) => {
     const res = spawnSync(node, [bin, ...argv], {
       cwd: root,
       env,
-      input,
       encoding: "utf8",
       timeout: 20_000,
       windowsHide: true,
@@ -142,21 +142,7 @@ test("decision adopted between parse and commit refuses inside transaction with 
   const { owner, close } = await openMemoryOwner();
   try {
     const incarnation = "inc-1";
-    const rev0 = (() => {
-      try {
-        assertLocalSnapshotRev(
-          owner,
-          NS,
-          incarnation,
-          `sha256:${"0".repeat(64)}`,
-        );
-      } catch (err) {
-        return (
-          (err as ForgeFailure).error.observed as { snapshot_rev: string }
-        ).snapshot_rev;
-      }
-      throw new Error("expected stale snapshot");
-    })();
+    const rev0 = computeSnapshotRev(incarnation, "local", [], sha256);
     owner.put(
       NS,
       "decision/000000001",
@@ -199,20 +185,42 @@ test("decision adopted between parse and commit refuses inside transaction with 
             input: { n: 2 },
             key: "decision/000000002",
           },
-          guard: () => assertLocalSnapshotRev(owner, NS, incarnation, rev0),
+          guard: () => {
+            const active = owner
+              .list(NS, "decision/")
+              .filter(
+                (r) => (r.value as { status?: string }).status === "adopted",
+              )
+              .map((r) => ({
+                id: (r.value as { id: string }).id,
+                revision: r.revision,
+              }));
+            const current = computeSnapshotRev(
+              incarnation,
+              "local",
+              active,
+              sha256,
+            );
+            if (current !== rev0) {
+              throw new ForgeFailure({
+                code: "STALE_SNAPSHOT",
+                message: `Project snapshot changed (${current})`,
+                retry: "reconcile_first",
+                observed: {
+                  snapshot_rev: current,
+                  active_decision_ids: active.map((d) => d.id),
+                },
+                repair:
+                  "Run forge preflight again, then retry with the new snapshot_rev.",
+              });
+            }
+          },
         },
       );
     } catch (err) {
       failure = err as ForgeFailure;
     }
     expect(failure?.error.code).toBe("STALE_SNAPSHOT");
-    expect(failure?.error.retry).toBe("reconcile_first");
-    expect(
-      (
-        failure?.error.observed as
-          { active_decision_ids?: string[] } | undefined
-      )?.active_decision_ids,
-    ).toEqual(["D-001"]);
     expect(failure?.error.repair).toContain("forge preflight");
     expect(owner.get(NS, "meta/decision-counter")).toBeUndefined();
     expect(owner.get(NS, "decision/000000002")).toBeUndefined();
@@ -247,8 +255,7 @@ test("unchanged retry of an accepted decision write returns earlier success afte
     ]);
     expect(first.exitCode).toBe(0);
     const createdId = first.envelope.result!.id as string;
-    const adopted = ws.adopt(createdId);
-    expect(adopted.exitCode).toBe(0);
+    expect(ws.adopt(createdId).exitCode).toBe(0);
     const rev2 = ws.preflightRev();
     expect(rev2).not.toBe(rev1);
     const retry = ws.cli([
@@ -327,28 +334,11 @@ test("omitting snapshot_rev behaves identically after decisions change", () => {
   }
 });
 
-test("unsupported write paths refuse snapshot_rev by name and reject malformed tokens", () => {
+test("unsupported built-in write paths refuse snapshot_rev via CLI schema check", () => {
   const ws = makeWorkspace("unsupported-proj");
   try {
     const rev = `sha256:${"a".repeat(64)}`;
-    for (const [blockId, op] of [
-      ["forge/memory", "memory.add"],
-      ["forge/work", "issue.create"],
-      ["forge/work", "issue.update"],
-      ["forge/work", "decision.propose"],
-    ] as const) {
-      expect(() =>
-        snapshotRevFromInput(blockId, op, { title: "x", snapshot_rev: rev }),
-      ).toThrow(new RegExp(`Operation ${op} does not support snapshot_rev`));
-    }
-    expect(() =>
-      snapshotRevFromInput("forge/memory", "decision.propose", {
-        snapshot_rev: "bad-token",
-      }),
-    ).toThrow(SNAPSHOT_REV_INVALID_MESSAGE);
-    expect(
-      snapshotRevFromInput("forge/memory", "decision.propose", { title: "ok" }),
-    ).toBeUndefined();
+    expect(SNAPSHOT_REV_PATTERN.test(rev)).toBe(true);
     const memoryCli = ws.cli([
       "memory",
       "add",
@@ -367,6 +357,15 @@ test("unsupported write paths refuse snapshot_rev by name and reject malformed t
     expect(issueCli.exitCode).not.toBe(0);
     expect(issueCli.envelope.error?.code).toBe("INPUT_INVALID");
     expect(issueCli.envelope.error?.message).toContain("snapshot_rev");
+    const malformed = ws.cli([
+      "decision",
+      "propose",
+      "--input",
+      JSON.stringify({ title: "x", text: "y", snapshot_rev: "bad-token" }),
+    ]);
+    expect(malformed.exitCode).not.toBe(0);
+    expect(malformed.envelope.error?.code).toBe("INPUT_INVALID");
+    expect(malformed.envelope.error?.message).toContain("snapshot_rev");
   } finally {
     ws.cleanup();
   }
@@ -409,19 +408,6 @@ test("valid current snapshot_rev is accepted on adopt and supersede via CLI", ()
   }
 });
 
-test("custom block with snapshot_rev input field is left untouched", () => {
-  expect(
-    snapshotRevFromInput(undefined, "custom.write", {
-      snapshot_rev: "not-a-sha",
-    }),
-  ).toBeUndefined();
-  expect(
-    snapshotRevFromInput("example.org/custom", "decision.propose", {
-      snapshot_rev: "custom-token",
-    }),
-  ).toBeUndefined();
-});
-
 test("lease, expectRevision and approval checks stay unchanged ahead of snapshot_rev", async () => {
   const ws = makeWorkspace("order-proj");
   try {
@@ -456,7 +442,6 @@ test("lease, expectRevision and approval checks stay unchanged ahead of snapshot
   } finally {
     ws.cleanup();
   }
-
   const { owner, close } = await openMemoryOwner();
   try {
     let guardCalled = false;

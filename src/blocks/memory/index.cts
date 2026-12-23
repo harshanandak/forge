@@ -21,10 +21,21 @@ import type {
   PrEvidence,
 } from "./pr-evidence.ts";
 
-declare const fail: (code: string, message: string) => never;
+declare const fail: (
+  code: string,
+  message: string,
+  details?: { readonly observed?: unknown; readonly repair?: string },
+) => never;
 
 const { CLEARING_STATUSES, pullReference, verifyMergedPr } =
   require("./pr-evidence.ts") as typeof import("./pr-evidence.ts");
+const {
+  SNAPSHOT_REV_INVALID_MESSAGE,
+  SNAPSHOT_REV_PATTERN,
+  STALE_SNAPSHOT_MAX_ITEMS,
+  computeSnapshotRev,
+} =
+  require("../../contract/snapshot-rev.ts") as typeof import("../../contract/snapshot-rev.ts");
 
 type Level = "device" | "project";
 interface Services {
@@ -441,8 +452,69 @@ function conflict(error: unknown): boolean {
   const detail = (error as { error?: { code?: unknown } }).error;
   return detail?.code === "REVISION_CONFLICT";
 }
-const retrying = (state: StateClient): RetryStateClient =>
-  state as RetryStateClient;
+type GuardedStateClient = RetryStateClient & {
+  put(
+    key: string,
+    value: unknown,
+    options: { expectRevision: number; guard?: () => void },
+  ): StateRecord;
+  putMany(
+    entries: readonly BatchEntry[],
+    options?: { receiptKey?: string; guard?: () => void },
+  ): readonly StateRecord[];
+};
+const retrying = (state: StateClient): GuardedStateClient =>
+  state as GuardedStateClient;
+async function decisionSnapshotGuard(
+  services: Services,
+  expectedRev: string | undefined,
+): Promise<(() => void) | undefined> {
+  if (expectedRev === undefined) return undefined;
+  if (!SNAPSHOT_REV_PATTERN.test(expectedRev))
+    fail("INPUT_INVALID", SNAPSHOT_REV_INVALID_MESSAGE);
+  const own = await services.levels.project();
+  if (!own)
+    fail(
+      "CONTEXT_MISSING",
+      "No bound project id found for snapshot_rev check.",
+    );
+  const incarnation = own.projectId;
+  return () => {
+    const active: { id: string; revision: number }[] = [];
+    for (const record of services.state.list(DECISION_PREFIX)) {
+      const value = decisionOf(record);
+      if (value.status === "adopted")
+        active.push({ id: value.id, revision: record.revision });
+    }
+    const currentRev = computeSnapshotRev(
+      incarnation,
+      "local",
+      active,
+      (payload) => services.crypto.sha256(payload),
+    );
+    if (currentRev === expectedRev) return;
+    const orderedIds = [...active]
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((d) => d.id);
+    const shown = orderedIds.slice(0, STALE_SNAPSHOT_MAX_ITEMS);
+    const omitted = orderedIds.length - shown.length;
+    const listed = shown.length === 0 ? "none" : shown.join(", ");
+    const more = omitted > 0 ? ` (+${omitted} more)` : "";
+    fail(
+      "STALE_SNAPSHOT",
+      `Project snapshot changed (${currentRev}; active decisions: ${listed}${more}). Run forge preflight again, then retry with the new snapshot_rev.`,
+      {
+        observed: {
+          snapshot_rev: currentRev,
+          active_decision_ids: shown,
+          ...(omitted > 0 ? { omitted } : {}),
+        },
+        repair:
+          "Run forge preflight again, then retry with the new snapshot_rev.",
+      },
+    );
+  };
+}
 /** The counter's last issued number and the revision to write it at. */
 function readCounter(
   state: StateClient,
@@ -4023,7 +4095,7 @@ module.exports = {
     };
   },
 
-  "decision.propose": ({
+  "decision.propose": async ({
     input,
     config,
     services,
@@ -4038,6 +4110,7 @@ module.exports = {
       rejectedAlternatives?: readonly RejectedAlternative[];
       revisitTrigger?: string;
       rawTrail?: readonly string[];
+      snapshot_rev?: string;
     };
     config: MemoryConfig;
     services: Services;
@@ -4050,6 +4123,7 @@ module.exports = {
           "Set /blocks/memory/config/decisions/idPattern to the project's record id shape (for example D-NNN). Run `forge project detect` to see the detected value under /blocks/project/detected/decisions/records.",
       };
     const { state } = services;
+    const guard = await decisionSnapshotGuard(services, input.snapshot_rev);
     // The number, the record and the lookup by project id commit together.
     const record = committed(() => {
       const prior = retrying(state).prior?.(DECISION_PREFIX);
@@ -4103,7 +4177,7 @@ module.exports = {
             expectRevision: 0,
           },
         ],
-        { receiptKey },
+        { receiptKey, ...(guard === undefined ? {} : { guard }) },
       );
       if (!record) throw new Error("decision was not written");
       return record;
@@ -4132,12 +4206,17 @@ module.exports = {
     };
   },
 
-  "decision.adopt": ({
+  "decision.adopt": async ({
     input,
     config = {},
     services,
   }: {
-    input: { id: string; expectRevision?: number; approval?: Approval };
+    input: {
+      id: string;
+      expectRevision?: number;
+      approval?: Approval;
+      snapshot_rev?: string;
+    };
     config?: MemoryConfig;
     services: Services;
   }) => {
@@ -4154,10 +4233,14 @@ module.exports = {
       return { status: "already_adopted" as const, id: input.id };
     if (value.status === "superseded")
       fail("INPUT_CONFLICT", `Decision ${input.id} is already superseded`);
-    const record = state.put(
+    const guard = await decisionSnapshotGuard(services, input.snapshot_rev);
+    const record = retrying(state).put(
       match.key,
       { ...value, status: "adopted", approval },
-      { expectRevision: input.expectRevision ?? match.revision },
+      {
+        expectRevision: input.expectRevision ?? match.revision,
+        ...(guard === undefined ? {} : { guard }),
+      },
     );
     return {
       status: "adopted" as const,
@@ -4166,7 +4249,7 @@ module.exports = {
     };
   },
 
-  "decision.supersede": ({
+  "decision.supersede": async ({
     input,
     config = {},
     services,
@@ -4179,6 +4262,7 @@ module.exports = {
       consequences?: string;
       approval?: Approval;
       docTargets?: string[];
+      snapshot_rev?: string;
     };
     config?: MemoryConfig;
     services: Services;
@@ -4196,6 +4280,7 @@ module.exports = {
         repair: "Set /blocks/memory/config/decisions/idPattern.",
       };
     const { state } = services;
+    const guard = await decisionSnapshotGuard(services, input.snapshot_rev);
     const obligationKey = (id: string, rev: number, target: string) =>
       `${DOC_OBLIGATION_PREFIX}${id}/${numberKey("r", rev)}/${services.crypto.sha256(target)}`;
     const reply = (rec: StateRecord, predId: string, predRev: number) => {
@@ -4288,7 +4373,7 @@ module.exports = {
             expectRevision: 0,
           })),
         ],
-        { receiptKey },
+        { receiptKey, ...(guard === undefined ? {} : { guard }) },
       );
       if (!record || !predecessor)
         throw new Error("decision supersession was not written");
@@ -4302,7 +4387,12 @@ module.exports = {
     signal,
     deadline,
   }: {
-    input: { id: string; expectRevision: number; pr: number | string };
+    input: {
+      id: string;
+      expectRevision: number;
+      pr: number | string;
+      snapshot_rev?: string;
+    };
     services: Services;
     signal: AbortSignal;
     deadline: number;
@@ -4314,6 +4404,7 @@ module.exports = {
         "UNAVAILABLE",
         "decision.doc-sync needs the optional process and environment slots",
       );
+    const guard = await decisionSnapshotGuard(services, input.snapshot_rev);
     const ref = pullReference(input.pr, fail);
     const { state } = services;
     const match = decisionById(state, input.id);
@@ -4418,34 +4509,37 @@ module.exports = {
       "REVISION_CONFLICT",
       `Decision ${input.id} or its doc-sync obligations changed while the PR was verified; nothing was cleared`,
       () =>
-        state.putMany([
-          {
-            key: match.key,
-            value: {
-              ...rest,
-              ...(remaining.length ? { pendingDocTargets: remaining } : {}),
-            },
-            expectRevision: match.revision,
-          },
-          ...written.flatMap(({ record, obligation, receipt }) => [
+        retrying(state).putMany(
+          [
             {
-              key: record.key,
-              value: { ...obligation, status: "cleared" as const, receipt },
-              expectRevision: record.revision,
-            },
-            {
-              key: receipt,
+              key: match.key,
               value: {
-                decisionId: obligation.decisionId,
-                decisionRevision: obligation.decisionRevision,
-                target: obligation.target,
-                pr: evidence,
-                obligation: record.key,
+                ...rest,
+                ...(remaining.length ? { pendingDocTargets: remaining } : {}),
               },
-              expectRevision: 0,
+              expectRevision: match.revision,
             },
-          ]),
-        ]),
+            ...written.flatMap(({ record, obligation, receipt }) => [
+              {
+                key: record.key,
+                value: { ...obligation, status: "cleared" as const, receipt },
+                expectRevision: record.revision,
+              },
+              {
+                key: receipt,
+                value: {
+                  decisionId: obligation.decisionId,
+                  decisionRevision: obligation.decisionRevision,
+                  target: obligation.target,
+                  pr: evidence,
+                  obligation: record.key,
+                },
+                expectRevision: 0,
+              },
+            ]),
+          ],
+          guard === undefined ? undefined : { guard },
+        ),
     );
     return {
       status: "cleared" as const,
