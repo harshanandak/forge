@@ -86,16 +86,14 @@ export function normalizeDocTargets(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw) || raw.length > 32) return undefined;
   const seen = new Set<string>();
   for (const item of raw) {
-    if (
-      !text(item, 1, 400) ||
-      !item.trim() ||
-      /[\0\\]|^\/|\/$|^[A-Za-z]:/.test(item)
-    )
+    if (!text(item, 1, 400) || !item.trim() || /[\0\\]|^\/|\/$/.test(item))
       return undefined;
     const parts = item.split("/").filter((p) => p !== ".");
     if (parts.length === 0 || parts.some((p) => p === ".." || p === ""))
       return undefined;
-    seen.add(parts.join("/"));
+    const target = parts.join("/");
+    if (/^[A-Za-z]:/.test(target)) return undefined;
+    seen.add(target);
   }
   return [...seen];
 }
@@ -185,6 +183,8 @@ export function supersedeEffect(args: SupersedeArgs) {
   const id = decisionId(number);
   const at = new Date(time).toJSON();
   const predecessorRevision = currentRevision + 1;
+  if (!nat(number) || !nat(predecessorRevision))
+    return fail("INPUT_CONFLICT", "Decision number or revision is exhausted");
   const docTargets = [
     ...new Set([...(predecessor.pendingDocTargets ?? []), ...targets]),
   ];
@@ -200,7 +200,7 @@ export function supersedeEffect(args: SupersedeArgs) {
     {
       key: `decision-${predecessor.number}`,
       value: {
-        ...predecessor,
+        ...structuredClone(predecessor),
         revision: predecessorRevision,
         status: "superseded",
         supersededBy: id,
@@ -219,7 +219,7 @@ export function supersedeEffect(args: SupersedeArgs) {
         status: "adopted",
         proposedAt: approval.at,
         updatedAt: at,
-        approval,
+        approval: structuredClone(approval),
         supersedes: predecessor.id,
         ...(docTargets.length === 0 ? {} : { pendingDocTargets: docTargets }),
       },

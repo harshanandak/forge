@@ -455,6 +455,67 @@ test("validateSupersedeInput rejects self-asserted approval or project fields", 
   expect(validateSupersedeInput(validInput())).toBeDefined();
 }, 30_000);
 
+test("doc targets are checked in their normalized spelling", () => {
+  expect(
+    validateSupersedeInput(validInput({ docTargets: ["./C:/docs.md"] })),
+  ).toBeUndefined();
+  expect(
+    supersedeEffect({
+      ...baseArgs(),
+      input: validInput({ docTargets: ["./C:/docs.md"] }),
+    }),
+  ).toMatchObject({ ok: false, code: "INPUT_INVALID" });
+  expect(
+    validateSupersedeInput(validInput({ docTargets: ["docs/./cloud.md"] }))
+      ?.docTargets,
+  ).toEqual(["docs/cloud.md"]);
+}, 30_000);
+
+test("refuses an exhausted decision number or revision and accepts the last safe one", () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const atRevision = (revision: number) => ({
+    ...baseArgs(),
+    predecessor: adoptedPredecessor({ revision }),
+    input: validInput({ expectRevision: revision }),
+  });
+  for (const args of [{ ...baseArgs(), floor: max }, atRevision(max)]) {
+    expect(supersedeEffect(args)).toMatchObject({
+      ok: false,
+      code: "INPUT_CONFLICT",
+    });
+    expect(validateSupersedeWrites({ ...args, writes: [] }).ok).toBe(false);
+  }
+  expect(supersedeEffect({ ...baseArgs(), floor: max - 1 }).ok).toBe(true);
+  expect(supersedeEffect(atRevision(max - 1)).ok).toBe(true);
+}, 30_000);
+
+test("changing a returned write cannot change the state it is checked against", () => {
+  const args = { ...baseArgs(), approval: { ...OWNER_APPROVAL } };
+  const before = canonicalJson(args);
+  for (const [key, change] of [
+    [
+      "decision-1",
+      (value: SupersedeDecisionValue) =>
+        (value.premises as string[]).push("Injected"),
+    ],
+    [
+      "decision-2",
+      (value: SupersedeDecisionValue) =>
+        Object.assign(value.approval!, { quote: "Injected" }),
+    ],
+  ] as const) {
+    const effect = supersedeEffect(args);
+    if (!effect.ok) throw new Error("expected ok");
+    const { writes } = effect.value;
+    change(
+      writes.find((write) => write.key === key)!
+        .value as SupersedeDecisionValue,
+    );
+    expect(canonicalJson(args)).toBe(before);
+    expect(validateSupersedeWrites({ ...args, writes }).ok).toBe(false);
+  }
+}, 30_000);
+
 test("hosted writer accepts decision.propose control and refuses decision.supersede built with real effect", () => {
   const slots = new Map<string, unknown>([
     ["decisions", { floor: 1 }],
