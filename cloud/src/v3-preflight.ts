@@ -10,7 +10,11 @@ import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
 import { fail, invalid, shownId } from "./issue-read.ts";
-import { memorySlotValid, type DecisionValue } from "./v3-memory.ts";
+import {
+  decisionRevision,
+  memorySlotValid,
+  type DecisionValue,
+} from "./v3-memory.ts";
 import { rowUpdatedAt, scanV3Records } from "./v3-reads.ts";
 import * as store from "./v3-store.ts";
 
@@ -30,7 +34,7 @@ function decisionRowOf(
   if (row.status !== "adopted") return undefined;
   return {
     id: row.id,
-    revision: 1,
+    revision: decisionRevision(row),
     status: row.status,
     title: row.title,
     summary: row.title,
@@ -154,7 +158,8 @@ export function preflightV3Project(
       charge(encoder.encode(canonicalJson(value)).length);
     if (decision) {
       const row = value as unknown as DecisionValue;
-      if (row.status === "adopted") decisionRows.push({ ...row, revision: 1 });
+      if (row.status === "adopted")
+        decisionRows.push({ ...row, revision: decisionRevision(row) });
     } else noteRows.push(value);
   }
   const issueRows: unknown[] = [];
