@@ -1,4 +1,9 @@
-import { sessionStart, preToolUse, postToolUse, stop } from "./orientation.ts";
+import {
+  sessionStart,
+  preToolUse,
+  postToolUse,
+  stopHook,
+} from "./orientation.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
@@ -1200,7 +1205,7 @@ const handler =
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["hook.post-tool-use", handler(postToolUse)],
-  ["hook.stop", handler(stop)],
+  ["hook.stop", handler(stopHook)],
   ["hook.session-start", handler(sessionStart)],
   [
     "hook.pre-tool-use",
