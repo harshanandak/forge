@@ -1288,7 +1288,13 @@ function slug(title: string): string {
 function formatId(pattern: string, number: number): string {
   const first = pattern.indexOf("N");
   const width = pattern.length - first;
-  return pattern.slice(0, first) + String(number).padStart(width, "0");
+  const digits = String(number);
+  if (first === -1 || width < 1 || digits.length > width)
+    fail(
+      "INPUT_INVALID",
+      `Decision number ${number} does not fit idPattern ${pattern} (max ${width} digit${width === 1 ? "" : "s"}). Set /blocks/memory/config/decisions/idPattern to a wider pattern such as ${first === -1 ? "D-NNN" : `${pattern}N`}.`,
+    );
+  return pattern.slice(0, first) + digits.padStart(width, "0");
 }
 function decisionOf(record: StateRecord): DecisionValue {
   return record.value as DecisionValue;

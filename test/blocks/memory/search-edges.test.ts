@@ -13,12 +13,12 @@ function setup() {
   const entry = loadEntry("memory");
   const state = memoryState();
   const services = { state, levels: state, crypto };
-  const add = async (text: string, tags: string[] = ["fact"]) =>
+  const add = (text: string, tags: string[] = ["fact"]) =>
     entry["memory.add"]!({
       input: { level: "device", text, tags },
       services,
     });
-  const search = async (input: Record<string, unknown>) =>
+  const search = (input: Record<string, unknown>) =>
     entry["memory.search"]!({
       input,
       services,
@@ -63,10 +63,10 @@ test("memory search refuses level device combined with projects before opening a
   const levels = {
     inProject: true,
     caller: "agent" as const,
-    project: async () => undefined,
-    peer: async (ref: string) => {
+    project: () => Promise.resolve(undefined),
+    peer: (ref: string) => {
       opened.push(ref);
-      return { status: "not_found" as const };
+      return Promise.resolve({ status: "not_found" as const });
     },
   };
   let caught: unknown;
@@ -78,9 +78,9 @@ test("memory search refuses level device combined with projects before opening a
   } catch (error) {
     caught = error;
   }
-  expect((caught as { error?: { code?: string; message?: string } })?.error?.code).toBe(
-    "INPUT_INVALID",
-  );
+  expect(
+    (caught as { error?: { code?: string; message?: string } })?.error?.code,
+  ).toBe("INPUT_INVALID");
   expect(
     (caught as { error?: { message?: string } })?.error?.message,
   ).toContain("omit level");
@@ -108,16 +108,18 @@ test("memory search binds cursor to source set and order and refuses old-format 
   const levels = {
     inProject: false,
     caller: "agent" as const,
-    project: async () => undefined,
-    peer: async (ref: string) => {
+    project: () => Promise.resolve(undefined),
+    peer: (ref: string) => {
       const found = stores.get(ref);
-      return found
-        ? {
-            status: "found" as const,
-            identity: { id: found.id, name: found.name },
-            state: found.state,
-          }
-        : { status: "not_found" as const };
+      return Promise.resolve(
+        found
+          ? {
+              status: "found" as const,
+              identity: { id: found.id, name: found.name },
+              state: found.state,
+            }
+          : { status: "not_found" as const },
+      );
     },
   };
   const search = (input: Record<string, unknown>) =>
@@ -142,9 +144,24 @@ test("memory search binds cursor to source set and order and refuses old-format 
   });
   expect(sameSet.hits).toHaveLength(1);
   for (const bad of [
-    { query: "cursorbind", projects: ["alpha", "gamma"], limit: 1, cursor: first.next },
-    { query: "cursorbind", projects: ["beta", "alpha"], limit: 1, cursor: first.next },
-    { query: "cursorbind", projects: ["alpha", "beta"], limit: 1, cursor: "3.3.3:1" },
+    {
+      query: "cursorbind",
+      projects: ["alpha", "gamma"],
+      limit: 1,
+      cursor: first.next,
+    },
+    {
+      query: "cursorbind",
+      projects: ["beta", "alpha"],
+      limit: 1,
+      cursor: first.next,
+    },
+    {
+      query: "cursorbind",
+      projects: ["alpha", "beta"],
+      limit: 1,
+      cursor: "3.3.3:1",
+    },
   ]) {
     let caught: unknown;
     try {
@@ -152,7 +169,8 @@ test("memory search binds cursor to source set and order and refuses old-format 
     } catch (error) {
       caught = error;
     }
-    const err = (caught as { error?: { code?: string; message?: string } })?.error;
+    const err = (caught as { error?: { code?: string; message?: string } })
+      ?.error;
     expect(err?.code).toBe("INPUT_INVALID");
     expect(err?.message).toContain(
       "This cursor belongs to a search over other levels or projects",
@@ -160,4 +178,73 @@ test("memory search binds cursor to source set and order and refuses old-format 
   }
 });
 
+test("decision propose and supersede refuse numbers wider than idPattern before writing anything", async () => {
+  const { entry, state } = setup();
+  const services = { state, levels: state, crypto };
+  const proposeConfig = { decisions: { idPattern: "D-N", highest: 9 } };
+  let proposeErr: unknown;
+  try {
+    await entry["decision.propose"]!({
+      input: { title: "Overflow propose", text: "Should not write" },
+      config: proposeConfig,
+      services,
+    });
+  } catch (error) {
+    proposeErr = error;
+  }
+  expect(
+    (proposeErr as { error?: { code?: string; message?: string } })?.error
+      ?.code,
+  ).toBe("INPUT_INVALID");
+  expect(
+    (proposeErr as { error?: { message?: string } })?.error?.message,
+  ).toContain("wider pattern");
+  expect(state.get("meta/decision-counter")).toBeUndefined();
 
+  const ok = (await entry["decision.propose"]!({
+    input: { title: "Max single digit", text: "Fits D-N" },
+    config: { decisions: { idPattern: "D-N", highest: 8 } },
+    services,
+  })) as { id: string; revision: number };
+  expect(ok.id).toBe("D-9");
+  await entry["decision.adopt"]!({
+    input: {
+      id: "D-9",
+      expectRevision: ok.revision,
+      approval: { by: "owner", quote: "Adopt D-9" },
+    },
+    services,
+  });
+
+  let supersedeErr: unknown;
+  try {
+    await entry["decision.supersede"]!({
+      input: {
+        id: "D-9",
+        expectRevision: ok.revision + 1,
+        title: "Overflow supersede",
+        text: "Should not write",
+        approval: { by: "owner", quote: "Try supersede" },
+      },
+      config: { decisions: { idPattern: "D-N" } },
+      services,
+    });
+  } catch (error) {
+    supersedeErr = error;
+  }
+  expect(
+    (supersedeErr as { error?: { code?: string; message?: string } })?.error
+      ?.code,
+  ).toBe("INPUT_INVALID");
+  expect(
+    (supersedeErr as { error?: { message?: string } })?.error?.message,
+  ).toContain("wider pattern");
+  expect(
+    (state.get("meta/decision-counter")?.value as { last: number })?.last,
+  ).toBe(9);
+  const shown = (await entry["decision.show"]!({
+    input: { id: "D-9" },
+    services,
+  })) as { status: string };
+  expect(shown.status).toBe("adopted");
+});
