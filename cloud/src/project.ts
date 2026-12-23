@@ -229,6 +229,11 @@ import {
 import { exportIdentityOf } from "./v3-portable.ts";
 import { holdActionOf, setV3Hold } from "./v3-hold.ts";
 import {
+  HOSTED_ROUTING_BODY_BYTES,
+  refreshHostedRoutingInput,
+} from "./hosted-routing.ts";
+import { createSqliteHostedRoutingStore } from "./hosted-routing-store.ts";
+import {
   bindProjectIdentity,
   provisionIdentityOf,
 } from "./v3-project-identity.ts";
@@ -412,6 +417,14 @@ export const STATUS: Record<string, number> = {
   LEASE_STALE: 409,
   LEASE_NOT_HELD: 409,
   LEASE_EXPIRED: 409,
+  UNKNOWN_VERSION: 400,
+  INVALID_INPUT: 400,
+  MISSING_POLICY: 400,
+  INVALID_POLICY: 400,
+  INVALID_QUOTA: 400,
+  SCOPE_MISMATCH: 403,
+  EXPIRED_INPUT: 400,
+  ADMIN_REQUIRED: 403,
 };
 
 const settled = <T>(value: T): T => JSON.parse(canonicalJson(value)) as T;
@@ -776,7 +789,7 @@ const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
 const MEMBER_RECHECK_MS = 60_000;
 const ADMIN_ROUTE =
-  /^(devices|revoke|status|dump|export|restore(?:\/verify)?|upgrade|provision|invites(?:\/revoke)?|members(?:\/revoke)?)$/;
+  /^(devices|revoke|status|dump|export|restore(?:\/verify)?|upgrade|provision|invites(?:\/revoke)?|members(?:\/revoke)?|routing\/refresh)$/;
 
 type RuntimeSocketState = DurableState & {
   acceptWebSocket?: (socket: DurableSocket, tags: readonly string[]) => void;
@@ -1178,11 +1191,14 @@ export class Project {
       return false;
     const route = segments[3] ?? "";
     return (
-      segments[4] === undefined &&
-      (route === "provision" ||
-        route === "restore" ||
-        route === "export" ||
-        (this.#testV3 && route === "test-v3"))
+      (segments[4] === undefined &&
+        (route === "provision" ||
+          route === "restore" ||
+          route === "export" ||
+          (this.#testV3 && route === "test-v3"))) ||
+      (request.method === "POST" &&
+        route === "routing" &&
+        segments[4] === "refresh")
     );
   }
 
@@ -2402,6 +2418,53 @@ export class Project {
           action === "hold",
         );
         return Response.json({ ok: true, value: { held } });
+      }
+      if (subroute === "routing/refresh" && this.#selection.selected) {
+        if (request.method !== "POST")
+          throw fail(
+            "UNKNOWN_COMMAND",
+            `No route for ${request.method} /routing/refresh`,
+          );
+        const users = url.searchParams.getAll("user");
+        if (users.length !== 1 || users[0] === "")
+          throw fail("INPUT_INVALID", "Exactly one user is required");
+        if (!this.#hasV3Root())
+          throw fail("INPUT_CONFLICT", "A v3 root is required");
+        const project = segments[2]!;
+        const directory = directoryClient(this.#env) ?? this.#browser.directory;
+        if (directory === undefined)
+          throw fail(
+            "AUTH_CONFIG_UNAVAILABLE",
+            "The member directory is not configured",
+          );
+        const tenant = await directory.projectOrg?.(project);
+        if (tenant === undefined)
+          throw fail("INPUT_CONFLICT", "The project has no organization");
+        const db = writableStore(this.#storage);
+        const refreshed = refreshHostedRoutingInput(
+          createSqliteHostedRoutingStore(
+            db,
+            readV3Root(db, this.#seal()).restoreEpoch as string,
+          ),
+          { tenant, project, isAdmin: true, user: users[0]! },
+          object(
+            await bounded(
+              request,
+              HOSTED_ROUTING_BODY_BYTES,
+              "INPUT_INVALID",
+              true,
+            ),
+          ),
+          Date.now(),
+        );
+        if (!refreshed.ok) throw fail(refreshed.code, refreshed.message);
+        return Response.json({
+          ok: true,
+          value: {
+            revision: refreshed.revision,
+            expiresAt: refreshed.expiresAt,
+          },
+        });
       }
       if (
         route === "export" &&

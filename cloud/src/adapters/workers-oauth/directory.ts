@@ -10,6 +10,7 @@ import {
   memberRole,
   memberRoles,
   mintInvite,
+  projectOrg,
   redeemInvite,
   revokeInvite,
   revokeMember,
@@ -166,6 +167,12 @@ export class Directory {
           return refused("INPUT_INVALID", "project and approver are required");
         const role = approverRole(this.#db(), project, approver);
         return ok({ active: role !== undefined, ...(role ? { role } : {}) });
+      }
+      if (route === "GET /org") {
+        const project = url.searchParams.get("project");
+        if (project === null || project === "")
+          return refused("INPUT_INVALID", "project is required");
+        return ok({ orgId: projectOrg(this.#db(), project) ?? null });
       }
       if (route === "POST /invites/revoke") {
         const project = filled(input, "project"),
