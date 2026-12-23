@@ -397,8 +397,12 @@ type WorkOperations = TrackerOperations<"issue"> & {
     { items: readonly TrackerItem[] },
   ];
   readonly "issue.comments": readonly [
-    ItemRef,
-    { records: readonly StateRecord[] },
+    ItemRef & { readonly limit?: number; readonly cursor?: string },
+    {
+      readonly records: readonly StateRecord[];
+      readonly truncated?: true;
+      readonly cursor?: string;
+    },
   ];
   readonly "issue.events": readonly [
     ItemRef,
@@ -7525,7 +7529,60 @@ const operations: Operations<WorkOperations> = {
   },
   "issue.comments": ({ input, services, config }) => {
     const { state, id } = existingIssue(services, config, input.id);
-    return { records: appended(state, `comment:${id}:`) };
+    const after = (() => {
+      if (input.cursor === undefined) return undefined;
+      const match = /^c:(work-\d+):([1-9]\d*)$/.exec(input.cursor);
+      const value = match === null ? NaN : Number(match[2]);
+      if (
+        match === null ||
+        match[1] !== id ||
+        !Number.isSafeInteger(value) ||
+        value < 1
+      )
+        fail("INPUT_INVALID", "Invalid comments cursor");
+      return value;
+    })();
+    const prefix = `comment:${id}:`;
+    const ordered = appended(state, prefix);
+    const remaining =
+      after === undefined
+        ? ordered
+        : ordered.filter((record) => {
+            const n = Number(record.key.slice(prefix.length));
+            return Number.isSafeInteger(n) && n > after;
+          });
+    const maxBytes = 1_048_576 - 4_096;
+    const records: StateRecord[] = [];
+    let bytes = 0;
+    let lastNumber: number | undefined;
+    let truncated = false;
+    for (let index = 0; index < remaining.length; index++) {
+      if (input.limit !== undefined && records.length >= input.limit) {
+        truncated = true;
+        break;
+      }
+      const record = remaining[index]!;
+      let next = records.length > 0 ? 1 : 0;
+      for (const character of JSON.stringify(record)) {
+        const code = character.codePointAt(0)!;
+        next += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+      }
+      if (records.length > 0 && bytes + next > maxBytes) {
+        truncated = true;
+        break;
+      }
+      records.push(record);
+      bytes += next;
+      const n = Number(record.key.slice(prefix.length));
+      if (Number.isSafeInteger(n) && n >= 1) lastNumber = n;
+    }
+    if (truncated && lastNumber !== undefined)
+      return {
+        records,
+        truncated: true,
+        cursor: `c:${id}:${lastNumber}`,
+      };
+    return { records };
   },
   "issue.events": ({ input, services, config }) => {
     const { state, id } = existingIssue(services, config, input.id);

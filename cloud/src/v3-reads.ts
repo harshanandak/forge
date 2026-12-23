@@ -3,6 +3,12 @@ import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { Actor, TrackerItem } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import {
+  COMMENTS_PAGE_BYTES,
+  encodeCommentCursor,
+  parseCommentCursor,
+  validateCommentsInput,
+} from "./issue-comments.ts";
 import { MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
 import { commentSlotValid, linkSlotValid } from "./v3-authority.ts";
 import {
@@ -120,17 +126,29 @@ export function commentsV3(
   input: unknown,
   _now: number,
   prefix: string,
-): { records: Record<string, unknown>[] } {
+): { records: Record<string, unknown>[]; truncated?: true; cursor?: string } {
   configured(prefix);
-  if (schemas().validate(ItemRef.$ref, input).length > 0)
-    throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
-  const given = (input as { id: string }).id;
-  const id = storedId(given, prefix, minted(image));
+  const query = validateCommentsInput(input);
+  const id = storedId(query.id, prefix, minted(image));
   const number = id.slice(5);
   if (image.load("record", `r${number}`) === undefined)
-    throw fail("NOT_FOUND", `Issue ${given} was not found`);
+    throw fail("NOT_FOUND", `Issue ${query.id} was not found`);
+  const after =
+    query.cursor === undefined
+      ? undefined
+      : parseCommentCursor(query.cursor, id);
+  const all = commentNumbers(image, number);
+  const remaining = after === undefined ? all : all.filter((n) => n > after);
   const records: Record<string, unknown>[] = [];
-  for (const commentNumber of commentNumbers(image, number)) {
+  let bytes = 0;
+  let lastNumber: number | undefined;
+  let truncated = false;
+  for (let index = 0; index < remaining.length; index++) {
+    if (query.limit !== undefined && records.length >= query.limit) {
+      truncated = true;
+      break;
+    }
+    const commentNumber = remaining[index]!;
     const stored = loadComment(db, image, number, commentNumber);
     const record: Record<string, unknown> = {
       namespace: "forge/work",
@@ -143,9 +161,24 @@ export function commentsV3(
         : { updatedBy: stored.updatedBy }),
     };
     if (!validators.validateStateRecord(record).ok) throw store.unavailable();
+    const next =
+      (records.length > 0 ? 1 : 0) +
+      encoder.encode(canonicalJson(record)).length;
+    if (records.length > 0 && bytes + next > COMMENTS_PAGE_BYTES) {
+      truncated = true;
+      break;
+    }
     records.push(record);
+    bytes += next;
+    lastNumber = commentNumber;
   }
-  return { records };
+  return truncated
+    ? {
+        records,
+        truncated: true,
+        cursor: encodeCommentCursor(id, lastNumber!),
+      }
+    : { records };
 }
 
 interface IssueSlotIndex {

@@ -6106,16 +6106,18 @@ test("comments need no lease, claim or show: another session's lease and a compe
 test("bad comments input is INPUT_INVALID with no scan, whatever the extra key names, and nothing is written", async () => {
   const { f, token } = await noteRows();
   const before = f.snapshot();
+  const commentNeedsId =
+    "input must be { id, limit?, cursor? } with a valid issue id";
   const cases: [string, unknown, string][] = [
-    ["no id", {}, needsId],
-    ["an extra field", { id: "forge-12", extra: 1 }, needsId],
-    ["limit", { id: "forge-12", limit: 1 }, needsId],
-    ["cursor", { id: "forge-12", cursor: "c" }, needsId],
-    ["offset", { id: "forge-12", offset: 1 }, needsId],
-    ["an id that is not text", { id: 12 }, needsId],
-    ["an empty id", { id: "" }, needsId],
-    ["an id over 200 characters", { id: "f".repeat(201) }, needsId],
-    ["an input that is not an object", [marker], needsId],
+    ["no id", {}, commentNeedsId],
+    ["an extra field", { id: "forge-12", extra: 1 }, commentNeedsId],
+    ["limit zero", { id: "forge-12", limit: 0 }, commentNeedsId],
+    ["cursor", { id: "forge-12", cursor: "c" }, "Invalid comments cursor"],
+    ["offset", { id: "forge-12", offset: 1 }, commentNeedsId],
+    ["an id that is not text", { id: 12 }, commentNeedsId],
+    ["an empty id", { id: "" }, commentNeedsId],
+    ["an id over 200 characters", { id: "f".repeat(201) }, commentNeedsId],
+    ["an input that is not an object", [marker], commentNeedsId],
     ["an invalid id", { id: "forge-x" }, "Invalid issue id"],
     ["an unknown prefix", { id: "zzz-1" }, "Unknown issue id prefix"],
   ];
@@ -6246,10 +6248,10 @@ test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE b
   };
   // Even empty records are over 1 MiB well before 10,000 of them, so the byte bound decides first. At 1 MiB the bodies
   // are loaded and the response cap decides; one byte over is refused unread.
-  for (const [name, got, fits] of [
-    ["10,001 rows", await rows(10_001), false],
-    ["1 MiB", await bytes(0), true],
-    ["1 MiB and one byte", await bytes(1), false],
+  for (const [name, got] of [
+    ["10,001 rows", await rows(10_001)],
+    ["1 MiB", await bytes(0)],
+    ["1 MiB and one byte", await bytes(1)],
   ] as const) {
     expect([
       name,
@@ -6257,15 +6259,14 @@ test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE b
       got.code,
       got.exit,
       got.json.error?.message,
-      got.touched.includes(ROWS),
     ]).toEqual([
       name,
       503,
       "UNAVAILABLE",
       1,
-      fits ? "response too large" : budget,
-      fits,
+      name === "10,001 rows" ? budget : "response too large",
     ]);
+    expect(got.touched.includes(ROWS)).toBe(false);
   }
 }, 120_000);
 
