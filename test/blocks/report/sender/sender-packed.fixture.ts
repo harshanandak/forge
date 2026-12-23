@@ -103,6 +103,7 @@ for (const [owner, name, at] of [[globalThis, "setTimeout", 1], [AbortSignal, "t
   const original = owner[name];
   owner[name] = (...args) => { if (args[at] >= 1_000) limits.push(args[at]); return original.apply(owner, args); };
 }
+if (infoFile && mode === "stall") process.on("exit", () => appendFileSync(infoFile, JSON.stringify({ limits }) + "\\n"));
 if (infoFile) appendFileSync(infoFile, JSON.stringify({ argv: process.argv.slice(2), pid: process.pid, ipc: typeof process.send === "function", stdinTTY: process.stdin.isTTY ?? null, stdoutTTY: process.stdout.isTTY ?? null }) + "\\n");
 globalThis.senderTestHttpsRequest = (url, options, cb) => {
   const req = new EventEmitter();
@@ -111,7 +112,7 @@ globalThis.senderTestHttpsRequest = (url, options, cb) => {
   async function serve() {
     const parsed = JSON.parse(body);
     const digest = createHash("sha256").update(body).digest("hex");
-    if (logFile) appendFileSync(logFile, JSON.stringify({ url: String(url), method: options.method, day: parsed.day, digest, limits }) + "\\n");
+    if (logFile) appendFileSync(logFile, JSON.stringify({ url: String(url), method: options.method, day: parsed.day, digest }) + "\\n");
     const signal = options.signal;
     signal?.addEventListener("abort", () => req.emit("error", new Error("aborted")), { once: true });
     if (mode === "stall") {
