@@ -588,7 +588,7 @@ test("a non-finite inherited deadline is refused before provider preparation", a
   expect(prepared).toBe(false);
 }, 5000);
 
-for (const start of [0, Date.now() + 86_400_000_000])
+for (const start of [0, Date.UTC(2100, 0)])
   test(`an injected clock at ${start} does not cause a false evaluator timeout`, async () => {
     const f = fixture(
       "async ({ input }) => { await Promise.resolve(); return input; }",
