@@ -38,6 +38,7 @@ export const STATUS: Readonly<Record<string, number>> = {
 export interface ServeReply {
   readonly status: number;
   readonly body: unknown;
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 export const fail = (code: string, message: string): ForgeFailure =>

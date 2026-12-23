@@ -5,7 +5,7 @@ import {
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
-import { fail, type ServeReply } from "../../src/serve/errors.ts";
+import { fail, statusOf, type ServeReply } from "../../src/serve/errors.ts";
 import type {
   DeviceIdentity,
   DeviceTokenIssuer,
@@ -26,7 +26,13 @@ import {
   roleAllows,
   type MemberRole,
 } from "./auth/directory.ts";
+import {
+  commandRateLimitResponse,
+  createCommandRateLimiter,
+  type CommandRateLimitOptions,
+} from "./command-rate-limit.ts";
 import { composeGithub } from "./github-compose.ts";
+import { commandKind } from "./issue-commands.ts";
 import type { ReceiptPrincipal } from "./issue-request-id.ts";
 import { Project } from "./project.ts";
 import type { DurableStorage } from "./store.ts";
@@ -39,6 +45,14 @@ import {
   wellFormed,
   type DeviceInput as CloudDeviceInput,
 } from "./tokens.ts";
+import {
+  compactProfileTools,
+  parseToolListProfile,
+  withCatalogProfile,
+} from "./mcp-catalog.ts";
+import { PINNED_ALL_MCP_TOOLS } from "./mcp-pinned-tools.ts";
+import { mcpCommandBody } from "./mcp-read.ts";
+import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
 import { guardedCheckpoint, maintainV3 } from "./v3-maintenance.ts";
@@ -129,6 +143,7 @@ export interface V3Call {
 export interface V3HostOptions {
   readonly prefix?: string;
   readonly env?: unknown;
+  readonly commandRateLimit?: CommandRateLimitOptions;
 }
 
 export interface SyncPush {
@@ -856,6 +871,35 @@ const okReply = (status: number, value: unknown): ServeReply => ({
   body: { ok: true, value },
 });
 
+const SERVE_MCP_TOOLS = compactProfileTools(PINNED_ALL_MCP_TOOLS);
+const SERVE_MCP_READ_TOOLS = SERVE_MCP_TOOLS.filter(
+  (tool) => tool.annotations.readOnlyHint,
+);
+const MCP_WRITE_REFUSAL = {
+  code: "AUTH_FORBIDDEN",
+  message: "MCP serves read-only tools",
+  retry: "never",
+} as const satisfies ForgeFailure["error"];
+
+const mcpFailure = (error: ForgeFailure["error"]): Response =>
+  Response.json(
+    { ok: false, status: "FAIL", error, warnings: [] },
+    { status: statusOf(error.code) },
+  );
+
+async function mcpServeReply(response: Response): Promise<ServeReply> {
+  const text = await response.text();
+  const headers: Record<string, string> = {};
+  response.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  return {
+    status: response.status,
+    body: text === "" ? undefined : (JSON.parse(text) as unknown),
+    ...(Object.keys(headers).length === 0 ? {} : { headers }),
+  };
+}
+
 async function freshToken(
   call: V3Call,
   db: SqlDatabase,
@@ -870,6 +914,17 @@ async function freshToken(
 
 export function createV3Host(options: V3HostOptions = {}): V3Host {
   installSubtleTimingSafeEqual();
+  const commandRateLimits = new Map<
+    string,
+    ReturnType<typeof createCommandRateLimiter>
+  >();
+  const commandRateLimitFor = (project: string) => {
+    const found = commandRateLimits.get(project);
+    if (found !== undefined) return found;
+    const created = createCommandRateLimiter(options.commandRateLimit ?? {});
+    commandRateLimits.set(project, created);
+    return created;
+  };
   const pushListeners = new Set<(push: SyncPush) => void>();
   const revokeListeners = new Set<(revoke: SyncRevoke) => void>();
   let hostClosed = false;
@@ -1169,6 +1224,74 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       throw fail("UNKNOWN_COMMAND", "Routes are /p/<projectId>/<route>");
     if (route === "sync")
       throw fail("INPUT_INVALID", "Sync requires a WebSocket upgrade");
+    if (route === "mcp") {
+      if (call.method !== "POST")
+        throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
+      const url = new URL(
+        `http://serve.local/p/${call.project}/mcp${call.search}`,
+      );
+      if (
+        url.searchParams.has("profile") &&
+        parseToolListProfile(url) !== "compact"
+      )
+        throw fail("INPUT_INVALID", "profile must be compact when present");
+      const token = await freshToken(call, db, seal, now);
+      await assertApproverCurrent(state, call.project, token.approver);
+      const run: McpRun = (op, input, toolName) => {
+        const tool = PINNED_ALL_MCP_TOOLS.find(
+          (candidate) => candidate.op === op && candidate.name === toolName,
+        );
+        if (tool === undefined || !tool.annotations.readOnlyHint)
+          return Promise.resolve(mcpFailure(MCP_WRITE_REFUSAL));
+        const text = mcpCommandBody(op, input, `serve-mcp:${token.id}`);
+        const rate = commandRateLimitFor(call.project).take(
+          token.id,
+          now,
+          commandKind(text) !== "read",
+        );
+        if (!rate.allowed)
+          return Promise.resolve(commandRateLimitResponse(rate.retryAfter));
+        try {
+          return Promise.resolve(
+            commandV3(db, seal, imageFor(db, seal, state), text, {
+              project: call.project,
+              device: token.device,
+              session: token.session,
+              principal: ["token", token.id, token.device],
+              prefix: prefixFor(options, call.project),
+              expiresAt: token.expiresAt,
+              now,
+              approvalConfig: {},
+              fillHeldLease: true,
+              mcp: true,
+              readOnly: true,
+            }),
+          );
+        } catch (error) {
+          if (error instanceof ForgeFailure)
+            return Promise.resolve(mcpFailure(error.error));
+          throw error;
+        }
+      };
+      const routed = withCatalogProfile(
+        "compact",
+        PINNED_ALL_MCP_TOOLS,
+        new Map<string, never>(),
+        false,
+        undefined,
+        run,
+      );
+      const response = await mcpRpc(
+        new Request(url.href, { method: "POST", body }),
+        routed,
+        undefined,
+        {
+          tools: SERVE_MCP_TOOLS,
+          visibleTools: SERVE_MCP_READ_TOOLS,
+        },
+      );
+      return mcpServeReply(response);
+    }
     if (route === "command") {
       const token = await freshToken(call, db, seal, now);
       const role = await assertApproverCurrent(

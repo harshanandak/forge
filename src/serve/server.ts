@@ -148,6 +148,7 @@ function send(response: ServerResponse, reply: ServeReply): void {
   const body = JSON.stringify(reply.body);
   response.writeHead(reply.status, {
     "content-type": "application/json; charset=utf-8",
+    ...(reply.headers ?? {}),
     "cache-control": "no-store",
     connection: "close",
   });
@@ -696,6 +697,27 @@ export function createServeServer(options: ServeOptions): ServeServer {
     }
     const projectId = route.project;
     const presented = bearerOf(request);
+    const mcp =
+      route.kind === "project" && route.route === "mcp" && !route.state;
+    if (
+      mcp &&
+      (request.headers.origin !== undefined ||
+        request.headers["x-forge-owner"] !== undefined ||
+        request.headers["x-forge-owner-expires"] !== undefined)
+    ) {
+      send(response, refusal("AUTH_FORBIDDEN", "MCP needs a device token"));
+      return;
+    }
+    if (mcp) {
+      if (presented === undefined) {
+        send(response, refusal("AUTH_REQUIRED", "A bearer token is required"));
+        return;
+      }
+      if (presented === null || !tokens.wellFormed(presented)) {
+        send(response, refusal("AUTH_FORBIDDEN", "MCP needs a device token"));
+        return;
+      }
+    }
     if (route.kind === "test-v3") {
       if (!options.testV3) {
         send(response, unknownCommand());
@@ -711,7 +733,18 @@ export function createServeServer(options: ServeOptions): ServeServer {
       }
     }
     try {
-      const handle = await options.projects.open(projectId);
+      let handle: ProjectHandle;
+      try {
+        handle = await options.projects.open(projectId);
+      } catch (error) {
+        if (
+          mcp &&
+          error instanceof ForgeFailure &&
+          error.error.code === "NOT_FOUND"
+        )
+          throw fail("AUTH_INVALID", "Token is not valid");
+        throw error;
+      }
       knownHandles.set(projectId, handle);
       const reply = await queue.run(projectId, async () => {
         if (route.kind === "test-v3") {
@@ -735,12 +768,25 @@ export function createServeServer(options: ServeOptions): ServeServer {
             presented: presented ?? undefined,
           });
         }
-        const first = await authorize(route, handle, presented, nowOf());
+        const authorizeRequest = async (): Promise<ServeAuth> => {
+          if (!mcp) return authorize(route, handle, presented, nowOf());
+          try {
+            return await authorize(route, handle, presented, nowOf());
+          } catch (error) {
+            if (
+              error instanceof ForgeFailure &&
+              error.error.code.startsWith("AUTH_")
+            )
+              throw fail("AUTH_INVALID", "Token is not valid");
+            throw error;
+          }
+        };
+        const first = await authorizeRequest();
         const body =
           request.method === "POST"
             ? await readBounded(request, route.maxBody, route.bodyCode)
             : "";
-        const auth = await authorize(route, handle, presented, nowOf());
+        const auth = await authorizeRequest();
         if (auth.kind !== first.kind)
           throw fail("AUTH_INVALID", "Token is not valid");
         if (options.handler === undefined) return unknownCommand(route.state);
@@ -763,7 +809,11 @@ export function createServeServer(options: ServeOptions): ServeServer {
     } catch (error) {
       if (error instanceof ForgeFailure) {
         const state = route.kind === "project" && route.state;
-        send(response, fromFailure(error, state));
+        const failure =
+          mcp && error.error.code.startsWith("AUTH_")
+            ? fail("AUTH_INVALID", "Token is not valid")
+            : error;
+        send(response, fromFailure(failure, state));
         return;
       }
       send(response, refusal("INTERNAL", "Internal error"));
