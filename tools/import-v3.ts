@@ -442,22 +442,25 @@ export function buildFrames(projection: V3LocalProjection) {
 
 function chunk(frames: readonly Record<string, unknown>[]): string[] {
   const pages: string[] = [];
-  let current: Record<string, unknown>[] = [];
+  const openingBytes = 1;
+  const separatorBytes = 1;
+  let current: string[] = [];
+  let bytes = openingBytes;
   for (const frame of frames) {
-    const trial = [...current, frame];
-    if (Buffer.byteLength(canonicalJson(trial)) > PAGE_BYTES) {
-      if (current.length === 0)
-        invalid("a single import frame exceeds the page cap");
-      pages.push(canonicalJson(current));
-      current = [frame];
-      if (Buffer.byteLength(canonicalJson(current)) > PAGE_BYTES)
-        invalid("a single import frame exceeds the page cap");
-    } else {
-      current = trial;
+    const text = canonicalJson(frame);
+    const added = Buffer.byteLength(text) + separatorBytes;
+    if (openingBytes + added > PAGE_BYTES)
+      invalid("a single import frame exceeds the page cap");
+    if (bytes + added > PAGE_BYTES) {
+      pages.push(`[${current.join(",")}]`);
+      current = [];
+      bytes = openingBytes;
     }
+    current.push(text);
+    bytes += added;
   }
-  if (current.length > 0) pages.push(canonicalJson(current));
-  return pages.length === 0 ? ["[]"] : pages;
+  pages.push(`[${current.join(",")}]`);
+  return pages;
 }
 
 export interface V3LocalOptions {
