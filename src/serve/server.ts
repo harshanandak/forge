@@ -196,7 +196,6 @@ function discardRequestBody(
     policy.active.delete(abort);
     request.off("data", onData);
     request.off("end", onEnd);
-    request.off("error", abort);
     request.off("close", abort);
     response.off("close", abort);
     if (complete) {
@@ -218,7 +217,6 @@ function discardRequestBody(
   policy.active.add(abort);
   request.on("data", onData);
   request.once("end", onEnd);
-  request.once("error", abort);
   request.once("close", abort);
   response.once("close", abort);
   request.resume();
@@ -1006,7 +1004,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
     }
   };
 
+  const closeFollowsRequestError = (): void => undefined;
   const server = createServer((request, response) => {
+    request.on("error", closeFollowsRequestError);
     const dispatched = dispatch(request, response).catch(() => {
       send(request, response, refusal("INTERNAL", "Internal error"), discard);
     });
