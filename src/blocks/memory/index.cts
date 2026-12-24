@@ -2649,12 +2649,26 @@ module.exports = {
               wantedSet,
             ),
           }));
-    const scored = scoreDocuments(documents, wanted).sort(
-      (a, b) =>
-        b.score - a.score ||
-        b.document.note.number - a.document.note.number ||
-        a.document.order - b.document.order,
-    );
+    const createdTimes = new Map<Note, number>();
+    const createdTime = (document: { note: Note; source: Source }) => {
+      const { note, source } = document;
+      let time = createdTimes.get(note);
+      if (time === undefined) {
+        time = Date.parse(
+          dates(source.state, note.record, note.value).createdAt,
+        );
+        createdTimes.set(note, time);
+      }
+      return time;
+    };
+    const scored = scoreDocuments(documents, wanted).sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const byTime = createdTime(b.document) - createdTime(a.document);
+      if (byTime !== 0) return byTime;
+      if (a.document.source.prefix !== b.document.source.prefix)
+        return a.document.source.prefix < b.document.source.prefix ? -1 : 1;
+      return b.document.note.number - a.document.note.number;
+    });
     const hidden = new Set<Note>();
     for (const page of pages) {
       if (scored.length === 0) break;
@@ -3319,8 +3333,6 @@ module.exports = {
     const { source, number } = found;
     if (source.readOnly)
       return { status: "read_only" as const, id: qualified(input.id) };
-    if (source.level === input.to)
-      return { status: "same_level" as const, id: qualified(input.id) };
     const key = noteKey(number);
     const existing = source.state.get(key);
     if (!existing)
@@ -3336,6 +3348,8 @@ module.exports = {
             to: value.movedTo,
             transfer: qualified(input.id),
           };
+    if (source.level === input.to)
+      return { status: "same_level" as const, id: qualified(input.id) };
     if (existing.revision !== input.expectRevision)
       fail(
         "REVISION_CONFLICT",

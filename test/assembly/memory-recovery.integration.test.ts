@@ -278,6 +278,7 @@ test("an unavailable unrelated block preserves healthy memory override project n
           JSON.stringify({ text: `${level} heron`, level }),
         ]);
         expect(added.status).toBe(0);
+        await Bun.sleep(5);
       }
       place.config(
         JSON.stringify({
@@ -310,8 +311,8 @@ test("an unavailable unrelated block preserves healthy memory override project n
       expect(
         found.hits.map((hit) => ({ level: hit.level, text: hit.snippet.text })),
       ).toEqual([
-        { level: "device", text: "device heron" },
         { level: "project", text: "project heron" },
+        { level: "device", text: "device heron" },
       ]);
     } finally {
       place.close();

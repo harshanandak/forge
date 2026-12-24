@@ -826,3 +826,56 @@ test(
   },
   timeout,
 );
+
+test(
+  "moving a note to its own level reads the note before answering same_level",
+  async () => {
+    const { call, add } = fixture();
+    const missing = await call("memory.move", {
+      id: "device/note-999",
+      to: "device",
+      expectRevision: 1,
+    });
+    expect(missing).toEqual({ status: "not_found", id: "device/note-999" });
+    expect(moveOutput(JSON.parse(JSON.stringify(missing)))).toEqual([]);
+
+    const forgotten = (await add("wren forgotten")) as { id: string };
+    await call("memory.forget", { approval, id: forgotten.id });
+    const forgottenMove = await call("memory.move", {
+      id: forgotten.id,
+      to: "device",
+      expectRevision: 1,
+    });
+    expect(forgottenMove).toEqual({ status: "forgotten", id: forgotten.id });
+    expect(moveOutput(JSON.parse(JSON.stringify(forgottenMove)))).toEqual([]);
+
+    const live = (await add("wren live")) as { id: string };
+    const sameLevel = await call("memory.move", {
+      id: live.id,
+      to: "device",
+      expectRevision: 1,
+    });
+    expect(sameLevel).toEqual({ status: "same_level", id: live.id });
+    expect(moveOutput(JSON.parse(JSON.stringify(sameLevel)))).toEqual([]);
+
+    const toMove = (await add("wren moved")) as { id: string };
+    const moved = (await call("memory.move", {
+      id: toMove.id,
+      to: "project",
+      expectRevision: 1,
+    })) as { to: string };
+    const movedBack = await call("memory.move", {
+      id: toMove.id,
+      to: "device",
+      expectRevision: 1,
+    });
+    expect(movedBack).toEqual({
+      status: "moved",
+      id: toMove.id,
+      to: moved.to,
+      transfer: toMove.id,
+    });
+    expect(moveOutput(JSON.parse(JSON.stringify(movedBack)))).toEqual([]);
+  },
+  timeout,
+);

@@ -51,17 +51,23 @@ function validTimestamp(value: unknown): value is string {
   return Number.isFinite(at) && new Date(at).toISOString() === value;
 }
 
-function previousOccurrence(value: unknown): {
+function previousOccurrence(
+  value: unknown,
+  expectedFingerprint: string,
+): {
   count: number;
   firstSeen: string;
   lastSeen: string;
 } {
   const fields = value as {
+    fingerprint?: unknown;
     count?: unknown;
     firstSeen?: unknown;
     lastSeen?: unknown;
   } | null;
-  const { count, firstSeen, lastSeen } = fields ?? {};
+  const { fingerprint, count, firstSeen, lastSeen } = fields ?? {};
+  if (fingerprint !== undefined && fingerprint !== expectedFingerprint)
+    throw new Error("Report fingerprint does not match key");
   if (
     typeof count !== "number" ||
     !Number.isSafeInteger(count) ||
@@ -121,7 +127,7 @@ function prepareOccurrence(
   const at = new Date(now).toISOString();
   if (!TIMESTAMP.test(at)) throw new Error("Report timestamp is invalid");
   const previous = state.get(fingerprint);
-  const validated = previous && previousOccurrence(previous.value);
+  const validated = previous && previousOccurrence(previous.value, fingerprint);
   const capped =
     input.auto === true &&
     validated !== undefined &&

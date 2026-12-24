@@ -541,3 +541,87 @@ test("memory.search still hides a scored note replaced by a newer out-of-window 
   expect(oldWindow.matched).toBe(0);
   expect(state.counts.get).toBe(1);
 }, 60_000);
+
+test("memory.search orders equal scores across stores by creation time, source prefix, then note number", async () => {
+  const entry = loadEntry("memory");
+  const crypto = {
+    randomUUID: () => "00000000-0000-4000-8000-000000000000",
+    sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
+  };
+  const putNote = (
+    store: ReturnType<typeof memoryState>,
+    number: number,
+    text: string,
+    createdAt: string,
+  ) => {
+    store.put(
+      `note/${String(number).padStart(9, "0")}`,
+      { text, tags: ["fact"], links: [], previous: [], createdAt },
+      { expectRevision: 0 },
+    );
+  };
+  const device = memoryState();
+  const alpha = memoryState();
+  const beta = memoryState();
+  putNote(device, 1, "tiebreak shared term", "2026-10-20T12:00:00Z");
+  putNote(alpha, 5, "tiebreak shared term", "2026-10-20T06:00:00.000Z");
+  putNote(beta, 2, "tiebreak shared term", "2026-10-20T17:30:00+05:30");
+
+  const stores = new Map([
+    ["alpha", { id: "aaaaaaaaaaaaaaaa", name: "alpha", state: alpha }],
+    ["beta", { id: "bbbbbbbbbbbbbbbb", name: "beta", state: beta }],
+  ]);
+  const levels = {
+    inProject: false,
+    caller: "agent" as const,
+    project: () => Promise.resolve(undefined),
+    peer: (ref: string) => {
+      const found = stores.get(ref);
+      return Promise.resolve(
+        found
+          ? {
+              status: "found" as const,
+              identity: { id: found.id, name: found.name },
+              state: found.state,
+            }
+          : { status: "not_found" as const },
+      );
+    },
+  };
+  const search = (input: Record<string, unknown>) =>
+    entry["memory.search"]!({
+      input,
+      services: { state: device, levels, crypto },
+    }) as Promise<SearchResult>;
+
+  const expected = [
+    "device/note-1",
+    "project/bbbbbbbbbbbbbbbb/note-2",
+    "project/aaaaaaaaaaaaaaaa/note-5",
+  ];
+  const forward = await search({
+    query: "tiebreak",
+    projects: ["alpha", "beta"],
+  });
+  const reversed = await search({
+    query: "tiebreak",
+    projects: ["beta", "alpha"],
+  });
+  expect(forward.hits.map((hit) => hit.id)).toEqual(expected);
+  expect(reversed.hits.map((hit) => hit.id)).toEqual(expected);
+  expect(new Set(forward.hits.map((hit) => hit.score)).size).toBe(1);
+
+  const page1 = await search({
+    query: "tiebreak",
+    projects: ["alpha", "beta"],
+    limit: 1,
+  });
+  const page2 = await search({
+    query: "tiebreak",
+    projects: ["alpha", "beta"],
+    limit: 1,
+    cursor: page1.next,
+  });
+  expect(page1.hits.map((hit) => hit.id)).toEqual(expected.slice(0, 1));
+  expect(page2.hits.map((hit) => hit.id)).toEqual(expected.slice(1, 2));
+}, 30_000);
