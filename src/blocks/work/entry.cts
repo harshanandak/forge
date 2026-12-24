@@ -5504,6 +5504,15 @@ const operations: Operations<WorkOperations> = {
       fail("UNAVAILABLE", "Lane release needs the process cleanup budget");
     if (git.kind !== "resolved")
       fail("UNAVAILABLE", `${git.reason} ${git.remedy}`);
+    const callerCwd = executor.cwd;
+    if (
+      typeof callerCwd !== "string" ||
+      !/^(?:\/|[a-z]:\/)/i.test(slash(callerCwd))
+    )
+      fail(
+        "INPUT_CONFLICT",
+        "Lane release cannot see the caller's folder; run it from another folder outside the lane worktree",
+      );
     const lock = files.lock([registryLock], { recoverDeadOwner: true });
     let runLock: LaneLock | undefined;
     let reservation: StateRecord | undefined;
@@ -5608,9 +5617,7 @@ const operations: Operations<WorkOperations> = {
             "UNAVAILABLE",
             "Git timed out or exceeded the lane output limit",
           );
-        // Name the cause in order: a timeout, then unfinished pipes, then a real overflow.
         if (result.timedOut) unavailable();
-        // A clean exit can still hide unread output; only complete streams may be parsed.
         if (
           !result.outputEvidence?.stdout.complete ||
           !result.outputEvidence.stderr.complete
@@ -5619,10 +5626,9 @@ const operations: Operations<WorkOperations> = {
             "INPUT_CONFLICT",
             "Git output was incomplete; inspect the lane before releasing",
           );
-        // Truncated output is never parsed; a call with an overflow message refuses with it.
         if (result.truncated) {
           if (overflow) fail("INPUT_CONFLICT", overflow);
-          unavailable();
+          fail("UNAVAILABLE", "Git exceeded the lane output limit");
         }
         if (result.exitCode !== 0)
           fail(
@@ -5631,11 +5637,15 @@ const operations: Operations<WorkOperations> = {
           );
         return result.stdout.trim();
       };
+      const windows = bound.environment.platform === "win32";
       const pathKey = (path: string) => {
         const normalized = slash(path).replace(/\/+$/, "");
-        return bound.environment!.platform === "win32"
-          ? normalized.toLowerCase()
-          : normalized;
+        return windows ? normalized.toLowerCase() : normalized;
+      };
+      const within = (candidate: string, base: string) => {
+        const c = pathKey(candidate),
+          b = pathKey(base);
+        return c === b || c.startsWith(`${b}/`);
       };
       const absolute = (path: string) => /^(?:\/|[a-z]:\/)/i.test(slash(path));
       if (
@@ -5664,6 +5674,146 @@ const operations: Operations<WorkOperations> = {
         ["rev-parse", "--path-format=absolute", "--show-toplevel"],
         trees[0].path,
       );
+      const probeGit = async (args: string[], cwd: string) => {
+        const remaining = deadline - clock();
+        if (remaining <= 0)
+          fail("INVOCATION_TIMEOUT", "Lane release deadline expired");
+        return executor.run(git, args, {
+          cwd,
+          env,
+          signal,
+          timeoutMs: Math.min(20000, remaining),
+          maxOutputBytes: 262144,
+          capture: { headBytes: 262144, tailBytes: 0 },
+        });
+      };
+      const resolveCaller = async (): Promise<string | undefined> => {
+        const probed = await probeGit(
+          [
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--show-prefix",
+          ],
+          callerCwd,
+        );
+        if (
+          probed.exitCode !== 0 ||
+          probed.timedOut ||
+          probed.truncated ||
+          !probed.outputEvidence?.stdout.complete
+        )
+          return undefined;
+        const [top, prefix = ""] = probed.stdout.trim().split(/\r?\n/);
+        if (!top || !absolute(top)) return undefined;
+        const cleanPrefix = slash(prefix).replace(/^\/+|\/+$/g, "");
+        return cleanPrefix ? `${slash(top)}/${cleanPrefix}` : top;
+      };
+      const assertOutside = async (target: string) => {
+        const refuseInside = (): never =>
+          fail(
+            "INPUT_CONFLICT",
+            `Lane release cannot run from inside ${laneWorktreePath(target)}; run it from ${checkout}`,
+            { repair: `Run forge lane release ${input.id} from ${checkout}` },
+          );
+        if (
+          within(callerCwd, target) ||
+          within(callerCwd, lane.worktree) ||
+          (files.roots?.project &&
+            (within(files.roots.project, target) ||
+              within(files.roots.project, lane.worktree)))
+        )
+          refuseInside();
+        if (pathKey(callerCwd) !== pathKey(checkout)) {
+          const resolved = await resolveCaller();
+          if (
+            resolved &&
+            (within(resolved, target) || within(resolved, lane.worktree))
+          )
+            refuseInside();
+        }
+      };
+      await assertOutside(lane.worktree);
+      const registered = trees.some(
+        (tree) =>
+          pathKey(tree.path) === pathKey(lane.worktree) && !tree.prunable,
+      );
+      if (input.attempt === undefined && !registered) {
+        const lanesRoot = `${slash(checkout)}/.worktrees`;
+        if (!pathKey(lane.worktree).startsWith(`${pathKey(lanesRoot)}/`))
+          fail(
+            "INPUT_CONFLICT",
+            "Lane worktree must match its registered branch strictly inside the main checkout's .worktrees directory",
+          );
+        const probed = await probeGit(
+          [
+            "-C",
+            lane.worktree,
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--show-prefix",
+          ],
+          checkout,
+        );
+        const [top, prefix = ""] = probed.stdout.trim().split(/\r?\n/);
+        if (
+          probed.exitCode === 0 &&
+          !probed.timedOut &&
+          !probed.truncated &&
+          probed.outputEvidence?.stdout.complete &&
+          top &&
+          absolute(top) &&
+          !prefix.trim() &&
+          !pathKey(top).startsWith(`${pathKey(lanesRoot)}/`)
+        )
+          fail(
+            "INPUT_CONFLICT",
+            "Lane worktree must match its registered branch strictly inside the main checkout's .worktrees directory",
+          );
+        const lanePath = laneWorktreePath(lane.worktree);
+        let found: string;
+        try {
+          found = files.lane(lane.worktree, lanesRoot);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          fail(
+            "INPUT_CONFLICT",
+            `Cannot read lane directory ${lanePath}: ${redactLanePathText(detail, lane.worktree, checkout, windows)}`,
+          );
+        }
+        if (found === "worktree")
+          fail(
+            "INPUT_CONFLICT",
+            `Lane directory ${lanePath} is still a worktree root; inspect the lane before releasing`,
+          );
+        if (found === "leftover")
+          fail(
+            "INPUT_CONFLICT",
+            `Lane directory ${lanePath} is not proven empty; remove its contents yourself, then retry`,
+          );
+        if (!lane.base || !isCommit(lane.base))
+          fail(
+            "INPUT_CONFLICT",
+            `Lane branch ${lane.branch} has no recorded head to verify; inspect ${lanePath} before releasing`,
+          );
+        const branchHead = await run(
+          ["rev-parse", "--verify", `refs/heads/${lane.branch}`],
+          checkout,
+        );
+        if (branchHead !== lane.base)
+          fail(
+            "INPUT_CONFLICT",
+            `Lane branch ${lane.branch} moved from the recorded head; inspect ${lanePath} before releasing`,
+          );
+        eligible();
+        dropLane(files, saved, laneId);
+        return {
+          issue: issueView(state, ids, id).id,
+          removed: true,
+          keptBranch: lane.branch,
+        };
+      }
       if (
         input.attempt !== undefined &&
         !trees.some(
@@ -5731,6 +5881,7 @@ const operations: Operations<WorkOperations> = {
           "INPUT_CONFLICT",
           "Lane worktree must match its registered branch strictly inside the main checkout's .worktrees directory",
         );
+      await assertOutside(worktree);
       if (
         (await run(
           ["-C", worktree, "rev-parse", "--is-inside-work-tree"],
