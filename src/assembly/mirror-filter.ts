@@ -13,6 +13,7 @@ import { canonicalJson, isObject } from "../core/config/pointer.ts";
 import type { MirrorInventory, MirrorRecord } from "./mirror-source.ts";
 
 export const MIRROR_FILTER_VERSION = 5;
+const MIN_DERIVED_SECRET_LENGTH = 4;
 const WINDOW_OVERLAP = 2048;
 const SURROUNDING_PUNCT = /^[`"'([{<]+|[`"')\]}>,;.!?]+$/g;
 const AUTH_SCHEME = /^[A-Za-z][A-Za-z0-9_-]*\s+(\S+)/;
@@ -37,19 +38,32 @@ function decodeBasicPassword(token: string): string | undefined {
 
 function expandSecretValues(rule: string, raw: string): string[] {
   const candidates = new Set<string>();
+  if (raw) candidates.add(raw);
   const add = (value: string) => {
     const trimmed = value.replace(SURROUNDING_PUNCT, "");
     for (const item of [value, trimmed]) {
       if (!item) continue;
-      candidates.add(item);
+      if (item === raw || [...item].length >= MIN_DERIVED_SECRET_LENGTH)
+        candidates.add(item);
       const normalized = normalizeForClassification(item);
-      if (normalized) candidates.add(normalized);
+      if (
+        normalized &&
+        (normalized === raw ||
+          [...normalized].length >= MIN_DERIVED_SECRET_LENGTH)
+      )
+        candidates.add(normalized);
       const beforeSep = item.split(/[&,]/, 1)[0] ?? "";
       const cleaned = beforeSep.replace(SURROUNDING_PUNCT, "");
       if (cleaned) {
-        candidates.add(cleaned);
+        if (cleaned === raw || [...cleaned].length >= MIN_DERIVED_SECRET_LENGTH)
+          candidates.add(cleaned);
         const normCleaned = normalizeForClassification(cleaned);
-        if (normCleaned) candidates.add(normCleaned);
+        if (
+          normCleaned &&
+          (normCleaned === raw ||
+            [...normCleaned].length >= MIN_DERIVED_SECRET_LENGTH)
+        )
+          candidates.add(normCleaned);
       }
     }
   };
