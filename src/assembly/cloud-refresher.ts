@@ -198,6 +198,7 @@ export function createCloudReplyRefresher(options: {
   let forcedDrain: Promise<void> | undefined;
   let hadPendingResync = false;
   let nextForcedAt = Number.NEGATIVE_INFINITY;
+  const failedHot = new Set<string>();
   let stopped = false;
   let signalStop!: () => void;
   const stopSignal = new Promise<void>((resolve) => {
@@ -211,7 +212,16 @@ export function createCloudReplyRefresher(options: {
     if (slots > 0) capacity.releaseForced();
   }
 
-  async function refresh(row: ReplyCacheRow): Promise<boolean> {
+  function markFailed(key: string): void {
+    failedHot.delete(key);
+    failedHot.add(key);
+  }
+
+  async function refresh(
+    row: ReplyCacheRow,
+    trackFailure: boolean,
+  ): Promise<boolean> {
+    const key = keyOf(row.op, row.input);
     let input: unknown;
     try {
       input = JSON.parse(row.input);
@@ -233,11 +243,18 @@ export function createCloudReplyRefresher(options: {
     let result: unknown;
     try {
       result = await fetch(row, input, invalidations);
+    } catch (error) {
+      if (trackFailure) markFailed(key);
+      throw error;
     } finally {
       capacity.releaseFetch();
     }
-    if (stopped || !validCloudReplyResult(row.op, result)) return false;
-    return cache.write(
+    if (stopped) return false;
+    if (!validCloudReplyResult(row.op, result)) {
+      if (trackFailure) markFailed(key);
+      return false;
+    }
+    const written = cache.write(
       row.op,
       row.input,
       JSON.stringify(result),
@@ -245,6 +262,8 @@ export function createCloudReplyRefresher(options: {
       0,
       invalidations,
     );
+    if (written) failedHot.delete(key);
+    return written;
   }
 
   async function cycleOnce(
@@ -255,6 +274,15 @@ export function createCloudReplyRefresher(options: {
     const forcedKeys = new Set(
       targets.map((target) => keyOf(target.op, target.input)),
     );
+    const hotRows = cache.hot(
+      at - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
+      CLOUD_REPLY_REFRESH_HOT_LIMIT,
+      CLOUD_REPLY_CACHED_READS,
+    );
+    const hotKeys = new Set(hotRows.map((row) => keyOf(row.op, row.input)));
+    for (const key of failedHot) {
+      if (!hotKeys.has(key)) failedHot.delete(key);
+    }
     const rows = [
       ...targets.map((target) => ({
         op: target.op,
@@ -263,10 +291,9 @@ export function createCloudReplyRefresher(options: {
         fetchedAt: 0,
         readAt: at,
       })),
-      ...cache.hot(
-        at - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
-        CLOUD_REPLY_REFRESH_HOT_LIMIT,
-        CLOUD_REPLY_CACHED_READS,
+      ...hotRows.filter((row) => !failedHot.has(keyOf(row.op, row.input))),
+      ...[...failedHot].flatMap((key) =>
+        hotRows.filter((row) => keyOf(row.op, row.input) === key),
       ),
     ];
     const seen = new Set<string>();
@@ -283,7 +310,7 @@ export function createCloudReplyRefresher(options: {
         continue;
       requested += 1;
       const request = requests?.get(key);
-      const refreshed = await refresh(row);
+      const refreshed = await refresh(row, hotKeys.has(key));
       if (request) request.refreshed = refreshed;
     }
   }

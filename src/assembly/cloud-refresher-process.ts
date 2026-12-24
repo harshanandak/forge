@@ -51,6 +51,7 @@ import {
   type SyncSocketTimers,
 } from "./sync-socket-client.ts";
 import {
+  CLOUD_REPLY_REFRESH_DEVICE,
   CLOUD_REPLY_REFRESH_ENV,
   CLOUD_REPLY_REFRESH_RESPAWN_MS,
   CLOUD_REPLY_REFRESH_SPAWN_META,
@@ -71,7 +72,6 @@ export interface ParsedCloudReplyRefresherConfig extends CloudReplyRefresherConf
   readonly schema: 1 | 2;
 }
 
-const DEVICE = /^[^\s/\\]{1,256}$/;
 const MAX_PROJECTS = MAX_BOUND_PROJECTS;
 const AUTH_FAILURES: ReadonlySet<string> = new Set([
   "AUTH_REQUIRED",
@@ -109,7 +109,7 @@ export function readCloudReplyRefresherConfig(
         !PROJECT_ID_PATTERN.test(value.identity) ||
         validateProject(value.project) !== value.project ||
         !isAbsolute(value.home) ||
-        !DEVICE.test(value.device)
+        !CLOUD_REPLY_REFRESH_DEVICE.test(value.device)
       )
         return undefined;
       return {
@@ -127,7 +127,7 @@ export function readCloudReplyRefresherConfig(
       typeof value.device !== "string" ||
       validateStoredOrigin(value.origin) !== value.origin ||
       !isAbsolute(value.home) ||
-      !DEVICE.test(value.device) ||
+      !CLOUD_REPLY_REFRESH_DEVICE.test(value.device) ||
       !Array.isArray(value.projects) ||
       value.projects.length === 0 ||
       value.projects.length > MAX_PROJECTS
