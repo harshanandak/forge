@@ -1,8 +1,16 @@
-import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 
+import * as attribution from "./cleanup-attribution.ts";
 import { laneRunFixtures, OWNED_PROCESS } from "./lane-run-fixture.ts";
 import {
   killOwned,
@@ -131,3 +139,32 @@ test("a root that is already gone does not stop cleanup of the next root", async
   await cleanupEach();
   expect(existsSync(next)).toBe(false);
 });
+
+test("cleanup reports both a record read error and a live PID in the same root", async () => {
+  const { root } = fixture();
+  own(root, process.pid, undefined);
+  mkdirSync(ownedRecord(root, process.pid + 1));
+  const cleanup = cleanupEach();
+  await expect(cleanup).rejects.toThrow("EISDIR");
+  await expect(cleanup).rejects.toThrow(`PID ${process.pid}`);
+}, 30_000);
+
+test("cleanup removes later roots and does not revisit a failed removal", async () => {
+  const blocked = fixture().root;
+  const next = fixture().root;
+  const remove = spyOn(attribution, "cleanupAttribution").mockImplementation(
+    (root, cleanup) => {
+      if (root === blocked) throw new Error(`Cannot remove ${root}`);
+      cleanup();
+    },
+  );
+  try {
+    await expect(cleanupEach()).rejects.toThrow(`Cannot remove ${blocked}`);
+    expect(existsSync(next)).toBe(false);
+    await cleanupEach();
+  } finally {
+    remove.mockRestore();
+    for (const root of [blocked, next])
+      rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
