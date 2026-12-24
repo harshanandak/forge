@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
+  isValidHostId,
   validBinding,
   verifyBindingSignature,
   type BindingV1,
@@ -21,9 +22,16 @@ export interface HostPin {
   readonly signingPublicKey?: string;
   readonly project?: ProjectPin;
 }
-export interface PinAccept {
-  readonly acceptHostKey?: string;
-  readonly acceptOrganization?: string;
+export interface PinCandidate {
+  readonly signingPublicKey?: string;
+  readonly projectId: string;
+  readonly zoneId: string;
+  readonly assignmentGeneration: number;
+  readonly kid?: string;
+}
+export interface PinTarget {
+  readonly origin: string;
+  readonly project: string;
 }
 export interface PinCheckResult {
   readonly firstTrust: boolean;
@@ -33,7 +41,7 @@ export interface PinCheckResult {
 }
 
 const KEY_PATTERN = /^[\w-]{43}$/;
-const FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
+const CODE_PATTERN = /^[0-9a-f]{64}$/;
 const ENROLLMENT_KEYS = ["signingPublicKey", "binding", "signature"];
 
 export function isCanonicalSigningKey(value: unknown): value is string {
@@ -45,6 +53,31 @@ export function isCanonicalSigningKey(value: unknown): value is string {
 export function signingKeyFingerprint(signingPublicKey: string): string {
   return createHash("sha256")
     .update(Buffer.from(signingPublicKey, "base64url"))
+    .digest("hex");
+}
+
+export function hostChangeCode(change: {
+  readonly origin: string;
+  readonly project: string;
+  readonly oldKeyFingerprint?: string;
+  readonly newKeyFingerprint: string;
+  readonly oldZoneId?: string;
+  readonly newZoneId: string;
+  readonly newGeneration: number;
+}): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        "forge.host-change.v1",
+        change.origin,
+        change.project,
+        change.oldKeyFingerprint ?? null,
+        change.newKeyFingerprint,
+        change.oldZoneId ?? null,
+        change.newZoneId,
+        change.newGeneration,
+      ]),
+    )
     .digest("hex");
 }
 
@@ -77,111 +110,147 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 const validGen = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 
-function checkProjectPin(
-  pin: ProjectPin | undefined,
-  scope: Record<string, unknown>,
-  acceptOrganization?: string,
-): void {
-  if (!pin) return;
-  if (scope.projectId !== pin.projectId)
-    refuse(
-      "The host's project identity changed. This looks like a different project or a replaced server; confirm with the host owner and use a separate checkout or inspect ~/.forge/cloud/host-pins.json before removing the old pin.",
-    );
-  const moved = scope.zoneId !== pin.zoneId;
-  if (moved) {
-    const next =
-      typeof scope.zoneId === "string" && scope.zoneId.trim()
-        ? scope.zoneId
-        : "<unknown>";
-    if (acceptOrganization !== scope.zoneId)
-      refuse(
-        `The project's organization changed (old: ${pin.zoneId}, new: ${next}). Confirm with the host owner, then run forge auth login --accept-organization ${next} to accept it.`,
-      );
-    if (
-      !validGen(scope.assignmentGeneration) ||
-      scope.assignmentGeneration <= pin.assignmentGeneration
-    )
-      refuse(
-        "The project's organization changed, but its assignment generation did not increase. Refusing login.",
-      );
-    return;
-  }
-  if (acceptOrganization !== undefined && acceptOrganization !== scope.zoneId)
-    refuse(
-      "The accepted organization does not match the organization reported by the host.",
-    );
-  if (
-    !validGen(scope.assignmentGeneration) ||
-    scope.assignmentGeneration < pin.assignmentGeneration
-  )
-    refuse("The host's assignment generation moved backwards.");
-}
-
-export function checkStartPin(
-  pin: HostPin | undefined,
-  scope: unknown,
-  acceptOrganization?: string,
-): void {
-  if (pin?.signingPublicKey !== undefined && scope === undefined)
-    refuse(
-      "This host previously signed device approvals. A signed approval is required.",
-    );
-  if (pin?.project === undefined || scope === undefined) return;
-  if (!isObj(scope)) refuse();
-  checkProjectPin(pin.project, scope, acceptOrganization);
-}
-
 export function checkPin(
   previous: HostPin | undefined,
-  next: Enrollment | undefined,
-  accept: PinAccept = {},
+  next: PinCandidate | undefined,
+  target: PinTarget,
+  acceptHostChange?: string,
 ): PinCheckResult {
-  const { acceptHostKey, acceptOrganization } = accept;
-  if (acceptHostKey !== undefined && !FINGERPRINT_PATTERN.test(acceptHostKey))
+  if (acceptHostChange !== undefined && !CODE_PATTERN.test(acceptHostChange))
     refuse(
-      "--accept-host-key must be a 64-character lowercase hexadecimal SHA-256 fingerprint.",
+      "--accept-host-change must be a 64-character lowercase hexadecimal confirmation code.",
     );
   if (!next) {
     if (previous?.signingPublicKey !== undefined)
       refuse(
         "This host previously signed device approvals. A signed approval is required.",
       );
+    if (acceptHostChange !== undefined)
+      refuse("--accept-host-change is only valid when a host change occurred.");
     return { firstTrust: false, acceptedRotation: false };
   }
-  if (!validGen(next.binding.assignmentGeneration))
-    refuse("The host's assignment generation must be at least 1.");
-  const fingerprint = signingKeyFingerprint(next.signingPublicKey);
-  const pinned = previous?.signingPublicKey;
-  const previousFingerprint =
-    pinned === undefined ? undefined : signingKeyFingerprint(pinned);
-  const rotated = pinned !== undefined && pinned !== next.signingPublicKey;
-  if (rotated && acceptHostKey !== fingerprint)
-    refuse(
-      `The host's signing key changed (old: ${previousFingerprint}, new: ${fingerprint}). This can be a planned change or an attack. Confirm with the host owner, then run forge auth login --accept-host-key ${fingerprint} to accept it.`,
-    );
-  if (acceptHostKey !== undefined && acceptHostKey !== fingerprint)
-    refuse(
-      "The accepted host key fingerprint does not match the signing key received from the host.",
-    );
   if (
-    previous?.project === undefined &&
-    acceptOrganization !== undefined &&
-    acceptOrganization !== next.binding.zoneId
+    !isValidHostId(next.projectId) ||
+    !isValidHostId(next.zoneId) ||
+    (next.kid !== undefined && !isValidHostId(next.kid))
+  )
+    refuse("The host returned an invalid project, organization, or key id.");
+  if (!validGen(next.assignmentGeneration))
+    refuse("The host's assignment generation must be at least 1.");
+  if (
+    next.signingPublicKey !== undefined &&
+    !isCanonicalSigningKey(next.signingPublicKey)
+  )
+    refuse("The host returned an invalid signing key.");
+  const pinnedProject = previous?.project;
+  if (pinnedProject && next.projectId !== pinnedProject.projectId)
+    refuse(
+      "The host's project identity changed. This looks like a different project or a replaced server; confirm with the host owner and use a separate checkout or inspect ~/.forge/cloud/host-pins.json before removing the old pin.",
+    );
+  const pinnedKey = previous?.signingPublicKey;
+  const previousFingerprint =
+    pinnedKey === undefined ? undefined : signingKeyFingerprint(pinnedKey);
+  const fingerprint =
+    next.signingPublicKey === undefined
+      ? undefined
+      : signingKeyFingerprint(next.signingPublicKey);
+  const keyChanged =
+    pinnedKey !== undefined &&
+    next.signingPublicKey !== undefined &&
+    pinnedKey !== next.signingPublicKey;
+  const orgChanged =
+    pinnedProject !== undefined && next.zoneId !== pinnedProject.zoneId;
+  if (
+    orgChanged &&
+    next.assignmentGeneration <= pinnedProject.assignmentGeneration
   )
     refuse(
-      "The accepted organization does not match the organization reported by the host.",
+      "The project's organization changed, but its assignment generation did not increase. Refusing login.",
     );
-  checkProjectPin(
-    previous?.project,
-    next.binding as unknown as Record<string, unknown>,
-    acceptOrganization,
-  );
+  if (
+    !orgChanged &&
+    pinnedProject !== undefined &&
+    next.assignmentGeneration < pinnedProject.assignmentGeneration
+  )
+    refuse("The host's assignment generation moved backwards.");
+  if (!keyChanged && !orgChanged) {
+    if (acceptHostChange !== undefined)
+      refuse("--accept-host-change is only valid when a host change occurred.");
+    return {
+      firstTrust: pinnedKey === undefined,
+      acceptedRotation: false,
+      ...(fingerprint === undefined ? {} : { fingerprint }),
+    };
+  }
+  const reasons: string[] = [];
+  if (keyChanged)
+    reasons.push(
+      `Signing key changed (old: ${previousFingerprint}, new: ${fingerprint}).`,
+    );
+  if (orgChanged)
+    reasons.push(
+      `Organization changed (old: ${pinnedProject.zoneId}, new: ${next.zoneId}, generation: ${pinnedProject.assignmentGeneration} -> ${next.assignmentGeneration}).`,
+    );
+  if (fingerprint === undefined)
+    refuse(
+      `${reasons.join(" ")} The host did not send its signing key yet; run forge auth login after the host is updated.`,
+    );
+  const code = hostChangeCode({
+    origin: target.origin,
+    project: target.project,
+    ...(previousFingerprint === undefined
+      ? {}
+      : { oldKeyFingerprint: previousFingerprint }),
+    newKeyFingerprint: fingerprint,
+    ...(pinnedProject === undefined ? {} : { oldZoneId: pinnedProject.zoneId }),
+    newZoneId: next.zoneId,
+    newGeneration: next.assignmentGeneration,
+  });
+  if (acceptHostChange !== code)
+    refuse(
+      `${reasons.join(" ")} Confirm with the host owner, then run forge auth login --accept-host-change ${code} to accept it.`,
+    );
   return {
-    firstTrust: pinned === undefined,
-    acceptedRotation: rotated,
+    firstTrust: false,
+    acceptedRotation: keyChanged,
     fingerprint,
     ...(previousFingerprint === undefined ? {} : { previousFingerprint }),
   };
+}
+
+export function checkStartPin(
+  pin: HostPin | undefined,
+  scope: unknown,
+  target: PinTarget,
+  acceptHostChange?: string,
+): PinCheckResult {
+  if (scope === undefined)
+    return checkPin(pin, undefined, target, acceptHostChange);
+  if (!isObj(scope)) refuse();
+  return checkPin(
+    pin,
+    {
+      ...(scope.signingPublicKey === undefined
+        ? {}
+        : {
+            signingPublicKey:
+              typeof scope.signingPublicKey === "string"
+                ? scope.signingPublicKey
+                : "",
+          }),
+      projectId: typeof scope.projectId === "string" ? scope.projectId : "",
+      zoneId: typeof scope.zoneId === "string" ? scope.zoneId : "",
+      assignmentGeneration:
+        typeof scope.assignmentGeneration === "number"
+          ? scope.assignmentGeneration
+          : 0,
+      ...(scope.kid === undefined
+        ? {}
+        : { kid: typeof scope.kid === "string" ? scope.kid : "" }),
+    },
+    target,
+    acceptHostChange,
+  );
 }
 
 export function storedEnrollment(
@@ -212,11 +281,11 @@ export function storedEnrollment(
 export async function verifyLogin(
   text: string,
   scope: unknown,
-  target: { origin: string; project: string },
+  target: PinTarget,
   keys: ReturnType<typeof deviceKeys>,
   now: number,
   pin: HostPin | undefined,
-  accept: PinAccept = {},
+  acceptHostChange?: string,
 ): Promise<{
   text: string;
   enrollment?: Enrollment;
@@ -226,23 +295,46 @@ export async function verifyLogin(
   try {
     value = JSON.parse(text) as Record<string, unknown>;
   } catch {
-    if (scope === undefined && pin?.signingPublicKey === undefined)
+    if (scope === undefined && pin?.signingPublicKey === undefined) {
+      checkPin(pin, undefined, target, acceptHostChange);
       return { text };
+    }
     return refuse();
   }
   const unsigned = scope === undefined && pin?.signingPublicKey === undefined;
-  if (unsigned && (!value || value.binding === undefined)) return { text };
+  if (unsigned && (!value || value.binding === undefined)) {
+    checkPin(pin, undefined, target, acceptHostChange);
+    return { text };
+  }
   try {
+    if (value.binding === undefined)
+      checkPin(pin, undefined, target, acceptHostChange);
     const { binding, signature, signingPublicKey } = storedEnrollment(
       value.binding,
     );
+    const expected = scope as Partial<BindingV1> & {
+      signingPublicKey?: unknown;
+    };
+    if (!expected) return refuse();
+    if (
+      expected.signingPublicKey !== undefined &&
+      expected.signingPublicKey !== signingPublicKey
+    )
+      refuse(
+        "The host's signing key changed between login start and approval.",
+      );
     const pinCheck = checkPin(
       pin,
-      { binding, signature, signingPublicKey },
-      accept,
+      {
+        signingPublicKey,
+        projectId: binding.projectId,
+        zoneId: binding.zoneId,
+        assignmentGeneration: binding.assignmentGeneration,
+        kid: binding.kid,
+      },
+      target,
+      acceptHostChange,
     );
-    const expected = scope as Partial<BindingV1>;
-    if (!expected) return refuse();
     const raw = Buffer.from(signingPublicKey, "base64url");
     const key = await crypto.subtle.importKey("raw", raw, "Ed25519", false, [
       "verify",

@@ -673,6 +673,16 @@ export async function enrollment(
     });
   const origin = new URL(env.CLERK_REDIRECT_URI).origin;
   const { zoneId, assignmentGeneration } = zone;
+  const signingBytes = secretBytes(String(env.FORGE_BINDING_SIGNING_KEY));
+  if (!signingBytes) throw new Error("Invalid signing key");
+  const signingKey = await crypto.subtle.importKey(
+    "pkcs8",
+    signingBytes,
+    "Ed25519",
+    true,
+    ["sign"],
+  );
+  const signingPublicKey = (await crypto.subtle.exportKey("jwk", signingKey)).x;
   const scope = {
     issuer: origin,
     kid,
@@ -685,18 +695,15 @@ export async function enrollment(
   const fence = JSON.stringify(scope);
   return {
     zoneId,
-    challengeScope: { projectId, zoneId, assignmentGeneration, kid },
+    challengeScope: {
+      projectId,
+      zoneId,
+      assignmentGeneration,
+      kid,
+      signingPublicKey,
+    },
     fence,
     async sign(minted: LoginMint, principalId: string, deviceKeyId: string) {
-      const bytes = secretBytes(String(env.FORGE_BINDING_SIGNING_KEY));
-      if (!bytes) throw new Error("Invalid signing key");
-      const key = await crypto.subtle.importKey(
-        "pkcs8",
-        bytes,
-        "Ed25519",
-        true,
-        ["sign"],
-      );
       const signed = await issueBinding(
         {
           ...scope,
@@ -707,7 +714,7 @@ export async function enrollment(
           iat: Math.floor(Date.now() / 1000),
           exp: Math.floor(Date.parse(minted.expiresAt) / 1000),
         },
-        key,
+        signingKey,
       );
       if (
         !signed.ok ||
@@ -715,7 +722,7 @@ export async function enrollment(
       )
         throw new Error("Device assignment changed");
       return {
-        signingPublicKey: (await crypto.subtle.exportKey("jwk", key)).x,
+        signingPublicKey,
         binding: signed.value.binding,
         signature: Array.from(signed.value.signature),
       };

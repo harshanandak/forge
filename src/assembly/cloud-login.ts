@@ -3,6 +3,7 @@ import {
   deviceKeys,
   isChangingTunnelHost,
   verifyLogin,
+  type PinCheckResult,
 } from "./login-enrollment.ts";
 // `forge auth login`: the device flow against one Forge cloud project, then a private credential.
 //
@@ -105,8 +106,7 @@ const INPUT_SCHEMA = {
     origin: { type: "string", minLength: 1, maxLength: 300 },
     project: { type: "string", minLength: 1, maxLength: 64 },
     bindSession: { type: "boolean" },
-    acceptHostKey: { type: "string", minLength: 1, maxLength: 128 },
-    acceptOrganization: { type: "string", minLength: 1, maxLength: 200 },
+    acceptHostChange: { type: "string", minLength: 1, maxLength: 128 },
   },
 } as const;
 
@@ -272,23 +272,14 @@ async function login(
   if (problems.length > 0)
     throw new ForgeFailure({
       code: "INPUT_INVALID",
-      message: `Invalid input for ${CLOUD_LOGIN_OP}: expected optional origin, project, boolean bindSession, acceptHostKey and acceptOrganization`,
+      message: `Invalid input for ${CLOUD_LOGIN_OP}: expected optional origin, project, boolean bindSession and acceptHostChange`,
       retry: "never",
     });
   const given = input as {
     origin?: string;
     project?: string;
     bindSession?: boolean;
-    acceptHostKey?: string;
-    acceptOrganization?: string;
-  };
-  const accept = {
-    ...(given.acceptHostKey === undefined
-      ? {}
-      : { acceptHostKey: given.acceptHostKey }),
-    ...(given.acceptOrganization === undefined
-      ? {}
-      : { acceptOrganization: given.acceptOrganization }),
+    acceptHostChange?: string;
   };
   const session =
     given.bindSession === true ? sessionIdentity(deps.env, "") : undefined;
@@ -350,7 +341,7 @@ async function login(
   );
   if (started.kind === "refused") throw refusalFailure(started.error);
   const { challenge } = started;
-  checkStartPin(hostPin, challenge.scope, accept.acceptOrganization);
+  checkStartPin(hostPin, challenge.scope, target, given.acceptHostChange);
   const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
   const progress =
     deps.progress ??
@@ -378,14 +369,14 @@ async function login(
     deadline,
   );
   const now = (deps.now ?? Date.now)();
-  const { text, enrollment, pinCheck } = await verifyLogin(
+  const { text, enrollment } = await verifyLogin(
     response,
     challenge.scope,
     target,
     keys,
     now,
     store.hostPin?.(target),
-    accept,
+    given.acceptHostChange,
   );
   const { credential, grants, skipped } = fanout
     ? parseFanoutCredential(text, wire, now, target.project, session)
@@ -401,6 +392,7 @@ async function login(
   } as const;
   const authority = await openAuthorityLock(deps.root);
   let binding: CloudLoginResult["binding"];
+  let finalPinCheck: PinCheckResult | undefined;
   try {
     binding = await store.save(
       {
@@ -422,23 +414,27 @@ async function login(
           resolveTarget(target, manifest.id, readBinding(deps.root), []);
         }),
       undefined,
-      accept,
+      given.acceptHostChange,
+      false,
+      (result) => {
+        finalPinCheck = result;
+      },
     );
   } finally {
     authority.close();
   }
-  if (enrollment !== undefined && pinCheck?.fingerprint !== undefined) {
+  if (enrollment !== undefined && finalPinCheck?.fingerprint !== undefined) {
     if (isChangingTunnelHost(target.origin))
       progress(
-        `Trusted signing key ${pinCheck.fingerprint} for ${target.origin} as delivered by the host (temporary tunnel address; each address is trusted separately without continuity).`,
+        `Trusted signing key ${finalPinCheck.fingerprint} for ${target.origin} as delivered by the host (temporary tunnel address; each address is trusted separately without continuity).`,
       );
-    else if (pinCheck.acceptedRotation)
+    else if (finalPinCheck.acceptedRotation)
       progress(
-        `Accepted new signing key for ${target.origin} (old: ${pinCheck.previousFingerprint}, new: ${pinCheck.fingerprint}).`,
+        `Accepted new signing key for ${target.origin} (old: ${finalPinCheck.previousFingerprint}, new: ${finalPinCheck.fingerprint}).`,
       );
-    else if (pinCheck.firstTrust)
+    else if (finalPinCheck.firstTrust)
       progress(
-        `Trusted signing key ${pinCheck.fingerprint} for ${target.origin} as delivered by the host (first trust).`,
+        `Trusted signing key ${finalPinCheck.fingerprint} for ${target.origin} as delivered by the host (first trust).`,
       );
   }
   await store.saveProjects(target.origin, grants).catch((error: unknown) => {

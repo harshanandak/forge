@@ -1,10 +1,11 @@
+import { isValidHostId } from "../contract/scope-binding.ts";
 import {
   checkPin,
   isCanonicalSigningKey,
   storedEnrollment,
   type Enrollment,
   type HostPin,
-  type PinAccept,
+  type PinCheckResult,
   type ProjectPin,
 } from "./login-enrollment.ts";
 // Cloud credentials and the project's cloud binding.
@@ -93,8 +94,9 @@ export interface CredentialStore {
     bind: BindingWrite,
     guard?: Guard,
     ownEarlier?: OriginTest,
-    accept?: PinAccept,
+    acceptHostChange?: string,
     replacing?: boolean,
+    onPinCheck?: (result: PinCheckResult) => void,
   ): Promise<ReturnType<BindingWrite>>;
   replace(
     entry: CredentialEntry,
@@ -591,10 +593,8 @@ function parseHostPinFile(text: string): HostPinFile {
         validateProject(project) !== project ||
         !f ||
         !exactly(f, ["projectId", "zoneId", "assignmentGeneration"]) ||
-        typeof f.projectId !== "string" ||
-        !f.projectId.trim() ||
-        typeof f.zoneId !== "string" ||
-        !f.zoneId.trim() ||
+        !isValidHostId(f.projectId) ||
+        !isValidHostId(f.zoneId) ||
         typeof f.assignmentGeneration !== "number" ||
         !Number.isSafeInteger(f.assignmentGeneration) ||
         f.assignmentGeneration < 1
@@ -1004,16 +1004,18 @@ export function credentialStore(
     bind: BindingWrite,
     guard?: Guard,
     ownEarlier?: OriginTest,
-    accept?: PinAccept,
+    acceptHostChange?: string,
     replacing?: boolean,
+    onPinCheck?: (result: PinCheckResult) => void,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
     entry: CredentialEntry,
     bind?: BindingWrite,
     guard?: Guard,
     ownEarlier: OriginTest = () => false,
-    accept?: PinAccept,
+    acceptHostChange?: string,
     replacing = false,
+    onPinCheck?: (result: PinCheckResult) => void,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
@@ -1023,7 +1025,21 @@ export function credentialStore(
         previousPinsText === undefined
           ? { schema: 1 as const, hosts: {}, projects: {} }
           : parseHostPinFile(previousPinsText);
-      checkPin(pinFor(previousPins, entry), entry.enrollment, accept);
+      const pinCheck = checkPin(
+        pinFor(previousPins, entry),
+        entry.enrollment
+          ? {
+              signingPublicKey: entry.enrollment.signingPublicKey,
+              projectId: entry.enrollment.binding.projectId,
+              zoneId: entry.enrollment.binding.zoneId,
+              assignmentGeneration:
+                entry.enrollment.binding.assignmentGeneration,
+              kid: entry.enrollment.binding.kid,
+            }
+          : undefined,
+        { origin: entry.origin, project: entry.project },
+        acceptHostChange,
+      );
       const nextPins: HostPinFile | undefined =
         entry.enrollment === undefined
           ? undefined
@@ -1111,25 +1127,37 @@ export function credentialStore(
         let bound: ReturnType<BindingWrite> | undefined;
         try {
           exit?.verify?.();
-          persist(previous, prepared?.credentials ?? next);
-          persisted = true;
           if (nextPins !== undefined) {
             writeHostPins(previousPinsText, nextPins);
             pinsWritten = true;
           }
+          persist(previous, prepared?.credentials ?? next);
+          persisted = true;
           if (prepared !== undefined && projectsReadable) {
             writeProjects(previousProjectsText, prepared.projects);
             projectsWritten = true;
           }
           bound = bind?.();
         } catch (error) {
-          if (pinsWritten) restoreHostPins(previousPinsText);
-          if (persisted) rollbackCredential(previous);
-          if (projectsWritten) restoreProjects(previousProjectsText);
+          let rollbackError: ForgeFailure | undefined;
+          const tryRollback = (step: () => void): void => {
+            try {
+              step();
+            } catch (err) {
+              rollbackError ??=
+                err instanceof ForgeFailure ? err : pinIntegrity();
+            }
+          };
+          if (projectsWritten)
+            tryRollback(() => restoreProjects(previousProjectsText));
+          if (persisted) tryRollback(() => rollbackCredential(previous));
+          if (pinsWritten) tryRollback(() => restoreHostPins(previousPinsText));
+          if (rollbackError !== undefined) throw rollbackError;
           throw error;
         } finally {
           exit?.();
         }
+        onPinCheck?.(pinCheck);
         if (prepared !== undefined)
           await bestEffortCleanup(prepared.superseded);
         committed = prepared !== undefined;

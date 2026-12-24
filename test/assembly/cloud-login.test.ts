@@ -1550,9 +1550,9 @@ async function signedLogin(
     exp?: number;
     signature?: number[];
     signingPublicKey?: string;
-    acceptHostChange?: string;
-    startSigningPublicKey?: string;
-    browser?: DesktopLauncher;
+    acceptHostChange?: string | undefined;
+    startSigningPublicKey?: string | undefined;
+    browser?: DesktopLauncher | undefined;
   } = {},
 ) {
   const origin = options.origin ?? ORIGIN;
@@ -2013,41 +2013,21 @@ test("checkPin refuses dropped signing, changed key, changed projectId or zoneId
   };
   const next = {
     signingPublicKey: "A".repeat(43),
-    binding: {
-      issuer: ORIGIN,
-      kid: "k",
-      origin: ORIGIN,
-      project: PROJECT,
-      projectId: "p1",
-      zoneId: "z1",
-      assignmentGeneration: 2,
-      deviceId: "d",
-      principalId: "u",
-      credentialId: "0123456789abcdef",
-      deviceKeyId: "a".repeat(64),
-      iat: 1,
-      exp: 2,
-    },
-    signature: Array.from({ length: 64 }, () => 0),
+    projectId: "p1",
+    zoneId: "z1",
+    assignmentGeneration: 2,
+    kid: "k",
   };
-  expect(() => checkPin(prevPin, undefined)).toThrow();
+  expect(() => checkPin(prevPin, undefined, INPUT)).toThrow();
   expect(() =>
-    checkPin(prevPin, { ...next, signingPublicKey: "B".repeat(43) }),
+    checkPin(prevPin, { ...next, signingPublicKey: "B".repeat(43) }, INPUT),
   ).toThrow();
   expect(() =>
-    checkPin(prevPin, {
-      ...next,
-      binding: { ...next.binding, projectId: "p2" },
-    }),
+    checkPin(prevPin, { ...next, projectId: "p2" }, INPUT),
   ).toThrow();
+  expect(() => checkPin(prevPin, { ...next, zoneId: "z2" }, INPUT)).toThrow();
   expect(() =>
-    checkPin(prevPin, { ...next, binding: { ...next.binding, zoneId: "z2" } }),
-  ).toThrow();
-  expect(() =>
-    checkPin(prevPin, {
-      ...next,
-      binding: { ...next.binding, assignmentGeneration: 1 },
-    }),
+    checkPin(prevPin, { ...next, assignmentGeneration: 1 }, INPUT),
   ).toThrow();
 }, 30_000);
 
@@ -2177,6 +2157,7 @@ test("shared origin checks refuse trailing dots, host ids refuse bad grammar wit
       browser,
     });
     expect(mismatchedPoll.exit).not.toBe(0);
+    const firstPub = await issuerPublicKey(first);
     const droppedPoll = await login(
       r,
       [
@@ -2188,7 +2169,7 @@ test("shared origin checks refuse trailing dots, host ids refuse bad grammar wit
                 zoneId: "org",
                 assignmentGeneration: 1,
                 kid: "first",
-                signingPublicKey: await issuerPublicKey(first),
+                signingPublicKey: firstPub,
               },
             }),
           ),
