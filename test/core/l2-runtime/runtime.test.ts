@@ -290,14 +290,14 @@ for (const [name, code, expected] of [
   ["output limit", "return 'x'.repeat(10000)", "LIMIT_EXCEEDED"],
 ] as const)
   test(`${name} fails closed and closes owned services`, async () => {
-    const f = fixture(code);
+    const f = fixture(code, name === "time limit" ? { timeoutMs: 20 } : {});
     let closed = 0;
     try {
       admit(f.trust, f.block.digest);
       const runtime = new Runtime(f.catalog, f.trust, {
         isolation: nodeRunIsolation,
         limits: {
-          timeoutMs: name === "time limit" ? 20 : 1000,
+          timeoutMs: 1000,
           maxOutputBytes: 1000,
         },
         services: () =>

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { request as httpRequest } from "node:http";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
 import { ADMIN_ROUTES } from "../../src/serve/router.ts";
@@ -16,8 +17,10 @@ import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
 
 interface Harness {
   readonly url: string;
+  readonly port: number;
   readonly adminToken: string;
   readonly deviceToken: string;
+  readonly deviceId: string;
   readonly calls: ServeCall[];
   readonly opener: ReturnType<typeof makeOpener>;
   close(): Promise<void>;
@@ -46,6 +49,9 @@ async function harness(options?: {
   tokens?: DeviceTokenIssuer;
   testV3?: boolean;
   closeRegistry?: () => Promise<void> | void;
+  onBodyRead?: (route: string) => void;
+  uploadCap?: number;
+  uploadTimeoutMs?: number;
 }): Promise<Harness> {
   const registry = new Registry(makeDatabase());
   const adminToken = registry.init();
@@ -62,6 +68,15 @@ async function harness(options?: {
     handler: options?.handler ?? echoHandler(calls),
     ...(options?.tokens === undefined ? {} : { tokens: options.tokens }),
     ...(options?.testV3 === undefined ? {} : { testV3: options.testV3 }),
+    ...(options?.onBodyRead === undefined
+      ? {}
+      : { onBodyRead: options.onBodyRead }),
+    ...(options?.uploadCap === undefined
+      ? {}
+      : { uploadCap: options.uploadCap }),
+    ...(options?.uploadTimeoutMs === undefined
+      ? {}
+      : { uploadTimeoutMs: options.uploadTimeoutMs }),
     closeRegistry: options?.closeRegistry ?? (() => undefined),
   });
   const { port } = await server.listen(0);
@@ -74,8 +89,10 @@ async function harness(options?: {
   );
   return {
     url: `http://127.0.0.1:${port}`,
+    port,
     adminToken,
     deviceToken: issued.token,
+    deviceId: issued.id,
     calls,
     opener,
     close: () => server.close(),
@@ -568,6 +585,295 @@ test("restore forwards the client manifest digest header and omits it when absen
     ]);
     expect("manifestDigest" in h.calls[1]!).toBe(false);
   } finally {
+    await h.close();
+  }
+}, 30_000);
+
+const deferred = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+};
+
+const openUpload = (
+  port: number,
+  path: string,
+  token: string,
+  payload: string,
+): {
+  readonly response: Promise<{ status: number; body: string }>;
+  finish(): void;
+} => {
+  let finish = () => undefined;
+  const response = new Promise<{ status: number; body: string }>(
+    (resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port,
+          path,
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-length": String(Buffer.byteLength(payload)),
+            authorization: `Bearer ${token}`,
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk: Buffer) => chunks.push(chunk));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              body: Buffer.concat(chunks).toString("utf8"),
+            }),
+          );
+        },
+      );
+      req.on("error", reject);
+      req.write(payload.slice(0, 1));
+      finish = () => {
+        if (!req.writableEnded) req.end(payload.slice(1));
+      };
+    },
+  );
+  return { response, finish };
+};
+
+test("an unfinished device command upload does not block admin revoke and is refused once finished", async () => {
+  const readStarted = deferred();
+  let commandCalls = 0;
+  const h = await harness({
+    onBodyRead: (route) => {
+      if (route === "command") readStarted.resolve();
+    },
+    handler: (call) => {
+      if (call.route === "revoke") {
+        const { id } = JSON.parse(call.body) as { id: string };
+        localDeviceTokenIssuer.revoke(call.db, call.seal, id, call.now);
+      } else if (call.route === "command") {
+        commandCalls += 1;
+      }
+      return Promise.resolve({ status: 200, body: { ok: true } });
+    },
+  });
+  try {
+    const upload = openUpload(h.port, "/p/proj/command", h.deviceToken, "{}");
+    try {
+      await readStarted.promise;
+      const revoke = await post(h.url, "/p/proj/revoke", {
+        token: h.adminToken,
+        body: JSON.stringify({ id: h.deviceId }),
+      });
+      expect(revoke.status).toBe(200);
+    } finally {
+      upload.finish();
+    }
+    const reply = await upload.response;
+    expect(reply.status).toBe(401);
+    expect(
+      (JSON.parse(reply.body) as { error: { code: string } }).error.code,
+    ).toBe("AUTH_REVOKED");
+    expect(commandCalls).toBe(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("an unfinished admin restore does not block an admin revoke", async () => {
+  const restoreReadStarted = deferred();
+  const h = await harness({
+    onBodyRead: (route) => {
+      if (route === "restore") restoreReadStarted.resolve();
+    },
+  });
+  try {
+    const restore = openUpload(h.port, "/p/proj/restore", h.adminToken, "{}");
+    try {
+      await restoreReadStarted.promise;
+      const revoke = await post(h.url, "/p/proj/revoke", {
+        token: h.adminToken,
+        body: "{}",
+      });
+      expect(revoke.status).toBe(200);
+    } finally {
+      restore.finish();
+    }
+    const restoreReply = await restore.response;
+    expect(restoreReply.status).toBe(200);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("two uploads with the same token are read one after the other", async () => {
+  let commandReads = 0;
+  let authCalls = 0;
+  const firstReadStarted = deferred();
+  const secondAuthorized = deferred();
+  const tokens: DeviceTokenIssuer = {
+    issue: (db, seal, input, now) =>
+      localDeviceTokenIssuer.issue(db, seal, input, now),
+    revoke: (db, seal, id, now) =>
+      localDeviceTokenIssuer.revoke(db, seal, id, now),
+    wellFormed: (presented) => localDeviceTokenIssuer.wellFormed(presented),
+    async authorize(db, seal, presented, now) {
+      const identity = await localDeviceTokenIssuer.authorize(
+        db,
+        seal,
+        presented,
+        now,
+      );
+      authCalls += 1;
+      if (authCalls === 2) secondAuthorized.resolve();
+      return identity;
+    },
+  };
+  const h = await harness({
+    tokens,
+    onBodyRead: (route) => {
+      if (route !== "command") return;
+      commandReads += 1;
+      if (commandReads === 1) firstReadStarted.resolve();
+    },
+  });
+  try {
+    const first = openUpload(h.port, "/p/proj/command", h.deviceToken, "{}");
+    let second: Promise<Response> | undefined;
+    try {
+      await firstReadStarted.promise;
+      second = post(h.url, "/p/proj/command", { token: h.deviceToken });
+      await secondAuthorized.promise;
+      const admin = await post(h.url, "/p/proj/status", {
+        token: h.adminToken,
+      });
+      expect(admin.status).toBe(200);
+      expect(commandReads).toBe(1);
+    } finally {
+      first.finish();
+    }
+    const [firstReply, secondReply] = await Promise.all([
+      first.response,
+      second,
+    ]);
+    expect(firstReply.status).toBe(200);
+    expect(secondReply.status).toBe(200);
+    expect(commandReads).toBe(2);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("over-limit bodies keep their refusal codes and statuses outside the project queue", async () => {
+  const h = await harness();
+  try {
+    const cases = [
+      ["/p/proj/claim", h.deviceToken, 8193, 400, "INPUT_INVALID"],
+      ["/p/proj/command", h.deviceToken, 512 * 1024 + 1, 400, "INPUT_INVALID"],
+      [
+        "/p/proj/restore",
+        h.adminToken,
+        2 * 1024 * 1024 + 1,
+        413,
+        "RESTORE_TOO_LARGE",
+      ],
+    ] as const;
+    for (const [path, token, length, status, code] of cases) {
+      const response = await post(h.url, path, {
+        token,
+        body: "x".repeat(length),
+      });
+      expect(response.status).toBe(status);
+      expect(
+        ((await response.json()) as { error: { code: string } }).error.code,
+      ).toBe(code);
+    }
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("a token at its unfinished upload limit is refused without blocking an admin", async () => {
+  const readStarted = deferred();
+  const h = await harness({
+    uploadCap: 1,
+    onBodyRead: (route) => {
+      if (route === "command") readStarted.resolve();
+    },
+  });
+  try {
+    const first = openUpload(h.port, "/p/proj/command", h.deviceToken, "{}");
+    try {
+      await readStarted.promise;
+      const refused = await post(h.url, "/p/proj/command", {
+        token: h.deviceToken,
+      });
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({
+        error: { code: "UNAVAILABLE", retry: "safe" },
+      });
+      const admin = await post(h.url, "/p/proj/revoke", {
+        token: h.adminToken,
+      });
+      expect(admin.status).toBe(200);
+    } finally {
+      first.finish();
+    }
+    expect((await first.response).status).toBe(200);
+    const later = await post(h.url, "/p/proj/command", {
+      token: h.deviceToken,
+    });
+    expect(later.status).toBe(200);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("an upload that never finishes is refused, frees its token and does not hold up shutdown", async () => {
+  const h = await harness({ uploadCap: 1, uploadTimeoutMs: 1000 });
+  try {
+    const stuck = openUpload(h.port, "/p/proj/command", h.deviceToken, "{}");
+    try {
+      const reply = await stuck.response;
+      expect(reply.status).toBe(400);
+      expect(JSON.parse(reply.body)).toMatchObject({
+        error: { code: "INPUT_INVALID" },
+      });
+      expect(h.calls).toHaveLength(0);
+      const later = await post(h.url, "/p/proj/command", {
+        token: h.deviceToken,
+      });
+      expect(later.status).toBe(200);
+      await h.close();
+    } finally {
+      stuck.finish();
+    }
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("uploads waiting behind an unfinished one share its time limit instead of adding to it", async () => {
+  const timeoutMs = 1_500;
+  const h = await harness({ uploadCap: 3, uploadTimeoutMs: timeoutMs });
+  const stuck: ReturnType<typeof openUpload>[] = [];
+  try {
+    const started = performance.now();
+    for (let index = 0; index < 3; index += 1)
+      stuck.push(openUpload(h.port, "/p/proj/command", h.deviceToken, "{}"));
+    const replies = await Promise.all(stuck.map(({ response }) => response));
+    expect(performance.now() - started).toBeLessThan(timeoutMs * 2.5);
+    expect(replies.map(({ status }) => status)).toEqual([400, 400, 400]);
+    expect(h.calls).toHaveLength(0);
+    const later = await post(h.url, "/p/proj/command", {
+      token: h.deviceToken,
+    });
+    expect(later.status).toBe(200);
+  } finally {
+    for (const upload of stuck) upload.finish();
     await h.close();
   }
 }, 30_000);

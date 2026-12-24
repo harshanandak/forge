@@ -587,3 +587,68 @@ test("a non-finite inherited deadline is refused before provider preparation", a
   ).toMatchObject({ error: { code: "INPUT_INVALID" } });
   expect(prepared).toBe(false);
 }, 5000);
+
+for (const start of [0, Date.UTC(2100, 0)])
+  test(`an injected clock at ${start} does not cause a false evaluator timeout`, async () => {
+    const f = fixture(
+      "async ({ input }) => { await Promise.resolve(); return input; }",
+      { timeoutMs: 1000 },
+    );
+    const result = await f
+      .runtime({
+        clock: { now: () => start },
+      })
+      .invoke(f.request);
+    expect(result).toMatchObject({ ok: true, result: "hello" });
+  }, 5000);
+
+test("advancing an injected clock past the deadline ends a pending async block with INVOCATION_TIMEOUT", async () => {
+  let now = 0;
+  const f = fixture(
+    "async ({ services }) => { await Promise.resolve(); services.advance(); return new Promise(() => {}); }",
+    { timeoutMs: 60_000 },
+  );
+  const result = await f
+    .runtime({
+      clock: { now: () => now },
+      limits: { timeoutMs: 60_000 },
+      services: () =>
+        Promise.resolve({
+          ownership: "borrowed",
+          value: {
+            advance() {
+              now = 60_000;
+            },
+          },
+        }),
+    })
+    .invoke(f.request);
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "INVOCATION_TIMEOUT" },
+  });
+}, 5000);
+
+test("an injected clock that moves back 50 days does not fail a pending async block", async () => {
+  let now = 0;
+  const f = fixture(
+    "async ({ input, services }) => { await services.rewind(); return input; }",
+    { timeoutMs: 1000 },
+  );
+  const result = await f
+    .runtime({
+      clock: { now: () => now },
+      services: () =>
+        Promise.resolve({
+          ownership: "borrowed",
+          value: {
+            rewind() {
+              now = -50 * 24 * 60 * 60 * 1000;
+              return Promise.resolve();
+            },
+          },
+        }),
+    })
+    .invoke(f.request);
+  expect(result).toMatchObject({ ok: true, result: "hello" });
+}, 5000);

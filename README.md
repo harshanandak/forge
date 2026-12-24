@@ -349,6 +349,26 @@ mcp:
 Configure your MCP client to start `forge --mcp` as a stdio server from the
 project folder.
 
+To send a smaller tool list on connect and keep write calls off the generic
+`catalog_call` verb, opt in to the compact profile:
+
+```yaml
+mcp:
+  profile: compact
+```
+
+When installed, admitted and allowed by your `expose`, `budget` and `readOnly`
+settings, compact lists the local discovery tools plus `issue_orient`,
+`issue_preflight`, `issue_comment`, `issue_claim`, `issue_release`,
+`issue_close` and `memory_add` (with your `toolPrefix` if set). Other
+operations are omitted from the tool list. Listed tools carry no output schema;
+`catalog_describe` returns it for any operation it can show. Reads that your settings expose stay
+callable through `catalog_call`; add `expose: [issue]` to reach experimental
+ones such as `issue.show`. Any operation that declares effects is refused there,
+dry runs included, so per-tool approval prompts can tell reads from writes.
+Remove `profile: compact` or set `profile: legacy` and reconnect to restore the
+full tool list.
+
 Forge admits up to eight concurrent tool executions per stdio connection.
 When all slots are occupied, a new execution receives `MCP_BUSY` immediately.
 Wait for a call to finish, then try again. Protocol checks, tool listing,

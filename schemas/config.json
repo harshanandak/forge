@@ -198,7 +198,12 @@
           "minimum": 0,
           "maximum": 512
         },
-        "toolPrefix": { "$ref": "common.json#/$defs/Segment" }
+        "toolPrefix": { "$ref": "common.json#/$defs/Segment" },
+        "profile": {
+          "description": "Tool list profile for local forge --mcp; legacy when omitted.",
+          "type": "string",
+          "enum": ["legacy", "compact"]
+        }
       },
       "additionalProperties": false
     },
