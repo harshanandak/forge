@@ -1903,6 +1903,11 @@ async function assemble(
           }
         : configured;
     let document = structuredClone(composition(show));
+    const deviceCloud = !call.inProject && !configured.configured && !fallback;
+    if (deviceCloud) {
+      const cloud = { source: { builtin: "forge/cloud" } };
+      document = { ...document, blocks: { ...document.blocks, cloud } };
+    }
     const reportReservations = reserveConfiguredReports(document.blocks);
     const blocks = new Map<string, CapturedBlock>();
     const candidates: McpCandidate[] = [];
@@ -2178,6 +2183,9 @@ async function assemble(
       candidates: candidates.filter(
         (entry) =>
           executable.has(entry.op) &&
+          (!deviceCloud ||
+            entry.blockId !== "forge/cloud" ||
+            entry.op === "cloud.remote-hold") &&
           (!fallback || DEVICE_MEMORY_OPS.has(entry.op)),
       ),
       unavailable,
@@ -3383,6 +3391,12 @@ async function assemble(
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );
+        if (
+          !target &&
+          !call.inProject &&
+          current.catalog.list().includes(request.op)
+        )
+          refuse("INPUT_INVALID", "This operation requires a Forge project.");
         if (target !== undefined && target.declaration.effects.length > 0)
           clearSetupCache();
         beforeExecution = undefined;
