@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { tmpdir } from "node:os";
 import { storageOf } from "../../cloud/conformance/storage.ts";
 import * as directory from "../../cloud/src/auth/directory.ts";
 import { writableStore } from "../../cloud/src/store.ts";
@@ -9,6 +10,7 @@ import {
   possessionBytes,
   verifyBinding,
 } from "../../cloud/src/v3-binding.ts";
+import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 
 setDefaultTimeout(5000);
@@ -26,6 +28,7 @@ const COUNTS = "cloud_project_zones";
 const REPLACE = `INSERT OR REPLACE INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?)`;
 const INSERT = `INSERT INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?)`;
 const REFUSED = "Zone generation is damaged";
+const REFUSED_BIND = "The project move count refused this change";
 const DAMAGED = ["x", 1.5, 0, -1, 2 ** 53];
 
 const emptyDatabase = () =>
@@ -270,19 +273,12 @@ const DELETE_THEN_INSERT = (db: SqlDatabase, org: string) => {
   db.run(`DELETE FROM ${ORG_PROJECTS} WHERE project='p'`);
   db.run(INSERT, ["p", org, 2]);
 };
-const RENAME_ONTO = (db: SqlDatabase, org: string) => {
-  db.run(INSERT, ["spare", org, 2]);
-  db.run(
-    `UPDATE OR REPLACE ${ORG_PROJECTS} SET project='p' WHERE project='spare'`,
-  );
-};
 for (const [name, move] of [
   [
     "INSERT OR REPLACE",
     (db: SqlDatabase, org: string) => void db.run(REPLACE, ["p", org, 2]),
   ],
   ["DELETE then INSERT", DELETE_THEN_INSERT],
-  ["renaming another project's row", RENAME_ONTO],
 ] as const)
   test(`a move by ${name} is counted`, async () => {
     const { db, personal, work } = directoryWith(emptyDatabase());
@@ -342,9 +338,16 @@ const upgraded = () => {
   bindOrgProject(made.db, made.personal, "p", 1);
   return made;
 };
-const TRIGGERS = ["count_insert", "count_update"].concat(
-  ["delete", "insert", "update"].map((action) => `guard_${action}`),
-);
+const TRIGGERS = [
+  "count_insert",
+  "count_update",
+  "guard_delete",
+  "guard_insert",
+  "guard_project_delete",
+  "guard_project_insert",
+  "guard_project_update",
+  "guard_update",
+];
 
 test("a trigger with the right name and different SQL is refused", () => {
   const { db } = upgraded();
@@ -410,12 +413,106 @@ test("a count at MAX_SAFE_INTEGER refuses the next move and leaves the row uncha
   expect(projectZone(db, "p").assignmentGeneration).toBe(
     Number.MAX_SAFE_INTEGER,
   );
-  expect(() => bindOrgProject(db, work, "p", 2)).toThrow(REFUSED);
+  expect(codeOf(() => bindOrgProject(db, work, "p", 2))).toBe("UNAVAILABLE");
+  expect(() => bindOrgProject(db, work, "p", 2)).toThrow(REFUSED_BIND);
   for (const move of [OLD_WORKER_MOVE, REPLACE])
     expect(() => db.run(move, ["p", work, 2])).toThrow(REFUSED);
   expect([storedRow(db), storedCount(db)]).toEqual(before);
   bindOrgProject(db, personal, "p", 3);
   expect([storedRow(db), storedCount(db)]).toEqual(before);
+  db.run(`DELETE FROM ${ORG_PROJECTS}`);
+  expect(codeOf(() => bindOrgProject(db, work, "p", 4))).toBe("UNAVAILABLE");
+  expect(storedRow(db)).toBeUndefined();
+  expect(storedCount(db)).toEqual(before[1]);
+});
+
+test("an old row that cannot be counted refuses the bind as unavailable and upgrades nothing", () => {
+  const { db, personal } = directoryWith(emptyDatabase());
+  db.run(INSERT, [null, personal, 1]);
+  expect(codeOf(() => bindOrgProject(db, personal, "p", 2))).toBe(
+    "UNAVAILABLE",
+  );
+  expect(countParts(db)).toEqual([]);
+  expect(storedRow(db)).toBeUndefined();
+});
+
+test("the store that refuses nested transactions binds, moves, moves back and upgrades again", async () => {
+  const opened = await createSqliteStore(tmpdir()).open({
+    path: ":memory:",
+    readOnly: false,
+  });
+  if (!opened.ok) throw new Error(opened.unavailable.reason);
+  const { db, personal, work } = directoryWith(opened.handle.value);
+  for (const [zoneId, assignmentGeneration] of [
+    [personal, 1],
+    [personal, 1],
+    [work, 2],
+    [personal, 3],
+  ] as const) {
+    bindOrgProject(db, zoneId, "p", assignmentGeneration);
+    upgradeProjectZones(db);
+    upgradeProjectZones(db);
+    expect(projectZone(db, "p")).toEqual({ zoneId, assignmentGeneration });
+  }
+  await opened.handle.close();
+});
+
+const everything = (db: SqlDatabase) =>
+  [ORG_PROJECTS, COUNTS].map((table) =>
+    db.all(`SELECT * FROM ${table} ORDER BY project`),
+  );
+
+test("renaming a project's row is refused, so a move cannot hide under another name", () => {
+  const { db, personal, work } = upgraded();
+  db.run(INSERT, ["spare", work, 1]);
+  const before = everything(db);
+  for (const sql of [
+    `UPDATE ${ORG_PROJECTS} SET project='away' WHERE project='p'`,
+    `UPDATE OR IGNORE ${ORG_PROJECTS} SET project='away' WHERE project='p'`,
+    `UPDATE ${ORG_PROJECTS} SET project=NULL WHERE project='p'`,
+    `UPDATE OR REPLACE ${ORG_PROJECTS} SET project='p' WHERE project='spare'`,
+  ]) {
+    expect(() => db.run(sql)).toThrow(REFUSED);
+    expect(everything(db)).toEqual(before);
+  }
+  for (const org of [work, personal])
+    db.run(`UPDATE ${ORG_PROJECTS} SET org_id=? WHERE project='p'`, [org]);
+  expect(projectZone(db, "p")).toEqual({
+    zoneId: personal,
+    assignmentGeneration: 3,
+  });
+});
+
+test("a missing count is never recreated by a write to an existing project", () => {
+  const { db, personal, work } = upgraded();
+  withoutGuards(db, () => db.run(`DELETE FROM ${COUNTS}`));
+  const before = everything(db);
+  const refused = (sql: string, params: string[] = []) => {
+    expect(() => db.run(sql, params)).toThrow(REFUSED);
+    expect(everything(db)).toEqual(before);
+  };
+  for (const org of [personal, work]) {
+    refused(`UPDATE ${ORG_PROJECTS} SET org_id=?`, [org]);
+    for (const sql of [INSERT, REPLACE, OLD_WORKER_MOVE])
+      refused(sql.replace("?, ?, ?", "?, ?, 2"), ["p", org]);
+    expect(codeOf(() => bindOrgProject(db, org, "p", 2))).toBe("UNAVAILABLE");
+  }
+  refused(`DELETE FROM ${ORG_PROJECTS}`);
+  db.run(INSERT, ["new", work, 2]);
+  expect(projectZone(db, "new")).toEqual({
+    zoneId: work,
+    assignmentGeneration: 1,
+  });
+});
+
+test("an unrelated table whose name starts like the count table is not damage", () => {
+  const { db, personal } = directoryWith(emptyDatabase());
+  db.run(`CREATE TABLE ${COUNTS}_archive (project TEXT)`);
+  bindOrgProject(db, personal, "p", 1);
+  expect(projectZone(db, "p")).toEqual({
+    zoneId: personal,
+    assignmentGeneration: 1,
+  });
 });
 
 test("after a move a copied binding without the device key and an expired one never learn of the move", async () => {
