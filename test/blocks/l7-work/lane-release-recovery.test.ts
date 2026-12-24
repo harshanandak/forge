@@ -29,7 +29,7 @@ async function fixture(
   options: {
     cwd?: string | ((laneWorktree: string) => string);
     projectRoot?: (root: string, laneWorktree: string) => string;
-    platform?: NodeJS.Platform;
+    platform?: NodeJS.Platform | undefined;
     registered?: boolean;
     laneState?: CloneLaneState;
     laneError?: Error;
@@ -38,7 +38,8 @@ async function fixture(
     truncateTree?: boolean;
     probeExitCode?: number;
     probeStdout?: string;
-    callerRevParse?: (callerCwd: string, laneWorktree: string) => string;
+    callerRevParse?:
+      ((callerCwd: string, laneWorktree: string) => string) | undefined;
   } = {},
 ) {
   const folder = mkdtempSync(join(tmpdir(), "forge-release-rec-")),
