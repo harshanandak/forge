@@ -19,7 +19,7 @@ const referenceRoots = [
   "tools/check-shipped-blocks.ts",
   "tools/release/packed-manifest.ts",
 ];
-const followed = /^(?:test|tools|field-reports)\//;
+const followed = /^(?:test|tools|field-reports|cloud)\//;
 const relativeFile = /["'`](\.{1,2}\/[^"'`\s]+\.\w+)["'`]/g;
 const quotedPath = /["'`]([^"'`\s$]+?)(\/\$\{[^`\n]*)?["'`]/g;
 
