@@ -571,6 +571,16 @@ describe.each([
       expect(await host.hold({ action: "hold" })).toEqual({
         value: { held: true },
       });
+      const before = stored(host);
+      const refused = await host.hold({ action: "hold", move: moveA });
+      expect(refused.code).toBe("INPUT_CONFLICT");
+      expect(refused.message).toContain("earlier move may still be running");
+      expect(refused.message).toContain("a project admin");
+      expect(refused.message).toContain(
+        'POST /p/<project>/hold with {"action":"release"}',
+      );
+      expect(stored(host)).toEqual(before);
+      expect(await host.hold({ action: "release" })).toEqual(free);
       expect(await host.hold({ action: "hold", move: moveA })).toEqual(
         reservedA,
       );
