@@ -940,6 +940,51 @@ test("block.add disambiguates colliding manifest ids and keeps non-colliding sho
   }
 }, 30_000);
 
+for (const kept of ["missing", "working"] as const) {
+  test(`block.add never repoints a ${kept} block configured under the fallback name`, async () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "forge-block-fallback-"));
+    const root = join(sandbox, "project");
+    const device = join(sandbox, "device");
+    const config = join(root, ".forge/config.yaml");
+    let opened: Awaited<ReturnType<typeof openDevice>> | undefined;
+    try {
+      mkdirSync(join(root, ".forge"), { recursive: true });
+      writeCustomBlock(join(root, "blocks", "io-logger"), {
+        id: "io.example/logger",
+        op: "io-logger.ping",
+      });
+      if (kept === "working")
+        writeCustomBlock(join(root, "blocks", "kept"), {
+          id: "org.example/logger",
+          op: "org-logger.ping",
+        });
+      writeCustomBlock(join(root, "blocks", "incoming"), {
+        id: "org.example/logger",
+        op: "org-logger.ping",
+      });
+      writeFileSync(
+        config,
+        JSON.stringify({
+          schemaVersion: "forge.config/1",
+          blocks: {
+            logger: { source: { path: "./blocks/io-logger" } },
+            "org-example-logger": { source: { path: "./blocks/kept" } },
+          },
+        }),
+      );
+      const before = readFileSync(config, "utf8");
+      opened = await openDevice(root, device);
+      expect(
+        await opened.call("block.add", { path: "./blocks/incoming" }),
+      ).toMatchObject({ ok: false, error: { code: "NOUN_COLLISION" } });
+      expect(readFileSync(config, "utf8")).toBe(before);
+    } finally {
+      await opened?.assembly.close();
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  }, 30_000);
+}
+
 test("block.add refuses a third collision when short and derived names are taken", async () => {
   const sandbox = mkdtempSync(join(tmpdir(), "forge-block-third-"));
   const root = join(sandbox, "project");
