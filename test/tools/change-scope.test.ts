@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { statSync } from "node:fs";
+import packageJson from "../../package.json" with { type: "json" };
 import {
   classifyChange,
   nativePackageScope,
@@ -93,6 +95,7 @@ test("a mixed change takes the widest scope regardless of order", () => {
   expect(scopeOf(["src/index.ts", "AGENTS.md"])).toBe("full");
 }, 1000);
 
+const repoRoot = new URL("../../", import.meta.url);
 const diff = {
   BASE_SHA: "a".repeat(40),
   HEAD_SHA: "b".repeat(40),
@@ -121,6 +124,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
       ...noSubsystems,
       native: false,
       native_packages: false,
+      packed: false,
     });
   }
   expect(
@@ -134,6 +138,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
     ...allSubsystems,
     native: false,
     native_packages: false,
+    packed: true,
   });
   expect(
     classifyChange({ ...diff, EVENT: "merge_group" }, () => [
@@ -234,8 +239,106 @@ test("push and schedule select all jobs without reading a diff", () => {
       ...allSubsystems,
       native: true,
       native_packages: true,
+      packed: true,
     });
   }
+}, 1_000);
+
+const packed = (paths: readonly string[] | null) =>
+  classifyChange({ ...diff, EVENT: "pull_request" }, () => paths).packed;
+
+test.each([
+  "src/adapters/http/index.ts",
+  "src/adapters/http/removed.ts",
+  "src/core/config/operations.json",
+  "bin/forge.ts",
+  "schemas/state.json",
+  "field-reports/src/contract.ts",
+  "tools/checks/no-comments.ts",
+  "tools/lint/no-comments.ts",
+  "package.json",
+  "bun.lock",
+  "tsconfig.build.json",
+  "tsconfig.serve-bridge.json",
+  "tools/bundle-cli.ts",
+  "tools/gen/write.ts",
+  "tools/release/packed-manifest.ts",
+  "tools/pack-smoke/api.mjs",
+  ".github/workflows/ci.yml",
+  ".github/actions/journey-setup/action.yml",
+  "tools/ci/change-scope.ts",
+  "tools/ci/packed-scope.ts",
+])(
+  "installed-package input %s selects the packed tests",
+  (path) => {
+    expect(packed([path])).toBe(true);
+    expect(packed(["docs/reference/cloud.md", path])).toBe(true);
+  },
+  1_000,
+);
+
+test.each([
+  "test/assembly/cloud-dist/packed.integration.test.ts",
+  "test/blocks/report/debug-packed.integration.test.ts",
+  "test/blocks/removed/packed.integration.test.ts",
+  "test/integration/packed-consumer.ts",
+  "test/assembly/cloud-dist/fixture.ts",
+  "test/assembly/cloud-fixture.ts",
+  "test/node-fixtures/work/journeys.mjs",
+  "test/node-fixtures/check/finalization.mjs",
+])(
+  "packed test or helper %s selects the packed tests",
+  (path) => {
+    expect(packed([path])).toBe(true);
+  },
+  1_000,
+);
+
+test.each([
+  "cloud/src/project.ts",
+  "docs/reference/cloud.md",
+  "AGENTS.md",
+  "test/tools/change-scope.test.ts",
+  "src/blocks/memory/local.test.ts",
+  "src/blocks/check/README.md",
+  "examples/first-run/README.md",
+  "tools/bench/cli-speed.ts",
+  "tools/lane.ts",
+  ".github/workflows/tests.yml",
+])(
+  "%s alone does not select the packed tests",
+  (path) => {
+    expect(packed([path])).toBe(false);
+  },
+  1_000,
+);
+
+test("packed selection is empty for an empty diff and conservative for an unavailable diff", () => {
+  expect(packed([])).toBe(false);
+  expect(packed(null)).toBe(true);
+}, 1_000);
+
+test("every published file and package build script selects the packed tests", () => {
+  const { files, scripts } = packageJson as {
+    files: string[];
+    scripts: Record<string, string>;
+  };
+  const shipped = files
+    .filter((entry) => entry !== "dist")
+    .map((entry) =>
+      statSync(new URL(entry, repoRoot)).isDirectory()
+        ? entry + "/added.json"
+        : entry,
+    );
+  const built = ["gen", "build", "postbuild", "test:pack"].flatMap(
+    (name) =>
+      scripts[name]!.match(/(?:tools\/[\w./-]+|tsconfig[\w.-]+)/g) ?? [],
+  );
+  expect(shipped.length).toBeGreaterThan(0);
+  expect(built.length).toBeGreaterThan(0);
+  expect(
+    [...shipped, ...built].filter((path) => packed([path]) !== true),
+  ).toEqual([]);
 }, 1_000);
 
 test("Changes refuses unknown events, invalid diff inputs and failed Git reads", () => {
@@ -308,5 +411,6 @@ test("non-Markdown documentation selects subsystems without changing the legacy 
     ...allSubsystems,
     native: false,
     native_packages: false,
+    packed: false,
   });
 }, 1_000);

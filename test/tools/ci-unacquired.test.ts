@@ -396,6 +396,7 @@ const complete = [
     "windows-latest, Node 24, tests, shard 4/4",
   ].map((leg) => named(`Verify (${leg})`)),
   ...verifyPrNames.map(named),
+  named("Verify packed (ubuntu-latest, Node 24)"),
   ...verifyMainNames.map(named),
   ...[node26Name, speedMainName, nativeName, nativePackagesName].map(
     (name) => ({
@@ -449,6 +450,7 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
     "Verify (ubuntu-latest",
     "Verify (windows-latest",
     "Verify affected (",
+    "Verify packed (",
     "Verify main (",
     "Verify Node 26 (",
     "Native client (",
@@ -559,6 +561,7 @@ test("does not rerun a red draft with GitHub's rewritten Verify name", () => {
       "Verify (ubuntu-latest, Node 24${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",
       ciJobs["verify-windows"].name,
       ciJobs["verify-pr"].name,
+      "Verify packed (ubuntu-latest, Node 24)",
       nativeName,
       nativePackagesName,
       ...mainOnlyNames,
