@@ -1,6 +1,12 @@
+import {
+  checkPin,
+  deviceKeys,
+  verifyLogin,
+} from "../../src/assembly/login-enrollment.ts";
+import { canonicalBinding } from "../../src/contract/scope-binding.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   createCloudLogin,
@@ -8,7 +14,12 @@ import {
   type CloudLoginDeps,
 } from "../../src/assembly/cloud-login.ts";
 import {
+  validateOrigin,
+  validateStoredOrigin,
+} from "../../src/adapters/http/origin.ts";
+import {
   credentialStore,
+  HOST_PIN_FILE,
   openCloudFiles,
   PROJECT_CREDENTIAL_FILE,
 } from "../../src/assembly/cloud-profile.ts";
@@ -53,6 +64,7 @@ const INPUT = { origin: ORIGIN, project: PROJECT };
 const PENDING_PREFIX = "forge-login-pending ";
 
 interface Rig {
+  readonly secrets: Map<string, string>;
   readonly sb: Sandbox;
   readonly clk: ReturnType<typeof clock>;
   readonly lines: string[];
@@ -72,7 +84,13 @@ function rig(options: { manifest?: boolean } = {}): Rig {
       return Promise.resolve(true);
     },
   };
-  return { sb: sandbox(options), clk: clock(), lines: [], handles };
+  return {
+    secrets: values,
+    sb: sandbox(options),
+    clk: clock(),
+    lines: [],
+    handles,
+  };
 }
 
 /** Runs the login service the block calls and reports it as the envelope the runtime would build. */
@@ -211,7 +229,7 @@ test("a login prints the code and verification URL, saves the credential private
       `${ORIGIN}/p/proj/loginpoll`,
       `${ORIGIN}/p/proj/loginpoll`,
     ]);
-    expect(net.calls[0]?.body).toEqual({ device: "dev-1" });
+    expect(net.calls[0]?.body).toMatchObject({ device: "dev-1" });
     expect(envelope).not.toHaveProperty("result.session");
     expect(read(r.sb.credentials)?.includes('"session"')).toBe(false);
     expect(net.calls[1]?.body).toEqual({ device_code: DEVICE_CODE });
@@ -497,7 +515,7 @@ test("binding uses the native session and checks both echoes before replacing an
         );
         expect(failure(envelope).code).toBe("UNAVAILABLE");
         expect(net.calls).toHaveLength(start ? 1 : 2);
-        expect(net.calls[0]?.body).toEqual({
+        expect(net.calls[0]?.body).toMatchObject({
           device: "dev-1",
           session,
         });
@@ -921,7 +939,7 @@ test("an input refusal is one fixed message that holds no field name, pointer, v
       const error = failure(envelope);
       expect(error.code).toBe("INPUT_INVALID");
       expect(error.message).toBe(
-        "Invalid input for cloud.login: expected optional origin, project and boolean bindSession",
+        "Invalid input for cloud.login: expected optional origin, project, boolean bindSession and acceptHostChange",
       );
       expect(error.observed).toBeUndefined();
       const text = JSON.stringify(envelope) + r.lines.join("\n");
@@ -962,7 +980,7 @@ test("a long local device id is mapped for the Worker, stored with both ids, and
       { env: { FORGE_DEVICE_ID: local } },
     );
     expect(good.exit).toBe(0);
-    expect(good.net.calls[0]?.body).toEqual({ device: wire });
+    expect(good.net.calls[0]?.body).toMatchObject({ device: wire });
     const saved = JSON.parse(read(r.sb.credentials) ?? "{}") as {
       entries: Record<string, { device: string; localDevice: string }>;
     };
@@ -1129,7 +1147,7 @@ test("one approval's sibling tokens are saved by origin and project and the logi
       { env: FANOUT_ENV },
     );
     expect(envelope).toMatchObject({ ok: true, result: { project: PROJECT } });
-    expect(net.calls[0]?.body).toEqual({ device: "dev-1", fanout: true });
+    expect(net.calls[0]?.body).toMatchObject({ device: "dev-1", fanout: true });
     const store = credentialStore(openCloudFiles(r.sb.home), {
       handles: r.handles,
     });
@@ -1203,7 +1221,7 @@ test("a login that did not opt in sends no fanout and never reads sibling grants
       goodPoll(r),
     ]);
     expect(envelope).toMatchObject({ ok: true, result: { project: PROJECT } });
-    expect(net.calls[0]?.body).toEqual({ device: "dev-1" });
+    expect(net.calls[0]?.body).toMatchObject({ device: "dev-1" });
     expect(
       credentialStore(openCloudFiles(r.sb.home)).lookupProject(
         { origin: ORIGIN, project: "beta" },
@@ -1333,4 +1351,1250 @@ test("a login without fan-out removes the sibling credentials an earlier fan-out
   } finally {
     r.sb.close();
   }
+}, 30_000);
+
+test("verified enrollment pins the issuer and refuses scope changes atomically", async () => {
+  const a = rig(),
+    b = rig();
+  try {
+    const make = async () =>
+      (await crypto.subtle.generateKey("Ed25519", true, [
+        "sign",
+        "verify",
+      ])) as CryptoKeyPair;
+    const issuer = await make();
+    const fingerprints = new Set<string>();
+    async function run(
+      r: Rig,
+      change: Record<string, unknown> = {},
+      keys = issuer,
+      interrupt = false,
+    ) {
+      let deviceKeyId = "";
+      const abort = new AbortController();
+      const scope = {
+        projectId: "incarnation",
+        zoneId: "org",
+        assignmentGeneration: 1,
+        kid: "first",
+      };
+      const startScope = {
+        ...scope,
+        signingPublicKey: (await crypto.subtle.exportKey("jwk", keys.publicKey))
+          .x,
+      };
+      return login(
+        r,
+        [
+          ({ body }) => {
+            deviceKeyId = (body as { deviceKeyId: string }).deviceKeyId;
+            fingerprints.add(deviceKeyId);
+            return json(startBody({ scope: startScope }));
+          },
+          async () => {
+            const now = Math.floor(r.clk.now() / 1000);
+            const binding = {
+              ...scope,
+              issuer: ORIGIN,
+              ...INPUT,
+              deviceKeyId,
+              deviceId: "dev-1",
+              credentialId: "0123456789abcdef",
+              principalId: "owner",
+              iat: now,
+              exp: now + 30 * 86400,
+              ...(change.corrupt ? {} : change),
+            };
+            const signature = Array.from(
+              new Uint8Array(
+                await crypto.subtle.sign(
+                  "Ed25519",
+                  keys.privateKey,
+                  canonicalBinding(binding),
+                ),
+              ),
+            );
+            if (change.corrupt) signature.fill(0);
+            return approved(
+              credentialJson(r.clk.now(), {
+                binding: {
+                  binding,
+                  signature,
+                  signingPublicKey: (
+                    await crypto.subtle.exportKey("jwk", keys.publicKey)
+                  ).x,
+                },
+              }),
+            );
+          },
+        ],
+        {
+          signal: abort.signal,
+          handles: interrupt
+            ? {
+                ...r.handles,
+                set: async (name, value) => {
+                  const saved = await r.handles.set(name, value);
+                  abort.abort();
+                  return saved;
+                },
+              }
+            : r.handles,
+        },
+      );
+    }
+    for (const r of [a, b]) {
+      const result = await run(r);
+      expect(result.exit).toBe(0);
+      expectNoSecrets(result.envelope, r.lines);
+      const [, secret] = JSON.parse([...r.secrets.values()][0]!) as [
+        string,
+        string,
+      ];
+      const key = createPrivateKey({
+        key: Buffer.from(secret, "base64"),
+        format: "der",
+        type: "pkcs8",
+      });
+      const raw = Buffer.from(
+        createPublicKey(key).export({ format: "jwk" }).x!,
+        "base64url",
+      );
+      expect(
+        fingerprints.has(createHash("sha256").update(raw).digest("hex")),
+      ).toBe(true);
+      expect(
+        JSON.stringify([
+          result.envelope,
+          result.net.calls,
+          r.lines,
+          snapshot(r.sb),
+        ]).includes(secret),
+      ).toBe(false);
+      expect(read(r.sb.credentials)).toContain("signingPublicKey");
+      expect(read(r.sb.binding)).not.toContain("privateKey");
+    }
+    expect(fingerprints.size).toBe(2);
+    const prior = snapshot(a.sb);
+    for (const field of [
+      "origin",
+      "issuer",
+      "project",
+      "projectId",
+      "zoneId",
+      "deviceKeyId",
+      "deviceId",
+      "credentialId",
+      "kid",
+      "assignmentGeneration",
+      "exp",
+      "iat",
+    ]) {
+      const result = await run(a, {
+        [field]:
+          field === "assignmentGeneration"
+            ? 2
+            : field === "exp"
+              ? 1
+              : field === "iat"
+                ? Math.floor(a.clk.now() / 1000) + 1000
+                : "wrong",
+      });
+      expect(result.exit).not.toBe(0);
+      expectNoSecrets(result.envelope, a.lines);
+      expect(snapshot(a.sb)).toEqual(prior);
+    }
+    expect((await run(a, { corrupt: true })).exit).not.toBe(0);
+    const rotated = await run(a, {}, await make());
+    expect(failure(rotated.envelope).message).toContain("signing key changed");
+    expect(
+      (await login(a, [() => json(startBody()), goodPoll(a)])).exit,
+    ).not.toBe(0);
+    const before = [...a.secrets.keys()];
+    expect((await run(a, {}, issuer, true)).exit).not.toBe(0);
+    expect([...a.secrets.keys()]).toEqual(before);
+    const restored = await resolveCredential(
+      credentialStore(openCloudFiles(a.sb.home), { handles: a.handles }),
+      { ...INPUT, identity: PROJECT_ID },
+      a.clk.now(),
+    );
+    expect(restored.token === tokenFor()).toBe(true);
+    expect(snapshot(a.sb)).toEqual(prior);
+  } finally {
+    a.sb.close();
+    b.sb.close();
+  }
+}, 30000);
+
+async function makeIssuerPair() {
+  return (await crypto.subtle.generateKey("Ed25519", true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+}
+
+async function issuerPublicKey(pair: CryptoKeyPair): Promise<string> {
+  return (await crypto.subtle.exportKey("jwk", pair.publicKey)).x!;
+}
+
+function keyFingerprint(signingPublicKey: string): string {
+  return createHash("sha256")
+    .update(Buffer.from(signingPublicKey, "base64url"))
+    .digest("hex");
+}
+
+async function signedLogin(
+  r: Rig,
+  pair: CryptoKeyPair,
+  options: {
+    origin?: string;
+    project?: string;
+    projectId?: string;
+    zoneId?: string;
+    assignmentGeneration?: number;
+    exp?: number;
+    signature?: number[];
+    signingPublicKey?: string;
+    acceptHostChange?: string | undefined;
+    startSigningPublicKey?: string | undefined;
+    browser?: DesktopLauncher | undefined;
+  } = {},
+) {
+  const origin = options.origin ?? ORIGIN;
+  const project = options.project ?? PROJECT;
+  let deviceKeyId = "";
+  const pub = await issuerPublicKey(pair);
+  const scope = {
+    projectId: options.projectId ?? "incarnation",
+    zoneId: options.zoneId ?? "org",
+    assignmentGeneration: options.assignmentGeneration ?? 1,
+    kid: "first",
+  };
+  const startScope = {
+    ...scope,
+    signingPublicKey: options.startSigningPublicKey ?? pub,
+  };
+  const input: Record<string, unknown> = { origin, project };
+  if (options.acceptHostChange !== undefined)
+    input.acceptHostChange = options.acceptHostChange;
+  return login(
+    r,
+    [
+      ({ body }) => {
+        deviceKeyId = (body as { deviceKeyId: string }).deviceKeyId;
+        return json(startBody({ scope: startScope }));
+      },
+      async () => {
+        const now = Math.floor(r.clk.now() / 1000);
+        const credExpiresAt = new Date(
+          r.clk.now() + 30 * 86_400_000,
+        ).toISOString();
+        const binding = {
+          ...scope,
+          issuer: origin,
+          origin,
+          project,
+          deviceKeyId,
+          deviceId: "dev-1",
+          credentialId: "0123456789abcdef",
+          principalId: "owner",
+          iat: now,
+          exp: options.exp ?? Math.floor(Date.parse(credExpiresAt) / 1000),
+        };
+        const sig =
+          options.signature ??
+          Array.from(
+            new Uint8Array(
+              await crypto.subtle.sign(
+                "Ed25519",
+                pair.privateKey,
+                canonicalBinding(binding),
+              ),
+            ),
+          );
+        const pub = options.signingPublicKey ?? (await issuerPublicKey(pair));
+        return approved(
+          credentialJson(r.clk.now(), {
+            expiresAt: credExpiresAt,
+            binding: { binding, signature: sig, signingPublicKey: pub },
+          }),
+        );
+      },
+    ],
+    options.browser ? { browser: options.browser } : {},
+    input,
+  );
+}
+
+test("changed host signing key is refused after logout, disconnect, and losing saved credentials", async () => {
+  for (const clear of ["logout", "disconnect", "delete"] as const) {
+    const r = rig();
+    try {
+      const first = await makeIssuerPair();
+      const second = await makeIssuerPair();
+      const oldFp = keyFingerprint(await issuerPublicKey(first));
+      const newFp = keyFingerprint(await issuerPublicKey(second));
+      const initial = await signedLogin(r, first);
+      expect(initial.exit).toBe(0);
+      expect(r.lines.some((line) => line.includes(oldFp))).toBe(true);
+      expect(
+        r.lines.some((line) =>
+          line.toLowerCase().includes("as delivered by the host"),
+        ),
+      ).toBe(true);
+      const service = createCloudLogin({
+        root: r.sb.root,
+        home: r.sb.home,
+        deviceRoot: r.sb.deviceRoot,
+        env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+        signal: new AbortController().signal,
+        handles: r.handles,
+      });
+      if (clear === "logout") await service.logout({});
+      else if (clear === "disconnect") await service.remoteDisconnect({});
+      else {
+        rmSync(r.sb.credentials, { force: true });
+        rmSync(r.sb.binding, { force: true });
+      }
+      const rotated = await signedLogin(r, second);
+      expect(rotated.exit).not.toBe(0);
+      const message = failure(rotated.envelope).message;
+      expect(message).toContain(oldFp);
+      expect(message).toContain(newFp);
+      expect(message).toContain("forge auth login --accept-host-change ");
+      const code = /--accept-host-change ([0-9a-f]{64})/.exec(message)?.[1];
+      expect(code).toBeDefined();
+      const accepted = await signedLogin(r, second, { acceptHostChange: code });
+      expect(accepted.exit).toBe(0);
+      expect(
+        r.lines.some((line) => line.includes(oldFp) && line.includes(newFp)),
+      ).toBe(true);
+    } finally {
+      r.sb.close();
+    }
+  }
+}, 30_000);
+
+test("second project and fresh checkout on the same host share the pinned host key", async () => {
+  const r1 = rig();
+  const r2 = rig();
+  try {
+    const first = await makeIssuerPair();
+    const second = await makeIssuerPair();
+    expect((await signedLogin(r1, first)).exit).toBe(0);
+    const shared: Rig = { ...r2, sb: { ...r2.sb, home: r1.sb.home } };
+    const secondProject = await signedLogin(shared, second, {
+      project: "beta",
+      projectId: "beta-incarnation",
+      zoneId: "beta-org",
+    });
+    expect(secondProject.exit).not.toBe(0);
+    const spMsg = failure(secondProject.envelope).message;
+    expect(spMsg).toContain("Signing key changed");
+    expect(spMsg).toContain("beta-incarnation");
+    expect(spMsg).toContain("beta-org");
+    expect(spMsg).toContain("not known on this device");
+    const sameKeySecondProject = await signedLogin(shared, first, {
+      project: "beta",
+      projectId: "beta-incarnation",
+      zoneId: "beta-org",
+    });
+    expect(sameKeySecondProject.exit).toBe(0);
+  } finally {
+    r1.sb.close();
+    r2.sb.close();
+  }
+}, 30_000);
+
+test("fresh checkout sharing home refuses changed projectId or zoneId and changed host key", async () => {
+  const r = rig();
+  const fresh = sandbox();
+  try {
+    const first = await makeIssuerPair();
+    const second = await makeIssuerPair();
+    expect((await signedLogin(r, first)).exit).toBe(0);
+    const other: Rig = { ...r, sb: { ...fresh, home: r.sb.home } };
+    expect((await signedLogin(other, second)).exit).not.toBe(0);
+    expect(
+      (await signedLogin(other, first, { projectId: "other-incarnation" }))
+        .exit,
+    ).not.toBe(0);
+    expect(
+      (await signedLogin(other, first, { zoneId: "other-org" })).exit,
+    ).not.toBe(0);
+  } finally {
+    r.sb.close();
+    fresh.close();
+  }
+}, 30_000);
+
+test("host that stops signing or changes scope at start is refused before opening a browser", async () => {
+  const r = rig();
+  try {
+    const pair = await makeIssuerPair();
+    expect((await signedLogin(r, pair)).exit).toBe(0);
+    let launched = 0;
+    const browser: DesktopLauncher = {
+      resolve: () => ({ kind: "resolved", path: "/usr/bin/true" }),
+      launch: () => {
+        launched += 1;
+        return Promise.resolve();
+      },
+    };
+    const env = { FORGE_DEVICE_ID: "dev-1", DISPLAY: ":0" };
+    const unsigned = await login(
+      r,
+      [() => json(startBody())],
+      { browser, env },
+      INPUT,
+    );
+    expect(unsigned.exit).not.toBe(0);
+    expect(launched).toBe(0);
+    expect(unsigned.net.calls).toHaveLength(1);
+    const pairPub = await issuerPublicKey(pair);
+    const wrongZone = await login(
+      r,
+      [
+        () =>
+          json(
+            startBody({
+              scope: {
+                projectId: "incarnation",
+                zoneId: "evil-org",
+                assignmentGeneration: 1,
+                kid: "first",
+                signingPublicKey: pairPub,
+              },
+            }),
+          ),
+      ],
+      { browser, env },
+      INPUT,
+    );
+    expect(wrongZone.exit).not.toBe(0);
+    expect(failure(wrongZone.envelope).message).toContain("evil-org");
+    expect(launched).toBe(0);
+    expect(wrongZone.net.calls).toHaveLength(1);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("wrong accepted code refuses, unsigned or unchanged refuses, and right code updates the pin", async () => {
+  const r = rig();
+  try {
+    const first = await makeIssuerPair();
+    const second = await makeIssuerPair();
+    expect(
+      (
+        await login(
+          r,
+          [() => json(startBody()), goodPoll(r)],
+          {},
+          { ...INPUT, acceptHostChange: "a".repeat(64) },
+        )
+      ).exit,
+    ).not.toBe(0);
+    expect(
+      (await signedLogin(r, first, { acceptHostChange: "a".repeat(64) })).exit,
+    ).not.toBe(0);
+    expect((await signedLogin(r, first)).exit).toBe(0);
+    expect(
+      (await signedLogin(r, first, { acceptHostChange: "a".repeat(64) })).exit,
+    ).not.toBe(0);
+    const rotated = await signedLogin(r, second);
+    expect(rotated.exit).not.toBe(0);
+    const code = /--accept-host-change ([0-9a-f]{64})/.exec(
+      failure(rotated.envelope).message,
+    )?.[1];
+    expect(code).toBeDefined();
+    expect(
+      (await signedLogin(r, second, { acceptHostChange: "0".repeat(64) })).exit,
+    ).not.toBe(0);
+    expect(
+      (await signedLogin(r, second, { acceptHostChange: "not-a-code" })).exit,
+    ).not.toBe(0);
+    expect(
+      (await signedLogin(r, second, { acceptHostChange: code })).exit,
+    ).toBe(0);
+    expect((await signedLogin(r, second)).exit).toBe(0);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("changing trycloudflare tunnel host prints first-trust notice and refuses changed key at same address", async () => {
+  const r = rig();
+  try {
+    const pair = await makeIssuerPair();
+    const other = await makeIssuerPair();
+    const fp = keyFingerprint(await issuerPublicKey(pair));
+    const otherFp = keyFingerprint(await issuerPublicKey(other));
+    const tunnelOrigin = "https://alpha-demo.trycloudflare.com";
+    const first = await signedLogin(r, pair, { origin: tunnelOrigin });
+    expect(first.exit).toBe(0);
+    expect(r.lines.some((line) => line.includes(fp))).toBe(true);
+    r.lines.length = 0;
+    const second = await signedLogin(r, pair, { origin: tunnelOrigin });
+    expect(second.exit).toBe(0);
+    expect(r.lines.some((line) => line.includes(fp))).toBe(true);
+    expect(
+      r.lines.some((line) => line.toLowerCase().includes("without continuity")),
+    ).toBe(true);
+    const changed = await signedLogin(r, other, { origin: tunnelOrigin });
+    expect(changed.exit).not.toBe(0);
+    const msg = failure(changed.envelope).message;
+    expect(msg).toContain(fp);
+    expect(msg).toContain(otherFp);
+    expect(msg).toContain("--accept-host-change ");
+    const code = /--accept-host-change ([0-9a-f]{64})/.exec(msg)?.[1];
+    expect(code).toBeDefined();
+    r.lines.length = 0;
+    const accepted = await signedLogin(r, other, {
+      origin: tunnelOrigin,
+      acceptHostChange: code,
+    });
+    expect(accepted.exit).toBe(0);
+    expect(
+      r.lines.some((line) => line.includes(fp) && line.includes(otherFp)),
+    ).toBe(true);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("damaged host-pins record and damaged saved enrollment report ACCOUNT_INTEGRITY", async () => {
+  const r = rig();
+  try {
+    const files = openCloudFiles(r.sb.home);
+    files.write("host-pins.json", "{ broken");
+    const pair = await makeIssuerPair();
+    const result = await signedLogin(r, pair);
+    expect(failure(result.envelope).code).toBe("ACCOUNT_INTEGRITY");
+  } finally {
+    r.sb.close();
+  }
+  const r2 = rig();
+  try {
+    await seedPrior(r2);
+    const saved = JSON.parse(readFileSync(r2.sb.credentials, "utf8")) as {
+      schema: 1;
+      entries: Record<string, Record<string, unknown>>;
+    };
+    const key = Object.keys(saved.entries)[0]!;
+    saved.entries[key]!.enrollment = {
+      signingPublicKey: "A".repeat(43),
+      binding: { projectId: "p", zoneId: "z" },
+      signature: [],
+    };
+    writeFileSync(r2.sb.credentials, JSON.stringify(saved, null, 2));
+    expect(() =>
+      credentialStore(openCloudFiles(r2.sb.home)).lookup(
+        { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        r2.clk.now(),
+      ),
+    ).toThrow(
+      expect.objectContaining({
+        error: expect.objectContaining({
+          code: "ACCOUNT_INTEGRITY",
+        }) as unknown,
+      }),
+    );
+  } finally {
+    r2.sb.close();
+  }
+}, 30_000);
+
+test("assignmentGeneration must be at least 1 and cannot decrease for the same host and project", async () => {
+  const r = rig();
+  try {
+    const pair = await makeIssuerPair();
+    expect(
+      (await signedLogin(r, pair, { assignmentGeneration: 0 })).exit,
+    ).not.toBe(0);
+    expect((await signedLogin(r, pair, { assignmentGeneration: 2 })).exit).toBe(
+      0,
+    );
+    expect(
+      (await signedLogin(r, pair, { assignmentGeneration: 1 })).exit,
+    ).not.toBe(0);
+    expect((await signedLogin(r, pair, { assignmentGeneration: 3 })).exit).toBe(
+      0,
+    );
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("verifyLogin refuses http origin, mismatched expiry, bad signature length, and non-canonical key", async () => {
+  const pair = await makeIssuerPair();
+  const keys = deviceKeys();
+  const nowMs = Date.UTC(2026, 0, 1);
+  const now = Math.floor(nowMs / 1000);
+  const exp = now + 3600;
+  const pub = await issuerPublicKey(pair);
+  const makeText = async (
+    origin: string,
+    override: {
+      exp?: number;
+      credExpMs?: number;
+      signature?: number[];
+      signingPublicKey?: string;
+    } = {},
+  ) => {
+    const binding = {
+      issuer: origin,
+      kid: "first",
+      origin,
+      project: PROJECT,
+      projectId: "incarnation",
+      zoneId: "org",
+      assignmentGeneration: 1,
+      deviceId: "dev-1",
+      principalId: "owner",
+      credentialId: "0123456789abcdef",
+      deviceKeyId: keys.deviceKeyId,
+      iat: now,
+      exp: override.exp ?? exp,
+    };
+    const signature =
+      override.signature ??
+      Array.from(
+        new Uint8Array(
+          await crypto.subtle.sign(
+            "Ed25519",
+            pair.privateKey,
+            canonicalBinding(binding),
+          ),
+        ),
+      );
+    const text = credentialJson(nowMs, {
+      expiresAt: new Date(override.credExpMs ?? exp * 1000).toISOString(),
+      binding: {
+        binding,
+        signature,
+        signingPublicKey: override.signingPublicKey ?? pub,
+      },
+    });
+    return {
+      text,
+      scope: {
+        projectId: "incarnation",
+        zoneId: "org",
+        assignmentGeneration: 1,
+        kid: "first",
+        signingPublicKey: override.signingPublicKey ?? pub,
+      },
+    };
+  };
+  const httpCase = await makeText("http://127.0.0.1:8787");
+  await expect(
+    verifyLogin(
+      httpCase.text,
+      httpCase.scope,
+      { origin: "http://127.0.0.1:8787", project: PROJECT },
+      keys,
+      nowMs,
+      undefined,
+    ),
+  ).rejects.toThrow();
+  const mismatch = await makeText(ORIGIN, { exp: exp - 1 });
+  await expect(
+    verifyLogin(mismatch.text, mismatch.scope, INPUT, keys, nowMs, undefined),
+  ).rejects.toThrow();
+  const badLen = await makeText(ORIGIN, {
+    signature: Array.from({ length: 63 }, () => 1),
+  });
+  await expect(
+    verifyLogin(badLen.text, badLen.scope, INPUT, keys, nowMs, undefined),
+  ).rejects.toThrow();
+  const raw = Buffer.from(pub, "base64url");
+  const last = raw[31]!;
+  const nonCanonical = Buffer.from(pub, "base64url").toString("base64url");
+  const alteredLast =
+    nonCanonical.slice(0, 42) +
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".charAt(
+      ((last & 3) << 4) | 1,
+    );
+  const nonCanonCase = await makeText(ORIGIN, {
+    signingPublicKey: alteredLast,
+  });
+  await expect(
+    verifyLogin(
+      nonCanonCase.text,
+      nonCanonCase.scope,
+      INPUT,
+      keys,
+      nowMs,
+      undefined,
+    ),
+  ).rejects.toThrow();
+}, 30_000);
+
+test("checkPin refuses dropped signing, changed key, changed projectId or zoneId, and decreasing generation", () => {
+  const prevPin = {
+    signingPublicKey: "A".repeat(43),
+    project: {
+      projectId: "p1",
+      zoneId: "z1",
+      assignmentGeneration: 2,
+    },
+  };
+  const next = {
+    signingPublicKey: "A".repeat(43),
+    projectId: "p1",
+    zoneId: "z1",
+    assignmentGeneration: 2,
+    kid: "k",
+  };
+  expect(() => checkPin(prevPin, undefined, INPUT)).toThrow();
+  expect(() =>
+    checkPin(prevPin, { ...next, signingPublicKey: "B".repeat(43) }, INPUT),
+  ).toThrow();
+  expect(() =>
+    checkPin(prevPin, { ...next, projectId: "p2" }, INPUT),
+  ).toThrow();
+  expect(() => checkPin(prevPin, { ...next, zoneId: "z2" }, INPUT)).toThrow();
+  expect(() =>
+    checkPin(prevPin, { ...next, assignmentGeneration: 1 }, INPUT),
+  ).toThrow();
+  const code = /--accept-host-change ([0-9a-f]{64})/.exec(
+    (() => {
+      try {
+        checkPin(
+          prevPin,
+          { ...next, zoneId: "z2", assignmentGeneration: 3 },
+          INPUT,
+        );
+        return "";
+      } catch (error) {
+        return error instanceof ForgeFailure ? error.error.message : "";
+      }
+    })(),
+  )?.[1];
+  expect(code).toBeDefined();
+  expect(() =>
+    checkPin(
+      prevPin,
+      { ...next, zoneId: "z2", assignmentGeneration: 4 },
+      INPUT,
+      code,
+    ),
+  ).toThrow();
+  expect(() =>
+    checkPin(
+      { ...prevPin, project: { ...prevPin.project, assignmentGeneration: 1 } },
+      { ...next, zoneId: "z2", assignmentGeneration: 3 },
+      INPUT,
+      code,
+    ),
+  ).toThrow();
+  expect(() =>
+    checkPin(
+      { ...prevPin, project: { ...prevPin.project, projectId: "p2" } },
+      { ...next, projectId: "p2", zoneId: "z2", assignmentGeneration: 3 },
+      INPUT,
+      code,
+    ),
+  ).toThrow();
+}, 30_000);
+
+test("organization move and key change use one exact confirmation code, never repeat host text, and keep pins intact on failure", async () => {
+  const r = rig();
+  try {
+    const first = await makeIssuerPair();
+    const second = await makeIssuerPair();
+    const firstFp = keyFingerprint(await issuerPublicKey(first));
+    const secondFp = keyFingerprint(await issuerPublicKey(second));
+    expect(
+      (
+        await signedLogin(r, first, {
+          zoneId: "org-a",
+          assignmentGeneration: 2,
+        })
+      ).exit,
+    ).toBe(0);
+    const pinsPath = join(r.sb.home, ".forge", "cloud", HOST_PIN_FILE);
+    const savedPins = readFileSync(pinsPath, "utf8");
+    const refusedDefault = await signedLogin(r, first, {
+      zoneId: "org-b",
+      assignmentGeneration: 3,
+    });
+    expect(refusedDefault.exit).not.toBe(0);
+    const msg = failure(refusedDefault.envelope).message;
+    expect(msg).toContain("org-a");
+    expect(msg).toContain("org-b");
+    expect(msg).toContain("--accept-host-change ");
+    expect(msg).not.toContain("--accept-organization");
+    expect(readFileSync(pinsPath, "utf8")).toBe(savedPins);
+    for (const gen of [1, 2]) {
+      const badGen = await signedLogin(r, first, {
+        zoneId: "org-b",
+        assignmentGeneration: gen,
+      });
+      expect(badGen.exit).not.toBe(0);
+      expect(failure(badGen.envelope).message).not.toContain(
+        "--accept-host-change",
+      );
+      expect(readFileSync(pinsPath, "utf8")).toBe(savedPins);
+    }
+    const badProject = await signedLogin(r, first, {
+      projectId: "other-incarnation",
+      zoneId: "org-a",
+      assignmentGeneration: 2,
+    });
+    expect(badProject.exit).not.toBe(0);
+    expect(failure(badProject.envelope).message).not.toContain(
+      "--accept-host-change",
+    );
+    const bothRefused = await signedLogin(r, second, {
+      zoneId: "org-b",
+      assignmentGeneration: 3,
+    });
+    expect(bothRefused.exit).not.toBe(0);
+    const bothMsg = failure(bothRefused.envelope).message;
+    expect(bothMsg).toContain(firstFp);
+    expect(bothMsg).toContain(secondFp);
+    expect(bothMsg).toContain("org-a");
+    expect(bothMsg).toContain("org-b");
+    const bothCode = /--accept-host-change ([0-9a-f]{64})/.exec(bothMsg)?.[1];
+    expect(bothCode).toBeDefined();
+    expect(
+      (
+        await signedLogin(r, first, {
+          zoneId: "org-b",
+          assignmentGeneration: 3,
+          acceptHostChange: bothCode,
+        })
+      ).exit,
+    ).not.toBe(0);
+    expect(readFileSync(pinsPath, "utf8")).toBe(savedPins);
+    const acceptedBoth = await signedLogin(r, second, {
+      zoneId: "org-b",
+      assignmentGeneration: 3,
+      acceptHostChange: bothCode,
+    });
+    expect(acceptedBoth.exit).toBe(0);
+    expect(
+      r.lines.some((line) => line.includes(firstFp) && line.includes(secondFp)),
+    ).toBe(true);
+    expect(
+      r.lines.some((line) => line.includes("org-a") && line.includes("org-b")),
+    ).toBe(true);
+    const updated = JSON.parse(readFileSync(pinsPath, "utf8")) as {
+      hosts: Record<string, string>;
+      projects: Record<
+        string,
+        { projectId: string; zoneId: string; assignmentGeneration: number }
+      >;
+    };
+    expect(updated.projects[`${ORIGIN}|${PROJECT}`]).toEqual({
+      projectId: "incarnation",
+      zoneId: "org-b",
+      assignmentGeneration: 3,
+    });
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("shared origin checks refuse trailing dots, host ids refuse bad grammar without echo, and start refuses changed key before browser", async () => {
+  expect(() => validateOrigin("https://forge.example.test.")).toThrow();
+  expect(() => validateStoredOrigin("https://forge.example.test.")).toThrow();
+  const r = rig();
+  try {
+    const first = await makeIssuerPair();
+    const second = await makeIssuerPair();
+    const badId = "bad org\u001b[2J; rm -rf";
+    const badStart = await signedLogin(r, first, { zoneId: badId });
+    expect(badStart.exit).not.toBe(0);
+    expect(failure(badStart.envelope).message).not.toContain(badId);
+    expect((await signedLogin(r, first)).exit).toBe(0);
+    let launched = 0;
+    const browser: DesktopLauncher = {
+      resolve: () => ({ kind: "resolved", path: "/usr/bin/true" }),
+      launch: () => {
+        launched += 1;
+        return Promise.resolve();
+      },
+    };
+    const env = { FORGE_DEVICE_ID: "dev-1", DISPLAY: ":0" };
+    const changedAtStart = await signedLogin(r, second, { browser });
+    expect(changedAtStart.exit).not.toBe(0);
+    expect(changedAtStart.net.calls).toHaveLength(1);
+    expect(launched).toBe(0);
+    const unpinnedMismatch = await signedLogin(r, second, {
+      startSigningPublicKey: await issuerPublicKey(first),
+      browser,
+      project: "other-proj",
+    });
+    expect(unpinnedMismatch.exit).not.toBe(0);
+    expect(failure(unpinnedMismatch.envelope).message).toContain(
+      "changed between login start and approval",
+    );
+    const firstPub = await issuerPublicKey(first);
+    const droppedPoll = await login(
+      r,
+      [
+        () =>
+          json(
+            startBody({
+              scope: {
+                projectId: "incarnation",
+                zoneId: "org",
+                assignmentGeneration: 1,
+                kid: "first",
+                signingPublicKey: firstPub,
+              },
+            }),
+          ),
+        goodPoll(r),
+      ],
+      { browser, env },
+      INPUT,
+    );
+    expect(droppedPoll.exit).not.toBe(0);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("start scope without signingPublicKey refuses before browser launch whether unpinned or pinned", async () => {
+  for (const pinned of [false, true] as const) {
+    const r = rig();
+    try {
+      const pair = await makeIssuerPair();
+      if (pinned) expect((await signedLogin(r, pair)).exit).toBe(0);
+      let launched = 0;
+      const browser: DesktopLauncher = {
+        resolve: () => ({ kind: "resolved", path: "/usr/bin/true" }),
+        launch: () => {
+          launched += 1;
+          return Promise.resolve();
+        },
+      };
+      const env = { FORGE_DEVICE_ID: "dev-1", DISPLAY: ":0" };
+      const result = await login(
+        r,
+        [
+          () =>
+            json(
+              startBody({
+                scope: {
+                  projectId: "incarnation",
+                  zoneId: "org",
+                  assignmentGeneration: 1,
+                  kid: "first",
+                },
+              }),
+            ),
+        ],
+        { browser, env },
+        INPUT,
+      );
+      expect(result.exit).not.toBe(0);
+      expect(result.net.calls).toHaveLength(1);
+      expect(launched).toBe(0);
+    } finally {
+      r.sb.close();
+    }
+  }
+}, 30_000);
+
+test("host-pins.json rejects malformed fields and save rolls back pin on credential failure", async () => {
+  const r = rig();
+  try {
+    const files = openCloudFiles(r.sb.home);
+    const badDocs = [
+      {
+        schema: 1,
+        hosts: { "https://forge.example.test.": "A".repeat(43) },
+        projects: {},
+      },
+      {
+        schema: 1,
+        hosts: {},
+        projects: {
+          [`${ORIGIN}|${PROJECT}`]: {
+            projectId: "bad id",
+            zoneId: "org",
+            assignmentGeneration: 1,
+          },
+        },
+      },
+      {
+        schema: 1,
+        hosts: {},
+        projects: {
+          [`${ORIGIN}|${PROJECT}`]: {
+            projectId: "incarnation",
+            zoneId: "org",
+            assignmentGeneration: 0,
+          },
+        },
+      },
+      { schema: 1, hosts: {}, projects: {}, extra: true },
+      {
+        schema: 1,
+        hosts: {},
+        projects: {
+          [`${ORIGIN}|${PROJECT}`]: {
+            projectId: "incarnation",
+            zoneId: "org",
+            assignmentGeneration: 1,
+          },
+        },
+      },
+    ];
+    for (const doc of badDocs) {
+      files.write(HOST_PIN_FILE, JSON.stringify(doc));
+      expect(() =>
+        credentialStore(files).hostPin?.({ origin: ORIGIN, project: PROJECT }),
+      ).toThrow(
+        expect.objectContaining({
+          error: expect.objectContaining({
+            code: "ACCOUNT_INTEGRITY",
+          }) as unknown,
+        }),
+      );
+    }
+  } finally {
+    r.sb.close();
+  }
+  const r2 = rig();
+  try {
+    const first = await makeIssuerPair();
+    const second = await makeIssuerPair();
+    expect((await signedLogin(r2, first)).exit).toBe(0);
+    const store = credentialStore(openCloudFiles(r2.sb.home), {
+      handles: r2.handles,
+    });
+    const entryVal = {
+      ...entry(r2.clk.now()),
+      origin: ORIGIN,
+      identity: PROJECT_ID,
+      project: PROJECT,
+    };
+    await expect(store.save(entryVal, () => "created")).rejects.toThrow();
+    await expect(store.replace(entryVal, () => "created")).rejects.toThrow();
+    const firstFp = keyFingerprint(await issuerPublicKey(first));
+    const rotated = await signedLogin(r2, second);
+    expect(failure(rotated.envelope).message).toContain(firstFp);
+  } finally {
+    r2.sb.close();
+  }
+}, 30_000);
+
+test("pins are kept when first-login read-back fails or when bind and credential rollback both fail", async () => {
+  const r1 = rig();
+  try {
+    const first = await makeIssuerPair();
+    const second = await makeIssuerPair();
+    const firstPub = await issuerPublicKey(first);
+    let deviceKeyId = "";
+    const failedFirst = await login(
+      r1,
+      [
+        ({ body }) => {
+          deviceKeyId = (body as { deviceKeyId: string }).deviceKeyId;
+          return json(
+            startBody({
+              scope: {
+                projectId: "incarnation",
+                zoneId: "org",
+                assignmentGeneration: 1,
+                kid: "first",
+                signingPublicKey: firstPub,
+              },
+            }),
+          );
+        },
+        async () => {
+          const now = Math.floor(r1.clk.now() / 1000);
+          const credExpiresAt = new Date(
+            r1.clk.now() + 30 * 86_400_000,
+          ).toISOString();
+          const binding = {
+            issuer: ORIGIN,
+            kid: "first",
+            origin: ORIGIN,
+            project: PROJECT,
+            projectId: "incarnation",
+            zoneId: "org",
+            assignmentGeneration: 1,
+            deviceId: "dev-1",
+            credentialId: "0123456789abcdef",
+            principalId: "owner",
+            deviceKeyId,
+            iat: now,
+            exp: Math.floor(Date.parse(credExpiresAt) / 1000),
+          };
+          const sig = Array.from(
+            new Uint8Array(
+              await crypto.subtle.sign(
+                "Ed25519",
+                first.privateKey,
+                canonicalBinding(binding),
+              ),
+            ),
+          );
+          return approved(
+            credentialJson(r1.clk.now(), {
+              expiresAt: credExpiresAt,
+              binding: {
+                binding,
+                signature: sig,
+                signingPublicKey: firstPub,
+              },
+            }),
+          );
+        },
+      ],
+      {
+        security: {
+          directory() {},
+          file(path) {
+            if (basename(path) === "credentials.json") {
+              const text = readFileSync(path, "utf8");
+              if (text.includes("0123456789abcdef")) throw new Error("acl");
+            }
+          },
+        },
+      },
+      INPUT,
+    );
+    expect(failedFirst.exit).not.toBe(0);
+    const pinsPath = join(r1.sb.home, ".forge", "cloud", HOST_PIN_FILE);
+    expect(existsSync(pinsPath)).toBe(true);
+    const afterFail = await signedLogin(r1, second);
+    expect(afterFail.exit).not.toBe(0);
+    expect(failure(afterFail.envelope).message).toContain(
+      "Signing key changed",
+    );
+  } finally {
+    r1.sb.close();
+  }
+  const r2 = rig();
+  try {
+    const first = await makeIssuerPair();
+    const second = await makeIssuerPair();
+    expect((await signedLogin(r2, first)).exit).toBe(0);
+    const pinsPath = join(r2.sb.home, ".forge", "cloud", HOST_PIN_FILE);
+    const rotated = await signedLogin(r2, second);
+    const code = /--accept-host-change ([0-9a-f]{64})/.exec(
+      failure(rotated.envelope).message,
+    )?.[1];
+    expect(code).toBeDefined();
+    const afterAccept = await signedLogin(r2, second, {
+      acceptHostChange: code,
+    });
+    expect(afterAccept.exit).toBe(0);
+    expect(existsSync(pinsPath)).toBe(true);
+    const rejectFirst = await signedLogin(r2, first);
+    expect(rejectFirst.exit).not.toBe(0);
+    expect(failure(rejectFirst.envelope).message).toContain(
+      "Signing key changed",
+    );
+  } finally {
+    r2.sb.close();
+  }
+}, 30_000);
+
+test("verifyLogin never produces a confirmation code for a forged signature or changed org between start and answer", async () => {
+  const first = await makeIssuerPair();
+  const second = await makeIssuerPair();
+  const keys = deviceKeys();
+  const nowMs = Date.UTC(2026, 0, 1);
+  const now = Math.floor(nowMs / 1000);
+  const exp = now + 3600;
+  const firstPub = await issuerPublicKey(first);
+  const secondPub = await issuerPublicKey(second);
+  const binding = {
+    issuer: ORIGIN,
+    kid: "first",
+    origin: ORIGIN,
+    project: PROJECT,
+    projectId: "incarnation",
+    zoneId: "org-b",
+    assignmentGeneration: 2,
+    deviceId: "dev-1",
+    principalId: "owner",
+    credentialId: "0123456789abcdef",
+    deviceKeyId: keys.deviceKeyId,
+    iat: now,
+    exp,
+  };
+  const goodSig = Array.from(
+    new Uint8Array(
+      await crypto.subtle.sign(
+        "Ed25519",
+        second.privateKey,
+        canonicalBinding(binding),
+      ),
+    ),
+  );
+  const pin = {
+    signingPublicKey: firstPub,
+    project: {
+      projectId: "incarnation",
+      zoneId: "org-a",
+      assignmentGeneration: 1,
+    },
+  };
+  const forged = credentialJson(nowMs, {
+    expiresAt: new Date(exp * 1000).toISOString(),
+    binding: {
+      binding,
+      signature: Array.from({ length: 64 }, () => 1),
+      signingPublicKey: secondPub,
+    },
+  });
+  await expect(
+    verifyLogin(
+      forged,
+      {
+        projectId: "incarnation",
+        zoneId: "org-b",
+        assignmentGeneration: 2,
+        kid: "first",
+        signingPublicKey: secondPub,
+      },
+      INPUT,
+      keys,
+      nowMs,
+      pin,
+    ),
+  ).rejects.toThrow(
+    expect.objectContaining({
+      error: expect.objectContaining({
+        message: expect.not.stringContaining("--accept-host-change") as unknown,
+      }) as unknown,
+    }),
+  );
+  const orgMismatch = credentialJson(nowMs, {
+    expiresAt: new Date(exp * 1000).toISOString(),
+    binding: { binding, signature: goodSig, signingPublicKey: secondPub },
+  });
+  await expect(
+    verifyLogin(
+      orgMismatch,
+      {
+        projectId: "incarnation",
+        zoneId: "org-a",
+        assignmentGeneration: 2,
+        kid: "first",
+        signingPublicKey: secondPub,
+      },
+      INPUT,
+      keys,
+      nowMs,
+      pin,
+    ),
+  ).rejects.toThrow(
+    expect.objectContaining({
+      error: expect.objectContaining({
+        message: expect.not.stringContaining("--accept-host-change") as unknown,
+      }) as unknown,
+    }),
+  );
 }, 30_000);
