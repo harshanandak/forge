@@ -155,6 +155,36 @@ test("alias changes between pages do not reorder or repeat baseline search resul
   expect(second.next).toBeUndefined();
 }, 60_000);
 
+test("a forget proposal between pages does not repeat or skip an equally scored note", async () => {
+  harness = await openHarness(["memory"]);
+  const ids: string[] = [];
+  for (const scope of ["alpha", "beta"]) {
+    const added = done(
+      await harness.call("memory.add", {
+        level: "device",
+        scope,
+        text: "proposalneedle",
+      }),
+    ) as { id: string };
+    ids.push(added.id);
+    await Bun.sleep(5);
+  }
+  const page = async (cursor?: string) =>
+    done(
+      await harness!.call("memory.search", {
+        query: "proposalneedle",
+        limit: 1,
+        ...(cursor === undefined ? {} : { cursor }),
+      }),
+    ) as { hits: { id: string }[]; next?: string };
+  const first = await page();
+  expect(first.hits.map((hit) => hit.id)).toEqual([ids[1]!]);
+  done(await harness.call("memory.propose-forget", { id: ids[0]! }));
+  const second = await page(first.next);
+  expect(second.hits.map((hit) => hit.id)).toEqual([ids[0]!]);
+  expect(second.next).toBeUndefined();
+}, 60_000);
+
 test("default search keeps legacy device and project scopes and orders equal scores newest first", async () => {
   harness = await openHarness(["memory"], {}, { project: "legacy" });
   const ids: string[] = [];

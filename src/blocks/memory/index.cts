@@ -2649,11 +2649,21 @@ module.exports = {
               wantedSet,
             ),
           }));
+    const createdTimes = new Map<Note, number>();
+    const createdTime = (document: { note: Note; source: Source }) => {
+      const { note, source } = document;
+      let time = createdTimes.get(note);
+      if (time === undefined) {
+        time = Date.parse(
+          dates(source.state, note.record, note.value).createdAt,
+        );
+        createdTimes.set(note, time);
+      }
+      return time;
+    };
     const scored = scoreDocuments(documents, wanted).sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
-      const byTime =
-        Date.parse(b.document.note.record.updatedAt) -
-        Date.parse(a.document.note.record.updatedAt);
+      const byTime = createdTime(b.document) - createdTime(a.document);
       if (byTime !== 0) return byTime;
       if (a.document.source.prefix !== b.document.source.prefix)
         return a.document.source.prefix < b.document.source.prefix ? -1 : 1;

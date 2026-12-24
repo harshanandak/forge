@@ -542,7 +542,7 @@ test("memory.search still hides a scored note replaced by a newer out-of-window 
   expect(state.counts.get).toBe(1);
 }, 60_000);
 
-test("memory.search orders equal scores across stores by updatedAt, source prefix, then note number", async () => {
+test("memory.search orders equal scores across stores by creation time, source prefix, then note number", async () => {
   const entry = loadEntry("memory");
   const crypto = {
     randomUUID: () => "00000000-0000-4000-8000-000000000000",
@@ -552,14 +552,13 @@ test("memory.search orders equal scores across stores by updatedAt, source prefi
     store: ReturnType<typeof memoryState>,
     number: number,
     text: string,
-    updatedAt: string,
+    createdAt: string,
   ) => {
-    const record = store.put(
+    store.put(
       `note/${String(number).padStart(9, "0")}`,
-      { text, tags: ["fact"], links: [], previous: [] },
+      { text, tags: ["fact"], links: [], previous: [], createdAt },
       { expectRevision: 0 },
     );
-    Object.assign(record, { updatedAt });
   };
   const device = memoryState();
   const alpha = memoryState();
