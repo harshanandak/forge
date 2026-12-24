@@ -179,6 +179,7 @@ if (process.platform !== "linux") {
         expect(openFdCount()).toBe(before);
       } finally {
         await closeSocket();
+        await new Promise<void>((resolve) => setImmediate(resolve));
       }
     });
   }, 15_000);
@@ -371,7 +372,7 @@ if (process.platform !== "linux") {
 
   test("allows ordinary and empty text and a code point split at the scan boundary", async () => {
     await exercise(async (dir, folder) => {
-      for (const data of ["", "plain cafÃ©", " ".repeat(73728) + "â‚¬"]) {
+      for (const data of ["", "plain cafÃƒÂ©", " ".repeat(73728) + "Ã¢â€šÂ¬"]) {
         writeFileSync(join(dir, "sample"), data);
         expect(await folder.read("sample", 32)).toEqual({
           ok: true,
