@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { request as httpRequest } from "node:http";
+import { connect as netConnect } from "node:net";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
 import { ADMIN_ROUTES } from "../../src/serve/router.ts";
@@ -52,6 +53,8 @@ async function harness(options?: {
   onBodyRead?: (route: string) => void;
   uploadCap?: number;
   uploadTimeoutMs?: number;
+  refusalDiscardMaxBytes?: number;
+  refusalDiscardTimeoutMs?: number;
 }): Promise<Harness> {
   const registry = new Registry(makeDatabase());
   const adminToken = registry.init();
@@ -77,6 +80,12 @@ async function harness(options?: {
     ...(options?.uploadTimeoutMs === undefined
       ? {}
       : { uploadTimeoutMs: options.uploadTimeoutMs }),
+    ...(options?.refusalDiscardMaxBytes === undefined
+      ? {}
+      : { refusalDiscardMaxBytes: options.refusalDiscardMaxBytes }),
+    ...(options?.refusalDiscardTimeoutMs === undefined
+      ? {}
+      : { refusalDiscardTimeoutMs: options.refusalDiscardTimeoutMs }),
     closeRegistry: options?.closeRegistry ?? (() => undefined),
   });
   const { port } = await server.listen(0);
@@ -874,6 +883,300 @@ test("uploads waiting behind an unfinished one share its time limit instead of a
     expect(later.status).toBe(200);
   } finally {
     for (const upload of stuck) upload.finish();
+    await h.close();
+  }
+}, 30_000);
+
+const hasCompleteHttpReply = (raw: string): boolean => {
+  const split = raw.indexOf("\r\n\r\n");
+  if (split < 0) return false;
+  const match = /^content-length:\s*(\d+)\s*$/im.exec(raw.slice(0, split));
+  if (match === null) return false;
+  const length = Number(match[1]);
+  return Buffer.byteLength(raw.slice(split + 4)) >= length;
+};
+
+const sendRefusedUpload = (
+  port: number,
+  path: string,
+  token: string,
+  totalLength: number,
+  chunkSize: number,
+  extraChunks: number,
+): Promise<{ raw: string; error?: Error }> =>
+  new Promise((resolve) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    const received: Buffer[] = [];
+    let settled = false;
+    let socketError: Error | undefined;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      const raw = Buffer.concat(received).toString("utf8");
+      resolve(
+        socketError === undefined ? { raw } : { raw, error: socketError },
+      );
+    };
+    socket.pause();
+    socket.on("data", (chunk: Buffer) => {
+      received.push(chunk);
+      if (hasCompleteHttpReply(Buffer.concat(received).toString("utf8"))) {
+        done();
+      }
+    });
+    socket.on("error", (error: Error) => {
+      socketError = error;
+      done();
+    });
+    socket.on("end", done);
+    socket.on("close", done);
+    socket.once("connect", () => {
+      void (async () => {
+        const head =
+          `POST ${path} HTTP/1.1\r\n` +
+          `host: 127.0.0.1:${port}\r\n` +
+          `authorization: Bearer ${token}\r\n` +
+          "content-type: application/json\r\n" +
+          `content-length: ${totalLength}\r\n` +
+          "\r\n";
+        const chunk = Buffer.alloc(chunkSize, 0x78);
+        socket.write(head);
+        socket.write(chunk);
+        for (let i = 0; i < extraChunks; i += 1) {
+          await Bun.sleep(20);
+          if (settled || socket.destroyed) break;
+          socket.write(chunk);
+        }
+        if (!settled && !socket.destroyed) socket.resume();
+      })();
+    });
+  });
+
+const parseHttpReply = (raw: string): { status: number; body: string } => {
+  const split = raw.indexOf("\r\n\r\n");
+  if (split < 0) return { status: 0, body: "" };
+  const statusLine = raw.slice(0, raw.indexOf("\r\n"));
+  const status = Number(statusLine.split(" ")[1]);
+  return { status, body: raw.slice(split + 4) };
+};
+
+test("an oversized upload whose client keeps sending still receives 413 RESTORE_TOO_LARGE", async () => {
+  const h = await harness();
+  try {
+    const result = await sendRefusedUpload(
+      h.port,
+      "/p/proj/restore",
+      h.adminToken,
+      2 * 1024 * 1024 + 1,
+      64 * 1024,
+      4,
+    );
+    if (result.error !== undefined) throw result.error;
+    const reply = parseHttpReply(result.raw);
+    expect(reply.status).toBe(413);
+    expect(JSON.parse(reply.body)).toMatchObject({
+      error: { code: "RESTORE_TOO_LARGE" },
+    });
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("a refused upload that sends endlessly is cut off at the byte limit", async () => {
+  const h = await harness({
+    refusalDiscardMaxBytes: 64 * 1024,
+    refusalDiscardTimeoutMs: 30_000,
+  });
+  try {
+    const started = performance.now();
+    const result = await new Promise<{
+      raw: string;
+      bytesSent: number;
+      closed: boolean;
+    }>((resolve) => {
+      const socket = netConnect({ host: "127.0.0.1", port: h.port });
+      const received: Buffer[] = [];
+      let bytesSent = 0;
+      let settled = false;
+      let pumping = false;
+      const chunk = Buffer.alloc(64 * 1024, 0x78);
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        resolve({
+          raw: Buffer.concat(received).toString("utf8"),
+          bytesSent,
+          closed: true,
+        });
+      };
+      const pump = () => {
+        while (!settled && !socket.destroyed && bytesSent < 64 * 1024 * 1024) {
+          const ok = socket.write(chunk);
+          bytesSent += chunk.byteLength;
+          if (!ok) {
+            socket.once("drain", pump);
+            return;
+          }
+        }
+      };
+      socket.on("data", (data: Buffer) => {
+        received.push(data);
+        if (
+          !pumping &&
+          hasCompleteHttpReply(Buffer.concat(received).toString("utf8"))
+        ) {
+          pumping = true;
+          pump();
+        }
+      });
+      socket.on("error", done);
+      socket.on("end", done);
+      socket.on("close", done);
+      socket.once("connect", () => {
+        const head =
+          "POST /p/proj/restore HTTP/1.1\r\n" +
+          `host: 127.0.0.1:${h.port}\r\n` +
+          `authorization: Bearer ${h.adminToken}\r\n` +
+          "content-type: application/json\r\n" +
+          `content-length: ${100 * 1024 * 1024}\r\n` +
+          "\r\n";
+        socket.write(head);
+      });
+    });
+    expect(result.closed).toBe(true);
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(result.bytesSent).toBeLessThan(16 * 1024 * 1024);
+    const reply = parseHttpReply(result.raw);
+    expect(reply.status).toBe(413);
+    expect(JSON.parse(reply.body)).toMatchObject({
+      error: { code: "RESTORE_TOO_LARGE" },
+    });
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("a refused upload that stalls is cut off at the time limit", async () => {
+  const timeoutMs = 200;
+  const h = await harness({
+    refusalDiscardMaxBytes: 4 * 1024 * 1024,
+    refusalDiscardTimeoutMs: timeoutMs,
+  });
+  try {
+    const started = performance.now();
+    const result = await new Promise<{ raw: string; closed: boolean }>(
+      (resolve) => {
+        const socket = netConnect({ host: "127.0.0.1", port: h.port });
+        const received: Buffer[] = [];
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          socket.destroy();
+          resolve({
+            raw: Buffer.concat(received).toString("utf8"),
+            closed: true,
+          });
+        };
+        socket.on("data", (data: Buffer) => {
+          received.push(data);
+        });
+        socket.on("error", done);
+        socket.on("end", done);
+        socket.on("close", done);
+        socket.once("connect", () => {
+          const head =
+            "POST /p/proj/restore HTTP/1.1\r\n" +
+            `host: 127.0.0.1:${h.port}\r\n` +
+            `authorization: Bearer ${h.adminToken}\r\n` +
+            "content-type: application/json\r\n" +
+            `content-length: ${2 * 1024 * 1024 + 1}\r\n` +
+            "\r\n";
+          socket.write(head);
+          socket.write(Buffer.alloc(1024, 0x78));
+        });
+      },
+    );
+    expect(result.closed).toBe(true);
+    expect(performance.now() - started).toBeLessThan(5_000);
+    const reply = parseHttpReply(result.raw);
+    expect(reply.status).toBe(413);
+    expect(JSON.parse(reply.body)).toMatchObject({
+      error: { code: "RESTORE_TOO_LARGE" },
+    });
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("shutdown finishes while a refused upload is still sending", async () => {
+  const h = await harness({
+    refusalDiscardMaxBytes: 100 * 1024 * 1024,
+    refusalDiscardTimeoutMs: 30_000,
+  });
+  const gotReply = deferred();
+  const socketClosed = deferred();
+  const received: Buffer[] = [];
+  const socket = netConnect({ host: "127.0.0.1", port: h.port });
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const stopSending = () => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
+  socket.on("data", (data: Buffer) => {
+    received.push(data);
+    if (hasCompleteHttpReply(Buffer.concat(received).toString("utf8"))) {
+      gotReply.resolve();
+    }
+  });
+  socket.on("error", () => {
+    stopSending();
+    socketClosed.resolve();
+  });
+  socket.on("end", () => {
+    stopSending();
+    socketClosed.resolve();
+  });
+  socket.on("close", () => {
+    stopSending();
+    socketClosed.resolve();
+  });
+  socket.once("connect", () => {
+    const chunk = Buffer.alloc(16 * 1024, 0x78);
+    const head =
+      "POST /p/proj/restore HTTP/1.1\r\n" +
+      `host: 127.0.0.1:${h.port}\r\n` +
+      `authorization: Bearer ${h.adminToken}\r\n` +
+      "content-type: application/json\r\n" +
+      `content-length: ${100 * 1024 * 1024}\r\n` +
+      "\r\n";
+    socket.write(head);
+    socket.write(chunk);
+    timer = setInterval(() => {
+      if (!socket.destroyed) socket.write(chunk);
+    }, 10);
+  });
+  try {
+    await gotReply.promise;
+    const reply = parseHttpReply(Buffer.concat(received).toString("utf8"));
+    expect(reply.status).toBe(413);
+    expect(JSON.parse(reply.body)).toMatchObject({
+      error: { code: "RESTORE_TOO_LARGE" },
+    });
+    const started = performance.now();
+    await h.close();
+    expect(performance.now() - started).toBeLessThan(5_000);
+    await socketClosed.promise;
+  } finally {
+    stopSending();
+    socket.destroy();
     await h.close();
   }
 }, 30_000);

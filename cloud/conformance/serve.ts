@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { request as httpRequest } from "node:http";
+import { connect as netConnect } from "node:net";
 import {
   existsSync,
   mkdirSync,
@@ -316,6 +317,40 @@ function upgradeStatus(
     });
     probe.on("error", (error) => settle(() => rejectProbe(error)));
     probe.end();
+  });
+}
+
+function refusedUpload(token: string): Promise<string> {
+  return new Promise((resolveReply, reject) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    const chunk = Buffer.alloc(64 * 1024, 0x78);
+    let raw = "";
+    socket.setTimeout(20_000, () => {
+      socket.destroy(new Error("refused upload got no answer"));
+    });
+    socket.pause();
+    socket.on("data", (data: Buffer) => {
+      raw += data.toString();
+    });
+    socket.once("error", reject);
+    socket.once("close", () => {
+      resolveReply(raw);
+    });
+    socket.once("connect", () => {
+      socket.write(
+        `POST /p/${project}/restore HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\nauthorization: Bearer ${token}\r\ncontent-type: application/json\r\ncontent-length: ${33 * chunk.byteLength}\r\n\r\n`,
+      );
+      let sent = 0;
+      const timer = setInterval(() => {
+        if (sent === 33 || socket.destroyed) {
+          clearInterval(timer);
+          socket.resume();
+          return;
+        }
+        sent += 1;
+        socket.write(chunk);
+      }, 10);
+    });
   });
 }
 
@@ -792,6 +827,9 @@ async function main(): Promise<void> {
       true,
       JSON.stringify(checkpointed.body),
     );
+    const oversized = await refusedUpload(adminToken);
+    assert.match(oversized, /^HTTP\/1\.1 413 /);
+    assert.match(oversized, /"RESTORE_TOO_LARGE"/);
     const exported = await request("export", {
       token: adminToken,
       body: { projectIdentity: crypto.randomUUID() },
