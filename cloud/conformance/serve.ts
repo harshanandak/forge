@@ -354,6 +354,36 @@ function refusedUpload(token: string): Promise<string> {
   });
 }
 
+async function disconnectDuringRefusal(
+  child: ChildProcess,
+  token: string,
+): Promise<void> {
+  const reply = await new Promise<string>((resolveReply, reject) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    let raw = "";
+    socket.setTimeout(20_000, () => {
+      socket.destroy(new Error("refused upload got no answer"));
+    });
+    socket.on("data", (data: Buffer) => {
+      raw += data.toString();
+      if (raw.includes('"RESTORE_TOO_LARGE"')) socket.resetAndDestroy();
+    });
+    socket.once("error", reject);
+    socket.once("close", () => {
+      resolveReply(raw);
+    });
+    socket.write(
+      `POST /p/${project}/restore HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\nauthorization: Bearer ${token}\r\ncontent-type: application/json\r\ncontent-length: ${100 * 1024 * 1024}\r\n\r\n`,
+    );
+  });
+  assert.match(reply, /^HTTP\/1\.1 413 /);
+  const health = await fetch(`${base}/healthz`, {
+    signal: AbortSignal.timeout(20_000),
+  });
+  assert.equal(health.status, 200);
+  assert.equal(child.exitCode, null, "serve exited after a client disconnect");
+}
+
 async function start(
   argv: readonly string[] = [forgeBin],
 ): Promise<ChildProcess> {
@@ -830,6 +860,7 @@ async function main(): Promise<void> {
     const oversized = await refusedUpload(adminToken);
     assert.match(oversized, /^HTTP\/1\.1 413 /);
     assert.match(oversized, /"RESTORE_TOO_LARGE"/);
+    await disconnectDuringRefusal(child, adminToken);
     const exported = await request("export", {
       token: adminToken,
       body: { projectIdentity: crypto.randomUUID() },
@@ -1016,6 +1047,7 @@ async function main(): Promise<void> {
   assert.match(createdId ?? "", /^ci-serve-\d+$/);
   child = await start();
   try {
+    await disconnectDuringRefusal(child, adminToken);
     const again = await command(laptopToken, {
       requestId: "serve-show-after-restart",
       op: "issue.show",

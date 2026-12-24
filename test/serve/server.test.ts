@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { request as httpRequest } from "node:http";
+import {
+  request as httpRequest,
+  Server,
+  type IncomingMessage,
+} from "node:http";
 import { connect as netConnect } from "node:net";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
@@ -1180,3 +1184,133 @@ test("shutdown finishes while a refused upload is still sending", async () => {
     await h.close();
   }
 }, 30_000);
+
+const captureRequests = (onClose: () => void = () => undefined) => {
+  const requests: IncomingMessage[] = [];
+  const inherited = Reflect.get(Server.prototype, "emit") as (
+    ...args: unknown[]
+  ) => boolean;
+  const replaceEmit = (emit: typeof inherited) =>
+    Reflect.set(Server.prototype, "emit", emit);
+  replaceEmit(function (this: Server, ...args: unknown[]) {
+    if (args[0] === "request") {
+      const request = args[1] as IncomingMessage;
+      requests.push(request);
+      request.once("close", onClose);
+    }
+    return Reflect.apply(inherited, this, args);
+  });
+  return {
+    emitAborted: () => {
+      expect(requests).toHaveLength(1);
+      requests[0]!.emit("error", new Error("aborted"));
+    },
+    restore: () => replaceEmit(inherited),
+  };
+};
+
+const openRefusedUpload = async (h: Harness) => {
+  const socket = netConnect({ host: "127.0.0.1", port: h.port });
+  const replied = deferred();
+  let raw = "";
+  socket.on("data", (data: Buffer) => {
+    raw += data.toString("utf8");
+    if (hasCompleteHttpReply(raw)) replied.resolve();
+  });
+  socket.on("error", () => undefined);
+  socket.write(
+    "POST /p/proj/restore HTTP/1.1\r\n" +
+      `host: 127.0.0.1:${h.port}\r\n` +
+      `authorization: Bearer ${h.adminToken}\r\n` +
+      "content-type: application/json\r\n" +
+      `content-length: ${100 * 1024 * 1024}\r\n` +
+      "\r\n",
+  );
+  await replied.promise;
+  const reply = parseHttpReply(raw);
+  expect(reply.status).toBe(413);
+  expect(JSON.parse(reply.body)).toMatchObject({
+    error: { code: "RESTORE_TOO_LARGE" },
+  });
+  return socket;
+};
+
+test("a request error before the refusal is written does not escape or change the refusal", async () => {
+  const captured = captureRequests();
+  const escaped: unknown[] = [];
+  const h = await harness({
+    onBodyRead: () => {
+      try {
+        captured.emitAborted();
+      } catch (error) {
+        escaped.push(error);
+      }
+    },
+  });
+  let socket: Awaited<ReturnType<typeof openRefusedUpload>> | undefined;
+  try {
+    socket = await openRefusedUpload(h);
+    if (escaped.length > 0) throw escaped[0];
+  } finally {
+    captured.restore();
+    socket?.destroy();
+    await h.close();
+  }
+}, 30_000);
+
+test("a request error after a finished reply does not escape", async () => {
+  const captured = captureRequests();
+  const h = await harness();
+  try {
+    const response = await fetch(`${h.url}/healthz`);
+    expect(await response.json()).toEqual({ ok: true });
+    captured.emitAborted();
+  } finally {
+    captured.restore();
+    await h.close();
+  }
+}, 30_000);
+
+for (const [ending, limits, end] of [
+  [
+    "the client disconnects",
+    { refusalDiscardTimeoutMs: 30_000 },
+    (socket) => socket.resetAndDestroy(),
+  ],
+  [
+    "the byte limit cuts the client off",
+    { refusalDiscardMaxBytes: 1024, refusalDiscardTimeoutMs: 30_000 },
+    (socket) => socket.write(Buffer.alloc(64 * 1024, 0x78)),
+  ],
+  [
+    "the time limit cuts the client off",
+    { refusalDiscardTimeoutMs: 200 },
+    () => undefined,
+  ],
+  [
+    "shutdown ends the discard",
+    { refusalDiscardTimeoutMs: 30_000 },
+    (_socket, h) => h.close(),
+  ],
+] as const satisfies readonly (readonly [
+  string,
+  Parameters<typeof harness>[0],
+  (socket: ReturnType<typeof netConnect>, h: Harness) => unknown,
+])[]) {
+  test(`a request error does not escape after a refusal when ${ending}`, async () => {
+    const closed = deferred();
+    const captured = captureRequests(closed.resolve);
+    const h = await harness(limits);
+    let socket: Awaited<ReturnType<typeof openRefusedUpload>> | undefined;
+    try {
+      socket = await openRefusedUpload(h);
+      await end(socket, h);
+      await closed.promise;
+      captured.emitAborted();
+    } finally {
+      captured.restore();
+      socket?.destroy();
+      await h.close();
+    }
+  }, 30_000);
+}
