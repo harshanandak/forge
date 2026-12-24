@@ -876,3 +876,173 @@ test("block.reconcile calls a cloud project's block ready when it declares a wri
     rmSync(sandbox, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("block.add disambiguates colliding manifest ids and keeps non-colliding short names", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-block-collision-"));
+  const root = join(sandbox, "project");
+  const device = join(sandbox, "device");
+  let opened: Awaited<ReturnType<typeof openDevice>> | undefined;
+  try {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeCustomBlock(join(root, "blocks", "io-logger"), {
+      id: "io.example/logger",
+      op: "io-logger.ping",
+    });
+    writeCustomBlock(join(root, "blocks", "org-logger"), {
+      id: "org.example/logger",
+      op: "org-logger.ping",
+    });
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({ schemaVersion: "forge.config/1", blocks: {} }),
+    );
+    opened = await openDevice(root, device);
+
+    expect(
+      await opened.call("block.add", { path: "./blocks/io-logger" }),
+    ).toMatchObject({ ok: true, result: { blockId: "io.example/logger" } });
+    const first = (await opened.call("config.show")) as {
+      ok: true;
+      result: {
+        effective: { blocks: Record<string, { source: { path: string } }> };
+      };
+    };
+    expect(Object.keys(first.result.effective.blocks)).toEqual(["logger"]);
+
+    expect(
+      await opened.call("block.add", { path: "./blocks/org-logger" }),
+    ).toMatchObject({ ok: true, result: { blockId: "org.example/logger" } });
+    const second = (await opened.call("config.show")) as {
+      ok: true;
+      result: {
+        effective: { blocks: Record<string, { source: { path: string } }> };
+      };
+    };
+    expect(Object.keys(second.result.effective.blocks).sort()).toEqual([
+      "logger",
+      "org-example-logger",
+    ]);
+    expect(second.result.effective.blocks.logger?.source).toEqual({
+      path: "./blocks/io-logger",
+    });
+    expect(
+      second.result.effective.blocks["org-example-logger"]?.source,
+    ).toEqual({
+      path: "./blocks/org-logger",
+    });
+  } finally {
+    await opened?.assembly.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("block.add refuses a third collision when short and derived names are taken", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-block-third-"));
+  const root = join(sandbox, "project");
+  const device = join(sandbox, "device");
+  let opened: Awaited<ReturnType<typeof openDevice>> | undefined;
+  try {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeCustomBlock(join(root, "blocks", "io-logger"), {
+      id: "io.example/logger",
+      op: "io-logger.ping",
+    });
+    writeCustomBlock(join(root, "blocks", "taken-full"), {
+      id: "io.example/org-example-logger",
+      op: "taken-logger.ping",
+    });
+    writeCustomBlock(join(root, "blocks", "org-logger"), {
+      id: "org.example/logger",
+      op: "org-logger.ping",
+    });
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({ schemaVersion: "forge.config/1", blocks: {} }),
+    );
+    opened = await openDevice(root, device);
+    expect(
+      await opened.call("block.add", { path: "./blocks/io-logger" }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await opened.call("block.add", { path: "./blocks/taken-full" }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await opened.call("block.add", { path: "./blocks/org-logger" }),
+    ).toMatchObject({ ok: false, error: { code: "NOUN_COLLISION" } });
+    const shown = (await opened.call("config.show")) as {
+      ok: true;
+      result: {
+        effective: { blocks: Record<string, { source: { path: string } }> };
+      };
+    };
+    expect(Object.keys(shown.result.effective.blocks).sort()).toEqual([
+      "logger",
+      "org-example-logger",
+    ]);
+  } finally {
+    await opened?.assembly.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("block.add validates the same captured block when files change before config apply", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-block-single-capture-"));
+  const root = join(sandbox, "project");
+  const device = join(sandbox, "device");
+  const blockDir = join(root, "blocks", "sample");
+  const originalOpen = blockCapture.open.bind(blockCapture);
+  let opens = 0;
+  const captureSpy = spyOn(blockCapture, "open").mockImplementation(
+    (target, shipped) => {
+      const handle = originalOpen(target, shipped);
+      if (realpathSync.native(target) === realpathSync.native(blockDir)) {
+        opens += 1;
+        if (opens === 1) {
+          const inner = handle.value;
+          return {
+            ownership: handle.ownership,
+            value: {
+              ...(inner.manifestPath === undefined
+                ? {}
+                : { manifestPath: inner.manifestPath }),
+              read(name, maxBytes) {
+                const data = inner.read(name, maxBytes);
+                if (name === "index.cjs") {
+                  writeFileSync(
+                    join(blockDir, "forge.block.json"),
+                    "{invalid-json",
+                  );
+                }
+                return data;
+              },
+            },
+          };
+        }
+      }
+      return handle;
+    },
+  );
+  let opened: Awaited<ReturnType<typeof openDevice>> | undefined;
+  try {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeCustomBlock(blockDir, {
+      id: "io.example/sample",
+      op: "sample.ping",
+    });
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({ schemaVersion: "forge.config/1", blocks: {} }),
+    );
+    opened = await openDevice(root, device);
+    const added = await opened.call("block.add", { path: "./blocks/sample" });
+    expect(added).toMatchObject({
+      ok: true,
+      result: { blockId: "io.example/sample" },
+    });
+    expect(opens).toBe(1);
+  } finally {
+    captureSpy.mockRestore();
+    await opened?.assembly.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30_000);
