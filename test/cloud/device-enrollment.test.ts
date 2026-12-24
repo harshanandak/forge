@@ -1,0 +1,209 @@
+import { timingSafeEqual } from "node:crypto";
+import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { Directory } from "../../cloud/src/adapters/workers-oauth/directory.ts";
+import {
+  bindOrgProject,
+  createOrg,
+  DIRECTORY_SCHEMA,
+} from "../../cloud/src/auth/directory.ts";
+import { deviceRoute } from "../../cloud/src/auth/device-browser.ts";
+import {
+  loginRoute,
+  initializeLoginTables,
+} from "../../cloud/src/auth/project-login.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import {
+  verifyBindingSignature,
+  type BindingV1,
+} from "../../src/contract/scope-binding.ts";
+import { browserStorage } from "./browser-storage.fixture.ts";
+import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: timingSafeEqual,
+  });
+
+const origin = "https://forge.example";
+const address = "192.0.2.1";
+const deviceKeyId = "a".repeat(64);
+async function flow(org: string, move = "", signed = true) {
+  const database = new Database(":memory:");
+  try {
+    const { storage } = browserStorage(database);
+    const db = writableStore(storage);
+    initializeLoginTables(db);
+    for (const sql of DIRECTORY_SCHEMA) db.run(sql);
+    const directory = new Directory({ storage });
+    const zoneId = createOrg(db, org, 1).orgId;
+    const assign = (id: string) => bindOrgProject(db, id, "alpha", 2);
+    assign(zoneId);
+    const relocate = () => assign(createOrg(db, "other", 3).orgId);
+    const keys = (await crypto.subtle.generateKey("Ed25519", true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const env = {
+      FORGE_CLOUD_PROJECT: "alpha",
+      FORGE_V3_PROJECTS: "alpha",
+      CLERK_ISSUER: "https://clerk.example",
+      CLERK_CLIENT_ID: "client",
+      FORGE_OWNER_SUBJECT: "user_Owner1",
+      CLERK_REDIRECT_URI: origin + "/callback",
+      DEVICE_LOGIN_HMAC_KEY: "A".repeat(43),
+      DIRECTORY: { idFromName: (name: string) => name, get: () => directory },
+      ...(signed
+        ? {
+            FORGE_BINDING_SIGNING_KEY: btoa(
+              String.fromCharCode(
+                ...new Uint8Array(
+                  await crypto.subtle.exportKey("pkcs8", keys.privateKey),
+                ),
+              ),
+            ),
+            FORGE_BINDING_KID: "key",
+          }
+        : {}),
+    };
+    let revoked = false;
+    const expiresAt = new Date(Date.now() + 3600000).toISOString();
+    const login = async (
+      route: "loginstart" | "loginpoll",
+      input: Record<string, unknown>,
+    ) => {
+      const response = await loginRoute(
+        db,
+        env,
+        route,
+        input,
+        address,
+        "alpha",
+        () => {
+          if (move === "mint") relocate();
+          return Promise.resolve({
+            device: "laptop",
+            id: "credential",
+            token: "private",
+            expiresAt,
+            revoke: () => {
+              revoked = true;
+            },
+          });
+        },
+        null,
+        "root",
+      );
+      return (await response.json()) as Record<string, unknown>;
+    };
+    const start = await login("loginstart", {
+      device: "laptop",
+      session: "session",
+      ...(signed ? { deviceKeyId } : {}),
+    });
+    expect(start.ok).toBe(true);
+    const browser = (
+      path: string,
+      cookie = "",
+      form?: Record<string, string>,
+    ) =>
+      deviceRoute(
+        db,
+        env,
+        new Request(origin + path, {
+          method: form ? "POST" : "GET",
+          headers: { cookie, origin, "CF-Connecting-IP": address },
+        }),
+        "alpha",
+        {
+          upstream: {
+            begin: (state) =>
+              Promise.resolve(origin + "/callback?code=proof&state=" + state),
+            verify: async (_, now) =>
+              testIdentityVerifier(
+                new Map([
+                  [
+                    "proof",
+                    {
+                      issuer: env.CLERK_ISSUER,
+                      subject: env.FORGE_OWNER_SUBJECT,
+                      audience: "client",
+                      expiresAt: now + 60000,
+                      authenticatedAt: now,
+                    },
+                  ],
+                ]),
+              ).verify("proof", "client", now),
+          },
+          redemption: { claimOnce: () => Promise.resolve(true) },
+        },
+        new URLSearchParams(form).toString(),
+        "root",
+      );
+    const cookieOf = (response: Response) =>
+      response.headers.get("set-cookie")!.split(";")[0]!;
+    const cookie = cookieOf(await browser("/device"));
+    const csrf = cookie.split("=")[1]!;
+    const page = await (
+      await browser("/device", cookie, { csrf, code: String(start.user_code) })
+    ).text();
+    if (signed) expect(page).toContain(zoneId);
+    const ticket = /name="ticket" value="([^"]+)"/.exec(page)![1]!;
+    const challenge = /name="challenge" value="([^"]+)"/.exec(page)![1]!;
+    const chosen = await browser("/device/approve", cookie, {
+      ticket,
+      challenge,
+      csrf,
+      confirm: "yes",
+    });
+    expect(chosen.status).toBe(302);
+    if (move === "approval" || move === "return") relocate();
+    if (move === "return") assign(zoneId);
+    const callback = await browser(
+      chosen.headers.get("location")!.slice(origin.length),
+      cookieOf(chosen),
+    );
+    if (move === "poll") relocate();
+    const result = await login("loginpoll", { device_code: start.device_code });
+    if (move) {
+      expect(result.credential).toBeUndefined();
+      expect(revoked).toBe(move === "mint");
+      return;
+    }
+    expect(callback.status).toBe(200);
+    const credential = JSON.parse(String(result.credential)) as {
+      binding?: { binding: BindingV1; signature: number[] };
+    };
+    if (!signed) {
+      expect(credential.binding).toBeUndefined();
+      return;
+    }
+    const value = credential.binding!;
+    const verified = await verifyBindingSignature(
+      { binding: value.binding, signature: Uint8Array.from(value.signature) },
+      new Map([[origin, new Map([["key", keys.publicKey]])]]),
+    );
+    expect(verified).toMatchObject({
+      project: "alpha",
+      projectId: "root",
+      zoneId,
+      assignmentGeneration: 1,
+      deviceId: "laptop",
+      credentialId: "credential",
+      deviceKeyId,
+      exp: Math.floor(Date.parse(expiresAt) / 1000),
+    });
+  } finally {
+    database.close();
+  }
+}
+for (const org of ["personal", "work"]) {
+  test("signed device approval for " + org, () => flow(org), 10000);
+  for (const step of ["approval", "return", "poll", "mint"])
+    test(org + " assignment changes at " + step, () => flow(org, step), 10000);
+}
+test(
+  "unconfigured issuer preserves legacy approval",
+  () => flow("personal", "", false),
+  10000,
+);
