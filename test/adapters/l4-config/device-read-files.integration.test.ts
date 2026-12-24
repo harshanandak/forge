@@ -349,14 +349,15 @@ if (process.platform !== "linux") {
     });
   }
 
-  test("rejects findings beyond the request and across the cap, binary data and malformed UTF-8", async () => {
+  test("rejects findings beyond the request, files over the cap, binary data and malformed UTF-8", async () => {
     await exercise(async (dir, folder) => {
       const marker = ["pass", "word", "="].join("");
       const fake = marker + "example.invalid";
       for (const data of [
         fake,
         "prefix " + fake,
-        " ".repeat(65532) + fake,
+        " ".repeat(MAX_DEVICE_READ_BYTES - fake.length) + fake,
+        " ".repeat(MAX_DEVICE_READ_BYTES + 1),
         marker + "reader@example.invalid",
         "reader@example.invalid",
         "212-555-0100",
@@ -370,12 +371,12 @@ if (process.platform !== "linux") {
     });
   }, 15000);
 
-  test("allows ordinary and empty text and a code point split at the scan boundary", async () => {
+  test("allows ordinary and empty text and a file of exactly the largest size", async () => {
     await exercise(async (dir, folder) => {
       for (const data of [
         "",
         "plain caf\u00e9",
-        " ".repeat(73728) + "\u20ac",
+        " ".repeat(MAX_DEVICE_READ_BYTES - 3) + "\u20ac",
       ]) {
         writeFileSync(join(dir, "sample"), data);
         expect(await folder.read("sample", 32)).toEqual({

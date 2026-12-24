@@ -11,7 +11,7 @@ import { linuxDeviceFs, linuxLocalFilesystems } from "./durable-io.ts";
 export const MAX_DEVICE_LIST_ENTRIES: number = 1_000;
 export const MAX_DEVICE_READ_BYTES: number = 64 * 1024;
 const MAX_EXAMINE_ENTRIES = 20_000;
-const SCAN_BYTES = MAX_DEVICE_READ_BYTES + 8192 + 1;
+const PROBE_BYTES = MAX_DEVICE_READ_BYTES + 1;
 
 const DENIED = { ok: false, reason: "denied" } as const;
 const UNSUPPORTED = {
@@ -230,13 +230,13 @@ export function createLinuxDeviceFiles(
             if (!validLimit(maxBytes, MAX_DEVICE_READ_BYTES)) return DENIED;
             childFd = openPlainChild(name);
             if (childFd === undefined) return DENIED;
-            const buffer = Buffer.alloc(SCAN_BYTES);
+            const buffer = Buffer.alloc(PROBE_BYTES);
             let total = 0;
-            while (total < SCAN_BYTES) {
+            while (total < PROBE_BYTES) {
               const count = linuxDeviceFs.readChunk(
                 childFd,
                 buffer.subarray(total),
-                SCAN_BYTES - total,
+                PROBE_BYTES - total,
               );
               if (!count) break;
               total += count;
@@ -244,10 +244,10 @@ export function createLinuxDeviceFiles(
               if (closed) return DENIED;
             }
             const bytes = buffer.subarray(0, total);
-            if (bytes.includes(0)) return DENIED;
+            if (total > MAX_DEVICE_READ_BYTES || bytes.includes(0))
+              return DENIED;
             const text = new TextDecoder("utf-8", { fatal: true }).decode(
               bytes,
-              { stream: total === SCAN_BYTES },
             );
             if (classify(text).findings.length) return DENIED;
             return {
