@@ -24,7 +24,7 @@ const LINE_LIMIT = 65_536;
 // A structured report is read whole; a larger one is reported, never guessed at.
 const REPORT_LIMIT = 8_388_608;
 const ZERO_TEST_LINE = new RegExp(
-  String.raw`(?:^|[:|>]\s+|collecting \.{3}\s+)(?:${[
+  String.raw`(?:^|[:|>\]]\s+|collecting \.{3}\s+)(?:${[
     String.raw`no test(?:s| files)? (?:found|collected)[.!]?`,
     String.raw`no test(?:s| files) found, exiting with code \d+`,
     String.raw`no tests found related to files changed since .+`,

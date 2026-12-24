@@ -456,6 +456,8 @@ test("runner zero-test lines are recognized whole and byte by byte on stdout and
     "web:test: No tests found, exiting with code 0",
     "packages/web test: No test files found, exiting with code 0",
     "web | No tests found, exiting with code 0",
+    "[0] No tests found, exiting with code 0",
+    "[web:test] No test files found, exiting with code 0",
     'No test files found. You can change the file name pattern by pressing "p"',
     "collecting ... collected 0 items",
     "no tests collected, 2 errors in 0.12s",
