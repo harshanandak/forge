@@ -1138,8 +1138,7 @@ async function expectInvalidSince(
       caught = error;
     }
     expect(caught).toMatchObject({
-      code: "INPUT_INVALID",
-      retry: "never",
+      error: { code: "INPUT_INVALID", retry: "never" },
     });
     const message = caught instanceof Error ? caught.message : String(caught);
     expect(message).toContain("without since");
