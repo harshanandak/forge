@@ -9,6 +9,7 @@ import {
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 
 import * as attribution from "./cleanup-attribution.ts";
 import { laneRunFixtures, OWNED_PROCESS } from "./lane-run-fixture.ts";
@@ -166,5 +167,16 @@ test("cleanup removes later roots and does not revisit a failed removal", async 
     remove.mockRestore();
     for (const root of [blocked, next])
       rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("cleanup removes the root and reports an unreadable issue-calls file", async () => {
+  const { root } = fixture();
+  mkdirSync(join(root, "issue-calls"));
+  try {
+    await expect(cleanupEach()).rejects.toThrow("EISDIR");
+    expect(existsSync(root)).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
