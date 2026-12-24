@@ -61,13 +61,17 @@ if (!existsSync(finish)) {
 }
 ${readFileSync(forge, "utf8")}`,
   );
-  return { marker, finish };
+  const ownStartup = () => {
+    const file = join(root, "startup-pid");
+    if (existsSync(file)) own(Number(readFileSync(file, "utf8")));
+  };
+  return { marker, finish, ownStartup };
 }
 
 test("detach validates child issue lookup taking longer than five seconds", async () => {
   const f = autoFixture("auto-clean"),
     probe = detachProbe(f),
-    { marker, finish } = holdIssueLookup(f.root),
+    { marker, finish, ownStartup } = holdIssueLookup(f.root),
     jobOwned = process.platform === "win32";
   writeFileSync(
     probe.helper,
@@ -80,12 +84,12 @@ test("detach validates child issue lookup taking longer than five seconds", asyn
       ["auto", "one", "--detach"],
       jobOwned,
     );
+    ownStartup();
     expect(result.code).toBe(0);
     expect(result.output).toMatchObject({
       outcome: "detached",
       validated: true,
     });
-    own(Number(readFileSync(join(f.root, "startup-pid"), "utf8")));
     expect(existsSync(finish)).toBe(true);
   } finally {
     if (!jobOwned) {
@@ -197,7 +201,7 @@ test("detach reclaims after parent death even when its polled PID stays alive", 
 test("detach reports a configured readiness stall and leaves the child alive", async () => {
   const f = autoFixture("auto-clean"),
     probe = detachProbe(f),
-    { marker, finish } = holdIssueLookup(f.root);
+    { marker, finish, ownStartup } = holdIssueLookup(f.root);
   writeFileSync(
     f.config,
     readFileSync(f.config, "utf8").replace(
@@ -215,6 +219,7 @@ test("detach reports a configured readiness stall and leaves the child alive", a
       "one",
       "--detach",
     ]);
+    ownStartup();
     expect(result.code).toBe(0);
     expect(result.output).toMatchObject({
       outcome: "detached",
@@ -222,7 +227,6 @@ test("detach reports a configured readiness stall and leaves the child alive", a
       stalled: true,
       pid: probe.pid(),
     });
-    own(Number(readFileSync(join(f.root, "startup-pid"), "utf8")));
     expect(alive(probe.pid())).toBe(true);
     expect(f.attempts()).toHaveLength(0);
     writeFileSync(finish, "continue");
@@ -330,12 +334,12 @@ test("list never locks idle history during 25 concurrent detached autos", async 
       stopListWait.abort();
       competing = f.launch(autoHelper, false, ["auto", "one", "--detach"]);
       const result = await competing;
+      const { pid } = result.output as unknown as { pid: number };
+      if (result.code === 0) detachedPid = own(pid);
       expect((await listing).code).toBe(0);
       if (result.code !== 0) refusals++;
       else {
-        const { pid } = result.output as unknown as { pid: number };
         expect(pid).toBeGreaterThan(0);
-        detachedPid = own(pid);
         detached.push(pid);
         confirmProcessExit("auto exit", pid);
       }

@@ -53,22 +53,22 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     "--detach",
   ]);
   const first = await launched;
-  expect(first.code).toBe(0);
-  expect(Object.keys(first.output).sort()).toEqual([
-    "log",
-    "next",
-    "outcome",
-    "pid",
-    "validated",
-  ]);
-  expect(first.output).toMatchObject({
-    outcome: "detached",
-    next: "bun tools/lane.ts list",
-  });
   const { pid, log } = first.output as unknown as { pid: number; log: string };
   own(pid);
   const finish = join(f.root, "finish");
   try {
+    expect(first.code).toBe(0);
+    expect(Object.keys(first.output).sort()).toEqual([
+      "log",
+      "next",
+      "outcome",
+      "pid",
+      "validated",
+    ]);
+    expect(first.output).toMatchObject({
+      outcome: "detached",
+      next: "bun tools/lane.ts list",
+    });
     expect(pid).toBeGreaterThan(0);
     expect(log).toStartWith(f.runs);
     expect(alive(-launched.child.pid!)).toBe(false);
