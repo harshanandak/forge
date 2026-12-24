@@ -198,3 +198,78 @@ test("register maps a concurrent unique constraint violation to INPUT_CONFLICT",
   );
   hideProjectRow = false;
 }, 30_000);
+
+const pathRefusal = {
+  code: "INPUT_CONFLICT",
+  message: "Path is already registered",
+};
+
+const refusalOf = (body: () => unknown): unknown => {
+  try {
+    body();
+  } catch (error) {
+    if (error instanceof ForgeFailure)
+      return { code: error.error.code, message: error.error.message };
+    throw error;
+  }
+  throw new Error("expected a refusal");
+};
+
+const storedIds = (db: TestDatabase, table: string): unknown[] =>
+  db
+    .all(`SELECT project_id FROM ${table} ORDER BY project_id`)
+    .map((row) => row.project_id);
+
+test.each(["/data/a.sqlite", "/data/x/../a.sqlite"])(
+  "register refuses a second project on the held path spelled %s and stores nothing",
+  (path) => {
+    const db = makeDatabase();
+    const registry = new Registry(db);
+    registry.register("alpha", "/data/a.sqlite", 1);
+    expect(refusalOf(() => registry.register("beta", path, 2))).toEqual(
+      pathRefusal,
+    );
+    expect(storedIds(db, "serve_projects")).toEqual(["alpha"]);
+    expect(storedIds(db, "serve_seals")).toEqual(["alpha"]);
+  },
+  30_000,
+);
+
+test("register refuses a path another project took just before the transaction", () => {
+  const db = makeDatabase();
+  const registry = new Registry(db);
+  const racing = new Registry({
+    ...db,
+    transaction: (body) => {
+      registry.register("alpha", "/data/a.sqlite", 1);
+      return db.transaction(body);
+    },
+  });
+  expect(refusalOf(() => racing.register("beta", "/data/a.sqlite", 2))).toEqual(
+    pathRefusal,
+  );
+  expect(storedIds(db, "serve_projects")).toEqual(["alpha"]);
+}, 30_000);
+
+test("register keeps the project message when the same project returns on its own path", () => {
+  const registry = new Registry(makeDatabase());
+  registry.register("alpha", "/data/a.sqlite", 1);
+  expect(
+    refusalOf(() => registry.register("alpha", "/data/a.sqlite", 2)),
+  ).toEqual({
+    code: "INPUT_CONFLICT",
+    message: "Project is already registered",
+  });
+}, 30_000);
+
+test("register accepts different paths and folds letter case only on Windows", () => {
+  const db = makeDatabase();
+  const registry = new Registry(db);
+  registry.register("alpha", "/data/a.sqlite", 1);
+  registry.register("beta", "/data/b.sqlite", 1);
+  expect(storedIds(db, "serve_projects")).toEqual(["alpha", "beta"]);
+  const recased = () => registry.register("gamma", "/data/A.sqlite", 1);
+  if (process.platform === "win32")
+    expect(refusalOf(recased)).toEqual(pathRefusal);
+  else expect(recased().path).toBe("/data/A.sqlite");
+}, 30_000);
