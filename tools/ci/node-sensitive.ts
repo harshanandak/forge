@@ -201,6 +201,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to hold a writer lock on the device records store.",
   "test/blocks/report/debug-bundle.integration.test.ts":
     "Checks the diagnostic bundle against the host Node version.",
+  "test/blocks/report/fixture-cleanup.test.ts":
+    "Checks cleanup of the shared Node executable used by packed report fixtures.",
   "test/blocks/report/handler.integration.test.ts":
     "Reopens real device state through the platform-specific SQLite and ACL providers.",
   "test/blocks/report/reservation.integration.test.ts":

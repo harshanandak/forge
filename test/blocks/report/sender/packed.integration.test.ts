@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 } from "../../../../src/adapters/process/windows-job.ts";
 import { session } from "../../../adapters/process/report-handoff.fixture.ts";
 import { packedReportFixture } from "../packed-fixtures.ts";
+import { removeSharedNode } from "../shared-node.ts";
 import {
   CLOSED_DAY,
   jsonLines,
@@ -24,6 +25,7 @@ import {
 } from "./sender-packed.fixture.ts";
 
 setDefaultTimeout(30_000);
+afterAll(removeSharedNode, 60_000);
 const windows = process.platform === "win32";
 const closedText = new Date(CLOSED_DAY * 86_400_000).toISOString().slice(0, 10);
 type LaunchResult = Record<string, unknown>;
