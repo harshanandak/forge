@@ -3,6 +3,7 @@ import entry from "../../../src/blocks/check/entry.cts";
 import type { ProcessPort } from "../../../src/ports/process.ts";
 import { checkCrypto } from "../../../src/blocks/check/support.ts";
 import { planSpawn } from "../../../src/adapters/process/plan.ts";
+import { refuse } from "../../../src/core/trust/index.ts";
 
 setDefaultTimeout(1000);
 const head = "a".repeat(40);
@@ -996,4 +997,191 @@ test("racing reads preserve verified news but never advance same-time remark IDs
   expect(stable.news).toEqual(["1 new remarks: other"]);
   expect(stable.verdict).toBe("gone");
   expect(await f.read(stable.next)).toBeNull();
+});
+
+test("pr.state passes token aliases and strips enterprise names on cross-repository github.com reads", async () => {
+  const ghNames = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+  ] as const;
+  const cases: ReadonlyArray<{
+    readonly input: Record<string, unknown>;
+    readonly source: Record<string, string>;
+    readonly expected: Record<string, string>;
+    readonly forbidden?: readonly string[];
+  }> = [
+    {
+      input: { pr: 7 },
+      source: { PATH: "fixture", GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+      expected: { GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+    },
+    {
+      input: { url: address },
+      source: { PATH: "fixture", GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+      expected: { GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+    },
+    {
+      input: { pr: 7 },
+      source: { PATH: "fixture", GITHUB_TOKEN: "placeholder-github-token" },
+      expected: { GITHUB_TOKEN: "placeholder-github-token" },
+    },
+    {
+      input: { pr: 7 },
+      source: {
+        PATH: "fixture",
+        GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token",
+      },
+      expected: { GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token" },
+    },
+    {
+      input: { pr: 7 },
+      source: { PATH: "fixture" },
+      expected: {},
+    },
+    {
+      input: { url: address },
+      source: {
+        PATH: "fixture",
+        GITHUB_TOKEN: "placeholder-github-token",
+        GH_ENTERPRISE_TOKEN: "placeholder-gh-enterprise-token",
+        GITHUB_ENTERPRISE_TOKEN: "placeholder-github-enterprise-token",
+      },
+      expected: { GITHUB_TOKEN: "placeholder-github-token" },
+      forbidden: ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"],
+    },
+    {
+      input: { url: address },
+      source: {
+        PATH: "fixture",
+        GH_ENTERPRISE_TOKEN: "placeholder-gh-enterprise-token",
+        GITHUB_ENTERPRISE_TOKEN: "placeholder-github-enterprise-token",
+      },
+      expected: {},
+      forbidden: ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"],
+    },
+  ];
+  const handler = (
+    entry as unknown as Record<
+      string,
+      (args: unknown) => Promise<Result | null>
+    >
+  )["pr.state"]!;
+  for (const row of cases) {
+    const selectedNames: string[][] = [];
+    const seenEnvs: Array<Readonly<Record<string, string>>> = [];
+    const process: ProcessPort = {
+      capability: "forge.process/v1",
+      resolve: (path) => ({ kind: "resolved", path }),
+      run(_executable, _args, options) {
+        seenEnvs.push(options.env);
+        return Promise.resolve({
+          exitCode: 1,
+          signal: null,
+          stdout: "",
+          stderr: "",
+          timedOut: false,
+          truncated: false,
+          durationMs: 1,
+        });
+      },
+    };
+    await handler({
+      input: row.input,
+      config: { timeoutMs: 1000, environment: ["PATH"], review: { rounds: 2 } },
+      signal: new AbortController().signal,
+      deadline: Date.now() + 10000,
+      services: {
+        process,
+        files: { root: "/fixture" },
+        environment: {
+          select(names: readonly string[]) {
+            selectedNames.push([...names]);
+            return Object.fromEntries(
+              names
+                .filter((name) => name in row.source)
+                .map((name) => [name, row.source[name]!]),
+            );
+          },
+        },
+        crypto: checkCrypto,
+      },
+    }).catch(() => undefined);
+    expect(seenEnvs.length).toBeGreaterThan(0);
+    for (const name of row.forbidden ?? []) {
+      for (const names of selectedNames) expect(names).not.toContain(name);
+    }
+    for (const env of seenEnvs) {
+      for (const name of ghNames) {
+        if (name in row.expected) expect(env[name]).toBe(row.expected[name]);
+        else expect(name in env).toBe(false);
+      }
+    }
+  }
+}, 5000);
+
+async function expectInvalidSince(
+  read: (since?: string) => Promise<Result | null>,
+  since: string,
+) {
+  const had = Object.hasOwn(globalThis, "fail");
+  const previous: unknown = Reflect.get(globalThis, "fail");
+  Reflect.set(globalThis, "fail", refuse);
+  try {
+    let caught: unknown;
+    try {
+      await read(since);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      error: { code: "INPUT_INVALID", retry: "never" },
+    });
+    const message = caught instanceof Error ? caught.message : String(caught);
+    expect(message).toContain("without since");
+    expect(message).not.toContain(since);
+  } finally {
+    if (had) Reflect.set(globalThis, "fail", previous);
+    else Reflect.deleteProperty(globalThis, "fail");
+  }
+}
+
+test.each([
+  ["single character", "x"],
+  [
+    "valid base64url non-JSON",
+    Buffer.from("not-json-marker").toString("base64url"),
+  ],
+  ["JSON null", Buffer.from("null").toString("base64url")],
+  ["JSON empty object", Buffer.from("{}").toString("base64url")],
+  ["JSON number", Buffer.from("1").toString("base64url")],
+  ["JSON array", Buffer.from("[]").toString("base64url")],
+] as const)(
+  "malformed since token (%s) returns INPUT_INVALID before any gh call",
+  async (_label, token) => {
+    const f = fixture();
+    await expectInvalidSince(f.read, token);
+    expect(f.calls).toHaveLength(0);
+  },
+);
+
+test("foreign PR since token returns INPUT_INVALID and a valid cursor still works", async () => {
+  const f = fixture();
+  const valid = (await f.read())!;
+  const decoded = JSON.parse(
+    Buffer.from(valid.next, "base64url").toString(),
+  ) as Record<string, unknown>;
+  const foreign = Buffer.from(
+    JSON.stringify({
+      ...decoded,
+      r: checkCrypto.sha256(
+        JSON.stringify("https://github.com/org/repo/pull/8"),
+      ),
+    }),
+  ).toString("base64url");
+  await expectInvalidSince(f.read, foreign);
+  expect(await f.read(valid.next)).toBeNull();
 });

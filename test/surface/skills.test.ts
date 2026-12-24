@@ -35,10 +35,12 @@ import { runCommand } from "../../src/surface/command.ts";
 import { dispatch, record, success } from "../../src/surface/dispatch.ts";
 import {
   GENERATED_MARKER,
+  SKILL_DESCRIPTION_MAX,
   SKILL_MAX_BYTES,
   lintReference,
   lintSkill,
   renderSkills,
+  renderTemplateSkill,
 } from "../../src/surface/skills.ts";
 import { candidate } from "./fixtures/catalog.ts";
 
@@ -209,6 +211,57 @@ test("shared call rules and exceptions resolve every operation, renamed deprecat
       }
     }
   }, allBlocks);
+}, 30_000);
+
+test("renderTemplateSkill leaves non-values placeholders intact while checking values placeholders", () => {
+  const source = [
+    "---",
+    "name: demo",
+    'description: "Demo skill."',
+    "---",
+    "",
+    "Hello {{name}}, {{#each items}}{{this}}{{/each}}, {{{raw}}}, {{valuesList}}, {{}}.",
+    "Round {{ values.round }} with {{values.tags}} inside {{{values.wrap}}}.",
+    "",
+  ]
+    .join("\n")
+    .replace(/\n/g, "\r\n");
+  const rendered = renderTemplateSkill("demo", source, {
+    round: 2,
+    tags: ["a", "b"],
+    wrap: "ok",
+  });
+  expect(rendered).toEqual({
+    noun: "demo",
+    path: "demo/SKILL.md",
+    text: [
+      "---",
+      "name: demo",
+      'description: "Demo skill."',
+      "---",
+      GENERATED_MARKER,
+      "",
+      "Hello {{name}}, {{#each items}}{{this}}{{/each}}, {{{raw}}}, {{valuesList}}, {{}}.",
+      "Round 2 with a, b inside {ok}.",
+      "",
+    ].join("\n"),
+  });
+  expect(
+    renderTemplateSkill(
+      "demo",
+      "{{values}} {{values.}} {{values..a}} {{values.a b}} {{values.obj}} {{values.missing}} {{other}}",
+      { obj: { nested: true } },
+    ),
+  ).toEqual({
+    unknown: [
+      "{{values}}",
+      "{{values.}}",
+      "{{values..a}}",
+      "{{values.a b}}",
+      "{{values.obj}}",
+      "{{values.missing}}",
+    ],
+  });
 }, 30_000);
 
 /** Run `forge <argv>` through the generated CLI against the assembly; returns the parsed envelope. */
@@ -803,4 +856,46 @@ test("a deprecation's replacement follows the noun rename; blocks cannot claim t
   expect(
     nounRefusal("skills", "io.github.alice", { firstPartyNouns: [] })?.code,
   ).toBe("NAME_RESERVED");
+}, 30_000);
+
+test("the lint measures decoded skill descriptions against SKILL_DESCRIPTION_MAX", () => {
+  const skill = (description: string) =>
+    `---\nname: sample\ndescription: ${description}\n---\n\n# sample\n`;
+  const over = `description exceeds ${SKILL_DESCRIPTION_MAX} characters`;
+  expect(
+    lintSkill(skill(JSON.stringify('"'.repeat(SKILL_DESCRIPTION_MAX))), []),
+  ).toEqual([]);
+  expect(
+    lintSkill(skill(JSON.stringify('"'.repeat(SKILL_DESCRIPTION_MAX + 1))), []),
+  ).toEqual([over]);
+  expect(lintSkill(skill("a".repeat(SKILL_DESCRIPTION_MAX)), [])).toEqual([]);
+  expect(lintSkill(skill("a".repeat(SKILL_DESCRIPTION_MAX + 1)), [])).toEqual([
+    over,
+  ]);
+  expect(
+    lintSkill(skill(`'${"''".repeat(SKILL_DESCRIPTION_MAX)}'`), []),
+  ).toEqual([]);
+  expect(
+    lintSkill(skill(`'${"''".repeat(SKILL_DESCRIPTION_MAX + 1)}'`), []),
+  ).toEqual([over]);
+  const longest = "a".repeat(SKILL_DESCRIPTION_MAX);
+  for (const accepted of [
+    `"${longest}" # explanatory note`,
+    `'${longest}' # explanatory note`,
+    `${longest} # explanatory note`,
+    `"${"\\x41".repeat(SKILL_DESCRIPTION_MAX)}"`,
+    `"\\U00000041${longest.slice(1)}"`,
+    `"${longest}\\\n  "`,
+    `"${longest}\n  "`,
+    `'${longest}\n  '`,
+  ])
+    expect(lintSkill(skill(accepted), [])).toEqual([]);
+  for (const refused of [
+    `"${longest}a" # explanatory note`,
+    `'${longest}a' # explanatory note`,
+    `${longest}a # explanatory note`,
+    `"${longest}a\\\n  "`,
+    `'${longest}a\n  '`,
+  ])
+    expect(lintSkill(skill(refused), [])).toEqual([over]);
 }, 30_000);

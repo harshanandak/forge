@@ -424,6 +424,189 @@ test("an edit that adds an owner tag is proposed and the tags stay until accepte
   expect((await rules()).text.text).toContain("ship small changes");
 });
 
+test("changing only the scope of an accepted rule from project to general waits for owner approval", async () => {
+  const entry = loadEntry("memory");
+  const state = memoryState();
+  const call = <T = Reply>(op: string, input: unknown, scope = "alpha") =>
+    entry[op]!({
+      input,
+      config: { scope },
+      services: { state, levels: { ...state, defaultScope: scope } },
+    }) as Promise<T>;
+  const rules = (scope: string) =>
+    call<Rules>("memory.rules", { notes: true }, scope);
+
+  const added = await call("memory.add", {
+    level: "device",
+    text: "alpha only rule",
+    scope: "alpha",
+    tags: ["rule"],
+  });
+  await decide(call, "memory.accept", [added.id]);
+  expect((await rules("alpha")).text.text).toContain("alpha only rule");
+  expect((await rules("beta")).text.text).not.toContain("alpha only rule");
+
+  const edited = await call("memory.add", {
+    id: added.id,
+    text: "alpha only rule",
+    scope: "general",
+  });
+  expect(edited.status).toBe("updated");
+  expect(edited.note).toMatchObject({
+    scope: "alpha",
+    proposal: { scope: "general", text: { text: "alpha only rule" } },
+  });
+  expect(edited.notice).toContain("memory.accept");
+  expect((await rules("alpha")).text.text).toContain("alpha only rule");
+  expect((await rules("beta")).text.text).not.toContain("alpha only rule");
+  expect((await rules("beta")).receipt.proposed?.count).toBe(1);
+
+  await decide(call, "memory.accept", [added.id]);
+  expect((await rules("alpha")).text.text).toContain("alpha only rule");
+  expect((await rules("beta")).text.text).toContain("alpha only rule");
+  expect((await rules("beta")).receipt.proposed).toBeUndefined();
+  const shown = await call("memory.show", { id: added.id });
+  expect(shown.note).toMatchObject({ scope: "general" });
+  expect(shown.note.proposal).toBeUndefined();
+}, 30_000);
+
+test("changing only the scope of an accepted rule from general to project waits for owner approval", async () => {
+  const entry = loadEntry("memory");
+  const state = memoryState();
+  const call = <T = Reply>(op: string, input: unknown, scope = "alpha") =>
+    entry[op]!({
+      input,
+      config: { scope },
+      services: { state, levels: { ...state, defaultScope: scope } },
+    }) as Promise<T>;
+  const rules = (scope: string) =>
+    call<Rules>("memory.rules", { notes: true }, scope);
+
+  const added = await call("memory.add", {
+    level: "device",
+    text: "shared rule",
+    scope: "general",
+    tags: ["rule"],
+  });
+  await decide(call, "memory.accept", [added.id]);
+  expect((await rules("beta")).text.text).toContain("shared rule");
+
+  const edited = await call("memory.add", {
+    id: added.id,
+    text: "shared rule",
+    scope: "alpha",
+  });
+  expect(edited.status).toBe("updated");
+  expect(edited.note).toMatchObject({
+    scope: "general",
+    proposal: { scope: "alpha", text: { text: "shared rule" } },
+  });
+  expect((await rules("beta")).text.text).toContain("shared rule");
+  expect((await rules("beta")).receipt.proposed?.count).toBe(1);
+
+  await decide(call, "memory.accept", [added.id]);
+  expect((await rules("alpha")).text.text).toContain("shared rule");
+  expect((await rules("beta")).text.text).not.toContain("shared rule");
+  expect((await rules("alpha")).receipt.proposed).toBeUndefined();
+}, 30_000);
+
+test("rejecting a scope-only proposal leaves the accepted rule in its old scope", async () => {
+  const entry = loadEntry("memory");
+  const state = memoryState();
+  const call = <T = Reply>(op: string, input: unknown, scope = "alpha") =>
+    entry[op]!({
+      input,
+      config: { scope },
+      services: { state, levels: { ...state, defaultScope: scope } },
+    }) as Promise<T>;
+  const rules = (scope: string) =>
+    call<Rules>("memory.rules", { notes: true }, scope);
+
+  const added = await call("memory.add", {
+    level: "device",
+    text: "scoped rule",
+    scope: "alpha",
+    tags: ["rule"],
+  });
+  await decide(call, "memory.accept", [added.id]);
+  await call("memory.add", {
+    id: added.id,
+    text: "scoped rule",
+    scope: "general",
+  });
+  expect(await decide(call, "memory.reject", [added.id])).toMatchObject({
+    results: [{ id: added.id, status: "rejected" }],
+  });
+  expect((await rules("alpha")).text.text).toContain("scoped rule");
+  expect((await rules("beta")).text.text).not.toContain("scoped rule");
+  expect((await rules("alpha")).receipt.proposed).toBeUndefined();
+  const shown = await call("memory.show", { id: added.id });
+  expect(shown.note).toMatchObject({ scope: "alpha" });
+  expect(shown.note.proposal).toBeUndefined();
+  expect(shown.note.rejectedProposals).toMatchObject([
+    { scope: "general", text: { text: "scoped rule" } },
+  ]);
+}, 30_000);
+
+test("an untagged note still changes scope immediately without a proposal", async () => {
+  const { call, rules } = setup();
+  const plain = await call("memory.add", {
+    level: "device",
+    text: "plain note",
+    scope: "alpha",
+    tags: ["fact"],
+  });
+  const edited = await call("memory.add", {
+    id: plain.id,
+    text: "plain note",
+    scope: "general",
+  });
+  expect(edited.status).toBe("updated");
+  expect(edited.note).toMatchObject({ scope: "general" });
+  expect(edited.note.proposal).toBeUndefined();
+  expect((await rules()).receipt.proposed).toBeUndefined();
+}, 30_000);
+
+test("editing both scope and text of an accepted rule creates one proposal", async () => {
+  const entry = loadEntry("memory");
+  const state = memoryState();
+  const call = <T = Reply>(op: string, input: unknown, scope = "alpha") =>
+    entry[op]!({
+      input,
+      config: { scope },
+      services: { state, levels: { ...state, defaultScope: scope } },
+    }) as Promise<T>;
+  const rules = (scope: string) =>
+    call<Rules>("memory.rules", { notes: true }, scope);
+
+  const added = await call("memory.add", {
+    level: "device",
+    text: "old wording",
+    scope: "alpha",
+    tags: ["rule"],
+  });
+  await decide(call, "memory.accept", [added.id]);
+  const edited = await call("memory.add", {
+    id: added.id,
+    text: "new wording",
+    scope: "general",
+  });
+  expect(edited.status).toBe("updated");
+  expect(edited.note).toMatchObject({
+    scope: "alpha",
+    text: { text: "old wording" },
+    proposal: { scope: "general", text: { text: "new wording" } },
+  });
+  const proposals = await call<{ total: number }>("memory.proposals", {});
+  expect(proposals.total).toBe(1);
+  expect((await rules("alpha")).text.text).toContain("old wording");
+  expect((await rules("beta")).text.text).not.toContain("new wording");
+
+  await decide(call, "memory.accept", [added.id]);
+  expect((await rules("beta")).text.text).toContain("new wording");
+  expect((await rules("alpha")).text.text).not.toContain("old wording");
+}, 30_000);
+
 test("reject closes the proposal and keeps it in history", async () => {
   const { call, rules } = setup();
   const added = await propose(call, "rejected idea");

@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { REPORT_UNTIL } from "../../cloud/src/report-app.ts";
+import { isAdminRoute } from "../../cloud/src/worker.ts";
 import {
   admittedProjects,
   isAdmitted,
@@ -245,6 +246,38 @@ test("a forged well-formed bearer on a state or command route of a deselected v3
       reply.status,
       (reply.body as { error: { code: string } }).error.code,
     ]).toEqual([401, "AUTH_INVALID"]);
+  }
+});
+
+test("every admin route including hold gets the same refusal on an unselected v3 root", async () => {
+  const routes = [
+    "devices",
+    "revoke",
+    "status",
+    "dump",
+    "export",
+    "restore",
+    "restore/verify",
+    "upgrade",
+    "invites",
+    "members",
+    "invites/revoke",
+    "members/revoke",
+    "provision",
+    "hold",
+  ];
+  const f = guardFixture(env);
+  using _db = f.db;
+  expect((await f.send(probe, {})).status).toBe(200);
+  f.restart(false);
+  for (const route of routes) {
+    expect(isAdminRoute(route)).toBe(true);
+    const reply = await f.send(route, {});
+    expect({ route, status: reply.status, body: reply.body }).toMatchObject({
+      route,
+      status: 409,
+      body: { ok: false, error: conflict },
+    });
   }
 });
 

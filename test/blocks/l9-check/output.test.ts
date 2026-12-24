@@ -422,6 +422,95 @@ test("only a line that parses as a pytest summary counts, and stdout wins over s
   ).toMatchObject({ kind: "recognized", testCount: 3, failed: 1 });
 }, 1000);
 
+test("prose mentioning zero tests stays unknown on stdout and stderr", () => {
+  for (const line of [
+    "Section: No tests found in documentation",
+    "warning: no test files found in docs/, skipping",
+    "The linter collected 0 items from cache",
+  ]) {
+    for (const stream of ["stdout", "stderr"] as const) {
+      expect(
+        output.parse(
+          stream === "stdout" ? line : "",
+          stream === "stderr" ? line : "",
+          "auto",
+        ),
+      ).toMatchObject({ kind: "unknown", testCount: null, failed: null });
+    }
+  }
+}, 1000);
+
+test("runner zero-test lines are recognized whole and byte by byte on stdout and stderr", () => {
+  for (const line of [
+    "No tests found",
+    "no tests found",
+    "No tests found.",
+    "No tests found, exiting with code 0",
+    "No tests found, exiting with code 1",
+    "No test files found",
+    "No test files found, exiting with code 0",
+    "No test files found, exiting with code 1",
+    'No tests found! Tests need ".test", "_test_", ".spec" or "_spec_" in the filename (ex: "MyApp.test.ts")',
+    "No tests found related to files changed since last commit.",
+    'No tests found related to files changed since "origin/main".',
+    "web:test: No tests found, exiting with code 0",
+    "packages/web test: No test files found, exiting with code 0",
+    "web | No tests found, exiting with code 0",
+    "[0] No tests found, exiting with code 0",
+    "[web:test] No test files found, exiting with code 0",
+    'No test files found. You can change the file name pattern by pressing "p"',
+    "collecting ... collected 0 items",
+    "no tests collected, 2 errors in 0.12s",
+    "collected 0 items",
+    "collected 0 items / 2 deselected",
+    "collected 0 items / 1 skipped / 0 selected",
+    "collected 0 items / 1 error / 2 deselected / 1 skipped / 0 selected",
+    "no tests ran in 0.01s",
+    "=== no tests ran in 0.01s ===",
+    "no tests collected",
+    "no tests collected (2 deselected)",
+    "=== no tests collected in 0.01s ===",
+    "=== no tests collected, 1 warning in 0.01s ===",
+    "  \u001b[33mNo tests found, exiting with code 0\u001b[0m  \r\n",
+    "0 pass\n0 fail\nRan 0 tests across 0 files.",
+  ]) {
+    for (const stream of ["stdout", "stderr"] as const) {
+      expect(
+        output.parse(
+          stream === "stdout" ? line : "",
+          stream === "stderr" ? line : "",
+          "auto",
+        ),
+      ).toMatchObject({ kind: "recognized", testCount: 0, failed: 0 });
+      const recognizer = output.recognize("auto");
+      for (const byte of Buffer.from(line))
+        recognizer.push(stream, Uint8Array.of(byte));
+      expect(recognizer.report()).toMatchObject({
+        kind: "recognized",
+        testCount: 0,
+        failed: 0,
+      });
+    }
+  }
+}, 5000);
+
+test("a zero-test line next to a passing summary still reports testCount 0", () => {
+  const passing = "Tests: 2 passed, 2 total";
+  const zero = "No tests found, exiting with code 0";
+  for (const [stdout, stderr] of [
+    [`${passing}\n${zero}\n`, ""],
+    [`${zero}\n${passing}\n`, ""],
+    [passing, zero],
+    [zero, passing],
+  ]) {
+    expect(output.parse(stdout!, stderr!, "auto")).toMatchObject({
+      kind: "recognized",
+      testCount: 0,
+      failed: 0,
+    });
+  }
+}, 1000);
+
 test("declared commands split quoted arguments without executing shell syntax", () => {
   expect(commandArguments('tool "path with spaces" test')).toEqual([
     "tool",

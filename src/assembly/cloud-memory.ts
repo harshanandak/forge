@@ -1,0 +1,250 @@
+import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
+import { ForgeFailure } from "../contract/failure.ts";
+import { isObject } from "../core/config/pointer.ts";
+import type { StateOwner } from "../core/state/index.ts";
+import type { Warning } from "../generated/types.ts";
+import type { OwnedHandle } from "../ports/lifetime.ts";
+
+export const MEMORY_BLOCK = "forge/memory";
+export type OpenLocalState = () => Promise<OwnedHandle<StateOwner | undefined>>;
+
+type Json = Record<string, unknown>;
+const SERVED: Readonly<Record<string, readonly string[]>> = {
+  "memory.add": [
+    "text",
+    "level",
+    "kind",
+    "date",
+    "scope",
+    "tags",
+    "links",
+    "rawTrail",
+  ],
+  "memory.search": ["query", "level", "scope", "tag", "limit"],
+};
+const NOTE_FIELDS = [
+  "kind",
+  "date",
+  "scope",
+  "tags",
+  "rawTrail",
+  "proposedForget",
+  "createdAt",
+  "updatedAt",
+  "score",
+];
+const OWNER_TAGS = ["rule", "preference", "decision"];
+
+const refused = (message: string, code = "INPUT_INVALID") =>
+  new ForgeFailure({ code, message, retry: "never" });
+
+export function memoryRoute(
+  declared: string,
+  input: unknown,
+): "local" | "cloud" | ForgeFailure {
+  const { id, level } = isObject(input) ? input : ({} as Json);
+  if (declared === "memory.search")
+    return level === "project" ? "cloud" : "local";
+  if (declared !== "memory.add" || level === "device") return "local";
+  if (id !== undefined)
+    return level === undefined &&
+      !(typeof id === "string" && id.startsWith("project/"))
+      ? "local"
+      : refused(
+          "Editing a project note by id is not supported on a connected project yet. Nothing was sent or changed.",
+        );
+  return level === undefined
+    ? refused(
+        "This project is connected, so say where the note goes: level=project shares it with everyone who can open the project, level=device keeps it on this device. Nothing was sent or saved.",
+        "LEVEL_REQUIRED",
+      )
+    : "cloud";
+}
+
+function admitFields(
+  declared: string,
+  input: Json,
+  config: unknown,
+  prefix: string,
+): void {
+  const extra = Object.keys(input).filter(
+    (key) => !SERVED[declared]!.includes(key),
+  );
+  if (extra.length > 0)
+    throw refused(
+      `${declared} at level=project does not support ${extra.join(", ")} on a connected project yet. Nothing was sent; leave it out and try again.`,
+    );
+  const { approval } = (config ?? {}) as {
+    approval?: { ownerTags?: readonly string[] };
+  };
+  const ownerTags = approval?.ownerTags ?? OWNER_TAGS;
+  const { tags = [], links = [] } = input as {
+    tags?: readonly string[];
+    links?: readonly string[];
+  };
+  const owned = tags.find((tag) => ownerTags.includes(tag));
+  if (owned !== undefined)
+    throw refused(
+      `The tag ${owned} needs the owner's review, which shared notes do not have yet. Nothing was sent; use level=device or another tag.`,
+    );
+  if (links.some((link) => !link.startsWith(prefix)))
+    throw refused(
+      `A shared note's links may only name notes in this connected project (${prefix}N). Nothing was sent; remove the other links.`,
+    );
+}
+
+export function memoryCall(
+  declared: string,
+  input: unknown,
+  config: unknown,
+  { identity, project: name }: Pick<BoundProject, "identity" | "project">,
+): {
+  readonly input: unknown;
+  answer(value: unknown): Json;
+  failed(error: unknown): unknown;
+} {
+  const project = { id: identity.replaceAll("-", "").slice(0, 16), name };
+  const own = `project/${project.id}/`;
+  const { level: _level, ...search } = input as Json;
+  admitFields(declared, input as Json, config, `${own}note-`);
+  const note = (raw: Json): Json => {
+    const id = own + (raw.id as string);
+    return {
+      ...Object.fromEntries(
+        NOTE_FIELDS.filter((key) => raw[key] !== undefined).map((key) => [
+          key,
+          raw[key],
+        ]),
+      ),
+      id,
+      level: "project",
+      origin: { level: "project", project },
+      links: (raw.links as string[]).map((link) => own + link),
+      text: {
+        kind: "untrusted",
+        source: `memory:${id}`,
+        receivedAt: raw.updatedAt,
+        text: (raw.text as string).replaceAll("⟦", "(").replaceAll("⟧", ")"),
+      },
+    };
+  };
+  return {
+    input: declared === "memory.search" ? search : input,
+    answer(value: unknown): Json {
+      const raw = value as Json;
+      if (declared === "memory.search")
+        return {
+          connected: true,
+          hits: (raw.hits as Json[]).map(note),
+          truncated: raw.truncated,
+        };
+      const added = note(raw);
+      return { connected: true, status: "added", id: added.id, note: added };
+    },
+    failed(error: unknown): unknown {
+      if (
+        declared !== "memory.add" ||
+        !(error instanceof ForgeFailure) ||
+        !["UNAVAILABLE", "INVOCATION_CANCELLED"].includes(error.error.code) ||
+        error.error.repair !== undefined
+      )
+        return error;
+      return new ForgeFailure({
+        ...error.error,
+        retry: "reconcile_first",
+        repair:
+          "The note may have been saved on the server; nothing was saved on this device. If the call had an intent_id and this device still uses the same credential, repeat it unchanged with the same intent_id. Otherwise search level=project for the note before adding it again.",
+      });
+    },
+  };
+}
+
+const OLDER_NOTES = {
+  answer: {
+    found:
+      "This device also holds older project notes that were never shared. They are still here, are not in this answer, and can be read with memory list level=project.",
+    unknown:
+      "The server answered, but this device's older project notes could not be checked.",
+  },
+  connect: {
+    found:
+      "This device holds project notes saved before this connection. They stay only on this device and were not sent to the server. Read them with forge memory list --level project; export them with forge memory export --level project.",
+    unknown:
+      "The project is connected, but this device could not be checked for project notes saved earlier. If there are any, they were not sent to the server.",
+  },
+} as const;
+
+const inProjectStore = (id: unknown) =>
+  typeof id === "string" && id.startsWith("project/");
+
+function showsOwnProjectNote(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(showsOwnProjectNote);
+  if (!isObject(value) || value.readOnly === true) return false;
+  if (inProjectStore(value.id) && value.revision !== undefined) return true;
+  const { omitted: _omitted, ...shown } = value;
+  return Object.values(shown).some(showsOwnProjectNote);
+}
+
+export function readsProjectNotes(
+  declared: string,
+  input: unknown,
+  result: unknown,
+  inProject: boolean,
+): boolean {
+  const { id, level } = isObject(input) ? input : ({} as Json);
+  if (declared === "memory.export") return level === "project";
+  if (declared === "memory.list")
+    return level === "project" || (level === undefined && inProject);
+  return (
+    (declared === "memory.show" && inProjectStore(id)) ||
+    showsOwnProjectNote(result)
+  );
+}
+
+const LOCAL_READS: Readonly<Record<string, string>> = {
+  "memory.show":
+    "This answer was read only from this device, not from the notes shared through the server. A shared note can have the same id and different text; find shared notes with memory search level=project.",
+  "memory.list":
+    "This answer covers only project notes kept on this device. They are not the shared notes, which can have the same ids; find shared notes with memory search level=project.",
+};
+const MIXED_READ =
+  "This answer includes project notes kept only on this device. They are not the shared notes, which can have the same ids; find shared notes with memory search level=project.";
+
+export const localReadWarning = (declared: string): Warning => ({
+  code: "MEMORY_THIS_DEVICE_ONLY",
+  message:
+    LOCAL_READS[declared === "memory.export" ? "memory.list" : declared] ??
+    MIXED_READ,
+});
+
+export async function localNoteWarnings(
+  open: OpenLocalState | undefined,
+  moment: keyof typeof OLDER_NOTES = "answer",
+): Promise<Warning[]> {
+  if (open === undefined) return [];
+  try {
+    const state = await open();
+    try {
+      const older = state.value
+        ?.list(MEMORY_BLOCK, "note/")
+        .some(({ value }) => !(isObject(value) && value.deleted === true));
+      return older === true
+        ? [
+            {
+              code: "MEMORY_LOCAL_ONLY_NOTES",
+              message: OLDER_NOTES[moment].found,
+            },
+          ]
+        : [];
+    } finally {
+      await state.close();
+    }
+  } catch {
+    return [
+      {
+        code: "MEMORY_LOCAL_ONLY_NOTES_UNKNOWN",
+        message: OLDER_NOTES[moment].unknown,
+      },
+    ];
+  }
+}

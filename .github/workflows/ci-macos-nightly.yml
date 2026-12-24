@@ -1,12 +1,14 @@
-name: Nightly full verification
+name: Nightly Mac run
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "30 20 * * *"
 
 permissions:
   contents: read
 
 jobs:
-  nightly:
+  mac:
     uses: ./.github/workflows/ci.yml
+    with:
+      run: mac

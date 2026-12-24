@@ -288,12 +288,14 @@ export const hasV3Root = (db: SqlDatabase): boolean => hasTable(db, ROOT);
 export const V3_TOKENS = "cloud_v3_tokens";
 export const V3_APPROVALS = "cloud_v3_approvals";
 export const V3_APPROVAL_BROWSER = "cloud_v3_approval_browser";
+export const HOSTED_ROUTING_TABLE = "cloud_hosted_routing";
 const priorV3Tables = [
   ...tables,
   V3_TOKENS,
   V3_APPROVALS,
   V3_APPROVAL_BROWSER,
   BACKING,
+  HOSTED_ROUTING_TABLE,
 ];
 
 export const hasPriorV3RestoreState = (db: SqlDatabase): boolean =>
@@ -2613,6 +2615,11 @@ function append(
   seal: Seal,
   image: V3Image,
   batch: readonly unknown[],
+  snapshotCheck?: (
+    db: SqlDatabase,
+    image: V3Image,
+    incarnation: string,
+  ) => void,
 ) {
   if (!batch.every(validAppendFrame))
     throw fail("INPUT_INVALID", "Invalid v3 frame");
@@ -2643,10 +2650,10 @@ function append(
     )
       throw fail("INPUT_CONFLICT", "The project is stopped");
     if (
-      isV3Held(db, seal) &&
       batch.some(
         (frame) => !isObject(frame) || frame.operation !== "lease.release",
-      )
+      ) &&
+      isV3Held(db, seal)
     )
       throw fail("INPUT_CONFLICT", "The project is held for migration");
     if (bodies.some((body) => Buffer.byteLength(body) > PAGE_BYTES))
@@ -2735,6 +2742,8 @@ function append(
       };
     });
     admitFrames(db, image, prepared);
+    if (snapshotCheck !== undefined)
+      snapshotCheck(db, image, incarnation as string);
     image.stale = true;
     for (const [i, body] of bodies.entries()) {
       const sequence = head + i + 1;

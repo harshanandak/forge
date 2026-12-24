@@ -552,10 +552,28 @@ function selfTest(): void {
 }
 
 export function classifyChange(
-  { EVENT, BASE_SHA, HEAD_SHA, COMMENT_GUARD_PATHS }: NodeJS.ProcessEnv,
+  {
+    EVENT,
+    SCHEDULED_RUN,
+    BASE_SHA,
+    HEAD_SHA,
+    COMMENT_GUARD_PATHS,
+  }: NodeJS.ProcessEnv,
   readPaths: (base: string, head: string) => readonly string[] | null,
 ) {
-  if (EVENT === "push" || EVENT === "schedule")
+  if (
+    EVENT === "schedule" &&
+    (SCHEDULED_RUN === "mac" || SCHEDULED_RUN === "packages")
+  )
+    return {
+      scope: "none",
+      windows: false,
+      comment_guard: false,
+      ...subsystemScope(null),
+      native: false,
+      native_packages: SCHEDULED_RUN === "packages",
+    };
+  if (EVENT === "push" || EVENT === "workflow_dispatch")
     return {
       scope: "full",
       windows: true,

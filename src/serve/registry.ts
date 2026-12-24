@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { resolve } from "node:path";
 import type { SqlDatabase } from "../ports/store.ts";
 import { fail } from "./errors.ts";
 import { isServeProjectName } from "./project-name.ts";
@@ -23,6 +24,9 @@ const isConstraintError = (error: unknown): boolean => {
     /unique constraint|constraint failed/i.test(error.message)
   );
 };
+
+const comparablePath = (path: string): string =>
+  process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 
 export interface ProjectRecord {
   readonly projectId: string;
@@ -93,6 +97,15 @@ export class Registry {
       throw fail("INPUT_CONFLICT", "Project is already registered");
     try {
       this.#db.transaction(() => {
+        const wanted = comparablePath(path);
+        if (
+          this.projects().some(
+            (other) =>
+              other.projectId !== projectId &&
+              comparablePath(other.path) === wanted,
+          )
+        )
+          throw fail("INPUT_CONFLICT", "Path is already registered");
         this.#db.run(
           "INSERT INTO serve_projects (project_id, path, created_at) VALUES (?, ?, ?)",
           [projectId, path, now],

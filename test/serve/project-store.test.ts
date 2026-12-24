@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -174,12 +176,16 @@ test("closeAll after a successful closeAll does not close handles again", async 
   expect(closed).toHaveLength(1);
 }, 30_000);
 
+const busyTimeoutOf = (db: TestDatabase): number =>
+  Number(db.get("PRAGMA busy_timeout")?.timeout);
+
 test("open closes the database when the WAL pragma fails", async () => {
   const closed: TestDatabase[] = [];
   const registry = new Registry(makeDatabase());
   registry.init();
   registry.register("proj", "/data/proj.sqlite", 1);
   const db = makeDatabase();
+  db.exec("PRAGMA busy_timeout=1234");
   const originalExec = db.exec.bind(db);
   db.exec = (sql: string) => {
     if (sql.includes("journal_mode=WAL")) throw new Error("wal failed");
@@ -201,6 +207,75 @@ test("open closes the database when the WAL pragma fails", async () => {
   }
   expect((caught as Error).message).toBe("wal failed");
   expect(closed).toEqual([db]);
+  expect(busyTimeoutOf(db)).toBe(1_234);
+}, 30_000);
+
+const openWhileLocked = async (
+  busyTimeoutMs: number,
+  releaseAfterRefusals: number,
+) => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-serve-busy-"));
+  const path = join(dir, "proj.sqlite");
+  const registry = new Registry(makeDatabase());
+  registry.init();
+  registry.register("proj", path, 1);
+  const holder = makeDatabase(path);
+  holder.exec("BEGIN IMMEDIATE");
+  const db = makeDatabase(path);
+  db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
+  const originalExec = db.exec.bind(db);
+  let refusals = 0;
+  db.exec = (sql: string) => {
+    try {
+      originalExec(sql);
+    } catch (error) {
+      refusals += 1;
+      if (refusals === releaseAfterRefusals) holder.exec("COMMIT");
+      throw error;
+    }
+  };
+  const timeoutsAtClose: number[] = [];
+  const projects = new ProjectStore(
+    registry,
+    dir,
+    () => Promise.resolve(db),
+    () => {
+      timeoutsAtClose.push(busyTimeoutOf(db));
+      db.close();
+    },
+  );
+  try {
+    await projects.open("proj");
+    const journal = db.get("PRAGMA journal_mode")?.journal_mode;
+    return { refusals, journal, busyTimeoutMs: busyTimeoutOf(db) };
+  } catch (error) {
+    if (!(error instanceof ForgeFailure)) throw error;
+    return { error: error.error, timeoutsAtClose };
+  } finally {
+    await projects.closeAll();
+    holder.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+test("open waits for another connection that refuses the WAL switch at once", async () => {
+  expect(await openWhileLocked(5_000, 2)).toEqual({
+    refusals: 2,
+    journal: "wal",
+    busyTimeoutMs: 5_000,
+  });
+}, 30_000);
+
+test("open says the database is busy when the other connection never lets go", async () => {
+  expect(await openWhileLocked(200, Infinity)).toEqual({
+    error: {
+      code: "UNAVAILABLE",
+      message:
+        "The Serve database is busy in another Forge process; run the command again",
+      retry: "safe",
+    },
+    timeoutsAtClose: [200],
+  });
 }, 30_000);
 
 test("open closes the database when sealing the project fails", async () => {

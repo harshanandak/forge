@@ -64,6 +64,15 @@ into a digest before executing code.
 - `callers: [human, agent]` allows both caller kinds to invoke it.
 - `stability: stable` marks the public operation contract stable.
 
+A block may also declare `distribution`, an optional `forge.distribution/1`
+object saying what it wants to distribute: `manifest.publish` asks to publish
+the block's manifest, and `state` names the state the block wants shared with
+its `scope` (`user`, `org` or `project`), `protection` (`standard` or `e2ee`)
+and a `schema` file captured inside the block directory; `containsSecrets`
+requires `e2ee`, and `state` requires `publish: true`. The declaration is a
+request only: it grants nothing, enables no sync and changes no runtime
+behaviour. Unknown fields, including any `rpc` declaration, are refused.
+
 For device-only records, declare `context: device` on the operation and obtain
 `forge.state@1` from core. That capability writes the device store. In Forge
 0.0.1, a project connected to Forge cloud refuses unsupported local project-state writes,
@@ -175,6 +184,32 @@ Changing captured files changes the digest: check, add and admit again after
 reviewing the new code. Bad manifests return `INPUT_INVALID`, exit 6, the manifest
 path and one sentence per failing field, including spelling suggestions. Fix
 every reported field and rerun `check` before proceeding.
+
+## Second machine or resumed VM
+
+Git carries your block source files and relative-path configuration in
+`.forge/config.yaml`. Approval and effect grants stay per device in that
+machine's trust store, keyed by the captured digest. A rebuilt VM starts with an
+empty trust store, so every custom block starts unapproved there.
+
+After checking out the repository or waking a VM:
+
+1. Run `npx forge block reconcile` to see each configured custom block's status
+   (`ready`, `source_missing`, `invalid`, `admission_required`,
+   `grants_required` or `cloud_unsupported`), any missing effects, and the exact
+   commands to fix it. `reconcile` is read-only: it never runs block handlers or
+   changes config, trust or grants.
+2. Approve each block and grant any missing effects using the `next` commands
+   it prints (`npx forge block admit <digest>` and `npx forge config grant ...`).
+   On a cloud-connected project, `reconcile` also lists operations that save
+   project state in `cloudBlockedOperations`. Those are not supported there yet,
+   and grants do not fix them, so it prints no grant command for them. A block
+   with nothing else left to fix has the status `cloud_unsupported`; its other
+   operations still work.
+   The printed commands are quoted for POSIX shells and PowerShell 7.3 or later.
+   In Windows PowerShell 5.1, escape the inner quotes: `'[\"alpha:write\"]'`.
+3. Run your block command as usual. Running a block still rechecks trust itself
+   regardless of what `reconcile` reported.
 
 Forge's own built-in blocks follow the same manifest and schema rules, but
 they are checked once, at Forge build time, and shipped packed (metadata and

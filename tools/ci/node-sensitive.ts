@@ -7,6 +7,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to verify authority exclusion and zero-byte lock identity.",
   "test/blocks/l7-work/lane-release.test.ts":
     "Captures the work entry with the Node-targeted shared-check build helper.",
+  "test/blocks/l7-work/lane-release-recovery.test.ts":
+    "Captures the work entry with the Node-targeted shared-check build helper.",
   "test/assembly/id-prefix-on-demand.integration.test.ts":
     "Captures the work entry with the Node-targeted shared-check build helper.",
   "test/blocks/l7-work/autopilot-renewal.integration.test.ts":
@@ -113,14 +115,20 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Captures the work entry with the Node-targeted shared-check build helper.",
   "test/assembly/l7-prereqs/leased.integration.test.ts":
     "Launches selected Node for leased coverage.",
+  "test/assembly/local-snapshot-rev.integration.test.ts":
+    "Launches selected Node to run the built CLI and check that stale decision snapshots are refused.",
   "test/assembly/memory-recovery.integration.test.ts":
     "Launches selected Node for memory recovery coverage.",
   "test/assembly/project-preflight.integration.test.ts":
     "Launches selected Node for project preflight CLI and stdio MCP coverage.",
   "test/assembly/memory-search-input.integration.test.ts":
     "Launches selected Node to compare memory search input from flags, stdin and inline JSON.",
+  "test/assembly/mcp-compact.integration.test.ts":
+    "Launches selected Node to run the built stdio MCP server with the compact tool list.",
   "test/assembly/mcp-setup-reuse.integration.test.ts":
     "Conservatively retains a Node command in the package-manager detection fixture.",
+  "test/assembly/mcp-trust-lifetime.integration.test.ts":
+    "Captures the work entry with the Node-targeted shared-check build helper.",
   "test/assembly/mcp-stdout.integration.test.ts":
     "Launches selected Node for mcp stdout coverage.",
   "test/assembly/product-profiles.integration.test.ts":
@@ -131,6 +139,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for project init coverage.",
   "test/assembly/read-modules.integration.test.ts":
     "Launches selected Node for read modules coverage.",
+  "test/assembly/remote-ssh.integration.test.ts":
+    "Launches selected Node for the built serve and remote commands over real OpenSSH.",
   "test/assembly/report-sender-launch.integration.test.ts":
     "Verifies sender runtime environment filtering and Windows job admission.",
   "test/assembly/shared-store/shared-store.integration.test.ts":
@@ -141,6 +151,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for built agent configuration mandate apply and rollback coverage.",
   "test/blocks/agent/memory.test.ts":
     "Conservatively retains Node command/configuration literals.",
+  "test/blocks/agent/route-envelope.integration.test.ts":
+    "Launches selected Node for route failure envelope coverage.",
   "test/blocks/agent/wait-guard.test.ts":
     "Conservatively retains Node command/configuration literals.",
   "test/blocks/l7-work/autopilot-guard.integration.test.ts":
@@ -235,6 +247,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for sandbox seal and Forge accounts guard coverage.",
   "test/sandbox/command.integration.test.ts":
     "Launches selected Node to check the sandbox subprocess wrapper.",
+  "test/serve/concurrent-open.integration.test.ts":
+    "Launches selected Node to start built Serve commands at the same time.",
   "test/spawn-budget.test.ts":
     "Conservatively retains Node command literals passed to a fake spawn.",
   "test/structure/ci-tiers.integration.test.ts":
@@ -301,6 +315,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for lane-run prompt and history coverage.",
   "test/tools/lane-run-detach.integration.test.ts":
     "Launches selected Node for lane-run detach and list coverage.",
+  "test/tools/lane-run-kill.integration.test.ts":
+    "Shares the lane-run fixture, whose fake harness shims launch selected Node.",
   "test/tools/lane-evidence.integration.test.ts":
     "Reserves lane evidence through the built Forge CLI on selected Node.",
   "test/tools/lane.integration.test.ts":

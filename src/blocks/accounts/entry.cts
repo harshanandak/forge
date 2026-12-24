@@ -218,6 +218,32 @@ async function contact(
     content: `# forge accounts ${hash(account)}\n[user]\n\tname = ${JSON.stringify(account.commitName)}\n\temail = ${JSON.stringify(account.commitEmails[0])}\n\tuseConfigOnly = true\n`,
     include: `${MARK}\n[include]\n\tpath = "forge/accounts.gitconfig"\n# end forge accounts owned include\n`,
   });
+  const findApproval = (id: string): ApprovalRecord | undefined => {
+    if (!s.device.scanAudit)
+      refuse("ACCOUNT_UNAVAILABLE", "Account audit storage is unavailable");
+    let found: ApprovalRecord | undefined;
+    s.device.scanAudit((line, terminated) => {
+      if (!terminated) {
+        try {
+          const parsed = JSON.parse(line) as unknown;
+          if (
+            parsed !== null &&
+            typeof parsed === "object" &&
+            Object.getPrototypeOf(parsed) === Object.prototype
+          ) {
+            const row = parsed as ApprovalRecord;
+            if (!found && row.id === id) found = row;
+          }
+        } catch {
+          return;
+        }
+        return;
+      }
+      const row = parseObject<ApprovalRecord>(line, {});
+      if (!found && row.id === id) found = row;
+    });
+    return found;
+  };
   function recover(locked = false): void {
     if (action === "decline") return;
     const paths = [OWNED, "forge/accounts.applied.json", "config"];
@@ -277,11 +303,7 @@ async function contact(
           current.replace(expected.include, "").includes(MARK)))
     )
       return integrity(message);
-    const rows = (s.device.read("audit.jsonl") ?? "")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => parseObject<ApprovalRecord>(line, {}));
-    const approval = rows.find((row) => row.id === binding.appliedFrom);
+    const approval = findApproval(binding.appliedFrom);
     if (
       approval?.kind !== "use" ||
       approval.repo !== repo ||
@@ -375,11 +397,7 @@ async function contact(
       : undefined;
     if (!selected || hash(selected) !== binding.fingerprint)
       integrity("Approved account definition is missing or changed");
-    const approval = (s.device.read("audit.jsonl") ?? "")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => parseObject<ApprovalRecord>(line, {}))
-      .find((row) => row.id === binding.appliedFrom);
+    const approval = findApproval(binding.appliedFrom);
     if (
       approval?.kind !== "use" ||
       approval.repo !== repo ||
@@ -793,12 +811,10 @@ async function contact(
   }
   const { ask } = renderPlan(String);
   function audit(value: object) {
+    if (!s.device.appendAudit)
+      refuse("ACCOUNT_UNAVAILABLE", "Account audit storage is unavailable");
     const id = s.crypto.randomUUID();
-    const previous = s.device.read("audit.jsonl") ?? "";
-    s.device.write(
-      "audit.jsonl",
-      previous + JSON.stringify({ id, repo, ...value }) + "\n",
-    );
+    s.device.appendAudit(JSON.stringify({ id, repo, ...value }));
     return id;
   }
   function apply(account: Account, approved: Binding) {

@@ -13,6 +13,8 @@ Provision once with the admin `devices` route. Run `forge auth login --origin <h
 
 After a temporary 503, keep the credential. For a replay-safe call, back off and use the same request ID. Start a new login after a login interruption. Check the prior outcome before resending other operations marked `reconcile_first`.
 
+When a cloud request's outcome is unknown (HTTP 500 or 503, lost connection, timeout, or an unreadable answer), the client sets `retry` from its own knowledge of the operation rather than the server's `retry` field: reads return `safe`, and writes or unknown operations return `reconcile_first` because the server may have applied them. Clear refusals, `RATE_LIMITED`, `QUOTA_EXHAUSTED`, and cancelled requests keep their existing `retry` values, and failures before anything is sent stay `never`. A bare HTTP 500 `INTERNAL` answer stays `UNAVAILABLE` with the message "The Forge cloud had an internal error." The client never retries automatically.
+
 ## Hosted MCP: the unified `/mcp` endpoint
 
 A hosted project serves MCP over HTTPS alongside the typed command routes
@@ -62,6 +64,19 @@ hours ago can no longer be replayed: check whether the earlier write
 happened, then send a new `intent_id`. Typed `command` calls keep their
 separate `requestId` receipt rules (see [Routes](#routes)).
 
+**Refuse a write after decisions change with `snapshot_rev`.** Every hosted
+write tool that accepts `intent_id` also accepts an optional `snapshot_rev`:
+the value `project_preflight` returned, in the form `sha256:` plus 64
+lowercase hex characters. If the project's adopted decisions have changed
+since then, the write is refused with `STALE_SNAPSHOT` and nothing is
+recorded. The refusal carries the current `snapshot_rev` and up to 20 active
+decision ids. Run `project_preflight` again, then retry with the new value.
+Without `snapshot_rev` the write is not checked. It
+covers decisions only: issue edits still need `expectRevision`, and repeating
+a write that already succeeded still returns its original result. Hosted
+tools can propose decisions but not adopt them yet, so today the value
+changes only when the project's stored state is replaced.
+
 Forge coexists with GitHub Issues, Linear, Jira, T3 Code, Claude Code,
 Codex, and Cursor: hosted Forge is the shared claims/checks/memory layer
 those tools call, not a replacement tracker. The public Mintlify page
@@ -72,7 +87,7 @@ this surface for client setup.
 
 Keep three separate results: hosted packed acceptance, live candidate-tarball acceptance and live public-registry acceptance. Missing stages are INCOMPLETE/2. CI fixtures establish installed wiring and real Project authority behavior locally; they do not establish physical-machine, deployed restore or owner identity acceptance. Execute this supplement only under separate authorization for disposable resources; it authorizes no deployment, cutover or publication.
 
-The private artifact ledger records reviewed main commit (`RELEASE_SHA`), successful push CI URL/run (`CI_RUN`), exact package/version (`VERSION`), artifact SHA-256 (`ARTIFACT_SHA256`), SHA-512 integrity, installed `dist/build.json`, CLI identity, Node version, absolute installed bin, Worker version/config, project names and machine/device/session identities. Use Windows A and a safe disposable boxes.dev B, with A1/A2 sharing A's device and B1 independent. Never reuse the meetings-template box. Save timestamped envelopes, actual CLI exits, HTTP outcomes and dispatch sentinels; redact credentials, headers and private login responses. Confidential dumps stay private, outside commits and public CI artifacts.
+The private artifact ledger records reviewed main commit (`RELEASE_SHA`), successful full CI URL/run (`CI_RUN`), exact package/version (`VERSION`), artifact SHA-256 (`ARTIFACT_SHA256`), SHA-512 integrity, installed `dist/build.json`, CLI identity, Node version, absolute installed bin, Worker version/config, project names and machine/device/session identities. Use Windows A and a safe disposable boxes.dev B, with A1/A2 sharing A's device and B1 independent. Never reuse the meetings-template box. Save timestamped envelopes, actual CLI exits, HTTP outcomes and dispatch sentinels; redact credentials, headers and private login responses. Confidential dumps stay private, outside commits and public CI artifacts.
 
 Hosted packed acceptance includes generated `lane dispatch` help and commands from
 two device/session clients on Node with no Bun on PATH. The tracker journey checks
@@ -80,7 +95,7 @@ zero intent records and events after a stopped refusal, then one stored intent a
 event across two allowed calls with the same dispatch ID. Keep the local project-owner
 sentinel intact throughout the journey.
 
-On both machines use new absolute prefixes/caches and the same downloaded CI archive. Read the candidate version from `package.json` in the reviewed source checkout. Verify the CI event is push, branch main, conclusion success and head exactly `RELEASE_SHA`; compare the archive against the independent ledger digest, not only its adjacent sidecar. Do not rebuild, repack or use the global forge on PATH.
+On both machines use new absolute prefixes/caches and the same downloaded CI archive. Read the candidate version from `package.json` in the reviewed source checkout. Verify the CI event is workflow_dispatch, branch main, conclusion success and head exactly `RELEASE_SHA`; compare the archive against the independent ledger digest, not only its adjacent sidecar. Do not rebuild, repack or use the global forge on PATH.
 
 ```sh
 VERSION=$(node -p "require('./package.json').version")
@@ -321,7 +336,7 @@ A cloud PR close may carry a positive safe integer `closeRevision` on the comman
 
 `issue.show` takes `{ id }` and returns the issue as the local command shows it, with its current `revision` and a `lease` only while one is live. It needs the Worker var `FORGE_CLOUD_ID_PREFIX`, the issue id prefix (lowercase letters, digits and hyphens, at most 32 characters); a missing or invalid value is `UNAVAILABLE` (503) and no work table is read. Status codes: a missing issue is `NOT_FOUND` (404, exit 3), bad input or an unknown id prefix is `INPUT_INVALID` (400, exit 6), a stored issue that fails its schema is `INTERNAL` (500, exit 1). The response is at most 1,048,576 bytes of UTF-8 for the whole envelope; a larger one is `UNAVAILABLE` (503), "response too large".
 
-`issue.comments` takes `{ id }` and nothing else (`limit`, `cursor`, `offset` and extra keys are `INPUT_INVALID`, 400, exit 6) and returns `{ records }` as the local command does: every comment as its full stored record (`namespace`, `key`, `revision`, `value`, `updatedAt`, `updatedBy`), with the stored `work-` ids kept, in append order. The order is the number each key ends with, never the text order of the keys or the clocks. The id may use the current or a historical prefix, in any case. A missing issue is `NOT_FOUND` (404, exit 3), "Issue <id as written> was not found"; an issue with no comments returns `{ records: [] }`. The read needs no lease, claim or show, writes nothing, and is not recorded. There is no pagination, but the cloud bounds it before any comment body loads: more than 10,000 comments or more than 1 MiB (the response cap) of stored comment JSON for that issue is `UNAVAILABLE` (503), "Issue comments are over their read budget", because a reply over the cap is refused anyway. The 1 MiB response cap still applies to the whole envelope, so a response over it is refused, never shortened. Every stored comment is checked whole, so a corrupt or oversized one is `INTERNAL` (500) and never part of a partial answer. A dry run is `UNAVAILABLE`, as for every command.
+`issue.comments` takes `{ id, limit?, cursor? }` (`limit` is 1 to 1,000; extra keys are `INPUT_INVALID`, 400, exit 6) and returns `{ records }` as the local command does: each comment as its full stored record (`namespace`, `key`, `revision`, `value`, `updatedAt`, `updatedBy`), with the stored `work-` ids kept, in append order. The order is the number each key ends with, never the text order of the keys or the clocks. The id may use the current or a historical prefix, in any case. A missing issue is `NOT_FOUND` (404, exit 3), "Issue <id as written> was not found"; an issue with no comments returns `{ records: [] }`. The read needs no lease, claim or show, writes nothing, and is not recorded. When the comments do not fit under the 1 MiB response cap, or `limit` is reached, the reply also has `truncated: true` and a `cursor`; pass the cursor back with the same `id` for the next page. A page holds at least one comment, and a comment added between pages is neither lost nor repeated. A malformed cursor, or one from another issue, is `INPUT_INVALID` (400), "Invalid comments cursor". A client older than this paging reads histories that fit as before and refuses a truncated page as `OUTPUT_INVALID`. In the older storage format, an issue with more than 10,000 comments is `UNAVAILABLE` (503), "Issue comments are over their read budget". Every comment on a page is checked whole, so a corrupt or oversized one is `INTERNAL` (500) and never part of a partial answer. A dry run is `UNAVAILABLE`, as for every command.
 
 `issue.links` takes `{ id }` and nothing else (`limit`, `cursor`, `offset` and extra keys are `INPUT_INVALID`, 400, exit 6) and returns `{ records }` as the local command does: every link as its full stored record (`namespace`, `key`, `revision`, `value`, `updatedAt`, `updatedBy`), with the stored `work-` ids kept, in link-number order. The order is the number each key ends with, so `link:work-1:10` comes after `link:work-1:9`, never the text order of the keys or the clocks. Only keys `link:<stored id>:<n>` in the work namespace for that issue count: another issue's links, comments and keys in another namespace are not returned. The id rules, the `NOT_FOUND` text, the `{ records: [] }` answer for an issue with no links, the budget (more than 10,000 links or 1 MiB of stored link JSON is `UNAVAILABLE`, 503, "Issue links are over their read budget"), the 1 MiB response cap and the `INTERNAL` (500) for a corrupt or oversized stored link are those of `issue.comments`. The read needs no lease, writes nothing, and is not recorded.
 
@@ -468,6 +483,8 @@ Use only an owner-pinned standalone SQLite backup produced with SQLite backup/VA
 ```sh
 bun tools/import-v3.ts --backup <folder>/backup.sqlite --manifest <folder>/source.json --out <new-bundle-dir>
 ```
+
+Add `--preview` instead of `--out` to see the outcome first. A preview writes nothing beyond the temporary copy it removes, and never gives an acknowledgement. It reports what would be carried, every kind left behind with its count and reason, live leases, and each limit with its measured value; a size it cannot measure is `unknown`. `wouldBeRefused` and `blockers` name everything found that stops the import apart from a missing acknowledgement. `acknowledgementNeeded` is `true` when records are left behind: the import still refuses until it is run with `--acknowledge-left-behind`. `warnings` name limits that only stop later preflight or list reads, and the exit code is 0 either way.
 
 The tool copies the backup to a private scratch file, verifies its digest, integrity and schema before and after, and holds the source in one read transaction; the original backup is unchanged. Every converted work value passes `validateDeclaredWorkRecord`, the same declaration validator used by main. An unrepairable value refuses the whole import with its record key and named reason in `error.observed`; record values are not included. Live leases at the projection time refuse the import: no lease authority crosses over, and holders reacquire after the move.
 
@@ -740,6 +757,24 @@ A live `main` run keeps the Worker's production limits, so it does not run the j
 - **Needs an incomplete upload answered early:** the 9 MiB header-only restore. The local Worker answers it with `RESTORE_TOO_LARGE` before a body arrives; deployed ingress is not covered by that transport assumption, so this is a transport exclusion, not a project limit. The 8 MiB body cap is checked only in CI.
 
 In the CI live simulation, with `FORGE_CLOUD_PROJECT` set, that is 56 skipped journeys in `main` and only the one local journey that names no project runs; CI still runs all the original journeys against the small limits, and a CI job fails if any of them is skipped there. A live `main` currently exercises no deployed-Worker route: its one running row is local and sends no request to the deployed Worker. The `COVERAGE ran=` line is the evidence of what ran. The in-CI `journey-v3` phase is the workerd end-to-end check for a selected v3 project, and no live phase yet exercises a production Worker's admitted project. The two-machine runbook remains the live proof, with its step-by-step dump and restore comparison of every table.
+
+### Two agents sharing one project's memory
+
+`conformance/two-agent-memory.ts` proves a device-token client (`/p/<project>/command`, the same envelope the CLI sends) and an MCP client (`/p/<project>/mcp`, JSON-RPC `tools/call`) can share one hosted project's memory without losing, hiding or leaking a write. In CI it runs its own `wrangler dev` (see `wrangler.two-agent-test.jsonc`) and needs no environment. Against a deployed Worker it never starts or deploys one, reads tokens only from the files named below, and exits non-zero naming every missing variable before sending anything:
+
+```sh
+TWO_AGENT_LIVE=1 \
+  TWO_AGENT_BASE=https://<worker>.workers.dev \
+  TWO_AGENT_PROJECT=<project> \
+  TWO_AGENT_PROJECT_B=<second admitted project> \
+  TWO_AGENT_DEVICE_TOKEN_FILE=<file> \
+  TWO_AGENT_MCP_TOKEN_FILE=<file> \
+  TWO_AGENT_PEER_TOKEN_FILE=<file> \
+  TWO_AGENT_LOG_FILE=<growing worker log> \
+  bun conformance/two-agent-memory.ts
+```
+
+Each token file holds either the bare token or the credential JSON a device login returns (the `token` field is read). `TWO_AGENT_DEVICE_TOKEN_FILE` is a device token minted on `TWO_AGENT_PROJECT`, `TWO_AGENT_PEER_TOKEN_FILE` one minted on `TWO_AGENT_PROJECT_B`, and `TWO_AGENT_MCP_TOKEN_FILE` a bearer the Worker's MCP port accepts for the first project. If the device token is session-bound, set `TWO_AGENT_DEVICE_SESSION` to that session or the held-lease rows fail. `TWO_AGENT_LOG_FILE` must point at a file that is still receiving the Worker's output during the run, because only lines added after the run starts count; without it `auth-logs` fails rather than skips. The `storage-budget-refusal` row writes large notes until the project refuses with `STORAGE_LIMIT_EXCEEDED`; that consumes a real project's storage budget, so it runs locally always and live only with `TWO_AGENT_FILL_BUDGET=1` — otherwise the run prints `NOT RUN storage-budget-refusal: <reason>`, counts it separately from passed and failed checks, and exits 2 (incomplete) when every check that ran passed. When the Worker answers `429 RATE_LIMITED` (a `/command` reply) or a `RATE_LIMITED` tool error (MCP), the client waits the server-given `Retry-After` seconds and resends the identical request, at most twice per call; the final line reports how many waits happened. Every check prints `PASS <name>` or `FAIL <name>: <reason>`; the run ends with a count and exits 0 when every check passed, 1 on any failure, and 2 when setup failed or a check was not run. Records it creates carry a unique run scope and are proposed-forgotten afterwards; nothing else is touched.
 
 ## Delete
 

@@ -145,6 +145,108 @@ test("verb help derives every flag, type, meaning and requirement from resolved 
     expect(reply.stdout).toContain(line);
 }, 30000);
 
+test("input-only fields are named with the --input note and never render as flags", async () => {
+  const base = candidate("sample.propose");
+  const entry = {
+    ...base,
+    declaration: { ...base.declaration, args: [] },
+    docs: {
+      title: "Propose",
+      summary: "Propose.",
+      examples: [
+        {
+          input: {
+            title: "Use local storage",
+            snapshot_rev: `sha256:${"a".repeat(64)}`,
+          },
+        },
+      ],
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "The title." },
+        expectRevision: { type: "integer", description: "Expected revision." },
+        intent_id: { type: "string", description: "Retry key." },
+        snapshot_rev: { type: "string", description: "Revision token." },
+      },
+      required: ["title", "intent_id"],
+      additionalProperties: false,
+    },
+  };
+  const catalog = fakeCatalog([entry]);
+  const reply = await runCli(catalog, ["sample", "propose", "--help"]);
+  expect(reply.stdout).toContain("  sample propose --input <JSON>\n");
+  expect(reply.stdout).toContain(
+    "intent_id <string> (required, --input only)  Retry key.",
+  );
+  expect(reply.stdout).toContain(
+    "snapshot_rev <string> (optional, --input only)  Revision token.",
+  );
+  expect(reply.stdout).toContain(
+    "--expect-revision <integer> (optional)  Expected revision.",
+  );
+  expect(reply.stdout).toContain(
+    `forge sample propose --input '{"title":"Use local storage","snapshot_rev":"sha256:${"a".repeat(64)}"}'`,
+  );
+  expect(reply.stdout).not.toContain("undefined");
+  expect(reply.stdout).not.toContain("--intent-id");
+  expect(reply.stdout).not.toContain("--intent_id");
+  expect(reply.stdout).not.toContain("--snapshot-rev");
+  expect(reply.stdout).not.toContain("--snapshot_rev");
+  const refused = await runCli(catalog, [
+    "sample",
+    "propose",
+    "--snapshot_rev",
+    "x",
+  ]);
+  expect(refused.exitCode).not.toBe(0);
+  expect(
+    (
+      await runCli(catalog, [
+        "sample",
+        "propose",
+        "--input",
+        '{"title":"t","intent_id":"i","snapshot_rev":"s"}',
+      ])
+    ).exitCode,
+  ).toBe(0);
+}, 30_000);
+
+test("help shows a flag only where the CLI accepts one", async () => {
+  const base = candidate("sample.save");
+  const entry = {
+    ...base,
+    declaration: { ...base.declaration, args: ["text"] },
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "What to save." },
+        json: { type: "string", description: "Raw data." },
+        dryRun: { type: "boolean", description: "Only plan." },
+        project: { type: "string", description: "The project." },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+  };
+  const catalog = fakeCatalog([entry]);
+  const reply = await runCli(catalog, ["sample", "save", "--help"]);
+  for (const line of [
+    "  sample save <text>\n",
+    "  text <string> (required, positional)  What to save.",
+    "  json <string> (optional, --input only)  Raw data.",
+    "  dryRun <boolean> (optional, --input only)  Only plan.",
+    "  --project <string> (optional)  The project.",
+  ])
+    expect(reply.stdout).toContain(line);
+  const exit = async (...args: string[]) =>
+    (await runCli(catalog, ["sample", "save", ...args])).exitCode;
+  expect(await exit("note", "--project", "a")).toBe(0);
+  expect(await exit("--text", "note")).not.toBe(0);
+  expect(await exit("note", "--json", "x")).not.toBe(0);
+}, 30_000);
+
 test("complex examples name POSIX and PowerShell quoting separately", async () => {
   const entry = {
     ...candidate(),

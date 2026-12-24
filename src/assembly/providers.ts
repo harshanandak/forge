@@ -38,7 +38,11 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
 import { type JsonSchema, validateWithSchema } from "../contract/schema.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
-import { verifyReceipt } from "../blocks/check/receipt.ts";
+import {
+  newestBlockingReceipt,
+  verifyReceipt,
+  type ReceiptSummary,
+} from "../blocks/check/receipt.ts";
 import type { StateClient } from "../ports/state.ts";
 import { yamlConfigCodec } from "../adapters/config-yaml/index.ts";
 import { DEFAULT_PARSE_LIMITS } from "../contract/untrusted.ts";
@@ -86,56 +90,105 @@ export interface CryptoService {
   sha256(text: string): string;
   randomUUID(): string;
 }
+export type ReceiptEvidence = {
+  readonly id: string;
+  readonly status: string;
+  readonly subject: string;
+  readonly reason?: string;
+  readonly checked: readonly {
+    readonly name: string;
+    readonly status: string;
+  }[];
+};
 export interface ReceiptsService {
-  get(id: string):
-    | {
-        readonly id: string;
-        readonly status: string;
-        readonly subject: string;
-        readonly reason?: string;
-        readonly checked: readonly {
-          readonly name: string;
-          readonly status: string;
-        }[];
-      }
-    | undefined;
+  get(id: string): ReceiptEvidence | undefined;
+  supersededBy(id: string): ReceiptEvidence | undefined;
 }
 /** Exposes verified evidence, never the backing namespace or its write methods. */
 export function createReceiptsService(
   scope: ServiceScope,
-  state: Pick<StateClient, "get">,
+  state: Pick<StateClient, "get" | "list">,
 ): ReceiptsService {
+  const verify = (id: string, value: unknown): ReceiptSummary => {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !("inputsDigest" in value) ||
+      typeof value.inputsDigest !== "string" ||
+      !verifyReceipt(value, value.inputsDigest) ||
+      value.id !== id
+    )
+      refuse("RECEIPT_INVALID", "Receipt integrity failed");
+    const rows: readonly { name?: unknown; status?: unknown }[] = Array.isArray(
+      value.checked,
+    )
+      ? value.checked
+      : [];
+    return {
+      id: value.id,
+      status: value.status,
+      subject: value.subject,
+      checkedAt: value.checkedAt,
+      ...(typeof value.reason === "string" &&
+      value.reason.startsWith("TRACKED_INPUTS_DIRTY:")
+        ? { reason: value.reason }
+        : {}),
+      checked: rows.flatMap((row) =>
+        typeof row?.name === "string" && typeof row.status === "string"
+          ? [{ name: row.name, status: row.status }]
+          : [],
+      ),
+    };
+  };
+  const read = (id: string): ReceiptSummary | undefined => {
+    const value = state.get(`runs/${id}`)?.value;
+    return value === undefined ? undefined : verify(id, value);
+  };
+  const evidence = (receipt: ReceiptSummary): ReceiptEvidence =>
+    Object.freeze({
+      id: receipt.id,
+      status: receipt.status,
+      subject: receipt.subject,
+      ...(receipt.reason?.startsWith("TRACKED_INPUTS_DIRTY:")
+        ? { reason: receipt.reason }
+        : {}),
+      checked: Object.freeze(
+        receipt.checked.map((row) => Object.freeze({ ...row })),
+      ),
+    });
   return Object.freeze({
     get(id: string) {
       active(scope);
-      const value = state.get(`runs/${id}`)?.value;
-      if (value === undefined) return undefined;
-      if (
-        typeof value !== "object" ||
-        value === null ||
-        !("inputsDigest" in value) ||
-        typeof value.inputsDigest !== "string" ||
-        !verifyReceipt(value, value.inputsDigest) ||
-        value.id !== id
-      )
-        refuse("RECEIPT_INVALID", "Receipt integrity failed");
-      const rows: readonly { name?: unknown; status?: unknown }[] =
-        Array.isArray(value.checked) ? value.checked : [];
-      return Object.freeze({
-        id: value.id,
-        status: value.status,
-        subject: value.subject,
-        ...(value.reason.startsWith("TRACKED_INPUTS_DIRTY:")
-          ? { reason: value.reason }
-          : {}),
-        checked: Object.freeze(
-          rows.flatMap((row) =>
-            typeof row?.name === "string" && typeof row.status === "string"
-              ? [Object.freeze({ name: row.name, status: row.status })]
-              : [],
-          ),
-        ),
+      const receipt = read(id);
+      return receipt === undefined ? undefined : evidence(receipt);
+    },
+    supersededBy(id: string) {
+      active(scope);
+      const presented = read(id);
+      if (presented === undefined) return undefined;
+      const targetSubject = presented.subject.toLowerCase();
+      const candidates = state.list("runs/").flatMap((record) => {
+        const value = record.value;
+        if (typeof value !== "object" || value === null) return [];
+        const row = value as Record<string, unknown>;
+        if (
+          typeof row.id !== "string" ||
+          typeof row.subject !== "string" ||
+          row.subject.toLowerCase() !== targetSubject ||
+          typeof row.inputsDigest !== "string" ||
+          record.key !== `runs/${row.id}` ||
+          typeof row.checkedAt !== "string" ||
+          !Number.isFinite(Date.parse(row.checkedAt))
+        )
+          return [];
+        try {
+          return [verify(row.id, value)];
+        } catch {
+          return [];
+        }
       });
+      const blocker = newestBlockingReceipt(presented, candidates);
+      return blocker === undefined ? undefined : evidence(blocker);
     },
   });
 }
@@ -674,6 +727,14 @@ export function createAssemblyProviders(
         remove(name) {
           requireEffect("files:write");
           files.remove(name);
+        },
+        scanAudit(visit) {
+          requireEffect("files:read");
+          files.scanAudit!(visit);
+        },
+        appendAudit(line) {
+          requireEffect("files:write");
+          files.appendAudit!(line);
         },
         lock() {
           requireEffect("files:write");

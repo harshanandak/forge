@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
 import { RepositoryFixtures } from "./lane-fixture.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 
 setDefaultTimeout(60_000);
 const repositories = new RepositoryFixtures<boolean>();
@@ -88,7 +89,7 @@ function fixture() {
   );
   chmodSync(join(bin, "forge"), 0o755);
   function git(args: string[], cwd = main) {
-    const run = spawnSync("git", args, {
+    const run = spawnSync("git", [...NO_BACKGROUND_WORKTREE_PRUNE, ...args], {
       cwd,
       env,
       encoding: "utf8",

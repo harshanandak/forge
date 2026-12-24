@@ -8,6 +8,7 @@ import {
   createCloudReplyRefreshCapacity,
   createCloudReplyRefresher,
 } from "../../src/assembly/cloud-refresher.ts";
+import { CLOUD_REPLY_FRESH_MS } from "../../src/assembly/cloud-reply-reads.ts";
 import type { ReplyCacheRow } from "../../src/ports/reply-cache.ts";
 
 setDefaultTimeout(30_000);
@@ -73,6 +74,12 @@ function memoryCache(rows: readonly ReplyCacheRow[]) {
       row.fetchedAt = fetchedAt;
       row.readAt = Math.max(row.readAt, readAt);
       stored.set(key, row);
+      return true;
+    },
+    confirm(op: string, input: string, fetchedAt: number, at: number) {
+      const row = stored.get(keyOf(op, input));
+      if (row === undefined || row.fetchedAt !== fetchedAt) return false;
+      row.fetchedAt = at;
       return true;
     },
     invalidations() {
@@ -666,4 +673,213 @@ test("refreshNow drops a target invalidated during its fetch", async () => {
     refreshed: [],
     dropped: [keyOf("issue.show", INPUT)],
   });
+});
+
+test("a hottest row that throws does not starve other due rows and is retried when alone", async () => {
+  const hot = '{"id":"forge-1"}';
+  const healthyA = '{"id":"forge-2"}';
+  const healthyB = '{"id":"forge-3"}';
+  const dueAt = NOW - CLOUD_REPLY_REFRESH_AFTER_MS;
+  const cache = memoryCache([
+    row({ input: hot, fetchedAt: dueAt, readAt: NOW }),
+    row({ input: healthyA, fetchedAt: dueAt, readAt: NOW - 1 }),
+    row({ input: healthyB, fetchedAt: dueAt, readAt: NOW - 2 }),
+  ]);
+  const asked: string[] = [];
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW,
+    wait: () => Promise.resolve(),
+    fetch: (target) => {
+      asked.push(target.input);
+      if (target.input === hot) return Promise.reject(new Error("boom"));
+      return Promise.resolve({ ...ISSUE, revision: 4 });
+    },
+  });
+  await expect(refresher.cycle()).rejects.toThrow("boom");
+  await refresher.cycle();
+  await refresher.cycle();
+  await expect(refresher.cycle()).rejects.toThrow("boom");
+  expect(asked).toEqual([hot, healthyA, healthyB, hot]);
+});
+
+test("a hottest row returning an invalid result does not starve other due rows and is retried when alone", async () => {
+  const hot = '{"id":"forge-1"}';
+  const healthyA = '{"id":"forge-2"}';
+  const healthyB = '{"id":"forge-3"}';
+  const dueAt = NOW - CLOUD_REPLY_REFRESH_AFTER_MS;
+  const cache = memoryCache([
+    row({ input: hot, fetchedAt: dueAt, readAt: NOW }),
+    row({ input: healthyA, fetchedAt: dueAt, readAt: NOW - 1 }),
+    row({ input: healthyB, fetchedAt: dueAt, readAt: NOW - 2 }),
+  ]);
+  const asked: string[] = [];
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW,
+    wait: () => Promise.resolve(),
+    fetch: (target) => {
+      asked.push(target.input);
+      if (target.input === hot) return Promise.resolve({ bad: true });
+      return Promise.resolve({ ...ISSUE, revision: 4 });
+    },
+  });
+  await refresher.cycle();
+  await refresher.cycle();
+  await refresher.cycle();
+  await refresher.cycle();
+  expect(asked).toEqual([hot, healthyA, healthyB, hot]);
+});
+
+test("a hottest row that keeps failing does not block a row that failed once", async () => {
+  const hot = '{"id":"forge-1"}';
+  const recovering = '{"id":"forge-2"}';
+  const dueAt = NOW - CLOUD_REPLY_REFRESH_AFTER_MS;
+  const cache = memoryCache([
+    row({ input: hot, fetchedAt: dueAt, readAt: NOW }),
+    row({ input: recovering, fetchedAt: dueAt, readAt: NOW - 1 }),
+  ]);
+  const asked: string[] = [];
+  let outage = true;
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW,
+    wait: () => Promise.resolve(),
+    fetch: (target) => {
+      asked.push(target.input);
+      if (outage || target.input === hot)
+        return Promise.reject(new Error("boom"));
+      return Promise.resolve({ ...ISSUE, revision: 4 });
+    },
+  });
+  await expect(refresher.cycle()).rejects.toThrow("boom");
+  await expect(refresher.cycle()).rejects.toThrow("boom");
+  outage = false;
+  await expect(refresher.cycle()).rejects.toThrow("boom");
+  await refresher.cycle();
+  expect(asked).toEqual([hot, recovering, hot, recovering]);
+  expect(cache.rows.get(keyOf("issue.show", recovering))?.fetchedAt).toBe(NOW);
+});
+
+test("a fatal error still ends run immediately", async () => {
+  const cache = memoryCache([row()]);
+  const fatal = new Error("auth revoked");
+  let waited = 0;
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW + CLOUD_REPLY_REFRESH_AFTER_MS,
+    wait: () => {
+      waited += 1;
+      return Promise.resolve();
+    },
+    fatal: (error) => error === fatal,
+    fetch: () => Promise.reject(fatal),
+  });
+  await expect(refresher.run()).rejects.toBe(fatal);
+  expect(waited).toBe(0);
+});
+
+async function liveFixture(...rows: ReplyCacheRow[]) {
+  const cache = memoryCache(rows);
+  const state = {
+    time: NOW,
+    asked: [] as string[],
+    answer: () => Promise.resolve(),
+  };
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => state.time,
+    wait: () => Promise.resolve(),
+    fetch: async (target) => {
+      state.asked.push(keyOf(target.op, target.input));
+      await state.answer();
+      return target.op === "issue.show"
+        ? ISSUE
+        : { items: [ISSUE], truncated: false };
+    },
+  });
+  const pass = async (ms: number) => {
+    for (let gone = 0; gone < ms; gone += CLOUD_REPLY_REFRESH_CYCLE_MS) {
+      state.time += CLOUD_REPLY_REFRESH_CYCLE_MS;
+      for (const stored of cache.rows.values()) stored.readAt = state.time;
+      await refresher.cycle().catch(() => undefined);
+    }
+  };
+  const oldest = () =>
+    state.time -
+    Math.min(...[...cache.rows.values()].map((stored) => stored.fetchedAt));
+  refresher.live(true);
+  await pass(4_000);
+  expect(state.asked.toSorted()).toEqual([...cache.rows.keys()].toSorted());
+  state.asked.length = 0;
+  return { cache, state, refresher, pass, oldest };
+}
+
+test("a push while live refetches the named issue and the lists and leaves other rows confirmed", async () => {
+  const other = '{"id":"forge-2"}';
+  const f = await liveFixture(
+    row(),
+    row({ input: other }),
+    row({ op: "issue.list", input: "{}" }),
+  );
+  await f.pass(3_000);
+  expect(f.state.asked).toEqual([]);
+  f.refresher.changed(["forge-1"]);
+  await f.pass(3_000);
+  expect(f.state.asked.toSorted()).toEqual([
+    keyOf("issue.list", "{}"),
+    keyOf("issue.show", INPUT),
+  ]);
+  expect(f.oldest()).toBeLessThan(CLOUD_REPLY_FRESH_MS);
+  f.state.asked.length = 0;
+  f.refresher.changed();
+  await f.pass(3_000);
+  expect(f.state.asked).toHaveLength(3);
+});
+
+test("a push that lands while its row is being fetched causes one more fetch", async () => {
+  const f = await liveFixture(row());
+  const gate = Promise.withResolvers<void>();
+  f.state.answer = () => gate.promise;
+  f.refresher.changed(["forge-1"]);
+  const fetching = f.pass(CLOUD_REPLY_REFRESH_AFTER_MS);
+  await flush();
+  expect(f.state.asked).toHaveLength(1);
+  f.refresher.changed(["forge-1"]);
+  gate.resolve();
+  await fetching;
+  await f.pass(4_000);
+  expect(f.state.asked).toHaveLength(2);
+});
+
+test("a hot row gets one safety fetch a minute while live", async () => {
+  const f = await liveFixture(row());
+  await f.pass(55_000);
+  expect(f.state.asked).toEqual([]);
+  await f.pass(6_000);
+  expect(f.state.asked).toHaveLength(1);
+});
+
+test("no stamp is ever ahead of the last live moment, so a drop or a crash leaves a row fresh for under 2 s", async () => {
+  const f = await liveFixture(row());
+  const dropped = f.state.time;
+  expect(f.oldest()).toBeGreaterThanOrEqual(0);
+  f.refresher.live(false);
+  f.state.answer = () => Promise.reject(new Error("cloud down"));
+  await f.pass(CLOUD_REPLY_FRESH_MS);
+  expect(f.state.asked.length).toBeGreaterThan(1);
+  expect(f.cache.rows.get(keyOf("issue.show", INPUT))!.fetchedAt).toBeLessThan(
+    dropped + 1,
+  );
+  expect(f.oldest()).toBeGreaterThanOrEqual(CLOUD_REPLY_FRESH_MS);
+});
+
+test("an expired or locally invalidated row is fetched while live, never confirmed", async () => {
+  const f = await liveFixture(row());
+  f.state.time += CLOUD_REPLY_FRESH_MS;
+  await f.pass(CLOUD_REPLY_REFRESH_CYCLE_MS);
+  expect(f.state.asked).toHaveLength(1);
+  f.cache.invalidate(["issue.show"]);
+  await f.pass(CLOUD_REPLY_REFRESH_CYCLE_MS);
+  expect(f.state.asked).toHaveLength(2);
 });

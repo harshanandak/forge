@@ -14,6 +14,17 @@ import { belongsToReport, isReportFiling, REPORT_OP } from "./reports.ts";
 import { createProjectContextResources } from "./context-resources.ts";
 import { createMcpPrompts } from "./mcp-prompts.ts";
 
+export const COMPACT_MCP_OPERATIONS: readonly string[] = [
+  "issue.orient",
+  "issue.preflight",
+  "issue.comment",
+  "issue.claim",
+  "issue.renew",
+  "issue.release",
+  "issue.close",
+  "memory.add",
+];
+
 /** Hidden, unadmitted names still reach the same runtime refusal through direct MCP calls. */
 export function assemblyMcp(assembly: Assembly): McpTransportPort {
   return {
@@ -32,7 +43,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
         };
       }
       try {
-        await assembly.prepareTrust();
+        await assembly.withTrust(() => undefined);
       } catch (error) {
         return {
           ok: false,
@@ -77,6 +88,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           resolveContext,
           onReportFailure,
           captureSilentNouns: [REPORT_OP.split(".")[0]!],
+          compactOperations: COMPACT_MCP_OPERATIONS,
         });
         return { revision, candidates, catalog, exposure, handlers };
       };
@@ -105,19 +117,20 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
               entry.blockId === "forge/work" &&
               entry.declaredOp === "issue.show",
           )?.op;
-      const issueSpelling = async (spelling: string) => {
-        const op = issueShowOperation();
-        if (op === undefined) return undefined;
-        const answer = await dispatch(
-          assembly.catalog,
-          op,
-          { id: spelling },
-          { caller: "agent", context, resolveContext, readOnly: true },
-        );
-        if (!answer.ok) throw new ForgeFailure(answer.error);
-        const { orientItemFromShow } = await import("./issue-orient.ts");
-        return orientItemFromShow(answer.result)?.id;
-      };
+      const issueSpelling = async (spelling: string) =>
+        assembly.withTrust(async () => {
+          const op = issueShowOperation();
+          if (op === undefined) return undefined;
+          const answer = await dispatch(
+            assembly.catalog,
+            op,
+            { id: spelling },
+            { caller: "agent", context, resolveContext, readOnly: true },
+          );
+          if (!answer.ok) throw new ForgeFailure(answer.error);
+          const { orientItemFromShow } = await import("./issue-orient.ts");
+          return orientItemFromShow(answer.result)?.id;
+        });
       const instructions = () => {
         const { candidates, exposure, handlers } = request();
         const listed = new Set(handlers.listTools().map((tool) => tool.name));
@@ -173,71 +186,93 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           return answer.result;
         },
       };
-      const prompts = await createMcpPrompts({
-        skills: assembly.mcpSkills,
-        orient,
-      });
+      const { prompts, initialInstructions } = await assembly.withTrust(
+        async () => {
+          const created = await createMcpPrompts({
+            skills: assembly.mcpSkills,
+            orient,
+          });
+          return { prompts: created, initialInstructions: instructions() };
+        },
+      );
       const { createMcpTransport } =
         await import("../adapters/mcp-transport/index.ts");
       return createMcpTransport().open({
         ...options,
-        instructions,
+        instructions: () => initialInstructions,
         skills: assembly.mcpSkills,
         contextDocs: createProjectContextResources(
           assembly.root,
           issueSpelling,
         ),
-        prompts,
+        prompts: {
+          list: () => assembly.withTrust(() => prompts.list()),
+          get: (name, args) =>
+            assembly.withTrust(() => prompts.get(name, args)),
+        },
         handlers: {
           listTools: () =>
-            assembly.warmCall(() => request().handlers.listTools()),
+            assembly.withTrust(() =>
+              assembly.warmCall(() => request().handlers.listTools()),
+            ),
           async callTool(name, args, signal) {
-            return assembly.warmCall(async () => {
-              const { candidates, catalog, exposure, handlers } = request();
-              const result = await handlers.callTool(name, args, signal);
-              if (result !== undefined) return result;
-              const reachable = new Set(
-                selectMcpTools(
-                  candidates.map((entry) => ({ ...entry, admitted: true })),
-                  { ...exposure, budget: 0 },
-                ).overflow,
-              );
-              const named = (entry: (typeof candidates)[number]) =>
-                isAgentCallable(entry.declaration) &&
-                mcpToolName(entry.op, exposure.toolPrefix) === name;
-              const exactReadOnlyReport = (
-                entry: (typeof candidates)[number],
-              ) =>
-                entry.admitted &&
-                exposure.readOnly === true &&
-                exposure.expose?.includes(entry.op) === true &&
-                isReportFiling(entry);
-              const candidate =
-                candidates.find(
-                  (entry) =>
-                    !entry.admitted &&
-                    reachable.has(entry.op) &&
-                    (!exposure.readOnly ||
-                      entry.declaration.effects.length === 0) &&
-                    named(entry),
-                ) ??
-                candidates.find(
-                  (entry) => exactReadOnlyReport(entry) && named(entry),
+            return assembly.withTrust(() =>
+              assembly.warmCall(async () => {
+                const { candidates, catalog, exposure, handlers } = request();
+                const result = await handlers.callTool(name, args, signal);
+                if (result !== undefined) return result;
+                const compact = exposure.profile === "compact";
+                const reachable = new Set(
+                  selectMcpTools(
+                    candidates.map((entry) => ({ ...entry, admitted: true })),
+                    { ...exposure, budget: 0 },
+                  ).overflow,
                 );
-              return candidate === undefined
-                ? undefined
-                : dispatch(catalog, candidate.op, args, {
-                    caller: "agent",
-                    context,
-                    resolveContext,
-                    onReportFailure,
-                    captureSilentNouns: [REPORT_OP.split(".")[0]!],
-                    ...(signal === undefined ? {} : { signal }),
-                    ...(exposure.readOnly === undefined
-                      ? {}
-                      : { readOnly: exposure.readOnly }),
-                  });
-            });
+                const allowed = (entry: (typeof candidates)[number]) =>
+                  compact
+                    ? COMPACT_MCP_OPERATIONS.includes(
+                        entry.declaredOp ?? entry.op,
+                      )
+                    : reachable.has(entry.op);
+                const named = (entry: (typeof candidates)[number]) =>
+                  isAgentCallable(entry.declaration) &&
+                  mcpToolName(entry.op, exposure.toolPrefix) === name;
+                const exactReadOnlyReport = (
+                  entry: (typeof candidates)[number],
+                ) =>
+                  entry.admitted &&
+                  exposure.readOnly === true &&
+                  exposure.expose?.includes(entry.op) === true &&
+                  isReportFiling(entry);
+                const candidate =
+                  candidates.find(
+                    (entry) =>
+                      !entry.admitted &&
+                      allowed(entry) &&
+                      (!exposure.readOnly ||
+                        entry.declaration.effects.length === 0) &&
+                      named(entry),
+                  ) ??
+                  (compact
+                    ? undefined
+                    : candidates.find(
+                        (entry) => exactReadOnlyReport(entry) && named(entry),
+                      ));
+                return candidate === undefined
+                  ? undefined
+                  : dispatch(catalog, candidate.op, args, {
+                      caller: "agent",
+                      context,
+                      resolveContext,
+                      onReportFailure,
+                      captureSilentNouns: [REPORT_OP.split(".")[0]!],
+                      ...(signal === undefined ? {} : { signal }),
+                      ...(exposure.readOnly === undefined
+                        ? {}
+                        : { readOnly: exposure.readOnly }),
+                    });
+              }),
+            );
           },
         },
       });

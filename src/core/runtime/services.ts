@@ -7,6 +7,7 @@ import type {
   DeleteOptions,
 } from "../../ports/state.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
+import { redactDiagnosticPaths } from "../../contract/rooted-paths.ts";
 import { refuse } from "../trust/index.ts";
 import type {
   ProcessPort,
@@ -36,7 +37,7 @@ function processSnapshot(result: ProcessResult): string {
       if (typeof field === "string") {
         shortened ||= field.length > cap;
         // A bounded prefix keeps JSON escaping and UTF-8 encoding work bounded too.
-        copy[key] = key === "tail" ? field.slice(-cap) : field.slice(0, cap);
+        copy[key] = field.slice(0, cap);
       } else if (
         field === null ||
         typeof field === "boolean" ||
@@ -52,18 +53,18 @@ function processSnapshot(result: ProcessResult): string {
     0,
   );
   Object.assign(copy, fields(result, ["signal"], 64));
-  Object.assign(copy, fields(result, ["stdout", "stderr"], 512));
+  const output = fields(result, ["stdout", "stderr"], 512);
+  for (const key of ["stdout", "stderr"] as const)
+    if (typeof output[key] === "string")
+      output[key] = redactDiagnosticPaths(output[key]);
+  Object.assign(copy, output);
   const evidence = data(result, "outputEvidence");
   if (evidence !== undefined) {
     const streams: Record<string, unknown> = {};
     for (const stream of ["stdout", "stderr"]) {
       const value = data(evidence, stream);
       if (value === undefined) continue;
-      const preview = fields(
-        value,
-        ["head", "tail", "encoding", "totalBytes", "complete"],
-        128,
-      );
+      const preview = fields(value, ["totalBytes", "complete"], 0);
       const digest = data(value, "digest");
       // A partial digest must never look like a digest of the complete stream.
       if (typeof digest === "string" && digest.length <= 128)

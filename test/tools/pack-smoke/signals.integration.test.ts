@@ -45,6 +45,32 @@ for (const event of ["exit", "error"] as const)
       expect(process.listenerCount(signal)).toBe(counts[index]!);
   }, 30000);
 
+test("exit removes the signal listeners in the same turn, so a forwarded signal always finds the leader unreaped", async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "linux" });
+  const child = Object.assign(new EventEmitter(), { pid: 12345 });
+  const spawn = spyOn(childProcess, "spawn").mockReturnValue(
+    child as unknown as childProcess.ChildProcess,
+  );
+  const kill = spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("group already exited"), { code: "ESRCH" });
+  });
+  const signals = ["SIGINT", "SIGTERM"] as const;
+  const counts = () => signals.map((signal) => process.listenerCount(signal));
+  const before = counts();
+  try {
+    const result = runWithin("journeys", "bun", [], {}, 10000);
+    expect(counts()).toEqual(before.map((count) => count + 1));
+    child.emit("exit", 0, null);
+    expect(counts()).toEqual(before);
+    await result;
+  } finally {
+    spawn.mockRestore();
+    kill.mockRestore();
+    Object.defineProperty(process, "platform", platform);
+  }
+}, 30000);
+
 test("POSIX cleanup errors reject and remove signal listeners before returning", () => {
   const node = Bun.which("node");
   if (node === null) throw new Error("Node is required for cleanup injection");

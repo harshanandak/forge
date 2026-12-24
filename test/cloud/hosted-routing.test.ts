@@ -204,7 +204,7 @@ test("typed refusals fire with no fallback for missing policy, scope mismatch, e
   });
 
   store.set(
-    routingInputKey("acme", "sample"),
+    routingInputKey("acme", "sample", "sam"),
     makeInput({
       schemaVersion:
         "forge.hosted-routing-input/99" as typeof HOSTED_ROUTING_INPUT_VERSION,
@@ -215,19 +215,25 @@ test("typed refusals fire with no fallback for missing policy, scope mismatch, e
     code: "UNKNOWN_VERSION",
   });
 
-  store.set(routingInputKey("acme", "sample"), makeInput({ tenant: "other" }));
+  store.set(
+    routingInputKey("acme", "sample", "sam"),
+    makeInput({ tenant: "other" }),
+  );
   expect(resolveHostedRoute(store, id, "build", NOW)).toMatchObject({
     ok: false,
     code: "SCOPE_MISMATCH",
   });
 
-  store.set(routingInputKey("acme", "sample"), makeInput({ project: "other" }));
+  store.set(
+    routingInputKey("acme", "sample", "sam"),
+    makeInput({ project: "other" }),
+  );
   expect(resolveHostedRoute(store, id, "build", NOW)).toMatchObject({
     ok: false,
     code: "SCOPE_MISMATCH",
   });
 
-  store.set(routingInputKey("acme", "sample"), makeInput());
+  store.set(routingInputKey("acme", "sample", "sam"), makeInput());
   expect(
     resolveHostedRoute(store, id, "build", Date.parse(EXPIRES_AT)),
   ).toMatchObject({
@@ -236,7 +242,7 @@ test("typed refusals fire with no fallback for missing policy, scope mismatch, e
   });
 
   store.set(
-    routingInputKey("acme", "sample"),
+    routingInputKey("acme", "sample", "sam"),
     makeInput({
       quota: {
         schemaVersion: QUOTA_SNAPSHOT_SCHEMA_VERSION,
@@ -256,7 +262,7 @@ test("typed refusals fire with no fallback for missing policy, scope mismatch, e
   });
 
   store.set(
-    routingInputKey("acme", "sample"),
+    routingInputKey("acme", "sample", "sam"),
     makeInput({ policy: undefined }),
   );
   expect(resolveHostedRoute(store, id, "build", NOW)).toMatchObject({
@@ -366,7 +372,7 @@ test("admin refresh rejects stale or equal revision and leaves the stored input 
   if (loaded.ok) expect(loaded.input.revision).toBe(2);
 });
 
-test("missing, empty or mismatched user and mismatched scope.project refuse with SCOPE_MISMATCH", () => {
+test("missing or empty user refuses with SCOPE_MISMATCH, absent member gets MISSING_POLICY, and mismatched stored user or scope.project refuses with SCOPE_MISMATCH", () => {
   const store = createHostedRoutingStore();
   refreshHostedRoutingInput(
     store,
@@ -403,10 +409,20 @@ test("missing, empty or mismatched user and mismatched scope.project refuse with
       "build",
       NOW,
     ),
+  ).toMatchObject({ ok: false, code: "MISSING_POLICY" });
+
+  store.set(routingInputKey("acme", "sample", "other"), makeInput());
+  expect(
+    resolveHostedRoute(
+      store,
+      { tenant: "acme", project: "sample", user: "other" },
+      "build",
+      NOW,
+    ),
   ).toMatchObject({ ok: false, code: "SCOPE_MISMATCH" });
 
   store.set(
-    routingInputKey("acme", "sample"),
+    routingInputKey("acme", "sample", "sam"),
     makeInput({ scope: { ...SCOPE, project: "other-project" } }),
   );
   expect(

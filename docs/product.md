@@ -84,6 +84,7 @@ Discover block operations over the CLI, expose them to MCP clients over stdio, a
 - `forge/core` / `catalog.call` · CLI `forge catalog call` · MCP tool `catalog_call`
 - `forge/core` / `catalog.describe` · CLI `forge catalog describe` · MCP tool `catalog_describe`
 - `forge/core` / `catalog.list` · CLI `forge catalog list` · MCP tool `catalog_list`
+- `forge/core` / `catalog.search` · CLI `forge catalog search` · MCP conditional `catalog_search`
 - `forge/core` / `skills.sync` · CLI `forge skills sync` · MCP conditional `skills_sync`
 
 ### Cloud HTTP access
@@ -235,6 +236,7 @@ Check and add blocks, manage admission and grants, and set the owner approval po
 - `forge/core` / `block.add` · CLI `forge block add` · MCP tool `block_add`
 - `forge/core` / `block.admit` · CLI `forge block admit` · MCP human-only
 - `forge/core` / `block.check` · CLI `forge block check` · MCP tool `block_check`
+- `forge/core` / `block.reconcile` · CLI `forge block reconcile` · MCP human-only
 - `forge/core` / `config.grant` · CLI `forge config grant` · MCP human-only
 - `forge/core` / `owner.policy` · CLI `forge owner policy` · MCP human-only
 

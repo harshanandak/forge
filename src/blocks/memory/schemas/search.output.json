@@ -45,6 +45,11 @@
           "snippet": {
             "$ref": "defs.json#/$defs/Untrusted"
           },
+          "text": { "$ref": "defs.json#/$defs/Untrusted" },
+          "kind": { "$ref": "defs.json#/$defs/Note/properties/kind" },
+          "date": { "$ref": "defs.json#/$defs/Note/properties/date" },
+          "links": { "$ref": "defs.json#/$defs/Links" },
+          "rawTrail": { "$ref": "defs.json#/$defs/Note/properties/rawTrail" },
           "updatedAt": {
             "type": "string",
             "maxLength": 40
@@ -57,18 +62,12 @@
           }
         },
         "additionalProperties": false,
-        "required": [
-          "id",
-          "level",
-          "origin",
-          "score",
-          "revision",
-          "trust",
-          "tags",
-          "snippet",
-          "updatedAt"
-        ]
+        "required": ["id", "level", "origin", "score", "tags", "updatedAt"]
       }
+    },
+    "connected": {
+      "const": true,
+      "description": "Present when the server of a connected project answered. Hits then carry the full text and no revision, trust or snippet, and there are no totals."
     },
     "matched": {
       "type": "integer",
@@ -80,12 +79,12 @@
     },
     "truncated": {
       "type": "boolean",
-      "description": "More notes or matches follow; pass next as cursor to read them."
+      "description": "More notes or matches follow; pass next as cursor to read them. A connected result has no next: raise limit or narrow the query."
     },
     "next": {
       "type": "string",
-      "pattern": "^(?:[0-9]{1,9}|x)(?:\\.(?:[0-9]{1,9}|x)){0,9}:[0-9]{1,9}$",
-      "maxLength": 110
+      "pattern": "^[0-9a-f]{16}:(?:[0-9]{1,9}|x)(?:\\.(?:[0-9]{1,9}|x)){0,9}:[0-9]{1,9}$",
+      "maxLength": 128
     },
     "unreachable": {
       "type": "array",
@@ -96,5 +95,19 @@
     }
   },
   "additionalProperties": false,
-  "required": ["hits", "matched", "scanned", "truncated"]
+  "required": ["hits", "truncated"],
+  "if": { "required": ["connected"] },
+  "then": {
+    "properties": {
+      "hits": {
+        "items": { "required": ["text", "kind", "links", "createdAt"] }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "hits": { "items": { "required": ["revision", "trust", "snippet"] } }
+    },
+    "required": ["matched", "scanned"]
+  }
 }

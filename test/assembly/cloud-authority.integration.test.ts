@@ -11,7 +11,10 @@ import {
 } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { gitExecutable } from "../../tools/git-executable.ts";
-import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
+import {
+  inlineGithubEnv,
+  inlineWorkPrimitives,
+} from "../../tools/bundle-work-primitives.ts";
 import {
   cpSync,
   existsSync,
@@ -65,6 +68,7 @@ import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { exitCode, respond } from "../../src/surface/result.ts";
 import { done, stageBlock } from "../blocks/memory/lib.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 import * as fx from "./cloud-fixture.ts";
 import * as scopedGit from "../../src/assembly/providers.ts";
 import * as launch from "../../src/adapters/process/run.ts";
@@ -359,7 +363,7 @@ beforeAll(async () => {
     ),
     join(work!, "record-primitives.ts"),
   );
-  const compiled = (source: string, name: string) => {
+  const compiled = async (source: string, name: string) => {
     const target = join(staging, name);
     cpSync(source, target, {
       recursive: true,
@@ -370,16 +374,20 @@ beforeAll(async () => {
     );
     writeFileSync(
       join(target, "entry.cjs"),
-      name === "work" ? workEntry : entry,
+      name === "work"
+        ? workEntry
+        : name === "check"
+          ? await inlineGithubEnv(entry, source)
+          : entry,
     );
     return target;
   };
   const check = fileURLToPath(firstPartyBlocks["forge/check"]!);
   const stages = new Map([
     [memory!, stageBlock("memory", staging)],
-    [work!, compiled(work!, "work")],
-    [cloud!, compiled(cloud!, "cloud")],
-    [check, compiled(check, "check")],
+    [work!, await compiled(work!, "work")],
+    [cloud!, await compiled(cloud!, "cloud")],
+    [check, await compiled(check, "check")],
   ]);
   const open = blockCapture.open.bind(blockCapture);
   capture = spyOn(blockCapture, "open").mockImplementation((path) =>
@@ -5146,7 +5154,13 @@ function addWorktree(s: fx.Sandbox): string {
     ["commit", "--quiet", "-m", "p"],
     ["worktree", "add", "--quiet", linked],
   ]) {
-    const git = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+    const git = [
+      ...NO_BACKGROUND_WORKTREE_PRUNE,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.test",
+    ];
     const run = spawnSync("git", [...git, ...args], {
       cwd: s.root,
       windowsHide: true,
@@ -5451,6 +5465,44 @@ const BOTH = JSON.stringify({
     cloud: { source: { builtin: "forge/cloud" } },
   },
 });
+const WORK_MEMORY = JSON.stringify({
+  schemaVersion: "forge.config/1",
+  blocks: {
+    work: { source: { builtin: "forge/work" } },
+    memory: { source: { builtin: "forge/memory" } },
+  },
+});
+test("issue.preflight through the catalog refuses on a bound project before nested reads", () =>
+  using({ config: WORK_MEMORY }, async (r) => {
+    const result = await r.assembly.catalog.invoke(
+      r.request("issue.preflight", {}),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_INVALID", message: notServed("issue.preflight") },
+    });
+    expect(r.net.calls).toHaveLength(0);
+    expect(r.sentinel?.mock.calls.length ?? 0).toBe(0);
+  }));
+test("issue.preflight through the catalog still packs local state on an unbound project", () =>
+  using(
+    { config: WORK_MEMORY, bind: false, creds: false, sentinel: false },
+    async (r) => {
+      const result = await r.assembly.catalog.invoke(
+        r.request("issue.preflight", {}),
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        result: {
+          visibility: "local",
+          decisions: [],
+          notes: [],
+          doc_drift: [],
+        },
+      });
+      expect(r.net.calls).toHaveLength(0);
+    },
+  ));
 /** What one real call saw: its envelope, and how often the runtime checked a request and ran one. */
 interface Refused {
   envelope: ResultEnvelope;
@@ -6059,7 +6111,7 @@ test("only forge/core's store.reinit joins the refused set: other blocks and oth
   for (const [block, op] of [
     ["forge/core", "project.init"],
     ["forge/core", "config.show"],
-    ["forge/memory", "memory.add"],
+    ["forge/memory", "memory.list"],
     ["forge/check", "check.run"],
   ] as const)
     expect(cloudRoute(block, op)).toBe("local");
@@ -6437,12 +6489,15 @@ test.each(acceptance)(
               break;
             }
             case "Bound project memory":
-              for (const input of [
-                { text: "project", level: "project" },
-                { text: "nearest" },
-                { id: project.id, expectRevision: 1, text: "edit" },
-              ])
-                await check("memory.add", input);
+              for (const [input, code] of [
+                [{ text: "project", level: "project" }, "AUTH_REQUIRED"],
+                [{ text: "nearest" }, "LEVEL_REQUIRED"],
+                [
+                  { id: project.id, expectRevision: 1, text: "edit" },
+                  "INPUT_INVALID",
+                ],
+              ] as const)
+                await check("memory.add", input, code);
               await check(
                 "memory.restore",
                 {

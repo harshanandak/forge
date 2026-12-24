@@ -1,0 +1,34 @@
+{
+  "name": "forge-two-agent-conformance",
+  "main": "conformance/tester-worker.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "PROJECTS", "class_name": "Project" },
+      { "name": "DIRECTORY", "class_name": "Directory" },
+      { "name": "CODE_REDEMPTION", "class_name": "CodeRedemption" },
+    ],
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Project"] },
+    { "tag": "v5-directory", "new_sqlite_classes": ["Directory"] },
+    { "tag": "v6-redemption", "new_sqlite_classes": ["CodeRedemption"] },
+  ],
+  "vars": {
+    "DEVICE_LOGIN_HMAC_KEY": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+    "CLERK_ISSUER": "https://clerk.test",
+    "FORGE_OWNER_SUBJECT": "user_ConformanceOwner",
+    "CLERK_CLIENT_ID": "conformance-client",
+    "CLERK_REDIRECT_URI": "http://127.0.0.1:8791/callback",
+    "FORGE_API_RESOURCE": "http://127.0.0.1:8791",
+    "OAUTH_TIMEOUT_MS": "5000",
+    "FORGE_CLOUD_PROJECT": "ci-tester-v3",
+    "FORGE_CLOUD_ID_PREFIX": "tst",
+    "FORGE_V3_PROJECTS": "ci-tester-v3,ci-second",
+  },
+  "dev": { "ip": "127.0.0.1", "port": 8791 },
+  "send_metrics": false,
+}

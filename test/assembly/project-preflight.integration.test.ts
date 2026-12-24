@@ -55,8 +55,24 @@ type PreflightEnvelope = {
   error?: { code: string; message?: string };
 };
 
-const configText = (expose: readonly string[] = ["issue.preflight"]) =>
-  [
+type MemoryMode = "enabled" | "disabled" | "omitted";
+const configText = (
+  memory: MemoryMode = "enabled",
+  expose: readonly string[] = ["issue.preflight"],
+) => {
+  const memoryLines =
+    memory === "omitted"
+      ? []
+      : [
+          "  memory:",
+          "    source:",
+          "      builtin: forge/memory",
+          ...(memory === "disabled" ? ["    enabled: false"] : []),
+          "    config:",
+          "      decisions:",
+          "        idPattern: D-NNN",
+        ];
+  return [
     "schemaVersion: forge.config/1",
     "blocks:",
     "  work:",
@@ -64,30 +80,30 @@ const configText = (expose: readonly string[] = ["issue.preflight"]) =>
     "      builtin: forge/work",
     "    config:",
     "      idPrefix: pf",
-    "  memory:",
-    "    source:",
-    "      builtin: forge/memory",
-    "    config:",
-    "      decisions:",
-    "        idPattern: D-NNN",
+    ...memoryLines,
     "mcp:",
     "  expose:",
     ...expose.map((op) => `    - ${op}`),
     "",
   ].join("\n");
+};
 
 function makeWorkspace(options: {
   name?: string;
   id?: string;
   withManifest?: boolean;
   deviceRoot?: string;
+  memory?: MemoryMode;
 }) {
   const root = mkdtempSync(join(tmpdir(), "forge-pf-"));
   const device =
     options.deviceRoot ?? mkdtempSync(join(tmpdir(), "forge-pf-dev-"));
   const ownsDevice = options.deviceRoot === undefined;
   mkdirSync(join(root, ".forge"), { recursive: true });
-  writeFileSync(join(root, ".forge", "config.yaml"), configText());
+  writeFileSync(
+    join(root, ".forge", "config.yaml"),
+    configText(options.memory),
+  );
   writeFileSync(join(root, "gitconfig"), "");
   const projectId = options.id ?? randomUUID();
   const projectName = options.name ?? "demo-proj";
@@ -528,6 +544,95 @@ test("multi-page decision list includes every page in snapshot_rev and refuses p
   }
 });
 
+async function decisionReads(
+  name: string,
+  pages: number,
+  revisionAt: (read: number, page: number) => number,
+) {
+  const ws = makeWorkspace({ name });
+  let calls = 0;
+  let read = 0;
+  try {
+    const packet = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: (opName, payload) => {
+        if (opName === "memory.list")
+          return Promise.resolve({ truncated: false, notes: [] });
+        if (opName !== "decision.list")
+          return Promise.resolve({ truncated: false, items: [] });
+        calls += 1;
+        const page = ((payload as { after?: number }).after ?? 0) + 1;
+        if (page === 1) read += 1;
+        const id = `d-${page}`;
+        const revision = revisionAt(read, page);
+        return Promise.resolve({
+          truncated: page < pages,
+          ...(page < pages ? { next: page } : {}),
+          decisions: [
+            {
+              id,
+              revision,
+              status: "adopted",
+              title: {
+                kind: "untrusted",
+                source: id,
+                text: `${id} v${revision}`,
+              },
+              updatedAt: `2026-12-21T00:0${page}:00Z`,
+            },
+          ],
+        });
+      },
+    }).catch((error: unknown) => error);
+    return { packet, calls };
+  } finally {
+    ws.cleanup();
+  }
+}
+
+test("write between decision pages returns the settled state and never the mixed one", async () => {
+  const { packet, calls } = await decisionReads(
+    "torn-decision-write",
+    2,
+    (read, page) => (read === 1 && page === 1 ? 1 : 2),
+  );
+  expect(packet).toMatchObject({
+    decisions: [
+      { id: "d-1", revision: 2 },
+      { id: "d-2", revision: 2 },
+    ],
+  });
+  expect(calls).toBe(6);
+}, 10_000);
+
+test("decision list that changes on every multi-page read refuses with no packet", async () => {
+  const { packet, calls } = await decisionReads(
+    "churning-decisions",
+    2,
+    (read) => read,
+  );
+  expect(packet).toMatchObject({
+    error: { code: "REVISION_CONFLICT", retry: "safe" },
+  });
+  expect(packet).not.toHaveProperty("decisions");
+  expect(calls).toBe(6);
+}, 10_000);
+
+test("stable decision list is read twice when paged and once when it fits one page", async () => {
+  const paged = await decisionReads("stable-paged-decisions", 2, () => 1);
+  expect(paged.packet).toMatchObject({
+    decisions: [{ id: "d-1" }, { id: "d-2" }],
+  });
+  expect(paged.calls).toBe(4);
+  const single = await decisionReads("single-page-decisions", 1, () => 1);
+  expect(single.packet).toMatchObject({ decisions: [{ id: "d-1" }] });
+  expect(single.calls).toBe(1);
+}, 10_000);
+
 test("top priority p0 beyond position 100 is still selected", async () => {
   const ws = makeWorkspace({ name: "prio-150" });
   try {
@@ -729,6 +834,37 @@ test("unavailable configured memory block refuses instead of returning empty pac
       error: { code: "UNAVAILABLE" },
     });
     expect(called).toBe(false);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+for (const memory of ["omitted", "disabled"] as const)
+  test(`preflight refuses when the Memory block is ${memory}`, () => {
+    const ws = makeWorkspace({ name: `mem-${memory}`, memory });
+    try {
+      const res = ws.cli(["preflight", "--json"]);
+      expect(res.exitCode).not.toBe(0);
+      expect(res.envelope.ok).toBe(false);
+      expect(res.envelope.error?.code, res.stdout).toBe("UNAVAILABLE");
+      expect(res.envelope.error?.message).toContain(
+        "Memory block is not enabled",
+      );
+      expect(res.envelope.error?.message).toContain(".forge/config.yaml");
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+test("enabled empty Memory block still returns a packet", () => {
+  const ws = makeWorkspace({ name: "mem-empty", memory: "enabled" });
+  try {
+    const res = ws.cli(["preflight", "--json"]);
+    expect(res.exitCode, res.stdout + res.stderr).toBe(0);
+    expect(res.envelope.ok).toBe(true);
+    expect(res.envelope.result?.decisions).toEqual([]);
+    expect(res.envelope.result?.notes).toEqual([]);
+    expect(res.envelope.result?.doc_drift).toEqual([]);
   } finally {
     ws.cleanup();
   }

@@ -384,19 +384,28 @@ function parseInspect(text: string): string | Response {
   return parsed.issue;
 }
 
-function inspectComments(value: unknown): InspectComment[] | undefined {
-  if (!isRecord(value) || !Array.isArray(value.records)) return undefined;
+export async function inspectComments(
+  read: (input: Record<string, unknown>) => Promise<unknown>,
+  id: string,
+): Promise<InspectComment[] | Response | undefined> {
   const comments: InspectComment[] = [];
-  for (const record of value.records) {
-    if (
-      !isRecord(record) ||
-      typeof record.key !== "string" ||
-      !isRecord(record.value) ||
-      typeof record.value.body !== "string"
-    )
-      return undefined;
-    comments.push({ id: record.key, body: record.value.body });
-  }
+  let cursor: unknown;
+  do {
+    const page = await read(cursor === undefined ? { id } : { id, cursor });
+    if (page instanceof Response) return page;
+    if (!isRecord(page) || !Array.isArray(page.records)) return undefined;
+    for (const record of page.records) {
+      if (
+        !isRecord(record) ||
+        typeof record.key !== "string" ||
+        !isRecord(record.value) ||
+        typeof record.value.body !== "string"
+      )
+        return undefined;
+      comments.push({ id: record.key, body: record.value.body });
+    }
+    cursor = page.cursor;
+  } while (cursor !== undefined);
   return comments;
 }
 
@@ -406,9 +415,11 @@ async function inspect(project: Project, request: Request): Promise<Response> {
   const input = { id: issue };
   const headResult = await internalRead(project, "cloud.head-show", input);
   if (headResult instanceof Response) return headResult;
-  const commentsResult = await internalRead(project, "issue.comments", input);
-  if (commentsResult instanceof Response) return commentsResult;
-  const comments = inspectComments(commentsResult);
+  const comments = await inspectComments(
+    (page) => internalRead(project, "issue.comments", page),
+    issue,
+  );
+  if (comments instanceof Response) return comments;
   if (
     !isRecord(headResult) ||
     typeof headResult.revision !== "number" ||

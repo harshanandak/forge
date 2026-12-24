@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "required": ["records"],
+  "properties": {
+    "records": {
+      "type": "array",
+      "items": {
+        "$ref": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/state.json#/$defs/StateRecord"
+      }
+    },
+    "truncated": {
+      "description": "Present only when more comments follow this page.",
+      "const": true
+    },
+    "cursor": {
+      "description": "Pass back to read the next page of comments for this issue.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    }
+  },
+  "additionalProperties": false
+}

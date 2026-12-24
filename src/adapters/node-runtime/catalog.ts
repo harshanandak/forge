@@ -36,7 +36,13 @@ export function localUpgradeCommand(
 
 /** Command hint for the locally installed package; never installs or executes code. */
 export function localForgeCommand(args: readonly string[]): string {
-  return ["npx", "forge", ...args].join(" ");
+  return ["npx", "forge", ...args.map(quoteArgument)].join(" ");
+}
+
+function quoteArgument(value: string): string {
+  return /^[\w@%+=:,./-]+$/.test(value)
+    ? value
+    : `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 /** Resolves installed packages only; never installs or runs package code. */

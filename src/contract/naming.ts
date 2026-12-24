@@ -41,6 +41,7 @@ export const SURFACE_NOUNS: readonly string[] = [
 export const CATALOG_TOOL_NAMES: readonly string[] = [
   "catalog_list",
   "catalog_describe",
+  "catalog_search",
   "catalog_call",
 ];
 
@@ -156,6 +157,13 @@ export function cliWords(
 export function flagName(property: string): string | undefined {
   if (!validatePropertyName(property).ok) return undefined;
   return property.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+}
+
+const PARSER_FLAGS = ["text", "json", "dry-run", "help", "input"];
+
+export function inputFlag(property: string): string | undefined {
+  const flag = flagName(property);
+  return flag === undefined || PARSER_FLAGS.includes(flag) ? undefined : flag;
 }
 
 /** The input property a CLI flag maps back to: `pre-release` maps to `preRelease`. */

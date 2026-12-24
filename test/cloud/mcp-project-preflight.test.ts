@@ -14,8 +14,19 @@ import {
   PREFLIGHT_MAX_BYTES,
   type PreflightPacket,
 } from "../../src/blocks/work/project-preflight.ts";
+import { runCommand } from "../../cloud/src/issue-commands.ts";
 import { MAX_SCAN_BYTES } from "../../cloud/src/issue-list.ts";
-import { preflightV3Project } from "../../cloud/src/v3-preflight.ts";
+import {
+  preflightV3Project,
+  assertSnapshotRev,
+  activeDecisionSnapshot,
+} from "../../cloud/src/v3-preflight.ts";
+import { commandV3 } from "../../cloud/src/v3-commands.ts";
+import { mcpCommandV3 } from "../../cloud/src/v3-orient-claim.ts";
+import {
+  resolveSnapshotRev,
+  SNAPSHOT_REV_INVALID_MESSAGE,
+} from "../../cloud/src/mcp-idempotency.ts";
 import { observeV3Work, type V3Image } from "../../cloud/src/v3-store.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";
@@ -555,4 +566,419 @@ test("pinned /mcp: project_preflight names the pinned project and refuses anothe
   const refused = (await foreign.json()) as ToolReply;
   expect(refused.result.isError).toBe(true);
   expect(refused.result.content[0]?.text).toMatch(/^WRONG_SCOPE:/);
+});
+
+const hostOf = (overrides: Record<string, unknown> = {}) => ({
+  project: "a",
+  device: owner,
+  principal: ["owner", owner, owner] as const,
+  prefix: "forge",
+  expiresAt: time + 3_600_000,
+  now: time,
+  mcp: true as const,
+  fillHeldLease: true as const,
+  ...overrides,
+});
+
+const cmdBody = (
+  op: string,
+  input: Record<string, unknown>,
+  requestId: string,
+  snapshotRev?: string,
+  context: Record<string, unknown> = {},
+) =>
+  JSON.stringify({
+    requestId,
+    op,
+    input,
+    ...(snapshotRev === undefined ? {} : { snapshotRev }),
+    context: {
+      actor: { kind: "agent", id: owner },
+      session: { id: owner },
+      ...context,
+    },
+  });
+
+const failureOf = (
+  run: () => unknown,
+): {
+  code?: string | undefined;
+  message?: string | undefined;
+  observed?: unknown;
+} => {
+  try {
+    run();
+  } catch (error) {
+    const e = (
+      error as {
+        error?: { code?: string; message?: string; observed?: unknown };
+      }
+    ).error;
+    return { code: e?.code, message: e?.message, observed: e?.observed };
+  }
+  return {};
+};
+
+const asyncFailureOf = async (
+  run: () => Promise<unknown>,
+): Promise<{
+  code?: string | undefined;
+  message?: string | undefined;
+  observed?: unknown;
+}> => {
+  try {
+    await run();
+  } catch (error) {
+    const e = (
+      error as {
+        error?: { code?: string; message?: string; observed?: unknown };
+      }
+    ).error;
+    return { code: e?.code, message: e?.message, observed: e?.observed };
+  }
+  return {};
+};
+
+test("snapshot_rev refuses stale write with active decision ids and succeeds after fresh preflight", async () => {
+  const { f, db, image } = await openImage();
+  try {
+    seedDecision(image, 1, "Initial rule");
+    const first = preflightV3Project(db, image, {}, time, "forge", "a");
+    seedDecision(image, 2, "Second rule");
+    const headBefore = image.head;
+    const stagedBefore = image.staged.length;
+    const stale = failureOf(() =>
+      commandV3(
+        db,
+        f.seal(),
+        image,
+        cmdBody(
+          "issue.create",
+          { title: "Outdated write" },
+          "snap-1",
+          first.snapshot_rev,
+        ),
+        hostOf(),
+      ),
+    );
+    expect(stale.code).toBe("STALE_SNAPSHOT");
+    expect(stale.message).toContain("ADR-001");
+    expect(stale.message).toContain("ADR-002");
+    expect(stale.message).toContain("project_preflight");
+    expect(image.head).toBe(headBefore);
+    expect(image.staged.length).toBe(stagedBefore);
+    expect(image.stale).toBe(false);
+    expect(image.entries.record.size).toBe(0);
+    const fresh = preflightV3Project(db, image, {}, time, "forge", "a");
+    expect(fresh.snapshot_rev).not.toBe(first.snapshot_rev);
+    const ok = commandV3(
+      db,
+      f.seal(),
+      image,
+      cmdBody(
+        "issue.create",
+        { title: "Fresh write" },
+        "snap-2",
+        fresh.snapshot_rev,
+      ),
+      hostOf(),
+    );
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { result: { id: string } }).result.id).toBe(
+      "forge-1",
+    );
+  } finally {
+    f.db.close();
+  }
+});
+
+test("snapshot_rev rejects malformed values at adapter and command layers", async () => {
+  for (const bad of [
+    "",
+    "sha256:short",
+    "SHA256:" + "a".repeat(64),
+    "sha256:" + "g".repeat(64),
+    42,
+    null,
+  ]) {
+    const resolved = resolveSnapshotRev("issue.create", {
+      title: "x",
+      snapshot_rev: bad,
+    });
+    expect(resolved).toEqual({
+      kind: "invalid",
+      message: SNAPSHOT_REV_INVALID_MESSAGE,
+    });
+  }
+  const f = await setupEdge({ membership: { a: ["user_member"] } });
+  const response = await f.post(
+    await f.token(),
+    callTool("issue_create", { title: "bad rev", snapshot_rev: "not-a-sha" }),
+  );
+  const reply = (await response.json()) as ToolReply;
+  expect(reply.result.isError).toBe(true);
+  expect(reply.result.content[0]?.text).toContain("INPUT_INVALID");
+  const { f: local, db, image } = await openImage();
+  try {
+    const refused = failureOf(() =>
+      commandV3(
+        db,
+        local.seal(),
+        image,
+        cmdBody("issue.create", { title: "x" }, "snap-bad", "sha256:bad"),
+        hostOf(),
+      ),
+    );
+    expect(refused.code).toBe("INPUT_INVALID");
+    const onRead = failureOf(() =>
+      commandV3(
+        db,
+        local.seal(),
+        image,
+        cmdBody("issue.list", {}, "snap-read", "sha256:" + "0".repeat(64)),
+        hostOf(),
+      ),
+    );
+    expect(onRead.code).toBe("INPUT_INVALID");
+  } finally {
+    local.db.close();
+  }
+});
+
+test("a stale write that would also be refused records nothing, so a fresh retry can reuse its id", async () => {
+  const { f, db, image } = await openImage();
+  try {
+    seedDecision(image, 1, "Initial rule");
+    const first = preflightV3Project(db, image, {}, time, "forge", "a");
+    seedDecision(image, 2, "Second rule");
+    const headBefore = image.head;
+    const comment = (snapshotRev: string) =>
+      failureOf(() =>
+        commandV3(
+          db,
+          f.seal(),
+          image,
+          cmdBody(
+            "issue.comment",
+            { id: "forge-99", body: "On a missing issue" },
+            "snap-missing",
+            snapshotRev,
+          ),
+          hostOf(),
+        ),
+      );
+    expect(comment(first.snapshot_rev).code).toBe("STALE_SNAPSHOT");
+    expect(image.head).toBe(headBefore);
+    const fresh = preflightV3Project(db, image, {}, time, "forge", "a");
+    expect(comment(fresh.snapshot_rev).code).toBe("NOT_FOUND");
+    expect(image.head).toBe(headBefore + 1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("a project on the older store refuses snapshot_rev instead of ignoring it", () => {
+  const opened: string[] = [];
+  const refused = failureOf(() =>
+    runCommand(
+      cmdBody(
+        "issue.create",
+        { title: "Unchecked" },
+        "snap-older",
+        `sha256:${"a".repeat(64)}`,
+      ),
+      {
+        ...hostOf(),
+        idPrefix: "forge",
+        recheck: () => undefined,
+        open: () => {
+          opened.push("store");
+          throw new Error("The store must stay closed");
+        },
+      } as never,
+    ),
+  );
+  expect(refused.code).toBe("INPUT_INVALID");
+  expect(refused.message).toContain("snapshot_rev");
+  expect(opened).toEqual([]);
+});
+
+test("committed replay still replays after active decisions move on", async () => {
+  const { f, db, image } = await openImage();
+  try {
+    seedDecision(image, 1, "Initial rule");
+    const first = preflightV3Project(db, image, {}, time, "forge", "a");
+    const created = commandV3(
+      db,
+      f.seal(),
+      image,
+      cmdBody(
+        "issue.create",
+        { title: "Replayable" },
+        "snap-replay",
+        first.snapshot_rev,
+      ),
+      hostOf(),
+    );
+    expect(created.status).toBe(200);
+    const createdResult = (await created.json()) as { result: { id: string } };
+    const next = recovered(db, f.seal());
+    seedDecision(next, 2, "Moved rule");
+    const replayed = commandV3(
+      db,
+      f.seal(),
+      next,
+      cmdBody(
+        "issue.create",
+        { title: "Replayable" },
+        "snap-replay",
+        first.snapshot_rev,
+      ),
+      hostOf(),
+    );
+    expect(replayed.status).toBe(200);
+    const replayedResult = (await replayed.json()) as {
+      result: { id: string };
+    };
+    expect(replayedResult.result.id).toBe(createdResult.result.id);
+    const conflict = failureOf(() =>
+      commandV3(
+        db,
+        f.seal(),
+        next,
+        cmdBody("issue.create", { title: "Replayable" }, "snap-replay"),
+        hostOf(),
+      ),
+    );
+    expect(conflict.code).toBe("INPUT_CONFLICT");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("orient_and_claim returns STALE_SNAPSHOT as an error instead of claimed:false", async () => {
+  const { f, db, image } = await openImage();
+  try {
+    seedDecision(image, 1, "Initial rule");
+    seedIssue(image, 1, { title: "Claim target" });
+    const first = preflightV3Project(db, image, {}, time, "forge", "a");
+    seedDecision(image, 2, "New rule");
+    const stale = await asyncFailureOf(() =>
+      mcpCommandV3(
+        db,
+        f.seal(),
+        image,
+        cmdBody(
+          "cloud.orient-and-claim",
+          { id: "forge-1" },
+          "oc-stale",
+          first.snapshot_rev,
+        ),
+        hostOf(),
+      ),
+    );
+    expect(stale.code).toBe("STALE_SNAPSHOT");
+    expect(stale.message).toContain("ADR-002");
+    expect(image.entries.lease.size).toBe(0);
+    const fresh = preflightV3Project(db, image, {}, time, "forge", "a");
+    const claimed = await mcpCommandV3(
+      db,
+      f.seal(),
+      image,
+      cmdBody(
+        "cloud.orient-and-claim",
+        { id: "forge-1" },
+        "oc-fresh",
+        fresh.snapshot_rev,
+      ),
+      hostOf(),
+    );
+    expect(claimed.status).toBe(200);
+    const body = (await claimed.json()) as { result: { claimed: boolean } };
+    expect(body.result.claimed).toBe(true);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("two writers racing on snapshot_rev: stale writer refuses and omission still succeeds", async () => {
+  const { f, db, image } = await openImage();
+  try {
+    seedDecision(image, 1, "Rule one");
+    const snap1 = preflightV3Project(db, image, {}, time, "forge", "a");
+    const w1 = commandV3(
+      db,
+      f.seal(),
+      image,
+      cmdBody(
+        "issue.create",
+        { title: "Winner" },
+        "race-1",
+        snap1.snapshot_rev,
+      ),
+      hostOf(),
+    );
+    expect(w1.status).toBe(200);
+    const next = recovered(db, f.seal());
+    seedDecision(next, 2, "Rule two");
+    const loser = failureOf(() =>
+      commandV3(
+        db,
+        f.seal(),
+        next,
+        cmdBody(
+          "issue.create",
+          { title: "Loser" },
+          "race-2",
+          snap1.snapshot_rev,
+        ),
+        hostOf(),
+      ),
+    );
+    expect(loser.code).toBe("STALE_SNAPSHOT");
+    expect(next.entries.record.size).toBe(1);
+    const omitted = commandV3(
+      db,
+      f.seal(),
+      next,
+      cmdBody("issue.create", { title: "No snapshot_rev" }, "race-3"),
+      hostOf(),
+    );
+    expect(omitted.status).toBe(200);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("assertSnapshotRev caps active decision ids and matches activeDecisionSnapshot", async () => {
+  const { f, db, image } = await openImage();
+  try {
+    for (let n = 1; n <= 25; n += 1) seedDecision(image, n, `Rule ${n}`);
+    const snap = activeDecisionSnapshot(
+      db,
+      image,
+      image.root.incarnation as string,
+    );
+    expect(snap.activeDecisionIds).toHaveLength(25);
+    const packet = preflightV3Project(db, image, {}, time, "forge", "a");
+    expect(snap.snapshotRev).toBe(packet.snapshot_rev);
+    const refused = failureOf(() =>
+      assertSnapshotRev(
+        db,
+        image,
+        image.root.incarnation as string,
+        "sha256:" + "0".repeat(64),
+      ),
+    );
+    expect(refused.code).toBe("STALE_SNAPSHOT");
+    const observed = refused.observed as {
+      active_decision_ids: string[];
+      omitted: number;
+    };
+    expect(observed.active_decision_ids).toHaveLength(20);
+    expect(observed.omitted).toBe(5);
+    expect(refused.message).toContain("(+5 more)");
+  } finally {
+    f.db.close();
+  }
 });

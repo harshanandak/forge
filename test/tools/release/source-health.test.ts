@@ -14,23 +14,26 @@ const env = {
   GITHUB_OUTPUT: "unused",
 };
 const names = [
-  "Verify (ubuntu-latest, Node 24, shard 1/2)",
+  "Verify (ubuntu-latest, Node 24, tests, shard 1/2)",
   "Verify (ubuntu-latest, Node 24, tests, shard 2/2)",
   "Verify (windows-latest, Node 24, tests, shard 1/4)",
   "Verify (windows-latest, Node 24, tests, shard 2/4)",
   "Verify (windows-latest, Node 24, tests, shard 3/4)",
   "Verify (windows-latest, Node 24, tests, shard 4/4)",
-  "Verify main (ubuntu-latest, Node 26, shard 1/2)",
+  "Verify main (ubuntu-latest, Node 26, tests, shard 1/2)",
   "Verify main (ubuntu-latest, Node 26, tests, shard 2/2)",
-  "Verify main (macos-latest, Node 24, shard 1/3)",
+  "Verify main (macos-latest, Node 24, tests, shard 1/3)",
   "Verify main (macos-latest, Node 24, tests, shard 2/3)",
   "Verify main (macos-latest, Node 24, tests, shard 3/3)",
-  "Verify main (windows-latest, Node 24, pack)",
   "Verify Node 26 (windows-latest, tests) 1/3",
   "Verify Node 26 (windows-latest, tests) 2/3",
   "Verify Node 26 (windows-latest, tests) 3/3",
-  "Verify Node 26 (windows-latest, pack)",
-  "Verify Node 26 (macos-latest, pack)",
+  "Verify packed (ubuntu-latest, Node 24)",
+  "Verify packed (ubuntu-latest, Node 26)",
+  "Verify packed (macos-latest, Node 24)",
+  "Verify packed (macos-latest, Node 26)",
+  "Verify packed (windows-latest, Node 24)",
+  "Verify packed (windows-latest, Node 26)",
   "Pack artifact",
   "Serve conformance (packed)",
   "CI Gate",
@@ -40,8 +43,8 @@ const names = [
   "Speed main (windows-latest, Node 24)",
   "Comment guard (windows-latest, Node 24)",
   "Native client (ubuntu-latest)",
-  "Native client (macos-latest)",
   "Native client (windows-latest)",
+  "Native client on macOS",
   "Native packages (linux-x64)",
   "Native packages (linux-arm64)",
   "Native packages (darwin-arm64)",
@@ -56,7 +59,7 @@ const run = {
   repository: { full_name: repo },
   head_repository: { full_name: repo },
   path: ".github/workflows/ci.yml",
-  event: "push",
+  event: "workflow_dispatch",
   head_branch: "main",
   head_sha: main,
   status: "completed",
@@ -71,7 +74,7 @@ const jobs = names.map((name) => ({
   conclusion: "success",
 }));
 const leaf = jobs.find(
-  (job) => job.name === "Verify Node 26 (macos-latest, pack)",
+  (job) => job.name === "Verify packed (macos-latest, Node 26)",
 )!;
 const sourcePath = "/actions/runs/12345";
 const attemptJobs = (id: number, attempt: number) =>
@@ -107,7 +110,7 @@ function fixture() {
       return { ref: "refs/heads/main", object: { sha: live } };
     if (path === listRuns) {
       expect(query.get("branch")).toBe("main");
-      expect(query.get("event")).toBe("push");
+      expect(query.get("event")).toBe("workflow_dispatch");
       expect(query.get("head_sha")).toBe(live);
       return collection("workflow_runs", runs, page);
     }
@@ -198,13 +201,25 @@ test.each([
   [
     "aggregate substituted",
     jobs.map((job) =>
-      job === leaf ? { ...leaf, name: "Verify Node 26" } : job,
+      job === leaf ? { ...leaf, name: "Verify packed" } : job,
     ),
   ],
   [
     "skipped",
     jobs.map((job) =>
       job === leaf ? { ...leaf, conclusion: "skipped" } : job,
+    ),
+  ],
+  [
+    "cancelled",
+    jobs.map((job) =>
+      job === leaf ? { ...leaf, conclusion: "cancelled" } : job,
+    ),
+  ],
+  [
+    "scheduled",
+    jobs.map((job) =>
+      job === leaf ? { ...leaf, name: `packages / ${leaf.name}` } : job,
     ),
   ],
   ["duplicate", [...jobs, leaf]],
@@ -254,6 +269,37 @@ test.each([
   },
   1000,
 );
+
+test.each([
+  ["push", { event: "push" }, "event"],
+  ["pull request", { event: "pull_request" }, "event"],
+  ["scheduled", { event: "schedule" }, "event"],
+  ["package", { path: ".github/workflows/ci-packages.yml" }, "path"],
+  ["nightly Mac", { path: ".github/workflows/ci-macos-nightly.yml" }, "path"],
+  ["other branch", { head_branch: "topic" }, "head_branch"],
+  ["other commit", { head_sha: historical }, "head_sha"],
+  ["cancelled", { conclusion: "cancelled" }, "conclusion"],
+])(
+  "release source refuses a supplied %s run and names the mismatch",
+  async (_label, patch, field) => {
+    const f = fixture();
+    f.source({ ...run, ...patch });
+    const result = await f.run();
+    expect(result).toMatchObject({ code: 1, writes: [] });
+    expect(result.log).toContain(field);
+  },
+  1000,
+);
+
+test("release source says which run to start when none exists", async () => {
+  const f = fixture();
+  f.runs([]);
+  expect(await f.run()).toEqual({
+    code: 1,
+    writes: [],
+    log: "release source: missing full CI run started by hand on main",
+  });
+}, 1000);
 
 test("release source refuses stale dispatch and source SHAs", async () => {
   const f = fixture();

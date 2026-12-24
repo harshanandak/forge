@@ -7,6 +7,7 @@ import { runWithin } from "../../../tools/pack-smoke/bounded.ts";
 for (const mode of [
   "zombies",
   "gone",
+  "reused",
   "live",
   "unknown",
   "other",

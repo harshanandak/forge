@@ -30,6 +30,11 @@
       "summary": "List the available commands with a one-sentence summary each. Use catalog.describe for one command's full contract, or full for all of them.",
       "examples": [{ "input": {} }, { "input": { "full": true } }]
     },
+    "catalog.search": {
+      "title": "Search commands",
+      "summary": "Find commands matching plain words in their names, summaries and docs. Use catalog.describe for schemas and catalog.call to run one.",
+      "examples": [{ "input": { "query": "orient issue", "limit": 5 } }]
+    },
     "catalog.call": {
       "title": "Call a command",
       "summary": "Invoke a command by its operation name.",
@@ -44,6 +49,11 @@
       "title": "Check a block",
       "summary": "Validate a block and report its digest.",
       "examples": [{ "input": { "path": "./example-block" } }]
+    },
+    "block.reconcile": {
+      "title": "Reconcile custom blocks",
+      "summary": "Show each configured custom block's readiness, missing admission or effect grants, and repair commands without modifying anything.",
+      "examples": [{ "input": {} }]
     },
     "block.admit": {
       "title": "Admit a block",

@@ -14,14 +14,19 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import {
   CLOUD_REPLY_REFRESH_AFTER_MS,
+  CLOUD_REPLY_REFRESH_CYCLE_MS,
   CLOUD_REPLY_REFRESH_IDLE_MS,
 } from "../../src/assembly/cloud-refresher.ts";
+import { CLOUD_REPLY_FRESH_MS } from "../../src/assembly/cloud-reply-reads.ts";
 import {
   CLOUD_REPLY_REFRESH_ENV,
   cloudReplyRefresherEnvironment,
   startCloudReplyRefresher,
 } from "../../src/assembly/cloud-refresher-launch.ts";
-import { runCloudReplyRefresherProcess } from "../../src/assembly/cloud-refresher-process.ts";
+import {
+  readCloudReplyRefresherConfig,
+  runCloudReplyRefresherProcess,
+} from "../../src/assembly/cloud-refresher-process.ts";
 import { cloudReplyCacheSecurity } from "../../src/assembly/cloud-replica.ts";
 import { lockDirectory } from "../../src/adapters/fs/clone-files.ts";
 import type { ProcessHandoffPort } from "../../src/ports/process-handoff.ts";
@@ -1106,6 +1111,152 @@ test("credential reads from separate stores never overlap in the handle store an
       token,
     ]);
     expect(most).toBe(1);
+  } finally {
+    s.close();
+  }
+});
+
+test("startCloudReplyRefresher refuses a relative home or invalid device before writing a stamp or spawning", () => {
+  const s = fx.sandbox();
+  try {
+    for (const [home, device] of [
+      ["relative/home", "dev-1"],
+      [s.home, "dev 1"],
+      [s.home, "dev/1"],
+      [s.home, "dev\\1"],
+      [s.home, ""],
+    ] as const) {
+      let starts = 0;
+      let writes = 0;
+      const started = startCloudReplyRefresher({
+        key: KEY,
+        home,
+        device,
+        cwd: s.root,
+        env: {},
+        session: {
+          readMeta: () => undefined,
+          writeMeta: () => {
+            writes += 1;
+            return true;
+          },
+        },
+        handoff: {
+          start: () => {
+            starts += 1;
+            return Promise.resolve();
+          },
+        },
+        now: () => NOW,
+      });
+      expect(started).toBe(false);
+      expect(writes).toBe(0);
+      expect(starts).toBe(0);
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("readCloudReplyRefresherConfig refuses malformed configs", () => {
+  const s = fx.sandbox();
+  try {
+    const valid2 = {
+      schema: 2,
+      origin: fx.ORIGIN,
+      home: s.home,
+      device: "dev-1",
+      projects: [{ identity: KEY.identity, project: KEY.project }],
+    };
+    const cases: readonly [string, Record<string, unknown>][] = [
+      ["unknown schema", { ...valid2, schema: 3 }],
+      ["extra key", { ...valid2, extra: true }],
+      ["relative home", { ...valid2, home: "relative/home" }],
+      ["device with whitespace", { ...valid2, device: "dev 1" }],
+      ["empty projects", { ...valid2, projects: [] }],
+      [
+        "duplicate project",
+        {
+          ...valid2,
+          projects: [
+            { identity: KEY.identity, project: KEY.project },
+            { identity: KEY.identity, project: KEY.project },
+          ],
+        },
+      ],
+    ];
+    for (const [label, config] of cases) {
+      expect(
+        readCloudReplyRefresherConfig({
+          [CLOUD_REPLY_REFRESH_ENV]: JSON.stringify(config),
+        }),
+        label,
+      ).toBeUndefined();
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("an open socket keeps reads fresh without polling until a push names the issue or the socket drops", async () => {
+  const s = fx.sandbox();
+  try {
+    await seeded(s, NOW);
+    const net = fx.network(() => answer());
+    const clock = controlledClock(NOW);
+    const sockets = fakeSockets();
+    const cache = (await openReplyCache(
+      s.home,
+      KEY,
+      cloudReplyCacheSecurity(),
+    ))!;
+    const running = runCloudReplyRefresherProcess(configEnv(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: sockets.factory,
+      syncTimers: recordingSyncTimers().timers,
+    });
+    const settle = async () => {
+      for (let turn = 0; turn < 5; turn += 1) await flush();
+    };
+    const pass = async (ms: number) => {
+      let oldest = 0;
+      for (let gone = 0; gone < ms; gone += CLOUD_REPLY_REFRESH_CYCLE_MS) {
+        clock.advance(CLOUD_REPLY_REFRESH_CYCLE_MS);
+        await settle();
+        const entry = cache.read("issue.show", INPUT, clock.now())!;
+        oldest = Math.max(oldest, clock.now() - entry.fetchedAt);
+      }
+      return oldest;
+    };
+    const frame = (value: object) =>
+      sockets.created[0]!.frame(
+        JSON.stringify({ epoch: "sha256:abc", ...value }),
+      );
+    try {
+      const socket = await sockets.first;
+      await settle();
+      socket.open();
+      frame({ type: "ok", head: 8, reply: "hello", last: true });
+      await pass(3_000);
+      expect(net.calls).toHaveLength(1);
+      expect(await pass(30_000)).toBeLessThan(CLOUD_REPLY_FRESH_MS);
+      expect(net.calls).toHaveLength(1);
+      frame({ type: "changed", head: 9, issues: ["forge-2"] });
+      await pass(3_000);
+      expect(net.calls).toHaveLength(1);
+      frame({ type: "changed", head: 10, issues: ["forge-1"] });
+      await pass(3_000);
+      expect(net.calls).toHaveLength(2);
+      socket.emitClose({ code: 1006 });
+      await pass(5_000);
+      expect(net.calls.length).toBeGreaterThanOrEqual(6);
+    } finally {
+      clock.finish();
+      await running.catch(() => undefined);
+      cache.close();
+    }
   } finally {
     s.close();
   }

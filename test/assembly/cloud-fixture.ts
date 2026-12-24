@@ -18,6 +18,8 @@ import { realFileProbe } from "../../src/adapters/process/resolve.ts";
 import { spawnSync } from "node:child_process";
 import { gitExecutable } from "../../tools/git-executable.ts";
 import { gitFixtureDirectory } from "../fixtures/git-resolution.ts";
+import { removeFixtureRoot } from "../blocks/report/fixture-cleanup.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 import { reopenGitScope } from "../../src/assembly/saved-git-scope.ts";
 import type { CloudFetch } from "../../src/adapters/http/index.ts";
 import type {
@@ -56,6 +58,7 @@ export function persistedRootsFixture() {
   git([
     "-C",
     project,
+    ...NO_BACKGROUND_WORKTREE_PRUNE,
     "-c",
     "user.name=Fixture",
     "-c",
@@ -347,7 +350,7 @@ export function sandbox(options: { manifest?: boolean } = {}): Sandbox {
     deviceRoot,
     credentials: join(home, ".forge", "cloud", "credentials.json"),
     binding: join(root, ".forge", "cloud.json"),
-    close: () => rmSync(dir, { recursive: true, force: true }),
+    close: () => removeFixtureRoot(dir),
   };
 }
 

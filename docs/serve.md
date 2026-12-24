@@ -76,9 +76,14 @@ restart keeps the epoch.
   `401 AUTH_REQUIRED`; a malformed bearer on command and state routes is
   `403 AUTH_FORBIDDEN`; a wrong admin bearer on admin routes is
   `401 AUTH_INVALID`. Client `X-Forge-Owner*` headers are never trusted.
-- Requests for one project run through a per-project queue that spans the
-  first auth check, the bounded body read, the second auth check and the
-  synchronous handler call, so a revoke between checks stops the handler.
+- Requests for one project run through a per-project queue. A `POST` checks
+  its token in the queue, reads its body outside it, then checks the token
+  again in the queue just before the handler, so a slow upload does not block
+  the project and a revoke during the upload stops the handler.
+- One device token uploads one body at a time and may have 16 unfinished
+  uploads. The next one is `503 UNAVAILABLE` and safe to retry. Admin uploads
+  are counted per route. A body that does not arrive within 60 seconds is
+  `400 INPUT_INVALID`.
 - Body bounds mirror the Worker: 8 KiB lease routes, 512 KiB commands and
   2 MiB restore pages.
 - `POST /p/<projectId>/restore/promote` and `POST /p/<projectId>/restore/resume`
@@ -187,8 +192,8 @@ Transports:
   prompts would fail) and opens no public ports: connections are outbound
   SSH plus a loopback forward to the serve port (default 8787, override
   with `--serve-port`; `--local-port` picks the client-side port). A small
-  detached supervisor (`~/.forge/cloud/remote-tunnel.json` holds its pid
-  and state) health-checks `/healthz` and reconnects `ssh` with backoff;
+  detached supervisor (a `~/.forge/cloud/remote-tunnel.*.json` file for each
+  checkout holds its pid and state) health-checks `/healthz` and reconnects `ssh` with backoff;
   `forge remote disconnect` stops it. Keep `forge serve` bound to
   loopback on the serve host in this setup.
 - **Tailscale / Headscale.** Join the serve host to the tailnet and bind

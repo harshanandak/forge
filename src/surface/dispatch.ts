@@ -13,10 +13,11 @@ import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
 import type {
   AmbientContext,
   Caller,
+  ForgeError,
   ResultEnvelope,
   OperationDeclaration,
 } from "../generated/types.ts";
-import type { McpCandidate } from "../contract/mcp.ts";
+import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
 import type { SurfaceCatalog } from "./catalog.ts";
 import { displayEnvelope, failure } from "./result.ts";
 import { discoveryOperations } from "./discovery.ts";
@@ -28,6 +29,11 @@ export interface ReportFailure {
   readonly code: string;
   readonly kind: "bug" | "missing" | "friction";
   readonly message: string;
+}
+
+export interface CatalogCallPolicy {
+  readonly refuseWrite?: (entry: McpCandidate) => ForgeError | undefined;
+  readonly callHint?: (entry: McpCandidate) => string;
 }
 
 export interface CallOptions {
@@ -44,6 +50,7 @@ export interface CallOptions {
   readonly dryRun?: boolean;
   readonly explicitContext?: boolean;
   readonly cacheReplies?: boolean;
+  readonly catalogCallPolicy?: CatalogCallPolicy;
   /** The embedding resolves local identity only when the declared context needs it. */
   readonly resolveContext?: (
     declaration: OperationDeclaration,
@@ -98,6 +105,103 @@ function publicEntry(entry: McpCandidate): McpCandidate {
   if (!discoveryOperations.includes(entry)) return withRetrySchema(entry);
   const { blockId: _block, declaredOp: _declared, ...shown } = entry;
   return shown;
+}
+
+const DEFAULT_SEARCH_LIMIT = 10;
+const MAX_SEARCH_LIMIT = 20;
+
+function oneLineSummary(summary: string): string {
+  const firstSentence = /^.*?[.!?](?=\s|$)/s.exec(summary)?.[0];
+  return (firstSentence ?? summary).replace(/\s+/g, " ").trim();
+}
+
+function wordTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function searchEntry(
+  entry: McpCandidate,
+  callHint?: (entry: McpCandidate) => string,
+): {
+  op: string;
+  declaredOp?: string;
+  summary: string;
+  effects: readonly string[];
+  call: string;
+} {
+  const { op, declaredOp, declaration, docs } = entry;
+  return {
+    op,
+    ...(declaredOp !== undefined && declaredOp !== op ? { declaredOp } : {}),
+    summary: oneLineSummary(docs.summary),
+    effects: declaration.effects,
+    call:
+      callHint !== undefined
+        ? callHint(entry)
+        : op.startsWith("catalog.")
+          ? op
+          : `catalog.call { op: "${op}" }`,
+  };
+}
+
+function scoreCandidate(
+  entry: McpCandidate,
+  tokens: readonly string[],
+): { matchedTokens: number; score: number } {
+  const opText = `${entry.op} ${entry.declaredOp ?? ""}`.toLowerCase();
+  const opWords = new Set(wordTokens(opText));
+  const titleText = entry.docs.title.toLowerCase();
+  const titleWords = new Set(wordTokens(titleText));
+  const summaryText = entry.docs.summary.toLowerCase();
+  const summaryWords = new Set(wordTokens(summaryText));
+  const descriptionText = (entry.docs.description ?? "").toLowerCase();
+  const descriptionWords = new Set(wordTokens(descriptionText));
+  let matchedTokens = 0;
+  let score = 0;
+  for (const token of tokens) {
+    let tokenScore = 0;
+    if (opWords.has(token)) tokenScore += 10;
+    else if (opText.includes(token)) tokenScore += 5;
+    if (titleWords.has(token)) tokenScore += 4;
+    else if (titleText.includes(token)) tokenScore += 1;
+    if (summaryWords.has(token)) tokenScore += 3;
+    else if (summaryText.includes(token)) tokenScore += 1;
+    if (descriptionWords.has(token)) tokenScore += 2;
+    else if (descriptionText.includes(token)) tokenScore += 1;
+    if (tokenScore > 0) {
+      matchedTokens += 1;
+      score += tokenScore;
+    }
+  }
+  return { matchedTokens, score };
+}
+
+function searchCatalog(
+  entries: readonly McpCandidate[],
+  query: string,
+  requestedLimit?: number,
+  callHint?: (entry: McpCandidate) => string,
+) {
+  const tokens = [...new Set(wordTokens(query))];
+  if (tokens.length === 0) return [];
+  const limit = Math.min(
+    requestedLimit ?? DEFAULT_SEARCH_LIMIT,
+    MAX_SEARCH_LIMIT,
+  );
+  return entries
+    .map((entry) => ({ entry, ...scoreCandidate(entry, tokens) }))
+    .filter((item) => item.matchedTokens > 0)
+    .sort(
+      (a, b) =>
+        b.matchedTokens - a.matchedTokens ||
+        b.score - a.score ||
+        (a.entry.op < b.entry.op ? -1 : a.entry.op > b.entry.op ? 1 : 0),
+    )
+    .slice(0, limit)
+    .map((item) => searchEntry(item.entry, callHint));
 }
 
 function compactEntry({ op, declaredOp, docs }: McpCandidate): {
@@ -239,6 +343,19 @@ async function dispatchRaw(
         : entries.map(compactEntry),
     );
   }
+  if (op === "catalog.search") {
+    const args = input as { query: string; limit?: number };
+    const entries = visible(catalog, options.caller, options.readOnly);
+    return success(
+      op,
+      searchCatalog(
+        entries,
+        args.query,
+        args.limit,
+        options.catalogCallPolicy?.callHint,
+      ),
+    );
+  }
   if (op === "catalog.describe") {
     const { op: name } = input as { op: string };
     const entry = visible(catalog, options.caller, options.readOnly, name).find(
@@ -266,6 +383,27 @@ async function dispatchRaw(
     if (!checked.ok)
       return failure("INPUT_INVALID", "Invalid catalog invocation request.");
     const request = checked.value;
+    if (options.catalogCallPolicy !== undefined && !options.readOnly) {
+      const target = [...discoveryOperations, ...catalog.list(request.op)].find(
+        (candidate) => candidate.op === request.op,
+      );
+      if (
+        target !== undefined &&
+        (target.declaration.callers?.includes(options.caller) ??
+          options.caller === "human") &&
+        target.declaration.effects.length > 0
+      ) {
+        const error = options.catalogCallPolicy.refuseWrite?.(target);
+        if (error !== undefined)
+          return {
+            ok: false,
+            op: request.op,
+            status: "FAIL",
+            error,
+            warnings: [],
+          };
+      }
+    }
     return dispatch(catalog, request.op, request.input, {
       caller: options.caller,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -372,16 +510,17 @@ async function dispatchRaw(
             options.explicitContext === true,
           );
     const call = namedLease(entry, input, context);
+    const held = await heldContext(catalog, op, call.input, {
+      ...options,
+      context: call.context,
+    });
     const request = {
       schemaVersion: "forge.invocation/1",
       requestId: options.requestId ?? randomUUID(),
       op,
       input: call.input,
       caller: options.caller,
-      context: await heldContext(catalog, op, call.input, {
-        ...options,
-        context: call.context,
-      }),
+      context: held.context,
       ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
     } as const;
     const result = await catalog.invoke(
@@ -389,6 +528,27 @@ async function dispatchRaw(
       options.signal,
       options.cacheReplies === true ? { cacheReplies: true } : undefined,
     );
+    if (
+      held.leaseMissing &&
+      !result.ok &&
+      result.error.code === "CONTEXT_MISSING" &&
+      result.error.missing?.length === 1 &&
+      result.error.missing[0] === "leaseGeneration"
+    ) {
+      const id = String(record(call.input)?.id);
+      const acquire = acquireById(catalog, op);
+      return {
+        ...result,
+        error: {
+          ...result.error,
+          message: `The ${acquire?.op.split(".")[1] ?? "lease"} on ${id} expired or is not held.`,
+          repair:
+            acquire === undefined
+              ? "Take the lease again and try again."
+              : `Run \`${cliOperation(acquire).replaceAll(".", " ")} ${id}\` and try again.`,
+        },
+      };
+    }
     if (!result.ok && result.error.code === "INTERNAL")
       notifyReportFailure(options, {
         op,
@@ -474,6 +634,25 @@ function namedLease(
     : { input, context };
 }
 
+function acquireById(
+  catalog: SurfaceCatalog,
+  op: string,
+): McpCandidate | undefined {
+  const noun = `${op.split(".")[0]}.`;
+  return catalog.list().find(({ op: candidate, declaration, inputSchema }) => {
+    const { required } = inputSchema;
+    return (
+      candidate.startsWith(noun) &&
+      declaration.context === "leased" &&
+      declaration.leaseMode === "acquire" &&
+      declaration.args?.[0] === "id" &&
+      Array.isArray(required) &&
+      required.length === 1 &&
+      required[0] === "id"
+    );
+  });
+}
+
 /**
  * A held operation on an item that names no lease generation takes the generation of the item's
  * current lease, read internally through the noun's `show` regardless of exposure. Only the number
@@ -485,7 +664,10 @@ async function heldContext(
   op: string,
   input: unknown,
   options: CallOptions,
-): Promise<AmbientContext> {
+): Promise<{
+  readonly context: AmbientContext;
+  readonly leaseMissing?: boolean;
+}> {
   const context = options.context ?? {};
   const declaration = catalog.list().find((c) => c.op === op)?.declaration;
   const id = record(input)?.id;
@@ -497,7 +679,7 @@ async function heldContext(
     context.leaseGeneration !== undefined ||
     typeof id !== "string"
   )
-    return context;
+    return { context };
   // A failed hidden lookup (thrown or rejected) must not replace the write's own result or leak its diagnostics.
   let shown: ResultEnvelope | undefined;
   try {
@@ -516,14 +698,16 @@ async function heldContext(
     } as const;
     shown = await catalog.invoke(request, options.signal);
   } catch {
-    return context;
+    return { context };
   }
   const generation = shown.ok
     ? record(record(shown.result)?.lease)?.generation
     : undefined;
   return typeof generation === "number"
-    ? { ...context, leaseGeneration: generation }
-    : context;
+    ? { context: { ...context, leaseGeneration: generation } }
+    : shown.ok
+      ? { context, leaseMissing: true }
+      : { context };
 }
 
 export function record(

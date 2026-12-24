@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 
 setDefaultTimeout(30_000);
 
@@ -26,12 +27,16 @@ function fixture(kind: "outside" | "internal" | "plain" | "missing") {
   const target =
     kind === "outside" ? join(sandbox, "project-other") : join(root, "..state");
   function git(...args: string[]) {
-    const result = spawnSync("git", args, {
-      cwd: root,
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 10_000,
-    });
+    const result = spawnSync(
+      "git",
+      [...NO_BACKGROUND_WORKTREE_PRUNE, ...args],
+      {
+        cwd: root,
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 10_000,
+      },
+    );
     expect(result.error).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
   }

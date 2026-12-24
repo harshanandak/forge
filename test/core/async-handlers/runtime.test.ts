@@ -587,3 +587,276 @@ test("a non-finite inherited deadline is refused before provider preparation", a
   ).toMatchObject({ error: { code: "INPUT_INVALID" } });
   expect(prepared).toBe(false);
 }, 5000);
+
+for (const start of [0, Date.UTC(2100, 0)])
+  test(`an injected clock at ${start} does not cause a false evaluator timeout`, async () => {
+    const f = fixture(
+      "async ({ input }) => { await Promise.resolve(); return input; }",
+      { timeoutMs: 1000 },
+    );
+    const result = await f
+      .runtime({
+        clock: { now: () => start },
+      })
+      .invoke(f.request);
+    expect(result).toMatchObject({ ok: true, result: "hello" });
+  }, 5000);
+
+test("advancing an injected clock past the deadline ends a pending async block with INVOCATION_TIMEOUT", async () => {
+  let now = 0;
+  const f = fixture(
+    "async ({ services }) => { await Promise.resolve(); services.advance(); return new Promise(() => {}); }",
+    { timeoutMs: 60_000 },
+  );
+  const result = await f
+    .runtime({
+      clock: { now: () => now },
+      limits: { timeoutMs: 60_000 },
+      services: () =>
+        Promise.resolve({
+          ownership: "borrowed",
+          value: {
+            advance() {
+              now = 60_000;
+            },
+          },
+        }),
+    })
+    .invoke(f.request);
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "INVOCATION_TIMEOUT" },
+  });
+}, 5000);
+
+test("an injected clock that moves back 50 days does not fail a pending async block", async () => {
+  let now = 0;
+  const f = fixture(
+    "async ({ input, services }) => { await services.rewind(); return input; }",
+    { timeoutMs: 1000 },
+  );
+  const result = await f
+    .runtime({
+      clock: { now: () => now },
+      services: () =>
+        Promise.resolve({
+          ownership: "borrowed",
+          value: {
+            rewind() {
+              now = -50 * 24 * 60 * 60 * 1000;
+              return Promise.resolve();
+            },
+          },
+        }),
+    })
+    .invoke(f.request);
+  expect(result).toMatchObject({ ok: true, result: "hello" });
+}, 5000);
+
+test("cancellation while opening a service reports one redacted warning for a failing late close", async () => {
+  const f = fixture("({ input }) => input");
+  const controller = new AbortController();
+  const secret = "secret-token-value /private/key/path";
+  let closes = 0;
+  const result = await f
+    .runtime({
+      drainServicePreparation: true,
+      services: (_instance, _context, scope) =>
+        new Promise((resolve) => {
+          scope.signal.addEventListener(
+            "abort",
+            () =>
+              resolve({
+                ownership: "owned",
+                value: {},
+                close: () => {
+                  closes++;
+                  return Promise.reject(new Error(`boom ${secret}`));
+                },
+              }),
+            { once: true },
+          );
+          queueMicrotask(() => controller.abort());
+        }),
+    })
+    .invoke(f.request, { signal: controller.signal });
+  expect(closes).toBe(1);
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "INVOCATION_CANCELLED" },
+    warnings: [
+      {
+        code: "SERVICE_CLEANUP_FAILED",
+        message: "owned service cleanup failed",
+      },
+    ],
+  });
+  expect(JSON.stringify(result.warnings)).not.toContain(secret);
+}, 5000);
+
+test("deadline while opening a service reports one warning for a failing late close", async () => {
+  const f = fixture("({ input }) => input");
+  let closes = 0;
+  const result = await f
+    .runtime({
+      drainServicePreparation: true,
+      limits: { timeoutMs: 20 },
+      services: (_instance, _context, scope) =>
+        new Promise((resolve) => {
+          scope.signal.addEventListener(
+            "abort",
+            () =>
+              resolve({
+                ownership: "owned",
+                value: {},
+                close: () => {
+                  closes++;
+                  return Promise.reject(new Error("late deadline close boom"));
+                },
+              }),
+            { once: true },
+          );
+        }),
+    })
+    .invoke(f.request);
+  expect(closes).toBe(1);
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "INVOCATION_TIMEOUT" },
+    warnings: [
+      {
+        code: "SERVICE_CLEANUP_FAILED",
+        message: "owned service cleanup failed",
+      },
+    ],
+  });
+}, 5000);
+
+test("cancellation while opening a service adds no warning when the late close succeeds", async () => {
+  const f = fixture("({ input }) => input");
+  const controller = new AbortController();
+  let closes = 0;
+  const result = await f
+    .runtime({
+      drainServicePreparation: true,
+      services: (_instance, _context, scope) =>
+        new Promise((resolve) => {
+          scope.signal.addEventListener(
+            "abort",
+            () =>
+              resolve({
+                ownership: "owned",
+                value: {},
+                close: () => {
+                  closes++;
+                  return Promise.resolve();
+                },
+              }),
+            { once: true },
+          );
+          queueMicrotask(() => controller.abort());
+        }),
+    })
+    .invoke(f.request, { signal: controller.signal });
+  expect(closes).toBe(1);
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "INVOCATION_CANCELLED" },
+    warnings: [],
+  });
+}, 5000);
+
+test("cancellation while opening a service does not close a borrowed late handle or warn", async () => {
+  const f = fixture("({ input }) => input");
+  const controller = new AbortController();
+  let closes = 0;
+  const borrowed = {
+    ownership: "borrowed" as const,
+    value: {},
+    close: () => {
+      closes++;
+      return Promise.reject(new Error("must not be called"));
+    },
+  };
+  const result = await f
+    .runtime({
+      drainServicePreparation: true,
+      services: (_instance, _context, scope) =>
+        new Promise((resolve) => {
+          scope.signal.addEventListener("abort", () => resolve(borrowed), {
+            once: true,
+          });
+          queueMicrotask(() => controller.abort());
+        }),
+    })
+    .invoke(f.request, { signal: controller.signal });
+  expect(closes).toBe(0);
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "INVOCATION_CANCELLED" },
+    warnings: [],
+  });
+}, 5000);
+
+test("cancellation while opening isolation with a failing late close observes it without unhandled rejection", async () => {
+  const f = fixture("({ input }) => input");
+  const controller = new AbortController();
+  const lateError = new Error("late isolation close boom");
+  const observed: unknown[] = [];
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  let release!: (value: {
+    ok: true;
+    handle: {
+      ownership: "owned";
+      value: { run(): string };
+      close(): Promise<void>;
+    };
+  }) => void;
+  let closes = 0;
+  let openedIsolation!: () => void;
+  const isoStarted = new Promise<void>((resolve) => {
+    openedIsolation = resolve;
+  });
+  try {
+    const pending = f
+      .runtime({
+        observeFailure: (error) => observed.push(error),
+        isolation: {
+          open: () => {
+            openedIsolation();
+            return new Promise((resolve) => {
+              release = resolve;
+            });
+          },
+        },
+      })
+      .invoke(f.request, { signal: controller.signal });
+    await isoStarted;
+    controller.abort();
+    expect(await pending).toMatchObject({
+      ok: false,
+      error: { code: "INVOCATION_CANCELLED" },
+      warnings: [],
+    });
+    release({
+      ok: true,
+      handle: {
+        ownership: "owned",
+        value: { run: () => "" },
+        close: () => {
+          closes++;
+          return Promise.reject(lateError);
+        },
+      },
+    });
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(closes).toBe(1);
+    expect(unhandled).toEqual([]);
+    expect(observed).toHaveLength(2);
+    expect(observed[1]).toBe(lateError);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+}, 5000);

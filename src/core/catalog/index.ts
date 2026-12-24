@@ -88,6 +88,7 @@ export class CapturedBlock {
   readonly #files: ReadonlyMap<string, string>;
   readonly #registry: SchemaRegistry;
   readonly #base: string;
+  readonly #parseLimits: ParseLimits | undefined;
 
   constructor(
     files: ReadonlyMap<string, string>,
@@ -95,10 +96,12 @@ export class CapturedBlock {
     byteDigest?: string,
     shipped = false,
     buildChecked = false,
+    parseLimits: ParseLimits = DEFAULT_PARSE_LIMITS,
   ) {
     this.manifest = freeze(structuredClone(manifest));
     this.shipped = shipped;
     this.#files = new Map(files);
+    this.#parseLimits = buildChecked ? undefined : parseLimits;
     this.digest =
       byteDigest ??
       digest(
@@ -117,6 +120,8 @@ export class CapturedBlock {
     );
     if (manifest.configSchema !== undefined)
       schemaPaths.add(manifest.configSchema);
+    if (manifest.distribution?.state !== undefined)
+      schemaPaths.add(manifest.distribution.state.schema);
     const documents = new Map<
       string,
       import("../../contract/schema.ts").SchemaObject
@@ -183,7 +188,14 @@ export class CapturedBlock {
     name: string,
     uri: string,
   ): { readonly schema: JsonSchema; readonly document: SchemaObject } {
-    const schema: unknown = JSON.parse(this.text(name));
+    let schema: unknown;
+    if (this.#parseLimits === undefined) {
+      schema = JSON.parse(this.text(name));
+    } else {
+      const parsed = parseUntrustedJson(this.text(name), this.#parseLimits);
+      if (!parsed.ok) refuse(parsed.error.code, parsed.error.message);
+      schema = parsed.value;
+    }
     if (!isSchemaObject(schema) && typeof schema !== "boolean")
       refuse("INPUT_INVALID", "schema must be an object or boolean");
     return {
@@ -415,6 +427,8 @@ function captureDetailed(
     ]),
   ]);
   if (manifest.configSchema !== undefined) paths.add(manifest.configSchema);
+  if (manifest.distribution?.state !== undefined)
+    paths.add(manifest.distribution.state.schema);
   for (const path of paths) read(path);
   const blockDigest = digest(
     JSON.stringify(
@@ -429,7 +443,14 @@ function captureDetailed(
         if (!result.ok) refuse(result.error.code, result.error.message);
       }
   return {
-    block: new CapturedBlock(files, manifest, blockDigest, shipped, unchanged),
+    block: new CapturedBlock(
+      files,
+      manifest,
+      blockDigest,
+      shipped,
+      unchanged,
+      limits.parse,
+    ),
     files,
     hashes,
   };
@@ -484,6 +505,23 @@ function requiredPackedPaths(
   if (manifest.configSchema !== undefined) {
     if (typeof manifest.configSchema !== "string") return undefined;
     paths.push(manifest.configSchema);
+  }
+  if (manifest.distribution !== undefined) {
+    const { distribution } = manifest;
+    if (
+      typeof distribution !== "object" ||
+      distribution === null ||
+      Array.isArray(distribution)
+    )
+      return undefined;
+    const state = (distribution as Record<string, unknown>).state;
+    if (state !== undefined) {
+      if (typeof state !== "object" || state === null || Array.isArray(state))
+        return undefined;
+      const schema = (state as Record<string, unknown>).schema;
+      if (typeof schema !== "string") return undefined;
+      paths.push(schema);
+    }
   }
   for (const op of Object.values(
     manifest.operations as Record<string, unknown>,
@@ -655,11 +693,27 @@ export class Catalog {
       new Map([...blocks].map(([name, block]) => [name, block.manifest])),
       coreProvides,
     );
-    if (!this.#composition.ok)
+    if (!this.#composition.ok) {
+      const { errors } = this.#composition;
+      if (errors.length === 1) {
+        const only = errors[0]!;
+        refuse(
+          only.code,
+          only.message,
+          only.repair === undefined ? undefined : { repair: only.repair },
+        );
+      }
+      const repairs = [
+        ...new Set(
+          errors.flatMap((e) => (e.repair === undefined ? [] : [e.repair])),
+        ),
+      ];
       refuse(
         "INPUT_INVALID",
-        this.#composition.errors.map((e) => e.message).join("; "),
+        errors.map((e) => e.message).join("; "),
+        repairs.length === 0 ? undefined : { repair: repairs.join("; ") },
       );
+    }
   }
 
   list(): readonly string[] {

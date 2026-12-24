@@ -113,7 +113,10 @@ import {
   READ_TRACE_MISS,
   showReadTraceKey,
 } from "./read-trace.ts";
-import { selectStateNamespace } from "./state-namespace.ts";
+import {
+  operationWritesNamespace,
+  selectStateNamespace,
+} from "./state-namespace.ts";
 import {
   exposesReport,
   exposesReportSkill,
@@ -153,6 +156,7 @@ import {
 } from "../adapters/process/index.ts";
 import {
   blockCapture,
+  blockSourceMissing,
   captureShippedBlock,
   resolveBlock,
   resolveConfiguredBlock,
@@ -254,10 +258,12 @@ const loadRecheck = lazy(() => import("./recheck.ts"));
 const loadIssueIds = lazy(() => import("./issue-ids.ts"));
 const loadIssueWhy = lazy(() => import("./issue-why.ts"));
 const loadProjectPreflight = lazy(() => import("./project-preflight.ts"));
+const loadDocCoverage = lazy(() => import("./doc-coverage.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
 const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
+const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
 const loadReportDebug = lazy(() => import("./report-debug.ts"));
 const loadReportTracker = lazy(() => import("./report-tracker.ts"));
 const loadReportSendRequest = lazy(() => import("./report-send-request.ts"));
@@ -457,6 +463,7 @@ export interface Assembly {
   readonly mcpMetadata: () => AssemblyMcpMetadata;
   /** Stateful discovery consumers load admission; plain help stays store-free. */
   prepareTrust(): Promise<void>;
+  withTrust<T>(run: () => T | Promise<T>): Promise<T>;
   warmCall<T>(run: () => T): T;
   close(): Promise<void>;
 }
@@ -576,6 +583,52 @@ async function assemble(
     deviceRoot,
   });
   const trustState = LocalState.deviceTrust(deviceRoot);
+  type TrustLease = Awaited<ReturnType<LocalState["acquire"]>>;
+  interface TrustLeaseScope {
+    readonly handles: TrustLease[];
+    readonly pending: Map<boolean, Promise<TrustLease>>;
+  }
+  const trustScope = new AsyncLocalStorage<TrustLeaseScope>();
+  async function withTrustScope<T>(run: () => T | Promise<T>): Promise<T> {
+    if (trustScope.getStore() !== undefined) return run();
+    const scope: TrustLeaseScope = { handles: [], pending: new Map() };
+    try {
+      return await trustScope.run(scope, run);
+    } finally {
+      const settled = await Promise.allSettled(scope.pending.values());
+      const extra = settled.flatMap((result) =>
+        result.status === "fulfilled" && !scope.handles.includes(result.value)
+          ? [result.value]
+          : [],
+      );
+      await Promise.allSettled(
+        [...scope.handles, ...extra].map((handle) => handle.close()),
+      );
+    }
+  }
+  async function ensureTrust(write: boolean): Promise<TrustLease["value"]> {
+    const scope = trustScope.getStore();
+    if (scope === undefined) return trustState.open(write);
+    let lease = scope.pending.get(write);
+    if (lease === undefined) {
+      lease = trustState.acquire(write);
+      scope.pending.set(write, lease);
+    }
+    try {
+      const handle = await lease;
+      if (!scope.handles.includes(handle)) scope.handles.push(handle);
+      return handle.value;
+    } catch (error) {
+      if (scope.pending.get(write) === lease) scope.pending.delete(write);
+      throw error;
+    }
+  }
+  function withTrust<T>(run: () => T | Promise<T>): Promise<T> {
+    return withTrustScope(async () => {
+      await ensureTrust(false);
+      return run();
+    });
+  }
   // Every git worktree of one repository shares one store; config and files stay at `root`.
   const stateRoot = await projectStateRoot(root, options.providers);
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
@@ -778,7 +831,7 @@ async function assemble(
     request: Parameters<Assembly["catalog"]["invoke"]>[0],
     privateFailure = false,
   ) {
-    const owner = (await trustState.open(true).catch((error: unknown) => {
+    const owner = (await ensureTrust(true).catch((error: unknown) => {
       if (!privateFailure) throw error;
       refuse(
         error instanceof ForgeFailure ? error.error.code : "INTERNAL",
@@ -1735,7 +1788,9 @@ async function assemble(
         if (required.optional && provider === undefined) continue;
         refuse(
           "PROVIDER_MISSING",
-          `No assembled provider for required slot ${required.slot} (${required.interface})`,
+          provider !== undefined && provider !== "core"
+            ? `${name}.${required.slot} (${required.interface}) is bound to "${provider}", but connecting blocks to each other is not supported yet`
+            : `No assembled provider for ${name}.${required.slot} (${required.interface})`,
         );
       }
       for (const [op, declaration] of Object.entries(
@@ -1753,15 +1808,6 @@ async function assemble(
       }
     }
     return { docs, instance: configured };
-  }
-  function readyBindings(catalog: Catalog, name: string): void {
-    for (const binding of catalog.bindings(name)) {
-      if (binding.provider !== "core" || !assemblyProvides(binding.interface))
-        refuse(
-          "PROVIDER_MISSING",
-          `No assembled provider for ${name}.${binding.slot} (${binding.interface})`,
-        );
-    }
   }
   function unavailableBlock(
     name: string,
@@ -1861,11 +1907,6 @@ async function assemble(
     const blocks = new Map<string, CapturedBlock>();
     const candidates: McpCandidate[] = [];
     const unavailable: UnavailableBlock[] = [];
-    let active = new Catalog(
-      { schemaVersion: "forge.config/1", blocks: {} },
-      new Map(),
-      version,
-    );
     const nounOwners = new Map<string, string[]>();
     const cliOwners = new Map<string, string[]>();
     const shippedNouns = new Set(
@@ -2107,22 +2148,11 @@ async function assemble(
           });
         blocks.set(name, block);
         candidates.push(...entries);
-        active = checked;
       } catch (error) {
         unavailable.push(unavailableBlock(name, instance, error));
       }
     }
-    // Adding a provider can implicitly bind a previously optional slot. Check
-    // the completed composition, including consumers captured before providers.
-    for (const name of blocks.keys()) {
-      try {
-        readyBindings(active, name);
-      } catch (error) {
-        unavailable.push(unavailableBlock(name, document.blocks[name]!, error));
-        blocks.delete(name);
-      }
-    }
-    active = new Catalog(
+    const active = new Catalog(
       availableComposition(document, blocks),
       blocks,
       version,
@@ -2894,7 +2924,7 @@ async function assemble(
             if (!validateConfigValue(entry.declaration, "input", request.input))
               refuse("INPUT_INVALID", "Invalid config input");
             if (request.op === "config.show" || request.op === "laws.check")
-              await trustState.open(false);
+              await ensureTrust(false);
             checkCancellation(signal);
             const handled = configHandler(request.input);
             const deviceOnly = !call.inProject && !record(handled)?.configured;
@@ -2977,7 +3007,7 @@ async function assemble(
             return { ...success(request.op, output), warnings: call.warnings };
           }
           if (request.op === "skills.sync") {
-            await trustState.open(false);
+            await ensureTrust(false);
             const show = call.config.show();
             const current = snapshot(call);
             const invalid = current.unavailable.find(
@@ -3090,8 +3120,41 @@ async function assemble(
               };
             return { ...success(request.op, synced), warnings };
           }
+          if (request.op === "block.reconcile") {
+            if (existsSync(join(deviceRoot, "trust.sqlite")))
+              await ensureTrust(false);
+            checkCancellation(signal);
+            const current = snapshot(
+              call,
+              false,
+              false,
+              undefined,
+              "configured",
+            );
+            if (!current.show.valid)
+              throw new ForgeFailure(configError(current.show.problems));
+            const cloudBound =
+              cloudBindingMod?.cloudBinding(root, home, undefined, stateRoot)
+                .kind === "bound";
+            const { reconcileBlocks } = await loadBlockReconcile();
+            checkCancellation(signal);
+            const reconciled = reconcileBlocks({
+              root,
+              blocks: current.document.blocks,
+              captured: current.blocks,
+              unavailable: current.unavailable,
+              sourceMissing: (source) => blockSourceMissing(root, source),
+              trust,
+              readTrust,
+              cloudBound,
+            });
+            return {
+              ...success(request.op, reconciled),
+              warnings: call.warnings,
+            };
+          }
           if (request.op === "block.check" || request.op === "block.add") {
-            await trustState.open(false);
+            await ensureTrust(false);
             checkCancellation(signal);
             const spec = String(input.path);
             const source = sourceFor(spec);
@@ -3099,7 +3162,10 @@ async function assemble(
               request.op === "block.add"
                 ? resolveConfiguredBlock(root, source)
                 : resolveBlock(root, source);
-            const incoming = captureBlock(folder, blockCapture);
+            const incoming =
+              request.op === "block.add"
+                ? call.captured(source)
+                : captureBlock(folder, blockCapture);
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
@@ -3138,8 +3204,23 @@ async function assemble(
               ([name, instance]) =>
                 instance.enabled !== false && current.blocks.has(name),
             );
+            const shortName = incoming.manifest.id.split("/").at(-1)!;
+            const fullName = incoming.manifest.id
+              .replaceAll(".", "-")
+              .replaceAll("/", "-");
+            const shortExisting =
+              registered === undefined
+                ? current.blocks.get(shortName)
+                : undefined;
             const name =
-              registered?.[0] ?? incoming.manifest.id.split("/").at(-1)!;
+              registered?.[0] ??
+              (shortExisting !== undefined &&
+              shortExisting.manifest.id !== incoming.manifest.id &&
+              fullName.length <= 40 &&
+              current.document.blocks[fullName] === undefined &&
+              !current.blocks.has(fullName)
+                ? fullName
+                : shortName);
             if (request.op === "block.add" && registered === undefined) {
               const unavailable = current.unavailable.find((item) =>
                 matching.some(([match]) => match === item.name),
@@ -3189,14 +3270,12 @@ async function assemble(
             };
             const blocks = new Map(current.blocks);
             blocks.set(name, block);
-            const checkedCatalog = new Catalog(
+            void new Catalog(
               availableComposition(proposed, blocks),
               blocks,
               version,
               ASSEMBLY_PROVIDES,
             );
-            for (const name of blocks.keys())
-              readyBindings(checkedCatalog, name);
             if (request.op === "block.add" && registered === undefined)
               call.config.apply({
                 patch: [
@@ -3242,7 +3321,7 @@ async function assemble(
             return success(request.op, { unattended });
           }
           if (request.op === "block.admit" || request.op === "config.grant") {
-            await trustState.open(false);
+            await ensureTrust(false);
             const digest = String(input.digest);
             const candidates = [...snapshot(call).blocks.values()].filter(
               (block) => block.digest === digest,
@@ -3413,7 +3492,7 @@ async function assemble(
             `${request.op} requires a Forge project; initialize this folder with config.apply first`,
           );
         if (target && !target.admitted) {
-          await trustState.open(false);
+          await ensureTrust(false);
           current = load();
           target = current.candidates.find(
             (candidate) => candidate.op === request.op,
@@ -3499,6 +3578,7 @@ async function assemble(
               env: options.providers?.env ?? process.env,
               cloud: options.providers?.cloudLogin,
               ...(signal === undefined ? {} : { signal }),
+              localState: () => projectState.acquire(false, signal),
               coordinate: async (flight, project) =>
                 (await loadLaneCoordinator()).coordinateLane(
                   flight,
@@ -3551,10 +3631,13 @@ async function assemble(
         };
         const route =
           cloudNeeded &&
-          (target?.blockId === "forge/work" || target?.blockId === "forge/core")
+          (target?.blockId === "forge/work" ||
+            target?.blockId === "forge/core" ||
+            target?.blockId === "forge/memory")
             ? (cloudAuthorityMod ?? (await ensureCloud()).authority).cloudRoute(
                 target.blockId,
                 target.declaredOp ?? "",
+                request.input,
               )
             : "local";
         if (
@@ -4069,6 +4152,7 @@ async function assemble(
             (scope) => providers.runnerOutput(scope),
           ],
         ];
+        let replayedIntent = false;
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
@@ -4169,6 +4253,10 @@ async function assemble(
                       configured
                         ? lease.value?.get("forge/check", key)
                         : undefined,
+                    list: (prefix) =>
+                      configured
+                        ? (lease.value?.list("forge/check", prefix) ?? [])
+                        : [],
                   });
                   continue;
                 }
@@ -4217,8 +4305,11 @@ async function assemble(
                   asyncLevels ||
                   interfaceSatisfies(PROJECT_STATE, binding.interface);
                 const operation = current.catalog.resolve(scope.op).operation;
-                const noun = operation.declaredOp.split(".")[0]!;
-                const write = scope.effects.includes(`${noun}:write`);
+                const write =
+                  operationWritesNamespace(
+                    operation.declaredOp,
+                    scope.effects,
+                  ) && !replayedIntent;
                 const projectWrite = context.variant !== "device" && write;
                 const retryInput = operation.declaration.retryKey === true &&
                   isIntentRequest(request.requestId) && {
@@ -4529,31 +4620,75 @@ async function assemble(
             );
           const refused = await checkDecision();
           if (refused) return refused;
-          const ask = (display: boolean) => {
-            const format = display ? quoteDisplayText : String;
-            return laneOwnerChannelOp(target!, request.input)
-              ? laneOwnerChannelAsk(request.input, format)
-              : laneResumeOp(target!)
-                ? laneResumeAsk(request.input, target!.declaredOp, format)
-                : (display ? memoryOwnerDisplayAsk : memoryOwnerAsk)(
-                    target!.declaredOp!,
-                    request.input,
-                  );
-          };
-          await approve(
-            { ...request, input: owned.input },
-            ask(false),
-            ask(true),
-            laneOwned,
-          );
-          if (owned.relayed && !laneOwned)
-            request = {
-              ...request,
-              input: {
-                ...(request.input as Record<string, unknown>),
-                approval: { by: "owner", quote: owned.quote },
-              },
+          if (
+            target?.blockId === "forge/memory" &&
+            target.declaredOp === "decision.supersede" &&
+            target.declaration.retryKey === true &&
+            isIntentRequest(request.requestId) &&
+            !laneOwned &&
+            (!owned.relayed || typeof owned.quote === "string")
+          ) {
+            const flight = runtime.preflight(request);
+            ownContext(flight.context);
+            if (flight.context.variant === "stateless")
+              refuse(
+                "CONTEXT_MISSING",
+                "Project state needs an actor in the operation's context",
+              );
+            const normalizedInput = owned.relayed
+              ? {
+                  ...(flight.request.input as Record<string, unknown>),
+                  approval: { by: "owner", quote: owned.quote },
+                }
+              : (flight.request.input as Record<string, unknown>);
+            const namespace = selectStateNamespace(
+              current.blocks.get(flight.operation.instance)!,
+              current.document.blocks[flight.operation.instance]!.source,
+            );
+            const lease = await projectState.acquire(false, signal);
+            try {
+              const prior = lease.value?.priorNumbered(
+                namespace,
+                "decision/",
+                flight.context.actor,
+                { id: request.requestId, input: normalizedInput },
+              );
+              if (prior !== undefined) {
+                replayedIntent = true;
+                if (owned.relayed)
+                  request = { ...request, input: normalizedInput };
+              }
+            } finally {
+              await lease.close();
+            }
+          }
+          if (!replayedIntent) {
+            const ask = (display: boolean) => {
+              const format = display ? quoteDisplayText : String;
+              return laneOwnerChannelOp(target!, request.input)
+                ? laneOwnerChannelAsk(request.input, format)
+                : laneResumeOp(target!)
+                  ? laneResumeAsk(request.input, target!.declaredOp, format)
+                  : (display ? memoryOwnerDisplayAsk : memoryOwnerAsk)(
+                      target!.declaredOp!,
+                      request.input,
+                    );
             };
+            await approve(
+              { ...request, input: owned.input },
+              ask(false),
+              ask(true),
+              laneOwned,
+            );
+            if (owned.relayed && !laneOwned)
+              request = {
+                ...request,
+                input: {
+                  ...(request.input as Record<string, unknown>),
+                  approval: { by: "owner", quote: owned.quote },
+                },
+              };
+          }
         } else if (
           target &&
           memoryOwnerOp(target) &&
@@ -4704,10 +4839,71 @@ async function assemble(
         }
         if (target !== undefined && target.declaration.effects.length > 0)
           clearSetupCache();
-        let result = await runtime.invoke(
-          request,
-          signal === undefined ? undefined : { signal },
-        );
+        const invokeTarget = (head?: string) =>
+          runtime.invoke(
+            head === undefined
+              ? request
+              : { ...request, input: { ...record(request.input), head } },
+            signal === undefined ? undefined : { signal },
+          );
+        let result: import("../generated/types.ts").ResultEnvelope;
+        if (checkOp === "check.gate" || checkOp === "pr.merge") {
+          let preflightOk = true;
+          try {
+            runtime.preflight(request);
+          } catch {
+            preflightOk = false;
+          }
+          if (!preflightOk) result = await invokeTarget();
+          else {
+            const findWork = (d: string) =>
+              current.candidates.find(
+                (c) => c.blockId === "forge/work" && c.declaredOp === d,
+              )?.op;
+            const scope: ServiceScope = {
+              op: request.op,
+              effects: ["external:process", "environment:read"],
+              signal: signal ?? new AbortController().signal,
+              deadline: Date.now() + 30_000,
+              processContainment: "supervised",
+            };
+            const { runWithDocCoverage } = await loadDocCoverage();
+            result = await runWithDocCoverage({
+              checkOp,
+              input: record(request.input),
+              op: request.op,
+              cloudBound:
+                hasCloudProjectFiles(root, stateRoot) &&
+                (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
+                  root,
+                  home,
+                  undefined,
+                  stateRoot,
+                ).kind === "bound",
+              memoryUnavailable: current.unavailable.some(isMemoryBlock),
+              decisionListOps: memoryDecisionLists(current.candidates),
+              issueLinksOp: findWork("issue.links"),
+              issueShowOp: findWork("issue.show"),
+              gateOp: current.candidates.find(
+                (c) =>
+                  c.blockId === "forge/check" && c.declaredOp === "check.gate",
+              )?.op,
+              runNested: (op, input) =>
+                runtime.invoke(
+                  { ...request, op, input },
+                  signal === undefined ? undefined : { signal },
+                ),
+              process: {
+                cwd: root,
+                resolve: (e, ev) => providers.process(scope).resolve(e, ev),
+                run: (e, a, o) => providers.process(scope).run(e, a, o),
+              },
+              environment: providers.environment(scope),
+              signal: scope.signal,
+              runTarget: invokeTarget,
+            });
+          }
+        } else result = await invokeTarget();
         if (traceable && !result.ok && result.error.code === READ_TRACE_MISS)
           result = await runtime.invoke(
             request,
@@ -4715,6 +4911,30 @@ async function assemble(
           );
         observed?.finish(result);
         observed = undefined;
+        if (
+          result.ok &&
+          target?.builtin === true &&
+          (target.blockId === "forge/memory" ||
+            target.blockId === "forge/cloud") &&
+          hasCloudProjectFiles(root, stateRoot)
+        ) {
+          const { deviceNoteWarnings } =
+            cloudAuthorityMod ?? (await ensureCloud()).authority;
+          const noted = await deviceNoteWarnings(
+            {
+              root,
+              stateRoot,
+              localState: () => projectState.acquire(false, signal),
+              inProject: call.inProject,
+            },
+            target.blockId,
+            target.declaredOp ?? "",
+            request.input,
+            result.result,
+          );
+          if (noted.length > 0)
+            result = { ...result, warnings: [...result.warnings, ...noted] };
+        }
         const configured = options.providers;
         const open = (root: string, guard: TrackerGuard) =>
           assemble(
@@ -4952,21 +5172,25 @@ async function assemble(
     mcpCatalog,
     mcpSkills: {
       async catalog() {
-        const call = callScope();
-        const { candidates, document, show } = mcpSnapshot(call);
-        const { renderSkillCatalog } = await loadSkills();
-        const files = renderSkillCatalog(
-          candidates,
-          document.mcp?.toolPrefix,
-          templateSkillsFor(call, show),
-          candidates.filter((entry) => exposesReportSkill(entry, document.mcp)),
-        );
-        return new Map(
-          files.map((file) => {
-            const path = file.path.split("/").map(encodeURIComponent);
-            return [`skill://${path.join("/")}`, file];
-          }),
-        );
+        return withTrust(async () => {
+          const call = callScope();
+          const { candidates, document, show } = mcpSnapshot(call);
+          const { renderSkillCatalog } = await loadSkills();
+          const files = renderSkillCatalog(
+            candidates,
+            document.mcp?.toolPrefix,
+            templateSkillsFor(call, show),
+            candidates.filter((entry) =>
+              exposesReportSkill(entry, document.mcp),
+            ),
+          );
+          return new Map(
+            files.map((file) => {
+              const path = file.path.split("/").map(encodeURIComponent);
+              return [`skill://${path.join("/")}`, file];
+            }),
+          );
+        });
       },
       async manifests(uri) {
         const { skillManifests } = await loadSkillManifests();
@@ -4984,6 +5208,7 @@ async function assemble(
     async prepareTrust() {
       await trustState.open(false);
     },
+    withTrust,
     warmCall,
     async close() {
       await reportCapture.close().catch(() => undefined);

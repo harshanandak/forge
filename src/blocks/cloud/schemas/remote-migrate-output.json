@@ -2,24 +2,35 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "status",
-    "projectIdentity",
-    "sourceProject",
-    "targetProject",
-    "envelopeDigest",
-    "activationDigest",
-    "pages",
-    "origin",
-    "project",
-    "device",
-    "tokenId",
-    "expiresAt",
-    "binding",
-    "transport"
-  ],
+  "required": ["status", "projectIdentity"],
+  "if": { "properties": { "status": { "const": "preview" } } },
+  "then": {
+    "required": ["source", "target", "blockers", "steps", "approvals"]
+  },
+  "else": {
+    "required": [
+      "sourceProject",
+      "targetProject",
+      "envelopeDigest",
+      "activationDigest",
+      "pages",
+      "origin",
+      "project",
+      "device",
+      "tokenId",
+      "expiresAt",
+      "binding",
+      "transport"
+    ]
+  },
   "properties": {
-    "status": { "enum": ["migrated"] },
+    "status": { "enum": ["migrated", "preview"] },
+    "source": { "type": "object" },
+    "target": { "type": "object" },
+    "earlierMove": { "type": "object" },
+    "blockers": { "type": "array", "items": { "type": "string" } },
+    "steps": { "type": "array", "items": { "type": "string" } },
+    "approvals": { "type": "array", "items": { "type": "string" } },
     "projectIdentity": { "type": "string" },
     "sourceProject": { "type": "string" },
     "targetProject": { "type": "string" },

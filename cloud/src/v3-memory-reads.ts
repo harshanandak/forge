@@ -3,7 +3,8 @@ import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail, MAX_SHOW_RESPONSE_BYTES } from "./issue-read.ts";
 import { MAX_SCAN_ROWS } from "./issue-list.ts";
 import {
-  decisionId,
+  decisionNumber,
+  decisionRevision,
   memorySlotValid,
   SCOPE as MEMORY_SCOPE,
   TAG as MEMORY_TAG,
@@ -286,8 +287,9 @@ export function listV3Decisions(
     const decision = value as unknown as DecisionValue;
     if (status !== undefined && decision.status !== status) continue;
     const size =
-      new TextEncoder().encode(JSON.stringify({ ...decision, revision: 1 }))
-        .length + 1;
+      new TextEncoder().encode(
+        JSON.stringify({ ...decision, revision: decisionRevision(decision) }),
+      ).length + 1;
     if (page.length > 0 && bytes + size > MAX_SHOW_RESPONSE_BYTES - 4096) {
       truncated = true;
       break;
@@ -298,7 +300,10 @@ export function listV3Decisions(
   const result = {
     truncated,
     ...(truncated && page.at(-1) ? { next: page.at(-1)!.number } : {}),
-    decisions: page.map((decision) => ({ ...decision, revision: 1 })),
+    decisions: page.map((decision) => ({
+      ...decision,
+      revision: decisionRevision(decision),
+    })),
   };
   if (
     new TextEncoder().encode(JSON.stringify(result)).length >
@@ -308,23 +313,13 @@ export function listV3Decisions(
   return result;
 }
 
-const decisionNumber = (id: string): number | undefined => {
-  if (!/^ADR-[0-9]{3,16}$/.test(id)) return undefined;
-  const number = Number(id.slice("ADR-".length));
-  return Number.isSafeInteger(number) &&
-    number >= 1 &&
-    decisionId(number) === id
-    ? number
-    : undefined;
-};
-
 export function showV3Decision(
   db: SqlDatabase,
   image: store.V3Image,
   input: unknown,
 ) {
   const id = isObject(input) ? input.id : undefined;
-  const number = typeof id === "string" ? decisionNumber(id) : undefined;
+  const number = decisionNumber(id);
   if (
     !isObject(input) ||
     Object.keys(input).length !== 1 ||
@@ -339,5 +334,6 @@ export function showV3Decision(
   if (value === undefined) throw fail("NOT_FOUND", "Decision was not found");
   if (!isObject(value) || !memorySlotValid(key, value))
     throw store.unavailable();
-  return { ...(value as unknown as DecisionValue), revision: 1 };
+  const decision = value as unknown as DecisionValue;
+  return { ...decision, revision: decisionRevision(decision) };
 }

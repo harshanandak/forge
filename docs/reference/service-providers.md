@@ -17,7 +17,7 @@ providers are mechanisms shared by blocks, with no command or account policy.
 }
 ```
 
-Bind explicitly with `bind: { process: core, files: core, environment: core, crypto: core, output: core }`
+Only `core` is connected automatically when it is the sole provider. Non-core providers must be bound explicitly with `blocks.<name>.bind: { <slot>: <instance> }`; optional slots stay unbound when omitted. Forge cannot run calls between blocks yet, so the CLI and MCP server refuse a slot bound to another block. Bind core explicitly with `bind: { process: core, files: core, environment: core, crypto: core, output: core }`
 when a composition has competing providers. Ordinary imports use the exported types
 from `@southbrick/forge/runtime`; captured entry files use type-only imports.
 
@@ -144,7 +144,7 @@ selected bytes, not an atomic repository-wide snapshot; callers recheck before a
 
 ## Verified receipts
 
-`forge.receipts@1` exposes only `get(id)`, returning verified `{ id, status, subject, checked }` evidence (`checked` lists each check name with its status), or `undefined` when absent. Damaged receipts are refused; the backing namespace and writes are never exposed.
+`forge.receipts@1` exposes only `get(id)` and `supersededBy(id)`, returning verified `{ id, status, subject, checked }` evidence (`checked` lists each check name with its status), or `undefined` when absent. `supersededBy(id)` returns the newest verified receipt that supersedes the given one for the same subject and a shared check (the check gate's newest-applicable rule), or `undefined` when none does. Damaged receipts are refused; the backing namespace and writes are never exposed.
 
 ## Environment and platform primitives
 

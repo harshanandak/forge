@@ -18,7 +18,9 @@ Object.defineProperty(childProcess, "execFile", {
 });
 const signals: (number | NodeJS.Signals | undefined)[] = [];
 Object.defineProperty(process, "kill", {
-  value: (_pid: number, signal?: number | NodeJS.Signals) => {
+  value: (pid: number, signal?: number | NodeJS.Signals) => {
+    if (pid === child.pid)
+      throw Object.assign(new Error("leader reaped"), { code: "ESRCH" });
     signals.push(signal);
     if (signal === 0 && vanished)
       throw Object.assign(new Error("group gone"), { code: "ESRCH" });

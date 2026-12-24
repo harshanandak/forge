@@ -1,3 +1,4 @@
+import { canonicalJson } from "../../src/core/config/pointer.ts";
 import {
   parseQuotaSnapshot,
   type PaceSize,
@@ -16,6 +17,7 @@ import {
 
 export const HOSTED_ROUTING_INPUT_VERSION =
   "forge.hosted-routing-input/1" as const;
+export const HOSTED_ROUTING_BODY_BYTES = 64 * 1024;
 
 export type HostedRoutingInput = {
   readonly schemaVersion: typeof HOSTED_ROUTING_INPUT_VERSION;
@@ -61,6 +63,8 @@ export type HostedRoutingRefusal = {
 export type HostedRoutingStore = {
   get(key: string): HostedRoutingInput | undefined;
   set(key: string, value: HostedRoutingInput): void;
+  revisionOf?(key: string): number | undefined;
+  transaction?<T>(run: () => T): T;
 };
 
 export type ValidatedHostedRouting =
@@ -128,6 +132,21 @@ const fail = (
   ...(retryAt === undefined ? {} : { retryAt }),
 });
 
+function stripUndefined(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripUndefined);
+  if (isRec(value))
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => [k, stripUndefined(v)]),
+    );
+  return value;
+}
+
+export function canonicalHostedRoutingJson(value: HostedRoutingInput): string {
+  return canonicalJson(stripUndefined(value));
+}
+
 function isValidScope(value: unknown): value is VerifiedScope {
   if (!isRec(value) || !only(value, SCOPE_KEYS)) return false;
   if (!IDENTITY_KEYS.every((k) => isText(value[k]))) return false;
@@ -153,10 +172,14 @@ function isValidScope(value: unknown): value is VerifiedScope {
   });
 }
 
-export function routingInputKey(tenant: string, project: string): string {
-  if (!isText(tenant) || !isText(project))
-    throw new Error("Invalid tenant or project identifier");
-  return `${tenant}\0${project}`;
+export function routingInputKey(
+  tenant: string,
+  project: string,
+  user: string,
+): string {
+  if (!isText(tenant) || !isText(project) || !isText(user))
+    throw new Error("Invalid tenant, project or user identifier");
+  return `${tenant}\0${project}\0${user}`;
 }
 
 export function createHostedRoutingStore(): HostedRoutingStore {
@@ -164,6 +187,7 @@ export function createHostedRoutingStore(): HostedRoutingStore {
   return {
     get: (key) => entries.get(key),
     set: (key, value) => void entries.set(key, value),
+    revisionOf: (key) => entries.get(key)?.revision,
   };
 }
 
@@ -246,7 +270,9 @@ export function loadHostedRoutingInput(
       "SCOPE_MISMATCH",
       "Tenant, project and user must be non-empty.",
     );
-  const stored = store.get(routingInputKey(expected.tenant, expected.project));
+  const stored = store.get(
+    routingInputKey(expected.tenant, expected.project, expected.user),
+  );
   if (stored === undefined)
     return fail("MISSING_POLICY", "No hosted routing input is stored.");
   return validateHostedRoutingInput(stored, expected, now);
@@ -291,7 +317,10 @@ export function resolveHostedRoute(
 
 export function refreshHostedRoutingInput(
   store: HostedRoutingStore,
-  caller: HostedRoutingProjectScope & { readonly isAdmin: boolean },
+  caller: HostedRoutingProjectScope & {
+    readonly isAdmin: boolean;
+    readonly user?: string;
+  },
   raw: unknown,
   now: number,
 ):
@@ -303,21 +332,44 @@ export function refreshHostedRoutingInput(
     } {
   if (!caller.isAdmin)
     return fail("ADMIN_REQUIRED", "Trusted admin authority is required.");
+  if (caller.user !== undefined && !isText(caller.user))
+    return fail("SCOPE_MISMATCH", "Authorized user must be non-empty.");
   const validated = validateInput(
     raw,
     { tenant: caller.tenant, project: caller.project },
-    undefined,
+    caller.user,
     now,
   );
   if (!validated.ok) return validated;
-  const key = routingInputKey(caller.tenant, caller.project);
-  const existing = store.get(key);
-  if (existing !== undefined && validated.input.revision <= existing.revision)
-    return fail("INVALID_INPUT", "Revision must exceed the stored revision.");
-  store.set(key, validated.input);
-  return {
-    ok: true,
-    revision: validated.input.revision,
-    expiresAt: validated.input.expiresAt,
+  if (
+    Buffer.byteLength(canonicalHostedRoutingJson(validated.input)) >
+    HOSTED_ROUTING_BODY_BYTES
+  )
+    return fail(
+      "INVALID_INPUT",
+      "Hosted routing input exceeds the 64 KiB limit.",
+    );
+  const key = routingInputKey(
+    caller.tenant,
+    caller.project,
+    validated.input.scope.user,
+  );
+  const run = () => {
+    const existingRevision =
+      store.revisionOf !== undefined
+        ? store.revisionOf(key)
+        : store.get(key)?.revision;
+    if (
+      existingRevision !== undefined &&
+      validated.input.revision <= existingRevision
+    )
+      return fail("INVALID_INPUT", "Revision must exceed the stored revision.");
+    store.set(key, validated.input);
+    return {
+      ok: true as const,
+      revision: validated.input.revision,
+      expiresAt: validated.input.expiresAt,
+    };
   };
+  return store.transaction !== undefined ? store.transaction(run) : run();
 }

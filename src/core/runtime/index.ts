@@ -425,6 +425,19 @@ export class Runtime {
     let timeoutMessage: (() => string) | undefined;
     let result: ResultEnvelope;
     let failure: unknown;
+    let lateCleanupFailed = false;
+    let replyBuilt = false;
+    const recordLateCleanupFailure = (error: unknown): void => {
+      if (!replyBuilt) {
+        lateCleanupFailed = true;
+        return;
+      }
+      try {
+        this.#options.observeFailure?.(error);
+      } catch (observerFailure) {
+        void observerFailure;
+      }
+    };
     const inherited = options.deadline;
     const clock = inherited ?? this.#options.clock ?? { now: () => Date.now() };
     const expiry = inherited?.expiresAt ?? Infinity;
@@ -543,7 +556,12 @@ export class Runtime {
           ),
         ),
         async (late) => {
-          if (late?.ownership === "owned") await late.close();
+          if (late?.ownership !== "owned") return;
+          try {
+            await late.close();
+          } catch (error) {
+            recordLateCleanupFailure(error);
+          }
         },
         this.#options.drainServicePreparation,
       );
@@ -556,7 +574,12 @@ export class Runtime {
       const opened = await scope.wait(
         this.#options.isolation.open(),
         async (late) => {
-          if (late.ok) await late.handle.close();
+          if (!late.ok) return;
+          try {
+            await late.handle.close();
+          } catch (error) {
+            recordLateCleanupFailure(error);
+          }
         },
       );
       if (!opened.ok) refuse("PROVIDER_MISSING", opened.unavailable.reason);
@@ -597,7 +620,7 @@ export class Runtime {
               fail: refuse,
               timeoutMs: Math.max(1, Math.floor(scope.remainingMs())),
               deadline: evaluationDeadline,
-              ...(inherited && { remainingMs: () => scope.remainingMs() }),
+              remainingMs: () => scope.remainingMs(),
               signal: scope.controller.signal,
               settled: () => scope.expire(),
             }),
@@ -680,11 +703,12 @@ export class Runtime {
         },
         warnings: [],
       };
+    replyBuilt = true;
     result = {
       ...result,
       warnings: [
         ...result.warnings,
-        ...(lockCleanupPending
+        ...(lockCleanupPending || lateCleanupFailed
           ? [
               {
                 code: "SERVICE_CLEANUP_FAILED",

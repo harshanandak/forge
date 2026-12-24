@@ -334,16 +334,24 @@ export function mcpCommandBody(
   input: unknown,
   actorId: string,
   requestId: string = `mcp-${crypto.randomUUID()}`,
+  snapshotRev?: string,
+  sessionId?: string | null,
 ): string {
   const call = splitLeaseGeneration(op, input);
   return JSON.stringify({
     requestId,
     op,
     input: call.input,
+    ...(snapshotRev === undefined ? {} : { snapshotRev }),
     context: {
       ...call.context,
       actor: { kind: "agent", id: actorId },
-      session: { id: actorId },
+      session: {
+        id:
+          sessionId === undefined || sessionId === null || sessionId === ""
+            ? actorId
+            : sessionId,
+      },
     },
   });
 }

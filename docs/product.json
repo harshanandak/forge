@@ -37,6 +37,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "catalog.search",
+          "cli": "forge catalog search",
+          "mcp": { "exposure": "conditional", "name": "catalog_search" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "skills.sync",
           "cli": "forge skills sync",
           "mcp": { "exposure": "conditional", "name": "skills_sync" }
@@ -148,6 +154,12 @@
           "declaredOp": "block.check",
           "cli": "forge block check",
           "mcp": { "exposure": "tool", "name": "block_check" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.reconcile",
+          "cli": "forge block reconcile",
+          "mcp": { "exposure": "human-only" }
         },
         {
           "blockId": "forge/core",

@@ -99,6 +99,7 @@ export interface WriteOptions extends PutOptions {
     readonly key: string;
     readonly expectRevision: number;
   }[];
+  readonly guard?: () => void;
 }
 /** Guards a batch write applies to the whole batch (see putMany). */
 export interface BatchWriteOptions {
@@ -119,6 +120,7 @@ export interface BatchWriteOptions {
     records: readonly StateRecord[],
     events: readonly StateEvent[],
   ) => void;
+  readonly guard?: () => void;
   readonly receipt?: RetryRequest & { readonly key: string };
 }
 export interface RemovingBatch {
@@ -2275,6 +2277,7 @@ export class StateOwner {
         },
         () => {
           this.#readSetHolds(namespace, key, options.expectRevision, readSet);
+          options.guard?.();
           return this.#apply(
             namespace,
             key,
@@ -2526,6 +2529,7 @@ export class StateOwner {
         if (revision !== entry.expectRevision) this.#stale(entry, revision);
       }
       this.#readSetHolds(namespace, undefined, undefined, readSet);
+      options.guard?.();
       if (options.admit) {
         const records = batch.map((entry) =>
           this.#apply(

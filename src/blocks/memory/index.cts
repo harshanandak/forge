@@ -21,10 +21,26 @@ import type {
   PrEvidence,
 } from "./pr-evidence.ts";
 
-declare const fail: (code: string, message: string) => never;
+declare const fail: (
+  code: string,
+  message: string,
+  details?: {
+    readonly observed?: unknown;
+    readonly repair?: string;
+    readonly retry?: "never" | "safe" | "reconcile_first";
+    readonly expected?: unknown;
+  },
+) => never;
 
 const { CLEARING_STATUSES, pullReference, verifyMergedPr } =
   require("./pr-evidence.ts") as typeof import("./pr-evidence.ts");
+const {
+  SNAPSHOT_REV_INVALID_MESSAGE,
+  SNAPSHOT_REV_PATTERN,
+  STALE_SNAPSHOT_MAX_ITEMS,
+  computeSnapshotRev,
+} =
+  require("../../contract/snapshot-rev.ts") as typeof import("../../contract/snapshot-rev.ts");
 
 type Level = "device" | "project";
 interface Services {
@@ -441,8 +457,83 @@ function conflict(error: unknown): boolean {
   const detail = (error as { error?: { code?: unknown } }).error;
   return detail?.code === "REVISION_CONFLICT";
 }
-const retrying = (state: StateClient): RetryStateClient =>
-  state as RetryStateClient;
+type GuardedStateClient = RetryStateClient & {
+  put(
+    key: string,
+    value: unknown,
+    options: { expectRevision: number; guard?: () => void },
+  ): StateRecord;
+  putMany(
+    entries: readonly BatchEntry[],
+    options?: { receiptKey?: string; guard?: () => void },
+  ): readonly StateRecord[];
+};
+const retrying = (state: StateClient): GuardedStateClient =>
+  state as GuardedStateClient;
+async function decisionSnapshotGuard(
+  services: Services,
+  expectedRev: string | undefined,
+): Promise<(() => void) | undefined> {
+  if (expectedRev === undefined) return undefined;
+  if (!SNAPSHOT_REV_PATTERN.test(expectedRev))
+    fail("INPUT_INVALID", SNAPSHOT_REV_INVALID_MESSAGE);
+  const own = await services.levels.project();
+  if (!own)
+    fail(
+      "CONTEXT_MISSING",
+      "No bound project id found for snapshot_rev check.",
+    );
+  const incarnation = own.projectId;
+  return () => {
+    const active: { id: string; revision: number }[] = [];
+    for (const record of services.state.list(DECISION_PREFIX)) {
+      const value = decisionOf(record);
+      if (value.status === "adopted")
+        active.push({ id: value.id, revision: record.revision });
+    }
+    const currentRev = computeSnapshotRev(
+      incarnation,
+      "local",
+      active,
+      (payload) => services.crypto.sha256(payload),
+    );
+    if (currentRev === expectedRev) return;
+    const orderedIds = [...active]
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((d) => d.id);
+    const shown = orderedIds.slice(0, STALE_SNAPSHOT_MAX_ITEMS);
+    const omitted = orderedIds.length - shown.length;
+    const listed = shown.length === 0 ? "none" : shown.join(", ");
+    const more = omitted > 0 ? ` (+${omitted} more)` : "";
+    fail(
+      "STALE_SNAPSHOT",
+      `Project snapshot changed (${currentRev}; active decisions: ${listed}${more}). Run forge preflight again, then retry with the new snapshot_rev.`,
+      {
+        retry: "reconcile_first",
+        expected: expectedRev,
+        observed: {
+          snapshot_rev: currentRev,
+          active_decision_ids: shown,
+          ...(omitted > 0 ? { omitted } : {}),
+        },
+        repair:
+          "Run forge preflight again, then retry with the new snapshot_rev.",
+      },
+    );
+  };
+}
+function withDecisionSnapshot<T>(
+  services: Services,
+  expectedRev: string | undefined,
+  run: (guard: (() => void) | undefined) => T,
+): T | Promise<T> {
+  if (expectedRev === undefined) return run(undefined);
+  if (!SNAPSHOT_REV_PATTERN.test(expectedRev))
+    fail("INPUT_INVALID", SNAPSHOT_REV_INVALID_MESSAGE);
+  return decisionSnapshotGuard(services, expectedRev).then((guard) =>
+    run(guard),
+  );
+}
 /** The counter's last issued number and the revision to write it at. */
 function readCounter(
   state: StateClient,
@@ -813,20 +904,41 @@ function replaceRefs(value: NoteValue) {
   return replaces ? { replaces } : {};
 }
 
-function readReplacements(source: Source, notes: readonly Note[]) {
+function readReplacements(
+  source: Source,
+  notes: readonly Note[],
+  known?: readonly Note[],
+) {
   const index: Replacements = new Map();
   if (!notes.length || !source.state.count(REPLACED_BY)) return index;
-  const first = notes[0]!.number;
-  const last = notes.at(-1)!.number;
-  let from = numberKey(REPLACED_BY, Math.min(first, last));
-  const to = numberKey(REPLACED_BY, Math.max(first, last)) + "~";
+  const targets = new Set(notes.map((note) => note.number));
+  const cached = known
+    ? new Map(known.map((note) => [note.number, note]))
+    : undefined;
+  let first = notes[0]!.number;
+  let last = first;
+  for (const note of notes) {
+    if (note.number < first) first = note.number;
+    if (note.number > last) last = note.number;
+  }
+  let from = numberKey(REPLACED_BY, first);
+  const to = numberKey(REPLACED_BY, last) + "~";
   const seen = new Set<number>();
   for (;;) {
     const page = source.state.listRange({ from, to, limit: LIST_LIMIT });
     for (const marker of page) {
+      const target = Number(
+        marker.key.slice(REPLACED_BY.length, REPLACED_BY.length + 9),
+      );
+      if (!targets.has(target)) continue;
       const number = marker.value as number;
       if (seen.has(number)) continue;
       seen.add(number);
+      const existing = cached?.get(number);
+      if (existing) {
+        indexNotes([existing], index);
+        continue;
+      }
       const record = source.state.get(noteKey(number));
       if (record) indexNotes([noteOf(source, record)], index);
     }
@@ -1080,12 +1192,14 @@ function contentTime(
   }
   return changed;
 }
+const CONTRACTION_ENDING = /(?<=\p{L})['’][a-z](?![\p{L}\p{N}])/gu;
 function terms(text: string): string[] {
   return text
     .normalize("NFKC")
     .toLowerCase()
+    .replace(CONTRACTION_ENDING, "")
     .split(/[^\p{L}\p{N}]+/u)
-    .filter((term) => term.length > 1 && !STOPWORDS.has(term));
+    .filter((term) => term.length > 0 && !STOPWORDS.has(term));
 }
 function stem(term: string): string {
   return term.length > 3 && term.endsWith("s") ? term.slice(0, -1) : term;
@@ -1265,9 +1379,15 @@ function slug(title: string): string {
   return words.slice(0, 60).replace(/-+$/g, "") || "decision";
 }
 function formatId(pattern: string, number: number): string {
-  const first = pattern.indexOf("N");
+  const first = pattern.search(/N+$/);
   const width = pattern.length - first;
-  return pattern.slice(0, first) + String(number).padStart(width, "0");
+  const digits = String(number);
+  if (digits.length > width)
+    fail(
+      "INPUT_INVALID",
+      `Decision number ${number} does not fit idPattern ${pattern}. Set /blocks/memory/config/decisions/idPattern to a wider pattern such as ${pattern}N.`,
+    );
+  return pattern.slice(0, first) + digits.padStart(width, "0");
 }
 function decisionOf(record: StateRecord): DecisionValue {
   return record.value as DecisionValue;
@@ -1409,6 +1529,7 @@ interface DecideItem {
   readonly revision: number;
   readonly text?: string;
   readonly removedOwnerTags?: readonly string[];
+  readonly changedScope?: string | null;
 }
 interface DecideArgs {
   input: { items: DecideItem[]; approval?: Approval };
@@ -1491,6 +1612,20 @@ async function decide(
       fail(
         "PROPOSAL_CHANGED",
         `${id} removes the owner tags [${dropped.join(", ")}]; ${outcome}. Retry with removedOwnerTags set to that list.`,
+      );
+    const expectedScope =
+      decision === "accept" &&
+      old.status === undefined &&
+      old.proposal !== undefined &&
+      old.proposal.scope !== old.scope
+        ? (old.proposal.scope ?? null)
+        : undefined;
+    if (decision === "accept" && item.changedScope !== expectedScope)
+      fail(
+        "PROPOSAL_CHANGED",
+        expectedScope === undefined
+          ? `${id} does not change its scope; ${outcome}. Retry without changedScope.`
+          : `${id} changes its scope to ${JSON.stringify(expectedScope)}; ${outcome}. Retry with changedScope set to ${JSON.stringify(expectedScope)}.`,
       );
     if (written.has(id)) continue;
     written.add(id);
@@ -2148,14 +2283,15 @@ module.exports = {
         newTags.filter((tag) => !old.tags.includes(tag)),
         config,
       );
+      const scope =
+        input.scope === undefined ? old.scope : (input.scope ?? undefined);
       if (
         old.status === undefined &&
         (taggedNow !== undefined ||
           removed !== undefined ||
-          (ownerTag(old.tags, config) !== undefined && input.text !== old.text))
+          (ownerTag(old.tags, config) !== undefined &&
+            (input.text !== old.text || scope !== old.scope)))
       ) {
-        const scope =
-          input.scope === undefined ? old.scope : (input.scope ?? undefined);
         const twins =
           ownerTag(newTags, config) === undefined
             ? undefined
@@ -2190,11 +2326,19 @@ module.exports = {
         const record = source.state.put(key, waiting, {
           expectRevision: input.expectRevision ?? existing.revision,
         });
+        const extra = [
+          ...(removed === undefined
+            ? []
+            : [`removedOwnerTags [${dropped.join(", ")}]`]),
+          ...(scope !== old.scope
+            ? [`changedScope ${JSON.stringify(scope ?? null)}`]
+            : []),
+        ];
         return {
           status: "updated" as const,
           id: editing,
           note: present(source, editing, record, waiting, old.text),
-          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${removed === undefined ? "" : `, and add removedOwnerTags [${dropped.join(", ")}] to the item`}, then ask the owner and follow the approval request it returns.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
+          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ask the owner and follow the approval request it returns.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
           ...(hint.similarTo === undefined
             ? {}
             : { similarTo: hint.similarTo }),
@@ -2388,6 +2532,11 @@ module.exports = {
   }) => {
     // Inside a project a search covers that project and the device. Another project is searched
     // only when the caller names it, and its notes come back read-only.
+    if (input.level === "device" && (input.projects?.length ?? 0) > 0)
+      fail(
+        "INPUT_INVALID",
+        'level "device" cannot be combined with projects; omit level to search device and named projects, or omit projects for a device-only search',
+      );
     const sources: Source[] = [];
     const unreachable: Unreached[] = [];
     if (input.level !== "project") sources.push(deviceSource(services.state));
@@ -2406,18 +2555,31 @@ module.exports = {
     // bound, and the sources share one window of SEARCH_WINDOW records. The cursor continues inside
     // the window (skip) and then on to each source's next older window, so every note can be
     // reached; a source with nothing older is marked x.
-    const [boundText = "", skipText = "0"] = (input.cursor ?? "").split(":");
+    const cursorDigest = services.crypto
+      .sha256(
+        JSON.stringify([
+          input.level ?? null,
+          ...sources.map((source) => source.prefix),
+        ]),
+      )
+      .slice(0, 16);
+    const cursorMismatch =
+      "This cursor belongs to a search over other levels or projects; repeat that search's level and projects";
+    const parts = input.cursor === undefined ? [] : input.cursor.split(":");
+    if (
+      input.cursor !== undefined &&
+      (parts.length !== 3 || parts[0] !== cursorDigest)
+    )
+      fail("INPUT_INVALID", cursorMismatch);
+    const boundText = parts[1] ?? "";
+    const skipText = parts[2] ?? "0";
     const bounds =
       input.cursor === undefined
         ? sources.map(() => 0)
         : boundText
             .split(".")
             .map((bound) => (bound === "x" ? -1 : Number(bound)));
-    if (bounds.length !== sources.length)
-      fail(
-        "INPUT_INVALID",
-        "This cursor belongs to a search over other levels or projects; repeat that search's level and projects",
-      );
+    if (bounds.length !== sources.length) fail("INPUT_INVALID", cursorMismatch);
     const skip = Number(skipText);
     const window = Math.max(
       1,
@@ -2438,43 +2600,96 @@ module.exports = {
         index,
         bound,
         records,
-        replacements:
-          bound === 0 ? indexNotes(records) : readReplacements(source, records),
         older: records.length === window,
       };
     });
-    const documents = pages.flatMap((page) =>
-      page.records
-        .filter(
-          (note) =>
-            note.value.deleted !== true &&
-            (input.scope === undefined ||
-              note.value.scope === input.scope ||
-              note.value.proposal?.scope === input.scope) &&
-            (input.tag === undefined ||
-              note.value.tags.includes(input.tag) ||
-              note.value.proposal?.tags.includes(input.tag) === true) &&
-            (input.trust === undefined ||
-              searchText(note, wanted).trust === input.trust),
+    const wantedSet = new Set(wanted);
+    const candidates: {
+      note: Note;
+      source: Source;
+      order: number;
+      served?: { text: string; trust: Trust };
+    }[] = [];
+    for (const page of pages) {
+      for (const note of page.records) {
+        if (note.value.deleted === true) continue;
+        if (
+          input.scope !== undefined &&
+          note.value.scope !== input.scope &&
+          note.value.proposal?.scope !== input.scope
         )
-        .map((note) => {
-          return {
+          continue;
+        if (
+          input.tag !== undefined &&
+          !note.value.tags.includes(input.tag) &&
+          note.value.proposal?.tags.includes(input.tag) !== true
+        )
+          continue;
+        if (input.trust !== undefined) {
+          const served = searchText(note, wanted);
+          if (served.trust !== input.trust) continue;
+          candidates.push({
             note,
             source: page.source,
             order: page.index,
-            hidden: replacers(page.replacements, note, config).length > 0,
+            served,
+          });
+          continue;
+        }
+        candidates.push({ note, source: page.source, order: page.index });
+      }
+    }
+    const documents =
+      wanted.length === 0
+        ? []
+        : candidates.map((candidate) => ({
+            ...candidate,
             ...countTerms(
-              `${note.value.text} ${note.value.tags.join(" ")} ${note.value.proposal?.text ?? ""} ${note.value.proposal?.tags.join(" ") ?? ""}`,
+              `${candidate.note.value.text} ${candidate.note.value.tags.join(" ")} ${candidate.note.value.proposal?.text ?? ""} ${candidate.note.value.proposal?.tags.join(" ") ?? ""}`,
+              wantedSet,
             ),
-          };
-        }),
-    );
-    const scored = scoreDocuments(documents, wanted).sort(
-      (a, b) =>
-        b.score - a.score ||
-        b.document.note.number - a.document.note.number ||
-        a.document.order - b.document.order,
-    );
+          }));
+    const createdTimes = new Map<Note, number>();
+    const createdTime = (document: { note: Note; source: Source }) => {
+      const { note, source } = document;
+      let time = createdTimes.get(note);
+      if (time === undefined) {
+        time = Date.parse(
+          dates(source.state, note.record, note.value).createdAt,
+        );
+        createdTimes.set(note, time);
+      }
+      return time;
+    };
+    const scored = scoreDocuments(documents, wanted).sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const byTime = createdTime(b.document) - createdTime(a.document);
+      if (byTime !== 0) return byTime;
+      if (a.document.source.prefix !== b.document.source.prefix)
+        return a.document.source.prefix < b.document.source.prefix ? -1 : 1;
+      return b.document.note.number - a.document.note.number;
+    });
+    const hidden = new Set<Note>();
+    for (const page of pages) {
+      if (scored.length === 0) break;
+      const targets: Note[] = [];
+      for (const entry of scored) {
+        if (
+          entry.document.order === page.index &&
+          !ownerTag(entry.document.note.value.tags ?? [], config)
+        )
+          targets.push(entry.document.note);
+      }
+      if (!targets.length) continue;
+      const replacements =
+        page.bound === 0
+          ? indexNotes(page.records)
+          : readReplacements(page.source, targets, page.records);
+      for (const target of targets) {
+        if (replacers(replacements, target, config).length > 0)
+          hidden.add(target);
+      }
+    }
     const limit = input.limit ?? DEFAULT_LIMIT;
     // The walk is pinned to where it began: the first page's cursor carries, per source, a bound
     // just above its newest note then, so notes written during the walk are never in a later page
@@ -2485,7 +2700,7 @@ module.exports = {
       return first ? first.number + 1 : -1;
     });
     const encode = (values: readonly number[], at: number) =>
-      `${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}`;
+      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}`;
     const olderBounds = pages.map((page) => {
       const oldest = page.records[page.records.length - 1];
       return page.older && oldest ? oldest.number : -1;
@@ -2496,12 +2711,13 @@ module.exports = {
         : olderBounds.some((bound) => bound !== -1)
           ? encode(olderBounds, 0)
           : undefined;
-    const visible = (row: (typeof scored)[number]) => !row.document.hidden;
+    const visible = (entry: (typeof scored)[number]) =>
+      !hidden.has(entry.document.note);
     const hits = scored.slice(skip, skip + limit).filter(visible);
     return {
       hits: hits.map(({ document, score }) => {
         const { note, source } = document;
-        const served = searchText(note, wanted);
+        const served = document.served ?? searchText(note, wanted);
         return {
           ...row(source, note),
           score: Math.round(score * 1000) / 1000,
@@ -2514,7 +2730,7 @@ module.exports = {
         };
       }),
       matched: scored.filter(visible).length,
-      scanned: documents.length,
+      scanned: candidates.length,
       ...(unreachable.length === 0 ? {} : { unreachable }),
       truncated: next !== undefined,
       ...(next === undefined ? {} : { next }),
@@ -3117,8 +3333,6 @@ module.exports = {
     const { source, number } = found;
     if (source.readOnly)
       return { status: "read_only" as const, id: qualified(input.id) };
-    if (source.level === input.to)
-      return { status: "same_level" as const, id: qualified(input.id) };
     const key = noteKey(number);
     const existing = source.state.get(key);
     if (!existing)
@@ -3134,6 +3348,8 @@ module.exports = {
             to: value.movedTo,
             transfer: qualified(input.id),
           };
+    if (source.level === input.to)
+      return { status: "same_level" as const, id: qualified(input.id) };
     if (existing.revision !== input.expectRevision)
       fail(
         "REVISION_CONFLICT",
@@ -3482,24 +3698,15 @@ module.exports = {
     const restoreId = continuation ?? services.crypto.randomUUID();
     const restoreKey = `restore/${restoreId}`;
     const origin = sourceProject ?? level;
-    // A link to a note of the exported project moves to the restoring project only when that note
-    // is restored by this call, so the link and its note arrive together. Every other link, to a
-    // note left out of the export, the device or another project, stays exactly as it was.
+    const exportedProject = paged ? sourceProject : input.project?.id;
     const exported =
-      level === "project" && input.project !== undefined
-        ? `project/${input.project.id}/`
+      level === "project" && exportedProject !== undefined
+        ? `project/${exportedProject}/`
         : undefined;
-    const relinked = (
-      links: readonly string[],
-      restored: ReadonlySet<string>,
-    ) =>
-      qualifiedLinks(links).map((link) =>
-        exported !== undefined &&
-        link.startsWith(exported) &&
-        restored.has(link)
-          ? `${target.prefix}/${link.slice(exported.length)}`
-          : link,
-      );
+    const crossProject =
+      paged && exported !== undefined && `${target.prefix}/` !== exported;
+    const refInExport = (link: string) =>
+      exported && link.startsWith(exported) ? parseRef(link) : undefined;
     // One attempt, one transaction for the whole page and the counter that must stay ahead of it.
     // It commits against every note the scan read, so a change by another writer in between makes
     // it refuse with RESTORE_CONFLICT and write nothing.
@@ -3518,9 +3725,31 @@ module.exports = {
         entries.push({ key: restoreKey, value: origin, expectRevision: 0 });
       }
       const queued = new Set<string>();
-      // The exported ids of the notes this call restores: added, or already here unchanged.
-      const restored = new Set<string>();
       const restoredTargets = new Map<string, boolean>();
+      const pendingWaits = new Map<number, Set<number>>();
+      const relinked = (links: readonly string[], owner: number) =>
+        qualifiedLinks(links).map((link) => {
+          const r = refInExport(link);
+          if (!r?.number) return link;
+          const sid = `${exported}note-${r.number}`;
+          const known = restoredTargets.get(sid);
+          if (known === true) return `${target.prefix}/note-${r.number}`;
+          if (known === false || !crossProject) return link;
+          const key = noteKey(r.number);
+          const got = state.get(key);
+          read.push({ key, expectRevision: got?.revision ?? 0 });
+          if (got) {
+            const old = got.value as NoteValue;
+            return old.deleted !== true && restoredFrom(old, restoreId, sid)
+              ? `${target.prefix}/note-${r.number}`
+              : link;
+          }
+          pendingWaits.set(
+            r.number,
+            (pendingWaits.get(r.number) ?? new Set<number>()).add(owner),
+          );
+          return link;
+        });
       const adding: {
         key: string;
         note: (typeof input.notes)[number];
@@ -3553,7 +3782,6 @@ module.exports = {
           const old = existing.value as NoteValue;
           if (old.deleted !== true && old.text === note.text.text) {
             skipped += 1;
-            restored.add(qualified(note.id));
             const verified = restoredFrom(old, restoreId, sourceId);
             restoredTargets.set(sourceId, !paged || verified);
           } else conflicts.push(id);
@@ -3564,7 +3792,6 @@ module.exports = {
           continue;
         }
         queued.add(key);
-        restored.add(qualified(note.id));
         restoredTargets.set(sourceId, true);
         adding.push({ key, note, source, number: ref.number, replacements });
       }
@@ -3582,14 +3809,17 @@ module.exports = {
       // Restore approval covers the notes as they were exported. A proposed or rejected note, or a
       // pending revision, comes back in the same state and without approval: restoring never
       // accepts what the owner has not accepted.
-      const restoredProposal = (entry: RestoredProposal): Proposal => ({
+      const restoredProposal = (
+        entry: RestoredProposal,
+        owner: number,
+      ): Proposal => ({
         text: entry.text.text,
         ...(entry.scope === undefined ? {} : { scope: entry.scope }),
         ...(entry.kind === undefined ? {} : { kind: entry.kind }),
         ...(entry.date === undefined ? {} : { date: entry.date }),
         ...(entry.rawTrail === undefined ? {} : { rawTrail: entry.rawTrail }),
         tags: entry.tags,
-        links: relinked(entry.links, restored),
+        links: relinked(entry.links, owner),
         at: entry.at,
         ...(entry.withdrawn === undefined
           ? {}
@@ -3673,23 +3903,103 @@ module.exports = {
             ...(note.date === undefined ? {} : { date: note.date }),
             ...(note.rawTrail === undefined ? {} : { rawTrail: note.rawTrail }),
             tags: note.tags,
-            links: relinked(note.links, restored),
+            links: relinked(note.links, number),
             ...(replaces.length ? { replaces } : {}),
             restored: { id: restoreId, sourceId, pending: pendingLinks },
             previous: [],
             // A pending revision cannot ride on a note that was never accepted.
             ...(note.proposal === undefined || status !== undefined
               ? {}
-              : { proposal: restoredProposal(note.proposal) }),
+              : { proposal: restoredProposal(note.proposal, number) }),
             ...(note.rejectedProposals?.length
               ? {
-                  rejectedProposals:
-                    note.rejectedProposals.map(restoredProposal),
+                  rejectedProposals: note.rejectedProposals.map((entry) =>
+                    restoredProposal(entry, number),
+                  ),
                 }
               : {}),
           },
           expectRevision: 0,
         });
+      }
+      if (crossProject) {
+        const addedSet = new Set(adding.map((a) => a.number));
+        const moves = (link: string) =>
+          addedSet.has(refInExport(link)?.number ?? 0);
+        const moved = <T extends { links: readonly string[] }>(
+          entry: T,
+        ): T => ({
+          ...entry,
+          links: [
+            ...new Set(
+              entry.links.map((link) =>
+                moves(link) ? idIn(target, refInExport(link)!.number) : link,
+              ),
+            ),
+          ],
+        });
+        const waiters = new Set<number>();
+        const waitRec = (n: number) => {
+          const wKey = numberKey(`${restoreKey}/wait/`, n);
+          const rec = state.get(wKey);
+          return {
+            wKey,
+            rec,
+            list: Array.isArray(rec?.value) ? (rec.value as number[]) : [],
+          };
+        };
+        for (const num of addedSet) {
+          const { wKey, rec, list } = waitRec(num);
+          if (rec && list.length) {
+            entries.push({
+              key: wKey,
+              value: [],
+              expectRevision: rec.revision,
+            });
+            for (const w of list) waiters.add(w);
+          }
+        }
+        for (const w of waiters) {
+          const key = noteKey(w);
+          const rec = state.get(key);
+          if (!rec) continue;
+          const old = rec.value as NoteValue;
+          const linked = [
+            old,
+            ...(old.proposal ? [old.proposal] : []),
+            ...(old.rejectedProposals ?? []),
+          ];
+          if (
+            old.deleted === true ||
+            !restoredFrom(old, restoreId, `${exported}note-${w}`) ||
+            !linked.some(({ links }) => links.some(moves))
+          ) {
+            read.push({ key, expectRevision: rec.revision });
+            continue;
+          }
+          entries.push({
+            key,
+            expectRevision: rec.revision,
+            value: {
+              ...moved(old),
+              textRevision: old.textRevision ?? rec.revision,
+              ...(old.proposal ? { proposal: moved(old.proposal) } : {}),
+              ...(old.rejectedProposals
+                ? { rejectedProposals: old.rejectedProposals.map(moved) }
+                : {}),
+            },
+          });
+        }
+        for (const [num, set] of pendingWaits) {
+          const { wKey, rec, list } = waitRec(num);
+          const merged = [...new Set([...list, ...set])];
+          if (merged.length > list.length)
+            entries.push({
+              key: wKey,
+              value: merged,
+              expectRevision: rec?.revision ?? 0,
+            });
+        }
       }
       const added = adding.length;
       const counter = readCounter(state, NOTE_COUNTER);
@@ -3814,6 +4124,7 @@ module.exports = {
       scope?: string;
       tags: readonly string[];
       removedOwnerTags: string[];
+      changedScope?: string | null;
       text: string;
       proposedBy: { kind: string; id: string };
       value: NoteValue;
@@ -3845,6 +4156,11 @@ module.exports = {
               waiting?.tags ?? value.tags,
               config,
             ),
+            ...(value.status === undefined &&
+            waiting !== undefined &&
+            waiting.scope !== value.scope
+              ? { changedScope: waiting.scope ?? null }
+              : {}),
             text: waiting === undefined ? value.text : waiting.text,
             value,
             proposedBy: {
@@ -3921,6 +4237,7 @@ module.exports = {
       rejectedAlternatives?: readonly RejectedAlternative[];
       revisitTrigger?: string;
       rawTrail?: readonly string[];
+      snapshot_rev?: string;
     };
     config: MemoryConfig;
     services: Services;
@@ -3933,86 +4250,87 @@ module.exports = {
           "Set /blocks/memory/config/decisions/idPattern to the project's record id shape (for example D-NNN). Run `forge project detect` to see the detected value under /blocks/project/detected/decisions/records.",
       };
     const { state } = services;
-    // The number, the record and the lookup by project id commit together.
-    const record = committed(() => {
-      const prior = retrying(state).prior?.(DECISION_PREFIX);
-      if (prior) return prior;
-      const counter = readCounter(state, DECISION_COUNTER);
-      const number = Math.max(counter.last, format.highest ?? 0) + 1;
-      const id = formatId(format.idPattern as string, number);
-      const value: DecisionValue = {
+    return withDecisionSnapshot(services, input.snapshot_rev, (guard) => {
+      const record = committed(() => {
+        const prior = retrying(state).prior?.(DECISION_PREFIX);
+        if (prior) return prior;
+        const counter = readCounter(state, DECISION_COUNTER);
+        const number = Math.max(counter.last, format.highest ?? 0) + 1;
+        const id = formatId(format.idPattern as string, number);
+        const value: DecisionValue = {
+          id,
+          number,
+          title: input.title,
+          text: input.text,
+          ...(input.consequences === undefined
+            ? {}
+            : { consequences: input.consequences }),
+          ...(input.premises === undefined ? {} : { premises: input.premises }),
+          ...(input.assumptions === undefined
+            ? {}
+            : { assumptions: input.assumptions }),
+          ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
+          ...(input.rejectedAlternatives === undefined
+            ? {}
+            : { rejectedAlternatives: input.rejectedAlternatives }),
+          ...(input.revisitTrigger === undefined
+            ? {}
+            : { revisitTrigger: input.revisitTrigger }),
+          ...(input.rawTrail === undefined ? {} : { rawTrail: input.rawTrail }),
+          status: "proposed",
+          proposedAt: new Date().toISOString(),
+        };
+        if (format.path !== undefined && format.layout !== undefined) {
+          const prefix = format.layout === "single-file" ? "\n## " : "# ";
+          if (prefix.length + decisionText(value, "proposed").length > 262_144)
+            fail(
+              "INPUT_INVALID",
+              "The rendered decision file exceeds the 262144-character runtime limit; shorten the reasoning fields and retry",
+            );
+        }
+        const receiptKey = numberKey(DECISION_PREFIX, number);
+        const [, record] = retrying(state).putMany(
+          [
+            {
+              key: DECISION_COUNTER,
+              value: { last: number },
+              expectRevision: counter.revision,
+            },
+            { key: receiptKey, value, expectRevision: 0 },
+            {
+              key: `${DECISION_ID_PREFIX}${id}`,
+              value: { number },
+              expectRevision: 0,
+            },
+          ],
+          { receiptKey, ...(guard === undefined ? {} : { guard }) },
+        );
+        if (!record) throw new Error("decision was not written");
+        return record;
+      });
+      const value = decisionOf(record);
+      const { id } = value;
+      const rendered =
+        format.path === undefined || format.layout === undefined
+          ? undefined
+          : format.layout === "single-file"
+            ? {
+                path: format.path,
+                mode: "append" as const,
+                content: `\n## ${decisionText(value, "proposed")}`,
+              }
+            : {
+                path: `${format.path}/${id}-${slug(input.title)}.md`,
+                mode: "create" as const,
+                content: `# ${decisionText(value, "proposed")}`,
+              };
+      return {
+        status: "proposed" as const,
         id,
-        number,
-        title: input.title,
-        text: input.text,
-        ...(input.consequences === undefined
-          ? {}
-          : { consequences: input.consequences }),
-        ...(input.premises === undefined ? {} : { premises: input.premises }),
-        ...(input.assumptions === undefined
-          ? {}
-          : { assumptions: input.assumptions }),
-        ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
-        ...(input.rejectedAlternatives === undefined
-          ? {}
-          : { rejectedAlternatives: input.rejectedAlternatives }),
-        ...(input.revisitTrigger === undefined
-          ? {}
-          : { revisitTrigger: input.revisitTrigger }),
-        ...(input.rawTrail === undefined ? {} : { rawTrail: input.rawTrail }),
-        status: "proposed",
-        proposedAt: new Date().toISOString(),
+        revision: record.revision,
+        ...(rendered === undefined ? {} : { file: rendered }),
       };
-      if (format.path !== undefined && format.layout !== undefined) {
-        const prefix = format.layout === "single-file" ? "\n## " : "# ";
-        if (prefix.length + decisionText(value, "proposed").length > 262_144)
-          fail(
-            "INPUT_INVALID",
-            "The rendered decision file exceeds the 262144-character runtime limit; shorten the reasoning fields and retry",
-          );
-      }
-      const receiptKey = numberKey(DECISION_PREFIX, number);
-      const [, record] = retrying(state).putMany(
-        [
-          {
-            key: DECISION_COUNTER,
-            value: { last: number },
-            expectRevision: counter.revision,
-          },
-          { key: receiptKey, value, expectRevision: 0 },
-          {
-            key: `${DECISION_ID_PREFIX}${id}`,
-            value: { number },
-            expectRevision: 0,
-          },
-        ],
-        { receiptKey },
-      );
-      if (!record) throw new Error("decision was not written");
-      return record;
     });
-    const value = decisionOf(record);
-    const { id } = value;
-    const rendered =
-      format.path === undefined || format.layout === undefined
-        ? undefined
-        : format.layout === "single-file"
-          ? {
-              path: format.path,
-              mode: "append" as const,
-              content: `\n## ${decisionText(value, "proposed")}`,
-            }
-          : {
-              path: `${format.path}/${id}-${slug(input.title)}.md`,
-              mode: "create" as const,
-              content: `# ${decisionText(value, "proposed")}`,
-            };
-    return {
-      status: "proposed" as const,
-      id,
-      revision: record.revision,
-      ...(rendered === undefined ? {} : { file: rendered }),
-    };
   },
 
   "decision.adopt": ({
@@ -4020,7 +4338,12 @@ module.exports = {
     config = {},
     services,
   }: {
-    input: { id: string; expectRevision?: number; approval?: Approval };
+    input: {
+      id: string;
+      expectRevision?: number;
+      approval?: Approval;
+      snapshot_rev?: string;
+    };
     config?: MemoryConfig;
     services: Services;
   }) => {
@@ -4037,16 +4360,21 @@ module.exports = {
       return { status: "already_adopted" as const, id: input.id };
     if (value.status === "superseded")
       fail("INPUT_CONFLICT", `Decision ${input.id} is already superseded`);
-    const record = state.put(
-      match.key,
-      { ...value, status: "adopted", approval },
-      { expectRevision: input.expectRevision ?? match.revision },
-    );
-    return {
-      status: "adopted" as const,
-      id: input.id,
-      revision: record.revision,
-    };
+    return withDecisionSnapshot(services, input.snapshot_rev, (guard) => {
+      const record = retrying(state).put(
+        match.key,
+        { ...value, status: "adopted", approval },
+        {
+          expectRevision: input.expectRevision ?? match.revision,
+          ...(guard === undefined ? {} : { guard }),
+        },
+      );
+      return {
+        status: "adopted" as const,
+        id: input.id,
+        revision: record.revision,
+      };
+    });
   },
 
   "decision.supersede": ({
@@ -4062,6 +4390,7 @@ module.exports = {
       consequences?: string;
       approval?: Approval;
       docTargets?: string[];
+      snapshot_rev?: string;
     };
     config?: MemoryConfig;
     services: Services;
@@ -4079,103 +4408,105 @@ module.exports = {
         repair: "Set /blocks/memory/config/decisions/idPattern.",
       };
     const { state } = services;
-    const obligationKey = (id: string, rev: number, target: string) =>
-      `${DOC_OBLIGATION_PREFIX}${id}/${numberKey("r", rev)}/${services.crypto.sha256(target)}`;
-    const reply = (rec: StateRecord, predId: string, predRev: number) => {
-      const value = decisionOf(rec);
-      const list = value.pendingDocTargets ?? [];
-      return {
-        status: "superseded" as const,
-        id: value.id,
-        revision: rec.revision,
-        predecessorId: predId,
-        predecessorRevision: predRev,
-        docTargets: [...list],
-        obligations: list.map((target) => ({
-          key: obligationKey(value.id, rec.revision, target),
-          target,
-          decisionId: value.id,
-          decisionRevision: rec.revision,
-          status: "pending" as const,
-        })),
-      };
-    };
-    return committed(() => {
-      const prior = retrying(state).prior?.(DECISION_PREFIX);
-      if (prior) {
-        const predId = decisionOf(prior).supersedes ?? input.id;
-        return reply(
-          prior,
-          predId,
-          decisionById(state, predId)?.revision ?? input.expectRevision + 1,
-        );
-      }
-      const match = decisionById(state, input.id);
-      if (!match) fail("NOT_FOUND", `Decision ${input.id} was not found`);
-      if (match.revision !== input.expectRevision)
-        fail(
-          "REVISION_CONFLICT",
-          `Decision ${input.id} revision is ${match.revision}`,
-        );
-      const old = decisionOf(match);
-      if (old.status !== "adopted")
-        fail("INPUT_CONFLICT", `Decision ${input.id} is ${old.status}`);
-      const counter = readCounter(state, DECISION_COUNTER);
-      const number = Math.max(counter.last, format.highest ?? 0) + 1;
-      const id = formatId(format.idPattern as string, number);
-      const docTargets = [
-        ...new Set([...(old.pendingDocTargets ?? []), ...targets]),
-      ];
-      const value: DecisionValue = {
-        id,
-        number,
-        title: input.title,
-        text: input.text,
-        ...(input.consequences === undefined
-          ? {}
-          : { consequences: input.consequences }),
-        status: "adopted",
-        proposedAt: approval.at,
-        approval,
-        supersedes: input.id,
-        ...(docTargets.length ? { pendingDocTargets: docTargets } : {}),
-      };
-      const receiptKey = numberKey(DECISION_PREFIX, number);
-      const [, record, , predecessor] = retrying(state).putMany(
-        [
-          {
-            key: DECISION_COUNTER,
-            value: { last: number },
-            expectRevision: counter.revision,
-          },
-          { key: receiptKey, value, expectRevision: 0 },
-          {
-            key: `${DECISION_ID_PREFIX}${id}`,
-            value: { number },
-            expectRevision: 0,
-          },
-          {
-            key: match.key,
-            value: { ...old, status: "superseded", supersededBy: id },
-            expectRevision: input.expectRevision,
-          },
-          ...docTargets.map((target) => ({
-            key: obligationKey(id, 1, target),
-            value: {
-              decisionId: id,
-              decisionRevision: 1,
-              target,
-              status: "pending" as const,
-              supersedes: input.id,
-            },
-            expectRevision: 0,
+    return withDecisionSnapshot(services, input.snapshot_rev, (guard) => {
+      const obligationKey = (id: string, rev: number, target: string) =>
+        `${DOC_OBLIGATION_PREFIX}${id}/${numberKey("r", rev)}/${services.crypto.sha256(target)}`;
+      const reply = (rec: StateRecord, predId: string, predRev: number) => {
+        const value = decisionOf(rec);
+        const list = value.pendingDocTargets ?? [];
+        return {
+          status: "superseded" as const,
+          id: value.id,
+          revision: rec.revision,
+          predecessorId: predId,
+          predecessorRevision: predRev,
+          docTargets: [...list],
+          obligations: list.map((target) => ({
+            key: obligationKey(value.id, rec.revision, target),
+            target,
+            decisionId: value.id,
+            decisionRevision: rec.revision,
+            status: "pending" as const,
           })),
-        ],
-        { receiptKey },
-      );
-      if (!record || !predecessor)
-        throw new Error("decision supersession was not written");
-      return reply(record, input.id, predecessor.revision);
+        };
+      };
+      return committed(() => {
+        const prior = retrying(state).prior?.(DECISION_PREFIX);
+        if (prior) {
+          const predId = decisionOf(prior).supersedes ?? input.id;
+          return reply(
+            prior,
+            predId,
+            decisionById(state, predId)?.revision ?? input.expectRevision + 1,
+          );
+        }
+        const match = decisionById(state, input.id);
+        if (!match) fail("NOT_FOUND", `Decision ${input.id} was not found`);
+        if (match.revision !== input.expectRevision)
+          fail(
+            "REVISION_CONFLICT",
+            `Decision ${input.id} revision is ${match.revision}`,
+          );
+        const old = decisionOf(match);
+        if (old.status !== "adopted")
+          fail("INPUT_CONFLICT", `Decision ${input.id} is ${old.status}`);
+        const counter = readCounter(state, DECISION_COUNTER);
+        const number = Math.max(counter.last, format.highest ?? 0) + 1;
+        const id = formatId(format.idPattern as string, number);
+        const docTargets = [
+          ...new Set([...(old.pendingDocTargets ?? []), ...targets]),
+        ];
+        const value: DecisionValue = {
+          id,
+          number,
+          title: input.title,
+          text: input.text,
+          ...(input.consequences === undefined
+            ? {}
+            : { consequences: input.consequences }),
+          status: "adopted",
+          proposedAt: approval.at,
+          approval,
+          supersedes: input.id,
+          ...(docTargets.length ? { pendingDocTargets: docTargets } : {}),
+        };
+        const receiptKey = numberKey(DECISION_PREFIX, number);
+        const [, record, , predecessor] = retrying(state).putMany(
+          [
+            {
+              key: DECISION_COUNTER,
+              value: { last: number },
+              expectRevision: counter.revision,
+            },
+            { key: receiptKey, value, expectRevision: 0 },
+            {
+              key: `${DECISION_ID_PREFIX}${id}`,
+              value: { number },
+              expectRevision: 0,
+            },
+            {
+              key: match.key,
+              value: { ...old, status: "superseded", supersededBy: id },
+              expectRevision: input.expectRevision,
+            },
+            ...docTargets.map((target) => ({
+              key: obligationKey(id, 1, target),
+              value: {
+                decisionId: id,
+                decisionRevision: 1,
+                target,
+                status: "pending" as const,
+                supersedes: input.id,
+              },
+              expectRevision: 0,
+            })),
+          ],
+          { receiptKey, ...(guard === undefined ? {} : { guard }) },
+        );
+        if (!record || !predecessor)
+          throw new Error("decision supersession was not written");
+        return reply(record, input.id, predecessor.revision);
+      });
     });
   },
 
@@ -4185,7 +4516,12 @@ module.exports = {
     signal,
     deadline,
   }: {
-    input: { id: string; expectRevision: number; pr: number | string };
+    input: {
+      id: string;
+      expectRevision: number;
+      pr: number | string;
+      snapshot_rev?: string;
+    };
     services: Services;
     signal: AbortSignal;
     deadline: number;
@@ -4197,6 +4533,7 @@ module.exports = {
         "UNAVAILABLE",
         "decision.doc-sync needs the optional process and environment slots",
       );
+    const guard = await decisionSnapshotGuard(services, input.snapshot_rev);
     const ref = pullReference(input.pr, fail);
     const { state } = services;
     const match = decisionById(state, input.id);
@@ -4301,34 +4638,37 @@ module.exports = {
       "REVISION_CONFLICT",
       `Decision ${input.id} or its doc-sync obligations changed while the PR was verified; nothing was cleared`,
       () =>
-        state.putMany([
-          {
-            key: match.key,
-            value: {
-              ...rest,
-              ...(remaining.length ? { pendingDocTargets: remaining } : {}),
-            },
-            expectRevision: match.revision,
-          },
-          ...written.flatMap(({ record, obligation, receipt }) => [
+        retrying(state).putMany(
+          [
             {
-              key: record.key,
-              value: { ...obligation, status: "cleared" as const, receipt },
-              expectRevision: record.revision,
-            },
-            {
-              key: receipt,
+              key: match.key,
               value: {
-                decisionId: obligation.decisionId,
-                decisionRevision: obligation.decisionRevision,
-                target: obligation.target,
-                pr: evidence,
-                obligation: record.key,
+                ...rest,
+                ...(remaining.length ? { pendingDocTargets: remaining } : {}),
               },
-              expectRevision: 0,
+              expectRevision: match.revision,
             },
-          ]),
-        ]),
+            ...written.flatMap(({ record, obligation, receipt }) => [
+              {
+                key: record.key,
+                value: { ...obligation, status: "cleared" as const, receipt },
+                expectRevision: record.revision,
+              },
+              {
+                key: receipt,
+                value: {
+                  decisionId: obligation.decisionId,
+                  decisionRevision: obligation.decisionRevision,
+                  target: obligation.target,
+                  pr: evidence,
+                  obligation: record.key,
+                },
+                expectRevision: 0,
+              },
+            ]),
+          ],
+          guard === undefined ? undefined : { guard },
+        ),
     );
     return {
       status: "cleared" as const,

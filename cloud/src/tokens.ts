@@ -105,6 +105,10 @@ export function mint(): { id: string; secret: string } {
   return { id: hex(random(8)), secret };
 }
 
+export const RESERVED_DEVICE_PREFIX = "oauth-owner:";
+export const isReservedDevice = (device: string): boolean =>
+  device.startsWith(RESERVED_DEVICE_PREFIX);
+
 export async function issueToken(
   db: SqlDatabase,
   input: DeviceInput,
@@ -112,6 +116,8 @@ export async function issueToken(
 ): Promise<Record<string, unknown>> {
   if (input.ttlMs > MAX_TTL_MS)
     throw denied("INPUT_INVALID", "ttlMs is over 90 days");
+  if (isReservedDevice(input.device))
+    throw denied("INPUT_INVALID", "device label is reserved");
   const { id, secret } = mint();
   const expiresAt = now + input.ttlMs;
   const row: SqlRow = { ...input, expires_at: expiresAt };
@@ -254,6 +260,16 @@ export function authorizeToken(
   );
   if (row === undefined || !match)
     throw denied("AUTH_INVALID", "Token is not valid");
+  if (isReservedDevice(String(row.device))) {
+    console.log(
+      JSON.stringify({
+        auth: "refused",
+        code: "AUTH_INVALID",
+        ...pseudonymizeTokenAudit(holderOf(row), auditKey),
+      }),
+    );
+    throw denied("AUTH_INVALID", "Token device label is reserved");
+  }
   if (revoked(row)) throw refuse("AUTH_REVOKED", "was revoked", row, auditKey);
   if (Number(row.expires_at) <= now)
     throw refuse("AUTH_EXPIRED", "expired", row, auditKey);

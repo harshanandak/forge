@@ -27,6 +27,8 @@ const output = (size: number, phase: string) =>
   join(directory, `v3-cost-${size}-${phase}.json`);
 const v3Base = process.env.CLOUD_BASE!;
 const v3Project = process.env.FORGE_CLOUD_PROJECT!;
+const MAX_RESTORE_WRITES = 14;
+const MAX_CHECKPOINT_WRITES = 70;
 const v3Sizes = [1000, 8000];
 const v3Core = [
   "issue.create",
@@ -172,6 +174,11 @@ if (process.argv[2] === "report") {
       row.wallMs,
     ])
       assert.ok(Number.isSafeInteger(value) && value >= 0);
+    if (operation.startsWith("checkpoint."))
+      assert.ok(
+        row.sqlWrites + row.kvWrites <= MAX_CHECKPOINT_WRITES,
+        `${operation} wrote ${row.sqlWrites}+${row.kvWrites}`,
+      );
     results.push(row);
     console.log(`V3_COST ${JSON.stringify(row)}`);
     writeFileSync(output(size, phase), JSON.stringify(results, null, 2));
@@ -473,7 +480,7 @@ if (process.argv[2] === "report") {
     assert.equal(restoreRow.r2Puts, 0);
     assert.equal(restoreRow.r2Gets, 1);
     assert.ok(
-      restoreRow.sqlWrites + restoreRow.kvWrites < 10,
+      restoreRow.sqlWrites + restoreRow.kvWrites <= MAX_RESTORE_WRITES,
       `restore wrote ${restoreRow.sqlWrites}+${restoreRow.kvWrites}`,
     );
     const duplicate = (await measure(

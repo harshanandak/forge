@@ -31,6 +31,16 @@ export const operations: Record<string, OperationDeclaration> = {
     input: "catalog/list.input.schema.json",
     callers: ["human", "agent"],
   },
+  "catalog.search": {
+    args: ["query"],
+    output: "catalog/search.output.schema.json",
+    context: "stateless",
+    idempotent: true,
+    stability: "experimental",
+    effects: [],
+    input: "catalog/search.input.schema.json",
+    callers: ["human", "agent"],
+  },
   "block.check": {
     args: ["path"],
     output: "catalog/capture.output.schema.json",
@@ -40,6 +50,15 @@ export const operations: Record<string, OperationDeclaration> = {
     effects: [],
     input: "catalog/path.input.schema.json",
     callers: ["human", "agent"],
+  },
+  "block.reconcile": {
+    output: "catalog/reconcile.output.schema.json",
+    context: "stateless",
+    idempotent: true,
+    stability: "experimental",
+    effects: [],
+    input: "catalog/reconcile.input.schema.json",
+    callers: ["human"],
   },
   "skills.sync": {
     output: "catalog/skills-sync.output.schema.json",

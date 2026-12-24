@@ -1,6 +1,9 @@
 import { relay } from "../../fixtures/owner-approval.ts";
 // [integration] Real git worktrees: every worktree of one repository reads and writes one project store.
-import { inlineWorkPrimitives } from "../../../tools/bundle-work-primitives.ts";
+import {
+  inlineGithubEnv,
+  inlineWorkPrimitives,
+} from "../../../tools/bundle-work-primitives.ts";
 import {
   afterAll,
   beforeAll,
@@ -33,6 +36,7 @@ import { idPrefixObservation } from "../../../src/assembly/providers.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { stageBlock } from "../../blocks/memory/lib.ts";
 import { childStep } from "../../child-step.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
 
 setDefaultTimeout(60_000);
 
@@ -53,7 +57,13 @@ async function git(cwd: string, ...args: string[]): Promise<void> {
   const found = processPort.resolve("git", env);
   if (found.kind !== "resolved") throw new Error("git is not installed");
   // Byte-identical checkouts keep the admitted block digest the same in both trees.
-  const identity = ["-c", "user.name=Forge Test", "-c", "core.autocrlf=false"];
+  const identity = [
+    ...NO_BACKGROUND_WORKTREE_PRUNE,
+    "-c",
+    "user.name=Forge Test",
+    "-c",
+    "core.autocrlf=false",
+  ];
   await childStep(`git ${args.join(" ")}`, async () => {
     const result = await processPort.run(
       found,
@@ -533,9 +543,12 @@ test("assembled close verifies stored receipts and exposes no write capability",
   writeFileSync(join(target, "fixture.json"), "{}");
   writeFileSync(
     join(target, "entry.cjs"),
-    new Bun.Transpiler({ loader: "ts" }).transformSync(
-      readFileSync(join(checkSource, "entry.cts"), "utf8"),
-    ) +
+    (await inlineGithubEnv(
+      new Bun.Transpiler({ loader: "ts" }).transformSync(
+        readFileSync(join(checkSource, "entry.cts"), "utf8"),
+      ),
+      checkSource,
+    )) +
       "\nObject.assign(module.exports,{'proof.store':({input,services})=>services.state.put('runs/'+input.id,input,{expectRevision:0}),'proof.inspect':({services})=>Object.keys(services.receipts)});",
   );
   const childEnv = Object.fromEntries(
@@ -595,7 +608,7 @@ test("assembled close verifies stored receipts and exposes no write capability",
   );
   expect(await call("proof.inspect", {})).toMatchObject({
     ok: true,
-    result: ["get"],
+    result: ["get", "supersededBy"],
   });
   const pass = done(await call("check.run", { checks: ["pass"] }));
   writeFileSync(

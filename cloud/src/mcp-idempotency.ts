@@ -11,10 +11,14 @@ const NOT_IDEMPOTENT_OPS: ReadonlySet<string> = new Set([
   "feedback.submit",
 ]);
 
-const HOSTED_INTENT_ID_PROPERTY = {
-  ...INTENT_ID_PROPERTY,
-  description: "Retry key for safe write replay.",
-} as const;
+export const SNAPSHOT_REV_PATTERN: RegExp = /^sha256:[0-9a-f]{64}$/;
+export const SNAPSHOT_REV_INVALID_MESSAGE =
+  "snapshot_rev must be sha256:<64 lowercase hex characters>";
+
+const { description: _intentDescription, ...HOSTED_INTENT_ID_PROPERTY } =
+  INTENT_ID_PROPERTY;
+
+const SNAPSHOT_REV_PROPERTY = { type: "string" } as const;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -32,6 +36,7 @@ export function withIntentId(tool: McpTool): McpTool {
       properties: {
         ...(isRecord(properties) ? properties : {}),
         intent_id: HOSTED_INTENT_ID_PROPERTY,
+        snapshot_rev: SNAPSHOT_REV_PROPERTY,
       },
     },
   };
@@ -78,6 +83,37 @@ export async function resolveIntent(
     kind: "keyed",
     input: rest,
     requestId: await requestIdFor(project, op, intentId),
+  };
+}
+
+export type SnapshotRevResolution =
+  | { readonly kind: "none"; readonly input: Record<string, unknown> }
+  | {
+      readonly kind: "valid";
+      readonly input: Record<string, unknown>;
+      readonly snapshotRev: string;
+    }
+  | { readonly kind: "invalid"; readonly message: string };
+
+export function resolveSnapshotRev(
+  op: string,
+  input: Record<string, unknown>,
+): SnapshotRevResolution {
+  if (!("snapshot_rev" in input) || NOT_IDEMPOTENT_OPS.has(op))
+    return { kind: "none", input };
+  const { snapshot_rev: snapshotRev, ...rest } = input;
+  if (
+    typeof snapshotRev !== "string" ||
+    !SNAPSHOT_REV_PATTERN.test(snapshotRev)
+  )
+    return {
+      kind: "invalid",
+      message: SNAPSHOT_REV_INVALID_MESSAGE,
+    };
+  return {
+    kind: "valid",
+    input: rest,
+    snapshotRev,
   };
 }
 

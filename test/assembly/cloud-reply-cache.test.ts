@@ -1443,3 +1443,187 @@ test("a reply cache session asked to create with no home calls unavailable once,
   passive.close();
   expect(calls).toBe(1);
 });
+
+const show = (id = "forge-1") => ({ id });
+const rowTuple = async (path: string) => {
+  const [r] = await storedRows(path);
+  return [r!.result, r!.fetchedAt, r!.readAt];
+};
+const putShow = async (
+  home: string,
+  res: object,
+  at: number,
+  readAt = 0,
+  stale = false,
+) => {
+  const c = (await openReplyCache(home, KEY))!;
+  try {
+    if (stale) c.invalidate(["issue.show"]);
+    return c.write(
+      "issue.show",
+      '{"id":"forge-1"}',
+      JSON.stringify(res),
+      at,
+      readAt,
+      c.invalidations(),
+    );
+  } finally {
+    c.close();
+  }
+};
+
+test("a slow normal read landing after a later refresh does not replace it", async () => {
+  let release!: (response: Response) => void;
+  let saw!: () => void;
+  const fetched = new Promise<void>((res) => (saw = res));
+  const r = await rig({
+    steps: [
+      () =>
+        new Promise<Response>((res) => {
+          release = res;
+          saw();
+        }),
+    ],
+  });
+  try {
+    const slow = r.select("issue.show", show());
+    await fetched;
+    r.time.advance(500);
+    expect(await putShow(r.s.home, UPDATED, r.time.now())).toBe(true);
+    r.time.advance(500);
+    release(answer(ISSUE));
+    await slow;
+    expect(await rowTuple(r.cache)).toEqual([
+      JSON.stringify(UPDATED),
+      NOW + 500,
+      NOW + 1000,
+    ]);
+  } finally {
+    r.close();
+  }
+});
+
+test("a slow refresh landing after a later normal read does not replace it", async () => {
+  const r = await rig({ steps: [() => answer(UPDATED)] });
+  try {
+    r.time.advance(500);
+    await r.select("issue.show", show());
+    expect(await putShow(r.s.home, ISSUE, NOW)).toBe(false);
+    expect(await rowTuple(r.cache)).toEqual([
+      JSON.stringify(UPDATED),
+      NOW + 500,
+      NOW + 500,
+    ]);
+  } finally {
+    r.close();
+  }
+});
+
+test("a later request still replaces an earlier one", async () => {
+  const s = fx.sandbox();
+  try {
+    expect(await putShow(s.home, ISSUE, NOW)).toBe(true);
+    expect(await putShow(s.home, UPDATED, NOW + 1)).toBe(true);
+    expect(await rowTuple(replyCachePath(s.home, KEY))).toEqual([
+      JSON.stringify(UPDATED),
+      NOW + 1,
+      0,
+    ]);
+  } finally {
+    s.close();
+  }
+});
+
+test("a stored stamp from the future is replaced by the next normal read", async () => {
+  const r = await rig({ steps: [() => answer(ISSUE), () => answer(UPDATED)] });
+  try {
+    await r.select("issue.show", show());
+    r.time.advance(-60 * 60 * 1000);
+    expect(await putShow(r.s.home, OTHER, r.time.now() - 1000)).toBe(false);
+    await r.select("issue.show", show());
+    const expectedAt = NOW - 60 * 60 * 1000;
+    expect(await rowTuple(r.cache)).toEqual([
+      JSON.stringify(UPDATED),
+      expectedAt,
+      NOW,
+    ]);
+  } finally {
+    r.close();
+  }
+});
+
+test("a row marked stale is still replaced", async () => {
+  const s = fx.sandbox();
+  try {
+    expect(await putShow(s.home, ISSUE, NOW + 500, NOW + 500)).toBe(true);
+    expect(await putShow(s.home, UPDATED, NOW + 100, 0, true)).toBe(true);
+    expect(await rowTuple(replyCachePath(s.home, KEY))).toEqual([
+      JSON.stringify(UPDATED),
+      NOW + 100,
+      NOW + 500,
+    ]);
+  } finally {
+    s.close();
+  }
+});
+
+test("confirm moves only the stamp it was shown and never revives an invalidated row", async () => {
+  const s = fx.sandbox();
+  try {
+    await putShow(s.home, ISSUE, NOW, NOW);
+    const c = (await openReplyCache(s.home, KEY))!;
+    const input = '{"id":"forge-1"}';
+    try {
+      expect(c.confirm("issue.show", input, NOW, NOW + 1000)).toBe(true);
+      expect(c.confirm("issue.show", input, NOW, NOW + 2000)).toBe(false);
+      expect(await rowTuple(replyCachePath(s.home, KEY))).toEqual([
+        JSON.stringify(ISSUE),
+        NOW + 1000,
+        NOW,
+      ]);
+      c.invalidate(["issue.show"]);
+      expect(c.confirm("issue.show", input, NOW + 1000, NOW + 2000)).toBe(
+        false,
+      );
+    } finally {
+      c.close();
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("a fresh hit whose stamp write fails carries both warnings and returns the cached result", async () => {
+  let spawnNow = NOW;
+  const handoff: ProcessHandoffPort = {
+    start: () => Promise.resolve(),
+  };
+  const r = await rig({ refresher: { handoff, now: () => spawnNow } });
+  try {
+    await r.select("issue.show", show());
+    expect(r.net.calls).toHaveLength(1);
+    await execute(
+      r.cache,
+      "CREATE TRIGGER refuse_spawn_stamp BEFORE INSERT ON meta WHEN NEW.name = 'cloud_reply_refresher_spawned_at' BEGIN SELECT RAISE(ABORT, 'stamp refused'); END",
+      "CREATE TRIGGER refuse_spawn_update BEFORE UPDATE ON meta WHEN NEW.name = 'cloud_reply_refresher_spawned_at' BEGIN SELECT RAISE(ABORT, 'stamp refused'); END",
+    );
+    r.time.advance(100);
+    spawnNow += CLOUD_REPLY_REFRESH_RESPAWN_MS;
+    const hit = (await r.select("issue.show", show())) as {
+      ok: boolean;
+      result: unknown;
+      warnings: readonly { code: string; message: string }[];
+    };
+    expect(hit.ok).toBe(true);
+    expect(hit.result).toEqual(ISSUE);
+    expect(r.net.calls).toHaveLength(1);
+    expect(hit.warnings.map((warning) => warning.code)).toEqual([
+      "CLOUD_REPLY_CACHED",
+      "CLOUD_REPLY_CACHE_UNAVAILABLE",
+    ]);
+    expect(hit.warnings[1]!.message).toContain("local cache");
+    expect(hit.warnings[1]!.message).not.toContain("straight from the cloud");
+  } finally {
+    r.close();
+  }
+});

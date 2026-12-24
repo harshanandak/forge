@@ -270,15 +270,16 @@ function fixture() {
               new URLSearchParams(args[1].split("?")[1]).get("page"),
             );
             value = reviewPages[page - 1] ?? [];
-          } else if (args[1]?.includes("/compare/"))
-            value = [
-              {
-                status: "ahead",
-                base_commit: { sha: base },
-                files: [{ filename: "src/main.ts", status: "modified" }],
-              },
-            ];
-          else
+          } else if (args[1]?.includes("/compare/")) {
+            if (args.includes("--slurp") && args.includes("--jq"))
+              throw new Error("gh api rejects --slurp with --jq");
+            const page = {
+              status: "ahead",
+              base_commit: { sha: base },
+              files: [{ filename: "src/main.ts", status: "modified" }],
+            };
+            value = args.includes("--jq") ? page : [page];
+          } else
             value = [
               {
                 data: {
@@ -308,8 +309,12 @@ function fixture() {
         expect(names).toEqual([
           "PATH",
           "GH_TOKEN",
+          "GITHUB_TOKEN",
           "GH_HOST",
           "GH_ENTERPRISE_TOKEN",
+          "GITHUB_ENTERPRISE_TOKEN",
+          "GH_CONFIG_DIR",
+          "XDG_CONFIG_HOME",
         ]);
         return services.environment;
       },

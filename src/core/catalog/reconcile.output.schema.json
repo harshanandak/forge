@@ -1,0 +1,62 @@
+{
+  "type": "object",
+  "required": ["ready", "cloudBound", "blocks"],
+  "additionalProperties": false,
+  "properties": {
+    "ready": { "type": "boolean" },
+    "cloudBound": { "type": "boolean" },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["instance", "source", "status", "missingEffects", "next"],
+        "additionalProperties": false,
+        "properties": {
+          "instance": { "type": "string" },
+          "blockId": { "type": "string" },
+          "source": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["path"],
+                "properties": { "path": { "type": "string" } },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["package"],
+                "properties": { "package": { "type": "string" } },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "digest": { "type": "string" },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "source_missing",
+              "invalid",
+              "admission_required",
+              "grants_required",
+              "cloud_unsupported"
+            ]
+          },
+          "missingEffects": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "next": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "reason": { "type": "string" },
+          "cloudBlockedOperations": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

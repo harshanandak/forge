@@ -100,8 +100,8 @@ export const counterfactuals: readonly {
   },
   {
     file: "blocks/work/entry.cjs",
-    from: "records: appended(state, `comment:${id}:`)",
-    to: "records: state.list(`comment:${id}:`)",
+    from: "const remaining = all.slice(last + 1);",
+    to: "const remaining = state.list(`comment:${id}:`).slice(last + 1);",
     journey: "append-order",
     evidence: "comments must retain append order beyond nine",
   },

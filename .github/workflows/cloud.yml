@@ -195,6 +195,13 @@ jobs:
           WRANGLER_SEND_METRICS: "false"
           TESTER_STATE_DIR: ${{ runner.temp }}/tester-journey
         run: bun conformance/tester-journey.ts
+      - name: Two agents share hosted memory (device token + MCP)
+        working-directory: cloud
+        timeout-minutes: 10
+        env:
+          WRANGLER_SEND_METRICS: "false"
+          TESTER_STATE_DIR: ${{ runner.temp }}/two-agent-memory
+        run: bun conformance/two-agent-memory.ts
       - name: Capacity pages
         working-directory: cloud
         run: node conformance/capacity.ts pages "$RUNNER_TEMP/capacity" real
@@ -629,11 +636,23 @@ jobs:
             ${{ runner.temp }}/command-cost*.json
             ${{ runner.temp }}/v3-cost*.json
           if-no-files-found: error
+      - name: Redact worker logs
+        id: redact-worker-logs
+        if: failure() || cancelled()
+        run: node cloud/scripts/redact-worker-logs.mjs "$RUNNER_TEMP" "$RUNNER_TEMP/worker-logs"
       - name: wrangler log
-        if: failure()
+        if: ${{ (failure() || cancelled()) && steps.redact-worker-logs.outcome == 'success' }}
         run: |
-          tail -n 100 "$RUNNER_TEMP"/wrangler-*.log || true
-          grep -Eih 'signal|SIGSEGV|Segmentation|panic|workerd.*exit.*[0-9]+' "$RUNNER_TEMP"/oauth-*.log || true
+          tail -n 100 "$RUNNER_TEMP"/worker-logs/wrangler-*.log || true
+          grep -Eih 'signal|SIGSEGV|Segmentation|panic|workerd.*exit.*[0-9]+' "$RUNNER_TEMP"/worker-logs/oauth-*.log || true
+      - name: Upload worker logs
+        if: ${{ (failure() || cancelled()) && steps.redact-worker-logs.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: worker-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/worker-logs
+          retention-days: 7
+          if-no-files-found: warn
 
   capacity:
     name: Cloud restore capacity (heap cap, CPU)

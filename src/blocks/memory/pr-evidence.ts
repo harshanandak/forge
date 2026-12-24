@@ -3,6 +3,7 @@ import type {
   ResolvedExecutable,
   SpawnOptions,
 } from "../../contract/author.ts";
+import { GH_ENV } from "../../contract/github-env.ts";
 import type { Unavailable } from "../../generated/types.ts";
 
 export interface PullRef {
@@ -20,6 +21,22 @@ export interface PrEvidence {
 export interface ChangedFile {
   readonly filename: string;
   readonly status: string;
+}
+export interface OpenPrFiles {
+  readonly number: number;
+  readonly url: string;
+  readonly repository: string;
+  readonly state: string;
+  readonly head: string;
+  readonly files: readonly ChangedFile[];
+}
+export interface PrReadArgs {
+  readonly process: DocSyncProcess;
+  readonly environment: DocSyncEnvironment;
+  readonly ref: PullRef;
+  readonly signal: AbortSignal;
+  readonly deadline: number;
+  readonly fail: Refuse;
 }
 export interface DocSyncProcess {
   readonly cwd: string;
@@ -50,9 +67,7 @@ export const DOC_SYNC_ENV: readonly string[] = [
   "USERPROFILE",
   "APPDATA",
   "LOCALAPPDATA",
-  "GH_TOKEN",
-  "GH_HOST",
-  "GH_ENTERPRISE_TOKEN",
+  ...GH_ENV,
 ];
 export const CLEARING_STATUSES: ReadonlySet<string> = new Set([
   "added",
@@ -146,41 +161,108 @@ function parsedJson(
     : unreadable(what);
 }
 
-export async function verifyMergedPr(args: {
-  process: DocSyncProcess;
-  environment: DocSyncEnvironment;
-  ref: PullRef;
-  signal: AbortSignal;
-  deadline: number;
-  fail: Refuse;
-}): Promise<{ evidence: PrEvidence; files: readonly ChangedFile[] }> {
+type PrContext = Awaited<ReturnType<typeof pinRepo>>;
+
+async function pinRepo(args: PrReadArgs) {
   const { process: proc, environment, ref, signal, deadline, fail } = args;
-  const refuse = fail;
   const unreadable = (what: string): never =>
-    refuse("UNAVAILABLE", `Provider returned ${what}`);
+    fail("UNAVAILABLE", `Provider returned ${what}`);
   const env = environment.select(DOC_SYNC_ENV);
   const missing = "Install gh and git and put them on PATH";
   const ghProbe = proc.resolve("gh", env);
-  const gh =
-    ghProbe.kind === "resolved" ? ghProbe : refuse("UNAVAILABLE", missing);
   const gitProbe = proc.resolve("git", env);
+  const gh =
+    ghProbe.kind === "resolved" ? ghProbe : fail("UNAVAILABLE", missing);
   const git =
-    gitProbe.kind === "resolved" ? gitProbe : refuse("UNAVAILABLE", missing);
-  const run = (
-    exe: ResolvedExecutable,
-    argv: readonly string[],
-    maxOutputBytes: number,
-  ) =>
-    runProvider(proc, exe, argv, env, signal, deadline, maxOutputBytes, fail);
+    gitProbe.kind === "resolved" ? gitProbe : fail("UNAVAILABLE", missing);
+  const run = (exe: ResolvedExecutable, argv: readonly string[], max: number) =>
+    runProvider(proc, exe, argv, env, signal, deadline, max, fail);
   const pinned =
     repositoryPin(
       (await run(git, ["config", "--get", "remote.origin.url"], 8192)).stdout,
     ) ?? unreadable("no repository in the project origin remote");
   if (ref.repository !== undefined && ref.repository !== pinned)
-    refuse(
+    fail(
       "INPUT_CONFLICT",
       `PR ${ref.repository} is not in the project repository ${pinned}`,
     );
+  return { gh, pinned, run, unreadable, fail, number: ref.number };
+}
+
+function checkPrRow(row: Record<string, unknown>, ctx: PrContext) {
+  const url = typeof row.url === "string" ? row.url : "";
+  const state = String(row.state);
+  if (!["OPEN", "CLOSED", "MERGED"].includes(state) || !url)
+    ctx.unreadable("pull request data Forge cannot read");
+  if (repositoryPin(url) !== ctx.pinned)
+    ctx.fail(
+      "INPUT_CONFLICT",
+      `PR #${ctx.number} is not in the project repository ${ctx.pinned}`,
+    );
+  if (Number(/\/pull\/([0-9]+)$/.exec(url)?.[1]) !== ctx.number)
+    ctx.unreadable("data for a different pull request");
+  return { state, url };
+}
+
+async function readPrFiles(
+  ctx: PrContext,
+  fileCount: unknown,
+): Promise<readonly ChangedFile[]> {
+  if (
+    typeof fileCount !== "number" ||
+    !Number.isSafeInteger(fileCount) ||
+    fileCount < 0
+  )
+    ctx.unreadable("no readable changed-file count");
+  const [host, ...repoParts] = ctx.pinned.split("/");
+  const listed = await ctx.run(
+    ctx.gh,
+    [
+      "api",
+      "--paginate",
+      "--hostname",
+      host!,
+      "--jq",
+      ".[] | {filename: .filename, status: .status, previous_filename: .previous_filename}",
+      `repos/${repoParts.join("/")}/pulls/${ctx.number}/files?per_page=100`,
+    ],
+    4_000_000,
+  );
+  const files: ChangedFile[] = [];
+  const seen = new Set<string>();
+  for (const line of listed.stdout.split("\n")) {
+    if (!line.trim()) continue;
+    const e = parsedJson(
+      line,
+      "an unreadable changed-file entry",
+      ctx.unreadable,
+    );
+    const filename = typeof e.filename === "string" ? e.filename : "";
+    const status = typeof e.status === "string" ? e.status : "";
+    const prev = e.previous_filename;
+    if (
+      !filename ||
+      !FILE_STATUSES.has(status) ||
+      (prev != null && typeof prev !== "string") ||
+      seen.has(filename)
+    )
+      ctx.unreadable("an unreadable changed-file entry");
+    seen.add(filename);
+    files.push({ filename, status });
+  }
+  if (files.length !== (fileCount as number))
+    ctx.fail(
+      "UNAVAILABLE",
+      `Provider changed-file list is incomplete: ${files.length} of ${fileCount as number}; nothing was cleared`,
+    );
+  return files;
+}
+
+export async function verifyMergedPr(
+  args: PrReadArgs,
+): Promise<{ evidence: PrEvidence; files: readonly ChangedFile[] }> {
+  const ctx = await pinRepo(args);
+  const { gh, pinned, run, unreadable, fail, number } = ctx;
   const repoView = parsedJson(
     (
       await run(
@@ -205,7 +287,7 @@ export async function verifyMergedPr(args: {
         [
           "pr",
           "view",
-          String(ref.number),
+          String(number),
           "--repo",
           pinned,
           "--json",
@@ -217,24 +299,13 @@ export async function verifyMergedPr(args: {
     "pull request data Forge cannot read",
     unreadable,
   );
-  if (
-    !["OPEN", "CLOSED", "MERGED"].includes(row.state as string) ||
-    typeof row.url !== "string"
-  )
-    unreadable("pull request data Forge cannot read");
-  if (repositoryPin(row.url as string) !== pinned)
-    refuse(
-      "INPUT_CONFLICT",
-      `PR #${ref.number} is not in the project repository ${pinned}`,
-    );
-  if (Number(/\/pull\/([0-9]+)$/.exec(row.url as string)?.[1]) !== ref.number)
-    unreadable("data for a different pull request");
-  if (row.state !== "MERGED")
-    refuse("PR_NOT_MERGED", `PR #${ref.number} is ${String(row.state)}`);
+  const info = checkPrRow(row, ctx);
+  if (info.state !== "MERGED")
+    fail("PR_NOT_MERGED", `PR #${number} is ${info.state}`);
   if (row.baseRefName !== base)
-    refuse(
+    fail(
       "PR_NOT_MERGED",
-      `PR #${ref.number} merged into ${String(row.baseRefName)}, not ${base}`,
+      `PR #${number} merged into ${String(row.baseRefName)}, not ${base}`,
     );
   const mergeOid = (row.mergeCommit as { oid?: unknown } | null)?.oid;
   const mergedAt =
@@ -245,67 +316,68 @@ export async function verifyMergedPr(args: {
     !Number.isFinite(mergedAt)
   )
     unreadable("no verifiable merge commit or merge time");
-  const oid = mergeOid as string;
-  if (
-    typeof row.changedFiles !== "number" ||
-    !Number.isSafeInteger(row.changedFiles) ||
-    row.changedFiles < 0
-  )
-    unreadable("no readable changed-file count");
-  const [host, ...repoParts] = pinned.split("/");
-  const listed = await run(
-    gh,
-    [
-      "api",
-      "--paginate",
-      "--hostname",
-      host!,
-      "--jq",
-      ".[] | {filename: .filename, status: .status, previous_filename: .previous_filename}",
-      `repos/${repoParts.join("/")}/pulls/${ref.number}/files?per_page=100`,
-    ],
-    4_000_000,
-  );
-  const files: ChangedFile[] = [];
-  const seen = new Set<string>();
-  for (const line of listed.stdout.split("\n")) {
-    if (line.trim().length === 0) continue;
-    const entry = parsedJson(
-      line,
-      "an unreadable changed-file entry",
-      unreadable,
-    );
-    const filename = entry.filename;
-    const status = entry.status;
-    const previous = entry.previous_filename;
-    if (
-      typeof filename !== "string" ||
-      filename.length === 0 ||
-      typeof status !== "string" ||
-      !FILE_STATUSES.has(status) ||
-      (previous !== undefined &&
-        previous !== null &&
-        typeof previous !== "string")
-    )
-      unreadable("an unreadable changed-file entry");
-    const name = filename as string;
-    if (seen.has(name)) unreadable("an unreadable changed-file entry");
-    seen.add(name);
-    files.push({ filename: name, status: status as string });
-  }
-  const fileCount = row.changedFiles as number;
-  if (files.length !== fileCount)
-    refuse(
-      "UNAVAILABLE",
-      `Provider changed-file list is incomplete: ${files.length} of ${fileCount}; nothing was cleared`,
-    );
-  const evidence: PrEvidence = {
-    number: ref.number,
-    url: row.url as string,
-    repository: pinned,
-    base,
-    mergeCommit: oid,
-    mergedAt: row.mergedAt as string,
+  const files = await readPrFiles(ctx, row.changedFiles);
+  return {
+    evidence: {
+      number,
+      url: info.url,
+      repository: pinned,
+      base,
+      mergeCommit: mergeOid as string,
+      mergedAt: row.mergedAt as string,
+    },
+    files,
   };
-  return { evidence, files };
+}
+
+export async function readOpenPrFiles(
+  args: PrReadArgs & { readonly expectHead?: string | undefined },
+): Promise<OpenPrFiles> {
+  const ctx = await pinRepo(args);
+  const view = async (fields: string) => {
+    const out = await ctx.run(
+      ctx.gh,
+      [
+        "pr",
+        "view",
+        String(ctx.number),
+        "--repo",
+        ctx.pinned,
+        "--json",
+        fields,
+      ],
+      65536,
+    );
+    const row = parsedJson(
+      out.stdout,
+      "pull request data Forge cannot read",
+      ctx.unreadable,
+    );
+    const info = checkPrRow(row, ctx);
+    const rawHead = typeof row.headRefOid === "string" ? row.headRefOid : "";
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(rawHead))
+      ctx.unreadable("pull request data Forge cannot read");
+    return { row, ...info, head: rawHead.toLowerCase() };
+  };
+  const first = await view("state,headRefOid,url,changedFiles");
+  if (
+    args.expectHead !== undefined &&
+    first.head !== args.expectHead.toLowerCase()
+  )
+    ctx.fail("HEAD_MOVED", `PR #${ctx.number} head moved`);
+  const files = await readPrFiles(ctx, first.row.changedFiles);
+  const after = await view("state,headRefOid,url");
+  if (after.head !== first.head || after.state !== first.state)
+    ctx.fail(
+      "HEAD_MOVED",
+      `PR #${ctx.number} head moved while files were read`,
+    );
+  return {
+    number: ctx.number,
+    repository: ctx.pinned,
+    url: after.url,
+    state: after.state,
+    head: after.head,
+    files,
+  };
 }

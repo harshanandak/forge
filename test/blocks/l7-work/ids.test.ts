@@ -299,3 +299,67 @@ test("malformed ids are rejected before lookup with the current prefix example",
   }
   expect(call.records.size).toBe(0);
 });
+
+type CommentPage = {
+  records: { key: string; value: { body: string } }[];
+  truncated?: true;
+  cursor?: string;
+};
+
+test("local comments page by size and by limit without losing or repeating one", () => {
+  const call = project();
+  const { id } = call("issue.create", { title: "Long" });
+  const other = call("issue.create", { title: "Other" });
+  const read = (input: object) =>
+    call("issue.comments", { id, ...input }) as unknown as CommentPage;
+  const bodies = Array.from({ length: 17 }, (_, index) =>
+    `${index}:`.padEnd(65_536, "é"),
+  );
+  for (const body of bodies.slice(0, 2)) call("issue.comment", { id, body });
+  expect(Object.keys(read({}))).toEqual(["records"]);
+  const first = read({ limit: 1 });
+  expect(first).toMatchObject({ truncated: true });
+  expect(first.records.map(({ value }) => value.body)).toEqual([bodies[0]!]);
+  for (const body of bodies.slice(2)) call("issue.comment", { id, body });
+  const seen = first.records.map(({ value }) => value.body);
+  let { cursor } = first;
+  let pages = 1;
+  while (cursor !== undefined && pages < 20) {
+    const page = read({ cursor });
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(1_048_576);
+    seen.push(...page.records.map(({ value }) => value.body));
+    ({ cursor } = page);
+    pages++;
+  }
+  expect(seen).toEqual(bodies);
+  expect(pages).toBe(4);
+  for (const [target, bad] of [
+    [other.id, first.cursor!],
+    [id, "bad"],
+    [id, `${first.cursor!}x`],
+  ])
+    expect(() => call("issue.comments", { id: target, cursor: bad })).toThrow(
+      "INPUT_INVALID: Invalid comments cursor",
+    );
+});
+
+test("a comment imported without a number is read first and never lost between pages", () => {
+  const call = project();
+  const { id } = call("issue.create", { title: "Imported" });
+  call("issue.comment", { id, body: "numbered" });
+  for (const name of ["draft", "note"])
+    call.records.set(`comment:work-1:${name}`, {
+      key: `comment:work-1:${name}`,
+      value: { id: "work-1", body: name },
+      revision: 1,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+  const read = (input: object) =>
+    call("issue.comments", { id, ...input }) as unknown as CommentPage;
+  const bodies = (page: CommentPage) =>
+    page.records.map(({ value }) => value.body);
+  expect(bodies(read({}))).toEqual(["draft", "note", "numbered"]);
+  const first = read({ limit: 1 });
+  expect(bodies(first)).toEqual(["draft"]);
+  expect(bodies(read({ cursor: first.cursor }))).toEqual(["note", "numbered"]);
+});

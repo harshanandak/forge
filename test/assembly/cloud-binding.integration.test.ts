@@ -21,6 +21,7 @@ import {
   openEvidenceStore,
 } from "../blocks/work/lane-evidence-fixture.ts";
 import { cliFixture, seededDevice } from "../tools/lane-seeded-fixture.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 import * as fx from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -68,7 +69,14 @@ const manifest = (s: Box) => join(s.root, ".forge", "project.json");
 const git = (cwd: string, ...args: string[]) => {
   const run = spawnSync(
     "git",
-    ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args],
+    [
+      ...NO_BACKGROUND_WORKTREE_PRUNE,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.test",
+      ...args,
+    ],
     { cwd, encoding: "utf8", windowsHide: true, timeout: 20_000 },
   );
   expect(run.error ?? ((run.status ?? 2) > 1 ? run.stderr : "")).toBe("");

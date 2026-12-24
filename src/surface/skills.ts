@@ -201,6 +201,7 @@ export function renderTemplateSkill(
   const text = source
     .replace(/\r\n/g, "\n")
     .replace(/\{\{\s*([^{}]*?)\s*\}\}/g, (whole, key: string) => {
+      if (key !== "values" && !key.startsWith("values.")) return whole;
       let value: unknown = /^values(?:\.[^.\s]+)+$/.test(key)
         ? values
         : undefined;
@@ -242,6 +243,19 @@ const ROUTING_LITERAL =
   `(?<![\\w-])(?:--model(?:[ \\t]*=[ \\t]*|[ \\t]+)|-m[ \\t]+)["'\x60]?${MODEL_LITERAL}["'\x60]?` +
   `|(?<![\\w-])(?:--effort(?:[ \\t]*=[ \\t]*|[ \\t]+)|["']?(?:model_reasoning_effort|reasoning_effort|reasoning|effort)["']?[ \\t]*[:=][ \\t]*|reasoning[ \\t]+)["'\x60]?${EFFORT_LEVEL}["'\x60]?`;
 
+function descriptionLength(raw: string): number {
+  const value = raw.trim();
+  const double = /^"((?:[^"\\]|\\.)*)(?:"(?:[ \t]+#.*)?|\\)?$/.exec(value)?.[1];
+  if (double !== undefined)
+    return double.replace(
+      /\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)/g,
+      "_",
+    ).length;
+  const single = /^'((?:[^']|'')*)(?:'(?:[ \t]+#.*)?)?$/.exec(value)?.[1];
+  if (single !== undefined) return single.replaceAll("''", "'").length;
+  return value.replace(/[ \t]#.*$/, "").trimEnd().length;
+}
+
 /**
  * D9: a skill must fit the size ceiling, carry a name and description, avoid literal model/effort
  * choices, and name only catalog operations. Operations are read from code spans: `noun.verb`, `noun_verb` and
@@ -259,7 +273,7 @@ export function lintSkill(
   const description = /^description: (.*)$/m.exec(front)?.[1];
   if (description === undefined)
     problems.push("frontmatter has no description");
-  else if (description.length > SKILL_DESCRIPTION_MAX + 2)
+  else if (descriptionLength(description) > SKILL_DESCRIPTION_MAX)
     problems.push(`description exceeds ${SKILL_DESCRIPTION_MAX} characters`);
   return [...problems, ...lintReference(text, candidates, prefix, maxBytes)];
 }

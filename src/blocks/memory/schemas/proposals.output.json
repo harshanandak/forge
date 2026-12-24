@@ -55,6 +55,13 @@
                   "items": { "type": "string", "maxLength": 64 },
                   "description": "The owner tags this proposal removes from the accepted note. Omitted when none are removed."
                 },
+                "changedScope": {
+                  "anyOf": [
+                    { "$ref": "defs.json#/$defs/Scope" },
+                    { "type": "null" }
+                  ],
+                  "description": "The new scope this proposal gives the accepted note, or null when it removes the scope. Omitted when the scope does not change or the note was never accepted."
+                },
                 "replaces": { "$ref": "defs.json#/$defs/Replaces" },
                 "replacedBy": { "$ref": "defs.json#/$defs/ReplacedBy" },
                 "text": {

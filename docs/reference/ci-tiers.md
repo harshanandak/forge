@@ -4,13 +4,16 @@ CI Gate is the required GitHub check. It requires success for each selected job
 and a skip for each unselected job. Missing results, invalid selection flags,
 and failed or cancelled required jobs fail the gate.
 
-| Event                            | Checks selected                                                                                                                               |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Draft pull request               | Quick runs structure, lint, formatting and typecheck. CI Gate asks the author to mark the PR ready.                                           |
-| Ready documentation pull request | Changes, PR title, Structure guards, lint, formatting and typecheck.                                                                          |
-| Ready code pull request          | The documentation checks plus both full Linux Node 24 shards, Pack artifact and Linux Speed.                                                  |
-| Merge group                      | The ready code checks except PR title. Changes reads the merge group's base and head.                                                         |
-| Push to main or nightly          | All 17 verification jobs, Pack artifact, Structure guards, lint, formatting, typecheck, both Speed jobs, the Comment guard proof and CI Gate. |
+| Event                            | Checks selected                                                                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Draft pull request               | Quick runs structure, lint, formatting and typecheck. CI Gate asks the author to mark the PR ready.                                  |
+| Ready documentation pull request | Changes, PR title, Structure guards, lint, formatting and typecheck.                                                                 |
+| Ready code pull request          | The documentation checks plus both Linux Node 24 shards and Linux Speed. No macOS job, package build or packed test.                 |
+| Merge group                      | The ready code checks except PR title. Changes reads the merge group's base and head.                                                |
+| Push to main                     | Every check except macOS jobs, package builds and packed tests.                                                                      |
+| Nightly Mac run (20:30 UTC)      | The three macOS Node 24 source shards and the macOS native client. No package build.                                                 |
+| Package run (01:00, 13:00 UTC)   | Pack artifact, Serve conformance, six packed test jobs and five native packages. It builds nothing if a run passed on main's commit. |
+| Full run, started by hand        | Every job in `tools/ci/full-tier.ts`: the push checks, the macOS jobs and the packages. A release accepts only this run.             |
 
 Changes selects four Windows Node 24 source shards for ready code pull requests
 and merge groups unless every changed path is on the Linux-only allowlist and
@@ -25,16 +28,23 @@ Bun and TypeScript configuration, and shared build inputs select both
 Windows and the Comment guard.
 
 Add `ci:main-jobs` to a ready pull request to run Speed main (Windows Node 24),
-Verify main, and Verify Node 26, including their pack smoke jobs. CI also selects
-these jobs when the tested PR merge changes `ci.yml`, local Actions, `tools/`,
-Node fixtures, pack smoke or integration tests, or package, lockfile, Bun, and
-TypeScript build configuration. The jobs share Pack artifact and CI Gate requires
-them to pass when selected. Adding or removing the label reevaluates the
-selection.
+Verify main (Linux Node 26) and Verify Node 26 (Windows). It starts no macOS job
+and no pack smoke. CI Gate requires the jobs to pass when selected. Adding or
+removing the label reevaluates the selection.
 
-The nightly caller runs at 03:17 UTC and compares Speed with the tested commit's
-first parent. The release workflow requires full proof from the latest main push
-attempt for the approved commit.
+Before a release, start the full run on `main` with
+`gh workflow run ci.yml --ref main`. It takes no inputs, and it compares Speed
+with the tested commit's first parent. The release workflow and the Cloud deploy
+require every job of the latest full run, from its latest attempt, to be present
+and successful at the approved commit. They take no other run.
+
+## Scheduled run reporter
+
+`ci-scheduled-failure.yml` opens an issue when the nightly Mac run or a package
+run ends in anything but success, and comments on that workflow's open issue if
+there is one. It uses the built-in token and fails if GitHub does not confirm the
+issue. Close the issue once a later run passes. GitHub sometimes drops a
+scheduled run; no run then exists, so nothing is reported.
 
 ## Main failure reporter
 

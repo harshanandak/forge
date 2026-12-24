@@ -42,16 +42,18 @@ interface Served {
   rev: number;
   cached: boolean;
   localAtStart: number;
+  startedAt: number;
 }
 type Reply =
   | { kind: "served"; served: Served }
   | { kind: "pending" }
   | { kind: "none" }
-  | { kind: "wrote"; rev: number }
-  | { kind: "refreshed"; rev: number };
+  | { kind: "wrote"; rev: number; startedAt: number }
+  | { kind: "refreshed"; rev: number; startedAt: number };
 
 interface Pending {
   rev: number;
+  startedAt: number;
   release: () => void;
   done: Promise<Served>;
   fetched: () => void;
@@ -220,8 +222,10 @@ const replies = host<
         const sawFetch = new Promise<"wait">(
           (r) => (fetched = () => r("wait")),
         );
+        const startedAt = app.now;
         const entry: Pending = {
           rev: -1,
+          startedAt,
           release: () => {},
           done: undefined as unknown as Promise<Served>,
           fetched,
@@ -236,15 +240,25 @@ const replies = host<
         if (raced === "done") {
           app.pending.splice(app.pending.indexOf(entry), 1);
           const env = await result;
+          const cached = cachedOf(env);
+          const row = cached
+            ? app.cache.read("issue.show", JSON.stringify(SHOW_INPUT), app.now)
+            : undefined;
           return {
             kind: "served",
-            served: { rev: revOf(env), cached: cachedOf(env), localAtStart },
+            served: {
+              rev: revOf(env),
+              cached,
+              localAtStart,
+              startedAt: cached ? (row?.fetchedAt ?? -1) : startedAt,
+            },
           };
         }
         entry.done = result.then((env) => ({
           rev: revOf(env),
           cached: cachedOf(env),
           localAtStart,
+          startedAt,
         }));
         return { kind: "pending" };
       }
@@ -258,22 +272,24 @@ const replies = host<
       }
       case "remoteWrite":
         app.rev += 1;
-        return { kind: "wrote", rev: app.rev };
+        return { kind: "wrote", rev: app.rev, startedAt: app.now };
       case "localWrite": {
+        const startedAt = app.now;
         const env = await call(app, "issue.update", {
           id: "forge-1",
           expectRevision: app.rev,
           title: "x",
         });
         app.local = Math.max(app.local, revOf(env));
-        return { kind: "wrote", rev: revOf(env) };
+        return { kind: "wrote", rev: revOf(env), startedAt };
       }
       case "hint": {
         const rev = app.rev;
+        const startedAt = app.now;
         await app.refresher.refreshNow([
           { op: "issue.show", input: JSON.stringify(SHOW_INPUT) },
         ]);
-        return { kind: "refreshed", rev };
+        return { kind: "refreshed", rev, startedAt };
       }
       case "tick":
         app.now += a.ms;
@@ -293,15 +309,25 @@ const replies = host<
 
 interface State {
   floor: number;
+  floorStartedAt: number;
   local: number;
 }
+
+const raiseFloor = (state: State, rev: number, startedAt: number): void => {
+  if (rev > state.floor) {
+    state.floor = rev;
+    state.floorStartedAt = startedAt;
+  } else if (rev === state.floor) {
+    state.floorStartedAt = Math.max(state.floorStartedAt, startedAt);
+  }
+};
 
 export default test<Act, State, { replies: typeof replies }>({
   id: "reply-cache",
   maxSteps: 12,
   hosts: { replies },
   allowPending: true,
-  state: () => ({ floor: 0, local: 0 }),
+  state: () => ({ floor: 0, floorStartedAt: -1, local: 0 }),
   choices(): Choice<Act>[] {
     return [
       choice<Act>({ op: "read" }, 3),
@@ -320,9 +346,9 @@ export default test<Act, State, { replies: typeof replies }>({
     const r = raw as Reply;
     if (r.kind === "wrote" && sent.action.op === "localWrite") {
       w.state.local = Math.max(w.state.local, r.rev);
-      w.state.floor = Math.max(w.state.floor, r.rev);
+      raiseFloor(w.state, r.rev, r.startedAt);
     }
-    if (r.kind === "refreshed") w.state.floor = Math.max(w.state.floor, r.rev);
+    if (r.kind === "refreshed") raiseFloor(w.state, r.rev, r.startedAt);
     if (r.kind === "served")
       assert(
         r.served.rev >= r.served.localAtStart,
@@ -330,15 +356,21 @@ export default test<Act, State, { replies: typeof replies }>({
         `read started after a local write returned rev ${r.served.localAtStart} but served rev ${r.served.rev}`,
       );
     if (r.kind === "served" && !r.served.cached)
-      w.state.floor = Math.max(w.state.floor, r.served.rev);
+      raiseFloor(w.state, r.served.rev, r.served.startedAt);
     if (r.kind === "served" && r.served.cached) {
       assert(
         r.served.rev >= w.state.local,
         "cached-read-your-writes",
         `cache served rev ${r.served.rev} after a local write returned rev ${w.state.local}`,
       );
-      if (r.served.rev < w.state.floor)
+      if (r.served.rev < w.state.floor) {
+        assert(
+          r.served.startedAt === w.state.floorStartedAt,
+          "cached-older-than-newer-store",
+          `cache served rev ${r.served.rev} started at ${r.served.startedAt} after rev ${w.state.floor} started at ${w.state.floorStartedAt}`,
+        );
         knownBug("cached-older-than-newer-store", { issue: "forge-2660" });
+      }
     }
   },
 });

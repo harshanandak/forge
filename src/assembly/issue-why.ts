@@ -11,7 +11,8 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { fenceUntrusted } from "../contract/untrusted.ts";
 import type { UntrustedContent } from "../generated/types.ts";
 import type { ProcessResult } from "../ports/process.ts";
-import { issueIds, numberOf } from "./issue-ids.ts";
+import { matchAdoptedDecisions } from "./decision-links.ts";
+import { issueIds } from "./issue-ids.ts";
 import { filterAttributeArgs, filteredPaths } from "./local-git.ts";
 
 export type WhyGitResult = Pick<
@@ -290,32 +291,17 @@ async function readDecisions(
   }
   if (!Array.isArray(answer?.decisions))
     return empty("unavailable", "decision list unreadable");
-  const namesIssue = async (text: string) => {
-    for (const named of issueIds(text)) {
-      if (ids.includes(named)) return true;
-      if (!ids.some((id) => numberOf(id) === numberOf(named))) continue;
-      const resolved = (await read(named))?.id;
-      if (ids.some((id) => id === resolved)) return true;
-    }
-    return false;
-  };
-  const found: Rec[] = [];
-  for (const row of answer.decisions) {
-    const decision = obj(row);
-    if (decision?.status !== "adopted" || typeof decision.id !== "string")
-      continue;
-    const list = (value: unknown) =>
-      Array.isArray(value) ? (value as unknown[]) : [];
-    const text = [...list(decision.evidence), ...list(decision.rawTrail)];
-    if (!(await namesIssue(text.join(" ")))) continue;
+  const matched = await matchAdoptedDecisions(answer.decisions, ids, read);
+  const found: Rec[] = matched.map((decision) => {
+    const id = decision.id as string;
     const title = obj(decision.title)?.text;
-    const name = typeof title === "string" ? title : decision.id;
-    found.push({
-      id: decision.id,
+    const name = typeof title === "string" ? title : id;
+    return {
+      id,
       status: "adopted",
-      title: untrusted(flags, name, `decision ${decision.id}`, 100),
-    });
-  }
+      title: untrusted(flags, name, `decision ${id}`, 100),
+    };
+  });
   if (answer.truncated === true) flags.truncated = true;
   if (found.length > 0) return { status: "found", items: found };
   return answer.truncated === true

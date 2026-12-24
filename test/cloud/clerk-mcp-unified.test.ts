@@ -332,6 +332,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "withoutReceipt",
     "leaseGeneration",
     "intent_id",
+    "snapshot_rev",
     "project",
   ]);
   expect(byName.get("issue_close")!.inputSchema.required).toEqual([
@@ -351,6 +352,7 @@ test("unified tools/list adds list_projects and a project parameter to scoped to
     "actualFiles",
     "filesAt",
     "intent_id",
+    "snapshot_rev",
     "project",
   ]);
   expect(JSON.stringify(body.result.tools)).not.toContain("$ref");

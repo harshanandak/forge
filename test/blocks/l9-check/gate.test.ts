@@ -190,17 +190,26 @@ function fixture(headRefName: unknown = "feat/x") {
             );
           } else if (args[1]?.includes("/compare/")) {
             expect(args[1]).toContain(`${base}...${head}`);
+            if (args.includes("--slurp") && args.includes("--jq"))
+              throw new Error("gh api rejects --slurp with --jq");
             const files = pinnedFilePages ?? filePages;
-            stdout = JSON.stringify(
+            const raw =
               comparePages ??
-                (Array.isArray(files)
-                  ? files.map((_page, index) => ({
-                      status: "ahead",
-                      base_commit: { sha: base },
-                      ...(index === 0 ? { files: files.flat() } : {}),
-                    }))
-                  : files),
-            );
+              (Array.isArray(files)
+                ? files.map((_page, index) => ({
+                    status: "ahead",
+                    base_commit: { sha: base },
+                    ...(index === 0 ? { files: files.flat() } : {}),
+                  }))
+                : files);
+            const jq = args.indexOf("--jq");
+            stdout =
+              jq === -1
+                ? JSON.stringify(raw)
+                : (expect(args[jq + 1]).not.toContain("patch"),
+                  (Array.isArray(raw) ? raw : [raw])
+                    .map((page) => JSON.stringify(projectCompare(page)))
+                    .join("\n"));
           } else if (args[1]?.includes("/issues/7/comments"))
             stdout = reviewLine;
           else
@@ -208,13 +217,16 @@ function fixture(headRefName: unknown = "feat/x") {
         } else throw new Error(`Unexpected gh command: ${args.join(" ")}`);
         if (bounce && headHistory.length === 1)
           headHistory.push("b".repeat(40));
+        const overLimit =
+          options.maxOutputBytes !== undefined &&
+          Buffer.byteLength(stdout, "utf8") > options.maxOutputBytes;
         return Promise.resolve({
           exitCode: 0,
           signal: null,
           stdout,
           stderr: "",
           timedOut: false,
-          truncated: false,
+          truncated: overLimit,
           durationMs: 1,
           ...corrupt,
         });
@@ -731,6 +743,59 @@ test("gate refuses a changed base and unbound compare evidence", async () => {
   await refuses(g, "GITHUB_EVIDENCE_INVALID");
 }, 1000);
 
+function projectCompare(page: unknown) {
+  if (typeof page !== "object" || !page) return page;
+  const r = page as Record<string, unknown>;
+  const sha = (r.base_commit as { sha?: unknown } | null)?.sha ?? null;
+  if (!("files" in r)) return { status: r.status, base_commit: { sha } };
+  const files = Array.isArray(r.files)
+    ? r.files.map((item: unknown) => {
+        if (typeof item !== "object" || !item) return item;
+        const { filename, status, previous_filename } = item as Record<
+          string,
+          unknown
+        >;
+        return "previous_filename" in item
+          ? { filename, status, previous_filename }
+          : { filename, status };
+      })
+    : r.files;
+  return { status: r.status, base_commit: { sha }, files };
+}
+
+test("gate passes when compare patches exceed the output limit", async () => {
+  const f = fixture();
+  await f.receipt();
+  const patch = "x".repeat(300_000);
+  f.alter({ filePages: [[{ filename: "a.ts", status: "modified", patch }]] });
+  expect((await f.gate()).verdict).toBe("PASS");
+  const compare = f.calls.find((a) => a[1]?.includes("/compare/"));
+  expect(compare).toContain("--jq");
+  expect(compare).not.toContain("--slurp");
+}, 1000);
+
+test("gate refuses malformed or incomplete compare output", async () => {
+  const file = { filename: "a.ts", status: "modified" };
+  const page = { status: "ahead", base_commit: { sha: base }, files: [file] };
+  for (const comparePages of [
+    [],
+    [null],
+    [{ base_commit: { sha: base }, files: [file] }],
+    [page, { status: "ahead", base_commit: { sha: base }, files: [] }],
+  ]) {
+    const f = fixture();
+    await f.receipt();
+    f.alter({ comparePages });
+    await refuses(f, "GITHUB_EVIDENCE_INVALID");
+  }
+  for (const stdout of [`${JSON.stringify(page)}\n{`, ""]) {
+    const f = fixture();
+    await f.receipt();
+    f.alter({ corrupt: { stdout } });
+    await refuses(f, "GITHUB_EVIDENCE_INVALID");
+  }
+}, 1000);
+
 for (const [state, mergeStateStatus] of [
   ["CLOSED", "CLEAN"],
   ["OPEN", "BLOCKED"],
@@ -956,3 +1021,109 @@ test("gate envelope preserves refusals with exit 1 and passes with exit 0 throug
     expect(envelope.result).toBe(result);
   }
 }, 1000);
+
+test("gate passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and gh config folders and omits unset names", async () => {
+  const ghNames = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+  ] as const;
+  const cases: ReadonlyArray<{
+    readonly source: Record<string, string>;
+    readonly expected: Record<string, string>;
+  }> = [
+    {
+      source: { PATH: "tools", GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+      expected: { GH_CONFIG_DIR: "gh", XDG_CONFIG_HOME: "xdg" },
+    },
+    {
+      source: { PATH: "tools", GITHUB_TOKEN: "placeholder-github-token" },
+      expected: { GITHUB_TOKEN: "placeholder-github-token" },
+    },
+    {
+      source: {
+        PATH: "tools",
+        GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token",
+      },
+      expected: { GITHUB_ENTERPRISE_TOKEN: "placeholder-enterprise-token" },
+    },
+    {
+      source: { PATH: "tools" },
+      expected: {},
+    },
+  ];
+  const handlers = entry as unknown as {
+    "check.gate"(
+      args: HandlerArgs<{ pr: number }, CheckConfig, CatalogServices>,
+    ): Promise<GateResult>;
+  };
+  for (const row of cases) {
+    const f = fixture();
+    await f.receipt();
+    const seenEnvs: Array<Readonly<Record<string, string>>> = [];
+    const services: CatalogServices = {
+      process: {
+        capability: "forge.process/v1",
+        resolve: (path) => ({ kind: "resolved", path }),
+        run(executable, args, options) {
+          if (executable.path === "gh") {
+            seenEnvs.push(options.env);
+            return Promise.resolve(
+              captured(
+                {
+                  exitCode: 0,
+                  signal: null,
+                  stdout: JSON.stringify({
+                    headRefOid: head,
+                    state: "OPEN",
+                    mergeStateStatus: "CLEAN",
+                    url: "https://github.com/org/repo/pull/7",
+                  }),
+                  stderr: "",
+                  timedOut: false,
+                  truncated: false,
+                  durationMs: 1,
+                },
+                options,
+              ),
+            );
+          }
+          return f.services.process.run(executable, args, options);
+        },
+      },
+      state: f.services.state,
+      output: f.services.output,
+      crypto: checkCrypto,
+      files: {
+        root: f.services.root,
+        read: () => undefined,
+        snapshot: f.services.snapshot,
+      },
+      environment: {
+        select: (names) =>
+          Object.fromEntries(
+            names
+              .filter((name) => name in row.source)
+              .map((name) => [name, row.source[name]!]),
+          ),
+      },
+    };
+    await handlers["check.gate"]({
+      services,
+      config,
+      input: { pr: 7 },
+      signal: new AbortController().signal,
+      deadline: Date.now() + 1000,
+    });
+    expect(seenEnvs.length).toBeGreaterThan(0);
+    for (const env of seenEnvs) {
+      for (const name of ghNames) {
+        if (name in row.expected) expect(env[name]).toBe(row.expected[name]);
+        else expect(name in env).toBe(false);
+      }
+    }
+  }
+}, 5000);

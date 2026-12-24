@@ -1426,8 +1426,8 @@ test("a bare server INTERNAL becomes the outage code", async () => {
   const failed = await failureOf(() => client.command(cmd, () => true));
   expect(failed.error).toEqual({
     code: "UNAVAILABLE",
-    message: "The Forge cloud gave no usable answer.",
-    retry: "never",
+    message: "The Forge cloud had an internal error.",
+    retry: "safe",
   });
   expect(exit(failed)).toBe(1);
   expect(bodies).toHaveLength(1);
@@ -1581,7 +1581,7 @@ test("HTTP 503 RATE_LIMITED is still refused as malformed UNAVAILABLE", async ()
   expect(failed.error).toEqual({
     code: "UNAVAILABLE",
     message: "The Forge cloud gave no usable answer.",
-    retry: "never",
+    retry: "safe",
   });
 }, 30_000);
 
@@ -1626,3 +1626,213 @@ test("refused issue.create with 429 RATE_LIMITED is not reported as created", as
   expect(failed.error.retry).toBe("safe");
   expect(exit(failed)).toBe(1);
 }, 30_000);
+
+for (const [label, op, wantRetry] of [
+  ["read", "issue.show", "safe"],
+  ["write", "issue.create", "reconcile_first"],
+  ["unknown operation", "future.unknown", "reconcile_first"],
+  ["block invoke", "cloud.block-invoke", "reconcile_first"],
+] as const) {
+  const cases: readonly [string, CloudFetch, number?][] = [
+    [
+      "500 bare INTERNAL",
+      () =>
+        Promise.resolve(
+          Response.json(
+            { ok: false, error: { code: "INTERNAL" } },
+            { status: 500 },
+          ),
+        ),
+    ],
+    [
+      "503 UNAVAILABLE ignoring server retry",
+      () =>
+        Promise.resolve(
+          Response.json(
+            {
+              ok: false,
+              status: "FAIL",
+              warnings: [],
+              error: {
+                code: "UNAVAILABLE",
+                message: "SERVER-WORDS",
+                retry: wantRetry === "safe" ? "never" : "safe",
+              },
+            },
+            { status: 503 },
+          ),
+        ),
+    ],
+    ["timeout", () => new Promise<Response>(() => undefined), 20],
+    [
+      "lost connection",
+      () => Promise.reject(new Error(`connection reset ${TOKEN}`)),
+    ],
+    ["unreadable answer", () => Promise.resolve(new Response("{not-json"))],
+  ];
+  for (const [fault, fetch, timeoutMs] of cases) {
+    test(`unknown cloud outcome for ${label} (${fault}) returns retry ${wantRetry} without automatic retry`, async () => {
+      let sent = 0;
+      const http = createCloudHttp({
+        origin: KEY.origin,
+        project: KEY.project,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        fetch: (url, init) => {
+          sent += 1;
+          return fetch(url, init);
+        },
+      });
+      const lease = createCloudLeaseClient({
+        key: KEY,
+        http,
+        now: () => NOW,
+        credentials: credentialStore(filesWith([entry(NOW)])),
+      });
+      const failed = await failureOf(() =>
+        lease.command({ ...cmd, op }, () => true),
+      );
+      expect(sent).toBe(1);
+      expect(exit(failed)).toBe(1);
+      expect(failed.error.code).toBe("UNAVAILABLE");
+      expect(failed.error.retry).toBe(wantRetry);
+      if (fault === "500 bare INTERNAL")
+        expect(failed.error.message).toBe(
+          "The Forge cloud had an internal error.",
+        );
+      expect(JSON.stringify(failed.error)).not.toContain(TOKEN);
+    }, 10_000);
+  }
+}
+
+test("lease holder read and lease writes classify unknown outcomes independently", async () => {
+  const http = createCloudHttp({
+    origin: KEY.origin,
+    project: KEY.project,
+    fetch: () => Promise.reject(new Error("socket hang up")),
+  });
+  const lease = createCloudLeaseClient({
+    key: KEY,
+    http,
+    now: () => NOW,
+    credentials: credentialStore(filesWith([entry(NOW)])),
+  });
+  const holderFailed = await failureOf(() => lease.holder(SUBJECT));
+  expect([holderFailed.error.code, holderFailed.error.retry]).toEqual([
+    "UNAVAILABLE",
+    "safe",
+  ]);
+  for (const call of [
+    () => lease.claim(claim),
+    () => lease.renew(renew),
+    () => lease.release(rel),
+  ]) {
+    const failed = await failureOf(call);
+    expect([failed.error.code, failed.error.retry]).toEqual([
+      "UNAVAILABLE",
+      "reconcile_first",
+    ]);
+  }
+}, 10_000);
+
+test("refusals, RATE_LIMITED, cancellation and before-send failures keep existing retry values", async () => {
+  const refusedHttp = (code: string, status: number, serverRetry: string) =>
+    createCloudHttp({
+      origin: KEY.origin,
+      project: KEY.project,
+      fetch: () =>
+        Promise.resolve(
+          Response.json(
+            {
+              ok: false,
+              status: "FAIL",
+              warnings: [],
+              error: { code, message: "SERVER-WORDS", retry: serverRetry },
+            },
+            { status },
+          ),
+        ),
+    });
+  const clientFor = (
+    http: ReturnType<typeof createCloudHttp>,
+    s?: AbortSignal,
+  ) =>
+    createCloudLeaseClient({
+      key: KEY,
+      http,
+      now: () => NOW,
+      credentials: credentialStore(filesWith([entry(NOW)])),
+      ...(s === undefined ? {} : { signal: s }),
+    });
+  const refusalFailed = await failureOf(() =>
+    clientFor(refusedHttp("INPUT_INVALID", 400, "safe")).command(
+      cmd,
+      () => true,
+    ),
+  );
+  expect([refusalFailed.error.code, refusalFailed.error.retry]).toEqual([
+    "INPUT_INVALID",
+    "never",
+  ]);
+  const rateFailed = await failureOf(() =>
+    clientFor(refusedHttp("RATE_LIMITED", 429, "never")).command(
+      { ...cmd, op: "issue.create" },
+      () => true,
+    ),
+  );
+  expect([rateFailed.error.code, rateFailed.error.retry]).toEqual([
+    "RATE_LIMITED",
+    "safe",
+  ]);
+  const controller = new AbortController();
+  controller.abort();
+  const cancelledFailed = await failureOf(() =>
+    clientFor(
+      refusedHttp("UNAVAILABLE", 503, "safe"),
+      controller.signal,
+    ).command(cmd, () => true),
+  );
+  expect([cancelledFailed.error.code, cancelledFailed.error.retry]).toEqual([
+    "INVOCATION_CANCELLED",
+    "never",
+  ]);
+  const beforeSendFailed = await failureOf(() =>
+    clientFor(refusedHttp("UNAVAILABLE", 503, "safe")).command(
+      {
+        ...cmd,
+        context: {
+          ...cmd.context,
+          session: { id: "s1", device: "other-device" },
+        },
+      },
+      () => true,
+    ),
+  );
+  expect([beforeSendFailed.error.code, beforeSendFailed.error.retry]).toEqual([
+    "AUTH_DEVICE_MISMATCH",
+    "never",
+  ]);
+}, 10_000);
+
+test("record client read classifies unknown outcome as safe and commit stays reconcile_first", async () => {
+  const http = createCloudHttp({
+    origin: KEY.origin,
+    project: KEY.project,
+    fetch: () => Promise.resolve(new Response("{bad")),
+  });
+  const records = createCloudRecordClient({
+    key: KEY,
+    http,
+    now: () => NOW,
+    credentials: credentialStore(filesWith([entry(NOW)])),
+  });
+  const readFailed = await failureOf(() => records.read(READ));
+  expect([readFailed.error.code, readFailed.error.retry]).toEqual([
+    "UNAVAILABLE",
+    "safe",
+  ]);
+  const commitFailed = await failureOf(() => records.commit(COMMIT));
+  expect([commitFailed.error.code, commitFailed.error.retry]).toEqual([
+    "UNAVAILABLE",
+    "reconcile_first",
+  ]);
+}, 10_000);
