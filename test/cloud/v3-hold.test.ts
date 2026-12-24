@@ -247,6 +247,17 @@ test(
     );
     expect(admitted.status).toBe(200);
     expect(calls).toBe(1);
+    const show = (token?: string) =>
+      worker.fetch(
+        new Request("https://fixture.example/p/a/hold", {
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+        }),
+        bindings,
+      );
+    expect((await show()).status).toBe(401);
+    expect((await show(device)).status).toBe(401);
+    expect(calls).toBe(1);
+    expect((await show("fixture-admin")).status).toBe(200);
   },
   timeout,
 );
@@ -315,6 +326,7 @@ interface Answer {
   readonly message?: string;
 }
 interface HoldHost {
+  show(): Promise<Answer>;
   hold(body: unknown): Promise<Answer>;
   write(requestId: string): Promise<Answer>;
   checkpoint(): Promise<void>;
@@ -339,6 +351,7 @@ async function cloudHost(): Promise<HoldHost> {
   const f = guardFixture(env);
   await provision(f);
   return {
+    show: async () => answerOf((await f.send("hold")).body),
     hold: async (body) => answerOf((await f.send("hold", body)).body),
     write: async (requestId) => answerOf((await command(f, requestId)).body),
     checkpoint: () => checkpoint(f),
@@ -395,6 +408,7 @@ async function serveHost(): Promise<HoldHost> {
     }
   };
   return {
+    show: () => send("hold", {}, { method: "GET", body: "" }),
     hold: (body) => send("hold", body),
     write: (requestId) =>
       send(
@@ -506,6 +520,46 @@ describe.each([
     host = await open();
   });
   afterEach(() => host.close());
+
+  test("GET reports free without creating tables", async () => {
+    const schema = "SELECT name FROM sqlite_schema ORDER BY name";
+    const before = host.rows(schema);
+    expect(await host.show()).toEqual({ value: { state: "free" } });
+    expect(host.rows(schema)).toEqual(before);
+  }, timeout);
+
+  test("GET distinguishes a plain hold from a release", async () => {
+    await host.hold({ action: "hold" });
+    expect(await host.show()).toEqual({ value: { state: "held" } });
+    await host.hold({ action: "release" });
+    expect(await host.show()).toEqual({ value: { state: "free" } });
+  }, timeout);
+
+  test("GET reports the reserved move without changing it", async () => {
+    await host.hold({ action: "hold", move: moveA });
+    const before = host.rows(MOVE_ROWS);
+    expect(await host.show()).toEqual({
+      value: { state: "reserved", move: moveA },
+    });
+    expect(host.rows(MOVE_ROWS)).toEqual(before);
+  }, timeout);
+
+  test("GET respects a reservation after an older release", async () => {
+    await reserveThenReleaseAsOlderHost(host);
+    expect(await host.show()).toEqual({
+      value: { state: "reserved", move: moveA },
+    });
+  }, timeout);
+
+  test.each(["cloud_v3_hold", "cloud_v3_hold_move"])(
+    "GET refuses a damaged signature in %s",
+    async (table) => {
+      await host.hold({ action: "hold", move: moveA });
+      host.run(`UPDATE ${table} SET mac=?`, ["damaged"]);
+      expect((await host.show()).code).toBe("UNAVAILABLE");
+    },
+    timeout,
+  );
 
   test.each(competitors)(
     "of two reservations with a different %s exactly one wins",
