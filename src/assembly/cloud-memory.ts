@@ -2,7 +2,7 @@ import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isObject } from "../core/config/pointer.ts";
 import type { StateOwner } from "../core/state/index.ts";
-import type { Warning } from "../generated/types.ts";
+import type { ResultEnvelope, Warning } from "../generated/types.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
 
 export const MEMORY_BLOCK = "forge/memory";
@@ -302,4 +302,119 @@ export async function localNoteWarnings(
       },
     ];
   }
+}
+
+export async function combinedSearch(
+  input: Json,
+  shared: (query: Json) => Promise<ResultEnvelope | undefined>,
+  local: (query: Json, show?: boolean) => Promise<ResultEnvelope>,
+): Promise<ResultEnvelope> {
+  const {
+    cursor,
+    limit = 10,
+    ...filters
+  } = input as {
+    cursor?: string;
+    limit?: number;
+    query: string;
+    tag?: string;
+    scope?: string;
+  };
+  const continuation = cursor?.startsWith("shared:") === true;
+  const localCursor = continuation ? undefined : cursor;
+  const offset = continuation ? Number(cursor.slice(7)) : 0;
+  let remote: ResultEnvelope | undefined;
+  try {
+    remote = await shared({ ...filters, level: "project", limit: 50 });
+  } catch (error) {
+    if (
+      !(error instanceof ForgeFailure) ||
+      error.error.code === "INVOCATION_CANCELLED"
+    )
+      throw error;
+  }
+  const page = remote?.ok
+    ? (remote.result as { hits: Json[]; truncated: boolean })
+    : undefined;
+  const available = page?.hits ?? [];
+  const first =
+    localCursor === undefined ? available.slice(offset, offset + limit) : [];
+  const room = limit - first.length;
+  let answer = await local({
+    ...filters,
+    limit: Math.max(1, room),
+    ...(localCursor === undefined ? {} : { cursor: localCursor }),
+  });
+  if (!answer.ok) return answer;
+  let data = answer.result as {
+    hits: Json[];
+    next?: string;
+    truncated: boolean;
+  };
+  const onDevice: Json[] = [];
+  for (;;) {
+    const before = onDevice.length;
+    for (const hit of data.hits) {
+      const other = available.find((item) => item.id === hit.id);
+      if (other !== undefined) {
+        const shown = await local({ id: hit.id }, true);
+        const note = shown.ok
+          ? (shown.result as { note?: Json }).note
+          : undefined;
+        if (note && (note.text as Json).text === (other.text as Json).text)
+          continue;
+      }
+      onDevice.push({
+        ...hit,
+        source: hit.level === "device" ? "device" : "local",
+      });
+    }
+    if (
+      !data.next ||
+      onDevice.length >= Math.max(1, room) ||
+      onDevice.length - before === data.hits.length
+    )
+      break;
+    answer = await local({
+      ...filters,
+      limit: Math.max(1, room) - onDevice.length,
+      cursor: data.next,
+    });
+    if (!answer.ok) return answer;
+    data = answer.result as typeof data;
+  }
+  const warnings = [...answer.warnings];
+  if (!page)
+    warnings.push({
+      code: "SHARED_NOTES_UNAVAILABLE",
+      message:
+        "Shared notes are missing because the server could not answer. Retry memory search when connected.",
+    });
+  if (page?.truncated)
+    warnings.push({
+      code: "SHARED_NOTES_TRUNCATED",
+      message:
+        "Only the first 50 shared matches are available. Narrow the search to see more.",
+    });
+  const end = offset + first.length;
+  const next =
+    localCursor === undefined &&
+    (end < available.length ||
+      (room === 0 && (data.truncated || onDevice.length > 0)))
+      ? `shared:${end}`
+      : data.next;
+  const hits = [
+    ...first.map((hit) => ({ ...hit, source: "shared" })),
+    ...onDevice.slice(0, room),
+  ];
+  const result = page
+    ? {
+        combined: true,
+        connected: true,
+        hits,
+        truncated: next !== undefined || page.truncated,
+        ...(next === undefined ? {} : { next }),
+      }
+    : { ...data, hits };
+  return { ...answer, result, warnings };
 }

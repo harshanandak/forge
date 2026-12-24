@@ -3700,7 +3700,10 @@ async function assemble(
           (workOperation === "issue.close" && isRecordWithPr(request.input)) ||
           (target?.blockId === "forge/core" &&
             target.declaredOp === "store.reinit");
-        const fromCloud = async (runtime: Pick<Runtime, "preflight">) => {
+        const fromCloud = async (
+          runtime: Pick<Runtime, "preflight">,
+          cloudRequest = request,
+        ) => {
           if (!cloudNeeded) return undefined;
           const { selectCloud } =
             cloudAuthorityMod ?? (await ensureCloud()).authority;
@@ -3758,7 +3761,7 @@ async function assemble(
                 ),
             },
             runtime,
-            request,
+            cloudRequest,
             target?.declaredOp,
             target?.blockId,
             invoked,
@@ -5037,6 +5040,53 @@ async function assemble(
               signal: scope.signal,
               runTarget: invokeTarget,
             });
+          }
+        } else if (
+          target?.builtin &&
+          target.blockId === "forge/memory" &&
+          target.declaredOp === "memory.search" &&
+          !request.dryRun &&
+          hasCloudProjectFiles(root, stateRoot) &&
+          (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
+            root,
+            home,
+            undefined,
+            stateRoot,
+          ).kind === "bound" &&
+          record(request.input)?.level === undefined &&
+          record(request.input)?.projects === undefined &&
+          record(request.input)?.trust === undefined
+        ) {
+          const { combinedSearch } =
+            cloudAuthorityMod ?? (await ensureCloud()).authority;
+          runtime.preflight(request);
+          const show = current.candidates.find(
+            (c) =>
+              c.builtin &&
+              c.blockId === "forge/memory" &&
+              c.declaredOp === "memory.show",
+          )?.op;
+          result = await combinedSearch(
+            request.input as Record<string, unknown>,
+            (input) => fromCloud(runtime, { ...request, input }),
+            (input, read) =>
+              runtime.invoke(
+                {
+                  ...request,
+                  op: read ? (show ?? request.op) : request.op,
+                  input,
+                },
+                signal === undefined ? undefined : { signal },
+              ),
+          );
+          checkCancellation(signal);
+          if (result.ok) {
+            const { block, operation } = current.catalog.resolve(request.op);
+            if (!block.validate(operation.declaration.output, result.result))
+              refuse(
+                "OUTPUT_INVALID",
+                "Invalid combined memory search result.",
+              );
           }
         } else result = await invokeTarget();
         if (traceable && !result.ok && result.error.code === READ_TRACE_MISS)
