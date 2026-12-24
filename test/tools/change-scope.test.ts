@@ -255,6 +255,8 @@ test.each([
   "bin/forge.ts",
   "schemas/state.json",
   "field-reports/src/contract.ts",
+  "cloud/src/serve-bridge.ts",
+  "cloud/src/project.ts",
   "tools/checks/no-comments.ts",
   "tools/lint/no-comments.ts",
   "package.json",
@@ -298,7 +300,8 @@ test.each([
 );
 
 test.each([
-  "cloud/src/project.ts",
+  "cloud/conformance/serve.ts",
+  "field-reports/src/worker.ts",
   "docs/reference/cloud.md",
   "AGENTS.md",
   "test/tools/change-scope.test.ts",
