@@ -20,6 +20,8 @@ import {
   test,
 } from "bun:test";
 import type { CloudFetch } from "../../src/adapters/http/index.ts";
+import { combinedSearch } from "../../src/assembly/cloud-memory.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { blockCapture } from "../../src/assembly/capture.ts";
 import {
   credentialStore,
@@ -1284,3 +1286,60 @@ test(
     }),
   30000,
 );
+
+for (const [code, message, repair] of [
+  [
+    "AUTH_EXPIRED",
+    "The cloud credential has expired.",
+    "Run forge auth login again.",
+  ],
+  ["AUTH_FORBIDDEN", "Permission denied.", "Ask the owner for read access."],
+  ["UNKNOWN_COMMAND", "Unsupported command.", "Upgrade the host."],
+  ["INPUT_INVALID", "Invalid query.", "Correct the query."],
+] as const) {
+  test(`default search handles thrown and returned ${code}`, async () => {
+    const local = () =>
+      Promise.resolve({
+        ok: true,
+        op: "memory.search",
+        status: "OK",
+        warnings: [],
+        result: { hits: [{ level: "device" }], truncated: false },
+      } as const);
+    const error = {
+      code,
+      message,
+      retry: "never",
+      repair,
+      observed: "raw server output",
+    } as const;
+    for (const thrown of [true, false]) {
+      const result = combinedSearch(
+        { query: "petrel" },
+        () =>
+          thrown
+            ? Promise.reject(new ForgeFailure(error))
+            : Promise.resolve({
+                ok: false,
+                status: "FAIL",
+                error,
+                warnings: [],
+              }),
+        local,
+      );
+      if (code === "INPUT_INVALID") {
+        if (thrown) await expect(result).rejects.toThrow(message);
+        else expect(await result).toMatchObject({ ok: false, error });
+      } else {
+        const answer = await result;
+        expect(done(answer)).toMatchObject({ hits: [{ source: "device" }] });
+        expect(answer.warnings).toEqual([
+          {
+            code: "SHARED_NOTES_UNAVAILABLE",
+            message: `Shared notes are missing. ${message} ${repair}`,
+          },
+        ]);
+      }
+    }
+  }, 30000);
+}

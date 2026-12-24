@@ -258,6 +258,9 @@ export const unknownCloudRetry = (op: string): "safe" | "reconcile_first" =>
 // The failures this adapter made itself. A ForgeFailure from anywhere else, such as the transport
 // or its stream, is not passed on: its text could hold the bearer token.
 const own = new WeakSet<ForgeFailure>();
+const connectionFailures = new WeakSet<ForgeFailure>();
+export const isCloudConnectionFailure = (error: unknown) =>
+  error instanceof ForgeFailure && connectionFailures.has(error);
 const mine = (failure: ForgeFailure): ForgeFailure => (
   own.add(failure),
   failure
@@ -598,10 +601,12 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         throw error.error.code === "UNAVAILABLE"
           ? mine(new ForgeFailure({ ...error.error, retry }))
           : error;
-      throw unavailable(
+      const failure = unavailable(
         deadline.aborted ? "the request timed out" : "the request failed",
         retry,
       );
+      connectionFailures.add(failure);
+      throw failure;
     } finally {
       signal.removeEventListener("abort", onAbort);
     }

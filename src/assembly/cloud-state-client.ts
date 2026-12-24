@@ -3,6 +3,7 @@
 // the HTTP adapter. It never writes a credential, opens local state or retries. Nothing calls it yet.
 import {
   carriesToken,
+  isCloudConnectionFailure,
   INTERNAL_UNAVAILABLE,
   unknownCloudRetry,
   type CloudHttp,
@@ -146,11 +147,18 @@ function cloudExchange(
     send: () => Promise<T>,
     unknownRetry: "safe" | "reconcile_first",
     Refusal: typeof ForgeFailure = ForgeFailure,
+    operation?: string,
   ): Promise<Extract<T, { kind: "ok" | "approval_required" }>> {
     let result: T;
     try {
       result = await send();
     } catch (error) {
+      if (operation === "memory.search" && isCloudConnectionFailure(error))
+        throw failure(
+          "UNAVAILABLE",
+          "The server could not answer. Retry memory search when connected.",
+          unknownRetry,
+        );
       const stopped =
         error instanceof ForgeFailure &&
         error.error.code === "INVOCATION_CANCELLED";
@@ -265,6 +273,8 @@ export function createCloudLeaseClient(
       const answer = await exchange(
         () => http.command(token, wire, signal),
         unknownRetry,
+        ForgeFailure,
+        call.op,
       );
       const { result } = answer;
       const valid = await Promise.resolve()

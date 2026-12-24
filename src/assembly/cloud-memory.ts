@@ -2,7 +2,11 @@ import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isObject } from "../core/config/pointer.ts";
 import type { StateOwner } from "../core/state/index.ts";
-import type { ResultEnvelope, Warning } from "../generated/types.ts";
+import type {
+  ForgeError,
+  ResultEnvelope,
+  Warning,
+} from "../generated/types.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
 
 export const MEMORY_BLOCK = "forge/memory";
@@ -324,14 +328,20 @@ export async function combinedSearch(
   const localCursor = continuation ? undefined : cursor;
   const offset = continuation ? Number(cursor.slice(7)) : 0;
   let remote: ResultEnvelope | undefined;
+  let problem: ForgeError | undefined;
   try {
     remote = await shared({ ...filters, level: "project", limit: 50 });
+    if (remote?.ok === false) problem = remote.error;
   } catch (error) {
-    if (
-      !(error instanceof ForgeFailure) ||
-      error.error.code === "INVOCATION_CANCELLED"
-    )
-      throw error;
+    if (!(error instanceof ForgeFailure)) throw error;
+    problem = error.error;
+  }
+  if (
+    problem &&
+    ["INPUT_INVALID", "INVOCATION_CANCELLED"].includes(problem.code)
+  ) {
+    if (remote?.ok === false) return remote;
+    throw new ForgeFailure(problem);
   }
   const page = remote?.ok
     ? (remote.result as { hits: Json[]; truncated: boolean })
@@ -384,12 +394,25 @@ export async function combinedSearch(
     data = answer.result as typeof data;
   }
   const warnings = [...answer.warnings];
-  if (!page)
+  if (!page) {
+    const steps: Record<string, string> = {
+      AUTH_EXPIRED: "Run forge auth login again.",
+      AUTH_INVALID: "Run forge auth login again.",
+      AUTH_FORBIDDEN: "Ask the project owner for access.",
+      UNKNOWN_COMMAND:
+        "Ask the host administrator to enable shared note search.",
+    };
     warnings.push({
       code: "SHARED_NOTES_UNAVAILABLE",
-      message:
-        "Shared notes are missing because the server could not answer. Retry memory search when connected.",
+      message: [
+        "Shared notes are missing.",
+        problem?.message,
+        problem?.repair ?? (problem && steps[problem.code]),
+      ]
+        .filter(Boolean)
+        .join(" "),
     });
+  }
   if (page?.truncated)
     warnings.push({
       code: "SHARED_NOTES_TRUNCATED",
