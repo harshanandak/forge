@@ -797,3 +797,7 @@ An explicit replay uses that same request; do not rerun the domain command to
 recover an uncertain write. An already-aborted commit keeps its cancellation code;
 cancellation during a commit attempt requires reconciliation, as a lost reply does.
 The async state provider and memory/decision routing are separate integrations.
+
+### Signed device approvals
+
+On a signing host, confirm the project and organization on the approval page. Forge pins the Ed25519 public key from the first verified HTTPS login for that host and project identity. The device sends the SHA-256 digest of its raw Ed25519 public key. Its private key stays with the credential. A missing signature or a changed signing key blocks another login. Rotation without reconnecting is unsupported. Confirm a planned change with the host owner before you disconnect and connect again.

@@ -1,3 +1,4 @@
+import { deviceKeys, verifyLogin } from "./login-enrollment.ts";
 // `forge auth login`: the device flow against one Forge cloud project, then a private credential.
 //
 // The CLI starts a challenge, prints the verification address and the user code on stderr, and polls
@@ -321,7 +322,14 @@ async function login(
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
   });
   const fanout = deps.env.FORGE_CLOUD_FANOUT === "1";
-  const started = await http.loginStart(wire, signal, session, fanout);
+  const keys = deviceKeys();
+  const started = await http.loginStart(
+    wire,
+    signal,
+    session,
+    fanout,
+    fanout ? undefined : keys.deviceKeyId,
+  );
   if (started.kind === "refused") throw refusalFailure(started.error);
   const { challenge } = started;
   const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
@@ -343,8 +351,22 @@ async function login(
     `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt })}`,
   );
   await openBrowser(deps, link);
-  const text = await pollForCredential(deps, http, challenge, signal, deadline);
+  const response = await pollForCredential(
+    deps,
+    http,
+    challenge,
+    signal,
+    deadline,
+  );
   const now = (deps.now ?? Date.now)();
+  const { text, enrollment } = await verifyLogin(
+    response,
+    challenge.scope,
+    target,
+    keys,
+    now,
+    store.signingPin?.({ ...target, identity: manifest.id }),
+  );
   const { credential, grants, skipped } = fanout
     ? parseFanoutCredential(text, wire, now, target.project, session)
     : {
@@ -361,7 +383,13 @@ async function login(
   let binding: CloudLoginResult["binding"];
   try {
     binding = await store.save(
-      { ...target, identity: manifest.id, localDevice: local, ...credential },
+      {
+        ...target,
+        identity: manifest.id,
+        localDevice: local,
+        ...credential,
+        ...(enrollment ? { enrollment } : {}),
+      },
       () => writeLoginBinding(deps.root, targetBinding),
       () =>
         authority.enter(() => {

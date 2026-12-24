@@ -71,6 +71,20 @@ async function resolveStoredCredential(
       "AUTH_REQUIRED",
       "No usable cloud credential is stored; run forge auth login.",
     );
+  if (value.startsWith("[")) {
+    try {
+      const bundle: unknown = JSON.parse(value);
+      value =
+        Array.isArray(bundle) &&
+        bundle.length === 2 &&
+        typeof bundle[0] === "string" &&
+        typeof bundle[1] === "string"
+          ? bundle[0]
+          : "";
+    } catch {
+      value = "";
+    }
+  }
   if (!inlineCloudToken(value, found.id))
     throw new ForgeFailure({
       code: "UNAVAILABLE",
