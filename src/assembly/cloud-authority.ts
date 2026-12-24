@@ -73,6 +73,7 @@ const INVALIDATING_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 export interface CloudAuthorityDeps {
+  readonly localFallback?: boolean;
   readonly coordinate?: (
     flight: Preflight,
     project: BoundProject,
@@ -540,7 +541,12 @@ export async function selectCloud(
       key: { origin, identity, project },
       credentials,
       now: clockNow,
-      http: createCloudHttp({ origin, project, ...(fetch ? { fetch } : {}) }),
+      http: createCloudHttp({
+        origin,
+        project,
+        ...(fetch ? { fetch } : {}),
+        ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
+      }),
       ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     });
     const { leaseGeneration: _generation, ...withoutGeneration } =

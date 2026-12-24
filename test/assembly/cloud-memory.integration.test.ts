@@ -1343,3 +1343,20 @@ for (const [code, message, repair] of [
     }
   }, 30000);
 }
+
+test(
+  "a silent shared host releases device results within the cloud read window",
+  () =>
+    lone(
+      () => new Promise<never>(() => undefined),
+      async (m) => {
+        await added(m, { text: "private tern", level: "device" });
+        const result = await m.call("memory.search", { query: "tern" });
+        expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
+        expect(result.warnings.map((w) => w.message).join(" ")).toContain(
+          "Retry memory search when connected.",
+        );
+      },
+    ),
+  10000,
+);
