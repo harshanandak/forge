@@ -324,6 +324,8 @@ test(
       id: `${targetPrefix}/note-1`,
       approval,
     });
+    const forgotten = target.project.get("note/000000001");
+    expect(forgotten).toBeDefined();
     await target.call("memory.restore", {
       ...bundle([item(`${sourcePrefix}/note-26`)]),
       restoreId,
@@ -331,7 +333,8 @@ test(
     });
     expect(
       await target.call("memory.show", { id: `${targetPrefix}/note-1` }),
-    ).toMatchObject({ status: "not_found" });
+    ).toMatchObject({ status: "forgotten" });
+    expect(target.project.get("note/000000001")).toEqual(forgotten);
     expect(
       await target.call("memory.show", { id: `${targetPrefix}/note-26` }),
     ).toMatchObject({ status: "found" });

@@ -3684,9 +3684,6 @@ module.exports = {
     const restoreId = continuation ?? services.crypto.randomUUID();
     const restoreKey = `restore/${restoreId}`;
     const origin = sourceProject ?? level;
-    // A link to a note of the exported project moves to the restoring project only when that note
-    // is restored by this call, so the link and its note arrive together. Every other link, to a
-    // note left out of the export, the device or another project, stays exactly as it was.
     const exported =
       level === "project" && input.project !== undefined
         ? `project/${input.project.id}/`
@@ -3695,18 +3692,6 @@ module.exports = {
       paged && exported !== undefined && `${target.prefix}/` !== exported;
     const refInExport = (link: string) =>
       exported && link.startsWith(exported) ? parseRef(link) : undefined;
-    const remapLinks = (
-      links: readonly string[],
-      targets: ReadonlySet<number>,
-    ) => {
-      const next = links.map((l) => {
-        const r = refInExport(l);
-        return r && targets.has(r.number)
-          ? `${target.prefix}/note-${r.number}`
-          : l;
-      });
-      return next.some((l, i) => l !== links[i]) ? [...new Set(next)] : links;
-    };
     // One attempt, one transaction for the whole page and the counter that must stay ahead of it.
     // It commits against every note the scan read, so a change by another writer in between makes
     // it refuse with RESTORE_CONFLICT and write nothing.
@@ -3725,14 +3710,12 @@ module.exports = {
         entries.push({ key: restoreKey, value: origin, expectRevision: 0 });
       }
       const queued = new Set<string>();
-      // The exported ids of the notes this call restores: added, or already here unchanged.
-      const restored = new Set<string>();
       const restoredTargets = new Map<string, boolean>();
       const pendingWaits = new Map<number, Set<number>>();
       const relinked = (links: readonly string[], owner: number) =>
         qualifiedLinks(links).map((link) => {
           const r = refInExport(link);
-          if (!r || r.level !== "project" || !r.number) return link;
+          if (!r?.number) return link;
           const sid = `${exported}note-${r.number}`;
           const known = restoredTargets.get(sid);
           if (known === true) return `${target.prefix}/note-${r.number}`;
@@ -3784,7 +3767,6 @@ module.exports = {
           const old = existing.value as NoteValue;
           if (old.deleted !== true && old.text === note.text.text) {
             skipped += 1;
-            restored.add(qualified(note.id));
             const verified = restoredFrom(old, restoreId, sourceId);
             restoredTargets.set(sourceId, !paged || verified);
           } else conflicts.push(id);
@@ -3795,7 +3777,6 @@ module.exports = {
           continue;
         }
         queued.add(key);
-        restored.add(qualified(note.id));
         restoredTargets.set(sourceId, true);
         adding.push({ key, note, source, number: ref.number, replacements });
       }
@@ -3928,6 +3909,20 @@ module.exports = {
       }
       if (crossProject) {
         const addedSet = new Set(adding.map((a) => a.number));
+        const moves = (link: string) =>
+          addedSet.has(refInExport(link)?.number ?? 0);
+        const moved = <T extends { links: readonly string[] }>(
+          entry: T,
+        ): T => ({
+          ...entry,
+          links: [
+            ...new Set(
+              entry.links.map((link) =>
+                moves(link) ? idIn(target, refInExport(link)!.number) : link,
+              ),
+            ),
+          ],
+        });
         const waiters = new Set<number>();
         const waitRec = (n: number) => {
           const wKey = numberKey(`${restoreKey}/wait/`, n);
@@ -3954,39 +3949,30 @@ module.exports = {
           const rec = state.get(key);
           if (!rec) continue;
           const old = rec.value as NoteValue;
-          const ok =
-            old.deleted !== true &&
-            restoredFrom(old, restoreId, `${exported}note-${w}`);
-          const links = ok ? remapLinks(old.links, addedSet) : old.links;
-          const prop =
-            ok && old.proposal
-              ? {
-                  ...old.proposal,
-                  links: remapLinks(old.proposal.links, addedSet),
-                }
-              : old.proposal;
-          const rej = ok
-            ? old.rejectedProposals?.map((p) => ({
-                ...p,
-                links: remapLinks(p.links, addedSet),
-              }))
-            : old.rejectedProposals;
-          const same =
-            links === old.links &&
-            prop?.links === old.proposal?.links &&
-            !rej?.some((p, i) => p.links !== old.rejectedProposals![i]!.links);
-          if (same) read.push({ key, expectRevision: rec.revision });
-          else
-            entries.push({
-              key,
-              expectRevision: rec.revision,
-              value: {
-                ...old,
-                links,
-                ...(prop ? { proposal: prop } : {}),
-                ...(rej ? { rejectedProposals: rej } : {}),
-              },
-            });
+          const linked = [
+            old,
+            ...(old.proposal ? [old.proposal] : []),
+            ...(old.rejectedProposals ?? []),
+          ];
+          if (
+            old.deleted === true ||
+            !restoredFrom(old, restoreId, `${exported}note-${w}`) ||
+            !linked.some(({ links }) => links.some(moves))
+          ) {
+            read.push({ key, expectRevision: rec.revision });
+            continue;
+          }
+          entries.push({
+            key,
+            expectRevision: rec.revision,
+            value: {
+              ...moved(old),
+              ...(old.proposal ? { proposal: moved(old.proposal) } : {}),
+              ...(old.rejectedProposals
+                ? { rejectedProposals: old.rejectedProposals.map(moved) }
+                : {}),
+            },
+          });
         }
         for (const [num, set] of pendingWaits) {
           const { wKey, rec, list } = waitRec(num);
