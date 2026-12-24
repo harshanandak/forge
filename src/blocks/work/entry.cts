@@ -5617,7 +5617,9 @@ const operations: Operations<WorkOperations> = {
             "UNAVAILABLE",
             "Git timed out or exceeded the lane output limit",
           );
+        // Name the cause in order: a timeout, then unfinished pipes, then a real overflow.
         if (result.timedOut) unavailable();
+        // A clean exit can still hide unread output; only complete streams may be parsed.
         if (
           !result.outputEvidence?.stdout.complete ||
           !result.outputEvidence.stderr.complete
@@ -5626,6 +5628,7 @@ const operations: Operations<WorkOperations> = {
             "INPUT_CONFLICT",
             "Git output was incomplete; inspect the lane before releasing",
           );
+        // Truncated output is never parsed; a call with an overflow message refuses with it.
         if (result.truncated) {
           if (overflow) fail("INPUT_CONFLICT", overflow);
           fail("UNAVAILABLE", "Git exceeded the lane output limit");
@@ -5792,19 +5795,25 @@ const operations: Operations<WorkOperations> = {
             "INPUT_CONFLICT",
             `Lane directory ${lanePath} is not proven empty; remove its contents yourself, then retry`,
           );
-        if (!lane.base || !isCommit(lane.base))
-          fail(
-            "INPUT_CONFLICT",
-            `Lane branch ${lane.branch} has no recorded head to verify; inspect ${lanePath} before releasing`,
-          );
-        const branchHead = await run(
-          ["rev-parse", "--verify", `refs/heads/${lane.branch}`],
+        const kept = await probeGit(
+          [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            `refs/heads/${lane.branch}^{commit}`,
+          ],
           checkout,
         );
-        if (branchHead !== lane.base)
+        if (
+          kept.exitCode !== 0 ||
+          kept.timedOut ||
+          kept.truncated ||
+          !kept.outputEvidence?.stdout.complete ||
+          !isCommit(kept.stdout.trim())
+        )
           fail(
             "INPUT_CONFLICT",
-            `Lane branch ${lane.branch} moved from the recorded head; inspect ${lanePath} before releasing`,
+            `Lane branch ${lane.branch} was not found, so its commits are not proven kept; restore it before releasing ${lanePath}`,
           );
         eligible();
         dropLane(files, saved, laneId);

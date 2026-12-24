@@ -142,6 +142,7 @@ async function fixture(
         }
       } else if (args[0] === "rev-parse" && args[1] === "--verify") {
         stdout = branchHead;
+        exitCode = branchHead ? 0 : 1;
       } else if (args[0] === "ls-files") {
         stdout = "H visible.txt\0";
       }
@@ -387,53 +388,53 @@ test("lane release refuses when lost registration still looks like a worktree ro
   }
 }, 30_000);
 
-test("lane release finishes on lost registration with a missing folder when branch matches recorded head", async () => {
+test("lane release finishes on lost registration with a missing folder and keeps a branch that has commits beyond its base", async () => {
   const f = await fixture({
     registered: false,
     laneState: "missing",
-    branchHead: head,
-  });
-  try {
-    const result = await f.invoke("lane.release", { id: "sample-1" });
-    expect(result).toMatchObject({
-      ok: true,
-      result: { issue: "sample-1", removed: true, keptBranch: "feature" },
-    });
-    expect(
-      f.calls.some((args) => args[0] === "worktree" && args[1] === "remove"),
-    ).toBe(false);
-    expect(JSON.parse(f.files.get("forge-lanes.json")!)).toEqual([]);
-  } finally {
-    await f.close();
-  }
-}, 30_000);
-
-test("lane release finishes on lost registration with a clean empty leftover when branch matches recorded head", async () => {
-  const f = await fixture({
-    registered: false,
-    laneState: "empty",
-    branchHead: head,
-  });
-  try {
-    const result = await f.invoke("lane.release", { id: "sample-1" });
-    expect(result).toMatchObject({
-      ok: true,
-      result: { issue: "sample-1", removed: true, keptBranch: "feature" },
-    });
-    expect(
-      f.calls.some((args) => args[0] === "worktree" && args[1] === "remove"),
-    ).toBe(false);
-    expect(JSON.parse(f.files.get("forge-lanes.json")!)).toEqual([]);
-  } finally {
-    await f.close();
-  }
-}, 30_000);
-
-test("lane release refuses on lost registration when branch moved from recorded head", async () => {
-  const f = await fixture({
-    registered: false,
-    laneState: "empty",
     branchHead: moved,
+  });
+  try {
+    const result = await f.invoke("lane.release", { id: "sample-1" });
+    expect(result).toMatchObject({
+      ok: true,
+      result: { issue: "sample-1", removed: true, keptBranch: "feature" },
+    });
+    expect(
+      f.calls.some((args) => args[0] === "worktree" && args[1] === "remove"),
+    ).toBe(false);
+    expect(JSON.parse(f.files.get("forge-lanes.json")!)).toEqual([]);
+  } finally {
+    await f.close();
+  }
+}, 30_000);
+
+test("lane release finishes on lost registration with a clean empty leftover", async () => {
+  const f = await fixture({
+    registered: false,
+    laneState: "empty",
+    branchHead: head,
+  });
+  try {
+    const result = await f.invoke("lane.release", { id: "sample-1" });
+    expect(result).toMatchObject({
+      ok: true,
+      result: { issue: "sample-1", removed: true, keptBranch: "feature" },
+    });
+    expect(
+      f.calls.some((args) => args[0] === "worktree" && args[1] === "remove"),
+    ).toBe(false);
+    expect(JSON.parse(f.files.get("forge-lanes.json")!)).toEqual([]);
+  } finally {
+    await f.close();
+  }
+}, 30_000);
+
+test("lane release refuses on lost registration when the branch no longer exists", async () => {
+  const f = await fixture({
+    registered: false,
+    laneState: "empty",
+    branchHead: "",
   });
   try {
     const result = await f.invoke("lane.release", { id: "sample-1" });
@@ -442,7 +443,9 @@ test("lane release refuses on lost registration when branch moved from recorded 
       error: { code: "INPUT_CONFLICT" },
     });
     if (!result.ok) {
-      expect(result.error.message).toMatch(/moved/i);
+      expect(result.error.message).toContain(
+        "Lane branch feature was not found",
+      );
     }
     expect(f.mutations).toEqual([]);
     expect(JSON.parse(f.files.get("forge-lanes.json")!)).toHaveLength(1);
