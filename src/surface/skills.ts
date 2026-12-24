@@ -242,19 +242,17 @@ const ROUTING_LITERAL =
   `(?<![\\w-])(?:--model(?:[ \\t]*=[ \\t]*|[ \\t]+)|-m[ \\t]+)["'\x60]?${MODEL_LITERAL}["'\x60]?` +
   `|(?<![\\w-])(?:--effort(?:[ \\t]*=[ \\t]*|[ \\t]+)|["']?(?:model_reasoning_effort|reasoning_effort|reasoning|effort)["']?[ \\t]*[:=][ \\t]*|reasoning[ \\t]+)["'\x60]?${EFFORT_LEVEL}["'\x60]?`;
 
-function decodeDescription(raw: string): string | undefined {
+function descriptionLength(raw: string): number {
   const value = raw.trim();
-  if (value.startsWith('"')) {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      return typeof parsed === "string" ? parsed : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'"))
-    return value.slice(1, -1).replaceAll("''", "'");
-  return value;
+  const double = /^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$/.exec(value)?.[1];
+  if (double !== undefined)
+    return double.replace(
+      /\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)/g,
+      "_",
+    ).length;
+  const single = /^'((?:[^']|'')*)'(?:[ \t]+#.*)?$/.exec(value)?.[1];
+  if (single !== undefined) return single.replaceAll("''", "'").length;
+  return value.replace(/[ \t]#.*$/, "").trimEnd().length;
 }
 
 /**
@@ -274,15 +272,8 @@ export function lintSkill(
   const description = /^description: (.*)$/m.exec(front)?.[1];
   if (description === undefined)
     problems.push("frontmatter has no description");
-  else {
-    const decoded = decodeDescription(description);
-    if (decoded === undefined)
-      problems.push(
-        "frontmatter description is not a valid double-quoted string",
-      );
-    else if (decoded.length > SKILL_DESCRIPTION_MAX)
-      problems.push(`description exceeds ${SKILL_DESCRIPTION_MAX} characters`);
-  }
+  else if (descriptionLength(description) > SKILL_DESCRIPTION_MAX)
+    problems.push(`description exceeds ${SKILL_DESCRIPTION_MAX} characters`);
   return [...problems, ...lintReference(text, candidates, prefix, maxBytes)];
 }
 

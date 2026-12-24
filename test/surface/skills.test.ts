@@ -826,7 +826,20 @@ test("the lint measures decoded skill descriptions against SKILL_DESCRIPTION_MAX
   expect(
     lintSkill(skill(`'${"''".repeat(SKILL_DESCRIPTION_MAX + 1)}'`), []),
   ).toEqual([over]);
-  expect(lintSkill(skill('"unterminated'), [])).toEqual([
-    "frontmatter description is not a valid double-quoted string",
-  ]);
+  const longest = "a".repeat(SKILL_DESCRIPTION_MAX);
+  for (const accepted of [
+    `"${longest}" # explanatory note`,
+    `'${longest}' # explanatory note`,
+    `${longest} # explanatory note`,
+    `"${"\\x41".repeat(SKILL_DESCRIPTION_MAX)}"`,
+    `"${"\\U00000041".repeat(SKILL_DESCRIPTION_MAX)}"`,
+    '"continued on the next line',
+  ])
+    expect(lintSkill(skill(accepted), [])).toEqual([]);
+  for (const refused of [
+    `"${longest}a" # explanatory note`,
+    `'${longest}a' # explanatory note`,
+    `${longest}a # explanatory note`,
+  ])
+    expect(lintSkill(skill(refused), [])).toEqual([over]);
 }, 30_000);
