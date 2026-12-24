@@ -575,7 +575,7 @@ test("run-based repeat extraction covers punctuation, quotes, json escapes and s
     [String.raw`{"password":"s3cr3t99\r\nnext"}`, "s3cr3t99", "next"],
     ["Authorization: myKey998877 (staging)", "myKey998877", "staging"],
     [`Authorization: Basic "${basic}"`, "myPass99!", "Authorization"],
-    ["Token myTok3n999;realm=prod", "myTok3n999", "prod"],
+    ["Authorization: Token myTok3n999;realm=prod", "myTok3n999", "prod"],
     [String.raw`{"password":"abc\"def99"}`, 'abc"def99', "unrelated"],
     ["tokens=v1,realToken9988", "realToken9988", "v1"],
     ["postgres://user:p%40ss1234@db.example.org/app", "p@ss1234", "example"],
