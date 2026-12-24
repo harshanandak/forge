@@ -140,6 +140,44 @@ async function projectWithIssues() {
   ]);
   return { root, call, configure, epic: epic!, one: one!, two: two! };
 }
+async function storedIssue(root: string, id: string) {
+  const state = new LocalState(join(root, ".forge/state.sqlite"));
+  try {
+    const owner = (await state.open(false))!;
+    return owner.get("forge/work", `issue:${id.replace("demo-", "work-")}`)!;
+  } finally {
+    await state.close();
+  }
+}
+test("a seeded issue is stored as the built CLI stores the same input", async () => {
+  const { root, call } = project();
+  const [epic] = await seedIssues(root, [{ title: "epic", kind: "epic" }]);
+  const input = {
+    title: "same input",
+    kind: "task",
+    labels: ["area:tracker", "p1"],
+    parent: epic!.id,
+  };
+  const created = call("create", input).result;
+  const [seeded] = await seedIssues(root, [input]);
+  const comparable = async (id: string) => {
+    const record = await storedIssue(root, id);
+    return {
+      ...record,
+      key: "ignored",
+      updatedAt: "ignored",
+      value: {
+        ...(record.value as object),
+        id: "ignored",
+        createdAt: "ignored",
+      },
+    };
+  };
+  expect(
+    await comparable(seeded!.id),
+    "ignoring only key, updatedAt, value.id and value.createdAt",
+  ).toStrictEqual(await comparable(created.id));
+});
 test("built CLI updates parent with lease, revision, null, cycle and unknown-parent checks", async () => {
   const { call, epic, one, two } = await projectWithIssues();
   call("claim", { id: two.id });
