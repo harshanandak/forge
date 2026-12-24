@@ -4,7 +4,7 @@ import { createServer, isIP } from "node:net";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
-import { realpath } from "../adapters/fs/index.ts";
+import { listBoundedEntries, realpath } from "../adapters/fs/index.ts";
 import { envValue } from "../adapters/process/env.ts";
 import {
   createProcessPort,
@@ -1106,6 +1106,18 @@ function connectionTunnels(
   });
 }
 
+function heldElsewhere(deps: RemoteDeps, origin: string, bound?: string) {
+  const mine = connectionTunnels(deps, bound).map(({ file }) => file);
+  const listed = listBoundedEntries(deps.home ?? "", ".forge/cloud", 4_096);
+  if (listed.truncated || listed.error !== undefined) return true;
+  return listed.names.some(
+    (name) =>
+      /^remote-tunnel\..*json$/.test(name) &&
+      !mine.includes(name) &&
+      (readTunnelState(deps.home, name)?.origin ?? origin) === origin,
+  );
+}
+
 async function stopTunnel(
   deps: RemoteDeps,
   state: TunnelRecord,
@@ -1402,7 +1414,11 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         store.associations(manifest.id),
       );
     } else {
-      const associations = store.associations(manifest.id);
+      const associations = store
+        .associations(manifest.id)
+        .filter(
+          (a) => a.project !== project || !isEphemeralTunnelOrigin(a.origin),
+        );
       if (associations.length > 1)
         throw failed(
           "INPUT_CONFLICT",
@@ -1428,6 +1444,12 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       }
     }
     const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
+    const earlier = bindingBefore?.origin;
+    const openedEarlier = connectionTunnels(deps, earlier).some(
+      ({ origin, transport }) =>
+        origin === earlier ||
+        (transport === "cloudflared" && earlier?.startsWith("https:")),
+    );
     const tunnel =
       resolved.tunnel &&
       planTunnel(deps, resolved.tunnel, bindingBefore?.origin);
@@ -1494,6 +1516,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
                 );
               resolveTarget(target, manifest.id, readBinding(deps.root), []);
             }),
+          (old) =>
+            openedEarlier &&
+            old === earlier &&
+            !heldElsewhere(deps, old, earlier),
         );
       } finally {
         authority.close();
@@ -1659,7 +1685,9 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           deps,
         );
         if (snapshot === undefined) {
-          const tokenId = await store.removeByIdentity(identity);
+          const tokenId = await store.removeByIdentity(identity, (origin) =>
+            heldElsewhere(deps, origin),
+          );
           return {
             status: "not-connected",
             tunnelStopped,
