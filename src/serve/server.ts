@@ -109,6 +109,9 @@ export interface ServeOptions {
   readonly testV3?: boolean;
   readonly now?: () => number;
   readonly closeRegistry?: () => Promise<void> | void;
+  readonly onBodyRead?: (route: string) => void;
+  readonly uploadCap?: number;
+  readonly uploadTimeoutMs?: number;
 }
 
 export interface ServeServer {
@@ -141,6 +144,27 @@ async function readBounded(
     chunks.push(buffer);
   }
   return Buffer.concat(chunks, size).toString("utf8");
+}
+
+function uploadDeadline(timeoutMs: number) {
+  let passed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      passed = true;
+      reject(
+        fail(
+          "INPUT_INVALID",
+          `Request body did not arrive within ${timeoutMs} ms`,
+        ),
+      );
+    }, timeoutMs);
+  });
+  return {
+    expired,
+    passed: () => passed,
+    stop: () => clearTimeout(timer),
+  };
 }
 
 function send(response: ServerResponse, reply: ServeReply): void {
@@ -189,6 +213,12 @@ function refuseUpgrade(
   }
 }
 
+function uploadKey(project: string, auth: ServeAuth, route: string): string {
+  return auth.kind === "device"
+    ? JSON.stringify([project, "device", auth.tokenId])
+    : JSON.stringify([project, "admin", route]);
+}
+
 function manifestDigestOf(request: IncomingMessage) {
   const value = request.headers["x-forge-manifest-digest"];
   return typeof value === "string" ? { manifestDigest: value } : {};
@@ -229,6 +259,39 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const maxFrames = options.syncMaxFrames ?? 60;
   const frameWindowMs = options.syncFrameWindowMs ?? 10_000;
   const socketCap = options.syncSocketCap ?? SYNC_SOCKET_CAP;
+  const uploadCap = options.uploadCap ?? 16;
+  const uploadTimeoutMs = options.uploadTimeoutMs ?? 60_000;
+  const openUploads = new Map<string, number>();
+  const readUpload = async (
+    key: string,
+    read: () => Promise<string>,
+    abandon: () => void,
+  ): Promise<string> => {
+    const open = openUploads.get(key) ?? 0;
+    if (open >= uploadCap)
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: "Too many unfinished request bodies for this token",
+        retry: "safe",
+      });
+    openUploads.set(key, open + 1);
+    const deadline = uploadDeadline(uploadTimeoutMs);
+    const receive = () =>
+      deadline.passed()
+        ? deadline.expired
+        : Promise.race([read(), deadline.expired]);
+    try {
+      return await Promise.race([uploads.run(key, receive), deadline.expired]);
+    } catch (error) {
+      if (deadline.passed()) abandon();
+      throw error;
+    } finally {
+      deadline.stop();
+      const left = (openUploads.get(key) ?? 1) - 1;
+      if (left === 0) openUploads.delete(key);
+      else openUploads.set(key, left);
+    }
+  };
 
   const sendText = (record: SyncRecord, text: string): void => {
     if (record.closed || record.socket.readyState !== 1) return;
@@ -747,12 +810,29 @@ export function createServeServer(options: ServeOptions): ServeServer {
         throw error;
       }
       knownHandles.set(projectId, handle);
-      const authorizeRequest = async (
-        target: Extract<Route, { kind: "project" }>,
-      ): Promise<ServeAuth> => {
-        if (!mcp) return authorize(target, handle, presented, nowOf());
+      const routeName =
+        route.kind === "test-v3"
+          ? route.route === ""
+            ? "test-v3"
+            : `test-v3/${route.route}`
+          : route.route;
+      const state = route.kind === "project" && route.state;
+      const maxBody = route.kind === "test-v3" ? 8192 : route.maxBody;
+      const bodyCode =
+        route.kind === "test-v3" ? "INPUT_INVALID" : route.bodyCode;
+      const authorizeRequest = async (): Promise<ServeAuth> => {
+        if (route.kind === "test-v3") {
+          if (
+            presented === undefined ||
+            presented === null ||
+            !options.registry.isAdmin(presented)
+          )
+            throw fail("AUTH_INVALID", "An admin token is required");
+          return { kind: "admin" };
+        }
+        if (!mcp) return authorize(route, handle, presented, nowOf());
         try {
-          return await authorize(target, handle, presented, nowOf());
+          return await authorize(route, handle, presented, nowOf());
         } catch (error) {
           if (
             error instanceof ForgeFailure &&
@@ -762,19 +842,23 @@ export function createServeServer(options: ServeOptions): ServeServer {
           throw error;
         }
       };
+      const requireMcpDevice = (auth: ServeAuth): void => {
+        if (mcp && auth.kind !== "device")
+          throw fail("AUTH_FORBIDDEN", "MCP needs a device token");
+      };
       const finish = async (
-        target: Extract<Route, { kind: "project" }>,
-        first: ServeAuth,
+        first: ServeAuth | undefined,
         body: string,
-      ) => {
-        const auth = await authorizeRequest(target);
-        if (auth.kind !== first.kind)
+      ): Promise<ServeReply> => {
+        const auth = await authorizeRequest();
+        if (first !== undefined && auth.kind !== first.kind)
           throw fail("AUTH_INVALID", "Token is not valid");
-        if (options.handler === undefined) return unknownCommand(target.state);
+        requireMcpDevice(auth);
+        if (options.handler === undefined) return unknownCommand(state);
         return options.handler({
           project: projectId,
-          route: target.route,
-          state: target.state,
+          route: routeName,
+          state,
           body,
           db: handle.db,
           seal: handle.seal,
@@ -783,51 +867,27 @@ export function createServeServer(options: ServeOptions): ServeServer {
           method: request.method ?? "",
           search,
           presented: presented ?? undefined,
-          ...manifestDigestOf(request),
+          ...(route.kind === "project" ? manifestDigestOf(request) : {}),
         });
       };
       let reply: ServeReply;
-      if (mcp) {
-        const first = await queue.run(projectId, () => authorizeRequest(route));
-        if (first.kind !== "device")
-          throw fail("AUTH_FORBIDDEN", "MCP needs a device token");
-        const body =
-          request.method === "POST"
-            ? await uploads.run(`${projectId}\0${first.tokenId}`, () =>
-                readBounded(request, route.maxBody, route.bodyCode),
-              )
-            : "";
-        reply = await queue.run(projectId, () => finish(route, first, body));
-      } else {
-        reply = await queue.run(projectId, async () => {
-          if (route.kind === "test-v3") {
-            const auth: ServeAuth = { kind: "admin" };
-            const body =
-              request.method === "POST"
-                ? await readBounded(request, 8192, "INPUT_INVALID")
-                : "";
-            if (options.handler === undefined) return unknownCommand();
-            return options.handler({
-              project: projectId,
-              route: route.route === "" ? "test-v3" : `test-v3/${route.route}`,
-              state: false,
-              body,
-              db: handle.db,
-              seal: handle.seal,
-              auth,
-              now: nowOf(),
-              method: request.method ?? "",
-              search,
-              presented: presented ?? undefined,
-            });
-          }
-          const first = await authorizeRequest(route);
-          const body =
-            request.method === "POST"
-              ? await readBounded(request, route.maxBody, route.bodyCode)
-              : "";
-          return finish(route, first, body);
+      if (request.method === "POST") {
+        const first = await queue.run(projectId, async () => {
+          const auth = await authorizeRequest();
+          requireMcpDevice(auth);
+          return auth;
         });
+        const body = await readUpload(
+          uploadKey(projectId, first, routeName),
+          () => {
+            options.onBodyRead?.(routeName);
+            return readBounded(request, maxBody, bodyCode);
+          },
+          () => response.once("close", () => request.destroy()),
+        );
+        reply = await queue.run(projectId, () => finish(first, body));
+      } else {
+        reply = await queue.run(projectId, () => finish(undefined, ""));
       }
       send(response, reply);
     } catch (error) {
