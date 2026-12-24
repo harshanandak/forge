@@ -2,6 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "source": {
+      "const": "shared",
+      "description": "Use the server copy on a connected project. Omit for local notes."
+    },
     "id": {
       "$ref": "defs.json#/$defs/NoteRef"
     },
