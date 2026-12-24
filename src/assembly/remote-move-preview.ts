@@ -16,6 +16,7 @@ import {
 
 type Role = "source" | "target";
 type Reply = ObjectValue | "not-served" | "conflict";
+type Inspected = MoveHost & { readonly v3: ObjectValue | undefined };
 
 async function read(
   input: PreviewInput,
@@ -53,16 +54,17 @@ function stateOf(initialized: unknown, prior: Reply): MoveHost["state"] {
   return empty ? "empty" : "unknown";
 }
 
-async function inspect(input: PreviewInput, role: Role): Promise<MoveHost> {
+async function inspect(input: PreviewInput, role: Role): Promise<Inspected> {
   const { origin, project } = input[role];
   const status = await read(input, role, "status");
   const prior = await read(input, role, "restore/verify");
-  const { initialized, selected } = object(status) ?? {};
+  const { initialized, selected, v3 } = object(status) ?? {};
   return {
     origin,
     project,
     kind: typeof initialized === "boolean" ? "forge-cloud" : "unknown",
     state: stateOf(initialized, prior),
+    v3: initialized === true ? object(v3) : undefined,
     support: {
       status: status === "not-served" ? status : "served",
       restoreVerify: prior === "not-served" ? prior : "served",
@@ -98,8 +100,8 @@ export async function previewRemoteMove(
       "The source and target are the same project on the same host.",
     );
   const earlier = earlierMoveOf(input);
-  const source = await inspect(input, "source");
-  const target = await inspect(input, "target");
+  const { v3, ...source } = await inspect(input, "source");
+  const { v3: _targetV3, ...target } = await inspect(input, "target");
   const toCloud = target.kind === "forge-cloud";
   return {
     status: "preview",
@@ -110,7 +112,9 @@ export async function previewRemoteMove(
     blockers: [
       toCloud &&
         "A move to Forge Cloud cannot be carried out yet; it can only be previewed.",
-      (source.state === "empty" || source.state === "partly-restored") &&
+      ((source.kind === "forge-cloud" && v3 === undefined) ||
+        source.state === "empty" ||
+        source.state === "partly-restored") &&
         "The source holds no finished project to move.",
       source.support.selected === false &&
         "The source is not selected on its Forge Cloud, so it cannot be held or exported.",
