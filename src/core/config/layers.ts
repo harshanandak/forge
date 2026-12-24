@@ -243,25 +243,42 @@ export function resolveLayers(
     setIn(effective, entry.segments, clone(entry.value));
   }
 
-  const attributed = raw.flatMap((entry) =>
+  const attributed = raw.flatMap((entry, index) =>
     entry.layer === "derived"
       ? leaves(entry.value, atomicSource, entry.segments).map((leaf) => ({
           ...entry,
           ...leaf,
+          index,
         }))
-      : [entry],
+      : [{ ...entry, index }],
   );
   const entries = attributed.map((entry): LayerEntry => {
-    const hider =
-      raw.find(
-        (other) =>
-          LAYER_RANK[other.layer] > LAYER_RANK[entry.layer] &&
+    let hider:
+      | { readonly layer: Layer; readonly segments: readonly string[] }
+      | undefined = raw.find(
+      (other) =>
+        LAYER_RANK[other.layer] > LAYER_RANK[entry.layer] &&
+        explicit(other) &&
+        (isPrefix(other.segments, entry.segments) ||
+          (isPrefix(entry.segments, other.segments) && !isObject(entry.value))),
+    );
+    if (hider === undefined && entry.layer === "invocation") {
+      for (let i = raw.length - 1; i > entry.index; i -= 1) {
+        const other = raw[i]!;
+        if (
+          other.layer === "invocation" &&
           explicit(other) &&
           (isPrefix(other.segments, entry.segments) ||
             (isPrefix(entry.segments, other.segments) &&
-              !isObject(entry.value))),
-      ) ?? declaredMap(entry);
-    const { segments, ...rest } = entry;
+              !isObject(entry.value)))
+        ) {
+          hider = other;
+          break;
+        }
+      }
+    }
+    hider ??= declaredMap(entry);
+    const { segments, index: _index, ...rest } = entry;
     const pointer = formatPointer(segments);
     return hider === undefined
       ? { pointer, ...rest, active: true }
