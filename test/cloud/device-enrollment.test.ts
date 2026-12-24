@@ -282,30 +282,32 @@ test("signing server refuses missing deviceKeyId and fanout logins", async () =>
       ),
       FORGE_BINDING_KID: "key",
     };
-    const missing = await loginRoute(
-      db,
-      env,
-      "loginstart",
-      { device: "laptop", session: "session" },
-      address,
-      "alpha",
-      () => Promise.reject(new Error("unused")),
-      null,
-      "root",
-    );
-    expect(missing.status).toBe(400);
-    const fanout = await loginRoute(
-      db,
-      env,
-      "loginstart",
-      { device: "laptop", fanout: true, deviceKeyId },
-      address,
-      "alpha",
-      () => Promise.reject(new Error("unused")),
-      null,
-      "root",
-    );
-    expect(fanout.status).toBe(400);
+    await expect(
+      loginRoute(
+        db,
+        env,
+        "loginstart",
+        { device: "laptop", session: "session" },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      ),
+    ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+    await expect(
+      loginRoute(
+        db,
+        env,
+        "loginstart",
+        { device: "laptop", fanout: true, deviceKeyId },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      ),
+    ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
   } finally {
     database.close();
   }
@@ -341,34 +343,36 @@ test("signing server refuses missing binding settings and non-https callback", a
         ),
       ),
     };
-    const noKid = await loginRoute(
-      db,
-      base,
-      "loginstart",
-      { device: "laptop", deviceKeyId },
-      address,
-      "alpha",
-      () => Promise.reject(new Error("unused")),
-      null,
-      "root",
-    );
-    expect(noKid.status).toBeGreaterThanOrEqual(400);
-    const httpCallback = await loginRoute(
-      db,
-      {
-        ...base,
-        FORGE_BINDING_KID: "key",
-        CLERK_REDIRECT_URI: "http://forge.example/callback",
-      },
-      "loginstart",
-      { device: "laptop", deviceKeyId },
-      address,
-      "alpha",
-      () => Promise.reject(new Error("unused")),
-      null,
-      "root",
-    );
-    expect(httpCallback.status).toBeGreaterThanOrEqual(400);
+    await expect(
+      loginRoute(
+        db,
+        base,
+        "loginstart",
+        { device: "laptop", deviceKeyId },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      ),
+    ).rejects.toMatchObject({ error: { code: "AUTH_CONFIG_UNAVAILABLE" } });
+    await expect(
+      loginRoute(
+        db,
+        {
+          ...base,
+          FORGE_BINDING_KID: "key",
+          CLERK_REDIRECT_URI: "http://forge.example/callback",
+        },
+        "loginstart",
+        { device: "laptop", deviceKeyId },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      ),
+    ).rejects.toMatchObject({ error: { code: "AUTH_CONFIG_UNAVAILABLE" } });
   } finally {
     database.close();
   }
@@ -473,12 +477,7 @@ test("signing server refuses relocation between preview and approval", async () 
       csrf,
       confirm: "yes",
     });
-    expect(moved.status).toBe(302);
-    const callback = await browser(
-      moved.headers.get("location")!.slice(origin.length),
-      cookieOf(moved),
-    );
-    expect(callback.status).toBeGreaterThanOrEqual(400);
+    expect(moved.status).toBe(400);
   } finally {
     database.close();
   }

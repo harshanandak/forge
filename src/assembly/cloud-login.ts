@@ -106,6 +106,7 @@ const INPUT_SCHEMA = {
     project: { type: "string", minLength: 1, maxLength: 64 },
     bindSession: { type: "boolean" },
     acceptHostKey: { type: "string", minLength: 1, maxLength: 128 },
+    acceptOrganization: { type: "string", minLength: 1, maxLength: 200 },
   },
 } as const;
 
@@ -271,7 +272,7 @@ async function login(
   if (problems.length > 0)
     throw new ForgeFailure({
       code: "INPUT_INVALID",
-      message: `Invalid input for ${CLOUD_LOGIN_OP}: expected optional origin, project, boolean bindSession and acceptHostKey`,
+      message: `Invalid input for ${CLOUD_LOGIN_OP}: expected optional origin, project, boolean bindSession, acceptHostKey and acceptOrganization`,
       retry: "never",
     });
   const given = input as {
@@ -279,6 +280,15 @@ async function login(
     project?: string;
     bindSession?: boolean;
     acceptHostKey?: string;
+    acceptOrganization?: string;
+  };
+  const accept = {
+    ...(given.acceptHostKey === undefined
+      ? {}
+      : { acceptHostKey: given.acceptHostKey }),
+    ...(given.acceptOrganization === undefined
+      ? {}
+      : { acceptOrganization: given.acceptOrganization }),
   };
   const session =
     given.bindSession === true ? sessionIdentity(deps.env, "") : undefined;
@@ -340,7 +350,7 @@ async function login(
   );
   if (started.kind === "refused") throw refusalFailure(started.error);
   const { challenge } = started;
-  checkStartPin(hostPin, challenge.scope);
+  checkStartPin(hostPin, challenge.scope, accept.acceptOrganization);
   const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
   const progress =
     deps.progress ??
@@ -375,7 +385,7 @@ async function login(
     keys,
     now,
     store.hostPin?.(target),
-    given.acceptHostKey,
+    accept,
   );
   const { credential, grants, skipped } = fanout
     ? parseFanoutCredential(text, wire, now, target.project, session)
@@ -412,7 +422,7 @@ async function login(
           resolveTarget(target, manifest.id, readBinding(deps.root), []);
         }),
       undefined,
-      given.acceptHostKey,
+      accept,
     );
   } finally {
     authority.close();
@@ -424,7 +434,7 @@ async function login(
       );
     else if (pinCheck.acceptedRotation)
       progress(
-        `Accepted new signing key ${pinCheck.fingerprint} for ${target.origin}.`,
+        `Accepted new signing key for ${target.origin} (old: ${pinCheck.previousFingerprint}, new: ${pinCheck.fingerprint}).`,
       );
     else if (pinCheck.firstTrust)
       progress(

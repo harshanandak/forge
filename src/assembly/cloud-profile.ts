@@ -4,6 +4,7 @@ import {
   storedEnrollment,
   type Enrollment,
   type HostPin,
+  type PinAccept,
   type ProjectPin,
 } from "./login-enrollment.ts";
 // Cloud credentials and the project's cloud binding.
@@ -92,7 +93,7 @@ export interface CredentialStore {
     bind: BindingWrite,
     guard?: Guard,
     ownEarlier?: OriginTest,
-    acceptHostKey?: string,
+    accept?: PinAccept,
     replacing?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   replace(
@@ -1003,7 +1004,7 @@ export function credentialStore(
     bind: BindingWrite,
     guard?: Guard,
     ownEarlier?: OriginTest,
-    acceptHostKey?: string,
+    accept?: PinAccept,
     replacing?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
@@ -1011,7 +1012,7 @@ export function credentialStore(
     bind?: BindingWrite,
     guard?: Guard,
     ownEarlier: OriginTest = () => false,
-    acceptHostKey?: string,
+    accept?: PinAccept,
     replacing = false,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
@@ -1022,7 +1023,7 @@ export function credentialStore(
         previousPinsText === undefined
           ? { schema: 1 as const, hosts: {}, projects: {} }
           : parseHostPinFile(previousPinsText);
-      checkPin(pinFor(previousPins, entry), entry.enrollment, acceptHostKey);
+      checkPin(pinFor(previousPins, entry), entry.enrollment, accept);
       const nextPins: HostPinFile | undefined =
         entry.enrollment === undefined
           ? undefined

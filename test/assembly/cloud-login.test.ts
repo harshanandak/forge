@@ -1546,6 +1546,7 @@ async function signedLogin(
     signature?: number[];
     signingPublicKey?: string;
     acceptHostKey?: string;
+    acceptOrganization?: string;
     browser?: DesktopLauncher;
   } = {},
 ) {
@@ -1561,6 +1562,8 @@ async function signedLogin(
   const input: Record<string, unknown> = { origin, project };
   if (options.acceptHostKey !== undefined)
     input.acceptHostKey = options.acceptHostKey;
+  if (options.acceptOrganization !== undefined)
+    input.acceptOrganization = options.acceptOrganization;
   return login(
     r,
     [
@@ -1649,6 +1652,9 @@ test("changed host signing key is refused after logout, disconnect, and losing s
       expect(message).toContain("--accept-host-key");
       const accepted = await signedLogin(r, second, { acceptHostKey: newFp });
       expect(accepted.exit).toBe(0);
+      expect(
+        r.lines.some((line) => line.includes(oldFp) && line.includes(newFp)),
+      ).toBe(true);
     } finally {
       r.sb.close();
     }
@@ -2005,4 +2011,101 @@ test("checkPin refuses dropped signing, changed key, changed projectId or zoneId
       binding: { ...next.binding, assignmentGeneration: 1 },
     }),
   ).toThrow();
+}, 30_000);
+
+test("organization move requires exact flag and strictly higher generation, and both flags when key also changed", async () => {
+  const r = rig();
+  try {
+    const first = await makeIssuerPair();
+    const second = await makeIssuerPair();
+    const firstFp = keyFingerprint(await issuerPublicKey(first));
+    const secondFp = keyFingerprint(await issuerPublicKey(second));
+    expect(
+      (
+        await signedLogin(r, first, {
+          zoneId: "org-a",
+          assignmentGeneration: 2,
+        })
+      ).exit,
+    ).toBe(0);
+    const pinsPath = join(r.sb.home, ".forge", "cloud", "host-pins.json");
+    const savedPins = readFileSync(pinsPath, "utf8");
+    const refusedDefault = await signedLogin(r, first, {
+      zoneId: "org-b",
+      assignmentGeneration: 3,
+    });
+    expect(refusedDefault.exit).not.toBe(0);
+    const msg = failure(refusedDefault.envelope).message;
+    expect(msg).toContain("org-a");
+    expect(msg).toContain("org-b");
+    expect(msg).toContain("--accept-organization org-b");
+    expect(readFileSync(pinsPath, "utf8")).toBe(savedPins);
+    expect(
+      (
+        await signedLogin(r, first, {
+          zoneId: "org-b",
+          assignmentGeneration: 3,
+          acceptOrganization: "org-wrong",
+        })
+      ).exit,
+    ).not.toBe(0);
+    expect(readFileSync(pinsPath, "utf8")).toBe(savedPins);
+    for (const gen of [1, 2]) {
+      expect(
+        (
+          await signedLogin(r, first, {
+            zoneId: "org-b",
+            assignmentGeneration: gen,
+            acceptOrganization: "org-b",
+          })
+        ).exit,
+      ).not.toBe(0);
+      expect(readFileSync(pinsPath, "utf8")).toBe(savedPins);
+    }
+    expect(
+      (
+        await signedLogin(r, second, {
+          zoneId: "org-b",
+          assignmentGeneration: 3,
+          acceptOrganization: "org-b",
+        })
+      ).exit,
+    ).not.toBe(0);
+    expect(readFileSync(pinsPath, "utf8")).toBe(savedPins);
+    expect(
+      (
+        await signedLogin(r, second, {
+          zoneId: "org-b",
+          assignmentGeneration: 3,
+          acceptHostKey: secondFp,
+        })
+      ).exit,
+    ).not.toBe(0);
+    expect(readFileSync(pinsPath, "utf8")).toBe(savedPins);
+    r.lines.length = 0;
+    const acceptedBoth = await signedLogin(r, second, {
+      zoneId: "org-b",
+      assignmentGeneration: 3,
+      acceptHostKey: secondFp,
+      acceptOrganization: "org-b",
+    });
+    expect(acceptedBoth.exit).toBe(0);
+    expect(
+      r.lines.some((line) => line.includes(firstFp) && line.includes(secondFp)),
+    ).toBe(true);
+    const updated = JSON.parse(readFileSync(pinsPath, "utf8")) as {
+      hosts: Record<string, string>;
+      projects: Record<
+        string,
+        { projectId: string; zoneId: string; assignmentGeneration: number }
+      >;
+    };
+    expect(updated.projects[`${ORIGIN}|${PROJECT}`]).toEqual({
+      projectId: "incarnation",
+      zoneId: "org-b",
+      assignmentGeneration: 3,
+    });
+  } finally {
+    r.sb.close();
+  }
 }, 30_000);
