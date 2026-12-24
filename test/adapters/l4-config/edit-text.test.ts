@@ -215,3 +215,47 @@ test("a flow list stays a flow list when an item is removed", () => {
     ]),
   ).toEqual({ text: "a: [ 'kept' ] # people\n", formattingLost: false });
 });
+for (const [name, before, value] of [
+  [
+    "an alias inside a replaced list",
+    "base: &x 1\na:\n  - *x\n  - gone\n",
+    [{ source: "x" }],
+  ],
+  [
+    "a removed list item whose anchor is used elsewhere",
+    "a:\n  - &x old\n  - kept\nb: *x\n",
+    ["kept"],
+  ],
+  [
+    "a shortened list whose anchor is used elsewhere",
+    "a: &x\n  - old\n  - kept\nb: *x\n",
+    ["kept"],
+  ],
+] as const)
+  test(`${name} is refused, as decoding refuses it`, () => {
+    expect(codec.decode(before, DEFAULT_PARSE_LIMITS).ok).toBe(false);
+    expect(() => codec.edit!(before, [{ path: ["a"], value }])).toThrow();
+  });
+test("an anchor nothing uses does not stop a list edit", () => {
+  expect(
+    codec.edit!("a:\n  - &x old\n  - kept # backup\n", [
+      { path: ["a"], value: ["kept"] },
+    ]),
+  ).toEqual({ text: "a:\n  - kept # backup\n", formattingLost: false });
+});
+for (const name of ["? [ k ]\n  ", "? { k: 1 }\n  ", "null", "1", "true"])
+  test(`a kept map entry named ${JSON.stringify(name)} keeps its comment`, () => {
+    const before = `a:\n  ${name}: 'kept' # note\n  gone: 1\n`;
+    const decoded = codec.decode(before, DEFAULT_PARSE_LIMITS);
+    if (!decoded.ok) throw new Error(decoded.error.message);
+    const { gone: _gone, ...value } = (
+      decoded.value as { a: Record<string, unknown> }
+    ).a;
+    expect(Object.values(value)).toEqual(["kept"]);
+    const { text } = codec.edit!(before, [{ path: ["a"], value }]);
+    expect(text).toContain("'kept' # note\n");
+    expect(codec.decode(text, DEFAULT_PARSE_LIMITS)).toEqual({
+      ok: true,
+      value: { a: value },
+    });
+  });
