@@ -1830,6 +1830,17 @@ test("changing trycloudflare tunnel host prints first-trust notice and refuses c
     expect(msg).toContain(fp);
     expect(msg).toContain(otherFp);
     expect(msg).toContain("--accept-host-change ");
+    const code = /--accept-host-change ([0-9a-f]{64})/.exec(msg)?.[1];
+    expect(code).toBeDefined();
+    r.lines.length = 0;
+    const accepted = await signedLogin(r, other, {
+      origin: tunnelOrigin,
+      acceptHostChange: code,
+    });
+    expect(accepted.exit).toBe(0);
+    expect(
+      r.lines.some((line) => line.includes(fp) && line.includes(otherFp)),
+    ).toBe(true);
   } finally {
     r.sb.close();
   }
@@ -2181,6 +2192,48 @@ test("shared origin checks refuse trailing dots, host ids refuse bad grammar wit
     expect(droppedPoll.exit).not.toBe(0);
   } finally {
     r.sb.close();
+  }
+}, 30_000);
+
+test("start scope without signingPublicKey refuses before browser launch whether unpinned or pinned", async () => {
+  for (const pinned of [false, true] as const) {
+    const r = rig();
+    try {
+      const pair = await makeIssuerPair();
+      if (pinned) expect((await signedLogin(r, pair)).exit).toBe(0);
+      let launched = 0;
+      const browser: DesktopLauncher = {
+        resolve: () => ({ kind: "resolved", path: "/usr/bin/true" }),
+        launch: () => {
+          launched += 1;
+          return Promise.resolve();
+        },
+      };
+      const env = { FORGE_DEVICE_ID: "dev-1", DISPLAY: ":0" };
+      const result = await login(
+        r,
+        [
+          () =>
+            json(
+              startBody({
+                scope: {
+                  projectId: "incarnation",
+                  zoneId: "org",
+                  assignmentGeneration: 1,
+                  kid: "first",
+                },
+              }),
+            ),
+        ],
+        { browser, env },
+        INPUT,
+      );
+      expect(result.exit).not.toBe(0);
+      expect(result.net.calls).toHaveLength(1);
+      expect(launched).toBe(0);
+    } finally {
+      r.sb.close();
+    }
   }
 }, 30_000);
 
