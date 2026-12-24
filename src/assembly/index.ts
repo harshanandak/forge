@@ -3162,7 +3162,10 @@ async function assemble(
               request.op === "block.add"
                 ? resolveConfiguredBlock(root, source)
                 : resolveBlock(root, source);
-            const incoming = captureBlock(folder, blockCapture);
+            const incoming =
+              request.op === "block.add"
+                ? call.captured(source)
+                : captureBlock(folder, blockCapture);
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
