@@ -180,6 +180,7 @@ export function memoryCall(
       )
         return new ForgeFailure({
           ...error.error,
+          retry: "reconcile_first",
           message: withdraw
             ? "The server did not confirm the withdrawal."
             : "The server did not confirm the proposal.",

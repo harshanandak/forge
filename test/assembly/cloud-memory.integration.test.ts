@@ -537,6 +537,39 @@ test("a shared add cancelled after the save says the note may exist and how to r
   );
 });
 
+test("a cancelled shared proposal asks for a mark check, and a missing shared note is not an outage", () => {
+  const cancel = new AbortController();
+  let armed = false;
+  return pair(
+    cloudHost,
+    async (a) => {
+      const { id } = done(
+        await a.call("memory.add", { ...note, text: "cancelled proposal" }),
+      ) as { id: string };
+      armed = true;
+      const input = { id, source: "shared" };
+      expect(
+        await a.call("memory.propose-forget", input, cancel.signal),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "INVOCATION_CANCELLED", retry: "reconcile_first" },
+      });
+      expect(done(await a.call("memory.show", input))).toMatchObject({
+        note: { proposedForget: true },
+      });
+      expect(
+        await a.call("memory.show", { ...input, id: `${PREFIX}/note-99` }),
+      ).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+    },
+    (fetch) => async (url, init) => {
+      const reply = await fetch(url, init);
+      if (!armed || cancel.signal.aborted) return reply;
+      cancel.abort();
+      throw new Error("reply lost");
+    },
+  );
+});
+
 test("a full page of shared hits says more remain and offers no next page", () =>
   pair(cloudHost, async (a, b) => {
     for (let n = 1; n <= 51; n++)
