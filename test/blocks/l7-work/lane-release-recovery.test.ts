@@ -330,8 +330,13 @@ for (const mode of [
         error: { code: "INPUT_CONFLICT" },
       });
       if (!result.ok) {
-        expect(result.error.message).toContain(f.root);
-        expect(result.error.repair).toContain(f.root);
+        expect(result.error.message).toContain("run it from the main checkout");
+        expect(result.error.repair).toBe(
+          "Run forge lane release sample-1 from the main checkout",
+        );
+        expect(JSON.stringify(result)).not.toContain(
+          JSON.stringify(f.root).slice(1, -1),
+        );
       }
       expect(
         f.calls.some((args) => args[0] === "worktree" && args[1] === "remove"),

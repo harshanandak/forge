@@ -5716,8 +5716,10 @@ const operations: Operations<WorkOperations> = {
         const refuseInside = (): never =>
           fail(
             "INPUT_CONFLICT",
-            `Lane release cannot run from inside ${laneWorktreePath(target)}; run it from ${checkout}`,
-            { repair: `Run forge lane release ${input.id} from ${checkout}` },
+            `Lane release cannot run from inside ${laneWorktreePath(target)}; run it from the main checkout`,
+            {
+              repair: `Run forge lane release ${input.id} from the main checkout`,
+            },
           );
         if (
           within(callerCwd, target) ||
