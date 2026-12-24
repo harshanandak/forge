@@ -84,6 +84,7 @@ async function fixture() {
   const context = {
     pins: pinsFor(issuer.publicKey),
     audience,
+    assignmentGeneration: 3,
     nowSeconds: 100,
     enrolled: { deviceId: "d", deviceKeyId: "dk", key: device.publicKey },
     nonces: {
