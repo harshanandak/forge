@@ -227,6 +227,7 @@ import {
   restoreV3Object,
 } from "./v3-restore.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
+import { HOLD_DEVICE_HEADER } from "../../src/contract/hold-placement.ts";
 import { holdRequestOf, readV3Hold, setV3Hold } from "./v3-hold.ts";
 import {
   bindProjectIdentity,
@@ -2425,6 +2426,7 @@ export class Project {
           this.#seal(),
           action === "hold",
           move,
+          { device: request.headers.get(HOLD_DEVICE_HEADER) },
         );
         return Response.json({ ok: true, value });
       }

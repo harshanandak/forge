@@ -1,4 +1,10 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import {
+  placementOf,
+  placementText,
+  WIRE_DEVICE,
+  type HoldPlacement,
+} from "../../src/contract/hold-placement.ts";
 import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { isProjectName } from "./project-name.ts";
@@ -6,13 +12,16 @@ import { TABLE_PROBE } from "./store.ts";
 import {
   signHold,
   signHoldMove,
+  signHoldPlacement,
   verifyHold,
   verifyHoldMove,
+  verifyHoldPlacement,
   type Seal,
 } from "./v3-seal.ts";
 
 export const HOLD_TABLE = "cloud_v3_hold";
 const MOVE_TABLE = "cloud_v3_hold_move";
+const PLACEMENT_TABLE = "cloud_v3_hold_placement";
 
 const CREATE = `CREATE TABLE ${HOLD_TABLE} (id INTEGER PRIMARY KEY CHECK(id=1), held INTEGER NOT NULL CHECK(held IN (0,1)), mac TEXT NOT NULL) WITHOUT ROWID`;
 const READ = `SELECT held, mac FROM ${HOLD_TABLE} WHERE id=1`;
@@ -23,6 +32,15 @@ const MOVE_READ = `SELECT body, mac FROM ${MOVE_TABLE} WHERE id=1`;
 const MOVE_WRITE = `INSERT INTO ${MOVE_TABLE} VALUES (1, ?, ?)`;
 const MOVE_RESIGN = `UPDATE ${MOVE_TABLE} SET mac=? WHERE id=1`;
 const MOVE_DROP = `DROP TABLE ${MOVE_TABLE}`;
+const PLACEMENT_CLEAR = `BEGIN DELETE FROM ${PLACEMENT_TABLE}; END`;
+const PLACEMENT_SETUP = [
+  `CREATE TABLE IF NOT EXISTS ${PLACEMENT_TABLE} (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL, mac TEXT NOT NULL) WITHOUT ROWID`,
+  `CREATE TRIGGER IF NOT EXISTS ${PLACEMENT_TABLE}_insert AFTER INSERT ON ${HOLD_TABLE} ${PLACEMENT_CLEAR}`,
+  `CREATE TRIGGER IF NOT EXISTS ${PLACEMENT_TABLE}_update AFTER UPDATE OF held ON ${HOLD_TABLE} WHEN NEW.held IS NOT OLD.held ${PLACEMENT_CLEAR}`,
+];
+const PLACEMENT_READ = `SELECT body, mac FROM ${PLACEMENT_TABLE} WHERE id=1`;
+const PLACEMENT_WRITE = `INSERT INTO ${PLACEMENT_TABLE} VALUES (1, ?, ?)`;
+const PLACEMENT_RESIGN = `UPDATE ${PLACEMENT_TABLE} SET mac=? WHERE id=1 AND mac<>?`;
 
 const MOVE_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -119,17 +137,51 @@ function rowMove(
   return { body: row.body, mac: row.mac };
 }
 
+function readPlacement(db: SqlDatabase, seal: Seal): HoldPlacement {
+  if (db.get(TABLE_PROBE, [PLACEMENT_TABLE]) === undefined)
+    return "not-recorded";
+  const row = db.get(PLACEMENT_READ);
+  if (row === undefined) return "not-recorded";
+  if (
+    typeof row.body !== "string" ||
+    !verifyHoldPlacement(seal, row.body, row.mac)
+  )
+    return "unverified";
+  return placementOf(JSON.parse(row.body));
+}
+
+function writePlacement(
+  db: SqlDatabase,
+  seal: Seal,
+  placement: HoldPlacement,
+  fresh: boolean,
+): void {
+  if (typeof placement === "string") return;
+  const body = canonicalJson(placement);
+  const mac = signHoldPlacement(seal, body);
+  if (fresh) db.run(PLACEMENT_WRITE, [body, mac]);
+  else db.run(PLACEMENT_RESIGN, [mac, mac]);
+}
+
 type HoldView =
-  | { readonly state: "free" | "held" }
-  | { readonly state: "reserved"; readonly move: HoldMove };
+  | { readonly state: "free" }
+  | { readonly state: "held"; readonly placement: HoldPlacement }
+  | {
+      readonly state: "reserved";
+      readonly move: HoldMove;
+      readonly placement: HoldPlacement;
+    };
 
 export function readV3Hold(db: SqlDatabase, seal: Seal): HoldView {
   return db.transaction<HoldView>(() => {
     const held = rowHold(db, seal)?.held === true;
     const reserved = rowMove(db, seal);
-    if (!reserved) return { state: held ? "held" : "free" };
+    if (!reserved && !held) return { state: "free" };
+    const placement = readPlacement(db, seal);
+    if (!reserved) return { state: "held", placement };
     try {
-      return { state: "reserved", move: moveOf(JSON.parse(reserved.body)) };
+      const move = moveOf(JSON.parse(reserved.body));
+      return { state: "reserved", move, placement };
     } catch {
       throw unavailable();
     }
@@ -145,8 +197,10 @@ function writeHold(db: SqlDatabase, seal: Seal, held: boolean): void {
   const current = rowHold(db, seal);
   if (current === undefined && !held) return;
   const mac = signHold(seal, held);
+  if (current === undefined) db.exec(CREATE);
+  if (current?.held !== held)
+    for (const statement of PLACEMENT_SETUP) db.exec(statement);
   if (current === undefined) {
-    db.exec(CREATE);
     db.run(WRITE, [1, mac]);
   } else if (current.held !== held || current.mac !== mac)
     db.run(UPDATE, [held ? 1 : 0, mac]);
@@ -157,13 +211,18 @@ export function setV3Hold(
   seal: Seal,
   held: boolean,
   move?: HoldMove,
+  reported: { readonly device?: unknown; readonly now?: number } = {},
 ): HoldState {
   return db.transaction(() => {
     const wasHeld = rowHold(db, seal)?.held === true;
     const reserved = rowMove(db, seal);
     const wanted = move && canonicalJson(move);
+    const placement = readPlacement(db, seal);
+    const placed = placementText(placement);
     if (reserved && wanted !== undefined && wanted !== reserved.body)
-      throw conflict(`The project is reserved for a different move. ${CANCEL}`);
+      throw conflict(
+        `The project is reserved for a different move. ${placed} ${CANCEL}`,
+      );
     if (!held) {
       if (reserved && wanted === undefined)
         throw conflict(`The project is reserved for a move. ${CANCEL}`);
@@ -177,7 +236,7 @@ export function setV3Hold(
     }
     if (reserved && wanted === undefined)
       throw conflict(
-        `The project is reserved for the move ${reserved.body}. Send release with exactly that move to cancel it`,
+        `The project is reserved for the move ${reserved.body}. ${placed} Send release with exactly that move to cancel it`,
       );
     if (reserved && !wasHeld)
       throw conflict(
@@ -185,9 +244,16 @@ export function setV3Hold(
       );
     if (wasHeld && !reserved && wanted !== undefined)
       throw conflict(
-        "The project is already held. An earlier move may still be running, and who placed the hold was not recorded. Once you are certain that move has stopped, a project admin can release the hold from any machine using forge remote hold <url> --project <name> --admin-token-env <NAME> --release --confirm-stopped, then reserve again",
+        `The project is already held. ${placed} An earlier move may still be running. Once you are certain that move has stopped, a project admin can release the hold from any machine using forge remote hold <url> --project <name> --admin-token-env <NAME> --release --confirm-stopped, then reserve again`,
       );
     writeHold(db, seal, true);
+    const { device, now = Date.now() } = reported;
+    const placedAt = new Date(now).toISOString();
+    const fresh =
+      typeof device === "string" && WIRE_DEVICE.test(device)
+        ? { placedAt, reportedDevice: device }
+        : { placedAt };
+    writePlacement(db, seal, wasHeld ? placement : fresh, !wasHeld);
     if (wanted === undefined) return { held };
     const mac = signHoldMove(seal, wanted);
     if (reserved === undefined) {

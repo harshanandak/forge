@@ -90,5 +90,7 @@ export interface RemoteHoldResult {
   readonly project: string;
   readonly state: "free" | "held" | "reserved";
   readonly move?: { id: string; origin: string; project: string };
+  readonly placedAt?: string;
+  readonly reportedDevice?: string;
   readonly message?: string;
 }
