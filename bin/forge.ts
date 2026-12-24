@@ -43,6 +43,10 @@ async function main(): Promise<void> {
     const outcome = await daemonCliCall(argv, process.env, process.cwd());
     if (outcome.kind === "done") {
       process.stdout.write(outcome.stdout);
+      if (outcome.exitCode !== 0 && outcome.stdout === "")
+        process.stderr.write(
+          `forge: the Forge daemon returned exit code ${outcome.exitCode} with an empty reply. Set FORGE_DAEMON=0 to run without the daemon.\n`,
+        );
       process.exitCode = outcome.exitCode;
       return;
     }
