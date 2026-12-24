@@ -449,6 +449,10 @@ const competitors = [
   ["project", { ...moveA, project: "elsewhere" }],
 ] as const;
 const reservedA = { value: { held: true, move: moveA } };
+const refusalNaming = (move: unknown) => ({
+  code: "INPUT_CONFLICT",
+  message: `The project is reserved for the move ${JSON.stringify(move)}. Send release with exactly that move to cancel it`,
+});
 const free = { value: { held: false } };
 const MOVE_ROWS = "SELECT * FROM cloud_v3_hold_move";
 const stored = (host: HoldHost) => [
@@ -516,7 +520,9 @@ describe.each([
       expect(answers[1 - won]?.code).toBe("INPUT_CONFLICT");
       const cancel = { action: "release", move: moves[1 - won] };
       expect((await host.hold(cancel)).code).toBe("INPUT_CONFLICT");
-      expect(await host.hold({ action: "hold" })).toEqual(winner);
+      expect(await host.hold({ action: "hold" })).toEqual(
+        refusalNaming(moves[won]),
+      );
       expect((await host.write("competing")).code).toBe("INPUT_CONFLICT");
     },
     timeout,
@@ -530,6 +536,31 @@ describe.each([
       const before = [stored(host), host.rows(MOVE_ROWS)];
       expect(await host.hold(reserve)).toEqual(reservedA);
       expect([stored(host), host.rows(MOVE_ROWS)]).toEqual(before);
+    },
+    timeout,
+  );
+
+  test.each([
+    [
+      "still held",
+      (open: HoldHost) => open.hold({ action: "hold", move: moveA }),
+    ],
+    ["released by an older host", reserveThenReleaseAsOlderHost],
+  ] as const)(
+    "a plain hold on a reserved project %s writes nothing and names the move that cancels it",
+    async (_state, reserve) => {
+      await reserve(host);
+      const before = [stored(host), host.rows(MOVE_ROWS)];
+      const refused = await host.hold({ action: "hold" });
+      expect(refused).toEqual(refusalNaming(moveA));
+      expect([stored(host), host.rows(MOVE_ROWS)]).toEqual(before);
+      const named = /\{.*\}/.exec(refused.message ?? "")?.[0] ?? "null";
+      const move: unknown = JSON.parse(named);
+      expect(await host.hold({ action: "release", move })).toEqual(free);
+      expect((await host.write("cancelled")).code).toBeUndefined();
+      expect(await host.hold({ action: "hold" })).toEqual({
+        value: { held: true },
+      });
     },
     timeout,
   );
@@ -548,7 +579,7 @@ describe.each([
       expect(plain.code).toBe("INPUT_CONFLICT");
       expect(plain.message).toContain("reserved");
       expect((await host.write("still-held")).code).toBe("INPUT_CONFLICT");
-      expect(await host.hold({ action: "hold" })).toEqual(reservedA);
+      expect(await host.hold({ action: "hold" })).toEqual(refusalNaming(moveA));
       const cancel = { action: "release", move: moveA };
       expect(await host.hold(cancel)).toEqual(free);
       expect(await host.hold(cancel)).toEqual(free);
@@ -585,7 +616,9 @@ describe.each([
       await host.reopen();
       for (const attempt of ["first", "second"]) {
         expect((await host.write(attempt)).code).toBe("INPUT_CONFLICT");
-        expect(await host.hold({ action: "hold" })).toEqual(reservedA);
+        expect(await host.hold({ action: "hold" })).toEqual(
+          refusalNaming(moveA),
+        );
         for (const body of [
           { action: "hold", move: moveA },
           { action: "hold", move: competitors[0][1] },
@@ -727,7 +760,7 @@ describe.each([
 });
 
 test(
-  "a plain hold re-signs a reservation sealed by the previous key",
+  "repeating the reserved move re-signs a reservation sealed by the previous key",
   () => {
     const f = guardFixture(env);
     using _db = f.db;
@@ -737,7 +770,7 @@ test(
     const second = newKey();
     const rotated = { V3_SEAL_KEY: second, V3_SEAL_KEY_PREVIOUS: first };
     setV3Hold(db, sealOf({ V3_SEAL_KEY: first }, scope), true, moveA);
-    setV3Hold(db, sealOf(rotated, scope), true);
+    setV3Hold(db, sealOf(rotated, scope), true, moveA);
     expect(
       setV3Hold(db, sealOf({ V3_SEAL_KEY: second }, scope), false, moveA),
     ).toEqual({ held: false });
