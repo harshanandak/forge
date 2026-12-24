@@ -1,7 +1,5 @@
-import { copyFileSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { createSqliteStore } from "../adapters/store-sqlite/index.ts";
 import {
   validateDeclaredWorkRecord,
@@ -15,6 +13,9 @@ import {
 } from "../generated/validators.ts";
 import type { SqlDatabase, SqlRow } from "../ports/store.ts";
 
+export type MirrorRecord =
+  | { value: Record<string, unknown>; updatedAt: string }
+  | { subject: string; expiresAt: string };
 type Approval = { id: string; projectId: string; scope?: string };
 type Stamp = { revision: number; digest: string };
 export type MirrorInventory = ReadonlyMap<string, Stamp>;
@@ -128,13 +129,13 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
     (project.projectId ?? project.id) !== approved.projectId
   )
     throw new Error("Project identity mismatch");
-  const records = new Map<string, unknown>();
+  const records = new Map<string, MirrorRecord>();
   const inventory = new Map<string, Stamp>();
   const excluded = new Map<string, number>();
   function skip(name: string) {
     excluded.set(name, (excluded.get(name) ?? 0) + 1);
   }
-  function add(key: string, revision: number, value: unknown) {
+  function add(key: string, revision: number, value: MirrorRecord) {
     records.set(key, value);
     inventory.set(key, { revision, digest: digest(value) });
   }
@@ -154,7 +155,7 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
       skip(family);
       continue;
     }
-    const save = (payload: unknown) =>
+    const save = (payload: Record<string, unknown>) =>
       add(id, revision, { value: payload, updatedAt });
     if (ns === work) {
       const name = Object.keys(workFamilyDeclarations).find(
@@ -266,35 +267,7 @@ export async function readMirrorSource(
   now: number,
 ) {
   if (!Number.isFinite(now)) throw new Error("Invalid mirror time");
-  const root = mkdtempSync(join(tmpdir(), "mirror-"));
-  try {
-    const source = resolve(path),
-      file = join(root, "store.sqlite");
-    function stamp(suffix: string) {
-      const opts = { bigint: true, throwIfNoEntry: false } as const;
-      const info = lstatSync(source + suffix, opts);
-      if (!info) return undefined;
-      if (!info.isFile()) throw new Error("Invalid mirror file");
-      return [info.dev, info.ino, info.size, info.ctimeNs].join("/");
-    }
-    try {
-      const before = stamp(""),
-        wal = stamp("-wal");
-      if (stamp("-journal") && !wal)
-        return await readStore(source, approved, now);
-      copyFileSync(source, file);
-      if (wal) copyFileSync(source + "-wal", file + "-wal");
-      if (before !== stamp("") || wal !== stamp("-wal") || stamp("-journal"))
-        throw new Error();
-    } catch {
-      throw new Error("Cannot snapshot mirror source");
-    }
-    return await readStore(file, approved, now);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}
-async function readStore(file: string, approved: Approval, now: number) {
+  const file = resolve(path);
   const opened = await createSqliteStore(dirname(file)).open({
     path: file,
     readOnly: true,

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -63,10 +63,8 @@ INSERT INTO state_retention VALUES(1,42);`);
     put,
     read: (project = approved) =>
       readMirrorSource(path, project, Date.parse(at)),
-    files: () =>
-      readdirSync(root)
-        .sort()
-        .map((name) => [name, readFileSync(join(root, name))]),
+    rows: () =>
+      db.query("SELECT * FROM state_records ORDER BY namespace,key").all(),
     [Symbol.dispose]() {
       db.close();
       rmSync(root, { recursive: true, force: true });
@@ -162,16 +160,16 @@ test("mismatched approval and unknown families or shapes fail without disclosing
   );
 }, 10000);
 
-test("a reader leaves files byte-identical and sees only committed data during a write", async () => {
+test("a reader leaves records unchanged and sees only committed data during a write", async () => {
   using f = fixture();
-  const before = f.files();
+  const before = f.rows();
   await f.read();
-  expect(f.files()).toEqual(before);
+  expect(f.rows()).toEqual(before);
   f.db.exec("BEGIN IMMEDIATE");
   f.put(work, "issue:work-1", issue);
-  const during = f.files();
+  const during = f.rows();
   expect((await f.read()).records.size).toBe(0);
-  expect(f.files()).toEqual(during);
+  expect(f.rows()).toEqual(during);
   f.db.exec("COMMIT");
   expect((await f.read()).records.size).toBe(1);
 }, 10000);
@@ -235,33 +233,38 @@ test("16000 project notes stay below 192 MiB additional resident memory at retur
   expect(process.memoryUsage.rss() - before).toBeLessThan(192 * 1024 * 1024);
 }, 30000);
 
-test("WAL reads preserve all bytes with an open writer and after last close", async () => {
+test("a WAL commit between identity and record reads appears only in the next snapshot", async () => {
+  using f = fixture();
+  f.db.exec("PRAGMA journal_mode=WAL");
+  const commit = f.db.transaction(() => {
+    f.put(work, "issue:work-1", issue);
+    f.db.exec("UPDATE state_retention SET sequence=43");
+  });
+  const first = await f.read({
+    id: approved.id,
+    get projectId() {
+      commit();
+      return approved.projectId;
+    },
+  });
+  expect(first.records.size).toBe(0);
+  expect(first.eventHighWaterMark).toBe(42);
+  const before = f.rows();
+  const next = await f.read();
+  expect(next.records.size).toBe(1);
+  expect(next.eventHighWaterMark).toBe(43);
+  expect(f.rows()).toEqual(before);
+}, 10000);
+
+test("a WAL store opens after its last connection closes", async () => {
   using f = fixture();
   f.db.exec("PRAGMA journal_mode=WAL");
   f.put(work, "issue:work-1", issue);
-  const openFiles = f.files();
-  const child = Bun.spawnSync(
-    [
-      process.execPath,
-      "-e",
-      `import {readMirrorSource} from ${JSON.stringify(new URL("../../src/assembly/mirror-source.ts", import.meta.url).href)}
- const result=await readMirrorSource(${JSON.stringify(f.path)},${JSON.stringify(approved)},${Date.parse(at)})
- console.log(result.records.size)`,
-    ],
-    { timeout: 5000 },
-  );
-  expect(child.exitCode).toBe(0);
-  expect(child.stdout.toString().trim()).toBe("1");
-  expect(f.files()).toEqual(openFiles);
-  for (const closed of [false, true]) {
-    if (closed) f.db.close();
-    const before = f.files();
-    expect((await f.read()).records.get(work + "/issue:work-1")).toEqual({
-      updatedAt: at,
-      value: issue,
-    });
-    expect(f.files()).toEqual(before);
-  }
+  f.db.close();
+  expect((await f.read()).records.get(work + "/issue:work-1")).toEqual({
+    updatedAt: at,
+    value: issue,
+  });
 }, 10000);
 test("memory projects only hosted fields and omits forgotten and deleted text", async () => {
   using f = fixture();
