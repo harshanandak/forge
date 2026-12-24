@@ -1000,6 +1000,7 @@ test("a refused upload that sends endlessly is cut off at the byte limit", async
       const received: Buffer[] = [];
       let bytesSent = 0;
       let settled = false;
+      let pumping = false;
       const chunk = Buffer.alloc(64 * 1024, 0x78);
       const done = () => {
         if (settled) return;
@@ -1023,6 +1024,13 @@ test("a refused upload that sends endlessly is cut off at the byte limit", async
       };
       socket.on("data", (data: Buffer) => {
         received.push(data);
+        if (
+          !pumping &&
+          hasCompleteHttpReply(Buffer.concat(received).toString("utf8"))
+        ) {
+          pumping = true;
+          pump();
+        }
       });
       socket.on("error", done);
       socket.on("end", done);
@@ -1036,7 +1044,6 @@ test("a refused upload that sends endlessly is cut off at the byte limit", async
           `content-length: ${100 * 1024 * 1024}\r\n` +
           "\r\n";
         socket.write(head);
-        pump();
       });
     });
     expect(result.closed).toBe(true);
