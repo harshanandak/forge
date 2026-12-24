@@ -209,3 +209,57 @@ test("staging is private, bounded, idempotent and isolated across uploads and ep
   expect(await status({ ...chunk, upload: stale })).toBe(400);
   expect(db.query("SELECT * FROM uploads").all()).toHaveLength(0);
 }, 5000);
+test("changing configured owner invalidates old publisher token and allows new owner create", async () => {
+  for (const next of [
+    { subject: "new-person" },
+    { issuer: "https://other.example.org" },
+  ]) {
+    const { db, manage, publish, env } = fixture();
+    const oldToken = (
+      (await (await manage("create")).json()) as { token: string }
+    ).token;
+    const upload = (
+      (await (await publish(oldToken)).json()) as { upload: string }
+    ).upload;
+    expect(
+      (
+        await publish(oldToken, {
+          action: "chunk",
+          upload,
+          index: 0,
+          records: [record],
+        })
+      ).status,
+    ).toBe(200);
+    const snapshot = () => ({
+      uploads: db.query("SELECT * FROM uploads").all(),
+      records: db.query("SELECT * FROM records").all(),
+      chunks: db.query("SELECT * FROM chunks").all(),
+    });
+    const before = snapshot();
+    env.FORGE_MIRRORS = [{ ...pin, ...next }];
+    if (next.issuer) env.CLERK_ISSUER = next.issuer;
+    for (const payload of [
+      begin,
+      {
+        action: "chunk",
+        upload,
+        index: 1,
+        records: [{ ...record, key: "forge/work/issue:work-2" }],
+      },
+      { action: "abandon", upload },
+    ])
+      expect((await publish(oldToken, payload)).status).toBe(403);
+    expect(snapshot()).toEqual(before);
+    const created = await managePublisher(
+      env,
+      pin.name,
+      await login(next),
+      "create",
+      Date.now() + 60000,
+    );
+    expect(created.status).toBe(200);
+    const nextToken = ((await created.json()) as { token: string }).token;
+    expect((await publish(nextToken)).status).toBe(200);
+  }
+}, 5000);
