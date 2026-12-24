@@ -16,6 +16,7 @@ import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
 import { ProjectStore } from "../../serve/project-store.ts";
 import { Registry } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
+import { switchToWal } from "../../serve/wal.ts";
 import type { V3Host } from "#serve-bridge";
 import { createWsServerPort } from "../../adapters/ws-server/index.ts";
 import { SYNC_WS_MAX_PAYLOAD } from "../../serve/sync.ts";
@@ -181,7 +182,12 @@ async function openMeta(dataDir: string): Promise<OpenMeta> {
   const binding = connect(metaPath, false);
   binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
   const db = wrapBinding(binding);
-  db.exec("PRAGMA journal_mode=WAL");
+  try {
+    await switchToWal(db);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   return { registry: new Registry(db), dataDir, close: () => db.close() };
 }
 
