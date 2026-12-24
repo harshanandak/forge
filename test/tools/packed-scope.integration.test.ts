@@ -19,12 +19,23 @@ const packed = (path: string) =>
     () => [path],
   ).packed;
 
-function compilerInputs(project: string): string[] {
+function trackedFiles(pathspec: string): string[] {
+  return execFileSync(gitExecutable(), ["ls-files", "-z", pathspec], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 5_000,
+    windowsHide: true,
+  })
+    .split("\0")
+    .filter(Boolean);
+}
+
+function compilerInputs(...args: string[]): string[] {
   return execFileSync(
     process.execPath,
     [
       join(repoRoot, "node_modules/typescript/bin/tsc"),
-      ...["-p", project, "--listFilesOnly"],
+      ...["--listFilesOnly", ...args],
     ],
     { cwd: repoRoot, encoding: "utf8", timeout: 10_000, windowsHide: true },
   )
@@ -37,22 +48,26 @@ function compilerInputs(project: string): string[] {
     );
 }
 
-test("every source the compiler puts in the package selects the packed tests, and no other cloud file does", () => {
+test("every source the package ships and every cloud file a packed test uses selects the packed tests, and no other cloud file does", () => {
   expect(packageJson.scripts.build).toBe(
     projects.map((project) => `tsc -p ${project}`).join(" && "),
   );
-  const shipped = new Set(projects.flatMap(compilerInputs));
-  expect([...shipped]).toContain("cloud/src/serve-bridge.ts");
-  expect([...shipped]).toContain("bin/forge.ts");
-  expect([...shipped].filter((path) => !packed(path))).toEqual([]);
+  const shipped = projects.flatMap((project) => compilerInputs("-p", project));
+  expect(shipped).toContain("cloud/src/serve-bridge.ts");
+  expect(shipped).toContain("bin/forge.ts");
+  expect(shipped.filter((path) => !packed(path))).toEqual([]);
 
-  const otherCloudFiles = execFileSync(
-    gitExecutable(),
-    ["ls-files", "-z", "cloud"],
-    { cwd: repoRoot, encoding: "utf8", timeout: 5_000, windowsHide: true },
-  )
-    .split("\0")
-    .filter((path) => path !== "" && !shipped.has(path));
+  const usedCloudFiles = compilerInputs(
+    ...["--ignoreConfig", "--module", "nodenext"],
+    ...trackedFiles("test/*packed.integration.test.ts"),
+  ).filter((path) => path.startsWith("cloud/"));
+  expect(usedCloudFiles).toContain("cloud/conformance/storage.ts");
+  expect(usedCloudFiles.filter((path) => !packed(path))).toEqual([]);
+
+  const needed = new Set([...shipped, ...usedCloudFiles]);
+  const otherCloudFiles = trackedFiles("cloud").filter(
+    (path) => !needed.has(path),
+  );
   expect(otherCloudFiles.length).toBeGreaterThan(0);
   expect(otherCloudFiles.filter(packed)).toEqual([]);
 }, 30_000);
