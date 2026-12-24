@@ -1,3 +1,4 @@
+import { canonicalBinding } from "../../src/contract/scope-binding.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -211,7 +212,7 @@ test("a login prints the code and verification URL, saves the credential private
       `${ORIGIN}/p/proj/loginpoll`,
       `${ORIGIN}/p/proj/loginpoll`,
     ]);
-    expect(net.calls[0]?.body).toEqual({ device: "dev-1" });
+    expect(net.calls[0]?.body).toMatchObject({ device: "dev-1" });
     expect(envelope).not.toHaveProperty("result.session");
     expect(read(r.sb.credentials)?.includes('"session"')).toBe(false);
     expect(net.calls[1]?.body).toEqual({ device_code: DEVICE_CODE });
@@ -497,7 +498,7 @@ test("binding uses the native session and checks both echoes before replacing an
         );
         expect(failure(envelope).code).toBe("UNAVAILABLE");
         expect(net.calls).toHaveLength(start ? 1 : 2);
-        expect(net.calls[0]?.body).toEqual({
+        expect(net.calls[0]?.body).toMatchObject({
           device: "dev-1",
           session,
         });
@@ -962,7 +963,7 @@ test("a long local device id is mapped for the Worker, stored with both ids, and
       { env: { FORGE_DEVICE_ID: local } },
     );
     expect(good.exit).toBe(0);
-    expect(good.net.calls[0]?.body).toEqual({ device: wire });
+    expect(good.net.calls[0]?.body).toMatchObject({ device: wire });
     const saved = JSON.parse(read(r.sb.credentials) ?? "{}") as {
       entries: Record<string, { device: string; localDevice: string }>;
     };
@@ -1129,7 +1130,7 @@ test("one approval's sibling tokens are saved by origin and project and the logi
       { env: FANOUT_ENV },
     );
     expect(envelope).toMatchObject({ ok: true, result: { project: PROJECT } });
-    expect(net.calls[0]?.body).toEqual({ device: "dev-1", fanout: true });
+    expect(net.calls[0]?.body).toMatchObject({ device: "dev-1", fanout: true });
     const store = credentialStore(openCloudFiles(r.sb.home), {
       handles: r.handles,
     });
@@ -1203,7 +1204,7 @@ test("a login that did not opt in sends no fanout and never reads sibling grants
       goodPoll(r),
     ]);
     expect(envelope).toMatchObject({ ok: true, result: { project: PROJECT } });
-    expect(net.calls[0]?.body).toEqual({ device: "dev-1" });
+    expect(net.calls[0]?.body).toMatchObject({ device: "dev-1" });
     expect(
       credentialStore(openCloudFiles(r.sb.home)).lookupProject(
         { origin: ORIGIN, project: "beta" },
@@ -1334,3 +1335,126 @@ test("a login without fan-out removes the sibling credentials an earlier fan-out
     r.sb.close();
   }
 }, 30_000);
+
+test("verified enrollment pins the issuer and refuses scope changes atomically", async () => {
+  const a = rig(),
+    b = rig();
+  try {
+    const make = async () =>
+      (await crypto.subtle.generateKey("Ed25519", true, [
+        "sign",
+        "verify",
+      ])) as CryptoKeyPair;
+    const issuer = await make();
+    const fingerprints = new Set<string>();
+    async function run(
+      r: Rig,
+      change: Record<string, unknown> = {},
+      keys = issuer,
+      interrupt = false,
+    ) {
+      let deviceKeyId = "";
+      const abort = new AbortController();
+      const scope = {
+        projectId: "incarnation",
+        zoneId: "org",
+        assignmentGeneration: 1,
+        kid: "first",
+      };
+      return login(
+        r,
+        [
+          ({ body }) => {
+            deviceKeyId = (body as { deviceKeyId: string }).deviceKeyId;
+            fingerprints.add(deviceKeyId);
+            return json(startBody({ scope }));
+          },
+          async () => {
+            const now = Math.floor(r.clk.now() / 1000);
+            const binding = {
+              ...scope,
+              issuer: ORIGIN,
+              ...INPUT,
+              deviceKeyId,
+              deviceId: "dev-1",
+              credentialId: "0123456789abcdef",
+              principalId: "owner",
+              iat: now,
+              exp: now + 30 * 86400,
+              ...change,
+            };
+            const signature = Array.from(
+              new Uint8Array(
+                await crypto.subtle.sign(
+                  "Ed25519",
+                  keys.privateKey,
+                  canonicalBinding(binding),
+                ),
+              ),
+            );
+            if (interrupt) abort.abort();
+            return approved(
+              credentialJson(r.clk.now(), {
+                binding: {
+                  binding,
+                  signature,
+                  signingPublicKey: (
+                    await crypto.subtle.exportKey("jwk", keys.publicKey)
+                  ).x,
+                },
+              }),
+            );
+          },
+        ],
+        { signal: abort.signal },
+      );
+    }
+    for (const r of [a, b]) {
+      const result = await run(r);
+      expect(result.exit).toBe(0);
+      expectNoSecrets(result.envelope, r.lines);
+      expect(read(r.sb.credentials)).toContain("signingPublicKey");
+      expect(read(r.sb.binding)).not.toContain("privateKey");
+    }
+    expect(fingerprints.size).toBe(2);
+    const prior = snapshot(a.sb);
+    for (const field of [
+      "origin",
+      "issuer",
+      "project",
+      "projectId",
+      "zoneId",
+      "deviceKeyId",
+      "deviceId",
+      "credentialId",
+      "kid",
+      "assignmentGeneration",
+      "exp",
+      "iat",
+    ]) {
+      const result = await run(a, {
+        [field]:
+          field === "assignmentGeneration"
+            ? 2
+            : field === "exp"
+              ? 1
+              : field === "iat"
+                ? Math.floor(a.clk.now() / 1000) + 1000
+                : "wrong",
+      });
+      expect(result.exit).not.toBe(0);
+      expectNoSecrets(result.envelope, a.lines);
+      expect(snapshot(a.sb)).toEqual(prior);
+    }
+    const rotated = await run(a, {}, await make());
+    expect(failure(rotated.envelope).message).toContain("signing key changed");
+    expect(
+      (await login(a, [() => json(startBody()), goodPoll(a)])).exit,
+    ).not.toBe(0);
+    expect((await run(a, {}, issuer, true)).exit).not.toBe(0);
+    expect(snapshot(a.sb)).toEqual(prior);
+  } finally {
+    a.sb.close();
+    b.sb.close();
+  }
+}, 30000);

@@ -1,3 +1,5 @@
+import { createCloudLogin } from "../../src/assembly/cloud-login.ts";
+import { sandbox, tokenFor, json } from "../assembly/cloud-fixture.ts";
 import { timingSafeEqual } from "node:crypto";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -28,7 +30,12 @@ if (!("timingSafeEqual" in crypto.subtle))
 const origin = "https://forge.example";
 const address = "192.0.2.1";
 const deviceKeyId = "a".repeat(64);
-async function flow(org: string, move = "", signed = true) {
+async function flow(
+  org: string,
+  move = "",
+  signed = true,
+  fingerprint = deviceKeyId,
+) {
   const database = new Database(":memory:");
   try {
     const { storage } = browserStorage(database);
@@ -83,8 +90,8 @@ async function flow(org: string, move = "", signed = true) {
           if (move === "mint") relocate();
           return Promise.resolve({
             device: "laptop",
-            id: "credential",
-            token: "private",
+            id: "0123456789abcdef",
+            token: tokenFor(),
             expiresAt,
             revoke: () => {
               revoked = true;
@@ -99,7 +106,7 @@ async function flow(org: string, move = "", signed = true) {
     const start = await login("loginstart", {
       device: "laptop",
       session: "session",
-      ...(signed ? { deviceKeyId } : {}),
+      ...(signed ? { deviceKeyId: fingerprint } : {}),
     });
     expect(start.ok).toBe(true);
     const browser = (
@@ -172,13 +179,20 @@ async function flow(org: string, move = "", signed = true) {
     }
     expect(callback.status).toBe(200);
     const credential = JSON.parse(String(result.credential)) as {
-      binding?: { binding: BindingV1; signature: number[] };
+      binding?: {
+        signingPublicKey: string;
+        binding: BindingV1;
+        signature: number[];
+      };
     };
     if (!signed) {
       expect(credential.binding).toBeUndefined();
       return;
     }
     const value = credential.binding!;
+    expect(value.signingPublicKey).toBe(
+      (await crypto.subtle.exportKey("jwk", keys.publicKey)).x!,
+    );
     const verified = await verifyBindingSignature(
       { binding: value.binding, signature: Uint8Array.from(value.signature) },
       new Map([[origin, new Map([["key", keys.publicKey]])]]),
@@ -189,10 +203,11 @@ async function flow(org: string, move = "", signed = true) {
       zoneId,
       assignmentGeneration: 1,
       deviceId: "laptop",
-      credentialId: "credential",
-      deviceKeyId,
+      credentialId: "0123456789abcdef",
+      deviceKeyId: fingerprint,
       exp: Math.floor(Date.parse(expiresAt) / 1000),
     });
+    return { start, result };
   } finally {
     database.close();
   }
@@ -207,3 +222,31 @@ test(
   () => flow("personal", "", false),
   10000,
 );
+test("client saves the approved host binding", async () => {
+  const sb = sandbox();
+  try {
+    let answer: Awaited<ReturnType<typeof flow>>;
+    const service = createCloudLogin({
+      ...sb,
+      env: { FORGE_DEVICE_ID: "laptop", FORGE_SESSION: "session" },
+      signal: new AbortController().signal,
+      wait: () => Promise.resolve(),
+      progress: () => {},
+      handles: { kind: "unavailable", reason: "test", remedy: "test" },
+      fetch: async (url, init) => {
+        if (url.endsWith("loginstart")) {
+          const input = JSON.parse(init.body!) as { deviceKeyId: string };
+          answer = await flow("personal", "", true, input.deviceKeyId);
+          return json(answer!.start);
+        }
+        return json(answer!.result);
+      },
+    });
+    expect(
+      (await service.login({ origin, project: "alpha", bindSession: true }))
+        .tokenId,
+    ).toBe("0123456789abcdef");
+  } finally {
+    sb.close();
+  }
+}, 10000);
