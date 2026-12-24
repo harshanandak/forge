@@ -8,7 +8,11 @@ import {
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { digestProjection, inventory, pack } from "./v3-checkpoint.ts";
-import { encodePortable, readPortableObject } from "./v3-restore.ts";
+import {
+  encodePortable,
+  portableBytes,
+  readPortableObject,
+} from "./v3-restore.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
   activationBucketUsage,
@@ -255,9 +259,9 @@ export function v3ImportFit(
   return { items, measured, admitted, chosen, bucketCount };
 }
 
-function sealImport(
+function signImport(
   seal: Seal,
-  bundle: V3ImportBundle,
+  bundle: Pick<V3ImportBundle, "pages" | "source">,
   image: Image,
   { items, chosen, bucketCount }: ReturnType<typeof v3ImportFit>,
 ) {
@@ -296,20 +300,30 @@ function sealImport(
   };
   const manifest = signManifest(seal, unsigned);
   const pin = digestBytes(canonicalJson(manifest));
-  const bytes = encodePortable(
-    manifest,
-    members.map(({ id }) => ({ id, body: pages.get(id)! })),
-    pin,
-  );
+  const bodies = members.map(({ id }) => ({ id, body: pages.get(id)! }));
+  return [manifest, bodies, pin] as const;
+}
+
+export const v3ImportFileBytes = (...input: Parameters<typeof signImport>) =>
+  portableBytes(...signImport(...input));
+
+function sealImport(
+  seal: Seal,
+  bundle: V3ImportBundle,
+  image: Image,
+  fit: ReturnType<typeof v3ImportFit>,
+) {
+  const signed = signImport(seal, bundle, image, fit);
+  const bytes = encodePortable(...signed);
   const r2Key = `portable/5/${digestBytes(bytes).slice("sha256:".length)}`;
   const portable = readPortableObject(seal, r2Key, bytes);
   return {
     portable: bytes,
     r2Key,
-    pin,
+    pin: signed[2],
     head: portable.manifest.head,
     recordFloor: portable.manifest.recordFloor,
-    bucketCount,
+    bucketCount: fit.bucketCount,
     publicDigest: portable.manifest.publicDigest,
   };
 }
