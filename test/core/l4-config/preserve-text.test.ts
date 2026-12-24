@@ -88,6 +88,36 @@ test("a package source edit keeps the version and becomes explicit", () => {
   expect(p.read()).not.toContain("use:");
   expect(p.read()).toStartWith("# header\n");
 });
+for (const nl of ["\n", "\r\n"])
+  for (const [name, path, value, before, after] of [
+    [
+      "a shorter reviewer list keeps the surviving reviewer's comment",
+      "check.reviewers",
+      ["kept"],
+      "  check:\n    config:\n      reviewers:\n        - old # primary\n        - kept # backup\n",
+      "  check:\n    config:\n      reviewers:\n        - kept # backup\n",
+    ],
+    [
+      "a new source version keeps the source's comments and quotes",
+      "/blocks/demo/source",
+      { package: "@team/demo", version: "2.0.0" },
+      '  demo:\n    source:\n      package: "@team/demo" # package note\n      version: "1.0.0" # version note\n',
+      '  demo:\n    source:\n      package: "@team/demo" # package note\n      version: "2.0.0" # version note\n',
+    ],
+  ] as const)
+    test(`${name} (${JSON.stringify(nl)})`, () => {
+      const wrap = (body: string) =>
+        `# header\nblocks:\n${body}`.replaceAll("\n", nl);
+      const p = open(wrap(before));
+      const warnings: string[] = [];
+      const config = createConfig({ ...p.env, warn: (m) => warnings.push(m) });
+      config.apply({
+        patch: [{ op: "set", path, value }],
+        expectRevision: config.show().revision,
+      });
+      expect(p.read()).toBe(wrap(after));
+      expect(warnings).toEqual([]);
+    });
 for (const [text, name, source] of [
   ["blocks: {}\n", "demo", { path: "blocks/demo" }],
   ["blocks:\n  check: # bare\n", "check", { builtin: "forge/check" }],

@@ -147,11 +147,71 @@ for (const items of [
   ["carol", "bob", "alice"],
 ]) {
   test(`sequence replacement ${items.join(",")}`, () => {
-    const before =
-      "# header\na:\n  - 'alice' # primary\n  - 'bob' # backup\n  - 'carol' # last\nb: 'unchanged' # outside\n";
-    const result = codec.edit!(before, [{ path: ["a"], value: items }]);
-    expect(result.text).toBe(
-      `# header\na:\n${items.map((i) => `  - ${i}\n`).join("")}b: 'unchanged' # outside\n`,
-    );
+    const lines = {
+      alice: "  - 'alice' # primary\n",
+      bob: "  - 'bob' # backup\n",
+      carol: "  - 'carol' # last\n",
+    };
+    const wrap = (list: string) =>
+      `# header\na:\n${list}b: 'unchanged' # outside\n`;
+    const before = wrap(Object.values(lines).join(""));
+    expect(codec.edit!(before, [{ path: ["a"], value: items }])).toEqual({
+      text: wrap(items.map((i) => lines[i as keyof typeof lines]).join("")),
+      formattingLost: false,
+    });
   });
 }
+for (const [name, value, before, after] of [
+  [
+    "a removed list item takes its comments without a warning",
+    ["kept"],
+    "  - 'kept' # backup\n  # about old\n  - old # primary\n",
+    "  - 'kept' # backup\n",
+  ],
+  [
+    "equal list items keep their own comments in order",
+    ["same", "same"],
+    "  - same # first\n  - same # second\n  - gone # third\n",
+    "  - same # first\n  - same # second\n",
+  ],
+  [
+    "a removed item does not give its comment to a later equal item",
+    ["other", "same"],
+    "  - same # first\n  - other # middle\n  - same # second\n",
+    "  - other # middle\n  - same # second\n",
+  ],
+  [
+    "a list item map is equal whatever its key order",
+    [{ n: 1, name: "x" }],
+    "  - name: 'x' # note\n    n: 1\n  - gone # bye\n",
+    "  - name: 'x' # note\n    n: 1\n",
+  ],
+  [
+    "a new list item joins the kept ones",
+    ["kept", "added"],
+    "  - 'kept' # backup\n",
+    "  - 'kept' # backup\n  - added\n",
+  ],
+  [
+    "a replaced map keeps surviving keys and drops removed ones",
+    { version: "2", inner: { y: "z" }, extra: true },
+    "  # why\n  version: '1' # note\n  gone: 1 # bye\n  inner:\n    x: 1 # bye\n    y: 'z' # deep\n",
+    "  # why\n  version: '2' # note\n  inner:\n    y: 'z' # deep\n  extra: true\n",
+  ],
+] as const)
+  for (const nl of ["\n", "\r\n"])
+    test(`${name} (${JSON.stringify(nl)})`, () => {
+      const wrap = (body: string) =>
+        `# header\na:\n${body}b: 'unchanged' # outside\n`.replaceAll("\n", nl);
+      expect(codec.edit!(wrap(before), [{ path: ["a"], value }])).toEqual({
+        text: wrap(after),
+        formattingLost: false,
+      });
+    });
+test("a flow list stays a flow list when an item is removed", () => {
+  expect(
+    codec.edit!("a: [ 'old', 'kept' ] # people\n", [
+      { path: ["a"], value: ["kept"] },
+    ]),
+  ).toEqual({ text: "a: [ 'kept' ] # people\n", formattingLost: false });
+});
