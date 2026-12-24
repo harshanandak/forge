@@ -2,13 +2,14 @@ import { timingSafeEqual } from "node:crypto";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   afterAll,
@@ -31,8 +32,15 @@ import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { runCli } from "../../src/surface/cli.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
-import { done, stageBlock, stateRows } from "../blocks/memory/lib.ts";
+import {
+  decisionItems,
+  done,
+  ownerApproval,
+  stageBlock,
+  stateRows,
+} from "../blocks/memory/lib.ts";
 import { guardFixture, newKey, probe } from "../cloud/v3-project.fixture.ts";
+import { relay } from "../fixtures/owner-approval.ts";
 import {
   makeDatabase,
   makeOpener,
@@ -771,6 +779,176 @@ async function unconnected(run: (m: Machine) => Promise<void>) {
     await m.close();
   }
 }
+
+const added = async (m: Machine, input: object) =>
+  (done(await m.call("memory.add", input)) as { id: string }).id;
+
+test("every local answer that shows an older project note says it is only on this device", () =>
+  unconnected(async (m) => {
+    const id = await added(m, {
+      text: "heron nests by the river",
+      level: "project",
+      tags: ["on:heron"],
+    });
+    const rule = await added(m, {
+      text: "always sign release archives",
+      level: "project",
+      tags: ["rule"],
+    });
+    done(
+      await relay(m.connect, "memory.accept", {
+        items: await decisionItems(
+          async (op, input) => done(await m.call(op, input)),
+          [rule],
+        ),
+        approval: ownerApproval,
+      }),
+    );
+    const proposed = await added(m, {
+      text: "prefer short branch names",
+      level: "project",
+      tags: ["rule"],
+    });
+    await added(m, { text: "heron on this laptop", level: "device" });
+    const approval = { by: "agent", reason: "not needed" };
+    const reads = [
+      ["memory.search", { query: "heron" }, { hits: [{ id }] }],
+      [
+        "memory.rules",
+        { notes: true },
+        { receipt: { selected: [{ id: rule }] } },
+      ],
+      [
+        "memory.attach",
+        { labels: ["heron"] },
+        { receipt: { selected: [{ id }] } },
+      ],
+      ["memory.proposals", {}, { groups: [{ items: [{ id: proposed }] }] }],
+    ] as const;
+    for (const [op, input] of reads)
+      expect([op, memoryCodes(await m.call(op, input))]).toEqual([op, []]);
+    await m.bind();
+    const answers: [string, ResultEnvelope][] = [];
+    for (const [op, input, shown] of reads) {
+      const answer = await m.call(op, input);
+      const result = done(answer) as { hits?: { id: string }[] };
+      expect(
+        result.hits === undefined
+          ? result
+          : { hits: result.hits.filter((hit) => hit.id === id) },
+      ).toMatchObject(shown);
+      answers.push([op, answer]);
+    }
+    answers.push([
+      "memory.propose-forget",
+      await m.call("memory.propose-forget", { id }),
+    ]);
+    const forgotten = await m.call("memory.forget", { id, approval });
+    expect(done(forgotten)).toEqual({ status: "forgotten", id });
+    expect(memoryCodes(forgotten)).toEqual([]);
+    const restored = await m.call("memory.forget", {
+      id,
+      undo: true,
+      approval,
+    });
+    expect(done(restored)).toMatchObject({ status: "restored", note: { id } });
+    answers.push(["memory.forget", restored]);
+    expect(answers.map(([op, answer]) => [op, memoryCodes(answer)])).toEqual(
+      answers.map(([op]) => [op, [LOCAL_READ]]),
+    );
+    for (const [, { warnings }] of answers) {
+      const { message } = warnings.find(({ code }) => code === LOCAL_READ)!;
+      expect(message).toContain(
+        "includes project notes kept only on this device",
+      );
+      expect(message).toContain("memory search level=project");
+    }
+    expect(m.calls).toEqual([]);
+  }));
+
+test("local answers that show no project note carry no warning while older project notes exist", () =>
+  unconnected(async (m) => {
+    const id = await added(m, {
+      text: "older heron words",
+      level: "project",
+      tags: ["on:heron"],
+    });
+    await added(m, {
+      text: "private otter",
+      level: "device",
+      scope: "general",
+      tags: ["on:otter"],
+    });
+    await added(m, {
+      text: "always sign archives",
+      level: "device",
+      tags: ["rule"],
+    });
+    await m.bind();
+    for (const [op, input, shown] of [
+      ["memory.search", { query: "otter" }, { matched: 1 }],
+      ["memory.search", { query: "nothingmatches" }, { matched: 0 }],
+      ["memory.search", { query: "heron", level: "device" }, { matched: 0 }],
+      ["memory.rules", {}, { receipt: { selected: [] } }],
+      ["memory.rules", { notes: true }, { receipt: { selected: [] } }],
+      [
+        "memory.attach",
+        { labels: ["otter"] },
+        { receipt: { selected: [{ id: "device/note-1" }] } },
+      ],
+      [
+        "memory.attach",
+        { labels: ["heron"], seen: [{ id, revision: 1 }] },
+        { receipt: { selected: [], omitted: [{ id, reason: "seen" }] } },
+      ],
+      ["memory.proposals", {}, { total: 1 }],
+    ] as const) {
+      const answer = await m.call(op, input);
+      expect(done(answer)).toMatchObject(shown);
+      expect([op, input, memoryCodes(answer)]).toEqual([op, input, []]);
+    }
+  }));
+
+test("a search that names another project warns only for this project's own notes", () =>
+  unconnected(async (m) => {
+    const root = join(dirname(m.root), "neighbour");
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeFileSync(join(root, ".forge", "config.yaml"), CONFIG);
+    const other = await createAssembly({
+      root,
+      deviceRoot: dirname(m.device),
+      providers: {
+        env: {
+          PATH: process.env.PATH ?? "",
+          SystemRoot: process.env.SystemRoot ?? "",
+          HOME: join(dirname(m.root), "home"),
+        },
+      },
+    });
+    let theirs: string;
+    try {
+      const saved = await dispatch(
+        other.catalog,
+        "memory.add",
+        { ...note, text: "kestrel next door" },
+        { caller: "agent", context: localContext(other, agent) },
+      );
+      theirs = (done(saved) as { id: string }).id;
+    } finally {
+      await other.close();
+    }
+    const ours = await added(m, { ...note, text: "plover at home" });
+    await m.bind();
+    const projects = [theirs.split("/")[1]];
+    for (const [words, hit, codes] of [
+      ["kestrel", { id: theirs, readOnly: true }, []],
+      ["plover", { id: ours }, [LOCAL_READ]],
+    ] as const) {
+      const found = await m.call("memory.search", { query: words, projects });
+      expect(done(found)).toMatchObject({ hits: [hit] });
+      expect([words, memoryCodes(found)]).toEqual([words, [...codes]]);
+    }
+  }));
 
 test.each(CONNECTS)(
   "%s warns about older project notes and names the commands that read and export them",
