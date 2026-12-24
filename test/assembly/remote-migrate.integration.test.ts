@@ -24,6 +24,7 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import { statusOf } from "../../src/serve/errors.ts";
+import { guardFixture, probe } from "../cloud/v3-project.fixture.ts";
 import { makeDatabase, type TestDatabase } from "../serve/support.ts";
 
 const timeout = 30_000;
@@ -792,6 +793,72 @@ test(
       } finally {
         await rig.close();
       }
+    }
+  },
+  timeout,
+);
+
+test.each(["forge serve", "Forge Cloud"] as const)(
+  "a client is stopped before it writes to its target when the source on %s is reserved for another move",
+  async (kind) => {
+    const rig = await createRig();
+    const cloud = guardFixture({
+      FORGE_CLOUD_PROJECT: "a",
+      FORGE_CLOUD_ID_PREFIX: "forge",
+    });
+    const holdUrl = "http://source.test/p/proj/hold";
+    const fetcher = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) =>
+      kind === "Forge Cloud" && input === holdUrl
+        ? cloud.fetch(
+            new Request("https://fixture.example/p/a/hold", {
+              method: "POST",
+              body: init?.body as string,
+            }),
+          )
+        : rig.fetch(input, init)) as typeof fetch;
+    const holdRows = () =>
+      ["cloud_v3_hold", "cloud_v3_hold_move"].map((table) =>
+        kind === "Forge Cloud"
+          ? cloud.db.query(`SELECT * FROM ${table}`).all()
+          : rig.source.all(`SELECT * FROM ${table}`),
+      );
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      expect((await cloud.send(probe, {})).status).toBe(200);
+      const move = {
+        id: otherIdentity,
+        origin: "https://reserved.example",
+        project: "moved",
+      };
+      const reserved = await fetcher(holdUrl, {
+        method: "POST",
+        headers: { authorization: `Bearer ${sourceAdmin}` },
+        body: JSON.stringify({ action: "hold", move }),
+      });
+      expect(reserved.status).toBe(200);
+      const before = holdRows();
+      rig.calls.length = 0;
+      const failure = await migrateCloudToServe({
+        ...migrationInput(rig),
+        fetch: fetcher,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(rig.calls.filter((call) => !call.endsWith("/hold"))).toEqual([
+        "http://target.test/proj/restore/verify",
+      ]);
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const { code, message } = (failure as ForgeFailure).error;
+      expect(code).toBe("INPUT_CONFLICT");
+      expect(message).toStartWith("The project is reserved for ");
+      expect(holdRows()).toEqual(before);
+    } finally {
+      cloud.db.close();
+      await rig.close();
     }
   },
   timeout,
