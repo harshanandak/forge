@@ -3,6 +3,7 @@ import entry from "../../../src/blocks/check/entry.cts";
 import type { ProcessPort } from "../../../src/ports/process.ts";
 import { checkCrypto } from "../../../src/blocks/check/support.ts";
 import { planSpawn } from "../../../src/adapters/process/plan.ts";
+import { refuse } from "../../../src/core/trust/index.ts";
 
 setDefaultTimeout(1000);
 const head = "a".repeat(40);
@@ -1121,3 +1122,66 @@ test("pr.state passes token aliases and strips enterprise names on cross-reposit
     }
   }
 }, 5000);
+
+async function expectInvalidSince(
+  read: (since?: string) => Promise<Result | null>,
+  since: string,
+) {
+  const had = Object.hasOwn(globalThis, "fail");
+  const previous: unknown = Reflect.get(globalThis, "fail");
+  Reflect.set(globalThis, "fail", refuse);
+  try {
+    let caught: unknown;
+    try {
+      await read(since);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      error: { code: "INPUT_INVALID", retry: "never" },
+    });
+    const message = caught instanceof Error ? caught.message : String(caught);
+    expect(message).toContain("without since");
+    expect(message).not.toContain(since);
+  } finally {
+    if (had) Reflect.set(globalThis, "fail", previous);
+    else Reflect.deleteProperty(globalThis, "fail");
+  }
+}
+
+test.each([
+  ["single character", "x"],
+  [
+    "valid base64url non-JSON",
+    Buffer.from("not-json-marker").toString("base64url"),
+  ],
+  ["JSON null", Buffer.from("null").toString("base64url")],
+  ["JSON empty object", Buffer.from("{}").toString("base64url")],
+  ["JSON number", Buffer.from("1").toString("base64url")],
+  ["JSON array", Buffer.from("[]").toString("base64url")],
+] as const)(
+  "malformed since token (%s) returns INPUT_INVALID before any gh call",
+  async (_label, token) => {
+    const f = fixture();
+    await expectInvalidSince(f.read, token);
+    expect(f.calls).toHaveLength(0);
+  },
+);
+
+test("foreign PR since token returns INPUT_INVALID and a valid cursor still works", async () => {
+  const f = fixture();
+  const valid = (await f.read())!;
+  const decoded = JSON.parse(
+    Buffer.from(valid.next, "base64url").toString(),
+  ) as Record<string, unknown>;
+  const foreign = Buffer.from(
+    JSON.stringify({
+      ...decoded,
+      r: checkCrypto.sha256(
+        JSON.stringify("https://github.com/org/repo/pull/8"),
+      ),
+    }),
+  ).toString("base64url");
+  await expectInvalidSince(f.read, foreign);
+  expect(await f.read(valid.next)).toBeNull();
+});
