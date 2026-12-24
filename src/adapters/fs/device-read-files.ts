@@ -7,8 +7,8 @@ import type {
 } from "../../ports/device-files.ts";
 import { linuxDeviceFs, linuxLocalFilesystems } from "./durable-io.ts";
 
-export const MAX_DEVICE_LIST_ENTRIES = 10_000;
-export const MAX_DEVICE_READ_BYTES = 16 * 1024 * 1024;
+export const MAX_DEVICE_LIST_ENTRIES: number = 10_000;
+export const MAX_DEVICE_READ_BYTES: number = 16 * 1024 * 1024;
 const MAX_EXAMINE_ENTRIES = 10_000;
 const READ_CHUNK_BYTES = 64 * 1024;
 

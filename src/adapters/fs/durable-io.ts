@@ -1,5 +1,6 @@
 import {
   type BigIntStats,
+  type Dir,
   chmodSync,
   closeSync,
   constants,
@@ -807,7 +808,7 @@ export const linuxDeviceFs = {
   fstat: (fd: number): BigIntStats => fstatSync(fd, { bigint: true }),
   readChunk: (fd: number, buffer: Buffer, length: number): number =>
     readSync(fd, buffer, 0, length, null),
-  opendir: (path: string) => opendirSync(path),
+  opendir: (path: string): Dir => opendirSync(path),
   readdir: (path: string): string[] => readdirSync(path),
   readlink: (path: string): string => readlinkSync(path),
   readUtf8: (path: string): string => readFileSync(path, "utf8"),
