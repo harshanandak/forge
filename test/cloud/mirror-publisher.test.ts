@@ -452,3 +452,35 @@ test("only the newest twenty receipts replay", async () => {
     expect(await (await commit()).json()).toEqual(receipt);
   expect(writes()).toBe(before);
 }, 10000);
+test("changed subject or issuer cannot publish or delete", async () => {
+  for (const next of [
+    { subject: "new-person" },
+    { issuer: "https://other.example.org" },
+  ]) {
+    const { start, db, env } = await session();
+    const initial = await start(0, [record], [record]);
+    expect((await initial()).ok).toBe(true);
+    const updated = { ...record, revision: 2 };
+    const commit = await start(1, [updated], [updated]);
+    const snapshot = () => ({
+      live: db.query("SELECT * FROM live").all(),
+      state: db.query("SELECT * FROM state").all(),
+      uploads: db.query("SELECT * FROM uploads").all(),
+      records: db.query("SELECT * FROM records").all(),
+      chunks: db.query("SELECT * FROM chunks").all(),
+    });
+    const before = snapshot();
+    expect(
+      (await managePublisher(env, pin.name, await login(next), "delete", 0))
+        .status,
+    ).toBe(404);
+    expect(snapshot()).toEqual(before);
+    env.FORGE_MIRRORS = [{ ...pin, ...next }];
+    if (next.issuer) env.CLERK_ISSUER = next.issuer;
+    expect((await commit()).status).toBe(403);
+    expect(
+      (await managePublisher(env, pin.name, await login(), "delete", 0)).status,
+    ).toBe(404);
+    expect(snapshot()).toEqual(before);
+  }
+}, 5000);
