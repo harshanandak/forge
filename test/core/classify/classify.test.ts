@@ -250,9 +250,9 @@ test("a declared label above the sink ceiling redacts the whole text", () => {
 }, 30_000);
 
 test("normalizeForClassification decodes escaped quotes, slashes and backslashes", () => {
-  expect(normalizeForClassification(String.raw`\"password\":\"myPass99\"`)).toBe(
-    `"password":"myPass99"`,
-  );
+  expect(
+    normalizeForClassification(String.raw`\"password\":\"myPass99\"`),
+  ).toBe(`"password":"myPass99"`);
   expect(normalizeForClassification(String.raw`a\/b\\c`)).toBe(`a/b\\c`);
 }, 30_000);
 

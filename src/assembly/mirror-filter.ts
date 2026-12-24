@@ -12,14 +12,78 @@ import { DETECTOR_RULES } from "../core/classify/rules.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
 import type { MirrorInventory, MirrorRecord } from "./mirror-source.ts";
 
-export const MIRROR_FILTER_VERSION = 4;
+export const MIRROR_FILTER_VERSION = 5;
+const WINDOW_OVERLAP = 2048;
+const SURROUNDING_PUNCT = /^[`"'([{<]+|[`"')\]}>,;.!?]+$/g;
+const AUTH_SCHEME = /^[A-Za-z][A-Za-z0-9_-]*\s+(\S+)/;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]{4,}={0,2}$/;
 const policy = hash([MIRROR_FILTER_VERSION, DETECTOR_RULES, secretShapePolicy]);
 type Source = {
   records: ReadonlyMap<string, MirrorRecord>;
-  inventory: MirrorInventory;
+  sourceInventory: MirrorInventory;
 };
 type Reason = "suspicious" | "tooLong" | "repeated" | "dependent";
 type ExtraScan = (text: string) => boolean;
+
+function decodeBasicPassword(token: string): string | undefined {
+  if (!BASE64_PATTERN.test(token)) return undefined;
+  const decoded = Buffer.from(token, "base64").toString("utf8");
+  if (decoded.includes("\uFFFD")) return undefined;
+  const colon = decoded.indexOf(":");
+  if (colon < 0) return undefined;
+  const password = decoded.slice(colon + 1);
+  return password.length > 0 ? password : undefined;
+}
+
+function expandSecretValues(rule: string, raw: string): string[] {
+  const candidates = new Set<string>();
+  const add = (value: string) => {
+    const trimmed = value.replace(SURROUNDING_PUNCT, "");
+    for (const item of [value, trimmed]) {
+      if (!item) continue;
+      candidates.add(item);
+      const normalized = normalizeForClassification(item);
+      if (normalized) candidates.add(normalized);
+      const beforeSep = item.split(/[&,]/, 1)[0] ?? "";
+      const cleaned = beforeSep.replace(SURROUNDING_PUNCT, "");
+      if (cleaned) {
+        candidates.add(cleaned);
+        const normCleaned = normalizeForClassification(cleaned);
+        if (normCleaned) candidates.add(normCleaned);
+      }
+    }
+  };
+  add(raw);
+  if (rule === "forge/authorization-header") {
+    const trimmed = raw.replace(SURROUNDING_PUNCT, "");
+    const scheme = AUTH_SCHEME.exec(trimmed);
+    if (scheme?.[1]) {
+      add(scheme[1]);
+      if (/^basic\s/i.test(trimmed)) {
+        const password = decodeBasicPassword(scheme[1]);
+        if (password) add(password);
+      }
+    }
+  }
+  if (rule === "forge/basic-credentials") {
+    const password = decodeBasicPassword(raw);
+    if (password) add(password);
+  }
+  return [...candidates];
+}
+
+function scanLong(text: string, scan: (chunk: string) => void): void {
+  if (text.length <= MAX_CLASSIFY_INPUT_LENGTH) {
+    scan(text);
+    return;
+  }
+  const step = MAX_CLASSIFY_INPUT_LENGTH - WINDOW_OVERLAP;
+  for (let start = 0; start < text.length; start += step) {
+    const end = Math.min(start + MAX_CLASSIFY_INPUT_LENGTH, text.length);
+    scan(text.slice(start, end));
+    if (end === text.length) break;
+  }
+}
 
 function hash(value: unknown) {
   return createHash("sha256").update(canonicalJson(value)).digest("hex");
@@ -59,28 +123,44 @@ function inspect(
 ): Reason | undefined {
   try {
     const json = JSON.stringify([key, value]);
-    if (json.length > MAX_CLASSIFY_INPUT_LENGTH) return "tooLong";
     const keys: string[] = [],
       values: string[] = [],
       all = [key];
     collect(value, keys, values, all);
+    if (json.length > MAX_CLASSIFY_INPUT_LENGTH) {
+      for (const text of all) {
+        scanLong(text, (chunk) => {
+          const normalized = normalizeForClassification(chunk);
+          secretShape(chunk, false, secrets);
+          if (normalized !== chunk) secretShape(normalized, false, secrets);
+          classify(chunk, {}, secrets);
+        });
+      }
+      return "tooLong";
+    }
     let flagged = false;
-    function scan(text: string, randomness = false) {
+    const seen = new Map<string, number>();
+    function scan(text: string, randomness = false, capture = true) {
+      const level = (capture ? 2 : 0) | (randomness ? 1 : 0);
+      const prev = seen.get(text) ?? -1;
+      if (prev >= level && (prev & level) === level) return;
+      seen.set(text, Math.max(prev, 0) | level);
+      const sink = capture ? secrets : undefined;
       const normalized = normalizeForClassification(text);
-      if (secretShape(text, randomness, secrets)) flagged = true;
-      if (normalized !== text && secretShape(normalized, randomness, secrets))
+      if (secretShape(text, randomness, sink)) flagged = true;
+      if (normalized !== text && secretShape(normalized, randomness, sink))
         flagged = true;
-      if (classify(text, {}, secrets).findings.length || extra?.(text))
+      if (classify(text, {}, sink).findings.length || extra?.(text))
         flagged = true;
     }
-    scan(json);
-    for (const text of all) scan(text, true);
+    scan(json, false, true);
+    for (const text of all) scan(text, true, true);
     for (const parts of [keys, values, all]) {
       for (let i = 0; i + 1 < parts.length; i++) {
-        scan(parts[i]! + parts[i + 1]!);
-        if (parts === values) scan(parts[i] + " " + parts[i + 1]);
+        scan(parts[i]! + parts[i + 1]!, false, false);
+        if (parts === values) scan(parts[i] + " " + parts[i + 1], false, false);
       }
-      if (parts.length > 2) scan(parts.join(""));
+      if (parts.length > 2) scan(parts.join(""), false, false);
     }
     return flagged ? "suspicious" : undefined;
   } catch {
@@ -119,7 +199,7 @@ function filter(source: Source, extra?: ExtraScan) {
   const byReason = { repeated: 0, suspicious: 0, tooLong: 0, dependent: 0 };
   const localKeys = new Map<string, Reason>();
   const privateText = new Set<string>();
-  if (source.records.size !== source.inventory.size)
+  if (source.records.size !== source.sourceInventory.size)
     throw new Error("Invalid inventory");
   function hold(key: string, reason: Reason) {
     const family = familyOf(key);
@@ -129,7 +209,7 @@ function filter(source: Source, extra?: ExtraScan) {
   }
   for (const [key, value] of source.records) {
     familyOf(key);
-    if (!source.inventory.has(key)) throw new Error("Missing stamp");
+    if (!source.sourceInventory.has(key)) throw new Error("Missing stamp");
     const detected = new Set<string>();
     const reason = inspect(
       key,
@@ -137,7 +217,8 @@ function filter(source: Source, extra?: ExtraScan) {
       (rule, part) => {
         detected.add(rule);
         const parts = secrets.get(rule) ?? new Set<string>();
-        parts.add(part);
+        for (const variant of expandSecretValues(rule, part))
+          parts.add(variant);
         secrets.set(rule, parts);
       },
       extra,
@@ -148,7 +229,7 @@ function filter(source: Source, extra?: ExtraScan) {
       for (const rule of detected) counts(rule).detected++;
     }
   }
-  const patterns = new Map<string, RegExp>();
+  const patterns = new Map<string, { pattern: RegExp; lower: string }>();
   for (const [rule, parts] of secrets)
     for (const part of parts) {
       if (
@@ -158,27 +239,34 @@ function filter(source: Source, extra?: ExtraScan) {
         counts(rule).omitted++;
         parts.delete(part);
       } else
-        patterns.set(
-          part,
-          new RegExp(
+        patterns.set(part, {
+          pattern: new RegExp(
             "(?<![\\p{L}\\p{N}_])" +
               RegExp.escape(part) +
               "(?![\\p{L}\\p{N}_])",
-            "u",
+            "iu",
           ),
-        );
+          lower: part.toLowerCase(),
+        });
     }
   if (patterns.size)
     for (const [key, record] of source.records) {
       if (localKeys.has(key)) continue;
       const strings = [key];
       collect(record, [], [], strings);
-      const texts = strings.flatMap((s) => [s, normalizeForClassification(s)]);
+      const texts = strings.flatMap((s) => {
+        const normalized = normalizeForClassification(s);
+        return normalized === s ? [s] : [s, normalized];
+      });
+      const lowerTexts = texts.map((t) => t.toLowerCase());
       for (const [rule, parts] of secrets) {
         for (const part of parts) {
+          const entry = patterns.get(part)!;
           if (
             !texts.some(
-              (text) => text.includes(part) && patterns.get(part)!.test(text),
+              (text, index) =>
+                lowerTexts[index]!.includes(entry.lower) &&
+                entry.pattern.test(text),
             )
           )
             continue;
@@ -229,7 +317,7 @@ function filter(source: Source, extra?: ExtraScan) {
   }
   for (const [key, value] of source.records) {
     if (localKeys.has(key)) continue;
-    const stamp = source.inventory.get(key)!;
+    const stamp = source.sourceInventory.get(key)!;
     records.set(key, value);
     inventory.set(key, {
       revision: stamp.revision,
@@ -252,7 +340,9 @@ function filter(source: Source, extra?: ExtraScan) {
 export function filterMirrorSource(
   source: Source,
   extra?: ExtraScan,
-): Source & {
+): {
+  records: ReadonlyMap<string, MirrorRecord>;
+  inventory: MirrorInventory;
   digest: string;
   report: {
     byFamily: Map<string, number>;

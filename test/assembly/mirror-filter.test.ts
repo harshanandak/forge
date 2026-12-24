@@ -22,7 +22,7 @@ function snapshot(entries: [string, Record<string, unknown>][]) {
   }
   return {
     records,
-    inventory: new Map(
+    sourceInventory: new Map(
       entries.map(([key]) => [key, { revision: 1, digest: "source" }]),
     ),
   };
@@ -506,13 +506,13 @@ test("a two-step chain of dependent private text is held", () => {
 
 test("missing or mismatched inventory is refused", () => {
   const mismatched = snapshot([[issue, { title: "ok" }]]);
-  mismatched.inventory.clear();
+  mismatched.sourceInventory.clear();
   expect(() => filterMirrorSource(mismatched)).toThrow(
     /^Mirror filtering failed$/,
   );
   const wrongKey = snapshot([[issue, { title: "ok" }]]);
-  wrongKey.inventory.clear();
-  wrongKey.inventory.set(note, { revision: 1, digest: "source" });
+  wrongKey.sourceInventory.clear();
+  wrongKey.sourceInventory.set(note, { revision: 1, digest: "source" });
   expect(() => filterMirrorSource(wrongKey)).toThrow(
     /^Mirror filtering failed$/,
   );

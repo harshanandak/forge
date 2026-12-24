@@ -137,7 +137,7 @@ test("only project content and public lease fields survive a mixed snapshot", as
   expect(result.excluded.get("expired-lease")).toBe(1);
   expect(result.excluded.get(work + "/comment-payload")).toBe(1);
   expect(result.eventHighWaterMark).toBe(42);
-  expect((await f.read()).digest).toBe(result.digest);
+  expect((await f.read()).sourceDigest).toBe(result.sourceDigest);
 }, 10000);
 
 test("mismatched approval and unknown families or shapes fail without disclosing bodies", async () => {
@@ -185,7 +185,8 @@ test("inventory detects edits, close, delete, older restore and same revision re
   const initial = await f.read();
   f.put(work, key, issue, 1, "2026-01-02T00:00:00.000Z");
   expect(
-    mirrorDelta(initial.inventory, (await f.read()).inventory).upserts,
+    mirrorDelta(initial.sourceInventory, (await f.read()).sourceInventory)
+      .upserts,
   ).toEqual([id]);
   f.put(work, key, { ...issue, title: "edited" }, 2);
   const edited = await f.read();
@@ -198,7 +199,7 @@ test("inventory detects edits, close, delete, older restore and same revision re
   const closed = await f.read();
   f.db.run("DELETE FROM state_records WHERE namespace=?", [work]);
   const deleted = await f.read();
-  expect(mirrorDelta(closed.inventory, deleted.inventory)).toEqual({
+  expect(mirrorDelta(closed.sourceInventory, deleted.sourceInventory)).toEqual({
     deletions: [id],
     upserts: [],
   });
@@ -211,14 +212,16 @@ test("inventory detects edits, close, delete, older restore and same revision re
     [deleted, initial],
     [initial, rebuilt],
   ] as const)
-    expect(mirrorDelta(a.inventory, b.inventory)).toEqual({
+    expect(mirrorDelta(a.sourceInventory, b.sourceInventory)).toEqual({
       deletions: [],
       upserts: [id],
     });
-  expect(mirrorDelta(initial.inventory, initial.inventory)).toEqual({
-    deletions: [],
-    upserts: [],
-  });
+  expect(mirrorDelta(initial.sourceInventory, initial.sourceInventory)).toEqual(
+    {
+      deletions: [],
+      upserts: [],
+    },
+  );
 }, 10000);
 
 test("16000 project notes stay below 192 MiB additional resident memory at return", async () => {
@@ -232,7 +235,7 @@ test("16000 project notes stay below 192 MiB additional resident memory at retur
   })();
   const before = process.memoryUsage.rss();
   const result = await f.read();
-  expect(result.inventory.size).toBe(16000);
+  expect(result.sourceInventory.size).toBe(16000);
   expect(process.memoryUsage.rss() - before).toBeLessThan(192 * 1024 * 1024);
 }, 30000);
 

@@ -260,8 +260,14 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
   const hash = createHash("sha256");
   for (const key of [...inventory.keys()].sort())
     hash.update(canonicalJson([key, inventory.get(key)]));
-  const result = { records, inventory, excluded, legacy, eventHighWaterMark };
-  return { ...result, digest: hash.digest("hex") };
+  const result = {
+    records,
+    sourceInventory: inventory,
+    excluded,
+    legacy,
+    eventHighWaterMark,
+  };
+  return { ...result, sourceDigest: hash.digest("hex") };
 }
 export async function readMirrorSource(
   path: string,
@@ -269,11 +275,11 @@ export async function readMirrorSource(
   now: number,
 ): Promise<{
   records: Map<string, MirrorRecord>;
-  inventory: Map<string, Stamp>;
+  sourceInventory: Map<string, Stamp>;
   excluded: Map<string, number>;
   legacy: Map<string, number>;
   eventHighWaterMark: number;
-  digest: string;
+  sourceDigest: string;
 }> {
   if (!Number.isFinite(now)) throw new Error("Invalid mirror time");
   return readStoreCopy(path, (db) => snapshot(db, approved, now));

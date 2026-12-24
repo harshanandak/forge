@@ -100,7 +100,7 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
   ),
   gitleaksRule(
     "url-password",
-    "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@",
+    "(?<![\\w+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@",
   ),
   gitleaksRule(
     "generic-credential",
@@ -116,7 +116,7 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
   ),
   forgeRule(
     "forge/named-secret",
-    "(?i)\\b[\\w-]*(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
+    "(?i)(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
     [1, 2],
   ),
   forgeRule(
@@ -140,7 +140,7 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
 export const PII_RULES: readonly DetectorRuleDefinition[] = [
   piiRule(
     "pii/EMAIL_ADDRESS",
-    "[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.[A-Za-z]{2,}",
+    "(?<![\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-])[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.[A-Za-z]{2,}",
   ),
   piiRule(
     "pii/PHONE_NUMBER",

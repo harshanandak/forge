@@ -46,6 +46,14 @@ export const secretShapePolicy: readonly string[] = [
 ]
   .map(String)
   .concat(String(RANDOM_BITS_PER_CHARACTER));
+const GLOBAL_PATTERNS: readonly (readonly [name: string, shape: RegExp])[] = (
+  [
+    ...SHAPES,
+    ["literal credential", ASSIGNED],
+    ["environment", IN_ENVIRONMENT],
+    ["query", IN_QUERY],
+  ] as const
+).map(([rule, pattern]) => [rule, new RegExp(pattern, pattern.flags + "g")]);
 const CREDENTIAL_NAME =
   /(?:token|secret|password|passwd|passphrase|apikey|accesskey|privatekey|secretkey|credentials?|authorization|cookie)$/;
 export const SECRET_REF: RegExp =
@@ -74,15 +82,8 @@ export function secretShape(
   if (values) {
     const name = secretShape(line, randomness);
     if (!name) return undefined;
-    for (const [rule, pattern] of [
-      ...SHAPES,
-      ["literal credential", ASSIGNED],
-      ["environment", IN_ENVIRONMENT],
-      ["query", IN_QUERY],
-    ] as const) {
-      for (const match of line.matchAll(
-        new RegExp(pattern, pattern.flags + "g"),
-      ))
+    for (const [rule, pattern] of GLOBAL_PATTERNS) {
+      for (const match of line.matchAll(pattern))
         values(rule, match[2] ?? match[1] ?? match[0]);
     }
     if (randomness)
