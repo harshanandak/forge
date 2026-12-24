@@ -286,7 +286,10 @@ for (const [name, open] of [
           "--input",
           JSON.stringify({ text, level: "project", tags: ["release"] }),
         ],
-        { caller: "human", context: a.context },
+        {
+          caller: "human",
+          context: localContext(a.assembly, { kind: "human", id: "h1" }),
+        },
       );
       const id = `${PREFIX}/note-1`;
       const fenced = {
