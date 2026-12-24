@@ -120,7 +120,7 @@ export async function measureImport(projection: local.V3LocalProjection) {
 }
 
 export async function previewImport(options: local.V3LocalOptions) {
-  const caps = dump.limitsFrom({});
+  const caps = options.limits ?? dump.limitsFrom({});
   const projection = await local.loadProjection({
     ...options,
     limits: { ...caps, maxRows: Infinity, maxBytes: Infinity },
@@ -149,6 +149,9 @@ export async function previewImport(options: local.V3LocalOptions) {
       reason: "not work data; retained in the pre-cutover snapshot",
       ...kind,
     })),
+    acknowledgementNeeded:
+      records.length > 0 &&
+      options.acknowledgeLeftBehind !== projection.leftBehind.sha256,
     liveLeases,
   };
 }

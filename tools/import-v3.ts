@@ -474,6 +474,27 @@ export interface V3LocalOptions {
   acknowledgeLeftBehind?: string | undefined;
 }
 
+async function releaseCopy(
+  handles: OwnedHandle<SqlDatabase>[],
+  directory: string | undefined,
+) {
+  const closes = await Promise.allSettled(
+    handles.reverse().map(async (handle) => handle.close()),
+  );
+  const failed = closes.find((close) => close.status === "rejected");
+  try {
+    if (directory)
+      fs.rmSync(directory, {
+        recursive: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      });
+  } catch (error) {
+    if (!failed) throw error;
+  }
+  if (failed) throw failed.reason;
+}
+
 export async function loadProjection(options: {
   backup: string;
   manifest: string;
@@ -744,13 +765,7 @@ export async function loadProjection(options: {
       },
     };
   } finally {
-    await Promise.all(handles.reverse().map(async (handle) => handle.close()));
-    if (sourceDirectory)
-      fs.rmSync(sourceDirectory, {
-        recursive: true,
-        maxRetries: 10,
-        retryDelay: 100,
-      });
+    await releaseCopy(handles, sourceDirectory);
   }
 }
 
