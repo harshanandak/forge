@@ -1566,3 +1566,38 @@ test("a row marked stale is still replaced", async () => {
     s.close();
   }
 });
+
+test("a fresh hit whose stamp write fails carries both warnings and returns the cached result", async () => {
+  let spawnNow = NOW;
+  const handoff: ProcessHandoffPort = {
+    start: () => Promise.resolve(),
+  };
+  const r = await rig({ refresher: { handoff, now: () => spawnNow } });
+  try {
+    await r.select("issue.show", show());
+    expect(r.net.calls).toHaveLength(1);
+    await execute(
+      r.cache,
+      "CREATE TRIGGER refuse_spawn_stamp BEFORE INSERT ON meta WHEN NEW.name = 'cloud_reply_refresher_spawned_at' BEGIN SELECT RAISE(ABORT, 'stamp refused'); END",
+      "CREATE TRIGGER refuse_spawn_update BEFORE UPDATE ON meta WHEN NEW.name = 'cloud_reply_refresher_spawned_at' BEGIN SELECT RAISE(ABORT, 'stamp refused'); END",
+    );
+    r.time.advance(100);
+    spawnNow += CLOUD_REPLY_REFRESH_RESPAWN_MS;
+    const hit = (await r.select("issue.show", show())) as {
+      ok: boolean;
+      result: unknown;
+      warnings: readonly { code: string; message: string }[];
+    };
+    expect(hit.ok).toBe(true);
+    expect(hit.result).toEqual(ISSUE);
+    expect(r.net.calls).toHaveLength(1);
+    expect(hit.warnings.map((warning) => warning.code)).toEqual([
+      "CLOUD_REPLY_CACHED",
+      "CLOUD_REPLY_CACHE_UNAVAILABLE",
+    ]);
+    expect(hit.warnings[1]!.message).toContain("local cache");
+    expect(hit.warnings[1]!.message).not.toContain("straight from the cloud");
+  } finally {
+    r.close();
+  }
+});

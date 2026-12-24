@@ -455,6 +455,11 @@ export async function selectCloud(
               code: "CLOUD_REPLY_CACHED",
               message: `Served from the local reply cache with no cloud request; the cloud answer is ${age} ms old.`,
             },
+            ...cacheWarnings.map((warning) => ({
+              ...warning,
+              message:
+                "The local reply cache is unavailable for background refresh, so this answer came from the local cache.",
+            })),
           ],
         };
       }
