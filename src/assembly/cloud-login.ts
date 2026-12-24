@@ -22,7 +22,12 @@ import type { DesktopLauncher, ProcessPort } from "../ports/process.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
 import type { ForgeHandleStore } from "../ports/secret-provider.ts";
 import type { Unavailable } from "../generated/types.ts";
-import { createRemote, type ProcessIdentity } from "./remote-connect.ts";
+import { remoteHold } from "./remote-hold.ts";
+import {
+  createRemote,
+  readSecretFile,
+  type ProcessIdentity,
+} from "./remote-connect.ts";
 import type {
   CloudLogin,
   CloudLoginResult,
@@ -496,6 +501,8 @@ export function createCloudLogin(deps: CloudLoginDeps): CloudLogin {
     remoteConnect: (input) => remote.connect(input),
     remoteStatus: (input) => remote.status(input),
     remoteDisconnect: (input) => remote.disconnect(input),
+    remoteHold: (input) =>
+      remoteHold(input, deps, (path) => readSecretFile(path, "project", deps)),
     remoteMigrate: (input) => remote.migrate(input),
   };
 }
