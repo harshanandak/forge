@@ -132,3 +132,10 @@ test("the classification schema declares the label enum and the egress ceiling",
     Object.keys(schema.$defs.ProjectClassification?.properties ?? {}),
   ).toContain("egressCeiling");
 }, 30_000);
+
+test("patterns avoid unbounded backtracking prefixes", () => {
+  const byId = new Map(DETECTOR_RULES.map((rule) => [rule.id, rule.source]));
+  expect(byId.get("forge/named-secret")).not.toContain("\\b[\\w-]*");
+  expect(byId.get("url-password")).toStartWith("(?<![");
+  expect(byId.get("pii/EMAIL_ADDRESS")).toStartWith("(?<![");
+}, 30_000);

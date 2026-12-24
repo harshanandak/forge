@@ -249,6 +249,38 @@ test("a declared label above the sink ceiling redacts the whole text", () => {
   expect(result.rendered).toBe("[redacted]");
 }, 30_000);
 
+test("normalizeForClassification decodes escaped quotes, slashes and backslashes", () => {
+  expect(normalizeForClassification(String.raw`\"password\":\"myPass99\"`)).toBe(
+    `"password":"myPass99"`,
+  );
+  expect(normalizeForClassification(String.raw`a\/b\\c`)).toBe(`a/b\\c`);
+}, 30_000);
+
+test("classify still detects secrets preceded by a prefix longer than 64 characters", () => {
+  const prefix = "ab-".repeat(40);
+  expect(classify(prefix + "password=" + fakeSecretValue).label).toBe(
+    "secret-denied",
+  );
+  expect(
+    classify(prefix + "https://user:" + fakeSecretValue + "@example.test")
+      .label,
+  ).toBe("secret-denied");
+  expect(classify(prefix + fakeEmail).label).toBe("secret-denied");
+}, 30_000);
+
+test("classify scales linearly on repeated hyphenated prefixes", () => {
+  const small = "ab-".repeat(2500);
+  const large = "ab-".repeat(10000);
+  classify("warmup");
+  const t0 = performance.now();
+  classify(small);
+  const smallMs = Math.max(performance.now() - t0, 0.5);
+  const t1 = performance.now();
+  classify(large);
+  const largeMs = performance.now() - t1;
+  expect(largeMs / smallMs).toBeLessThan(12);
+}, 30_000);
+
 test("a doubly percent escaped aws key is decoded repeatedly before detection", () => {
   const escaped = "%2541" + fakeAwsKey.slice(1);
   const result = classify(`key ${escaped} was refused`);
