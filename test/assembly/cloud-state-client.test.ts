@@ -1396,27 +1396,85 @@ test("record fixture refuses a commit carrying a read query", async () => {
   expect(r.calls).toHaveLength(0);
 });
 
-test("a bare serve refusal maps STORAGE_LIMIT_EXCEEDED through a command", async () => {
-  const { client, bodies } = wired(
+const storageCode = "STORAGE_LIMIT_EXCEEDED";
+const historyFull = "This project's history is full.";
+for (const [name, message] of [
+  ["legacy", undefined],
+  ["specific", historyFull],
+  ["oversized", "x".repeat(2001)],
+  ["control", "a\nb"],
+  ["format", "a\u202eb"],
+  ["credential", ECHO],
+  ["other token", "fct_" + "a".repeat(16) + "." + "b".repeat(43)],
+] as const) {
+  test(`CLI storage refusal handles ${name} text without details`, async () => {
+    const { client } = wired(
+      JSON.stringify({
+        ok: false,
+        error: { code: storageCode, message, retry: "never" },
+      }),
+      503,
+    );
+    const failed = await failureOf(() => client.command(cmd, () => true));
+    const expected =
+      message === historyFull ? historyFull : "Project storage limit exceeded";
+    expect(failed.error.message).toBe(expected);
+    expect(
+      respond(
+        { ok: false, status: "FAIL", error: failed.error, warnings: [] },
+        true,
+      ).stdout,
+    ).toContain(expected);
+  }, 10000);
+}
+
+test("a refused claim reports projected active claims and how to free a slot", async () => {
+  const observed = {
+    dimension: "leases",
+    usedBytes: 65,
+    limitBytes: 64,
+    buckets: 32,
+    fillBytes: 131072,
+  };
+  const { client } = wired(
     JSON.stringify({
       ok: false,
+      status: "FAIL",
+      warnings: [],
       error: {
-        code: "STORAGE_LIMIT_EXCEEDED",
-        message: "SERVER-WORDS",
+        code: storageCode,
+        message: historyFull,
+        observed,
         retry: "never",
       },
     }),
     503,
   );
-  const failed = await failureOf(() => client.command(cmd, () => true));
+  const failed = await failureOf(() =>
+    client.command({ ...cmd, op: "issue.claim" }, () => true),
+  );
   expect(failed.error).toEqual({
-    code: "STORAGE_LIMIT_EXCEEDED",
-    message: "Project storage limit exceeded",
-    retry: "never",
+    code: storageCode,
+    message:
+      historyFull +
+      " Too many active claims: this would bring the total to 65 (limit 64). Release one active claim before retrying.",
+    retry: "reconcile_first",
   });
-  expect(exit(failed)).toBe(1);
-  expect(bodies).toHaveLength(1);
-}, 10_000);
+}, 10000);
+
+test("a revision conflict requires reading current state before retrying", async () => {
+  const { client } = wired(
+    JSON.stringify({
+      ok: false,
+      status: "FAIL",
+      warnings: [],
+      error: { code: "REVISION_CONFLICT" },
+    }),
+    409,
+  );
+  const failed = await failureOf(() => client.command(cmd, () => true));
+  expect(failed.error.retry).toBe("reconcile_first");
+}, 10000);
 
 test("a bare server INTERNAL becomes the outage code", async () => {
   const { client, bodies } = wired(
@@ -1439,7 +1497,7 @@ for (const [code, retry, message] of [
     "safe",
     "Durable Object daily quota exhausted; retry after 00:00 UTC",
   ],
-  ["STORAGE_LIMIT_EXCEEDED", "never", "Project storage limit exceeded"],
+  ["STORAGE_LIMIT_EXCEEDED", "never", "At most 64 device tokens are allowed."],
 ] as const) {
   for (const route of [
     "command",
@@ -1460,7 +1518,12 @@ for (const [code, retry, message] of [
               {
                 ok: false,
                 ...(typed ? { status: "FAIL", warnings: [] } : {}),
-                error: { code, message: "SERVER-WORDS", retry },
+                error: {
+                  code,
+                  message:
+                    code === "QUOTA_EXHAUSTED" ? "SERVER-WORDS" : message,
+                  retry,
+                },
               },
               { status: 503 },
             ),

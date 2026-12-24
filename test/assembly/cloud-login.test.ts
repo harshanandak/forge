@@ -1079,7 +1079,7 @@ for (const [code, retry, message] of [
     "safe",
     "Durable Object daily quota exhausted; retry after 00:00 UTC",
   ],
-  ["STORAGE_LIMIT_EXCEEDED", "never", "Project storage limit exceeded"],
+  ["STORAGE_LIMIT_EXCEEDED", "never", "At most 64 device tokens are allowed."],
 ] as const) {
   for (const stage of ["start", "poll"] as const) {
     test(`HTTP login ${stage} preserves ${code} with retry guidance`, async () => {
@@ -1087,7 +1087,14 @@ for (const [code, retry, message] of [
       try {
         const answer = () =>
           json(
-            { ok: false, error: { code, message: "SERVER-WORDS", retry } },
+            {
+              ok: false,
+              error: {
+                code,
+                message: code === "QUOTA_EXHAUSTED" ? "SERVER-WORDS" : message,
+                retry,
+              },
+            },
             503,
           );
         const { envelope } = await login(
