@@ -19,10 +19,15 @@ const grant = {
 };
 const request = { ...grant, caller: "cli" };
 test("every binding is mandatory and exact on both sides", () => {
-  expect(decideDeviceRead(request, grant, 100)).toEqual({
+  const result = decideDeviceRead(request, grant, 100);
+  expect(result).toEqual({
+    request,
     allowed: true,
     reason: "allowed",
   });
+  if (!result.allowed) throw Error("unexpected refusal");
+  expect(result.request).not.toBe(request);
+  expect(Object.isFrozen(result.request)).toBe(true);
   for (const side of ["request", "grant"]) {
     const input = side === "request" ? request : grant;
     const reason = side === "request" ? "invalid_request" : "invalid_grant";
@@ -64,7 +69,8 @@ test("shipped code still requires a live local grant", () => {
     "invalid_grant",
   );
   expect(decideDeviceRead(request, grant, 101).reason).toBe("expired");
-  expect(decideDeviceRead(request, grant, NaN).allowed).toBe(false);
+  for (const now of [NaN, -1, 1.5, Infinity])
+    expect(decideDeviceRead(request, grant, now).reason).toBe("invalid_time");
   for (const caller of ["serve", "hosted", "mcp"])
     expect(decideDeviceRead({ ...request, caller }, grant, 100).allowed).toBe(
       false,
@@ -82,6 +88,9 @@ test("shipped code still requires a live local grant", () => {
 test("only plain data records with bounded identifiers and valid counters bind", () => {
   const invalid = (value: unknown) =>
     expect(decideDeviceRead(value, grant, 100).reason).toBe("invalid_request");
+  invalid(
+    Object.defineProperty({ ...request }, "person", { enumerable: false }),
+  );
   invalid(Object.setPrototypeOf({ ...request }, {}));
   invalid({ ...request, [Symbol()]: true });
   invalid(Object.defineProperty({ ...request }, "extra", { value: true }));
