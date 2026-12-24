@@ -775,8 +775,22 @@ const V3_ROOTLESS_TABLES = [
 const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
 const MEMBER_RECHECK_MS = 60_000;
-const ADMIN_ROUTE =
-  /^(devices|revoke|status|dump|export|restore(?:\/verify)?|upgrade|provision|invites(?:\/revoke)?|members(?:\/revoke)?)$/;
+export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
+  "devices",
+  "revoke",
+  "status",
+  "dump",
+  "export",
+  "restore",
+  "restore/verify",
+  "upgrade",
+  "invites",
+  "members",
+  "invites/revoke",
+  "members/revoke",
+  "provision",
+  "hold",
+]);
 
 type RuntimeSocketState = DurableState & {
   acceptWebSocket?: (socket: DurableSocket, tags: readonly string[]) => void;
@@ -1043,9 +1057,9 @@ export class Project {
     }
   }
 
-  async #armV3WriteMaintenance(): Promise<void> {
+  async #armV3WriteMaintenance(): Promise<boolean> {
     try {
-      if (!this.#selection.selected || !this.#hasV3Root()) return;
+      if (!this.#selection.selected || !this.#hasV3Root()) return true;
       const at = await checkpointArmAt({
         db: writableStore(this.#storage),
         seal: this.#seal(),
@@ -1055,8 +1069,9 @@ export class Project {
         checkpointBucketsMax: this.#checkpointBucketsMax,
       });
       if (at !== null) await this.#armV3Maintenance(at);
+      return true;
     } catch {
-      return;
+      return false;
     }
   }
 
@@ -2176,8 +2191,7 @@ export class Project {
           new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
           this.#v3Data().root
         ) {
-          this.#v3Rearm = true;
-          await this.#armV3WriteMaintenance();
+          if (await this.#armV3WriteMaintenance()) this.#v3Rearm = true;
         }
         return response;
       });
@@ -2226,7 +2240,7 @@ export class Project {
               isDeviceRoute(request) ||
               url.pathname === "/callback";
             if (publicRoute) throw fail("AUTH_FORBIDDEN", LOGIN_REFUSAL);
-            if (ADMIN_ROUTE.test(subroute) || !this.#id?.toString()) {
+            if (ADMIN_ROUTES.has(subroute) || !this.#id?.toString()) {
               const refusal = this.#refusal();
               if (
                 isStatePath(request) ||
