@@ -13,6 +13,7 @@ type Failure = {
     | "BINDING_INVALID"
     | "BINDING_EXPIRED"
     | "BINDING_AUDIENCE"
+    | "BINDING_GENERATION"
     | "BINDING_REPLAY"
     | "BINDING_POSSESSION";
 };
@@ -25,6 +26,7 @@ export interface NonceStore {
 interface Verification {
   pins: IssuerKeys;
   audience: Pick<BindingV1, "origin" | "project" | "projectId" | "zoneId">;
+  assignmentGeneration: number;
   nowSeconds: number;
   enrolled: { deviceId: string; deviceKeyId: string; key: CryptoKey };
   nonces: NonceStore;
@@ -62,7 +64,7 @@ export async function verifyBinding(
   signed: SignedBinding,
   context: Verification,
 ): Promise<Result<BindingV1>> {
-  const { pins, nowSeconds, nonces } = context;
+  const { pins, nowSeconds, nonces, assignmentGeneration } = context;
   const audience = { ...context.audience };
   const { deviceId, deviceKeyId, key } = context.enrolled;
   const { nonce, signature } = context.proof ?? {};
@@ -104,6 +106,12 @@ export async function verifyBinding(
   } catch {
     return denied;
   }
+  if (
+    !Number.isSafeInteger(assignmentGeneration) ||
+    assignmentGeneration < 1 ||
+    binding.assignmentGeneration !== assignmentGeneration
+  )
+    return { ok: false, code: "BINDING_GENERATION" };
   try {
     if (await nonces.consumeOnce(nonce, Object.freeze(binding)))
       return { ok: true, value: binding };

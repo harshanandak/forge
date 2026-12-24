@@ -41,12 +41,15 @@ export const INVITES = "domain_cloud_invites";
 export const ORGS = "domain_cloud_orgs";
 export const ORG_MEMBERS = "domain_cloud_org_members";
 export const ORG_PROJECTS = "domain_cloud_org_projects";
+const GENERATION_COLUMN = "generation INTEGER NOT NULL DEFAULT 1";
+const GENERATION_TRIGGER = `${ORG_PROJECTS}_generation`;
+const COUNT_EVERY_MOVE = `CREATE TRIGGER ${GENERATION_TRIGGER} AFTER UPDATE OF org_id ON ${ORG_PROJECTS} WHEN NEW.org_id IS NOT OLD.org_id BEGIN SELECT RAISE(ABORT, 'Zone generation is damaged') WHERE typeof(OLD.generation)<>'integer' OR OLD.generation<1 OR OLD.generation>=${Number.MAX_SAFE_INTEGER}; UPDATE ${ORG_PROJECTS} SET generation=OLD.generation+1 WHERE project=NEW.project; END`;
 export const DIRECTORY_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS ${MEMBERS} (project TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL, invite_hash TEXT NOT NULL, added_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (project, issuer, subject))`,
   `CREATE TABLE IF NOT EXISTS ${INVITES} (hash TEXT PRIMARY KEY, project TEXT NOT NULL, role TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, used_issuer TEXT, used_subject TEXT, revoked_at INTEGER)`,
   `CREATE TABLE IF NOT EXISTS ${ORGS} (org_id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ${ORG_MEMBERS} (org_id TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL, added_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (org_id, issuer, subject))`,
-  `CREATE TABLE IF NOT EXISTS ${ORG_PROJECTS} (project TEXT PRIMARY KEY, org_id TEXT NOT NULL, added_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ${ORG_PROJECTS} (project TEXT PRIMARY KEY, org_id TEXT NOT NULL, added_at INTEGER NOT NULL, ${GENERATION_COLUMN})`,
   `UPDATE ${MEMBERS} SET role='${MEMBER_ROLE}' WHERE role='tester'`,
   `UPDATE ${INVITES} SET role='${MEMBER_ROLE}' WHERE role='tester'`,
 ];
@@ -55,6 +58,10 @@ export interface Org {
   readonly orgId: string;
   readonly slug: string;
   readonly createdAt: number;
+}
+export interface ProjectZone {
+  readonly zoneId: string;
+  readonly assignmentGeneration: number;
 }
 export interface OrgMember extends DirectoryIdentity {
   readonly orgId: string;
@@ -165,17 +172,66 @@ export function createOrg(db: SqlDatabase, slug: string, now: number): Org {
   });
 }
 
+const countsMoves = (db: SqlDatabase): boolean =>
+  db.get("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name=?", [
+    GENERATION_TRIGGER,
+  ]) !== undefined;
+
+export function upgradeProjectZones(db: SqlDatabase): void {
+  db.transaction(() => {
+    if (countsMoves(db)) return;
+    if (
+      db.get(
+        `SELECT 1 FROM pragma_table_info('${ORG_PROJECTS}') WHERE name='generation'`,
+      ) === undefined
+    )
+      db.run(`ALTER TABLE ${ORG_PROJECTS} ADD COLUMN ${GENERATION_COLUMN}`);
+    db.run(COUNT_EVERY_MOVE);
+  });
+}
+
+function storedZone(db: SqlDatabase, project: string): ProjectZone | undefined {
+  const row = db.get(
+    `SELECT org_id, generation FROM ${ORG_PROJECTS} WHERE project=?`,
+    [project],
+  );
+  if (row === undefined) return undefined;
+  const { org_id: zoneId, generation } = row;
+  if (
+    typeof zoneId !== "string" ||
+    zoneId.trim() === "" ||
+    typeof generation !== "number" ||
+    !Number.isSafeInteger(generation) ||
+    generation < 1
+  )
+    throw failure("UNAVAILABLE", "The project's organisation row is damaged");
+  return { zoneId, assignmentGeneration: generation };
+}
+
+export function projectZone(db: SqlDatabase, project: string): ProjectZone {
+  if (!countsMoves(db))
+    throw failure("UNAVAILABLE", "The member directory is not upgraded");
+  const zone = storedZone(db, project);
+  if (zone === undefined)
+    throw failure("NOT_FOUND", "The project has no organisation");
+  return zone;
+}
+
 export function bindOrgProject(
   db: SqlDatabase,
   orgId: string,
   project: string,
   now: number,
 ): void {
-  requireOrg(db, orgId);
-  db.run(
-    `INSERT INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET org_id=excluded.org_id, added_at=excluded.added_at`,
-    [project, orgId, now],
-  );
+  db.transaction(() => {
+    requireOrg(db, orgId);
+    upgradeProjectZones(db);
+    if (storedZone(db, project)?.zoneId === orgId) return;
+    db.run(
+      `INSERT INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET org_id=excluded.org_id, added_at=excluded.added_at`,
+      [project, orgId, now],
+    );
+  });
 }
 
 export async function addOrgMember(
