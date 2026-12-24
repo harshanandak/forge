@@ -36,6 +36,16 @@ const CANDIDATE = /[A-Za-z0-9+_-]{24,}/g;
 const KNOWN_IDENTIFIER =
   /sha(?:256|384|512)-[A-Za-z0-9+/]+=*|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/gi;
 const RANDOM_BITS_PER_CHARACTER = 4.1;
+export const secretShapePolicy = [
+  ...SHAPES.map(([, pattern]) => pattern),
+  IN_QUERY,
+  IN_ENVIRONMENT,
+  ASSIGNED,
+  CANDIDATE,
+  KNOWN_IDENTIFIER,
+]
+  .map(String)
+  .concat(String(RANDOM_BITS_PER_CHARACTER));
 const CREDENTIAL_NAME =
   /(?:token|secret|password|passwd|passphrase|apikey|accesskey|privatekey|secretkey|credentials?|authorization|cookie)$/;
 export const SECRET_REF: RegExp =
