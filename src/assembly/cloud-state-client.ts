@@ -3,6 +3,8 @@
 // the HTTP adapter. It never writes a credential, opens local state or retries. Nothing calls it yet.
 import {
   carriesToken,
+  INTERNAL_UNAVAILABLE,
+  unknownCloudRetry,
   type CloudHttp,
   type CommandRefusalCode,
   type CommandWire,
@@ -62,8 +64,11 @@ export interface CloudLeaseClient {
   holder(subject: string): Promise<LeaseRecord | null>;
 }
 
-const failure = (code: string, message: string) =>
-  new ForgeFailure({ code, message, retry: "never" });
+const failure = (
+  code: string,
+  message: string,
+  retry: "never" | "safe" | "reconcile_first" = "never",
+) => new ForgeFailure({ code, message, retry });
 const MISMATCH =
   "This session's device is not the device the stored credential belongs to.";
 const UNAVAILABLE = "The Forge cloud gave no usable answer.";
@@ -139,6 +144,7 @@ function cloudExchange(
   /** One request. Whatever the transport throws is rebuilt: only a cancellation keeps its code, never its text. */
   async function exchange<T extends { kind: string }>(
     send: () => Promise<T>,
+    unknownRetry: "safe" | "reconcile_first",
     Refusal: typeof ForgeFailure = ForgeFailure,
   ): Promise<Extract<T, { kind: "ok" | "approval_required" }>> {
     let result: T;
@@ -150,7 +156,13 @@ function cloudExchange(
         error.error.code === "INVOCATION_CANCELLED";
       if (signal?.aborted === true || stopped)
         throw failure("INVOCATION_CANCELLED", "The request was cancelled.");
-      throw failure("UNAVAILABLE", UNAVAILABLE);
+      if (
+        error instanceof ForgeFailure &&
+        error.error.code === "UNAVAILABLE" &&
+        error.error.message === INTERNAL_UNAVAILABLE
+      )
+        throw failure("UNAVAILABLE", INTERNAL_UNAVAILABLE, unknownRetry);
+      throw failure("UNAVAILABLE", UNAVAILABLE, unknownRetry);
     }
     if (result.kind === "ok" || result.kind === "approval_required")
       return result as Extract<T, { kind: "ok" | "approval_required" }>;
@@ -174,11 +186,13 @@ function cloudExchange(
       code,
       message,
       retry:
-        code === "RATE_LIMITED"
-          ? "safe"
-          : code.startsWith("LEASE_")
-            ? "reconcile_first"
-            : "never",
+        code === "UNAVAILABLE" || code === "INTERNAL"
+          ? unknownRetry
+          : code === "RATE_LIMITED"
+            ? "safe"
+            : code.startsWith("LEASE_")
+              ? "reconcile_first"
+              : "never",
       ...(bad.lease === undefined ? {} : { lease: bad.lease }),
       ...(bad.observed === undefined ? {} : { observed: bad.observed }),
       ...(bad.repair === undefined ? {} : { repair: bad.repair }),
@@ -221,18 +235,20 @@ export function createCloudLeaseClient(
   async function write(route: LeaseRoute, body: LeaseWriteBody) {
     const { token, device } = await stored();
     const holder = wired(body.holder, device);
-    const { lease } = await exchange(() =>
-      http.leaseWrite(token, route, { ...body, holder }, signal),
+    const { lease } = await exchange(
+      () => http.leaseWrite(token, route, { ...body, holder }, signal),
+      "reconcile_first",
     );
     // A success answer that echoes the presented token is refused whole, as unusable.
     if (lease === null || carriesToken(lease, token))
-      throw failure("UNAVAILABLE", UNAVAILABLE);
+      throw failure("UNAVAILABLE", UNAVAILABLE, "reconcile_first");
     return lease;
   }
 
   return {
     async command(call, validate) {
       const { token, device } = await stored();
+      const unknownRetry = unknownCloudRetry(call.op);
       const wire = {
         requestId: call.requestId,
         op: call.op,
@@ -246,7 +262,10 @@ export function createCloudLeaseClient(
           ? {}
           : { includeDeliveryPolicy: call.includeDeliveryPolicy }),
       };
-      const answer = await exchange(() => http.command(token, wire, signal));
+      const answer = await exchange(
+        () => http.command(token, wire, signal),
+        unknownRetry,
+      );
       const { result } = answer;
       const valid = await Promise.resolve()
         .then(() => {
@@ -256,7 +275,7 @@ export function createCloudLeaseClient(
         })
         .catch(() => false);
       if (!valid || carriesToken(result, token))
-        throw failure("UNAVAILABLE", UNAVAILABLE);
+        throw failure("UNAVAILABLE", UNAVAILABLE, unknownRetry);
       if (answer.kind === "approval_required") {
         const input = call.input as {
           all?: true;
@@ -279,7 +298,7 @@ export function createCloudLeaseClient(
             ? scope?.all !== true
             : expected === undefined || scope?.id !== expected)
         )
-          throw failure("UNAVAILABLE", UNAVAILABLE);
+          throw failure("UNAVAILABLE", UNAVAILABLE, unknownRetry);
         const deadline = new Date(expiresAt)
           .toISOString()
           .replace("T", " ")
@@ -290,7 +309,7 @@ export function createCloudLeaseClient(
         throw new CloudCommandFailure({ ...result, ask });
       }
       if (call.op === "lane.resume" && "request" in result)
-        throw failure("UNAVAILABLE", UNAVAILABLE);
+        throw failure("UNAVAILABLE", UNAVAILABLE, unknownRetry);
       return result;
     },
     claim: (input) => write("claim", input),
@@ -298,10 +317,12 @@ export function createCloudLeaseClient(
     release: (input) => write("release", input),
     async holder(subject) {
       const { token } = await stored();
-      const { lease } = await exchange(() =>
-        http.leaseHolder(token, subject, signal),
+      const { lease } = await exchange(
+        () => http.leaseHolder(token, subject, signal),
+        "safe",
       );
-      if (carriesToken(lease, token)) throw failure("UNAVAILABLE", UNAVAILABLE);
+      if (carriesToken(lease, token))
+        throw failure("UNAVAILABLE", UNAVAILABLE, "safe");
       return lease;
     },
   };
@@ -344,10 +365,11 @@ export function createCloudRecordClient(
       const body = { ...call, context: contextFor(call.context, device) };
       const { result } = await exchange(
         () => http.stateRead(token, body, signal),
+        "safe",
         CloudRecordRefusal,
       );
       if (carriesToken(result, token))
-        throw failure("UNAVAILABLE", UNAVAILABLE);
+        throw failure("UNAVAILABLE", UNAVAILABLE, "safe");
       return result;
     },
     async commit(call, principal) {
@@ -356,10 +378,14 @@ export function createCloudRecordClient(
       if (signal?.aborted === true)
         throw failure("INVOCATION_CANCELLED", "The request was cancelled.");
       try {
-        const { result } = await exchange(() => {
-          principal?.(id);
-          return http.stateCommit(token, body, signal);
-        }, CloudRecordRefusal);
+        const { result } = await exchange(
+          () => {
+            principal?.(id);
+            return http.stateCommit(token, body, signal);
+          },
+          "reconcile_first",
+          CloudRecordRefusal,
+        );
         if (carriesToken(result, token)) throw unknownCommit();
         return result;
       } catch (error) {

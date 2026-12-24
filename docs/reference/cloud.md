@@ -13,6 +13,8 @@ Provision once with the admin `devices` route. Run `forge auth login --origin <h
 
 After a temporary 503, keep the credential. For a replay-safe call, back off and use the same request ID. Start a new login after a login interruption. Check the prior outcome before resending other operations marked `reconcile_first`.
 
+When a cloud request's outcome is unknown (HTTP 500 or 503, lost connection, timeout, or an unreadable answer), the client sets `retry` from its own knowledge of the operation rather than the server's `retry` field: reads return `safe`, and writes or unknown operations return `reconcile_first` because the server may have applied them. Clear refusals, `RATE_LIMITED`, `QUOTA_EXHAUSTED`, and cancelled requests keep their existing `retry` values, and failures before anything is sent stay `never`. A bare HTTP 500 `INTERNAL` answer stays `UNAVAILABLE` with the message "The Forge cloud had an internal error." The client never retries automatically.
+
 ## Hosted MCP: the unified `/mcp` endpoint
 
 A hosted project serves MCP over HTTPS alongside the typed command routes
