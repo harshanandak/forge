@@ -275,7 +275,7 @@ test.each<[number | undefined]>([[undefined], [15000]])(
       }).invoke(f.request);
       outcomes.push({ result, budgets });
     }
-    expect(outcomes[1]).toEqual(outcomes[0]!);
+    expect(outcomes[1]).toEqual(outcomes[0]);
     expect(outcomes[0]!.result.ok).toBe(declared !== undefined);
   },
   30000,
