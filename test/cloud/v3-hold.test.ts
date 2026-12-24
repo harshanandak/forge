@@ -10,6 +10,7 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
+import { createCloudLogin } from "../../src/assembly/cloud-login.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
 import { writableStore } from "../../cloud/src/store.ts";
@@ -521,6 +522,125 @@ describe.each([
   });
   afterEach(() => host.close());
 
+  const secret = "private-admin-example";
+  const input = {
+    url: "https://source.example",
+    project: "proj",
+    adminTokenEnv: "ADMIN",
+  };
+  const release = { ...input, release: true, confirmStopped: true };
+  const calls: string[] = [];
+  const command = (mode = "normal") => {
+    calls.length = 0;
+    return createCloudLogin({
+      root: ".",
+      home: undefined,
+      deviceRoot: ".",
+      env: { ADMIN: secret },
+      readTokenFile: () => secret + "\n",
+      signal: new AbortController().signal,
+      fetch: async (url, init) => {
+        calls.push(init.method);
+        expect(url).toBe(input.url + "/p/proj/hold");
+        expect(init.redirect).toBe("manual");
+        expect(init.headers.authorization).toBe("Bearer " + secret);
+        if (mode === "redirect") return Response.redirect("https://other.example");
+        if (mode === "UNKNOWN_COMMAND" || mode === "FORBIDDEN")
+          return Response.json(
+            { ok: false, error: { code: mode, message: secret } },
+            { status: 403 },
+          );
+        if (init.method === "POST") {
+          expect(init.body).toBe('{"action":"release"}');
+          if (mode === "race") {
+            await host.hold({ action: "release" });
+            await host.hold({ action: "hold", move: moveA });
+          }
+        }
+        const reply =
+          init.method === "GET"
+            ? await host.show()
+            : await host.hold(JSON.parse(init.body ?? ""));
+        return reply.code
+          ? Response.json({ ok: false, error: reply }, { status: 409 })
+          : Response.json({ ok: true, value: reply.value });
+      },
+    }).remoteHold;
+  };
+
+  test("remote hold shows free and skips release", async () => {
+    const run = command();
+    expect(await run(input)).toEqual({
+      host: input.url,
+      project: "proj",
+      state: "free",
+    });
+    expect(await run(release)).toMatchObject({ message: expect.stringContaining("nothing was held") });
+    expect(calls).toEqual(["GET", "GET"]);
+  }, timeout);
+
+  test("remote hold shows and releases an anonymous hold", async () => {
+    await host.hold({ action: "hold" });
+    const run = command();
+    const result = await run(input);
+    expect(result.state).toBe("held");
+    expect(result.message).toContain("not recorded");
+    expect(JSON.stringify(result)).not.toContain(secret);
+    const { adminTokenEnv: _env, ...options } = release;
+    expect(await run({ ...options, adminTokenFile: "admin" })).toEqual({
+      host: input.url,
+      project: "proj",
+      state: "free",
+      message: "Hold released.",
+    });
+    expect(calls).toEqual(["GET", "GET", "POST"]);
+    expect(await host.show()).toEqual({ value: { state: "free" } });
+  }, timeout);
+
+  test("remote hold names a reservation and never cancels it", async () => {
+    await host.hold({ action: "hold", move: moveA });
+    const run = command();
+    expect(await run(input)).toEqual({
+      host: input.url,
+      project: "proj",
+      state: "reserved",
+      move: moveA,
+    });
+    await expect(run(release)).rejects.toThrow(moveA.id);
+    expect(calls).toEqual(["GET", "GET"]);
+  }, timeout);
+
+  test("remote hold surfaces a new reservation at release", async () => {
+    await host.hold({ action: "hold" });
+    await expect(command("race")(release)).rejects.toThrow(/reserved/);
+    expect(calls).toEqual(["GET", "POST"]);
+    expect(await host.show()).toEqual({ value: { state: "reserved", move: moveA } });
+  }, timeout);
+
+  test("remote hold requires confirmation and exactly one credential source", async () => {
+    const run = command();
+    await expect(run({ ...input, release: true })).rejects.toThrow(
+      /stopped.*lose writes.*target.*accepting writes.*stay held/,
+    );
+    const { adminTokenEnv: _env, ...missing } = release;
+    for (const options of [missing, { ...release, adminTokenFile: "admin" }, { ...release, adminToken: secret }])
+      await expect(run(options)).rejects.toThrow(/admin-token/);
+    expect(calls).toEqual([]);
+  }, timeout);
+
+  test("remote hold refuses old hosts, non-admins and redirects without echoing credentials", async () => {
+    for (const [mode, reason] of [
+      ["UNKNOWN_COMMAND", /upgrade/i],
+      ["FORBIDDEN", /admin/i],
+      ["redirect", /redirect/i],
+    ] as const) {
+      const error = await command(mode)(release).catch((cause: ForgeFailure) => cause.error);
+      expect(error.message).toMatch(reason);
+      expect(JSON.stringify(error)).not.toContain(secret);
+      expect(calls).toEqual(["GET"]);
+    }
+  }, timeout);
+
   test("GET reports free without creating tables", async () => {
     const schema = "SELECT name FROM sqlite_schema ORDER BY name";
     const before = host.rows(schema);
@@ -631,7 +751,7 @@ describe.each([
       expect(refused.message).toContain("earlier move may still be running");
       expect(refused.message).toContain("a project admin");
       expect(refused.message).toContain(
-        'POST /p/<project>/hold with {"action":"release"}',
+        "forge remote hold",
       );
       expect(stored(host)).toEqual(before);
       expect(await host.hold({ action: "release" })).toEqual(free);
