@@ -6,6 +6,7 @@ import {
 import type { Duplex } from "node:stream";
 import type { V3Sync } from "#serve-bridge";
 import { ForgeFailure } from "../contract/failure.ts";
+import { HOLD_DEVICE_HEADER } from "../contract/hold-placement.ts";
 import type { SqlDatabase } from "../ports/store.ts";
 import type { WsServerPort, WsServerSocket } from "../ports/ws-server.ts";
 import {
@@ -67,6 +68,7 @@ export interface ServeCall {
   readonly search: string;
   readonly presented: string | undefined;
   readonly manifestDigest?: string;
+  readonly holdDevice?: string;
 }
 
 export type ServeHandler = (call: ServeCall) => Promise<ServeReply>;
@@ -289,6 +291,11 @@ function uploadKey(project: string, auth: ServeAuth, route: string): string {
 function manifestDigestOf(request: IncomingMessage) {
   const value = request.headers["x-forge-manifest-digest"];
   return typeof value === "string" ? { manifestDigest: value } : {};
+}
+
+function holdDeviceOf(request: IncomingMessage) {
+  const value = request.headers[HOLD_DEVICE_HEADER];
+  return typeof value === "string" ? { holdDevice: value } : {};
 }
 
 export function createServeServer(options: ServeOptions): ServeServer {
@@ -968,6 +975,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
           search,
           presented: presented ?? undefined,
           ...(route.kind === "project" ? manifestDigestOf(request) : {}),
+          ...(routeName === "hold" ? holdDeviceOf(request) : {}),
         });
       };
       let reply: ServeReply;
