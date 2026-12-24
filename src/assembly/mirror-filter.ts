@@ -107,14 +107,6 @@ function filter(source: Source, extra?: ExtraScan) {
     { detected: number; repeated: number; omitted: number }
   >();
   const secrets = new Map<string, Set<string>>();
-  const loose = new Set([
-    "forge/bearer-token",
-    "forge/basic-credentials",
-    "bearer token",
-    "random-looking value",
-    "pii/EMAIL_ADDRESS",
-    "pii/PHONE_NUMBER",
-  ]);
   function counts(rule: string) {
     const entry = byDetector.get(rule) ?? {
       detected: 0,
@@ -159,7 +151,10 @@ function filter(source: Source, extra?: ExtraScan) {
   const patterns = new Map<string, RegExp>();
   for (const [rule, parts] of secrets)
     for (const part of parts) {
-      if (loose.has(rule) && /^\p{L}{1,11}$/u.test(part)) {
+      if (
+        /^\p{L}+$/u.test(part) ||
+        (!/\d/u.test(part) && [...part].length < 8)
+      ) {
         counts(rule).omitted++;
         parts.delete(part);
       } else
