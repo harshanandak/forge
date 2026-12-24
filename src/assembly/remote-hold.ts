@@ -12,21 +12,18 @@ import {
   unavailable,
 } from "./remote-migrate-protocol.ts";
 
-const keys = new Set([
-  "url",
-  "project",
-  "adminTokenEnv",
-  "adminTokenFile",
-  "release",
-  "confirmStopped",
-]);
-
+const keys = new Set(
+  "url project adminTokenEnv adminTokenFile release confirmStopped".split(" "),
+);
+const uuid =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export async function remoteHold(
   input: unknown,
   deps: RemoteDeps,
   readFile: (path: string) => string,
 ): Promise<RemoteHoldResult> {
   const given = object(input);
+  const invalidFlag = (v: unknown) => v !== undefined && typeof v !== "boolean";
   if (
     !given ||
     Object.keys(given).some((key) => !keys.has(key)) ||
@@ -34,9 +31,8 @@ export async function remoteHold(
     typeof given.project !== "string" ||
     (given.adminTokenEnv === undefined) ===
       (given.adminTokenFile === undefined) ||
-    (given.release !== undefined && typeof given.release !== "boolean") ||
-    (given.confirmStopped !== undefined &&
-      typeof given.confirmStopped !== "boolean")
+    invalidFlag(given.release) ||
+    invalidFlag(given.confirmStopped)
   )
     throw failure(
       "INPUT_INVALID",
@@ -109,9 +105,7 @@ export async function remoteHold(
       typeof row.id !== "string" ||
       typeof row.origin !== "string" ||
       typeof row.project !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-        row.id,
-      ) ||
+      !uuid.test(row.id) ||
       [row.id, row.origin, row.project].some((part) =>
         part.includes(adminToken),
       )
@@ -145,9 +139,8 @@ export async function remoteHold(
       message: "Who placed the hold was not recorded.",
     };
   const result = await send("POST");
-  if (result.held === false)
-    return { ...destination, state: "free", message: "Hold released." };
-  if (result.held === true)
-    return { ...destination, state, message: "The project is still held." };
-  throw malformed();
+  if (typeof result.held !== "boolean") throw malformed();
+  const stateAfter = result.held ? "held" : "free";
+  const message = result.held ? "The project is still held." : "Hold released.";
+  return { ...destination, state: stateAfter, message };
 }

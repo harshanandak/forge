@@ -1,7 +1,11 @@
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { fileURLToPath } from "node:url";
+import { blockCapture } from "../../src/assembly/capture.ts";
+import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
+import { stageBlock } from "../blocks/memory/lib.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { guardFixture, probe } from "../cloud/v3-project.fixture.ts";
 
@@ -130,6 +134,70 @@ test("only remote hold is discoverable from cloud on a device-only host", async 
     }
     expect(readdirSync(root)).toEqual([]);
   } finally {
+    await assembly.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("missing shipped cloud entry only prevents device hold in a source checkout", async () => {
+  const { createAssembly } = await import("../../src/assembly/index.ts");
+  const root = mkdtempSync(join(tmpdir(), "forge-source-hold-"));
+  const memory = fileURLToPath(firstPartyBlocks["forge/memory"]!);
+  const staged = stageBlock("memory", join(root, "builtins"));
+  const open = blockCapture.open.bind(blockCapture);
+  const capture = spyOn(blockCapture, "open").mockImplementation((path) =>
+    open(path === memory ? staged : path),
+  );
+  const assembly = await createAssembly({
+    root,
+    deviceRoot: join(root, "device"),
+  });
+  const invoke = (op: string, input: unknown = {}) =>
+    assembly.catalog.invoke({
+      schemaVersion: "forge.invocation/1",
+      requestId: crypto.randomUUID(),
+      op,
+      input,
+      caller: "human",
+      context: {
+        actor: { kind: "human", id: "test" },
+        device: { id: assembly.deviceRoot },
+      },
+    });
+  try {
+    expect(
+      assembly.catalog.list().some(({ op }) => op === "cloud.remote-hold"),
+    ).toBe(false);
+    const shown = await invoke("config.show");
+    if (!shown.ok) throw new Error(shown.error.message);
+    expect(shown.result).not.toHaveProperty("effective.blocks.cloud");
+    const hold = await invoke("cloud.remote-hold");
+    expect(hold).toMatchObject({
+      ok: false,
+      error: {
+        code: "PROVIDER_MISSING",
+      },
+    });
+    if (!hold.ok) expect(hold.error.message).toContain("forge/cloud");
+    expect(JSON.stringify(hold)).not.toContain("config.yaml");
+    const { revision } = shown.result as { revision: string };
+    expect(
+      await invoke("config.apply", {
+        expectRevision: revision,
+        patch: [
+          {
+            op: "set",
+            path: "/blocks/memory",
+            value: { source: { builtin: "forge/memory" } },
+          },
+        ],
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await invoke("config.show")).not.toHaveProperty(
+      "result.effective.blocks.cloud",
+    );
+  } finally {
+    capture.mockRestore();
     await assembly.close();
     rmSync(root, { recursive: true, force: true });
   }

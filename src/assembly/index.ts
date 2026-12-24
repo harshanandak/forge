@@ -1903,11 +1903,6 @@ async function assemble(
           }
         : configured;
     let document = structuredClone(composition(show));
-    const deviceCloud = !call.inProject && !configured.configured && !fallback;
-    if (deviceCloud) {
-      const cloud = { source: { builtin: "forge/cloud" } };
-      document = { ...document, blocks: { ...document.blocks, cloud } };
-    }
     const reportReservations = reserveConfiguredReports(document.blocks);
     const blocks = new Map<string, CapturedBlock>();
     const candidates: McpCandidate[] = [];
@@ -2183,9 +2178,6 @@ async function assemble(
       candidates: candidates.filter(
         (entry) =>
           executable.has(entry.op) &&
-          (!deviceCloud ||
-            entry.blockId !== "forge/cloud" ||
-            entry.op === "cloud.remote-hold") &&
           (!fallback || DEVICE_MEMORY_OPS.has(entry.op)),
       ),
       unavailable,
@@ -2262,6 +2254,25 @@ async function assemble(
       }
     }
     return result;
+  }
+  function deviceHold(call: CallScope, show: ShowResult, required: boolean) {
+    const source = { builtin: "forge/cloud" };
+    const isolated = {
+      ...show,
+      configured: true,
+      instances: [{ name: "cloud", source, enabled: true }],
+      effective: { blocks: { cloud: { source } } },
+    };
+    const cloud = buildSnapshot(call, false, false, isolated, "configured");
+    if (
+      required &&
+      !cloud.candidates.some(({ op }) => op === "cloud.remote-hold")
+    )
+      refuse(
+        "PROVIDER_MISSING",
+        "Remote hold requires the shipped forge/cloud block, which could not be loaded. Reinstall Forge.",
+      );
+    return cloud;
   }
   function snapshotCopy(
     snap: ReturnType<typeof buildSnapshot>,
@@ -2506,7 +2517,16 @@ async function assemble(
         const current = mcpSnapshot(call);
         return mcpListedCandidates(current);
       }
-      const candidates = [...snapshot(call, true).candidates];
+      const current = snapshot(call, true);
+      const candidates = [...current.candidates];
+      if (!call.inProject && !current.show.configured && !current.fallback) {
+        const required = requestedOp === "remote.hold";
+        const cloud = deviceHold(call, current.show, required);
+        const hold = cloud.candidates.find(
+          ({ op }) => op === "cloud.remote-hold",
+        );
+        if (hold) candidates.push(hold);
+      }
       if (
         call.warnings.some(
           (warning) => warning.code === "PROJECT_CONFIG_UNAVAILABLE",
@@ -3388,15 +3408,19 @@ async function assemble(
         const load = () =>
           selected ?? (mcp ? mcpSnapshot(call) : snapshot(call, deviceMemory));
         let current = load();
+        if (
+          !mcp &&
+          !call.inProject &&
+          !current.show.configured &&
+          request.op.startsWith("cloud.")
+        ) {
+          if (request.op !== "cloud.remote-hold")
+            refuse("INPUT_INVALID", "This operation requires a Forge project.");
+          current = deviceHold(call, current.show, true);
+        }
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );
-        if (
-          !target &&
-          !call.inProject &&
-          current.catalog.list().includes(request.op)
-        )
-          refuse("INPUT_INVALID", "This operation requires a Forge project.");
         if (target !== undefined && target.declaration.effects.length > 0)
           clearSetupCache();
         beforeExecution = undefined;
