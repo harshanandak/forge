@@ -141,7 +141,7 @@ function linksValid(
   });
 }
 
-function created(frame: Frame, number: number, input: unknown) {
+export function createdResult(frame: Frame, number: number, input: unknown) {
   if (!isObject(input) || !frame.outcome) return undefined;
   const { id, prefix, ...item } = input as Record<string, string>;
   const links = input as unknown as Links;
@@ -983,7 +983,7 @@ export function verifyRecordFrame(
       throw refuse();
     const number = recordNumber(key);
     const prior = read(key);
-    const shown = create ? created(frame, number, value) : undefined;
+    const shown = create ? createdResult(frame, number, value) : undefined;
     if (
       !number ||
       (create && (prior || number !== floor + 1 || revision !== 1 || !shown)) ||

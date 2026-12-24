@@ -399,6 +399,7 @@ function admissionFrames(
   count: number,
   bodyBytes: number,
   lastBodyBytes = bodyBytes,
+  links: Record<number, { dependsOn: string[]; parent?: string }> = {},
 ) {
   const at = new Date(f.at).toISOString();
   const source = {
@@ -429,7 +430,7 @@ function admissionFrames(
           kind: "task",
           status: "open",
           labels: [],
-          dependsOn: [],
+          ...(links[number] ?? { dependsOn: [] }),
           createdAt: at,
         },
         updatedAt: at,
@@ -1337,11 +1338,8 @@ test("buildFrames refuses an issue floor beyond transcript capacity", () => {
   expect(message).toMatch(/transcript capacity/);
 });
 
-test("replays previously imported create frames whose outcome digest kept internal work ids", async () => {
-  const s = seed({ count: 51 });
-  using _s = { [Symbol.dispose]: () => s.cleanup() };
-  const { bundle } = await bundleFor(s, "legacy-outcome-links");
-  const pages = bundle.pages.map((page) => {
+function legacyCreatePages(pages: readonly string[]) {
+  return pages.map((page) => {
     const frames = JSON.parse(page) as Record<string, unknown>[];
     for (const frame of frames) {
       if (frame.operation !== "issue.create") continue;
@@ -1361,6 +1359,13 @@ test("replays previously imported create frames whose outcome digest kept intern
     }
     return canonicalJson(frames);
   });
+}
+
+test("replays previously imported create frames whose outcome digest kept internal work ids", async () => {
+  const s = seed({ count: 51 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "legacy-outcome-links");
+  const pages = legacyCreatePages(bundle.pages);
   const unsigned = {
     format: bundle.format,
     source: bundle.source,
@@ -1442,3 +1447,49 @@ test("fitting an import larger than the value cache reads each transcript page a
   expect(scanV3Records(db, image)).toHaveLength(issues);
   expect(Math.max(...reads)).toBe(1);
 });
+
+for (const prefix of ["forge", "work"]) {
+  test(`import fitting reloads create outcomes with ${prefix} links from digest-only frames`, () => {
+    const frames = admissionFrames(4, 10, 10, {
+      2: { dependsOn: [], parent: "work-1" },
+      3: { dependsOn: ["work-1"] },
+      4: { dependsOn: ["work-3"], parent: "work-2" },
+    }).slice(0, 4);
+    const bundle = bundleForFrames(frames, 4);
+    const pages =
+      prefix === "work" ? legacyCreatePages(bundle.pages) : bundle.pages;
+    const host = guardFixture(
+      { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+      { key: newKey() },
+    );
+    using _db = host.db;
+    const db = writableStore(host.storage);
+    const { counted, reads } = countPageReads(pages);
+    const image = recoverPortableTranscript(db, counted, refuseAdmit);
+    reads.fill(0);
+    image.values.clear();
+    image.valueCacheBytes = 0;
+    v3ImportFit(db, image, { pages });
+    expect(reads).toContain(1);
+    const results = Array.from(
+      image.entries.outcome.keys(),
+      (key) => readV3Value(db, image, "outcome", key)?.outcome.result,
+    );
+    expect(results).toHaveLength(4);
+    const expected = expect.arrayContaining([
+      expect.objectContaining({ id: "forge-1", dependsOn: [] }),
+      expect.objectContaining({
+        id: "forge-2",
+        parent: `${prefix}-1`,
+        dependsOn: [],
+      }),
+      expect.objectContaining({ id: "forge-3", dependsOn: [`${prefix}-1`] }),
+      expect.objectContaining({
+        id: "forge-4",
+        parent: `${prefix}-2`,
+        dependsOn: [`${prefix}-3`],
+      }),
+    ]) as unknown[];
+    expect(results).toEqual(expected);
+  }, 10_000);
+}
