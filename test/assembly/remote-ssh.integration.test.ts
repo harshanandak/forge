@@ -116,7 +116,7 @@ test.skipIf(notLinux)(
     );
     const output = outer.scrub(`${run.stdout}${run.stderr}`);
     expect(run.status, output).toBe(1);
-    expect(output).toContain("timed out after 20000ms");
+    expect(output).toContain("timed out after 1000ms");
     const reached = JSON.parse(
       readFileSync(join(outer.dir, "reached.json"), "utf8"),
     ) as [number, string][];
