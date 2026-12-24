@@ -2644,3 +2644,38 @@ test("verifyLogin never produces a confirmation code for a forged signature or c
     }),
   );
 }, 30_000);
+
+test("remove with usedElsewhere keeps both the shared credential and host-pins.json", async () => {
+  const r = rig();
+  try {
+    const first = await makeIssuerPair();
+    expect((await signedLogin(r, first)).exit).toBe(0);
+    const pinsPath = join(r.sb.home, ".forge", "cloud", HOST_PIN_FILE);
+    const pinsBefore = readFileSync(pinsPath, "utf8");
+    const credsBefore = readFileSync(r.sb.credentials, "utf8");
+    let bindingRemoved = false;
+    const store = credentialStore(openCloudFiles(r.sb.home), {
+      handles: r.handles,
+    });
+    const removed = await store.remove(
+      { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
+      {
+        checkActive: () => {},
+        usedElsewhere: () => true,
+        checkBinding: (id) => {
+          expect(id).toBeUndefined();
+        },
+        removeBinding: (id) => {
+          expect(id).toBeUndefined();
+          bindingRemoved = true;
+        },
+      },
+    );
+    expect(removed).toBeUndefined();
+    expect(bindingRemoved).toBe(true);
+    expect(readFileSync(r.sb.credentials, "utf8")).toBe(credsBefore);
+    expect(readFileSync(pinsPath, "utf8")).toBe(pinsBefore);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
