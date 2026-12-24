@@ -5,6 +5,7 @@ import {
   Mirror,
   readMirror,
 } from "../../cloud/src/mirror/index.ts";
+import { mirrorDigest } from "../../src/mirror-digest.ts";
 import type { DurableStorage } from "../../cloud/src/store.ts";
 import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
 
@@ -273,7 +274,24 @@ function inventory(rows: (typeof record)[]) {
     new Bun.CryptoHasher("sha256").update(s).digest("hex");
   return hash(
     JSON.stringify(
-      rows.map((r) => [r.key, r.revision, hash(JSON.stringify(r.body))]).sort(),
+      rows
+        .map((r) => [
+          r.collection,
+          r.key,
+          r.revision,
+          hash(JSON.stringify(r.body)),
+        ])
+        .sort(([ca, ka], [cb, kb]) =>
+          String(ca) < String(cb)
+            ? -1
+            : String(ca) > String(cb)
+              ? 1
+              : String(ka) < String(kb)
+                ? -1
+                : String(ka) > String(kb)
+                  ? 1
+                  : 0,
+        ),
     ),
   );
 }
@@ -483,4 +501,77 @@ test("changed subject or issuer cannot publish or delete", async () => {
     ).toBe(404);
     expect(snapshot()).toEqual(before);
   }
+}, 5000);
+test("inventory checksum distinguishes collection and ignores input order", () => {
+  const hash = (s: string) =>
+    new Bun.CryptoHasher("sha256").update(s).digest("hex");
+  const sums = mirrorDigest(hash);
+  const a = {
+    collection: "issue",
+    key: "forge/work/issue:work-1",
+    revision: 1,
+    digest: "a".repeat(64),
+  };
+  const b = { ...a, collection: "comment" };
+  const c = {
+    collection: "note",
+    key: "forge/memory/note/100000000",
+    revision: 2,
+    digest: "b".repeat(64),
+  };
+  expect(sums.inventory([a])).not.toBe(sums.inventory([b]));
+  expect(sums.inventory([c, b, a])).toBe(sums.inventory([a, b, c]));
+}, 5000);
+test("commit removes prior staged copies immediately on delete and replace", async () => {
+  for (const mode of ["delete", "replace"] as const) {
+    const { start, db } = await session();
+    const marker = "secret-body-" + mode;
+    const rows = Array.from({ length: 250 }, (_, i) => ({
+      ...record,
+      key: "forge/work/issue:work-" + (i + 1),
+      body: { title: i === 249 ? marker : "plain" },
+    }));
+    expect((await (await start(0, rows, rows))()).ok).toBe(true);
+    const target = rows[249]!;
+    const nextRows =
+      mode === "delete"
+        ? rows.slice(0, 249)
+        : [
+            ...rows.slice(0, 249),
+            { ...target, revision: 2, body: { title: "replacement" } },
+          ];
+    const change =
+      mode === "delete"
+        ? {
+            collection: target.collection,
+            key: target.key,
+            revision: 2,
+            deleted: true,
+          }
+        : nextRows[249]!;
+    expect((await (await start(1, nextRows, [change]))()).ok).toBe(true);
+    for (const table of [
+      "live",
+      "records",
+      "chunks",
+      "uploads",
+      "state",
+      "publisher",
+    ])
+      expect(
+        JSON.stringify(db.query("SELECT * FROM " + table).all()).includes(
+          marker,
+        ),
+      ).toBe(false);
+  }
+}, 10000);
+test("begin accepts 20000 changes and count and refuses one above", async () => {
+  const { send } = await session();
+  for (const [changes, count, status] of [
+    [20000, 20000, 200],
+    [20001, 20000, 400],
+    [20000, 20001, 400],
+    [20001, 20001, 400],
+  ] as const)
+    expect((await send({ ...begin, changes, count })).status).toBe(status);
 }, 5000);
