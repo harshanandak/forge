@@ -18,7 +18,7 @@
     },
     "preview": {
       "x-cli-switch": true,
-      "description": "Report whether the move could work and change nothing on either host or here."
+      "description": "Report whether the move could work; only reads both hosts and changes no project data and nothing in this checkout."
     }
   },
   "additionalProperties": true
