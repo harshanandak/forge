@@ -1,5 +1,12 @@
 import { timingSafeEqual } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +26,7 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
+import { LocalState } from "../../src/assembly/state.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { runCli } from "../../src/surface/cli.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
@@ -54,15 +62,34 @@ const { createServeV3Host } = (await import(
 const PREFIX = `project/${fx.PROJECT_ID.replaceAll("-", "").slice(0, 16)}`;
 const agent = { kind: "agent", id: "a1" } as const;
 
+const shippedPath = (id: string) => fileURLToPath(firstPartyBlocks[id]!);
+function stageCloudBlock(into: string): string {
+  const source = shippedPath("forge/cloud");
+  const target = join(into, "cloud");
+  cpSync(source, target, {
+    recursive: true,
+    filter: (path) => !path.endsWith(".cts"),
+  });
+  writeFileSync(
+    join(target, "entry.cjs"),
+    new Bun.Transpiler({ loader: "ts" }).transformSync(
+      readFileSync(join(source, "entry.cts"), "utf8"),
+    ),
+  );
+  return target;
+}
+
 let staging: string;
 let capture: ReturnType<typeof spyOn<typeof blockCapture, "open">>;
 beforeAll(() => {
   staging = mkdtempSync(join(tmpdir(), "forge-cloud-memory-"));
-  const shipped = fileURLToPath(firstPartyBlocks["forge/memory"]!);
-  const staged = stageBlock("memory", staging);
+  const staged = new Map([
+    [shippedPath("forge/memory"), stageBlock("memory", staging)],
+    [shippedPath("forge/cloud"), stageCloudBlock(staging)],
+  ]);
   const open = blockCapture.open.bind(blockCapture);
   capture = spyOn(blockCapture, "open").mockImplementation((path, ...rest) =>
-    open(path === shipped ? staged : path, ...rest),
+    open(staged.get(path) ?? path, ...rest),
   );
 });
 afterAll(() => {
@@ -172,6 +199,7 @@ const CONFIG = JSON.stringify({
       source: { builtin: "forge/memory" },
       config: { levels: { human: "nearest", agent: "project" } },
     },
+    cloud: { source: { builtin: "forge/cloud" } },
   },
 });
 
@@ -209,13 +237,26 @@ async function machine(
         HOME: s.home,
         FORGE_DEVICE_ID: device,
       },
-      cloudLogin: {
-        fetch: (url, init) => {
-          const body = init.body ?? "";
-          calls.push({ op: (JSON.parse(body) as { op: string }).op, body });
-          return target.fetch(url, init);
+      cloudLogin: Object.assign(
+        {
+          fetch: ((url, init) => {
+            const body = init.body ?? "";
+            calls.push({ op: (JSON.parse(body) as { op: string }).op, body });
+            return target.fetch(url, init);
+          }) satisfies CloudFetch,
+          wait: () => Promise.resolve(),
+          progress: () => undefined,
+          healthCheck: () => Promise.resolve(true),
+          readTokenFile: () => fx.tokenFor(),
         },
-      },
+        {
+          handles: {
+            kind: "unavailable",
+            reason: "no store in this test",
+            remedy: "none",
+          },
+        },
+      ),
     },
   });
   const context = localContext(assembly, agent);
@@ -224,8 +265,14 @@ async function machine(
     bind,
     context,
     assembly,
+    root: s.root,
     store: join(s.root, ".forge", "state.sqlite"),
     device: join(s.deviceRoot, "records.sqlite"),
+    connect: (op: string, input: object): Promise<ResultEnvelope> =>
+      dispatch(assembly.catalog, op, input, {
+        caller: "human",
+        context: localContext(assembly, { kind: "human", id: "h1" }),
+      }),
     call: (op: string, input: object): Promise<ResultEnvelope> =>
       dispatch(assembly.catalog, op, input, { caller: "agent", context }),
     async close() {
@@ -506,6 +553,254 @@ test("older local project notes are reported as local only and stay in place", (
     undefined,
     false,
   ));
+
+const SHARED_ID = `${PREFIX}/note-1`;
+const LOCAL_READ = "MEMORY_THIS_DEVICE_ONLY";
+const memoryCodes = ({ warnings }: ResultEnvelope) =>
+  warnings.map(({ code }) => code).filter((code) => code.startsWith("MEMORY_"));
+async function openStore(m: Machine, identity?: string) {
+  const state = new LocalState(m.store);
+  try {
+    const owner = (await state.open(true))!;
+    if (identity !== undefined)
+      owner.put(
+        "forge/core-project",
+        "identity",
+        { id: identity },
+        { kind: "agent", id: "a1" },
+        { expectRevision: 0 },
+      );
+  } finally {
+    await state.close();
+  }
+}
+const localReads = (id: string) =>
+  [
+    ["memory.list", { level: "project" }],
+    ["memory.show", { id }],
+    ["memory.export", { level: "project" }],
+  ] as const;
+const readAll = async (m: Machine, id: string) => {
+  const answers: ResultEnvelope[] = [];
+  for (const [op, input] of localReads(id))
+    answers.push(await m.call(op, input));
+  return answers;
+};
+
+test("older notes that share a number with a shared note read and export unchanged, offline, and say they are only on this device", () => {
+  let down = false;
+  return pair(
+    cloudHost,
+    async (a, b) => {
+      await openStore(a, PREFIX.slice("project/".length));
+      for (const input of [
+        {
+          text: "older alpha",
+          tags: ["older-tag"],
+          kind: "brainstorm",
+          rawTrail: ["older-trail"],
+        },
+        { text: "older beta", links: [SHARED_ID] },
+        { text: "older gamma" },
+      ])
+        done(await a.call("memory.add", { ...input, level: "project" }));
+      const before = await readAll(a, SHARED_ID);
+      expect(before.map(memoryCodes)).toEqual([[], [], []]);
+      expect(done(before[0]!)).toMatchObject({ notes: { length: 3 } });
+      const rows = await stateRows(a.store, "forge/memory");
+
+      await b.bind();
+      done(await b.call("memory.add", { ...note, text: "shared words" }));
+      await a.bind();
+      expect((await search(a, "shared")).hits).toMatchObject([
+        { id: SHARED_ID, text: { text: "shared words" } },
+      ]);
+
+      down = true;
+      const sent = a.calls.length;
+      const after = await readAll(a, SHARED_ID);
+      expect(after.map(done)).toEqual(before.map(done));
+      expect(done(after[1]!)).toMatchObject({
+        note: { id: SHARED_ID, text: { text: "older alpha" } },
+      });
+      expect(after.map(memoryCodes)).toEqual([
+        [LOCAL_READ],
+        [LOCAL_READ],
+        [LOCAL_READ],
+      ]);
+      expect(after[1]!.warnings[0]!.message).toContain(
+        "memory search level=project",
+      );
+      const unlevelled = await a.call("memory.list", {});
+      expect(memoryCodes(unlevelled)).toEqual([LOCAL_READ]);
+      const viaMcp = (await createMcpHandlers(
+        a.assembly.catalog,
+        { expose: ["memory.show"] },
+        { context: a.context },
+      ).callTool("catalog_call", {
+        op: "memory.show",
+        input: { id: SHARED_ID },
+      }))!;
+      expect(memoryCodes(viaMcp)).toEqual([LOCAL_READ]);
+
+      expect(a.calls).toHaveLength(sent);
+      const outgoing = a.calls.map(({ body }) => body).join("\n");
+      for (const kept of ["older", SHARED_ID])
+        expect(outgoing).not.toContain(kept);
+      expect(await stateRows(a.store, "forge/memory")).toEqual(rows);
+    },
+    (fetch) => (url, init) =>
+      down ? Promise.reject(new Error("no network")) : fetch(url, init),
+    false,
+  );
+});
+
+test("device notes on a connected project carry no project note warning", () =>
+  lone(never, async (m) => {
+    const { id } = done(
+      await m.call("memory.add", { text: "private", level: "device" }),
+    ) as { id: string };
+    for (const [op, input] of [
+      ["memory.list", { level: "device" }],
+      ["memory.show", { id }],
+      ["memory.export", { level: "device" }],
+    ] as const)
+      expect(memoryCodes(await m.call(op, input))).toEqual([]);
+  }));
+
+test("an export of more than one page walks to the same notes after connecting", () =>
+  pair(
+    cloudHost,
+    async (a) => {
+      for (let i = 1; i <= 27; i++)
+        done(await a.call("memory.add", { ...note, text: `older page ${i}` }));
+      const walk = async () => {
+        const pages: Record<string, unknown>[] = [];
+        let after: unknown;
+        do {
+          const page = done(
+            await a.call("memory.export", {
+              level: "project",
+              ...(after === undefined ? {} : { after }),
+            }),
+          ) as Record<string, unknown>;
+          pages.push(page);
+          after = page.next;
+        } while (after !== undefined);
+        return pages;
+      };
+      const before = await walk();
+      expect(before.map(({ count }) => count)).toEqual([25, 2]);
+      await a.bind();
+      expect(await walk()).toEqual(before);
+      expect(a.calls).toEqual([]);
+    },
+    undefined,
+    false,
+  ));
+
+const loginAnswers = () =>
+  fx.network(
+    () => fx.json(fx.startBody({ device: "laptop" })),
+    () => fx.approved(fx.credentialJson(Date.now(), { device: "laptop" })),
+  ).fetch;
+const CONNECTS = [
+  ["cloud.login", { origin: fx.ORIGIN, project: fx.PROJECT }],
+  [
+    "cloud.remote-connect",
+    {
+      url: "http://192.168.1.10:8787",
+      project: fx.PROJECT,
+      tokenFile: "device-token.txt",
+    },
+  ],
+] as const;
+async function unconnected(run: (m: Machine) => Promise<void>) {
+  const m = await machine(
+    "laptop",
+    { project: fx.PROJECT, fetch: loginAnswers() },
+    fx.entry(Date.now()),
+  );
+  try {
+    await run(m);
+  } finally {
+    await m.close();
+  }
+}
+
+test.each(CONNECTS)(
+  "%s warns about older project notes and names the commands that read and export them",
+  (op, input) =>
+    unconnected(async (m) => {
+      done(await m.call("memory.add", { ...note, text: "older words" }));
+      const rows = await stateRows(m.store, "forge/memory");
+      const connected = await m.connect(op, input);
+      expect(done(connected)).toMatchObject({ binding: "created" });
+      expect(memoryCodes(connected)).toEqual(["MEMORY_LOCAL_ONLY_NOTES"]);
+      const { message } = connected.warnings.find(({ code }) =>
+        code.startsWith("MEMORY_"),
+      )!;
+      expect(message).toContain("forge memory list --level project");
+      expect(message).toContain("forge memory export --level project");
+      expect(m.calls.map(({ body }) => body).join("\n")).not.toContain("older");
+      expect(await stateRows(m.store, "forge/memory")).toEqual(rows);
+    }),
+);
+
+test("connecting with only forgotten notes does not warn, and reads still say they cover this device only", () =>
+  unconnected(async (m) => {
+    const { id } = done(await m.call("memory.add", note)) as { id: string };
+    done(
+      await m.call("memory.forget", {
+        id,
+        approval: { by: "agent", reason: "not needed" },
+      }),
+    );
+    const connected = await m.connect(...CONNECTS[0]);
+    done(connected);
+    expect(memoryCodes(connected)).toEqual([]);
+    const listed = await m.call("memory.list", { level: "project" });
+    expect(done(listed)).toMatchObject({ notes: [] });
+    expect(memoryCodes(listed)).toEqual([LOCAL_READ]);
+  }));
+
+test.each([
+  ["no local store", false],
+  ["a store with no project identity", true],
+] as const)(
+  "connecting with %s does not warn, and reads are empty and say they cover this device only",
+  (_name, store) =>
+    unconnected(async (m) => {
+      if (store) await openStore(m);
+      const connected = await m.connect(...CONNECTS[0]);
+      done(connected);
+      expect(memoryCodes(connected)).toEqual([]);
+      const [listed, shown, exported] = await readAll(m, SHARED_ID);
+      expect(done(listed!)).toMatchObject({ notes: [], truncated: false });
+      expect(done(shown!)).toEqual({ status: "not_found" });
+      expect(done(exported!)).toMatchObject({ count: 0, notes: [] });
+      for (const answer of [listed!, shown!, exported!])
+        expect(memoryCodes(answer)).toEqual([LOCAL_READ]);
+      expect(existsSync(m.store)).toBe(store);
+    }),
+);
+
+test.each(CONNECTS)(
+  "%s succeeds and says so when the local store cannot be read",
+  (op, input) =>
+    unconnected(async (m) => {
+      writeFileSync(m.store, "not a database ".repeat(100));
+      const connected = await m.connect(op, input);
+      expect(done(connected)).toMatchObject({ binding: "created" });
+      expect(memoryCodes(connected)).toEqual([
+        "MEMORY_LOCAL_ONLY_NOTES_UNKNOWN",
+      ]);
+      expect(JSON.stringify(connected.warnings)).not.toContain(m.root);
+      expect(await m.call("memory.list", { level: "project" })).toMatchObject({
+        ok: false,
+      });
+    }),
+);
 
 test("an unreachable server fails project add and search and writes nothing locally", () =>
   lone(never, async (m) => {
