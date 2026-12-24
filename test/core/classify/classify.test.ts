@@ -249,11 +249,13 @@ test("a declared label above the sink ceiling redacts the whole text", () => {
   expect(result.rendered).toBe("[redacted]");
 }, 30_000);
 
-test("normalizeForClassification decodes escaped quotes, slashes and backslashes", () => {
-  expect(
-    normalizeForClassification(String.raw`\"password\":\"myPass99\"`),
-  ).toBe(`"password":"myPass99"`);
-  expect(normalizeForClassification(String.raw`a\/b\\c`)).toBe(`a/b\\c`);
+test("normalizeForClassification preserves windows paths and regex backslashes", () => {
+  expect(normalizeForClassification(String.raw`C:\new\path`)).toBe(
+    String.raw`C:\new\path`,
+  );
+  expect(normalizeForClassification(String.raw`\"a\/b\\c\"`)).toBe(
+    String.raw`\"a\/b\\c\"`,
+  );
 }, 30_000);
 
 test("classify still detects secrets preceded by a prefix longer than 64 characters", () => {

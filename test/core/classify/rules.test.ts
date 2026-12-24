@@ -136,8 +136,54 @@ test("the classification schema declares the label enum and the egress ceiling",
 test("patterns avoid unbounded backtracking prefixes", () => {
   const byId = new Map(DETECTOR_RULES.map((rule) => [rule.id, rule.source]));
   expect(byId.get("forge/named-secret")).not.toContain("\\b[\\w-]*");
-  expect(byId.get("url-password")).toStartWith("(?<![");
-  expect(byId.get("pii/EMAIL_ADDRESS")).toStartWith("(?<![");
+  expect(byId.get("url-password")).toContain("{0,64}");
+  expect(byId.get("pii/EMAIL_ADDRESS")).toContain("{1,64}");
+  expect(byId.get("forge/flag-secret")).toContain("{0,64}");
+  expect(byId.get("private-key")).toContain("(?!");
+}, 30_000);
+
+test("email rule finds second address after separators", () => {
+  const emailDef = DETECTOR_RULES.find((r) => r.id === "pii/EMAIL_ADDRESS")!;
+  const pattern = compileRule(emailDef, "g").pattern;
+  for (const input of [
+    "from=alice@example.com&to=bob@example.org",
+    "mailto:alice@example.com?cc=bob@example.org",
+    "https://api.test/alice@example.com/bob@example.org",
+  ]) {
+    const matches = [...input.matchAll(pattern)].map((m) => m[0]);
+    expect(matches.length, input).toBe(2);
+  }
+}, 30_000);
+
+test("every detector rule stays linear up to 100k chars on adversarial inputs", () => {
+  const begin = "-----BE" + "GIN";
+  const key = "PRIVATE " + "KEY";
+  const samples = (size: number) => [
+    "ab-".repeat(Math.floor(size / 3)),
+    "--secret" + " ".repeat(size) + '"',
+    "--" + "secret".repeat(Math.floor(size / 6)),
+    `${begin} ${key}-----\n`.repeat(Math.floor(size / 28)),
+  ];
+  const half = samples(50_000);
+  const full = samples(100_000);
+  for (const def of DETECTOR_RULES) {
+    const re = compileRule(def, "gd").pattern;
+    for (let i = 0; i < half.length; i++) {
+      for (const _ of "warmup".matchAll(re)) {
+      }
+      const t0 = performance.now();
+      for (const _ of half[i]!.matchAll(re)) {
+      }
+      const halfMs = Math.max(performance.now() - t0, 1);
+      const t1 = performance.now();
+      for (const _ of full[i]!.matchAll(re)) {
+      }
+      const fullMs = performance.now() - t1;
+      expect(fullMs, `${def.id} sample ${i}`).toBeLessThan(
+        Math.max(halfMs * 6, 150),
+      );
+    }
+  }
 }, 30_000);
 
 test("url-password and email rules keep matching across prefixes", () => {

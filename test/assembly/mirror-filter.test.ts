@@ -1,9 +1,16 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
-import { filterMirrorSource } from "../../src/assembly/mirror-filter.ts";
+import {
+  filterMirrorSource,
+  MIRROR_FILTER_VERSION,
+} from "../../src/assembly/mirror-filter.ts";
 import {
   mirrorDelta,
   type MirrorRecord,
 } from "../../src/assembly/mirror-source.ts";
+import { secretShapePolicy } from "../../src/blocks/agent-config/secrets.ts";
+import { DETECTOR_RULES } from "../../src/core/classify/rules.ts";
+import { canonicalJson } from "../../src/core/config/pointer.ts";
 
 const issue = "forge/work/issue:work-1";
 const comment = "forge/work/comment:work-1:1";
@@ -534,4 +541,161 @@ test("raw short captured values with a digit still spread", () => {
   expect(result.records.has(issue)).toBe(false);
   expect(result.records.has(note)).toBe(false);
   expect(result.report.byReason.repeated).toBe(1);
+}, 5000);
+
+test("escaped single quotes and escaped url slashes are caught in filter views", () => {
+  const first = filterMirrorSource(
+    snapshot([
+      [issue, { body: String.raw`{\'password\':\'myPass99\'}` }],
+      [note, { text: "myPass99" }],
+    ]),
+  );
+  expect(first.records.has(issue)).toBe(false);
+  expect(first.records.has(note)).toBe(false);
+  const second = filterMirrorSource(
+    snapshot([
+      [
+        issue,
+        { body: String.raw`postgres:\/\/user:p%2Fss1234@10.0.0.5:5432/app` },
+      ],
+      [note, { text: "p/ss1234" }],
+    ]),
+  );
+  expect(second.records.has(issue)).toBe(false);
+  expect(second.records.has(note)).toBe(false);
+}, 5000);
+
+test("run-based repeat extraction covers punctuation, quotes, json escapes and skips safe identifiers", () => {
+  const basic = Buffer.from("user:myPass99!", "utf8").toString("base64");
+  for (const [source, repeat, safe] of [
+    ["password=s3cr3t99: invalid", "s3cr3t99", "invalid"],
+    ["**password=s3cr3t99**", "s3cr3t99", "unrelated"],
+    ["?client_secret=tok1234567#done", "tok1234567", "done"],
+    [String.raw`{"password":"s3cr3t99\nnext"}`, "s3cr3t99", "next"],
+    [String.raw`{"password":"s3cr3t99\r\nnext"}`, "s3cr3t99", "next"],
+    ["Authorization: myKey998877 (staging)", "myKey998877", "staging"],
+    [`Authorization: Basic "${basic}"`, "myPass99!", "Authorization"],
+    ["Token myTok3n999;realm=prod", "myTok3n999", "prod"],
+    [String.raw`{"password":"abc\"def99"}`, 'abc"def99', "unrelated"],
+    ["tokens=v1,realToken9988", "realToken9988", "v1"],
+    ["postgres://user:p%40ss1234@db.example.org/app", "p@ss1234", "example"],
+  ] as const) {
+    const other = "forge/memory/note/000000002";
+    const result = filterMirrorSource(
+      snapshot([
+        [issue, { body: source }],
+        [note, { text: repeat }],
+        [other, { text: safe }],
+      ]),
+    );
+    expect(result.records.has(issue), source).toBe(false);
+    expect(result.records.has(note), source + " -> " + repeat).toBe(false);
+    expect(result.records.has(other), source + " safe " + safe).toBe(true);
+  }
+  const skipped = filterMirrorSource(
+    snapshot([
+      [issue, { body: "tokens=work-123,2026-12-25,1234567,realTok9988" }],
+      [note, { text: "see work-123 on 2026-12-25 build 1234567" }],
+    ]),
+  );
+  expect(skipped.records.has(issue)).toBe(false);
+  expect(skipped.records.has(note)).toBe(true);
+}, 5000);
+
+test("window scanning crosses the 100k boundary and reads beyond it", () => {
+  const boundaryFiller = "x".repeat(99_990);
+  const tailFiller = "y".repeat(20_000);
+  const result = filterMirrorSource(
+    snapshot([
+      [
+        issue,
+        {
+          body:
+            boundaryFiller +
+            " password=bndTok99 " +
+            tailFiller +
+            " password=endTok88 ",
+        },
+      ],
+      [note, { text: "bndTok99" }],
+      ["forge/memory/note/000000002", { text: "endTok88" }],
+    ]),
+  );
+  expect(result.records.has(issue)).toBe(false);
+  expect(result.records.has(note)).toBe(false);
+  expect(result.records.has("forge/memory/note/000000002")).toBe(false);
+  expect(result.report.byReason.tooLong).toBe(1);
+  expect(result.report.byReason.repeated).toBe(2);
+}, 15000);
+
+test("standalone basic credential, split key-value, three-part split and encoded repeats are held", () => {
+  const encoded = Buffer.from("user:basPass99!", "utf8").toString("base64");
+  const basic = filterMirrorSource(
+    snapshot([
+      [issue, { body: "Basic " + encoded }],
+      [note, { text: "basPass99!" }],
+    ]),
+  );
+  expect(basic.records.has(issue)).toBe(false);
+  expect(basic.records.has(note)).toBe(false);
+
+  const keyVal = filterMirrorSource(
+    snapshot([
+      [issue, { password: "kvSec9988" }],
+      [note, { text: "kvSec9988" }],
+    ]),
+  );
+  expect(keyVal.records.has(issue)).toBe(false);
+  expect(keyVal.records.has(note)).toBe(false);
+
+  const threePart = filterMirrorSource(
+    snapshot([[issue, { labels: ["gh", "p_", tail] }]]),
+  );
+  expect(threePart.records.size).toBe(0);
+
+  const hexSecret = "hx9k2mQp7wR4";
+  const hexWrapped = Buffer.from("password=" + hexSecret, "utf8").toString(
+    "hex",
+  );
+  const hexResult = filterMirrorSource(
+    snapshot([
+      [issue, { body: hexWrapped }],
+      [note, { text: hexSecret }],
+    ]),
+  );
+  expect(hexResult.records.has(issue)).toBe(false);
+  expect(hexResult.records.has(note)).toBe(false);
+
+  const innerSecret = "nst9k2mQp7wR";
+  const inner = Buffer.from("password=" + innerSecret, "utf8").toString(
+    "base64",
+  );
+  const outer = Buffer.from(inner, "utf8").toString("base64");
+  const nestedResult = filterMirrorSource(
+    snapshot([
+      [issue, { body: outer }],
+      [note, { text: innerSecret }],
+    ]),
+  );
+  expect(nestedResult.records.has(issue)).toBe(false);
+  expect(nestedResult.records.has(note)).toBe(false);
+}, 5000);
+
+test("policy digest includes filter version, detector rules and secret shape policy", () => {
+  const hash = (value: unknown) =>
+    createHash("sha256").update(canonicalJson(value)).digest("hex");
+  const expectedPolicy = hash([
+    MIRROR_FILTER_VERSION,
+    DETECTOR_RULES,
+    secretShapePolicy,
+  ]);
+  const value = { value: { title: "ok" }, updatedAt: "2026-01-01T00:00:00Z" };
+  const recordDigest = hash([expectedPolicy, value]);
+  const expectedDigest = hash([
+    expectedPolicy,
+    [[issue, { revision: 1, digest: recordDigest }]],
+  ]);
+  const result = filterMirrorSource(snapshot([[issue, { title: "ok" }]]));
+  expect(result.inventory.get(issue)?.digest).toBe(recordDigest);
+  expect(result.digest).toBe(expectedDigest);
 }, 5000);
