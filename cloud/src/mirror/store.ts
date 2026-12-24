@@ -3,7 +3,7 @@ import { canonicalJson, isObject } from "../../../src/core/config/pointer.ts";
 import type { DurableStorage } from "../store.ts";
 
 export type Storage = Pick<DurableStorage, "sql" | "transactionSync">;
-type Pin = { name: string; source: string };
+type Pin = { name: string; source: string; issuer: string; subject: string };
 const MAX_BYTES = 1048576,
   MAX_ROWS = 100,
   TTL = 3600000;
@@ -14,6 +14,11 @@ const denied = () => new Response("publisher not configured", { status: 403 });
 const ok = () => Response.json({});
 const natural = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const matchesPin = (row: Record<string, unknown> | undefined, pin: Pin) =>
+  row?.name === pin.name &&
+  row.source === pin.source &&
+  row.issuer === pin.issuer &&
+  row.subject === pin.subject;
 
 export function publisher(storage: Storage, pin: Pin, command: unknown) {
   if (!isObject(command)) return bad();
@@ -28,23 +33,25 @@ export function publisher(storage: Storage, pin: Pin, command: unknown) {
       return bad();
     const sql = storage.sql;
     sql.exec(
-      "CREATE TABLE IF NOT EXISTS publisher(singleton INTEGER PRIMARY KEY,name TEXT,source TEXT,hash TEXT,expires INTEGER,epoch INTEGER)",
+      "CREATE TABLE IF NOT EXISTS publisher(singleton INTEGER PRIMARY KEY,name TEXT,source TEXT,issuer TEXT,subject TEXT,hash TEXT,expires INTEGER,epoch INTEGER)",
     );
+    const active = sql
+      .exec("SELECT * FROM publisher WHERE singleton=1")
+      .toArray()[0];
     if (
       action === "create" &&
-      sql
-        .exec(
-          "SELECT 1 FROM publisher WHERE hash IS NOT NULL AND expires>?",
-          Date.now(),
-        )
-        .toArray().length
+      matchesPin(active, pin) &&
+      typeof active?.hash === "string" &&
+      Number(active.expires) > Date.now()
     )
       return bad();
     const token = action !== "revoke" ? randomBytes(32).toString("hex") : null;
     sql.exec(
-      "INSERT INTO publisher VALUES(1,?,?,?,?,1) ON CONFLICT(singleton) DO UPDATE SET name=excluded.name,source=excluded.source,hash=excluded.hash,expires=excluded.expires,epoch=epoch+1",
+      "INSERT INTO publisher VALUES(1,?,?,?,?,?,?,1) ON CONFLICT(singleton) DO UPDATE SET name=excluded.name,source=excluded.source,issuer=excluded.issuer,subject=excluded.subject,hash=excluded.hash,expires=excluded.expires,epoch=epoch+1",
       pin.name,
       pin.source,
+      pin.issuer,
+      pin.subject,
       token ? hash(token) : null,
       token ? Number(expires) : 0,
     );
@@ -72,9 +79,8 @@ export async function stage(storage: Storage, pin: Pin, request: Request) {
   function authorize() {
     const row = run("SELECT * FROM publisher WHERE singleton=1");
     if (
-      row?.name === pin.name &&
-      row.source === pin.source &&
-      typeof row.hash === "string" &&
+      matchesPin(row, pin) &&
+      typeof row?.hash === "string" &&
       Number(row.expires) > Date.now() &&
       timingSafeEqual(Buffer.from(row.hash), Buffer.from(hash(token!)))
     )
