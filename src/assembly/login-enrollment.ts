@@ -12,7 +12,7 @@ export interface Enrollment {
   privateKey?: string;
 }
 
-export function deviceKeys() {
+export function deviceKeys(): { deviceKeyId: string; privateKey: string } {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const raw = Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url");
   return {
@@ -32,7 +32,7 @@ function refuse(
 export function checkPin(
   previous: Enrollment | undefined,
   next: Enrollment | undefined,
-) {
+): void {
   if (!previous) return;
   if (!next)
     refuse(
@@ -68,7 +68,7 @@ export async function verifyLogin(
   keys: ReturnType<typeof deviceKeys>,
   now: number,
   pin: string | undefined,
-) {
+): Promise<{ text: string; enrollment?: Enrollment }> {
   let value: Record<string, unknown>;
   try {
     value = JSON.parse(text) as Record<string, unknown>;
