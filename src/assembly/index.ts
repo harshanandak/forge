@@ -3570,12 +3570,14 @@ async function assemble(
         const fromCloud = async (
           runtime: Pick<Runtime, "preflight">,
           cloudRequest = request,
+          localFallback = false,
         ) => {
           if (!cloudNeeded) return undefined;
           const { selectCloud } =
             cloudAuthorityMod ?? (await ensureCloud()).authority;
           return selectCloud(
             {
+              localFallback,
               root,
               stateRoot,
               deviceRoot,
@@ -4935,7 +4937,7 @@ async function assemble(
           )?.op;
           result = await combinedSearch(
             request.input as Record<string, unknown>,
-            (input) => fromCloud(runtime, { ...request, input }),
+            (input) => fromCloud(runtime, { ...request, input }, true),
             (input, read) =>
               runtime.invoke(
                 {
