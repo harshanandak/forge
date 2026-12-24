@@ -18,6 +18,7 @@ import { writableStore } from "../../cloud/src/store.ts";
 import { importV3 } from "../../cloud/src/v3-import.ts";
 import {
   PAGE_BYTES,
+  bucketAdmissionBytes,
   transcriptAdmissionBytes,
 } from "../../cloud/src/v3-store.ts";
 import { convertV3, type V3LocalProjection } from "../../tools/import-v3.ts";
@@ -343,17 +344,30 @@ test("a preview's counts equal what a real conversion and import of the same sou
   });
 });
 
-test("a project over only the host transcript limit names that limit with its measured value", async () => {
+test("a project over the host's byte limits names each exceeded limit with its measured value", async () => {
   const report = await measured(projection(500, "é".repeat(40_000)));
   expect(limitOf(report.limits, "transcriptPages").fits).toBe(true);
-  const transcript = limitOf(report.limits, "transcriptBytes");
-  expect(transcript.limit).toBe(transcriptAdmissionBytes());
-  expect(transcript.measured).toBeGreaterThan(transcript.limit);
-  expect(transcript.fits).toBe(false);
+  const limits = new Map(report.limits.map(({ name, limit }) => [name, limit]));
+  expect(limits.get("transcriptBytes")).toBe(transcriptAdmissionBytes());
+  expect(limits.get("snapshotBytes")).toBe(bucketAdmissionBytes());
   expect(report.wouldBeRefused).toBe(true);
-  expect(report.blockers.map(({ name }) => name)).toEqual(["transcriptBytes"]);
-  expect(report.blockers[0]!.reason).toContain(String(transcript.measured));
+  expect(report.blockers.map(({ name }) => name)).toEqual([
+    "transcriptBytes",
+    "snapshotBytes",
+  ]);
+  for (const { name, reason } of report.blockers) {
+    const exceeded = limitOf(report.limits, name);
+    expect(exceeded.measured).toBeGreaterThan(exceeded.limit);
+    expect(exceeded.fits).toBe(false);
+    expect(reason).toContain(String(exceeded.measured));
+  }
   expect(limitOf(report.limits, "checkpointBuckets").measured).toBe("unknown");
+});
+
+test("one oversized frame without a lease is the only blocker", async () => {
+  const report = await measured(projection(1, "漢".repeat(50_000)));
+  expect(report.wouldBeRefused).toBe(true);
+  expect(report.blockers.map(({ name }) => name)).toEqual(["frameBytes"]);
 });
 
 test("a live lease and an oversized frame are both named and later sizes stay unknown", async () => {
@@ -407,19 +421,27 @@ test("a synthetic project of 12,507 work records gives its full report", async (
   );
   expect(report.carried.issues! + report.carried.comments!).toBe(records);
   expect(report.carried.frames).toBe(records + 2_500);
+  const empty = [
+    "state_leases",
+    "state_requests",
+    "domain_cloud_requests",
+    "domain_cloud_command_receipts",
+  ];
+  for (const name of empty)
+    expect(limitOf(report.limits, name).measured).toBe(0);
   for (const { name, limit, measured: size, fits } of [
     ...report.limits,
     ...report.laterUse,
   ]) {
     if (name === "portableObjectBytes" || size === "unknown") continue;
-    expect(size).toBeGreaterThan(0);
+    if (!empty.includes(name)) expect(size).toBeGreaterThan(0);
     expect(fits).toBe(size <= limit);
   }
   for (const name of ["transcriptBytes", "snapshotBytes", "directoryBytes"])
     expect(limitOf(report.limits, name).measured).not.toBe("unknown");
-  expect(report.wouldBeRefused).toBe(
-    report.limits.some(({ fits }) => fits === false),
-  );
+  expect(report.wouldBeRefused).toBe(false);
+  expect(report.blockers).toEqual([]);
+  expect(report.warnings).toEqual([]);
 });
 
 test("--preview with --out is refused and creates no folder", async () => {
