@@ -1809,15 +1809,6 @@ async function assemble(
     }
     return { docs, instance: configured };
   }
-  function readyBindings(catalog: Catalog, name: string): void {
-    for (const binding of catalog.bindings(name)) {
-      if (binding.provider !== "core" || !assemblyProvides(binding.interface))
-        refuse(
-          "PROVIDER_MISSING",
-          `No assembled provider for ${name}.${binding.slot} (${binding.interface})`,
-        );
-    }
-  }
   function unavailableBlock(
     name: string,
     instance: BlockInstance,
@@ -1916,11 +1907,6 @@ async function assemble(
     const blocks = new Map<string, CapturedBlock>();
     const candidates: McpCandidate[] = [];
     const unavailable: UnavailableBlock[] = [];
-    let active = new Catalog(
-      { schemaVersion: "forge.config/1", blocks: {} },
-      new Map(),
-      version,
-    );
     const nounOwners = new Map<string, string[]>();
     const cliOwners = new Map<string, string[]>();
     const shippedNouns = new Set(
@@ -2162,22 +2148,11 @@ async function assemble(
           });
         blocks.set(name, block);
         candidates.push(...entries);
-        active = checked;
       } catch (error) {
         unavailable.push(unavailableBlock(name, instance, error));
       }
     }
-    // Adding a provider can implicitly bind a previously optional slot. Check
-    // the completed composition, including consumers captured before providers.
-    for (const name of blocks.keys()) {
-      try {
-        readyBindings(active, name);
-      } catch (error) {
-        unavailable.push(unavailableBlock(name, document.blocks[name]!, error));
-        blocks.delete(name);
-      }
-    }
-    active = new Catalog(
+    const active = new Catalog(
       availableComposition(document, blocks),
       blocks,
       version,
@@ -3277,14 +3252,12 @@ async function assemble(
             };
             const blocks = new Map(current.blocks);
             blocks.set(name, block);
-            const checkedCatalog = new Catalog(
+            void new Catalog(
               availableComposition(proposed, blocks),
               blocks,
               version,
               ASSEMBLY_PROVIDES,
             );
-            for (const name of blocks.keys())
-              readyBindings(checkedCatalog, name);
             if (request.op === "block.add" && registered === undefined)
               call.config.apply({
                 patch: [
