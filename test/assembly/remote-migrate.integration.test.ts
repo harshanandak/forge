@@ -1160,6 +1160,7 @@ test(
         device: "dev-1",
         transport: "direct",
       });
+      if (result.status !== "migrated") throw new Error("expected a migration");
       expect(result.tokenId).toMatch(/^[0-9a-f]{16}$/);
       const tokenTtl = Date.parse(result.expiresAt) - Date.now();
       expect(tokenTtl).toBeGreaterThan(604_799_000);

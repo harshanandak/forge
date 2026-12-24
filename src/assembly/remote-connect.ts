@@ -26,6 +26,7 @@ import type {
   RemoteConnectResult,
   RemoteDisconnectResult,
   RemoteMigrateResult,
+  RemoteMovePreview,
   RemoteStatusResult,
   RemoteTransport,
 } from "../ports/cloud-login.ts";
@@ -51,10 +52,7 @@ import {
   migrationJournal,
   removeMigrationJournal,
 } from "./remote-migrate-journal.ts";
-import {
-  previewRemoteMove,
-  type RemoteMovePreview,
-} from "./remote-move-preview.ts";
+import { previewRemoteMove } from "./remote-move-preview.ts";
 import { mintServeDevice } from "./serve-device.ts";
 import { sessionIdentity } from "./identity.ts";
 import { readProjectManifest } from "./project-manifest.ts";
@@ -1289,7 +1287,7 @@ interface RemoteService {
   connect(input: unknown): Promise<RemoteConnectResult>;
   status(input: unknown): Promise<RemoteStatusResult>;
   disconnect(input: unknown): Promise<RemoteDisconnectResult>;
-  migrate(input: unknown): Promise<RemoteMigrateResult>;
+  migrate(input: unknown): Promise<RemoteMigrateResult | RemoteMovePreview>;
 }
 
 function readSecretFile(path: string, label: string, deps: RemoteDeps): string {
@@ -1699,8 +1697,6 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     }
   }
 
-  function migrate(input: { preview: true }): Promise<RemoteMovePreview>;
-  function migrate(input: unknown): Promise<RemoteMigrateResult>;
   async function migrate(
     input: unknown,
   ): Promise<RemoteMigrateResult | RemoteMovePreview> {

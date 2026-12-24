@@ -1,4 +1,8 @@
 import { ForgeFailure } from "../contract/failure.ts";
+import type {
+  RemoteMoveHost as MoveHost,
+  RemoteMovePreview,
+} from "../ports/cloud-login.ts";
 import type { RemoteMigrationInput as PreviewInput } from "./remote-migrate.ts";
 import {
   conflict,
@@ -12,23 +16,6 @@ import {
 
 type Role = "source" | "target";
 type Reply = ObjectValue | "not-served" | "conflict";
-interface MoveHost {
-  readonly origin: string;
-  readonly project: string;
-  readonly kind: "forge-cloud" | "unknown";
-  readonly state: "empty" | "partly-restored" | "in-use" | "unknown";
-  readonly support: Readonly<Record<string, string | boolean>>;
-}
-export interface RemoteMovePreview {
-  readonly status: "preview";
-  readonly projectIdentity: string;
-  readonly source: MoveHost;
-  readonly target: MoveHost;
-  readonly earlierMove?: Readonly<Record<"relation" | "target", string>>;
-  readonly blockers: readonly string[];
-  readonly steps: readonly string[];
-  readonly approvals: readonly string[];
-}
 
 async function read(
   input: PreviewInput,
