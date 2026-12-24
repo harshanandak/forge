@@ -117,6 +117,7 @@ interface CredentialRemoval {
   readonly checkActive: () => void;
   readonly checkBinding: (tokenId: string | undefined) => void;
   readonly removeBinding: (tokenId: string | undefined) => void;
+  readonly usedElsewhere?: () => boolean;
 }
 export interface CredentialStoreOptions {
   /** Pauses between attempts to take the file lock. */
@@ -777,8 +778,14 @@ export function credentialStore(
           const previous = files.read(CREDENTIAL_FILE);
           const saved = previous === undefined ? {} : parseFile(previous);
           const name = keyOf(key);
-          const tokenId = saved[name]?.id;
+          const keep = removal.usedElsewhere?.() === true;
+          const tokenId = keep ? undefined : saved[name]?.id;
           removal.checkBinding(tokenId);
+          if (keep) {
+            removal.checkActive();
+            removal.removeBinding(undefined);
+            return undefined;
+          }
           const droppedEntry = saved[name];
           const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
           const projectHandles =

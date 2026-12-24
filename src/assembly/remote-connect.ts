@@ -1709,6 +1709,8 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         };
         const tokenId = await store.remove(binding, {
           checkActive,
+          usedElsewhere: () =>
+            heldElsewhere(deps, binding.origin, binding.origin),
           checkBinding: (id) =>
             step(id, () => checkBindingBytes(deps.root, bytes)),
           removeBinding: (id) =>
