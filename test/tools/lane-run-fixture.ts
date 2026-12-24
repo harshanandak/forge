@@ -104,11 +104,23 @@ export function laneRunFixtures() {
     }
   }
   async function cleanupEach() {
-    const unread = roots.flatMap(unreadStartTimes);
-    const failures = await removeRoots().then(
-      (): unknown[] => [],
-      (error: unknown) => [error],
-    );
+    const unread: number[] = [];
+    const failures: unknown[] = [];
+    const uncollected = new Set(roots);
+    const collectUnread = (root: string) => {
+      uncollected.delete(root);
+      try {
+        unread.push(...unreadStartTimes(root));
+      } catch (error) {
+        failures.push(error);
+      }
+    };
+    try {
+      await removeRoots(collectUnread);
+    } catch (error) {
+      failures.push(error);
+    }
+    for (const root of uncollected) collectUnread(root);
     const left = unread.filter(alive);
     if (left.length)
       failures.push(
@@ -119,10 +131,11 @@ export function laneRunFixtures() {
     if (failures.length)
       throw new AggregateError(failures, failures.map(String).join("; "));
   }
-  async function removeRoots() {
+  async function removeRoots(beforeRemoval: (root: string) => void) {
     await children.cleanup(() => {
       const executables: string[] = [];
       for (const root of roots.splice(0)) {
+        beforeRemoval(root);
         const calls = join(root, "issue-calls");
         if (existsSync(calls))
           avoidedIssueChildren += readFileSync(calls, "utf8")

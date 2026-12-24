@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 
 import { laneRunFixtures, OWNED_PROCESS } from "./lane-run-fixture.ts";
 import {
@@ -13,7 +13,8 @@ import {
 
 setDefaultTimeout(30_000);
 const COARSEST_START_TIME_STEP_MS = 1_100;
-const { fixture, killFixture, cleanupEach, cleanupAll } = laneRunFixtures();
+const { fixture, killFixture, children, cleanupEach, cleanupAll } =
+  laneRunFixtures();
 afterEach(cleanupEach);
 afterAll(cleanupAll);
 
@@ -37,7 +38,7 @@ function selfRecorded(root: string) {
     child.kill("SIGKILL");
     await exited;
   };
-  return { pid: child.pid!, answer, stop };
+  return { child, pid: child.pid!, answer, stop };
 }
 
 test("a record published by an exited process does not authorise killing the live process that has its id", async () => {
@@ -102,4 +103,31 @@ test("a live process is killed by id only with the start time it was recorded wi
   } finally {
     await live.stop();
   }
+});
+
+test("cleanup names a process whose unread record is written while cleanup waits for a child", async () => {
+  const { root } = fixture();
+  const unread = selfRecorded(root);
+  const waitedFor = selfRecorded(root);
+  try {
+    expect(await unread.answer()).toBe("alive");
+    expect(await waitedFor.answer()).toBe("alive");
+    waitedFor.child.once("exit", () => own(root, unread.pid, undefined));
+    children.own(waitedFor.child, () => waitedFor.child.stdin.end());
+    await expect(cleanupEach()).rejects.toThrow(
+      `their start time could not be read when they were recorded: PID ${unread.pid}`,
+    );
+    expect(await unread.answer()).toBe("alive");
+  } finally {
+    await waitedFor.stop();
+    await unread.stop();
+  }
+});
+
+test("a root that is already gone does not stop cleanup of the next root", async () => {
+  const gone = fixture().root;
+  const next = fixture().root;
+  rmSync(gone, { recursive: true });
+  await cleanupEach();
+  expect(existsSync(next)).toBe(false);
 });
