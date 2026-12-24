@@ -169,16 +169,15 @@ test("every detector rule stays linear up to 100k chars on adversarial inputs", 
   for (const def of DETECTOR_RULES) {
     const re = compileRule(def, "gd").pattern;
     for (let i = 0; i < half.length; i++) {
-      for (const _ of "warmup".matchAll(re)) {
-      }
+      let count = 0;
+      for (const _ of "warmup".matchAll(re)) count += 1;
       const t0 = performance.now();
-      for (const _ of half[i]!.matchAll(re)) {
-      }
+      for (const _ of half[i]!.matchAll(re)) count += 1;
       const halfMs = Math.max(performance.now() - t0, 1);
       const t1 = performance.now();
-      for (const _ of full[i]!.matchAll(re)) {
-      }
+      for (const _ of full[i]!.matchAll(re)) count += 1;
       const fullMs = performance.now() - t1;
+      expect(count).toBeGreaterThanOrEqual(0);
       expect(fullMs, `${def.id} sample ${i}`).toBeLessThan(
         Math.max(halfMs * 6, 150),
       );
