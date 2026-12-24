@@ -62,6 +62,10 @@ function sampleWorkEntries(): McpCandidate[] {
       stability: "experimental",
       effects: ["issue:write"],
     }),
+    candidate("issue.renew", {
+      stability: "experimental",
+      effects: ["issue:write"],
+    }),
     candidate("issue.release", {
       stability: "experimental",
       effects: ["issue:write"],
@@ -84,6 +88,7 @@ function sampleWorkEntries(): McpCandidate[] {
     candidate("config.show", { stability: "stable", effects: [] }),
   ].map((entry) => ({
     ...entry,
+    builtin: true,
     blockId: entry.op.startsWith("memory.")
       ? "forge/memory"
       : entry.op.startsWith("issue.")
@@ -437,3 +442,56 @@ test.each([
     });
   },
 );
+
+test("compact gives default slots only to shipped blocks and admits custom blocks via mcp.expose", () => {
+  const customMemory: McpCandidate = {
+    ...candidate("memory.add", {
+      stability: "stable",
+      effects: ["memory:write"],
+      retryKey: true,
+    }),
+    builtin: false,
+    blockId: "forge/memory",
+    declaredOp: "memory.add",
+  };
+  const customCatalog = fakeCatalog([
+    ...sampleWorkEntries().filter((entry) => entry.op !== "memory.add"),
+    customMemory,
+  ]);
+  const defaultNames = createMcpHandlers(
+    customCatalog,
+    { profile: "compact" },
+    { compactOperations: COMPACT_MCP_OPERATIONS },
+  )
+    .listTools()
+    .map(({ name }) => name);
+  expect(defaultNames).not.toContain("memory_add");
+  expect(defaultNames).toContain("issue_renew");
+
+  const exposedNames = createMcpHandlers(
+    customCatalog,
+    { profile: "compact", expose: ["memory.add"] },
+    { compactOperations: COMPACT_MCP_OPERATIONS },
+  )
+    .listTools()
+    .map(({ name }) => name);
+  expect(exposedNames).toContain("memory_add");
+
+  const renamedShipped: McpCandidate = {
+    ...candidate("ticket.renew", {
+      stability: "experimental",
+      effects: ["issue:write"],
+    }),
+    builtin: true,
+    blockId: "forge/work",
+    declaredOp: "issue.renew",
+  };
+  const renamedNames = createMcpHandlers(
+    fakeCatalog([renamedShipped]),
+    { profile: "compact" },
+    { compactOperations: COMPACT_MCP_OPERATIONS },
+  )
+    .listTools()
+    .map(({ name }) => name);
+  expect(renamedNames).toContain("ticket_renew");
+});
