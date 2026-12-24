@@ -394,3 +394,35 @@ test("rotation, expiry and owner deletion fence late commits and recreation adva
     }
   }
 }, 5000);
+test("owner deletion hides a published inventory and requires bounded draining before restart", async () => {
+  const { start, db, manage, env } = await session();
+  const rows = Array.from({ length: 501 }, (_, i) => ({
+    ...record,
+    key: "forge/work/issue:work-" + (i + 1),
+  }));
+  const commit = await start(0, rows, rows);
+  expect((await commit()).ok).toBe(true);
+  expect(
+    (
+      await managePublisher(
+        env,
+        pin.name,
+        await login({ subject: "other" }),
+        "delete",
+        0,
+      )
+    ).status,
+  ).toBe(404);
+  expect(await (await manage("delete")).json()).toEqual({ pending: true });
+  expect(db.query("SELECT key FROM live").all()).toHaveLength(1);
+  expect(db.query("SELECT 1 FROM state WHERE deleted>0").all()).toHaveLength(1);
+  expect((await commit()).status).toBe(403);
+  expect((await manage("create")).ok).toBe(false);
+  expect(await (await manage("delete")).json()).toEqual({ pending: false });
+  for (const table of ["live", "records", "uploads", "chunks", "publisher"])
+    expect(db.query("SELECT * FROM " + table).all()).toHaveLength(0);
+  expect((await manage("create")).ok).toBe(true);
+  expect(db.query("SELECT generation FROM state").get()).toEqual({
+    generation: 2,
+  });
+}, 10000);
