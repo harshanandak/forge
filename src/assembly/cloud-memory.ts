@@ -145,7 +145,7 @@ export function memoryCall(
       if (
         declared !== "memory.add" ||
         !(error instanceof ForgeFailure) ||
-        error.error.code !== "UNAVAILABLE" ||
+        !["UNAVAILABLE", "INVOCATION_CANCELLED"].includes(error.error.code) ||
         error.error.repair !== undefined
       )
         return error;
@@ -153,7 +153,7 @@ export function memoryCall(
         ...error.error,
         retry: "reconcile_first",
         repair:
-          "The note may have been saved on the server; nothing was saved on this device. If the call had an intent_id, repeat it unchanged with the same intent_id. Otherwise search level=project for the note before adding it again.",
+          "The note may have been saved on the server; nothing was saved on this device. If the call had an intent_id and this device still uses the same credential, repeat it unchanged with the same intent_id. Otherwise search level=project for the note before adding it again.",
       });
     },
   };
