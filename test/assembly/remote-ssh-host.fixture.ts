@@ -360,7 +360,7 @@ class Host {
   }
 
   private owns(pid: number, started: string | undefined): boolean {
-    return started !== undefined && this.owned.get(pid) === started;
+    return started !== undefined && this.owned.has(pid);
   }
 
   connections(): number[] {
@@ -385,7 +385,7 @@ class Host {
 
   private kill(pid: number): void {
     if (!mentions(pid, this.dir)) {
-      killOwned(pid, this.owned.get(pid));
+      killOwned(pid, processStartTime(pid));
       return;
     }
     try {
