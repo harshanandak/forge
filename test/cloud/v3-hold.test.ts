@@ -579,9 +579,10 @@ describe.each([
         project: "proj",
         state: "free",
       });
-      expect(await run(release)).toMatchObject({
-        message: expect.stringContaining("nothing was held"),
-      });
+      expect(await run(release)).toHaveProperty(
+        "message",
+        expect.stringContaining("nothing was held"),
+      );
       expect(calls).toEqual(["GET", "GET"]);
     },
     timeout,
