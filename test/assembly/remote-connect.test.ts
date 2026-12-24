@@ -1940,6 +1940,34 @@ test("an SSH connect whose supervisor never writes state still kills the launche
   }
 }, 10_000);
 
+test("remote connect reports a tunnel process that ended before recording any state", async () => {
+  const { rig: r, service } = rig({
+    process: fakeProcess().port,
+    handoff: {
+      start: (_executable, _argv, options) => {
+        options.onStarted?.(SUPERVISOR_PID);
+        return Promise.resolve();
+      },
+    },
+    processAlive: () => false,
+    readyTimeoutMs: 2_000,
+  });
+  try {
+    const failed = await failure(() =>
+      service.remoteConnect({
+        url: "ssh://user@serve.example.test",
+        project: PROJECT,
+        tokenStdin: true,
+      }),
+    );
+    expect(failed.error.code).toBe("UNAVAILABLE");
+    expect(failed.error.message).toContain("The tunnel did not become ready");
+    expect(existsSync(r.sb.binding)).toBe(false);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
 test("the tunnel process refuses to run invisibly when its first state write fails", async () => {
   const { rig: r } = rig();
   try {
