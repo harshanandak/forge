@@ -18,6 +18,7 @@ import {
   migrateCloudToServe,
   type RemoteMigrationJournalEntry,
 } from "../../src/assembly/remote-migrate.ts";
+import { conflict } from "../../src/assembly/remote-migrate-protocol.ts";
 import { createCloudLogin } from "../../src/assembly/cloud-login.ts";
 import { resolveCredential } from "../../src/assembly/cloud-credential.ts";
 import {
@@ -2016,6 +2017,39 @@ test(
       cloud: { target: { initialized: true, dump: {} } },
     });
     expect(legacy.outcome).toMatchObject({ target: { state: "in-use" } });
+  },
+  timeout,
+);
+
+test(
+  "a preview says a deselected cloud source cannot be held or exported",
+  async () => {
+    const { selected: _selected, ...unreported } = liveCloud;
+    const refused = (url: URL) =>
+      url.href === `${cliOrigins.source}/p/proj/restore/verify`
+        ? failureBody(conflict("Cloud v3 projects cannot use v2 routes"))
+        : undefined;
+    const deselected = await previewMove({
+      cloud: { source: { ...liveCloud, selected: false } },
+      respond: refused,
+    });
+    expect(deselected.outcome).toMatchObject({
+      source: { state: "in-use", support: { selected: false } },
+      target: { kind: "unknown", state: "empty" },
+      blockers: [
+        "The source is not selected on its Forge Cloud, so it cannot be held or exported.",
+      ],
+    });
+    const selected = await previewMove({ cloud: { source: liveCloud } });
+    expect(selected.outcome).toMatchObject({
+      source: { support: { selected: true } },
+      blockers: [],
+    });
+    const silent = await previewMove({ cloud: { source: unreported } });
+    expect(silent.outcome).toMatchObject({
+      source: { support: { selected: "unknown" } },
+      blockers: [],
+    });
   },
   timeout,
 );
