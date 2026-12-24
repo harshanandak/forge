@@ -833,13 +833,17 @@ test("the lint measures decoded skill descriptions against SKILL_DESCRIPTION_MAX
     `${longest} # explanatory note`,
     `"${"\\x41".repeat(SKILL_DESCRIPTION_MAX)}"`,
     `"${"\\U00000041".repeat(SKILL_DESCRIPTION_MAX)}"`,
-    '"continued on the next line',
+    `"${longest}\\\n  "`,
+    `"${longest}\n  "`,
+    `'${longest}\n  '`,
   ])
     expect(lintSkill(skill(accepted), [])).toEqual([]);
   for (const refused of [
     `"${longest}a" # explanatory note`,
     `'${longest}a' # explanatory note`,
     `${longest}a # explanatory note`,
+    `"${longest}a\\\n  "`,
+    `'${longest}a\n  '`,
   ])
     expect(lintSkill(skill(refused), [])).toEqual([over]);
 }, 30_000);

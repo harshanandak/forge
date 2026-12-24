@@ -244,13 +244,13 @@ const ROUTING_LITERAL =
 
 function descriptionLength(raw: string): number {
   const value = raw.trim();
-  const double = /^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$/.exec(value)?.[1];
+  const double = /^"((?:[^"\\]|\\.)*)(?:"(?:[ \t]+#.*)?|\\)?$/.exec(value)?.[1];
   if (double !== undefined)
     return double.replace(
       /\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)/g,
       "_",
     ).length;
-  const single = /^'((?:[^']|'')*)'(?:[ \t]+#.*)?$/.exec(value)?.[1];
+  const single = /^'((?:[^']|'')*)(?:'(?:[ \t]+#.*)?)?$/.exec(value)?.[1];
   if (single !== undefined) return single.replaceAll("''", "'").length;
   return value.replace(/[ \t]#.*$/, "").trimEnd().length;
 }
