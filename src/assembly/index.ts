@@ -4911,6 +4911,30 @@ async function assemble(
           );
         observed?.finish(result);
         observed = undefined;
+        if (
+          result.ok &&
+          target?.builtin === true &&
+          (target.blockId === "forge/memory" ||
+            target.blockId === "forge/cloud") &&
+          hasCloudProjectFiles(root, stateRoot)
+        ) {
+          const { deviceNoteWarnings } =
+            cloudAuthorityMod ?? (await ensureCloud()).authority;
+          const noted = await deviceNoteWarnings(
+            {
+              root,
+              stateRoot,
+              localState: () => projectState.acquire(false, signal),
+              inProject: call.inProject,
+            },
+            target.blockId,
+            target.declaredOp ?? "",
+            request.input,
+            result.result,
+          );
+          if (noted.length > 0)
+            result = { ...result, warnings: [...result.warnings, ...noted] };
+        }
         const configured = options.providers;
         const open = (root: string, guard: TrackerGuard) =>
           assemble(

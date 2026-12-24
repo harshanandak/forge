@@ -159,8 +159,50 @@ export function memoryCall(
   };
 }
 
+const OLDER_NOTES = {
+  answer: {
+    found:
+      "This device also holds older project notes that were never shared. They are still here, are not in this answer, and can be read with memory list level=project.",
+    unknown:
+      "The server answered, but this device's older project notes could not be checked.",
+  },
+  connect: {
+    found:
+      "This device holds project notes saved before this connection. They stay only on this device and were not sent to the server. Read them with forge memory list --level project; export them with forge memory export --level project.",
+    unknown:
+      "The project is connected, but this device could not be checked for project notes saved earlier. If there are any, they were not sent to the server.",
+  },
+} as const;
+
+export function readsProjectNotes(
+  declared: string,
+  input: unknown,
+  result: unknown,
+  inProject: boolean,
+): boolean {
+  const { id, level } = isObject(input) ? input : ({} as Json);
+  if (declared === "memory.export") return level === "project";
+  if (declared === "memory.list")
+    return level === "project" || (level === undefined && inProject);
+  if (declared !== "memory.show") return false;
+  const note = isObject(result) ? result.note : undefined;
+  return (
+    (typeof id === "string" && id.startsWith("project/")) ||
+    (isObject(note) && note.level === "project")
+  );
+}
+
+export const localReadWarning = (declared: string): Warning => ({
+  code: "MEMORY_THIS_DEVICE_ONLY",
+  message:
+    declared === "memory.show"
+      ? "This answer was read only from this device, not from the notes shared through the server. A shared note can have the same id and different text; find shared notes with memory search level=project."
+      : "This answer covers only project notes kept on this device. They are not the shared notes, which can have the same ids; find shared notes with memory search level=project.",
+});
+
 export async function localNoteWarnings(
   open: OpenLocalState | undefined,
+  moment: keyof typeof OLDER_NOTES = "answer",
 ): Promise<Warning[]> {
   if (open === undefined) return [];
   try {
@@ -173,8 +215,7 @@ export async function localNoteWarnings(
         ? [
             {
               code: "MEMORY_LOCAL_ONLY_NOTES",
-              message:
-                "This device also holds older project notes that were never shared. They are still here, are not in this answer, and can be read with memory list level=project.",
+              message: OLDER_NOTES[moment].found,
             },
           ]
         : [];
@@ -185,8 +226,7 @@ export async function localNoteWarnings(
     return [
       {
         code: "MEMORY_LOCAL_ONLY_NOTES_UNKNOWN",
-        message:
-          "The server answered, but this device's older project notes could not be checked.",
+        message: OLDER_NOTES[moment].unknown,
       },
     ];
   }
