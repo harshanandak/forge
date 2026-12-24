@@ -1,10 +1,10 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { renameSync } from "node:fs";
+import { readFileSync } from "node:fs";
 
 import { laneRunFixtures, OWNED_PROCESS } from "./lane-run-fixture.ts";
-import { ownedRecord } from "./owned-process.ts";
+import { own, ownedRecord } from "./owned-process.ts";
 
 setDefaultTimeout(30_000);
 const COARSEST_START_TIME_STEP_MS = 1_100;
@@ -43,14 +43,12 @@ test("a record published by an exited process does not authorise killing the liv
   } finally {
     await publisher.stop();
   }
+  const published = readFileSync(ownedRecord(root, publisher.pid), "utf8");
   await Bun.sleep(COARSEST_START_TIME_STEP_MS);
   const stranger = selfRecorded(root);
   try {
     expect(await stranger.answer()).toBe("alive");
-    renameSync(
-      ownedRecord(root, publisher.pid),
-      ownedRecord(root, stranger.pid),
-    );
+    own(root, stranger.pid, published);
     killFixture(stranger.pid);
     expect(await stranger.answer()).toBe("alive");
   } finally {
