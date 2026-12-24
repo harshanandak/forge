@@ -178,10 +178,11 @@ export function resolveComposition(
         providers(target).some((p) =>
           interfaceSatisfies(p, required.interface),
         );
-      const candidates = [
-        CORE_TARGET,
-        ...enabled.map(([n]) => n).filter((n) => n !== name),
-      ].filter(compatible);
+      const listCandidates = () =>
+        [
+          CORE_TARGET,
+          ...enabled.map(([n]) => n).filter((n) => n !== name),
+        ].filter(compatible);
       const explicit = instance.bind?.[required.slot];
       if (explicit !== undefined) {
         if (explicit === name && explicit !== CORE_TARGET) {
@@ -195,6 +196,7 @@ export function resolveComposition(
           explicit !== CORE_TARGET &&
           !enabled.some(([n]) => n === explicit)
         ) {
+          const candidates = listCandidates();
           errors.push({
             code: "PROVIDER_MISSING",
             message: `${name}.${required.slot} is bound to "${explicit}", which is not an enabled instance`,
@@ -205,6 +207,7 @@ export function resolveComposition(
                 : `enable "${explicit}" or remove blocks.${name}.bind.${required.slot}`,
           });
         } else if (!compatible(explicit)) {
+          const candidates = listCandidates();
           errors.push({
             code: "INTERFACE_INCOMPATIBLE",
             message: `${name}.${required.slot} needs ${required.interface}; "${explicit}" provides ${providers(explicit).join(", ") || "nothing"}`,
@@ -224,6 +227,7 @@ export function resolveComposition(
         }
         continue;
       }
+      const candidates = listCandidates();
       const [only] = candidates;
       if (candidates.length === 1 && only === CORE_TARGET) {
         bindings.push({
