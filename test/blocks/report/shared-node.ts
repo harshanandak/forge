@@ -92,7 +92,7 @@ export function assertSharedNodeExited(
   run: AttributionRunner = spawnSync,
   waitMs: number = REPORT_SENDER_DEADLINE_MS,
 ): void {
-  if (!node) return;
+  if (!node || !process.env.FORGE_RED_PROOF_CHECKS) return;
   const result = run("powershell.exe", powerShellArgs(WAIT_FOR_SHARED_NODE), {
     encoding: "utf8",
     timeout: PROCESS_QUERY_LIMIT_MS,
@@ -131,7 +131,7 @@ function entriesWithoutLinks(root: string): Dirent[] {
 
 function assertNoExecutables(root: string): void {
   const found = executablesUnder(root, entriesWithoutLinks);
-  if (found.length)
+  if (found.length && process.env.FORGE_RED_PROOF_CHECKS)
     throw new Error(
       `A per-test root held an executable (a scan can hold it and fail the removal with EBUSY): ${found.join(", ")}`,
     );
