@@ -14,6 +14,7 @@ import {
   type AuthorityLock,
 } from "../adapters/store-sqlite/authority-lock.ts";
 import { resolveIn } from "../adapters/fs/index.ts";
+import { entryIdentity, sameFile } from "../adapters/fs/durable-io.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import {
   privateFileGuard,
@@ -243,12 +244,13 @@ export class LocalState {
           ),
         };
       } catch (error) {
-        removeDurable(directory, { recursive: true }, files);
+        removeDurable(directory, { recursive: true }, files, error);
         throw error;
       }
     });
+    let result: T;
+    let retained = false;
     try {
-      let result: T;
       pending.state.#initializing = true;
       try {
         result = await initialize(pending.state);
@@ -269,10 +271,40 @@ export class LocalState {
           this.#alreadyExists();
         throw error;
       }
-      return result;
-    } finally {
-      removeDurable(pending.directory, { recursive: true }, pending.files);
+      try {
+        removeDurable(pending.path, undefined, pending.files);
+      } catch (error) {
+        const staged = entryIdentity(pending.path);
+        const published = entryIdentity(this.#path);
+        if (staged && published && sameFile(staged, published))
+          try {
+            removeDurable(this.#path, undefined, pending.files);
+          } catch (rollback) {
+            retained = entryIdentity(this.#path) !== undefined;
+            if (retained)
+              refuse(
+                "INTERNAL",
+                `Forge store ${this.#path} was published, but its staged copy could not be removed (${String(error)}) and the store could not be taken back (${String(rollback)}). Fix: delete ${pending.directory}.`,
+              );
+          }
+        if (staged) throw error;
+      }
+    } catch (error) {
+      if (!retained)
+        removeDurable(
+          pending.directory,
+          { recursive: true },
+          pending.files,
+          error,
+        );
+      throw error;
     }
+    try {
+      removeDurable(pending.directory, { recursive: true }, pending.files);
+    } catch {
+      return result;
+    }
+    return result;
   }
   async #entry(
     write: boolean,
