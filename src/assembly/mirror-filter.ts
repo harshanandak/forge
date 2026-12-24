@@ -66,8 +66,17 @@ function extractRepeatValues(rule: string, raw: string): string[] {
     }
   };
   addRuns(raw);
-  const decoded = normalizeForClassification(raw);
-  if (decoded !== raw) addRuns(decoded);
+  const unescaped = raw.replace(
+    UNESCAPE,
+    (_, ch: string) => BACKSLASH_ESCAPES[ch]!,
+  );
+  if (unescaped !== raw) {
+    if (/\d/.test(unescaped) && [...unescaped].length >= 6)
+      candidates.add(unescaped);
+    addRuns(unescaped);
+  }
+  const decoded = normalizeForClassification(unescaped);
+  if (decoded !== unescaped && decoded !== raw) addRuns(decoded);
   if (
     rule === "forge/basic-credentials" ||
     (rule === "forge/authorization-header" && /\bbasic\b/i.test(raw))

@@ -116,7 +116,7 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
   ),
   forgeRule(
     "forge/named-secret",
-    "(?i)(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
+    "(?i)(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*(?:[\"'']((?:\\\\.|[^\"'\\\\]){2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
     [1, 2],
   ),
   forgeRule(
