@@ -416,6 +416,7 @@ async function serveHost(): Promise<HoldHost> {
     show: () => send("hold", {}, { method: "GET", body: "" }),
     hold: (body, holdDevice) =>
       send("hold", body, {
+        method: "POST",
         ...(holdDevice === undefined ? {} : { holdDevice }),
       }),
     write: (requestId) =>
@@ -628,7 +629,7 @@ describe.each([
     async () => {
       await host.hold({ action: "hold", move: moveA });
       const run = command();
-      expect(await run(input)).toEqual({
+      expect<unknown>(await run(input)).toEqual({
         host: input.url,
         project: "proj",
         state: "reserved",
