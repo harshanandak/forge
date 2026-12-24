@@ -193,7 +193,8 @@ export async function stage(storage: Storage, pin: Pin, request: Request) {
           upload,
           epoch,
         );
-        if (!row) return bad();
+        if (!row || row.state === "discard")
+          return Response.json({ reason: "unknown_upload" }, { status: 409 });
         if (typeof row.receipt === "string")
           return Response.json(JSON.parse(row.receipt));
         if (
@@ -240,9 +241,11 @@ export async function stage(storage: Storage, pin: Pin, request: Request) {
         };
         if (!row.count && current)
           run(
-            "UPDATE state SET observed=?,published=? WHERE singleton=1",
+            "UPDATE state SET observed=?,published=?,heldBack=?,excluded=? WHERE singleton=1",
             receipt.observed,
             published,
+            manifest.heldBack,
+            manifest.excluded,
           );
         else
           run(
@@ -262,6 +265,18 @@ export async function stage(storage: Storage, pin: Pin, request: Request) {
           row.count ? "done" : "archived",
           upload,
         );
+        const expired = sql
+          .exec(
+            "SELECT rowid,state FROM uploads WHERE receipt IS NOT NULL ORDER BY rowid DESC LIMIT 100 OFFSET 20",
+          )
+          .toArray();
+        for (const old of expired)
+          run(
+            old.state === "archived"
+              ? "DELETE FROM uploads WHERE rowid=?"
+              : "UPDATE uploads SET receipt=NULL,state='discard' WHERE rowid=?",
+            Number(old.rowid),
+          );
         return Response.json(receipt);
       }
       const begin = action === "begin";
