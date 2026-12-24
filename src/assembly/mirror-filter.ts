@@ -1,0 +1,189 @@
+import { createHash } from "node:crypto";
+import {
+  secretShape,
+  secretShapePolicy,
+} from "../blocks/agent-config/secrets.ts";
+import {
+  classify,
+  MAX_CLASSIFY_INPUT_LENGTH,
+  normalizeForClassification,
+} from "../core/classify/classify.ts";
+import { DETECTOR_RULES } from "../core/classify/rules.ts";
+import { canonicalJson, isObject } from "../core/config/pointer.ts";
+import type { MirrorInventory } from "./mirror-source.ts";
+
+export const MIRROR_FILTER_VERSION = 1;
+const policy = hash([MIRROR_FILTER_VERSION, DETECTOR_RULES, secretShapePolicy]);
+type Source = {
+  records: ReadonlyMap<string, unknown>;
+  inventory: MirrorInventory;
+};
+type Reason = "suspicious" | "tooLong" | "dependent";
+type ExtraScan = (text: string) => boolean;
+
+function hash(value: unknown) {
+  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+}
+
+function collect(
+  value: unknown,
+  keys: string[],
+  values: string[],
+  all: string[],
+): void {
+  if (typeof value === "string") {
+    values.push(value);
+    all.push(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) collect(item, keys, values, all);
+  } else if (isObject(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      keys.push(key);
+      all.push(key);
+      collect(item, keys, values, all);
+    }
+  } else if (
+    value !== null &&
+    typeof value !== "boolean" &&
+    !Number.isFinite(value)
+  ) {
+    throw new Error("Invalid record");
+  }
+}
+
+function inspect(
+  key: string,
+  value: unknown,
+  extra?: ExtraScan,
+): Reason | undefined {
+  try {
+    const json = JSON.stringify([key, value]);
+    if (json.length > MAX_CLASSIFY_INPUT_LENGTH) return "tooLong";
+    const keys: string[] = [],
+      values: string[] = [],
+      all = [key];
+    collect(value, keys, values, all);
+    const suspicious = (text: string, randomness = true) =>
+      secretShape(text, randomness) !== undefined ||
+      secretShape(normalizeForClassification(text), randomness) !== undefined ||
+      classify(text).findings.length > 0 ||
+      extra?.(text) === true;
+    if (suspicious(json, false) || all.some((text) => suspicious(text)))
+      return "suspicious";
+    for (const parts of [keys, values, all]) {
+      for (let i = 0; i + 1 < parts.length; i++) {
+        const pair = parts[i]! + parts[i + 1]!;
+        if (
+          suspicious(pair, false) ||
+          (parts === values && suspicious(parts[i] + " " + parts[i + 1], false))
+        )
+          return "suspicious";
+      }
+      if (parts.length > 2 && suspicious(parts.join(""), false))
+        return "suspicious";
+    }
+    return undefined;
+  } catch {
+    return "suspicious";
+  }
+}
+
+function familyOf(key: string) {
+  const family =
+    /^forge\/(?:work\/(?:(issue):work-\d+|(comment|link):work-\d+:[1-9]\d*|(lease)\/issue:work-[1-9]\d*)|memory\/(note|decision)\/\d{9,})$/.exec(
+      key,
+    );
+  const name = family?.slice(1).find(Boolean);
+  if (!name) throw new Error("Invalid family");
+  return name;
+}
+
+function filter(source: Source, extra?: ExtraScan) {
+  const records = new Map<string, unknown>();
+  const inventory = new Map<string, { revision: number; digest: string }>();
+  const byFamily = new Map<string, number>();
+  const byReason = { suspicious: 0, tooLong: 0, dependent: 0 };
+  const localKeys = new Map<string, Reason>();
+  const privateText = new Set<string>();
+  if (source.records.size !== source.inventory.size)
+    throw new Error("Invalid inventory");
+  function hold(key: string, reason: Reason) {
+    const family = familyOf(key);
+    byFamily.set(family, (byFamily.get(family) ?? 0) + 1);
+    byReason[reason]++;
+    localKeys.set(key, reason);
+  }
+  for (const [key, value] of source.records) {
+    familyOf(key);
+    if (!source.inventory.has(key)) throw new Error("Missing stamp");
+    const reason = inspect(key, value, extra);
+    if (reason) hold(key, reason);
+  }
+  function remember(value: unknown) {
+    if (!isObject(value)) return;
+    for (const field of ["title", "body", "text"]) {
+      const text = value[field];
+      if (typeof text === "string" && text) privateText.add(text);
+    }
+  }
+  function dependent(key: string) {
+    const owner =
+      /^forge\/work\/(?:comment:|link:|lease\/issue:)(work-\d+)(?::|$)/.exec(
+        key,
+      );
+    if (!owner) return false;
+    const issue = "forge/work/issue:" + owner[1];
+    return !source.records.has(issue) || localKeys.has(issue);
+  }
+  for (const key of localKeys.keys()) remember(source.records.get(key));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [key, value] of source.records) {
+      if (localKeys.has(key)) continue;
+      const strings: string[] = [];
+      if (privateText.size) collect(value, [], [], strings);
+      if (
+        dependent(key) ||
+        strings.some((s) => {
+          for (const text of privateText) if (s.includes(text)) return true;
+          return false;
+        })
+      ) {
+        hold(key, "dependent");
+        remember(value);
+        changed = true;
+      }
+    }
+  }
+  for (const [key, value] of source.records) {
+    if (localKeys.has(key)) continue;
+    const stamp = source.inventory.get(key)!;
+    records.set(key, value);
+    inventory.set(key, {
+      revision: stamp.revision,
+      digest: hash([policy, value]),
+    });
+  }
+  const digest = hash([
+    policy,
+    [...inventory.keys()].sort().map((key) => [key, inventory.get(key)]),
+  ]);
+  return {
+    records,
+    inventory,
+    digest,
+    report: { byFamily, byReason, localKeys },
+  };
+}
+
+export function filterMirrorSource(
+  source: Source,
+  extra?: ExtraScan,
+): ReturnType<typeof filter> {
+  try {
+    return filter(source, extra);
+  } catch {
+    throw new Error("Mirror filtering failed");
+  }
+}
