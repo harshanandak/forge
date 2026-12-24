@@ -183,6 +183,33 @@ test(
 );
 
 test(
+  "a forward link resolved by a later page keeps the note's text revision readable",
+  { timeout },
+  async () => {
+    const target = fixture(targetId);
+    const id = `${targetPrefix}/note-1`;
+    const started = await startPage(
+      target.call,
+      bundle([item(`${sourcePrefix}/note-1`, [`${sourcePrefix}/note-26`])]),
+    );
+    const original = await target.call("memory.show", { id, revision: 1 });
+    expect(original).toMatchObject({ status: "found" });
+    await target.call("memory.restore", {
+      ...bundle([item(`${sourcePrefix}/note-26`)]),
+      restoreId: started.restoreId,
+      approval: ownerApproval,
+    });
+    expect(await target.call("memory.show", { id })).toMatchObject({
+      status: "found",
+      note: { links: [`${targetPrefix}/note-26`] },
+    });
+    expect(await target.call("memory.show", { id, revision: 1 })).toMatchObject(
+      { status: "found" },
+    );
+  },
+);
+
+test(
   "a conflicted target keeps the exported link in both directions",
   { timeout },
   async () => {
