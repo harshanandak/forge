@@ -3,6 +3,7 @@ import type { SqlDatabase } from "../ports/store.ts";
 import { fail } from "./errors.ts";
 import type { Registry } from "./registry.ts";
 import { isServeProjectName } from "./project-name.ts";
+import { switchToWal } from "./wal.ts";
 
 export type OpenProjectDatabase = (path: string) => Promise<SqlDatabase>;
 export type CloseProjectDatabase = (db: SqlDatabase) => Promise<void> | void;
@@ -65,7 +66,7 @@ export class ProjectStore {
       const path = record.path === "" ? this.pathFor(projectId) : record.path;
       const db = await this.#open(path);
       try {
-        db.exec("PRAGMA journal_mode=WAL");
+        await switchToWal(db);
         return { projectId, path, db, seal: this.#registry.sealFor(projectId) };
       } catch (error) {
         try {
