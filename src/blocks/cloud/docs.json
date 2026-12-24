@@ -59,6 +59,15 @@
         }
       ]
     },
+    "cloud.remote-hold": {
+      "title": "Inspect or release a project hold",
+      "summary": "Show the project hold and any reserved move without a checkout. Only release a plain hold after confirming the earlier move stopped and the target is not accepting writes.",
+      "examples": [
+        {
+          "command": "forge remote hold https://host.example --project my-project --admin-token-env FORGE_ADMIN"
+        }
+      ]
+    },
     "cloud.remote-migrate": {
       "title": "Migrate from Forge Cloud to a forge serve",
       "summary": "Hold the Forge Cloud project, restore it on an empty forge serve, mint a seven-day credential and switch this checkout. The source stays held; failures name the release call. Never prints the token. --preview only reads both hosts and changes no project data and nothing in this checkout.",

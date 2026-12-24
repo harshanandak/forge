@@ -63,7 +63,7 @@ import {
 } from "./v3-presence.ts";
 import { exportV3 } from "./v3-export.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
-import { holdRequestOf, setV3Hold } from "./v3-hold.ts";
+import { holdRequestOf, readV3Hold, setV3Hold } from "./v3-hold.ts";
 import {
   bindProjectIdentity,
   provisionIdentityOf,
@@ -1217,6 +1217,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
   const handler = async (call: V3Call): Promise<ServeReply> => {
     const { route, body, now } = call;
     const seal = sealFor(call.seal);
+    if (!call.state && route === "hold" && call.method === "GET") {
+      if (call.auth.kind !== "admin")
+        throw fail("AUTH_INVALID", "An admin token is required");
+      const db = savepointTransactions(call.db);
+      if (!hasV3Root(db)) throw fail("INPUT_CONFLICT", "A v3 root is required");
+      const value = readV3Hold(db, seal);
+      return { status: 200, body: { ok: true, value } };
+    }
     const state = stateFor(call.db);
     state.project = call.project;
     const db = state.db;

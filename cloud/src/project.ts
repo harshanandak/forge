@@ -228,7 +228,7 @@ import {
   restoreV3Object,
 } from "./v3-restore.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
-import { holdRequestOf, setV3Hold } from "./v3-hold.ts";
+import { holdRequestOf, readV3Hold, setV3Hold } from "./v3-hold.ts";
 import {
   bindProjectIdentity,
   provisionIdentityOf,
@@ -2179,7 +2179,9 @@ export class Project {
     this.#probe = undefined;
     try {
       let backing: PortableBackingPages | undefined;
-      const sqlOnly = request.method === "GET" && routeName === "devices";
+      const readingHold = request.method === "GET" && routeName === "hold";
+      const sqlOnly =
+        readingHold || (request.method === "GET" && routeName === "devices");
       try {
         await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
@@ -2195,6 +2197,7 @@ export class Project {
         const response = await this.#serve(request);
         if (
           response.status < 400 &&
+          !readingHold &&
           !this.#v3Rearm &&
           new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
           this.#v3Data().root
@@ -2413,6 +2416,13 @@ export class Project {
         }
       }
       if (route === "hold" && this.#selection.selected) {
+        if (request.method === "GET" && segments[4] === undefined) {
+          const db = writableStore(this.#storage);
+          if (!hasV3Root(db))
+            throw fail("INPUT_CONFLICT", "A v3 root is required");
+          const value = readV3Hold(db, this.#seal());
+          return Response.json({ ok: true, value });
+        }
         if (request.method !== "POST")
           throw fail("UNKNOWN_COMMAND", `No route for ${request.method} /hold`);
         if (!this.#hasV3Root())
