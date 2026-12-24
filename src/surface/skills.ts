@@ -242,6 +242,21 @@ const ROUTING_LITERAL =
   `(?<![\\w-])(?:--model(?:[ \\t]*=[ \\t]*|[ \\t]+)|-m[ \\t]+)["'\x60]?${MODEL_LITERAL}["'\x60]?` +
   `|(?<![\\w-])(?:--effort(?:[ \\t]*=[ \\t]*|[ \\t]+)|["']?(?:model_reasoning_effort|reasoning_effort|reasoning|effort)["']?[ \\t]*[:=][ \\t]*|reasoning[ \\t]+)["'\x60]?${EFFORT_LEVEL}["'\x60]?`;
 
+function decodeDescription(raw: string): string | undefined {
+  const value = raw.trim();
+  if (value.startsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return typeof parsed === "string" ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'"))
+    return value.slice(1, -1).replaceAll("''", "'");
+  return value;
+}
+
 /**
  * D9: a skill must fit the size ceiling, carry a name and description, avoid literal model/effort
  * choices, and name only catalog operations. Operations are read from code spans: `noun.verb`, `noun_verb` and
@@ -259,8 +274,15 @@ export function lintSkill(
   const description = /^description: (.*)$/m.exec(front)?.[1];
   if (description === undefined)
     problems.push("frontmatter has no description");
-  else if (description.length > SKILL_DESCRIPTION_MAX + 2)
-    problems.push(`description exceeds ${SKILL_DESCRIPTION_MAX} characters`);
+  else {
+    const decoded = decodeDescription(description);
+    if (decoded === undefined)
+      problems.push(
+        "frontmatter description is not a valid double-quoted string",
+      );
+    else if (decoded.length > SKILL_DESCRIPTION_MAX)
+      problems.push(`description exceeds ${SKILL_DESCRIPTION_MAX} characters`);
+  }
   return [...problems, ...lintReference(text, candidates, prefix, maxBytes)];
 }
 

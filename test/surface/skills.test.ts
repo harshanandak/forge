@@ -35,6 +35,7 @@ import { runCommand } from "../../src/surface/command.ts";
 import { dispatch, record, success } from "../../src/surface/dispatch.ts";
 import {
   GENERATED_MARKER,
+  SKILL_DESCRIPTION_MAX,
   SKILL_MAX_BYTES,
   lintReference,
   lintSkill,
@@ -803,4 +804,29 @@ test("a deprecation's replacement follows the noun rename; blocks cannot claim t
   expect(
     nounRefusal("skills", "io.github.alice", { firstPartyNouns: [] })?.code,
   ).toBe("NAME_RESERVED");
+}, 30_000);
+
+test("the lint measures decoded skill descriptions against SKILL_DESCRIPTION_MAX", () => {
+  const skill = (description: string) =>
+    `---\nname: sample\ndescription: ${description}\n---\n\n# sample\n`;
+  const over = `description exceeds ${SKILL_DESCRIPTION_MAX} characters`;
+  expect(
+    lintSkill(skill(JSON.stringify('"'.repeat(SKILL_DESCRIPTION_MAX))), []),
+  ).toEqual([]);
+  expect(
+    lintSkill(skill(JSON.stringify('"'.repeat(SKILL_DESCRIPTION_MAX + 1))), []),
+  ).toEqual([over]);
+  expect(lintSkill(skill("a".repeat(SKILL_DESCRIPTION_MAX)), [])).toEqual([]);
+  expect(lintSkill(skill("a".repeat(SKILL_DESCRIPTION_MAX + 1)), [])).toEqual([
+    over,
+  ]);
+  expect(
+    lintSkill(skill(`'${"''".repeat(SKILL_DESCRIPTION_MAX)}'`), []),
+  ).toEqual([]);
+  expect(
+    lintSkill(skill(`'${"''".repeat(SKILL_DESCRIPTION_MAX + 1)}'`), []),
+  ).toEqual([over]);
+  expect(lintSkill(skill('"unterminated'), [])).toEqual([
+    "frontmatter description is not a valid double-quoted string",
+  ]);
 }, 30_000);
