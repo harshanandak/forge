@@ -287,6 +287,7 @@ test.each([
   "test/integration/packed-consumer.ts",
   "test/assembly/cloud-dist/fixture.ts",
   "test/assembly/cloud-fixture.ts",
+  "cloud/conformance/storage.ts",
   "test/node-fixtures/work/journeys.mjs",
   "test/node-fixtures/check/finalization.mjs",
   "test/node-fixtures/assembly-providers/journey.mjs",
