@@ -114,7 +114,6 @@ if (process.platform !== "linux") {
     await withTempDir(async (base) => {
       const adapter = linuxDeviceFiles();
       if (!adapter.supported) throw Error("expected Linux adapter");
-      const before = openFdCount();
 
       const folder = join(base, "folder");
       const outside = join(base, "outside");
@@ -137,6 +136,7 @@ if (process.platform !== "linux") {
         writeFileSync(join(folder, "alpha.txt"), "a");
         writeFileSync(join(folder, "mid.txt"), "m");
 
+        const before = openFdCount();
         const opened = await adapter.openChosenFolder(folder, ALLOW);
         expect(opened.ok).toBe(true);
         if (!opened.ok) throw Error("expected open");
@@ -173,10 +173,10 @@ if (process.platform !== "linux") {
         } finally {
           await opened.folder.close();
         }
+        expect(openFdCount()).toBe(before);
       } finally {
         await closeSocket();
       }
-      expect(openFdCount()).toBe(before);
     });
   }, 15_000);
 
