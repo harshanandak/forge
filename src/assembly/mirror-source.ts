@@ -267,14 +267,21 @@ export async function readMirrorSource(
   path: string,
   approved: Approval,
   now: number,
-) {
+): Promise<{
+  records: Map<string, MirrorRecord>;
+  inventory: Map<string, Stamp>;
+  excluded: Map<string, number>;
+  legacy: Map<string, number>;
+  eventHighWaterMark: number;
+  digest: string;
+}> {
   if (!Number.isFinite(now)) throw new Error("Invalid mirror time");
   return readStoreCopy(path, (db) => snapshot(db, approved, now));
 }
 export function mirrorDelta(
   previous: MirrorInventory,
   current: MirrorInventory,
-) {
+): { upserts: string[]; deletions: string[] } {
   const upserts: string[] = [],
     deletions: string[] = [];
   for (const [key, stamp] of current) {

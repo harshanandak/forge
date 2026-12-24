@@ -820,7 +820,7 @@ function inspectExisting(
 export async function readStoreCopy<T>(
   file: string,
   read: (db: SqlDatabase) => T,
-) {
+): Promise<T> {
   const connect = await loadBinding();
   const path = realStorePath(resolve(file));
   if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
