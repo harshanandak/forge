@@ -15,6 +15,7 @@ import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { freePort } from "../serve/support.ts";
 import { spawnCapture } from "../spawn-capture.ts";
+import { killOwned, processStartTime } from "../tools/owned-process.ts";
 import { PROJECT_ID } from "./cloud-fixture.ts";
 
 const forgeBin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
@@ -43,23 +44,24 @@ export async function until(
   }
 }
 
-function livePids(): Map<number, number> {
-  const parents = new Map<number, number>();
+interface LiveProcess {
+  readonly parent: number;
+  readonly started: string | undefined;
+}
+
+function liveProcesses(): Map<number, LiveProcess> {
+  const live = new Map<number, LiveProcess>();
   for (const name of readdirSync("/proc").filter((n) => /^\d+$/.test(n)))
     try {
+      const started = processStartTime(Number(name));
       const stat = readFileSync(`/proc/${name}/stat`, "utf8");
       const [state, parent] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      if (state !== "Z") parents.set(Number(name), Number(parent));
+      if (state !== "Z")
+        live.set(Number(name), { parent: Number(parent), started });
     } catch {
       continue;
     }
-  return parents;
-}
-
-function childrenOf(pid: number | undefined): number[] {
-  return [...livePids()].flatMap(([child, parent]) =>
-    parent === pid ? [child] : [],
-  );
+  return live;
 }
 
 function mentions(pid: number, text: string): boolean {
@@ -106,7 +108,8 @@ export async function withHost(
 
 class Host {
   readonly dir: string;
-  readonly sessions = new Set<number>();
+  readonly owned = new Map<number, string>();
+  private readonly unread = new Set<number>();
   private closed = false;
   servePort = 0;
   sshPort = 0;
@@ -236,6 +239,8 @@ class Host {
       stdio: ["ignore", "ignore", "pipe"],
     });
     this.sshd = listener;
+    if (listener.pid !== undefined)
+      this.own(listener.pid, processStartTime(listener.pid));
     listener.stderr.on("data", (chunk: Buffer) => (complaint += String(chunk)));
     await until("sshd to listen", () => {
       if (listener.exitCode !== null)
@@ -349,17 +354,45 @@ class Host {
     };
   }
 
+  own(pid: number, started: string | undefined): void {
+    if (started === undefined) this.unread.add(pid);
+    else this.owned.set(pid, started);
+  }
+
+  private owns(pid: number, started: string | undefined): boolean {
+    return started !== undefined && this.owned.get(pid) === started;
+  }
+
   connections(): number[] {
-    const direct = childrenOf(this.sshd?.pid);
-    for (const pid of direct.flatMap((p) => [p, ...childrenOf(p)]))
-      this.sessions.add(pid);
-    return direct;
+    const live = liveProcesses();
+    const listener = this.sshd?.pid;
+    if (listener === undefined) return [];
+    if (!this.owns(listener, live.get(listener)?.started)) return [];
+    const childrenOf = (pid: number) =>
+      [...live].filter(([, { parent }]) => parent === pid);
+    const direct = childrenOf(listener);
+    const nested = direct.flatMap(([pid]) => childrenOf(pid));
+    for (const [pid, { started }] of [...direct, ...nested])
+      this.own(pid, started);
+    return direct.map(([pid]) => pid);
   }
 
   left(): number[] {
-    return [...livePids().keys()].filter(
-      (pid) => this.sessions.has(pid) || mentions(pid, this.dir),
+    return [...liveProcesses()].flatMap(([pid, { started }]) =>
+      this.owns(pid, started) || mentions(pid, this.dir) ? [pid] : [],
     );
+  }
+
+  private kill(pid: number): void {
+    if (!mentions(pid, this.dir)) {
+      killOwned(pid, this.owned.get(pid));
+      return;
+    }
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
   }
 
   async stop(): Promise<void> {
@@ -375,16 +408,15 @@ class Host {
     try {
       await until("every process to be stopped", () => {
         const running = this.left();
-        for (const pid of running)
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {
-            continue;
-          }
+        for (const pid of running) this.kill(pid);
         return running.length === 0 && this.left().length === 0;
       });
     } finally {
       rmSync(this.dir, { recursive: true, force: true });
     }
+    const unread = [...this.unread];
+    this.unread.clear();
+    if (unread.length > 0)
+      throw new Error(`No start time was read for: ${unread.join(", ")}`);
   }
 }
