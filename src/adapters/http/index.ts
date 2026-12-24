@@ -245,8 +245,6 @@ const REFUSALS = new Set([
   "UNKNOWN_COMMAND",
 ]);
 
-// The failures this adapter made itself. A ForgeFailure from anywhere else, such as the transport
-// or its stream, is not passed on: its text could hold the bearer token.
 type Retry = "never" | "safe" | "reconcile_first";
 export const INTERNAL_UNAVAILABLE = "The Forge cloud had an internal error.";
 const CLOUD_READ_OPS = new Set(
@@ -256,6 +254,9 @@ const CLOUD_READ_OPS = new Set(
 );
 export const unknownCloudRetry = (op: string): "safe" | "reconcile_first" =>
   CLOUD_READ_OPS.has(op) ? "safe" : "reconcile_first";
+
+// The failures this adapter made itself. A ForgeFailure from anywhere else, such as the transport
+// or its stream, is not passed on: its text could hold the bearer token.
 const own = new WeakSet<ForgeFailure>();
 const mine = (failure: ForgeFailure): ForgeFailure => (
   own.add(failure),
