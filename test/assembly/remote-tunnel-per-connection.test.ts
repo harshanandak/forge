@@ -1,0 +1,431 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import {
+  createCloudLogin,
+  type CloudLoginDeps,
+} from "../../src/assembly/cloud-login.ts";
+import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
+import { REMOTE_TUNNEL_ENV } from "../../src/assembly/remote-connect.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import type { ProcessPort } from "../../src/ports/process.ts";
+import {
+  clock,
+  OTHER_PROJECT_ID,
+  PROJECT,
+  PROJECT_ID,
+  sandbox,
+  tokenFor,
+} from "./cloud-fixture.ts";
+
+setDefaultTimeout(30_000);
+
+const SHARED_FILE = "remote-tunnel.json";
+const SSH_URL = "ssh://user@serve.example.test";
+const FIRST_PORT = 18_787;
+const FIRST_PID = 5_001;
+
+const originOf = (port: number): string => `http://127.0.0.1:${port}`;
+
+const fakeSsh: ProcessPort = {
+  capability: "forge.process/v1",
+  resolve: (name) => ({ kind: "resolved", path: `/fake/bin/${name}` }),
+  run: () => Promise.reject(new Error("no command runs in these tests")),
+};
+
+function world() {
+  const sb = sandbox();
+  const clk = clock();
+  const running = new Map<number, string>();
+  const killed: number[] = [];
+  const lines: string[] = [];
+  const unhealthy = new Set<string>();
+  let nextPid = FIRST_PID;
+  let nextPort = FIRST_PORT;
+  const cloud = join(sb.home, ".forge", "cloud");
+
+  const record = (name: string, state: Record<string, unknown>): void =>
+    openCloudFiles(sb.home).write(
+      name,
+      `${JSON.stringify({
+        schema: 1,
+        transport: "ssh",
+        state: "ready",
+        servePort: 8787,
+        updatedAt: new Date(clk.now()).toISOString(),
+        ...state,
+      })}\n`,
+    );
+
+  const recordedPids = (): number[] =>
+    (existsSync(cloud) ? readdirSync(cloud) : [])
+      .filter((name) => name.startsWith("remote-tunnel"))
+      .map(
+        (name) =>
+          (
+            JSON.parse(readFileSync(join(cloud, name), "utf8")) as {
+              pid: number;
+            }
+          ).pid,
+      )
+      .sort((a, b) => a - b);
+
+  const checkout = (
+    name: string,
+    identity: string,
+    more: Partial<CloudLoginDeps> = {},
+  ) => {
+    const root = join(sb.dir, name);
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeFileSync(
+      join(root, ".forge", "project.json"),
+      `${JSON.stringify({ schema: 1, id: identity })}\n`,
+    );
+    const service = createCloudLogin({
+      root,
+      home: sb.home,
+      deviceRoot: sb.deviceRoot,
+      env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+      signal: new AbortController().signal,
+      now: clk.now,
+      wait: clk.wait,
+      progress: (line) => lines.push(line),
+      readStdin: () => Promise.resolve(tokenFor()),
+      healthCheck: (origin) => Promise.resolve(!unhealthy.has(origin)),
+      pickPort: () => Promise.resolve(nextPort++),
+      processAlive: (pid) => running.has(pid),
+      processIdentity: (pid) => {
+        const startedAt = running.get(pid);
+        return startedAt === undefined || startedAt === "" ? {} : { startedAt };
+      },
+      killProcess: (pid) => {
+        killed.push(pid);
+        running.delete(pid);
+      },
+      process: fakeSsh,
+      handoff: {
+        start: (_executable, _argv, options) => {
+          const pid = nextPid++;
+          const startedAt = `start-${pid}`;
+          running.set(pid, startedAt);
+          options.onStarted?.(pid);
+          const config = JSON.parse(options.env[REMOTE_TUNNEL_ENV] ?? "{}") as {
+            localPort: number;
+            stateFile?: string;
+          };
+          record(config.stateFile ?? SHARED_FILE, {
+            pid,
+            startedAt,
+            localPort: config.localPort,
+            origin: originOf(config.localPort),
+          });
+          return Promise.resolve();
+        },
+      },
+      ...more,
+    });
+    const bindingPath = join(root, ".forge", "cloud.json");
+    return {
+      service,
+      connect: (input: Record<string, unknown> = {}) =>
+        service.remoteConnect({
+          url: SSH_URL,
+          project: PROJECT,
+          tokenStdin: true,
+          ...input,
+        }),
+      boundOrigin: (): string | undefined =>
+        existsSync(bindingPath)
+          ? (
+              JSON.parse(readFileSync(bindingPath, "utf8")) as {
+                origin: string;
+              }
+            ).origin
+          : undefined,
+    };
+  };
+
+  return {
+    sb,
+    running,
+    killed,
+    lines,
+    unhealthy,
+    record,
+    recordedPids,
+    checkout,
+  };
+}
+
+async function refusal(run: () => Promise<unknown>): Promise<ForgeFailure> {
+  try {
+    await run();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ForgeFailure);
+    return error as ForgeFailure;
+  }
+  throw new Error("expected a ForgeFailure");
+}
+
+test("disconnecting one checkout leaves the tunnel of another checkout recorded and running", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID);
+    const two = w.checkout("two", OTHER_PROJECT_ID);
+    const first = await one.connect();
+    const second = await two.connect();
+    expect(w.killed).toEqual([]);
+    expect(w.recordedPids()).toEqual([
+      first.supervisorPid!,
+      second.supervisorPid!,
+    ]);
+
+    const gone = await one.service.remoteDisconnect({});
+
+    expect(gone).toMatchObject({ status: "disconnected", tunnelStopped: true });
+    expect(w.killed).toEqual([first.supervisorPid!]);
+    expect(w.recordedPids()).toEqual([second.supervisorPid!]);
+    expect(await two.service.remoteStatus({})).toMatchObject({
+      status: "connected",
+      supervisorPid: second.supervisorPid!,
+      tunnelState: "ready",
+    });
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a failed reconnect leaves the earlier tunnel recorded, bound and running", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID);
+    const first = await one.connect();
+    w.unhealthy.add(originOf(FIRST_PORT + 1));
+
+    const failed = await refusal(() => one.connect());
+
+    expect(failed.error.code).toBe("UNAVAILABLE");
+    expect(w.killed).toEqual([FIRST_PID + 1]);
+    expect(w.running.has(first.supervisorPid!)).toBe(true);
+    expect(w.recordedPids()).toEqual([first.supervisorPid!]);
+    expect(one.boundOrigin()).toBe(originOf(FIRST_PORT));
+    expect(await one.service.remoteStatus({})).toMatchObject({
+      supervisorPid: first.supervisorPid!,
+      tunnelState: "ready",
+    });
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a reconnect stops the earlier tunnel only after the new connection is saved", async () => {
+  const w = world();
+  try {
+    const boundAtKill: (string | undefined)[] = [];
+    const one = w.checkout("one", PROJECT_ID, {
+      killProcess: (pid) => {
+        boundAtKill.push(one.boundOrigin());
+        w.killed.push(pid);
+        w.running.delete(pid);
+      },
+    });
+    const first = await one.connect();
+    const second = await one.connect();
+    const third = await one.connect();
+    expect(w.killed).toEqual([first.supervisorPid!, second.supervisorPid!]);
+    expect(boundAtKill).toEqual([
+      originOf(FIRST_PORT + 1),
+      originOf(FIRST_PORT + 2),
+    ]);
+    expect(w.recordedPids()).toEqual([third.supervisorPid!]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a cancelled reconnect still stops its own tunnel within the cleanup limit and keeps the earlier one", async () => {
+  const w = world();
+  try {
+    const controller = new AbortController();
+    const first = await w.checkout("one", PROJECT_ID).connect();
+    let polls = 0;
+    const one = w.checkout("one", PROJECT_ID, {
+      signal: controller.signal,
+      healthCheck: () => {
+        controller.abort();
+        return Promise.resolve(false);
+      },
+      killProcess: (pid) => w.killed.push(pid),
+      wait: (_ms, signal) => {
+        if (signal.aborted) return Promise.reject(new Error("aborted"));
+        polls += 1;
+        if (polls === 3) w.running.delete(FIRST_PID + 1);
+        return Promise.resolve();
+      },
+    });
+
+    await refusal(() => one.connect());
+
+    expect(w.killed).toEqual([FIRST_PID + 1]);
+    expect(w.running.has(FIRST_PID + 1)).toBe(false);
+    expect(w.recordedPids()).toEqual([first.supervisorPid!]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a pid reused by another process is not killed, and the user is told", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID);
+    const { supervisorPid } = await one.connect();
+    w.running.set(supervisorPid!, "start-of-another-process");
+
+    const gone = await one.service.remoteDisconnect({});
+
+    expect(gone).toMatchObject({
+      status: "disconnected",
+      tunnelStopped: false,
+    });
+    expect(w.killed).toEqual([]);
+    expect(w.recordedPids()).toEqual([]);
+    expect(w.lines.join("\n")).toContain(String(supervisorPid));
+    expect(w.lines.join("\n")).toContain("not stopped");
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a tunnel whose start time cannot be read is kept on record and named in the disconnect failure", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID);
+    const { supervisorPid } = await one.connect();
+    w.running.set(supervisorPid!, "");
+
+    const failed = await refusal(() => one.service.remoteDisconnect({}));
+
+    expect(failed.error.message).toContain(String(supervisorPid));
+    expect(failed.error.message).toContain("could not be verified");
+    expect(JSON.stringify(failed.error)).not.toContain(w.sb.dir);
+    expect(w.killed).toEqual([]);
+    expect(w.recordedPids()).toEqual([supervisorPid!]);
+    expect(one.boundOrigin()).toBeUndefined();
+
+    w.running.delete(supervisorPid!);
+    expect(await one.service.remoteDisconnect({})).toMatchObject({
+      status: "not-connected",
+    });
+    expect(w.recordedPids()).toEqual([]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a tunnel process that is already gone when it is stopped counts as cleaned", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID, {
+      killProcess: (pid) => {
+        w.running.delete(pid);
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      },
+    });
+    await one.connect();
+    expect(await one.service.remoteDisconnect({})).toMatchObject({
+      tunnelStopped: true,
+    });
+    expect(w.recordedPids()).toEqual([]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("disconnect after an upgrade stops the tunnel recorded in the old shared file for this connection", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID);
+    const direct = await one.connect({ url: originOf(FIRST_PORT) });
+    w.running.set(900, "start-900");
+    w.record(SHARED_FILE, {
+      pid: 900,
+      startedAt: "start-900",
+      origin: direct.origin,
+    });
+    expect(await one.service.remoteStatus({})).toMatchObject({
+      supervisorPid: 900,
+    });
+    expect(await one.service.remoteDisconnect({})).toMatchObject({
+      tunnelStopped: true,
+    });
+    expect(w.killed).toEqual([900]);
+    expect(w.recordedPids()).toEqual([]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("an old shared record of another connection is kept, not killed, and named with what to do", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID);
+    w.running.set(900, "start-900");
+    w.record(SHARED_FILE, {
+      pid: 900,
+      startedAt: "start-900",
+      origin: originOf(19_999),
+    });
+    const { supervisorPid } = await one.connect();
+    await one.service.remoteDisconnect({});
+    expect(w.killed).toEqual([supervisorPid!]);
+    expect(w.recordedPids()).toEqual([900]);
+    const told = w.lines.join("\n");
+    expect(told).toContain("900");
+    expect(told).toContain("forge remote disconnect");
+    expect(told).not.toContain(w.sb.dir);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a reconnect on the local port of the running tunnel is refused before anything starts", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID);
+    const first = await one.connect();
+    const failed = await refusal(() => one.connect({ localPort: FIRST_PORT }));
+    expect(failed.error.code).toBe("INPUT_CONFLICT");
+    expect(w.killed).toEqual([]);
+    expect(w.recordedPids()).toEqual([first.supervisorPid!]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a reconnect that cannot stop the earlier tunnel reports it, and the next one refuses to drop a record", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID);
+    const first = await one.connect();
+    w.running.set(first.supervisorPid!, "");
+    const second = await one.connect();
+    expect(second.guidance).toContain(String(first.supervisorPid));
+    expect(w.killed).toEqual([]);
+
+    const failed = await refusal(() => one.connect());
+
+    expect(failed.error.repair).toContain("forge remote disconnect");
+    expect(w.recordedPids()).toEqual([
+      first.supervisorPid!,
+      second.supervisorPid!,
+    ]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
