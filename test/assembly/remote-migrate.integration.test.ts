@@ -338,8 +338,72 @@ function memoryJournal() {
       write(next: RemoteMigrationJournalEntry) {
         entry = next;
       },
+      remove() {
+        entry = undefined;
+      },
     },
   };
+}
+
+const moveOf = (entry: RemoteMigrationJournalEntry | undefined) => ({
+  id: entry?.moveId,
+  origin: entry?.targetOrigin,
+  project: entry?.targetProject,
+});
+
+const releaseCall = (
+  entry: RemoteMigrationJournalEntry | undefined,
+  source = "http://source.test",
+) => {
+  expect(entry?.moveId).toMatch(/^[0-9a-f-]{36}$/);
+  const body = JSON.stringify({ action: "release", move: moveOf(entry) });
+  return `Release it only when migration will not be rerun: POST ${source}/p/proj/hold with body ${body} using the source admin token, then delete .forge/remote-migrate.json.`;
+};
+
+async function failureOf(run: Promise<unknown>) {
+  const failure = await run.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(ForgeFailure);
+  const { error } = failure as ForgeFailure;
+  expect(JSON.stringify(error)).not.toContain(sourceAdmin);
+  expect(JSON.stringify(error)).not.toContain(targetAdmin);
+  return error;
+}
+
+async function holdSource(rig: Rig, body: Json) {
+  const reply = await rig.host.handler(
+    admin(rig.source, sourceSeal, "hold", "POST", JSON.stringify(body)),
+  );
+  expect(reply.status).toBe(200);
+  return (reply.body as { value: unknown }).value;
+}
+
+async function writeSource(rig: Rig, requestId: string) {
+  const reply = await command(
+    rig.host,
+    rig.source,
+    sourceSeal,
+    rig.sourceToken,
+    {
+      requestId,
+      op: "issue.create",
+      input: { title: requestId },
+      context: { actor: { kind: "agent", id: "agent-1" } },
+    },
+  );
+  return reply.status;
+}
+
+function answering(
+  fetcher: typeof fetch,
+  answer: (url: URL, body: string) => Response | undefined,
+): typeof fetch {
+  return (async (input: string, init?: RequestInit) => {
+    const body = typeof init?.body === "string" ? init.body : "";
+    return answer(new URL(input), body) ?? (await fetcher(input, init));
+  }) as typeof fetch;
 }
 
 function loseResponse(
@@ -526,12 +590,13 @@ test(
     });
     try {
       await populate(rig.host, rig.source, rig.sourceToken);
-      const first = await migrateCloudToServe(migrationInput(rig)).then(
+      const input = migrationInput(rig);
+      const first = await migrateCloudToServe(input).then(
         () => undefined,
         (error: unknown) => error,
       );
       expect(first).toBeInstanceOf(Error);
-      const result = await migrateCloudToServe(migrationInput(rig));
+      const result = await migrateCloudToServe(input);
       expect(result.status).toBe("migrated");
       expect(
         rig.calls.filter((call) => call.endsWith("/restore")).length,
@@ -569,7 +634,7 @@ test(
         ...migrationInput(rig),
         journal: journal.journal,
       });
-      expect(result.activationDigest).toBe(entry!.activationDigest);
+      expect(result.activationDigest).toBe(entry!.activationDigest!);
       const rerun = rig.calls.slice(at);
       expect(rerun.filter((call) => call.endsWith("/restore"))).toEqual([]);
       expect(rerun.filter((call) => call.endsWith("/restore/promote"))).toEqual(
@@ -648,7 +713,7 @@ test(
         ...migrationInput(rig),
         journal: journal.journal,
       });
-      expect(result.activationDigest).toBe(entry!.activationDigest);
+      expect(result.activationDigest).toBe(entry!.activationDigest!);
       const rerun = rig.calls.slice(at);
       expect(rerun.filter((call) => call.endsWith("/restore"))).toEqual([]);
       expect(rerun.filter((call) => call.endsWith("/restore/promote"))).toEqual(
@@ -719,7 +784,7 @@ test(
           sourceSeal,
           "hold",
           "POST",
-          JSON.stringify({ action: "release" }),
+          JSON.stringify({ action: "release", move: moveOf(journal.read()) }),
         ),
       );
       expect(released.status).toBe(200);
@@ -802,8 +867,9 @@ test(
   async () => {
     const rig = await createRig();
     try {
+      const input = migrationInput(rig);
       const failure = await migrateCloudToServe({
-        ...migrationInput(rig),
+        ...input,
         fetch: loseResponse(rig.fetch, "http://source.test", "hold"),
       }).then(
         () => undefined,
@@ -814,7 +880,7 @@ test(
         "may already be accepting writes",
       );
       expect((failure as ForgeFailure).error.repair).toContain(
-        '{"action":"release"}',
+        releaseCall(input.journal.read()),
       );
       expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
     } finally {
@@ -856,8 +922,9 @@ test(
     }) as typeof fetch;
     try {
       await populate(rig.host, rig.source, rig.sourceToken);
+      const input = migrationInput(rig);
       const failure = await migrateCloudToServe({
-        ...migrationInput(rig),
+        ...input,
         fetch: wrapping,
       }).then(
         () => undefined,
@@ -865,7 +932,7 @@ test(
       );
       expect(failure).toBeInstanceOf(Error);
       expect((failure as ForgeFailure).error.repair).toContain(
-        '{"action":"release"}',
+        releaseCall(input.journal.read()),
       );
       expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
       expect(readFileSync(binding)).toEqual(before);
@@ -938,11 +1005,14 @@ test(
     const journal = {
       read: () => entry,
       write(next: RemoteMigrationJournalEntry) {
-        if (failWrite)
+        if (failWrite && next.activationDigest !== undefined)
           throw new Error(
             "injected ENOSPC while writing sensitive journal bytes",
           );
         entry = next;
+      },
+      remove() {
+        entry = undefined;
       },
     };
     try {
@@ -963,7 +1033,7 @@ test(
         "rerunning the same command is safe",
       );
       expect((failure as ForgeFailure).error.repair).toContain(
-        '{"action":"release"}',
+        releaseCall(journal.read()),
       );
       expect(String(failure)).not.toContain("sensitive journal bytes");
       expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
@@ -1017,8 +1087,9 @@ test(
       return rig.fetch(input, init);
     }) as typeof fetch;
     try {
+      const input = migrationInput(rig);
       const failure = await migrateCloudToServe({
-        ...migrationInput(rig),
+        ...input,
         fetch: delaying,
         signal: controller.signal,
         wait: () => {
@@ -1032,8 +1103,320 @@ test(
       expect(failure).toBeInstanceOf(ForgeFailure);
       expect((failure as ForgeFailure).error.code).toBe("INVOCATION_CANCELLED");
       expect((failure as ForgeFailure).error.repair).toContain(
-        '{"action":"release"}',
+        releaseCall(input.journal.read()),
       );
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+const elsewhere = "http://elsewhere.test";
+const toElsewhere = (rig: Rig) => ({
+  ...migrationInput(rig),
+  target: { origin: elsewhere, project: "proj", adminToken: targetAdmin },
+  fetch: answering(rig.fetch, (url) =>
+    url.origin === elsewhere
+      ? Response.json({ ok: true, value: { activated: false, pin: null } })
+      : undefined,
+  ),
+});
+
+async function refusesAnotherTarget(
+  rig: Rig,
+  journal: ReturnType<typeof memoryJournal>,
+) {
+  const move = moveOf(journal.read());
+  expect(move).toMatchObject({ origin: "http://target.test", project: "proj" });
+  const requests = rig.calls.length;
+  const here = await failureOf(
+    migrateCloudToServe({ ...toElsewhere(rig), journal: journal.journal }),
+  );
+  expect(here.code).toBe("INPUT_CONFLICT");
+  expect(here.repair).toContain(releaseCall(journal.read()));
+  expect(rig.calls).toHaveLength(requests);
+  const another = memoryJournal();
+  const there = await failureOf(
+    migrateCloudToServe({ ...toElsewhere(rig), journal: another.journal }),
+  );
+  expect(there.message).toContain("reserved for a different move");
+  expect(there.repair).toContain("This run held nothing");
+  expect(another.read()).toBeUndefined();
+  expect(await holdSource(rig, { action: "hold" })).toEqual({
+    held: true,
+    move,
+  });
+}
+
+const phases = [
+  ["the target check", "restore/verify", 1],
+  ["the hold", "hold", 1],
+  ["the export", "export", 1],
+  ["the first page", "restore", 1],
+  ["the second page", "restore", 2],
+  ["the last page", "restore", "last"],
+  ["the verification", "restore/verify", 2],
+  ["the promotion", "restore/promote", 1],
+  ["the resume", "restore/resume", 1],
+] as const;
+const interruptions = ["the process stops", "the reply is lost"] as const;
+
+for (const [phase, route, at] of phases)
+  for (const mode of interruptions)
+    test(
+      `when ${mode} after ${phase} the same command finishes the same move`,
+      async () => {
+        const rig = await createRig();
+        const journal = memoryJournal();
+        try {
+          await populate(rig.host, rig.source, rig.sourceToken);
+          const input = { ...migrationInput(rig), journal: journal.journal };
+          const reached = Promise.withResolvers<void>();
+          let seen = 0;
+          const interrupted = (async (url: string, init?: RequestInit) => {
+            const response = await rig.fetch(url, init);
+            if (!url.endsWith(`/p/proj/${route}`)) return response;
+            seen += 1;
+            const reply = (await response.clone().json()) as {
+              value?: { verified?: unknown };
+            };
+            const last = reply.value?.verified === true;
+            if (at === "last" ? !last : seen !== at) return response;
+            reached.resolve();
+            if (mode === "the reply is lost")
+              throw new Error("injected lost reply");
+            return new Promise<Response>(() => {});
+          }) as typeof fetch;
+          const first = migrateCloudToServe({ ...input, fetch: interrupted });
+          if (mode === "the reply is lost") await failureOf(first);
+          else await Promise.race([reached.promise, first]);
+          await reached.promise;
+
+          const saved = journal.read();
+          if (phase === "the target check") {
+            expect(saved).toBeUndefined();
+            expect(rig.calls.some((call) => call.endsWith("/hold"))).toBe(
+              false,
+            );
+          } else {
+            expect(JSON.stringify(saved)).not.toContain(sourceAdmin);
+            expect(JSON.stringify(saved)).not.toContain(targetAdmin);
+            expect(await writeSource(rig, "while-stopped")).toBe(409);
+            await refusesAnotherTarget(rig, journal);
+          }
+
+          const result = await migrateCloudToServe(input);
+          expect(result.status).toBe("migrated");
+          expect(journal.read()).toMatchObject({
+            ...saved,
+            activationDigest: result.activationDigest,
+          });
+          expect(await writeSource(rig, "after-move")).toBe(409);
+        } finally {
+          await rig.close();
+        }
+      },
+      timeout,
+    );
+
+const refusing = (code: string, message: string) =>
+  Response.json(
+    { ok: false, error: { code, message, retry: "never" } },
+    { status: statusOf(code) },
+  );
+
+function replyBeforeReservations(body: string): Response | undefined {
+  const input = JSON.parse(body) as Json;
+  const { action } = input;
+  return Object.keys(input).length !== 1 ||
+    (action !== "hold" && action !== "release")
+    ? refusing("INPUT_INVALID", 'action must be "hold" or "release"')
+    : undefined;
+}
+
+test(
+  "a host from before reservations refuses the move with nothing held or remembered",
+  async () => {
+    const rig = await createRig();
+    const journal = memoryJournal();
+    const holds: string[] = [];
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const input = { ...migrationInput(rig), journal: journal.journal };
+      const older = answering(rig.fetch, (url, body) => {
+        if (url.pathname !== "/p/proj/hold") return undefined;
+        holds.push(body);
+        return replyBeforeReservations(body);
+      });
+      const error = await failureOf(
+        migrateCloudToServe({ ...input, fetch: older }),
+      );
+      expect(error.message).toBe(
+        "The source host is too old to reserve a move destination, so this run held nothing.",
+      );
+      expect(error.repair).toBe(
+        "Update the source host to Forge 0.0.18 or later, then rerun the same command.",
+      );
+      expect(holds).toHaveLength(1);
+      expect(journal.read()).toBeUndefined();
+      expect(
+        rig.source.get(
+          "SELECT name FROM sqlite_schema WHERE name LIKE 'cloud_v3_hold%'",
+        ),
+      ).toBeUndefined();
+      expect(await writeSource(rig, "still-running")).toBe(200);
+      await checkpointed(rig.host, rig.source, sourceSeal);
+      expect((await migrateCloudToServe(input)).status).toBe("migrated");
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a source released by an older host is refused until the named cancel is sent",
+  async () => {
+    const rig = await createRig();
+    const journal = memoryJournal();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      await holdSource(rig, { action: "hold" });
+      await holdSource(rig, { action: "release" });
+      const released = rig.source.get("SELECT mac FROM cloud_v3_hold");
+      const input = { ...migrationInput(rig), journal: journal.journal };
+      await failureOf(
+        migrateCloudToServe({
+          ...input,
+          fetch: loseResponse(rig.fetch, "http://source.test", "hold"),
+        }),
+      );
+      rig.source.run("UPDATE cloud_v3_hold SET held=0, mac=? WHERE id=1", [
+        String(released?.mac),
+      ]);
+      const error = await failureOf(migrateCloudToServe(input));
+      expect(error.code).toBe("INPUT_CONFLICT");
+      const named = / with body (.+) using /.exec(error.repair ?? "")?.[1];
+      const cancel = JSON.parse(named ?? "{}") as Json;
+      expect(cancel).toEqual({
+        action: "release",
+        move: moveOf(journal.read()),
+      });
+      expect(await holdSource(rig, cancel)).toEqual({ held: false });
+      expect(error.repair).toContain("then delete .forge/remote-migrate.json");
+      journal.journal.remove();
+      expect((await migrateCloudToServe(input)).status).toBe("migrated");
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a source changed after a cancelled move does not match the restore already started",
+  async () => {
+    const rig = await createRig();
+    const journal = memoryJournal();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const input = { ...migrationInput(rig), journal: journal.journal };
+      await failureOf(
+        migrateCloudToServe({
+          ...input,
+          fetch: loseResponse(rig.fetch, "http://target.test", "restore"),
+        }),
+      );
+      const move = moveOf(journal.read());
+      await holdSource(rig, { action: "release", move });
+      expect(await writeSource(rig, "changed")).toBe(200);
+      await checkpointed(rig.host, rig.source, sourceSeal);
+      const error = await failureOf(migrateCloudToServe(input));
+      expect(error.message).toBe(
+        "The source export changed after the target restore started",
+      );
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a journal written before reservations still finishes its move",
+  async () => {
+    const rig = await createRig();
+    const journal = memoryJournal();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const input = { ...migrationInput(rig), journal: journal.journal };
+      const lost = loseResponse(
+        rig.fetch,
+        "http://target.test",
+        "restore/promote",
+      );
+      await failureOf(migrateCloudToServe({ ...input, fetch: lost }));
+      const move = moveOf(journal.read());
+      const { moveId: _moveId, ...old } = journal.read()!;
+      await holdSource(rig, { action: "release", move });
+      await holdSource(rig, { action: "hold" });
+      journal.journal.write(old);
+      const result = await migrateCloudToServe(input);
+      expect(result.activationDigest).toBe(old.activationDigest!);
+      expect(journal.read()?.moveId).toBeDefined();
+      expect(await holdSource(rig, { action: "hold" })).toEqual({
+        held: true,
+        move: moveOf(journal.read()),
+      });
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a move that cannot be recorded in the checkout never holds the source",
+  async () => {
+    const rig = await createRig();
+    try {
+      const write = () => {
+        throw new Error("injected sensitive disk failure");
+      };
+      const journal = { ...memoryJournal().journal, write };
+      const error = await failureOf(
+        migrateCloudToServe({ ...migrationInput(rig), journal }),
+      );
+      expect(error.message).toContain("this run held nothing");
+      expect(JSON.stringify(error)).not.toContain("sensitive");
+      expect(rig.calls.some((call) => call.endsWith("/hold"))).toBe(false);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an admin token repeated in a host refusal is not shown",
+  async () => {
+    const rig = await createRig();
+    try {
+      for (const [route, token] of [
+        ["restore/verify", targetAdmin],
+        ["hold", sourceAdmin],
+      ] as const) {
+        const echo = answering(rig.fetch, (url) =>
+          url.pathname === `/p/proj/${route}`
+            ? refusing("AUTH_INVALID", `Refused ${token}`)
+            : undefined,
+        );
+        const error = await failureOf(
+          migrateCloudToServe({ ...migrationInput(rig), fetch: echo }),
+        );
+        expect(error.message).toBe("Refused [token]");
+      }
     } finally {
       await rig.close();
     }
@@ -1415,6 +1798,39 @@ test(
 );
 
 test(
+  "the checkout file records the move without tokens before the source is held",
+  async () => {
+    const rig = await createRig(undefined, cliOrigins);
+    const checkout = cliCheckout();
+    const files: string[] = [];
+    const moves: unknown[] = [];
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const watching = answering(rig.fetch, (url, body) => {
+        if (url.pathname === "/p/proj/hold") {
+          files.push(readFileSync(checkout.journalPath, "utf8"));
+          moves.push((JSON.parse(body) as Json).move);
+        }
+        return undefined;
+      });
+      const service = cliService(checkout, rig, memoryHandles(), watching);
+      await service.remoteMigrate(cliInput);
+      expect(files).toHaveLength(1);
+      expect(files[0]).not.toContain(sourceAdmin);
+      expect(files[0]).not.toContain(targetAdmin);
+      const saved = JSON.parse(files[0]!) as RemoteMigrationJournalEntry;
+      expect(saved.moveId).toBeDefined();
+      expect(moves).toEqual([moveOf(saved)]);
+      expect(existsSync(checkout.journalPath)).toBe(false);
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
+
+test(
   "a remote migrate rerun stopped before resume uses the checkout journal",
   async () => {
     let armed = true;
@@ -1519,8 +1935,10 @@ test(
         );
       expect(failure).toBeInstanceOf(ForgeFailure);
       const repair = (failure as ForgeFailure).error.repair ?? "";
-      expect(repair).toContain(`POST ${cliOrigins.source}/p/proj/hold`);
-      expect(repair).toContain('{"action":"release"}');
+      const saved = JSON.parse(
+        readFileSync(checkout.journalPath, "utf8"),
+      ) as RemoteMigrationJournalEntry;
+      expect(repair).toContain(releaseCall(saved, cliOrigins.source));
       expect(JSON.stringify(failure)).not.toContain(sourceAdmin);
       expect(JSON.stringify(failure)).not.toContain(targetAdmin);
       expect(readFileSync(checkout.bindingPath)).toEqual(before);
@@ -1747,7 +2165,7 @@ test(
       expect(error.message).toContain("only the local switch failed");
       expect(error.repair).toContain("Rerun the same command");
       expect(error.repair).toContain("source must not be released");
-      expect(error.repair ?? "").not.toContain('{"action":"release"}');
+      expect(error.repair ?? "").not.toContain('"action":"release"');
       expect(error.observed).toMatchObject({
         status: "migrated",
         projectIdentity: identity,
