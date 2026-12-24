@@ -3559,6 +3559,8 @@ async function assemble(
         const laneStart =
           workOperation === "lane.start" || workOperation === "lane.attempt";
         const cloudNeeded =
+          (target?.blockId === "forge/memory" &&
+            record(request.input)?.source === "shared") ||
           cloudAuthorityMod !== undefined ||
           hasCloudProjectFiles(root, stateRoot) ||
           workOperation === "lane.dispatch" ||
