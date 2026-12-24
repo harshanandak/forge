@@ -33,6 +33,8 @@ const failure = (code: string, message: string) =>
 const unavailable = () =>
   failure("UNAVAILABLE", "Cloud v3 hold state is unavailable");
 const conflict = (message: string) => failure("INPUT_CONFLICT", message);
+const CANCEL =
+  "Send hold without a move to see the reserved one, then release with exactly that move to cancel it";
 
 export type HoldAction = "hold" | "release";
 export interface HoldMove {
@@ -118,7 +120,8 @@ function rowMove(
 }
 
 export function isV3Held(db: SqlDatabase, seal: Seal): boolean {
-  return rowHold(db, seal)?.held === true;
+  const held = rowHold(db, seal)?.held === true;
+  return rowMove(db, seal) !== undefined || held;
 }
 
 function writeHold(db: SqlDatabase, seal: Seal, held: boolean): void {
@@ -139,27 +142,27 @@ export function setV3Hold(
   move?: HoldMove,
 ): HoldState {
   return db.transaction(() => {
-    const wasHeld = isV3Held(db, seal);
+    const wasHeld = rowHold(db, seal)?.held === true;
     const reserved = rowMove(db, seal);
     const wanted = move && canonicalJson(move);
     if (reserved && wanted !== undefined && wanted !== reserved.body)
-      throw conflict("The project is reserved for a different move");
+      throw conflict(`The project is reserved for a different move. ${CANCEL}`);
     if (!held) {
       if (reserved && wanted === undefined)
-        throw conflict(
-          "The project is reserved for a move; release it by cancelling that move, which a plain hold reports",
-        );
+        throw conflict(`The project is reserved for a move. ${CANCEL}`);
       if (!reserved && wanted !== undefined && wasHeld)
-        throw conflict("The project is held, but not for this move");
+        throw conflict(
+          "The project is held, but no move is reserved. Send release without a move to release it",
+        );
       if (reserved) db.exec(MOVE_DROP);
       writeHold(db, seal, false);
       return { held };
     }
     if (reserved && wanted !== undefined && !wasHeld)
       throw conflict(
-        "The project was released while this move was reserved; cancel the move and start again",
+        "The project was released while this move was reserved, so it may have changed. Send release with this move to cancel it, then reserve a new move",
       );
-    writeHold(db, seal, true);
+    writeHold(db, seal, reserved === undefined || wasHeld);
     const body = reserved?.body ?? wanted;
     if (body === undefined) return { held };
     const mac = signHoldMove(seal, body);
