@@ -1549,7 +1549,11 @@ test("damaged saved enrollment reports ACCOUNT_INTEGRITY", async () => {
         r.clk.now(),
       ),
     ).toThrow(
-      expect.objectContaining({ error: { code: "ACCOUNT_INTEGRITY" } }),
+      expect.objectContaining({
+        error: expect.objectContaining({
+          code: "ACCOUNT_INTEGRITY",
+        }) as unknown,
+      }),
     );
   } finally {
     r.sb.close();
