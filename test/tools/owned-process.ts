@@ -17,7 +17,7 @@ export function own(root: string, pid: number, started: string | undefined) {
   writeFileSync(ownedRecord(root, pid), started ?? "");
 }
 
-export function unreadStartTimes(root: string) {
+export function unreadStartTimes(root: string, failures: unknown[]) {
   let names: string[];
   try {
     names = readdirSync(root);
@@ -27,7 +27,15 @@ export function unreadStartTimes(root: string) {
   }
   return names
     .map((name) => Number(/^started-(\d+)$/.exec(name)?.[1]))
-    .filter((pid) => pid && !readFileSync(ownedRecord(root, pid), "utf8"));
+    .filter((pid) => {
+      if (!pid) return false;
+      try {
+        return !readFileSync(ownedRecord(root, pid), "utf8");
+      } catch (error) {
+        failures.push(error);
+        return false;
+      }
+    });
 }
 
 function whileWindowsIdIsHeld(pid: number, task: () => boolean) {
