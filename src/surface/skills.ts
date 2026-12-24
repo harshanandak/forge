@@ -187,8 +187,8 @@ const scalar = (value: unknown): value is string | number | boolean =>
 
 /**
  * A template's hand-written skill with each `{{values.<path>}}` replaced by the project's effective
- * value, and the generated marker placed after the frontmatter. Returns any `values` placeholders
- * it could not resolve instead, leaving other `{{...}}` text as written.
+ * value, and the generated marker placed after the frontmatter. Returns the placeholders it could
+ * not resolve instead when there are any.
  */
 export function renderTemplateSkill(
   name: string,
