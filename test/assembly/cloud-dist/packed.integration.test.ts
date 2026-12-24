@@ -31,7 +31,7 @@ const closed = () => ({
   },
 });
 
-test("the installed CLI and MCP preserve a copied binding and credential after the server refuses writes", async () => {
+test("the installed CLI and MCP keep a copied binding and credential when a write is unavailable, and advise checking first because it may have landed", async () => {
   const f = await cloudRig(install(), closed);
   try {
     const before = f.profile();
@@ -48,7 +48,7 @@ test("the installed CLI and MCP preserve a copied binding and credential after t
       expect(reply.envelope).toMatchObject({
         ok: false,
         status: "FAIL",
-        error: { code: "UNAVAILABLE", retry: "never" },
+        error: { code: "UNAVAILABLE", retry: "reconcile_first" },
       });
       f.expectUntouched(reply);
     }
