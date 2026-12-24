@@ -1,7 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnCapture } from "../spawn-capture.ts";
+import { processStartTime } from "../tools/owned-process.ts";
 import { OTHER_PROJECT_ID, PROJECT_ID } from "./cloud-fixture.ts";
 import {
   closeHosts,
@@ -118,13 +121,14 @@ test.skipIf(notLinux)(
     const output = outer.scrub(`${run.stdout}${run.stderr}`);
     expect(run.status, output).toBe(1);
     expect(output).toContain("timed out after 20000ms");
-    const { sshd, serve, tunnel, sessions } = JSON.parse(
+    const reached = JSON.parse(
       readFileSync(join(outer.dir, "reached.json"), "utf8"),
-    ) as { sshd: number; serve: number; tunnel: number; sessions: number[] };
-    expect(sessions.length).toBeGreaterThan(0);
-    for (const pid of [sshd, serve, tunnel, ...sessions]) {
+    ) as [number, string][];
+    expect(reached.length).toBeGreaterThan(3);
+    for (const [pid, started] of reached) {
       expect(pid).toBeGreaterThan(1);
-      outer.sessions.add(pid);
+      expect(started).toStartWith("linux-starttime-v1:");
+      outer.own(pid, started);
     }
     expect(outer.left()).toEqual([]);
     expect(
@@ -132,4 +136,41 @@ test.skipIf(notLinux)(
     ).toEqual([]);
   },
   90_000,
+);
+
+test.skipIf(notLinux)(
+  "a live process with a recorded id but another start time is neither reported nor killed",
+  async () => {
+    const host = openHost(HOST_PREFIX);
+    const stranger = spawn("sleep", ["60"], { stdio: "ignore" });
+    const exit = once(stranger, "exit");
+    const pid = Number(stranger.pid);
+    let reported: number[];
+    try {
+      host.own(pid, processStartTime(pid));
+      expect(host.left()).toEqual([pid]);
+      host.own(pid, "linux-starttime-v1:1");
+      reported = host.left();
+      await host.close();
+    } finally {
+      stranger.kill("SIGTERM");
+    }
+    await exit;
+    expect(reported).toEqual([]);
+    expect(stranger.signalCode).toBe("SIGTERM");
+  },
+  30_000,
+);
+
+test.skipIf(notLinux)(
+  "a process whose start time could not be read fails the cleanup by id",
+  async () => {
+    const host = openHost(HOST_PREFIX);
+    host.own(4_242, undefined);
+    await expect(host.close()).rejects.toThrow(
+      "No start time was read for: 4242",
+    );
+    expect(existsSync(host.dir)).toBe(false);
+  },
+  30_000,
 );
