@@ -259,7 +259,7 @@ export const unknownCloudRetry = (op: string): "safe" | "reconcile_first" =>
 // or its stream, is not passed on: its text could hold the bearer token.
 const own = new WeakSet<ForgeFailure>();
 const connectionFailures = new WeakSet<ForgeFailure>();
-export const isCloudConnectionFailure = (error: unknown) =>
+export const isCloudConnectionFailure = (error: unknown): boolean =>
   error instanceof ForgeFailure && connectionFailures.has(error);
 const mine = (failure: ForgeFailure): ForgeFailure => (
   own.add(failure),
