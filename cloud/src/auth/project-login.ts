@@ -685,6 +685,7 @@ export async function enrollment(
   const fence = JSON.stringify(scope);
   return {
     zoneId,
+    challengeScope: { projectId, zoneId, assignmentGeneration, kid },
     fence,
     async sign(minted: LoginMint, principalId: string, deviceKeyId: string) {
       const bytes = secretBytes(String(env.FORGE_BINDING_SIGNING_KEY));
@@ -693,7 +694,7 @@ export async function enrollment(
         "pkcs8",
         bytes,
         "Ed25519",
-        false,
+        true,
         ["sign"],
       );
       const signed = await issueBinding(
@@ -714,6 +715,7 @@ export async function enrollment(
       )
         throw new Error("Device assignment changed");
       return {
+        signingPublicKey: (await crypto.subtle.exportKey("jwk", key)).x,
         binding: signed.value.binding,
         signature: Array.from(signed.value.signature),
       };
@@ -947,6 +949,7 @@ export async function loginRoute(
     return reply(200, {
       ok: true,
       ...challenge,
+      ...(scope ? { scope: scope.challengeScope } : {}),
       verification_uri:
         project === env.FORGE_CLOUD_PROJECT
           ? "/device"
