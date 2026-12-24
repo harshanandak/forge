@@ -1,10 +1,22 @@
 import { timingSafeEqual } from "node:crypto";
-import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { isV3Held, setV3Hold } from "../../cloud/src/v3-hold.ts";
 import { sealOf } from "../../cloud/src/v3-seal.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
+import { makeDatabase } from "../serve/support.ts";
 import { guardFixture, newKey, noWrites, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -293,6 +305,364 @@ test(
       code(() => void setV3Hold(db, sealOf(onlySecond, scope), true)),
     ).toBe("ok");
     expect(isV3Held(db, sealOf(onlySecond, scope))).toBe(true);
+  },
+  timeout,
+);
+
+interface Answer {
+  readonly value?: unknown;
+  readonly code?: string;
+  readonly message?: string;
+}
+interface HoldHost {
+  hold(body: unknown): Promise<Answer>;
+  write(requestId: string): Promise<Answer>;
+  checkpoint(): Promise<void>;
+  exported(): Promise<unknown>;
+  rows(sql: string): readonly unknown[];
+  run(sql: string, params: string[]): void;
+  reopen(): Promise<void>;
+  close(): Promise<void>;
+}
+
+const answerOf = (body: unknown): Answer => {
+  const reply = body as {
+    value?: unknown;
+    error?: { code: string; message: string };
+  };
+  return reply.error === undefined
+    ? { value: reply.value }
+    : { code: reply.error.code, message: reply.error.message };
+};
+
+async function cloudHost(): Promise<HoldHost> {
+  const f = guardFixture(env);
+  await provision(f);
+  return {
+    hold: async (body) => answerOf((await f.send("hold", body)).body),
+    write: async (requestId) => answerOf((await command(f, requestId)).body),
+    checkpoint: () => checkpoint(f),
+    exported: () => exportBackup(f),
+    rows: (sql) => f.db.query(sql).all(),
+    run: (sql, params) => void f.db.run(sql, params),
+    reopen: () => Promise.resolve(f.restart()),
+    close: () => Promise.resolve(f.db.close()),
+  };
+}
+
+const moveA = {
+  id: "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+  origin: "https://target.example",
+  project: "moved",
+};
+
+async function serveHost(): Promise<HoldHost> {
+  const root = mkdtempSync(join(tmpdir(), "forge-hold-"));
+  const path = join(root, "project.sqlite");
+  const seal = newKey();
+  let db = makeDatabase(path);
+  let host = createV3Host();
+  const issued = await host.tokens.issue(
+    db,
+    seal,
+    { device: "laptop", session: "lease-session", ttlMs: 3_600_000 },
+    Date.now(),
+  );
+  const send = async (
+    route: string,
+    body: unknown,
+    extra: Partial<V3Call> = {},
+  ): Promise<Answer> => {
+    try {
+      const reply = await host.handler({
+        project: "proj",
+        route,
+        state: false,
+        body: JSON.stringify(body),
+        db,
+        seal,
+        auth: { kind: "admin" },
+        now: Date.now(),
+        method: "POST",
+        search: "",
+        presented: undefined,
+        ...extra,
+      });
+      return answerOf(reply.body);
+    } catch (error) {
+      if (!(error instanceof ForgeFailure)) throw error;
+      return { code: error.error.code, message: error.error.message };
+    }
+  };
+  return {
+    hold: (body) => send("hold", body),
+    write: (requestId) =>
+      send(
+        "command",
+        {
+          op: "issue.create",
+          requestId,
+          input: { title: "Held write" },
+          context: { actor },
+        },
+        {
+          auth: {
+            kind: "device",
+            tokenId: issued.tokenId,
+            device: issued.device,
+            session: issued.session,
+            expiresAt: issued.expiresAt,
+          },
+          presented: issued.token,
+        },
+      ),
+    checkpoint: async () => {
+      for (let i = 0; i < 8; i++) {
+        const { value } = await send("test-v3/checkpoint", {});
+        if (!(value as { more: boolean }).more) break;
+      }
+    },
+    exported: async () => {
+      const reply = await send("export", { projectIdentity: moveA.id });
+      expect(reply.code).toBeUndefined();
+      return reply.value;
+    },
+    rows: (sql) => db.all(sql),
+    run: (sql, params) => void db.run(sql, params),
+    reopen: async () => {
+      await host.close();
+      db.close();
+      db = makeDatabase(path);
+      host = createV3Host();
+    },
+    close: async () => {
+      await host.close();
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+const competitors = [
+  ["id", { ...moveA, id: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d" }],
+  ["origin", { ...moveA, origin: "https://other.example" }],
+  ["project", { ...moveA, project: "elsewhere" }],
+] as const;
+const reservedA = { value: { held: true, move: moveA } };
+const free = { value: { held: false } };
+const MOVE_ROWS = "SELECT * FROM cloud_v3_hold_move";
+const stored = (host: HoldHost) => [
+  host.rows("SELECT name FROM sqlite_schema ORDER BY name"),
+  host.rows("SELECT * FROM cloud_v3_hold"),
+];
+
+describe.each([
+  ["Forge Cloud", cloudHost],
+  ["forge serve", serveHost],
+] as const)("a move reservation on %s", (_host, open) => {
+  let host: HoldHost;
+  beforeEach(async () => {
+    host = await open();
+  });
+  afterEach(() => host.close());
+
+  test.each(competitors)(
+    "of two reservations with a different %s exactly one wins",
+    async (_field, rival) => {
+      const moves = [moveA, rival];
+      const answers = await Promise.all(
+        moves.map((move) => host.hold({ action: "hold", move })),
+      );
+      const won = answers.findIndex(({ code }) => code === undefined);
+      const winner = { value: { held: true, move: moves[won] } };
+      expect(answers[won]).toEqual(winner);
+      expect(answers[1 - won]?.code).toBe("INPUT_CONFLICT");
+      const cancel = { action: "release", move: moves[1 - won] };
+      expect((await host.hold(cancel)).code).toBe("INPUT_CONFLICT");
+      expect(await host.hold({ action: "hold" })).toEqual(winner);
+      expect((await host.write("competing")).code).toBe("INPUT_CONFLICT");
+    },
+    timeout,
+  );
+
+  test(
+    "the same move repeated gives the same answer and changes nothing",
+    async () => {
+      const reserve = { action: "hold", move: moveA };
+      expect(await host.hold(reserve)).toEqual(reservedA);
+      const before = [stored(host), host.rows(MOVE_ROWS)];
+      expect(await host.hold(reserve)).toEqual(reservedA);
+      expect([stored(host), host.rows(MOVE_ROWS)]).toEqual(before);
+    },
+    timeout,
+  );
+
+  test(
+    "a reservation survives reopening and only the matching cancel releases it",
+    async () => {
+      expect(await host.hold({ action: "hold" })).toEqual({
+        value: { held: true },
+      });
+      expect(await host.hold({ action: "hold", move: moveA })).toEqual(
+        reservedA,
+      );
+      await host.reopen();
+      const plain = await host.hold({ action: "release" });
+      expect(plain.code).toBe("INPUT_CONFLICT");
+      expect(plain.message).toContain("reserved");
+      expect((await host.write("still-held")).code).toBe("INPUT_CONFLICT");
+      expect(await host.hold({ action: "hold" })).toEqual(reservedA);
+      const cancel = { action: "release", move: moveA };
+      expect(await host.hold(cancel)).toEqual(free);
+      expect(await host.hold(cancel)).toEqual(free);
+      expect((await host.write("released")).code).toBeUndefined();
+      const move = competitors[0][1];
+      expect(await host.hold({ action: "hold", move })).toEqual({
+        value: { held: true, move },
+      });
+    },
+    timeout,
+  );
+
+  test(
+    "a hold and release without a move behave as before and store no reservation",
+    async () => {
+      const held = { value: { held: true } };
+      expect(await host.hold({ action: "release" })).toEqual(free);
+      expect(await host.hold({ action: "hold" })).toEqual(held);
+      expect((await host.hold({ action: "release", move: moveA })).code).toBe(
+        "INPUT_CONFLICT",
+      );
+      expect(await host.hold({ action: "hold" })).toEqual(held);
+      expect(JSON.stringify(stored(host))).not.toContain("cloud_v3_hold_move");
+      expect(await host.hold({ action: "release" })).toEqual(free);
+    },
+    timeout,
+  );
+
+  test(
+    "a hold released by an older host refuses the move until it is cancelled",
+    async () => {
+      await host.hold({ action: "hold" });
+      await host.hold({ action: "release" });
+      const [released] = host.rows("SELECT mac FROM cloud_v3_hold") as [
+        { mac: string },
+      ];
+      await host.hold({ action: "hold", move: moveA });
+      host.run("UPDATE cloud_v3_hold SET held=0, mac=?", [released.mac]);
+      for (const body of [
+        { action: "hold", move: moveA },
+        { action: "release" },
+      ])
+        expect((await host.hold(body)).code).toBe("INPUT_CONFLICT");
+      expect(await host.hold({ action: "release", move: moveA })).toEqual(free);
+    },
+    timeout,
+  );
+
+  test(
+    "a damaged or foreign-sealed reservation is refused and the project stays held",
+    async () => {
+      await host.hold({ action: "hold", move: moveA });
+      const other = await open();
+      let foreign: string[];
+      try {
+        await other.hold({ action: "hold", move: moveA });
+        const [row] = other.rows(MOVE_ROWS) as [{ body: string; mac: string }];
+        foreign = [row.body, row.mac];
+      } finally {
+        await other.close();
+      }
+      const change = "UPDATE cloud_v3_hold_move SET body=?, mac=?";
+      const damages: [string, string[]][] = [
+        [change, foreign],
+        [change, ["{}", "tampered"]],
+        ["DELETE FROM cloud_v3_hold_move", []],
+      ];
+      for (const [sql, params] of damages) {
+        host.run(sql, params);
+        for (const body of [
+          { action: "hold" },
+          { action: "release" },
+          { action: "hold", move: moveA },
+          { action: "release", move: moveA },
+        ])
+          expect((await host.hold(body)).code).toBe("UNAVAILABLE");
+        expect((await host.write("damaged")).code).toBe("INPUT_CONFLICT");
+      }
+    },
+    timeout,
+  );
+
+  test(
+    "malformed moves are refused and change nothing",
+    async () => {
+      await host.hold({ action: "hold" });
+      const before = stored(host);
+      const { project: _project, ...partial } = moveA;
+      const bodies = [
+        null,
+        "move",
+        [moveA],
+        {},
+        partial,
+        { ...moveA, extra: true },
+        { ...moveA, id: "not-a-uuid" },
+        { ...moveA, id: 1 },
+        { ...moveA, project: "../other" },
+        { ...moveA, project: "" },
+        { ...moveA, origin: "target.example" },
+        { ...moveA, origin: "https://target.example/" },
+        { ...moveA, origin: "https://target.example/path" },
+        { ...moveA, origin: "https://user@target.example" },
+        { ...moveA, origin: "HTTPS://target.example" },
+        { ...moveA, origin: "ftp://target.example" },
+        { ...moveA, origin: `https://${"a.".repeat(300)}example` },
+      ].flatMap((move) => [
+        { action: "hold", move },
+        { action: "release", move },
+      ]);
+      for (const body of [
+        ...bodies,
+        { move: moveA },
+        { action: "hold", move: moveA, extra: true },
+      ])
+        expect((await host.hold(body)).code).toBe("INPUT_INVALID");
+      expect(stored(host)).toEqual(before);
+    },
+    timeout,
+  );
+
+  test(
+    "an export is identical before and after a reservation",
+    async () => {
+      expect((await host.write("exported")).code).toBeUndefined();
+      await host.checkpoint();
+      const before = JSON.stringify(await host.exported());
+      expect(await host.hold({ action: "hold", move: moveA })).toEqual(
+        reservedA,
+      );
+      expect(JSON.stringify(await host.exported())).toBe(before);
+    },
+    timeout,
+  );
+});
+
+test(
+  "a plain hold re-signs a reservation sealed by the previous key",
+  () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    const db = writableStore(f.storage);
+    const scope = { toString: () => "rotated" };
+    const first = newKey();
+    const second = newKey();
+    const rotated = { V3_SEAL_KEY: second, V3_SEAL_KEY_PREVIOUS: first };
+    setV3Hold(db, sealOf({ V3_SEAL_KEY: first }, scope), true, moveA);
+    setV3Hold(db, sealOf(rotated, scope), true);
+    expect(
+      setV3Hold(db, sealOf({ V3_SEAL_KEY: second }, scope), false, moveA),
+    ).toEqual({ held: false });
   },
   timeout,
 );
