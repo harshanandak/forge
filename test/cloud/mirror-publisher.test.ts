@@ -30,11 +30,11 @@ async function login(
   if (!proof.ok) throw new Error("fixture");
   return proof.identity;
 }
-function fixture(rows: unknown = [pin]) {
+function fixture(name = pin.name) {
   const calls: Request[] = [];
-  const id = { name: pin.name, toString: () => pin.name };
+  const id = { name, toString: () => name };
   const env = {
-    FORGE_MIRRORS: rows,
+    FORGE_MIRRORS: [{ ...pin, name }],
     CLERK_ISSUER: pin.issuer,
     CLERK_CLIENT_ID: "web",
     MIRROR_INTERNAL_KEY: "x".repeat(32),
@@ -68,7 +68,7 @@ function fixture(rows: unknown = [pin]) {
       },
     },
     transactionSync<T>(fn: () => T) {
-      return db.transaction(fn)() as T;
+      return db.transaction(fn)();
     },
   };
   const object = new Mirror({ id, storage }, env);
@@ -131,7 +131,9 @@ test("only signed owner management can rotate or revoke publisher access", async
   ).toBe(404);
   const log = spyOn(console, "log");
   try {
-    const first = await issue();
+    const first = ((await (await manage("create")).json()) as { token: string })
+      .token;
+    expect((await manage("create")).status).toBe(400);
     expect((await publish(first)).status).toBe(200);
     const token = await issue();
     for (const wrong of [
@@ -140,7 +142,7 @@ test("only signed owner management can rotate or revoke publisher access", async
       "agent",
       "member",
       "admin",
-      await fixture().issue(),
+      await fixture("~other").issue(),
     ]) {
       const result = await publish(wrong);
       expect(result.status).toBe(403);
