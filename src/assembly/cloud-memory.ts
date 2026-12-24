@@ -174,6 +174,17 @@ const OLDER_NOTES = {
   },
 } as const;
 
+const inProjectStore = (id: unknown) =>
+  typeof id === "string" && id.startsWith("project/");
+
+function showsOwnProjectNote(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(showsOwnProjectNote);
+  if (!isObject(value) || value.readOnly === true) return false;
+  if (inProjectStore(value.id) && value.revision !== undefined) return true;
+  const { omitted: _omitted, ...shown } = value;
+  return Object.values(shown).some(showsOwnProjectNote);
+}
+
 export function readsProjectNotes(
   declared: string,
   input: unknown,
@@ -184,20 +195,26 @@ export function readsProjectNotes(
   if (declared === "memory.export") return level === "project";
   if (declared === "memory.list")
     return level === "project" || (level === undefined && inProject);
-  if (declared !== "memory.show") return false;
-  const note = isObject(result) ? result.note : undefined;
   return (
-    (typeof id === "string" && id.startsWith("project/")) ||
-    (isObject(note) && note.level === "project")
+    (declared === "memory.show" && inProjectStore(id)) ||
+    showsOwnProjectNote(result)
   );
 }
+
+const LOCAL_READS: Readonly<Record<string, string>> = {
+  "memory.show":
+    "This answer was read only from this device, not from the notes shared through the server. A shared note can have the same id and different text; find shared notes with memory search level=project.",
+  "memory.list":
+    "This answer covers only project notes kept on this device. They are not the shared notes, which can have the same ids; find shared notes with memory search level=project.",
+};
+const MIXED_READ =
+  "This answer includes project notes kept only on this device. They are not the shared notes, which can have the same ids; find shared notes with memory search level=project.";
 
 export const localReadWarning = (declared: string): Warning => ({
   code: "MEMORY_THIS_DEVICE_ONLY",
   message:
-    declared === "memory.show"
-      ? "This answer was read only from this device, not from the notes shared through the server. A shared note can have the same id and different text; find shared notes with memory search level=project."
-      : "This answer covers only project notes kept on this device. They are not the shared notes, which can have the same ids; find shared notes with memory search level=project.",
+    LOCAL_READS[declared === "memory.export" ? "memory.list" : declared] ??
+    MIXED_READ,
 });
 
 export async function localNoteWarnings(
