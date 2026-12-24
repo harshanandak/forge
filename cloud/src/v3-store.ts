@@ -59,6 +59,7 @@ import type { roster as checkpointRoster } from "./v3-checkpoint.ts";
 import { decodeEvidence } from "./v3-evidence.ts";
 import {
   commentEffect,
+  createdResult,
   linkEffect,
   noteTouch,
   recordNumber,
@@ -1749,14 +1750,8 @@ function extractFrameValue(
     ) {
       const val = frame.events[0].value;
       const number = Number(String(frame.events[0].key).slice(1));
-      const { id: _id, prefix, ...rest } = val as Record<string, unknown>;
-      if (typeof prefix === "string" && isNat(number))
-        result = {
-          ...rest,
-          id: `${prefix}-${number}`,
-          revision: 1,
-          updatedAt: new Date(frame.time).toJSON(),
-        };
+      if (isNat(number))
+        result = createdResult(frame as unknown as Frame, number, val);
     }
     if (result !== undefined)
       return {
