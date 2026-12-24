@@ -399,6 +399,7 @@ function admissionFrames(
   count: number,
   bodyBytes: number,
   lastBodyBytes = bodyBytes,
+  links: Record<number, { dependsOn: string[]; parent?: string }> = {},
 ) {
   const at = new Date(f.at).toISOString();
   const source = {
@@ -429,7 +430,7 @@ function admissionFrames(
           kind: "task",
           status: "open",
           labels: [],
-          dependsOn: [],
+          ...(links[number] ?? { dependsOn: [] }),
           createdAt: at,
         },
         updatedAt: at,
@@ -1442,3 +1443,40 @@ test("fitting an import larger than the value cache reads each transcript page a
   expect(scanV3Records(db, image)).toHaveLength(issues);
   expect(Math.max(...reads)).toBe(1);
 });
+
+test("import fitting reads every create outcome with displayed parent and dependency IDs", () => {
+  const frames = admissionFrames(4, 10, 10, {
+    2: { dependsOn: [], parent: "work-1" },
+    3: { dependsOn: ["work-1"] },
+    4: { dependsOn: ["work-3"], parent: "work-2" },
+  }).slice(0, 4);
+  const { pages } = bundleForFrames(frames, 4);
+  const host = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key: newKey() },
+  );
+  using _db = host.db;
+  const db = writableStore(host.storage);
+  const image = recoverPortableTranscript(db, pages, refuseAdmit);
+  v3ImportFit(db, image, { pages });
+  const results = Array.from(
+    image.entries.outcome.keys(),
+    (key) => readV3Value(db, image, "outcome", key)?.outcome.result,
+  );
+  expect(results).toHaveLength(4);
+  const expected = expect.arrayContaining([
+    expect.objectContaining({ id: "forge-1", dependsOn: [] }),
+    expect.objectContaining({
+      id: "forge-2",
+      parent: "forge-1",
+      dependsOn: [],
+    }),
+    expect.objectContaining({ id: "forge-3", dependsOn: ["forge-1"] }),
+    expect.objectContaining({
+      id: "forge-4",
+      parent: "forge-2",
+      dependsOn: ["forge-3"],
+    }),
+  ]) as unknown[];
+  expect(results).toEqual(expected);
+}, 10_000);
