@@ -397,7 +397,9 @@ export async function runCloudReplyRefresherProcess(
           }
         },
         selected: () => true,
+        onLive: (live) => refresher.live(live),
         onChanged: (change) => {
+          refresher.changed(change.issues);
           const targets = cloudReplyChangedTargets(
             cache.hot(
               now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
@@ -409,6 +411,7 @@ export async function runCloudReplyRefresherProcess(
           void refresher.refreshNow(targets).catch(swallow);
         },
         onResync: () => {
+          refresher.changed();
           const targets = cloudReplyResyncTargets(
             cache.hot(
               now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
