@@ -212,6 +212,11 @@ export function createCloudReplyRefresher(options: {
     if (slots > 0) capacity.releaseForced();
   }
 
+  function markFailed(key: string): void {
+    failedHot.delete(key);
+    failedHot.add(key);
+  }
+
   async function refresh(
     row: ReplyCacheRow,
     trackFailure: boolean,
@@ -239,14 +244,14 @@ export function createCloudReplyRefresher(options: {
     try {
       result = await fetch(row, input, invalidations);
     } catch (error) {
-      if (trackFailure) failedHot.add(key);
+      if (trackFailure) markFailed(key);
       throw error;
     } finally {
       capacity.releaseFetch();
     }
     if (stopped) return false;
     if (!validCloudReplyResult(row.op, result)) {
-      if (trackFailure) failedHot.add(key);
+      if (trackFailure) markFailed(key);
       return false;
     }
     const written = cache.write(
@@ -287,7 +292,9 @@ export function createCloudReplyRefresher(options: {
         readAt: at,
       })),
       ...hotRows.filter((row) => !failedHot.has(keyOf(row.op, row.input))),
-      ...hotRows.filter((row) => failedHot.has(keyOf(row.op, row.input))),
+      ...[...failedHot].flatMap((key) =>
+        hotRows.filter((row) => keyOf(row.op, row.input) === key),
+      ),
     ];
     const seen = new Set<string>();
     let requested = 0;
