@@ -99,11 +99,15 @@ export async function closeHosts(): Promise<void> {
 export async function withHost(
   run: (host: Host) => Promise<void>,
 ): Promise<void> {
-  const host = openHost(HOST_PREFIX);
-  await host.start();
-  await run(host);
-  await host.stop();
-  expect(host.left()).toEqual([]);
+  const host = new Host(mkdtempSync(join(realpathSync(tmpdir()), HOST_PREFIX)));
+  try {
+    await host.start();
+    await run(host);
+    await host.stop();
+    expect(host.left()).toEqual([]);
+  } finally {
+    await host.close();
+  }
 }
 
 class Host {
