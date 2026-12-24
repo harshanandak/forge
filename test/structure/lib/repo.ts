@@ -40,7 +40,7 @@ function gitFiles(root: string, flags: readonly string[]): string[] {
   return out.stdout.split("\0").filter((path) => path !== "");
 }
 
-// Owned by test/core/async-handlers/journey-exit.integration.test.ts (its child scratch is nested) and tools/bench/footprint.ts (root dist copies).
+// Owned by test/core/async-handlers/journey-exit.integration.test.ts; its child scratch is nested.
 const REPO_SCRATCH_PREFIXES = [".journey-exit-", ".bench-footprint-"] as const;
 
 /**
