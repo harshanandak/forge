@@ -46,6 +46,12 @@ export function canonicalBinding(binding: BindingV1): Uint8Array<ArrayBuffer> {
   );
 }
 
+export const HOST_ID_PATTERN: RegExp = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+export function isValidHostId(value: unknown): value is string {
+  return typeof value === "string" && HOST_ID_PATTERN.test(value);
+}
+
 export function validBinding(binding: BindingV1): boolean {
   return (
     Object.keys(binding).length === fields.length &&
@@ -59,6 +65,8 @@ export function validBinding(binding: BindingV1): boolean {
         return (
           typeof value === "number" && Number.isSafeInteger(value) && value >= 0
         );
+      if (field === "projectId" || field === "zoneId" || field === "kid")
+        return isValidHostId(value);
       return typeof value === "string" && value.trim().length > 0;
     }) &&
     binding.exp > binding.iat
