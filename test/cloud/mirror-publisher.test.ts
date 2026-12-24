@@ -274,7 +274,14 @@ test("signed mirror matches hosted issue reads without writing", async () => {
         op,
         input,
         requestId: op.replace(".", "-"),
-        context: { actor: { kind: "agent", id: "fixture" } },
+        context: {
+          actor: { kind: "agent", id: "fixture" },
+          ...(op === "issue.claim"
+            ? { session: { id: "fixture" } }
+            : op === "issue.link" || op === "issue.release"
+              ? { session: { id: "fixture" }, leaseGeneration: 1 }
+              : {}),
+        },
       },
       { authorization: "Bearer " + token.value.token },
     );
@@ -286,11 +293,13 @@ test("signed mirror matches hosted issue reads without writing", async () => {
   const id = "forge-1";
   await run("issue.create", { title: "Mirror" });
   await run("issue.comment", { id, body: "Message" });
+  await run("issue.claim", { id, ttlSeconds: 60 });
   await run("issue.link", {
     id,
     relation: "references",
     url: "https://example.org/a",
   });
+  await run("issue.release", { id });
   const {
     updatedAt,
     revision: _revision,
@@ -325,7 +334,9 @@ test("signed mirror matches hosted issue reads without writing", async () => {
     const input = ["issue.show", "issue.comments", "issue.links"].includes(op)
       ? { id }
       : {};
-    expect((await read(op, input)).result).toEqual(await run(op, input));
+    expect<unknown>((await read(op, input)).result).toEqual(
+      await run(op, input),
+    );
   }
 }, 30000);
 test("mirror publication status, generation paging, anonymous claims and held dependencies", async () => {
