@@ -61,7 +61,7 @@
     },
     "cloud.remote-migrate": {
       "title": "Migrate from Forge Cloud to a forge serve",
-      "summary": "Hold the Forge Cloud project, restore and verify it on an empty forge serve, mint a seven-day credential and switch this checkout. The source stays held; failures name the release call. The device token is never printed. --preview only reads both hosts, in either direction, and changes nothing.",
+      "summary": "Hold the Forge Cloud project, restore it on an empty forge serve, mint a seven-day credential and switch this checkout. The source stays held; failures name the release call. Never prints the token. --preview only reads both hosts and changes no project data and nothing in this checkout.",
       "examples": [
         {
           "command": "forge remote migrate http://192.168.1.10:8787 --source-admin-token-file ./source-admin.txt --target-admin-token-file ./target-admin.txt --project my-project"
