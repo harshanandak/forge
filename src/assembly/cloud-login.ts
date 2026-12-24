@@ -1,4 +1,9 @@
-import { deviceKeys, verifyLogin } from "./login-enrollment.ts";
+import {
+  checkStartPin,
+  deviceKeys,
+  isChangingTunnelHost,
+  verifyLogin,
+} from "./login-enrollment.ts";
 // `forge auth login`: the device flow against one Forge cloud project, then a private credential.
 //
 // The CLI starts a challenge, prints the verification address and the user code on stderr, and polls
@@ -100,6 +105,7 @@ const INPUT_SCHEMA = {
     origin: { type: "string", minLength: 1, maxLength: 300 },
     project: { type: "string", minLength: 1, maxLength: 64 },
     bindSession: { type: "boolean" },
+    acceptHostKey: { type: "string", minLength: 1, maxLength: 128 },
   },
 } as const;
 
@@ -265,13 +271,14 @@ async function login(
   if (problems.length > 0)
     throw new ForgeFailure({
       code: "INPUT_INVALID",
-      message: `Invalid input for ${CLOUD_LOGIN_OP}: expected optional origin, project and boolean bindSession`,
+      message: `Invalid input for ${CLOUD_LOGIN_OP}: expected optional origin, project, boolean bindSession and acceptHostKey`,
       retry: "never",
     });
   const given = input as {
     origin?: string;
     project?: string;
     bindSession?: boolean;
+    acceptHostKey?: string;
   };
   const session =
     given.bindSession === true ? sessionIdentity(deps.env, "") : undefined;
@@ -312,6 +319,7 @@ async function login(
     readBinding(deps.root),
     store.associations(manifest.id),
   );
+  const hostPin = store.hostPin?.(target);
   const local = deviceId(deps);
   const wire = wireDeviceId(local);
   const signal = deps.signal;
@@ -332,6 +340,7 @@ async function login(
   );
   if (started.kind === "refused") throw refusalFailure(started.error);
   const { challenge } = started;
+  checkStartPin(hostPin, challenge.scope);
   const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
   const progress =
     deps.progress ??
@@ -359,13 +368,14 @@ async function login(
     deadline,
   );
   const now = (deps.now ?? Date.now)();
-  const { text, enrollment } = await verifyLogin(
+  const { text, enrollment, pinCheck } = await verifyLogin(
     response,
     challenge.scope,
     target,
     keys,
     now,
-    store.signingPin?.({ ...target, identity: manifest.id }),
+    store.hostPin?.(target),
+    given.acceptHostKey,
   );
   const { credential, grants, skipped } = fanout
     ? parseFanoutCredential(text, wire, now, target.project, session)
@@ -401,9 +411,25 @@ async function login(
             );
           resolveTarget(target, manifest.id, readBinding(deps.root), []);
         }),
+      undefined,
+      given.acceptHostKey,
     );
   } finally {
     authority.close();
+  }
+  if (enrollment !== undefined && pinCheck?.fingerprint !== undefined) {
+    if (isChangingTunnelHost(target.origin))
+      progress(
+        `Trusted signing key ${pinCheck.fingerprint} for ${target.origin} as delivered by the host (temporary tunnel address; each address is trusted separately without continuity).`,
+      );
+    else if (pinCheck.acceptedRotation)
+      progress(
+        `Accepted new signing key ${pinCheck.fingerprint} for ${target.origin}.`,
+      );
+    else if (pinCheck.firstTrust)
+      progress(
+        `Trusted signing key ${pinCheck.fingerprint} for ${target.origin} as delivered by the host (first trust).`,
+      );
   }
   await store.saveProjects(target.origin, grants).catch((error: unknown) => {
     if (error instanceof ForgeFailure) throw error;

@@ -1,7 +1,10 @@
 import {
   checkPin,
+  isCanonicalSigningKey,
   storedEnrollment,
   type Enrollment,
+  type HostPin,
+  type ProjectPin,
 } from "./login-enrollment.ts";
 // Cloud credentials and the project's cloud binding.
 //
@@ -31,6 +34,7 @@ import { PROJECT_ID_PATTERN } from "./project-manifest.ts";
 export const CREDENTIAL_FILE = "credentials.json";
 export const BACKUP_FILE = "credentials.backup.json";
 export const PROJECT_CREDENTIAL_FILE = "project-credentials.json";
+export const HOST_PIN_FILE = "host-pins.json";
 export const BINDING_PATH = ".forge/cloud.json";
 export const MAX_BOUND_PROJECTS = 64;
 
@@ -69,7 +73,10 @@ type Guard = () => import("../ports/store.ts").StoreGuardExit;
 type BindingWrite = () => "created" | "unchanged";
 type OriginTest = (origin: string) => boolean;
 export interface CredentialStore {
-  signingPin?(key: CredentialKey): string | undefined;
+  hostPin?(key: {
+    readonly origin: string;
+    readonly project: string;
+  }): HostPin | undefined;
   readonly handles?: ForgeHandleStore | Unavailable;
   lookup(key: CredentialKey, nowMs: number): DeviceCredential | undefined;
   associations(identity: string): readonly CredentialKey[];
@@ -85,6 +92,8 @@ export interface CredentialStore {
     bind: BindingWrite,
     guard?: Guard,
     ownEarlier?: OriginTest,
+    acceptHostKey?: string,
+    replacing?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   replace(
     entry: CredentialEntry,
@@ -510,23 +519,121 @@ function parseEntry(key: string, value: unknown): CredentialEntry {
       keyOf({ origin, identity, project }) !== key
     )
       throw integrity();
+    const enrollment =
+      fields.enrollment === undefined
+        ? undefined
+        : storedEnrollment(fields.enrollment, () => {
+            throw integrity();
+          });
+    return {
+      ...(enrollment === undefined ? {} : { enrollment }),
+      origin,
+      identity,
+      project,
+      localDevice,
+      device,
+      id,
+      token,
+      expiresAt,
+      ...(session === undefined ? {} : { session }),
+    };
   } catch {
     throw integrity();
   }
-  return {
-    ...(fields.enrollment === undefined
-      ? {}
-      : { enrollment: storedEnrollment(fields.enrollment) }),
-    origin,
-    identity,
-    project,
-    localDevice,
-    device,
-    id,
-    token,
-    expiresAt,
-    ...(session === undefined ? {} : { session }),
-  };
+}
+
+interface HostPinFile {
+  readonly schema: 1;
+  readonly hosts: Record<string, string>;
+  readonly projects: Record<string, ProjectPin>;
+}
+
+const pinIntegrity = (): ForgeFailure =>
+  new ForgeFailure({
+    code: "ACCOUNT_INTEGRITY",
+    message: "The host signing key pin file failed integrity checks",
+    retry: "never",
+    repair: "Check ~/.forge/cloud/host-pins.json is yours and private.",
+  });
+
+function parseHostPinFile(text: string): HostPinFile {
+  try {
+    const value = record(JSON.parse(text));
+    const hosts = record(value?.hosts);
+    const projects = record(value?.projects);
+    if (
+      !value ||
+      !exactly(value, ["schema", "hosts", "projects"]) ||
+      value.schema !== 1 ||
+      !hosts ||
+      !projects
+    )
+      throw pinIntegrity();
+    const parsedHosts: Record<string, string> = {};
+    for (const [origin, key] of Object.entries(hosts)) {
+      if (
+        validateStoredOrigin(origin) !== origin ||
+        !isCanonicalSigningKey(key)
+      )
+        throw pinIntegrity();
+      parsedHosts[origin] = key;
+    }
+    const parsedProjects: Record<string, ProjectPin> = {};
+    for (const [key, entry] of Object.entries(projects)) {
+      const [origin, project, extra] = key.split("|");
+      const f = record(entry);
+      if (
+        extra !== undefined ||
+        !origin ||
+        !project ||
+        validateStoredOrigin(origin) !== origin ||
+        validateProject(project) !== project ||
+        !f ||
+        !exactly(f, ["projectId", "zoneId", "assignmentGeneration"]) ||
+        typeof f.projectId !== "string" ||
+        !f.projectId.trim() ||
+        typeof f.zoneId !== "string" ||
+        !f.zoneId.trim() ||
+        typeof f.assignmentGeneration !== "number" ||
+        !Number.isSafeInteger(f.assignmentGeneration) ||
+        f.assignmentGeneration < 1
+      )
+        throw pinIntegrity();
+      parsedProjects[key] = {
+        projectId: f.projectId,
+        zoneId: f.zoneId,
+        assignmentGeneration: f.assignmentGeneration,
+      };
+    }
+    return { schema: 1, hosts: parsedHosts, projects: parsedProjects };
+  } catch {
+    throw pinIntegrity();
+  }
+}
+
+function serializeHostPins(pins: HostPinFile): string {
+  const hosts = Object.fromEntries(Object.entries(pins.hosts).sort());
+  const projects = Object.fromEntries(Object.entries(pins.projects).sort());
+  return `${JSON.stringify({ schema: 1, hosts, projects }, null, 2)}\n`;
+}
+
+function pinFor(
+  pins: HostPinFile,
+  key: { readonly origin: string; readonly project: string },
+): HostPin | undefined {
+  const pk = projectKey(key.origin, key.project);
+  const signingPublicKey = Object.hasOwn(pins.hosts, key.origin)
+    ? pins.hosts[key.origin]
+    : undefined;
+  const project = Object.hasOwn(pins.projects, pk)
+    ? pins.projects[pk]
+    : undefined;
+  return signingPublicKey || project
+    ? {
+        ...(signingPublicKey ? { signingPublicKey } : {}),
+        ...(project ? { project } : {}),
+      }
+    : undefined;
 }
 
 function parseFile(text: string): Record<string, CredentialEntry> {
@@ -709,8 +816,11 @@ export function credentialStore(
 
   return {
     ...(options.handles === undefined ? {} : { handles: options.handles }),
-    signingPin(key) {
-      return load()[keyOf(key)]?.enrollment?.signingPublicKey;
+    hostPin(key) {
+      const text = files.read(HOST_PIN_FILE);
+      return text === undefined
+        ? undefined
+        : pinFor(parseHostPinFile(text), key);
     },
     lookup(key, nowMs) {
       const found = load()[keyOf(key)];
@@ -797,7 +907,8 @@ export function credentialStore(
         .map(({ identity, project }) => ({ origin, identity, project }));
     },
     save,
-    replace: (entry, bind, guard) => save(entry, bind, guard, undefined, true),
+    replace: (entry, bind, guard) =>
+      save(entry, bind, guard, undefined, undefined, true),
     async remove(key, removal) {
       return underLock(
         "removed",
@@ -892,6 +1003,7 @@ export function credentialStore(
     bind: BindingWrite,
     guard?: Guard,
     ownEarlier?: OriginTest,
+    acceptHostKey?: string,
     replacing?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
@@ -899,12 +1011,37 @@ export function credentialStore(
     bind?: BindingWrite,
     guard?: Guard,
     ownEarlier: OriginTest = () => false,
+    acceptHostKey?: string,
     replacing = false,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
       const saved = previous === undefined ? {} : parseFile(previous);
-      checkPin(saved[keyOf(entry)]?.enrollment, entry.enrollment);
+      const previousPinsText = files.read(HOST_PIN_FILE);
+      const previousPins =
+        previousPinsText === undefined
+          ? { schema: 1 as const, hosts: {}, projects: {} }
+          : parseHostPinFile(previousPinsText);
+      checkPin(pinFor(previousPins, entry), entry.enrollment, acceptHostKey);
+      const nextPins: HostPinFile | undefined =
+        entry.enrollment === undefined
+          ? undefined
+          : {
+              schema: 1,
+              hosts: {
+                ...previousPins.hosts,
+                [entry.origin]: entry.enrollment.signingPublicKey,
+              },
+              projects: {
+                ...previousPins.projects,
+                [projectKey(entry.origin, entry.project)]: {
+                  projectId: entry.enrollment.binding.projectId,
+                  zoneId: entry.enrollment.binding.zoneId,
+                  assignmentGeneration:
+                    entry.enrollment.binding.assignmentGeneration,
+                },
+              },
+            };
       const conflicting = Object.entries(saved).filter(
         ([, other]) =>
           other.identity === entry.identity &&
@@ -969,17 +1106,23 @@ export function credentialStore(
         const exit = guard?.();
         let persisted = false;
         let projectsWritten = false;
+        let pinsWritten = false;
         let bound: ReturnType<BindingWrite> | undefined;
         try {
           exit?.verify?.();
           persist(previous, prepared?.credentials ?? next);
           persisted = true;
+          if (nextPins !== undefined) {
+            writeHostPins(previousPinsText, nextPins);
+            pinsWritten = true;
+          }
           if (prepared !== undefined && projectsReadable) {
             writeProjects(previousProjectsText, prepared.projects);
             projectsWritten = true;
           }
           bound = bind?.();
         } catch (error) {
+          if (pinsWritten) restoreHostPins(previousPinsText);
           if (persisted) rollbackCredential(previous);
           if (projectsWritten) restoreProjects(previousProjectsText);
           throw error;
@@ -994,6 +1137,33 @@ export function credentialStore(
         if (!committed && staged.length) await bestEffortCleanup(staged);
       }
     });
+  }
+
+  const writeTextChecked = (file: string, text: string): void => {
+    files.write(file, text);
+    if (files.read(file) !== text) throw pinIntegrity();
+  };
+  function writeHostPins(prev: string | undefined, next: HostPinFile): void {
+    const text = serializeHostPins(next);
+    if (text === prev) return;
+    if (Buffer.byteLength(text) > FILE_LIMIT) throw pinIntegrity();
+    parseHostPinFile(text);
+    try {
+      writeTextChecked(HOST_PIN_FILE, text);
+    } catch (error) {
+      restoreHostPins(prev);
+      throw error;
+    }
+  }
+  function restoreHostPins(prev: string | undefined): void {
+    try {
+      writeTextChecked(
+        HOST_PIN_FILE,
+        prev ?? serializeHostPins({ schema: 1, hosts: {}, projects: {} }),
+      );
+    } catch {
+      throw pinIntegrity();
+    }
   }
 
   function writeProjects(

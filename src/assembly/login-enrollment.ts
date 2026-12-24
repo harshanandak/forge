@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
+  validBinding,
   verifyBindingSignature,
   type BindingV1,
 } from "../contract/scope-binding.ts";
@@ -10,6 +11,44 @@ export interface Enrollment {
   binding: BindingV1;
   signature: number[];
   privateKey?: string;
+}
+export interface ProjectPin {
+  readonly projectId: string;
+  readonly zoneId: string;
+  readonly assignmentGeneration: number;
+}
+export interface HostPin {
+  readonly signingPublicKey?: string;
+  readonly project?: ProjectPin;
+}
+export interface PinCheckResult {
+  readonly firstTrust: boolean;
+  readonly acceptedRotation: boolean;
+  readonly fingerprint?: string;
+}
+
+const KEY_PATTERN = /^[\w-]{43}$/;
+const FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
+const ENROLLMENT_KEYS = ["signingPublicKey", "binding", "signature"];
+
+export function isCanonicalSigningKey(value: unknown): value is string {
+  if (typeof value !== "string" || !KEY_PATTERN.test(value)) return false;
+  const raw = Buffer.from(value, "base64url");
+  return raw.length === 32 && raw.toString("base64url") === value;
+}
+
+export function signingKeyFingerprint(signingPublicKey: string): string {
+  return createHash("sha256")
+    .update(Buffer.from(signingPublicKey, "base64url"))
+    .digest("hex");
+}
+
+export function isChangingTunnelHost(origin: string): boolean {
+  try {
+    return new URL(origin).hostname.endsWith(".trycloudflare.com");
+  } catch {
+    return false;
+  }
 }
 
 export function deviceKeys(): { deviceKeyId: string; privateKey: string } {
@@ -28,37 +67,98 @@ function refuse(
 ): never {
   throw new ForgeFailure({ code: "LOGIN_REFUSED", message, retry: "never" });
 }
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const validGen = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 
-export function checkPin(
-  previous: Enrollment | undefined,
-  next: Enrollment | undefined,
+function checkProjectPin(
+  pin: ProjectPin | undefined,
+  scope: Record<string, unknown>,
 ): void {
-  if (!previous) return;
-  if (!next)
+  if (!pin) return;
+  if (scope.projectId !== pin.projectId || scope.zoneId !== pin.zoneId)
+    refuse("The host's project or zone changed. Refusing login.");
+  if (
+    !validGen(scope.assignmentGeneration) ||
+    scope.assignmentGeneration < pin.assignmentGeneration
+  )
+    refuse("The host's assignment generation moved backwards.");
+}
+
+export function checkStartPin(pin: HostPin | undefined, scope: unknown): void {
+  if (pin?.signingPublicKey !== undefined && scope === undefined)
     refuse(
       "This host previously signed device approvals. A signed approval is required.",
     );
-  checkSigningKey(previous.signingPublicKey, next.signingPublicKey);
-  if (
-    previous.binding.projectId !== next.binding.projectId ||
-    previous.binding.zoneId !== next.binding.zoneId
-  )
-    refuse();
+  if (pin?.project === undefined || scope === undefined) return;
+  if (!isObj(scope)) refuse();
+  checkProjectPin(pin.project, scope);
 }
 
-export function storedEnrollment(value: unknown): Enrollment {
-  const item = value as Enrollment;
+export function checkPin(
+  previous: HostPin | undefined,
+  next: Enrollment | undefined,
+  acceptHostKey?: string,
+): PinCheckResult {
+  if (acceptHostKey !== undefined && !FINGERPRINT_PATTERN.test(acceptHostKey))
+    refuse(
+      "--accept-host-key must be a 64-character lowercase hexadecimal SHA-256 fingerprint.",
+    );
+  if (!next) {
+    if (previous?.signingPublicKey !== undefined)
+      refuse(
+        "This host previously signed device approvals. A signed approval is required.",
+      );
+    return { firstTrust: false, acceptedRotation: false };
+  }
+  if (!validGen(next.binding.assignmentGeneration))
+    refuse("The host's assignment generation must be at least 1.");
+  const fingerprint = signingKeyFingerprint(next.signingPublicKey);
+  const pinned = previous?.signingPublicKey;
+  const rotated = pinned !== undefined && pinned !== next.signingPublicKey;
+  if (rotated && acceptHostKey !== fingerprint)
+    refuse(
+      `The host's signing key changed (old: ${signingKeyFingerprint(pinned)}, new: ${fingerprint}). This can be a planned change or an attack. Confirm with the host owner, then run forge auth login --accept-host-key ${fingerprint} to accept it.`,
+    );
+  if (acceptHostKey !== undefined && acceptHostKey !== fingerprint)
+    refuse(
+      "The accepted host key fingerprint does not match the signing key received from the host.",
+    );
+  checkProjectPin(
+    previous?.project,
+    next.binding as unknown as Record<string, unknown>,
+  );
+  return {
+    firstTrust: pinned === undefined,
+    acceptedRotation: rotated,
+    fingerprint,
+  };
+}
+
+export function storedEnrollment(
+  value: unknown,
+  onInvalid?: () => never,
+): Enrollment {
+  const fail = onInvalid ?? refuse;
+  if (!isObj(value)) return fail();
+  const keys = Object.hasOwn(value, "privateKey")
+    ? [...ENROLLMENT_KEYS, "privateKey"]
+    : ENROLLMENT_KEYS;
   if (
-    !item ||
-    typeof item.signingPublicKey !== "string" ||
-    !/^[\w-]{43}$/.test(item.signingPublicKey) ||
-    !item.binding?.projectId ||
-    !item.binding.zoneId ||
-    !Array.isArray(item.signature) ||
-    (item.privateKey !== undefined && typeof item.privateKey !== "string")
+    Object.keys(value).length !== keys.length ||
+    !keys.every((key) => Object.hasOwn(value, key)) ||
+    !isCanonicalSigningKey(value.signingPublicKey) ||
+    !isObj(value.binding) ||
+    !validBinding(value.binding as unknown as BindingV1) ||
+    !validGen(value.binding.assignmentGeneration) ||
+    !Array.isArray(value.signature) ||
+    value.signature.length !== 64 ||
+    !value.signature.every((b) => Number.isInteger(b) && b >= 0 && b <= 255) ||
+    (value.privateKey !== undefined && typeof value.privateKey !== "string")
   )
-    refuse();
-  return item;
+    return fail();
+  return value as unknown as Enrollment;
 }
 
 export async function verifyLogin(
@@ -67,33 +167,35 @@ export async function verifyLogin(
   target: { origin: string; project: string },
   keys: ReturnType<typeof deviceKeys>,
   now: number,
-  pin: string | undefined,
-): Promise<{ text: string; enrollment?: Enrollment }> {
+  pin: HostPin | undefined,
+  acceptHostKey?: string,
+): Promise<{
+  text: string;
+  enrollment?: Enrollment;
+  pinCheck?: PinCheckResult;
+}> {
   let value: Record<string, unknown>;
   try {
     value = JSON.parse(text) as Record<string, unknown>;
   } catch {
-    if (scope === undefined) return { text };
+    if (scope === undefined && pin?.signingPublicKey === undefined)
+      return { text };
     return refuse();
   }
-  if (scope === undefined && !value) return { text };
+  const unsigned = scope === undefined && pin?.signingPublicKey === undefined;
+  if (unsigned && (!value || value.binding === undefined)) return { text };
   try {
-    if (value.binding === undefined && scope === undefined) return { text };
     const { binding, signature, signingPublicKey } = storedEnrollment(
       value.binding,
     );
-    checkSigningKey(pin, signingPublicKey);
+    const pinCheck = checkPin(
+      pin,
+      { binding, signature, signingPublicKey },
+      acceptHostKey,
+    );
     const expected = scope as Partial<BindingV1>;
-    if (
-      !expected ||
-      signature.length !== 64 ||
-      !signature.every(
-        (byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255,
-      )
-    )
-      return refuse();
-    const raw = Buffer.from(pin ?? signingPublicKey, "base64url");
-    if (raw.toString("base64url") !== signingPublicKey) return refuse();
+    if (!expected) return refuse();
+    const raw = Buffer.from(signingPublicKey, "base64url");
     const key = await crypto.subtle.importKey("raw", raw, "Ed25519", false, [
       "verify",
     ]);
@@ -127,16 +229,10 @@ export async function verifyLogin(
         signingPublicKey,
         privateKey: keys.privateKey,
       },
+      pinCheck,
     };
   } catch (error) {
     if (error instanceof ForgeFailure) throw error;
     return refuse();
   }
-}
-
-function checkSigningKey(pin: string | undefined, received: string) {
-  if (pin !== undefined && pin !== received)
-    refuse(
-      "The host's signing key changed. This can be a planned change or an attack. Ask the host's owner, then disconnect and connect again to accept it.",
-    );
 }

@@ -9,6 +9,9 @@
     "bindSession": {
       "x-cli-switch": true,
       "description": "Bind the credential to the current Forge session."
+    },
+    "acceptHostKey": {
+      "description": "Accept a changed host signing key by naming its exact SHA-256 fingerprint (64 lowercase hex characters)."
     }
   },
   "additionalProperties": true

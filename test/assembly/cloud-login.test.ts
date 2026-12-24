@@ -1929,7 +1929,9 @@ test("verifyLogin refuses http origin, mismatched expiry, bad signature length, 
   await expect(
     verifyLogin(mismatch.text, mismatch.scope, INPUT, keys, nowMs, undefined),
   ).rejects.toThrow();
-  const badLen = await makeText(ORIGIN, { signature: new Array(63).fill(1) });
+  const badLen = await makeText(ORIGIN, {
+    signature: Array.from({ length: 63 }, () => 1),
+  });
   await expect(
     verifyLogin(badLen.text, badLen.scope, INPUT, keys, nowMs, undefined),
   ).rejects.toThrow();
@@ -1957,7 +1959,15 @@ test("verifyLogin refuses http origin, mismatched expiry, bad signature length, 
 }, 30_000);
 
 test("checkPin refuses dropped signing, changed key, changed projectId or zoneId, and decreasing generation", () => {
-  const prev = {
+  const prevPin = {
+    signingPublicKey: "A".repeat(43),
+    project: {
+      projectId: "p1",
+      zoneId: "z1",
+      assignmentGeneration: 2,
+    },
+  };
+  const next = {
     signingPublicKey: "A".repeat(43),
     binding: {
       issuer: ORIGIN,
@@ -1974,25 +1984,25 @@ test("checkPin refuses dropped signing, changed key, changed projectId or zoneId
       iat: 1,
       exp: 2,
     },
-    signature: new Array(64).fill(0),
+    signature: Array.from({ length: 64 }, () => 0),
   };
-  expect(() => checkPin(prev, undefined)).toThrow();
+  expect(() => checkPin(prevPin, undefined)).toThrow();
   expect(() =>
-    checkPin(prev, { ...prev, signingPublicKey: "B".repeat(43) }),
+    checkPin(prevPin, { ...next, signingPublicKey: "B".repeat(43) }),
   ).toThrow();
   expect(() =>
-    checkPin(prev, {
-      ...prev,
-      binding: { ...prev.binding, projectId: "p2" },
+    checkPin(prevPin, {
+      ...next,
+      binding: { ...next.binding, projectId: "p2" },
     }),
   ).toThrow();
   expect(() =>
-    checkPin(prev, { ...prev, binding: { ...prev.binding, zoneId: "z2" } }),
+    checkPin(prevPin, { ...next, binding: { ...next.binding, zoneId: "z2" } }),
   ).toThrow();
   expect(() =>
-    checkPin(prev, {
-      ...prev,
-      binding: { ...prev.binding, assignmentGeneration: 1 },
+    checkPin(prevPin, {
+      ...next,
+      binding: { ...next.binding, assignmentGeneration: 1 },
     }),
   ).toThrow();
 }, 30_000);
