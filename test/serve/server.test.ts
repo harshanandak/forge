@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { request as httpRequest } from "node:http";
+import { connect as netConnect } from "node:net";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
 import { ADMIN_ROUTES } from "../../src/serve/router.ts";
@@ -874,6 +875,91 @@ test("uploads waiting behind an unfinished one share its time limit instead of a
     expect(later.status).toBe(200);
   } finally {
     for (const upload of stuck) upload.finish();
+    await h.close();
+  }
+}, 30_000);
+
+const sendRefusedUpload = (
+  port: number,
+  path: string,
+  token: string,
+  totalLength: number,
+  chunkSize: number,
+  extraChunks: number,
+): Promise<{ raw: string; error?: Error }> =>
+  new Promise((resolve) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    const received: Buffer[] = [];
+    let settled = false;
+    let socketError: Error | undefined;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      const raw = Buffer.concat(received).toString("utf8");
+      resolve(
+        socketError === undefined ? { raw } : { raw, error: socketError },
+      );
+    };
+    socket.pause();
+    socket.on("data", (chunk: Buffer) => {
+      received.push(chunk);
+    });
+    socket.on("error", (error: Error) => {
+      socketError = error;
+      done();
+    });
+    socket.on("end", done);
+    socket.on("close", done);
+    socket.once("connect", () => {
+      void (async () => {
+        const head =
+          `POST ${path} HTTP/1.1\r\n` +
+          `host: 127.0.0.1:${port}\r\n` +
+          `authorization: Bearer ${token}\r\n` +
+          "content-type: application/json\r\n" +
+          `content-length: ${totalLength}\r\n` +
+          "\r\n";
+        const chunk = Buffer.alloc(chunkSize, 0x78);
+        socket.write(head);
+        socket.write(chunk);
+        for (let i = 0; i < extraChunks; i += 1) {
+          await Bun.sleep(20);
+          if (settled || socket.destroyed) break;
+          socket.write(chunk);
+        }
+        if (!settled && !socket.destroyed) socket.resume();
+      })();
+    });
+  });
+
+const parseHttpReply = (raw: string): { status: number; body: string } => {
+  const split = raw.indexOf("\r\n\r\n");
+  if (split < 0) return { status: 0, body: "" };
+  const statusLine = raw.slice(0, raw.indexOf("\r\n"));
+  const status = Number(statusLine.split(" ")[1]);
+  return { status, body: raw.slice(split + 4) };
+};
+
+test("an oversized upload whose client keeps sending still receives 413 RESTORE_TOO_LARGE", async () => {
+  const h = await harness();
+  try {
+    const result = await sendRefusedUpload(
+      h.port,
+      "/p/proj/restore",
+      h.adminToken,
+      2 * 1024 * 1024 + 1,
+      64 * 1024,
+      4,
+    );
+    if (result.error !== undefined) throw result.error;
+    const reply = parseHttpReply(result.raw);
+    expect(reply.status).toBe(413);
+    expect(JSON.parse(reply.body)).toMatchObject({
+      error: { code: "RESTORE_TOO_LARGE" },
+    });
+    expect(h.calls).toHaveLength(0);
+  } finally {
     await h.close();
   }
 }, 30_000);
