@@ -200,6 +200,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     team: "${{ steps.diff.outputs.team }}",
     native: "${{ steps.diff.outputs.native }}",
     native_packages: "${{ steps.diff.outputs.native_packages }}",
+    packed: "${{ steps.diff.outputs.packed }}",
     main_jobs:
       "${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
@@ -453,6 +454,7 @@ test("packed CI builds and tests share the event commit", () => {
   assert.equal(checkout("pack")?.with?.ref, "${{ env.CI_BUILD_SHA }}");
   for (const id of [
     "verify",
+    "verify-packed",
     "verify-windows",
     "verify-main",
     "verify-node26",
@@ -521,6 +523,7 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
     team: "TEAM_CHANGED",
     native: "NATIVE_CHANGED",
     native_packages: "NATIVE_PACKAGES_CHANGED",
+    packed: "PACKED_CHANGED",
   })) {
     assert.equal(
       jobs.changes?.outputs?.[output],
@@ -605,12 +608,13 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
     verify: `github.event_name != 'pull_request' && ${fullScope}`,
     "verify-pr": `github.event_name == 'pull_request' && ${fullScope}`,
+    "verify-packed": `github.event_name == 'pull_request' && ${fullScope} && needs.changes.outputs.packed == 'true'`,
     "verify-windows": `${fullScope} && needs.changes.outputs.windows == 'true'`,
     native: "needs.changes.outputs.native == 'true'",
   })) {
     assert.deepEqual(
       jobs[id]?.needs,
-      id === "verify" || id === "serve-conformance"
+      ["verify", "verify-packed", "serve-conformance"].includes(id)
         ? ["changes", "pack"]
         : "changes",
       id,
@@ -821,6 +825,14 @@ test("additive PR verification transfers one manifest to both Linux shards witho
   assert.equal(download?.with?.path, "${{ runner.temp }}/pr-source-selection");
 }, 1_000);
 
+test("the pull request packed job runs only the pack smoke on Linux Node 24 against the Pack artifact", () => {
+  const job = jobs["verify-packed"]!;
+  assert.deepEqual(job.strategy?.matrix, {
+    include: [{ os: "ubuntu-latest", node: "24", suite: "pack" }],
+  });
+  assert.deepEqual(job.steps, jobs.verify!.steps);
+}, 1_000);
+
 test("CI pins the exact verification matrices and their event policy", () => {
   assert.deepEqual(workflow.on.push, { branches: ["main"] });
   assert.deepEqual(jobs.verify?.strategy?.matrix, {
@@ -876,7 +888,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
-  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE NATIVE_PACKAGES COMMENT_GUARD";
+  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_PACKED VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE NATIVE_PACKAGES COMMENT_GUARD";
 const subsystemFlags = ["CLOUD_CHANGED", "TEAM_CHANGED"] as const;
 const skippedSubsystems = {
   CLOUD_CHANGED: "false",
@@ -894,6 +906,7 @@ const fixture = {
   TEAM_CHANGED: "true",
   NATIVE_CHANGED: "false",
   NATIVE_PACKAGES_CHANGED: "false",
+  PACKED_CHANGED: "false",
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
@@ -909,6 +922,7 @@ const full = {
   MAIN_JOBS: "true",
   NATIVE_CHANGED: "true",
   NATIVE_PACKAGES_CHANGED: "true",
+  PACKED_CHANGED: "true",
 };
 const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
 const fullJobs =
@@ -978,6 +992,21 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     "native-change PR",
     `${ready} NATIVE NATIVE_PACKAGES`,
     { NATIVE_CHANGED: "true", NATIVE_PACKAGES_CHANGED: "true" },
+  ],
+  [
+    "installed-package PR",
+    `${ready} VERIFY_PACKED`,
+    { PACKED_CHANGED: "true" },
+  ],
+  [
+    "installed-package PR with main jobs",
+    `${ready} VERIFY_PACKED ${mainJobs}`,
+    { PACKED_CHANGED: "true", MAIN_JOBS: "true" },
+  ],
+  [
+    "installed-package merge group",
+    mergeJobs,
+    { ...mergeGroup, PACKED_CHANGED: "true" },
   ],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
   ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
@@ -1054,6 +1083,7 @@ const failures: [Record<string, string>, string][] = [
     "full tier selections",
   ],
   [{ ...full, EVENT: "push", NATIVE_CHANGED: "false" }, "full tier selections"],
+  [{ ...full, EVENT: "push", PACKED_CHANGED: "false" }, "full tier selections"],
 ];
 for (const [overrides, diagnostic] of failures) {
   test(`CI Gate rejects ${JSON.stringify(overrides)}`, () => {
@@ -1114,6 +1144,7 @@ for (const flag of [
   "GUARD_CHANGED",
   "NATIVE_CHANGED",
   "NATIVE_PACKAGES_CHANGED",
+  "PACKED_CHANGED",
 ]) {
   test(`CI Gate rejects a malformed ${flag}`, () => {
     for (const [, passed, env] of expectedJobs) {

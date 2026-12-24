@@ -41,7 +41,7 @@ test("full CI check names match the release proof contract", () => {
   );
   const names = Object.entries(ci.jobs).flatMap(([id, job]) => {
     if (id === "changes") return [];
-    if (id === "pr-title" || id === "verify-pr") {
+    if (["pr-title", "verify-pr", "verify-packed"].includes(id)) {
       assert.match(job.if ?? "", /^github\.event_name == 'pull_request' && /);
       return [];
     }
