@@ -1,3 +1,4 @@
+import { filterMirrorSource } from "../../src/assembly/mirror-filter.ts";
 import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
@@ -320,7 +321,7 @@ test("memory projects only hosted fields and omits forgotten and deleted text", 
 
 test("a pre-generation store retains its files and legacy content", async () => {
   using f = fixture(12);
-  const closed = { ...issue, status: "closed" };
+  const closed = { ...issue, body: "password=pretend7", status: "closed" };
   f.put(work, "issue:work-1", closed);
   f.put(work, "attempt:obsolete", null);
   f.put(work, "selection:old:key", false);
@@ -339,6 +340,7 @@ test("a pre-generation store retains its files and legacy content", async () => 
     updatedAt: at,
     value: closed,
   });
+  expect(filterMirrorSource(result).report.byReason.suspicious).toBe(1);
   expect(result.excluded.get(work + "/attempt")).toBe(1);
   expect(result.excluded.get(work + "/selection")).toBe(1);
   expect(Object.fromEntries(result.legacy)).toEqual({
