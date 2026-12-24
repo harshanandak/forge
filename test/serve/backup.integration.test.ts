@@ -231,6 +231,51 @@ test("backup then restore into a fresh directory keeps the minted device token w
   });
 }, 30_000);
 
+test("backup and restore keep who placed a hold and the restored hold can be released", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    const { adminToken } = await seeded(dataDir);
+    const hold = async (url: string, action?: "hold" | "release") => {
+      const response = await fetch(`${url}/p/proj/hold`, {
+        method: action === undefined ? "GET" : "POST",
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+          "content-type": "application/json",
+          "x-forge-hold-device": "laptop",
+        },
+        ...(action === undefined ? {} : { body: JSON.stringify({ action }) }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { value: unknown }).value;
+    };
+    const source = await startServer(dataDir);
+    let shown: unknown;
+    try {
+      await hold(source.url, "hold");
+      shown = await hold(source.url);
+      expect(shown).toMatchObject({
+        state: "held",
+        placement: { reportedDevice: "laptop" },
+      });
+    } finally {
+      await source.stop();
+    }
+    const outDir = join(root, "backup");
+    const restoredDir = join(root, "restored");
+    await invoke("serve.backup", { dataDir, out: outDir });
+    await invoke("serve.restore", { from: outDir, dataDir: restoredDir });
+    const restored = await startServer(restoredDir);
+    try {
+      expect(await hold(restored.url)).toEqual(shown);
+      expect(await hold(restored.url, "release")).toEqual({ held: false });
+      expect(await hold(restored.url)).toEqual({ state: "free" });
+    } finally {
+      await restored.stop();
+    }
+  });
+}, 30_000);
+
 test("backup refuses while a server holds the data directory and succeeds after it stops", async () => {
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");
