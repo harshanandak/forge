@@ -539,7 +539,7 @@ test("composition binds only core without configuration and requires explicit bi
     expect(requiredUnbound.errors[0]).toMatchObject({
       code: "PROVIDER_MISSING",
       retry: "never",
-      repair: "blocks.context.bind: { tracker: work }",
+      repair: 'blocks.context.bind: { tracker: "work" }',
     });
     for (const part of ["context.tracker", "forge.tracker@1", "work"])
       expect(requiredUnbound.errors[0]?.message).toContain(part);

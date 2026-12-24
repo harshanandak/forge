@@ -242,7 +242,7 @@ export function resolveComposition(
             code: "PROVIDER_MISSING",
             message: `${name}.${required.slot} needs ${required.interface}; "${only}" provides it, but non-core providers must be bound explicitly`,
             retry: "never",
-            repair: `blocks.${name}.bind: { ${required.slot}: ${only} }`,
+            repair: `blocks.${name}.bind: { ${required.slot}: ${JSON.stringify(only)} }`,
           });
         }
       } else if (candidates.length > 1) {
