@@ -237,6 +237,50 @@ test("legacy manifests need an explicit embedding or composition budget", async 
   expect(deadline.remaining()).toBe(15000);
 }, 30000);
 
+test.each<[number | undefined]>([[undefined], [15000]])(
+  "a runtime section without timeoutMs budgets like an absent section (declared %p)",
+  async (declared) => {
+    const outcomes = [];
+    for (const runtime of [{}, { runtime: { sharedInlineBytes: 65536 } }]) {
+      const config = {
+        schemaVersion: "forge.config/1",
+        blocks: { sample: { source: { path: "./sample" } } },
+        ...runtime,
+      } as ConfigDocument;
+      expect(validateConfigDocument(config).ok).toBe(true);
+      const f = fixture(declared, config);
+      const budgets: number[] = [];
+      const result = await new Runtime(f.catalog, f.trust, {
+        clock: { now: () => 0 },
+        services: (_instance, _context, scope) => {
+          budgets.push(scope.deadline);
+          return Promise.resolve({ ownership: "borrowed", value: {} });
+        },
+        isolation: {
+          open: () =>
+            Promise.resolve({
+              ok: true,
+              handle: {
+                ownership: "owned",
+                close: () => Promise.resolve(),
+                value: {
+                  run(options) {
+                    budgets.push(options.timeoutMs);
+                    return options.encode("ok");
+                  },
+                },
+              },
+            }),
+        },
+      }).invoke(f.request);
+      outcomes.push({ result, budgets });
+    }
+    expect(outcomes[1]).toEqual(outcomes[0]!);
+    expect(outcomes[0]!.result.ok).toBe(declared !== undefined);
+  },
+  30000,
+);
+
 for (const invalid of [0, -1, 1.5, 2147483648, NaN, Infinity])
   test(`deadline declarations and configured overrides refuse ${invalid}`, () => {
     const f = fixture();

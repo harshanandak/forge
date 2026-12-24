@@ -1,0 +1,405 @@
+import { expect, test } from "bun:test";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createAssembly, localContext } from "../../src/assembly/index.ts";
+import { LocalState } from "../../src/assembly/state.ts";
+import type { ResultEnvelope } from "../../src/generated/types.ts";
+import { approvalReply } from "../fixtures/owner-approval.mjs";
+import { relay } from "../fixtures/owner-approval.ts";
+
+const ID = "example.org/notes";
+const PROJECT = "11111111-1111-4111-8111-111111111111";
+const SHARED = {
+  scope: "project",
+  protection: "standard",
+  schema: "schema.json",
+};
+const HANDLER =
+  'module.exports = { "notes.save": ({ input, services }) => { services.state.put(input.key, input.text, { expectRevision: 0 }); return {}; } };\n';
+
+interface Options {
+  readonly state?: Readonly<Record<string, unknown>> | null;
+  readonly context?: string;
+  readonly effects?: readonly string[];
+  readonly requires?: readonly string[];
+  readonly identity?: "none" | "cloud";
+}
+
+function writeBlock(root: string, options: Options): void {
+  const target = join(root, "notes");
+  mkdirSync(target, { recursive: true });
+  const json = (name: string, value: unknown) =>
+    writeFileSync(join(target, name), JSON.stringify(value));
+  const state = options.state === undefined ? SHARED : options.state;
+  json("forge.block.json", {
+    schemaVersion: "forge.block/1",
+    id: ID,
+    version: "1.0.0",
+    authorAbi: "forge.author/v2",
+    profile: "trusted-action/v2",
+    entry: "index.cjs",
+    docs: "docs.json",
+    requires: (options.requires ?? ["forge.state@1"]).map((name, index) => ({
+      slot: index === 0 ? "state" : `extra${index}`,
+      interface: name,
+    })),
+    ...(state && {
+      distribution: {
+        schemaVersion: "forge.distribution/1",
+        manifest: { publish: true },
+        state,
+      },
+    }),
+    operations: {
+      "notes.save": {
+        input: "schema.json",
+        output: "schema.json",
+        context: options.context ?? "project",
+        timeoutMs: 5000,
+        effects: options.effects ?? ["notes:write"],
+        idempotent: true,
+        callers: ["human", "agent"],
+        stability: "stable",
+      },
+    },
+  });
+  json("schema.json", { type: "object" });
+  json("docs.json", {
+    operations: { "notes.save": { title: "Save", summary: "Save a note." } },
+  });
+  writeFileSync(join(target, "index.cjs"), HANDLER);
+}
+
+function identify(root: string, cloud: boolean): void {
+  const json = (name: string, value: unknown) =>
+    writeFileSync(join(root, ".forge", name), JSON.stringify(value));
+  json("project.json", { schema: 1, id: PROJECT });
+  if (cloud)
+    json("cloud.json", {
+      schema: 1,
+      identity: PROJECT,
+      origin: "https://cloud.example",
+      project: "sample-project",
+    });
+}
+
+function done(reply: ResultEnvelope) {
+  if (!reply.ok) throw new Error(JSON.stringify(reply));
+  return reply;
+}
+
+async function open(sandbox: string, name: string, options: Options = {}) {
+  const root = join(sandbox, name);
+  const deviceRoot = join(sandbox, "device");
+  mkdirSync(join(root, ".forge"), { recursive: true });
+  writeBlock(root, options);
+  if (options.identity !== "none") identify(root, options.identity === "cloud");
+  const configure = (runtime?: object) =>
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: { notes: { source: { path: "./notes" } } },
+        ...(runtime && { runtime }),
+      }),
+    );
+  configure();
+  const providers = { env: {} };
+  const assembly = await createAssembly({ root, deviceRoot, providers });
+  let sequence = 0;
+  const call = (
+    op: string,
+    input: unknown = {},
+    caller: "human" | "agent" = "human",
+  ) =>
+    assembly.catalog.invoke({
+      schemaVersion: "forge.invocation/1",
+      requestId: `${name}-${++sequence}`,
+      op,
+      input,
+      caller,
+      context: localContext(assembly, { kind: "human", id: "test" }),
+    });
+  const { digest } = done(await call("block.check", { path: "./notes" }))
+    .result as { digest: string };
+  const relayed = async (op: string, input: Record<string, unknown>) =>
+    done(await relay(call, op, input));
+  return {
+    root,
+    deviceRoot,
+    call,
+    configure,
+    close: () => assembly.close(),
+    admit: () => relayed("block.admit", { digest }),
+    grant: () => relayed("config.grant", { digest, effects: ["notes:write"] }),
+    approve: () => relayed("block.enroll", { id: ID }),
+    enroll: (input: object = {}, caller: "human" | "agent" = "human") =>
+      call("block.enroll", { id: ID, ...input }, caller),
+    save: async (key: string, text: string) =>
+      done(await call("notes.save", { key, text })),
+    async block() {
+      const { result } = done(await call("block.reconcile"));
+      return (result as { blocks: Record<string, unknown>[] }).blocks[0]!;
+    },
+    async ask() {
+      const reply = await call("block.enroll", { id: ID });
+      expect(reply).toHaveProperty("error.code", "APPROVAL_REQUIRED");
+      const { request } = (
+        reply as unknown as { result: { request: { ask: string } } }
+      ).result;
+      return request.ask;
+    },
+  };
+}
+
+type Fixture = Awaited<ReturnType<typeof open>>;
+
+async function inSandbox(run: (sandbox: string) => Promise<void>) {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-block-enroll-"));
+  try {
+    await run(sandbox);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+function projectTest(
+  name: string,
+  options: Options,
+  run: (f: Fixture) => Promise<void>,
+): void {
+  const body = () =>
+    inSandbox(async (sandbox) => {
+      const f = await open(sandbox, "one", options);
+      try {
+        await run(f);
+      } finally {
+        await f.close();
+      }
+    });
+  test(name, body, 30_000);
+}
+
+const E2EE = { ...SHARED, protection: "e2ee" };
+const SELECTOR = "forge.project-state@1";
+const refusals: [Options, string, string?][] = [
+  [{ state: null }, "distribution.state"],
+  [{ state: { ...SHARED, scope: "user" } }, "scope project"],
+  [{ state: E2EE }, "e2ee", "not built"],
+  [{ state: { ...E2EE, containsSecrets: true } }, "secrets", "not built"],
+  [{ effects: ["notes:write", "external:mail"] }, "external:mail"],
+  [{ effects: ["files:write"] }, "files:write"],
+  [{ requires: ["forge.state@1", SELECTOR] }, SELECTOR, "other projects"],
+  [{ requires: ["forge.state@2"] }, "forge.state@2", "asynchronous"],
+  [{ context: "device" }, "context device"],
+  [{ context: "stateless" }, "context stateless"],
+];
+for (const [options, reason, why = reason] of refusals)
+  projectTest(
+    `block.enroll refuses ${reason} before asking for approval`,
+    options,
+    async (f) => {
+      await f.admit();
+      const reply = await f.enroll();
+      expect(reply).toHaveProperty("error.code", "INPUT_INVALID");
+      const { message } = (reply as { error: { message: string } }).error;
+      expect(message).toContain(reason);
+      expect(message).toContain(why);
+      expect(reply).not.toHaveProperty("result.request");
+    },
+  );
+
+projectTest(
+  "block.enroll refuses an unknown or unadmitted block, an agent and a project with no identity, and creates no store",
+  { identity: "none" },
+  async (f) => {
+    const refused = async (code: string, ...input: [object?, "agent"?]) =>
+      expect(await f.enroll(...input)).toHaveProperty("error.code", code);
+    await refused("NOT_FOUND", { id: "example.org/other" });
+    await refused("ADMISSION_REQUIRED");
+    await f.admit();
+    await refused("ADMISSION_REQUIRED", {}, "agent");
+    await refused("UNAVAILABLE");
+    identify(f.root, false);
+    expect((await f.approve()).result).toMatchObject({ project: PROJECT });
+    expect(existsSync(join(f.root, ".forge/state.sqlite"))).toBe(false);
+  },
+);
+
+projectTest(
+  "block.enroll stores nothing without approval, approves once and repeats as a no-op",
+  {},
+  async (f) => {
+    await f.admit();
+    await f.grant();
+    await f.save("a", "private words");
+    await f.save("b", "more");
+    const before = await f.block();
+    expect(before).toMatchObject({ status: "ready", storageApproved: false });
+    const ask = await f.ask();
+    for (const part of [
+      ID,
+      PROJECT,
+      "2 records and 21 inline bytes",
+      "limit of 65536 bytes",
+      "Nothing syncs yet",
+      "hosted project's admin",
+      "exact code",
+    ])
+      expect(ask).toContain(part);
+    expect(ask).not.toContain("private words");
+    expect(await f.block()).toEqual(before);
+
+    const approved = await f.approve();
+    expect(approved.warnings).toEqual([]);
+    expect(approved.result).toEqual({
+      schemaVersion: "forge.state-enrollment/1",
+      project: PROJECT,
+      namespace: ID,
+      blockId: ID,
+      approvedAt: expect.any(String) as string,
+    });
+    expect(await f.enroll()).toEqual(approved);
+    expect(await f.block()).toEqual({ ...before, storageApproved: true });
+    const identity = join(f.root, ".forge/project.json");
+    writeFileSync(identity, "damaged");
+    expect(await f.block()).toEqual(before);
+    identify(f.root, false);
+
+    appendFileSync(join(f.root, "notes/index.cjs"), "\n");
+    expect(await f.block()).toMatchObject({
+      status: "admission_required",
+      storageApproved: true,
+    });
+  },
+);
+
+const damages: [string, (stored: object) => unknown][] = [
+  [
+    "an unknown version",
+    (stored) => ({ ...stored, schemaVersion: "forge.state-enrollment/2" }),
+  ],
+  ["an unreadable value", () => "damaged"],
+];
+for (const [name, damage] of damages)
+  projectTest(
+    `a stored approval with ${name} is not reported as approved`,
+    {},
+    async (f) => {
+      await f.admit();
+      await f.approve();
+      expect(await f.block()).toMatchObject({ storageApproved: true });
+      const trust = LocalState.deviceTrust(f.deviceRoot);
+      const lease = await trust.acquire(true);
+      try {
+        const stored = lease.value!.list("forge/core-enrollments")[0]!;
+        lease.value!.put(
+          stored.namespace,
+          stored.key,
+          damage(stored.value as object),
+          { kind: "human", id: "test" },
+          { expectRevision: stored.revision },
+        );
+      } finally {
+        await lease.close();
+        await trust.close();
+      }
+      expect(await f.block()).toMatchObject({ storageApproved: false });
+      await f.ask();
+    },
+  );
+
+projectTest(
+  "the inline limit counts UTF-8 bytes, follows the setting and never blocks approval",
+  {},
+  async (f) => {
+    await f.admit();
+    await f.grant();
+    await f.save("a", "éééé");
+    f.configure({ sharedInlineBytes: 10 });
+    const exact = await f.ask();
+    expect(exact).toContain("1 record and 10 inline bytes");
+    expect(exact).toContain("limit of 10 bytes");
+    expect(exact).not.toContain("over the");
+    f.configure({ sharedInlineBytes: 9 });
+    const over = "1 byte over the limit of 9 bytes";
+    expect(await f.ask()).toContain(over);
+    expect((await f.approve()).warnings).toEqual([
+      {
+        code: "LIMIT_EXCEEDED",
+        message: expect.stringContaining(over) as string,
+      },
+    ]);
+  },
+);
+
+projectTest(
+  "the inline limit accepts any positive safe integer and refuses the rest",
+  {},
+  async (f) => {
+    for (const sharedInlineBytes of [1, Number.MAX_SAFE_INTEGER]) {
+      f.configure({ sharedInlineBytes });
+      expect(await f.call("config.show")).toMatchObject({ ok: true });
+    }
+    for (const sharedInlineBytes of [0, -1, 1.5, 2 ** 53, "64"]) {
+      f.configure({ sharedInlineBytes });
+      const reply = await f.enroll();
+      expect(reply).toHaveProperty("error.code", "INPUT_INVALID");
+      expect(JSON.stringify(reply)).toContain("sharedInlineBytes");
+    }
+  },
+);
+
+test("an approval is not seen from another project on the same device", async () => {
+  await inSandbox(async (sandbox) => {
+    const one = await open(sandbox, "one", { identity: "none" });
+    const two = await open(sandbox, "two", { identity: "none" });
+    try {
+      await one.admit();
+      await one.grant();
+      await one.save("a", "one");
+      await two.save("a", "two");
+      const source = { harness: "fixture", thread: "fixture" };
+      const approval = approvalReply(await one.enroll(), source);
+      expect(await two.enroll({ approval })).toHaveProperty(
+        "error.code",
+        "APPROVAL_REQUIRED",
+      );
+      expect(await one.enroll({ approval })).toMatchObject({ ok: true });
+      expect(await one.block()).toMatchObject({ storageApproved: true });
+      expect(await two.block()).toMatchObject({ storageApproved: false });
+      await two.ask();
+    } finally {
+      await one.close();
+      await two.close();
+    }
+  });
+}, 30_000);
+
+projectTest(
+  "a cloud-bound project still refuses the block's project-state write after enrolment",
+  { identity: "cloud" },
+  async (f) => {
+    await f.admit();
+    await f.grant();
+    await f.approve();
+    expect(await f.block()).toMatchObject({
+      status: "cloud_unsupported",
+      storageApproved: true,
+    });
+    expect(await f.call("notes.save", { key: "a", text: "b" })).toMatchObject({
+      error: {
+        code: "UNAVAILABLE",
+        message: expect.stringContaining("connected to Forge cloud") as string,
+      },
+    });
+  },
+);
