@@ -166,6 +166,10 @@ export function setV3Hold(
       throw conflict(
         "The project was released while this move was reserved, so it may have changed. Send release with this move to cancel it, then reserve a new move",
       );
+    if (wasHeld && !reserved && wanted !== undefined)
+      throw conflict(
+        'The project is already held. An earlier move may still be running, and who placed the hold was not recorded. Once you are certain that move has stopped, a project admin can release the hold from any machine using POST /p/<project>/hold with {"action":"release"}, then reserve again',
+      );
     writeHold(db, seal, true);
     if (wanted === undefined) return { held };
     const mac = signHoldMove(seal, wanted);
