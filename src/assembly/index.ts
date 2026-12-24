@@ -3201,8 +3201,21 @@ async function assemble(
               ([name, instance]) =>
                 instance.enabled !== false && current.blocks.has(name),
             );
+            const shortName = incoming.manifest.id.split("/").at(-1)!;
+            const fullName = incoming.manifest.id
+              .replaceAll(".", "-")
+              .replaceAll("/", "-");
+            const shortExisting =
+              registered === undefined
+                ? current.blocks.get(shortName)
+                : undefined;
             const name =
-              registered?.[0] ?? incoming.manifest.id.split("/").at(-1)!;
+              registered?.[0] ??
+              (shortExisting !== undefined &&
+              shortExisting.manifest.id !== incoming.manifest.id &&
+              fullName.length <= 40
+                ? fullName
+                : shortName);
             if (request.op === "block.add" && registered === undefined) {
               const unavailable = current.unavailable.find((item) =>
                 matching.some(([match]) => match === item.name),
