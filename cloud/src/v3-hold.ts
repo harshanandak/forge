@@ -34,7 +34,7 @@ const unavailable = () =>
   failure("UNAVAILABLE", "Cloud v3 hold state is unavailable");
 const conflict = (message: string) => failure("INPUT_CONFLICT", message);
 const CANCEL =
-  "Send hold without a move to see the reserved one, then release with exactly that move to cancel it";
+  "Send hold without a move: its refusal names the reserved move. Then send release with exactly that move to cancel it";
 
 export type HoldAction = "hold" | "release";
 export interface HoldMove {
@@ -158,18 +158,21 @@ export function setV3Hold(
       writeHold(db, seal, false);
       return { held };
     }
-    if (reserved && wanted !== undefined && !wasHeld)
+    if (reserved && wanted === undefined)
+      throw conflict(
+        `The project is reserved for the move ${reserved.body}. Send release with exactly that move to cancel it`,
+      );
+    if (reserved && !wasHeld)
       throw conflict(
         "The project was released while this move was reserved, so it may have changed. Send release with this move to cancel it, then reserve a new move",
       );
-    writeHold(db, seal, reserved === undefined || wasHeld);
-    const body = reserved?.body ?? wanted;
-    if (body === undefined) return { held };
-    const mac = signHoldMove(seal, body);
+    writeHold(db, seal, true);
+    if (wanted === undefined) return { held };
+    const mac = signHoldMove(seal, wanted);
     if (reserved === undefined) {
       db.exec(MOVE_CREATE);
-      db.run(MOVE_WRITE, [body, mac]);
+      db.run(MOVE_WRITE, [wanted, mac]);
     } else if (reserved.mac !== mac) db.run(MOVE_RESIGN, [mac]);
-    return { held, move: moveOf(JSON.parse(body)) };
+    return { held, move: moveOf(JSON.parse(wanted)) };
   });
 }
