@@ -35,7 +35,13 @@ INSERT INTO state_retention VALUES(1,42);`);
   const insert = db.prepare(
     "INSERT OR REPLACE INTO state_records VALUES(?,?,?,?)",
   );
-  function put(namespace: string, key: string, value: unknown, revision = 1) {
+  function put(
+    namespace: string,
+    key: string,
+    value: unknown,
+    revision = 1,
+    updatedAt = at,
+  ) {
     insert.run(
       namespace,
       key,
@@ -45,7 +51,7 @@ INSERT INTO state_retention VALUES(1,42);`);
         key,
         value,
         revision,
-        updatedAt: at,
+        updatedAt,
         updatedBy: actor,
       }),
     );
@@ -53,6 +59,7 @@ INSERT INTO state_retention VALUES(1,42);`);
   put("forge/core-project", "identity", approved);
   return {
     db,
+    path,
     put,
     read: (project = approved) =>
       readMirrorSource(path, project, Date.parse(at)),
@@ -121,8 +128,8 @@ test("only project content and public lease fields survive a mixed snapshot", as
     expiresAt: "2027-01-01T00:00:00.000Z",
   });
   expect(result.records.get(work + "/comment:work-1:1")).toEqual({
-    id: issue.id,
-    body: "update",
+    updatedAt: at,
+    value: { id: issue.id, body: "update", updatedBy: actor },
   });
   expect(result.excluded.get(memory + "/note")).toBe(2);
   expect(result.excluded.get(work + "/slots")).toBe(1);
@@ -139,8 +146,16 @@ test("mismatched approval and unknown families or shapes fail without disclosing
   );
   f.put(work, "future:private", { text: "secret" });
   await expect(f.read()).rejects.toThrow(
-    /^Invalid mirror family forge\/work\/future$/,
+    /^Invalid mirror family unknown-[a-f0-9]{12}$/,
   );
+  f.db.run("DELETE FROM state_records WHERE namespace=?", [work]);
+  f.put("private-namespace", "private", {});
+  await expect(f.read()).rejects.toThrow(
+    /^Invalid mirror family unknown-[a-f0-9]{12}$/,
+  );
+  f.db.run("DELETE FROM state_records WHERE namespace=?", [
+    "private-namespace",
+  ]);
   f.put(memory, "note/000000001", { ...note, private: "secret" });
   await expect(f.read()).rejects.toThrow(
     /^Invalid mirror family forge\/memory\/note$/,
@@ -167,6 +182,10 @@ test("inventory detects edits, close, delete, older restore and same revision re
   const id = work + "/" + key;
   f.put(work, key, issue);
   const initial = await f.read();
+  f.put(work, key, issue, 1, "2026-01-02T00:00:00.000Z");
+  expect(
+    mirrorDelta(initial.inventory, (await f.read()).inventory).upserts,
+  ).toEqual([id]);
   f.put(work, key, { ...issue, title: "edited" }, 2);
   const edited = await f.read();
   f.put(
@@ -215,3 +234,79 @@ test("16000 project notes stay below 192 MiB additional resident memory at retur
   expect(result.inventory.size).toBe(16000);
   expect(process.memoryUsage.rss() - before).toBeLessThan(192 * 1024 * 1024);
 }, 30000);
+
+test("WAL reads preserve all bytes with an open writer and after last close", async () => {
+  using f = fixture();
+  f.db.exec("PRAGMA journal_mode=WAL");
+  f.put(work, "issue:work-1", issue);
+  const openFiles = f.files();
+  const child = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `import {readMirrorSource} from ${JSON.stringify(new URL("../../src/assembly/mirror-source.ts", import.meta.url).href)}
+ const result=await readMirrorSource(${JSON.stringify(f.path)},${JSON.stringify(approved)},${Date.parse(at)})
+ console.log(result.records.size)`,
+    ],
+    { timeout: 5000 },
+  );
+  expect(child.exitCode).toBe(0);
+  expect(child.stdout.toString().trim()).toBe("1");
+  expect(f.files()).toEqual(openFiles);
+  for (const closed of [false, true]) {
+    if (closed) f.db.close();
+    const before = f.files();
+    expect((await f.read()).records.get(work + "/issue:work-1")).toEqual({
+      updatedAt: at,
+      value: issue,
+    });
+    expect(f.files()).toEqual(before);
+  }
+}, 10000);
+test("memory projects only hosted fields and omits forgotten and deleted text", async () => {
+  using f = fixture();
+  const visible = {
+    text: "current",
+    tags: [],
+    links: [],
+    kind: "brainstorm",
+    date: "2026-01-01",
+    scope: "forge",
+    createdAt: at,
+    changedAt: at,
+    proposedForget: true,
+  };
+  const approval = { by: "owner", at, quote: "private" };
+  f.put(memory, "note/000000001", {
+    ...visible,
+    previous: [{ text: "private" }],
+    approval,
+    rawTrail: ["private"],
+  });
+  f.put(memory, "note/000000002", { ...note, deleted: true });
+  f.put(memory, "note/000000003", { ...note, forgotten: note });
+  const decision = {
+    number: 1,
+    id: "D1",
+    text: "choice",
+    title: "title",
+    status: "adopted",
+    proposedAt: at,
+    rawTrail: ["reference"],
+  };
+  f.put(memory, "decision/000000001", {
+    ...decision,
+    approval,
+    pendingDocTargets: ["private"],
+  });
+  const { records } = await f.read();
+  expect(records.size).toBe(2);
+  expect(records.get(memory + "/note/000000001")).toEqual({
+    updatedAt: at,
+    value: visible,
+  });
+  expect(records.get(memory + "/decision/000000001")).toEqual({
+    updatedAt: at,
+    value: decision,
+  });
+}, 10000);

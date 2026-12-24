@@ -1,5 +1,7 @@
+import { copyFileSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createSqliteStore } from "../adapters/store-sqlite/index.ts";
 import {
   validateDeclaredWorkRecord,
@@ -21,79 +23,58 @@ const digest = (value: unknown) =>
 const work = "forge/work";
 const memory = "forge/memory";
 const identity = "forge/core-project";
-const approvedBlockManifests = new Map([[work, workFamilyDeclarations]]);
-const localWork = new Set(
-  "landing reopen attempt evidence cleanup slots selection allocation autopilot autopilot-global autopilot-clock autopilot-ask autopilot-event autopilot-merge participant note bound-lane lane-evidence".split(
-    " ",
-  ),
+const words = (s: string) => new Set(s.split(" "));
+const localWork = words(
+  "landing reopen attempt evidence cleanup slots selection allocation autopilot autopilot-global autopilot-clock autopilot-ask autopilot-event autopilot-merge participant note bound-lane lane-evidence",
 );
-const localMemory = new Set([
-  "transfer",
-  "meta",
-  "replaced-by",
-  "decision-id",
-  "doc-sync",
-  "doc-receipt",
+const localMemory = words(
+  "transfer meta replaced-by decision-id doc-sync doc-receipt",
+);
+const noteFields = words(
+  "text createdAt createdAtApprox changedAt textAt versionApproval scope kind date rawTrail tags links previous textRevision replaces restoredReplaces restored from deleted proposedForget movedTo forgotten approval status proposal rejectedProposals",
+);
+const decisionFields = words(
+  "id number title text consequences premises assumptions evidence rejectedAlternatives revisitTrigger rawTrail status proposedAt approval supersedes supersededBy pendingDocTargets",
+);
+const lists = words("tags links premises assumptions evidence rawTrail");
+const noteKeys =
+  "text tags links kind scope createdAt changedAt date proposedForget";
+const decisionKeys =
+  "id title text status proposedAt consequences premises assumptions evidence rejectedAlternatives revisitTrigger rawTrail";
+const knownFamilies = new Set([
+  "forge/check/runs",
+  identity + "/identity",
+  ...Object.keys(workFamilyDeclarations).map((k) => work + "/" + k),
+  ...[...localMemory, "note", "decision"].map((k) => memory + "/" + k),
 ]);
-const noteFields = new Set(
-  "text createdAt createdAtApprox changedAt textAt versionApproval scope kind date rawTrail tags links previous textRevision replaces restoredReplaces restored from deleted proposedForget movedTo forgotten approval status proposal rejectedProposals".split(
-    " ",
-  ),
-);
-const decisionFields = new Set(
-  "id number title text consequences premises assumptions evidence rejectedAlternatives revisitTrigger rawTrail status proposedAt approval supersedes supersededBy pendingDocTargets".split(
-    " ",
-  ),
-);
-function validDecisionDetails(value: Record<string, unknown>) {
-  for (const key of [
-    "consequences",
-    "revisitTrigger",
-    "proposedAt",
-    "supersedes",
-    "supersededBy",
-  ]) {
-    if (value[key] !== undefined && typeof value[key] !== "string")
-      return false;
-  }
-  for (const key of [
-    "premises",
-    "assumptions",
-    "evidence",
-    "rawTrail",
-    "pendingDocTargets",
-  ]) {
-    const items = value[key];
-    if (
-      items !== undefined &&
-      !(Array.isArray(items) && items.every((item) => typeof item === "string"))
-    )
-      return false;
-  }
-  const alternatives = value.rejectedAlternatives;
-  if (
-    alternatives !== undefined &&
-    !(
-      Array.isArray(alternatives) &&
-      alternatives.every(
-        (item) =>
-          isObject(item) &&
-          Object.keys(item).length === 2 &&
-          typeof item.alternative === "string" &&
-          typeof item.reason === "string",
+function pick(v: Record<string, unknown>, keys: string, family: string) {
+  const out: Record<string, unknown> = {};
+  for (const k of keys.split(" ")) {
+    const x = v[k];
+    if (x === undefined) continue;
+    if (lists.has(k)) {
+      if (!Array.isArray(x) || x.some((item) => typeof item !== "string"))
+        refuse(family);
+    } else if (k === "rejectedAlternatives") {
+      if (
+        !Array.isArray(x) ||
+        x.some(
+          (item) =>
+            !isObject(item) ||
+            Object.keys(item).length !== 2 ||
+            typeof item.alternative !== "string" ||
+            typeof item.reason !== "string",
+        )
       )
-    )
-  )
-    return false;
-  const approval = value.approval;
-  return (
-    approval === undefined ||
-    (isObject(approval) &&
-      Object.keys(approval).length === 3 &&
-      typeof approval.at === "string" &&
-      ((approval.by === "owner" && typeof approval.quote === "string") ||
-        (approval.by === "agent" && typeof approval.reason === "string")))
-  );
+        refuse(family);
+    } else if (k === "proposedForget" ? x !== true : typeof x !== "string")
+      refuse(family);
+    out[k] = x;
+  }
+  return out;
+}
+function unknownFamily(row: SqlRow) {
+  return "unknown-" + digest([row.namespace, row.key]).slice(0, 12);
 }
 function refuse(family: string): never {
   throw new Error("Invalid mirror family " + family);
@@ -122,23 +103,23 @@ function* rows(db: SqlDatabase, leases: boolean) {
   }
 }
 function record(row: SqlRow, family: string) {
-  const body = parse(row, family);
+  const parsed = validateStateRecord(parse(row, family));
+  if (!parsed.ok) refuse(family);
+  const body = parsed.value;
   if (
-    !isObject(body) ||
-    !validateStateRecord(body).ok ||
     body.namespace !== row.namespace ||
     body.key !== row.key ||
     body.revision !== Number(row.revision)
   )
     refuse(family);
-  return body.value;
+  return body;
 }
 function snapshot(db: SqlDatabase, approved: Approval, now: number) {
   const own = db.get(
     "SELECT * FROM state_records WHERE namespace=? AND key='identity'",
     [identity],
   );
-  const project = own && record(own, identity);
+  const project = own && record(own, identity).value;
   if (
     !approved.id ||
     !approved.projectId ||
@@ -162,21 +143,22 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
       key = String(row.key),
       revision = Number(row.revision);
     const prefix = key.split(/[:/]/, 1)[0]!;
-    const family = ns + "/" + prefix;
+    const label = ns + "/" + prefix;
+    const family = knownFamilies.has(label) ? label : unknownFamily(row);
     const id = ns + "/" + key;
-    if (ns === identity && key === "identity") {
+    const { value, updatedAt, updatedBy } = record(row, family);
+    if (
+      (ns === identity && key === "identity") ||
+      (ns === "forge/check" && /^runs\/.+/.test(key))
+    ) {
       skip(family);
       continue;
     }
-    const value = record(row, family);
-    if (ns === "forge/check" && /^runs\/.+/.test(key)) {
-      skip(family);
-      continue;
-    }
-    const families = approvedBlockManifests.get(ns);
-    if (families) {
-      const name = Object.keys(families).find(
-        (n) => families[n]!.key.exec(key)?.[0] === key,
+    const save = (payload: unknown) =>
+      add(id, revision, { value: payload, updatedAt });
+    if (ns === work) {
+      const name = Object.keys(workFamilyDeclarations).find(
+        (n) => workFamilyDeclarations[n]!.key.exec(key)?.[0] === key,
       );
       if (!name || validateDeclaredWorkRecord(key, value)) refuse(family);
       if (!["issue", "comment", "link"].includes(name)) {
@@ -187,8 +169,8 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
       if (!isObject(value)) refuse(family);
       if (name === "comment") {
         if (Object.keys(value).length > 2) skip(ns + "/comment-payload");
-        add(id, revision, { id: value.id, body: value.body });
-      } else add(id, revision, value);
+        save({ id: value.id, body: value.body, updatedBy });
+      } else save(value);
       continue;
     }
     if (ns !== memory) refuse(family);
@@ -207,24 +189,23 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
     )
       refuse(family);
     const note = prefix === "note";
-    if (
-      Object.keys(value).some(
-        (k) => !(note ? noteFields : decisionFields).has(k),
-      )
-    )
-      refuse(family);
+    const allowed = note ? noteFields : decisionFields;
+    if (Object.keys(value).some((k) => !allowed.has(k))) refuse(family);
     if (note) {
       if (
         !Array.isArray(value.previous) ||
         (value.deleted !== undefined && value.deleted !== true) ||
-        ![value.tags, value.links].every(
-          (a) => Array.isArray(a) && a.every((v) => typeof v === "string"),
-        ) ||
+        !Array.isArray(value.tags) ||
+        !Array.isArray(value.links) ||
+        (value.kind !== undefined &&
+          value.kind !== "note" &&
+          value.kind !== "brainstorm") ||
         (value.scope !== undefined && typeof value.scope !== "string")
       )
         refuse(family);
       if (
         value.deleted === true ||
+        value.forgotten !== undefined ||
         value.scope === "general" ||
         (value.scope !== undefined &&
           value.scope !== (approved.scope ?? approved.projectId))
@@ -232,34 +213,28 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
         skip(family);
         continue;
       }
-      add(id, revision, {
-        text: value.text,
-        tags: value.tags,
-        links: value.links,
-      });
+      save({ kind: "note", ...pick(value, noteKeys, family) });
     } else {
       if (
         value.number !== Number(key.slice(9)) ||
         typeof value.id !== "string" ||
         typeof value.title !== "string" ||
         typeof value.status !== "string" ||
-        !["proposed", "adopted", "superseded"].includes(value.status) ||
-        !validDecisionDetails(value)
+        !["proposed", "adopted", "superseded"].includes(value.status)
       )
         refuse(family);
-      add(id, revision, value);
+      save({ number: value.number, ...pick(value, decisionKeys, family) });
     }
   }
   for (const row of rows(db, true)) {
-    const family = String(row.namespace) + "/lease";
-    const lease = parse(row, family);
+    const family =
+      row.namespace === work ? work + "/lease" : unknownFamily(row);
+    const checked = validateLeaseRecord(parse(row, family));
+    if (!checked.ok || row.namespace !== work) refuse(family);
+    const lease = checked.value;
     if (
-      row.namespace !== work ||
-      !isObject(lease) ||
-      !validateLeaseRecord(lease).ok ||
       lease.subject !== row.key ||
       lease.generation !== Number(row.revision) ||
-      typeof lease.expiresAt !== "string" ||
       !Number.isFinite(Date.parse(lease.expiresAt))
     )
       refuse(family);
@@ -271,10 +246,8 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
       skip(family);
       continue;
     }
-    add(family + "/" + String(row.key), 1, {
-      subject: lease.subject,
-      expiresAt: lease.expiresAt,
-    });
+    const { subject, expiresAt } = lease;
+    add(family + "/" + subject, 1, { subject, expiresAt });
   }
   const eventHighWaterMark = Number(
     db.get("SELECT sequence FROM state_retention WHERE id=1")?.sequence,
@@ -284,13 +257,8 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
   const hash = createHash("sha256");
   for (const key of [...inventory.keys()].sort())
     hash.update(canonicalJson([key, inventory.get(key)]));
-  return {
-    records,
-    inventory,
-    excluded,
-    eventHighWaterMark,
-    digest: hash.digest("hex"),
-  };
+  const result = { records, inventory, excluded, eventHighWaterMark };
+  return { ...result, digest: hash.digest("hex") };
 }
 export async function readMirrorSource(
   path: string,
@@ -298,7 +266,35 @@ export async function readMirrorSource(
   now: number,
 ) {
   if (!Number.isFinite(now)) throw new Error("Invalid mirror time");
-  const file = resolve(path);
+  const root = mkdtempSync(join(tmpdir(), "mirror-"));
+  try {
+    const source = resolve(path),
+      file = join(root, "store.sqlite");
+    function stamp(suffix: string) {
+      const opts = { bigint: true, throwIfNoEntry: false } as const;
+      const info = lstatSync(source + suffix, opts);
+      if (!info) return undefined;
+      if (!info.isFile()) throw new Error("Invalid mirror file");
+      return [info.dev, info.ino, info.size, info.ctimeNs].join("/");
+    }
+    try {
+      const before = stamp(""),
+        wal = stamp("-wal");
+      if (stamp("-journal") && !wal)
+        return await readStore(source, approved, now);
+      copyFileSync(source, file);
+      if (wal) copyFileSync(source + "-wal", file + "-wal");
+      if (before !== stamp("") || wal !== stamp("-wal") || stamp("-journal"))
+        throw new Error();
+    } catch {
+      throw new Error("Cannot snapshot mirror source");
+    }
+    return await readStore(file, approved, now);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+async function readStore(file: string, approved: Approval, now: number) {
   const opened = await createSqliteStore(dirname(file)).open({
     path: file,
     readOnly: true,
