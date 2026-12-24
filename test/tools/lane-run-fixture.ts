@@ -738,7 +738,6 @@ ${["builder", "fixer", "tester", "reviewer"]
     return roots.some((root) => stillOwned(root, pid));
   }
   function killFixture(pid: number, group = false) {
-    if (!isOwned(pid)) return;
     if (process.platform === "win32") {
       childLaunches++;
       spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], {
