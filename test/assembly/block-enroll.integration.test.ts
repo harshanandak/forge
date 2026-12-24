@@ -200,7 +200,7 @@ const refusals: [Options, string, string?][] = [
   [{ requires: ["forge.state@1", SELECTOR] }, SELECTOR, "other projects"],
   [{ requires: ["forge.state@2"] }, "forge.state@2", "asynchronous"],
   [{ context: "device" }, "context device"],
-  [{ context: "stateless" }, "context stateless"],
+  [{ context: "stateless", effects: ["notes:read"] }, "context stateless"],
 ];
 for (const [options, reason, why = reason] of refusals)
   projectTest(
@@ -271,8 +271,16 @@ projectTest(
     expect(await f.block()).toEqual({ ...before, storageApproved: true });
     const identity = join(f.root, ".forge/project.json");
     writeFileSync(identity, "damaged");
-    expect(await f.block()).toEqual(before);
+    const unreadable = await f.call("block.reconcile");
+    expect(unreadable).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_INVALID",
+        message: ".forge/project.json is not valid JSON",
+      },
+    });
     identify(f.root, false);
+    expect(await f.block()).toEqual({ ...before, storageApproved: true });
 
     appendFileSync(join(f.root, "notes/index.cjs"), "\n");
     expect(await f.block()).toMatchObject({
