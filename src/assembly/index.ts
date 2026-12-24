@@ -3216,9 +3216,7 @@ async function assemble(
               registered?.[0] ??
               (shortExisting !== undefined &&
               shortExisting.manifest.id !== incoming.manifest.id &&
-              fullName.length <= 40 &&
-              current.document.blocks[fullName] === undefined &&
-              !current.blocks.has(fullName)
+              fullName.length <= 40
                 ? fullName
                 : shortName);
             if (request.op === "block.add" && registered === undefined) {
