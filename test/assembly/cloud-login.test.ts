@@ -934,7 +934,7 @@ test("an input refusal is one fixed message that holds no field name, pointer, v
       const error = failure(envelope);
       expect(error.code).toBe("INPUT_INVALID");
       expect(error.message).toBe(
-        "Invalid input for cloud.login: expected optional origin, project and boolean bindSession",
+        "Invalid input for cloud.login: expected optional origin, project, boolean bindSession, acceptHostKey and acceptOrganization",
       );
       expect(error.observed).toBeUndefined();
       const text = JSON.stringify(envelope) + r.lines.join("\n");
@@ -1832,7 +1832,11 @@ test("damaged host-pins record and damaged saved enrollment report ACCOUNT_INTEG
         r2.clk.now(),
       ),
     ).toThrow(
-      expect.objectContaining({ error: { code: "ACCOUNT_INTEGRITY" } }),
+      expect.objectContaining({
+        error: expect.objectContaining({
+          code: "ACCOUNT_INTEGRITY",
+        }) as unknown,
+      }),
     );
   } finally {
     r2.sb.close();
