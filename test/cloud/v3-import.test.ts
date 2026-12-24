@@ -26,10 +26,12 @@ import {
 } from "../../cloud/src/v3-restore.ts";
 import {
   importV3,
+  v3ImportFit,
   V3_IMPORT_FORMAT,
   v3ImportBundleSha256,
   type V3ImportBundle,
 } from "../../cloud/src/v3-import.ts";
+import { scanV3Records } from "../../cloud/src/v3-reads.ts";
 import { verifyRecordFrame } from "../../cloud/src/v3-record-transitions.ts";
 import { signManifest, type Seal } from "../../cloud/src/v3-seal.ts";
 import {
@@ -41,6 +43,7 @@ import {
   recoverPortableTranscript,
   recoverV3,
   unavailable,
+  VALUE_CACHE_BYTES_MAX,
 } from "../../cloud/src/v3-store.ts";
 import {
   buildFrames,
@@ -1366,4 +1369,37 @@ test("forward dependencies in local state round trip through import while live c
       () => undefined,
     ),
   ).toThrow("Cloud v3 root is unavailable");
+});
+
+function countPageReads(pages: readonly string[]) {
+  const reads = pages.map(() => 0);
+  const counted = new Proxy(pages, {
+    get: (target, property, receiver) => {
+      const ordinal = typeof property === "string" ? Number(property) : NaN;
+      if (reads[ordinal] !== undefined) reads[ordinal]++;
+      return Reflect.get(target, property, receiver) as unknown;
+    },
+  });
+  return { counted, reads };
+}
+
+test("fitting an import larger than the value cache reads each transcript page at most once", () => {
+  const issues = 3_000;
+  const frames = admissionFrames(issues, 2_000).slice(0, issues);
+  const { pages } = bundleForFrames(frames, issues);
+  const { counted, reads } = countPageReads(pages);
+  const host = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key: newKey() },
+  );
+  using _db = host.db;
+  const db = writableStore(host.storage);
+  const image = recoverPortableTranscript(db, counted, refuseAdmit);
+  expect(image.usage.snapshot).toBeGreaterThan(VALUE_CACHE_BYTES_MAX);
+  reads.fill(0);
+  const { items, chosen } = v3ImportFit(db, image, { pages });
+  expect(chosen).toBeDefined();
+  expect(items.length).toBeGreaterThanOrEqual(2 * issues);
+  expect(scanV3Records(db, image)).toHaveLength(issues);
+  expect(Math.max(...reads)).toBe(1);
 });
