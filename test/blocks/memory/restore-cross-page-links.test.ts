@@ -111,7 +111,7 @@ test(
     await source.add("first note");
     for (let number = 2; number <= 25; number += 1)
       await source.add(`filler ${number}`);
-    await source.add("twenty sixth note", {
+    await source.add("twenty sixth", {
       links: [`${sourcePrefix}/note-1`],
     });
     await source.add("first note", {
