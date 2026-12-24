@@ -81,7 +81,7 @@ interface ClientOptions {
   readonly authorised?: boolean;
 }
 
-export const HOST_PREFIX = "forge-real-ssh-";
+export const HOST_PREFIX = "forge real ssh-";
 const hosts = new Set<Host>();
 
 export function openHost(prefix: string): Host {
@@ -223,9 +223,9 @@ class Host {
       [
         `Port ${this.sshPort}`,
         "ListenAddress 127.0.0.1",
-        `HostKey ${join(this.dir, "host-key")}`,
-        `PidFile ${pidFile}`,
-        `AuthorizedKeysFile ${join(this.dir, "authorized_keys")}`,
+        `HostKey "${join(this.dir, "host-key")}"`,
+        `PidFile "${pidFile}"`,
+        `AuthorizedKeysFile "${join(this.dir, "authorized_keys")}"`,
         "AuthenticationMethods publickey",
         "PasswordAuthentication no",
         "KbdInteractiveAuthentication no",
@@ -290,10 +290,10 @@ class Host {
     const config = this.file(
       `${name}.ssh_config`,
       [
-        `IdentityFile ${join(this.dir, identity)}`,
+        `IdentityFile "${join(this.dir, identity)}"`,
         "IdentitiesOnly yes",
         "IdentityAgent none",
-        `UserKnownHostsFile ${join(this.dir, hostList)}`,
+        `UserKnownHostsFile "${join(this.dir, hostList)}"`,
         "GlobalKnownHostsFile /dev/null",
         "StrictHostKeyChecking yes",
         "UpdateHostKeys no",
@@ -384,15 +384,10 @@ class Host {
   }
 
   private kill(pid: number): void {
-    if (!mentions(pid, this.dir)) {
-      killOwned(pid, this.owned.get(pid));
-      return;
-    }
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    }
+    const started = processStartTime(pid);
+    if (!mentions(pid, this.dir)) killOwned(pid, this.owned.get(pid));
+    else if (started === undefined) this.unread.add(pid);
+    else killOwned(pid, started);
   }
 
   async stop(): Promise<void> {
@@ -406,10 +401,11 @@ class Host {
     this.closed = true;
     this.connections();
     try {
+      const running = () => this.left().filter((pid) => !this.unread.has(pid));
       await until("every process to be stopped", () => {
-        const running = this.left();
-        for (const pid of running) this.kill(pid);
-        return running.length === 0 && this.left().length === 0;
+        const before = running();
+        for (const pid of this.left()) this.kill(pid);
+        return before.length === 0 && running().length === 0;
       });
     } finally {
       rmSync(this.dir, { recursive: true, force: true });
