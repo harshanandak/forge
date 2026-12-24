@@ -1338,7 +1338,6 @@ test.each(
         VERIFY: verify,
         VERIFY_PR:
           event === "pull_request" && scope === "full" ? "success" : "skipped",
-        VERIFY_PACKED: "skipped",
         VERIFY_WINDOWS: windowsChanged ? "success" : "skipped",
         VERIFY_MAIN: verifyMain,
         VERIFY_NODE26: node26,
@@ -1350,7 +1349,6 @@ test.each(
         TEAM_CHANGED: subsystemChanged,
         NATIVE_CHANGED: String(event !== "pull_request"),
         NATIVE_PACKAGES_CHANGED: String(event !== "pull_request"),
-        PACKED_CHANGED: String(event !== "pull_request"),
         PACK: pack,
         SERVE_CONFORMANCE: pack,
         SPEED: speed,

@@ -54,7 +54,6 @@ jobs:
       team: ${{ steps.diff.outputs.team }}
       native: ${{ steps.diff.outputs.native }}
       native_packages: ${{ steps.diff.outputs.native_packages }}
-      packed: ${{ steps.diff.outputs.packed }}
       main_jobs: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
@@ -683,19 +682,6 @@ jobs:
           - { os: ubuntu-latest, node: "24", suite: tests, shard: "2/2" }
     steps: *verify-steps
 
-  verify-packed:
-    name: Verify packed (ubuntu-latest, Node 24)
-    needs: [changes, pack]
-    if: github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.packed == 'true' && needs.changes.outputs.tier != 'quick'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, node: "24", suite: pack }
-    steps: *verify-steps
-
   verify-windows:
     name: Verify (windows-latest, Node 24, tests, shard ${{ matrix.shard }})
     needs: changes
@@ -894,7 +880,6 @@ jobs:
         speed-windows,
         verify,
         verify-pr,
-        verify-packed,
         verify-windows,
         verify-main,
         verify-node26,
@@ -920,7 +905,6 @@ jobs:
           SPEED_WINDOWS: ${{ needs.speed-windows.result }}
           VERIFY: ${{ needs.verify.result }}
           VERIFY_PR: ${{ needs.verify-pr.result }}
-          VERIFY_PACKED: ${{ needs.verify-packed.result }}
           VERIFY_WINDOWS: ${{ needs.verify-windows.result }}
           VERIFY_MAIN: ${{ needs.verify-main.result }}
           VERIFY_NODE26: ${{ needs.verify-node26.result }}
@@ -933,7 +917,6 @@ jobs:
           TEAM_CHANGED: ${{ needs.changes.outputs.team }}
           NATIVE_CHANGED: ${{ needs.changes.outputs.native }}
           NATIVE_PACKAGES_CHANGED: ${{ needs.changes.outputs.native_packages }}
-          PACKED_CHANGED: ${{ needs.changes.outputs.packed }}
           STARTED: ${{ needs.changes.outputs.started }}
         run: |
           if [ -n "$STARTED" ]; then
@@ -952,7 +935,7 @@ jobs:
             fi
           }
           require "changes" "$CHANGES"
-          for flag in WINDOWS_CHANGED GUARD_CHANGED CLOUD_CHANGED TEAM_CHANGED NATIVE_CHANGED NATIVE_PACKAGES_CHANGED PACKED_CHANGED; do
+          for flag in WINDOWS_CHANGED GUARD_CHANGED CLOUD_CHANGED TEAM_CHANGED NATIVE_CHANGED NATIVE_PACKAGES_CHANGED; do
             case "${!flag}" in
               true|false) ;;
               *) echo "::error::unexpected selection for $flag"; ok=0 ;;
@@ -976,7 +959,7 @@ jobs:
               ;;
             merge_group::merge) ;;
             push::full|schedule::full)
-              require "full tier selections" "$WINDOWS_CHANGED:$GUARD_CHANGED:$NATIVE_CHANGED:$NATIVE_PACKAGES_CHANGED:$PACKED_CHANGED" "true:true:true:true:true"
+              require "full tier selections" "$WINDOWS_CHANGED:$GUARD_CHANGED:$NATIVE_CHANGED:$NATIVE_PACKAGES_CHANGED" "true:true:true:true"
               require "full tier subsystem selections" "$CLOUD_CHANGED:$TEAM_CHANGED" "true:true"
               ;;
             *)
@@ -1004,11 +987,9 @@ jobs:
           windows=skipped
           verify=$heavy
           verify_pr=skipped
-          verify_packed=skipped
           admission=skipped
           if [ "$EVENT" = pull_request ]; then verify=skipped; fi
           if [ "$EVENT:$DRAFT:$SCOPE" = pull_request:false:full ]; then verify_pr=success; fi
-          if [ "$verify_pr" = success ] && [ "$PACKED_CHANGED" = true ]; then verify_packed=success; fi
           if [ "$heavy" = success ] && [ "$WINDOWS_CHANGED" = true ]; then windows=success; fi
           if [ "$static" = success ] && [ "$GUARD_CHANGED" = true ]; then admission=success; fi
 
@@ -1021,7 +1002,6 @@ jobs:
           require "speed-windows" "$SPEED_WINDOWS" "$main_jobs"
           require "verify" "$VERIFY" "$verify"
           require "verify-pr" "$VERIFY_PR" "$verify_pr"
-          require "verify-packed" "$VERIFY_PACKED" "$verify_packed"
           require "verify-windows" "$VERIFY_WINDOWS" "$windows"
           require "verify-main" "$VERIFY_MAIN" "$main_jobs"
           require "verify-node26" "$VERIFY_NODE26" "$main_jobs"

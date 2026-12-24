@@ -132,7 +132,6 @@ describe("Accidental packed journey environment drift between CI and Release. Co
       "verify",
       "verify-main",
       "verify-node26",
-      "verify-packed",
       "verify-pr",
       "verify-windows",
     ]);

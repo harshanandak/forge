@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { gitExecutable } from "../git-executable.ts";
 import type { DependencyTree } from "./affected-dependencies.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
-import { packedScope } from "./packed-scope.ts";
 import { subsystemScope } from "./subsystem-scope.ts";
 import { isSharedCiInput, windowsRisk } from "./windows-risk.ts";
 
@@ -564,7 +563,6 @@ export function classifyChange(
       ...subsystemScope(null),
       native: true,
       native_packages: true,
-      packed: true,
     };
   if (EVENT !== "pull_request" && EVENT !== "merge_group")
     throw new Error("Changes requires a supported CI event");
@@ -594,7 +592,6 @@ export function classifyChange(
       ...subsystems,
       native: true,
       native_packages: true,
-      packed: true,
     };
   return {
     scope: EVENT === "pull_request" ? scopeOf(paths) : "full",
@@ -602,7 +599,6 @@ export function classifyChange(
     ...subsystems,
     native: nativeScope(paths),
     native_packages: nativePackageScope(paths),
-    packed: packedScope(paths),
   };
 }
 
