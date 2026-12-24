@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isObject } from "../core/config/pointer.ts";
@@ -326,7 +327,8 @@ export async function combinedSearch(
   };
   const continuation = cursor?.startsWith("shared:") === true;
   const localCursor = continuation ? undefined : cursor;
-  const offset = continuation ? Number(cursor.slice(7)) : 0;
+  const [, position = "0", expected] = continuation ? cursor.split(":") : [];
+  const offset = Number(position);
   let remote: ResultEnvelope | undefined;
   let problem: ForgeError | undefined;
   try {
@@ -347,6 +349,24 @@ export async function combinedSearch(
     ? (remote.result as { hits: Json[]; truncated: boolean })
     : undefined;
   const available = page?.hits ?? [];
+  const matches = createHash("sha256")
+    .update(
+      JSON.stringify([
+        filters.query,
+        filters.tag,
+        filters.scope,
+        available.map((hit) => [hit.id, (hit.text as Json).text]),
+      ]),
+    )
+    .digest("hex")
+    .slice(0, 16);
+  if (continuation && page && expected !== matches)
+    throw new ForgeFailure({
+      code: "INPUT_INVALID",
+      message:
+        "The shared matches or the filters changed since this cursor was made. Search again without a cursor.",
+      retry: "never",
+    });
   const first =
     localCursor === undefined ? available.slice(offset, offset + limit) : [];
   const room = limit - first.length;
@@ -366,7 +386,7 @@ export async function combinedSearch(
     const before = onDevice.length;
     for (const hit of data.hits) {
       const other = available.find((item) => item.id === hit.id);
-      if (other !== undefined) {
+      if (other !== undefined && hit.pendingProposal === undefined) {
         const shown = await local({ id: hit.id }, true);
         const note = shown.ok
           ? (shown.result as { note?: Json }).note
@@ -424,7 +444,7 @@ export async function combinedSearch(
     localCursor === undefined &&
     (end < available.length ||
       (room === 0 && (data.truncated || onDevice.length > 0)))
-      ? `shared:${end}`
+      ? `shared:${end}:${matches}`
       : data.next;
   const hits = [
     ...first.map((hit) => ({ ...hit, source: "shared" })),

@@ -1360,3 +1360,64 @@ test(
     ),
   10000,
 );
+
+const answered = (result: object) =>
+  ({
+    ok: true,
+    op: "memory.search",
+    status: "OK",
+    warnings: [],
+    result,
+  }) as const;
+const sharedHit = (number: number, text: string) => ({
+  id: `${PREFIX}/note-${number}`,
+  text: { text },
+});
+
+test("shared paging refuses to continue once the shared matches changed", async () => {
+  let hits = [sharedHit(2, "gull"), sharedHit(1, "tern")];
+  const find = async (query: string, cursor?: string) =>
+    combinedSearch(
+      { query, limit: 1, ...(cursor === undefined ? {} : { cursor }) },
+      () => Promise.resolve(answered({ hits, truncated: false })),
+      () =>
+        Promise.resolve(
+          answered({ hits: [], matched: 0, scanned: 0, truncated: false }),
+        ),
+    );
+  const first = done(await find("sea")) as Found & { next: string };
+  expect(first.hits).toMatchObject([{ id: `${PREFIX}/note-2` }]);
+  expect(done(await find("sea", first.next))).toMatchObject({
+    hits: [{ id: `${PREFIX}/note-1` }],
+  });
+  await expect(find("lake", first.next)).rejects.toThrow("Search again");
+  hits = [sharedHit(3, "petrel"), ...hits];
+  await expect(find("sea", first.next)).rejects.toThrow("Search again");
+}, 5000);
+
+test("a local note with a pending proposal is kept beside its shared copy", async () => {
+  const shared = sharedHit(1, "baseline policy");
+  const search = (pending: object) =>
+    combinedSearch(
+      { query: "release" },
+      () => Promise.resolve(answered({ hits: [shared], truncated: false })),
+      (_input, show) =>
+        Promise.resolve(
+          answered(
+            show
+              ? { note: shared }
+              : {
+                  hits: [{ id: shared.id, level: "project", ...pending }],
+                  truncated: false,
+                },
+          ),
+        ),
+    );
+  expect((done(await search({})) as Found).hits).toHaveLength(1);
+  expect(
+    (done(await search({ pendingProposal: true })) as Found).hits,
+  ).toMatchObject([
+    { source: "shared" },
+    { source: "local", pendingProposal: true },
+  ]);
+}, 5000);
