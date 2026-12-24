@@ -351,7 +351,17 @@ export async function selectCloud(
   const route = cloudRoute(block.manifest.id, declared, request.input);
   if (route === "local") return undefined;
   const bound = binding();
-  if (bound.kind === "unbound") return undefined;
+  if (bound.kind === "unbound") {
+    if (
+      blockId === MEMORY_BLOCK &&
+      (declared === "memory.show" || declared === "memory.propose-forget")
+    )
+      throw fail(
+        "UNAVAILABLE",
+        "Connect this project before using source=shared.",
+      );
+    return undefined;
+  }
   deps.scope(flight.context);
   if (route === "coordinator") {
     if (!block.shipped) throw notServed(declared);
@@ -568,7 +578,16 @@ export async function selectCloud(
       status: "OK",
       result: memory ? memory.answer(result) : result,
       warnings: memory
-        ? await localNoteWarnings(deps.localState)
+        ? declared === "memory.show"
+          ? [
+              {
+                code: "MEMORY_SHARED",
+                message:
+                  "This is the shared note. Omit --source shared to read the copy on this device.",
+              },
+              ...(await localNoteWarnings(deps.localState)),
+            ]
+          : await localNoteWarnings(deps.localState)
         : cacheWarnings,
     };
   } catch (error) {

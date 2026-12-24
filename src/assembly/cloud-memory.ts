@@ -10,6 +10,8 @@ export type OpenLocalState = () => Promise<OwnedHandle<StateOwner | undefined>>;
 
 type Json = Record<string, unknown>;
 const SERVED: Readonly<Record<string, readonly string[]>> = {
+  "memory.show": ["id", "source"],
+  "memory.propose-forget": ["id", "source", "withdraw"],
   "memory.add": [
     "text",
     "level",
@@ -43,6 +45,12 @@ export function memoryRoute(
   input: unknown,
 ): "local" | "cloud" | ForgeFailure {
   const { id, level } = isObject(input) ? input : ({} as Json);
+  if (
+    (declared === "memory.show" || declared === "memory.propose-forget") &&
+    isObject(input) &&
+    input.source === "shared"
+  )
+    return "cloud";
   if (declared === "memory.search")
     return level === "project" ? "cloud" : "local";
   if (declared !== "memory.add" || level === "device") return "local";
@@ -107,6 +115,13 @@ export function memoryCall(
   const own = `project/${project.id}/`;
   const { level: _level, ...search } = input as Json;
   admitFields(declared, input as Json, config, `${own}note-`);
+  const byId =
+    declared === "memory.show" || declared === "memory.propose-forget";
+  const { id, withdraw } = search;
+  if (byId && (typeof id !== "string" || !id.startsWith(own)))
+    throw refused(
+      "Use a shared note id from this connected project. Nothing was sent.",
+    );
   const note = (raw: Json): Json => {
     const id = own + (raw.id as string);
     return {
@@ -129,7 +144,14 @@ export function memoryCall(
     };
   };
   return {
-    input: declared === "memory.search" ? search : input,
+    input: byId
+      ? {
+          id: (id as string).slice(own.length),
+          ...(withdraw === undefined ? {} : { withdraw }),
+        }
+      : declared === "memory.search"
+        ? search
+        : input,
     answer(value: unknown): Json {
       const raw = value as Json;
       if (declared === "memory.search")
@@ -138,10 +160,31 @@ export function memoryCall(
           hits: (raw.hits as Json[]).map(note),
           truncated: raw.truncated,
         };
+      if (declared === "memory.show")
+        return { connected: true, status: "found", note: note(raw) };
+      if (byId)
+        return {
+          connected: true,
+          status: raw.status,
+          id,
+          ...(raw.note === undefined ? {} : { note: note(raw.note as Json) }),
+        };
       const added = note(raw);
       return { connected: true, status: "added", id: added.id, note: added };
     },
     failed(error: unknown): unknown {
+      if (
+        byId &&
+        error instanceof ForgeFailure &&
+        error.error.code === "UNAVAILABLE"
+      )
+        return new ForgeFailure({
+          ...error.error,
+          message:
+            "The shared note server is unavailable. Retry memory show with source=shared when connected.",
+          repair:
+            "Check the shared note before repeating a proposal or withdrawal.",
+        });
       if (
         declared !== "memory.add" ||
         !(error instanceof ForgeFailure) ||
@@ -203,7 +246,7 @@ export function readsProjectNotes(
 
 const LOCAL_READS: Readonly<Record<string, string>> = {
   "memory.show":
-    "This answer was read only from this device, not from the notes shared through the server. A shared note can have the same id and different text; find shared notes with memory search level=project.",
+    "This answer was read only from this device, not from the notes shared through the server. A shared note can have the same id and different text; open it with memory show --source shared or find shared notes with memory search level=project.",
   "memory.list":
     "This answer covers only project notes kept on this device. They are not the shared notes, which can have the same ids; find shared notes with memory search level=project.",
 };
