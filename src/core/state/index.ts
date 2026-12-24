@@ -324,6 +324,14 @@ const CHECKPOINT_TOMBSTONE_MISMATCH = `CASE WHEN json_valid(checkpoint_record.bo
   THEN json_type(checkpoint_record.body,'$.value') IS NOT 'object'
     OR json_extract(checkpoint_record.body,'$.value') IS NOT ?
   ELSE 1 END`;
+const RETIRED_EVENT_MISMATCH = `CASE WHEN json_valid(retired_event.body)
+  THEN COALESCE(json_extract(retired_event.body,'$.type'),'') NOT IN
+      (retired_event.namespace||':record.retired@1',retired_event.namespace||':record.deleted@1')
+    OR json_type(retired_event.body,'$.requestId') IS NOT NULL
+    OR CASE json_extract(retired_event.body,'$.type')
+      WHEN retired_event.namespace||':record.deleted@1' THEN json_type(retired_event.body,'$.data') IS NOT NULL
+      ELSE retired_event.sequence=ledger.through_sequence END
+  ELSE 1 END`;
 function tombstoneEvent(event: StateEvent): StateEvent {
   return {
     type: retiredEventType(event.namespace),
@@ -754,7 +762,7 @@ function verifyRetirementLedger(
     const through = Number(row.through_sequence);
     const at = typeof row.at === "string" ? Date.parse(row.at) : NaN;
     const boundary = db.get(
-      "SELECT sequence,body FROM state_events WHERE namespace=? ORDER BY sequence DESC LIMIT 1",
+      "SELECT sequence FROM state_events WHERE namespace=? ORDER BY sequence DESC LIMIT 1",
       [namespace],
     );
     const deletion =
@@ -763,8 +771,7 @@ function verifyRetirementLedger(
             "SELECT 1 FROM state_checkpoint_deleted JOIN state_checkpoint_header ON id=1 WHERE namespace=? AND sequence=? AND archive_through>=?",
             [namespace, through, through],
           ) !== undefined
-        : Number(boundary.sequence) === through &&
-          body<StateEvent>(boundary)?.type === `${namespace}:record.deleted@1`;
+        : Number(boundary.sequence) === through;
     if (
       typeof row.namespace !== "string" ||
       !validateStateNamespace(namespace).ok ||
@@ -785,13 +792,9 @@ function verifyRetirementLedger(
         [namespace, namespace, namespace, namespace],
       ) ||
       db.get(
-        "SELECT 1 FROM state_events WHERE namespace=? AND (json_extract(body,'$.type') NOT IN (?,?) OR json_type(body,'$.requestId') IS NOT NULL OR (json_extract(body,'$.type')=? AND json_type(body,'$.data') IS NOT NULL)) LIMIT 1",
-        [
-          namespace,
-          retiredEventType(namespace),
-          `${namespace}:record.deleted@1`,
-          `${namespace}:record.deleted@1`,
-        ],
+        `SELECT 1 FROM state_events AS retired_event JOIN state_retired AS ledger ON ledger.namespace=retired_event.namespace
+         WHERE retired_event.namespace=? AND ${RETIRED_EVENT_MISMATCH} LIMIT 1`,
+        [namespace],
       )
     )
       throw new RestoreConsistencyFailure("state_retired", namespace);
@@ -1494,7 +1497,11 @@ const NAMESPACE_RETIREMENT_SQL = `SELECT
       checkpoint.covered_sequence>=watermark.sequence OR checkpoint_record.sequence>=watermark.sequence OR
       ${CHECKPOINT_TOMBSTONE_MISMATCH}
     )
-  ) ELSE 0 END AS has_checkpoint_conflict
+  ) ELSE 0 END AS has_checkpoint_conflict,
+  CASE WHEN ledger.namespace IS NOT NULL THEN EXISTS(
+    SELECT 1 FROM state_events AS retired_event INDEXED BY state_events_by_namespace
+    WHERE retired_event.namespace=target.namespace AND ${RETIRED_EVENT_MISMATCH}
+  ) ELSE 0 END AS has_event_conflict
 FROM (SELECT ? AS namespace) AS target
 LEFT JOIN state_namespace_watermarks AS watermark ON watermark.namespace=target.namespace
 LEFT JOIN state_retired AS ledger ON ledger.namespace=target.namespace
@@ -1903,7 +1910,8 @@ export class StateOwner {
       at === undefined ||
       row.has_live_records ||
       row.has_leases_or_receipts ||
-      row.has_checkpoint_conflict
+      row.has_checkpoint_conflict ||
+      row.has_event_conflict
     )
       return invalidStatus;
     return { status: "retired", watermark, throughSequence, at };
