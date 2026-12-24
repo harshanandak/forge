@@ -132,7 +132,7 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
   ),
   forgeRule(
     "forge/authorization-header",
-    "(?i)\\b(?:proxy-)?authorization\\s*[:=]\\s*([^\\r\\n]{2,})",
+    "(?i)\\b(?:proxy-)?authorization[\"'']?\\s*[:=]\\s*([^\\r\\n]{2,})",
     [1],
   ),
 ];

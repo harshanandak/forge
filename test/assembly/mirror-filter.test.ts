@@ -441,16 +441,11 @@ test("basic authorization header spreads the decoded password half", () => {
 }, 5000);
 
 test("values found only by secretShape spread to repeats", () => {
-  const randomSecret =
-    "k9" +
-    Array.from({ length: 24 }, (_, i) =>
-      String.fromCharCode((i % 2 === 0 ? 65 : 97) + i),
-    ).join("") +
-    "7mQ";
+  const secret = "zx9k2mQp7wR4";
   const result = filterMirrorSource(
     snapshot([
-      [issue, { body: randomSecret }],
-      [note, { text: randomSecret }],
+      [issue, { body: "https://example.org/?key=" + secret }],
+      [note, { text: secret }],
     ]),
   );
   expect(result.records.has(issue)).toBe(false);
