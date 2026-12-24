@@ -3,11 +3,7 @@ import { dispatch, type CallOptions } from "../surface/dispatch.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { mcpToolName } from "../contract/naming.ts";
 import { mcpGuide } from "../contract/mcp-guide.ts";
-import {
-  explicitlySelected,
-  isAgentCallable,
-  selectMcpTools,
-} from "../contract/mcp.ts";
+import { isAgentCallable, selectMcpTools } from "../contract/mcp.ts";
 import type { McpTransportPort } from "../ports/mcp-transport.ts";
 import type { Assembly } from "./index.ts";
 import { randomUUID } from "node:crypto";
@@ -236,9 +232,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
                   compact
                     ? COMPACT_MCP_OPERATIONS.includes(
                         entry.declaredOp ?? entry.op,
-                      ) ||
-                      (exposure.expose !== undefined &&
-                        explicitlySelected(entry.op, exposure.expose))
+                      )
                     : reachable.has(entry.op);
                 const named = (entry: (typeof candidates)[number]) =>
                   isAgentCallable(entry.declaration) &&

@@ -33,31 +33,37 @@ function writeCustomMemoryBlock(root: string): void {
       profile: "trusted-action/v2",
       entry: "index.cjs",
       docs: "docs.json",
-      operations: {
-        "memory.add": {
-          input: "input.schema.json",
-          output: "output.schema.json",
-          context: "stateless",
-          timeoutMs: 1000,
-          effects: ["memory:write"],
-          idempotent: true,
-          callers: ["human", "agent"],
-          stability: "stable",
-        },
-      },
+      operations: Object.fromEntries(
+        ["memory.add", "memory.new-write"].map((op) => [
+          op,
+          {
+            input: "input.schema.json",
+            output: "output.schema.json",
+            context: "stateless",
+            timeoutMs: 1000,
+            effects: ["memory:write"],
+            idempotent: true,
+            callers: ["human", "agent"],
+            stability: "stable",
+          },
+        ]),
+      ),
     }),
   );
   writeFileSync(
     join(dir, "docs.json"),
     JSON.stringify({
-      operations: {
-        "memory.add": {
-          title: "Add memory",
-          summary: "Add a custom memory entry.",
-          description: "Stores a custom memory entry.",
-          examples: [{ input: { text: "note" }, output: { ok: true } }],
-        },
-      },
+      operations: Object.fromEntries(
+        ["memory.add", "memory.new-write"].map((op) => [
+          op,
+          {
+            title: "Add memory",
+            summary: "Add a custom memory entry.",
+            description: "Stores a custom memory entry.",
+            examples: [{ input: { text: "note" }, output: { ok: true } }],
+          },
+        ]),
+      ),
     }),
   );
   writeFileSync(
@@ -80,7 +86,7 @@ function writeCustomMemoryBlock(root: string): void {
   );
   writeFileSync(
     join(dir, "index.cjs"),
-    'module.exports = {\n  "memory.add": () => ({ ok: true }),\n};\n',
+    'module.exports = {\n  "memory.add": () => ({ ok: true }),\n  "memory.new-write": () => ({ ok: true }),\n};\n',
   );
 }
 
@@ -304,6 +310,26 @@ test("compact gives the same admission refusal as legacy for an unapproved compa
           arguments: { title: "nope" },
         });
         expect(unknown.error).toBeDefined();
+      },
+    );
+
+    await withMcpServer(
+      root,
+      baseConfig([
+        "  profile: compact",
+        "  expose: [memory.add, memory.new-write]",
+      ]),
+      async (rpc) => {
+        const inside = await rpc("tools/call", {
+          name: "memory_add",
+          arguments: { text: "note" },
+        });
+        expect(inside.result?.structuredContent).toEqual(legacyRefusal);
+        const outside = await rpc("tools/call", {
+          name: "memory_new-write",
+          arguments: { text: "note" },
+        });
+        expect(outside.error, JSON.stringify(outside)).toBeDefined();
       },
     );
 
