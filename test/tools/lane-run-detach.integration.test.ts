@@ -26,6 +26,8 @@ const {
   alive,
   confirmProcessExit,
   waitForProcess,
+  own,
+  stillOwned,
   killFixture,
   unknownRun,
   detachProbe,
@@ -83,6 +85,7 @@ test("detach validates child issue lookup taking longer than five seconds", asyn
       outcome: "detached",
       validated: true,
     });
+    own(Number(readFileSync(join(f.root, "startup-pid"), "utf8")));
     expect(existsSync(finish)).toBe(true);
   } finally {
     if (!jobOwned) {
@@ -109,6 +112,7 @@ test.skipIf(process.platform !== "win32")(
       true,
     );
     const { pid } = launched.output as unknown as { pid: number };
+    own(pid);
     let harness = 0;
     try {
       const harnessPid = () => {
@@ -121,7 +125,7 @@ test.skipIf(process.platform !== "win32")(
       await waitForProcess("detached harness pid", () => harnessPid() > 0, [
         f.root,
       ]);
-      harness = harnessPid();
+      harness = own(harnessPid());
       expect([pid, harness].filter(alive)).toEqual([pid, harness]);
       await children.cleanup(() => {});
       expect(
@@ -218,6 +222,7 @@ test("detach reports a configured readiness stall and leaves the child alive", a
       stalled: true,
       pid: probe.pid(),
     });
+    own(Number(readFileSync(join(f.root, "startup-pid"), "utf8")));
     expect(alive(probe.pid())).toBe(true);
     expect(f.attempts()).toHaveLength(0);
     writeFileSync(finish, "continue");
@@ -243,6 +248,7 @@ test("detach waits for a deliberately delayed parent lock handoff", async () => 
   );
   const result = await f.launch(helper, false, ["auto", "one", "--detach"]);
   const { pid, log } = result.output as unknown as { pid: number; log: string };
+  own(pid);
   try {
     expect(result.code).toBe(0);
     await waitForProcess(
@@ -272,6 +278,8 @@ for (const reason of [
     else if (reason === "invalid-role") writeFileSync(f.config, "{}");
     else f.seed("builder", null);
     const result = f.auto(["--round-cap", "1", "--detach"]);
+    const { pid } = result.output as unknown as { pid?: number };
+    if (pid) own(pid);
     try {
       expect(result.code).toBe(1);
       expect(result.lines[0]).toMatchObject({
@@ -282,7 +290,6 @@ for (const reason of [
       });
       expect(f.attempts()).toHaveLength(0);
     } finally {
-      const pid = (result.output as unknown as { pid?: number }).pid;
       if (pid) killFixture(pid, true);
     }
   });
@@ -328,7 +335,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
       else {
         const { pid } = result.output as unknown as { pid: number };
         expect(pid).toBeGreaterThan(0);
-        detachedPid = pid;
+        detachedPid = own(pid);
         detached.push(pid);
         confirmProcessExit("auto exit", pid);
       }
@@ -343,7 +350,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
           killFixture(launched.child.pid, launched === competing);
       await Promise.allSettled(competing ? [listing, competing] : [listing]);
       const orphan = detachedPid;
-      if (orphan && alive(orphan)) {
+      if (orphan && stillOwned(orphan)) {
         killFixture(orphan, true);
         confirmProcessExit("detached cleanup", orphan);
       }

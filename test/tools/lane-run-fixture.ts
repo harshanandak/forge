@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { processStartTime } from "../../src/adapters/process/index.ts";
 import { laneRun, runClaude, runCodex } from "../../tools/lane-run.ts";
 import { scriptFixture } from "../script-fixture.ts";
 import { RepositoryFixtures } from "./lane-fixture.ts";
@@ -70,6 +71,7 @@ export function laneRunFixtures() {
   const repositories = new RepositoryFixtures<boolean>();
   const roots: string[] = [];
   const children = new FixtureChildren();
+  const ownedStarts = new Map<number, string | undefined>();
   let childLaunches = 0;
   let avoidedIssueChildren = 0;
   let sharedClaude: string | undefined;
@@ -424,6 +426,7 @@ export function laneRunFixtures() {
         : children.own(
             spawn(process.execPath, [entry, ...args], { ...options, detached }),
           );
+      if (child.pid) own(child.pid);
       child.stderr.resume();
       return Object.assign(
         new Promise<{ code: number | null; output: Verdict }>((done, fail) => {
@@ -726,7 +729,16 @@ ${["builder", "fixer", "tester", "reviewer"]
     });
   }
 
+  function own(pid: number, started = processStartTime(pid)) {
+    ownedStarts.set(pid, started);
+    return pid;
+  }
+  function stillOwned(pid: number) {
+    const started = ownedStarts.get(pid);
+    return started !== undefined && processStartTime(pid) === started;
+  }
   function killFixture(pid: number, group = false) {
+    if (!stillOwned(pid)) return;
     if (process.platform === "win32") {
       childLaunches++;
       spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], {
@@ -786,9 +798,13 @@ ${["builder", "fixer", "tester", "reviewer"]
       pidFile = join(f.root, "detached-pid");
     writeFileSync(
       helper,
-      `import {mock} from 'bun:test';import fs from 'node:fs';const native={...fs};mock.module('node:fs',()=>({...native,renameSync:(from,to)=>{const match=String(to).match(/owner-.*-(\\d+)$/);if(match){native.writeFileSync(${JSON.stringify(pidFile)},match[1]);${handoff}}return native.renameSync(from,to);}}));const {main}=await import(${JSON.stringify(script)});process.exitCode=await main();`,
+      `import {mock} from 'bun:test';import fs from 'node:fs';import {processStartTime} from ${JSON.stringify(resolve(import.meta.dirname, "../../src/adapters/process/index.ts"))};const native={...fs};mock.module('node:fs',()=>({...native,renameSync:(from,to)=>{const match=String(to).match(/owner-.*-(\\d+)$/);if(match){native.writeFileSync(${JSON.stringify(pidFile)},match[1]+' '+processStartTime(Number(match[1])));${handoff}}return native.renameSync(from,to);}}));const {main}=await import(${JSON.stringify(script)});process.exitCode=await main();`,
     );
-    return { helper, pid: () => Number(readFileSync(pidFile, "utf8")) };
+    const pid = () => {
+      const [id, started] = readFileSync(pidFile, "utf8").split(" ");
+      return own(Number(id), started);
+    };
+    return { helper, pid };
   }
 
   function claudeRole(f: ReturnType<typeof fixture>, role: string) {
@@ -917,6 +933,8 @@ ${["builder", "fixer", "tester", "reviewer"]
     confirmProcessExit,
     waitForProcess,
     hasNoLiveProcess,
+    own,
+    stillOwned,
     killFixture,
     unknownRun,
     unknownRows,

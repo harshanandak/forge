@@ -12,6 +12,7 @@ const {
   confirmProcessExit,
   waitForProcess,
   alive,
+  own,
   killFixture,
   cleanupEach,
   cleanupAll,
@@ -65,15 +66,17 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     next: "bun tools/lane.ts list",
   });
   const { pid, log } = first.output as unknown as { pid: number; log: string };
+  own(pid);
   const finish = join(f.root, "finish");
   try {
     expect(pid).toBeGreaterThan(0);
     expect(log).toStartWith(f.runs);
-    killFixture(launched.child.pid!, true);
+    expect(alive(-launched.child.pid!)).toBe(false);
     await waitForProcess(
       "detached harness",
       () =>
-        f.attempts().length === 1 && existsSync(join(f.root, "harness-pid")),
+        own(Number(readFileSync(join(f.root, "harness-pid"), "utf8"))) > 0 &&
+        f.attempts().length === 1,
       [f.root],
     );
     const harnessPid = Number(
@@ -133,7 +136,7 @@ for (const detect of ["list", "auto", "run"])
         () => existsSync(join(f.root, "harness-pid")),
         [f.root],
       );
-      pid = Number(readFileSync(join(f.root, "harness-pid"), "utf8"));
+      pid = own(Number(readFileSync(join(f.root, "harness-pid"), "utf8")));
       const record = join(f.runs, readdirSync(f.runs)[0]!, "run.json");
       await waitForProcess(
         "session log",
@@ -144,7 +147,7 @@ for (const detect of ["list", "auto", "run"])
         [dirname(record)],
       );
       const lock = join(f.main, ".git", "forge-lane-one.lock");
-      const child = Number(readdirSync(lock)[0]!.split("-").at(-1));
+      const child = own(Number(readdirSync(lock)[0]!.split("-").at(-1)));
       expect(first.child.kill("SIGKILL")).toBe(true);
       await first;
       killFixture(child, true);
