@@ -365,9 +365,15 @@ test("mirror publication status, generation paging, anonymous claims and held de
   expect((await read("issue.blocked")).result.items).toMatchObject([
     { dependsOn: ["forge-3"] },
   ]);
+  const show = await read("issue.show", { id: "forge-1" });
+  expect(show.mirror).toMatchObject({ claims: { "forge-1": expiresAt } });
+  expect(show.result).not.toHaveProperty("lease");
   const input = { order: "id", limit: 1 };
   const after = (await read("issue.list", input)).result.next;
   expect(after).toBeDefined();
+  expect(
+    (await read("issue.list", { ...input, after })).result.items,
+  ).toMatchObject([{ id: "forge-2" }]);
   db.run("UPDATE state SET generation=2,observed=observed-301000");
   expect((await read("issue.list", { ...input, after })).error.code).toBe(
     "MIRROR_GENERATION_CHANGED",

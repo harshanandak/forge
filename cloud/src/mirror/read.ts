@@ -78,13 +78,14 @@ export function mirrorRead(
         .exec(select + where, MAX_SCAN_BYTES, ...args)
         .toArray()
         .map(({ key, body, revision }, index) => {
-          if (index >= MAX_SCAN_ROWS || body === null) throw unavailable();
+          if (index >= MAX_SCAN_ROWS || typeof body !== "string")
+            throw unavailable();
           const data = issue.parseBody(body, issue.MAX_RECORD_BYTES);
           return {
             key: String(key).slice(root.length),
             revision: Number(revision),
             data,
-            size: new TextEncoder().encode(String(body)).length,
+            size: new TextEncoder().encode(body).length,
           };
         });
     }
@@ -98,7 +99,9 @@ export function mirrorRead(
       )
         throw issue.invalid();
       if (issue.holds(data, now))
-        claims[issue.shownId(id, prefix)] = String(data?.expiresAt);
+        claims[issue.shownId(id, prefix)] = new Date(
+          String(data?.expiresAt),
+        ).toISOString();
       return data;
     }
     function result() {
