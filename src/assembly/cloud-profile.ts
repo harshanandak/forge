@@ -1140,10 +1140,10 @@ export function credentialStore(
     });
   }
 
-  const writeTextChecked = (file: string, text: string): void => {
+  function writeTextChecked(file: string, text: string): void {
     files.write(file, text);
     if (files.read(file) !== text) throw pinIntegrity();
-  };
+  }
   function writeHostPins(prev: string | undefined, next: HostPinFile): void {
     const text = serializeHostPins(next);
     if (text === prev) return;
