@@ -58,8 +58,8 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
   },
   {
     file: "src/assembly/index.js",
-    from: "readyBindings(active, name);",
-    to: "void 0;",
+    from: "if (required.optional && provider === undefined)",
+    to: "if (required.optional)",
     mode: "implicit-bindings",
     fixture: "review-two",
     evidence: "unsupported implicit bindings must not be advertised",
