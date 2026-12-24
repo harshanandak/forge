@@ -23,9 +23,11 @@ import { cloudCredentialStore } from "./cloud-credential-store.ts";
 import type { CloudLoginDeps } from "./cloud-login.ts";
 import {
   localNoteWarnings,
+  localReadWarning,
   MEMORY_BLOCK,
   memoryCall,
   memoryRoute,
+  readsProjectNotes,
   type OpenLocalState,
 } from "./cloud-memory.ts";
 import type { ReplyCacheKey } from "../ports/reply-cache.ts";
@@ -271,6 +273,44 @@ export function admitCloud(
   if (route instanceof ForgeFailure) throw route;
   if (refusal) throw refusal;
   refuseDryRun();
+}
+
+const CONNECTS: ReadonlySet<string> = new Set([
+  "cloud.login",
+  "cloud.remote-connect",
+]);
+
+export async function deviceNoteWarnings(
+  {
+    root,
+    stateRoot,
+    localState,
+    inProject,
+  }: Pick<CloudAuthorityDeps, "root" | "stateRoot" | "localState"> & {
+    readonly inProject: boolean;
+  },
+  blockId: string,
+  declared: string,
+  input: unknown,
+  result: unknown,
+): Promise<Warning[]> {
+  if (blockId === "forge/cloud")
+    return CONNECTS.has(declared)
+      ? localNoteWarnings(localState, "connect")
+      : [];
+  if (
+    blockId !== MEMORY_BLOCK ||
+    !readsProjectNotes(declared, input, result, inProject)
+  )
+    return [];
+  let connected: boolean;
+  try {
+    connected =
+      cloudBinding(root, undefined, undefined, stateRoot).kind === "bound";
+  } catch {
+    connected = true;
+  }
+  return connected ? [localReadWarning(declared)] : [];
 }
 
 /** The cloud's envelope for a bound project's served operation; undefined when the local runtime should run. */
