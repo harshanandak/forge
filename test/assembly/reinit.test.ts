@@ -155,8 +155,8 @@ async function withRemovalFault(
   }
 }
 
-const refused = (message: string) =>
-  Object.assign(new Error(message), { code: "EPERM" });
+const refused = (message: string, code = "EPERM") =>
+  Object.assign(new Error(message), { code });
 
 test("a refused staged unlink takes back the published store so a retry succeeds", async () => {
   let faults = 1;
@@ -251,20 +251,21 @@ test("rollback leaves a different file that replaced the published store", async
   );
 }, 30_000);
 
-test("a refused rollback names both failures and leaves both links in place", async () => {
+test("a refused rollback names both failures without paths and leaves both links in place", async () => {
   await withRemovalFault(
     (target, path) => {
-      throw refused(
-        target === path
-          ? "injected rollback failure"
-          : "injected unlink failure",
-      );
+      throw target === path
+        ? refused(`injected rollback failure at ${target}`, "EBUSY")
+        : refused(`injected unlink failure at ${target}`);
     },
     async (state, path, root) => {
-      await rejects(
-        state.create(() => Promise.resolve()),
-        /injected unlink failure.*injected rollback failure/,
-      );
+      const error: unknown = await state
+        .create(() => Promise.resolve())
+        .catch((failure: unknown) => failure);
+      const message = String(error);
+      expect(message).toMatch(/\(EPERM\).*\(EBUSY\)/);
+      expect(message).toContain("state.sqlite.reinit-");
+      expect(message).not.toContain(root);
       expect(statSync(path).nlink).toBe(2);
       expect(readdirSync(root)).toHaveLength(2);
     },

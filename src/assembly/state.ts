@@ -1,4 +1,4 @@
-﻿import { dirname, join } from "node:path";
+﻿import { basename, dirname, join } from "node:path";
 import { closeSync, existsSync } from "node:fs";
 import { StateOwner } from "../core/state/index.ts";
 import { assertStoreSchema } from "../core/state/migrations.ts";
@@ -14,7 +14,11 @@ import {
   type AuthorityLock,
 } from "../adapters/store-sqlite/authority-lock.ts";
 import { resolveIn } from "../adapters/fs/index.ts";
-import { entryIdentity, sameFile } from "../adapters/fs/durable-io.ts";
+import {
+  entryIdentity,
+  errorCode,
+  sameFile,
+} from "../adapters/fs/durable-io.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import {
   privateFileGuard,
@@ -284,7 +288,7 @@ export class LocalState {
             if (retained)
               refuse(
                 "INTERNAL",
-                `Forge store ${this.#path} was published, but its staged copy could not be removed (${String(error)}) and the store could not be taken back (${String(rollback)}). Fix: delete ${pending.directory}.`,
+                `The new Forge store was published, but its staged copy could not be removed (${errorCode(error) ?? "unknown error"}) and the store could not be taken back (${errorCode(rollback) ?? "unknown error"}). Fix: delete the folder ${basename(pending.directory)} next to the store.`,
               );
           }
         if (staged) throw error;
