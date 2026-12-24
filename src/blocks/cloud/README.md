@@ -42,6 +42,8 @@ for the session that ran the command; another session gets `AUTH_DEVICE_MISMATCH
 printed. The source stays held as the rollback snapshot; a failure that can leave it held names the
 release call. A rerun uses `.forge/remote-migrate.json`, a local file without secrets, to finish an
 interrupted promotion instead of starting over. The journal is removed when migration succeeds.
+`--preview` only sends read requests, in either direction, and writes nothing here. It reports blockers,
+steps, approvals and unknowns. A move to Forge Cloud can only be previewed.
 
 The block calls the `forge.cloud-login@1` service, which owns the HTTPS client, the private
 credential file and the binding file. It also opens the code link through the process adapter
