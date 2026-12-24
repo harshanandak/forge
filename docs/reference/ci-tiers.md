@@ -23,8 +23,8 @@ A ready pull request also runs the installed-package tests once on Linux Node 24
 (Verify packed) when it changes a published file, the packaging tools, a packed
 test or a file that test names, or the CI files behind the job. The rule is in
 `tools/ci/packed-scope.ts`. Published files include every source the package
-build compiles, so the `cloud/` files that `cloud/src/serve-bridge.ts` imports
-select it and other `cloud/` files do not.
+build compiles. So a `cloud/` file selects it when `cloud/src/serve-bridge.ts` or
+a packed test reaches that file through its imports; other `cloud/` files do not.
 
 The Comment guard has its own flag and runs for its own inputs.
 Workflow and action files, CI tools, package manifests and lockfiles,
