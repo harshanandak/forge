@@ -25,7 +25,7 @@ const BACKSLASH_ESCAPES: Readonly<Record<string, string>> = {
 };
 const UNESCAPE = /\\(["'/\\nrt])/g;
 const RUN = /[A-Za-z0-9_-]{6,}/g;
-const SKIP_RUN = /^(?:[A-Za-z]+-\d+|\d{4}-\d{2}-\d{2}|\d{1,7})$/;
+const SKIP_RUN = /^(?:[A-Za-z]+-\d+|\d{4}-\d{2}-\d{2}(?:T\d{2})?|\d{1,7})$/;
 const BASE64_TOKEN = /[A-Za-z0-9+/]{4,}={0,2}/g;
 const policy = hash([MIRROR_FILTER_VERSION, DETECTOR_RULES, secretShapePolicy]);
 type Source = {
@@ -147,15 +147,26 @@ function inspect(
       return "tooLong";
     }
     let flagged = false;
-    function scan(text: string, randomness = false, capture = true) {
-      const sink = capture ? secrets : undefined;
+    function scan(
+      text: string,
+      randomness = false,
+      capture = true,
+      isJson = false,
+    ) {
+      const sink = capture
+        ? isJson
+          ? (rule: string, part: string) => {
+              if (rule !== "forge/authorization-header") secrets(rule, part);
+            }
+          : secrets
+        : undefined;
       for (const view of views(text)) {
         if (secretShape(view, randomness, sink)) flagged = true;
         if (classify(view, {}, sink).findings.length) flagged = true;
       }
       if (extra?.(text)) flagged = true;
     }
-    scan(json, false, true);
+    scan(json, false, true, true);
     for (const text of all) scan(text, true, true);
     for (const parts of [keys, values, all]) {
       for (let i = 0; i + 1 < parts.length; i++) {
