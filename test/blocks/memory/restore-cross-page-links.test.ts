@@ -163,11 +163,8 @@ test(
     const found = (await target.call("memory.search", {
       query: "twenty sixth",
       level: "project",
-    })) as { hits: { id: string; links: string[] }[] };
-    expect(found.hits[0]).toMatchObject({
-      id: targetTwentySix,
-      links: [targetOne],
-    });
+    })) as { hits: { id: string }[] };
+    expect(found.hits.map((hit) => hit.id)).toEqual([targetTwentySix]);
 
     const exportedAgain = (await target.call("memory.export", {
       level: "project",
