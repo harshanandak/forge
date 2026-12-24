@@ -25,6 +25,7 @@ function identifier(value: unknown) {
     typeof value === "string" &&
     value !== "." &&
     value !== ".." &&
+    value.length <= 512 &&
     Array.from(value).length <= 256 &&
     /^[\p{L}\p{N}_.:@-]+$/u.test(value)
   );
@@ -69,7 +70,11 @@ export function decideDeviceRead(
   now: number,
 ):
   | { readonly allowed: false; readonly reason: Denial }
-  | { readonly allowed: true; readonly reason: "allowed" } {
+  | {
+      readonly allowed: true;
+      readonly reason: "allowed";
+      readonly request: Readonly<Record<string, unknown>>;
+    } {
   if (!counter(now)) return deny("invalid_time");
   const current = snapshot(request, requestFields);
   if (!current) return deny("invalid_request");
@@ -80,5 +85,9 @@ export function decideDeviceRead(
   if (current.requestingDevice !== current.targetDevice) return deny("remote");
   if (typeof stored.expiresAt !== "number" || stored.expiresAt <= now)
     return deny("expired");
-  return { allowed: true, reason: "allowed" } as const;
+  return {
+    allowed: true,
+    reason: "allowed",
+    request: Object.freeze(current),
+  } as const;
 }
