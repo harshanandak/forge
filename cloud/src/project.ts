@@ -227,7 +227,7 @@ import {
   restoreV3Object,
 } from "./v3-restore.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
-import { holdActionOf, setV3Hold } from "./v3-hold.ts";
+import { holdRequestOf, setV3Hold } from "./v3-hold.ts";
 import {
   bindProjectIdentity,
   provisionIdentityOf,
@@ -2409,13 +2409,14 @@ export class Project {
           throw fail("UNKNOWN_COMMAND", `No route for ${request.method} /hold`);
         if (!this.#hasV3Root())
           throw fail("INPUT_CONFLICT", "A v3 root is required");
-        const action = holdActionOf(object(await bounded(request)));
-        const held = setV3Hold(
+        const { action, move } = holdRequestOf(object(await bounded(request)));
+        const value = setV3Hold(
           writableStore(this.#storage),
           this.#seal(),
           action === "hold",
+          move,
         );
-        return Response.json({ ok: true, value: { held } });
+        return Response.json({ ok: true, value });
       }
       if (
         route === "export" &&
