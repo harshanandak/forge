@@ -2,7 +2,7 @@ import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { laneRunFixtures, script } from "./lane-run-fixture.ts";
+import { laneRunFixtures } from "./lane-run-fixture.ts";
 
 setDefaultTimeout(60_000);
 const {
@@ -13,6 +13,7 @@ const {
   waitForProcess,
   alive,
   killFixture,
+  detachProbe,
   cleanupEach,
   cleanupAll,
 } = laneRunFixtures();
@@ -44,7 +45,7 @@ test("auto reads the Claude tester verdict through the same parser as Codex", ()
 
 test("detached auto survives parent exit and refuses a second chain", async () => {
   const f = autoFixture("auto-slow");
-  const launched = f.launch(script, false, [
+  const launched = f.launch(detachProbe(f).helper, false, [
     "auto",
     "one",
     "--round-cap",
@@ -52,24 +53,24 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     "--detach",
   ]);
   const first = await launched;
-  expect(first.code).toBe(0);
-  expect(Object.keys(first.output).sort()).toEqual([
-    "log",
-    "next",
-    "outcome",
-    "pid",
-    "validated",
-  ]);
-  expect(first.output).toMatchObject({
-    outcome: "detached",
-    next: "bun tools/lane.ts list",
-  });
   const { pid, log } = first.output as unknown as { pid: number; log: string };
   const finish = join(f.root, "finish");
   try {
+    expect(first.code).toBe(0);
+    expect(Object.keys(first.output).sort()).toEqual([
+      "log",
+      "next",
+      "outcome",
+      "pid",
+      "validated",
+    ]);
+    expect(first.output).toMatchObject({
+      outcome: "detached",
+      next: "bun tools/lane.ts list",
+    });
     expect(pid).toBeGreaterThan(0);
     expect(log).toStartWith(f.runs);
-    killFixture(launched.child.pid!, true);
+    expect(alive(-launched.child.pid!)).toBe(false);
     await waitForProcess(
       "detached harness",
       () =>
@@ -111,6 +112,7 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     killFixture(pid, true);
     if (existsSync(join(f.root, "harness-pid")))
       killFixture(Number(readFileSync(join(f.root, "harness-pid"), "utf8")));
+    writeFileSync(finish, "continue");
   }
 });
 
@@ -118,7 +120,7 @@ for (const detect of ["list", "auto", "run"])
   test(`interrupted tester recovers through ${detect} and resumes its session without consuming the cap`, async () => {
     const f = autoFixture("auto-hold");
     change(f, ["docs/guide.md"]);
-    const first = f.launch(script, true, [
+    const first = f.launch(detachProbe(f).helper, true, [
       "run",
       "one",
       "--role",

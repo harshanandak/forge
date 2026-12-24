@@ -15,6 +15,7 @@ import { cliTopologyFixture } from "./cli-topology-fixture.ts";
 import {
   DEFAULT_TIMEOUT_MS,
   laneRunFixtures,
+  OWNED_PROCESS,
   script,
 } from "./lane-run-fixture.ts";
 
@@ -26,6 +27,7 @@ const {
   alive,
   confirmProcessExit,
   waitForProcess,
+  isOwned,
   killFixture,
   unknownRun,
   detachProbe,
@@ -43,6 +45,8 @@ function holdIssueLookup(root: string) {
   writeFileSync(
     forge,
     `import {existsSync, unwatchFile, watchFile, writeFileSync} from "node:fs";
+import {own, processStartTime} from ${JSON.stringify(OWNED_PROCESS)};
+own(${JSON.stringify(root)}, process.pid, processStartTime(process.pid));
 const finish = ${JSON.stringify(finish)};
 writeFileSync(${JSON.stringify(join(root, "startup-pid"))}, String(process.pid));
 if (!existsSync(finish)) {
@@ -103,7 +107,7 @@ test.skipIf(process.platform !== "win32")(
   async () => {
     const f = autoFixture("auto-slow");
     const launched = await f.launch(
-      script,
+      detachProbe(f).helper,
       false,
       ["auto", "one", "--detach"],
       true,
@@ -236,10 +240,9 @@ test("detach reports a configured readiness stall and leaves the child alive", a
 
 test("detach waits for a deliberately delayed parent lock handoff", async () => {
   const f = autoFixture("auto-clean");
-  const helper = join(f.root, "delayed-handoff.ts");
-  writeFileSync(
-    helper,
-    `import {mock} from 'bun:test';import fs from 'node:fs';const native={...fs};mock.module('node:fs',()=>({...native,renameSync:(from,to)=>{if(/owner-.*-\\d+$/.test(String(to)))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5500);return native.renameSync(from,to);}}));const {main}=await import(${JSON.stringify(script)});process.exitCode=await main();`,
+  const { helper } = detachProbe(
+    f,
+    "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5500);",
   );
   const result = await f.launch(helper, false, ["auto", "one", "--detach"]);
   const { pid, log } = result.output as unknown as { pid: number; log: string };
@@ -300,7 +303,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
   );
   writeFileSync(
     autoHelper,
-    `${topology.setup}const {main}=await import(${JSON.stringify(script)});process.exitCode=await main();`,
+    `${topology.setup}${readFileSync(detachProbe(f).helper, "utf8")}`,
   );
   let refusals = 0;
   const detached: number[] = [];
@@ -323,12 +326,12 @@ test("list never locks idle history during 25 concurrent detached autos", async 
       stopListWait.abort();
       competing = f.launch(autoHelper, false, ["auto", "one", "--detach"]);
       const result = await competing;
+      const { pid } = result.output as unknown as { pid: number };
+      if (result.code === 0) detachedPid = pid;
       expect((await listing).code).toBe(0);
       if (result.code !== 0) refusals++;
       else {
-        const { pid } = result.output as unknown as { pid: number };
         expect(pid).toBeGreaterThan(0);
-        detachedPid = pid;
         detached.push(pid);
         confirmProcessExit("auto exit", pid);
       }
@@ -343,7 +346,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
           killFixture(launched.child.pid, launched === competing);
       await Promise.allSettled(competing ? [listing, competing] : [listing]);
       const orphan = detachedPid;
-      if (orphan && alive(orphan)) {
+      if (orphan && isOwned(orphan)) {
         killFixture(orphan, true);
         confirmProcessExit("detached cleanup", orphan);
       }
