@@ -3,7 +3,11 @@ import { dispatch, type CallOptions } from "../surface/dispatch.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { mcpToolName } from "../contract/naming.ts";
 import { mcpGuide } from "../contract/mcp-guide.ts";
-import { isAgentCallable, selectMcpTools } from "../contract/mcp.ts";
+import {
+  explicitlySelected,
+  isAgentCallable,
+  selectMcpTools,
+} from "../contract/mcp.ts";
 import type { McpTransportPort } from "../ports/mcp-transport.ts";
 import type { Assembly } from "./index.ts";
 import { randomUUID } from "node:crypto";
@@ -19,6 +23,7 @@ export const COMPACT_MCP_OPERATIONS: readonly string[] = [
   "issue.preflight",
   "issue.comment",
   "issue.claim",
+  "issue.renew",
   "issue.release",
   "issue.close",
   "memory.add",
@@ -219,14 +224,22 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
               assembly.warmCall(async () => {
                 const { candidates, catalog, exposure, handlers } = request();
                 const result = await handlers.callTool(name, args, signal);
-                if (result !== undefined || exposure.profile === "compact")
-                  return result;
+                if (result !== undefined) return result;
+                const compact = exposure.profile === "compact";
                 const reachable = new Set(
                   selectMcpTools(
                     candidates.map((entry) => ({ ...entry, admitted: true })),
                     { ...exposure, budget: 0 },
                   ).overflow,
                 );
+                const allowed = (entry: (typeof candidates)[number]) =>
+                  compact
+                    ? COMPACT_MCP_OPERATIONS.includes(
+                        entry.declaredOp ?? entry.op,
+                      ) ||
+                      (exposure.expose !== undefined &&
+                        explicitlySelected(entry.op, exposure.expose))
+                    : reachable.has(entry.op);
                 const named = (entry: (typeof candidates)[number]) =>
                   isAgentCallable(entry.declaration) &&
                   mcpToolName(entry.op, exposure.toolPrefix) === name;
@@ -241,14 +254,16 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
                   candidates.find(
                     (entry) =>
                       !entry.admitted &&
-                      reachable.has(entry.op) &&
+                      allowed(entry) &&
                       (!exposure.readOnly ||
                         entry.declaration.effects.length === 0) &&
                       named(entry),
                   ) ??
-                  candidates.find(
-                    (entry) => exactReadOnlyReport(entry) && named(entry),
-                  );
+                  (compact
+                    ? undefined
+                    : candidates.find(
+                        (entry) => exactReadOnlyReport(entry) && named(entry),
+                      ));
                 return candidate === undefined
                   ? undefined
                   : dispatch(catalog, candidate.op, args, {

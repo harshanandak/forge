@@ -257,8 +257,12 @@ export function createMcpHandlers(
   const catalogCandidates = catalog.list();
   const compactSet = new Set(compact ? (compactOperations ?? []) : []);
   const selectionCandidates = compact
-    ? catalogCandidates.filter((candidate) =>
-        compactSet.has(candidate.declaredOp ?? candidate.op),
+    ? catalogCandidates.filter(
+        (candidate) =>
+          compactSet.has(candidate.declaredOp ?? candidate.op) &&
+          (candidate.builtin === true ||
+            (exposure.expose !== undefined &&
+              explicitlySelected(candidate.op, exposure.expose))),
       )
     : catalogCandidates;
   const selectionExposure =
