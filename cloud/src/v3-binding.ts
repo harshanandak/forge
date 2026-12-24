@@ -6,7 +6,6 @@ import {
   type SignedBinding,
   type IssuerKeys,
 } from "../../src/contract/scope-binding.ts";
-import type { ProjectZone } from "./auth/directory.ts";
 
 type Failure = {
   ok: false;
@@ -27,7 +26,7 @@ export interface NonceStore {
 interface Verification {
   pins: IssuerKeys;
   audience: Pick<BindingV1, "origin" | "project" | "projectId">;
-  zone: ProjectZone;
+  zone: Pick<BindingV1, "zoneId" | "assignmentGeneration">;
   nowSeconds: number;
   enrolled: { deviceId: string; deviceKeyId: string; key: CryptoKey };
   nonces: NonceStore;
