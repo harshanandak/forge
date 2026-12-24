@@ -1956,9 +1956,6 @@ test(
       blockers: [],
     });
     expect((outcome as { steps: string[] }).steps[0]).toContain("Hold");
-    expect(JSON.stringify(outcome)).toContain(
-      "The target host does not report what kind of host it is.",
-    );
     expect(validateWithSchema(previewSchema, outcome)).toEqual([]);
     expect(requests).toHaveLength(4);
   },

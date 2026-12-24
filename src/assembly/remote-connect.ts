@@ -51,6 +51,10 @@ import {
   migrationJournal,
   removeMigrationJournal,
 } from "./remote-migrate-journal.ts";
+import {
+  previewRemoteMove,
+  type RemoteMovePreview,
+} from "./remote-move-preview.ts";
 import { mintServeDevice } from "./serve-device.ts";
 import { sessionIdentity } from "./identity.ts";
 import { readProjectManifest } from "./project-manifest.ts";
@@ -108,6 +112,7 @@ const MIGRATE_SCHEMA = {
     sourceAdminTokenFile: { type: "string", minLength: 1, maxLength: 500 },
     targetAdminTokenFile: { type: "string", minLength: 1, maxLength: 500 },
     insecure: { type: "boolean" },
+    preview: { type: "boolean" },
   },
 } as const;
 
@@ -1694,7 +1699,11 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     }
   }
 
-  async function migrate(input: unknown): Promise<RemoteMigrateResult> {
+  function migrate(input: { preview: true }): Promise<RemoteMovePreview>;
+  function migrate(input: unknown): Promise<RemoteMigrateResult>;
+  async function migrate(
+    input: unknown,
+  ): Promise<RemoteMigrateResult | RemoteMovePreview> {
     if (validateWithSchema(MIGRATE_SCHEMA, input).length > 0)
       throw invalidInput(
         "Invalid input for remote.migrate: expected a url, --source-admin-token-file, --target-admin-token-file, and optional --project and --insecure",
@@ -1706,6 +1715,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       readonly sourceAdminTokenFile: string;
       readonly targetAdminTokenFile: string;
       readonly insecure?: boolean;
+      readonly preview?: boolean;
     };
     const session = sessionIdentity(deps.env, "local-cli");
     if (!isLoginSession(session))
@@ -1761,6 +1771,15 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     const fetcher =
       deps.fetch === undefined ? fetch : (deps.fetch as typeof fetch);
     const target = { identity: manifest.id, origin: resolved.origin, project };
+    if (given.preview === true)
+      return previewRemoteMove({
+        checkout: source,
+        source: { ...source, adminToken: sourceAdminToken },
+        target: { ...target, adminToken: targetAdminToken },
+        fetch: fetcher,
+        signal: deps.signal,
+        journal: migrationJournal(deps.root),
+      });
     const local = localDeviceId(deps);
     const device = wireDeviceId(local);
     const store = cloudCredentialStoreFor(
