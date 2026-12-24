@@ -1,3 +1,4 @@
+import { mirrorRead, type ReadCommand } from "./read.ts";
 import { publisher, stage, type Storage } from "./store.ts";
 import {
   isVerifiedIdentity,
@@ -7,6 +8,7 @@ import { isProjectName } from "../project-name.ts";
 import { isProjectIdentity } from "../v3-project-identity.ts";
 
 type Pin = { name: string; source: string; issuer: string; subject: string };
+type MirrorPin = Pin & { idPrefix?: string };
 type Id = { toString(): string; name?: string };
 interface Env {
   FORGE_MIRRORS?: unknown;
@@ -29,16 +31,18 @@ function configured(env: Env, name: string) {
   const rows: unknown = env.FORGE_MIRRORS;
   if (!Array.isArray(rows)) return;
   const seen = new Set<string>();
-  let found: Pin | undefined;
+  let found: MirrorPin | undefined;
   for (const raw of rows as unknown[]) {
     if (
       !raw ||
       typeof raw !== "object" ||
-      Object.keys(raw).length !== 4 ||
-      Object.keys(raw).sort().join(",") !== "issuer,name,source,subject"
+      ![
+        "issuer,name,source,subject",
+        "idPrefix,issuer,name,source,subject",
+      ].includes(Object.keys(raw).sort().join(","))
     )
       return;
-    const pin = raw as Pin;
+    const pin = raw as MirrorPin;
     if (
       !reserved(pin.name) ||
       !isProjectName(pin.name.slice(1)) ||
@@ -70,7 +74,7 @@ function key(env: Env) {
     ["sign", "verify"],
   );
 }
-function message(pin: Pin, until: number, command: unknown) {
+function message(pin: MirrorPin, until: number, command: unknown) {
   return encode(
     JSON.stringify([
       command,
@@ -78,12 +82,19 @@ function message(pin: Pin, until: number, command: unknown) {
       pin.source,
       pin.issuer,
       pin.subject,
+      pin.idPrefix,
       until,
     ]),
   );
 }
-export function readMirror(env: Env, name: string, identity: VerifiedIdentity) {
-  return forward(env, name, identity, null);
+export function readMirror(
+  env: Env,
+  name: string,
+  identity: VerifiedIdentity,
+  read?: ReadCommand,
+) {
+  const command = read ? { op: read.op, input: read.input } : null;
+  return forward(env, name, identity, command);
 }
 export function managePublisher(
   env: Env,
@@ -125,7 +136,7 @@ async function forward(
   );
   return env.MIRRORS.get(env.MIRRORS.idFromName(pin.name)).fetch(
     new Request(
-      command
+      command && typeof command === "object" && "action" in command
         ? "https://mirror.internal/credential"
         : "https://mirror.internal/read",
       {
@@ -190,10 +201,20 @@ export class Mirror {
         return refused();
       if (
         command &&
+        typeof command === "object" &&
+        "action" in command &&
         storage &&
         request.url === "https://mirror.internal/credential"
       )
         return publisher(storage, pin, command);
+      if (
+        storage &&
+        command &&
+        typeof command === "object" &&
+        "op" in command &&
+        request.url === "https://mirror.internal/read"
+      )
+        return mirrorRead(storage, pin.idPrefix, command as ReadCommand);
       if (command !== null || request.url !== "https://mirror.internal/read")
         return refused();
       return new Response("not ready", { status: 503 });

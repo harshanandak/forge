@@ -103,7 +103,7 @@ const record = {
   collection: "issue",
   key: "forge/work/issue:work-1",
   revision: 1,
-  body: { title: "private" },
+  body: { title: "private" } as object,
 };
 test("only signed owner management can rotate or revoke publisher access", async () => {
   const { env, calls, object, issue, publish, db, manage } = fixture();
@@ -217,14 +217,16 @@ test("staging is private, bounded, idempotent and isolated across uploads and ep
 function inventory(rows: (typeof record)[]) {
   const hash = (s: string) =>
     new Bun.CryptoHasher("sha256").update(s).digest("hex");
-  return hash(
-    JSON.stringify(
-      rows.map((r) => [r.key, r.revision, hash(JSON.stringify(r.body))]).sort(),
-    ),
+  const sums = mirrorDigest(hash);
+  return sums.inventory(
+    rows.map(({ key, revision, body }) => ({
+      key,
+      revision,
+      digest: sums.record(body),
+    })),
   );
 }
-async function session() {
-  const f = fixture();
+async function session(f = fixture()) {
   const token = await f.issue();
   const send = (data: unknown) => f.publish(token, data);
   const start = async (
@@ -349,7 +351,8 @@ test("rotation, expiry and owner deletion fence late commits and recreation adva
   }
 }, 5000);
 test("owner deletion hides a published inventory and requires bounded draining before restart", async () => {
-  const { start, db, manage, env } = await session();
+  const f = reader();
+  const { start, db, manage, env } = await session(f);
   const rows = Array.from({ length: 501 }, (_, i) => ({
     ...record,
     key: "forge/work/issue:work-" + (i + 1),
@@ -368,6 +371,7 @@ test("owner deletion hides a published inventory and requires bounded draining b
     ).status,
   ).toBe(404);
   expect(await (await manage("delete")).json()).toEqual({ pending: true });
+  expect((await f.read("issue.list")).error.code).toBe("MIRROR_DELETED");
   expect(db.query("SELECT key FROM live").all()).toHaveLength(1);
   expect(db.query("SELECT 1 FROM state WHERE deleted>0").all()).toHaveLength(1);
   expect((await commit()).status).toBe(403);
@@ -376,6 +380,7 @@ test("owner deletion hides a published inventory and requires bounded draining b
   for (const table of ["live", "records", "uploads", "chunks", "publisher"])
     expect(db.query("SELECT * FROM " + table).all()).toHaveLength(0);
   expect((await manage("create")).ok).toBe(true);
+  expect((await f.read("issue.list")).error.code).toBe("MIRROR_UNPUBLISHED");
   expect(db.query("SELECT generation FROM state").get()).toEqual({
     generation: 2,
   });
@@ -398,3 +403,196 @@ test("only the newest twenty receipts replay", async () => {
     expect(await (await commit()).json()).toEqual(receipt);
   expect(writes()).toBe(before);
 }, 10000);
+import { timingSafeEqual } from "node:crypto";
+import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
+
+import { mirrorDigest } from "../../src/mirror-digest.ts";
+function reader(f = fixture()) {
+  const rows: (typeof record)[] = [];
+  const add = (collection: string, key: string, body: object) =>
+    rows.push({ collection, key: "forge/work/" + key, revision: 1, body });
+  const publishRows = async () => {
+    const { start } = await session(f);
+    const commit = await start(0, rows, rows, {
+      observed: Date.now(),
+      heldBack: 1,
+      excluded: 2,
+    });
+    expect((await commit()).status).toBe(200);
+  };
+  const env = {
+    ...f.env,
+    FORGE_MIRRORS: [
+      Object.assign(f.env.FORGE_MIRRORS[0]!, { idPrefix: "forge" }),
+    ],
+  };
+  const read = async (op: string, input: object = {}) =>
+    (await (
+      await readMirror(env, pin.name, await login(), { op, input })
+    ).json()) as {
+      result: { next?: string; items: object[] };
+      mirror: object;
+      error: { code: string };
+    };
+  return { ...f, read, add, publishRows };
+}
+test("signed mirror matches hosted issue reads without writing", async () => {
+  if (!("timingSafeEqual" in crypto.subtle))
+    Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+      value: timingSafeEqual,
+    });
+  const f = guardFixture({
+    FORGE_CLOUD_PROJECT: "a",
+    FORGE_CLOUD_ID_PREFIX: "forge",
+    ADMIN_TOKEN: newKey(),
+  });
+  expect((await f.send(probe, {})).status).toBe(200);
+  const token = (
+    await f.send("devices", {
+      device: "laptop",
+      session: "fixture",
+      ttlMs: 3600000,
+    })
+  ).body as { value: { token: string } };
+  const run = async (op: string, input: object) => {
+    const reply = await f.send(
+      "command",
+      {
+        op,
+        input,
+        requestId: op.replace(".", "-"),
+        context: {
+          actor: { kind: "agent", id: "fixture" },
+          ...(op === "issue.claim"
+            ? { session: { id: "fixture" } }
+            : op === "issue.link" || op === "issue.release"
+              ? { session: { id: "fixture" }, leaseGeneration: 1 }
+              : {}),
+        },
+      },
+      { authorization: "Bearer " + token.value.token },
+    );
+    expect(reply.status).toBe(200);
+    return (reply.body as { result: Record<string, unknown> }).result;
+  };
+  const { read, db, add, publishRows } = reader();
+
+  const id = "forge-1";
+  await run("issue.create", { title: "Mirror" });
+  await run("issue.comment", { id, body: "Message" });
+  await run("issue.claim", { id, ttlSeconds: 60 });
+  await run("issue.link", {
+    id,
+    relation: "references",
+    url: "https://example.org/a",
+  });
+  await run("issue.release", { id });
+  const {
+    updatedAt,
+    revision: _revision,
+    ...value
+  } = await run("issue.show", { id });
+  add("issue", "issue:work-1", {
+    updatedAt,
+    value: { ...value, id: "work-1" },
+  });
+  for (const kind of ["comment", "link"]) {
+    const result = await run("issue." + kind + "s", { id });
+    const [record] = result.records as {
+      key: string;
+      value: object;
+      updatedAt: string;
+      updatedBy: object;
+    }[];
+    add(kind, record!.key, {
+      updatedAt: record!.updatedAt,
+      value: { ...record!.value, updatedBy: record!.updatedBy },
+    });
+  }
+  await publishRows();
+  db.run("PRAGMA query_only=ON");
+  for (const op of [
+    "issue.show",
+    "issue.comments",
+    "issue.links",
+    "issue.list",
+    "issue.ready",
+    "issue.blocked",
+  ]) {
+    const input = ["issue.show", "issue.comments", "issue.links"].includes(op)
+      ? { id }
+      : {};
+    expect<unknown>((await read(op, input)).result).toEqual(
+      await run(op, input),
+    );
+  }
+}, 30000);
+test("mirror publication status, generation paging, anonymous claims and held dependencies", async () => {
+  const { read, db, add, publishRows } = reader();
+  expect((await read("issue.list")).error.code).toBe("MIRROR_UNPUBLISHED");
+
+  const updatedAt = new Date().toISOString();
+  for (const id of ["work-1", "work-2"])
+    add("issue", "issue:" + id, {
+      updatedAt,
+      value: {
+        id,
+        title: id,
+        status: "open",
+        labels: [],
+        dependsOn: id === "work-2" ? ["work-3"] : [],
+        createdAt: updatedAt,
+      },
+    });
+  const expiresAt = new Date(Date.now() + 600000).toISOString();
+  add("lease", "lease/issue:work-1", { subject: "issue:work-1", expiresAt });
+  await publishRows();
+  const ready = await read("issue.ready");
+  expect(ready.mirror).toHaveProperty("claims", {});
+  expect(ready).toMatchObject({
+    result: { items: [] },
+    mirror: { stale: false, heldBack: 1, excluded: 2 },
+  });
+  expect((await read("issue.blocked")).result.items).toMatchObject([
+    { dependsOn: ["forge-3"] },
+  ]);
+  const show = await read("issue.show", { id: "forge-1" });
+  expect(show.mirror).toMatchObject({ claims: { "forge-1": expiresAt } });
+  expect(show.result).not.toHaveProperty("lease");
+  const input = { order: "id", limit: 1 };
+  const after = (await read("issue.list", input)).result.next;
+  expect(after).toBeDefined();
+  expect(
+    (await read("issue.list", { ...input, after })).result.items,
+  ).toMatchObject([{ id: "forge-2" }]);
+  db.run("UPDATE state SET generation=2,observed=observed-301000");
+  expect((await read("issue.list", { ...input, after })).error.code).toBe(
+    "MIRROR_GENERATION_CHANGED",
+  );
+  expect(await read("issue.ready")).toMatchObject({
+    result: { items: [{ id: "forge-1" }] },
+    mirror: { stale: true, claims: "unknown", mayIncludeClaimed: true },
+  });
+  db.run("UPDATE state SET deleted=1");
+  expect((await read("issue.list")).error.code).toBe("MIRROR_DELETED");
+}, 5000);
+test("signed reads bind operation, input and endpoint", async () => {
+  const { read, calls, object, manage } = reader();
+  await read("issue.list");
+  const request = calls[0]!;
+  const body = (await request.json()) as { command: object };
+  const replay = async (data: unknown, url = request.url) =>
+    expect(
+      (
+        await object.fetch(
+          new Request(url, { method: "POST", body: JSON.stringify(data) }),
+        )
+      ).status,
+    ).toBe(404);
+  await replay({ ...body, mac: Array(32).fill(0) });
+  await replay({ ...body, command: { ...body.command, op: "issue.ready" } });
+  await replay({ ...body, command: { ...body.command, input: { limit: 2 } } });
+  await replay(body, "https://mirror.internal/credential");
+  await manage("create");
+  await replay(await calls[1]!.json());
+}, 5000);

@@ -13,6 +13,7 @@ import { commentSlotValid, linkSlotValid } from "./v3-authority.ts";
 import {
   configured,
   fail,
+  holds,
   holdsLease,
   invalid,
   MAX_SHOW_RESPONSE_BYTES,
@@ -113,7 +114,7 @@ type CommentSlot = {
   updatedBy?: Actor;
 };
 
-function commentSlot(key: string, value: unknown): CommentSlot {
+export function commentSlot(key: string, value: unknown): CommentSlot {
   if (!isObject(value) || !commentSlotValid(key, value))
     throw store.unavailable();
   return value as unknown as CommentSlot;
@@ -132,8 +133,18 @@ export function commentsV3(
   const number = id.slice(5);
   if (image.load("record", `r${number}`) === undefined)
     throw fail("NOT_FOUND", `Issue ${query.id} was not found`);
+  return commentPage(id, query, commentNumbers(image, number), (n) =>
+    loadComment(db, image, number, n),
+  );
+}
+export function commentPage(
+  id: string,
+  query: ReturnType<typeof validateCommentsInput>,
+  numbers: readonly number[],
+  load: (n: number) => CommentSlot,
+): { records: Record<string, unknown>[]; truncated?: true; cursor?: string } {
   const remaining = commentsAfter(
-    commentNumbers(image, number).map((commentNumber) => ({
+    numbers.map((commentNumber) => ({
       key: `comment:${id}:${commentNumber}`,
       commentNumber,
     })),
@@ -149,7 +160,7 @@ export function commentsV3(
       break;
     }
     const { key, commentNumber } = remaining[index]!;
-    const stored = loadComment(db, image, number, commentNumber);
+    const stored = load(commentNumber);
     const record: Record<string, unknown> = {
       namespace: "forge/work",
       key,
@@ -268,7 +279,7 @@ type LinkSlot = {
   updatedBy?: Actor;
 };
 
-function linkSlot(key: string, value: unknown): LinkSlot {
+export function linkSlot(key: string, value: unknown): LinkSlot {
   if (!isObject(value) || !linkSlotValid(key, value)) throw store.unavailable();
   return value as unknown as LinkSlot;
 }
@@ -295,7 +306,9 @@ export function linksForStoredIssueV3(
   image: store.V3Image,
   id: string,
 ): { records: Record<string, unknown>[] } {
-  const slots = linkSlots(image, id);
+  return linkPage(id, linkSlots(image, id));
+}
+export function linkPage(id: string, slots: { n: number; stored: LinkSlot }[]) {
   if (slots.length > MAX_SCAN_ROWS)
     throw fail("UNAVAILABLE", "Issue links are over their read budget");
   const records: Record<string, unknown>[] = [];
@@ -401,7 +414,7 @@ const strings = (value: unknown): value is string[] =>
   Array.isArray(value) &&
   value.every((name): name is string => typeof name === "string");
 
-function storedOf(id: string, value: Record<string, unknown>): Stored {
+export function storedOf(id: string, value: Record<string, unknown>): Stored {
   const { status, kind, parent, labels, createdAt, dependsOn } = value;
   if (
     value.id !== id ||
@@ -515,6 +528,37 @@ function list(
   forceReady = false,
   includeLeaseState = false,
 ): { items: TrackerItem[]; truncated: boolean; next?: string } {
+  return issuePage(
+    {
+      minted: minted(image),
+      rows: () => scanV3Records(db, image),
+      lease: (id) => leaseOfV3(db, image, id),
+      updated: (row) => rowUpdatedAt(db, image, row),
+    },
+    input,
+    now,
+    prefix,
+    mode,
+    forceReady,
+    includeLeaseState,
+  );
+}
+export function issuePage(
+  source: {
+    minted: (alias: string) => boolean;
+    rows: () => Row[];
+    lease: (id: string) => Record<string, unknown> | undefined;
+    updated: (row: Row) => string;
+    anonymous?: boolean;
+  },
+  input: unknown,
+  now: number,
+  prefix: string,
+  mode?: "blocked" | "stale",
+  forceReady = false,
+  includeLeaseState = false,
+) {
+  const active = source.anonymous ? holds : holdsLease;
   configured(prefix);
   if (!isObject(input)) throw fail("INPUT_INVALID", "Invalid issue list input");
   const { order, after, ...coreInput } = input;
@@ -537,14 +581,14 @@ function list(
   const parent =
     by.parent === undefined || by.parent === "none"
       ? undefined
-      : storedId(by.parent, prefix, minted(image));
+      : storedId(by.parent, prefix, source.minted);
   const since = by.createdSince === undefined ? 0 : Date.parse(by.createdSince);
-  const rows = scanV3Records(db, image);
+  const rows = source.rows();
   const statusById = new Map(rows.map((row) => [row.id, row.stored.status]));
   const closed = (dep: string) => statusById.get(dep) === "closed";
   const leases = new Map<string, Record<string, unknown> | undefined>();
   const lease = (id: string) => {
-    if (!leases.has(id)) leases.set(id, leaseOfV3(db, image, id));
+    if (!leases.has(id)) leases.set(id, source.lease(id));
     return leases.get(id);
   };
   const wanted = [...labels, ...label];
@@ -561,7 +605,7 @@ function list(
     if (kind === "blocked") return v.dependsOn.some((dep) => !closed(dep));
     const held = lease(id);
     return (
-      !holdsLease(held, now) &&
+      !active(held, now) &&
       held !== undefined &&
       held.releasedAt === undefined &&
       Date.parse(String(held.expiresAt)) <= now
@@ -582,7 +626,7 @@ function list(
       (!onlyReady ||
         (v.status === "open" &&
           v.dependsOn.every(closed) &&
-          !holdsLease(lease(id), now)));
+          !active(lease(id), now)));
     if (!ok) continue;
     picked.push(row);
     if (
@@ -595,7 +639,7 @@ function list(
   const ranked = (() => {
     if (listOrder === "updated") {
       const stamped = picked.map((row) => {
-        const at = Date.parse(rowUpdatedAt(db, image, row));
+        const at = Date.parse(source.updated(row));
         if (!Number.isFinite(at)) throw invalid();
         return { row, at };
       });
@@ -632,9 +676,7 @@ function list(
       ? encodeCursor(
           last,
           listOrder,
-          listOrder === "updated"
-            ? Date.parse(rowUpdatedAt(db, image, last))
-            : 0,
+          listOrder === "updated" ? Date.parse(source.updated(last)) : 0,
         )
       : undefined;
   return {
@@ -644,10 +686,11 @@ function list(
         key: `issue:${row.id}`,
         value: row.value,
         revision: row.revision,
-        updatedAt: rowUpdatedAt(db, image, row),
+        updatedAt: source.updated(row),
       };
       const itemLease = lease(row.id);
-      const item = shownItem(record, row.id, itemLease, now, prefix);
+      const visible = source.anonymous ? undefined : itemLease;
+      const item = shownItem(record, row.id, visible, now, prefix);
       if (!includeLeaseState) return item;
       const state = leaseStateOf(itemLease, now);
       return state === undefined || state.released === true
