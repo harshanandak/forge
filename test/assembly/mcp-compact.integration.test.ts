@@ -54,6 +54,8 @@ function writeCustomMemoryBlock(root: string): void {
         "memory.add": {
           title: "Add memory",
           summary: "Add a custom memory entry.",
+          description: "Stores a custom memory entry.",
+          examples: [{ input: { text: "note" }, output: { ok: true } }],
         },
       },
     }),
@@ -78,7 +80,7 @@ function writeCustomMemoryBlock(root: string): void {
   );
   writeFileSync(
     join(dir, "index.cjs"),
-    "module.exports = { operations: { 'memory.add': async () => ({ ok: true }) } };\n",
+    'module.exports = {\n  "memory.add": () => ({ ok: true }),\n};\n',
   );
 }
 
@@ -262,7 +264,7 @@ test("compact gives the same admission refusal as legacy for an unapproved compa
         "  work:",
         "    source:",
         "      builtin: forge/work",
-        "  memoryCustom:",
+        "  memory-custom:",
         "    source:",
         "      path: ./blocks/memory-custom",
         "mcp:",
@@ -280,7 +282,7 @@ test("compact gives the same admission refusal as legacy for an unapproved compa
           arguments: { text: "note" },
         });
         legacyRefusal = reply.result?.structuredContent;
-        expect(legacyRefusal).toMatchObject({
+        expect(legacyRefusal, JSON.stringify(reply)).toMatchObject({
           ok: false,
           error: { code: "ADMISSION_REQUIRED" },
         });
