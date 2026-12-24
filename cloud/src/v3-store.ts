@@ -2650,10 +2650,10 @@ function append(
     )
       throw fail("INPUT_CONFLICT", "The project is stopped");
     if (
-      isV3Held(db, seal) &&
       batch.some(
         (frame) => !isObject(frame) || frame.operation !== "lease.release",
-      )
+      ) &&
+      isV3Held(db, seal)
     )
       throw fail("INPUT_CONFLICT", "The project is held for migration");
     if (bodies.some((body) => Buffer.byteLength(body) > PAGE_BYTES))
