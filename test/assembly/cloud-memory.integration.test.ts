@@ -839,20 +839,26 @@ test("every local answer that shows an older project note says it is only on thi
       ).toMatchObject(shown);
       answers.push([op, answer]);
     }
-    answers.push([
-      "memory.propose-forget",
-      await m.call("memory.propose-forget", { id }),
-    ]);
-    const forgotten = await m.call("memory.forget", { id, approval });
-    expect(done(forgotten)).toEqual({ status: "forgotten", id });
-    expect(memoryCodes(forgotten)).toEqual([]);
-    const restored = await m.call("memory.forget", {
-      id,
-      undo: true,
-      approval,
-    });
-    expect(done(restored)).toMatchObject({ status: "restored", note: { id } });
-    answers.push(["memory.forget", restored]);
+    const kept = await stateRows(m.store, "forge/memory");
+    for (const [op, input] of [
+      ["memory.propose-forget", { id }],
+      ["memory.forget", { id, approval }],
+      ["memory.forget", { id, undo: true, approval }],
+    ] as const) {
+      expect([op, await m.call(op, input)]).toMatchObject([
+        op,
+        {
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: expect.stringContaining(
+              "Local project-state writes are unavailable",
+            ) as unknown,
+          },
+        },
+      ]);
+      expect(await stateRows(m.store, "forge/memory")).toEqual(kept);
+    }
     expect(answers.map(([op, answer]) => [op, memoryCodes(answer)])).toEqual(
       answers.map(([op]) => [op, [LOCAL_READ]]),
     );
