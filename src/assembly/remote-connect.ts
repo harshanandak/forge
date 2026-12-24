@@ -1800,6 +1800,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     try {
       exit = authority.enter(checkSource);
       const migrated = await migrateCloudToServe({
+        device,
         checkout: source,
         source: { ...source, adminToken: sourceAdminToken },
         target: { ...target, adminToken: targetAdminToken },

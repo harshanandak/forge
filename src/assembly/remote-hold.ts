@@ -3,6 +3,7 @@ import {
   validateRemoteOrigin,
   validateStoredOrigin,
 } from "../adapters/http/origin.ts";
+import { placementOf, placementText } from "../contract/hold-placement.ts";
 import type { RemoteHoldResult } from "../ports/cloud-login.ts";
 import type { RemoteDeps } from "./remote-connect.ts";
 import {
@@ -97,7 +98,16 @@ export async function remoteHold(
     return value;
   }
 
-  const { state, move } = await send("GET");
+  const { state, move, placement } = await send("GET");
+  const shown = placementOf(placement);
+  const placed =
+    typeof shown === "object" && shown.reportedDevice?.includes(adminToken)
+      ? "unverified"
+      : shown;
+  const holder = {
+    message: placementText(placed),
+    ...(typeof placed === "string" ? {} : placed),
+  };
   if (state === "reserved") {
     const row = object(move);
     if (
@@ -120,7 +130,7 @@ export async function remoteHold(
       throw conflict(
         `Project reserved for move ${reservation.id}. Release refused.`,
       );
-    return { ...destination, state, move: reservation };
+    return { ...destination, state, move: reservation, ...holder };
   }
   if (move !== undefined) throw malformed();
   if (state === "free")
@@ -132,12 +142,7 @@ export async function remoteHold(
         }
       : { ...destination, state };
   if (state !== "held") throw malformed();
-  if (!given.release)
-    return {
-      ...destination,
-      state,
-      message: "Who placed the hold was not recorded.",
-    };
+  if (!given.release) return { ...destination, state, ...holder };
   const result = await send("POST");
   if (typeof result.held !== "boolean") throw malformed();
   const stateAfter = result.held ? "held" : "free";

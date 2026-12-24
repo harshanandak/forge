@@ -404,6 +404,18 @@ export const signHoldMove = (seal: Seal, body: string) =>
 export const verifyHoldMove = (seal: Seal, body: string, mac: unknown) =>
   authentic(seal, holdMoveParts(seal, body), mac);
 
+const holdPlacementParts = ({ scope }: Seal, body: string) => [
+  "forge/v3/hold-placement/1",
+  scope,
+  body,
+];
+
+export const signHoldPlacement = (seal: Seal, body: string) =>
+  sealed(seal, holdPlacementParts(seal, body));
+
+export const verifyHoldPlacement = (seal: Seal, body: string, mac: unknown) =>
+  authentic(seal, holdPlacementParts(seal, body), mac);
+
 export interface TicketFields {
   readonly action: "approve" | "deny";
   readonly approvalId: string;

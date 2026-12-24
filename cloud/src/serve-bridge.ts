@@ -138,6 +138,7 @@ export interface V3Call {
   readonly search: string;
   readonly presented: string | undefined;
   readonly manifestDigest?: string;
+  readonly holdDevice?: string;
 }
 
 export interface V3HostOptions {
@@ -1680,7 +1681,10 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /hold`);
       if (!hasV3Root(db)) throw fail("INPUT_CONFLICT", "A v3 root is required");
       const { action, move } = holdRequestOf(object(body));
-      const value = setV3Hold(db, seal, action === "hold", move);
+      const value = setV3Hold(db, seal, action === "hold", move, {
+        device: call.holdDevice,
+        now,
+      });
       return { status: 200, body: { ok: true, value } };
     }
     if (route === "export" && call.method === "POST") {

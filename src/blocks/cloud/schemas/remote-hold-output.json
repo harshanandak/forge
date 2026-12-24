@@ -7,6 +7,8 @@
     "project": { "type": "string" },
     "state": { "enum": ["free", "held", "reserved"] },
     "message": { "type": "string" },
+    "placedAt": { "type": "string" },
+    "reportedDevice": { "type": "string" },
     "move": {
       "type": "object",
       "additionalProperties": false,
