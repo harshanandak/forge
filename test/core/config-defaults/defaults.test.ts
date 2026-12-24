@@ -281,3 +281,38 @@ test("explain reports the covering active entry for object default leaves and pr
     source: "project",
   });
 });
+
+test("a child set after its parent was set to null keeps the schema defaults beside it", () => {
+  const p = makeProject({
+    configSchema: (_name, source) =>
+      "builtin" in source && source.builtin === "forge/check"
+        ? {
+            type: "object",
+            properties: {
+              timeoutMs: { type: "integer", default: 5000 },
+              report: { type: "string" },
+            },
+          }
+        : undefined,
+  });
+  open.push(p);
+  mkdirSync(join(p.root, ".forge"));
+  writeFileSync(
+    join(p.root, ".forge/config.yaml"),
+    "schemaVersion: forge.config/1\nblocks:\n  check:\n    source: { builtin: forge/check }\n",
+  );
+  const shown = p.config.show({
+    invocation: [
+      { op: "set", path: "/blocks/check/config", value: null },
+      { op: "set", path: "check.report", value: "auto" },
+    ],
+  });
+  expect(shown.effective).toMatchObject({
+    blocks: { check: { config: { timeoutMs: 5000, report: "auto" } } },
+  });
+  const active = (pointer: string) =>
+    shown.values.find((entry) => entry.pointer === pointer)?.active;
+  expect(active("/blocks/check/config")).toBe(false);
+  expect(active("/blocks/check/config/timeoutMs")).toBe(true);
+  expect(active("/blocks/check/config/report")).toBe(true);
+});

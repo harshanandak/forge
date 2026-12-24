@@ -233,11 +233,26 @@ export function resolveLayers(
       );
     return declarer && map && { layer: declarer.layer, segments: map };
   };
+  const superseded = new Set(
+    raw.filter(
+      (entry, index) =>
+        entry.layer === "invocation" &&
+        !isObject(entry.value) &&
+        raw
+          .slice(index + 1)
+          .some(
+            (other) =>
+              other.layer === "invocation" &&
+              other.segments.length > entry.segments.length &&
+              isPrefix(entry.segments, other.segments),
+          ),
+    ),
+  );
   const effective: JsonObject = {};
   for (const entry of [...raw].sort(
     (a, b) => LAYER_RANK[a.layer] - LAYER_RANK[b.layer],
   )) {
-    if (declaredMap(entry) !== undefined) continue;
+    if (superseded.has(entry) || declaredMap(entry) !== undefined) continue;
     if (!explicit(entry) && isObject(getIn(effective, entry.segments)))
       continue;
     setIn(effective, entry.segments, clone(entry.value));
@@ -258,6 +273,7 @@ export function resolveLayers(
       | undefined = raw.find(
       (other) =>
         LAYER_RANK[other.layer] > LAYER_RANK[entry.layer] &&
+        !superseded.has(other) &&
         explicit(other) &&
         (isPrefix(other.segments, entry.segments) ||
           (isPrefix(entry.segments, other.segments) && !isObject(entry.value))),
