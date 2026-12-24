@@ -632,6 +632,7 @@ export const DIRECTORY_NAME = "directory";
 export const DIRECTORY_BINDING = "DIRECTORY";
 
 export interface DirectoryPort {
+  projectZone?(project: string): Promise<ProjectZone>;
   mintInvite(
     project: string,
     role: MemberRole,
@@ -812,6 +813,11 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
     return resolved;
   };
   return {
+    projectZone: (project) =>
+      call(
+        withQuery("/project-zone", { project }),
+        "GET",
+      ) as Promise<ProjectZone>,
     mintInvite: async (project, role, ttlMs, actorApprover) =>
       (await call("/invites", "POST", {
         project,
