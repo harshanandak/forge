@@ -46,7 +46,6 @@ import {
   getIn,
   hasIn,
   isObject,
-  isPrefix,
   leaves,
   type JsonObject,
   parsePointer,
@@ -275,43 +274,6 @@ function sourceOf(entry: LayerEntry): ValueSource {
   return entry.owner !== undefined && !entry.owner.edited
     ? "template"
     : "project";
-}
-
-function ownerOf(
-  entries: readonly LayerEntry[],
-  segments: readonly string[],
-  set: boolean,
-): LayerEntry | undefined {
-  const pointer = formatPointer(segments);
-  const exact = entries.find((e) => e.active && e.pointer === pointer);
-  if (exact !== undefined) return exact;
-  if (!set) return undefined;
-  let covering: LayerEntry | undefined;
-  let coveringDepth = -1;
-  for (const entry of entries) {
-    if (!entry.active) continue;
-    const at = parsePointer(entry.pointer) ?? [];
-    if (
-      at.length < segments.length &&
-      at.length > coveringDepth &&
-      isPrefix(at, segments)
-    ) {
-      covering = entry;
-      coveringDepth = at.length;
-    }
-  }
-  if (covering === undefined) return undefined;
-  const coveringSource = sourceOf(covering);
-  const mixed = entries.some((entry) => {
-    if (!entry.active) return false;
-    const at = parsePointer(entry.pointer) ?? [];
-    return (
-      at.length > segments.length &&
-      isPrefix(segments, at) &&
-      sourceOf(entry) !== coveringSource
-    );
-  });
-  return mixed ? undefined : covering;
 }
 
 export interface ExplainResult {
@@ -563,9 +525,9 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
           ({ segments, value }) =>
             !isObject(value) || leaves(getIn(document, segments)).length === 0,
         )
-        .map(({ segments, value }) => ({
+        .map(({ segments }) => ({
           segments,
-          value,
+          value: getIn(document, segments),
         }));
       const layers = resolve(env, document, implied, derived, kept);
       const blocks = isObject(document?.blocks) ? document.blocks : {};
@@ -612,13 +574,15 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
       const layers = resolve(env, document, implied, derive());
       const entries = entriesAt(layers, segments);
       const set = hasIn(layers.effective, segments);
-      const owner = ownerOf(entries, segments, set);
+      const exact = entries.find(
+        (e) => e.active && e.pointer === formatPointer(segments),
+      );
       return {
         pointer: formatPointer(segments),
         set,
         value: set ? (getIn(layers.effective, segments) ?? null) : null,
-        layer: owner?.layer ?? null,
-        source: owner === undefined ? null : sourceOf(owner),
+        layer: exact?.layer ?? null,
+        source: exact === undefined ? null : sourceOf(exact),
         entries,
       };
     },

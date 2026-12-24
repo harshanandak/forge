@@ -233,68 +233,35 @@ export function resolveLayers(
       );
     return declarer && map && { layer: declarer.layer, segments: map };
   };
-  const superseded = new Set(
-    raw.filter(
-      (entry, index) =>
-        entry.layer === "invocation" &&
-        !isObject(entry.value) &&
-        raw
-          .slice(index + 1)
-          .some(
-            (other) =>
-              other.layer === "invocation" &&
-              other.segments.length > entry.segments.length &&
-              isPrefix(entry.segments, other.segments),
-          ),
-    ),
-  );
   const effective: JsonObject = {};
   for (const entry of [...raw].sort(
     (a, b) => LAYER_RANK[a.layer] - LAYER_RANK[b.layer],
   )) {
-    if (superseded.has(entry) || declaredMap(entry) !== undefined) continue;
+    if (declaredMap(entry) !== undefined) continue;
     if (!explicit(entry) && isObject(getIn(effective, entry.segments)))
       continue;
     setIn(effective, entry.segments, clone(entry.value));
   }
 
-  const attributed = raw.flatMap((entry, index) =>
+  const attributed = raw.flatMap((entry) =>
     entry.layer === "derived"
       ? leaves(entry.value, atomicSource, entry.segments).map((leaf) => ({
           ...entry,
           ...leaf,
-          index,
         }))
-      : [{ ...entry, index }],
+      : [entry],
   );
   const entries = attributed.map((entry): LayerEntry => {
-    let hider:
-      | { readonly layer: Layer; readonly segments: readonly string[] }
-      | undefined = raw.find(
-      (other) =>
-        LAYER_RANK[other.layer] > LAYER_RANK[entry.layer] &&
-        !superseded.has(other) &&
-        explicit(other) &&
-        (isPrefix(other.segments, entry.segments) ||
-          (isPrefix(entry.segments, other.segments) && !isObject(entry.value))),
-    );
-    if (hider === undefined && entry.layer === "invocation") {
-      for (let i = raw.length - 1; i > entry.index; i -= 1) {
-        const other = raw[i]!;
-        if (
-          other.layer === "invocation" &&
+    const hider =
+      raw.find(
+        (other) =>
+          LAYER_RANK[other.layer] > LAYER_RANK[entry.layer] &&
           explicit(other) &&
           (isPrefix(other.segments, entry.segments) ||
             (isPrefix(entry.segments, other.segments) &&
-              !isObject(entry.value)))
-        ) {
-          hider = other;
-          break;
-        }
-      }
-    }
-    hider ??= declaredMap(entry);
-    const { segments, index: _index, ...rest } = entry;
+              !isObject(entry.value))),
+      ) ?? declaredMap(entry);
+    const { segments, ...rest } = entry;
     const pointer = formatPointer(segments);
     return hider === undefined
       ? { pointer, ...rest, active: true }
