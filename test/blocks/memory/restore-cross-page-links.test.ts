@@ -401,6 +401,60 @@ test(
 );
 
 test(
+  "a link target that appears between two reads of one page raises RESTORE_CONFLICT",
+  { timeout },
+  async () => {
+    const target = fixture(targetId);
+    const read = target.project.get.bind(target.project);
+    let appeared = false;
+    target.project.get = (key) => {
+      const found = read(key);
+      if (key === "note/000000026" && !appeared) {
+        appeared = true;
+        target.project.put(
+          key,
+          { text: "another writer", tags: [], links: [] },
+          { expectRevision: 0 },
+        );
+      }
+      return found;
+    };
+    await expect(
+      startPage(
+        target.call,
+        bundle([
+          item(`${sourcePrefix}/note-1`, [`${sourcePrefix}/note-26`]),
+          item(`${sourcePrefix}/note-2`, [`${sourcePrefix}/note-26`]),
+        ]),
+      ),
+    ).rejects.toMatchObject({ error: { code: "RESTORE_CONFLICT" } });
+    expect(appeared).toBe(true);
+    expect(read("note/000000001")).toBeUndefined();
+  },
+);
+
+test(
+  "a later page without its project object still resolves waiting links",
+  { timeout },
+  async () => {
+    const target = fixture(targetId);
+    const started = await startPage(
+      target.call,
+      bundle([item(`${sourcePrefix}/note-1`, [`${sourcePrefix}/note-26`])]),
+    );
+    await target.call("memory.restore", {
+      ...bundle([item(`${sourcePrefix}/note-26`)]),
+      project: undefined,
+      restoreId: started.restoreId ?? unissuedId,
+      approval: ownerApproval,
+    });
+    expect(target.project.get("note/000000001")?.value).toMatchObject({
+      links: [`${targetPrefix}/note-26`],
+    });
+  },
+);
+
+test(
   "replaying a page after cross-page resolution is idempotent",
   { timeout },
   async () => {

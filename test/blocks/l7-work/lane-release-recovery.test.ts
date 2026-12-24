@@ -33,6 +33,9 @@ async function fixture(
     registered?: boolean;
     prunableBranch?: string;
     laneState?: CloneLaneState;
+    laterLaneState?: CloneLaneState;
+    movedFolder?: string;
+    callerTimesOut?: boolean;
     laneError?: Error;
     branchHead?: string;
     base?: string;
@@ -83,6 +86,7 @@ async function fixture(
   const files = new Map([["forge-lanes.json", JSON.stringify([lane])]]);
   const calls: string[][] = [];
   const mutations: string[] = [];
+  let laneReads = 0;
   const registered = options.registered ?? true;
   const branchHead = options.branchHead ?? head;
   const laneState = options.laneState ?? "missing";
@@ -102,6 +106,7 @@ async function fixture(
       calls.push([...args]);
       let stdout = "",
         exitCode = 0,
+        timedOut = false,
         truncated = false;
       if (
         ["fetch", "update-ref", "merge", "reset"].includes(args[0]!) ||
@@ -115,6 +120,8 @@ async function fixture(
           : `worktree ${root}\0branch refs/heads/main\0\0`;
         if (options.prunableBranch)
           stdout += `worktree ${lane.worktree}\0branch refs/heads/${options.prunableBranch}\0prunable gitdir file points to non-existent location\0\0`;
+        if (options.movedFolder)
+          stdout += `worktree ${join(root, ".worktrees", options.movedFolder)}\0branch refs/heads/${lane.branch}\0\0`;
         if (options.truncateTree) truncated = true;
       } else if (args[0] === "worktree" && args[1] === "remove") {
         stdout = "";
@@ -138,6 +145,7 @@ async function fixture(
           callerCwd !== root &&
           args.includes("--show-prefix")
         ) {
+          timedOut = options.callerTimesOut ?? false;
           stdout = options.callerRevParse
             ? options.callerRevParse(callerCwd, lane.worktree)
             : `${lane.worktree}\n${callerCwd.slice(lane.worktree.length).replace(/^[\\/]+/, "")}`;
@@ -163,7 +171,7 @@ async function fixture(
         stderr: "",
         exitCode,
         signal: null,
-        timedOut: false,
+        timedOut,
         truncated,
         durationMs: 0,
         supervision: {
@@ -193,7 +201,8 @@ async function fixture(
     inspect: () => undefined,
     lane: () => {
       if (options.laneError) throw options.laneError;
-      return laneState;
+      laneReads += 1;
+      return laneReads > 1 ? (options.laterLaneState ?? laneState) : laneState;
     },
     laneDiscard: () => undefined,
     laneSweep: () => Promise.resolve(undefined),
@@ -462,6 +471,42 @@ for (const [name, options, message] of [
   ["it is on another branch", { prunableBranch: "other" }, "on another branch"],
 ] as const)
   test(`lane release keeps the lane when Git still lists it and ${name}`, async () => {
+    const f = await fixture({ registered: false, ...options });
+    try {
+      const result = await f.invoke("lane.release", { id: "sample-1" });
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_CONFLICT" },
+      });
+      if (!result.ok) {
+        expect(result.error.message).toContain(message);
+        expect(result.error.message).not.toContain(f.root);
+      }
+      expect(f.mutations).toEqual([]);
+      expect(JSON.parse(f.files.get("forge-lanes.json")!)).toHaveLength(1);
+    } finally {
+      await f.close();
+    }
+  }, 30_000);
+
+for (const [name, options, message] of [
+  [
+    "a file appears in the lane folder during the checks",
+    { laneState: "empty", laterLaneState: "leftover" },
+    "changed during the release",
+  ],
+  [
+    "the lane's worktree was moved to another folder",
+    { movedFolder: "renamed" },
+    "checked out in another folder",
+  ],
+  [
+    "Git cannot say which folder the caller is in",
+    { cwd: join(tmpdir(), "alias"), callerTimesOut: true },
+    "run it from the main checkout",
+  ],
+] as const)
+  test(`lane release keeps the lane when ${name}`, async () => {
     const f = await fixture({ registered: false, ...options });
     try {
       const result = await f.invoke("lane.release", { id: "sample-1" });
