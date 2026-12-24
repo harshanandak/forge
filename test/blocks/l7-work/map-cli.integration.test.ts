@@ -26,6 +26,9 @@ type Result<Op extends string> = Op extends "tree"
       ? { problems: string[] }
       : TrackerItem;
 setDefaultTimeout(30000);
+const idPrefix = "demo";
+const cliActor = { kind: "human", id: "local-cli" } as const;
+const storedId = (id: string) => id.replace(`${idPrefix}-`, "work-");
 const roots: string[] = [];
 afterAll(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
@@ -38,7 +41,7 @@ function project() {
   const configure = (required = false) =>
     writeFileSync(
       join(root, ".forge/config.yaml"),
-      "schemaVersion: forge.config/1\nblocks:\n  work:\n    source: { builtin: forge/work }\n    bind: { state: core }\n    config:\n      idPrefix: demo\n" +
+      `schemaVersion: forge.config/1\nblocks:\n  work:\n    source: { builtin: forge/work }\n    bind: { state: core }\n    config:\n      idPrefix: ${idPrefix}\n` +
         (required
           ? '      labels: { required: [{ prefix: "area:" }, { oneOf: [p0, p1, p2, p3] }] }\n'
           : ""),
@@ -98,33 +101,42 @@ async function seedIssues(root: string, seeds: readonly Seed[]) {
   try {
     const owner = (await state.open(true))!;
     for (const seed of seeds) {
-      owner.putNext(
+      const opened = owner.putNext(
         "forge/work",
         "issue:work-",
         (_key, sequence) => {
           const createdAt = new Date(seedClock + sequence * 1000).toISOString();
-          created.push({ id: `demo-${sequence}`, createdAt });
+          created.push({ id: `${idPrefix}-${sequence}`, createdAt });
           return {
             value: {
               id: `work-${sequence}`,
-              prefix: "demo",
+              prefix: idPrefix,
               title: seed.title,
-              status: seed.status ?? "open",
+              status: "open",
               labels: seed.labels ?? [],
               dependsOn: [],
               createdAt,
               ...(seed.kind === undefined ? {} : { kind: seed.kind }),
               ...(seed.parent === undefined
                 ? {}
-                : { parent: seed.parent.replace("demo-", "work-") }),
-              ...(seed.status === "closed"
-                ? { withoutReceipt: "disposable acceptance fixture" }
-                : {}),
+                : { parent: storedId(seed.parent) }),
             },
           };
         },
-        { kind: "agent", id: "test" },
+        cliActor,
       );
+      if (seed.status === "closed")
+        owner.put(
+          "forge/work",
+          opened.key,
+          {
+            ...(opened.value as object),
+            status: "closed",
+            withoutReceipt: "disposable acceptance fixture",
+          },
+          cliActor,
+          { expectRevision: opened.revision },
+        );
     }
   } finally {
     await state.close();
@@ -133,9 +145,11 @@ async function seedIssues(root: string, seeds: readonly Seed[]) {
 }
 async function projectWithIssues() {
   const { root, call, configure } = project();
-  const [epic, one, two] = await seedIssues(root, [
+  const [epic] = await seedIssues(root, [
     { title: "epic", kind: "epic", labels: ["area:tracker", "p1"] },
-    { title: "one", kind: "task", labels: ["p1"], parent: "demo-1" },
+  ]);
+  const [one, two] = await seedIssues(root, [
+    { title: "one", kind: "task", labels: ["p1"], parent: epic!.id },
     { title: "two", kind: "bug", labels: ["area:tracker", "p1", "p2"] },
   ]);
   return { root, call, configure, epic: epic!, one: one!, two: two! };
@@ -144,7 +158,7 @@ async function storedIssue(root: string, id: string) {
   const state = new LocalState(join(root, ".forge/state.sqlite"));
   try {
     const owner = (await state.open(false))!;
-    return owner.get("forge/work", `issue:${id.replace("demo-", "work-")}`)!;
+    return owner.get("forge/work", `issue:${storedId(id)}`)!;
   } finally {
     await state.close();
   }
@@ -191,8 +205,11 @@ test("built CLI updates parent with lease, revision, null, cycle and unknown-par
   ).not.toHaveProperty("parent");
   expect(call("show", { id: two.id }).result).not.toHaveProperty("parent");
   expect(
-    call("update", { id: two.id, parent: "demo-999", expectRevision: 3 }, 1)
-      .error.code,
+    call(
+      "update",
+      { id: two.id, parent: `${idPrefix}-999`, expectRevision: 3 },
+      1,
+    ).error.code,
   ).toBe("NOT_FOUND");
   expect(
     call("update", { id: two.id, parent: epic.id, expectRevision: 1 }, 1).error
@@ -243,10 +260,12 @@ test("built CLI list returns exact ids for each filter and their AND combination
 });
 test("built CLI tree shows counts, nesting, parentless and closed-parent issues", async () => {
   const { root, call, epic, one, two } = await projectWithIssues();
-  const [, , orphan] = await seedIssues(root, [
+  const [, closedParent] = await seedIssues(root, [
     { title: "closed", status: "closed", parent: epic.id },
     { title: "closed parent", kind: "epic", status: "closed" },
-    { title: "orphan", parent: "demo-5" },
+  ]);
+  const [orphan] = await seedIssues(root, [
+    { title: "orphan", parent: closedParent!.id },
   ]);
   const result = call("tree").result;
   expect(result.items).toMatchObject([
@@ -264,32 +283,12 @@ test("built CLI tree shows counts, nesting, parentless and closed-parent issues"
 test("built CLI lint reads required groups and default config stays silent", async () => {
   const fixture = project();
   const { root, call, configure } = fixture;
-  const one = { id: "demo-1" };
-  const two = { id: "demo-2" };
-  const state = new LocalState(join(root, ".forge/state.sqlite"));
-  try {
-    const owner = (await state.open(true))!;
-    for (const [id, labels] of [
-      ["work-1", ["p1"]],
-      ["work-2", ["area:tracker", "p1", "p2"]],
-    ] as const)
-      owner.put(
-        "forge/work",
-        `issue:${id}`,
-        {
-          id,
-          title: id,
-          status: "open",
-          labels,
-          dependsOn: [],
-          createdAt: new Date(1000).toISOString(),
-        },
-        { kind: "agent", id: "test" },
-        { expectRevision: 0 },
-      );
-  } finally {
-    await state.close();
-  }
+  const [first, second] = await seedIssues(root, [
+    { title: "one", labels: ["p1"] },
+    { title: "two", labels: ["area:tracker", "p1", "p2"] },
+  ]);
+  const one = first!;
+  const two = second!;
   expect(call("lint").result.problems).toEqual([]);
   configure(true);
   const problems = call("lint").result.problems;
