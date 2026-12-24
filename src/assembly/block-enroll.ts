@@ -4,7 +4,6 @@ import { refuse } from "../core/trust/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { Actor, StateRecord } from "../generated/types.ts";
 import { validateSharedStateRecord } from "../generated/validators.ts";
-
 const ENROLLMENTS = "forge/core-enrollments";
 const VERSION = "forge.state-enrollment/1";
 const UNBUILT =

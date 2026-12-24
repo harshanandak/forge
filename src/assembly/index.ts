@@ -3429,6 +3429,8 @@ async function assemble(
               first[1],
               current.document.blocks[first[0]]!.source,
             );
+            if (namespace !== id)
+              refuse("INPUT_INVALID", "Storage is tied to a code digest");
             const { id: project, records } =
               await readProjectRecords(namespace);
             if (project === undefined)
