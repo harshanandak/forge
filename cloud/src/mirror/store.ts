@@ -7,6 +7,7 @@ export type Storage = Pick<DurableStorage, "sql" | "transactionSync">;
 type Pin = { name: string; source: string; issuer: string; subject: string };
 const MAX_BYTES = 1048576,
   MAX_ROWS = 100,
+  MAX_RECORDS = 20000,
   TTL = 3600000;
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
@@ -228,8 +229,13 @@ export async function stage(storage: Storage, pin: Pin, request: Request) {
             "INSERT INTO live SELECT collection,key,body,digest,revision FROM records WHERE generation=? AND body IS NOT NULL ON CONFLICT(collection,key) DO UPDATE SET body=excluded.body,digest=excluded.digest,revision=excluded.revision",
             upload,
           );
+          run(
+            "DELETE FROM records WHERE generation<>? AND (collection,key) IN (SELECT collection,key FROM records WHERE generation=?)",
+            upload,
+            upload,
+          );
           const rows = sql
-            .exec("SELECT key,revision,digest FROM live")
+            .exec("SELECT collection,key,revision,digest FROM live")
             .toArray();
           digest = sums.inventory(rows);
           count = rows.length;
@@ -290,9 +296,11 @@ export async function stage(storage: Storage, pin: Pin, request: Request) {
         begin &&
         (!natural(base) ||
           !natural(changes) ||
+          changes > MAX_RECORDS ||
           !natural(heldBack) ||
           !natural(excluded) ||
           !natural(count) ||
+          count > MAX_RECORDS ||
           !natural(observed) ||
           typeof digest !== "string" ||
           !/^[a-f0-9]{64}$/.test(digest))

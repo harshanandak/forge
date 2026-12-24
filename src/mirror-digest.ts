@@ -24,10 +24,17 @@ export function mirrorDigest(sha256: (text: string) => string): {
         JSON.stringify(
           rows
             .map(
-              ({ key, revision, digest }) =>
-                [String(key), Number(revision), String(digest)] as const,
+              ({ collection, key, revision, digest }) =>
+                [
+                  String(collection),
+                  String(key),
+                  Number(revision),
+                  String(digest),
+                ] as const,
             )
-            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+            .sort(([ca, ka], [cb, kb]) =>
+              ca < cb ? -1 : ca > cb ? 1 : ka < kb ? -1 : ka > kb ? 1 : 0,
+            ),
         ),
       ),
   };
