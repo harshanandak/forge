@@ -5739,11 +5739,10 @@ const operations: Operations<WorkOperations> = {
         }
       };
       await assertOutside(lane.worktree);
-      const registered = trees.some(
-        (tree) =>
-          pathKey(tree.path) === pathKey(lane.worktree) && !tree.prunable,
+      const listed = trees.find(
+        (tree) => pathKey(tree.path) === pathKey(lane.worktree),
       );
-      if (input.attempt === undefined && !registered) {
+      if (input.attempt === undefined && (!listed || listed.prunable)) {
         const lanesRoot = `${slash(checkout)}/.worktrees`;
         if (!pathKey(lane.worktree).startsWith(`${pathKey(lanesRoot)}/`))
           fail(
@@ -5817,6 +5816,19 @@ const operations: Operations<WorkOperations> = {
             "INPUT_CONFLICT",
             `Lane branch ${lane.branch} was not found, so its commits are not proven kept; restore it before releasing ${lanePath}`,
           );
+        if (listed) {
+          if (listed.branch !== `refs/heads/${lane.branch}`)
+            fail(
+              "INPUT_CONFLICT",
+              `Git still lists ${lanePath} on another branch; inspect the lane before releasing`,
+            );
+          if (found === "empty")
+            fail(
+              "INPUT_CONFLICT",
+              `Git still lists ${lanePath}; delete that empty folder, then retry`,
+            );
+          await run(["worktree", "remove", listed.path], checkout);
+        }
         eligible();
         dropLane(files, saved, laneId);
         return {

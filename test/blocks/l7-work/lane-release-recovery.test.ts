@@ -31,6 +31,7 @@ async function fixture(
     projectRoot?: (root: string, laneWorktree: string) => string;
     platform?: NodeJS.Platform | undefined;
     registered?: boolean;
+    prunableBranch?: string;
     laneState?: CloneLaneState;
     laneError?: Error;
     branchHead?: string;
@@ -112,6 +113,8 @@ async function fixture(
         stdout = registered
           ? `worktree ${root}\0branch refs/heads/main\0\0worktree ${lane.worktree}\0branch refs/heads/${lane.branch}\0\0`
           : `worktree ${root}\0branch refs/heads/main\0\0`;
+        if (options.prunableBranch)
+          stdout += `worktree ${lane.worktree}\0branch refs/heads/${options.prunableBranch}\0prunable gitdir file points to non-existent location\0\0`;
         if (options.truncateTree) truncated = true;
       } else if (args[0] === "worktree" && args[1] === "remove") {
         stdout = "";
@@ -435,6 +438,47 @@ test("lane release finishes on lost registration with a clean empty leftover", a
     await f.close();
   }
 }, 30_000);
+
+test("lane release clears a registration Git kept for a deleted folder before dropping the lane", async () => {
+  const f = await fixture({ registered: false, prunableBranch: "feature" });
+  try {
+    expect(await f.invoke("lane.release", { id: "sample-1" })).toMatchObject({
+      ok: true,
+      result: { issue: "sample-1", removed: true, keptBranch: "feature" },
+    });
+    expect(f.mutations[0]).toBe(`worktree remove ${f.lane.worktree}`);
+    expect(JSON.parse(f.files.get("forge-lanes.json")!)).toEqual([]);
+  } finally {
+    await f.close();
+  }
+}, 30_000);
+
+for (const [name, options, message] of [
+  [
+    "an empty folder is left",
+    { prunableBranch: "feature", laneState: "empty" },
+    "delete that empty folder",
+  ],
+  ["it is on another branch", { prunableBranch: "other" }, "on another branch"],
+] as const)
+  test(`lane release keeps the lane when Git still lists it and ${name}`, async () => {
+    const f = await fixture({ registered: false, ...options });
+    try {
+      const result = await f.invoke("lane.release", { id: "sample-1" });
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_CONFLICT" },
+      });
+      if (!result.ok) {
+        expect(result.error.message).toContain(message);
+        expect(result.error.message).not.toContain(f.root);
+      }
+      expect(f.mutations).toEqual([]);
+      expect(JSON.parse(f.files.get("forge-lanes.json")!)).toHaveLength(1);
+    } finally {
+      await f.close();
+    }
+  }, 30_000);
 
 test("lane release refuses on lost registration when the branch no longer exists", async () => {
   const f = await fixture({
