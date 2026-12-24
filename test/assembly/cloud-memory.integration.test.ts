@@ -875,7 +875,7 @@ test("every local answer that shows an older project note says it is only on thi
       );
       expect(message).toContain("memory search level=project");
     }
-    expect(m.calls).toEqual([]);
+    expect(m.calls.map(({ op }) => op)).toEqual(["memory.search"]);
   }));
 
 test("local answers that show no project note carry no warning while older project notes exist", () =>
@@ -1120,6 +1120,88 @@ test(
           message: expect.stringContaining("Retry memory show") as unknown,
         },
       });
+    }),
+  30000,
+);
+
+for (const [name, open] of [
+  ["Forge Cloud", cloudHost],
+  ["forge serve", serveHost],
+] as const)
+  test(
+    `default search pages shared and private hits through ${name}`,
+    () =>
+      pair(open, async (a, b) => {
+        await added(a, { ...note, text: "harbour gull" });
+        await added(a, { ...note, text: "harbour tern" });
+        await added(b, { level: "device", text: "harbour private puffin" });
+        const find = async (cursor?: string) =>
+          done(
+            await b.call("memory.search", {
+              query: "harbour",
+              limit: 1,
+              ...(cursor ? { cursor } : {}),
+            }),
+          ) as Found & { next?: string };
+        const first = await find();
+        expect(first.hits).toMatchObject([
+          { id: `${PREFIX}/note-2`, source: "shared" },
+        ]);
+        expect(first.next).toBeDefined();
+        const second = await find(first.next);
+        expect(second.hits).toMatchObject([
+          { id: SHARED_ID, source: "shared" },
+        ]);
+        expect(second.next).toBeDefined();
+        const third = await find(second.next);
+        expect(third.hits).toMatchObject([{ source: "device" }]);
+        expect(third.next).toBeUndefined();
+        expect(third.truncated).toBe(false);
+        expect(JSON.stringify(b.calls)).not.toContain("private puffin");
+      }),
+    30000,
+  );
+
+test(
+  "search keeps distinct same-id notes and collapses identical copies",
+  () =>
+    pair(
+      cloudHost,
+      async (a, b) => {
+        await openStore(a, PREFIX.slice("project/".length));
+        await added(a, { ...note, text: "island local" });
+        await added(a, { ...note, text: "island duplicate" });
+        await b.bind();
+        await added(b, { ...note, text: "island shared" });
+        await added(b, { ...note, text: "island duplicate" });
+        await a.bind();
+        const found = done(
+          await a.call("memory.search", { query: "island" }),
+        ) as Found;
+        expect(found.hits).toMatchObject([
+          { source: "shared", id: `${PREFIX}/note-2` },
+          { source: "shared", id: SHARED_ID },
+          { source: "local", id: SHARED_ID },
+        ]);
+        expect(JSON.stringify(a.calls)).not.toContain("island local");
+      },
+      undefined,
+      false,
+    ),
+  30000,
+);
+
+test(
+  "offline default search retains labelled device hits and names the retry",
+  () =>
+    lone(never, async (m) => {
+      await added(m, { text: "private petrel", level: "device" });
+      const result = await m.call("memory.search", { query: "petrel" });
+      expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
+      expect(result.warnings.map((w) => w.message).join(" ")).toContain(
+        "Retry memory search",
+      );
+      expect(JSON.stringify(m.calls)).not.toContain("private petrel");
     }),
   30000,
 );
