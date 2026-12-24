@@ -13,3 +13,4 @@ export {
 installAwsKmsSigning();
 
 export default createDefaultWorker(createClerkMcpPortFromEnv);
+export { Mirror } from "./src/mirror/index.ts";

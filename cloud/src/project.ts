@@ -1,3 +1,4 @@
+import { reserved, refused } from "./mirror/index.ts";
 // One Durable Object per project: Forge's state owner and lease contract behind four endpoints.
 //   POST claim    { subject, holder, ttlMs, requestId }
 //   POST renew    { subject, holder, generation, ttlMs, requestId }
@@ -984,6 +985,7 @@ export class Project {
   }
 
   async alarm(): Promise<void> {
+    if (reserved(this.#id?.name)) return;
     this.#probe = undefined;
     try {
       const { root, stage } = this.#v3Data();
@@ -2046,6 +2048,7 @@ export class Project {
   }
 
   webSocketMessage(socket: DurableSocket, message: unknown): void {
+    if (reserved(this.#id?.name)) return;
     if (this.#pendingRevokes > 0) {
       const pending = this.#pendingFor(socket);
       const frame = parseSyncFrame(message);
@@ -2165,6 +2168,11 @@ export class Project {
   }
 
   async fetch(request: Request): Promise<Response> {
+    if (
+      reserved(this.#id?.name) ||
+      /^\/p\/(?:~|%7e)/i.test(new URL(request.url).pathname)
+    )
+      return refused();
     const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
     const revoking = request.method === "POST" && routeName === "revoke";
     if (revoking) this.#pendingRevokes++;
