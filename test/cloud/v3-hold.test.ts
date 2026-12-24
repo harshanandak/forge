@@ -456,6 +456,43 @@ const stored = (host: HoldHost) => [
   host.rows("SELECT * FROM cloud_v3_hold"),
 ];
 
+async function reserveThenReleaseAsOlderHost(host: HoldHost) {
+  await host.hold({ action: "hold" });
+  await host.hold({ action: "release" });
+  const [released] = host.rows("SELECT mac FROM cloud_v3_hold") as [
+    { mac: string },
+  ];
+  expect(await host.hold({ action: "hold", move: moveA })).toEqual(reservedA);
+  host.run("UPDATE cloud_v3_hold SET held=0, mac=? WHERE id=1", [released.mac]);
+}
+
+test(
+  "a reservation sealed for another project with the same key is refused",
+  async () => {
+    const key = newKey();
+    const source = guardFixture(env, { key });
+    const target = guardFixture(env, { key });
+    using _source = source.db;
+    using _target = target.db;
+    for (const f of [source, target]) {
+      await provision(f);
+      expect(
+        (await f.send("hold", { action: "hold", move: moveA })).body,
+      ).toEqual({ ok: true, ...reservedA });
+    }
+    const { mac } = source.db
+      .query<{ mac: string }, []>("SELECT mac FROM cloud_v3_hold_move")
+      .get()!;
+    target.db.run("UPDATE cloud_v3_hold_move SET mac=?", [mac]);
+    const refused = await target.send("hold", {
+      action: "release",
+      move: moveA,
+    });
+    expect(errorOf(refused).code).toBe("UNAVAILABLE");
+  },
+  timeout,
+);
+
 describe.each([
   ["Forge Cloud", cloudHost],
   ["forge serve", serveHost],
@@ -541,21 +578,62 @@ describe.each([
   );
 
   test(
-    "a hold released by an older host refuses the move until it is cancelled",
+    "a hold released by an older host keeps writes refused and the move can only be cancelled",
+    async () => {
+      await reserveThenReleaseAsOlderHost(host);
+      const before = [stored(host), host.rows(MOVE_ROWS)];
+      await host.reopen();
+      for (const attempt of ["first", "second"]) {
+        expect((await host.write(attempt)).code).toBe("INPUT_CONFLICT");
+        expect(await host.hold({ action: "hold" })).toEqual(reservedA);
+        for (const body of [
+          { action: "hold", move: moveA },
+          { action: "hold", move: competitors[0][1] },
+          { action: "release" },
+        ])
+          expect((await host.hold(body)).code).toBe("INPUT_CONFLICT");
+        expect([stored(host), host.rows(MOVE_ROWS)]).toEqual(before);
+      }
+      expect(await host.hold({ action: "release", move: moveA })).toEqual(free);
+      expect((await host.write("recovered")).code).toBeUndefined();
+      const move = competitors[0][1];
+      expect(await host.hold({ action: "hold", move })).toEqual({
+        value: { held: true, move },
+      });
+    },
+    timeout,
+  );
+
+  test.each([
+    ["tampered", "UPDATE cloud_v3_hold_move SET mac='tampered'"],
+    ["missing", "DELETE FROM cloud_v3_hold_move"],
+  ])(
+    "a %s reservation refuses writes even when the hold row says released",
+    async (_damage, sql) => {
+      await reserveThenReleaseAsOlderHost(host);
+      host.run(sql, []);
+      expect((await host.write("damaged-released")).code).toBe("UNAVAILABLE");
+    },
+    timeout,
+  );
+
+  test(
+    "a write that fails between the hold and the reservation leaves neither",
     async () => {
       await host.hold({ action: "hold" });
       await host.hold({ action: "release" });
-      const [released] = host.rows("SELECT mac FROM cloud_v3_hold") as [
-        { mac: string },
-      ];
-      await host.hold({ action: "hold", move: moveA });
-      host.run("UPDATE cloud_v3_hold SET held=0, mac=?", [released.mac]);
-      for (const body of [
-        { action: "hold", move: moveA },
-        { action: "release" },
-      ])
-        expect((await host.hold(body)).code).toBe("INPUT_CONFLICT");
-      expect(await host.hold({ action: "release", move: moveA })).toEqual(free);
+      host.run("CREATE VIEW cloud_v3_hold_move AS SELECT 1 AS body", []);
+      const before = stored(host);
+      const failed = await host
+        .hold({ action: "hold", move: moveA })
+        .catch(() => ({ code: "THROWN" }));
+      expect(failed.code).toBeDefined();
+      expect(stored(host)).toEqual(before);
+      host.run("DROP VIEW cloud_v3_hold_move", []);
+      expect((await host.write("rolled-back")).code).toBeUndefined();
+      expect(await host.hold({ action: "hold" })).toEqual({
+        value: { held: true },
+      });
     },
     timeout,
   );
@@ -588,7 +666,7 @@ describe.each([
           { action: "release", move: moveA },
         ])
           expect((await host.hold(body)).code).toBe("UNAVAILABLE");
-        expect((await host.write("damaged")).code).toBe("INPUT_CONFLICT");
+        expect((await host.write("damaged")).code).toBe("UNAVAILABLE");
       }
     },
     timeout,
