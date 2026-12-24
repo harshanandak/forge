@@ -740,7 +740,7 @@ function inspectExisting(
   connect: Awaited<ReturnType<typeof loadBinding>>,
   verify: (db: SqlDatabase) => void,
   fs: DirectorySyncPort | undefined,
-  pinned: number,
+  pinned: number | "snapshot",
   allowCopy = true,
 ): string {
   const before = inspectionStamp(path);
@@ -764,6 +764,7 @@ function inspectExisting(
     try {
       const header = Buffer.alloc(100);
       if (
+        pinned === "snapshot" ||
         readSync(pinned, header, 0, header.length, 0) !== header.length ||
         header[18] !== 1 ||
         header[19] !== 1 ||
@@ -805,7 +806,7 @@ function inspectExisting(
     }
     assertStable();
     inspect(copy, false);
-    assertStable();
+    if (pinned !== "snapshot") assertStable();
     return before;
   } catch (error) {
     failure = inspectionFailure(path, before, error);
@@ -814,6 +815,28 @@ function inspectExisting(
     if (directory)
       removeDurable(directory, { recursive: true, force: true }, fs, failure);
   }
+}
+
+export async function readStoreCopy<T>(
+  file: string,
+  read: (db: SqlDatabase) => T,
+) {
+  const connect = await loadBinding();
+  const path = realStorePath(resolve(file));
+  if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
+  assertSingleLink(path, lstatSync(path, { bigint: true }));
+  let result!: T;
+  inspectExisting(
+    path,
+    connect,
+    (db) => {
+      db.exec("PRAGMA query_only=ON; BEGIN");
+      result = read(db);
+    },
+    undefined,
+    "snapshot",
+  );
+  return result;
 }
 
 export function createSqliteStore(

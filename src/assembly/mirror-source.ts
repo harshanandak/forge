@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { dirname, resolve } from "node:path";
-import { createSqliteStore } from "../adapters/store-sqlite/index.ts";
+import { readStoreCopy } from "../adapters/store-sqlite/index.ts";
+import { workFamilyDeclarations } from "../blocks/work/state-families.ts";
+import { validateWorkRecord } from "../blocks/work/validation.ts";
 import {
-  validateDeclaredWorkRecord,
-  workFamilyDeclarations,
-} from "../blocks/work/state-families.ts";
+  assertStoreSchema,
+  stateMigrations,
+} from "../core/state/migrations.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
 import { parseRestoreJson } from "../core/state/restore-json.ts";
 import {
@@ -116,6 +117,17 @@ function record(row: SqlRow, family: string) {
   return body;
 }
 function snapshot(db: SqlDatabase, approved: Approval, now: number) {
+  assertStoreSchema(db);
+  const optional = words(
+    "002_state_events_key_index 004_state_checkpoint 005_state_events_namespace_index 007_record_checkpoint 008_record_checkpoint_reader 009_checkpoint_compaction 010_internal_namespaces 011_state_private 012_state_retired 013_store_generation",
+  );
+  for (const { id } of stateMigrations)
+    if (
+      !optional.has(id) &&
+      !db.get("SELECT 1 FROM state_migrations WHERE id=?", [id])
+    )
+      throw new Error("Mirror requires migration " + id);
+  const legacy = new Map<string, number>();
   const own = db.get(
     "SELECT * FROM state_records WHERE namespace=? AND key='identity'",
     [identity],
@@ -147,42 +159,32 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
     const label = ns + "/" + prefix;
     const family = knownFamilies.has(label) ? label : unknownFamily(row);
     const id = ns + "/" + key;
-    const { value, updatedAt, updatedBy } = record(row, family);
     if (
       (ns === identity && key === "identity") ||
-      (ns === "forge/check" && /^runs\/.+/.test(key))
+      (ns === "forge/check" && prefix === "runs") ||
+      (ns === work && localWork.has(prefix)) ||
+      (ns === memory && localMemory.has(prefix))
     ) {
       skip(family);
       continue;
     }
+    const { value, updatedAt, updatedBy } = record(row, family);
     const save = (payload: Record<string, unknown>) =>
       add(id, revision, { value: payload, updatedAt });
     if (ns === work) {
-      const name = Object.keys(workFamilyDeclarations).find(
-        (n) => workFamilyDeclarations[n]!.key.exec(key)?.[0] === key,
-      );
-      if (!name || validateDeclaredWorkRecord(key, value)) refuse(family);
-      if (!["issue", "comment", "link"].includes(name)) {
-        if (!localWork.has(name)) refuse(family);
-        skip(ns + "/" + name);
-        continue;
-      }
-      if (!isObject(value)) refuse(family);
-      if (name === "comment") {
+      if (
+        !["issue", "comment", "link"].includes(prefix) ||
+        !isObject(value) ||
+        validateWorkRecord(key, value, legacy)
+      )
+        refuse(family);
+      if (prefix === "comment") {
         if (Object.keys(value).length > 2) skip(ns + "/comment-payload");
         save({ id: value.id, body: value.body, updatedBy });
       } else save(value);
       continue;
     }
     if (ns !== memory) refuse(family);
-    if (
-      localMemory.has(prefix) &&
-      key.startsWith(prefix + "/") &&
-      key.length > prefix.length + 1
-    ) {
-      skip(family);
-      continue;
-    }
     if (
       !/^(note|decision)\/[0-9]{9,}$/.test(key) ||
       !isObject(value) ||
@@ -258,7 +260,7 @@ function snapshot(db: SqlDatabase, approved: Approval, now: number) {
   const hash = createHash("sha256");
   for (const key of [...inventory.keys()].sort())
     hash.update(canonicalJson([key, inventory.get(key)]));
-  const result = { records, inventory, excluded, eventHighWaterMark };
+  const result = { records, inventory, excluded, legacy, eventHighWaterMark };
   return { ...result, digest: hash.digest("hex") };
 }
 export async function readMirrorSource(
@@ -267,19 +269,7 @@ export async function readMirrorSource(
   now: number,
 ) {
   if (!Number.isFinite(now)) throw new Error("Invalid mirror time");
-  const file = resolve(path);
-  const opened = await createSqliteStore(dirname(file)).open({
-    path: file,
-    readOnly: true,
-  });
-  if (!opened.ok) throw new Error("Cannot open mirror source");
-  try {
-    const db = opened.handle.value;
-    if (!db.readSnapshot) throw new Error("Snapshot unavailable");
-    return db.readSnapshot(() => snapshot(db, approved, now)).value;
-  } finally {
-    await opened.handle.close();
-  }
+  return readStoreCopy(path, (db) => snapshot(db, approved, now));
 }
 export function mirrorDelta(
   previous: MirrorInventory,

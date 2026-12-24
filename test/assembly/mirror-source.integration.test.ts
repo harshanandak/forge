@@ -1,6 +1,7 @@
+import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -22,16 +23,16 @@ const issue = {
   createdAt: at,
   status: "open",
 };
-function fixture() {
+function fixture(through = stateMigrations.length) {
   const root = mkdtempSync(join(tmpdir(), "mirror-"));
   const path = join(root, "store.sqlite");
   const db = new Database(path);
-  db.exec(`CREATE TABLE state_records(namespace TEXT,key TEXT, revision INTEGER,body TEXT,PRIMARY KEY(namespace,key));
-CREATE TABLE state_leases(namespace TEXT,subject TEXT,generation INTEGER,body TEXT,PRIMARY KEY(namespace,subject));
-CREATE TABLE state_store_generation(id INTEGER,identity TEXT,generation INTEGER);
-INSERT INTO state_store_generation VALUES(1,'0123456789abcdef0123456789abcdef',1);
-CREATE TABLE state_retention(id INTEGER,sequence INTEGER);
-INSERT INTO state_retention VALUES(1,42);`);
+  db.exec("CREATE TABLE state_migrations(id TEXT PRIMARY KEY NOT NULL)");
+  for (const migration of stateMigrations.slice(0, through)) {
+    for (const sql of migration.statements) db.exec(sql);
+    db.run("INSERT INTO state_migrations VALUES(?)", [migration.id]);
+  }
+  if (through >= 6) db.exec("UPDATE state_retention SET sequence=42");
   const insert = db.prepare(
     "INSERT OR REPLACE INTO state_records VALUES(?,?,?,?)",
   );
@@ -60,6 +61,7 @@ INSERT INTO state_retention VALUES(1,42);`);
   return {
     db,
     path,
+    root,
     put,
     read: (project = approved) =>
       readMirrorSource(path, project, Date.parse(at)),
@@ -261,10 +263,12 @@ test("a WAL store opens after its last connection closes", async () => {
   f.db.exec("PRAGMA journal_mode=WAL");
   f.put(work, "issue:work-1", issue);
   f.db.close();
+  const before = readdirSync(f.root);
   expect((await f.read()).records.get(work + "/issue:work-1")).toEqual({
     updatedAt: at,
     value: issue,
   });
+  expect(readdirSync(f.root)).toEqual(before);
 }, 10000);
 test("memory projects only hosted fields and omits forgotten and deleted text", async () => {
   using f = fixture();
@@ -312,4 +316,46 @@ test("memory projects only hosted fields and omits forgotten and deleted text", 
     updatedAt: at,
     value: decision,
   });
+}, 10000);
+
+test("a pre-generation store retains its files and legacy content", async () => {
+  using f = fixture(12);
+  const closed = { ...issue, status: "closed" };
+  f.put(work, "issue:work-1", closed);
+  f.put(work, "attempt:obsolete", null);
+  f.put(work, "selection:old:key", false);
+  f.put(work, "link:work-1:1", {
+    id: issue.id,
+    relation: "source",
+    url: "old/path",
+  });
+  f.db.close();
+  const files = () =>
+    readdirSync(f.root).map((name) => [name, readFileSync(join(f.root, name))]);
+  const before = files();
+  const result = await f.read();
+  expect(files()).toEqual(before);
+  expect(result.records.get(work + "/issue:work-1")).toEqual({
+    updatedAt: at,
+    value: closed,
+  });
+  expect(result.excluded.get(work + "/attempt")).toBe(1);
+  expect(result.excluded.get(work + "/selection")).toBe(1);
+  expect(Object.fromEntries(result.legacy)).toEqual({
+    WORK_VALUE_CLOSE_EVIDENCE: 1,
+    WORK_VALUE_URL: 1,
+  });
+}, 10000);
+
+test("a missing retention migration is identified", async () => {
+  using f = fixture(5);
+  await expect(f.read()).rejects.toThrow("006_state_retention");
+}, 10000);
+
+test("legacy close evidence cannot mask a malformed issue", async () => {
+  using f = fixture();
+  f.put(work, "issue:work-1", { ...issue, status: "closed", title: 42 });
+  await expect(f.read()).rejects.toThrow(
+    "Invalid mirror family forge/work/issue",
+  );
 }, 10000);
