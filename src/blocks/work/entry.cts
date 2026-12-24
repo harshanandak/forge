@@ -5700,15 +5700,20 @@ const operations: Operations<WorkOperations> = {
           ],
           callerCwd,
         );
+        const unclear = (): never =>
+          fail(
+            "INPUT_CONFLICT",
+            "Lane release cannot tell which folder it was called from; run it from the main checkout",
+          );
         if (
-          probed.exitCode !== 0 ||
           probed.timedOut ||
           probed.truncated ||
           !probed.outputEvidence?.stdout.complete
         )
-          return undefined;
+          return unclear();
+        if (probed.exitCode !== 0) return undefined;
         const [top, prefix = ""] = probed.stdout.trim().split(/\r?\n/);
-        if (!top || !absolute(top)) return undefined;
+        if (!top || !absolute(top)) return unclear();
         const cleanPrefix = slash(prefix).replace(/^\/+|\/+$/g, "");
         return cleanPrefix ? `${slash(top)}/${cleanPrefix}` : top;
       };
@@ -5776,16 +5781,32 @@ const operations: Operations<WorkOperations> = {
             "Lane worktree must match its registered branch strictly inside the main checkout's .worktrees directory",
           );
         const lanePath = laneWorktreePath(lane.worktree);
-        let found: string;
-        try {
-          found = files.lane(lane.worktree, lanesRoot);
-        } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
+        if (
+          trees.some(
+            (tree) =>
+              tree.branch === `refs/heads/${lane.branch}` &&
+              !tree.prunable &&
+              pathKey(tree.path) !== pathKey(lane.worktree) &&
+              pathKey(tree.path) !== pathKey(checkout),
+          )
+        )
           fail(
             "INPUT_CONFLICT",
-            `Cannot read lane directory ${lanePath}: ${redactLanePathText(detail, lane.worktree, checkout, windows)}`,
+            `Lane branch ${lane.branch} is checked out in another folder, not ${lanePath}; move that worktree back or remove it, then retry`,
           );
-        }
+        const laneFolder = () => {
+          try {
+            return files.lane(lane.worktree, lanesRoot);
+          } catch (error) {
+            const detail =
+              error instanceof Error ? error.message : String(error);
+            return fail(
+              "INPUT_CONFLICT",
+              `Cannot read lane directory ${lanePath}: ${redactLanePathText(detail, lane.worktree, checkout, windows)}`,
+            );
+          }
+        };
+        const found = laneFolder();
         if (found === "worktree")
           fail(
             "INPUT_CONFLICT",
@@ -5829,6 +5850,12 @@ const operations: Operations<WorkOperations> = {
             );
           await run(["worktree", "remove", listed.path], checkout);
         }
+        const left = laneFolder();
+        if (left !== "missing" && left !== "empty")
+          fail(
+            "INPUT_CONFLICT",
+            `Lane directory ${lanePath} changed during the release; inspect it, then retry`,
+          );
         eligible();
         dropLane(files, saved, laneId);
         return {

@@ -3698,9 +3698,10 @@ module.exports = {
     const restoreId = continuation ?? services.crypto.randomUUID();
     const restoreKey = `restore/${restoreId}`;
     const origin = sourceProject ?? level;
+    const exportedProject = paged ? sourceProject : input.project?.id;
     const exported =
-      level === "project" && input.project !== undefined
-        ? `project/${input.project.id}/`
+      level === "project" && exportedProject !== undefined
+        ? `project/${exportedProject}/`
         : undefined;
     const crossProject =
       paged && exported !== undefined && `${target.prefix}/` !== exported;
@@ -4008,13 +4009,7 @@ module.exports = {
           value: { last: Math.max(counter.last, highest) },
           expectRevision: counter.revision,
         });
-      const wrote = new Set(entries.map((e) => e.key));
-      const readSet = [
-        ...new Map(
-          read.filter((r) => !wrote.has(r.key)).map((r) => [r.key, r]),
-        ).values(),
-      ];
-      if (entries.length > 0) state.putMany(entries, { readSet });
+      if (entries.length > 0) state.putMany(entries, { readSet: read });
       return {
         added,
         skipped,
