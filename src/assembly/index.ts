@@ -3578,6 +3578,7 @@ async function assemble(
               env: options.providers?.env ?? process.env,
               cloud: options.providers?.cloudLogin,
               ...(signal === undefined ? {} : { signal }),
+              localState: () => projectState.acquire(false, signal),
               coordinate: async (flight, project) =>
                 (await loadLaneCoordinator()).coordinateLane(
                   flight,
@@ -3630,10 +3631,13 @@ async function assemble(
         };
         const route =
           cloudNeeded &&
-          (target?.blockId === "forge/work" || target?.blockId === "forge/core")
+          (target?.blockId === "forge/work" ||
+            target?.blockId === "forge/core" ||
+            target?.blockId === "forge/memory")
             ? (cloudAuthorityMod ?? (await ensureCloud()).authority).cloudRoute(
                 target.blockId,
                 target.declaredOp ?? "",
+                request.input,
               )
             : "local";
         if (

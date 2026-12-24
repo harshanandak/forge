@@ -6111,7 +6111,7 @@ test("only forge/core's store.reinit joins the refused set: other blocks and oth
   for (const [block, op] of [
     ["forge/core", "project.init"],
     ["forge/core", "config.show"],
-    ["forge/memory", "memory.add"],
+    ["forge/memory", "memory.list"],
     ["forge/check", "check.run"],
   ] as const)
     expect(cloudRoute(block, op)).toBe("local");
@@ -6489,12 +6489,15 @@ test.each(acceptance)(
               break;
             }
             case "Bound project memory":
-              for (const input of [
-                { text: "project", level: "project" },
-                { text: "nearest" },
-                { id: project.id, expectRevision: 1, text: "edit" },
-              ])
-                await check("memory.add", input);
+              for (const [input, code] of [
+                [{ text: "project", level: "project" }, "AUTH_REQUIRED"],
+                [{ text: "nearest" }, "LEVEL_REQUIRED"],
+                [
+                  { id: project.id, expectRevision: 1, text: "edit" },
+                  "INPUT_INVALID",
+                ],
+              ] as const)
+                await check("memory.add", input, code);
               await check(
                 "memory.restore",
                 {

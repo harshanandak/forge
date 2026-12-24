@@ -21,6 +21,13 @@ import { cloudBinding } from "./cloud-binding.ts";
 import { CloudCommandFailure, resolveCredential } from "./cloud-credential.ts";
 import { cloudCredentialStore } from "./cloud-credential-store.ts";
 import type { CloudLoginDeps } from "./cloud-login.ts";
+import {
+  localNoteWarnings,
+  MEMORY_BLOCK,
+  memoryCall,
+  memoryRoute,
+  type OpenLocalState,
+} from "./cloud-memory.ts";
 import type { ReplyCacheKey } from "../ports/reply-cache.ts";
 import type { ReplyCacheSession } from "./cloud-replica.ts";
 import type { InvokeOptions } from "../surface/catalog.ts";
@@ -67,6 +74,7 @@ export interface CloudAuthorityDeps {
     flight: Preflight,
     project: BoundProject,
   ) => Promise<unknown>;
+  readonly localState?: OpenLocalState;
   readonly root: string;
   readonly stateRoot?: string;
   readonly deviceRoot: string;
@@ -164,11 +172,12 @@ type ProjectAuthority = Pick<CloudAuthorityDeps, "root" | "stateRoot" | "env">;
 const projectBinding = ({ root, stateRoot, env }: ProjectAuthority) =>
   cloudBinding(root, env.HOME ?? env.USERPROFILE, undefined, stateRoot);
 
-/** Bound work uses CLOUD_SERVED; other work and store recovery refuse a second writer. Other blocks stay local. */
 export function cloudRoute(
   blockId: string,
   declared: string,
+  input?: unknown,
 ): "local" | "cloud" | "coordinator" | ForgeFailure {
+  if (blockId === MEMORY_BLOCK) return memoryRoute(declared, input);
   if (blockId === "forge/core")
     return declared === "store.reinit" ? notServed(declared) : "local";
   if (blockId !== "forge/work") return "local";
@@ -253,7 +262,7 @@ export function admitCloud(
   if (blockId === "forge/work") admitPrClose(deps, declared, input);
   if (isDispatch(blockId, declared) && projectBinding(deps).kind === "unbound")
     throw noDispatchBinding();
-  const route = cloudRoute(blockId, declared);
+  const route = cloudRoute(blockId, declared, input);
   const dryRefused = dryRun === true && declared !== "lane.stop";
   const remote = route === "cloud" || route === "coordinator";
   const refusal = remote && !dryRefused ? unserved(declared, input) : undefined;
@@ -299,7 +308,7 @@ export async function selectCloud(
   }
   const { block, operation } = flight;
   const declared = operation.declaredOp;
-  const route = cloudRoute(block.manifest.id, declared);
+  const route = cloudRoute(block.manifest.id, declared, request.input);
   if (route === "local") return undefined;
   const bound = binding();
   if (bound.kind === "unbound") return undefined;
@@ -324,6 +333,11 @@ export async function selectCloud(
     );
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
+  const isMemory = block.manifest.id === MEMORY_BLOCK;
+  if (isMemory && !block.shipped) throw notServed(declared);
+  const memory = isMemory
+    ? memoryCall(declared, request.input, flight.config, bound)
+    : undefined;
   let device: string | undefined;
   try {
     device =
@@ -382,7 +396,10 @@ export async function selectCloud(
           )
         : undefined;
     const valid = (value: unknown) =>
-      block.validate(operation.declaration.output, value);
+      block.validate(
+        operation.declaration.output,
+        memory ? memory.answer(value) : value,
+      );
     const credentials = cloudCredentialStore(
       openCloudFiles(home, security, {}),
       {
@@ -483,10 +500,10 @@ export async function selectCloud(
       {
         requestId: request.requestId,
         op: declared,
-        input: request.input,
+        input: memory ? memory.input : request.input,
         ...(request.dryRun === true ? { dryRun: true } : {}),
         context: {
-          ...(isDispatch(blockId, declared)
+          ...(isMemory || isDispatch(blockId, declared)
             ? withoutGeneration
             : request.context),
           device: { id: device },
@@ -509,11 +526,14 @@ export async function selectCloud(
       ok: true,
       op: request.op,
       status: "OK",
-      result,
-      warnings: cacheWarnings,
+      result: memory ? memory.answer(result) : result,
+      warnings: memory
+        ? await localNoteWarnings(deps.localState)
+        : cacheWarnings,
     };
   } catch (error) {
-    if (!(error instanceof CloudCommandFailure)) throw error;
+    if (!(error instanceof CloudCommandFailure))
+      throw memory ? memory.failed(error) : error;
     return {
       ...failureEnvelope(request, error),
       result: error.result,
