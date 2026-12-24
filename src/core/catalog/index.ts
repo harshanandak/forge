@@ -676,11 +676,27 @@ export class Catalog {
       new Map([...blocks].map(([name, block]) => [name, block.manifest])),
       coreProvides,
     );
-    if (!this.#composition.ok)
+    if (!this.#composition.ok) {
+      const { errors } = this.#composition;
+      if (errors.length === 1) {
+        const only = errors[0]!;
+        refuse(
+          only.code,
+          only.message,
+          only.repair === undefined ? undefined : { repair: only.repair },
+        );
+      }
+      const repairs = [
+        ...new Set(
+          errors.flatMap((e) => (e.repair === undefined ? [] : [e.repair])),
+        ),
+      ];
       refuse(
         "INPUT_INVALID",
-        this.#composition.errors.map((e) => e.message).join("; "),
+        errors.map((e) => e.message).join("; "),
+        repairs.length === 0 ? undefined : { repair: repairs.join("; ") },
       );
+    }
   }
 
   list(): readonly string[] {
