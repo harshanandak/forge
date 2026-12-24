@@ -250,3 +250,365 @@ test("client saves the approved host binding", async () => {
     sb.close();
   }
 }, 10000);
+
+test("signing server refuses missing deviceKeyId and fanout logins", async () => {
+  const database = new Database(":memory:");
+  try {
+    const { storage } = browserStorage(database);
+    const db = writableStore(storage);
+    initializeLoginTables(db);
+    for (const sql of DIRECTORY_SCHEMA) db.run(sql);
+    const directory = new Directory({ storage });
+    bindOrgProject(db, createOrg(db, "personal", 1).orgId, "alpha", 2);
+    const keys = (await crypto.subtle.generateKey("Ed25519", true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const env = {
+      FORGE_CLOUD_PROJECT: "alpha",
+      FORGE_V3_PROJECTS: "alpha",
+      CLERK_ISSUER: "https://clerk.example",
+      CLERK_CLIENT_ID: "client",
+      FORGE_OWNER_SUBJECT: "user_Owner1",
+      CLERK_REDIRECT_URI: origin + "/callback",
+      DEVICE_LOGIN_HMAC_KEY: "A".repeat(43),
+      DIRECTORY: { idFromName: (name: string) => name, get: () => directory },
+      FORGE_BINDING_SIGNING_KEY: btoa(
+        String.fromCharCode(
+          ...new Uint8Array(
+            await crypto.subtle.exportKey("pkcs8", keys.privateKey),
+          ),
+        ),
+      ),
+      FORGE_BINDING_KID: "key",
+    };
+    await expect(
+      loginRoute(
+        db,
+        env,
+        "loginstart",
+        { device: "laptop", session: "session" },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      ),
+    ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+    await expect(
+      loginRoute(
+        db,
+        env,
+        "loginstart",
+        { device: "laptop", fanout: true, deviceKeyId },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      ),
+    ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+  } finally {
+    database.close();
+  }
+}, 10000);
+
+test("signing server refuses missing binding settings and non-https callback", async () => {
+  const database = new Database(":memory:");
+  try {
+    const { storage } = browserStorage(database);
+    const db = writableStore(storage);
+    initializeLoginTables(db);
+    for (const sql of DIRECTORY_SCHEMA) db.run(sql);
+    const directory = new Directory({ storage });
+    bindOrgProject(db, createOrg(db, "personal", 1).orgId, "alpha", 2);
+    const keys = (await crypto.subtle.generateKey("Ed25519", true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const base = {
+      FORGE_CLOUD_PROJECT: "alpha",
+      FORGE_V3_PROJECTS: "alpha",
+      CLERK_ISSUER: "https://clerk.example",
+      CLERK_CLIENT_ID: "client",
+      FORGE_OWNER_SUBJECT: "user_Owner1",
+      CLERK_REDIRECT_URI: origin + "/callback",
+      DEVICE_LOGIN_HMAC_KEY: "A".repeat(43),
+      DIRECTORY: { idFromName: (name: string) => name, get: () => directory },
+      FORGE_BINDING_SIGNING_KEY: btoa(
+        String.fromCharCode(
+          ...new Uint8Array(
+            await crypto.subtle.exportKey("pkcs8", keys.privateKey),
+          ),
+        ),
+      ),
+    };
+    await expect(
+      loginRoute(
+        db,
+        base,
+        "loginstart",
+        { device: "laptop", deviceKeyId },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      ),
+    ).rejects.toMatchObject({ error: { code: "AUTH_CONFIG_UNAVAILABLE" } });
+    await expect(
+      loginRoute(
+        db,
+        {
+          ...base,
+          FORGE_BINDING_KID: "key",
+          CLERK_REDIRECT_URI: "http://forge.example/callback",
+        },
+        "loginstart",
+        { device: "laptop", deviceKeyId },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      ),
+    ).rejects.toMatchObject({ error: { code: "AUTH_CONFIG_UNAVAILABLE" } });
+  } finally {
+    database.close();
+  }
+}, 10000);
+
+test("signing server refuses relocation between preview and approval", async () => {
+  const database = new Database(":memory:");
+  try {
+    const { storage } = browserStorage(database);
+    const db = writableStore(storage);
+    initializeLoginTables(db);
+    for (const sql of DIRECTORY_SCHEMA) db.run(sql);
+    const directory = new Directory({ storage });
+    const zoneId = createOrg(db, "personal", 1).orgId;
+    bindOrgProject(db, zoneId, "alpha", 2);
+    const keys = (await crypto.subtle.generateKey("Ed25519", true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const env = {
+      FORGE_CLOUD_PROJECT: "alpha",
+      FORGE_V3_PROJECTS: "alpha",
+      CLERK_ISSUER: "https://clerk.example",
+      CLERK_CLIENT_ID: "client",
+      FORGE_OWNER_SUBJECT: "user_Owner1",
+      CLERK_REDIRECT_URI: origin + "/callback",
+      DEVICE_LOGIN_HMAC_KEY: "A".repeat(43),
+      DIRECTORY: { idFromName: (name: string) => name, get: () => directory },
+      FORGE_BINDING_SIGNING_KEY: btoa(
+        String.fromCharCode(
+          ...new Uint8Array(
+            await crypto.subtle.exportKey("pkcs8", keys.privateKey),
+          ),
+        ),
+      ),
+      FORGE_BINDING_KID: "key",
+    };
+    const start = (await (
+      await loginRoute(
+        db,
+        env,
+        "loginstart",
+        { device: "laptop", session: "session", deviceKeyId },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      )
+    ).json()) as Record<string, unknown>;
+    const browser = (
+      path: string,
+      cookie = "",
+      form?: Record<string, string>,
+    ) =>
+      deviceRoute(
+        db,
+        env,
+        new Request(origin + path, {
+          method: form ? "POST" : "GET",
+          headers: { cookie, origin, "CF-Connecting-IP": address },
+        }),
+        "alpha",
+        {
+          upstream: {
+            begin: (state) =>
+              Promise.resolve(origin + "/callback?code=proof&state=" + state),
+            verify: async (_, now) =>
+              testIdentityVerifier(
+                new Map([
+                  [
+                    "proof",
+                    {
+                      issuer: env.CLERK_ISSUER,
+                      subject: env.FORGE_OWNER_SUBJECT,
+                      audience: "client",
+                      expiresAt: now + 60000,
+                      authenticatedAt: now,
+                    },
+                  ],
+                ]),
+              ).verify("proof", "client", now),
+          },
+          redemption: { claimOnce: () => Promise.resolve(true) },
+        },
+        new URLSearchParams(form).toString(),
+        "root",
+      );
+    const cookieOf = (response: Response) =>
+      response.headers.get("set-cookie")!.split(";")[0]!;
+    const cookie = cookieOf(await browser("/device"));
+    const csrf = cookie.split("=")[1]!;
+    const page = await (
+      await browser("/device", cookie, { csrf, code: String(start.user_code) })
+    ).text();
+    const ticket = /name="ticket" value="([^"]+)"/.exec(page)![1]!;
+    const challenge = /name="challenge" value="([^"]+)"/.exec(page)![1]!;
+    bindOrgProject(db, createOrg(db, "other", 3).orgId, "alpha", 4);
+    const moved = await browser("/device/approve", cookie, {
+      ticket,
+      challenge,
+      csrf,
+      confirm: "yes",
+    });
+    expect(moved.status).toBe(400);
+  } finally {
+    database.close();
+  }
+}, 10000);
+
+test("signing server refuses a tampered stored deviceKeyId", async () => {
+  const database = new Database(":memory:");
+  try {
+    const { storage } = browserStorage(database);
+    const db = writableStore(storage);
+    initializeLoginTables(db);
+    for (const sql of DIRECTORY_SCHEMA) db.run(sql);
+    const directory = new Directory({ storage });
+    bindOrgProject(db, createOrg(db, "personal", 1).orgId, "alpha", 2);
+    const keys = (await crypto.subtle.generateKey("Ed25519", true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const env = {
+      FORGE_CLOUD_PROJECT: "alpha",
+      FORGE_V3_PROJECTS: "alpha",
+      CLERK_ISSUER: "https://clerk.example",
+      CLERK_CLIENT_ID: "client",
+      FORGE_OWNER_SUBJECT: "user_Owner1",
+      CLERK_REDIRECT_URI: origin + "/callback",
+      DEVICE_LOGIN_HMAC_KEY: "A".repeat(43),
+      DIRECTORY: { idFromName: (name: string) => name, get: () => directory },
+      FORGE_BINDING_SIGNING_KEY: btoa(
+        String.fromCharCode(
+          ...new Uint8Array(
+            await crypto.subtle.exportKey("pkcs8", keys.privateKey),
+          ),
+        ),
+      ),
+      FORGE_BINDING_KID: "key",
+    };
+    const start = (await (
+      await loginRoute(
+        db,
+        env,
+        "loginstart",
+        { device: "laptop", session: "session", deviceKeyId },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      )
+    ).json()) as Record<string, unknown>;
+    const browser = (
+      path: string,
+      cookie = "",
+      form?: Record<string, string>,
+    ) =>
+      deviceRoute(
+        db,
+        env,
+        new Request(origin + path, {
+          method: form ? "POST" : "GET",
+          headers: { cookie, origin, "CF-Connecting-IP": address },
+        }),
+        "alpha",
+        {
+          upstream: {
+            begin: (state) =>
+              Promise.resolve(origin + "/callback?code=proof&state=" + state),
+            verify: async (_, now) =>
+              testIdentityVerifier(
+                new Map([
+                  [
+                    "proof",
+                    {
+                      issuer: env.CLERK_ISSUER,
+                      subject: env.FORGE_OWNER_SUBJECT,
+                      audience: "client",
+                      expiresAt: now + 60000,
+                      authenticatedAt: now,
+                    },
+                  ],
+                ]),
+              ).verify("proof", "client", now),
+          },
+          redemption: { claimOnce: () => Promise.resolve(true) },
+        },
+        new URLSearchParams(form).toString(),
+        "root",
+      );
+    const cookieOf = (response: Response) =>
+      response.headers.get("set-cookie")!.split(";")[0]!;
+    const cookie = cookieOf(await browser("/device"));
+    const csrf = cookie.split("=")[1]!;
+    const page = await (
+      await browser("/device", cookie, { csrf, code: String(start.user_code) })
+    ).text();
+    const ticket = /name="ticket" value="([^"]+)"/.exec(page)![1]!;
+    const challenge = /name="challenge" value="([^"]+)"/.exec(page)![1]!;
+    const chosen = await browser("/device/approve", cookie, {
+      ticket,
+      challenge,
+      csrf,
+      confirm: "yes",
+    });
+    expect(chosen.status).toBe(302);
+    const row = database
+      .query("SELECT state FROM domain_cloud_login WHERE id = 1")
+      .get() as { state: string };
+    const tampered = row.state.replaceAll(deviceKeyId, "b".repeat(64));
+    expect(tampered).not.toBe(row.state);
+    database
+      .query("UPDATE domain_cloud_login SET state = ? WHERE id = 1")
+      .run(tampered);
+    const callback = await browser(
+      chosen.headers.get("location")!.slice(origin.length),
+      cookieOf(chosen),
+    );
+    expect(callback.status).toBeGreaterThanOrEqual(400);
+    const polled = (await (
+      await loginRoute(
+        db,
+        env,
+        "loginpoll",
+        { device_code: start.device_code },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      )
+    ).json()) as Record<string, unknown>;
+    expect(polled.credential).toBeUndefined();
+  } finally {
+    database.close();
+  }
+}, 10000);

@@ -510,23 +510,27 @@ function parseEntry(key: string, value: unknown): CredentialEntry {
       keyOf({ origin, identity, project }) !== key
     )
       throw integrity();
+    const enrollment =
+      fields.enrollment === undefined
+        ? undefined
+        : storedEnrollment(fields.enrollment, () => {
+            throw integrity();
+          });
+    return {
+      ...(enrollment === undefined ? {} : { enrollment }),
+      origin,
+      identity,
+      project,
+      localDevice,
+      device,
+      id,
+      token,
+      expiresAt,
+      ...(session === undefined ? {} : { session }),
+    };
   } catch {
     throw integrity();
   }
-  return {
-    ...(fields.enrollment === undefined
-      ? {}
-      : { enrollment: storedEnrollment(fields.enrollment) }),
-    origin,
-    identity,
-    project,
-    localDevice,
-    device,
-    id,
-    token,
-    expiresAt,
-    ...(session === undefined ? {} : { session }),
-  };
 }
 
 function parseFile(text: string): Record<string, CredentialEntry> {
@@ -904,7 +908,20 @@ export function credentialStore(
     return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
       const saved = previous === undefined ? {} : parseFile(previous);
-      checkPin(saved[keyOf(entry)]?.enrollment, entry.enrollment);
+      const prev = saved[keyOf(entry)]?.enrollment;
+      checkPin(
+        prev
+          ? {
+              signingPublicKey: prev.signingPublicKey,
+              project: {
+                projectId: prev.binding.projectId,
+                zoneId: prev.binding.zoneId,
+                assignmentGeneration: prev.binding.assignmentGeneration,
+              },
+            }
+          : undefined,
+        entry.enrollment,
+      );
       const conflicting = Object.entries(saved).filter(
         ([, other]) =>
           other.identity === entry.identity &&

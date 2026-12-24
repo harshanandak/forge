@@ -1,3 +1,9 @@
+import {
+  checkPin,
+  checkStartPin,
+  deviceKeys,
+  verifyLogin,
+} from "../../src/assembly/login-enrollment.ts";
 import { canonicalBinding } from "../../src/contract/scope-binding.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
@@ -1510,3 +1516,220 @@ test("verified enrollment pins the issuer and refuses scope changes atomically",
     b.sb.close();
   }
 }, 30000);
+
+async function makeIssuerPair() {
+  return (await crypto.subtle.generateKey("Ed25519", true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+}
+
+async function issuerPublicKey(pair: CryptoKeyPair): Promise<string> {
+  return (await crypto.subtle.exportKey("jwk", pair.publicKey)).x!;
+}
+
+test("damaged saved enrollment reports ACCOUNT_INTEGRITY", async () => {
+  const r = rig();
+  try {
+    await seedPrior(r);
+    const saved = JSON.parse(readFileSync(r.sb.credentials, "utf8")) as {
+      schema: 1;
+      entries: Record<string, Record<string, unknown>>;
+    };
+    const key = Object.keys(saved.entries)[0]!;
+    saved.entries[key]!.enrollment = {
+      signingPublicKey: "A".repeat(43),
+      binding: { projectId: "p", zoneId: "z" },
+      signature: [],
+    };
+    writeFileSync(r.sb.credentials, JSON.stringify(saved, null, 2));
+    expect(() =>
+      credentialStore(openCloudFiles(r.sb.home)).lookup(
+        { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        r.clk.now(),
+      ),
+    ).toThrow(
+      expect.objectContaining({ error: { code: "ACCOUNT_INTEGRITY" } }),
+    );
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("verifyLogin refuses http origin, mismatched expiry, bad signature length, and non-canonical key", async () => {
+  const pair = await makeIssuerPair();
+  const keys = deviceKeys();
+  const nowMs = Date.UTC(2026, 0, 1);
+  const now = Math.floor(nowMs / 1000);
+  const exp = now + 3600;
+  const pub = await issuerPublicKey(pair);
+  const makeText = async (
+    origin: string,
+    override: {
+      exp?: number;
+      credExpMs?: number;
+      signature?: number[];
+      signingPublicKey?: string;
+    } = {},
+  ) => {
+    const binding = {
+      issuer: origin,
+      kid: "first",
+      origin,
+      project: PROJECT,
+      projectId: "incarnation",
+      zoneId: "org",
+      assignmentGeneration: 1,
+      deviceId: "dev-1",
+      principalId: "owner",
+      credentialId: "0123456789abcdef",
+      deviceKeyId: keys.deviceKeyId,
+      iat: now,
+      exp: override.exp ?? exp,
+    };
+    const signature =
+      override.signature ??
+      Array.from(
+        new Uint8Array(
+          await crypto.subtle.sign(
+            "Ed25519",
+            pair.privateKey,
+            canonicalBinding(binding),
+          ),
+        ),
+      );
+    const text = credentialJson(nowMs, {
+      expiresAt: new Date(override.credExpMs ?? exp * 1000).toISOString(),
+      binding: {
+        binding,
+        signature,
+        signingPublicKey: override.signingPublicKey ?? pub,
+      },
+    });
+    return {
+      text,
+      scope: {
+        projectId: "incarnation",
+        zoneId: "org",
+        assignmentGeneration: 1,
+        kid: "first",
+      },
+    };
+  };
+  const httpCase = await makeText("http://127.0.0.1:8787");
+  await expect(
+    verifyLogin(
+      httpCase.text,
+      httpCase.scope,
+      { origin: "http://127.0.0.1:8787", project: PROJECT },
+      keys,
+      nowMs,
+      undefined,
+    ),
+  ).rejects.toThrow();
+  const mismatch = await makeText(ORIGIN, { exp: exp - 1 });
+  await expect(
+    verifyLogin(mismatch.text, mismatch.scope, INPUT, keys, nowMs, undefined),
+  ).rejects.toThrow();
+  const badLen = await makeText(ORIGIN, {
+    signature: Array.from({ length: 63 }, () => 1),
+  });
+  await expect(
+    verifyLogin(badLen.text, badLen.scope, INPUT, keys, nowMs, undefined),
+  ).rejects.toThrow();
+  const raw = Buffer.from(pub, "base64url");
+  const last = raw[31]!;
+  const nonCanonical = Buffer.from(pub, "base64url").toString("base64url");
+  const alteredLast =
+    nonCanonical.slice(0, 42) +
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".charAt(
+      ((last & 3) << 4) | 1,
+    );
+  const nonCanonCase = await makeText(ORIGIN, {
+    signingPublicKey: alteredLast,
+  });
+  await expect(
+    verifyLogin(
+      nonCanonCase.text,
+      nonCanonCase.scope,
+      INPUT,
+      keys,
+      nowMs,
+      undefined,
+    ),
+  ).rejects.toThrow();
+}, 30_000);
+
+test("checkPin and checkStartPin enforce signing continuity, org move flag, and monotonic generation", () => {
+  const prevPin = {
+    signingPublicKey: "A".repeat(43),
+    project: {
+      projectId: "p1",
+      zoneId: "z1",
+      assignmentGeneration: 2,
+    },
+  };
+  const next = {
+    signingPublicKey: "A".repeat(43),
+    binding: {
+      issuer: ORIGIN,
+      kid: "k",
+      origin: ORIGIN,
+      project: PROJECT,
+      projectId: "p1",
+      zoneId: "z1",
+      assignmentGeneration: 2,
+      deviceId: "d",
+      principalId: "u",
+      credentialId: "0123456789abcdef",
+      deviceKeyId: "a".repeat(64),
+      iat: 1,
+      exp: 2,
+    },
+    signature: Array.from({ length: 64 }, () => 0),
+  };
+  expect(() => checkStartPin(prevPin, undefined)).toThrow();
+  expect(() =>
+    checkStartPin(prevPin, {
+      projectId: "p1",
+      zoneId: "z2",
+      assignmentGeneration: 3,
+    }),
+  ).toThrow();
+  expect(() =>
+    checkStartPin(
+      prevPin,
+      { projectId: "p1", zoneId: "z2", assignmentGeneration: 3 },
+      "z2",
+    ),
+  ).not.toThrow();
+  expect(() => checkPin(prevPin, undefined)).toThrow();
+  expect(() =>
+    checkPin(prevPin, { ...next, signingPublicKey: "B".repeat(43) }),
+  ).toThrow();
+  expect(() =>
+    checkPin(prevPin, {
+      ...next,
+      binding: { ...next.binding, projectId: "p2" },
+    }),
+  ).toThrow();
+  expect(() =>
+    checkPin(prevPin, { ...next, binding: { ...next.binding, zoneId: "z2" } }),
+  ).toThrow();
+  expect(() =>
+    checkPin(
+      prevPin,
+      {
+        ...next,
+        binding: { ...next.binding, zoneId: "z2", assignmentGeneration: 3 },
+      },
+      { acceptOrganization: "z2" },
+    ),
+  ).not.toThrow();
+  expect(() =>
+    checkPin(prevPin, {
+      ...next,
+      binding: { ...next.binding, assignmentGeneration: 1 },
+    }),
+  ).toThrow();
+}, 30_000);

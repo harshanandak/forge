@@ -359,13 +359,14 @@ async function login(
     deadline,
   );
   const now = (deps.now ?? Date.now)();
+  const pinnedKey = store.signingPin?.({ ...target, identity: manifest.id });
   const { text, enrollment } = await verifyLogin(
     response,
     challenge.scope,
     target,
     keys,
     now,
-    store.signingPin?.({ ...target, identity: manifest.id }),
+    pinnedKey ? { signingPublicKey: pinnedKey } : undefined,
   );
   const { credential, grants, skipped } = fanout
     ? parseFanoutCredential(text, wire, now, target.project, session)
