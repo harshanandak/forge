@@ -55,6 +55,23 @@ export interface RemoteMigrateResult extends RemoteConnectResult {
   readonly activationDigest: string;
   readonly pages: number;
 }
+export interface RemoteMoveHost {
+  readonly origin: string;
+  readonly project: string;
+  readonly kind: "forge-cloud" | "unknown";
+  readonly state: "empty" | "partly-restored" | "in-use" | "unknown";
+  readonly support: Readonly<Record<string, string | boolean>>;
+}
+export interface RemoteMovePreview {
+  readonly status: "preview";
+  readonly projectIdentity: string;
+  readonly source: RemoteMoveHost;
+  readonly target: RemoteMoveHost;
+  readonly earlierMove?: Readonly<Record<"relation" | "target", string>>;
+  readonly blockers: readonly string[];
+  readonly steps: readonly string[];
+  readonly approvals: readonly string[];
+}
 /** Log this device in to one Forge cloud project and keep the credential private. */
 export interface CloudLogin {
   login(input: unknown): Promise<CloudLoginResult>;
@@ -62,5 +79,7 @@ export interface CloudLogin {
   remoteConnect(input: unknown): Promise<RemoteConnectResult>;
   remoteStatus(input: unknown): Promise<RemoteStatusResult>;
   remoteDisconnect(input: unknown): Promise<RemoteDisconnectResult>;
-  remoteMigrate(input: unknown): Promise<RemoteMigrateResult>;
+  remoteMigrate(
+    input: unknown,
+  ): Promise<RemoteMigrateResult | RemoteMovePreview>;
 }
