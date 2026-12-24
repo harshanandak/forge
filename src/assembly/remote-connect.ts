@@ -1290,7 +1290,11 @@ interface RemoteService {
   migrate(input: unknown): Promise<RemoteMigrateResult | RemoteMovePreview>;
 }
 
-function readSecretFile(path: string, label: string, deps: RemoteDeps): string {
+export function readSecretFile(
+  path: string,
+  label: string,
+  deps: RemoteDeps,
+): string {
   const target = isAbsolute(path) ? path : join(deps.root, path);
   let text: string;
   try {

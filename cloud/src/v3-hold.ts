@@ -185,7 +185,7 @@ export function setV3Hold(
       );
     if (wasHeld && !reserved && wanted !== undefined)
       throw conflict(
-        'The project is already held. An earlier move may still be running, and who placed the hold was not recorded. Once you are certain that move has stopped, a project admin can release the hold from any machine using POST /p/<project>/hold with {"action":"release"}, then reserve again',
+        "The project is already held. An earlier move may still be running, and who placed the hold was not recorded. Once you are certain that move has stopped, a project admin can release the hold from any machine using forge remote hold <url> --project <name> --admin-token-env <NAME> --release --confirm-stopped, then reserve again",
       );
     writeHold(db, seal, true);
     if (wanted === undefined) return { held };

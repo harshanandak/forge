@@ -835,6 +835,24 @@ export function createAssemblyProviders(
             }).remoteConnect(input);
           });
         },
+        remoteHold(input) {
+          active(scope);
+          for (const effect of ["files:read", "external:network"])
+            if (!scope.effects.includes(effect))
+              refuse("EFFECT_UNDECLARED", `Remote hold requires ${effect}`);
+          return loadCloudLogin().then(({ createCloudLogin }) => {
+            active(scope);
+            return createCloudLogin({
+              root,
+              home: env.HOME ?? env.USERPROFILE,
+              deviceRoot: options.deviceRoot ?? root,
+              env,
+              readTokenFile: (path) => readFileSync(path, "utf8"),
+              signal: scope.signal,
+              ...options.cloudLogin,
+            }).remoteHold(input);
+          });
+        },
         remoteMigrate(input) {
           active(scope);
           for (const effect of [
