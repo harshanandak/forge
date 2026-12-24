@@ -140,7 +140,8 @@ test("only remote hold is discoverable from cloud on a device-only host", async 
 }, 30_000);
 
 test("missing shipped cloud entry only prevents device hold in a source checkout", async () => {
-  const { createAssembly } = await import("../../src/assembly/index.ts");
+  const { createAssembly, localContext } =
+    await import("../../src/assembly/index.ts");
   const root = mkdtempSync(join(tmpdir(), "forge-source-hold-"));
   const memory = fileURLToPath(firstPartyBlocks["forge/memory"]!);
   const staged = stageBlock("memory", join(root, "builtins"));
@@ -152,17 +153,23 @@ test("missing shipped cloud entry only prevents device hold in a source checkout
     root,
     deviceRoot: join(root, "device"),
   });
-  const invoke = (op: string, input: unknown = {}) =>
+  const actor = { kind: "human", id: "test" } as const;
+  const deviceContext = {
+    actor,
+    device: { id: assembly.deviceRoot },
+  };
+  const invoke = (
+    op: string,
+    input: unknown = {},
+    context = localContext(assembly, actor),
+  ) =>
     assembly.catalog.invoke({
       schemaVersion: "forge.invocation/1",
       requestId: crypto.randomUUID(),
       op,
       input,
       caller: "human",
-      context: {
-        actor: { kind: "human", id: "test" },
-        device: { id: assembly.deviceRoot },
-      },
+      context,
     });
   try {
     expect(
@@ -171,7 +178,7 @@ test("missing shipped cloud entry only prevents device hold in a source checkout
     const shown = await invoke("config.show");
     if (!shown.ok) throw new Error(shown.error.message);
     expect(shown.result).not.toHaveProperty("effective.blocks.cloud");
-    const hold = await invoke("cloud.remote-hold");
+    const hold = await invoke("cloud.remote-hold", {}, deviceContext);
     expect(hold).toMatchObject({
       ok: false,
       error: {
