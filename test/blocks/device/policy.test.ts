@@ -69,8 +69,10 @@ test("shipped code still requires a live local grant", () => {
     "invalid_grant",
   );
   expect(decideDeviceRead(request, grant, 101).reason).toBe("expired");
-  for (const now of [NaN, -1, 1.5, Infinity])
-    expect(decideDeviceRead(request, grant, now).reason).toBe("invalid_time");
+  for (const now of [NaN, -1, 1.5, Infinity, "100", 2 ** 53])
+    expect(
+      Reflect.apply(decideDeviceRead, undefined, [request, grant, now]).reason,
+    ).toBe("invalid_time");
   for (const caller of ["serve", "hosted", "mcp"])
     expect(decideDeviceRead({ ...request, caller }, grant, 100).allowed).toBe(
       false,
@@ -101,6 +103,17 @@ test("only plain data records with bounded identifiers and valid counters bind",
       },
     }),
   );
+  const invalidGrant = (value: unknown) =>
+    expect(decideDeviceRead(request, value, 100).reason).toBe("invalid_grant");
+  invalidGrant(
+    Object.defineProperty({ ...grant }, "person", {
+      get() {
+        throw Error("getter invoked");
+      },
+    }),
+  );
+  invalidGrant({ ...grant, [Symbol()]: true });
+  invalidGrant(Object.setPrototypeOf({ ...grant }, {}));
   for (const person of [".", "..", "a/b", "a b", "x".repeat(257)])
     invalid({ ...request, person });
   for (const blockDigest of [

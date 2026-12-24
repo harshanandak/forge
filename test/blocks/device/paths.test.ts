@@ -87,9 +87,14 @@ test("direct child names reject hidden files, credentials and unsafe components"
       "tfstate",
     ].map((ext) => "server." + ext),
     "credential.json",
+    "credentials.json",
     "my-secret.txt",
+    "client_secrets.yaml",
+    "Tokens.txt",
     "password",
+    "passwords.csv",
     "auth_token",
+    "terraform.tfstate.backup",
   ]) {
     expect(plainChildName(name.toUpperCase())).toBe(false);
     if (!name.includes("/"))
@@ -120,6 +125,8 @@ test("only visible descendants of the exact home disjoint from protected roots q
     home,
     "/home/Alice/x",
     "/home/alice2/x",
+    "/home/alice23/x",
+    "home/alice/work",
     "/home/other/x",
     "/data",
     "/opt/x",
@@ -177,6 +184,7 @@ test("folder evidence must be complete and consistent", () => {
       { protectedRoots: "/state" },
       { protectedRoots: [undefined] },
       { protectedRoots: ["C:\\state"] },
+      { protectedRoots: ["home/alice/State"] },
     ].map((value) => ({ ...context, ...value })),
   ])
     expect(Reflect.apply(eligibleFolder, undefined, [path, evidence])).toBe(
@@ -193,6 +201,20 @@ test("folder evidence must be complete and consistent", () => {
     }),
   ).toBe(true);
   expect(reads).toBe(1);
+  expect(
+    eligibleFolder(home + "/\u0390", {
+      ...context,
+      resolvedPath: home + "/\u0390",
+      protectedRoots: [home + "/\u03AA\u0301"],
+    }),
+  ).toBe(false);
+  expect(
+    eligibleFolder(home + "/ß", {
+      ...context,
+      resolvedPath: home + "/ß",
+      protectedRoots: [home + "/ss"],
+    }),
+  ).toBe(false);
 }, 1000);
 test("the folder contract separates unsupported systems and opaque denials from bounded results", async () => {
   const unavailable: ReadOnlyDeviceFiles = {
