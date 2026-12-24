@@ -771,6 +771,9 @@ jobs:
       - *checkout-workflow-actions
       - uses: ./.workflow-actions/.github/actions/bun-cache
       - run: bun install --frozen-lockfile && bun run build
+      - name: Rust toolchain
+        working-directory: native/client
+        run: rustup toolchain install
       - name: Format
         working-directory: native/client
         run: cargo fmt --check
@@ -800,7 +803,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     env:
-      RUST_VERSION: "1.100.1"
       RUSTFLAGS: ${{ matrix.key == 'win32-x64' && '-C target-feature=+crt-static' || '' }}
     strategy:
       fail-fast: false
@@ -842,9 +844,9 @@ jobs:
       - uses: ./.workflow-actions/.github/actions/bun-cache
       - run: bun install --frozen-lockfile && bun run build
       - name: Rust toolchain
+        working-directory: native/client
         run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          rustup default "$RUST_VERSION"
+          rustup toolchain install
           rustup target add "${{ matrix.rust }}"
       - name: Release build
         working-directory: native/client

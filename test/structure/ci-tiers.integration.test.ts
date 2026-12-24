@@ -687,6 +687,7 @@ test("Native client CI covers Linux, macOS and Windows with the Rust checks", ()
       .slice(7)
       .map((step) => [step.name, step["working-directory"], step.run]),
     [
+      ["Rust toolchain", "native/client", "rustup toolchain install"],
       ["Format", "native/client", "cargo fmt --check"],
       [
         "Clippy",
@@ -739,7 +740,12 @@ test("Native package CI builds, packs, checks, runs and uploads every table targ
     job.env?.RUSTFLAGS,
     "${{ matrix.key == 'win32-x64' && '-C target-feature=+crt-static' || '' }}",
   );
-  assert.match(job.env?.RUST_VERSION ?? "", /^\d+\.\d+\.\d+$/);
+  const toolchain = job.steps.find((step) => step.name === "Rust toolchain");
+  assert.equal(toolchain?.["working-directory"], "native/client");
+  assert.equal(
+    toolchain?.run,
+    'rustup toolchain install\nrustup target add "${{ matrix.rust }}"\n',
+  );
   const build = job.steps.find((step) => step.name === "Release build");
   assert.equal(build?.["working-directory"], "native/client");
   assert.equal(
@@ -773,6 +779,33 @@ test("Native package CI builds, packs, checks, runs and uploads every table targ
   assert.match(upload?.uses ?? "", /^actions\/upload-artifact@[a-f0-9]{40}/);
   assert.equal(upload?.with?.name, "native-package-${{ matrix.key }}");
   assert.equal(upload?.with?.["if-no-files-found"], "error");
+}, 1_000);
+
+test("native/client/rust-toolchain.toml is the only place that states the Rust version", () => {
+  const { toolchain } = Bun.TOML.parse(
+    readFileSync(
+      new URL("../../native/client/rust-toolchain.toml", import.meta.url),
+      "utf8",
+    ),
+  ) as { toolchain: { channel: string; components: string[] } };
+  assert.match(toolchain.channel, /^\d+\.\d+\.\d+$/);
+  assert.deepEqual(toolchain.components, ["rustfmt", "clippy"]);
+  const secondVersion =
+    /\b(?:rust|cargo|clippy)\w*\b.*\b\d+\.\d+|RUST_VERSION|RUSTUP_TOOLCHAIN|rustup (?:default|override|run)|--toolchain|\b(?:cargo|rustc|rustup) \+/i;
+  for (const example of [
+    'RUST_VERSION: "1.2.3"',
+    "RUSTUP_TOOLCHAIN: stable",
+    "rustup toolchain install 1.2.3",
+    "rustup default stable",
+    "cargo +stable build",
+  ])
+    assert.match(example, secondVersion);
+  assert.deepEqual(
+    readFileSync(ci, "utf8")
+      .split("\n")
+      .filter((line) => secondVersion.test(line)),
+    [],
+  );
 }, 1_000);
 
 test("additive PR verification transfers one manifest to both Linux shards without Pack", () => {

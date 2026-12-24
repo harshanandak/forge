@@ -173,6 +173,7 @@ test("parity plus native changes select both native client and native packaging"
 
 test.each([
   "native/client/src/main.rs",
+  "native/client/rust-toolchain.toml",
   "tools/release/native-packages.ts",
   "tools/release/packed-manifest.ts",
   "src/assembly/daemon-client.ts",
