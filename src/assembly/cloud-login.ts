@@ -424,13 +424,13 @@ async function login(
     authority.close();
   }
   if (enrollment !== undefined && finalPinCheck?.fingerprint !== undefined) {
-    if (isChangingTunnelHost(target.origin))
-      progress(
-        `Trusted signing key ${finalPinCheck.fingerprint} for ${target.origin} as delivered by the host (temporary tunnel address; each address is trusted separately without continuity).`,
-      );
-    else if (finalPinCheck.acceptedRotation)
+    if (finalPinCheck.acceptedRotation)
       progress(
         `Accepted new signing key for ${target.origin} (old: ${finalPinCheck.previousFingerprint}, new: ${finalPinCheck.fingerprint}).`,
+      );
+    else if (isChangingTunnelHost(target.origin))
+      progress(
+        `Trusted signing key ${finalPinCheck.fingerprint} for ${target.origin} as delivered by the host (temporary tunnel address; each address is trusted separately without continuity).`,
       );
     else if (finalPinCheck.firstTrust)
       progress(

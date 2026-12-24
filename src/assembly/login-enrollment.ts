@@ -23,7 +23,7 @@ export interface HostPin {
   readonly project?: ProjectPin;
 }
 export interface PinCandidate {
-  readonly signingPublicKey?: string;
+  readonly signingPublicKey: string;
   readonly projectId: string;
   readonly zoneId: string;
   readonly assignmentGeneration: number;
@@ -137,10 +137,7 @@ export function checkPin(
     refuse("The host returned an invalid project, organization, or key id.");
   if (!validGen(next.assignmentGeneration))
     refuse("The host's assignment generation must be at least 1.");
-  if (
-    next.signingPublicKey !== undefined &&
-    !isCanonicalSigningKey(next.signingPublicKey)
-  )
+  if (!isCanonicalSigningKey(next.signingPublicKey))
     refuse("The host returned an invalid signing key.");
   const pinnedProject = previous?.project;
   if (pinnedProject && next.projectId !== pinnedProject.projectId)
@@ -150,14 +147,9 @@ export function checkPin(
   const pinnedKey = previous?.signingPublicKey;
   const previousFingerprint =
     pinnedKey === undefined ? undefined : signingKeyFingerprint(pinnedKey);
-  const fingerprint =
-    next.signingPublicKey === undefined
-      ? undefined
-      : signingKeyFingerprint(next.signingPublicKey);
+  const fingerprint = signingKeyFingerprint(next.signingPublicKey);
   const keyChanged =
-    pinnedKey !== undefined &&
-    next.signingPublicKey !== undefined &&
-    pinnedKey !== next.signingPublicKey;
+    pinnedKey !== undefined && pinnedKey !== next.signingPublicKey;
   const orgChanged =
     pinnedProject !== undefined && next.zoneId !== pinnedProject.zoneId;
   if (
@@ -179,7 +171,7 @@ export function checkPin(
     return {
       firstTrust: pinnedKey === undefined,
       acceptedRotation: false,
-      ...(fingerprint === undefined ? {} : { fingerprint }),
+      fingerprint,
     };
   }
   const reasons: string[] = [];
@@ -190,10 +182,6 @@ export function checkPin(
   if (orgChanged)
     reasons.push(
       `Organization changed (old: ${pinnedProject.zoneId}, new: ${next.zoneId}, generation: ${pinnedProject.assignmentGeneration} -> ${next.assignmentGeneration}).`,
-    );
-  if (fingerprint === undefined)
-    refuse(
-      `${reasons.join(" ")} The host did not send its signing key yet; run forge auth login after the host is updated.`,
     );
   const code = hostChangeCode({
     origin: target.origin,
@@ -230,14 +218,10 @@ export function checkStartPin(
   return checkPin(
     pin,
     {
-      ...(scope.signingPublicKey === undefined
-        ? {}
-        : {
-            signingPublicKey:
-              typeof scope.signingPublicKey === "string"
-                ? scope.signingPublicKey
-                : "",
-          }),
+      signingPublicKey:
+        typeof scope.signingPublicKey === "string"
+          ? scope.signingPublicKey
+          : "",
       projectId: typeof scope.projectId === "string" ? scope.projectId : "",
       zoneId: typeof scope.zoneId === "string" ? scope.zoneId : "",
       assignmentGeneration:
@@ -317,7 +301,7 @@ export async function verifyLogin(
     };
     if (!expected) return refuse();
     if (
-      expected.signingPublicKey !== undefined &&
+      typeof expected.signingPublicKey !== "string" ||
       expected.signingPublicKey !== signingPublicKey
     )
       refuse(
