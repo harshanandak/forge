@@ -15,3 +15,24 @@ export interface DeviceFiles {
   /** A fresh, empty private directory in the device root; remove() deletes it and its contents. */
   scratch(): { readonly path: string; remove(): void };
 }
+
+declare const directChildProof: unique symbol;
+
+export interface HandleVerifiedChild<T> {
+  readonly [directChildProof]: true;
+  readonly name: string;
+  readonly value: T;
+}
+
+export interface OpenDeviceFolder {
+  list(maxEntries: number): Promise<readonly HandleVerifiedChild<"file">[]>;
+  read(
+    name: string,
+    maxBytes: number,
+  ): Promise<HandleVerifiedChild<Uint8Array>>;
+  close(): Promise<void>;
+}
+
+export interface ReadOnlyDeviceFiles {
+  openChosenFolder(resolvedLocalPath: string): Promise<OpenDeviceFolder>;
+}
