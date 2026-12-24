@@ -108,6 +108,9 @@ function openWrapped(db: Binding): ReplyCache {
   const writeStatement = db.prepare(
     `INSERT INTO replies (op, input, result, fetched_at, read_at) SELECT ?, ?, ?, ?, ? WHERE (SELECT value FROM meta WHERE name = 'invalidations') = ? ON CONFLICT (op, input) DO UPDATE SET result = CASE WHEN ${REPLACE_REPLY} THEN excluded.result ELSE replies.result END, fetched_at = CASE WHEN ${REPLACE_REPLY} THEN excluded.fetched_at ELSE replies.fetched_at END, read_at = max(replies.read_at, excluded.read_at) WHERE ${REPLACE_REPLY} OR excluded.read_at > replies.read_at`,
   );
+  const confirmStatement = db.prepare(
+    "UPDATE replies SET fetched_at = ? WHERE op = ? AND input = ? AND fetched_at = ?",
+  );
   const lastReadStatement = db.prepare(
     "SELECT max(read_at) AS latest FROM replies",
   );
@@ -153,6 +156,12 @@ function openWrapped(db: Binding): ReplyCache {
       return (
         writeStatement.run(op, input, result, fetchedAt, readAt, invalidations)
           .changes > 0
+      );
+    },
+    confirm(op, input, fetchedAt, confirmedAt) {
+      open();
+      return (
+        confirmStatement.run(confirmedAt, op, input, fetchedAt).changes > 0
       );
     },
     hot(since, limit, ops) {
@@ -233,6 +242,7 @@ function openWrapped(db: Binding): ReplyCache {
         readStatement,
         markReadStatement,
         writeStatement,
+        confirmStatement,
         lastReadStatement,
         staleOperation,
         bumpInvalidations,
