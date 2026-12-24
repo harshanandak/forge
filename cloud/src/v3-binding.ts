@@ -6,6 +6,7 @@ import {
   type SignedBinding,
   type IssuerKeys,
 } from "../../src/contract/scope-binding.ts";
+import type { ProjectZone } from "./auth/directory.ts";
 
 type Failure = {
   ok: false;
@@ -13,7 +14,7 @@ type Failure = {
     | "BINDING_INVALID"
     | "BINDING_EXPIRED"
     | "BINDING_AUDIENCE"
-    | "BINDING_GENERATION"
+    | "BINDING_ZONE"
     | "BINDING_REPLAY"
     | "BINDING_POSSESSION";
 };
@@ -25,8 +26,8 @@ export interface NonceStore {
 
 interface Verification {
   pins: IssuerKeys;
-  audience: Pick<BindingV1, "origin" | "project" | "projectId" | "zoneId">;
-  assignmentGeneration: number;
+  audience: Pick<BindingV1, "origin" | "project" | "projectId">;
+  zone: ProjectZone;
   nowSeconds: number;
   enrolled: { deviceId: string; deviceKeyId: string; key: CryptoKey };
   nonces: NonceStore;
@@ -64,7 +65,8 @@ export async function verifyBinding(
   signed: SignedBinding,
   context: Verification,
 ): Promise<Result<BindingV1>> {
-  const { pins, nowSeconds, nonces, assignmentGeneration } = context;
+  const { pins, nowSeconds, nonces } = context;
+  const { zoneId, assignmentGeneration } = context.zone;
   const audience = { ...context.audience };
   const { deviceId, deviceKeyId, key } = context.enrolled;
   const { nonce, signature } = context.proof ?? {};
@@ -73,8 +75,7 @@ export async function verifyBinding(
   if (
     binding.origin !== audience.origin ||
     binding.project !== audience.project ||
-    binding.projectId !== audience.projectId ||
-    binding.zoneId !== audience.zoneId
+    binding.projectId !== audience.projectId
   )
     return { ok: false, code: "BINDING_AUDIENCE" };
   if (
@@ -109,9 +110,10 @@ export async function verifyBinding(
   if (
     !Number.isSafeInteger(assignmentGeneration) ||
     assignmentGeneration < 1 ||
+    binding.zoneId !== zoneId ||
     binding.assignmentGeneration !== assignmentGeneration
   )
-    return { ok: false, code: "BINDING_GENERATION" };
+    return { ok: false, code: "BINDING_ZONE" };
   try {
     if (await nonces.consumeOnce(nonce, Object.freeze(binding)))
       return { ok: true, value: binding };

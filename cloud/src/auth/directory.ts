@@ -41,15 +41,24 @@ export const INVITES = "domain_cloud_invites";
 export const ORGS = "domain_cloud_orgs";
 export const ORG_MEMBERS = "domain_cloud_org_members";
 export const ORG_PROJECTS = "domain_cloud_org_projects";
-const GENERATION_COLUMN = "generation INTEGER NOT NULL DEFAULT 1";
-const GENERATION_TRIGGER = `${ORG_PROJECTS}_generation`;
-const COUNT_EVERY_MOVE = `CREATE TRIGGER ${GENERATION_TRIGGER} AFTER UPDATE OF org_id ON ${ORG_PROJECTS} WHEN NEW.org_id IS NOT OLD.org_id BEGIN SELECT RAISE(ABORT, 'Zone generation is damaged') WHERE typeof(OLD.generation)<>'integer' OR OLD.generation<1 OR OLD.generation>=${Number.MAX_SAFE_INTEGER}; UPDATE ${ORG_PROJECTS} SET generation=OLD.generation+1 WHERE project=NEW.project; END`;
+const ZONES = "cloud_project_zones";
+const COUNT_MOVE = `BEGIN UPDATE ${ZONES} SET org_id=NEW.org_id, generation=generation+1 WHERE project=NEW.project AND org_id IS NOT NEW.org_id; INSERT INTO ${ZONES} (project, org_id, generation) SELECT NEW.project, NEW.org_id, 1 WHERE NOT EXISTS (SELECT 1 FROM ${ZONES} WHERE project=NEW.project); END`;
+const REFUSE_WRITE = `BEGIN SELECT RAISE(ABORT, 'Zone generation is damaged or was written directly'); END`;
+const FOLLOWS_PROJECT = `EXISTS (SELECT 1 FROM ${ORG_PROJECTS} WHERE project=NEW.project AND org_id=NEW.org_id)`;
+const ZONE_SCHEMA = [
+  `CREATE TABLE ${ZONES} (project TEXT NOT NULL PRIMARY KEY, org_id TEXT NOT NULL, generation INTEGER NOT NULL) WITHOUT ROWID`,
+  `CREATE TRIGGER ${ZONES}_count_insert AFTER INSERT ON ${ORG_PROJECTS} ${COUNT_MOVE}`,
+  `CREATE TRIGGER ${ZONES}_count_update AFTER UPDATE ON ${ORG_PROJECTS} ${COUNT_MOVE}`,
+  `CREATE TRIGGER ${ZONES}_guard_delete BEFORE DELETE ON ${ZONES} ${REFUSE_WRITE}`,
+  `CREATE TRIGGER ${ZONES}_guard_insert BEFORE INSERT ON ${ZONES} WHEN (NEW.generation=1 AND NOT EXISTS (SELECT 1 FROM ${ZONES} WHERE project=NEW.project) AND ${FOLLOWS_PROJECT}) IS NOT TRUE ${REFUSE_WRITE}`,
+  `CREATE TRIGGER ${ZONES}_guard_update BEFORE UPDATE ON ${ZONES} WHEN (NEW.project=OLD.project AND NEW.org_id<>OLD.org_id AND typeof(OLD.generation)='integer' AND OLD.generation>=1 AND OLD.generation<${Number.MAX_SAFE_INTEGER} AND NEW.generation=OLD.generation+1 AND ${FOLLOWS_PROJECT}) IS NOT TRUE ${REFUSE_WRITE}`,
+];
 export const DIRECTORY_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS ${MEMBERS} (project TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL, invite_hash TEXT NOT NULL, added_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (project, issuer, subject))`,
   `CREATE TABLE IF NOT EXISTS ${INVITES} (hash TEXT PRIMARY KEY, project TEXT NOT NULL, role TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, used_issuer TEXT, used_subject TEXT, revoked_at INTEGER)`,
   `CREATE TABLE IF NOT EXISTS ${ORGS} (org_id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ${ORG_MEMBERS} (org_id TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL, added_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (org_id, issuer, subject))`,
-  `CREATE TABLE IF NOT EXISTS ${ORG_PROJECTS} (project TEXT PRIMARY KEY, org_id TEXT NOT NULL, added_at INTEGER NOT NULL, ${GENERATION_COLUMN})`,
+  `CREATE TABLE IF NOT EXISTS ${ORG_PROJECTS} (project TEXT PRIMARY KEY, org_id TEXT NOT NULL, added_at INTEGER NOT NULL)`,
   `UPDATE ${MEMBERS} SET role='${MEMBER_ROLE}' WHERE role='tester'`,
   `UPDATE ${INVITES} SET role='${MEMBER_ROLE}' WHERE role='tester'`,
 ];
@@ -172,34 +181,40 @@ export function createOrg(db: SqlDatabase, slug: string, now: number): Org {
   });
 }
 
-const countsMoves = (db: SqlDatabase): boolean =>
-  db.get("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name=?", [
-    GENERATION_TRIGGER,
-  ]) !== undefined;
+const countsMoves = (db: SqlDatabase): boolean => {
+  const stored = db.all(
+    `SELECT sql FROM sqlite_schema WHERE name GLOB '${ZONES}*' ORDER BY name`,
+  );
+  if (stored.length === 0) return false;
+  if (
+    stored.length !== ZONE_SCHEMA.length ||
+    stored.some(({ sql }, index) => sql !== ZONE_SCHEMA[index])
+  )
+    throw failure("UNAVAILABLE", "The project move count is damaged");
+  return true;
+};
 
 export function upgradeProjectZones(db: SqlDatabase): void {
   db.transaction(() => {
     if (countsMoves(db)) return;
-    if (
-      db.get(
-        `SELECT 1 FROM pragma_table_info('${ORG_PROJECTS}') WHERE name='generation'`,
-      ) === undefined
-    )
-      db.run(`ALTER TABLE ${ORG_PROJECTS} ADD COLUMN ${GENERATION_COLUMN}`);
-    db.run(COUNT_EVERY_MOVE);
+    for (const statement of ZONE_SCHEMA) db.run(statement);
+    db.run(
+      `INSERT INTO ${ZONES} (project, org_id, generation) SELECT project, org_id, 1 FROM ${ORG_PROJECTS}`,
+    );
   });
 }
 
 function storedZone(db: SqlDatabase, project: string): ProjectZone | undefined {
   const row = db.get(
-    `SELECT org_id, generation FROM ${ORG_PROJECTS} WHERE project=?`,
+    `SELECT p.org_id, z.org_id AS counted_org, z.generation FROM ${ORG_PROJECTS} p LEFT JOIN ${ZONES} z ON z.project=p.project WHERE p.project=?`,
     [project],
   );
   if (row === undefined) return undefined;
-  const { org_id: zoneId, generation } = row;
+  const { org_id: zoneId, counted_org: countedOrg, generation } = row;
   if (
     typeof zoneId !== "string" ||
     zoneId.trim() === "" ||
+    countedOrg !== zoneId ||
     typeof generation !== "number" ||
     !Number.isSafeInteger(generation) ||
     generation < 1
