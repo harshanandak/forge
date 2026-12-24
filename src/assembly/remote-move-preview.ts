@@ -112,6 +112,8 @@ export async function previewRemoteMove(
         "A move to Forge Cloud cannot be carried out yet; it can only be previewed.",
       (source.state === "empty" || source.state === "partly-restored") &&
         "The source holds no finished project to move.",
+      source.support.selected === false &&
+        "The source is not selected on its Forge Cloud, so it cannot be held or exported.",
       target.state === "in-use" &&
         earlier?.relation !== "this-move" &&
         "The target already holds a project.",
