@@ -68,6 +68,13 @@ const quickTier = "needs.changes.outputs.tier == 'quick'";
 const outsideQuick = "needs.changes.outputs.tier != 'quick'";
 const fullScope = "needs.changes.outputs.scope == 'full'";
 const mainJobsSelected = "needs.changes.outputs.main_jobs == 'true'";
+const sourceScope = "needs.changes.outputs.scope != 'none'";
+const macSelected =
+  "needs.changes.outputs.tier == 'mac' || needs.changes.outputs.tier == 'full'";
+const packagesSelected =
+  "needs.changes.outputs.tier == 'packages' || needs.changes.outputs.tier == 'full'";
+const tierExpression =
+  "${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.event.pull_request.draft && 'quick') || 'merge' }}";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
@@ -181,10 +188,7 @@ test("CI requests checks on merge group commits and keeps the PR triggers", () =
 }, 1_000);
 
 test("Changes selects the tier from the event and draft flag", () => {
-  assert.equal(
-    jobs.changes?.outputs?.tier,
-    "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
-  );
+  assert.equal(jobs.changes?.outputs?.tier, tierExpression);
   assert.equal(gateStep.env?.EVENT, "${{ github.event_name }}");
   assert.equal(gateStep.env?.DRAFT, "${{ github.event.pull_request.draft }}");
   assert.equal(gateStep.env?.TIER, "${{ needs.changes.outputs.tier }}");
@@ -199,12 +203,11 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     cloud: "${{ steps.diff.outputs.cloud }}",
     team: "${{ steps.diff.outputs.team }}",
     native: "${{ steps.diff.outputs.native }}",
-    native_packages: "${{ steps.diff.outputs.native_packages }}",
     main_jobs:
-      "${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
+      "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
     started: "${{ steps.start.outputs.at }}",
-    tier: "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
+    tier: tierExpression,
   });
   assert.deepEqual(
     changes.steps.map((step) => step.id ?? step.uses?.split("@")[0]),
@@ -247,15 +250,11 @@ test("main jobs are selected on a ready PR only by label", () => {
   );
 }, 1_000);
 
-test("main jobs run on push and schedule without a label", () => {
-  assert.match(
-    jobs.changes?.outputs?.main_jobs ?? "",
-    /github\.event_name == 'push'/,
-  );
-  assert.match(
-    jobs.changes?.outputs?.main_jobs ?? "",
-    /github\.event_name == 'schedule'/,
-  );
+test("main jobs run on push and in a full run without a label, never on schedule", () => {
+  const mainJobsOutput = jobs.changes?.outputs?.main_jobs ?? "";
+  assert.match(mainJobsOutput, /github\.event_name == 'push'/);
+  assert.match(mainJobsOutput, /github\.event_name == 'workflow_dispatch'/);
+  assert.doesNotMatch(mainJobsOutput, /schedule/);
 }, 1_000);
 
 test("an unlabeled PR never selects main jobs while a labelled PR always does", () => {
@@ -423,14 +422,14 @@ test("CI_HEAD uses the queued commit and Speed compares its base", () => {
     step.uses?.startsWith("actions/checkout@"),
   );
   assert.deepEqual(checkout?.with, {
-    "fetch-depth": "${{ github.event_name == 'schedule' && 2 || 1 }}",
+    "fetch-depth": "${{ github.event_name == 'workflow_dispatch' && 2 || 1 }}",
   });
   const base = steps.find((step) => step.id === "speed-base-checkout");
-  const scheduledBase = steps[steps.indexOf(base!) - 1];
-  assert.equal(scheduledBase?.id, "speed-schedule-base");
-  assert.equal(scheduledBase?.if, "github.event_name == 'schedule'");
+  const parent = steps[steps.indexOf(base!) - 1];
+  assert.equal(parent?.id, "speed-parent");
+  assert.equal(parent?.if, "github.event_name == 'workflow_dispatch'");
   assert.equal(
-    scheduledBase?.run?.trim(),
+    parent?.run?.trim(),
     [
       "base=$(git rev-parse --verify HEAD^1)",
       'echo "sha=$base" >> "$GITHUB_OUTPUT"',
@@ -438,7 +437,7 @@ test("CI_HEAD uses the queued commit and Speed compares its base", () => {
   );
   assert.equal(
     base?.with?.ref,
-    "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || steps.speed-schedule-base.outputs.sha }}",
+    "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || steps.speed-parent.outputs.sha }}",
   );
 }, 1_000);
 
@@ -455,6 +454,8 @@ test("packed CI builds and tests share the event commit", () => {
     "verify",
     "verify-windows",
     "verify-main",
+    "verify-macos",
+    "verify-packed",
     "verify-node26",
   ]) {
     const step = checkout(id);
@@ -506,6 +507,8 @@ test("CI restores Bun's package cache before each job's first install", () => {
 
 test("Changes selects Windows coverage for PRs and merge groups", () => {
   const diff = jobs.changes?.steps.find((step) => step.id === "diff");
+  assert.equal(diff?.env?.EVENT, "${{ github.event_name }}");
+  assert.equal(diff?.env?.SCHEDULED_RUN, "${{ inputs.run }}");
   assert.equal(
     diff?.env?.BASE_SHA,
     "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
@@ -520,7 +523,6 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
     cloud: "CLOUD_CHANGED",
     team: "TEAM_CHANGED",
     native: "NATIVE_CHANGED",
-    native_packages: "NATIVE_PACKAGES_CHANGED",
   })) {
     assert.equal(
       jobs.changes?.outputs?.[output],
@@ -554,7 +556,7 @@ test("CI scopes subsystem installs and builds without skipping core jobs", () =>
 test("Quick runs structure, lint, format and typecheck", () => {
   const structure = jobs.structure!;
   assert.equal(structure.needs, "changes");
-  assert.equal(structure.if, undefined);
+  assert.equal(structure.if, sourceScope);
   assert.equal(
     structure.name,
     `\${{ ${quickTier} && 'Quick' || 'Structure guards' }}`,
@@ -598,9 +600,7 @@ test("Quick runs structure, lint, format and typecheck", () => {
 test("Heavy jobs wait for Changes and skip Quick", () => {
   for (const [id, predicate] of Object.entries({
     "pr-title": "github.event_name == 'pull_request'",
-    static: undefined,
-    pack: `(${fullScope} || ${mainJobsSelected})`,
-    "serve-conformance": `(${fullScope} || ${mainJobsSelected})`,
+    static: sourceScope,
     speed: fullScope,
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
     verify: `github.event_name != 'pull_request' && ${fullScope}`,
@@ -608,18 +608,19 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
     "verify-windows": `${fullScope} && needs.changes.outputs.windows == 'true'`,
     native: "needs.changes.outputs.native == 'true'",
   })) {
-    assert.deepEqual(
-      jobs[id]?.needs,
-      id === "verify" || id === "serve-conformance"
-        ? ["changes", "pack"]
-        : "changes",
-      id,
-    );
-    assert.equal(
-      jobs[id]?.if,
-      [predicate, outsideQuick].filter(Boolean).join(" && "),
-      id,
-    );
+    assert.equal(jobs[id]?.needs, "changes", id);
+    assert.equal(jobs[id]?.if, `${predicate} && ${outsideQuick}`, id);
+  }
+  for (const [id, predicate, needs] of [
+    ["pack", packagesSelected, "changes"],
+    ["serve-conformance", packagesSelected, ["changes", "pack"]],
+    ["verify-packed", packagesSelected, ["changes", "pack"]],
+    ["native-packages", packagesSelected, "changes"],
+    ["verify-macos", macSelected, "changes"],
+    ["native-macos", macSelected, "changes"],
+  ] as const) {
+    assert.equal(jobs[id]?.if, predicate, id);
+    assert.deepEqual(jobs[id]?.needs, needs, id);
   }
   const otherJobs = Object.keys(jobs).filter((id) => id !== "ci-gate");
   assert.equal(gate.if, "always()");
@@ -647,8 +648,12 @@ test("Native client CI covers Linux, macOS and Windows with the Rust checks", ()
     `needs.changes.outputs.native == 'true' && ${outsideQuick}`,
   );
   assert.deepEqual(native.strategy?.matrix, {
-    os: ["ubuntu-latest", "macos-latest", "windows-latest"],
+    os: ["ubuntu-latest", "windows-latest"],
   });
+  const macos = jobs["native-macos"]!;
+  assert.equal(macos["runs-on"], "macos-latest");
+  assert.equal(macos["timeout-minutes"], native["timeout-minutes"]);
+  assert.deepEqual(macos.steps, native.steps);
   assert.equal(native.steps[0]?.uses?.split("@")[0], "actions/checkout");
   assert.equal(native.steps[0]?.with?.ref, "${{ env.CI_HEAD }}");
   assert.deepEqual(
@@ -710,10 +715,7 @@ test("Native client CI covers Linux, macOS and Windows with the Rust checks", ()
 test("Native package CI builds, packs, checks, runs and uploads every table target", () => {
   const job = jobs["native-packages"]!;
   assert.equal(job.needs, "changes");
-  assert.equal(
-    job.if,
-    `(needs.changes.outputs.native_packages == 'true' && ${outsideQuick}) || github.event_name == 'push'`,
-  );
+  assert.equal(job.if, packagesSelected);
   const { include: rows = [] } = job.strategy?.matrix as {
     include?: Record<string, string>[];
   };
@@ -825,7 +827,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
   assert.deepEqual(workflow.on.push, { branches: ["main"] });
   assert.deepEqual(jobs.verify?.strategy?.matrix, {
     include: [
-      { os: "ubuntu-latest", node: "24", suite: "all", shard: "1/2" },
+      { os: "ubuntu-latest", node: "24", suite: "tests", shard: "1/2" },
       { os: "ubuntu-latest", node: "24", suite: "tests", shard: "2/2" },
     ],
   });
@@ -840,34 +842,44 @@ test("CI pins the exact verification matrices and their event policy", () => {
   assert.deepEqual(jobs["verify-windows"]?.steps, jobs.verify?.steps);
   assert.deepEqual(jobs["verify-main"]?.strategy?.matrix, {
     include: [
-      { os: "ubuntu-latest", node: "26", suite: "all", shard: "1/2" },
+      { os: "ubuntu-latest", node: "26", suite: "tests", shard: "1/2" },
       { os: "ubuntu-latest", node: "26", suite: "tests", shard: "2/2" },
-      { os: "macos-latest", node: "24", suite: "all", shard: "1/3" },
-      { os: "macos-latest", node: "24", suite: "tests", shard: "2/3" },
-      { os: "macos-latest", node: "24", suite: "tests", shard: "3/3" },
-      { os: "windows-latest", node: "24", suite: "pack" },
     ],
   });
+  assert.deepEqual(jobs["verify-macos"]?.strategy?.matrix, {
+    include: ["1/3", "2/3", "3/3"].map((shard) => ({
+      os: "macos-latest",
+      node: "24",
+      suite: "tests",
+      shard,
+    })),
+  });
+  assert.deepEqual(jobs["verify-packed"]?.strategy?.matrix, {
+    include: [
+      { os: "ubuntu-latest", node: "24", suite: "pack" },
+      { os: "ubuntu-latest", node: "26", suite: "pack" },
+      { os: "macos-latest", node: "24", suite: "pack" },
+      { os: "macos-latest", node: "26", suite: "pack" },
+      { os: "windows-latest", node: "24", suite: "pack" },
+      { os: "windows-latest", node: "26", suite: "pack" },
+    ],
+  });
+  for (const id of ["verify-macos", "verify-packed"])
+    assert.deepEqual(jobs[id]?.steps, jobs.verify?.steps, id);
   assert.deepEqual(jobs["verify-node26"]?.strategy?.matrix, {
     include: [
       { os: "windows-latest", node: "26", suite: "tests", shard: "1/3" },
       { os: "windows-latest", node: "26", suite: "tests", shard: "2/3" },
       { os: "windows-latest", node: "26", suite: "tests", shard: "3/3" },
-      { os: "windows-latest", node: "26", suite: "pack" },
-      { os: "macos-latest", node: "26", suite: "pack" },
     ],
   });
   assert.deepEqual(jobs.speed?.strategy?.matrix, { os: ["ubuntu-latest"] });
   assert.deepEqual(jobs["speed-windows"]?.strategy?.matrix, {
     os: ["windows-latest"],
   });
-  for (const [id, needs] of [
-    ["verify-main", ["changes", "pack"]],
-    ["verify-node26", ["changes", "pack"]],
-    ["speed-windows", "changes"],
-  ] as const) {
+  for (const id of ["verify-main", "verify-node26", "speed-windows"]) {
     assert.equal(jobs[id]?.if, mainJobsSelected, id);
-    assert.deepEqual(jobs[id]?.needs, needs, id);
+    assert.equal(jobs[id]?.needs, "changes", id);
     const key = id.toUpperCase().replace("-", "_");
     assert.equal(gateStep.env?.[key], `\${{ needs.${id}.result }}`);
   }
@@ -876,7 +888,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
-  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE NATIVE_PACKAGES COMMENT_GUARD";
+  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_MACOS VERIFY_PACKED VERIFY_NODE26 NATIVE NATIVE_MACOS NATIVE_PACKAGES COMMENT_GUARD";
 const subsystemFlags = ["CLOUD_CHANGED", "TEAM_CHANGED"] as const;
 const skippedSubsystems = {
   CLOUD_CHANGED: "false",
@@ -893,29 +905,32 @@ const fixture = {
   CLOUD_CHANGED: "true",
   TEAM_CHANGED: "true",
   NATIVE_CHANGED: "false",
-  NATIVE_PACKAGES_CHANGED: "false",
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
-const ready = `${docs} PACK SERVE_CONFORMANCE SPEED VERIFY_PR`;
+const ready = `${docs} SPEED VERIFY_PR`;
 const draft = { DRAFT: "true", TIER: "quick" };
 const windows = { WINDOWS_CHANGED: "true" };
 const comment = { ...windows, GUARD_CHANGED: "true" };
 const allRisks = { ...windows, GUARD_CHANGED: "true" };
 const full = {
   ...allRisks,
+  EVENT: "workflow_dispatch",
   DRAFT: "",
   TIER: "full",
   MAIN_JOBS: "true",
   NATIVE_CHANGED: "true",
-  NATIVE_PACKAGES_CHANGED: "true",
 };
+const push = { ...full, EVENT: "push", TIER: "main" };
+const nightly = { EVENT: "schedule", DRAFT: "", TIER: "mac", SCOPE: "none" };
+const packageRun = { ...nightly, TIER: "packages" };
 const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
-const fullJobs =
-  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 NATIVE NATIVE_PACKAGES COMMENT_GUARD";
+const pushJobs = `CHANGES STRUCTURE STATIC SPEED VERIFY VERIFY_WINDOWS ${mainJobs} NATIVE COMMENT_GUARD`;
+const macJobs = "VERIFY_MACOS NATIVE_MACOS";
+const packageJobs = "PACK SERVE_CONFORMANCE VERIFY_PACKED NATIVE_PACKAGES";
+const fullJobs = `${pushJobs} ${macJobs} ${packageJobs}`;
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
-const mergeJobs =
-  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED VERIFY";
+const mergeJobs = "CHANGES STRUCTURE STATIC SPEED VERIFY";
 
 function evaluateGate(passedJobs: string, overrides: NodeJS.ProcessEnv) {
   const passed = passedJobs.split(" ");
@@ -961,7 +976,7 @@ const expectedJobs: [string, string, Record<string, string>][] = [
   ["ready code PR", ready, {}],
   [
     "ready docs PR with main jobs",
-    `${docs} PACK SERVE_CONFORMANCE ${mainJobs}`,
+    `${docs} ${mainJobs}`,
     { ...skippedSubsystems, SCOPE: "docs", MAIN_JOBS: "true" },
   ],
   [
@@ -969,33 +984,58 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     `${ready} ${mainJobs}`,
     { MAIN_JOBS: "true" },
   ],
-  [
-    "parity-only PR",
-    `${ready} NATIVE`,
-    { NATIVE_CHANGED: "true", NATIVE_PACKAGES_CHANGED: "false" },
-  ],
-  [
-    "native-change PR",
-    `${ready} NATIVE NATIVE_PACKAGES`,
-    { NATIVE_CHANGED: "true", NATIVE_PACKAGES_CHANGED: "true" },
-  ],
+  ["native-change PR", `${ready} NATIVE`, { NATIVE_CHANGED: "true" }],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
   ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
   ["merge group", mergeJobs, mergeGroup],
   [
     "native merge group",
-    `${mergeJobs} NATIVE NATIVE_PACKAGES`,
-    { ...mergeGroup, NATIVE_CHANGED: "true", NATIVE_PACKAGES_CHANGED: "true" },
+    `${mergeJobs} NATIVE`,
+    { ...mergeGroup, NATIVE_CHANGED: "true" },
   ],
   [
     "Windows-risk merge group",
     `${mergeJobs} VERIFY_WINDOWS`,
     { ...mergeGroup, ...windows },
   ],
-  ["main push", fullJobs, { ...full, EVENT: "push" }],
-  ["nightly", fullJobs, { ...full, EVENT: "schedule" }],
+  ["main push", pushJobs, push],
+  ["full run", fullJobs, full],
+  ["nightly Mac run", `CHANGES ${macJobs}`, nightly],
+  ["package run", `CHANGES ${packageJobs}`, packageRun],
 ];
+
+const conditionInputs: Record<string, string> = {
+  "github.event_name": "EVENT",
+  "needs.changes.outputs.tier": "TIER",
+  "needs.changes.outputs.scope": "SCOPE",
+  "needs.changes.outputs.main_jobs": "MAIN_JOBS",
+  "needs.changes.outputs.windows": "WINDOWS_CHANGED",
+  "needs.changes.outputs.comment_guard": "GUARD_CHANGED",
+  "needs.changes.outputs.native": "NATIVE_CHANGED",
+};
+function selects(condition: string, env: Record<string, string>) {
+  return condition.split(" || ").some((option) =>
+    option.split(" && ").every((term) => {
+      const [, name = "", operator, wanted] =
+        /^(\S+) (==|!=) '([^']*)'$/.exec(term) ?? [];
+      const input = conditionInputs[name];
+      assert.ok(input, `unsupported job condition: ${term}`);
+      return (env[input] === wanted) === (operator === "==");
+    }),
+  );
+}
+
 for (const [event, passed, env] of expectedJobs) {
+  test(`${event} selects exactly the jobs its CI Gate requires`, () => {
+    const selected = Object.entries(jobs).flatMap(([id, job]) =>
+      id !== "ci-gate" &&
+      (job.if === undefined || selects(job.if, { ...fixture, ...env }))
+        ? [id.toUpperCase().replaceAll("-", "_")]
+        : [],
+    );
+    assert.deepEqual(selected.sort(), passed.split(" ").sort());
+  }, 1_000);
+
   test(`${event} CI Gate follows the expected policy`, () => {
     const result = evaluateGate(passed, env);
     if (env.DRAFT === "true") {
@@ -1034,26 +1074,30 @@ const failures: [Record<string, string>, string][] = [
   [{ MAIN_JOBS: "" }, "unexpected main job selection"],
   [{ ...draft, MAIN_JOBS: "true" }, "unexpected main job selection"],
   [{ ...mergeGroup, MAIN_JOBS: "true" }, "unexpected main job selection"],
-  [
-    { ...full, EVENT: "push", MAIN_JOBS: "false" },
-    "unexpected main job selection",
-  ],
-  [{ ...full, EVENT: "workflow_dispatch" }, "unexpected CI tier"],
+  [{ ...push, MAIN_JOBS: "false" }, "unexpected main job selection"],
+  [{ ...full, MAIN_JOBS: "false" }, "unexpected main job selection"],
+  [{ ...nightly, MAIN_JOBS: "true" }, "unexpected main job selection"],
+  [{ ...push, TIER: "full" }, "unexpected CI tier"],
+  [{ ...full, TIER: "main" }, "unexpected CI tier"],
+  [{ ...full, TIER: "packages" }, "unexpected CI tier"],
+  [{ ...full, EVENT: "schedule" }, "unexpected CI tier"],
+  [{ TIER: "mac" }, "unexpected CI tier"],
+  [{ TIER: "packages" }, "unexpected CI tier"],
   [{ ...mergeGroup, TIER: "full" }, "unexpected CI tier"],
   [{ ...mergeGroup, DRAFT: "false" }, "unexpected CI tier"],
   [{ ...mergeGroup, SCOPE: "docs" }, "unexpected scope"],
   [{ SCOPE: "other" }, "unexpected scope"],
-  [{ ...full, EVENT: "schedule", SCOPE: "docs" }, "unexpected scope"],
-  [{ ...full, EVENT: "push", SCOPE: "docs" }, "unexpected scope"],
-  [
-    { ...full, EVENT: "schedule", WINDOWS_CHANGED: "false" },
-    "full tier selections",
-  ],
-  [
-    { ...full, EVENT: "push", NATIVE_PACKAGES_CHANGED: "false" },
-    "full tier selections",
-  ],
-  [{ ...full, EVENT: "push", NATIVE_CHANGED: "false" }, "full tier selections"],
+  [{ SCOPE: "none" }, "unexpected scope"],
+  [{ ...nightly, SCOPE: "docs" }, "unexpected scope"],
+  [{ ...packageRun, SCOPE: "full" }, "unexpected scope"],
+  [{ ...push, SCOPE: "docs" }, "unexpected scope"],
+  [{ ...push, SCOPE: "none" }, "unexpected scope"],
+  [{ ...full, SCOPE: "none" }, "unexpected scope"],
+  [{ ...full, WINDOWS_CHANGED: "false" }, "full tier selections"],
+  [{ ...push, GUARD_CHANGED: "false" }, "full tier selections"],
+  [{ ...push, NATIVE_CHANGED: "false" }, "full tier selections"],
+  [{ ...nightly, WINDOWS_CHANGED: "true" }, "scheduled run selections"],
+  [{ ...packageRun, NATIVE_CHANGED: "true" }, "scheduled run selections"],
 ];
 for (const [overrides, diagnostic] of failures) {
   test(`CI Gate rejects ${JSON.stringify(overrides)}`, () => {
@@ -1063,16 +1107,20 @@ for (const [overrides, diagnostic] of failures) {
   }, 10_000);
 }
 
-for (const event of ["push", "schedule"]) {
+for (const [event, passed, env, label] of [
+  ["push", pushJobs, push, "full tier"],
+  ["full run", fullJobs, full, "full tier"],
+  ["nightly", `CHANGES ${macJobs}`, nightly, "scheduled run"],
+  ["package run", `CHANGES ${packageJobs}`, packageRun, "scheduled run"],
+] as const) {
   for (const flag of subsystemFlags) {
     test(`${event} CI Gate rejects missing or false ${flag}`, () => {
       for (const value of [undefined, "false"]) {
-        const result = evaluateGate(fullJobs, {
-          ...full,
-          EVENT: event,
-          [flag]: value,
-        });
-        assert.match(result.log, /full tier subsystem selections finished as/);
+        const result = evaluateGate(passed, { ...env, [flag]: value });
+        assert.ok(
+          result.log.includes(`${label} subsystem selections finished as`),
+          result.log,
+        );
         assert.equal(result.exit, 1, result.log);
       }
     }, 10_000);
@@ -1084,11 +1132,8 @@ test("CI Gate accepts skipped subsystems for a packaged documentation PR", () =>
   assert.equal(result.exit, 0, result.log);
 }, 10_000);
 
-test("CI Gate accepts only skipped native packaging for parity-only PRs and rejects non-skipped outcomes", () => {
-  const parityEnv = {
-    NATIVE_CHANGED: "true",
-    NATIVE_PACKAGES_CHANGED: "false",
-  };
+test("CI Gate accepts only skipped native packaging for native PRs and rejects non-skipped outcomes", () => {
+  const parityEnv = { NATIVE_CHANGED: "true" };
   const skipped = evaluateGate(`${ready} NATIVE`, {
     ...parityEnv,
     NATIVE_PACKAGES: "skipped",
@@ -1109,12 +1154,7 @@ test("CI Gate accepts only skipped native packaging for parity-only PRs and reje
   }
 }, 10_000);
 
-for (const flag of [
-  "WINDOWS_CHANGED",
-  "GUARD_CHANGED",
-  "NATIVE_CHANGED",
-  "NATIVE_PACKAGES_CHANGED",
-]) {
+for (const flag of ["WINDOWS_CHANGED", "GUARD_CHANGED", "NATIVE_CHANGED"]) {
   test(`CI Gate rejects a malformed ${flag}`, () => {
     for (const [, passed, env] of expectedJobs) {
       for (const value of ["", "False", "0"]) {

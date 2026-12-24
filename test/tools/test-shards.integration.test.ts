@@ -619,7 +619,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       "src/a.ts",
     ]);
     expect(scopeOf(changedPaths(base, base, work))).toBe("full");
-    for (const event of ["push", "schedule"]) {
+    for (const event of ["push", "workflow_dispatch"]) {
       const main = spawnSync(
         process.execPath,
         [resolve("tools/ci/change-scope.ts")],
@@ -1071,7 +1071,7 @@ test("Windows admission and the main matrices use their Changes selections", () 
   const node26 = jobs["verify-node26"]!;
   const mainJobsCondition = "needs.changes.outputs.main_jobs == 'true'";
   expect(node26.if).toBe(mainJobsCondition);
-  expect(node26.needs).toEqual(["changes", "pack"]);
+  expect(node26.needs).toBe("changes");
   expect(node26["timeout-minutes"]).toBe(20);
   expect(node26.steps).toEqual(jobs["verify"]!.steps);
   const mainOnly = jobs["verify-main"]!;
@@ -1083,6 +1083,7 @@ test("Windows admission and the main matrices use their Changes selections", () 
     ...jobs["verify"]!.strategy!.matrix.include,
     ...jobs["verify-windows"]!.strategy!.matrix.include,
     ...mainOnly.strategy!.matrix.include,
+    ...jobs["verify-macos"]!.strategy!.matrix.include,
   ];
   const windows24 = fullMatrix.filter((leg) => leg.os === "windows-latest");
   expect(windows24).toEqual([
@@ -1090,24 +1091,34 @@ test("Windows admission and the main matrices use their Changes selections", () 
     { os: "windows-latest", node: "24", suite: "tests", shard: "2/4" },
     { os: "windows-latest", node: "24", suite: "tests", shard: "3/4" },
     { os: "windows-latest", node: "24", suite: "tests", shard: "4/4" },
-    { os: "windows-latest", node: "24", suite: "pack" },
   ]);
   expect(node26.strategy!.matrix.include).toEqual([
     { os: "windows-latest", node: "26", suite: "tests", shard: "1/3" },
     { os: "windows-latest", node: "26", suite: "tests", shard: "2/3" },
     { os: "windows-latest", node: "26", suite: "tests", shard: "3/3" },
-    { os: "windows-latest", node: "26", suite: "pack" },
-    { os: "macos-latest", node: "26", suite: "pack" },
   ]);
+  const packed = jobs["verify-packed"]!;
+  expect(packed.needs).toEqual(["changes", "pack"]);
+  expect(packed.steps).toEqual(jobs["verify"]!.steps);
+  expect(packed.strategy!.matrix.include).toEqual(
+    ["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) =>
+      ["24", "26"].map((node) => ({ os, node, suite: "pack" })),
+    ),
+  );
   expect(
     fullMatrix.some((leg) => leg.os === "macos-latest" && leg.node === "26"),
   ).toBe(false);
 }, 1000);
 
+const tiers: Record<string, string> = {
+  pull_request: "merge",
+  push: "main",
+  workflow_dispatch: "full",
+};
 const unselectedPr = {
   scope: "full",
   event: "pull_request",
-  pack: "success",
+  pack: "skipped",
   verify: "skipped",
   mainJobs: false,
   expected: 0,
@@ -1123,7 +1134,7 @@ test.each(
       ...selectedPr,
       scope: "docs",
       verify: "skipped",
-      pack: "skipped",
+      pack: "success",
       expected: 1,
     },
     ...["node26", "verifyMain", "speedWindows"].flatMap((job) => [
@@ -1137,22 +1148,22 @@ test.each(
     {
       scope: "full",
       event: "push",
-      pack: "success",
+      pack: "skipped",
       verify: "success",
       expected: 0,
     },
     {
       scope: "full",
-      event: "schedule",
+      event: "workflow_dispatch",
       pack: "success",
       verify: "success",
       expected: 0,
     },
     ...["failure", "cancelled", "skipped"].flatMap((node26) =>
-      ["push", "schedule"].map((event) => ({
+      ["push", "workflow_dispatch"].map((event) => ({
         scope: "full",
         event,
-        pack: "success",
+        pack: event === "push" ? "skipped" : "success",
         verify: "success",
         node26,
         expected: 1,
@@ -1162,12 +1173,12 @@ test.each(
       {
         scope: "full",
         event: "pull_request",
-        pack: "success",
+        pack: "skipped",
         verify: result,
         expected: 1,
       },
     ]),
-    ...["failure", "cancelled", "skipped"].flatMap((result) => [
+    ...["failure", "cancelled", "success"].flatMap((result) => [
       {
         scope: "full",
         event: "pull_request",
@@ -1175,7 +1186,21 @@ test.each(
         verify: "skipped",
         expected: 1,
       },
+      {
+        scope: "full",
+        event: "push",
+        pack: result,
+        verify: "success",
+        expected: 1,
+      },
     ]),
+    ...["failure", "cancelled", "skipped"].map((result) => ({
+      scope: "full",
+      event: "workflow_dispatch",
+      pack: result,
+      verify: "success",
+      expected: 1,
+    })),
     {
       scope: "docs",
       event: "pull_request",
@@ -1218,7 +1243,7 @@ test.each(
         changes,
         scope: "full",
         event: "pull_request",
-        pack: "success",
+        pack: "skipped",
         verify: "skipped",
         expected: 1,
       },
@@ -1234,7 +1259,7 @@ test.each(
     ...["failure", "cancelled", "skipped"].map((commentGuard) => ({
       scope: "full",
       event: "pull_request",
-      pack: "success",
+      pack: "skipped",
       verify: "skipped",
       commentGuard,
       expected: 1,
@@ -1250,7 +1275,7 @@ test.each(
     ...["failure", "cancelled", "skipped"].map((speed) => ({
       scope: "full",
       event: "pull_request",
-      pack: "success",
+      pack: "skipped",
       verify: "skipped",
       speed,
       expected: 1,
@@ -1266,7 +1291,7 @@ test.each(
     ...["skipped", "success", "failure", "cancelled"].map((commentGuard) => ({
       scope: "full",
       event: "pull_request",
-      pack: "success",
+      pack: "skipped",
       verify: "skipped",
       guardChanged: "false",
       commentGuard,
@@ -1323,12 +1348,13 @@ test.each(
     const subsystemChanged = String(
       event !== "pull_request" || scope !== "docs",
     );
+    const fullRun = event === "workflow_dispatch" ? "success" : "skipped";
     const result = spawnSync("bash", ["-c", gate.steps[0]!.run], {
       env: {
         ...process.env,
         EVENT: event,
         DRAFT: event === "pull_request" ? "false" : "",
-        TIER: event === "pull_request" ? "merge" : "full",
+        TIER: tiers[event],
         SCOPE: scope,
         MAIN_JOBS: String(mainJobs),
         STARTED: "",
@@ -1340,15 +1366,17 @@ test.each(
           event === "pull_request" && scope === "full" ? "success" : "skipped",
         VERIFY_WINDOWS: windowsChanged ? "success" : "skipped",
         VERIFY_MAIN: verifyMain,
+        VERIFY_MACOS: fullRun,
+        VERIFY_PACKED: fullRun,
         VERIFY_NODE26: node26,
         NATIVE: event === "pull_request" ? "skipped" : "success",
-        NATIVE_PACKAGES: event === "pull_request" ? "skipped" : "success",
+        NATIVE_MACOS: fullRun,
+        NATIVE_PACKAGES: fullRun,
         WINDOWS_CHANGED: String(windowsChanged),
         GUARD_CHANGED: guardChanged,
         CLOUD_CHANGED: subsystemChanged,
         TEAM_CHANGED: subsystemChanged,
         NATIVE_CHANGED: String(event !== "pull_request"),
-        NATIVE_PACKAGES_CHANGED: String(event !== "pull_request"),
         PACK: pack,
         SERVE_CONFORMANCE: pack,
         SPEED: speed,

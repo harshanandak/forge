@@ -256,14 +256,24 @@ for (const [name, latest] of [
 
 // Jobs GitHub never created: absent from the attempt's job list, not skipped.
 // The CI Gate reports them as 'abandoned'. Names mirror ci.yml's `needs`.
-const node26Name =
-  "Verify Node 26 (${{ matrix.os }}, ${{ matrix.suite }}) ${{ matrix.shard }}";
+const node26Name = "Verify Node 26 (windows-latest, tests) ${{ matrix.shard }}";
+const verifyMacosName =
+  "Verify main (macos-latest, Node 24, tests, shard ${{ matrix.shard }})";
+const verifyPackedName =
+  "Verify packed (${{ matrix.os }}, Node ${{ matrix.node }})";
+const nativeMacosName = "Native client on macOS";
 const speedMainName = "Speed main (${{ matrix.os }}, Node 24)";
 const nativeName = "Native client (${{ matrix.os }})";
 const nativePackagesName = "Native packages (${{ matrix.key }})";
 const mainOnlyNames = [
   speedMainName,
-  "Verify main (${{ matrix.os }}, Node ${{ matrix.node }}${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",
+  "Verify main (ubuntu-latest, Node 26, tests, shard ${{ matrix.shard }})",
+];
+const scheduledOnlyNames = [
+  verifyMacosName,
+  verifyPackedName,
+  nativeMacosName,
+  nativePackagesName,
 ];
 const needed = [
   "Changes",
@@ -366,7 +376,7 @@ const ciJobs = (
               os: string;
               node: string;
               suite: string;
-              shard?: string;
+              shard: string;
             }[];
           };
         };
@@ -376,7 +386,7 @@ const ciJobs = (
 ).jobs;
 const verifyMainNames = ciJobs["verify-main"].strategy.matrix.include.map(
   ({ os, node, suite, shard }) =>
-    `Verify main (${os}, Node ${node}${suite === "all" ? "" : `, ${suite}`}${shard ? `, shard ${shard}` : ""})`,
+    `Verify main (${os}, Node ${node}, ${suite}, shard ${shard})`,
 );
 const verifyPrNames = ["1/2", "2/2"].map(
   (shard) => `Verify affected (ubuntu-latest, Node 24, shard ${shard})`,
@@ -388,7 +398,7 @@ const complete = [
   named("Comment guard (windows-latest, Node 24)"),
   named("Speed (ubuntu-latest, Node 24)"),
   ...[
-    "ubuntu-latest, Node 24, shard 1/2",
+    "ubuntu-latest, Node 24, tests, shard 1/2",
     "ubuntu-latest, Node 24, tests, shard 2/2",
     "windows-latest, Node 24, tests, shard 1/4",
     "windows-latest, Node 24, tests, shard 2/4",
@@ -397,7 +407,7 @@ const complete = [
   ].map((leg) => named(`Verify (${leg})`)),
   ...verifyPrNames.map(named),
   ...verifyMainNames.map(named),
-  ...[node26Name, speedMainName, nativeName, nativePackagesName].map(
+  ...[node26Name, speedMainName, nativeName, ...scheduledOnlyNames].map(
     (name) => ({
       ...skipped,
       name,
@@ -449,9 +459,12 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
     "Verify (ubuntu-latest",
     "Verify (windows-latest",
     "Verify affected (",
-    "Verify main (",
+    "Verify main (ubuntu-latest",
+    "Verify main (macos-latest",
+    "Verify packed (",
     "Verify Node 26 (",
     "Native client (",
+    "Native client on macOS",
     "Native packages (",
   ]) {
     const withoutJob = jobs.filter((job) => !job.name.startsWith(prefix));
@@ -470,9 +483,11 @@ test("a failed ready PR with optional and main-only jobs skipped has no missing 
   expect(
     detected.filter((name) => name.startsWith("Speed main (")),
   ).toHaveLength(1);
-  expect(
-    detected.filter((name) => name.startsWith("Verify main (")),
-  ).toHaveLength(verifyMainNames.length);
+  expect(detected.filter((name) => name === mainOnlyNames[1])).toHaveLength(
+    verifyMainNames.length,
+  );
+  expect(detected.filter((name) => name === verifyMacosName)).toHaveLength(3);
+  expect(detected.filter((name) => name === verifyPackedName)).toHaveLength(6);
   const skippedJobs = [
     ciJobs["verify-windows"].name,
     mainOnlyNames[1]!,
@@ -544,7 +559,44 @@ test.each([...verifyMainNames, ...verifyPrNames])(
   1000,
 );
 
-test("does not rerun a red draft with GitHub's rewritten Verify name", () => {
+test.each(["mac", "packages"])(
+  "judges a scheduled run by the job names under its %s caller",
+  (caller) => {
+    const called = (jobs: CiJob[]) =>
+      output([
+        named("Main moved"),
+        ...[...jobs, gate].map((job) => ({
+          ...job,
+          name: `${caller} / ${job.name}`,
+        })),
+      ]);
+    const unstarted = complete.map((job) =>
+      job.name === "Pack artifact" ? { ...unacquired, name: job.name } : job,
+    );
+    expect(called(complete)).toContain("rerun=false");
+    expect(called(unstarted)).toContain("rerun=true");
+    expect(called(unstarted)).toContain("scope=failed");
+    expect(called(noVerify)).toContain("rerun=true");
+    expect(called(noVerify)).toContain("scope=all");
+    expect(called([...unstarted, realFailure])).toContain("rerun=false");
+  },
+  1000,
+);
+
+test("matches GitHub's rewritten name of a skipped matrix by its literal start", () => {
+  const template =
+    "Verify (ubuntu-latest, Node 24${{ matrix.suite != 'all' && format(', {0}', matrix.suite) || '' }})";
+  const rewritten =
+    "Verify (ubuntu-latest, Node 24${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }})";
+  const decision = decideRerun(
+    { ...run, jobs: [{ ...skipped, name: rewritten }, gate] },
+    current,
+    [template, template],
+  );
+  expect(decision.rerun).toBe(false);
+}, 1000);
+
+test("does not rerun a red draft whose skipped matrices keep their template names", () => {
   const jobs = [
     named("Changes"),
     named("Quick"),
@@ -554,14 +606,14 @@ test("does not rerun a red draft with GitHub's rewritten Verify name", () => {
       "PR title",
       "Pack artifact",
       "Serve conformance (packed)",
-      "Verify Node 26 (${{ matrix.os }}, ${{ matrix.suite }}) ${{ matrix.shard }}",
+      node26Name,
       "Comment guard (windows-latest, Node 24)",
-      "Verify (ubuntu-latest, Node 24${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",
+      "Verify (ubuntu-latest, Node 24, tests, shard ${{ matrix.shard }})",
       ciJobs["verify-windows"].name,
       ciJobs["verify-pr"].name,
       nativeName,
-      nativePackagesName,
       ...mainOnlyNames,
+      ...scheduledOnlyNames,
     ].map((name) => ({ ...skipped, name })),
     gate,
   ];
@@ -580,7 +632,7 @@ test("recognizes a skipped matrix whose name matches the literal template", () =
 test("reruns everything when the only created Verify leg was skipped", () => {
   const lines = output([
     ...noVerify,
-    { ...skipped, name: "Verify (ubuntu-latest, Node 24, shard 1/2)" },
+    { ...skipped, name: "Verify (ubuntu-latest, Node 24, tests, shard 1/2)" },
     gate,
   ]);
   expect(lines).toContain("rerun=true");

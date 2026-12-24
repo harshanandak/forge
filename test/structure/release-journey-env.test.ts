@@ -130,8 +130,10 @@ describe("Accidental packed journey environment drift between CI and Release. Co
     });
     assert.deepEqual(ciJobs, [
       "verify",
+      "verify-macos",
       "verify-main",
       "verify-node26",
+      "verify-packed",
       "verify-pr",
       "verify-windows",
     ]);
