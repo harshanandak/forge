@@ -1,0 +1,471 @@
+import { expect, test } from "bun:test";
+import { loadEntry, memoryState, ownerApproval } from "./lib.ts";
+
+const timeout = 30_000;
+const approval = { by: "agent", reason: "Restore cross-page links" };
+const sourceId = "0123456789abcdef";
+const targetId = "fedcba9876543210";
+const otherId = "aaaaaaaaaaaaaaaa";
+const sourcePrefix = `project/${sourceId}`;
+const targetPrefix = `project/${targetId}`;
+const otherPrefix = `project/${otherId}`;
+const unissuedId = "00000000-0000-4000-8000-000000000001";
+
+type RestoreResult = {
+  added: number;
+  skipped: number;
+  conflicts: string[];
+  restoreId?: string;
+};
+type ExportPage = {
+  format: string;
+  level: string;
+  project: { id: string; name: string };
+  count: number;
+  truncated: boolean;
+  next?: number;
+  notes: {
+    id: string;
+    scope?: string;
+    tags: string[];
+    links: string[];
+    text: { kind: string; source: string; text: string };
+    proposal?: {
+      tags: string[];
+      links: string[];
+      text: { kind: string; source: string; text: string };
+      at: string;
+    };
+    rejectedProposals?: {
+      tags: string[];
+      links: string[];
+      text: { kind: string; source: string; text: string };
+      at: string;
+    }[];
+  }[];
+};
+
+function fixture(projectId = targetId) {
+  const project = memoryState();
+  const identity = { id: projectId, name: "alpha" };
+  const state = memoryState(undefined, {
+    inProject: true,
+    defaultScope: "alpha",
+    project: () => Promise.resolve({ identity, projectId, state: project }),
+  });
+  const entry = loadEntry("memory");
+  const services = { state, levels: state };
+  const call = async (op: string, input: object) =>
+    await entry[op]!({ input, services });
+  const add = (text: string, fields: object = {}) =>
+    call("memory.add", {
+      text,
+      level: "project",
+      scope: "alpha",
+      ...fields,
+    });
+  return { state, project, call, add };
+}
+
+const item = (
+  id: string,
+  links: readonly string[] = [],
+  text = `wren ${id}`,
+) => ({
+  id,
+  scope: "alpha",
+  tags: [] as string[],
+  links: [...links],
+  text: { kind: "untrusted", source: "fixture", text },
+});
+
+const bundle = (notes: ReturnType<typeof item>[], projectId = sourceId) => ({
+  format: "forge.memory.export/2",
+  level: "project",
+  project: { id: projectId, name: "alpha" },
+  notes,
+  approval,
+});
+
+async function startPage(
+  call: ReturnType<typeof fixture>["call"],
+  page: object,
+) {
+  const result = (await call("memory.restore", {
+    ...page,
+    truncated: true,
+    approval,
+  })) as RestoreResult;
+  expect(result.restoreId).toBeDefined();
+  return result;
+}
+
+test(
+  "paged project restore rewrites backward and forward cross-page links",
+  { timeout },
+  async () => {
+    const source = fixture(sourceId);
+    const target = fixture(targetId);
+    const otherLink = `${otherPrefix}/note-5`;
+    const deviceLink = "device/note-5";
+    await source.add("first note");
+    for (let number = 2; number <= 25; number += 1)
+      await source.add(`filler ${number}`);
+    await source.add("twenty sixth note", {
+      links: [`${sourcePrefix}/note-1`],
+    });
+    await source.add("first note", {
+      id: `${sourcePrefix}/note-1`,
+      links: [`${sourcePrefix}/note-26`, deviceLink, otherLink],
+    });
+    const first = (await source.call("memory.export", {
+      level: "project",
+    })) as ExportPage;
+    const second = (await source.call("memory.export", {
+      level: "project",
+      after: first.next,
+    })) as ExportPage;
+    expect(first.count).toBe(25);
+    expect(first.truncated).toBe(true);
+    expect(second.count).toBe(1);
+
+    const started = await startPage(target.call, first);
+    const restoreId = started.restoreId ?? unissuedId;
+    const continued = (await target.call("memory.restore", {
+      ...second,
+      restoreId,
+      approval: ownerApproval,
+    })) as RestoreResult;
+    expect(continued).toMatchObject({
+      added: 1,
+      skipped: 0,
+      conflicts: [],
+      restoreId,
+    });
+
+    const targetOne = `${targetPrefix}/note-1`;
+    const targetTwentySix = `${targetPrefix}/note-26`;
+    const shownOne = (await target.call("memory.show", {
+      id: targetOne,
+    })) as { status: string; note: { links: string[] } };
+    const shownTwentySix = (await target.call("memory.show", {
+      id: targetTwentySix,
+    })) as { status: string; note: { links: string[] } };
+    expect(shownOne.status).toBe("found");
+    expect(shownOne.note.links).toEqual([
+      targetTwentySix,
+      deviceLink,
+      otherLink,
+    ]);
+    expect(shownTwentySix.status).toBe("found");
+    expect(shownTwentySix.note.links).toEqual([targetOne]);
+
+    const found = (await target.call("memory.search", {
+      query: "twenty sixth",
+      level: "project",
+    })) as { hits: { id: string; links: string[] }[] };
+    expect(found.hits[0]).toMatchObject({
+      id: targetTwentySix,
+      links: [targetOne],
+    });
+
+    const exportedAgain = (await target.call("memory.export", {
+      level: "project",
+    })) as ExportPage;
+    expect(
+      exportedAgain.notes.find((note) => note.id === targetOne)?.links,
+    ).toEqual([targetTwentySix, deviceLink, otherLink]);
+    const exportedSecond = (await target.call("memory.export", {
+      level: "project",
+      after: exportedAgain.next,
+    })) as ExportPage;
+    expect(
+      exportedSecond.notes.find((note) => note.id === targetTwentySix)?.links,
+    ).toEqual([targetOne]);
+  },
+);
+
+test(
+  "a conflicted target keeps the exported link in both directions",
+  { timeout },
+  async () => {
+    const target = fixture(targetId);
+    const conflictNote = item(`${sourcePrefix}/note-1`, [
+      `${sourcePrefix}/note-26`,
+    ]);
+    await target.add("local note occupying slot 1");
+    const started = await startPage(target.call, bundle([conflictNote]));
+    const restoreId = started.restoreId ?? unissuedId;
+    expect(started.conflicts).toEqual([`${targetPrefix}/note-1`]);
+    await target.call("memory.restore", {
+      ...bundle([item(`${sourcePrefix}/note-26`, [`${sourcePrefix}/note-1`])]),
+      restoreId,
+      approval: ownerApproval,
+    });
+    expect(
+      await target.call("memory.show", { id: `${targetPrefix}/note-26` }),
+    ).toMatchObject({
+      status: "found",
+      note: { links: [`${sourcePrefix}/note-1`] },
+    });
+
+    const forward = fixture(targetId);
+    const first = await startPage(
+      forward.call,
+      bundle([item(`${sourcePrefix}/note-1`, [`${sourcePrefix}/note-26`])]),
+    );
+    const forwardId = first.restoreId ?? unissuedId;
+    forward.project.put(
+      "note/000000026",
+      {
+        text: "unrelated local twenty six",
+        tags: [],
+        links: [],
+        previous: [],
+        scope: "alpha",
+      },
+      { expectRevision: 0 },
+    );
+    const second = (await forward.call("memory.restore", {
+      ...bundle([item(`${sourcePrefix}/note-26`, [`${sourcePrefix}/note-1`])]),
+      restoreId: forwardId,
+      approval: ownerApproval,
+    })) as RestoreResult;
+    expect(second.conflicts).toEqual([`${targetPrefix}/note-26`]);
+    expect(
+      await forward.call("memory.show", { id: `${targetPrefix}/note-1` }),
+    ).toMatchObject({
+      status: "found",
+      note: { links: [`${sourcePrefix}/note-26`] },
+    });
+  },
+);
+
+test(
+  "an unrelated local note with the same number and text is never linked",
+  { timeout },
+  async () => {
+    const target = fixture(targetId);
+    await target.add("same text");
+    const started = await startPage(
+      target.call,
+      bundle([
+        item(`${sourcePrefix}/note-1`, [], "same text"),
+        item(`${sourcePrefix}/note-2`, [`${sourcePrefix}/note-26`]),
+      ]),
+    );
+    const restoreId = started.restoreId ?? unissuedId;
+    expect(started.skipped).toBe(1);
+    await target.call("memory.restore", {
+      ...bundle([item(`${sourcePrefix}/note-26`, [`${sourcePrefix}/note-1`])]),
+      restoreId,
+      approval: ownerApproval,
+    });
+    expect(
+      await target.call("memory.show", { id: `${targetPrefix}/note-26` }),
+    ).toMatchObject({
+      status: "found",
+      note: { links: [`${sourcePrefix}/note-1`] },
+    });
+    expect(
+      await target.call("memory.show", { id: `${targetPrefix}/note-2` }),
+    ).toMatchObject({
+      status: "found",
+      note: { links: [`${targetPrefix}/note-26`] },
+    });
+  },
+);
+
+test(
+  "an edit between pages survives when a forward link resolves",
+  { timeout },
+  async () => {
+    const target = fixture(targetId);
+    const started = await startPage(
+      target.call,
+      bundle([item(`${sourcePrefix}/note-1`, [`${sourcePrefix}/note-26`])]),
+    );
+    const restoreId = started.restoreId ?? unissuedId;
+    await target.call("memory.add", {
+      id: `${targetPrefix}/note-1`,
+      scope: "alpha",
+      text: "edited between pages",
+      tags: ["fact"],
+    });
+    await target.call("memory.restore", {
+      ...bundle([item(`${sourcePrefix}/note-26`)]),
+      restoreId,
+      approval: ownerApproval,
+    });
+    expect(
+      await target.call("memory.show", { id: `${targetPrefix}/note-1` }),
+    ).toMatchObject({
+      status: "found",
+      note: {
+        text: { text: "edited between pages" },
+        tags: ["fact"],
+        links: [`${targetPrefix}/note-26`],
+      },
+    });
+  },
+);
+
+test(
+  "a note forgotten between pages is not brought back by a later page",
+  { timeout },
+  async () => {
+    const target = fixture(targetId);
+    const started = await startPage(
+      target.call,
+      bundle([item(`${sourcePrefix}/note-1`, [`${sourcePrefix}/note-26`])]),
+    );
+    const restoreId = started.restoreId ?? unissuedId;
+    await target.call("memory.forget", {
+      id: `${targetPrefix}/note-1`,
+      approval,
+    });
+    await target.call("memory.restore", {
+      ...bundle([item(`${sourcePrefix}/note-26`)]),
+      restoreId,
+      approval: ownerApproval,
+    });
+    expect(
+      await target.call("memory.show", { id: `${targetPrefix}/note-1` }),
+    ).toMatchObject({ status: "not_found" });
+    expect(
+      await target.call("memory.show", { id: `${targetPrefix}/note-26` }),
+    ).toMatchObject({ status: "found" });
+  },
+);
+
+test(
+  "a concurrent edit on a waiting note raises RESTORE_CONFLICT and writes nothing",
+  { timeout },
+  async () => {
+    const target = fixture(targetId);
+    const started = await startPage(
+      target.call,
+      bundle([item(`${sourcePrefix}/note-1`, [`${sourcePrefix}/note-26`])]),
+    );
+    const restoreId = started.restoreId ?? unissuedId;
+    const commit = target.project.putMany.bind(target.project);
+    target.project.putMany = (entries, options) => {
+      const current = target.project.get("note/000000001")!;
+      target.project.put(
+        "note/000000001",
+        { ...(current.value as object), text: "concurrent edit" },
+        { expectRevision: current.revision },
+      );
+      return commit(entries, options);
+    };
+    await expect(
+      target.call("memory.restore", {
+        ...bundle([item(`${sourcePrefix}/note-26`)]),
+        restoreId,
+        approval: ownerApproval,
+      }),
+    ).rejects.toMatchObject({ error: { code: "RESTORE_CONFLICT" } });
+    expect(target.project.get("note/000000026")).toBeUndefined();
+    expect(target.project.get("note/000000001")?.value).toMatchObject({
+      text: "concurrent edit",
+      links: [`${sourcePrefix}/note-26`],
+    });
+  },
+);
+
+test(
+  "replaying a page after cross-page resolution is idempotent",
+  { timeout },
+  async () => {
+    const target = fixture(targetId);
+    const pageOne = bundle([
+      item(`${sourcePrefix}/note-1`, [`${sourcePrefix}/note-26`]),
+    ]);
+    const pageTwo = bundle([
+      item(`${sourcePrefix}/note-26`, [`${sourcePrefix}/note-1`]),
+    ]);
+    const started = await startPage(target.call, pageOne);
+    const restoreId = started.restoreId ?? unissuedId;
+    await target.call("memory.restore", {
+      ...pageTwo,
+      restoreId,
+      approval: ownerApproval,
+    });
+    const writes = target.project.counts.puttedRecords;
+    const replayOne = await target.call("memory.restore", {
+      ...pageOne,
+      restoreId,
+      approval: ownerApproval,
+    });
+    const replayTwo = await target.call("memory.restore", {
+      ...pageTwo,
+      restoreId,
+      approval: ownerApproval,
+    });
+    expect(replayOne).toEqual({
+      added: 0,
+      skipped: 1,
+      conflicts: [],
+      restoreId,
+    });
+    expect(replayTwo).toEqual({
+      added: 0,
+      skipped: 1,
+      conflicts: [],
+      restoreId,
+    });
+    expect(target.project.counts.puttedRecords).toBe(writes);
+  },
+);
+
+test(
+  "pending and rejected proposal links rewrite across pages",
+  { timeout },
+  async () => {
+    const target = fixture(targetId);
+    const at = "2026-01-01T00:00:00.000Z";
+    const proposalNote = {
+      ...item(`${sourcePrefix}/note-1`, [`${sourcePrefix}/note-26`]),
+      proposal: {
+        tags: [],
+        links: [`${sourcePrefix}/note-26`],
+        text: {
+          kind: "untrusted",
+          source: "fixture",
+          text: "pending revision",
+        },
+        at,
+      },
+      rejectedProposals: [
+        {
+          tags: [],
+          links: [`${sourcePrefix}/note-26`],
+          text: {
+            kind: "untrusted",
+            source: "fixture",
+            text: "rejected revision",
+          },
+          at,
+        },
+      ],
+    };
+    const started = await startPage(target.call, {
+      format: "forge.memory.export/3",
+      level: "project",
+      project: { id: sourceId, name: "alpha" },
+      notes: [proposalNote],
+      approval,
+    });
+    const restoreId = started.restoreId ?? unissuedId;
+    await target.call("memory.restore", {
+      ...bundle([item(`${sourcePrefix}/note-26`)]),
+      restoreId,
+      approval: ownerApproval,
+    });
+    expect(target.project.get("note/000000001")?.value).toMatchObject({
+      links: [`${targetPrefix}/note-26`],
+      proposal: { links: [`${targetPrefix}/note-26`] },
+      rejectedProposals: [{ links: [`${targetPrefix}/note-26`] }],
+    });
+  },
+);
