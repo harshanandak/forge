@@ -60,6 +60,30 @@ test("the observer sees every byte of both streams, past the capture bounds", ()
   expect(stdout.text()).toBe("af");
 }, 1000);
 
+test("an observer that overwrites its chunk leaves the kept text and evidence unchanged", () => {
+  const bytes = Buffer.from("first-middle-last");
+  for (const size of [1, 3, bytes.length]) {
+    const capture = new StreamCapture(
+      9,
+      { headBytes: 5, tailBytes: 4 },
+      (chunk) => {
+        chunk.fill(0);
+      },
+    );
+    for (let offset = 0; offset < bytes.length; offset += size)
+      capture.push(Buffer.from(bytes.subarray(offset, offset + size)));
+    expect(capture.text()).toBe("firstlast");
+    expect(capture.evidence(true)).toEqual({
+      head: Buffer.from("first").toString("base64"),
+      tail: Buffer.from("last").toString("base64"),
+      encoding: "base64",
+      totalBytes: bytes.length,
+      digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"),
+      complete: true,
+    });
+  }
+}, 1000);
+
 test("short, split multibyte and empty captures preserve exact raw-byte digests", () => {
   for (const value of ["", "abc", "a😀b", "😀😀😀"]) {
     const bytes = Buffer.from(value);
