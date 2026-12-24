@@ -1,7 +1,7 @@
 const unsafe =
   /[\p{Zl}\p{Zp}\p{Noncharacter_Code_Point}\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}:/\\]/u;
 const sensitive =
-  /^(?:\.|(?:_netrc|fish_history)$|id_(?:rsa|dsa|ecdsa|ed25519))|\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate)$|(?:^|[^\p{L}\p{N}])(?:credential|secret|password|token)(?:$|[^\p{L}\p{N}])/iu;
+  /^(?:\.|(?:_netrc|fish_history)$|id_(?:rsa|dsa|ecdsa|ed25519))|\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate(?:\.backup)?)$|(?:^|[^\p{L}\p{N}])(?:credentials?|secrets?|passwords?|tokens?)(?:$|[^\p{L}\p{N}])/iu;
 export function plainChildName(name: unknown): name is string {
   return component(name) && !sensitive.test(name);
 }
@@ -54,10 +54,10 @@ export function eligibleFolder(
     !protectedRoots.length
   )
     return false;
-  const folder = path.toLowerCase().toUpperCase();
+  const folder = path.toLowerCase().toUpperCase().normalize("NFC");
   for (const value of protectedRoots) {
     if (!absolute(value)) return false;
-    const root = value.toLowerCase().toUpperCase();
+    const root = value.toLowerCase().toUpperCase().normalize("NFC");
     if (within(folder, root) || within(root, folder)) return false;
   }
   return true;
