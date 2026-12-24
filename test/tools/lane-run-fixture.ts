@@ -145,9 +145,17 @@ export function laneRunFixtures() {
             avoidedIssueChildren += readFileSync(calls, "utf8")
               .trim()
               .split("\n").length;
+        } catch (error) {
+          failures.push(error);
+        }
+        try {
           executables.push(
             ...executablesUnder(root).map((path) => join(root, path)),
           );
+        } catch (error) {
+          failures.push(error);
+        }
+        try {
           cleanupAttribution(root, () =>
             rmSync(root, { recursive: true, force: true }),
           );
