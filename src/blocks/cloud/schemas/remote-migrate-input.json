@@ -15,6 +15,10 @@
     "insecure": {
       "x-cli-switch": true,
       "description": "Allow plain HTTP to a non-private host."
+    },
+    "preview": {
+      "x-cli-switch": true,
+      "description": "Report whether the move could work; only reads both hosts and changes no project data and nothing in this checkout."
     }
   },
   "additionalProperties": true
