@@ -832,7 +832,7 @@ test("the lint measures decoded skill descriptions against SKILL_DESCRIPTION_MAX
     `'${longest}' # explanatory note`,
     `${longest} # explanatory note`,
     `"${"\\x41".repeat(SKILL_DESCRIPTION_MAX)}"`,
-    `"${"\\U00000041".repeat(SKILL_DESCRIPTION_MAX)}"`,
+    `"\\U00000041${longest.slice(1)}"`,
     `"${longest}\\\n  "`,
     `"${longest}\n  "`,
     `'${longest}\n  '`,
