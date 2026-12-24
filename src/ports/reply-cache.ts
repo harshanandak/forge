@@ -27,6 +27,12 @@ export interface ReplyCache {
     readAt: number,
     invalidations: number,
   ): boolean;
+  confirm(
+    op: string,
+    input: string,
+    fetchedAt: number,
+    confirmedAt: number,
+  ): boolean;
   hot(since: number, limit: number, ops: readonly string[]): ReplyCacheRow[];
   lastRead(): number;
   invalidate(ops: readonly string[]): void;

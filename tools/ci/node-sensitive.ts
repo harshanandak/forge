@@ -7,6 +7,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to verify authority exclusion and zero-byte lock identity.",
   "test/blocks/l7-work/lane-release.test.ts":
     "Captures the work entry with the Node-targeted shared-check build helper.",
+  "test/blocks/l7-work/lane-release-recovery.test.ts":
+    "Captures the work entry with the Node-targeted shared-check build helper.",
   "test/assembly/id-prefix-on-demand.integration.test.ts":
     "Captures the work entry with the Node-targeted shared-check build helper.",
   "test/blocks/l7-work/autopilot-renewal.integration.test.ts":

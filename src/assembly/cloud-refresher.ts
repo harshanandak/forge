@@ -17,6 +17,7 @@ export const CLOUD_REPLY_REFRESH_HOT_LIMIT: number = 4;
 export const CLOUD_REPLY_REFRESH_REQUESTS_PER_CYCLE: number = 1;
 export const CLOUD_REPLY_REFRESH_IDLE_MS: number = 30_000;
 export const CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS: number = 2_000;
+export const CLOUD_REPLY_REFRESH_SAFETY_MS: number = 60_000;
 export const CLOUD_REPLY_REFRESH_ACTOR: string = "cloud-reply-refresher";
 
 export interface CloudReplyRefreshTarget {
@@ -34,6 +35,8 @@ export interface CloudReplyRefresher {
     targets: readonly CloudReplyRefreshTarget[],
     mode?: "resync",
   ): Promise<{ refreshed: string[]; dropped: string[] }>;
+  live(open: boolean): void;
+  changed(issues?: readonly string[]): void;
   settle(): Promise<void>;
   stop(): void;
   run(): Promise<void>;
@@ -102,7 +105,7 @@ export function createCloudReplyRefreshCapacity(
 
 type RefreshCache = Pick<
   ReplyCache,
-  "hot" | "write" | "invalidations" | "lastRead"
+  "hot" | "write" | "confirm" | "invalidations" | "lastRead"
 >;
 
 const LIST_REFRESH_READS: ReadonlySet<string> = new Set([
@@ -120,6 +123,30 @@ export function validCloudReplyResult(op: string, value: unknown): boolean {
 
 const issueNumber = (id: string): string | undefined =>
   /^(?:[a-z0-9]+-)*(\d+)$/i.exec(id)?.[1];
+
+function shownIssueNumber(row: ReplyCacheRow): string | undefined {
+  let input: unknown;
+  try {
+    input = JSON.parse(row.input);
+  } catch {
+    return undefined;
+  }
+  if (typeof input !== "object" || input === null || Array.isArray(input))
+    return undefined;
+  const id = (input as { readonly id?: unknown }).id;
+  return typeof id === "string" ? issueNumber(id) : undefined;
+}
+
+function mayAffect(
+  row: ReplyCacheRow,
+  issues: readonly string[] | undefined,
+): boolean {
+  if (issues === undefined) return true;
+  if (issues.some((issue) => issueNumber(issue) === undefined)) return true;
+  if (row.op === "issue.show" && shownIssueNumber(row) === undefined)
+    return true;
+  return cloudReplyChangedTargets([row], issues).length > 0;
+}
 
 export function cloudReplyChangedTargets(
   rows: readonly ReplyCacheRow[],
@@ -145,16 +172,7 @@ export function cloudReplyChangedTargets(
       continue;
     }
     if (row.op !== "issue.show") continue;
-    let input: unknown;
-    try {
-      input = JSON.parse(row.input);
-    } catch {
-      continue;
-    }
-    if (typeof input !== "object" || input === null || Array.isArray(input))
-      continue;
-    const id = (input as { readonly id?: unknown }).id;
-    const number = typeof id === "string" ? issueNumber(id) : undefined;
+    const number = shownIssueNumber(row);
     if (number !== undefined && changed.has(number)) push(row);
   }
   return targets;
@@ -199,6 +217,17 @@ export function createCloudReplyRefresher(options: {
   let hadPendingResync = false;
   let nextForcedAt = Number.NEGATIVE_INFINITY;
   const failedHot = new Set<string>();
+  let isLive = false;
+  let sequence = 0;
+  let changes: {
+    sequence: number;
+    at: number;
+    issues: readonly string[] | undefined;
+  }[] = [];
+  const known = new Map<
+    string,
+    { stamp: number; fetchedAt: number; sequence: number }
+  >();
   let stopped = false;
   let signalStop!: () => void;
   const stopSignal = new Promise<void>((resolve) => {
@@ -215,6 +244,52 @@ export function createCloudReplyRefresher(options: {
   function markFailed(key: string): void {
     failedHot.delete(key);
     failedHot.add(key);
+  }
+
+  function changed(issues?: readonly string[]): void {
+    if (!isLive) return;
+    sequence += 1;
+    changes.push({ sequence, at: now(), issues });
+  }
+
+  function live(open: boolean): void {
+    isLive = open;
+    changes = [];
+    changed();
+  }
+
+  function confirmCurrent(
+    rows: readonly ReplyCacheRow[],
+    at: number,
+  ): ReadonlySet<string> {
+    const confirmed = new Set<string>();
+    for (const [key, entry] of known)
+      if (at - entry.stamp >= CLOUD_REPLY_FRESH_MS) known.delete(key);
+    if (!isLive || stopped) return confirmed;
+    changes = changes.filter(
+      (change) => at - change.at < CLOUD_REPLY_REFRESH_SAFETY_MS,
+    );
+    for (const row of rows) {
+      const age = at - row.fetchedAt;
+      if (age < CLOUD_REPLY_REFRESH_AFTER_MS || age >= CLOUD_REPLY_FRESH_MS)
+        continue;
+      const key = keyOf(row.op, row.input);
+      const entry = known.get(key);
+      const own = entry?.stamp === row.fetchedAt ? entry : undefined;
+      const fetchedAt = own?.fetchedAt ?? row.fetchedAt;
+      if (at - fetchedAt >= CLOUD_REPLY_REFRESH_SAFETY_MS) continue;
+      const outdated = changes.some(
+        (change) =>
+          (own === undefined
+            ? change.at >= fetchedAt
+            : change.sequence > own.sequence) && mayAffect(row, change.issues),
+      );
+      if (outdated || !cache.confirm(row.op, row.input, row.fetchedAt, at))
+        continue;
+      known.set(key, { stamp: at, fetchedAt, sequence });
+      confirmed.add(key);
+    }
+    return confirmed;
   }
 
   async function refresh(
@@ -240,6 +315,7 @@ export function createCloudReplyRefresher(options: {
     }
     const invalidations = cache.invalidations();
     const fetchedAt = now();
+    const seen = sequence;
     let result: unknown;
     try {
       result = await fetch(row, input, invalidations);
@@ -262,7 +338,10 @@ export function createCloudReplyRefresher(options: {
       0,
       invalidations,
     );
-    if (written) failedHot.delete(key);
+    if (written) {
+      failedHot.delete(key);
+      known.set(key, { stamp: fetchedAt, fetchedAt, sequence: seen });
+    }
     return written;
   }
 
@@ -279,6 +358,7 @@ export function createCloudReplyRefresher(options: {
       CLOUD_REPLY_REFRESH_HOT_LIMIT,
       CLOUD_REPLY_CACHED_READS,
     );
+    const confirmed = confirmCurrent(hotRows, at);
     const hotKeys = new Set(hotRows.map((row) => keyOf(row.op, row.input)));
     for (const key of failedHot) {
       if (!hotKeys.has(key)) failedHot.delete(key);
@@ -305,7 +385,8 @@ export function createCloudReplyRefresher(options: {
       if (requested >= CLOUD_REPLY_REFRESH_REQUESTS_PER_CYCLE) continue;
       if (
         !forcedKeys.has(key) &&
-        at - row.fetchedAt < CLOUD_REPLY_REFRESH_AFTER_MS
+        (confirmed.has(key) ||
+          at - row.fetchedAt < CLOUD_REPLY_REFRESH_AFTER_MS)
       )
         continue;
       requested += 1;
@@ -474,5 +555,5 @@ export function createCloudReplyRefresher(options: {
     wake?.();
   }
 
-  return { cycle, refreshNow, settle, stop, run };
+  return { cycle, refreshNow, live, changed, settle, stop, run };
 }

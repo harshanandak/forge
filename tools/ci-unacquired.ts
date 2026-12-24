@@ -17,8 +17,12 @@ export type CurrentRun = {
   conclusion: string | null;
   head_sha?: string;
   event?: string;
+  head_branch?: string | null;
   pull_requests?: readonly { base?: { sha?: string } }[];
 };
+const mainRefPath = "git/ref/heads/main";
+const isMainPush = (run: CurrentRun) =>
+  run.event === "push" && run.head_branch === "main";
 const workflowByteLimit = 256 * 1024;
 class WorkflowInputError extends Error {}
 
@@ -189,6 +193,7 @@ export function decideRerun(
   run: CiRun,
   current: CurrentRun,
   needed: readonly string[] = [],
+  mainHead?: string,
 ): {
   rerun: boolean;
   reason: string;
@@ -238,6 +243,18 @@ export function decideRerun(
         unacquired(job) ||
         job.name === "CI Gate",
     );
+  if (
+    rerun &&
+    isMainPush(current) &&
+    (!mainHead || current.head_sha !== mainHead)
+  )
+    return {
+      rerun: false,
+      scope: "failed",
+      reason: mainHead
+        ? "A newer main commit exists; keep CI failed"
+        : "Main's head commit could not be read; keep CI failed",
+    };
   if (rerun && missing.length > 0)
     return {
       rerun,
@@ -259,6 +276,7 @@ export function decisionOutput(
   current: CurrentRun,
   env: Readonly<Record<string, string | undefined>>,
   ciWorkflow: string,
+  mainHead?: string,
 ): string {
   const decision = decideRerun(
     {
@@ -268,6 +286,7 @@ export function decisionOutput(
     },
     current,
     neededJobNames(ciWorkflow, true),
+    mainHead,
   );
   return `rerun=${decision.rerun}\nscope=${decision.scope}\nreason=${decision.reason}`;
 }
@@ -276,7 +295,12 @@ export async function decisionAtHead(
   current: CurrentRun,
   env: Readonly<Record<string, string | undefined>>,
   read = (endpoint: string): Promise<string> =>
-    readHeadWorkflow(endpoint, env, fetch, current.event === "pull_request"),
+    readHeadWorkflow(
+      endpoint,
+      env,
+      fetch,
+      current.event === "pull_request" || endpoint.endsWith(mainRefPath),
+    ),
 ): Promise<string> {
   try {
     if (
@@ -320,7 +344,15 @@ export async function decisionAtHead(
     }
     if (new TextEncoder().encode(workflow).byteLength > workflowByteLimit)
       throw new WorkflowInputError("Head CI workflow exceeds 256 KB");
-    return decisionOutput(pages, current, env, workflow);
+    const mainHead = isMainPush(current)
+      ? await read(`repos/${env.GH_REPO}/${mainRefPath}`)
+          .then(
+            (text) =>
+              (JSON.parse(text) as { object?: { sha?: string } }).object?.sha,
+          )
+          .catch(() => undefined)
+      : undefined;
+    return decisionOutput(pages, current, env, workflow, mainHead);
   } catch (error) {
     if (error instanceof WorkflowInputError)
       return `rerun=false\nscope=failed\nreason=${error.message}; keep CI failed`;

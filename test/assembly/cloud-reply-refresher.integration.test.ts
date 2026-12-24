@@ -14,8 +14,10 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import {
   CLOUD_REPLY_REFRESH_AFTER_MS,
+  CLOUD_REPLY_REFRESH_CYCLE_MS,
   CLOUD_REPLY_REFRESH_IDLE_MS,
 } from "../../src/assembly/cloud-refresher.ts";
+import { CLOUD_REPLY_FRESH_MS } from "../../src/assembly/cloud-reply-reads.ts";
 import {
   CLOUD_REPLY_REFRESH_ENV,
   cloudReplyRefresherEnvironment,
@@ -1190,6 +1192,70 @@ test("readCloudReplyRefresherConfig refuses malformed configs", () => {
         }),
         label,
       ).toBeUndefined();
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("an open socket keeps reads fresh without polling until a push names the issue or the socket drops", async () => {
+  const s = fx.sandbox();
+  try {
+    await seeded(s, NOW);
+    const net = fx.network(() => answer());
+    const clock = controlledClock(NOW);
+    const sockets = fakeSockets();
+    const cache = (await openReplyCache(
+      s.home,
+      KEY,
+      cloudReplyCacheSecurity(),
+    ))!;
+    const running = runCloudReplyRefresherProcess(configEnv(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: sockets.factory,
+      syncTimers: recordingSyncTimers().timers,
+    });
+    const settle = async () => {
+      for (let turn = 0; turn < 5; turn += 1) await flush();
+    };
+    const pass = async (ms: number) => {
+      let oldest = 0;
+      for (let gone = 0; gone < ms; gone += CLOUD_REPLY_REFRESH_CYCLE_MS) {
+        clock.advance(CLOUD_REPLY_REFRESH_CYCLE_MS);
+        await settle();
+        const entry = cache.read("issue.show", INPUT, clock.now())!;
+        oldest = Math.max(oldest, clock.now() - entry.fetchedAt);
+      }
+      return oldest;
+    };
+    const frame = (value: object) =>
+      sockets.created[0]!.frame(
+        JSON.stringify({ epoch: "sha256:abc", ...value }),
+      );
+    try {
+      const socket = await sockets.first;
+      await settle();
+      socket.open();
+      frame({ type: "ok", head: 8, reply: "hello", last: true });
+      await pass(3_000);
+      expect(net.calls).toHaveLength(1);
+      expect(await pass(30_000)).toBeLessThan(CLOUD_REPLY_FRESH_MS);
+      expect(net.calls).toHaveLength(1);
+      frame({ type: "changed", head: 9, issues: ["forge-2"] });
+      await pass(3_000);
+      expect(net.calls).toHaveLength(1);
+      frame({ type: "changed", head: 10, issues: ["forge-1"] });
+      await pass(3_000);
+      expect(net.calls).toHaveLength(2);
+      socket.emitClose({ code: 1006 });
+      await pass(5_000);
+      expect(net.calls.length).toBeGreaterThanOrEqual(6);
+    } finally {
+      clock.finish();
+      await running.catch(() => undefined);
+      cache.close();
     }
   } finally {
     s.close();

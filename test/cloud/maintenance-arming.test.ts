@@ -4,6 +4,7 @@ import { createWorker } from "../../cloud/src/worker.ts";
 import { fixture as projectFixture } from "./dump-capacity.fixture.ts";
 import { actor } from "../core/l5-state/retention.fixture.ts";
 import type { DurableStorage } from "../../cloud/src/store.ts";
+import { guardFixture, probe } from "./v3-project.fixture.ts";
 
 async function armed() {
   const p = await projectFixture();
@@ -233,4 +234,41 @@ test("holder and every issue read command never arm maintenance", async () => {
     expect([200, 404]).toContain(response.status);
   }
   expect(arm).not.toHaveBeenCalled();
+}, 30_000);
+
+test("v3 maintenance re-arm retries after a failed arm and stops after success", async () => {
+  const f = guardFixture({
+    FORGE_CLOUD_PROJECT: "a",
+    FORGE_CLOUD_ID_PREFIX: "forge",
+  });
+  using _db = f.db;
+  expect((await f.send(probe, {})).status).toBe(200);
+  expect(
+    (
+      await f.send(`${probe}/commits`, {
+        frames: [{ operation: "fixture.note", time: 1, events: [] }],
+      })
+    ).status,
+  ).toBe(200);
+  f.restart(true);
+  let attempts = 0;
+  let fail = true;
+  const times: number[] = [];
+  f.storage.getAlarm = () => Promise.resolve(null);
+  f.storage.setAlarm = (time) => {
+    attempts++;
+    if (fail) return Promise.reject(new Error("alarm unavailable"));
+    times.push(time);
+    return Promise.resolve();
+  };
+  expect((await f.send("status")).status).toBe(200);
+  expect(attempts).toBe(1);
+  expect(times).toHaveLength(0);
+  fail = false;
+  expect((await f.send("status")).status).toBe(200);
+  expect(attempts).toBe(2);
+  expect(times).toHaveLength(1);
+  expect((await f.send("status")).status).toBe(200);
+  expect(attempts).toBe(2);
+  expect(times).toHaveLength(1);
 }, 30_000);

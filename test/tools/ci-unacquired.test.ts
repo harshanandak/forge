@@ -923,3 +923,107 @@ for (const [name, equal, hasBase, rerun] of [
     expect(endpoints).toHaveLength(hasBase ? 2 : 0);
   }, 1000);
 }
+
+const mainRefEndpoint = "repos/harshanandak/forge/git/ref/heads/main";
+const mainRef = (sha: string) => JSON.stringify({ object: { sha } });
+const neverAcquiredLeg = [
+  ...matrixLegs.slice(0, 3),
+  { ...unacquired, name: matrixLegs[3]!.name },
+  gate,
+];
+const neverCreatedLegs = [...matrixLegs.slice(0, 2), gate];
+const judgeRun = async (
+  jobs: CiJob[],
+  latest: CurrentRun,
+  readMain: () => Promise<string>,
+) => {
+  const endpoints: string[] = [];
+  const decision = await ciUnacquired.decisionAtHead(
+    [{ jobs }],
+    latest,
+    headEnv,
+    (endpoint) => {
+      endpoints.push(endpoint);
+      if (endpoint === mainRefEndpoint) return readMain();
+      const workflow = workflowAtHead("24, 26");
+      return Promise.resolve(
+        latest.event === "pull_request"
+          ? JSON.stringify({
+              sha: "a".repeat(40),
+              encoding: "base64",
+              content: Buffer.from(workflow).toString("base64"),
+            })
+          : workflow,
+      );
+    },
+  );
+  return { endpoints, lines: decision.split("\n") };
+};
+const mainPush = { ...headRun, event: "push", head_branch: "main" };
+
+test("refuses to rerun an old main commit so the newest main run keeps its place", async () => {
+  for (const jobs of [neverAcquiredLeg, neverCreatedLegs]) {
+    const { lines } = await judgeRun(jobs, mainPush, () =>
+      Promise.resolve(mainRef("d".repeat(40))),
+    );
+    expect(lines).toContain("rerun=false");
+    expect(lines.join("\n")).toContain("newer main commit exists");
+  }
+}, 1000);
+
+test("reruns a run at main's head after reading that head last", async () => {
+  for (const [jobs, scope] of [
+    [neverAcquiredLeg, "failed"],
+    [neverCreatedLegs, "all"],
+  ] as const) {
+    const { endpoints, lines } = await judgeRun([...jobs], mainPush, () =>
+      Promise.resolve(mainRef(headSha)),
+    );
+    expect(lines).toContain("rerun=true");
+    expect(lines).toContain(`scope=${scope}`);
+    expect(endpoints).toHaveLength(2);
+    expect(endpoints.at(-1)).toBe(mainRefEndpoint);
+  }
+}, 1000);
+
+test("refuses to rerun a main run when main's head cannot be read", async () => {
+  for (const readMain of [
+    () => Promise.reject(new Error("HTTP 503 at /private/path")),
+    () => Promise.reject(new DOMException("Timed out", "TimeoutError")),
+    () => Promise.resolve("not json"),
+    () => Promise.resolve("null"),
+    () => Promise.resolve(mainRef("")),
+  ]) {
+    const { lines } = await judgeRun(neverAcquiredLeg, mainPush, readMain);
+    expect(lines).toContain("rerun=false");
+    expect(lines).toContain(
+      "reason=Main's head commit could not be read; keep CI failed",
+    );
+  }
+}, 1000);
+
+test("a pull request run ignores main's head, even from a branch named main", async () => {
+  const { endpoints, lines } = await judgeRun(
+    neverAcquiredLeg,
+    {
+      ...mainPush,
+      event: "pull_request",
+      pull_requests: [{ base: { sha: "b".repeat(40) } }],
+    },
+    () => Promise.resolve(mainRef("d".repeat(40))),
+  );
+  expect(lines).toContain("rerun=true");
+  expect(endpoints).not.toContain(mainRefEndpoint);
+}, 1000);
+
+test("keeps the real-failure reason for an old main commit", async () => {
+  const { lines } = await judgeRun(
+    [...neverAcquiredLeg, realFailure],
+    mainPush,
+    () => Promise.resolve(mainRef("d".repeat(40))),
+  );
+  expect(lines).toContain("rerun=false");
+  expect(lines).toContain(
+    "reason=Real failure or no never-acquired job; keep CI failed",
+  );
+}, 1000);
