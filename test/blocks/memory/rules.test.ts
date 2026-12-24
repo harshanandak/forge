@@ -155,7 +155,7 @@ test("alias changes between pages do not reorder or repeat baseline search resul
   expect(second.next).toBeUndefined();
 }, 60_000);
 
-test("default search keeps legacy device and project scopes in baseline relevance order", async () => {
+test("default search keeps legacy device and project scopes and orders equal scores newest first", async () => {
   harness = await openHarness(["memory"], {}, { project: "legacy" });
   const ids: string[] = [];
   for (const [level, scope] of [
@@ -176,6 +176,7 @@ test("default search keeps legacy device and project scopes in baseline relevanc
       }),
     ) as { id: string };
     ids.push(added.id);
+    await Bun.sleep(5);
   }
   const search = async (extra: Record<string, unknown> = {}) =>
     done(
@@ -187,8 +188,8 @@ test("default search keeps legacy device and project scopes in baseline relevanc
   const found = await search();
   expect(found.hits.map((hit) => hit.id).sort()).toEqual([...ids].sort());
   expect(found.hits.map((hit) => hit.id)).toEqual([
-    ids[0]!,
     ids[1]!,
+    ids[0]!,
     ids[4]!,
     ids[3]!,
     ids[2]!,
