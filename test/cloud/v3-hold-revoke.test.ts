@@ -32,6 +32,11 @@ const time = Date.parse("2026-12-15T03:00:00.000Z");
 const session = "lease-session";
 const actor = { kind: "agent", id: "fixture" };
 const owner = { issuer: "https://issuer.example", subject: "user_owner" };
+const move = {
+  id: "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+  origin: "https://target.example",
+  project: "moved",
+};
 
 beforeEach(() => setSystemTime(time));
 afterEach(() => setSystemTime());
@@ -139,11 +144,17 @@ const contents = (host: Host) =>
     .all(
       "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     )
-    .map(({ name }) => [name, host.db.all(`SELECT * FROM "${String(name)}"`)]);
+    .map(({ name }) => String(name))
+    .map((name) => ({ name, rows: host.db.all(`SELECT * FROM "${name}"`) }));
 
-const holdRows = (host: Host) => host.db.all("SELECT * FROM cloud_v3_hold");
+const holdRows = (host: Host) =>
+  contents(host).filter(({ name }) => name.startsWith("cloud_v3_hold"));
 
-async function holdWithLiveLease(host: Host, damage: string | undefined) {
+async function holdWithLiveLease(
+  host: Host,
+  reserved: typeof move | undefined,
+  damage: string | undefined,
+) {
   const approver = await approverOf(owner);
   const issued = await host.send("devices", {
     device: "laptop",
@@ -169,30 +180,40 @@ async function holdWithLiveLease(host: Host, damage: string | undefined) {
   expect(live?.releasedAt).toBeUndefined();
   expect(Date.parse(live!.expiresAt)).toBeGreaterThan(Date.now());
   expect(await revokedAt(host, id)).toBeNull();
-  const { value } = await host.send("hold", { action: "hold" });
-  expect(value).toEqual({ held: true });
+  const reservation = reserved && { move: reserved };
+  const { value } = await host.send("hold", { action: "hold", ...reservation });
+  expect(value).toEqual({ held: true, ...reservation });
+  if (reserved !== undefined) {
+    const rows = host.db.all("SELECT body FROM cloud_v3_hold_move");
+    expect(rows).toEqual([{ body: JSON.stringify(move) }]);
+  }
   if (damage !== undefined) host.db.run(damage);
   return { id, token, approver };
 }
 
 const tampered = "UPDATE cloud_v3_hold SET mac='tampered' WHERE id=1";
 const deleted = "DELETE FROM cloud_v3_hold WHERE id=1";
+const moveTampered = "UPDATE cloud_v3_hold_move SET mac='tampered'";
+const moveDeleted = "DELETE FROM cloud_v3_hold_move";
 const states = [
-  ["an intact", undefined, "INPUT_CONFLICT"],
-  ["a tampered", tampered, "UNAVAILABLE"],
-  ["a deleted", deleted, "UNAVAILABLE"],
+  ["an intact hold row", undefined, undefined, "INPUT_CONFLICT"],
+  ["a tampered hold row", undefined, tampered, "UNAVAILABLE"],
+  ["a deleted hold row", undefined, deleted, "UNAVAILABLE"],
+  ["an intact reservation", move, undefined, "INPUT_CONFLICT"],
+  ["a tampered reservation", move, moveTampered, "UNAVAILABLE"],
+  ["a deleted reservation", move, moveDeleted, "UNAVAILABLE"],
 ] as const;
 
 describe.each([
   ["Forge Cloud", cloudHost],
   ["forge serve", serveHost],
 ] as const)("%s", (_host, open) => {
-  describe.each(states)("with %s hold row", (_state, damage, code) => {
+  describe.each(states)("with %s", (_state, reserved, damage, code) => {
     test(
       "an ordinary write is refused and changes nothing",
       async () => {
         const host = await open();
-        const { token } = await holdWithLiveLease(host, damage);
+        const { token } = await holdWithLiveLease(host, reserved, damage);
         const before = contents(host);
         expect((await write(host, token, "held")).code).toBe(code);
         expect(contents(host)).toEqual(before);
@@ -205,7 +226,7 @@ describe.each([
       "revoking by %s revokes the token and releases its lease",
       async (by) => {
         const host = await open();
-        const held = await holdWithLiveLease(host, damage);
+        const held = await holdWithLiveLease(host, reserved, damage);
         const hold = holdRows(host);
         const reply = await host.send("revoke", { [by]: held[by] });
         expect(reply.code).toBeUndefined();
