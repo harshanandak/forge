@@ -139,3 +139,44 @@ test("patterns avoid unbounded backtracking prefixes", () => {
   expect(byId.get("url-password")).toStartWith("(?<![");
   expect(byId.get("pii/EMAIL_ADDRESS")).toStartWith("(?<![");
 }, 30_000);
+
+test("url-password and email rules keep matching across prefixes", () => {
+  const byId = new Map(DETECTOR_RULES.map((rule) => [rule.id, rule]));
+  const urlRule = compileRule(byId.get("url-password")!).pattern;
+  const emailRule = compileRule(byId.get("pii/EMAIL_ADDRESS")!).pattern;
+  const oldUrl = /\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/;
+  const oldEmail =
+    /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[A-Za-z]{2,}/u;
+  const prefixes = [
+    "",
+    " ",
+    "a",
+    "Z",
+    "1",
+    ".",
+    "-",
+    "+",
+    "_",
+    '"',
+    "'",
+    "(",
+    "[",
+    "{",
+    "<",
+    "1.",
+    "-a",
+    "1_",
+  ];
+  const url = "https://user:pa55word@h.example.org/x";
+  const email = "ada@example.test";
+  expect(urlRule.test("1." + url)).toBe(true);
+  expect(urlRule.test("-" + url)).toBe(true);
+  for (const prefix of prefixes) {
+    if (oldUrl.test(prefix + url)) {
+      expect(urlRule.test(prefix + url), `url ${prefix}`).toBe(true);
+    }
+    if (oldEmail.test(prefix + email)) {
+      expect(emailRule.test(prefix + email), `email ${prefix}`).toBe(true);
+    }
+  }
+}, 30_000);

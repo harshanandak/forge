@@ -512,3 +512,26 @@ test("missing or mismatched inventory is refused", () => {
     /^Mirror filtering failed$/,
   );
 }, 5000);
+
+test("derived repeat values shorter than four characters are not spread", () => {
+  const result = filterMirrorSource(
+    snapshot([
+      [issue, { body: "token=v2,Zk39xQ81" }],
+      [note, { text: "we shipped v2 today" }],
+    ]),
+  );
+  expect(result.records.has(issue)).toBe(false);
+  expect(result.records.has(note)).toBe(true);
+}, 5000);
+
+test("raw short captured values with a digit still spread", () => {
+  const result = filterMirrorSource(
+    snapshot([
+      [issue, { body: "token=v2" }],
+      [note, { text: "v2" }],
+    ]),
+  );
+  expect(result.records.has(issue)).toBe(false);
+  expect(result.records.has(note)).toBe(false);
+  expect(result.report.byReason.repeated).toBe(1);
+}, 5000);
