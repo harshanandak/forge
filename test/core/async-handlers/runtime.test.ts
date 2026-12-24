@@ -770,24 +770,22 @@ test("cancellation while opening a service does not close a borrowed late handle
   const f = fixture("({ input }) => input");
   const controller = new AbortController();
   let closes = 0;
+  const borrowed = {
+    ownership: "borrowed" as const,
+    value: {},
+    close: () => {
+      closes++;
+      return Promise.reject(new Error("must not be called"));
+    },
+  };
   const result = await f
     .runtime({
       drainServicePreparation: true,
       services: (_instance, _context, scope) =>
         new Promise((resolve) => {
-          scope.signal.addEventListener(
-            "abort",
-            () =>
-              resolve({
-                ownership: "borrowed",
-                value: {},
-                close: () => {
-                  closes++;
-                  return Promise.reject(new Error("must not be called"));
-                },
-              }),
-            { once: true },
-          );
+          scope.signal.addEventListener("abort", () => resolve(borrowed), {
+            once: true,
+          });
           queueMicrotask(() => controller.abort());
         }),
     })
