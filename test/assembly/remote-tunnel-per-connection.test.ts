@@ -94,7 +94,7 @@ function world() {
       env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
       signal: new AbortController().signal,
       now: clk.now,
-      wait: clk.wait,
+      wait: (ms, signal) => clk.wait(ms, signal),
       progress: (line) => lines.push(line),
       readStdin: () => Promise.resolve(tokenFor()),
       healthCheck: (origin) => Promise.resolve(!unhealthy.has(origin)),
