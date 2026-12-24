@@ -585,3 +585,21 @@ for (const mode of [
       if (observe) process.off("unhandledRejection", onUnhandled);
     }
   });
+
+test("state answer validation failures set retry safe for reads and reconcile_first for commits", async () => {
+  const f = fixture(() => json({ ok: true, status: "OK", warnings: ["x"] }));
+  let readRetry: string | undefined;
+  let commitRetry: string | undefined;
+  try {
+    await f.send(read());
+  } catch (error) {
+    readRetry = (error as ForgeFailure).error.retry;
+  }
+  try {
+    await f.send(commit);
+  } catch (error) {
+    commitRetry = (error as ForgeFailure).error.retry;
+  }
+  expect(readRetry).toBe("safe");
+  expect(commitRetry).toBe("reconcile_first");
+}, 10_000);
