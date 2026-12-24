@@ -74,19 +74,15 @@ test.skipIf(notLinux)(
   "an unknown host key and an unauthorised key are refused and save no remote or credential",
   () =>
     withHost(async (host) => {
+      const unknownHost = host.client("unknown-host", { trustsHost: false });
+      const unknownKey = host.client("unknown-key", { authorised: false });
       const refusals = [
-        [
-          host.client("unknown-host", { trustsHost: false }),
-          "Host key verification failed",
-        ],
-        [
-          host.client("unknown-key", { authorised: false }),
-          "Permission denied (publickey)",
-        ],
+        [unknownHost, "Host key verification failed", await unknownHost.mint()],
+        [unknownKey, "Permission denied (publickey)", await unknownKey.mint()],
       ] as const;
       await Promise.all(
-        refusals.map(async ([client, reason]) => {
-          const { reply, token } = await client.attempt();
+        refusals.map(async ([client, reason, minted]) => {
+          const { reply, token } = await client.attempt(minted);
           expect(reply).toMatchObject({
             ok: false,
             error: { code: "UNAVAILABLE" },

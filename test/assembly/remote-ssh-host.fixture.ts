@@ -314,10 +314,13 @@ class Host {
       const { code, message } = reply.error;
       throw new Error(`${args[0]} ${args[1]}: ${code} ${message}`);
     };
-    const attempt = async () => {
-      const mint = ["device", "mint", "--project", PROJECT];
+    const mint = async () => {
+      const device = ["device", "mint", "--project", PROJECT];
       const who = ["--device", DEVICE, "--session", name, "--ttl-ms", "600000"];
-      const token = String((await this.admin(...mint, ...who))["token"]);
+      return String((await this.admin(...device, ...who))["token"]);
+    };
+    const attempt = async (minted?: string) => {
+      const token = minted ?? (await mint());
       const url = `ssh://${userInfo().username}@127.0.0.1:${this.sshPort}`;
       const port = ["--serve-port", String(this.servePort)];
       const target = [url, "--token-stdin", "--project", PROJECT, ...port];
@@ -325,6 +328,7 @@ class Host {
       return { token, reply: await this.forge(root, env, args, token) };
     };
     return {
+      mint,
       attempt,
       sshLog,
       binding: join(root, ".forge", "cloud.json"),
