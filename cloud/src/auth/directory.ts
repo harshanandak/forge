@@ -41,6 +41,27 @@ export const INVITES = "domain_cloud_invites";
 export const ORGS = "domain_cloud_orgs";
 export const ORG_MEMBERS = "domain_cloud_org_members";
 export const ORG_PROJECTS = "domain_cloud_org_projects";
+const ZONES = "cloud_project_zones";
+const COUNT_MOVE = `UPDATE ${ZONES} SET org_id=NEW.org_id, generation=generation+1 WHERE project=NEW.project AND org_id IS NOT NEW.org_id;`;
+const START_COUNT = `INSERT INTO ${ZONES} (project, org_id, generation) SELECT NEW.project, NEW.org_id, 1 WHERE NOT EXISTS (SELECT 1 FROM ${ZONES} WHERE project=NEW.project);`;
+const REFUSAL =
+  "Zone generation is damaged or was written directly, or a project was renamed";
+const REFUSE_WRITE = `BEGIN SELECT RAISE(ABORT, '${REFUSAL}'); END`;
+const uncounted = (row: "NEW" | "OLD"): string =>
+  `NOT EXISTS (SELECT 1 FROM ${ZONES} WHERE project=${row}.project)`;
+const FOLLOWS_PROJECT = `EXISTS (SELECT 1 FROM ${ORG_PROJECTS} WHERE project=NEW.project AND org_id=NEW.org_id)`;
+const ZONE_SCHEMA = [
+  `CREATE TABLE ${ZONES} (project TEXT NOT NULL PRIMARY KEY, org_id TEXT NOT NULL, generation INTEGER NOT NULL) WITHOUT ROWID`,
+  `CREATE TRIGGER ${ZONES}_count_insert AFTER INSERT ON ${ORG_PROJECTS} BEGIN ${COUNT_MOVE} ${START_COUNT} END`,
+  `CREATE TRIGGER ${ZONES}_count_update AFTER UPDATE ON ${ORG_PROJECTS} BEGIN ${COUNT_MOVE} END`,
+  `CREATE TRIGGER ${ZONES}_guard_delete BEFORE DELETE ON ${ZONES} ${REFUSE_WRITE}`,
+  `CREATE TRIGGER ${ZONES}_guard_insert BEFORE INSERT ON ${ZONES} WHEN (NEW.generation=1 AND NOT EXISTS (SELECT 1 FROM ${ZONES} WHERE project=NEW.project) AND ${FOLLOWS_PROJECT}) IS NOT TRUE ${REFUSE_WRITE}`,
+  `CREATE TRIGGER ${ZONES}_guard_project_delete BEFORE DELETE ON ${ORG_PROJECTS} WHEN ${uncounted("OLD")} ${REFUSE_WRITE}`,
+  `CREATE TRIGGER ${ZONES}_guard_project_insert BEFORE INSERT ON ${ORG_PROJECTS} WHEN ${uncounted("NEW")} AND EXISTS (SELECT 1 FROM ${ORG_PROJECTS} WHERE project=NEW.project) ${REFUSE_WRITE}`,
+  `CREATE TRIGGER ${ZONES}_guard_project_update BEFORE UPDATE ON ${ORG_PROJECTS} WHEN NEW.project IS NOT OLD.project OR ${uncounted("OLD")} ${REFUSE_WRITE}`,
+  `CREATE TRIGGER ${ZONES}_guard_update BEFORE UPDATE ON ${ZONES} WHEN (NEW.project=OLD.project AND NEW.org_id<>OLD.org_id AND typeof(OLD.generation)='integer' AND OLD.generation>=1 AND OLD.generation<${Number.MAX_SAFE_INTEGER} AND NEW.generation=OLD.generation+1 AND ${FOLLOWS_PROJECT}) IS NOT TRUE ${REFUSE_WRITE}`,
+];
+const ZONE_NAMES = ZONE_SCHEMA.map((sql) => `'${sql.split(" ")[2]}'`).join();
 export const DIRECTORY_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS ${MEMBERS} (project TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL, invite_hash TEXT NOT NULL, added_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (project, issuer, subject))`,
   `CREATE TABLE IF NOT EXISTS ${INVITES} (hash TEXT PRIMARY KEY, project TEXT NOT NULL, role TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, used_issuer TEXT, used_subject TEXT, revoked_at INTEGER)`,
@@ -55,6 +76,10 @@ export interface Org {
   readonly orgId: string;
   readonly slug: string;
   readonly createdAt: number;
+}
+export interface ProjectZone {
+  readonly zoneId: string;
+  readonly assignmentGeneration: number;
 }
 export interface OrgMember extends DirectoryIdentity {
   readonly orgId: string;
@@ -165,17 +190,91 @@ export function createOrg(db: SqlDatabase, slug: string, now: number): Org {
   });
 }
 
+const countsMoves = (db: SqlDatabase): boolean => {
+  const stored = db.all(
+    `SELECT sql FROM sqlite_schema WHERE name IN (${ZONE_NAMES}) ORDER BY name`,
+  );
+  if (stored.length === 0) return false;
+  if (
+    stored.length !== ZONE_SCHEMA.length ||
+    stored.some(({ sql }, index) => sql !== ZONE_SCHEMA[index])
+  )
+    throw failure("UNAVAILABLE", "The project move count is damaged");
+  return true;
+};
+
+const installCount = (db: SqlDatabase): void => {
+  if (countsMoves(db)) return;
+  for (const statement of ZONE_SCHEMA) db.run(statement);
+  db.run(
+    `INSERT INTO ${ZONES} (project, org_id, generation) SELECT project, org_id, 1 FROM ${ORG_PROJECTS}`,
+  );
+};
+
+const countedTransaction = (db: SqlDatabase, body: () => void): void => {
+  try {
+    db.transaction(body);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes(REFUSAL))
+      throw failure(
+        "UNAVAILABLE",
+        "The project move count refused this change",
+      );
+    throw error;
+  }
+};
+
+export function upgradeProjectZones(db: SqlDatabase): void {
+  countedTransaction(db, () => installCount(db));
+}
+
+function storedZone(db: SqlDatabase, project: string): ProjectZone | undefined {
+  const row = db.get(
+    `SELECT p.org_id, z.org_id AS counted_org, z.generation FROM ${ORG_PROJECTS} p LEFT JOIN ${ZONES} z ON z.project=p.project WHERE p.project=?`,
+    [project],
+  );
+  if (row === undefined) return undefined;
+  const { org_id: zoneId, counted_org: countedOrg } = row;
+  const generation =
+    typeof row.generation === "bigint"
+      ? Number(row.generation)
+      : row.generation;
+  if (
+    typeof zoneId !== "string" ||
+    zoneId.trim() === "" ||
+    countedOrg !== zoneId ||
+    typeof generation !== "number" ||
+    !Number.isSafeInteger(generation) ||
+    generation < 1
+  )
+    throw failure("UNAVAILABLE", "The project's organisation row is damaged");
+  return { zoneId, assignmentGeneration: generation };
+}
+
+export function projectZone(db: SqlDatabase, project: string): ProjectZone {
+  if (!countsMoves(db))
+    throw failure("UNAVAILABLE", "The member directory is not upgraded");
+  const zone = storedZone(db, project);
+  if (zone === undefined)
+    throw failure("NOT_FOUND", "The project has no organisation");
+  return zone;
+}
+
 export function bindOrgProject(
   db: SqlDatabase,
   orgId: string,
   project: string,
   now: number,
 ): void {
-  requireOrg(db, orgId);
-  db.run(
-    `INSERT INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET org_id=excluded.org_id, added_at=excluded.added_at`,
-    [project, orgId, now],
-  );
+  countedTransaction(db, () => {
+    requireOrg(db, orgId);
+    installCount(db);
+    if (storedZone(db, project)?.zoneId === orgId) return;
+    db.run(
+      `INSERT INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET org_id=excluded.org_id, added_at=excluded.added_at`,
+      [project, orgId, now],
+    );
+  });
 }
 
 export async function addOrgMember(
