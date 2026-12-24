@@ -1037,6 +1037,21 @@ test("an unknown placeholder fails skills sync and names the placeholder", async
   });
 }, 30_000);
 
+test("skills sync keeps non-values placeholders intact as written", async () => {
+  await withTemplate(async (root, call) => {
+    const foreign =
+      "Use {{name}}, {{#each items}}{{this}}{{/each}}, {{{raw}}}, and {{valuesList}}.\n";
+    writeFileSync(join(root, SOURCE), `${REVIEW}${foreign}`);
+    expect(await call("skills.sync")).toMatchObject({
+      ok: true,
+      written: [RENDERED],
+    });
+    const rendered = readFileSync(join(root, RENDERED), "utf8");
+    expect(rendered).toContain("Stop after 2 rounds; fix P0, P1.");
+    expect(rendered).toContain(foreign);
+  });
+}, 30_000);
+
 test("removing the template, then syncing, deletes its generated skill and keeps hand-written ones", async () => {
   await withTemplate(async (root, call) => {
     await call("skills.sync", { dir: "custom/skills" });

@@ -28,6 +28,7 @@ import { candidate } from "../surface/fixtures/catalog.ts";
 import { removeQuietly, spawnBudget } from "../spawn-budget.ts";
 import { readProject } from "../../src/core/config/store.ts";
 import { nodeConfigFiles, yamlConfigCodec } from "../../src/assembly/config.ts";
+import { missingOperationHint } from "../../src/assembly/stale-build.ts";
 
 type HintedFailure = FailureEnvelope & {
   readonly error: FailureEnvelope["error"] & {
@@ -273,6 +274,42 @@ test("generated builtin skills record the generator version and block provenance
       { ...candidate("check.future"), blockId: "forge/check", builtin: false },
     ])[0]?.text,
   ).not.toContain("<!-- forge block:");
+}, 30_000);
+
+test("missingOperationHint reads reference.md beside a marked SKILL.md", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-reference-hint-"));
+  const dir = join(root, ".agents/skills/check");
+  const skillFile = join(dir, "SKILL.md");
+  const referenceFile = join(dir, "reference.md");
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      skillFile,
+      `${GENERATED_MARKER}\n<!-- forge version: ${version} -->\n<!-- forge block: forge/check -->\n## \`check.list\`\n`,
+    );
+    expect(missingOperationHint(root, "check.future", "forge/check")).toBe(
+      undefined,
+    );
+    writeFileSync(
+      referenceFile,
+      `<!-- forge version: 999.0.0 -->\n## \`check.future\`\n`,
+    );
+    expect(missingOperationHint(root, "check.future", "forge/check")).toBe(
+      undefined,
+    );
+    writeFileSync(
+      referenceFile,
+      `${GENERATED_MARKER}\n<!-- forge version: 999.0.0 -->\n## \`check.future\`\n`,
+    );
+    expect(
+      missingOperationHint(root, "check.future", "forge/check"),
+    ).toMatchObject({
+      required:
+        "Forge 999.0.0 for check.future, declared by .agents/skills/check/reference.md",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }, 30_000);
 
 test("repo-declared missing operations carry a build hint while unknown names stay plain", () => {
