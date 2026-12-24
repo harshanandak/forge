@@ -3981,6 +3981,7 @@ module.exports = {
             expectRevision: rec.revision,
             value: {
               ...moved(old),
+              textRevision: old.textRevision ?? rec.revision,
               ...(old.proposal ? { proposal: moved(old.proposal) } : {}),
               ...(old.rejectedProposals
                 ? { rejectedProposals: old.rejectedProposals.map(moved) }
