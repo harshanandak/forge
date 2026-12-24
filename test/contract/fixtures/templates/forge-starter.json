@@ -8,10 +8,7 @@
     "blocks": {
       "work": { "source": { "builtin": "forge/work" } },
       "memory": { "source": { "builtin": "forge/memory" } },
-      "context": {
-        "source": { "builtin": "forge/context" },
-        "bind": { "tracker": "work" }
-      },
+      "context": { "source": { "builtin": "forge/context" } },
       "check": { "source": { "builtin": "forge/check" } }
     }
   }
