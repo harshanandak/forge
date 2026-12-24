@@ -1140,3 +1140,32 @@ test(
     }),
   30000,
 );
+
+test(
+  "an uncertain proposal or withdrawal asks for a mark check first",
+  () =>
+    lone(never, async (m) => {
+      for (const withdraw of [false, true]) {
+        const result = await m.call("memory.propose-forget", {
+          id: SHARED_ID,
+          source: "shared",
+          withdraw,
+        });
+        expect(result).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            retry: "reconcile_first",
+            message: withdraw
+              ? "The server did not confirm the withdrawal."
+              : "The server did not confirm the proposal.",
+          },
+        });
+        if (!result.ok)
+          expect(result.error.repair).toContain(
+            "check whether it is marked for forgetting",
+          );
+      }
+    }),
+  30000,
+);
