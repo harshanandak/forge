@@ -19,6 +19,11 @@ memory and store block directories, the contract directory, the core catalog,
 config and trust directories, `src/index.ts`, `src/version.ts`, `test/contract`
 and `test/version`. Unknown or new paths outside the allowlist select Windows.
 
+A ready pull request also runs the installed-package tests once on Linux Node 24
+(Verify packed) when it changes a published file, the packaging tools, a packed
+test or a file that test names, or the CI files behind the job. The rule is in
+`tools/ci/packed-scope.ts`. Changes only under `cloud/` do not select it.
+
 The Comment guard has its own flag and runs for its own inputs.
 Workflow and action files, CI tools, package manifests and lockfiles,
 Bun and TypeScript configuration, and shared build inputs select both
