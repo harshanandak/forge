@@ -4,6 +4,7 @@ import {
   readLaneControl,
   transitionLaneControl,
 } from "../../src/blocks/work/lane-control.ts";
+import { parsed as phaseCounts } from "./phase-timing.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import {
@@ -1836,6 +1837,7 @@ function createDigestLoader(
   });
   const transcriptCache = createLruCache(2, (ordinal: number) => {
     const body = loadPage(`transcript:${ordinal}`);
+    phaseCounts.pages++;
     return typeof body === "string" ? transcriptPageFrames(body) : undefined;
   });
   return (collection: Collection, key: string, slot: DigestPointer) => {

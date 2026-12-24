@@ -22,6 +22,7 @@ import {
   transcriptAdmissionBytes,
 } from "../../cloud/src/v3-store.ts";
 import { convertV3, type V3LocalProjection } from "../../tools/import-v3.ts";
+import { timed, timedAsync } from "../../cloud/src/phase-timing.ts";
 import * as f from "./local-import.fixture.ts";
 import { guardFixture, newKey } from "./v3-project.fixture.ts";
 
@@ -179,6 +180,7 @@ async function cli(
     new Response(child.stderr).text(),
     child.exited,
   ]);
+  console.error(errors);
   const reply = JSON.parse(text) as {
     ok: boolean;
     result: Preview;
@@ -206,17 +208,21 @@ async function converted(source: { backup: string; manifest: string }) {
 }
 
 async function imported(source: { backup: string; manifest: string }) {
-  const { bundle } = await converted(source);
+  const { bundle } = await timedAsync("REAL converted (two convertV3)", () =>
+    converted(source),
+  );
   const host = guardFixture(
     { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
     { key: newKey() },
   );
   using _db = host.db;
-  const result = importV3(
-    writableStore(host.storage),
-    host.seal(),
-    bundle,
-    bundle.leftBehind.sha256,
+  const result = timed("REAL importV3", () =>
+    importV3(
+      writableStore(host.storage),
+      host.seal(),
+      bundle,
+      bundle.leftBehind.sha256,
+    ),
   );
   return { bundle, result };
 }
@@ -417,19 +423,37 @@ test("a size that only stops later reads is a warning and not a blocker", async 
   });
 });
 
+test("timing: about 3,000 records", async () => {
+  const issues = 740;
+  const source = timed("SMALL seed", () =>
+    seed({
+      issues,
+      comments: 3_000 - issues,
+      closed: 600,
+      body: () => "x".repeat(888),
+    }),
+  );
+  await timedAsync("SMALL preview child", () => preview(source));
+  await imported(source);
+});
+
 test("a synthetic project of 12,507 work records gives its full report", async () => {
   const records = 12_507;
   const bodyBytes = 11_117_534;
   const issues = 3_084;
   const each = Math.floor(bodyBytes / records);
   const longer = bodyBytes - each * records;
-  const source = seed({
-    issues,
-    comments: records - issues,
-    closed: 2_500,
-    body: (record) => "x".repeat(each + (record <= longer ? 1 : 0)),
-  });
-  const { report } = await preview(source);
+  const source = timed("LARGE seed", () =>
+    seed({
+      issues,
+      comments: records - issues,
+      closed: 2_500,
+      body: (record) => "x".repeat(each + (record <= longer ? 1 : 0)),
+    }),
+  );
+  const { report } = await timedAsync("LARGE preview child", () =>
+    preview(source),
+  );
   console.log(
     JSON.stringify({ limits: report.limits, laterUse: report.laterUse }),
   );

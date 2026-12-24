@@ -7,6 +7,7 @@ import {
 } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
+import { timed } from "./phase-timing.ts";
 import { digestProjection, inventory, pack } from "./v3-checkpoint.ts";
 import {
   encodePortable,
@@ -184,7 +185,7 @@ export function importV3(
   bundle: V3ImportBundle,
   acknowledgeLeftBehind?: string,
 ) {
-  checkBundle(bundle);
+  timed("checkBundle", () => checkBundle(bundle));
   if (
     (bundle.leftBehind.report.records.length > 0 &&
       acknowledgeLeftBehind !== bundle.leftBehind.sha256) ||
@@ -193,9 +194,12 @@ export function importV3(
       acknowledgeLeftBehind !== bundle.leftBehind.sha256)
   )
     invalid();
-  const image = recoverPortableTranscript(db, bundle.pages, refuseAdmit);
+  const image = timed("recoverPortableTranscript", () =>
+    recoverPortableTranscript(db, bundle.pages, refuseAdmit),
+  );
   if (image.entries.lease.size > 0 || image.entries.witness.size > 0) invalid();
-  return sealImport(seal, bundle, image, v3ImportFit(db, image, bundle));
+  const fit = timed("v3ImportFit", () => v3ImportFit(db, image, bundle));
+  return timed("sealImport", () => sealImport(seal, bundle, image, fit));
 }
 
 type Image = ReturnType<typeof recoverPortableTranscript>;
@@ -205,7 +209,7 @@ export function v3ImportFit(
   image: Image,
   bundle: Pick<V3ImportBundle, "pages">,
 ) {
-  const items = inventory(image, new Map());
+  const items = timed("fit.inventory", () => inventory(image, new Map()));
   const transcriptBytes = bundle.pages.reduce(
     (total, page) => total + Buffer.byteLength(page),
     0,
@@ -224,12 +228,10 @@ export function v3ImportFit(
   let bucketCount = 0;
   for (let buckets = 1; admitted && buckets <= DIRECTORY_PAGES; buckets *= 2) {
     if (2 * buckets + bundle.pages.length > ROSTER_PAGES) invalid();
-    const packed = pack(items, buckets);
+    const packed = timed(`fit.pack.${buckets}`, () => pack(items, buckets));
     const admissionBuckets = Math.max(MINIMUM_SNAPSHOT_BUCKETS, buckets);
-    const activatedBuckets = activationBucketUsage(
-      db,
-      image,
-      bucketUsageOf(image, buckets),
+    const activatedBuckets = timed(`fit.bucketUsage.${buckets}`, () =>
+      activationBucketUsage(db, image, bucketUsageOf(image, buckets)),
     );
     const snapshotBytes = activatedBuckets.reduce(
       (total, bucket) => total + bucket.snapshot,
@@ -313,10 +315,12 @@ function sealImport(
   image: Image,
   fit: ReturnType<typeof v3ImportFit>,
 ) {
-  const signed = signImport(seal, bundle, image, fit);
-  const bytes = encodePortable(...signed);
+  const signed = timed("seal.sign", () => signImport(seal, bundle, image, fit));
+  const bytes = timed("seal.encode", () => encodePortable(...signed));
   const r2Key = `portable/5/${digestBytes(bytes).slice("sha256:".length)}`;
-  const portable = readPortableObject(seal, r2Key, bytes);
+  const portable = timed("seal.readback", () =>
+    readPortableObject(seal, r2Key, bytes),
+  );
   return {
     portable: bytes,
     r2Key,

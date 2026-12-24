@@ -11,6 +11,7 @@ import { scanV3Records } from "../cloud/src/v3-reads.ts";
 import { PORTABLE_MAX_BYTES } from "../cloud/src/v3-restore.ts";
 import { sealOf } from "../cloud/src/v3-seal.ts";
 import * as store from "../cloud/src/v3-store.ts";
+import { timed, timedAsync } from "../cloud/src/phase-timing.ts";
 import { opened } from "./import-source.ts";
 import * as local from "./import-v3.ts";
 
@@ -65,9 +66,15 @@ function measureHost(
   sizes: Sizes,
 ) {
   const { pages } = input;
-  const image = store.recoverPortableTranscript(db, pages, host.refuseAdmit);
-  const fit = host.v3ImportFit(db, image, { pages });
-  const records = scanV3Records(db, image).map(({ size }) => size);
+  const image = timed("recoverPortableTranscript", () =>
+    store.recoverPortableTranscript(db, pages, host.refuseAdmit),
+  );
+  const fit = timed("v3ImportFit", () =>
+    host.v3ImportFit(db, image, { pages }),
+  );
+  const records = timed("scanV3Records", () => scanV3Records(db, image)).map(
+    ({ size }) => size,
+  );
   Object.assign(sizes, fit.measured, {
     preflightRows: image.entries.record.size + image.entries.memory.size,
     preflightBytes: sum(records),
@@ -79,7 +86,9 @@ function measureHost(
     sizes.checkpointBuckets = fit.bucketCount;
     const throwaway = randomBytes(32).toString("base64url");
     const seal = sealOf({ V3_SEAL_KEY: throwaway }, "preview");
-    sizes.portableObjectBytes = host.v3ImportFileBytes(seal, input, image, fit);
+    sizes.portableObjectBytes = timed("v3ImportFileBytes", () =>
+      host.v3ImportFileBytes(seal, input, image, fit),
+    );
   }
   return fit.admitted && fit.chosen === undefined
     ? [{ name: "checkpointBuckets", reason: "no allowed bucket count fits" }]
@@ -92,15 +101,19 @@ export async function measureImport(projection: local.V3LocalProjection) {
   const handles: OwnedHandle<SqlDatabase>[] = [];
   try {
     if (sizes.transcriptFrames! <= local.MAX_TRANSCRIPT_FRAMES) {
-      const { frames } = local.buildFrames(projection);
-      sizes.frameBytes = frames.reduce(
-        (most, frame) =>
-          Math.max(most, Buffer.byteLength(canonicalJson([frame]))),
-        0,
+      const { frames } = timed("buildFrames", () =>
+        local.buildFrames(projection),
+      );
+      sizes.frameBytes = timed("frameBytes", () =>
+        frames.reduce(
+          (most, frame) =>
+            Math.max(most, Buffer.byteLength(canonicalJson([frame]))),
+          0,
+        ),
       );
       if (sizes.frameBytes <= store.PAGE_BYTES) {
         const db = await opened(":memory:", false, handles);
-        const pages = local.importPages(frames);
+        const pages = timed("importPages", () => local.importPages(frames));
         const input = { pages, source: projection.manifest };
         refusals.push(...measureHost(db, input, sizes));
       }
@@ -121,11 +134,13 @@ export async function measureImport(projection: local.V3LocalProjection) {
 
 export async function previewImport(options: local.V3LocalOptions) {
   const caps = dump.limitsFrom({});
-  const projection = await local.loadProjection({
-    ...options,
-    limits: { ...caps, maxRows: Infinity, maxBytes: Infinity },
-    measureOnly: true,
-  });
+  const projection = await timedAsync("loadProjection", () =>
+    local.loadProjection({
+      ...options,
+      limits: { ...caps, maxRows: Infinity, maxBytes: Infinity },
+      measureOnly: true,
+    }),
+  );
   const { liveLeases, records } = projection.leftBehind.report;
   const { rows, bytes } = projection.usage;
   const projected = compare(

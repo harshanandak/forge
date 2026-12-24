@@ -53,6 +53,7 @@ import {
   workRecords,
   type SourceManifest,
 } from "./import-source.ts";
+import { timed, timedAsync } from "../cloud/src/phase-timing.ts";
 import { previewImport } from "./import-v3-preview.ts";
 
 const MIN_FRAME_BYTES = 128;
@@ -514,7 +515,9 @@ export async function loadProjection(options: {
     }
     source.exec("BEGIN");
     new StateOwner(scratch, clock).initialize();
-    const projected = currentState(source, scratch, manifest, limits);
+    const projected = timed("load.currentState", () =>
+      currentState(source, scratch, manifest, limits),
+    );
     const liveLeases = (projected.leftBehind.report as { liveLeases: number })
       .liveLeases;
     if (liveLeases > 0 && !measureOnly)
@@ -617,7 +620,9 @@ export async function loadProjection(options: {
     if (explicitPrefixes.size > 1)
       invalid("mixed issue prefixes cannot be imported");
     const floors = [
-      ...importFloorBaseline(source, manifest.eventHighWaterMark),
+      ...timed("load.importFloorBaseline", () =>
+        importFloorBaseline(source, manifest.eventHighWaterMark),
+      ),
     ];
     let issueFloor = 0;
     const commentFloors = new Map<number, number>();
@@ -765,10 +770,14 @@ async function convertV3Inner(
   options: V3LocalOptions,
   ownership: BundleOwnership,
 ) {
-  const projection = await loadProjection(options);
+  const projection = await timedAsync("loadProjection", () =>
+    loadProjection(options),
+  );
   const { leftBehind } = projection;
-  const { frames, closes } = buildFrames(projection);
-  const pages = chunk(frames);
+  const { frames, closes } = timed("buildFrames", () =>
+    buildFrames(projection),
+  );
+  const pages = timed("importPages", () => chunk(frames));
   if (pages.length > TRANSCRIPT_PAGES)
     invalid(
       `Import transcript exceeds the transcript capacity (${TRANSCRIPT_PAGES} pages)`,

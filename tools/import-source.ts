@@ -26,6 +26,7 @@ import type { SqlDatabase } from "../src/ports/store.ts";
 import type { OwnedHandle } from "../src/ports/lifetime.ts";
 import * as image from "../cloud/conformance/digest.ts";
 import { domain } from "../cloud/src/project.ts";
+import { timed } from "../cloud/src/phase-timing.ts";
 import { durableStore } from "../cloud/src/store.ts";
 import {
   dumpPage,
@@ -555,7 +556,9 @@ export function currentState(
       ...Object.keys(checkpointTables),
     ].some((table) => scratch.get(`SELECT 1 FROM ${table} LIMIT 1`));
     if (nonempty) invalid();
-    const found = verifySource(source, manifest, scratch);
+    const found = timed("state.verifySource", () =>
+      verifySource(source, manifest, scratch),
+    );
     const cloud = durableStore({
       sql: {
         exec: (sql, ...bindings) => {
@@ -579,33 +582,41 @@ export function currentState(
     owner.initialize([domain]);
     let records = 0,
       floors = 0;
-    for (const record of workRecords(source)) {
-      owner.put(namespace, record.key, record.value, actor, {
-        expectRevision: 0,
-      });
-      records++;
-    }
+    timed("state.putRecords", () => {
+      for (const record of workRecords(source)) {
+        owner.put(namespace, record.key, record.value, actor, {
+          expectRevision: 0,
+        });
+        records++;
+      }
+    });
     if (records !== found.imported) invalid();
-    for (const [, { prefix, number }] of found.floors) {
-      if (
-        owner.seedNumberFloor(
-          namespace,
-          prefix,
-          { highest: number, earlier: 0, floorRevision: 0 },
-          actor,
-          records + floors,
+    timed(`state.seedFloors.${found.floors.length}`, () => {
+      for (const [, { prefix, number }] of found.floors) {
+        if (
+          owner.seedNumberFloor(
+            namespace,
+            prefix,
+            { highest: number, earlier: 0, floorRevision: 0 },
+            actor,
+            records + floors,
+          )
         )
-      )
-        floors++;
-    }
+          floors++;
+      }
+    });
     const events = records + floors;
-    verifyEventDerivedState(scratch, events);
-    for (const record of workRecords(source))
-      if (
-        canonicalJson(owner.get(namespace, record.key)?.value) !==
-        canonicalJson(record.value)
-      )
-        invalid();
+    timed("state.verifyScratch", () =>
+      verifyEventDerivedState(scratch, events),
+    );
+    timed("state.compare", () => {
+      for (const record of workRecords(source))
+        if (
+          canonicalJson(owner.get(namespace, record.key)?.value) !==
+          canonicalJson(record.value)
+        )
+          invalid();
+    });
     const usage = dumpUsage(scratch, limits);
     if (
       usage.bytes > limits.maxBytes ||
