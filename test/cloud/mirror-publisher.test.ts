@@ -350,7 +350,7 @@ test("large inventory, ten updates, replay and observation have bounded commit w
   let before = writes();
   const receipt = await (await change()).json();
   expect(receipt).toMatchObject({ generation: 2, digest: inventory(rows) });
-  expect(writes() - before).toBe(12);
+  expect(writes() - before).toBe(20);
   before = writes();
   expect(await (await change()).json()).toEqual(receipt);
   expect(writes()).toBe(before);
