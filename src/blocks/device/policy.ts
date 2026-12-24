@@ -61,7 +61,9 @@ export function decideDeviceRead(
   request: unknown,
   grant: unknown,
   now: number,
-) {
+):
+  | { readonly allowed: false; readonly reason: Denial }
+  | { readonly allowed: true; readonly reason: "allowed" } {
   if (!counter(now)) return deny("invalid_time");
   const current = snapshot(request, requestFields);
   if (!current) return deny("invalid_request");
