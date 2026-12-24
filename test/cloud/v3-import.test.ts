@@ -7,8 +7,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { dirname, join } from "node:path";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
@@ -50,6 +50,7 @@ import {
   convertV3,
   type V3LocalProjection,
 } from "../../tools/import-v3.ts";
+import * as importSource from "../../tools/import-source.ts";
 import { compareV3Import } from "../../tools/import-v3-compare.ts";
 import * as f from "./local-import.fixture.ts";
 import { guardFixture, newKey } from "./v3-project.fixture.ts";
@@ -981,6 +982,44 @@ test("the seeded store file stays byte-identical after conversion", async () => 
     .digest("hex");
   expect(after).toBe(before);
 });
+
+for (const removalFails of [false, true])
+  test(`a failed handle close is reported and leaves no copy of the source${removalFails ? ", even when removing the copy fails" : ""}`, async () => {
+    const s = seed({ count: 3 });
+    const closeError = new Error("synthetic close failure");
+    let copyDirectory = "";
+    const { opened } = importSource;
+    const spy = spyOn(importSource, "opened").mockImplementation(
+      async (path, readOnly, handles, security) => {
+        const db = await opened(path, readOnly, handles, security);
+        if (path === ":memory:") return db;
+        copyDirectory = dirname(path);
+        const handle = handles.pop()!;
+        handles.push({
+          ...handle,
+          close: async () => {
+            await handle.close();
+            if (removalFails) rmSync(copyDirectory, { recursive: true });
+            throw closeError;
+          },
+        });
+        return db;
+      },
+    );
+    try {
+      const outcome: unknown = await convertV3(s).catch(
+        (error: unknown) => error,
+      );
+      expect(copyDirectory).toContain(".forge-import-v3-");
+      expect(outcome).toBe(closeError);
+      expect(existsSync(copyDirectory)).toBe(false);
+    } finally {
+      spy.mockRestore();
+      if (copyDirectory !== "")
+        rmSync(copyDirectory, { recursive: true, force: true });
+      s.cleanup();
+    }
+  });
 
 test("parity reports a different diff when a restored field is mutated", async () => {
   const s = seed({ count: 3 });

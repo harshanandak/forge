@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
+import { limitsFrom } from "../../cloud/src/dump.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { importV3 } from "../../cloud/src/v3-import.ts";
 import {
@@ -21,7 +22,11 @@ import {
   bucketAdmissionBytes,
   transcriptAdmissionBytes,
 } from "../../cloud/src/v3-store.ts";
-import { convertV3, type V3LocalProjection } from "../../tools/import-v3.ts";
+import {
+  convertV3,
+  type V3LocalOptions,
+  type V3LocalProjection,
+} from "../../tools/import-v3.ts";
 import * as f from "./local-import.fixture.ts";
 import { guardFixture, newKey } from "./v3-project.fixture.ts";
 
@@ -49,6 +54,7 @@ interface Preview extends Report {
     reason: string;
   }[];
   liveLeases: number;
+  acknowledgementNeeded: boolean;
 }
 
 const directories: string[] = [];
@@ -275,6 +281,14 @@ async function measured(source: V3LocalProjection): Promise<Report> {
   return measureImport(source);
 }
 
+async function previewImport(options: V3LocalOptions): Promise<Preview> {
+  const helper = new URL("../../tools/import-v3-preview.ts", import.meta.url);
+  const tool = (await import(helper.href)) as {
+    previewImport: typeof previewImport;
+  };
+  return tool.previewImport(options);
+}
+
 test("a preview writes nothing, prints no content or path and leaves the source backup unchanged", async () => {
   const source = seed({ issues: 3, comments: 2, edit: mixed });
   const before = sha256(source.backup);
@@ -460,6 +474,53 @@ test("a synthetic project of 12,507 work records gives its full report", async (
   expect(report.wouldBeRefused).toBe(false);
   expect(report.blockers).toEqual([]);
   expect(report.warnings).toEqual([]);
+});
+
+test("a backup within the default limits but over a supplied one is reported as refused, naming that limit", async () => {
+  const source = seed({ issues: 3 });
+  expect((await previewImport(source)).blockers).toEqual([]);
+  for (const [cap, name] of [
+    ["maxRows", "state_records"],
+    ["maxBytes", "projectionBytes"],
+  ] as const) {
+    const limits = { ...limitsFrom({}), [cap]: 2 };
+    const report = await previewImport({ ...source, limits });
+    expect(report.wouldBeRefused).toBe(true);
+    expect(limitOf(report.limits, name)).toMatchObject({
+      limit: 2,
+      fits: false,
+    });
+    expect(
+      report.blockers.find((blocker) => blocker.name === name)?.reason,
+    ).toEndWith("limit 2");
+    const refusal: unknown = await convertV3({ ...source, limits }).catch(
+      (error: unknown) => error,
+    );
+    if (!(refusal instanceof ForgeFailure)) throw refusal;
+    expect(refusal.error.code).toBe("RESTORE_TOO_LARGE");
+  }
+});
+
+test("a preview says the records left behind still need an acknowledgement and never gives one", async () => {
+  const source = seed({ issues: 2, edit: mixed });
+  const { report, text } = await preview(source);
+  expect(report.leftBehind.length).toBeGreaterThan(0);
+  expect(report.acknowledgementNeeded).toBe(true);
+  const gated = await cli(source, "--out", join(source.directory, "out"));
+  expect(gated.code).toBe(6);
+  const digest = gated.reply.error!.observed!.reason!;
+  expect(digest).toMatch(/^[a-f0-9]{64}$/);
+  expect(text).not.toContain(digest);
+  for (const [acknowledgeLeftBehind, needed] of [
+    ["0".repeat(64), true],
+    [digest, false],
+  ] as const)
+    expect(
+      (await previewImport({ ...source, acknowledgeLeftBehind }))
+        .acknowledgementNeeded,
+    ).toBe(needed);
+  const later = await cli(source, "--out", join(source.directory, "later"));
+  expect(later.code).toBe(6);
 });
 
 test("--preview with --out is refused and creates no folder", async () => {
