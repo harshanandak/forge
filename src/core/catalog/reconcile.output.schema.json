@@ -51,6 +51,7 @@
             "items": { "type": "string" }
           },
           "reason": { "type": "string" },
+          "storageApproved": { "type": "boolean" },
           "cloudBlockedOperations": {
             "type": "array",
             "items": { "type": "string" }

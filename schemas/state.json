@@ -63,6 +63,43 @@
         "releasedAt": { "$ref": "common.json#/$defs/Timestamp" }
       },
       "additionalProperties": false
+    },
+    "SharedStateRecord": {
+      "description": "One record in the shape a project would share: exactly one of an inline body, an opaque string never parsed, or a reference to bytes held elsewhere.",
+      "type": "object",
+      "required": ["schemaVersion", "namespace", "key", "revision"],
+      "properties": {
+        "schemaVersion": { "const": "forge.shared-record/1" },
+        "namespace": { "$ref": "common.json#/$defs/StateNamespace" },
+        "key": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "revision": { "type": "integer", "minimum": 1 },
+        "body": { "type": "string" },
+        "external_ref": {
+          "type": "object",
+          "required": ["digest", "size", "holders"],
+          "properties": {
+            "digest": { "$ref": "common.json#/$defs/Digest" },
+            "size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "holders": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "oneOf": [{ "required": ["body"] }, { "required": ["external_ref"] }]
+        }
+      ],
+      "additionalProperties": false
     }
   }
 }
