@@ -110,13 +110,13 @@ export function laneRunFixtures() {
     const collectUnread = (root: string) => {
       uncollected.delete(root);
       try {
-        unread.push(...unreadStartTimes(root));
+        unread.push(...unreadStartTimes(root, failures));
       } catch (error) {
         failures.push(error);
       }
     };
     try {
-      await removeRoots(collectUnread);
+      await removeRoots(collectUnread, failures);
     } catch (error) {
       failures.push(error);
     }
@@ -131,22 +131,29 @@ export function laneRunFixtures() {
     if (failures.length)
       throw new AggregateError(failures, failures.map(String).join("; "));
   }
-  async function removeRoots(beforeRemoval: (root: string) => void) {
+  async function removeRoots(
+    beforeRemoval: (root: string) => void,
+    failures: unknown[],
+  ) {
     await children.cleanup(() => {
       const executables: string[] = [];
       for (const root of roots.splice(0)) {
         beforeRemoval(root);
-        const calls = join(root, "issue-calls");
-        if (existsSync(calls))
-          avoidedIssueChildren += readFileSync(calls, "utf8")
-            .trim()
-            .split("\n").length;
-        executables.push(
-          ...executablesUnder(root).map((path) => join(root, path)),
-        );
-        cleanupAttribution(root, () =>
-          rmSync(root, { recursive: true, force: true }),
-        );
+        try {
+          const calls = join(root, "issue-calls");
+          if (existsSync(calls))
+            avoidedIssueChildren += readFileSync(calls, "utf8")
+              .trim()
+              .split("\n").length;
+          executables.push(
+            ...executablesUnder(root).map((path) => join(root, path)),
+          );
+          cleanupAttribution(root, () =>
+            rmSync(root, { recursive: true, force: true }),
+          );
+        } catch (error) {
+          failures.push(error);
+        }
       }
       if (executables.length)
         throw new Error(
