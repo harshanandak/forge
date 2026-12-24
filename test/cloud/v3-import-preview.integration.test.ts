@@ -205,6 +205,22 @@ async function converted(source: { backup: string; manifest: string }) {
   return convertV3({ ...source, acknowledgeLeftBehind });
 }
 
+async function imported(source: { backup: string; manifest: string }) {
+  const { bundle } = await converted(source);
+  const host = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key: newKey() },
+  );
+  using _db = host.db;
+  const result = importV3(
+    writableStore(host.storage),
+    host.seal(),
+    bundle,
+    bundle.leftBehind.sha256,
+  );
+  return { bundle, result };
+}
+
 const limitOf = (limits: readonly Limit[], name: string) => {
   const found = limits.find((limit) => limit.name === name);
   if (found === undefined) throw new Error(`no limit named ${name}`);
@@ -304,7 +320,7 @@ test("every excluded kind is named with its count and reason, as the conversion 
   );
 });
 
-test("a preview's counts equal what a real conversion and import of the same source produce", async () => {
+test("a preview's counts and file size equal what a real conversion and import of the same source produce", async () => {
   const source = seed({
     issues: 40,
     comments: 60,
@@ -316,7 +332,7 @@ test("a preview's counts equal what a real conversion and import of the same sou
     },
   });
   const { report } = await preview(source);
-  const { bundle } = await converted(source);
+  const { bundle, result } = await imported(source);
   expect(report.carried).toEqual({ ...bundle.counts });
   expect(report.carried.placeholders).toBe(1);
   expect(report.wouldBeRefused).toBe(false);
@@ -324,23 +340,12 @@ test("a preview's counts equal what a real conversion and import of the same sou
   expect(limitOf(report.limits, "transcriptPages").measured).toBe(
     bundle.pages.length,
   );
-  const host = guardFixture(
-    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
-    { key: newKey() },
-  );
-  using _db = host.db;
-  const imported = importV3(
-    writableStore(host.storage),
-    host.seal(),
-    bundle,
-    bundle.leftBehind.sha256,
-  );
   expect(limitOf(report.limits, "checkpointBuckets").measured).toBe(
-    imported.bucketCount,
+    result.bucketCount,
   );
   expect(limitOf(report.limits, "portableObjectBytes")).toMatchObject({
-    measured: "unknown",
-    fits: "unknown",
+    measured: result.portable.byteLength,
+    fits: true,
   });
 });
 
@@ -361,7 +366,11 @@ test("a project over the host's byte limits names each exceeded limit with its m
     expect(exceeded.fits).toBe(false);
     expect(reason).toContain(String(exceeded.measured));
   }
-  expect(limitOf(report.limits, "checkpointBuckets").measured).toBe("unknown");
+  for (const name of ["checkpointBuckets", "portableObjectBytes"])
+    expect(limitOf(report.limits, name)).toMatchObject({
+      measured: "unknown",
+      fits: "unknown",
+    });
 });
 
 test("one oversized frame without a lease is the only blocker", async () => {
@@ -388,7 +397,12 @@ test("a live lease and an oversized frame are both named and later sizes stay un
   const frame = limitOf(report.limits, "frameBytes");
   expect(frame.limit).toBe(PAGE_BYTES);
   expect(frame.measured).toBeGreaterThan(300_000);
-  for (const name of ["transcriptPages", "transcriptBytes", "snapshotBytes"])
+  for (const name of [
+    "transcriptPages",
+    "transcriptBytes",
+    "snapshotBytes",
+    "portableObjectBytes",
+  ])
     expect(limitOf(report.limits, name).measured).toBe("unknown");
 });
 
@@ -433,12 +447,16 @@ test("a synthetic project of 12,507 work records gives its full report", async (
     ...report.limits,
     ...report.laterUse,
   ]) {
-    if (name === "portableObjectBytes" || size === "unknown") continue;
+    if (size === "unknown") continue;
     if (!empty.includes(name)) expect(size).toBeGreaterThan(0);
     expect(fits).toBe(size <= limit);
   }
   for (const name of ["transcriptBytes", "snapshotBytes", "directoryBytes"])
     expect(limitOf(report.limits, name).measured).not.toBe("unknown");
+  const { result } = await imported(source);
+  expect(limitOf(report.limits, "portableObjectBytes").measured).toBe(
+    result.portable.byteLength,
+  );
   expect(report.wouldBeRefused).toBe(false);
   expect(report.blockers).toEqual([]);
   expect(report.warnings).toEqual([]);
