@@ -835,6 +835,63 @@ for (const [name, run] of routes)
     }
   }, 10_000);
 
+for (const [label, op, wantRetry] of [
+  ["read", "issue.show", "safe"],
+  ["write", "issue.create", "reconcile_first"],
+  ["unknown", "custom.unknown", "reconcile_first"],
+] as const) {
+  const cases: readonly [string, CloudFetch, number?][] = [
+    [
+      "500 bare INTERNAL",
+      () =>
+        Promise.resolve(json({ ok: false, error: { code: "INTERNAL" } }, 500)),
+    ],
+    [
+      "503 invalid body",
+      () => Promise.resolve(new Response("{bad", { status: 503 })),
+    ],
+    ["timeout", () => new Promise<Response>(() => undefined), 20],
+    ["lost connection", () => Promise.reject(new Error("socket closed"))],
+    ["unreadable answer", () => Promise.resolve(new Response("not-json"))],
+  ];
+  for (const [fault, fetch, timeoutMs] of cases) {
+    test(`command ${label} (${fault}) reports UNAVAILABLE with retry ${wantRetry}`, async () => {
+      const net = network(fetch);
+      const failed = await failure(() =>
+        http(net.fetch, timeoutMs === undefined ? {} : { timeoutMs }).command(
+          TOKEN,
+          { ...wire, op },
+        ),
+      );
+      expect(failed.error.code).toBe("UNAVAILABLE");
+      expect(failed.error.retry).toBe(wantRetry);
+      if (fault === "500 bare INTERNAL")
+        expect(failed.error.message).toBe(
+          "The Forge cloud had an internal error.",
+        );
+      expect(net.calls).toHaveLength(1);
+    }, 10_000);
+  }
+}
+
+test("leaseHolder reports safe and leaseWrite reports reconcile_first on lost connection", async () => {
+  const net = network(() => Promise.reject(new Error("reset")));
+  const readFailed = await failure(() =>
+    http(net.fetch).leaseHolder(TOKEN, SUBJECT),
+  );
+  const writeFailed = await failure(() =>
+    http(net.fetch).leaseWrite(TOKEN, "claim", bodies.claim),
+  );
+  expect([readFailed.error.code, readFailed.error.retry]).toEqual([
+    "UNAVAILABLE",
+    "safe",
+  ]);
+  expect([writeFailed.error.code, writeFailed.error.retry]).toEqual([
+    "UNAVAILABLE",
+    "reconcile_first",
+  ]);
+}, 10_000);
+
 // What a losing claim or a blocked claim carries: checked lease, blocker and repair details, never the server's words.
 const OWNER = {
   actor: { kind: "agent" as const, id: "a2" },
