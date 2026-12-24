@@ -61,6 +61,7 @@ export interface CloudBinding {
 }
 type Guard = () => import("../ports/store.ts").StoreGuardExit;
 type BindingWrite = () => "created" | "unchanged";
+type OriginTest = (origin: string) => boolean;
 export interface CredentialStore {
   readonly handles?: ForgeHandleStore | Unavailable;
   lookup(key: CredentialKey, nowMs: number): DeviceCredential | undefined;
@@ -76,6 +77,7 @@ export interface CredentialStore {
     entry: CredentialEntry,
     bind: BindingWrite,
     guard?: Guard,
+    ownEarlier?: OriginTest,
   ): Promise<ReturnType<BindingWrite>>;
   replace(
     entry: CredentialEntry,
@@ -86,7 +88,10 @@ export interface CredentialStore {
     key: CredentialKey,
     removal: CredentialRemoval,
   ): Promise<string | undefined>;
-  removeByIdentity(identity: string): Promise<string | undefined>;
+  removeByIdentity(
+    identity: string,
+    usedElsewhere?: OriginTest,
+  ): Promise<string | undefined>;
 }
 
 export function isEphemeralTunnelOrigin(origin: string): boolean {
@@ -102,6 +107,12 @@ export function isEphemeralTunnelOrigin(origin: string): boolean {
     return false;
   }
 }
+type Target = Omit<CredentialKey, "identity">;
+const isSiblingTunnel = (one: Target, other: Target): boolean =>
+  one.project === other.project &&
+  isEphemeralTunnelOrigin(one.origin) &&
+  isEphemeralTunnelOrigin(other.origin);
+
 interface CredentialRemoval {
   readonly checkActive: () => void;
   readonly checkBinding: (tokenId: string | undefined) => void;
@@ -757,7 +768,7 @@ export function credentialStore(
         .map(({ identity, project }) => ({ origin, identity, project }));
     },
     save,
-    replace: (entry, bind, guard) => save(entry, bind, guard, true),
+    replace: (entry, bind, guard) => save(entry, bind, guard, undefined, true),
     async remove(key, removal) {
       return underLock(
         "removed",
@@ -808,13 +819,15 @@ export function credentialStore(
         removal.checkActive,
       );
     },
-    async removeByIdentity(identity) {
+    async removeByIdentity(identity, usedElsewhere = () => false) {
       return underLock("removed", async () => {
         const previous = files.read(CREDENTIAL_FILE);
         if (previous === undefined) return undefined;
         const saved = parseFile(previous);
         const names = Object.keys(saved).filter(
-          (name) => saved[name]?.identity === identity,
+          (name) =>
+            saved[name]?.identity === identity &&
+            !usedElsewhere(saved[name].origin),
         );
         if (names.length === 0) return undefined;
         const tokenId = saved[names[0]!]!.id;
@@ -849,12 +862,14 @@ export function credentialStore(
     entry: CredentialEntry,
     bind: BindingWrite,
     guard?: Guard,
+    ownEarlier?: OriginTest,
     replacing?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
     entry: CredentialEntry,
     bind?: BindingWrite,
     guard?: Guard,
+    ownEarlier: OriginTest = () => false,
     replacing = false,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
@@ -865,15 +880,10 @@ export function credentialStore(
           other.identity === entry.identity &&
           (other.origin !== entry.origin || other.project !== entry.project),
       );
-      const rotation =
-        conflicting.length > 0 &&
-        conflicting.every(
-          ([, other]) =>
-            other.project === entry.project &&
-            isEphemeralTunnelOrigin(other.origin),
-        ) &&
-        isEphemeralTunnelOrigin(entry.origin);
-      if (conflicting.length > 0 && !rotation && !replacing)
+      if (
+        !replacing &&
+        !conflicting.every(([, other]) => isSiblingTunnel(other, entry))
+      )
         throw conflict(
           "Another login already saved this project's credential for a different Forge cloud origin or project",
         );
@@ -881,8 +891,8 @@ export function credentialStore(
         ...saved,
         [keyOf(entry)]: parseEntry(keyOf(entry), entry),
       };
-      if (rotation || replacing)
-        for (const [name] of conflicting) delete next[name];
+      for (const [name, other] of conflicting)
+        if (replacing || ownEarlier(other.origin)) delete next[name];
       if (
         !Object.hasOwn(saved, keyOf(entry)) &&
         Object.values(next).filter((other) => other.origin === entry.origin)
@@ -1202,8 +1212,11 @@ export function resolveTarget(
   binding: CloudBinding | undefined,
   associations: readonly CredentialKey[],
 ): { readonly origin: string; readonly project: string } {
+  const { origin = "", project = "" } = binding ?? input;
   const pairs = new Map(
-    associations.map((a) => [`${a.origin}|${a.project}`, a] as const),
+    associations
+      .filter((a) => !isSiblingTunnel(a, { origin, project }))
+      .map((a) => [`${a.origin}|${a.project}`, a] as const),
   );
   const established =
     binding !== undefined
