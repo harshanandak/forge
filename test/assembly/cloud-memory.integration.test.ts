@@ -1123,3 +1123,20 @@ test(
     }),
   30000,
 );
+
+test(
+  "an explicit shared proposal never marks an unconnected local note",
+  () =>
+    unconnected(async (m) => {
+      const id = await added(m, { ...note, text: "unconnected local" });
+      const before = await stateRows(m.store, "forge/memory");
+      for (const op of ["memory.show", "memory.propose-forget"])
+        expect(await m.call(op, { id, source: "shared" })).toMatchObject({
+          ok: false,
+          error: { code: "UNAVAILABLE" },
+        });
+      expect(await stateRows(m.store, "forge/memory")).toEqual(before);
+      expect(m.calls).toEqual([]);
+    }),
+  30000,
+);
