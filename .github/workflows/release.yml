@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful main CI run containing packed-package (at this dispatch commit for a normal release)
+        description: Successful full CI run started by hand on main (at this dispatch commit for a normal release)
         required: true
         type: string
       readback_only:

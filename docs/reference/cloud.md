@@ -87,7 +87,7 @@ this surface for client setup.
 
 Keep three separate results: hosted packed acceptance, live candidate-tarball acceptance and live public-registry acceptance. Missing stages are INCOMPLETE/2. CI fixtures establish installed wiring and real Project authority behavior locally; they do not establish physical-machine, deployed restore or owner identity acceptance. Execute this supplement only under separate authorization for disposable resources; it authorizes no deployment, cutover or publication.
 
-The private artifact ledger records reviewed main commit (`RELEASE_SHA`), successful push CI URL/run (`CI_RUN`), exact package/version (`VERSION`), artifact SHA-256 (`ARTIFACT_SHA256`), SHA-512 integrity, installed `dist/build.json`, CLI identity, Node version, absolute installed bin, Worker version/config, project names and machine/device/session identities. Use Windows A and a safe disposable boxes.dev B, with A1/A2 sharing A's device and B1 independent. Never reuse the meetings-template box. Save timestamped envelopes, actual CLI exits, HTTP outcomes and dispatch sentinels; redact credentials, headers and private login responses. Confidential dumps stay private, outside commits and public CI artifacts.
+The private artifact ledger records reviewed main commit (`RELEASE_SHA`), successful full CI URL/run (`CI_RUN`), exact package/version (`VERSION`), artifact SHA-256 (`ARTIFACT_SHA256`), SHA-512 integrity, installed `dist/build.json`, CLI identity, Node version, absolute installed bin, Worker version/config, project names and machine/device/session identities. Use Windows A and a safe disposable boxes.dev B, with A1/A2 sharing A's device and B1 independent. Never reuse the meetings-template box. Save timestamped envelopes, actual CLI exits, HTTP outcomes and dispatch sentinels; redact credentials, headers and private login responses. Confidential dumps stay private, outside commits and public CI artifacts.
 
 Hosted packed acceptance includes generated `lane dispatch` help and commands from
 two device/session clients on Node with no Bun on PATH. The tracker journey checks
@@ -95,7 +95,7 @@ zero intent records and events after a stopped refusal, then one stored intent a
 event across two allowed calls with the same dispatch ID. Keep the local project-owner
 sentinel intact throughout the journey.
 
-On both machines use new absolute prefixes/caches and the same downloaded CI archive. Read the candidate version from `package.json` in the reviewed source checkout. Verify the CI event is push, branch main, conclusion success and head exactly `RELEASE_SHA`; compare the archive against the independent ledger digest, not only its adjacent sidecar. Do not rebuild, repack or use the global forge on PATH.
+On both machines use new absolute prefixes/caches and the same downloaded CI archive. Read the candidate version from `package.json` in the reviewed source checkout. Verify the CI event is workflow_dispatch, branch main, conclusion success and head exactly `RELEASE_SHA`; compare the archive against the independent ledger digest, not only its adjacent sidecar. Do not rebuild, repack or use the global forge on PATH.
 
 ```sh
 VERSION=$(node -p "require('./package.json').version")

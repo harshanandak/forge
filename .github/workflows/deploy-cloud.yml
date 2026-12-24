@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful main CI run at the dispatch commit
+        description: Successful full CI run started by hand on main at the dispatch commit
         required: true
         type: string
 

@@ -189,6 +189,7 @@ const matchesName = (template: string, name: string) => {
   const cut = template.indexOf("${{");
   return cut < 0 ? name === template : name.startsWith(template.slice(0, cut));
 };
+const scheduledCallerPrefix = /^(?:mac|packages) \/ /;
 export function decideRerun(
   run: CiRun,
   current: CurrentRun,
@@ -282,7 +283,12 @@ export function decisionOutput(
     {
       conclusion: env.RUN_CONCLUSION ?? null,
       run_attempt: Number(env.RUN_ATTEMPT),
-      jobs: pages.flatMap((page) => page.jobs),
+      jobs: pages.flatMap((page) =>
+        page.jobs.map((job) => ({
+          ...job,
+          name: job.name.replace(scheduledCallerPrefix, ""),
+        })),
+      ),
     },
     current,
     neededJobNames(ciWorkflow, true),

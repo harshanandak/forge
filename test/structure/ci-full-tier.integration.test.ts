@@ -24,14 +24,29 @@ const ci = parse(readFileSync(new URL("ci.yml", workflows), "utf8"), {
   >;
 };
 
-test("nightly calls the reusable CI workflow at 03:17 UTC", () => {
+test("the nightly run calls the reusable CI workflow for macOS only at 20:30 UTC", () => {
   assert.deepEqual(nightly, {
-    name: "Nightly full verification",
-    on: { schedule: [{ cron: "17 3 * * *" }] },
+    name: "Nightly Mac run",
+    on: { schedule: [{ cron: "30 20 * * *" }] },
     permissions: { contents: "read" },
-    jobs: { nightly: { uses: "./.github/workflows/ci.yml" } },
+    jobs: {
+      mac: { uses: "./.github/workflows/ci.yml", with: { run: "mac" } },
+    },
   });
-  assert.equal(ci.on.workflow_call, null);
+}, 1_000);
+
+test("a full run started by hand offers no options, and a called run must name its kind", () => {
+  assert.ok(Object.hasOwn(ci.on, "workflow_dispatch"));
+  assert.equal(ci.on.workflow_dispatch, null);
+  assert.deepEqual(ci.on.workflow_call, {
+    inputs: {
+      run: {
+        description: "Scheduled run to select, mac or packages",
+        required: true,
+        type: "string",
+      },
+    },
+  });
 }, 1_000);
 
 test("full CI check names match the release proof contract", () => {
@@ -48,26 +63,15 @@ test("full CI check names match the release proof contract", () => {
     const matrix = job.strategy?.matrix;
     const rows = matrix?.include ?? matrix?.os?.map((os) => ({ os })) ?? [{}];
     return rows.map((row: Record<string, string>) => {
-      const suffix = row.suite === "all" ? "" : `, ${row.suite}`;
-      const shard = row.shard ? `, shard ${row.shard}` : "";
       return job.name
         .replace(
           "${{ needs.changes.outputs.tier == 'quick' && 'Quick' || 'Structure guards' }}",
           "Structure guards",
         )
         .replace(
-          "${{ matrix.suite != 'all' && format(', {0}', matrix.suite) || '' }}",
-          suffix,
-        )
-        .replace(
-          "${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }}",
-          shard,
-        )
-        .replace(
           /\$\{\{ matrix\.(\w+) \}\}/g,
           (_, key: string) => row[key] ?? "",
-        )
-        .trimEnd();
+        );
     });
   });
   assert.deepEqual(names.sort(), [...fullTierJobNames].sort());
