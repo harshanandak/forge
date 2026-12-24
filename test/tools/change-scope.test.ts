@@ -286,6 +286,8 @@ test.each([
   "test/assembly/cloud-fixture.ts",
   "test/node-fixtures/work/journeys.mjs",
   "test/node-fixtures/check/finalization.mjs",
+  "test/node-fixtures/assembly-providers/journey.mjs",
+  "test/integration/fixtures/journey.mjs",
 ])(
   "packed test or helper %s selects the packed tests",
   (path) => {
