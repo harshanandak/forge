@@ -20,6 +20,7 @@ import {
   BUCKET_FILL_BYTES,
   bucketAdmissionBytes,
   bucketUsageOf,
+  COLLECTIONS,
   DIRECTORY_PAGES,
   directoryAdmissionBytes,
   fail,
@@ -200,11 +201,24 @@ export function importV3(
 
 type Image = ReturnType<typeof recoverPortableTranscript>;
 
+function cacheValuesInTranscriptOrder(image: Image): void {
+  const stored = COLLECTIONS.flatMap((collection) =>
+    [...image.entries[collection]].flatMap(([key, slot]) =>
+      "sequence" in slot && slot.sequence !== undefined
+        ? [{ collection, key, sequence: slot.sequence }]
+        : [],
+    ),
+  ).sort((a, b) => a.sequence - b.sequence);
+  image.valueCacheMaxBytes = Infinity;
+  for (const { collection, key } of stored) image.load(collection, key);
+}
+
 export function v3ImportFit(
   db: SqlDatabase,
   image: Image,
   bundle: Pick<V3ImportBundle, "pages">,
 ) {
+  cacheValuesInTranscriptOrder(image);
   const items = inventory(image, new Map());
   const transcriptBytes = bundle.pages.reduce(
     (total, page) => total + Buffer.byteLength(page),
@@ -224,7 +238,6 @@ export function v3ImportFit(
   let bucketCount = 0;
   for (let buckets = 1; admitted && buckets <= DIRECTORY_PAGES; buckets *= 2) {
     if (2 * buckets + bundle.pages.length > ROSTER_PAGES) invalid();
-    const packed = pack(items, buckets);
     const admissionBuckets = Math.max(MINIMUM_SNAPSHOT_BUCKETS, buckets);
     const activatedBuckets = activationBucketUsage(
       db,
@@ -239,17 +252,20 @@ export function v3ImportFit(
       (total, bucket) => total + bucket.directory,
       0,
     );
-    if (
-      [...packed.values()].every(
-        (body) => Buffer.byteLength(body) <= PAGE_BYTES,
-      ) &&
+    const usageFits =
       activatedBuckets.every(
         (bucket) =>
           bucket.snapshot <= PAGE_BYTES && bucket.directory <= PAGE_BYTES,
       ) &&
       snapshotBytes <=
         bucketAdmissionBytes(BUCKET_FILL_BYTES, admissionBuckets) &&
-      directoryBytes <= directoryAdmissionBytes(admissionBuckets)
+      directoryBytes <= directoryAdmissionBytes(admissionBuckets);
+    if (!usageFits) continue;
+    const packed = pack(items, buckets);
+    if (
+      [...packed.values()].every(
+        (body) => Buffer.byteLength(body) <= PAGE_BYTES,
+      )
     ) {
       chosen = packed;
       bucketCount = buckets;
