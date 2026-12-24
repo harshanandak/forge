@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -527,7 +528,13 @@ function runBackground(
 test("integration: a daemon that cannot publish its key says so without naming the path", async () => {
   const { root, device } = fixture();
   await createDevice(root, device);
-  mkdirSync(protocol.daemonEndpoint(device).keyPath);
+  publishDaemonKey(protocol.daemonEndpoint(device).keyPath, key);
+  const keyFiles = readdirSync(device).filter((name) =>
+    /^daemon-[0-9a-f]+\.key$/.test(name),
+  );
+  expect(keyFiles).toHaveLength(1);
+  rmSync(join(device, keyFiles[0]!));
+  mkdirSync(join(device, keyFiles[0]!));
   const result = runBackground("forge-daemon", [], {
     FORGE_DEVICE_ROOT: device,
   });
