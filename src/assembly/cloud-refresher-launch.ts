@@ -11,7 +11,7 @@ export const CLOUD_REPLY_REFRESH_DISABLE_ENV =
 export const CLOUD_REPLY_REFRESH_RESPAWN_MS = 10_000;
 export const CLOUD_REPLY_REFRESH_SPAWN_META =
   "cloud_reply_refresher_spawned_at";
-export const CLOUD_REPLY_REFRESH_DEVICE = /^[^\s/\\]{1,256}$/;
+export const CLOUD_REPLY_REFRESH_DEVICE: RegExp = /^[^\s/\\]{1,256}$/;
 
 const recentSpawns = new Map<string, number>();
 
