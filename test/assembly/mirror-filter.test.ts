@@ -1,13 +1,25 @@
 import { expect, test } from "bun:test";
 import { filterMirrorSource } from "../../src/assembly/mirror-filter.ts";
-import { mirrorDelta } from "../../src/assembly/mirror-source.ts";
+import {
+  mirrorDelta,
+  type MirrorRecord,
+} from "../../src/assembly/mirror-source.ts";
 
 const issue = "forge/work/issue:work-1";
 const comment = "forge/work/comment:work-1:1";
 const link = "forge/work/link:work-1:1";
 const note = "forge/memory/note/000000001";
-function snapshot(entries: [string, unknown][]) {
-  const records = new Map(entries);
+function snapshot(entries: [string, Record<string, unknown>][]) {
+  const records = new Map<string, MirrorRecord>();
+  for (const [key, value] of entries) {
+    const at = "2026-01-01T00:00:00Z";
+    records.set(
+      key,
+      typeof value.subject === "string"
+        ? { subject: value.subject, expiresAt: at }
+        : { value, updatedAt: at },
+    );
+  }
   return {
     records,
     inventory: new Map(
@@ -71,6 +83,7 @@ test("each detector family holds every publishable text position", () => {
       [comment, { body: text }],
       [link, { url: "https://example.org/" + text }],
       [note, { text }],
+      ["forge/memory/decision/000000001", { rawTrail: [text] }],
       [note, { nested: [{ [text]: true }] }],
       [issue, { close: { receipt: { detail: text } } }],
     ] as const) {
@@ -129,12 +142,12 @@ test("size applies across fields and scanner failures never disclose input", () 
     }),
   );
   const source = snapshot([]);
-  source.records.set(marker, {});
+  source.records.set(marker, { value: {}, updatedAt: "invalid" });
   expect(() => filterMirrorSource(source)).toThrow(/^Mirror filtering failed$/);
 }, 5000);
 
 test("a newly suspicious closed issue deletes its prior public version and dependents", () => {
-  const entries: [string, unknown][] = [
+  const entries: [string, Record<string, unknown>][] = [
     [comment, { body: "update" }],
     [link, { url: "https://example.org" }],
     ["forge/work/lease/issue:work-1", { subject: "issue:work-1" }],
@@ -166,7 +179,7 @@ test("a newly suspicious closed issue deletes its prior public version and depen
 }, 5000);
 
 test("zero false alarms across 3000 technical tracker records", () => {
-  const entries: [string, unknown][] = [];
+  const entries: [string, Record<string, unknown>][] = [];
   for (let i = 1; i <= 1000; i++) {
     const id = "work-" + i;
     const commit = i.toString(16).padStart(40, "abcdef");
@@ -208,3 +221,26 @@ test("zero false alarms across 3000 technical tracker records", () => {
   expect(result.report.localKeys.size).toBe(0);
   expect(result.records.size).toBe(3000);
 }, 30000);
+
+test("only distinctive held text propagates while short matches still undergo scanning", () => {
+  const result = filterMirrorSource(
+    snapshot([
+      [issue, { title: "fix", body: "private plan", labels: [marker] }],
+      [note, { text: "fix parser" }],
+      ["forge/memory/note/000000002", { text: "see private plan here" }],
+      ["forge/memory/note/000000003", { text: "flag" }],
+    ]),
+    (text) => text === "flag",
+  );
+  expect([...result.records.keys()]).toEqual([note]);
+  expect(result.report.byReason).toEqual({
+    suspicious: 2,
+    dependent: 1,
+    tooLong: 0,
+  });
+  expect(
+    JSON.stringify(result.report, (_, v: unknown) =>
+      v instanceof Map ? [...v] : v,
+    ),
+  ).not.toContain("private plan");
+}, 5000);

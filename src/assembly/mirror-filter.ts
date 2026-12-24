@@ -10,12 +10,12 @@ import {
 } from "../core/classify/classify.ts";
 import { DETECTOR_RULES } from "../core/classify/rules.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
-import type { MirrorInventory } from "./mirror-source.ts";
+import type { MirrorInventory, MirrorRecord } from "./mirror-source.ts";
 
-export const MIRROR_FILTER_VERSION = 1;
+export const MIRROR_FILTER_VERSION = 2;
 const policy = hash([MIRROR_FILTER_VERSION, DETECTOR_RULES, secretShapePolicy]);
 type Source = {
-  records: ReadonlyMap<string, unknown>;
+  records: ReadonlyMap<string, MirrorRecord>;
   inventory: MirrorInventory;
 };
 type Reason = "suspicious" | "tooLong" | "dependent";
@@ -53,7 +53,7 @@ function collect(
 
 function inspect(
   key: string,
-  value: unknown,
+  value: MirrorRecord,
   extra?: ExtraScan,
 ): Reason | undefined {
   try {
@@ -99,7 +99,7 @@ function familyOf(key: string) {
 }
 
 function filter(source: Source, extra?: ExtraScan) {
-  const records = new Map<string, unknown>();
+  const records = new Map<string, MirrorRecord>();
   const inventory = new Map<string, { revision: number; digest: string }>();
   const byFamily = new Map<string, number>();
   const byReason = { suspicious: 0, tooLong: 0, dependent: 0 };
@@ -119,11 +119,13 @@ function filter(source: Source, extra?: ExtraScan) {
     const reason = inspect(key, value, extra);
     if (reason) hold(key, reason);
   }
-  function remember(value: unknown) {
-    if (!isObject(value)) return;
+  function remember(record: MirrorRecord) {
+    if ("subject" in record) return;
+    const { value } = record;
     for (const field of ["title", "body", "text"]) {
       const text = value[field];
-      if (typeof text === "string" && text) privateText.add(text);
+      if (typeof text === "string" && text.trim().length >= 12)
+        privateText.add(text.trim());
     }
   }
   function dependent(key: string) {
@@ -135,7 +137,7 @@ function filter(source: Source, extra?: ExtraScan) {
     const issue = "forge/work/issue:" + owner[1];
     return !source.records.has(issue) || localKeys.has(issue);
   }
-  for (const key of localKeys.keys()) remember(source.records.get(key));
+  for (const key of localKeys.keys()) remember(source.records.get(key)!);
   let changed = true;
   while (changed) {
     changed = false;
