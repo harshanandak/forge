@@ -71,8 +71,8 @@ test("shipped code still requires a live local grant", () => {
   expect(decideDeviceRead(request, grant, 101).reason).toBe("expired");
   for (const now of [NaN, -1, 1.5, Infinity, "100", 2 ** 53])
     expect(
-      Reflect.apply(decideDeviceRead, undefined, [request, grant, now]).reason,
-    ).toBe("invalid_time");
+      Reflect.apply(decideDeviceRead, undefined, [request, grant, now]),
+    ).toEqual({ allowed: false, reason: "invalid_time" });
   for (const caller of ["serve", "hosted", "mcp"])
     expect(decideDeviceRead({ ...request, caller }, grant, 100).allowed).toBe(
       false,
