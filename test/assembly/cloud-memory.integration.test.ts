@@ -226,8 +226,16 @@ async function machine(
     assembly,
     store: join(s.root, ".forge", "state.sqlite"),
     device: join(s.deviceRoot, "records.sqlite"),
-    call: (op: string, input: object): Promise<ResultEnvelope> =>
-      dispatch(assembly.catalog, op, input, { caller: "agent", context }),
+    call: (
+      op: string,
+      input: object,
+      signal?: AbortSignal,
+    ): Promise<ResultEnvelope> =>
+      dispatch(assembly.catalog, op, input, {
+        caller: "agent",
+        context,
+        ...(signal === undefined ? {} : { signal }),
+      }),
     async close() {
       await assembly.close();
       s.close();
@@ -448,7 +456,43 @@ test("a reply lost after the save, then a retry with the same intent_id, leaves 
   );
 });
 
-test("the largest valid notes and a full page of hits are answers, not failures", () =>
+test("a shared add cancelled after the save says the note may exist and how to retry", () => {
+  const cancel = new AbortController();
+  return pair(
+    cloudHost,
+    async (a, b) => {
+      const input = { ...note, text: "cancelled reply", intent_id: "keep-2" };
+      const lost = await a.call("memory.add", input, cancel.signal);
+      expect(lost).toMatchObject({
+        ok: false,
+        error: { code: "INVOCATION_CANCELLED", retry: "reconcile_first" },
+      });
+      expect(JSON.stringify(lost)).toContain("may have been saved");
+      expect(done(await a.call("memory.add", input))).toMatchObject({
+        id: `${PREFIX}/note-1`,
+      });
+      expect((await search(b, "cancelled")).hits).toHaveLength(1);
+    },
+    (fetch) => async (url, init) => {
+      const reply = await fetch(url, init);
+      if (cancel.signal.aborted) return reply;
+      cancel.abort();
+      throw new Error("reply lost");
+    },
+  );
+});
+
+test("a full page of shared hits says more remain and offers no next page", () =>
+  pair(cloudHost, async (a, b) => {
+    for (let n = 1; n <= 51; n++)
+      done(await a.call("memory.add", { ...note, text: `page ${n}` }));
+    const found = await search(b, "page", { limit: 50 });
+    expect(found.hits).toHaveLength(50);
+    expect(found.truncated).toBe(true);
+    expect(found).not.toHaveProperty("next");
+  }));
+
+test("the largest valid note is an answer, not a failure", () =>
   pair(cloudHost, async (a, b) => {
     const text = `big ${"\u00e9".repeat(7996)}`;
     done(
