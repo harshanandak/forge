@@ -174,7 +174,20 @@ export function memoryCall(
     },
     failed(error: unknown): unknown {
       if (
-        byId &&
+        declared === "memory.propose-forget" &&
+        error instanceof ForgeFailure &&
+        ["UNAVAILABLE", "INVOCATION_CANCELLED"].includes(error.error.code)
+      )
+        return new ForgeFailure({
+          ...error.error,
+          message: withdraw
+            ? "The server did not confirm the withdrawal."
+            : "The server did not confirm the proposal.",
+          repair:
+            "Open the shared note with memory show --source shared and check whether it is marked for forgetting before trying again.",
+        });
+      if (
+        declared === "memory.show" &&
         error instanceof ForgeFailure &&
         error.error.code === "UNAVAILABLE"
       )
@@ -182,8 +195,6 @@ export function memoryCall(
           ...error.error,
           message:
             "The shared note server is unavailable. Retry memory show with source=shared when connected.",
-          repair:
-            "Check the shared note before repeating a proposal or withdrawal.",
         });
       if (
         declared !== "memory.add" ||
