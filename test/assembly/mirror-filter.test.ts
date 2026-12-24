@@ -307,12 +307,12 @@ test("all detectors omit plain words and short digit-free values from whole-word
     ["Bearer ", "forge/bearer-token"],
     ["Basic ", "forge/basic-credentials"],
   ] as const) {
-    for (const [word, spread] of [
-      ["meadow", false],
-      ["meadowflowers", false],
-      ["r8ab", true],
-      ["red+fern", true],
-      ["red+oak", false],
+    for (const [word, spread, omittedIncludingUpdatedAtJoin] of [
+      ["meadow", false, 2],
+      ["meadowflowers", false, 2],
+      ["r8ab", true, 0],
+      ["red+fern", true, 0],
+      ["red+oak", false, 1],
     ] as const) {
       const longer = "forge/memory/note/000000002";
       const result = filterMirrorSource(
@@ -328,7 +328,7 @@ test("all detectors omit plain words and short digit-free values from whole-word
       expect(result.report.byDetector.get(detector)).toEqual({
         detected: 1,
         repeated: Number(spread),
-        omitted: Number(!spread),
+        omitted: omittedIncludingUpdatedAtJoin,
       });
     }
   }
