@@ -442,6 +442,72 @@ test("integration: the forge bin prints the daemon reply and falls back in-proce
   ]);
 }, 120_000);
 
+test.each([
+  {
+    name: "explains an empty failed daemon reply",
+    reply: "",
+    reported:
+      "forge: the Forge daemon returned exit code 1 with an empty reply. Set FORGE_DAEMON=0 to run without the daemon.\n",
+  },
+  {
+    name: "adds nothing to a failed daemon reply that has output",
+    reply: '{"ok":false}\n',
+    reported: "",
+  },
+])(
+  "integration: issue show $name",
+  async ({ reply, reported }) => {
+    const { device, project } = fixture();
+    const alpha = await project("alpha", ["a1"]);
+    const { address, keyPath } = protocol.daemonEndpoint(device);
+    publishDaemonKey(keyPath, key);
+    const server = await startDaemonServer({
+      address,
+      key,
+      engine: {
+        run: () =>
+          Promise.resolve({ v: 1, kind: "done", exitCode: 1, stdout: reply }),
+      },
+      onIdle: () => undefined,
+    });
+    cleanups.push(() => server.close());
+    const child = Bun.spawn([node, bin, "issue", "show", "forge-1"], {
+      cwd: alpha,
+      env: withoutDaemonEnv({ FORGE_DEVICE_ROOT: device }),
+      stdout: "pipe",
+      stderr: "pipe",
+      windowsHide: true,
+    });
+    const [stdout, stderr, status] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect({ stdout, stderr, status }).toEqual({
+      stdout: reply,
+      stderr: reported,
+      status: 1,
+    });
+  },
+  120_000,
+);
+
+test("integration: a daemon that cannot open its device folder says so without naming the path", () => {
+  const { root } = fixture();
+  const result = spawnSync(node, [resolve("dist/bin/forge-daemon.js")], {
+    env: { ...process.env, FORGE_DEVICE_ROOT: join(root, "missing") },
+    encoding: "utf8",
+    timeout: 20_000,
+    windowsHide: true,
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(
+    /^forge-daemon: could not start(?: \([A-Z_]+\))?\. Check that the Forge device folder exists and is private to your account\.\n$/,
+  );
+  expect(result.stderr).not.toContain(root);
+}, 30_000);
+
 test("integration: the forge bin substitutes input stdin before a daemon call", async () => {
   const { device, project } = fixture();
   const alpha = await project("alpha", ["a1"]);
