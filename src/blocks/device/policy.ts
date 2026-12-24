@@ -31,7 +31,7 @@ function snapshot(
   fields: Record<string, (value: unknown) => boolean>,
 ) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return;
-  const prototype = Object.getPrototypeOf(input);
+  const prototype: unknown = Object.getPrototypeOf(input);
   if (prototype !== null && prototype !== Object.prototype) return;
   if (Reflect.ownKeys(input).length !== Object.keys(fields).length) return;
   const result: Record<string, unknown> = {};

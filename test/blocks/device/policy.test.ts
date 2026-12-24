@@ -26,7 +26,10 @@ test("every binding is mandatory and exact on both sides", () => {
   for (const side of ["request", "grant"]) {
     const input = side === "request" ? request : grant;
     const reason = side === "request" ? "invalid_request" : "invalid_grant";
-    const check = (value: unknown, why: string) =>
+    const check = (
+      value: unknown,
+      why: "mismatch" | "invalid_request" | "invalid_grant",
+    ) =>
       expect(
         side === "request"
           ? decideDeviceRead(value, grant, 100)
