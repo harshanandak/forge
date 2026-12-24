@@ -95,6 +95,8 @@ test("direct child names reject hidden files, credentials and unsafe components"
     "passwords.csv",
     "auth_token",
     "terraform.tfstate.backup",
+    "terraform.tfvars.json",
+    "prod.auto.tfvars.json",
   ]) {
     expect(plainChildName(name.toUpperCase())).toBe(false);
     if (!name.includes("/"))
