@@ -56,7 +56,7 @@ function fixture(name = pin.name) {
   const db = new Database(":memory:");
   const storage: Pick<DurableStorage, "sql" | "transactionSync"> = {
     sql: {
-      exec(statement, ...args) {
+      exec: (statement, ...args) => {
         const rows = db
           .query(statement)
           .all(
