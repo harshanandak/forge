@@ -1,6 +1,3 @@
-// Outbound HTTPS to one Forge cloud origin and project: the device login routes and the lease routes.
-// It follows no redirect, sends a bearer token only on a lease request and only in the Authorization
-// header, bounds every request by a deadline and a size, and never repeats server text or the token.
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
@@ -17,6 +14,7 @@ import { validateLeaseRecord } from "../../generated/validators.ts";
 import {
   conflictOf,
   refusalDetails,
+  storageFields,
   type RefusalDetails,
 } from "./command-refusal.ts";
 import {
@@ -65,6 +63,7 @@ export type StartResult =
       readonly kind: "refused";
       readonly error: string;
       readonly interval?: number;
+      readonly storageMessage?: string;
     };
 export type PollResult =
   | { readonly kind: "credential"; readonly credential: string }
@@ -72,6 +71,7 @@ export type PollResult =
       readonly kind: "refused";
       readonly error: string;
       readonly interval?: number;
+      readonly storageMessage?: string;
     };
 
 export interface CloudHttpOptions {
@@ -100,6 +100,8 @@ export type LeaseResult =
   | {
       readonly kind: "refused";
       readonly code: LeaseRefusalCode;
+      readonly storageMessage?: string;
+      readonly storage?: RefusalDetails["storage"];
       /** Present for the four LEASE_* refusals, with the details the server named. */
       readonly lease?: LeaseConflict;
     };
@@ -392,6 +394,7 @@ function refusal(body: Record<string, unknown>) {
   return {
     kind: "refused" as const,
     error: REFUSALS.has(name) ? name : "unknown",
+    ...storageFields(object(error) ?? { code: name, message: body.message }),
     ...(interval === undefined ? {} : { interval }),
   };
 }
@@ -400,6 +403,7 @@ function refusal(body: Record<string, unknown>) {
 function decodeLease(
   { status, value: body }: Answer,
   subject: string,
+  token: string,
   writes: boolean,
 ): LeaseResult {
   const retry = writes ? "reconcile_first" : "safe";
@@ -423,7 +427,8 @@ function decodeLease(
     REFUSAL_STATUS[code] !== status
   )
     throw bad();
-  if (!code.startsWith("LEASE_")) return { kind: "refused", code };
+  if (!code.startsWith("LEASE_"))
+    return { kind: "refused", code, ...storageFields(error ?? {}, token) };
   const lease = conflictOf(error?.lease, subject);
   if (lease === undefined) throw bad();
   return { kind: "refused", code, lease };
@@ -633,7 +638,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       maxBytes,
       retry,
     );
-    return decodeLease(answer, subject, body !== undefined);
+    return decodeLease(answer, subject, token, body !== undefined);
   }
   async function state<
     T extends State.StateReadResult | State.StateCommitResult,

@@ -7,7 +7,12 @@ import {
 } from "../../generated/validators.ts";
 import type { LeaseConflict } from "../../generated/types.ts";
 import type * as State from "../../ports/state-protocol.ts";
-import { carriesToken, conflictOf } from "./command-refusal.ts";
+import {
+  carriesToken,
+  conflictOf,
+  storageFields,
+  type RefusalDetails,
+} from "./command-refusal.ts";
 
 const statuses: Record<string, number> = {};
 for (const [status, codes] of [
@@ -29,6 +34,8 @@ export type StateAnswer<T> =
   | {
       readonly kind: "refused";
       readonly code: string;
+      readonly storageMessage?: string;
+      readonly storage?: RefusalDetails["storage"];
       readonly lease?: LeaseConflict;
     };
 const object = (v: unknown): v is Record<string, unknown> =>
@@ -50,7 +57,6 @@ const bad = (): never => {
   });
 };
 
-/** Only checked transport facts escape; server diagnostics never do. */
 export function decodeState<
   T extends State.StateReadResult | State.StateCommitResult,
 >(
@@ -60,6 +66,20 @@ export function decodeState<
   project: string,
   token: string,
 ): StateAnswer<T> {
+  const fields =
+    body.ok === false && object(body.error)
+      ? storageFields(body.error, token)
+      : {};
+  if (
+    body.ok === false &&
+    object(body.error) &&
+    body.error.code === "STORAGE_LIMIT_EXCEEDED" &&
+    fields.storageMessage === undefined
+  )
+    body = {
+      ...body,
+      error: { ...body.error, message: "Project storage limit exceeded" },
+    };
   if (
     carriesToken(body, token) ||
     !Array.isArray(body.warnings) ||
@@ -74,7 +94,7 @@ export function decodeState<
     const { code } = checked.value;
     if (!Object.hasOwn(statuses, code) || statuses[code] !== status)
       return bad();
-    if (!code.startsWith("LEASE_")) return { kind: "refused", code };
+    if (!code.startsWith("LEASE_")) return { kind: "refused", code, ...fields };
     const lease =
       call.kind === "commit" && call.fence
         ? conflictOf(checked.value.lease, call.fence.subject)

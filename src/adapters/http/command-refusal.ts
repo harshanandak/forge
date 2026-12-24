@@ -1,5 +1,3 @@
-// The checked details of a refused typed command. Only a lease, a blocker list or one repair template
-// is kept, each closed and checked as a whole; the server's words and every other field are dropped.
 import {
   validateItemId,
   validateLeaseHolder,
@@ -18,6 +16,7 @@ export interface RefusalDetails {
   readonly observed?: { readonly blockers: readonly Blocker[] };
   readonly repair?: string;
   readonly storage?: StorageDetails;
+  readonly storageMessage?: string;
 }
 
 const QUALIFIED = /^([a-z0-9]+(?:-[a-z0-9]+)*)-(\d+)$/i;
@@ -117,6 +116,25 @@ const clean = (details: RefusalDetails, token: string) =>
     (text) => !DEVICE_TOKEN.test(text) && !/[\p{Cc}\p{Cf}]/u.test(text),
   );
 
+export function storageFields(
+  error: Record<string, unknown>,
+  token?: string,
+): RefusalDetails {
+  if (error.code !== "STORAGE_LIMIT_EXCEEDED") return {};
+  const storage = storageDetailsOf(error.observed);
+  const message = error.message;
+  const safe =
+    typeof message === "string" &&
+    message.length <= 2000 &&
+    message.trim() !== "" &&
+    !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|fct_|[A-Za-z0-9_-]{43}/u.test(message) &&
+    (token === undefined || !message.includes(token));
+  return {
+    ...(storage === undefined ? {} : { storage }),
+    ...(safe ? { storageMessage: message } : {}),
+  };
+}
+
 /** The details this code carries for this call, or undefined when what the server sent is not usable. */
 export function refusalDetails(
   code: string,
@@ -144,8 +162,7 @@ export function refusalDetails(
   ) {
     if (call.op !== "issue.close") return undefined;
   } else if (code === "STORAGE_LIMIT_EXCEEDED") {
-    const storage = storageDetailsOf(error.observed);
-    if (storage !== undefined) details = { storage };
+    details = storageFields(error, token);
   } else if (code.startsWith("LEASE_")) {
     if (suffix === undefined) return undefined;
     const lease = conflictOf(

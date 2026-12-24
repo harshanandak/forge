@@ -171,7 +171,7 @@ function cloudExchange(
       reasonId?: CloudRefusalReasonId;
       retryAfter?: number;
     } & RefusalDetails;
-    const storage = storageRefusal(bad.code, bad.storage);
+    const storage = storageRefusal(bad.code, bad.storage, bad.storageMessage);
     if (storage) throw new Refusal(storage);
     const { code, reasonId, retryAfter } = bad;
     const message =
@@ -190,7 +190,7 @@ function cloudExchange(
           ? unknownRetry
           : code === "RATE_LIMITED"
             ? "safe"
-            : code.startsWith("LEASE_")
+            : code.startsWith("LEASE_") || code === "REVISION_CONFLICT"
               ? "reconcile_first"
               : "never",
       ...(bad.lease === undefined ? {} : { lease: bad.lease }),

@@ -113,9 +113,8 @@ const failed = (message: string, code: string): ForgeFailure =>
 const cancelled = (operation: "login" | "logout" = "login"): ForgeFailure =>
   failed(`The ${operation} was cancelled.`, "INVOCATION_CANCELLED");
 
-/** The server's refusal as one of our fixed messages; the name is from a closed vocabulary. */
-function refusalFailure(name: string): ForgeFailure {
-  const storage = storageRefusal(name);
+function refusalFailure(name: string, message?: string): ForgeFailure {
+  const storage = storageRefusal(name, undefined, message);
   if (storage) return new ForgeFailure(storage);
   if (name === "access_denied")
     return failed("The owner denied this login.", "LOGIN_DENIED");
@@ -214,7 +213,7 @@ async function pollForCredential(
       interval = Math.min(300, Math.max(result.interval ?? 0, interval + 5));
       continue;
     }
-    throw refusalFailure(result.error);
+    throw refusalFailure(result.error, result.storageMessage);
   }
 }
 
@@ -322,7 +321,8 @@ async function login(
   });
   const fanout = deps.env.FORGE_CLOUD_FANOUT === "1";
   const started = await http.loginStart(wire, signal, session, fanout);
-  if (started.kind === "refused") throw refusalFailure(started.error);
+  if (started.kind === "refused")
+    throw refusalFailure(started.error, started.storageMessage);
   const { challenge } = started;
   const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
   const progress =

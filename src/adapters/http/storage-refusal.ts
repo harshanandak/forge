@@ -50,8 +50,7 @@ const grouped = (value: number): string =>
 
 function renderStorage(details: StorageDetails): string {
   const head = `Project storage limit exceeded: ${details.dimension} ${grouped(details.usedBytes)} of ${grouped(details.limitBytes)}`;
-  if (details.dimension === "rows" || details.dimension === "leases")
-    return head;
+  if (details.dimension === "rows") return head;
   if (details.dimension === "snapshot")
     return `${head} bytes (${details.buckets} buckets x ${grouped(details.fillBytes)} bytes)`;
   return `${head} bytes`;
@@ -60,6 +59,7 @@ function renderStorage(details: StorageDetails): string {
 export function storageRefusal(
   code: string,
   details?: StorageDetails,
+  message?: string,
 ): ForgeError | undefined {
   if (code === "QUOTA_EXHAUSTED")
     return {
@@ -70,12 +70,21 @@ export function storageRefusal(
   if (code === "STORAGE_LIMIT_EXCEEDED") {
     const checked =
       details === undefined ? undefined : storageDetailsOf(details);
+    if (checked?.dimension === "leases") {
+      const reason = `Too many active claims: this would bring the total to ${grouped(checked.usedBytes)} (limit ${grouped(checked.limitBytes)}). Release one active claim before retrying.`;
+      return {
+        code,
+        message: message === undefined ? reason : message + " " + reason,
+        retry: "reconcile_first",
+      };
+    }
     return {
       code,
       message:
-        checked === undefined
+        message ??
+        (checked === undefined
           ? "Project storage limit exceeded"
-          : renderStorage(checked),
+          : renderStorage(checked)),
       retry: "never",
     };
   }
