@@ -436,6 +436,10 @@ async function login(
       progress(
         `Trusted signing key ${finalPinCheck.fingerprint} for ${target.origin} as delivered by the host (first trust).`,
       );
+    if (finalPinCheck.acceptedOrgMove)
+      progress(
+        `Accepted organization change for ${target.project} on ${target.origin} (old: ${finalPinCheck.previousZoneId} gen ${finalPinCheck.previousGeneration}, new: ${finalPinCheck.zoneId} gen ${finalPinCheck.generation}).`,
+      );
   }
   await store.saveProjects(target.origin, grants).catch((error: unknown) => {
     if (error instanceof ForgeFailure) throw error;

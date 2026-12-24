@@ -591,6 +591,7 @@ function parseHostPinFile(text: string): HostPinFile {
         !project ||
         validateStoredOrigin(origin) !== origin ||
         validateProject(project) !== project ||
+        !Object.hasOwn(parsedHosts, origin) ||
         !f ||
         !exactly(f, ["projectId", "zoneId", "assignmentGeneration"]) ||
         !isValidHostId(f.projectId) ||
@@ -1123,14 +1124,10 @@ export function credentialStore(
         const exit = guard?.();
         let persisted = false;
         let projectsWritten = false;
-        let pinsWritten = false;
         let bound: ReturnType<BindingWrite> | undefined;
         try {
           exit?.verify?.();
-          if (nextPins !== undefined) {
-            writeHostPins(previousPinsText, nextPins);
-            pinsWritten = true;
-          }
+          if (nextPins !== undefined) writeHostPins(previousPinsText, nextPins);
           persist(previous, prepared?.credentials ?? next);
           persisted = true;
           if (prepared !== undefined && projectsReadable) {
@@ -1151,7 +1148,6 @@ export function credentialStore(
           if (projectsWritten)
             tryRollback(() => restoreProjects(previousProjectsText));
           if (persisted) tryRollback(() => rollbackCredential(previous));
-          if (pinsWritten) tryRollback(() => restoreHostPins(previousPinsText));
           if (rollbackError !== undefined) throw rollbackError;
           throw error;
         } finally {
@@ -1168,31 +1164,13 @@ export function credentialStore(
     });
   }
 
-  function writeTextChecked(file: string, text: string): void {
-    files.write(file, text);
-    if (files.read(file) !== text) throw pinIntegrity();
-  }
   function writeHostPins(prev: string | undefined, next: HostPinFile): void {
     const text = serializeHostPins(next);
     if (text === prev) return;
     if (Buffer.byteLength(text) > FILE_LIMIT) throw pinIntegrity();
     parseHostPinFile(text);
-    try {
-      writeTextChecked(HOST_PIN_FILE, text);
-    } catch (error) {
-      restoreHostPins(prev);
-      throw error;
-    }
-  }
-  function restoreHostPins(prev: string | undefined): void {
-    try {
-      writeTextChecked(
-        HOST_PIN_FILE,
-        prev ?? serializeHostPins({ schema: 1, hosts: {}, projects: {} }),
-      );
-    } catch {
-      throw pinIntegrity();
-    }
+    files.write(HOST_PIN_FILE, text);
+    if (files.read(HOST_PIN_FILE) !== text) throw pinIntegrity();
   }
 
   function writeProjects(
@@ -1267,6 +1245,12 @@ export function credentialStore(
       if (files.read(CREDENTIAL_FILE) !== text) throw integrity();
     } catch (error) {
       if (previous !== undefined) recover(previous);
+      else
+        try {
+          files.write(CREDENTIAL_FILE, serialize({}));
+        } catch {
+          throw error;
+        }
       throw error;
     }
   }

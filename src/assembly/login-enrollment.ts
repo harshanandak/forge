@@ -36,8 +36,13 @@ export interface PinTarget {
 export interface PinCheckResult {
   readonly firstTrust: boolean;
   readonly acceptedRotation: boolean;
+  readonly acceptedOrgMove: boolean;
   readonly fingerprint?: string;
   readonly previousFingerprint?: string;
+  readonly previousZoneId?: string;
+  readonly zoneId?: string;
+  readonly previousGeneration?: number;
+  readonly generation?: number;
 }
 
 const KEY_PATTERN = /^[\w-]{43}$/;
@@ -61,8 +66,11 @@ export function hostChangeCode(change: {
   readonly project: string;
   readonly oldKeyFingerprint?: string;
   readonly newKeyFingerprint: string;
+  readonly oldProjectId?: string;
+  readonly newProjectId: string;
   readonly oldZoneId?: string;
   readonly newZoneId: string;
+  readonly oldGeneration?: number;
   readonly newGeneration: number;
 }): string {
   return createHash("sha256")
@@ -73,8 +81,11 @@ export function hostChangeCode(change: {
         change.project,
         change.oldKeyFingerprint ?? null,
         change.newKeyFingerprint,
+        change.oldProjectId ?? null,
+        change.newProjectId,
         change.oldZoneId ?? null,
         change.newZoneId,
+        change.oldGeneration ?? null,
         change.newGeneration,
       ]),
     )
@@ -127,8 +138,14 @@ export function checkPin(
       );
     if (acceptHostChange !== undefined)
       refuse("--accept-host-change is only valid when a host change occurred.");
-    return { firstTrust: false, acceptedRotation: false };
+    return {
+      firstTrust: false,
+      acceptedRotation: false,
+      acceptedOrgMove: false,
+    };
   }
+  if (!target.origin.startsWith("https://"))
+    refuse("Signed device approvals require an HTTPS origin.");
   if (
     !isValidHostId(next.projectId) ||
     !isValidHostId(next.zoneId) ||
@@ -171,18 +188,20 @@ export function checkPin(
     return {
       firstTrust: pinnedKey === undefined,
       acceptedRotation: false,
+      acceptedOrgMove: false,
       fingerprint,
     };
   }
+  const unknown = "not known on this device";
   const reasons: string[] = [];
-  if (keyChanged)
-    reasons.push(
-      `Signing key changed (old: ${previousFingerprint}, new: ${fingerprint}).`,
-    );
-  if (orgChanged)
-    reasons.push(
-      `Organization changed (old: ${pinnedProject.zoneId}, new: ${next.zoneId}, generation: ${pinnedProject.assignmentGeneration} -> ${next.assignmentGeneration}).`,
-    );
+  if (keyChanged) reasons.push("Signing key changed.");
+  if (orgChanged) reasons.push("Organization changed.");
+  reasons.push(
+    `Key fingerprint: old=${previousFingerprint ?? unknown}, new=${fingerprint}.`,
+    `Project id: old=${pinnedProject?.projectId ?? unknown}, new=${next.projectId}.`,
+    `Organization: old=${pinnedProject?.zoneId ?? unknown}, new=${next.zoneId}.`,
+    `Generation: old=${pinnedProject?.assignmentGeneration ?? unknown}, new=${next.assignmentGeneration}.`,
+  );
   const code = hostChangeCode({
     origin: target.origin,
     project: target.project,
@@ -190,8 +209,15 @@ export function checkPin(
       ? {}
       : { oldKeyFingerprint: previousFingerprint }),
     newKeyFingerprint: fingerprint,
+    ...(pinnedProject === undefined
+      ? {}
+      : { oldProjectId: pinnedProject.projectId }),
+    newProjectId: next.projectId,
     ...(pinnedProject === undefined ? {} : { oldZoneId: pinnedProject.zoneId }),
     newZoneId: next.zoneId,
+    ...(pinnedProject === undefined
+      ? {}
+      : { oldGeneration: pinnedProject.assignmentGeneration }),
     newGeneration: next.assignmentGeneration,
   });
   if (acceptHostChange !== code)
@@ -201,8 +227,17 @@ export function checkPin(
   return {
     firstTrust: false,
     acceptedRotation: keyChanged,
+    acceptedOrgMove: orgChanged,
     fingerprint,
     ...(previousFingerprint === undefined ? {} : { previousFingerprint }),
+    ...(pinnedProject === undefined
+      ? {}
+      : {
+          previousZoneId: pinnedProject.zoneId,
+          previousGeneration: pinnedProject.assignmentGeneration,
+        }),
+    zoneId: next.zoneId,
+    generation: next.assignmentGeneration,
   };
 }
 
@@ -307,18 +342,6 @@ export async function verifyLogin(
       refuse(
         "The host's signing key changed between login start and approval.",
       );
-    const pinCheck = checkPin(
-      pin,
-      {
-        signingPublicKey,
-        projectId: binding.projectId,
-        zoneId: binding.zoneId,
-        assignmentGeneration: binding.assignmentGeneration,
-        kid: binding.kid,
-      },
-      target,
-      acceptHostChange,
-    );
     const raw = Buffer.from(signingPublicKey, "base64url");
     const key = await crypto.subtle.importKey("raw", raw, "Ed25519", false, [
       "verify",
@@ -344,6 +367,18 @@ export async function verifyLogin(
       binding.exp !== Math.floor(Date.parse(String(value.expiresAt)) / 1000)
     )
       return refuse();
+    const pinCheck = checkPin(
+      pin,
+      {
+        signingPublicKey,
+        projectId: binding.projectId,
+        zoneId: binding.zoneId,
+        assignmentGeneration: binding.assignmentGeneration,
+        kid: binding.kid,
+      },
+      target,
+      acceptHostChange,
+    );
     delete value.binding;
     return {
       text: JSON.stringify(value),
