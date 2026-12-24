@@ -45,7 +45,7 @@ import {
   setIn,
 } from "./pointer.ts";
 import type { Enforcer } from "./laws.ts";
-import { expandShortForm } from "./short.ts";
+import { absoluteUses, expandShortForm } from "./short.ts";
 import { CONFIG_FILE, commit, readProject } from "./store.ts";
 
 /** Templates the installation can see: shipped ones, the user's own and community packages. */
@@ -229,9 +229,14 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
           ...decoded.error,
           message: `${path}: ${decoded.error.message}`,
         });
-      const checked = validateTemplateDocument(
-        expandTemplate(decoded.value, env),
-      );
+      const expanded = expandTemplate(decoded.value, env);
+      const config = isObject(expanded) ? expanded.config : undefined;
+      const use = isObject(config) ? absoluteUses(config)[0] : undefined;
+      if (use !== undefined)
+        throw refuse(
+          `${path} is not a forge.template/1 document: /config${use.pointer} ${use.message}`,
+        );
+      const checked = validateTemplateDocument(expanded);
       if (!checked.ok) {
         const [first] = checked.problems;
         throw refuse(
