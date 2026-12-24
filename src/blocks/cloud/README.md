@@ -39,9 +39,11 @@ moves the bound Forge Cloud project to an empty forge serve project. It holds th
 restores the project, verifies the bytes, promotes and resumes the target, then mints this device a
 seven-day serve credential and replaces the local credential and binding. The credential works only
 for the session that ran the command; another session gets `AUTH_DEVICE_MISMATCH`. The minted token is never
-printed. The source stays held as the rollback snapshot; a failure that can leave it held names the
-release call. A rerun uses `.forge/remote-migrate.json`, a local file without secrets, to finish an
-interrupted promotion instead of starting over. The journal is removed when migration succeeds.
+printed. The source stays held as the rollback snapshot and is reserved for this one target, so its host
+must know move reservations; an older one is refused with nothing held. A failure that can leave it held
+names the release call. A rerun uses `.forge/remote-migrate.json`, a local file without secrets written
+before the hold, to finish the same move instead of starting over. The journal is removed when migration
+succeeds.
 
 The block calls the `forge.cloud-login@1` service, which owns the HTTPS client, the private
 credential file and the binding file. It also opens the code link through the process adapter

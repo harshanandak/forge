@@ -1,6 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { ForgeFailure } from "../contract/failure.ts";
 import { canonicalJson } from "../core/config/pointer.ts";
 import { PROJECT_ID_PATTERN } from "./project-manifest.ts";
+import {
+  heldRepair,
+  isMoveId,
+  refusedReservation,
+  withoutTokens,
+  type SourceMove,
+} from "./remote-migrate-move.ts";
 import {
   archiveOf,
   conflict,
@@ -20,12 +28,14 @@ export interface RemoteMigrationJournalEntry {
   readonly targetOrigin: string;
   readonly targetProject: string;
   readonly projectIdentity: string;
-  readonly envelopeDigest: string;
-  readonly activationDigest: string;
+  readonly moveId?: string;
+  readonly envelopeDigest?: string;
+  readonly activationDigest?: string;
 }
 export interface RemoteMigrationJournal {
   read(): RemoteMigrationJournalEntry | undefined;
   write(entry: RemoteMigrationJournalEntry): void;
+  remove(): void;
 }
 export interface RemoteMigrationInput {
   readonly checkout: {
@@ -98,11 +108,9 @@ async function exportWhenReady(
 
 function heldFailure(
   error: unknown,
-  source: MigrationEndpoint,
   signal: AbortSignal | undefined,
-  note: string,
+  release: string,
 ): unknown {
-  const release = `${note}The source project may be held for migration. Release it only when migration will not be rerun: POST ${source.origin}/p/${source.project}/hold with body {"action":"release"} using the source admin token.`;
   if (
     signal?.aborted === true ||
     (error instanceof ForgeFailure &&
@@ -140,13 +148,34 @@ function journalEntry(value: unknown): RemoteMigrationJournalEntry | undefined {
     "targetProject",
     "projectIdentity",
   ].every((key) => typeof entry[key] === "string" && entry[key] !== "");
+  const verified =
+    digest(entry.envelopeDigest) && digest(entry.activationDigest);
+  const reserved =
+    entry.envelopeDigest === undefined && entry.activationDigest === undefined;
+  const moving = isMoveId(entry.moveId);
   if (
     !strings ||
-    !digest(entry.envelopeDigest) ||
-    !digest(entry.activationDigest)
+    (!moving && entry.moveId !== undefined) ||
+    !(verified || (reserved && moving))
   )
     return undefined;
   return entry as unknown as RemoteMigrationJournalEntry;
+}
+
+function otherTarget(
+  { source }: RemoteMigrationInput,
+  { moveId, activationDigest, ...entry }: RemoteMigrationJournalEntry,
+): ForgeFailure {
+  const { targetOrigin: origin, targetProject: project } = entry;
+  const live = activationDigest !== undefined;
+  return conflict(
+    live
+      ? `An earlier migration to ${origin}/p/${project} may already be live; rerun with that target, or delete .forge/remote-migrate.json after discarding it`
+      : `An earlier migration to ${origin}/p/${project} is unfinished; rerun with that target, or cancel it first`,
+    moveId === undefined
+      ? undefined
+      : heldRepair(source, { id: moveId, origin, project }, live),
+  );
 }
 
 function matchingJournal(
@@ -164,9 +193,7 @@ function matchingJournal(
     entry.targetOrigin !== input.target.origin ||
     entry.targetProject !== input.target.project
   )
-    throw conflict(
-      `An earlier migration to ${entry.targetOrigin}/p/${entry.targetProject} may already be live; rerun with that target, or delete .forge/remote-migrate.json after discarding it`,
-    );
+    throw otherTarget(input, entry);
   return entry;
 }
 
@@ -196,12 +223,27 @@ export async function migrateCloudToServe(
     manifestDigest?: string,
   ) => request(endpoint, fetcher, signal, route, method, body, manifestDigest);
   const journal = matchingJournal(input);
-  let sourceHeld = false;
-  const liveTarget = `The target ${input.target.origin}/p/${input.target.project} may already be accepting writes: rerun the same command to finish, and discard that target before any release of the source. `;
-  let note = journal === undefined ? "" : liveTarget;
+  const move: SourceMove = {
+    id: journal?.moveId ?? randomUUID(),
+    origin: input.target.origin,
+    project: input.target.project,
+  };
+  const entry: RemoteMigrationJournalEntry = {
+    ...journal,
+    sourceOrigin: input.source.origin,
+    sourceProject: input.source.project,
+    targetOrigin: move.origin,
+    targetProject: move.project,
+    projectIdentity: identity,
+    moveId: move.id,
+  };
+  const live = journal?.activationDigest !== undefined;
+  const guide = (mayBeLive: boolean) =>
+    heldRepair(input.source, move, mayBeLive);
+  let guidance = journal === undefined ? undefined : guide(live);
   try {
     let rememberedPin: string | undefined;
-    let promoted: RemoteMigrationJournalEntry | undefined;
+    let promoted: string | undefined;
     try {
       const prior = valueOf(await call(input.target, "restore/verify", "GET"));
       if (prior.activated === false) {
@@ -213,22 +255,40 @@ export async function migrateCloudToServe(
       } else throw unavailable("The target restore state was invalid");
     } catch (error) {
       if (!inputConflict(error)) throw error;
-      if (journal === undefined)
+      if (journal?.activationDigest === undefined)
         throw conflict("The target project is not empty");
       rememberedPin = journal.envelopeDigest;
-      promoted = journal;
+      promoted = journal.activationDigest;
     }
-    sourceHeld = true;
-    const held = valueOf(
-      await call(
-        input.source,
-        "hold",
-        "POST",
-        JSON.stringify({ action: "hold" }),
-      ),
-    );
-    if (held.held !== true)
-      throw unavailable("The source project was not held");
+    if (journal?.moveId === undefined)
+      try {
+        input.journal.write(entry);
+      } catch {
+        throw unavailable(
+          "The move could not be recorded in this checkout, so this run held nothing.",
+        );
+      }
+    guidance = guide(live);
+    const reservation = { action: "hold", move };
+    const held = await call(
+      input.source,
+      "hold",
+      "POST",
+      JSON.stringify(reservation),
+    )
+      .then(valueOf)
+      .catch((error: unknown) => {
+        const refusal = refusedReservation(error, input.source, move, live);
+        if (refusal === undefined) throw error;
+        if (journal === undefined) input.journal.remove();
+        guidance = undefined;
+        throw refusal;
+      });
+    if (
+      held.held !== true ||
+      canonicalJson(held.move ?? null) !== canonicalJson(move)
+    )
+      throw unavailable("The source project was not reserved for this move");
     const archive = await exportWhenReady(input, fetcher);
     if (rememberedPin !== undefined && rememberedPin !== archive.pin)
       throw conflict(
@@ -260,8 +320,8 @@ export async function migrateCloudToServe(
       }
     };
     if (promoted !== undefined) {
-      await resume(promoted.activationDigest);
-      return result(promoted.activationDigest);
+      await resume(promoted);
+      return result(promoted);
     }
     for (const [page, member] of archive.pages.entries()) {
       const uploaded = valueOf(
@@ -296,11 +356,7 @@ export async function migrateCloudToServe(
     const activationDigest = verified.activationDigest;
     try {
       input.journal.write({
-        sourceOrigin: input.source.origin,
-        sourceProject: input.source.project,
-        targetOrigin: input.target.origin,
-        targetProject: input.target.project,
-        projectIdentity: identity,
+        ...entry,
         envelopeDigest: archive.pin,
         activationDigest,
       });
@@ -310,7 +366,7 @@ export async function migrateCloudToServe(
         "The target is restored but not promoted; rerunning the same command is safe.",
       );
     }
-    note = liveTarget;
+    guidance = guide(true);
     const lifecycle = valueOf(
       await call(
         input.target,
@@ -324,6 +380,9 @@ export async function migrateCloudToServe(
     await resume(activationDigest);
     return result(activationDigest);
   } catch (error) {
-    throw sourceHeld ? heldFailure(error, input.source, signal, note) : error;
+    throw withoutTokens(
+      guidance === undefined ? error : heldFailure(error, signal, guidance),
+      [input.source.adminToken, input.target.adminToken],
+    );
   }
 }

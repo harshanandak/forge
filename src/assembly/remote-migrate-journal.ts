@@ -54,6 +54,7 @@ export function migrationJournal(
         write,
       );
     },
+    remove: () => removeMigrationJournal(root),
   };
 }
 
