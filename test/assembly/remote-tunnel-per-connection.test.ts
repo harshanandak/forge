@@ -20,6 +20,7 @@ import { createCloudLeaseClient } from "../../src/assembly/cloud-state-client.ts
 import { REMOTE_TUNNEL_ENV } from "../../src/assembly/remote-connect.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { ProcessPort } from "../../src/ports/process.ts";
+import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import {
   clock,
   OTHER_PROJECT_ID,
@@ -47,6 +48,19 @@ const fakeSsh: ProcessPort = {
 function world() {
   const sb = sandbox();
   const clk = clock();
+  const values = new Map<string, string>();
+  const handles: ForgeHandleStore = {
+    backend: "memory",
+    get: (name) => Promise.resolve(values.get(name)),
+    set: (name, value) => {
+      values.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete: (name) => {
+      values.delete(name);
+      return Promise.resolve(true);
+    },
+  };
   const running = new Map<number, string>();
   const killed: number[] = [];
   const lines: string[] = [];
@@ -101,6 +115,7 @@ function world() {
       now: clk.now,
       wait: (ms, signal) => clk.wait(ms, signal),
       progress: (line) => lines.push(line),
+      handles,
       readStdin: () => Promise.resolve(tokenFor()),
       healthCheck: (origin) => Promise.resolve(!unhealthy.has(origin)),
       pickPort: () => Promise.resolve(nextPort++),
@@ -169,7 +184,7 @@ function world() {
         };
         const client = createCloudLeaseClient({
           key: { origin, identity, project: PROJECT },
-          credentials: credentialStore(openCloudFiles(sb.home)),
+          credentials: credentialStore(openCloudFiles(sb.home), { handles }),
           now: clk.now,
           http: {
             origin,
@@ -612,4 +627,50 @@ test("a login keeps its own tunnel target while another checkout has a credentia
   expect(() => target(own, key("https://forge.example.test"))).toThrow(
     ForgeFailure,
   );
+}, 10_000);
+
+test("disconnecting a bound checkout with a copied binding keeps the shared tunnel credential and returns no tokenId", async () => {
+  const { w, one, two } = twoCheckouts();
+  try {
+    await one.connect();
+    writeFileSync(two.bindingPath, readFileSync(one.bindingPath));
+    const gone = await two.service.remoteDisconnect({});
+    expect(gone.status).toBe("disconnected");
+    expect(gone.tokenId).toBeUndefined();
+    expect(await one.readsAndWrites(ONE_TOKEN)).toBe(true);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("disconnecting a bound checkout whose port is held by another tunnel keeps that credential and returns no tokenId", async () => {
+  const { w, one, two } = twoCheckouts();
+  try {
+    const { supervisorPid } = await one.connect();
+    w.running.delete(supervisorPid!);
+    await two.connect({ localPort: FIRST_PORT });
+    const gone = await one.service.remoteDisconnect({});
+    expect(gone.status).toBe("disconnected");
+    expect(gone.tokenId).toBeUndefined();
+    expect(await two.readsAndWrites(TWO_TOKEN)).toBe(true);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("second disconnect without a binding keeps a directly connected loopback sibling credential", async () => {
+  const { w, one, two } = twoCheckouts();
+  try {
+    await one.connect();
+    await two.connect({ url: originOf(FIRST_PORT + 5) });
+    expect(await one.service.remoteDisconnect({})).toMatchObject({
+      status: "disconnected",
+    });
+    expect(await one.service.remoteDisconnect({})).toMatchObject({
+      status: "not-connected",
+    });
+    expect(await two.readsAndWrites(TWO_TOKEN)).toBe(true);
+  } finally {
+    w.sb.close();
+  }
 }, 10_000);
