@@ -79,3 +79,33 @@ test("shipped code still requires a live local grant", () => {
     decideDeviceRead({ ...remote, caller: "cli" }, remote, 100).reason,
   ).toBe("remote");
 }, 1000);
+test("only plain data records with bounded identifiers and valid counters bind", () => {
+  const invalid = (value: unknown) =>
+    expect(decideDeviceRead(value, grant, 100).reason).toBe("invalid_request");
+  invalid(Object.setPrototypeOf({ ...request }, {}));
+  invalid({ ...request, [Symbol()]: true });
+  invalid(Object.defineProperty({ ...request }, "extra", { value: true }));
+  invalid(
+    Object.defineProperty({ ...request }, "person", {
+      get() {
+        throw Error("getter invoked");
+      },
+    }),
+  );
+  for (const person of [".", "..", "a/b", "a b", "x".repeat(257)])
+    invalid({ ...request, person });
+  for (const blockDigest of [
+    "a".repeat(63),
+    "a".repeat(65),
+    "g".repeat(64),
+    "A".repeat(64),
+  ])
+    invalid({ ...request, blockDigest });
+  for (const grantRevision of [-1, 1.1, Infinity, Number.MAX_SAFE_INTEGER + 1])
+    invalid({ ...request, grantRevision });
+  const person = "x".repeat(256);
+  expect(
+    decideDeviceRead({ ...request, person }, { ...grant, person }, 100).allowed,
+  ).toBe(true);
+  expect(decideDeviceRead(request, grant, 102).reason).toBe("expired");
+}, 1000);

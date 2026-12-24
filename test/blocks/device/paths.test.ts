@@ -72,12 +72,7 @@ test("only resolved local folders disjoint from sensitive roots", () => {
     "//host/share",
   ])
     expect(allowed(path)).toBe(false);
-  for (const path of [
-    "/users/me/work",
-    "/projects/ab",
-    "/custom/states",
-    "C:\\data",
-  ])
+  for (const path of ["/users/me/work", "/projects/ab", "/custom/states"])
     expect(allowed(path)).toBe(true);
   expect(eligibleFolder("/data", { ...context, resolvedPath: "/other" })).toBe(
     false,
@@ -89,4 +84,114 @@ test("only resolved local folders disjoint from sensitive roots", () => {
       filesystem: "unknown",
     }),
   ).toBe(false);
+}, 1000);
+test("unsafe, private and overlong names cannot be children or path components", () => {
+  for (const name of [
+    ...'<>:"/\\|?*',
+    "clock$",
+    "conin$",
+    "conout$",
+    "com0",
+    "lpt0",
+    "NAME~1",
+    "PROGRA~2.txt",
+    "\u2028",
+    "\u2029",
+    "\ufdd0",
+    "\u{10ffff}",
+    "é".repeat(128),
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".forge",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".config",
+    ".credentials",
+    ".git",
+    ".env",
+    ".env.local",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    ".pnpmrc",
+    ".netrc",
+    "_netrc",
+    ".gitconfig",
+    ".git-credentials",
+    ".bash_history",
+    ".zsh_history",
+    ".sh_history",
+    ".history",
+    "fish_history",
+    ".pypirc",
+    ".bunfig.toml",
+  ]) {
+    expect(plainChildName(name.toUpperCase())).toBe(false);
+    expect(allowed("/data/" + name + "/x")).toBe(false);
+  }
+  expect(plainChildName("é".repeat(127) + "x")).toBe(true);
+}, 1000);
+test("folder evidence must be complete and consistent", () => {
+  for (const evidence of [
+    undefined,
+    null,
+    {},
+    ...[
+      { home: undefined },
+      { protectedRoots: [] },
+      { protectedRoots: [undefined] },
+      { protectedRoots: ["C:\\state"] },
+      { home: "C:\\users\\me" },
+    ].map((value) => ({ ...context, resolvedPath: "/data", ...value })),
+  ])
+    expect(Reflect.apply(eligibleFolder, undefined, ["/data", evidence])).toBe(
+      false,
+    );
+}, 1000);
+test("system and other profile trees are excluded", () => {
+  for (const root of [
+    "etc",
+    "proc",
+    "sys",
+    "dev",
+    "root",
+    "run",
+    "boot",
+    "var",
+    "usr",
+    "bin",
+    "sbin",
+    "lib",
+    "System",
+    "Library",
+    "private",
+    "users/me/AppData",
+    "USERS/ME/Library",
+    "users/other",
+    "home/other",
+    "CUSTOM/State",
+  ])
+    expect(allowed("/" + root + "/x")).toBe(false);
+  expect(allowed("/USERS/ME")).toBe(false);
+  const windows = (resolvedPath: string) =>
+    eligibleFolder(resolvedPath, {
+      ...context,
+      resolvedPath,
+      home: "C:\\Users\\Me",
+      protectedRoots: ["D:\\State"],
+    });
+  for (const root of [
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+    "Users\\other",
+    "Users\\ME\\AppData",
+    "Users\\me\\Library",
+  ])
+    expect(windows("C:\\" + root + "\\x")).toBe(false);
+  expect(windows("C:\\data")).toBe(true);
+  expect(windows("C:\\Users\\me\\work")).toBe(true);
 }, 1000);
