@@ -2055,6 +2055,49 @@ test(
 );
 
 test(
+  "a preview offers a cloud source only when its status shows a finished v3 project",
+  async () => {
+    const pin = sha("c");
+    const notServed = new ForgeFailure({
+      code: "UNKNOWN_COMMAND",
+      message: "No such route",
+      retry: "never",
+    });
+    const partial = { ...freshCloud, restore: { staged: 1, next: 1, pin } };
+    const awaiting = { ...liveCloud, v3: { coveredHead: 4, activated: true } };
+    const cases: [string, Json, Json | ForgeFailure | undefined][] = [
+      ["legacy", { initialized: true, dump: {} }, undefined],
+      ["empty", freshCloud, notServed],
+      ["partly restored", partial, { activated: false, pin }],
+      ["awaiting promotion", awaiting, { envelopeDigest: pin }],
+    ];
+    const seen: Json = {};
+    for (const [name, source, verify] of cases) {
+      const { outcome } = await previewMove({
+        cloud: { source },
+        respond: (url) => {
+          if (url.href !== `${cliOrigins.source}/p/proj/restore/verify`)
+            return undefined;
+          if (verify instanceof ForgeFailure) return failureBody(verify);
+          return verify && Response.json({ ok: true, value: verify });
+        },
+      });
+      expect(outcome).toMatchObject({ target: { state: "empty" } });
+      expect(validateWithSchema(previewSchema, outcome)).toEqual([]);
+      seen[name] = (outcome as Json).blockers;
+    }
+    const blocked = ["The source holds no finished project to move."];
+    expect(seen).toEqual({
+      legacy: blocked,
+      empty: blocked,
+      "partly restored": blocked,
+      "awaiting promotion": blocked,
+    });
+  },
+  timeout,
+);
+
+test(
   "a preview reports an unfinished earlier move and a partly restored target",
   async () => {
     const same = await previewMove({
