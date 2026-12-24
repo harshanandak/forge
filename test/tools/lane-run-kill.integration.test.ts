@@ -12,7 +12,7 @@ const { fixture, killFixture, cleanupEach, cleanupAll } = laneRunFixtures();
 afterEach(cleanupEach);
 afterAll(cleanupAll);
 
-async function selfRecorded(root: string) {
+function selfRecorded(root: string) {
   const child = spawn(
     process.execPath,
     [
@@ -37,14 +37,14 @@ async function selfRecorded(root: string) {
 
 test("a record published by an exited process does not authorise killing the live process that has its id", async () => {
   const { root } = fixture();
-  const publisher = await selfRecorded(root);
+  const publisher = selfRecorded(root);
   try {
     expect(await publisher.answer()).toBe("alive");
   } finally {
     await publisher.stop();
   }
   await Bun.sleep(COARSEST_START_TIME_STEP_MS);
-  const stranger = await selfRecorded(root);
+  const stranger = selfRecorded(root);
   try {
     expect(await stranger.answer()).toBe("alive");
     renameSync(
@@ -59,7 +59,7 @@ test("a record published by an exited process does not authorise killing the liv
 });
 
 test("cleanup ends a live process that recorded its own id and start time", async () => {
-  const owned = await selfRecorded(fixture().root);
+  const owned = selfRecorded(fixture().root);
   try {
     expect(await owned.answer()).toBe("alive");
     killFixture(owned.pid);
