@@ -192,8 +192,8 @@ Transports:
   prompts would fail) and opens no public ports: connections are outbound
   SSH plus a loopback forward to the serve port (default 8787, override
   with `--serve-port`; `--local-port` picks the client-side port). A small
-  detached supervisor (`~/.forge/cloud/remote-tunnel.json` holds its pid
-  and state) health-checks `/healthz` and reconnects `ssh` with backoff;
+  detached supervisor (a `~/.forge/cloud/remote-tunnel.*.json` file for each
+  checkout holds its pid and state) health-checks `/healthz` and reconnects `ssh` with backoff;
   `forge remote disconnect` stops it. Keep `forge serve` bound to
   loopback on the serve host in this setup.
 - **Tailscale / Headscale.** Join the serve host to the tailnet and bind
