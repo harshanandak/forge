@@ -1,6 +1,6 @@
 import { canonicalBinding } from "../../src/contract/scope-binding.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
@@ -54,6 +54,7 @@ const INPUT = { origin: ORIGIN, project: PROJECT };
 const PENDING_PREFIX = "forge-login-pending ";
 
 interface Rig {
+  readonly secrets: Map<string, string>;
   readonly sb: Sandbox;
   readonly clk: ReturnType<typeof clock>;
   readonly lines: string[];
@@ -73,7 +74,13 @@ function rig(options: { manifest?: boolean } = {}): Rig {
       return Promise.resolve(true);
     },
   };
-  return { sb: sandbox(options), clk: clock(), lines: [], handles };
+  return {
+    secrets: values,
+    sb: sandbox(options),
+    clk: clock(),
+    lines: [],
+    handles,
+  };
 }
 
 /** Runs the login service the block calls and reports it as the envelope the runtime would build. */
@@ -1381,7 +1388,7 @@ test("verified enrollment pins the issuer and refuses scope changes atomically",
               principalId: "owner",
               iat: now,
               exp: now + 30 * 86400,
-              ...change,
+              ...(change.corrupt ? {} : change),
             };
             const signature = Array.from(
               new Uint8Array(
@@ -1392,7 +1399,7 @@ test("verified enrollment pins the issuer and refuses scope changes atomically",
                 ),
               ),
             );
-            if (interrupt) abort.abort();
+            if (change.corrupt) signature.fill(0);
             return approved(
               credentialJson(r.clk.now(), {
                 binding: {
@@ -1406,13 +1413,49 @@ test("verified enrollment pins the issuer and refuses scope changes atomically",
             );
           },
         ],
-        { signal: abort.signal },
+        {
+          signal: abort.signal,
+          handles: interrupt
+            ? {
+                ...r.handles,
+                set: async (name, value) => {
+                  const saved = await r.handles.set(name, value);
+                  abort.abort();
+                  return saved;
+                },
+              }
+            : r.handles,
+        },
       );
     }
     for (const r of [a, b]) {
       const result = await run(r);
       expect(result.exit).toBe(0);
       expectNoSecrets(result.envelope, r.lines);
+      const [, secret] = JSON.parse([...r.secrets.values()][0]!) as [
+        string,
+        string,
+      ];
+      const key = createPrivateKey({
+        key: Buffer.from(secret, "base64"),
+        format: "der",
+        type: "pkcs8",
+      });
+      const raw = Buffer.from(
+        createPublicKey(key).export({ format: "jwk" }).x!,
+        "base64url",
+      );
+      expect(
+        fingerprints.has(createHash("sha256").update(raw).digest("hex")),
+      ).toBe(true);
+      expect(
+        JSON.stringify([
+          result.envelope,
+          result.net.calls,
+          r.lines,
+          snapshot(r.sb),
+        ]).includes(secret),
+      ).toBe(false);
       expect(read(r.sb.credentials)).toContain("signingPublicKey");
       expect(read(r.sb.binding)).not.toContain("privateKey");
     }
@@ -1446,12 +1489,21 @@ test("verified enrollment pins the issuer and refuses scope changes atomically",
       expectNoSecrets(result.envelope, a.lines);
       expect(snapshot(a.sb)).toEqual(prior);
     }
+    expect((await run(a, { corrupt: true })).exit).not.toBe(0);
     const rotated = await run(a, {}, await make());
     expect(failure(rotated.envelope).message).toContain("signing key changed");
     expect(
       (await login(a, [() => json(startBody()), goodPoll(a)])).exit,
     ).not.toBe(0);
+    const before = [...a.secrets.keys()];
     expect((await run(a, {}, issuer, true)).exit).not.toBe(0);
+    expect([...a.secrets.keys()]).toEqual(before);
+    const restored = await resolveCredential(
+      credentialStore(openCloudFiles(a.sb.home), { handles: a.handles }),
+      { ...INPUT, identity: PROJECT_ID },
+      a.clk.now(),
+    );
+    expect(restored.token === tokenFor()).toBe(true);
     expect(snapshot(a.sb)).toEqual(prior);
   } finally {
     a.sb.close();
