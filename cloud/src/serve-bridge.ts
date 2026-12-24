@@ -1221,8 +1221,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       if (call.auth.kind !== "admin")
         throw fail("AUTH_INVALID", "An admin token is required");
       const db = savepointTransactions(call.db);
-      if (!hasV3Root(db))
-        throw fail("INPUT_CONFLICT", "A v3 root is required");
+      if (!hasV3Root(db)) throw fail("INPUT_CONFLICT", "A v3 root is required");
       const value = readV3Hold(db, seal);
       return { status: 200, body: { ok: true, value } };
     }

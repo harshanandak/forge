@@ -54,16 +54,21 @@ test("remote hold outside a checkout shows a plain hold and requires confirmatio
       new Response(child.stderr).text(),
     ]);
     expect(stdout.includes(token) || stderr.includes(token)).toBe(false);
-    return { ...JSON.parse(stdout), code };
+    const body: unknown = JSON.parse(stdout);
+    if (!body || typeof body !== "object")
+      throw new Error("Expected JSON object");
+    return { ...body, code };
   }
   try {
     expect((await cloud.send(probe, {})).status).toBe(200);
     expect((await cloud.send("hold", { action: "hold" })).status).toBe(200);
     expect(await run()).toMatchObject({ code: 0, result: { state: "held" } });
-    expect(await run("--release")).toMatchObject({
-      code: 4,
-      error: { message: expect.stringContaining("--confirm-stopped") },
-    });
+    const refused = await run("--release");
+    expect(refused.code).toBe(4);
+    expect(refused).toHaveProperty(
+      "error.message",
+      expect.stringContaining("--confirm-stopped"),
+    );
     expect((await cloud.send("hold")).body).toMatchObject({
       value: { state: "held" },
     });
@@ -117,10 +122,11 @@ test("only remote hold is discoverable from cloud on a device-only host", async 
           device: { id: assembly.deviceRoot },
         },
       });
-      expect(result).toMatchObject({
-        ok: false,
-        error: { message: expect.stringContaining("requires a Forge project") },
-      });
+      expect(result).toMatchObject({ ok: false });
+      expect(result).toHaveProperty(
+        "error.message",
+        expect.stringContaining("requires a Forge project"),
+      );
     }
     expect(readdirSync(root)).toEqual([]);
   } finally {
