@@ -45,6 +45,7 @@ import {
   network,
   ORIGIN,
   OTHER_ORIGIN,
+  OTHER_PROJECT_ID,
   pending,
   PROJECT,
   PROJECT_ID,
@@ -1506,7 +1507,7 @@ test("verified enrollment pins the issuer and refuses scope changes atomically",
     }
     expect((await run(a, { corrupt: true })).exit).not.toBe(0);
     const rotated = await run(a, {}, await make());
-    expect(failure(rotated.envelope).message).toContain("signing key changed");
+    expect(failure(rotated.envelope).message).toContain("Signing key changed.");
     expect(
       (await login(a, [() => json(startBody()), goodPoll(a)])).exit,
     ).not.toBe(0);
@@ -1682,6 +1683,10 @@ test("second project and fresh checkout on the same host share the pinned host k
     const first = await makeIssuerPair();
     const second = await makeIssuerPair();
     expect((await signedLogin(r1, first)).exit).toBe(0);
+    writeFileSync(
+      join(r2.sb.root, ".forge", "project.json"),
+      `${JSON.stringify({ schema: 1, id: OTHER_PROJECT_ID })}\n`,
+    );
     const shared: Rig = { ...r2, sb: { ...r2.sb, home: r1.sb.home } };
     const secondProject = await signedLogin(shared, second, {
       project: "beta",
@@ -1752,7 +1757,7 @@ test("host that stops signing or changes scope at start is refused before openin
     expect(launched).toBe(0);
     expect(unsigned.net.calls).toHaveLength(1);
     const pairPub = await issuerPublicKey(pair);
-    const wrongZone = await login(
+    const sameGenZone = await login(
       r,
       [
         () =>
@@ -1762,6 +1767,31 @@ test("host that stops signing or changes scope at start is refused before openin
                 projectId: "incarnation",
                 zoneId: "evil-org",
                 assignmentGeneration: 1,
+                kid: "first",
+                signingPublicKey: pairPub,
+              },
+            }),
+          ),
+      ],
+      { browser, env },
+      INPUT,
+    );
+    expect(sameGenZone.exit).not.toBe(0);
+    expect(failure(sameGenZone.envelope).message).toContain(
+      "assignment generation did not increase",
+    );
+    expect(launched).toBe(0);
+    expect(sameGenZone.net.calls).toHaveLength(1);
+    const wrongZone = await login(
+      r,
+      [
+        () =>
+          json(
+            startBody({
+              scope: {
+                projectId: "incarnation",
+                zoneId: "evil-org",
+                assignmentGeneration: 2,
                 kid: "first",
                 signingPublicKey: pairPub,
               },
@@ -2223,15 +2253,25 @@ test("shared origin checks refuse trailing dots, host ids refuse bad grammar wit
     expect(changedAtStart.exit).not.toBe(0);
     expect(changedAtStart.net.calls).toHaveLength(1);
     expect(launched).toBe(0);
-    const unpinnedMismatch = await signedLogin(r, second, {
-      startSigningPublicKey: await issuerPublicKey(first),
-      browser,
-      project: "other-proj",
-    });
-    expect(unpinnedMismatch.exit).not.toBe(0);
-    expect(failure(unpinnedMismatch.envelope).message).toContain(
-      "changed between login start and approval",
-    );
+    const otherSb = sandbox();
+    try {
+      writeFileSync(
+        join(otherSb.root, ".forge", "project.json"),
+        `${JSON.stringify({ schema: 1, id: OTHER_PROJECT_ID })}\n`,
+      );
+      const otherRig: Rig = { ...r, sb: otherSb };
+      const unpinnedMismatch = await signedLogin(otherRig, second, {
+        startSigningPublicKey: await issuerPublicKey(first),
+        browser,
+        project: "other-proj",
+      });
+      expect(unpinnedMismatch.exit).not.toBe(0);
+      expect(failure(unpinnedMismatch.envelope).message).toContain(
+        "changed between login start and approval",
+      );
+    } finally {
+      otherSb.close();
+    }
     const firstPub = await issuerPublicKey(first);
     const droppedPoll = await login(
       r,
