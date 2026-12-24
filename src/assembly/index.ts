@@ -216,6 +216,7 @@ import {
   createAsyncLevels,
   openLevels,
   PROJECT_STATE,
+  projectName,
   requireRegisteredStore,
   verifyProjectOwner,
 } from "./levels.ts";
@@ -225,6 +226,7 @@ import {
   initProjectManifest,
   manifestExists,
   projectManifestExists,
+  readProjectManifest,
 } from "./project-manifest.ts";
 import {
   recordedPathsUnchanged,
@@ -264,6 +266,7 @@ const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
 const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
 const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
+const loadBlockEnroll = lazy(() => import("./block-enroll.ts"));
 const loadReportDebug = lazy(() => import("./report-debug.ts"));
 const loadReportTracker = lazy(() => import("./report-tracker.ts"));
 const loadReportSendRequest = lazy(() => import("./report-send-request.ts"));
@@ -3120,6 +3123,31 @@ async function assemble(
               };
             return { ...success(request.op, synced), warnings };
           }
+          const readProjectRecords = async (namespace: string) => {
+            const opened = openLevels({
+              root,
+              manifestRoot,
+              stateRoot,
+              projectState,
+              deviceState,
+              namespace,
+              actor: request.context.actor!,
+              servesProject: call.inProject,
+              caller: request.caller,
+              write: false,
+              requestId: request.requestId,
+              signal,
+            });
+            try {
+              const store = await opened.levels.project();
+              return {
+                id: store?.projectId ?? readProjectManifest(manifestRoot)?.id,
+                records: store?.state.list() ?? [],
+              };
+            } finally {
+              await opened.close();
+            }
+          };
           if (request.op === "block.reconcile") {
             if (existsSync(join(deviceRoot, "trust.sqlite")))
               await ensureTrust(false);
@@ -3137,6 +3165,11 @@ async function assemble(
               cloudBindingMod?.cloudBinding(root, home, undefined, stateRoot)
                 .kind === "bound";
             const { reconcileBlocks } = await loadBlockReconcile();
+            const { approvedStorage } = await loadBlockEnroll();
+            const storageApproved = await approvedStorage(
+              trustState.currentReader,
+              async () => (await readProjectRecords("forge/core-project")).id,
+            );
             checkCancellation(signal);
             const reconciled = reconcileBlocks({
               root,
@@ -3147,6 +3180,7 @@ async function assemble(
               trust,
               readTrust,
               cloudBound,
+              storageApproved,
             });
             return {
               ...success(request.op, reconciled),
@@ -3374,6 +3408,67 @@ async function assemble(
                     effects: readTrust(digest)?.effects ?? [],
                   },
             );
+          }
+          if (request.op === "block.enroll") {
+            await ensureTrust(false);
+            const current = snapshot(call);
+            if (!current.show.valid)
+              throw new ForgeFailure(configError(current.show.problems));
+            const id = String(input.id);
+            const candidates = [...current.blocks].filter(
+              ([, block]) => block.manifest.id === id && !block.shipped,
+            );
+            const [first] = candidates;
+            if (!first) refuse("NOT_FOUND", "No custom block has this id");
+            const storage = await loadBlockEnroll();
+            for (const [, block] of candidates) {
+              trust.check(block.digest, []);
+              storage.requireSimpleStateBlock(block);
+            }
+            const namespace = selectStateNamespace(
+              first[1],
+              current.document.blocks[first[0]]!.source,
+            );
+            if (namespace !== id)
+              refuse("INPUT_INVALID", "Storage is tied to a code digest");
+            const { id: project, records } =
+              await readProjectRecords(namespace);
+            if (project === undefined)
+              refuse("UNAVAILABLE", "This project has no identity yet", {
+                repair: "Run forge project init, then retry.",
+              });
+            const { summary, over } = storage.measureStorage(
+              records,
+              current.document.runtime?.sharedInlineBytes,
+            );
+            const message = `Block ${id} stores ${summary}. Nothing was cut.`;
+            const warnings = over
+              ? [...call.warnings, { code: "LIMIT_EXCEEDED", message }]
+              : call.warnings;
+            const existing = storage.readEnrollment(
+              trustState.currentReader,
+              project,
+              namespace,
+            );
+            if (existing) return { ...success(request.op, existing), warnings };
+            const ask = (format: (text: string) => string) =>
+              `Approve storage of block ${format(id)} in project ${format(projectName(stateRoot))} (${format(project)}) on this device. It holds ${summary}. Nothing syncs yet. This does not replace approval by a hosted project's admin, and it is not tied to the block's exact code.`;
+            const bound = { id, project, namespace };
+            const approval = await approve(
+              { ...request, input: { ...input, ...bound } },
+              ask(String),
+              ask(quoteDisplayText),
+            );
+            checkCancellation(signal);
+            const owner = (await ensureTrust(true))!;
+            if (!consumeOwnerApproval(approval, request.op, bound))
+              refuse("APPROVAL_REQUIRED", "Enrolment requires owner approval");
+            const saved = storage.saveEnrollment(
+              owner,
+              { project, namespace, blockId: id },
+              request.context.actor!,
+            );
+            return { ...success(request.op, saved), warnings };
           }
           refuse("UNKNOWN_COMMAND", "Operation is not assembled");
         }

@@ -30,6 +30,8 @@ The embedding's service factory receives the selected instance, bound context, a
 
 ## Declared deadlines
 
+Config `runtime.sharedInlineBytes` is separate from these budgets: it is the inline size limit, in UTF-8 bytes per block namespace, that `forge block enroll` reports against. It takes any positive safe integer and defaults to 65536.
+
 There is no implicit operation timeout. Declare `timeoutMs` in each operation, or supply a runtime budget for a legacy manifest. All timeout values are integer milliseconds from **1 through 2147483647**. The floor avoids a zero/unbounded VM timeout; the ceiling is the largest delay that Node timers represent without overflow. These bounds are safety constraints, not a recommended duration.
 
 | Key                                                               | Meaning                                                                                        | Bounds                                     |

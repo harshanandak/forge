@@ -97,11 +97,15 @@
       "additionalProperties": false
     },
     "RuntimeBudget": {
-      "description": "Optional host ceiling, or the fallback budget for operations without timeoutMs.",
+      "description": "Optional host limits. timeoutMs is a ceiling, or the fallback budget for operations without timeoutMs. sharedInlineBytes is the size limit for one block namespace's inline record bodies in UTF-8 bytes, 65536 when absent.",
       "type": "object",
-      "required": ["timeoutMs"],
       "properties": {
-        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "sharedInlineBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
       },
       "additionalProperties": false
     },
