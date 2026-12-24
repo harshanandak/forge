@@ -195,51 +195,51 @@ for (const viaRef of [false, true]) {
     const manifest = fixture("blocks/semver/forge.block.json") as BlockManifest;
     const ops = Object.values(manifest.operations);
     const firstOp = ops[0]!;
-    const schemaFiles = new Map<string, string>();
     const inputPath = viaRef ? "schemas/input.json" : "schemas/input-raw";
     const refPath = "schemas/shared-raw";
-    const oversized = JSON.stringify({
-      type: "object",
-      description: "x".repeat(200),
-    });
-    if (viaRef) {
-      schemaFiles.set(inputPath, '{"$ref":"./shared-raw"}');
-      schemaFiles.set(refPath, oversized);
-    } else {
-      schemaFiles.set(inputPath, oversized);
-    }
-    const files = new Map<string, string>([
-      [
-        "block.json",
-        JSON.stringify({
-          ...manifest,
-          files: viaRef
-            ? [...(manifest.files ?? []), refPath]
-            : (manifest.files ?? []),
-          operations: {
-            ...manifest.operations,
-            [Object.keys(manifest.operations)[0]!]: {
-              ...firstOp,
-              input: inputPath,
+    const describedBy = (length: number): string =>
+      JSON.stringify({ type: "object", description: "x".repeat(length) });
+    const filesWith = (schema: string): Map<string, string> =>
+      new Map([
+        [
+          "block.json",
+          JSON.stringify({
+            ...manifest,
+            files: viaRef
+              ? [...(manifest.files ?? []), refPath]
+              : (manifest.files ?? []),
+            operations: {
+              ...manifest.operations,
+              [Object.keys(manifest.operations)[0]!]: {
+                ...firstOp,
+                input: inputPath,
+              },
             },
-          },
-        }),
-      ],
-      [manifest.entry, "module.exports = {};"],
-      [manifest.docs, "{}"],
-      [manifest.configSchema!, "{}"],
-      ...ops.flatMap((op): [string, string][] => [
-        [op.input, "{}"],
-        [op.output, "{}"],
-      ]),
-      ...schemaFiles,
-    ]);
+          }),
+        ],
+        [manifest.entry, "module.exports = {};"],
+        [manifest.docs, "{}"],
+        [manifest.configSchema!, "{}"],
+        ...ops.flatMap((op): [string, string][] => [
+          [op.input, "{}"],
+          [op.output, "{}"],
+        ]),
+        ...(viaRef
+          ? ([
+              [inputPath, '{"$ref":"./shared-raw"}'],
+              [refPath, schema],
+            ] as [string, string][])
+          : ([[inputPath, schema]] as [string, string][])),
+      ]);
+    const capture = (schema: string) =>
+      captureBlock("./sample", captureFiles(filesWith(schema)), {
+        maxBytes: 4_194_304,
+        parse: { ...DEFAULT_PARSE_LIMITS, maxBytes: 1024 },
+      });
+    expect(capture(describedBy(10)).manifest.id).toBe(manifest.id);
     let failure: unknown;
     try {
-      captureBlock("./sample", captureFiles(files), {
-        maxBytes: 4_194_304,
-        parse: { ...DEFAULT_PARSE_LIMITS, maxBytes: 128 },
-      });
+      capture(describedBy(2000));
     } catch (error) {
       failure = error;
     }
