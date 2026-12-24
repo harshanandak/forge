@@ -269,7 +269,7 @@ export function sshTunnelArgs(
     "-p",
     String(sshPort),
     "-L",
-    `127.0.0.1:${localPort}:127.0.0.1:${servePort}`,
+    `127.0.0.1:${localPort}:127.0.0.1:${servePort - 1}`,
     destination,
   ];
 }
