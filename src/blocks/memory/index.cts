@@ -3691,17 +3691,22 @@ module.exports = {
       level === "project" && input.project !== undefined
         ? `project/${input.project.id}/`
         : undefined;
-    const relinked = (
+    const crossProject =
+      paged && exported !== undefined && `${target.prefix}/` !== exported;
+    const refInExport = (link: string) =>
+      exported && link.startsWith(exported) ? parseRef(link) : undefined;
+    const remapLinks = (
       links: readonly string[],
-      restored: ReadonlySet<string>,
-    ) =>
-      qualifiedLinks(links).map((link) =>
-        exported !== undefined &&
-        link.startsWith(exported) &&
-        restored.has(link)
-          ? `${target.prefix}/${link.slice(exported.length)}`
-          : link,
-      );
+      targets: ReadonlySet<number>,
+    ) => {
+      const next = links.map((l) => {
+        const r = refInExport(l);
+        return r && targets.has(r.number)
+          ? `${target.prefix}/note-${r.number}`
+          : l;
+      });
+      return next.some((l, i) => l !== links[i]) ? [...new Set(next)] : links;
+    };
     // One attempt, one transaction for the whole page and the counter that must stay ahead of it.
     // It commits against every note the scan read, so a change by another writer in between makes
     // it refuse with RESTORE_CONFLICT and write nothing.
@@ -3723,6 +3728,30 @@ module.exports = {
       // The exported ids of the notes this call restores: added, or already here unchanged.
       const restored = new Set<string>();
       const restoredTargets = new Map<string, boolean>();
+      const pendingWaits = new Map<number, Set<number>>();
+      const relinked = (links: readonly string[], owner: number) =>
+        qualifiedLinks(links).map((link) => {
+          const r = refInExport(link);
+          if (!r || r.level !== "project" || !r.number) return link;
+          const sid = `${exported}note-${r.number}`;
+          const known = restoredTargets.get(sid);
+          if (known === true) return `${target.prefix}/note-${r.number}`;
+          if (known === false || !crossProject) return link;
+          const key = noteKey(r.number);
+          const got = state.get(key);
+          read.push({ key, expectRevision: got?.revision ?? 0 });
+          if (got) {
+            const old = got.value as NoteValue;
+            return old.deleted !== true && restoredFrom(old, restoreId, sid)
+              ? `${target.prefix}/note-${r.number}`
+              : link;
+          }
+          pendingWaits.set(
+            r.number,
+            (pendingWaits.get(r.number) ?? new Set<number>()).add(owner),
+          );
+          return link;
+        });
       const adding: {
         key: string;
         note: (typeof input.notes)[number];
@@ -3784,14 +3813,17 @@ module.exports = {
       // Restore approval covers the notes as they were exported. A proposed or rejected note, or a
       // pending revision, comes back in the same state and without approval: restoring never
       // accepts what the owner has not accepted.
-      const restoredProposal = (entry: RestoredProposal): Proposal => ({
+      const restoredProposal = (
+        entry: RestoredProposal,
+        owner: number,
+      ): Proposal => ({
         text: entry.text.text,
         ...(entry.scope === undefined ? {} : { scope: entry.scope }),
         ...(entry.kind === undefined ? {} : { kind: entry.kind }),
         ...(entry.date === undefined ? {} : { date: entry.date }),
         ...(entry.rawTrail === undefined ? {} : { rawTrail: entry.rawTrail }),
         tags: entry.tags,
-        links: relinked(entry.links, restored),
+        links: relinked(entry.links, owner),
         at: entry.at,
         ...(entry.withdrawn === undefined
           ? {}
@@ -3875,23 +3907,97 @@ module.exports = {
             ...(note.date === undefined ? {} : { date: note.date }),
             ...(note.rawTrail === undefined ? {} : { rawTrail: note.rawTrail }),
             tags: note.tags,
-            links: relinked(note.links, restored),
+            links: relinked(note.links, number),
             ...(replaces.length ? { replaces } : {}),
             restored: { id: restoreId, sourceId, pending: pendingLinks },
             previous: [],
             // A pending revision cannot ride on a note that was never accepted.
             ...(note.proposal === undefined || status !== undefined
               ? {}
-              : { proposal: restoredProposal(note.proposal) }),
+              : { proposal: restoredProposal(note.proposal, number) }),
             ...(note.rejectedProposals?.length
               ? {
-                  rejectedProposals:
-                    note.rejectedProposals.map(restoredProposal),
+                  rejectedProposals: note.rejectedProposals.map((entry) =>
+                    restoredProposal(entry, number),
+                  ),
                 }
               : {}),
           },
           expectRevision: 0,
         });
+      }
+      if (crossProject) {
+        const addedSet = new Set(adding.map((a) => a.number));
+        const waiters = new Set<number>();
+        const waitRec = (n: number) => {
+          const wKey = numberKey(`${restoreKey}/wait/`, n);
+          const rec = state.get(wKey);
+          return {
+            wKey,
+            rec,
+            list: Array.isArray(rec?.value) ? (rec.value as number[]) : [],
+          };
+        };
+        for (const num of addedSet) {
+          const { wKey, rec, list } = waitRec(num);
+          if (rec && list.length) {
+            entries.push({
+              key: wKey,
+              value: [],
+              expectRevision: rec.revision,
+            });
+            for (const w of list) waiters.add(w);
+          }
+        }
+        for (const w of waiters) {
+          const key = noteKey(w);
+          const rec = state.get(key);
+          if (!rec) continue;
+          const old = rec.value as NoteValue;
+          const ok =
+            old.deleted !== true &&
+            restoredFrom(old, restoreId, `${exported}note-${w}`);
+          const links = ok ? remapLinks(old.links, addedSet) : old.links;
+          const prop =
+            ok && old.proposal
+              ? {
+                  ...old.proposal,
+                  links: remapLinks(old.proposal.links, addedSet),
+                }
+              : old.proposal;
+          const rej = ok
+            ? old.rejectedProposals?.map((p) => ({
+                ...p,
+                links: remapLinks(p.links, addedSet),
+              }))
+            : old.rejectedProposals;
+          const same =
+            links === old.links &&
+            prop?.links === old.proposal?.links &&
+            !rej?.some((p, i) => p.links !== old.rejectedProposals![i]!.links);
+          if (same) read.push({ key, expectRevision: rec.revision });
+          else
+            entries.push({
+              key,
+              expectRevision: rec.revision,
+              value: {
+                ...old,
+                links,
+                ...(prop ? { proposal: prop } : {}),
+                ...(rej ? { rejectedProposals: rej } : {}),
+              },
+            });
+        }
+        for (const [num, set] of pendingWaits) {
+          const { wKey, rec, list } = waitRec(num);
+          const merged = [...new Set([...list, ...set])];
+          if (merged.length > list.length)
+            entries.push({
+              key: wKey,
+              value: merged,
+              expectRevision: rec?.revision ?? 0,
+            });
+        }
       }
       const added = adding.length;
       const counter = readCounter(state, NOTE_COUNTER);
@@ -3901,7 +4007,13 @@ module.exports = {
           value: { last: Math.max(counter.last, highest) },
           expectRevision: counter.revision,
         });
-      if (entries.length > 0) state.putMany(entries, { readSet: read });
+      const wrote = new Set(entries.map((e) => e.key));
+      const readSet = [
+        ...new Map(
+          read.filter((r) => !wrote.has(r.key)).map((r) => [r.key, r]),
+        ).values(),
+      ];
+      if (entries.length > 0) state.putMany(entries, { readSet });
       return {
         added,
         skipped,
