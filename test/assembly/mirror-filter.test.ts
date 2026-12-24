@@ -244,7 +244,7 @@ test("only distinctive held text propagates while short matches still undergo sc
 }, 5000);
 
 test("short values propagate before their source without matching inside words", () => {
-  const word = ["ca", "rt"].join("");
+  const word = ["ca", "r7"].join("");
   const entries: [string, Record<string, unknown>][] = [
     [issue, { title: word }],
     [comment, { body: "update" }],
@@ -254,10 +254,10 @@ test("short values propagate before their source without matching inside words",
     ["forge/memory/note/000000002", { labels: [word] }],
     ["forge/memory/note/000000003", { url: "https://example.org/" + word }],
     ["forge/memory/note/000000004", { [word]: true }],
-    ["forge/memory/note/000000005", { text: "ca\u200brt" }],
+    ["forge/memory/note/000000005", { text: "ca\u200br7" }],
     [
       "forge/memory/note/000000006",
-      { text: "cartography and password advice" },
+      { text: "car7ography and password advice" },
     ],
   ];
   const before = filterMirrorSource(snapshot(entries));
@@ -285,7 +285,7 @@ test("short values propagate before their source without matching inside words",
 
 test("a URL password and a second normalized assignment both propagate", () => {
   const first = ["Q", "7"].join("");
-  const second = ["pl", "um"].join("");
+  const second = ["pl", "u7"].join("");
   const result = filterMirrorSource(
     snapshot([
       [
@@ -300,29 +300,36 @@ test("a URL password and a second normalized assignment both propagate", () => {
   expect(result.inventory.size).toBe(0);
 }, 5000);
 
-test("detector counts distinguish assignments from loose prose", () => {
-  for (const [prefix, word, detector, spread] of [
-    ["password=", "r8", "forge/named-secret", true],
-    ["password=", "meadow", "forge/named-secret", true],
-    ["Bearer ", "meadow", "forge/bearer-token", false],
-    ["Basic ", "abcdefghijkl", "forge/basic-credentials", true],
-    ["Bearer ", "m8", "forge/bearer-token", true],
+test("all detectors omit plain words and short digit-free values from whole-word repeats", () => {
+  for (const [prefix, detector] of [
+    ["password=", "forge/named-secret"],
+    ["--auth ", "forge/flag-secret"],
+    ["Bearer ", "forge/bearer-token"],
+    ["Basic ", "forge/basic-credentials"],
   ] as const) {
-    const longer = "forge/memory/note/000000002";
-    const result = filterMirrorSource(
-      snapshot([
-        [issue, { body: prefix + word }],
-        [note, { text: "(" + word + ")" }],
-        [longer, { text: word + "land" }],
-      ]),
-    );
-    expect(result.records.has(issue)).toBe(false);
-    expect(result.records.has(note)).toBe(!spread);
-    if (prefix === "password=") expect(result.records.has(longer)).toBe(true);
-    expect(result.report.byDetector.get(detector)).toEqual({
-      detected: 1,
-      repeated: Number(spread),
-      omitted: Number(!spread),
-    });
+    for (const [word, spread] of [
+      ["meadow", false],
+      ["meadowflowers", false],
+      ["r8ab", true],
+      ["red+fern", true],
+      ["red+oak", false],
+    ] as const) {
+      const longer = "forge/memory/note/000000002";
+      const result = filterMirrorSource(
+        snapshot([
+          [issue, { body: prefix + word }],
+          [note, { text: "(" + word + ")" }],
+          [longer, { text: word + "land" }],
+        ]),
+      );
+      expect(result.records.has(issue)).toBe(false);
+      expect(result.records.has(note)).toBe(!spread);
+      expect(result.records.has(longer)).toBe(true);
+      expect(result.report.byDetector.get(detector)).toEqual({
+        detected: 1,
+        repeated: Number(spread),
+        omitted: Number(!spread),
+      });
+    }
   }
 }, 5000);
