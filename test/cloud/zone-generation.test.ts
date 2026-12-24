@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { storageOf } from "../../cloud/conformance/storage.ts";
 import * as directory from "../../cloud/src/auth/directory.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { hasV2Data } from "../../cloud/src/v3-store.ts";
 import {
   issueBinding,
   possessionBytes,
@@ -21,7 +22,11 @@ const {
 } = directory;
 const OLD_TABLE = `CREATE TABLE ${ORG_PROJECTS} (project TEXT PRIMARY KEY, org_id TEXT NOT NULL, added_at INTEGER NOT NULL)`;
 const OLD_WORKER_MOVE = `INSERT INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET org_id=excluded.org_id, added_at=excluded.added_at`;
-const DAMAGED = [null, "x", 1.5, 0, -1, 2 ** 53];
+const COUNTS = "cloud_project_zones";
+const REPLACE = `INSERT OR REPLACE INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?)`;
+const INSERT = `INSERT INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?)`;
+const REFUSED = "Zone generation is damaged";
+const DAMAGED = ["x", 1.5, 0, -1, 2 ** 53];
 
 const emptyDatabase = () =>
   writableStore(storageOf(new Database(":memory:")).storage);
@@ -39,6 +44,20 @@ const directoryWith = (db: SqlDatabase) => {
 };
 const storedRow = (db: SqlDatabase) =>
   db.get(`SELECT * FROM ${ORG_PROJECTS} WHERE project='p'`);
+const storedCount = (db: SqlDatabase) =>
+  db.get(`SELECT * FROM ${COUNTS} WHERE project='p'`);
+const countParts = (db: SqlDatabase) =>
+  db.all(
+    `SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE name GLOB '${COUNTS}*' ORDER BY name`,
+  );
+const withoutGuards = (db: SqlDatabase, body: () => void) => {
+  const guards = countParts(db).filter(
+    ({ type, tbl_name }) => type === "trigger" && tbl_name === COUNTS,
+  );
+  for (const { name } of guards) db.run(`DROP TRIGGER ${String(name)}`);
+  body();
+  for (const { sql } of guards) db.run(String(sql));
+};
 const codeOf = (body: () => unknown): string => {
   try {
     body();
@@ -87,8 +106,13 @@ async function enrolledDevice(db: SqlDatabase) {
     return { signed: issued.value, proof: { nonce, signature } };
   };
   const verify = async (
-    { signed, proof }: Awaited<ReturnType<typeof issue>>,
+    {
+      signed,
+      proof,
+    }: Pick<Awaited<ReturnType<typeof issue>>, "signed"> &
+      Partial<Awaited<ReturnType<typeof issue>>>,
     zone = projectZone(db, "p"),
+    nowSeconds = 100,
   ) => {
     const result = await verifyBinding(signed, {
       pins: new Map([["issuer", new Map([["k", issuer.publicKey]])]]),
@@ -96,10 +120,9 @@ async function enrolledDevice(db: SqlDatabase) {
         origin: "https://forge.example",
         project: "p",
         projectId: "pid",
-        zoneId: zone.zoneId,
       },
-      assignmentGeneration: zone.assignmentGeneration,
-      nowSeconds: 100,
+      zone,
+      nowSeconds,
       enrolled: { deviceId: "d", deviceKeyId: "dk", key: device.publicKey },
       nonces: {
         consumeOnce: (nonce) => {
@@ -108,7 +131,7 @@ async function enrolledDevice(db: SqlDatabase) {
           return Promise.resolve(true);
         },
       },
-      proof,
+      ...(proof === undefined ? {} : { proof }),
     });
     return result.ok ? "accepted" : result.code;
   };
@@ -121,12 +144,12 @@ test("a proof from before the move is refused and a current proof still works", 
   const { issue, verify, spent } = await enrolledDevice(db);
   const before = await issue("before");
   bindOrgProject(db, work, "p", 2);
-  expect(await verify(before)).toBe("BINDING_AUDIENCE");
+  expect(await verify(before)).toBe("BINDING_ZONE");
   expect(spent).toEqual([]);
   expect(await verify(await issue("after"))).toBe("accepted");
 });
 
-test("away and back refuses the first proof without spending its nonce, for personal and work organisations alike", async () => {
+test("after a move away and back the count alone refuses the first proof and leaves its nonce unspent, for personal and work organisations alike", async () => {
   const { db, personal, work } = directoryWith(emptyDatabase());
   for (const [home, away] of [
     [personal, work],
@@ -142,7 +165,7 @@ test("away and back refuses the first proof without spending its nonce, for pers
       zoneId: home,
       assignmentGeneration: start + 2,
     });
-    expect(await verify(first)).toBe("BINDING_GENERATION");
+    expect(await verify(first)).toBe("BINDING_ZONE");
     expect(spent).toEqual([]);
     expect(await verify(await issue("second"))).toBe("accepted");
     expect(spent).toEqual(["second"]);
@@ -165,17 +188,15 @@ test("a missing or damaged current generation from the caller is refused before 
   bindOrgProject(db, personal, "p", 1);
   const { issue, verify, spent } = await enrolledDevice(db);
   const proof = await issue("n");
-  for (const value of [undefined, ...DAMAGED])
+  for (const value of [undefined, null, ...DAMAGED])
     expect(
       await verify(proof, {
         zoneId: personal,
         assignmentGeneration: value as number,
       }),
-    ).toBe("BINDING_GENERATION");
+    ).toBe("BINDING_ZONE");
   const zero = { zoneId: personal, assignmentGeneration: 0 };
-  expect(await verify(await issue("zero", zero), zero)).toBe(
-    "BINDING_GENERATION",
-  );
+  expect(await verify(await issue("zero", zero), zero)).toBe("BINDING_ZONE");
   expect(spent).toEqual([]);
 });
 
@@ -209,7 +230,7 @@ test("an older Worker's overwrite still counts moves after the upgrade", async (
   expect(projectZone(db, "p").assignmentGeneration).toBe(1);
   db.run(OLD_WORKER_MOVE, ["p", work, 3]);
   db.run(OLD_WORKER_MOVE, ["p", personal, 4]);
-  expect(await verify(first)).toBe("BINDING_GENERATION");
+  expect(await verify(first)).toBe("BINDING_ZONE");
   expect(spent).toEqual([]);
 });
 
@@ -230,23 +251,199 @@ test("a failed move rolls back the organisation and the generation together", ()
 
 test("a damaged generation is refused by the read and by every move, never repaired", () => {
   for (const damaged of DAMAGED) {
-    const db = emptyDatabase();
-    db.run(
-      `CREATE TABLE ${ORG_PROJECTS} (project TEXT PRIMARY KEY, org_id TEXT NOT NULL, added_at INTEGER NOT NULL, generation INTEGER)`,
+    const { db, personal, work } = directoryWith(emptyDatabase());
+    bindOrgProject(db, personal, "p", 1);
+    withoutGuards(db, () =>
+      db.run(`UPDATE ${COUNTS} SET generation=?`, [damaged]),
     );
-    const { personal, work } = directoryWith(db);
-    upgradeProjectZones(db);
-    db.run(`INSERT INTO ${ORG_PROJECTS} VALUES ('p', ?, 1, ?)`, [
-      personal,
-      damaged,
-    ]);
-    const row = storedRow(db);
+    const before = [storedRow(db), storedCount(db)];
     expect(codeOf(() => projectZone(db, "p"))).toBe("UNAVAILABLE");
     for (const org of [personal, work])
       expect(codeOf(() => bindOrgProject(db, org, "p", 2))).toBe("UNAVAILABLE");
-    expect(() => db.run(OLD_WORKER_MOVE, ["p", work, 2])).toThrow(
-      "Zone generation is damaged",
-    );
-    expect(storedRow(db)).toEqual(row);
+    for (const move of [OLD_WORKER_MOVE, REPLACE])
+      expect(() => db.run(move, ["p", work, 2])).toThrow(REFUSED);
+    expect([storedRow(db), storedCount(db)]).toEqual(before);
   }
+});
+
+const DELETE_THEN_INSERT = (db: SqlDatabase, org: string) => {
+  db.run(`DELETE FROM ${ORG_PROJECTS} WHERE project='p'`);
+  db.run(INSERT, ["p", org, 2]);
+};
+const RENAME_ONTO = (db: SqlDatabase, org: string) => {
+  db.run(INSERT, ["spare", org, 2]);
+  db.run(
+    `UPDATE OR REPLACE ${ORG_PROJECTS} SET project='p' WHERE project='spare'`,
+  );
+};
+for (const [name, move] of [
+  [
+    "INSERT OR REPLACE",
+    (db: SqlDatabase, org: string) => void db.run(REPLACE, ["p", org, 2]),
+  ],
+  ["DELETE then INSERT", DELETE_THEN_INSERT],
+  ["renaming another project's row", RENAME_ONTO],
+] as const)
+  test(`a move by ${name} is counted`, async () => {
+    const { db, personal, work } = directoryWith(emptyDatabase());
+    bindOrgProject(db, personal, "p", 1);
+    const { issue, verify, spent } = await enrolledDevice(db);
+    const first = await issue("first");
+    move(db, personal);
+    expect(projectZone(db, "p").assignmentGeneration).toBe(1);
+    move(db, work);
+    expect(projectZone(db, "p")).toEqual({
+      zoneId: work,
+      assignmentGeneration: 2,
+    });
+    move(db, personal);
+    expect(projectZone(db, "p")).toEqual({
+      zoneId: personal,
+      assignmentGeneration: 3,
+    });
+    expect(await verify(first)).toBe("BINDING_ZONE");
+    expect(spent).toEqual([]);
+  });
+
+test("a direct write to the count is refused", () => {
+  const { db, personal, work } = directoryWith(emptyDatabase());
+  for (const org of [personal, work, personal]) bindOrgProject(db, org, "p", 1);
+  const attempts = (org: string) => [
+    `UPDATE ${COUNTS} SET generation=1`,
+    `UPDATE ${COUNTS} SET generation=generation+1`,
+    `UPDATE OR IGNORE ${COUNTS} SET generation=generation-1`,
+    `UPDATE OR REPLACE ${COUNTS} SET project='q'`,
+    `UPDATE ${COUNTS} SET org_id='${work}', generation=generation+1`,
+    `DELETE FROM ${COUNTS}`,
+    `INSERT OR REPLACE INTO ${COUNTS} (project, org_id, generation) VALUES ('p', '${org}', 1)`,
+    `INSERT INTO ${COUNTS} (project, org_id, generation) VALUES ('p', '${org}', 1) ON CONFLICT(project) DO UPDATE SET generation=1`,
+    `INSERT INTO ${COUNTS} (project, org_id, generation) VALUES ('q', '${org}', 1)`,
+  ];
+  const count = storedCount(db);
+  expect(count).toEqual({ project: "p", org_id: personal, generation: 3 });
+  for (const sql of attempts(personal))
+    expect(() => db.run(sql)).toThrow(REFUSED);
+  db.run(`DELETE FROM ${ORG_PROJECTS}`);
+  for (const sql of attempts(personal))
+    expect(() => db.run(sql)).toThrow(REFUSED);
+  expect(storedCount(db)).toEqual(count);
+  bindOrgProject(db, work, "p", 2);
+  expect(projectZone(db, "p").assignmentGeneration).toBe(4);
+});
+
+const expectRefused = (db: SqlDatabase, org: string) => {
+  expect(codeOf(() => projectZone(db, "p"))).toBe("UNAVAILABLE");
+  expect(codeOf(() => upgradeProjectZones(db))).toBe("UNAVAILABLE");
+  expect(codeOf(() => bindOrgProject(db, org, "p", 2))).toBe("UNAVAILABLE");
+  expect(codeOf(() => projectZone(db, "p"))).toBe("UNAVAILABLE");
+};
+const upgraded = () => {
+  const made = directoryWith(emptyDatabase());
+  bindOrgProject(made.db, made.personal, "p", 1);
+  return made;
+};
+const TRIGGERS = ["count_insert", "count_update"].concat(
+  ["delete", "insert", "update"].map((action) => `guard_${action}`),
+);
+
+test("a trigger with the right name and different SQL is refused", () => {
+  const { db } = upgraded();
+  expect(
+    countParts(db)
+      .filter(({ type }) => type === "trigger")
+      .map(({ name }) => name),
+  ).toEqual(TRIGGERS.map((name) => `${COUNTS}_${name}`));
+  for (const name of TRIGGERS) {
+    const { db, personal } = upgraded();
+    db.run(`DROP TRIGGER ${COUNTS}_${name}`);
+    db.run(
+      `CREATE TRIGGER ${COUNTS}_${name} AFTER UPDATE OF org_id ON ${ORG_PROJECTS} BEGIN SELECT 1; END`,
+    );
+    expectRefused(db, personal);
+  }
+});
+
+test("a half-finished upgrade is refused until it is complete", () => {
+  for (const name of TRIGGERS) {
+    const { db, personal } = upgraded();
+    db.run(`DROP TRIGGER ${COUNTS}_${name}`);
+    expectRefused(db, personal);
+  }
+  const noTable = upgraded();
+  noTable.db.run(`DROP TABLE ${COUNTS}`);
+  expectRefused(noTable.db, noTable.personal);
+
+  const noRows = upgraded();
+  withoutGuards(noRows.db, () => noRows.db.run(`DELETE FROM ${COUNTS}`));
+  expect(codeOf(() => projectZone(noRows.db, "p"))).toBe("UNAVAILABLE");
+  expect(codeOf(() => bindOrgProject(noRows.db, noRows.personal, "p", 2))).toBe(
+    "UNAVAILABLE",
+  );
+});
+
+test("an interrupted upgrade leaves nothing behind and can run again", () => {
+  const db = emptyDatabase();
+  db.run(OLD_TABLE);
+  const { personal } = directoryWith(db);
+  db.run(OLD_WORKER_MOVE, ["p", personal, 1]);
+  expect(() =>
+    db.transaction(() => {
+      upgradeProjectZones(db);
+      throw new Error("interrupted");
+    }),
+  ).toThrow("interrupted");
+  expect(countParts(db)).toEqual([]);
+  expect(codeOf(() => projectZone(db, "p"))).toBe("UNAVAILABLE");
+  upgradeProjectZones(db);
+  expect(projectZone(db, "p")).toEqual({
+    zoneId: personal,
+    assignmentGeneration: 1,
+  });
+});
+
+test("a count at MAX_SAFE_INTEGER refuses the next move and leaves the row unchanged", () => {
+  const { db, personal, work } = upgraded();
+  withoutGuards(db, () =>
+    db.run(`UPDATE ${COUNTS} SET generation=${Number.MAX_SAFE_INTEGER}`),
+  );
+  const before = [storedRow(db), storedCount(db)];
+  expect(projectZone(db, "p").assignmentGeneration).toBe(
+    Number.MAX_SAFE_INTEGER,
+  );
+  expect(() => bindOrgProject(db, work, "p", 2)).toThrow(REFUSED);
+  for (const move of [OLD_WORKER_MOVE, REPLACE])
+    expect(() => db.run(move, ["p", work, 2])).toThrow(REFUSED);
+  expect([storedRow(db), storedCount(db)]).toEqual(before);
+  bindOrgProject(db, personal, "p", 3);
+  expect([storedRow(db), storedCount(db)]).toEqual(before);
+});
+
+test("after a move a copied binding without the device key and an expired one never learn of the move", async () => {
+  const { db, personal, work } = upgraded();
+  const { issue, verify, spent } = await enrolledDevice(db);
+  const first = await issue("first");
+  const { signed } = first;
+  const signature = new Uint8Array(
+    await crypto.subtle.sign(
+      "Ed25519",
+      (await keys()).privateKey,
+      possessionBytes(signed.binding, "first"),
+    ),
+  );
+  for (const org of [work, personal]) {
+    bindOrgProject(db, org, "p", 2);
+    expect(await verify({ signed })).toBe("BINDING_POSSESSION");
+    expect(await verify({ signed, proof: { nonce: "first", signature } })).toBe(
+      "BINDING_POSSESSION",
+    );
+    expect(await verify(first, projectZone(db, "p"), 200)).toBe(
+      "BINDING_EXPIRED",
+    );
+    expect(await verify(first)).toBe("BINDING_ZONE");
+  }
+  expect(spent).toEqual([]);
+});
+
+test("the count table is not mistaken for data from the old store", () => {
+  expect(hasV2Data(upgraded().db, undefined, undefined)).toBe(false);
 });

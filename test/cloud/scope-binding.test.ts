@@ -14,13 +14,13 @@ const audience = {
   origin: "https://forge.example",
   project: "forge",
   projectId: "p",
-  zoneId: "z",
 };
+const zone = { zoneId: "z", assignmentGeneration: 3 };
 const binding = {
   issuer: "issuer",
   kid: "k",
   ...audience,
-  assignmentGeneration: 3,
+  ...zone,
   deviceId: "d",
   principalId: "u",
   credentialId: "c",
@@ -84,7 +84,7 @@ async function fixture() {
   const context = {
     pins: pinsFor(issuer.publicKey),
     audience,
-    assignmentGeneration: 3,
+    zone,
     nowSeconds: 100,
     enrolled: { deviceId: "d", deviceKeyId: "dk", key: device.publicKey },
     nonces: {
@@ -138,6 +138,12 @@ test("wrong origin, project, projectId or zone refuses the binding", async () =>
       }),
     ).toEqual({ ok: false, code: "BINDING_AUDIENCE" });
   }
+  expect(
+    await verifyBinding(signed, {
+      ...request,
+      zone: { ...zone, zoneId: "other" },
+    }),
+  ).toEqual({ ok: false, code: "BINDING_ZONE" });
 });
 
 test("future issuance and expiry at or before now are refused", async () => {
