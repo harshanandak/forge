@@ -190,6 +190,8 @@ async function flow(
       return;
     }
     const value = credential.binding!;
+    const startScope = start.scope as { signingPublicKey?: string };
+    expect(startScope.signingPublicKey).toBe(value.signingPublicKey);
     expect(value.signingPublicKey).toBe(
       (await crypto.subtle.exportKey("jwk", keys.publicKey)).x!,
     );
