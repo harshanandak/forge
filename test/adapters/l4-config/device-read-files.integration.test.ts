@@ -43,7 +43,7 @@ async function createSocket(path: string): Promise<() => Promise<void>> {
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(path, () => resolve());
-  }, 10_000);
+  });
   return () =>
     new Promise<void>((resolve) => {
       server.close(() => resolve());
@@ -332,115 +332,194 @@ if (process.platform !== "linux") {
     });
   }, 10_000);
 
-  async function exercise(run:(dir:string, folder:OpenDeviceFolder)=>Promise<void>):Promise<void>{
-    await withTempDir(async dir=>{
-      const adapter=linuxDeviceFiles();
-      if(!adapter.supported) throw Error("expected Linux adapter");
-      const opened=await adapter.openChosenFolder(dir,ALLOW);
-      if(!opened.ok) throw Error("expected open");
-      try {await run(dir,opened.folder)} finally {await opened.folder.close()}
-    })
+  async function exercise(
+    run: (dir: string, folder: OpenDeviceFolder) => Promise<void>,
+  ): Promise<void> {
+    await withTempDir(async (dir) => {
+      const adapter = linuxDeviceFiles();
+      if (!adapter.supported) throw Error("expected Linux adapter");
+      const opened = await adapter.openChosenFolder(dir, ALLOW);
+      if (!opened.ok) throw Error("expected open");
+      try {
+        await run(dir, opened.folder);
+      } finally {
+        await opened.folder.close();
+      }
+    });
   }
 
-  test("rejects findings beyond the request and across the cap, binary data and malformed UTF-8",async()=>{
-    await exercise(async(dir,folder)=>{
-      const marker=["pass","word","="].join("");
-      const fake=marker+"example.invalid";
-      for(const data of [fake,"prefix "+fake," ".repeat(65532)+fake,marker+"reader@example.invalid","reader@example.invalid","212-555-0100","a\0b",Buffer.from([0xff]),Buffer.from([0xe2,0x82])]){
-        writeFileSync(join(dir,"sample"),data);
-        expect(await folder.read("sample",1)).toEqual(DENIED)
+  test("rejects findings beyond the request and across the cap, binary data and malformed UTF-8", async () => {
+    await exercise(async (dir, folder) => {
+      const marker = ["pass", "word", "="].join("");
+      const fake = marker + "example.invalid";
+      for (const data of [
+        fake,
+        "prefix " + fake,
+        " ".repeat(65532) + fake,
+        marker + "reader@example.invalid",
+        "reader@example.invalid",
+        "212-555-0100",
+        "a\0b",
+        Buffer.from([0xff]),
+        Buffer.from([0xe2, 0x82]),
+      ]) {
+        writeFileSync(join(dir, "sample"), data);
+        expect(await folder.read("sample", 1)).toEqual(DENIED);
       }
-    })
-  },15000);
+    });
+  }, 15000);
 
-  test("allows ordinary and empty text and a code point split at the scan boundary",async()=>{
-    await exercise(async(dir,folder)=>{
-      for(const data of ["","plain café"," ".repeat(73728)+"€"]){
-        writeFileSync(join(dir,"sample"),data);
-        expect(await folder.read("sample",32)).toEqual({ok:true,value:{name:"sample",value:new TextEncoder().encode(data).slice(0,32)},truncated:data.length>32})
+  test("allows ordinary and empty text and a code point split at the scan boundary", async () => {
+    await exercise(async (dir, folder) => {
+      for (const data of ["", "plain cafÃ©", " ".repeat(73728) + "â‚¬"]) {
+        writeFileSync(join(dir, "sample"), data);
+        expect(await folder.read("sample", 32)).toEqual({
+          ok: true,
+          value: {
+            name: "sample",
+            value: new TextEncoder().encode(data).slice(0, 32),
+          },
+          truncated: data.length > 32,
+        });
       }
-      writeFileSync(join(dir,"locked"),"private",{mode:0});
-      if(process.getuid?.()!==0) expect(await folder.read("locked",32)).toEqual(DENIED);
-      mkdirSync(join(dir,"nested"));
-      writeFileSync(join(dir,"nested","child"),"text");
-      for(const name of ["nested/child","..","../"+dir.split("/").at(-1)+"/sample"]) expect(await folder.read(name,10)).toEqual(DENIED);
-    })
-  },15000);
+      writeFileSync(join(dir, "locked"), "private", { mode: 0 });
+      if (process.getuid?.() !== 0)
+        expect(await folder.read("locked", 32)).toEqual(DENIED);
+      mkdirSync(join(dir, "nested"));
+      writeFileSync(join(dir, "nested", "child"), "text");
+      for (const name of [
+        "nested/child",
+        "..",
+        "../" + dir.split("/").at(-1) + "/sample",
+      ])
+        expect(await folder.read(name, 10)).toEqual(DENIED);
+    });
+  }, 15000);
 
-  test("refuses malformed paths, procfs, deleted folders and changed paths before policy",async()=>{
-    await withTempDir(async dir=>{
-      const adapter=linuxDeviceFiles();
-      if(!adapter.supported)throw Error("unsupported");
-      let calls=0;
-      const allow=()=>{calls++;return true};
-      for(const path of ["/proc","", "relative",dir+"/",dir+"/.",dir+"/../"+dir.split("/").at(-1),dir+"\0", "/"+dir]){
-        expect(await adapter.openChosenFolder(path,allow)).toEqual(DENIED)
+  test("refuses malformed paths, procfs, deleted folders and changed paths before policy", async () => {
+    await withTempDir(async (dir) => {
+      const adapter = linuxDeviceFiles();
+      if (!adapter.supported) throw Error("unsupported");
+      let calls = 0;
+      const allow = () => {
+        calls++;
+        return true;
+      };
+      for (const path of [
+        "/proc",
+        "",
+        "relative",
+        dir + "/",
+        dir + "/.",
+        dir + "/../" + dir.split("/").at(-1),
+        dir + "\0",
+        "/" + dir,
+      ]) {
+        expect(await adapter.openChosenFolder(path, allow)).toEqual(DENIED);
       }
-      const link=spyOn(linuxDeviceFs,"readlink").mockReturnValue(dir+"-changed");
-      try{expect(await adapter.openChosenFolder(dir,allow)).toEqual(DENIED)}finally{link.mockRestore()}
-      const stat=linuxDeviceFs.fstat;
-      const deleted=spyOn(linuxDeviceFs,"fstat").mockImplementation(fd=>Object.assign(stat(fd),{nlink:0n}));
-      try{expect(await adapter.openChosenFolder(dir,allow)).toEqual(DENIED)}finally{deleted.mockRestore()}
-      expect(calls).toBe(0)
-    })
-  },10000);
+      const link = spyOn(linuxDeviceFs, "readlink").mockReturnValue(
+        dir + "-changed",
+      );
+      try {
+        expect(await adapter.openChosenFolder(dir, allow)).toEqual(DENIED);
+      } finally {
+        link.mockRestore();
+      }
+      const stat = linuxDeviceFs.fstat;
+      const deleted = spyOn(linuxDeviceFs, "fstat").mockImplementation((fd) =>
+        Object.assign(stat(fd), { nlink: 0n }),
+      );
+      try {
+        expect(await adapter.openChosenFolder(dir, allow)).toEqual(DENIED);
+      } finally {
+        deleted.mockRestore();
+      }
+      expect(calls).toBe(0);
+    });
+  }, 10000);
 
-  test("requires mount evidence for folder and child",async()=>{
-    await withTempDir(async dir=>{
-      writeFileSync(join(dir,"file"),"text");
-      for(const missingFolder of [true,false]){
-        let first=true;
-        const adapter=createLinuxDeviceFiles({readMountId:()=>{const id=first&&!missingFolder?"42":undefined;first=false;return id}});
-        if(!adapter.supported)throw Error("unsupported");
-        const opened=await adapter.openChosenFolder(dir,ALLOW);
-        if(missingFolder)expect(opened).toEqual(DENIED);
-        else{
-          if(!opened.ok)throw Error("expected open");
-          try{expect(await opened.folder.read("file",8)).toEqual(DENIED)}finally{await opened.folder.close()}
+  test("requires mount evidence for folder and child", async () => {
+    await withTempDir(async (dir) => {
+      writeFileSync(join(dir, "file"), "text");
+      for (const missingFolder of [true, false]) {
+        let first = true;
+        const adapter = createLinuxDeviceFiles({
+          readMountId: () => {
+            const id = first && !missingFolder ? "42" : undefined;
+            first = false;
+            return id;
+          },
+        });
+        if (!adapter.supported) throw Error("unsupported");
+        const opened = await adapter.openChosenFolder(dir, ALLOW);
+        if (missingFolder) expect(opened).toEqual(DENIED);
+        else {
+          if (!opened.ok) throw Error("expected open");
+          try {
+            expect(await opened.folder.read("file", 8)).toEqual(DENIED);
+          } finally {
+            await opened.folder.close();
+          }
         }
       }
-    })
-  },10000);
+    });
+  }, 10000);
 
-  test("limits results, skips known directories and yields to close",async()=>{
-    await exercise(async(dir,folder)=>{
+  test("limits results, skips known directories and yields to close", async () => {
+    await exercise(async (dir, folder) => {
       expect(MAX_DEVICE_LIST_ENTRIES).toBe(1000);
       expect(MAX_DEVICE_READ_BYTES).toBe(65536);
-      mkdirSync(join(dir,"aaa"));
-      for(let i=0;i<1001;i++)writeFileSync(join(dir,"file"+i),"");
-      const child=spyOn(linuxDeviceFs,"openChild");
-      try{
-        const listed=await folder.list(1000);
-        if(!listed.ok)throw Error("expected list");
+      mkdirSync(join(dir, "aaa"));
+      for (let i = 0; i < 1001; i++) writeFileSync(join(dir, "file" + i), "");
+      const child = spyOn(linuxDeviceFs, "openChild");
+      try {
+        const listed = await folder.list(1000);
+        if (!listed.ok) throw Error("expected list");
         expect(listed.value.length).toBe(1000);
         expect(listed.truncated).toBe(true);
-        expect(child.mock.calls.some(([path])=>path.endsWith("/aaa"))).toBe(false)
-      }finally{child.mockRestore()}
-      const listing=folder.list(1);
+        expect(child.mock.calls.some(([path]) => path.endsWith("/aaa"))).toBe(
+          false,
+        );
+      } finally {
+        child.mockRestore();
+      }
+      const listing = folder.list(1);
       await folder.close();
-      expect(await listing).toEqual(DENIED)
-    })
-  },15000);
+      expect(await listing).toEqual(DENIED);
+    });
+  }, 15000);
 
-  test("stops examining after twenty thousand entries",async()=>{
-    await exercise(async(dir,folder)=>{
-      writeFileSync(join(dir,".hidden"),"");
-      const original=linuxDeviceFs.opendir;
-      let count=0;
-      const open=spyOn(linuxDeviceFs,"opendir").mockImplementation(path=>{
-        const stream=original(path);
-        const entry=stream.readSync();
-        stream.readSync=()=>++count<=20001?entry:null;
-        return stream
-      });
-      try{
-        expect(await folder.list(1)).toEqual({ok:true,value:[],truncated:true});
+  test("stops examining after twenty thousand entries", async () => {
+    await exercise(async (dir, folder) => {
+      writeFileSync(join(dir, ".hidden"), "");
+      const original = linuxDeviceFs.opendir;
+      let count = 0;
+      const open = spyOn(linuxDeviceFs, "opendir").mockImplementation(
+        (path) => {
+          const stream = original(path);
+          const entry = stream.readSync();
+          stream.readSync = () => (++count <= 20001 ? entry : null);
+          return stream;
+        },
+      );
+      try {
+        expect(await folder.list(1)).toEqual({
+          ok: true,
+          value: [],
+          truncated: true,
+        });
         expect(count).toBeGreaterThanOrEqual(20000);
-        expect(count).toBeLessThanOrEqual(20001)
-      }finally{open.mockRestore()}
-    })
-  },10000);
+        expect(count).toBeLessThanOrEqual(20001);
+      } finally {
+        open.mockRestore();
+      }
+    });
+  }, 10000);
 }
-test("refuses other systems even with proc available",()=>{
-  for(const platform of ["darwin","win32"])expect(createLinuxDeviceFiles({platform,procAvailable:ALLOW})).toEqual({supported:false,reason:"unsupported_system"})
-},5000);
+test("refuses other systems even with proc available", () => {
+  for (const platform of ["darwin", "win32"])
+    expect(createLinuxDeviceFiles({ platform, procAvailable: ALLOW })).toEqual({
+      supported: false,
+      reason: "unsupported_system",
+    });
+}, 5000);
