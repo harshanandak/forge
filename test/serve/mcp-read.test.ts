@@ -243,6 +243,20 @@ const toolList = async (
   return listed.result?.tools ?? [];
 };
 
+test("an MCP notification is acknowledged with 202 and an empty body", async () => {
+  await useHarness(undefined, async (h) => {
+    const device = await mint(h);
+    const response = await mcp(
+      h,
+      device.token,
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    );
+    expect(response.status).toBe(202);
+    expect(response.headers.get("content-length")).toBe("0");
+    expect(await response.text()).toBe("");
+  });
+});
+
 test("a valid device token initializes, lists read tools and calls reads", async () => {
   await useHarness(undefined, async (h) => {
     const device = await mint(h);

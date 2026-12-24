@@ -231,7 +231,7 @@ function send(
   discard: DiscardPolicy,
 ): void {
   if (response.destroyed || response.writableEnded) return;
-  const body = JSON.stringify(reply.body);
+  const body = reply.body === undefined ? "" : JSON.stringify(reply.body);
   const bodyLength = Buffer.byteLength(body);
   response.writeHead(reply.status, {
     "content-type": "application/json; charset=utf-8",
