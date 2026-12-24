@@ -840,7 +840,7 @@ for (const [label, op, wantRetry] of [
   ["write", "issue.create", "reconcile_first"],
   ["unknown", "custom.unknown", "reconcile_first"],
 ] as const) {
-  const cases: readonly [string, CloudFetch, number?][] = [
+  const cases: readonly [string, Step, number?][] = [
     [
       "500 bare INTERNAL",
       () =>
