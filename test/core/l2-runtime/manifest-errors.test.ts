@@ -3,6 +3,7 @@ import { BlockCatalog } from "../../../src/core/runtime/catalog.ts";
 import { TrustStore } from "../../../src/core/trust/index.ts";
 import { runCli } from "../../../src/surface/cli.ts";
 import { captureBlock } from "../../../src/core/catalog/index.ts";
+import { DEFAULT_PARSE_LIMITS } from "../../../src/contract/untrusted.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { fixture } from "../../contract/lib/fixtures.ts";
 import type { BlockManifest } from "../../../src/generated/types.ts";
@@ -110,5 +111,140 @@ for (const verb of ["check", "add"]) {
       ],
     });
     expect(catalog.list()).toEqual([]);
+  });
+}
+
+function captureFiles(files: ReadonlyMap<string, string>) {
+  const bytes = new TextEncoder();
+  return {
+    open: () => ({
+      ownership: "borrowed" as const,
+      value: {
+        manifestPath: "forge.block.json",
+        read: (name: string) => {
+          const text = files.get(name);
+          if (text === undefined) throw new Error(`missing fixture ${name}`);
+          return bytes.encode(text);
+        },
+      },
+    }),
+  };
+}
+
+function deepSchema(depth: number): string {
+  let node = '{"type":"string"}';
+  for (let i = 0; i < depth; i += 1)
+    node = `{"type":"object","properties":{"a":${node}}}`;
+  return node;
+}
+
+for (const viaRef of [false, true]) {
+  const kind = viaRef ? "referenced by $ref" : "declared directly";
+  test(`capture enforces maxDepth on an extensionless schema ${kind}`, () => {
+    const manifest = fixture("blocks/semver/forge.block.json") as BlockManifest;
+    const ops = Object.values(manifest.operations);
+    const firstOp = ops[0]!;
+    const schemaFiles = new Map<string, string>();
+    const inputPath = viaRef ? "schemas/input.json" : "schemas/input-raw";
+    const refPath = "schemas/shared-raw";
+    const deep = deepSchema(DEFAULT_PARSE_LIMITS.maxDepth + 1);
+    if (viaRef) {
+      schemaFiles.set(inputPath, '{"$ref":"./shared-raw"}');
+      schemaFiles.set(refPath, deep);
+    } else {
+      schemaFiles.set(inputPath, deep);
+    }
+    const files = new Map<string, string>([
+      [
+        "block.json",
+        JSON.stringify({
+          ...manifest,
+          files: viaRef
+            ? [...(manifest.files ?? []), refPath]
+            : (manifest.files ?? []),
+          operations: {
+            ...manifest.operations,
+            [Object.keys(manifest.operations)[0]!]: {
+              ...firstOp,
+              input: inputPath,
+            },
+          },
+        }),
+      ],
+      [manifest.entry, "module.exports = {};"],
+      [manifest.docs, "{}"],
+      [manifest.configSchema!, "{}"],
+      ...ops.flatMap((op): [string, string][] => [
+        [op.input, "{}"],
+        [op.output, "{}"],
+      ]),
+      ...schemaFiles,
+    ]);
+    let failure: unknown;
+    try {
+      captureBlock("./sample", captureFiles(files));
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    if (!(failure instanceof ForgeFailure)) throw new Error("expected refusal");
+    expect(failure.error.code).toBe("LIMIT_EXCEEDED");
+  });
+
+  test(`capture enforces maxBytes on an extensionless schema ${kind}`, () => {
+    const manifest = fixture("blocks/semver/forge.block.json") as BlockManifest;
+    const ops = Object.values(manifest.operations);
+    const firstOp = ops[0]!;
+    const inputPath = viaRef ? "schemas/input.json" : "schemas/input-raw";
+    const refPath = "schemas/shared-raw";
+    const describedBy = (length: number): string =>
+      JSON.stringify({ type: "object", description: "x".repeat(length) });
+    const filesWith = (schema: string): Map<string, string> =>
+      new Map([
+        [
+          "block.json",
+          JSON.stringify({
+            ...manifest,
+            files: viaRef
+              ? [...(manifest.files ?? []), refPath]
+              : (manifest.files ?? []),
+            operations: {
+              ...manifest.operations,
+              [Object.keys(manifest.operations)[0]!]: {
+                ...firstOp,
+                input: inputPath,
+              },
+            },
+          }),
+        ],
+        [manifest.entry, "module.exports = {};"],
+        [manifest.docs, "{}"],
+        [manifest.configSchema!, "{}"],
+        ...ops.flatMap((op): [string, string][] => [
+          [op.input, "{}"],
+          [op.output, "{}"],
+        ]),
+        ...(viaRef
+          ? ([
+              [inputPath, '{"$ref":"./shared-raw"}'],
+              [refPath, schema],
+            ] as [string, string][])
+          : ([[inputPath, schema]] as [string, string][])),
+      ]);
+    const capture = (schema: string) =>
+      captureBlock("./sample", captureFiles(filesWith(schema)), {
+        maxBytes: 4_194_304,
+        parse: { ...DEFAULT_PARSE_LIMITS, maxBytes: 1024 },
+      });
+    expect(capture(describedBy(10)).manifest.id).toBe(manifest.id);
+    let failure: unknown;
+    try {
+      capture(describedBy(2000));
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    if (!(failure instanceof ForgeFailure)) throw new Error("expected refusal");
+    expect(failure.error.code).toBe("LIMIT_EXCEEDED");
   });
 }

@@ -3162,7 +3162,10 @@ async function assemble(
               request.op === "block.add"
                 ? resolveConfiguredBlock(root, source)
                 : resolveBlock(root, source);
-            const incoming = captureBlock(folder, blockCapture);
+            const incoming =
+              request.op === "block.add"
+                ? call.captured(source)
+                : captureBlock(folder, blockCapture);
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
@@ -3201,8 +3204,23 @@ async function assemble(
               ([name, instance]) =>
                 instance.enabled !== false && current.blocks.has(name),
             );
+            const shortName = incoming.manifest.id.split("/").at(-1)!;
+            const fullName = incoming.manifest.id
+              .replaceAll(".", "-")
+              .replaceAll("/", "-");
+            const shortExisting =
+              registered === undefined
+                ? current.blocks.get(shortName)
+                : undefined;
             const name =
-              registered?.[0] ?? incoming.manifest.id.split("/").at(-1)!;
+              registered?.[0] ??
+              (shortExisting !== undefined &&
+              shortExisting.manifest.id !== incoming.manifest.id &&
+              fullName.length <= 40 &&
+              current.document.blocks[fullName] === undefined &&
+              !current.blocks.has(fullName)
+                ? fullName
+                : shortName);
             if (request.op === "block.add" && registered === undefined) {
               const unavailable = current.unavailable.find((item) =>
                 matching.some(([match]) => match === item.name),

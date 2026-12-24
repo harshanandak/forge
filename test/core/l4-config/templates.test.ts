@@ -96,6 +96,31 @@ describe("template lifecycle", () => {
     );
     expect(failure).toMatchObject({ code: "LIMIT_EXCEEDED" });
   });
+
+  test("a project template with malformed UTF-8 is refused with INPUT_INVALID naming the file", () => {
+    const p = project();
+    writeFileSync(
+      join(p.root, "broken.yaml"),
+      new Uint8Array([0xff, 0xfe, 0x80]),
+    );
+    const before = p.read();
+    const shown = failureOf(() =>
+      p.templates.show({ template: "broken.yaml" }),
+    );
+    expect(shown).toMatchObject({ code: "INPUT_INVALID" });
+    expect(shown?.message).toContain("broken.yaml");
+    expect(shown?.message).toContain("UTF-8");
+    const imported = failureOf(() =>
+      p.templates.importTemplate({
+        template: "broken.yaml",
+        expectRevision: p.config.show().revision,
+      }),
+    );
+    expect(imported).toMatchObject({ code: "INPUT_INVALID" });
+    expect(imported?.message).toContain("broken.yaml");
+    expect(imported?.message).toContain("UTF-8");
+    expect(p.read()).toBe(before);
+  });
   test("import refuses invalid existing owner records without rewriting the config", () => {
     const p = project();
     const invalid =

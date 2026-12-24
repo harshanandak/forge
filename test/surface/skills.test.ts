@@ -40,6 +40,7 @@ import {
   lintReference,
   lintSkill,
   renderSkills,
+  renderTemplateSkill,
 } from "../../src/surface/skills.ts";
 import { candidate } from "./fixtures/catalog.ts";
 
@@ -210,6 +211,57 @@ test("shared call rules and exceptions resolve every operation, renamed deprecat
       }
     }
   }, allBlocks);
+}, 30_000);
+
+test("renderTemplateSkill leaves non-values placeholders intact while checking values placeholders", () => {
+  const source = [
+    "---",
+    "name: demo",
+    'description: "Demo skill."',
+    "---",
+    "",
+    "Hello {{name}}, {{#each items}}{{this}}{{/each}}, {{{raw}}}, {{valuesList}}, {{}}.",
+    "Round {{ values.round }} with {{values.tags}} inside {{{values.wrap}}}.",
+    "",
+  ]
+    .join("\n")
+    .replace(/\n/g, "\r\n");
+  const rendered = renderTemplateSkill("demo", source, {
+    round: 2,
+    tags: ["a", "b"],
+    wrap: "ok",
+  });
+  expect(rendered).toEqual({
+    noun: "demo",
+    path: "demo/SKILL.md",
+    text: [
+      "---",
+      "name: demo",
+      'description: "Demo skill."',
+      "---",
+      GENERATED_MARKER,
+      "",
+      "Hello {{name}}, {{#each items}}{{this}}{{/each}}, {{{raw}}}, {{valuesList}}, {{}}.",
+      "Round 2 with a, b inside {ok}.",
+      "",
+    ].join("\n"),
+  });
+  expect(
+    renderTemplateSkill(
+      "demo",
+      "{{values}} {{values.}} {{values..a}} {{values.a b}} {{values.obj}} {{values.missing}} {{other}}",
+      { obj: { nested: true } },
+    ),
+  ).toEqual({
+    unknown: [
+      "{{values}}",
+      "{{values.}}",
+      "{{values..a}}",
+      "{{values.a b}}",
+      "{{values.obj}}",
+      "{{values.missing}}",
+    ],
+  });
 }, 30_000);
 
 /** Run `forge <argv>` through the generated CLI against the assembly; returns the parsed envelope. */

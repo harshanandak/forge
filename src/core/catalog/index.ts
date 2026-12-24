@@ -88,6 +88,7 @@ export class CapturedBlock {
   readonly #files: ReadonlyMap<string, string>;
   readonly #registry: SchemaRegistry;
   readonly #base: string;
+  readonly #parseLimits: ParseLimits | undefined;
 
   constructor(
     files: ReadonlyMap<string, string>,
@@ -95,10 +96,12 @@ export class CapturedBlock {
     byteDigest?: string,
     shipped = false,
     buildChecked = false,
+    parseLimits: ParseLimits = DEFAULT_PARSE_LIMITS,
   ) {
     this.manifest = freeze(structuredClone(manifest));
     this.shipped = shipped;
     this.#files = new Map(files);
+    this.#parseLimits = buildChecked ? undefined : parseLimits;
     this.digest =
       byteDigest ??
       digest(
@@ -185,7 +188,14 @@ export class CapturedBlock {
     name: string,
     uri: string,
   ): { readonly schema: JsonSchema; readonly document: SchemaObject } {
-    const schema: unknown = JSON.parse(this.text(name));
+    let schema: unknown;
+    if (this.#parseLimits === undefined) {
+      schema = JSON.parse(this.text(name));
+    } else {
+      const parsed = parseUntrustedJson(this.text(name), this.#parseLimits);
+      if (!parsed.ok) refuse(parsed.error.code, parsed.error.message);
+      schema = parsed.value;
+    }
     if (!isSchemaObject(schema) && typeof schema !== "boolean")
       refuse("INPUT_INVALID", "schema must be an object or boolean");
     return {
@@ -433,7 +443,14 @@ function captureDetailed(
         if (!result.ok) refuse(result.error.code, result.error.message);
       }
   return {
-    block: new CapturedBlock(files, manifest, blockDigest, shipped, unchanged),
+    block: new CapturedBlock(
+      files,
+      manifest,
+      blockDigest,
+      shipped,
+      unchanged,
+      limits.parse,
+    ),
     files,
     hashes,
   };

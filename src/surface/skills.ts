@@ -201,6 +201,7 @@ export function renderTemplateSkill(
   const text = source
     .replace(/\r\n/g, "\n")
     .replace(/\{\{\s*([^{}]*?)\s*\}\}/g, (whole, key: string) => {
+      if (key !== "values" && !key.startsWith("values.")) return whole;
       let value: unknown = /^values(?:\.[^.\s]+)+$/.test(key)
         ? values
         : undefined;
