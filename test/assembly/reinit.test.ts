@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { rejects } from "node:assert/strict";
 import {
   existsSync,
@@ -6,10 +6,12 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as files from "../../src/adapters/store-sqlite/file-ops.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import type { StorePort } from "../../src/ports/store.ts";
 
@@ -123,6 +125,150 @@ test("exclusive publication preserves a store created while recovery was initial
     await state.close();
     rmSync(root, { recursive: true, force: true });
   }
+}, 30_000);
+
+async function withRemovalFault(
+  fault: (target: string, path: string) => void,
+  run: (state: LocalState, path: string, root: string) => Promise<void>,
+): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), "forge-reinit-cleanup-"));
+  const path = join(root, "state.sqlite");
+  const state = new LocalState(path);
+  const remove = files.removeDurable;
+  const removal = spyOn(files, "removeDurable").mockImplementation(
+    (target, options, fs, primary) => {
+      try {
+        fault(target, path);
+      } catch (error) {
+        if (primary instanceof Error) return;
+        throw error;
+      }
+      remove(target, options, fs, primary);
+    },
+  );
+  try {
+    await run(state, path, root);
+  } finally {
+    removal.mockRestore();
+    await state.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const refused = (message: string) =>
+  Object.assign(new Error(message), { code: "EPERM" });
+
+test("a refused staged unlink takes back the published store so a retry succeeds", async () => {
+  let faults = 1;
+  await withRemovalFault(
+    () => {
+      if (faults-- > 0) throw refused("injected staged unlink failure");
+    },
+    async (state, path, root) => {
+      await rejects(
+        state.create(() => Promise.resolve()),
+        /injected staged unlink failure/,
+      );
+      expect(readdirSync(root)).toEqual([]);
+      expect(await state.create(() => Promise.resolve("retried"))).toBe(
+        "retried",
+      );
+      expect(statSync(path).nlink).toBe(1);
+      expect(readdirSync(root)).toEqual(["state.sqlite"]);
+    },
+  );
+}, 30_000);
+
+test("a refused folder removal after publication still returns the result", async () => {
+  await withRemovalFault(
+    (target) => {
+      if (!target.endsWith("state.sqlite"))
+        throw refused("injected folder removal failure");
+    },
+    async (state, path) => {
+      expect(await state.create(() => Promise.resolve("created"))).toBe(
+        "created",
+      );
+      expect(statSync(path).nlink).toBe(1);
+    },
+  );
+}, 30_000);
+
+test("a refused cleanup never hides the initialization error", async () => {
+  await withRemovalFault(
+    () => {
+      throw refused("injected cleanup failure");
+    },
+    async (state, path) => {
+      await rejects(
+        state.create(() => Promise.reject(new Error("injected init failure"))),
+        /injected init failure/,
+      );
+      expect(existsSync(path)).toBe(false);
+    },
+  );
+}, 30_000);
+
+test("a refused cleanup never touches a competing store", async () => {
+  const targets: string[] = [];
+  await withRemovalFault(
+    (target) => {
+      targets.push(target);
+      throw refused("injected cleanup failure");
+    },
+    async (state, path) => {
+      await rejects(
+        state.create(() => {
+          writeFileSync(path, "competing store");
+          return Promise.resolve();
+        }),
+        /already exists/,
+      );
+      expect(readFileSync(path, "utf8")).toBe("competing store");
+      expect(targets).not.toContain(path);
+    },
+  );
+}, 30_000);
+
+test("rollback leaves a different file that replaced the published store", async () => {
+  const targets: string[] = [];
+  await withRemovalFault(
+    (target, path) => {
+      targets.push(target);
+      if (targets.length > 1) return;
+      rmSync(path);
+      writeFileSync(path, "replacement store");
+      throw refused("injected staged unlink failure");
+    },
+    async (state, path) => {
+      await rejects(
+        state.create(() => Promise.resolve()),
+        /injected staged unlink failure/,
+      );
+      expect(readFileSync(path, "utf8")).toBe("replacement store");
+      expect(targets).not.toContain(path);
+    },
+  );
+}, 30_000);
+
+test("a refused rollback names both failures and leaves both links in place", async () => {
+  await withRemovalFault(
+    (target, path) => {
+      throw refused(
+        target === path
+          ? "injected rollback failure"
+          : "injected unlink failure",
+      );
+    },
+    async (state, path, root) => {
+      await rejects(
+        state.create(() => Promise.resolve()),
+        /injected unlink failure.*injected rollback failure/,
+      );
+      expect(statSync(path).nlink).toBe(2);
+      expect(readdirSync(root)).toHaveLength(2);
+    },
+  );
 }, 30_000);
 
 test("state acquire refuses expiry during queue admission before opening storage", async () => {
