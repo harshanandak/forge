@@ -222,8 +222,25 @@ test("native selection is empty for an empty diff and conservative for an unavai
   ).toMatchObject({ native: true, native_packages: true });
 }, 1_000);
 
-test("push and schedule select all jobs without reading a diff", () => {
-  for (const event of ["push", "schedule"]) {
+test("scheduled runs select no source jobs and never read a diff", () => {
+  for (const run of ["mac", "packages"]) {
+    expect(
+      classifyChange({ EVENT: "schedule", SCHEDULED_RUN: run }, () => {
+        throw new Error("unexpected diff");
+      }),
+    ).toEqual({
+      scope: "none",
+      windows: false,
+      comment_guard: false,
+      ...allSubsystems,
+      native: false,
+      native_packages: run === "packages",
+    });
+  }
+}, 1_000);
+
+test("push and a full run select all jobs without reading a diff", () => {
+  for (const event of ["push", "workflow_dispatch"]) {
     expect(
       classifyChange({ EVENT: event }, () => {
         throw new Error("unexpected diff");
@@ -255,9 +272,12 @@ test("Changes refuses unknown events, invalid diff inputs and failed Git reads",
       }),
     ).toThrow("failed Git read");
   }
-  expect(() =>
-    classifyChange({ EVENT: "workflow_dispatch" }, () => []),
-  ).toThrow();
+  for (const unknown of [
+    { EVENT: "repository_dispatch" },
+    { EVENT: "schedule" },
+    { EVENT: "schedule", SCHEDULED_RUN: "full" },
+  ])
+    expect(() => classifyChange(unknown, () => [])).toThrow();
 }, 1_000);
 
 test.each([

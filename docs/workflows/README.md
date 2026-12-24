@@ -43,7 +43,7 @@ Never rerun CI for an old pull request head: the rerun joins the pull request's 
 
 ## Which OS runs
 
-`.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests get the quick tier. The Windows test shards run only when `tools/ci/windows-risk.ts` says the change can affect Windows. The native client matrix (Linux, macOS, Windows) runs only for native changes. `ci-macos-nightly.yml` runs the full workflow every night.
+`.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests get the quick tier. The Windows test shards run only when `tools/ci/windows-risk.ts` says the change can affect Windows. The native client jobs (Linux, Windows) run only for native changes. macOS jobs run nightly from `ci-macos-nightly.yml`, and packages are built twice a day from `ci-packages.yml`. See [CI tiers](../reference/ci-tiers.md).
 
 ## Waking the Forge box
 

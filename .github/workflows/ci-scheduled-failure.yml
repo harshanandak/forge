@@ -1,0 +1,47 @@
+name: Scheduled run reporter
+
+on:
+  workflow_run:
+    workflows: [Nightly Mac run, Package builds]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: ci-scheduled-failure
+  queue: max
+
+jobs:
+  report:
+    # A pull request can add a workflow with the same name, but only the default branch has schedule events.
+    if: github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the workflow's issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}/attempts/${{ github.event.workflow_run.run_attempt }}
+        run: |
+          title="Scheduled run did not pass: $WORKFLOW"
+          body="$WORKFLOW ended as '$CONCLUSION' on $HEAD_SHA: $RUN_URL"
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          numbers=$(gh api --paginate "$issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq ".[] | select(.pull_request == null and .title == \"$title\") | .number")
+          number=${numbers%%$'\n'*}
+          if [ -n "$number" ]; then
+            url=$(gh api --method POST "$issues/$number/comments" -f body="$body" --jq .html_url)
+          else
+            url=$(gh api --method POST "$issues" -f title="$title" -f body="$body" --jq .html_url)
+          fi
+          if [ -z "$url" ]; then
+            echo "::error::GitHub did not confirm the issue for $WORKFLOW"
+            exit 1
+          fi
+          echo "Reported in $url" >> "$GITHUB_STEP_SUMMARY"

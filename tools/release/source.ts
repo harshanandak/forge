@@ -44,7 +44,7 @@ export function sourceSha(run: unknown, input: SourceInput): string {
     mismatch("head_repository.full_name");
   const expected = {
     path: ".github/workflows/ci.yml",
-    event: "push",
+    event: "workflow_dispatch",
     head_branch: "main",
     status: "completed",
     conclusion: "success",
@@ -159,7 +159,7 @@ async function latestMainRun(
   repo: string,
   sha: string,
 ): Promise<ProofRun> {
-  const path = `/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${sha}`;
+  const path = `/actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&head_sha=${sha}`;
   const known = new Set<number>();
   let latest: RunObject | undefined;
   let highest = 0;
@@ -172,7 +172,8 @@ async function latestMainRun(
       highest = ordinal;
     }
   }
-  if (!latest) failure("release source: missing main push CI");
+  if (!latest)
+    failure("release source: missing full CI run started by hand on main");
   return proofRun(latest, { repo, sha, recovery: false });
 }
 
