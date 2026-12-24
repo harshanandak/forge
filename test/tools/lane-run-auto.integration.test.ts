@@ -2,7 +2,7 @@ import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { laneRunFixtures, script } from "./lane-run-fixture.ts";
+import { laneRunFixtures } from "./lane-run-fixture.ts";
 
 setDefaultTimeout(60_000);
 const {
@@ -12,8 +12,8 @@ const {
   confirmProcessExit,
   waitForProcess,
   alive,
-  own,
   killFixture,
+  detachProbe,
   cleanupEach,
   cleanupAll,
 } = laneRunFixtures();
@@ -45,7 +45,7 @@ test("auto reads the Claude tester verdict through the same parser as Codex", ()
 
 test("detached auto survives parent exit and refuses a second chain", async () => {
   const f = autoFixture("auto-slow");
-  const launched = f.launch(script, false, [
+  const launched = f.launch(detachProbe(f).helper, false, [
     "auto",
     "one",
     "--round-cap",
@@ -54,7 +54,6 @@ test("detached auto survives parent exit and refuses a second chain", async () =
   ]);
   const first = await launched;
   const { pid, log } = first.output as unknown as { pid: number; log: string };
-  own(pid);
   const finish = join(f.root, "finish");
   try {
     expect(first.code).toBe(0);
@@ -75,8 +74,7 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     await waitForProcess(
       "detached harness",
       () =>
-        own(Number(readFileSync(join(f.root, "harness-pid"), "utf8"))) > 0 &&
-        f.attempts().length === 1,
+        f.attempts().length === 1 && existsSync(join(f.root, "harness-pid")),
       [f.root],
     );
     const harnessPid = Number(
@@ -114,6 +112,7 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     killFixture(pid, true);
     if (existsSync(join(f.root, "harness-pid")))
       killFixture(Number(readFileSync(join(f.root, "harness-pid"), "utf8")));
+    writeFileSync(finish, "continue");
   }
 });
 
@@ -121,7 +120,7 @@ for (const detect of ["list", "auto", "run"])
   test(`interrupted tester recovers through ${detect} and resumes its session without consuming the cap`, async () => {
     const f = autoFixture("auto-hold");
     change(f, ["docs/guide.md"]);
-    const first = f.launch(script, true, [
+    const first = f.launch(detachProbe(f).helper, true, [
       "run",
       "one",
       "--role",
@@ -136,7 +135,7 @@ for (const detect of ["list", "auto", "run"])
         () => existsSync(join(f.root, "harness-pid")),
         [f.root],
       );
-      pid = own(Number(readFileSync(join(f.root, "harness-pid"), "utf8")));
+      pid = Number(readFileSync(join(f.root, "harness-pid"), "utf8"));
       const record = join(f.runs, readdirSync(f.runs)[0]!, "run.json");
       await waitForProcess(
         "session log",
@@ -147,7 +146,7 @@ for (const detect of ["list", "auto", "run"])
         [dirname(record)],
       );
       const lock = join(f.main, ".git", "forge-lane-one.lock");
-      const child = own(Number(readdirSync(lock)[0]!.split("-").at(-1)));
+      const child = Number(readdirSync(lock)[0]!.split("-").at(-1));
       expect(first.child.kill("SIGKILL")).toBe(true);
       await first;
       killFixture(child, true);

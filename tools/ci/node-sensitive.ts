@@ -311,6 +311,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for lane-run prompt and history coverage.",
   "test/tools/lane-run-detach.integration.test.ts":
     "Launches selected Node for lane-run detach and list coverage.",
+  "test/tools/lane-run-kill.integration.test.ts":
+    "Shares the lane-run fixture, whose fake harness shims launch selected Node.",
   "test/tools/lane-evidence.integration.test.ts":
     "Reserves lane evidence through the built Forge CLI on selected Node.",
   "test/tools/lane.integration.test.ts":

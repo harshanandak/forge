@@ -15,6 +15,7 @@ import { cliTopologyFixture } from "./cli-topology-fixture.ts";
 import {
   DEFAULT_TIMEOUT_MS,
   laneRunFixtures,
+  OWNED_PROCESS,
   script,
 } from "./lane-run-fixture.ts";
 
@@ -26,8 +27,7 @@ const {
   alive,
   confirmProcessExit,
   waitForProcess,
-  own,
-  stillOwned,
+  isOwned,
   killFixture,
   unknownRun,
   detachProbe,
@@ -45,6 +45,8 @@ function holdIssueLookup(root: string) {
   writeFileSync(
     forge,
     `import {existsSync, unwatchFile, watchFile, writeFileSync} from "node:fs";
+import {own, processStartTime} from ${JSON.stringify(OWNED_PROCESS)};
+own(${JSON.stringify(root)}, process.pid, processStartTime(process.pid));
 const finish = ${JSON.stringify(finish)};
 writeFileSync(${JSON.stringify(join(root, "startup-pid"))}, String(process.pid));
 if (!existsSync(finish)) {
@@ -61,17 +63,13 @@ if (!existsSync(finish)) {
 }
 ${readFileSync(forge, "utf8")}`,
   );
-  const ownStartup = () => {
-    const file = join(root, "startup-pid");
-    if (existsSync(file)) own(Number(readFileSync(file, "utf8")));
-  };
-  return { marker, finish, ownStartup };
+  return { marker, finish };
 }
 
 test("detach validates child issue lookup taking longer than five seconds", async () => {
   const f = autoFixture("auto-clean"),
     probe = detachProbe(f),
-    { marker, finish, ownStartup } = holdIssueLookup(f.root),
+    { marker, finish } = holdIssueLookup(f.root),
     jobOwned = process.platform === "win32";
   writeFileSync(
     probe.helper,
@@ -84,7 +82,6 @@ test("detach validates child issue lookup taking longer than five seconds", asyn
       ["auto", "one", "--detach"],
       jobOwned,
     );
-    ownStartup();
     expect(result.code).toBe(0);
     expect(result.output).toMatchObject({
       outcome: "detached",
@@ -110,13 +107,12 @@ test.skipIf(process.platform !== "win32")(
   async () => {
     const f = autoFixture("auto-slow");
     const launched = await f.launch(
-      script,
+      detachProbe(f).helper,
       false,
       ["auto", "one", "--detach"],
       true,
     );
     const { pid } = launched.output as unknown as { pid: number };
-    own(pid);
     let harness = 0;
     try {
       const harnessPid = () => {
@@ -129,7 +125,7 @@ test.skipIf(process.platform !== "win32")(
       await waitForProcess("detached harness pid", () => harnessPid() > 0, [
         f.root,
       ]);
-      harness = own(harnessPid());
+      harness = harnessPid();
       expect([pid, harness].filter(alive)).toEqual([pid, harness]);
       await children.cleanup(() => {});
       expect(
@@ -201,7 +197,7 @@ test("detach reclaims after parent death even when its polled PID stays alive", 
 test("detach reports a configured readiness stall and leaves the child alive", async () => {
   const f = autoFixture("auto-clean"),
     probe = detachProbe(f),
-    { marker, finish, ownStartup } = holdIssueLookup(f.root);
+    { marker, finish } = holdIssueLookup(f.root);
   writeFileSync(
     f.config,
     readFileSync(f.config, "utf8").replace(
@@ -219,7 +215,6 @@ test("detach reports a configured readiness stall and leaves the child alive", a
       "one",
       "--detach",
     ]);
-    ownStartup();
     expect(result.code).toBe(0);
     expect(result.output).toMatchObject({
       outcome: "detached",
@@ -245,14 +240,12 @@ test("detach reports a configured readiness stall and leaves the child alive", a
 
 test("detach waits for a deliberately delayed parent lock handoff", async () => {
   const f = autoFixture("auto-clean");
-  const helper = join(f.root, "delayed-handoff.ts");
-  writeFileSync(
-    helper,
-    `import {mock} from 'bun:test';import fs from 'node:fs';const native={...fs};mock.module('node:fs',()=>({...native,renameSync:(from,to)=>{if(/owner-.*-\\d+$/.test(String(to)))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5500);return native.renameSync(from,to);}}));const {main}=await import(${JSON.stringify(script)});process.exitCode=await main();`,
+  const { helper } = detachProbe(
+    f,
+    "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5500);",
   );
   const result = await f.launch(helper, false, ["auto", "one", "--detach"]);
   const { pid, log } = result.output as unknown as { pid: number; log: string };
-  own(pid);
   try {
     expect(result.code).toBe(0);
     await waitForProcess(
@@ -282,8 +275,6 @@ for (const reason of [
     else if (reason === "invalid-role") writeFileSync(f.config, "{}");
     else f.seed("builder", null);
     const result = f.auto(["--round-cap", "1", "--detach"]);
-    const { pid } = result.output as unknown as { pid?: number };
-    if (pid) own(pid);
     try {
       expect(result.code).toBe(1);
       expect(result.lines[0]).toMatchObject({
@@ -294,6 +285,7 @@ for (const reason of [
       });
       expect(f.attempts()).toHaveLength(0);
     } finally {
+      const pid = (result.output as unknown as { pid?: number }).pid;
       if (pid) killFixture(pid, true);
     }
   });
@@ -311,7 +303,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
   );
   writeFileSync(
     autoHelper,
-    `${topology.setup}const {main}=await import(${JSON.stringify(script)});process.exitCode=await main();`,
+    `${topology.setup}${readFileSync(detachProbe(f).helper, "utf8")}`,
   );
   let refusals = 0;
   const detached: number[] = [];
@@ -335,7 +327,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
       competing = f.launch(autoHelper, false, ["auto", "one", "--detach"]);
       const result = await competing;
       const { pid } = result.output as unknown as { pid: number };
-      if (result.code === 0) detachedPid = own(pid);
+      if (result.code === 0) detachedPid = pid;
       expect((await listing).code).toBe(0);
       if (result.code !== 0) refusals++;
       else {
@@ -354,7 +346,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
           killFixture(launched.child.pid, launched === competing);
       await Promise.allSettled(competing ? [listing, competing] : [listing]);
       const orphan = detachedPid;
-      if (orphan && stillOwned(orphan)) {
+      if (orphan && isOwned(orphan)) {
         killFixture(orphan, true);
         confirmProcessExit("detached cleanup", orphan);
       }
