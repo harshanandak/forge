@@ -12,12 +12,21 @@ import { DETECTOR_RULES } from "../core/classify/rules.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
 import type { MirrorInventory, MirrorRecord } from "./mirror-source.ts";
 
-export const MIRROR_FILTER_VERSION = 5;
-const MIN_DERIVED_SECRET_LENGTH = 4;
+export const MIRROR_FILTER_VERSION = 6;
 const WINDOW_OVERLAP = 2048;
-const SURROUNDING_PUNCT = /^[`"'([{<]+|[`"')\]}>,;.!?]+$/g;
-const AUTH_SCHEME = /^[A-Za-z][A-Za-z0-9_-]*\s+(\S+)/;
-const BASE64_PATTERN = /^[A-Za-z0-9+/]{4,}={0,2}$/;
+const BACKSLASH_ESCAPES: Readonly<Record<string, string>> = {
+  '"': '"',
+  "'": "'",
+  "/": "/",
+  "\\": "\\",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+};
+const UNESCAPE = /\\(["'/\\nrt])/g;
+const RUN = /[A-Za-z0-9_-]{6,}/g;
+const SKIP_RUN = /^(?:[A-Za-z]+-\d+|\d{4}-\d{2}-\d{2}|\d{1,7})$/;
+const BASE64_TOKEN = /[A-Za-z0-9+/]{4,}={0,2}/g;
 const policy = hash([MIRROR_FILTER_VERSION, DETECTOR_RULES, secretShapePolicy]);
 type Source = {
   records: ReadonlyMap<string, MirrorRecord>;
@@ -26,8 +35,19 @@ type Source = {
 type Reason = "suspicious" | "tooLong" | "repeated" | "dependent";
 type ExtraScan = (text: string) => boolean;
 
+function views(text: string): string[] {
+  const unescaped = text.replace(
+    UNESCAPE,
+    (_, ch: string) => BACKSLASH_ESCAPES[ch]!,
+  );
+  const normalized = normalizeForClassification(unescaped);
+  const out = [text];
+  if (unescaped !== text) out.push(unescaped);
+  if (normalized !== unescaped && normalized !== text) out.push(normalized);
+  return out;
+}
+
 function decodeBasicPassword(token: string): string | undefined {
-  if (!BASE64_PATTERN.test(token)) return undefined;
   const decoded = Buffer.from(token, "base64").toString("utf8");
   if (decoded.includes("\uFFFD")) return undefined;
   const colon = decoded.indexOf(":");
@@ -36,52 +56,26 @@ function decodeBasicPassword(token: string): string | undefined {
   return password.length > 0 ? password : undefined;
 }
 
-function expandSecretValues(rule: string, raw: string): string[] {
+function extractRepeatValues(rule: string, raw: string): string[] {
   const candidates = new Set<string>();
   if (raw) candidates.add(raw);
-  const add = (value: string) => {
-    const trimmed = value.replace(SURROUNDING_PUNCT, "");
-    for (const item of [value, trimmed]) {
-      if (!item) continue;
-      if (item === raw || [...item].length >= MIN_DERIVED_SECRET_LENGTH)
-        candidates.add(item);
-      const normalized = normalizeForClassification(item);
-      if (
-        normalized &&
-        (normalized === raw ||
-          [...normalized].length >= MIN_DERIVED_SECRET_LENGTH)
-      )
-        candidates.add(normalized);
-      const beforeSep = item.split(/[&,]/, 1)[0] ?? "";
-      const cleaned = beforeSep.replace(SURROUNDING_PUNCT, "");
-      if (cleaned) {
-        if (cleaned === raw || [...cleaned].length >= MIN_DERIVED_SECRET_LENGTH)
-          candidates.add(cleaned);
-        const normCleaned = normalizeForClassification(cleaned);
-        if (
-          normCleaned &&
-          (normCleaned === raw ||
-            [...normCleaned].length >= MIN_DERIVED_SECRET_LENGTH)
-        )
-          candidates.add(normCleaned);
-      }
+  const addRuns = (text: string) => {
+    for (const match of text.matchAll(RUN)) {
+      const run = match[0];
+      if (/\d/.test(run) && !SKIP_RUN.test(run)) candidates.add(run);
     }
   };
-  add(raw);
-  if (rule === "forge/authorization-header") {
-    const trimmed = raw.replace(SURROUNDING_PUNCT, "");
-    const scheme = AUTH_SCHEME.exec(trimmed);
-    if (scheme?.[1]) {
-      add(scheme[1]);
-      if (/^basic\s/i.test(trimmed)) {
-        const password = decodeBasicPassword(scheme[1]);
-        if (password) add(password);
-      }
+  addRuns(raw);
+  const decoded = normalizeForClassification(raw);
+  if (decoded !== raw) addRuns(decoded);
+  if (
+    rule === "forge/basic-credentials" ||
+    (rule === "forge/authorization-header" && /\bbasic\b/i.test(raw))
+  ) {
+    for (const match of raw.matchAll(BASE64_TOKEN)) {
+      const password = decodeBasicPassword(match[0]);
+      if (password) addRuns(password);
     }
-  }
-  if (rule === "forge/basic-credentials") {
-    const password = decodeBasicPassword(raw);
-    if (password) add(password);
   }
   return [...candidates];
 }
@@ -144,28 +138,22 @@ function inspect(
     if (json.length > MAX_CLASSIFY_INPUT_LENGTH) {
       for (const text of all) {
         scanLong(text, (chunk) => {
-          const normalized = normalizeForClassification(chunk);
-          secretShape(chunk, false, secrets);
-          if (normalized !== chunk) secretShape(normalized, false, secrets);
-          classify(chunk, {}, secrets);
+          for (const view of views(chunk)) {
+            secretShape(view, false, secrets);
+            classify(view, {}, secrets);
+          }
         });
       }
       return "tooLong";
     }
     let flagged = false;
-    const seen = new Map<string, number>();
     function scan(text: string, randomness = false, capture = true) {
-      const level = (capture ? 2 : 0) | (randomness ? 1 : 0);
-      const prev = seen.get(text) ?? -1;
-      if (prev >= level && (prev & level) === level) return;
-      seen.set(text, Math.max(prev, 0) | level);
       const sink = capture ? secrets : undefined;
-      const normalized = normalizeForClassification(text);
-      if (secretShape(text, randomness, sink)) flagged = true;
-      if (normalized !== text && secretShape(normalized, randomness, sink))
-        flagged = true;
-      if (classify(text, {}, sink).findings.length || extra?.(text))
-        flagged = true;
+      for (const view of views(text)) {
+        if (secretShape(view, randomness, sink)) flagged = true;
+        if (classify(view, {}, sink).findings.length) flagged = true;
+      }
+      if (extra?.(text)) flagged = true;
     }
     scan(json, false, true);
     for (const text of all) scan(text, true, true);
@@ -231,7 +219,7 @@ function filter(source: Source, extra?: ExtraScan) {
       (rule, part) => {
         detected.add(rule);
         const parts = secrets.get(rule) ?? new Set<string>();
-        for (const variant of expandSecretValues(rule, part))
+        for (const variant of extractRepeatValues(rule, part))
           parts.add(variant);
         secrets.set(rule, parts);
       },
@@ -268,10 +256,7 @@ function filter(source: Source, extra?: ExtraScan) {
       if (localKeys.has(key)) continue;
       const strings = [key];
       collect(record, [], [], strings);
-      const texts = strings.flatMap((s) => {
-        const normalized = normalizeForClassification(s);
-        return normalized === s ? [s] : [s, normalized];
-      });
+      const texts = strings.flatMap(views);
       const lowerTexts = texts.map((t) => t.toLowerCase());
       for (const [rule, parts] of secrets) {
         for (const part of parts) {

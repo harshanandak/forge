@@ -33,7 +33,7 @@ export const REDACTED: string = "[redacted]";
 
 const INVISIBLE_CHARS =
   /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
-const ESCAPE_DECODE = /%([0-7][a-f\d])|\\(?:u00|x)([0-7][a-f\d])|\\(["\\/])/gi;
+const ESCAPE_DECODE = /%([0-7][a-f\d])|\\(?:u00|x)([0-7][a-f\d])/gi;
 const BASE64_BLOB = /[A-Za-z0-9+/_-]{20,}={0,2}/g;
 const BASE64_FRAGMENT = /[A-Za-z0-9+/_-]+={0,2}/g;
 const HEX_DIGEST = /^[0-9a-fA-F]{32,}$/;
@@ -72,13 +72,7 @@ export function normalizeForClassification(text: string): string {
   ) {
     const decoded = result.replace(
       ESCAPE_DECODE,
-      (
-        _match,
-        percent: string | undefined,
-        escape: string | undefined,
-        literal: string | undefined,
-      ) =>
-        literal ??
+      (_match, percent: string | undefined, escape: string | undefined) =>
         String.fromCharCode(Number.parseInt(percent ?? escape ?? "", 16)),
     );
     if (decoded === result) break;
