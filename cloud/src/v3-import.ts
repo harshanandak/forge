@@ -8,7 +8,11 @@ import {
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { digestProjection, inventory, pack } from "./v3-checkpoint.ts";
-import { encodePortable, readPortableObject } from "./v3-restore.ts";
+import {
+  encodePortable,
+  portableBytes,
+  readPortableObject,
+} from "./v3-restore.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
   activationBucketUsage,
@@ -16,6 +20,7 @@ import {
   BUCKET_FILL_BYTES,
   bucketAdmissionBytes,
   bucketUsageOf,
+  COLLECTIONS,
   DIRECTORY_PAGES,
   directoryAdmissionBytes,
   fail,
@@ -76,7 +81,14 @@ const OPERATIONS = new Set([
   "fixture.delete",
 ]);
 
-const refuseAdmit: AdmitLeaseRequest = () => {
+export const V3_IMPORT_TOTALS = [
+  ["transcriptPages", TRANSCRIPT_PAGES],
+  ["transcriptBytes", transcriptAdmissionBytes()],
+  ["snapshotBytes", bucketAdmissionBytes()],
+  ["directoryBytes", directoryAdmissionBytes(DIRECTORY_PAGES)],
+] as const;
+
+export const refuseAdmit: AdmitLeaseRequest = () => {
   throw unavailable();
 };
 
@@ -184,28 +196,48 @@ export function importV3(
     invalid();
   const image = recoverPortableTranscript(db, bundle.pages, refuseAdmit);
   if (image.entries.lease.size > 0 || image.entries.witness.size > 0) invalid();
+  return sealImport(seal, bundle, image, v3ImportFit(db, image, bundle));
+}
+
+type Image = ReturnType<typeof recoverPortableTranscript>;
+
+function cacheValuesInTranscriptOrder(image: Image): void {
+  const stored = COLLECTIONS.flatMap((collection) =>
+    [...image.entries[collection]].flatMap(([key, slot]) =>
+      "sequence" in slot && slot.sequence !== undefined
+        ? [{ collection, key, sequence: slot.sequence }]
+        : [],
+    ),
+  ).sort((a, b) => a.sequence - b.sequence);
+  image.valueCacheMaxBytes = Infinity;
+  for (const { collection, key } of stored) image.load(collection, key);
+}
+
+export function v3ImportFit(
+  db: SqlDatabase,
+  image: Image,
+  bundle: Pick<V3ImportBundle, "pages">,
+) {
+  cacheValuesInTranscriptOrder(image);
   const items = inventory(image, new Map());
   const transcriptBytes = bundle.pages.reduce(
     (total, page) => total + Buffer.byteLength(page),
     0,
   );
   const activation = activationWriteBytes(db, image, transcriptBytes);
-  if (
-    bundle.pages.length > TRANSCRIPT_PAGES ||
-    transcriptBytes + activation.transcript > transcriptAdmissionBytes() ||
-    image.usage.snapshot + activation.snapshot > bucketAdmissionBytes() ||
-    image.usage.directory + activation.directory >
-      directoryAdmissionBytes(DIRECTORY_PAGES)
-  )
-    throw fail(
-      "STORAGE_LIMIT_EXCEEDED",
-      "The imported history is too large to activate",
-    );
+  const measured = {
+    transcriptPages: bundle.pages.length,
+    transcriptBytes: transcriptBytes + activation.transcript,
+    snapshotBytes: image.usage.snapshot + activation.snapshot,
+    directoryBytes: image.usage.directory + activation.directory,
+  };
+  const admitted = V3_IMPORT_TOTALS.every(
+    ([name, limit]) => measured[name] <= limit,
+  );
   let chosen: ReturnType<typeof pack> | undefined;
   let bucketCount = 0;
-  for (let buckets = 1; buckets <= DIRECTORY_PAGES; buckets *= 2) {
+  for (let buckets = 1; admitted && buckets <= DIRECTORY_PAGES; buckets *= 2) {
     if (2 * buckets + bundle.pages.length > ROSTER_PAGES) invalid();
-    const packed = pack(items, buckets);
     const admissionBuckets = Math.max(MINIMUM_SNAPSHOT_BUCKETS, buckets);
     const activatedBuckets = activationBucketUsage(
       db,
@@ -220,23 +252,35 @@ export function importV3(
       (total, bucket) => total + bucket.directory,
       0,
     );
-    if (
-      [...packed.values()].every(
-        (body) => Buffer.byteLength(body) <= PAGE_BYTES,
-      ) &&
+    const usageFits =
       activatedBuckets.every(
         (bucket) =>
           bucket.snapshot <= PAGE_BYTES && bucket.directory <= PAGE_BYTES,
       ) &&
       snapshotBytes <=
         bucketAdmissionBytes(BUCKET_FILL_BYTES, admissionBuckets) &&
-      directoryBytes <= directoryAdmissionBytes(admissionBuckets)
+      directoryBytes <= directoryAdmissionBytes(admissionBuckets);
+    if (!usageFits) continue;
+    const packed = pack(items, buckets);
+    if (
+      [...packed.values()].every(
+        (body) => Buffer.byteLength(body) <= PAGE_BYTES,
+      )
     ) {
       chosen = packed;
       bucketCount = buckets;
       break;
     }
   }
+  return { items, measured, admitted, chosen, bucketCount };
+}
+
+function signImport(
+  seal: Seal,
+  bundle: Pick<V3ImportBundle, "pages" | "source">,
+  image: Image,
+  { items, chosen, bucketCount }: ReturnType<typeof v3ImportFit>,
+) {
   if (chosen === undefined)
     throw fail(
       "STORAGE_LIMIT_EXCEEDED",
@@ -272,20 +316,30 @@ export function importV3(
   };
   const manifest = signManifest(seal, unsigned);
   const pin = digestBytes(canonicalJson(manifest));
-  const bytes = encodePortable(
-    manifest,
-    members.map(({ id }) => ({ id, body: pages.get(id)! })),
-    pin,
-  );
+  const bodies = members.map(({ id }) => ({ id, body: pages.get(id)! }));
+  return [manifest, bodies, pin] as const;
+}
+
+export const v3ImportFileBytes = (...input: Parameters<typeof signImport>) =>
+  portableBytes(...signImport(...input));
+
+function sealImport(
+  seal: Seal,
+  bundle: V3ImportBundle,
+  image: Image,
+  fit: ReturnType<typeof v3ImportFit>,
+) {
+  const signed = signImport(seal, bundle, image, fit);
+  const bytes = encodePortable(...signed);
   const r2Key = `portable/5/${digestBytes(bytes).slice("sha256:".length)}`;
   const portable = readPortableObject(seal, r2Key, bytes);
   return {
     portable: bytes,
     r2Key,
-    pin,
+    pin: signed[2],
     head: portable.manifest.head,
     recordFloor: portable.manifest.recordFloor,
-    bucketCount,
+    bucketCount: fit.bucketCount,
     publicDigest: portable.manifest.publicDigest,
   };
 }
