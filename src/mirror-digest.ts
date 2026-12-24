@@ -13,7 +13,10 @@ function canonical(value: unknown): string {
   }
   return JSON.stringify(value) ?? "null";
 }
-export function mirrorDigest(sha256: (text: string) => string) {
+export function mirrorDigest(sha256: (text: string) => string): {
+  record: (body: unknown) => string;
+  inventory: (rows: readonly Record<string, unknown>[]) => string;
+} {
   return {
     record: (body: unknown) => sha256(canonical(body)),
     inventory: (rows: readonly Record<string, unknown>[]) =>
