@@ -1567,6 +1567,32 @@ test("a row marked stale is still replaced", async () => {
   }
 });
 
+test("confirm moves only the stamp it was shown and never revives an invalidated row", async () => {
+  const s = fx.sandbox();
+  try {
+    await putShow(s.home, ISSUE, NOW, NOW);
+    const c = (await openReplyCache(s.home, KEY))!;
+    const input = '{"id":"forge-1"}';
+    try {
+      expect(c.confirm("issue.show", input, NOW, NOW + 1000)).toBe(true);
+      expect(c.confirm("issue.show", input, NOW, NOW + 2000)).toBe(false);
+      expect(await rowTuple(replyCachePath(s.home, KEY))).toEqual([
+        JSON.stringify(ISSUE),
+        NOW + 1000,
+        NOW,
+      ]);
+      c.invalidate(["issue.show"]);
+      expect(c.confirm("issue.show", input, NOW + 1000, NOW + 2000)).toBe(
+        false,
+      );
+    } finally {
+      c.close();
+    }
+  } finally {
+    s.close();
+  }
+});
+
 test("a fresh hit whose stamp write fails carries both warnings and returns the cached result", async () => {
   let spawnNow = NOW;
   const handoff: ProcessHandoffPort = {

@@ -1397,6 +1397,56 @@ for (const baseline of [
   });
 }
 
+async function caughtUp() {
+  const h = harness();
+  const live: boolean[] = [];
+  const agent = subscription({ onLive: (value) => live.push(value) });
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  expect(live).toEqual([]);
+  socket.frame(
+    JSON.stringify({ ...reply, type: "ok", epoch: changed().epoch, head: 7 }),
+  );
+  return { h, live, agent, socket };
+}
+
+test("a socket is live only between its hello reply and its close", async () => {
+  const { h, live, socket } = await caughtUp();
+  expect(live).toEqual([true]);
+  socket.emitClose({ code: 1006 });
+  expect(live).toEqual([true, false]);
+  expect(h.timers.pending().map((task) => task.delayMs)).toEqual([10]);
+});
+
+test("a live socket that stops answering pings is closed and reconnected", async () => {
+  const { h, live, socket } = await caughtUp();
+  h.timers.next();
+  expect(socket.sent.at(-1)).toBe("ping");
+  socket.frame("pong");
+  h.timers.next();
+  expect(live).toEqual([true]);
+  h.timers.next();
+  expect(live).toEqual([true, false]);
+  expect(socket.sent.filter((text) => text === "ping")).toHaveLength(2);
+  expect(socket.closeCalls).toBe(1);
+  expect(h.timers.pending().map((task) => task.delayMs)).toEqual([10]);
+});
+
+test("a live frame that cannot be applied asks for a resync instead of being lost", async () => {
+  const { agent, socket } = await caughtUp();
+  socket.frame("pong");
+  socket.frame(JSON.stringify({ type: "changed", ...changed(8) }));
+  expect(agent.resyncs).toEqual([]);
+  socket.frame(
+    JSON.stringify({ type: "changed", ...changed(8), issues: ["forge-2"] }),
+  );
+  socket.frame("not-json");
+  expect(agent.changes).toEqual([changed(8)]);
+  expect(agent.resyncs).toEqual(["resync", "resync"]);
+});
+
 for (const type of ["ok", "resync"]) {
   test(`${type} after live head 11 clears the empty hello and resumes at 11`, async () => {
     const h = harness();
