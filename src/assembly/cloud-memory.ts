@@ -98,7 +98,11 @@ export function memoryCall(
   input: unknown,
   config: unknown,
   { identity, project: name }: Pick<BoundProject, "identity" | "project">,
-) {
+): {
+  readonly input: unknown;
+  answer(value: unknown): Json;
+  failed(error: unknown): unknown;
+} {
   const project = { id: identity.replaceAll("-", "").slice(0, 16), name };
   const own = `project/${project.id}/`;
   const { level: _level, ...search } = input as Json;
