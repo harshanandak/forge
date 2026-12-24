@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createProcessHandoff } from "../adapters/process/handoff.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
@@ -10,6 +11,7 @@ export const CLOUD_REPLY_REFRESH_DISABLE_ENV =
 export const CLOUD_REPLY_REFRESH_RESPAWN_MS = 10_000;
 export const CLOUD_REPLY_REFRESH_SPAWN_META =
   "cloud_reply_refresher_spawned_at";
+export const CLOUD_REPLY_REFRESH_DEVICE = /^[^\s/\\]{1,256}$/;
 
 const recentSpawns = new Map<string, number>();
 
@@ -99,6 +101,11 @@ export function cloudReplyRefresherEnvironment(
 export function startCloudReplyRefresher(
   options: CloudReplyRefresherStartOptions,
 ): boolean {
+  if (
+    !isAbsolute(options.home) ||
+    !CLOUD_REPLY_REFRESH_DEVICE.test(options.device)
+  )
+    return false;
   const now = (options.now ?? Date.now)();
   const memoryKey = [options.home, options.key.origin].join("\0");
   const recent = recentSpawns.get(memoryKey);

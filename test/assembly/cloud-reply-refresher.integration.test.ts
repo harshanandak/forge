@@ -21,7 +21,10 @@ import {
   cloudReplyRefresherEnvironment,
   startCloudReplyRefresher,
 } from "../../src/assembly/cloud-refresher-launch.ts";
-import { runCloudReplyRefresherProcess } from "../../src/assembly/cloud-refresher-process.ts";
+import {
+  readCloudReplyRefresherConfig,
+  runCloudReplyRefresherProcess,
+} from "../../src/assembly/cloud-refresher-process.ts";
 import { cloudReplyCacheSecurity } from "../../src/assembly/cloud-replica.ts";
 import { lockDirectory } from "../../src/adapters/fs/clone-files.ts";
 import type { ProcessHandoffPort } from "../../src/ports/process-handoff.ts";
@@ -1106,6 +1109,88 @@ test("credential reads from separate stores never overlap in the handle store an
       token,
     ]);
     expect(most).toBe(1);
+  } finally {
+    s.close();
+  }
+});
+
+test("startCloudReplyRefresher refuses a relative home or invalid device before writing a stamp or spawning", () => {
+  const s = fx.sandbox();
+  try {
+    for (const [home, device] of [
+      ["relative/home", "dev-1"],
+      [s.home, "dev 1"],
+      [s.home, "dev/1"],
+      [s.home, "dev\\1"],
+      [s.home, ""],
+    ] as const) {
+      let starts = 0;
+      let writes = 0;
+      const started = startCloudReplyRefresher({
+        key: KEY,
+        home,
+        device,
+        cwd: s.root,
+        env: {},
+        session: {
+          readMeta: () => undefined,
+          writeMeta: () => {
+            writes += 1;
+            return true;
+          },
+        },
+        handoff: {
+          start: () => {
+            starts += 1;
+            return Promise.resolve();
+          },
+        },
+        now: () => NOW,
+      });
+      expect(started).toBe(false);
+      expect(writes).toBe(0);
+      expect(starts).toBe(0);
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("readCloudReplyRefresherConfig refuses malformed configs", () => {
+  const s = fx.sandbox();
+  try {
+    const valid2 = {
+      schema: 2,
+      origin: fx.ORIGIN,
+      home: s.home,
+      device: "dev-1",
+      projects: [{ identity: KEY.identity, project: KEY.project }],
+    };
+    const cases: readonly [string, Record<string, unknown>][] = [
+      ["unknown schema", { ...valid2, schema: 3 }],
+      ["extra key", { ...valid2, extra: true }],
+      ["relative home", { ...valid2, home: "relative/home" }],
+      ["device with whitespace", { ...valid2, device: "dev 1" }],
+      ["empty projects", { ...valid2, projects: [] }],
+      [
+        "duplicate project",
+        {
+          ...valid2,
+          projects: [
+            { identity: KEY.identity, project: KEY.project },
+            { identity: KEY.identity, project: KEY.project },
+          ],
+        },
+      ],
+    ];
+    for (const [label, config] of cases) {
+      expect(
+        readCloudReplyRefresherConfig({
+          [CLOUD_REPLY_REFRESH_ENV]: JSON.stringify(config),
+        }),
+        label,
+      ).toBeUndefined();
+    }
   } finally {
     s.close();
   }
