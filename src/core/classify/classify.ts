@@ -286,11 +286,13 @@ function scanDecodedText(
   decoded: string,
   denylist: readonly string[],
   allowEncodedRescan: boolean,
+  values?: Set<string>,
 ): ClassificationLabel | undefined {
   const normalizedDecoded = normalizeForClassification(decoded);
   const inner: RawFinding[] = [];
   collectRuleFindings(normalizedDecoded, COMPILED_RULES, inner);
   collectDenylistFindings(normalizedDecoded, denylist, inner);
+  capture(normalizedDecoded, inner, values);
   let floor = joinFloors(inner);
   if (!allowEncodedRescan) return floor;
   const joinFloor = (candidate: ClassificationLabel | undefined): void => {
@@ -305,7 +307,7 @@ function scanDecodedText(
       const hexFloor =
         hexDecoded === undefined
           ? undefined
-          : scanDecodedText(hexDecoded, denylist, false);
+          : scanDecodedText(hexDecoded, denylist, false, values);
       if (hexFloor !== undefined) {
         joinFloor(hexFloor);
         continue;
@@ -316,12 +318,12 @@ function scanDecodedText(
     }
     const decodedText = decodeBase64Url(blob);
     if (decodedText === undefined) continue;
-    joinFloor(scanDecodedText(decodedText, denylist, false));
+    joinFloor(scanDecodedText(decodedText, denylist, false, values));
   }
   for (const candidate of fragmentedBase64Candidates(normalizedDecoded)) {
     const decodedText = decodeBase64Url(candidate.compact);
     if (decodedText === undefined) continue;
-    joinFloor(scanDecodedText(decodedText, denylist, false));
+    joinFloor(scanDecodedText(decodedText, denylist, false, values));
   }
   return floor;
 }
@@ -330,6 +332,7 @@ function collectEncodedFindings(
   text: string,
   denylist: readonly string[],
   into: RawFinding[],
+  values?: Set<string>,
 ): void {
   for (const match of text.matchAll(BASE64_BLOB)) {
     const blob = match[0];
@@ -338,7 +341,7 @@ function collectEncodedFindings(
       const floor =
         hexDecoded === undefined
           ? undefined
-          : scanDecodedText(hexDecoded, denylist, true);
+          : scanDecodedText(hexDecoded, denylist, true, values);
       if (floor !== undefined) {
         into.push({
           rule: "encoded/hex",
@@ -354,7 +357,7 @@ function collectEncodedFindings(
     }
     const decoded = decodeBase64Url(blob);
     if (decoded === undefined) continue;
-    const floor = scanDecodedText(decoded, denylist, true);
+    const floor = scanDecodedText(decoded, denylist, true, values);
     if (floor === undefined) continue;
     into.push({
       rule: "encoded/base64",
@@ -366,7 +369,7 @@ function collectEncodedFindings(
   for (const candidate of fragmentedBase64Candidates(text)) {
     const decoded = decodeBase64Url(candidate.compact);
     if (decoded === undefined) continue;
-    const floor = scanDecodedText(decoded, denylist, true);
+    const floor = scanDecodedText(decoded, denylist, true, values);
     if (floor === undefined) continue;
     into.push({
       rule: "encoded/base64",
@@ -429,9 +432,22 @@ function renderForCeiling(
   return rendered + text.slice(cursor);
 }
 
+function capture(text: string, raw: RawFinding[], values?: Set<string>) {
+  if (!values) return;
+  for (const { start, end, rule } of raw) {
+    const part = text.slice(start, end);
+    values.add(
+      rule === "url-password"
+        ? part.slice(part.indexOf(":", part.indexOf("//") + 2) + 1, -1)
+        : part,
+    );
+  }
+}
+
 export function classify(
   text: string,
   options: ClassifyOptions = {},
+  values?: Set<string>,
 ): ClassifyResult {
   if (text.length > MAX_CLASSIFY_INPUT_LENGTH) {
     throw new RangeError(
@@ -448,7 +464,8 @@ export function classify(
   const raw: RawFinding[] = [];
   collectRuleFindings(normalized, COMPILED_RULES, raw);
   collectDenylistFindings(normalized, denylist, raw);
-  collectEncodedFindings(normalized, denylist, raw);
+  capture(normalized, raw, values);
+  collectEncodedFindings(normalized, denylist, raw, values);
   const merged = mergeFindings(raw);
   const declaredLabel: ClassificationLabel =
     options.declaredLabel ?? DEFAULT_CLASSIFICATION_LABEL;

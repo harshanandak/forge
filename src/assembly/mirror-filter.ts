@@ -12,13 +12,13 @@ import { DETECTOR_RULES } from "../core/classify/rules.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
 import type { MirrorInventory, MirrorRecord } from "./mirror-source.ts";
 
-export const MIRROR_FILTER_VERSION = 2;
+export const MIRROR_FILTER_VERSION = 3;
 const policy = hash([MIRROR_FILTER_VERSION, DETECTOR_RULES, secretShapePolicy]);
 type Source = {
   records: ReadonlyMap<string, MirrorRecord>;
   inventory: MirrorInventory;
 };
-type Reason = "suspicious" | "tooLong" | "dependent";
+type Reason = "suspicious" | "tooLong" | "repeated" | "dependent";
 type ExtraScan = (text: string) => boolean;
 
 function hash(value: unknown) {
@@ -54,6 +54,7 @@ function collect(
 function inspect(
   key: string,
   value: MirrorRecord,
+  secrets: Set<string>,
   extra?: ExtraScan,
 ): Reason | undefined {
   try {
@@ -63,26 +64,25 @@ function inspect(
       values: string[] = [],
       all = [key];
     collect(value, keys, values, all);
-    const suspicious = (text: string, randomness = true) =>
-      secretShape(text, randomness) !== undefined ||
-      secretShape(normalizeForClassification(text), randomness) !== undefined ||
-      classify(text).findings.length > 0 ||
-      extra?.(text) === true;
-    if (suspicious(json, false) || all.some((text) => suspicious(text)))
-      return "suspicious";
+    let flagged = false;
+    function scan(text: string, randomness = false) {
+      const normalized = normalizeForClassification(text);
+      if (secretShape(text, randomness, secrets)) flagged = true;
+      if (normalized !== text && secretShape(normalized, randomness, secrets))
+        flagged = true;
+      if (classify(text, {}, secrets).findings.length || extra?.(text))
+        flagged = true;
+    }
+    scan(json);
+    for (const text of all) scan(text, true);
     for (const parts of [keys, values, all]) {
       for (let i = 0; i + 1 < parts.length; i++) {
-        const pair = parts[i]! + parts[i + 1]!;
-        if (
-          suspicious(pair, false) ||
-          (parts === values && suspicious(parts[i] + " " + parts[i + 1], false))
-        )
-          return "suspicious";
+        scan(parts[i]! + parts[i + 1]!);
+        if (parts === values) scan(parts[i] + " " + parts[i + 1]);
       }
-      if (parts.length > 2 && suspicious(parts.join(""), false))
-        return "suspicious";
+      if (parts.length > 2) scan(parts.join(""));
     }
-    return undefined;
+    return flagged ? "suspicious" : undefined;
   } catch {
     return "suspicious";
   }
@@ -102,7 +102,8 @@ function filter(source: Source, extra?: ExtraScan) {
   const records = new Map<string, MirrorRecord>();
   const inventory = new Map<string, { revision: number; digest: string }>();
   const byFamily = new Map<string, number>();
-  const byReason = { suspicious: 0, tooLong: 0, dependent: 0 };
+  const secrets = new Set<string>();
+  const byReason = { repeated: 0, suspicious: 0, tooLong: 0, dependent: 0 };
   const localKeys = new Map<string, Reason>();
   const privateText = new Set<string>();
   if (source.records.size !== source.inventory.size)
@@ -116,9 +117,36 @@ function filter(source: Source, extra?: ExtraScan) {
   for (const [key, value] of source.records) {
     familyOf(key);
     if (!source.inventory.has(key)) throw new Error("Missing stamp");
-    const reason = inspect(key, value, extra);
+    const reason = inspect(key, value, secrets, extra);
     if (reason) hold(key, reason);
   }
+  function repeats(text: string) {
+    for (const value of secrets) {
+      if (!text.includes(value)) continue;
+      if (
+        value.length > 4 ||
+        !/^[\p{L}\p{N}_]+$/u.test(value) ||
+        new RegExp(
+          "(?<![\\p{L}\\p{N}_])" + value + "(?![\\p{L}\\p{N}_])",
+          "u",
+        ).test(text)
+      )
+        return true;
+    }
+    return false;
+  }
+  if (secrets.size)
+    for (const [key, record] of source.records) {
+      if (localKeys.has(key)) continue;
+      const strings = [key];
+      collect(record, [], [], strings);
+      if (
+        strings.some(
+          (s) => repeats(s) || repeats(normalizeForClassification(s)),
+        )
+      )
+        hold(key, "repeated");
+    }
   function remember(record: MirrorRecord) {
     if ("subject" in record) return;
     const { value } = record;

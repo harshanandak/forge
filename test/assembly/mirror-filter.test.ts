@@ -124,6 +124,7 @@ test("size applies across fields and scanner failures never disclose input", () 
   );
   expect(result.records.size).toBe(0);
   expect(result.report.byReason).toEqual({
+    repeated: 0,
     tooLong: 1,
     suspicious: 1,
     dependent: 0,
@@ -137,7 +138,7 @@ test("size applies across fields and scanner failures never disclose input", () 
   ).toBe(
     JSON.stringify({
       byFamily: [["issue", 1]],
-      byReason: { suspicious: 1, tooLong: 0, dependent: 0 },
+      byReason: { repeated: 0, suspicious: 1, tooLong: 0, dependent: 0 },
       localKeys: [[issue, "suspicious"]],
     }),
   );
@@ -234,6 +235,7 @@ test("only distinctive held text propagates while short matches still undergo sc
   );
   expect([...result.records.keys()]).toEqual([note]);
   expect(result.report.byReason).toEqual({
+    repeated: 0,
     suspicious: 2,
     dependent: 1,
     tooLong: 0,
@@ -243,4 +245,61 @@ test("only distinctive held text propagates while short matches still undergo sc
       v instanceof Map ? [...v] : v,
     ),
   ).not.toContain("private plan");
+}, 5000);
+
+test("short values propagate before their source without matching inside words", () => {
+  const word = ["ca", "rt"].join("");
+  const entries: [string, Record<string, unknown>][] = [
+    [issue, { title: word }],
+    [comment, { body: "update" }],
+    [link, { url: "https://example.org" }],
+    ["forge/work/lease/issue:work-1", { subject: "issue:work-1" }],
+    [note, { text: "the " + word + " here" }],
+    ["forge/memory/note/000000002", { labels: [word] }],
+    ["forge/memory/note/000000003", { url: "https://example.org/" + word }],
+    ["forge/memory/note/000000004", { [word]: true }],
+    ["forge/memory/note/000000005", { text: "ca\u200brt" }],
+    [
+      "forge/memory/note/000000006",
+      { text: "cartography and password advice" },
+    ],
+  ];
+  const before = filterMirrorSource(snapshot(entries));
+  expect(before.records.size).toBe(entries.length);
+  const after = filterMirrorSource(
+    snapshot([
+      ...entries,
+      ["forge/work/issue:work-2", { body: "password=" + word }],
+    ]),
+  );
+  expect(after.report.byReason.repeated).toBe(6);
+  expect(after.records.size).toBe(1);
+  expect(mirrorDelta(before.inventory, after.inventory).deletions).toEqual(
+    entries.slice(0, -1).map(([key]) => key),
+  );
+  expect(
+    JSON.stringify(after.report, (_, v: unknown) =>
+      v instanceof Map ? [...v] : v,
+    ),
+  ).not.toContain(word);
+  const broken = snapshot(entries);
+  broken.records.set(word, { value: {}, updatedAt: "invalid" });
+  expect(() => filterMirrorSource(broken)).toThrow(/^Mirror filtering failed$/);
+}, 5000);
+
+test("a URL password and a second normalized assignment both propagate", () => {
+  const first = ["Q", "7"].join("");
+  const second = ["pl", "um"].join("");
+  const result = filterMirrorSource(
+    snapshot([
+      [
+        issue,
+        { body: "https://user:" + first + "@example.org password=" + second },
+      ],
+      [note, { text: first }],
+      ["forge/memory/note/000000002", { text: "%70" + second.slice(1) }],
+    ]),
+  );
+  expect(result.report.byReason.repeated).toBe(2);
+  expect(result.inventory.size).toBe(0);
 }, 5000);
