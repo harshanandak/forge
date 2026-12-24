@@ -90,6 +90,10 @@ function fixture(name = pin.name) {
   return { db, manage, issue, publish, env, calls, object };
 }
 const begin = {
+  base: 0,
+  changes: 2,
+  heldBack: 0,
+  excluded: 0,
   action: "begin",
   count: 2,
   digest: "a".repeat(64),
@@ -261,5 +265,132 @@ test("changing configured owner invalidates old publisher token and allows new o
     expect(created.status).toBe(200);
     const nextToken = ((await created.json()) as { token: string }).token;
     expect((await publish(nextToken)).status).toBe(200);
+  }
+}, 5000);
+
+function inventory(rows: (typeof record)[]) {
+  const hash = (s: string) =>
+    new Bun.CryptoHasher("sha256").update(s).digest("hex");
+  return hash(
+    JSON.stringify(
+      rows.map((r) => [r.key, r.revision, hash(JSON.stringify(r.body))]).sort(),
+    ),
+  );
+}
+async function session() {
+  const f = fixture();
+  const token = await f.issue();
+  const send = (data: unknown) => f.publish(token, data);
+  const start = async (
+    base: number,
+    rows: (typeof record)[],
+    changes: unknown[],
+    overrides = {},
+  ) => {
+    const response = await send({
+      ...begin,
+      base,
+      count: rows.length,
+      digest: inventory(rows),
+      changes: changes.length,
+      ...overrides,
+    });
+    expect(response.status).toBe(200);
+    const { upload } = (await response.json()) as { upload: string };
+    for (let i = 0; i < changes.length; i += 100)
+      expect(
+        (
+          await send({
+            action: "chunk",
+            upload,
+            index: i / 100,
+            records: changes.slice(i, i + 100),
+          })
+        ).status,
+      ).toBe(200);
+    return () => send({ action: "commit", upload });
+  };
+  const writes = () =>
+    Number(
+      f.db.query<{ n: number }, []>("SELECT total_changes() AS n").get()?.n,
+    );
+  return { ...f, send, start, writes };
+}
+test("large inventory, ten updates, replay and observation have bounded commit writes", async () => {
+  const { start, writes, db } = await session();
+  const rows = Array.from({ length: 15000 }, (_, i) => ({
+    ...record,
+    key: "forge/work/issue:work-" + (i + 1),
+  }));
+  const first = await start(0, rows, rows);
+  expect(await (await first()).json()).toMatchObject({
+    generation: 1,
+    count: 15000,
+  });
+  for (const r of rows.slice(0, 10)) r.revision++;
+  const change = await start(1, rows, rows.slice(0, 10));
+  let before = writes();
+  const receipt = await (await change()).json();
+  expect(receipt).toMatchObject({ generation: 2, digest: inventory(rows) });
+  expect(writes() - before).toBe(12);
+  before = writes();
+  expect(await (await change()).json()).toEqual(receipt);
+  expect(writes()).toBe(before);
+  const empty = await start(2, rows, [], { observed: 99 });
+  before = writes();
+  expect(await (await empty()).json()).toMatchObject({
+    generation: 2,
+    observed: 99,
+  });
+  expect(writes() - before).toBe(2);
+  expect(db.query("SELECT count(*) AS n FROM live").get()).toEqual({
+    n: 15000,
+  });
+}, 30000);
+test("incomplete, superseded and inconsistent uploads preserve live until verified deletion", async () => {
+  const { start, send, db } = await session();
+  const old = await start(0, [record], [record]);
+  const win = await start(0, [record], [record]);
+  expect((await win()).ok).toBe(true);
+  expect((await old()).ok).toBe(false);
+  expect(await (await send(begin)).json()).toMatchObject({
+    reason: "stale_base",
+  });
+  const deletion = {
+    collection: record.collection,
+    key: record.key,
+    revision: 2,
+    deleted: true,
+  };
+  for (const patch of [
+    { changes: 2 },
+    { digest: begin.digest },
+    { count: 1 },
+  ]) {
+    expect((await (await start(1, [], [deletion], patch))()).ok).toBe(false);
+    expect(db.query("SELECT key FROM live").all()).toEqual([
+      { key: record.key },
+    ]);
+    expect(db.query("SELECT generation FROM state").get()).toEqual({
+      generation: 1,
+    });
+  }
+  expect((await (await start(1, [], [deletion]))()).ok).toBe(true);
+  expect(db.query("SELECT * FROM live").all()).toEqual([]);
+}, 5000);
+test("rotation, expiry and owner deletion fence late commits and recreation advances generation", async () => {
+  for (const action of ["replace", "expire", "delete"]) {
+    const { start, db, manage, publish } = await session();
+    const commit = await start(0, [record], [record]);
+    if (action === "expire") db.run("UPDATE publisher SET expires=0");
+    else expect((await manage(action)).ok).toBe(true);
+    expect((await commit()).status).toBe(403);
+    if (action === "delete") {
+      const { token } = (await (await manage("create")).json()) as {
+        token: string;
+      };
+      expect((await publish(token, begin)).status).toBe(409);
+      expect((await publish(token, { ...begin, base: 1 })).ok).toBe(true);
+    }
   }
 }, 5000);
