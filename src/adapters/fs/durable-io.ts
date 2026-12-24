@@ -11,7 +11,9 @@ import {
   mkdtempSync,
   linkSync,
   openSync,
+  opendirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   readdirSync,
   renameSync,
@@ -782,3 +784,32 @@ export function removeSameEntry(path: string, held: BigIntStats): boolean {
   unlinkSync(path);
   return true;
 }
+
+export const linuxLocalFilesystems: ReadonlySet<number> =
+  localPosixAclFilesystems;
+
+export const linuxDeviceFs = {
+  openDir: (path: string): number =>
+    openSync(
+      path,
+      constants.O_RDONLY |
+        (constants.O_DIRECTORY ?? 0) |
+        (constants.O_NOFOLLOW ?? 0),
+    ),
+  openChild: (path: string): number =>
+    openSync(
+      path,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
+    ),
+  close: (fd: number): void => closeSync(fd),
+  fstat: (fd: number): BigIntStats => fstatSync(fd, { bigint: true }),
+  readChunk: (fd: number, buffer: Buffer, length: number): number =>
+    readSync(fd, buffer, 0, length, null),
+  opendir: (path: string) => opendirSync(path),
+  readdir: (path: string): string[] => readdirSync(path),
+  readlink: (path: string): string => readlinkSync(path),
+  readUtf8: (path: string): string => readFileSync(path, "utf8"),
+  statfsType: (path: string): number => statfsSync(path).type >>> 0,
+};
