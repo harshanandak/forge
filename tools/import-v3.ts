@@ -53,9 +53,10 @@ import {
   workRecords,
   type SourceManifest,
 } from "./import-source.ts";
+import { previewImport } from "./import-v3-preview.ts";
 
 const MIN_FRAME_BYTES = 128;
-const MAX_TRANSCRIPT_FRAMES =
+export const MAX_TRANSCRIPT_FRAMES =
   TRANSCRIPT_PAGES * Math.floor(PAGE_BYTES / MIN_FRAME_BYTES);
 
 const principal: ReceiptPrincipal = ["owner", "laptop", "v3-import"];
@@ -463,6 +464,8 @@ function chunk(frames: readonly Record<string, unknown>[]): string[] {
   return pages;
 }
 
+export { chunk as importPages };
+
 export interface V3LocalOptions {
   backup: string;
   manifest: string;
@@ -475,8 +478,9 @@ export async function loadProjection(options: {
   backup: string;
   manifest: string;
   limits?: dump.Limits;
-}): Promise<V3LocalProjection> {
-  const { backup } = options;
+  measureOnly?: boolean;
+}): Promise<V3LocalProjection & { usage: ReturnType<typeof dump.dumpUsage> }> {
+  const { backup, measureOnly = false } = options;
   const manifest = sourceManifest(options.manifest);
   const limits = options.limits ?? dump.limitsFrom({});
   const handles: OwnedHandle<SqlDatabase>[] = [];
@@ -513,7 +517,7 @@ export async function loadProjection(options: {
     const projected = currentState(source, scratch, manifest, limits);
     const liveLeases = (projected.leftBehind.report as { liveLeases: number })
       .liveLeases;
-    if (liveLeases > 0)
+    if (liveLeases > 0 && !measureOnly)
       invalid(`Live leases cannot be imported (${liveLeases} live)`);
     const eventRows = Number(
       source.get("SELECT COUNT(*) AS n FROM state_events")!.n,
@@ -635,7 +639,7 @@ export async function loadProjection(options: {
       if (issue.number > issueFloor && issueFloor > 0) invalid();
     if (issues.length > 0 && issueFloor === 0)
       issueFloor = Math.max(...issues.map((issue) => issue.number));
-    if (issueFloor > MAX_TRANSCRIPT_FRAMES)
+    if (issueFloor > MAX_TRANSCRIPT_FRAMES && !measureOnly)
       invalid(
         `Issue number floor exceeds the transcript capacity (${MAX_TRANSCRIPT_FRAMES} frames)`,
       );
@@ -726,6 +730,7 @@ export async function loadProjection(options: {
       manifest,
       prefix: explicitPrefixes.size === 1 ? [...explicitPrefixes][0]! : "work",
       repaired: projected.repaired,
+      usage: projected.usage,
       issues: issues.sort((a, b) => a.number - b.number),
       comments,
       links,
@@ -901,9 +906,13 @@ export async function convertV3(options: V3LocalOptions) {
   }
 }
 
-export async function run(options: V3LocalOptions) {
+export async function run(
+  options: V3LocalOptions,
+  convert: (options: V3LocalOptions) => Promise<unknown> = async (given) =>
+    (await convertV3(given)).summary,
+) {
   try {
-    return respond(success("import-v3", (await convertV3(options)).summary));
+    return respond(success("import-v3", await convert(options)));
   } catch (error) {
     const result = failure(
       error instanceof ForgeFailure ? error.error.code : "UNAVAILABLE",
@@ -927,8 +936,11 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
+  const args = process.argv.slice(2);
+  const preview = args.includes("--preview");
   try {
     const { values: flags } = parseArgs({
+      args: args.filter((arg) => arg !== "--preview"),
       options: Object.fromEntries(
         ["backup", "manifest", "out", "acknowledge-left-behind"].map((name) => [
           name,
@@ -941,19 +953,24 @@ if (
       if (!Array.isArray(values) || values.length !== 1) invalid();
       return values[0]!;
     };
-    const reply = await run({
-      backup: one("backup"),
-      manifest: one("manifest"),
-      out: one("out"),
-      acknowledgeLeftBehind: flags["acknowledge-left-behind"]?.[0],
-    });
+    if (preview && flags.out !== undefined) invalid();
+    const source = { backup: one("backup"), manifest: one("manifest") };
+    const reply = preview
+      ? await run(source, previewImport)
+      : await run({
+          ...source,
+          out: one("out"),
+          acknowledgeLeftBehind: flags["acknowledge-left-behind"]?.[0],
+        });
     process.stdout.write(JSON.stringify(reply.envelope) + "\n");
     process.exitCode = reply.exitCode;
   } catch {
     const reply = respond(
       failure(
         "INPUT_INVALID",
-        "Expected --backup, --manifest, --out and optional --acknowledge-left-behind SHA256",
+        preview
+          ? "Expected --preview with --backup and --manifest, and no --out"
+          : "Expected --backup, --manifest, --out and optional --acknowledge-left-behind SHA256",
       ),
     );
     process.stdout.write(JSON.stringify(reply.envelope) + "\n");

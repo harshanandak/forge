@@ -76,7 +76,14 @@ const OPERATIONS = new Set([
   "fixture.delete",
 ]);
 
-const refuseAdmit: AdmitLeaseRequest = () => {
+export const V3_IMPORT_TOTALS = [
+  ["transcriptPages", TRANSCRIPT_PAGES],
+  ["transcriptBytes", transcriptAdmissionBytes()],
+  ["snapshotBytes", bucketAdmissionBytes()],
+  ["directoryBytes", directoryAdmissionBytes(DIRECTORY_PAGES)],
+] as const;
+
+export const refuseAdmit: AdmitLeaseRequest = () => {
   throw unavailable();
 };
 
@@ -184,26 +191,34 @@ export function importV3(
     invalid();
   const image = recoverPortableTranscript(db, bundle.pages, refuseAdmit);
   if (image.entries.lease.size > 0 || image.entries.witness.size > 0) invalid();
+  return sealImport(seal, bundle, image, v3ImportFit(db, image, bundle));
+}
+
+type Image = ReturnType<typeof recoverPortableTranscript>;
+
+export function v3ImportFit(
+  db: SqlDatabase,
+  image: Image,
+  bundle: Pick<V3ImportBundle, "pages">,
+) {
   const items = inventory(image, new Map());
   const transcriptBytes = bundle.pages.reduce(
     (total, page) => total + Buffer.byteLength(page),
     0,
   );
   const activation = activationWriteBytes(db, image, transcriptBytes);
-  if (
-    bundle.pages.length > TRANSCRIPT_PAGES ||
-    transcriptBytes + activation.transcript > transcriptAdmissionBytes() ||
-    image.usage.snapshot + activation.snapshot > bucketAdmissionBytes() ||
-    image.usage.directory + activation.directory >
-      directoryAdmissionBytes(DIRECTORY_PAGES)
-  )
-    throw fail(
-      "STORAGE_LIMIT_EXCEEDED",
-      "The imported history is too large to activate",
-    );
+  const measured = {
+    transcriptPages: bundle.pages.length,
+    transcriptBytes: transcriptBytes + activation.transcript,
+    snapshotBytes: image.usage.snapshot + activation.snapshot,
+    directoryBytes: image.usage.directory + activation.directory,
+  };
+  const admitted = V3_IMPORT_TOTALS.every(
+    ([name, limit]) => measured[name] <= limit,
+  );
   let chosen: ReturnType<typeof pack> | undefined;
   let bucketCount = 0;
-  for (let buckets = 1; buckets <= DIRECTORY_PAGES; buckets *= 2) {
+  for (let buckets = 1; admitted && buckets <= DIRECTORY_PAGES; buckets *= 2) {
     if (2 * buckets + bundle.pages.length > ROSTER_PAGES) invalid();
     const packed = pack(items, buckets);
     const admissionBuckets = Math.max(MINIMUM_SNAPSHOT_BUCKETS, buckets);
@@ -237,6 +252,15 @@ export function importV3(
       break;
     }
   }
+  return { items, measured, admitted, chosen, bucketCount };
+}
+
+function sealImport(
+  seal: Seal,
+  bundle: V3ImportBundle,
+  image: Image,
+  { items, chosen, bucketCount }: ReturnType<typeof v3ImportFit>,
+) {
   if (chosen === undefined)
     throw fail(
       "STORAGE_LIMIT_EXCEEDED",
