@@ -372,7 +372,11 @@ if (process.platform !== "linux") {
 
   test("allows ordinary and empty text and a code point split at the scan boundary", async () => {
     await exercise(async (dir, folder) => {
-      for (const data of ["", "plain cafÃƒÂ©", " ".repeat(73728) + "Ã¢â€šÂ¬"]) {
+      for (const data of [
+        "",
+        "plain caf\u00e9",
+        " ".repeat(73728) + "\u20ac",
+      ]) {
         writeFileSync(join(dir, "sample"), data);
         expect(await folder.read("sample", 32)).toEqual({
           ok: true,
