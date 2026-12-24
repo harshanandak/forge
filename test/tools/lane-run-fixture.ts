@@ -24,7 +24,12 @@ import { RepositoryFixtures } from "./lane-fixture.ts";
 import { FixtureChildren } from "../fixture-children.ts";
 import { cleanupAttribution } from "./cleanup-attribution.ts";
 import { executablesUnder } from "./fixture-executables.ts";
-import { own, processStartTime, stillOwned } from "./owned-process.ts";
+import {
+  own,
+  processStartTime,
+  stillOwned,
+  unreadStartTimes,
+} from "./owned-process.ts";
 import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 
 export const script = resolve(import.meta.dirname, "../../tools/lane.ts");
@@ -99,9 +104,38 @@ export function laneRunFixtures() {
     }
   }
   async function cleanupEach() {
+    const unread: number[] = [];
+    const failures: unknown[] = [];
+    const uncollected = new Set(roots);
+    const collectUnread = (root: string) => {
+      uncollected.delete(root);
+      try {
+        unread.push(...unreadStartTimes(root));
+      } catch (error) {
+        failures.push(error);
+      }
+    };
+    try {
+      await removeRoots(collectUnread);
+    } catch (error) {
+      failures.push(error);
+    }
+    for (const root of uncollected) collectUnread(root);
+    const left = unread.filter(alive);
+    if (left.length)
+      failures.push(
+        new Error(
+          `Cleanup may have left processes running, because their start time could not be read when they were recorded: PID ${left.join(", ")}`,
+        ),
+      );
+    if (failures.length)
+      throw new AggregateError(failures, failures.map(String).join("; "));
+  }
+  async function removeRoots(beforeRemoval: (root: string) => void) {
     await children.cleanup(() => {
       const executables: string[] = [];
       for (const root of roots.splice(0)) {
+        beforeRemoval(root);
         const calls = join(root, "issue-calls");
         if (existsSync(calls))
           avoidedIssueChildren += readFileSync(calls, "utf8")

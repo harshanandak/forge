@@ -35,7 +35,18 @@ const errno =
 Object.defineProperty(process, "kill", {
   value(pid: number, signal: NodeJS.Signals | number) {
     assert.equal(windows, false, "Windows must not signal POSIX groups");
+    if (pid === child.pid) {
+      assert.equal(signal, 0);
+      assert.equal(
+        mode.endsWith("-deadline"),
+        false,
+        "at the deadline the unreaped leader still holds the group id",
+      );
+      if (scenario === "reused") return true;
+      throw Object.assign(new Error("leader reaped"), { code: "ESRCH" });
+    }
     assert.equal(pid, -child.pid);
+    assert.notEqual(scenario, "reused", "signalled a reused group id");
     assert.ok(signal === "SIGKILL" || signal === 0);
     throw Object.assign(new Error(`injected ${errno}`), { code: errno });
   },
@@ -117,15 +128,15 @@ if (windows) {
   assert.match(outcome.message, /journeys/);
   assert.doesNotMatch(outcome.message, /its process tree was killed/);
   if (mode !== "taskkill-success") assert.match(outcome.message, /taskkill/);
-} else if (scenario === "zombies" || scenario === "gone") {
+} else if (["zombies", "gone", "reused"].includes(scenario)) {
   if (mode.endsWith("-deadline")) {
     assert.ok(outcome instanceof Error);
     assert.equal(
       outcome.message,
       "journeys timed out after 2000 ms; its process tree was killed",
     );
-  } else assert.equal(outcome, undefined);
-  assert.equal(snapshots, scenario === "gone" ? 0 : 1);
+  } else assert.ifError(outcome);
+  assert.equal(snapshots, scenario === "zombies" ? 1 : 0);
 } else {
   assert.ok(outcome instanceof Error);
   assert.equal(outcome.message, "journeys: process group cleanup failed");

@@ -17,6 +17,7 @@ import {
 import { LocalState } from "../../../src/assembly/state.ts";
 import { powerShellArgs } from "../../powershell.ts";
 import { cleanupAttribution } from "../../tools/cleanup-attribution.ts";
+import { killOwned } from "../../tools/owned-process.ts";
 import { installNpmEntryShims } from "./npm-entry-shims.ts";
 
 setDefaultTimeout(60_000);
@@ -76,25 +77,18 @@ function timestamped(
   });
 }
 
-function alive(pid: number): boolean {
-  try {
-    return process.kill(pid, 0);
-  } catch {
-    return false;
-  }
+interface RecordedDaemon {
+  readonly pid: number;
+  readonly started?: string;
 }
 
 const DAEMON_EXIT_DEADLINE_MS = 5_000;
 
-async function stopDaemon(pid: number): Promise<void> {
-  if (process.platform !== "win32") {
-    process.kill(pid);
-    while (alive(pid)) await new Promise((wake) => setTimeout(wake, 20));
-    return;
-  }
+async function stopDaemon({ pid, started }: RecordedDaemon): Promise<boolean> {
   const target = { pid, started: windowsProcessStartTime(pid) };
-  process.kill(pid);
+  if (!killOwned(pid, started)) return false;
   await waitForExit([target], { deadlineMs: DAEMON_EXIT_DEADLINE_MS });
+  return true;
 }
 
 interface OutputRun {
@@ -140,20 +134,20 @@ async function runCaptured(
   };
 }
 
-function recordedPid(path: string): number | undefined {
+function recordedDaemon(path: string): RecordedDaemon | undefined {
   if (!existsSync(path)) return undefined;
-  const line = /^(\d+)\n/.exec(readFileSync(path, "utf8"));
-  return line ? Number.parseInt(line[1]!, 10) : undefined;
+  const line = /^(.+)\n/.exec(readFileSync(path, "utf8"));
+  return line ? (JSON.parse(line[1]!) as RecordedDaemon) : undefined;
 }
 
-async function pidRecorded(
+async function daemonRecorded(
   path: string,
   timeoutMs: number,
-): Promise<number | undefined> {
+): Promise<RecordedDaemon | undefined> {
   const deadline = performance.now() + timeoutMs;
   for (;;) {
-    const pid = recordedPid(path);
-    if (pid !== undefined || performance.now() >= deadline) return pid;
+    const daemon = recordedDaemon(path);
+    if (daemon !== undefined || performance.now() >= deadline) return daemon;
     await new Promise((wake) => setTimeout(wake, 20));
   }
 }
@@ -171,8 +165,8 @@ test.skipIf(process.platform !== "win32").each([
     await deviceState.open(true);
     await deviceState.close();
     const probeLog = join(root, "daemon-pids.log");
-    const recorder =
-      'import{appendFileSync}from"node:fs";if(/[\\\\/]forge-daemon\\.[cm]?js$/.test(process.argv[1]??""))appendFileSync(process.env.FORGE_DAEMON_PROBE_LOG??"",String(process.pid)+"\\n");';
+    const ownedProcess = import.meta.resolve("../../tools/owned-process.ts");
+    const recorder = `import{appendFileSync}from"node:fs";if(/[\\\\/]forge-daemon\\.[cm]?js$/.test(process.argv[1]??"")){const{processStartTime}=await import(${JSON.stringify(ownedProcess)});appendFileSync(process.env.FORGE_DAEMON_PROBE_LOG??"",JSON.stringify({pid:process.pid,started:processStartTime(process.pid)})+"\\n");}`;
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       FORGE_DEVICE_ROOT: device,
@@ -189,16 +183,19 @@ test.skipIf(process.platform !== "win32").each([
       const started = performance.now();
       const run = await runCaptured(driverFor(shell, entry, root), env);
       const exitedAt = performance.now() - started;
-      const pid = await pidRecorded(probeLog, 5_000);
+      const daemon = await daemonRecorded(probeLog, 5_000);
       const probe = `exited after ${Math.round(exitedAt)} ms, probe ${JSON.stringify(existsSync(probeLog) ? readFileSync(probeLog, "utf8") : null)} after ${Math.round(performance.now() - started)} ms`;
-      const sawDaemon = pid !== undefined;
-      const daemonRunning = sawDaemon && alive(pid);
-      if (daemonRunning) await stopDaemon(pid);
+      const sawDaemon = daemon !== undefined;
+      const daemonRunning = sawDaemon && (await stopDaemon(daemon));
       if (run.expired) {
         run.child.stdout?.destroy();
         run.child.stderr?.destroy();
       }
       expect(sawDaemon, probe).toBe(true);
+      expect(
+        daemon?.started,
+        `start time unread, so the daemon was left running: ${probe}`,
+      ).toBeString();
       expect(daemonRunning, probe).toBe(true);
       expect(run.expired).toBe(false);
       if (!run.expired) expect(run.deltaMs).toBeLessThan(2_000);
