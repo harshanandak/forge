@@ -14,9 +14,11 @@ import { Project, domain } from "../../cloud/src/project.ts";
 import {
   readOnlyStore,
   durableStore,
+  PRAGMA_TABLE,
   TABLE_PROBE,
   type DurableStorage,
 } from "../../cloud/src/store.ts";
+import { GUARD_TABLE_PROBE, stripGuardReads } from "./format-guard-reads.ts";
 import { TOKEN_LOOKUP, TOKENS } from "../../cloud/src/tokens.ts";
 import { prepareCommand, runCommand } from "../../cloud/src/issue-commands.ts";
 import {
@@ -1974,6 +1976,7 @@ for (const kind of ["read", "commit"] as const)
         expect(probeCalls(got.touched), mode).toEqual([V3_ROOT_OR_STAGE_PROBE]);
         if (mode === "cold")
           expect(got.touched, mode).toEqual([
+            GUARD_TABLE_PROBE,
             V3_ROOT_OR_STAGE_PROBE,
             "get provisioned",
           ]);
@@ -2055,7 +2058,7 @@ const configured = (forward?: () => Promise<Response>) =>
   createConfiguredWorker(undefined, forward ? { forward } : {});
 const fakeToken = `fct_0123456789abcdef.${"A".repeat(43)}`;
 const oauthToken = "eyJhbGciOi.e30.sig";
-const TOKEN_PROBE = [TOKENS];
+const TOKEN_PROBE = [PRAGMA_TABLE, TOKENS];
 const V3_ROOT_OR_STAGE_PROBE =
   "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore','cloud_v3_backing','cloud_v3_dek')";
 // A show read adds only the two work-table probes and readIssue's own fixed statements.
@@ -2068,9 +2071,10 @@ const readCalls = (touched: string[]) =>
 // A refusal reads only the token row and the provisioned flag: no work state, write or setup.
 const strayCalls = (touched: string[]) => {
   const probe = touched.indexOf(V3_ROOT_OR_STAGE_PROBE);
-  return touched.filter(
-    (call, at) =>
-      at !== probe &&
+  const withoutProbe =
+    probe === -1 ? touched : touched.filter((_, at) => at !== probe);
+  return stripGuardReads(withoutProbe).filter(
+    (call) =>
       call !== "get provisioned" &&
       !/^SELECT (name FROM sqlite_schema WHERE type='table' AND name=\?|\* FROM domain_cloud_tokens WHERE id=\?)$/.test(
         call,
@@ -2128,7 +2132,7 @@ for (const [layer, via] of [
     ]);
     expect(ok.json.error?.message).toBe("Issue was not found");
     expect(readCalls(ok.touched)).toEqual([]);
-    expect(ok.probes).toEqual([TOKENS, "state_records"]);
+    expect(ok.probes).toEqual([PRAGMA_TABLE, TOKENS, "state_records"]);
     expect(f.snapshot()).toBe(before);
   }, 30_000);
 
@@ -2344,7 +2348,7 @@ test("issue.comments passes the envelope and context checks and is answered, not
     expect(readCalls(got.touched)).toEqual([]);
     expect(got.touched).not.toContain(SCAN);
     expect(got.touched).not.toContain(ROWS);
-    expect(got.probes).toEqual([TOKENS, "state_records"]);
+    expect(got.probes).toEqual([PRAGMA_TABLE, TOKENS, "state_records"]);
   }
   expect(f.snapshot()).toBe(before);
 }, 30_000);
@@ -2547,7 +2551,7 @@ test("the server builds the effective context from what the operation declares",
   });
 }, 30_000);
 
-const WORK_PROBES = [TOKENS, "state_records", "state_leases"];
+const WORK_PROBES = [PRAGMA_TABLE, TOKENS, "state_records", "state_leases"];
 const bytesOf = (text: string) => new TextEncoder().encode(text).length;
 const envelope = (result: unknown, op = "issue.show") =>
   JSON.stringify({
@@ -2748,7 +2752,7 @@ test("show refuses a missing issue, an unknown prefix, bad input and a corrupt r
     expect([name, got.status, got.code, got.exit]).toEqual([name, ...want]);
     expect(JSON.stringify(got.json)).not.toContain(marker);
     expect(readCalls(got.touched)).toEqual([]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes + 1));
     expect(f.snapshot()).toBe(before);
   }
 }, 30_000);
@@ -2765,7 +2769,7 @@ test("a missing or invalid configured prefix is UNAVAILABLE and no work table is
       expect([got.status, got.code, got.exit]).toEqual([503, "UNAVAILABLE", 1]);
       expect(got.json.error?.message).toBe("Server configuration is not valid");
       expect(strayCalls(got.touched)).toEqual([]);
-      expect(got.probes).toEqual([TOKENS]);
+      expect(got.probes).toEqual([PRAGMA_TABLE, TOKENS]);
     }
     expect(f.snapshot()).toBe(before);
   }
@@ -2842,7 +2846,7 @@ for (const op of ["issue.show", "issue.list", "issue.comments", "issue.links"])
         { ...call, op, input: op === "issue.list" ? {} : call.input },
         // A comments or links read never builds the lease view.
         op === "issue.comments" || op === "issue.links"
-          ? [TOKENS, "state_records"]
+          ? [PRAGMA_TABLE, TOKENS, "state_records"]
           : WORK_PROBES,
       ),
     30_000,
@@ -3250,7 +3254,7 @@ test("a missing table, a mode record, a mismatched row or a foreign namespace is
       exit,
     ]);
     expect(readCalls(got.touched)).toEqual([]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes + 1));
     if (message === undefined) expect(got.json.result).toEqual(shown(bad));
     else {
       expect(got.json.error?.message).toBe(message);
@@ -3376,7 +3380,7 @@ test("list refuses corrupt or oversized storage with a fixed 500, ignores other 
       exit,
     ]);
     expect(readCalls(got.touched)).toEqual([]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes + 1));
     if (message === undefined) expect(got.json.result).toEqual(result);
     else {
       expect(got.json.error?.message).toBe(message);
@@ -3418,7 +3422,7 @@ test("list checks every stored issue, even past limit, before it reads any lease
       "INTERNAL",
       notValid,
     ]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, 2));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, 3));
   }
 }, 30_000);
 
@@ -3447,7 +3451,7 @@ test("a corrupt row is refused whatever the filter would exclude, and ready:true
       got.code,
       got.json.error?.message,
       got.probes,
-    ]).toEqual([name, 500, "INTERNAL", notValid, WORK_PROBES.slice(0, 2)]);
+    ]).toEqual([name, 500, "INTERNAL", notValid, WORK_PROBES.slice(0, 3)]);
   }
   const lease =
     "INSERT INTO state_leases(namespace,subject,generation,body) VALUES (?,?,2,?)";
@@ -4064,7 +4068,7 @@ test("ready refuses a corrupt row or a corrupt candidate lease with the fixed 50
       name,
       want,
     ]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes + 1));
     if (got.status === 500) {
       expect([got.code, got.exit, got.json.error?.message]).toEqual([
         "INTERNAL",
@@ -4111,7 +4115,7 @@ test("ready refuses stored issues over the schema-sized metadata cap as UNAVAILA
         1,
         "Issue forge-1 is over its read budget",
       ]);
-      expect(got.probes).toEqual(WORK_PROBES.slice(0, 2));
+      expect(got.probes).toEqual(WORK_PROBES.slice(0, 3));
       // The bodies are never loaded: the row-with-body query does not run.
       expect(got.touched).not.toContain(ROWS);
     }
@@ -4389,7 +4393,7 @@ test("blocked and stale refuse a corrupt row, and a corrupt lease only where one
       label,
       want,
     ]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes + 1));
     if (got.status === 500) {
       expect([got.code, got.exit, got.json.error?.message]).toEqual([
         "INTERNAL",
@@ -4439,7 +4443,7 @@ test("blocked and stale refuse stored issues over the schema-sized metadata cap 
           1,
           "Issue forge-1 is over its read budget",
         ]);
-        expect(got.probes).toEqual(WORK_PROBES.slice(0, 2));
+        expect(got.probes).toEqual(WORK_PROBES.slice(0, 3));
         // The bodies are never loaded: the row-with-body query does not run.
         expect(got.touched).not.toContain(ROWS);
       }
@@ -6096,7 +6100,7 @@ test("comments need no lease, claim or show: another session's lease and a compe
       expect([id, got.status, got.exit]).toEqual([id, 200, 0]);
       expect(suffixes(got.json.result)).toEqual(want);
       if (want.length === 0) expect(got.json.result).toEqual({ records: [] });
-      expect(got.probes).toEqual([TOKENS, "state_records"]);
+      expect(got.probes).toEqual([PRAGMA_TABLE, TOKENS, "state_records"]);
       expect(got.touched.filter((sql) => sql.includes("state_leases"))).toEqual(
         [],
       );
@@ -6446,7 +6450,7 @@ test("issue.links passes the envelope and context checks and is answered by the 
     );
     expect([got.status, got.code, got.exit]).toEqual([404, "NOT_FOUND", 3]);
     expect(got.json.error?.message).toBe("Issue forge-1 was not found");
-    expect(got.probes).toEqual([TOKENS, "state_records"]);
+    expect(got.probes).toEqual([PRAGMA_TABLE, TOKENS, "state_records"]);
   }
   expect(f.snapshot()).toBe(before);
 }, 30_000);

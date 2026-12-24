@@ -16,7 +16,7 @@ import {
   type CommandRateLimiter,
 } from "./command-rate-limit.ts";
 import { safeErrorLog } from "./safe-log.ts";
-import { storageFailure } from "./storage-failure.ts";
+import { storageFailure, storageResponse } from "./storage-failure.ts";
 import {
   canonicalJson,
   digestBytes,
@@ -67,6 +67,12 @@ import {
   type DurableSocket,
   type DurableStorage,
 } from "./store.ts";
+import {
+  checkStoredFormat,
+  formatStampedStorage,
+  storageFormatRefusal,
+  WORKER_FORMAT_VERSION,
+} from "./format-guard.ts";
 import {
   deviceCallbackProject,
   deviceProjectOf,
@@ -879,6 +885,12 @@ export function syncCommitIssues(
     .map((number) => `${prefix}-${number}`);
 }
 
+const repliesTyped = (request: Request): boolean =>
+  isStatePath(request) ||
+  commandProject(request) !== undefined ||
+  mcpProject(request) !== undefined ||
+  feedbackBucketProject(request) !== undefined;
+
 export interface ProjectOptions {
   readonly commandRateLimit?: CommandRateLimitOptions;
   readonly clock?: () => number;
@@ -886,6 +898,7 @@ export interface ProjectOptions {
 
 export class Project {
   readonly #storage: DurableStorage;
+  readonly #format: number;
   readonly #commandRateLimit: CommandRateLimiter;
   readonly #clock: () => number;
   #opened: { db: SqlDatabase; owner: StateOwner } | undefined;
@@ -941,7 +954,8 @@ export class Project {
     browser: DeviceBrowserOptions = {},
     options: ProjectOptions = {},
   ) {
-    this.#storage = ctx.storage;
+    this.#format = ctx.formatVersion ?? WORKER_FORMAT_VERSION;
+    this.#storage = formatStampedStorage(ctx.storage, this.#format);
     this.#commandRateLimit = createCommandRateLimiter(options.commandRateLimit);
     this.#clock = options.clock ?? (() => Date.now());
     this.#limits = limitsFrom(env);
@@ -952,7 +966,7 @@ export class Project {
     this.#kmsFetch = ctx.kmsFetch;
     this.#objects = portableObjectStore(
       env,
-      ctx.storage,
+      this.#storage,
       () => this.#dekScope(),
       ctx.kmsFetch,
     );
@@ -986,6 +1000,7 @@ export class Project {
   async alarm(): Promise<void> {
     this.#probe = undefined;
     try {
+      if (!checkStoredFormat(this.#storage, this.#format).ok) return;
       const { root, stage } = this.#v3Data();
       await this.#loadRowCipher(root || stage, true);
       await this.#maintain();
@@ -2046,6 +2061,10 @@ export class Project {
   }
 
   webSocketMessage(socket: DurableSocket, message: unknown): void {
+    if (!checkStoredFormat(this.#storage, this.#format).ok) {
+      this.#closeSyncSocket(socket, "superseded");
+      return;
+    }
     if (this.#pendingRevokes > 0) {
       const pending = this.#pendingFor(socket);
       const frame = parseSyncFrame(message);
@@ -2164,6 +2183,19 @@ export class Project {
     }
   }
 
+  #formatRefusal(request: Request): Response | undefined {
+    try {
+      return storageFormatRefusal(request, this.#storage, this.#format);
+    } catch (error) {
+      const reply = repliesTyped(request)
+        ? undefined
+        : storageResponse(error, false, undefined, STATUS);
+      if (reply === undefined) throw error;
+      void request.body?.cancel().catch(() => undefined);
+      return reply;
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
     const revoking = request.method === "POST" && routeName === "revoke";
@@ -2173,12 +2205,27 @@ export class Project {
       let backing: PortableBackingPages | undefined;
       const sqlOnly = request.method === "GET" && routeName === "devices";
       try {
+        const formatRefusal = this.#formatRefusal(request);
+        if (formatRefusal !== undefined) return formatRefusal;
         await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
         const error = storageFailure(caught) ?? caught;
-        if (!(error instanceof ForgeFailure)) throw error;
         await discard(request);
+        if (!(error instanceof ForgeFailure)) {
+          safeErrorLog("project.internal_error", error);
+          return Response.json(
+            {
+              ok: false,
+              error: {
+                code: "INTERNAL",
+                message: "Server error",
+                retry: "safe",
+              },
+            },
+            { status: 500 },
+          );
+        }
         return Response.json(failed(error.error, error.reasonId), {
           status: STATUS[error.error.code] ?? 500,
         });
@@ -2221,12 +2268,7 @@ export class Project {
           "AUTH_FORBIDDEN",
           "The requested project does not match this object",
         );
-        if (
-          isStatePath(request) ||
-          commandProject(request) !== undefined ||
-          mcpProject(request) !== undefined ||
-          feedbackBucketProject(request) !== undefined
-        )
+        if (repliesTyped(request))
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
       }
@@ -2242,12 +2284,7 @@ export class Project {
             if (publicRoute) throw fail("AUTH_FORBIDDEN", LOGIN_REFUSAL);
             if (ADMIN_ROUTES.has(subroute) || !this.#id?.toString()) {
               const refusal = this.#refusal();
-              if (
-                isStatePath(request) ||
-                commandProject(request) !== undefined ||
-                mcpProject(request) !== undefined ||
-                feedbackBucketProject(request) !== undefined
-              )
+              if (repliesTyped(request))
                 return Response.json(failed(refusal.error), {
                   status: STATUS[refusal.error.code] ?? 500,
                 });

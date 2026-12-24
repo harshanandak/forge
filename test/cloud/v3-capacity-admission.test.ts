@@ -4270,7 +4270,10 @@ for (const kind of pageKinds) {
             sqlAndKvIntact: false,
           });
           expect(effects().sqlWriteAttempts).toBeGreaterThan(0);
-          expect(tableNames(target)).toEqual(tables);
+          expect(tableNames(target)).toEqual([
+            ...tables,
+            "domain_cloud_pragma",
+          ]);
           expect(target.snapshot().kv).toEqual(kv);
           expect(store.hasV3Root(dbOf(target))).toBe(false);
           expect(
@@ -4375,7 +4378,7 @@ test(
     );
     expect(exited(reply.body)).toBe(1);
     expect(tableNames(target)).not.toContain("cloud_v3_restore");
-    expect(tableNames(target)).toEqual(tables);
+    expect(tableNames(target)).toEqual([...tables, "domain_cloud_pragma"]);
     expect(target.snapshot().kv).toEqual(kv);
     expect(store.hasV3Root(dbOf(target))).toBe(false);
   },
@@ -4404,7 +4407,7 @@ test(
     expect(exited(reply.body)).toBe(1);
     expect(tableNames(target)).not.toContain("cloud_v3_restore");
     expect(store.hasV3Root(dbOf(target))).toBe(false);
-    expect(tableNames(target)).toEqual(tables);
+    expect(tableNames(target)).toEqual([...tables, "domain_cloud_pragma"]);
     expect(target.snapshot().kv).toEqual(kv);
   },
   timeout,
@@ -4433,7 +4436,7 @@ test(
     expect(exited(reply.body)).toBe(1);
     expect(tableNames(target)).not.toContain("cloud_v3_restore");
     expect(store.hasV3Root(dbOf(target))).toBe(false);
-    expect(tableNames(target)).toEqual(tables);
+    expect(tableNames(target)).toEqual([...tables, "domain_cloud_pragma"]);
     expect(target.snapshot().kv).toEqual(kv);
   },
   timeout,
