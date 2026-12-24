@@ -1,3 +1,4 @@
+import { publisher, stage, type Storage } from "./store.ts";
 import {
   isVerifiedIdentity,
   type VerifiedIdentity,
@@ -69,10 +70,10 @@ function key(env: Env) {
     ["sign", "verify"],
   );
 }
-function message(pin: Pin, until: number) {
+function message(pin: Pin, until: number, command: unknown) {
   return encode(
     JSON.stringify([
-      "mirror/read",
+      command,
       pin.name,
       pin.source,
       pin.issuer,
@@ -81,10 +82,23 @@ function message(pin: Pin, until: number) {
     ]),
   );
 }
-export async function readMirror(
+export function readMirror(env: Env, name: string, identity: VerifiedIdentity) {
+  return forward(env, name, identity, null);
+}
+export function managePublisher(
   env: Env,
   name: string,
   identity: VerifiedIdentity,
+  action: string,
+  expires: number,
+) {
+  return forward(env, name, identity, { action, expires });
+}
+async function forward(
+  env: Env,
+  name: string,
+  identity: VerifiedIdentity,
+  command: unknown,
 ): Promise<Response> {
   const pin = configured(env, name);
   const now = Date.now();
@@ -104,26 +118,38 @@ export async function readMirror(
   const signing = await key(env);
   if (!signing) return refused();
   const until = Math.min(identity.expiresAt, now + 10000);
-  const mac = await crypto.subtle.sign("HMAC", signing, message(pin, until));
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    signing,
+    message(pin, until, command),
+  );
   return env.MIRRORS.get(env.MIRRORS.idFromName(pin.name)).fetch(
-    new Request("https://mirror.internal/read", {
-      method: "POST",
-      body: JSON.stringify({ until, mac: Array.from(new Uint8Array(mac)) }),
-    }),
+    new Request(
+      command
+        ? "https://mirror.internal/credential"
+        : "https://mirror.internal/read",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          until,
+          command,
+          mac: Array.from(new Uint8Array(mac)),
+        }),
+      },
+    ),
   );
 }
 export class Mirror {
   readonly #env: Env;
   readonly #id: Id;
-  constructor(ctx: { id: Id }, env: Env) {
+  readonly #storage: Storage | undefined;
+  constructor(ctx: { id: Id; storage?: Storage }, env: Env) {
+    this.#storage = ctx.storage;
     this.#env = env;
     this.#id = ctx.id;
   }
   async fetch(request: Request): Promise<Response> {
     if (request.method !== "POST") return refused();
-    if (request.url === "https://mirror.internal/publish")
-      return new Response("publisher not configured", { status: 403 });
-    if (request.url !== "https://mirror.internal/read") return refused();
     const pin = configured(this.#env, this.#id.name ?? "");
     if (
       !pin ||
@@ -131,9 +157,15 @@ export class Mirror {
     )
       return refused();
     try {
-      const { until, mac } = (await request.json()) as {
+      const storage = this.#storage;
+      if (request.url === "https://mirror.internal/publish") {
+        if (storage) return await stage(storage, pin, request);
+        return new Response("publisher not configured", { status: 403 });
+      }
+      const { until, mac, command } = (await request.json()) as {
         until: number;
         mac: unknown;
+        command: unknown;
       };
       if (
         !Number.isSafeInteger(until) ||
@@ -151,10 +183,18 @@ export class Mirror {
           "HMAC",
           verifying,
           new Uint8Array(mac),
-          message(pin, until),
+          message(pin, until, command),
         )) ||
         until <= Date.now()
       )
+        return refused();
+      if (
+        command &&
+        storage &&
+        request.url === "https://mirror.internal/credential"
+      )
+        return publisher(storage, pin, command);
+      if (command !== null || request.url !== "https://mirror.internal/read")
         return refused();
       return new Response("not ready", { status: 503 });
     } catch {
