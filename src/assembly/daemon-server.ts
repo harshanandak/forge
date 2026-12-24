@@ -16,6 +16,7 @@ import {
 } from "./daemon-protocol.ts";
 import {
   entryIdentity,
+  errorCode,
   removePrivateTextIf,
   removeSameEntry,
   writePrivateTextAtomic,
@@ -203,14 +204,15 @@ export async function runDaemon(
   const engine = createForgeEngine();
   let server: DaemonServer | undefined;
   let stopping = false;
-  const stop = (): void => {
-    if (stopping) return;
+  const release = async (): Promise<void> => {
     stopping = true;
     if (server !== undefined) removeDaemonKey(keyPath, key);
-    void Promise.allSettled([server?.close(), engine.close()]).finally(() => {
-      device.close();
-      process.exit(0);
-    });
+    await Promise.allSettled([server?.close(), engine.close()]);
+    device.close();
+  };
+  const stop = (): void => {
+    if (stopping) return;
+    void release().finally(() => process.exit(0));
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
@@ -218,7 +220,10 @@ export async function runDaemon(
     server = await startDaemonServer({ address, key, engine, onIdle: stop });
     publishDaemonKey(keyPath, key);
     clearDaemonLaunchMarker(keyPath);
-  } catch {
-    stop();
+  } catch (error) {
+    if (stopping) return;
+    if (errorCode(error) === "EADDRINUSE") return stop();
+    await release();
+    throw error;
   }
 }

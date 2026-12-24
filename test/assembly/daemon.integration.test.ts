@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -507,6 +508,93 @@ test("integration: a daemon that cannot open its device folder says so without n
   );
   expect(result.stderr).not.toContain(root);
 }, 30_000);
+
+function runBackground(
+  entry: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string>> = {},
+) {
+  const result = spawnSync(node, [resolve(`dist/bin/${entry}.js`), ...args], {
+    env: { ...process.env, ...env },
+    encoding: "utf8",
+    timeout: 20_000,
+    windowsHide: true,
+  });
+  expect(result.error).toBeUndefined();
+  const { status, stdout, stderr } = result;
+  return { status, stdout, stderr };
+}
+
+test("integration: a daemon that cannot publish its key says so without naming the path", async () => {
+  const { root, device } = fixture();
+  await createDevice(root, device);
+  publishDaemonKey(protocol.daemonEndpoint(device).keyPath, key);
+  const keyFiles = readdirSync(device).filter((name) =>
+    /^daemon-[0-9a-f]+\.key$/.test(name),
+  );
+  expect(keyFiles).toHaveLength(1);
+  rmSync(join(device, keyFiles[0]!));
+  mkdirSync(join(device, keyFiles[0]!));
+  const result = runBackground("forge-daemon", [], {
+    FORGE_DEVICE_ROOT: device,
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(
+    /^forge-daemon: could not start(?: \([A-Z_]+\))?\. Check that the Forge device folder exists and is private to your account\.\n$/,
+  );
+  expect(result.stderr).not.toContain(root);
+}, 60_000);
+
+test("integration: a daemon that finds its address taken stays silent because another daemon serves it", async () => {
+  const { root, device } = fixture();
+  await createDevice(root, device);
+  await occupy(protocol.daemonEndpoint(device).address);
+  expect(
+    runBackground("forge-daemon", [], { FORGE_DEVICE_ROOT: device }),
+  ).toEqual({ status: 0, stdout: "", stderr: "" });
+}, 60_000);
+
+test.each([{ args: [] }, { args: ["first-folder", "second-folder"] }])(
+  "integration: the report sender says what it expected when given $args",
+  ({ args }) => {
+    expect(runBackground("forge-report-sender", args)).toEqual({
+      status: 2,
+      stdout: "",
+      stderr:
+        "forge-report-sender: expected one argument, the Forge device folder. Forge starts this program itself.\n",
+    });
+  },
+  30_000,
+);
+
+test("integration: the cloud reply refresher names a fixed cause when it cannot run", () => {
+  const { root } = fixture();
+  const settings = JSON.stringify({
+    schema: 2,
+    origin: "https://forge.example.test",
+    home: join(root, "missing"),
+    device: "dev-1",
+    projects: [
+      { identity: "11111111-1111-4111-8111-111111111111", project: "proj" },
+    ],
+  });
+  const run = (value: string) =>
+    runBackground("cloud-reply-refresher", [], {
+      FORGE_CLOUD_REPLY_REFRESH: value,
+    });
+  expect(run("{}")).toEqual({
+    status: 1,
+    stdout: "",
+    stderr:
+      "cloud-reply-refresher: stopped because it has no valid settings; Forge starts this program itself.\n",
+  });
+  expect(run(settings)).toEqual({
+    status: 1,
+    stdout: "",
+    stderr:
+      "cloud-reply-refresher: stopped because its lock in the Forge cache folder could not be created.\n",
+  });
+}, 60_000);
 
 test("integration: the forge bin substitutes input stdin before a daemon call", async () => {
   const { device, project } = fixture();
