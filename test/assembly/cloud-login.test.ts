@@ -1583,7 +1583,13 @@ async function signedLogin(
     [
       ({ body }) => {
         deviceKeyId = (body as { deviceKeyId: string }).deviceKeyId;
-        return json(startBody({ scope: startScope }));
+        return json(
+          startBody({
+            project,
+            verification_uri: `/p/${project}/device`,
+            scope: startScope,
+          }),
+        );
       },
       async () => {
         const now = Math.floor(r.clk.now() / 1000);
