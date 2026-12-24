@@ -143,7 +143,40 @@ async function runInJob(
   // Loaded here so POSIX never loads the Windows launcher or koffi.
   const { launchCaptured, stopCaptured } =
     await import("./windows-launch-stdio.ts");
+  if (options.signal?.aborted)
+    throw new ProcessSpawnError(
+      "INVALID_OPTIONS",
+      "Process invocation is cancelled",
+    );
   const { stdout, stderr } = captureStreams(options);
+  const remainingMs = options.timeoutMs - (performance.now() - started);
+  if (remainingMs <= 0)
+    return {
+      exitCode: null,
+      signal: "SIGKILL",
+      stdout: stdout.text(),
+      stderr: stderr.text(),
+      timedOut: true,
+      truncated: false,
+      durationMs: Math.round(performance.now() - started),
+      supervision: {
+        mode: options.containment ?? "supervised",
+        backend: scope.backend,
+        supervisorPid: 0,
+        stoppedPids: [],
+        confirmed: true,
+        pidSnapshotComplete: true,
+        supervisorResidentBytes: 0,
+      },
+      ...(options.capture
+        ? {
+            outputEvidence: {
+              stdout: stdout.evidence(true),
+              stderr: stderr.evidence(true),
+            },
+          }
+        : {}),
+    };
   let timedOut = false;
   let interrupted = false;
   let wake!: () => void;
@@ -159,10 +192,7 @@ async function runInJob(
       timedOut = true;
       cancel();
     },
-    Math.min(
-      Math.max(1, options.timeoutMs - (performance.now() - started)),
-      MAX_TIMER_MS,
-    ),
+    Math.min(remainingMs, MAX_TIMER_MS),
   );
   options.signal?.addEventListener("abort", cancel, { once: true });
   if (options.signal?.aborted) cancel();
