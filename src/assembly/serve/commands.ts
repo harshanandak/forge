@@ -267,7 +267,7 @@ export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
   }
 }
 
-const handler =
+const unloggedHandler =
   (execute: Execute): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, _paths, signal) => {
     const bound = bindContext(target.declaration, context);
@@ -315,6 +315,28 @@ const handler =
       return { ok: true, op, status: "OK", result: result!, warnings };
     } finally {
       lock.release();
+    }
+  };
+
+const handler =
+  (execute: Execute): ForegroundHandler =>
+  async (request, target, paths, signal) => {
+    const started = performance.now();
+    try {
+      return await unloggedHandler(execute)(request, target, paths, signal);
+    } catch (error) {
+      const cause = error as Error & Record<"code" | "errcode", unknown>;
+      const failure = {
+        op: request.op,
+        name: cause.name,
+        code: cause.code,
+        errcode: cause.errcode,
+        message: cause.message,
+        elapsedMs: Math.round(performance.now() - started),
+        stack: cause.stack,
+      };
+      process.stderr.write(`FORGE_PROOF ${JSON.stringify(failure)}\n`);
+      throw error;
     }
   };
 
