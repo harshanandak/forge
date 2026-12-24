@@ -119,6 +119,23 @@ function rowMove(
   return { body: row.body, mac: row.mac };
 }
 
+type HoldView =
+  | { readonly state: "free" | "held" }
+  | { readonly state: "reserved"; readonly move: HoldMove };
+
+export function readV3Hold(db: SqlDatabase, seal: Seal): HoldView {
+  return db.transaction<HoldView>(() => {
+    const held = rowHold(db, seal)?.held === true;
+    const reserved = rowMove(db, seal);
+    if (!reserved) return { state: held ? "held" : "free" };
+    try {
+      return { state: "reserved", move: moveOf(JSON.parse(reserved.body)) };
+    } catch {
+      throw unavailable();
+    }
+  });
+}
+
 export function isV3Held(db: SqlDatabase, seal: Seal): boolean {
   const held = rowHold(db, seal)?.held === true;
   return rowMove(db, seal) !== undefined || held;
