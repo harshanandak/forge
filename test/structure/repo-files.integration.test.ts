@@ -155,27 +155,3 @@ test("repository copies use the listed file set after an unrelated transient fol
     }
   });
 }, 30_000);
-
-test("repository listing excludes untracked footprint scratch folders while keeping lookalikes and dist-tools sources", () => {
-  withRepo((root) => {
-    const tracked = ".bench-footprint-owned/source.ts";
-    write(root, tracked);
-    git(root, "add", tracked);
-    const scratch = join(root, ".bench-footprint-x");
-    const mixedCase = join(root, ".BeNcH-FoOtPrInT-x");
-    write(root, ".bench-footprint-x/forge.js", "export {};\n");
-    write(root, ".BeNcH-FoOtPrInT-x/forge.js", "export {};\n");
-    const visible = [
-      tracked,
-      ".bench-footprint-source.ts",
-      "src/.bench-footprint-local/check.ts",
-      "dist-tools/index.ts",
-    ];
-    for (const path of visible.slice(1)) write(root, path);
-    const paths = listRepoFiles(root);
-    rmSync(scratch, { recursive: true, force: true });
-    rmSync(mixedCase, { recursive: true, force: true });
-    expect(paths).toEqual([".gitignore", "src/tracked.ts", ...visible].sort());
-    expect(() => readRepoFiles(paths, root)).not.toThrow();
-  });
-}, 30_000);

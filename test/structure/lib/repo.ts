@@ -41,7 +41,7 @@ function gitFiles(root: string, flags: readonly string[]): string[] {
 }
 
 // Owned by test/core/async-handlers/journey-exit.integration.test.ts; its child scratch is nested.
-const REPO_SCRATCH_PREFIXES = [".journey-exit-", ".bench-footprint-"] as const;
+const REPO_SCRATCH_PREFIXES = [".journey-exit-"] as const;
 
 /**
  * Keep every tracked path, even if missing. Include every nonignored untracked path except

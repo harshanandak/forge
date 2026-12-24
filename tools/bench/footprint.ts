@@ -20,8 +20,8 @@ import { pathToFileURL } from "node:url";
 const root = resolve(import.meta.dirname, "../..");
 const folder = mkdtempSync(join(tmpdir(), "forge-footprint-"));
 const project = join(folder, "project");
-const copies: string[] = [];
-const BENCH_SCRATCH_PREFIX = ".bench-footprint-";
+mkdirSync(join(root, "tmp"), { recursive: true });
+const copies = mkdtempSync(join(root, "tmp/forge-footprint-"));
 /** Variant patches that did not match the build; reported in the output and by the exit code. */
 const patchFailures: string[] = [];
 mkdirSync(join(project, ".forge"), { recursive: true });
@@ -128,17 +128,16 @@ function run(
 const median = (values: readonly number[]): number =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 
-/** A copy of the shipped dist beside it (the package's own node_modules still resolve), changed by `edit`. */
 function variantBin(
   name: string,
   edit: (dir: string) => void,
   source: string = join(root, "dist"),
 ): string | undefined {
-  // A new, uniquely named folder beside dist (the package's own node_modules still resolve from
-  // there). Only folders made here are recorded, so cleanup never touches one that already existed.
-  const dir = mkdtempSync(join(root, `${BENCH_SCRATCH_PREFIX}${name}-`));
-  copies.push(dir);
+  const packageCopy = join(copies, name);
+  const dir = join(packageCopy, "dist");
   cpSync(source, dir, { recursive: true });
+  for (const entry of ["package.json", "templates"])
+    cpSync(join(root, entry), join(packageCopy, entry), { recursive: true });
   try {
     edit(dir);
   } catch (error) {
@@ -270,7 +269,7 @@ function profileSummary(path: string): string[] {
 }
 
 const lines: string[] = [];
-const cleanupErrors: unknown[] = [];
+const cleanupFailures: string[] = [];
 try {
   const bin = join(root, "dist/bin/forge.js");
   const created = JSON.parse(
@@ -776,22 +775,21 @@ try {
   if (profiled.status === 0 && profile !== undefined)
     lines.push(...profileSummary(join(profiles, profile)));
 } finally {
-  for (const target of [...copies, folder]) {
+  for (const [label, target] of [
+    ["build copies", copies],
+    ["scratch project", folder],
+  ] as const) {
     try {
       rmSync(target, { recursive: true, force: true, maxRetries: 5 });
     } catch (error) {
-      cleanupErrors.push(error);
-      console.error(
-        `::warning::footprint cleanup failed for ${target}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+      cleanupFailures.push(`${label} (${code})`);
+      console.error(`::warning::footprint cleanup failed: ${label} (${code})`);
     }
   }
 }
-if (cleanupErrors.length > 0)
-  throw new AggregateError(
-    cleanupErrors,
-    `footprint cleanup failed for ${cleanupErrors.length} folder(s)`,
-  );
+if (cleanupFailures.length > 0)
+  throw new Error(`footprint cleanup failed: ${cleanupFailures.join(", ")}`);
 if (patchFailures.length > 0)
   lines.push(
     "",
