@@ -16,23 +16,36 @@ export interface DeviceFiles {
   scratch(): { readonly path: string; remove(): void };
 }
 
-declare const directChildProof: unique symbol;
-
-export interface HandleVerifiedChild<T> {
-  readonly [directChildProof]: true;
+export interface DeviceChild<T> {
   readonly name: string;
   readonly value: T;
 }
-
+type Denied = { readonly ok: false; readonly reason: "denied" };
+type ChildResult<T> =
+  | Denied
+  | { readonly ok: true; readonly value: T; readonly truncated: boolean };
 export interface OpenDeviceFolder {
-  list(maxEntries: number): Promise<readonly HandleVerifiedChild<"file">[]>;
+  list(
+    maxEntries: number,
+  ): Promise<ChildResult<readonly DeviceChild<"file">[]>>;
   read(
     name: string,
     maxBytes: number,
-  ): Promise<HandleVerifiedChild<Uint8Array>>;
+  ): Promise<ChildResult<DeviceChild<Uint8Array>>>;
   close(): Promise<void>;
 }
-
-export interface ReadOnlyDeviceFiles {
-  openChosenFolder(resolvedLocalPath: string): Promise<OpenDeviceFolder>;
+export interface OpenedFolderEvidence {
+  readonly resolvedPath: string;
+  readonly filesystem: string;
 }
+export type ReadOnlyDeviceFiles =
+  | { readonly supported: false; readonly reason: "unsupported_system" }
+  | {
+      readonly supported: true;
+      openChosenFolder(
+        chosenPath: string,
+        eligibleAfterOpen: (handleEvidence: OpenedFolderEvidence) => boolean,
+      ): Promise<
+        Denied | { readonly ok: true; readonly folder: OpenDeviceFolder }
+      >;
+    };

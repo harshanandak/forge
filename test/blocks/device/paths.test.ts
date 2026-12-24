@@ -1,3 +1,4 @@
+import type { ReadOnlyDeviceFiles } from "../../../src/ports/device-files.ts";
 import { test, expect } from "bun:test";
 import {
   plainChildName,
@@ -194,4 +195,56 @@ test("system and other profile trees are excluded", () => {
     expect(windows("C:\\" + root + "\\x")).toBe(false);
   expect(windows("C:\\data")).toBe(true);
   expect(windows("C:\\Users\\me\\work")).toBe(true);
+}, 1000);
+test("the folder contract separates unsupported systems and opaque denials from bounded results", async () => {
+  const unavailable: ReadOnlyDeviceFiles = {
+    supported: false,
+    reason: "unsupported_system",
+  };
+  expect("openChosenFolder" in unavailable).toBe(false);
+  const adapter: ReadOnlyDeviceFiles = {
+    supported: true,
+    openChosenFolder(chosenPath, eligible) {
+      if (!eligible({ resolvedPath: chosenPath, filesystem: "local" }))
+        return Promise.resolve({ ok: false, reason: "denied" } as const);
+      return Promise.resolve({
+        ok: true,
+        folder: {
+          list() {
+            return Promise.resolve({
+              ok: true,
+              value: [{ name: "x", value: "file" }],
+              truncated: true,
+            });
+          },
+          read(name) {
+            return Promise.resolve(
+              name === "x"
+                ? {
+                    ok: true,
+                    value: { name, value: new Uint8Array() },
+                    truncated: false,
+                  }
+                : { ok: false, reason: "denied" },
+            );
+          },
+          close() {
+            return Promise.resolve();
+          },
+        },
+      });
+    },
+  };
+  const result = await adapter.openChosenFolder("/data", (evidence) =>
+    eligibleFolder("/data", { ...context, ...evidence }),
+  );
+  if (!result.ok) throw Error("unexpected refusal");
+  expect(await result.folder.list(1)).toMatchObject({ truncated: true });
+  expect(await result.folder.read("x", 1)).toMatchObject({ truncated: false });
+  for (const name of ["missing", ".env", "refused"])
+    expect(await result.folder.read(name, 1)).toEqual({
+      ok: false,
+      reason: "denied",
+    });
+  await result.folder.close();
 }, 1000);

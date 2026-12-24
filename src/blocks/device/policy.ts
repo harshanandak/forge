@@ -21,7 +21,13 @@ const requestFields = {
   caller: (value: unknown) => value === "cli",
 };
 function identifier(value: unknown) {
-  return typeof value === "string" && /^[\p{L}\p{N}_.:@-]+$/u.test(value);
+  return (
+    typeof value === "string" &&
+    value !== "." &&
+    value !== ".." &&
+    Array.from(value).length <= 256 &&
+    /^[\p{L}\p{N}_.:@-]+$/u.test(value)
+  );
 }
 function counter(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
