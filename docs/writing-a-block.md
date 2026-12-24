@@ -185,6 +185,14 @@ reviewing the new code. Bad manifests return `INPUT_INVALID`, exit 6, the manife
 path and one sentence per failing field, including spelling suggestions. Fix
 every reported field and rerun `check` before proceeding.
 
+If the block declares `distribution.state` with scope `project`, a person can also
+run `npx forge block enroll <block id>`. It approves the block's storage in this
+project on this device only, and syncs nothing yet. The request shows the number of records
+and their inline size against `runtime.sharedInlineBytes` in `.forge/config.yaml`
+(default 65536 bytes); being over the limit is reported, never blocked. Blocks that
+need `e2ee`, other effects or other interfaces are refused. `block reconcile` shows
+the result as `storageApproved`.
+
 ## Second machine or resumed VM
 
 Git carries your block source files and relative-path configuration in
