@@ -738,7 +738,6 @@ ${["builder", "fixer", "tester", "reviewer"]
     return started !== undefined && processStartTime(pid) === started;
   }
   function killFixture(pid: number, group = false) {
-    if (!stillOwned(pid)) return;
     if (process.platform === "win32") {
       childLaunches++;
       spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], {
