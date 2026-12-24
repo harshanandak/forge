@@ -214,8 +214,14 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
       }
       const bytes = readProjectFile(env.files, path, MAX_TEMPLATE_FILE_BYTES);
       if (bytes === undefined) throw refuse(`no template file at ${path}`);
+      let text: string;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        throw refuse(`${path} is not valid UTF-8`);
+      }
       const decoded = env.codec.decode(
-        new TextDecoder().decode(bytes),
+        text,
         env.limits ?? DEFAULT_PARSE_LIMITS,
       );
       if (!decoded.ok)
