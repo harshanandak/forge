@@ -907,7 +907,10 @@ test("block.add disambiguates colliding manifest ids and keeps non-colliding sho
         effective: { blocks: Record<string, { source: { path: string } }> };
       };
     };
-    expect(Object.keys(first.result.effective.blocks)).toEqual(["logger"]);
+    expect(Object.keys(first.result.effective.blocks).sort()).toEqual([
+      "logger",
+      "work",
+    ]);
 
     expect(
       await opened.call("block.add", { path: "./blocks/org-logger" }),
@@ -921,6 +924,7 @@ test("block.add disambiguates colliding manifest ids and keeps non-colliding sho
     expect(Object.keys(second.result.effective.blocks).sort()).toEqual([
       "logger",
       "org-example-logger",
+      "work",
     ]);
     expect(second.result.effective.blocks.logger?.source).toEqual({
       path: "./blocks/io-logger",
@@ -978,6 +982,7 @@ test("block.add refuses a third collision when short and derived names are taken
     expect(Object.keys(shown.result.effective.blocks).sort()).toEqual([
       "logger",
       "org-example-logger",
+      "work",
     ]);
   } finally {
     await opened?.assembly.close();
