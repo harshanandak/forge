@@ -1,3 +1,4 @@
+import { classify } from "../../core/classify/classify.ts";
 import { plainChildName } from "../../blocks/device/paths.ts";
 import type {
   DeviceChild,
@@ -7,10 +8,10 @@ import type {
 } from "../../ports/device-files.ts";
 import { linuxDeviceFs, linuxLocalFilesystems } from "./durable-io.ts";
 
-export const MAX_DEVICE_LIST_ENTRIES: number = 10_000;
-export const MAX_DEVICE_READ_BYTES: number = 16 * 1024 * 1024;
-const MAX_EXAMINE_ENTRIES = 10_000;
-const READ_CHUNK_BYTES = 64 * 1024;
+export const MAX_DEVICE_LIST_ENTRIES: number = 1_000;
+export const MAX_DEVICE_READ_BYTES: number = 64 * 1024;
+const MAX_EXAMINE_ENTRIES = 20_000;
+const SCAN_BYTES = MAX_DEVICE_READ_BYTES + 8192 + 1;
 
 const DENIED = { ok: false, reason: "denied" } as const;
 const UNSUPPORTED = {
@@ -26,9 +27,15 @@ export interface LinuxDeviceFilesDeps {
 
 function defaultProcAvailable(): boolean {
   try {
-    linuxDeviceFs.readdir("/proc/self/fd");
-    linuxDeviceFs.readlink("/proc/self/fd/0");
-    return true;
+    const fd = linuxDeviceFs.openDir("/");
+    try {
+      return (
+        linuxDeviceFs.readlink(`/proc/self/fd/${fd}`) === "/" &&
+        defaultReadMountId(fd) !== undefined
+      );
+    } finally {
+      linuxDeviceFs.close(fd);
+    }
   } catch {
     return false;
   }
@@ -87,29 +94,6 @@ function openFolderChain(parts: readonly string[]): number | undefined {
   }
 }
 
-function codeUnitOrder(a: string, b: string): number {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-}
-
-function appendBytes(
-  chunks: readonly Buffer[],
-  total: number,
-  maxBytes: number,
-): Uint8Array {
-  const limit = Math.min(total, maxBytes);
-  const out = new Uint8Array(limit);
-  let offset = 0;
-  for (const chunk of chunks) {
-    if (offset >= limit) break;
-    const take = Math.min(chunk.length, limit - offset);
-    out.set(chunk.subarray(0, take), offset);
-    offset += take;
-  }
-  return out;
-}
-
 function yieldTurn(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
@@ -120,7 +104,8 @@ export function createLinuxDeviceFiles(
   const platform = deps.platform ?? process.platform;
   const procAvailable = deps.procAvailable ?? defaultProcAvailable;
   const readMountId = deps.readMountId ?? defaultReadMountId;
-  if (platform !== "linux" || !procAvailable()) return UNSUPPORTED;
+  if (platform !== "linux" || !linuxDeviceFs.supported() || !procAvailable())
+    return UNSUPPORTED;
 
   return {
     supported: true,
@@ -137,18 +122,14 @@ export function createLinuxDeviceFiles(
       try {
         const fdPath = `/proc/self/fd/${dirFd}`;
         const resolvedPath = linuxDeviceFs.readlink(fdPath);
-        const filesystem = linuxLocalFilesystems.has(
-          linuxDeviceFs.statfsType(fdPath),
-        )
-          ? "local"
-          : "unknown";
         folderMountId = readMountId(dirFd);
-        if (folderMountId === undefined) {
-          safeClose(dirFd);
-          return Promise.resolve(DENIED);
-        }
-        const allowed = eligibleAfterOpen({ resolvedPath, filesystem });
-        if (allowed !== true) {
+        if (
+          resolvedPath !== chosenPath ||
+          !linuxLocalFilesystems.has(linuxDeviceFs.statfsType(fdPath)) ||
+          linuxDeviceFs.fstat(dirFd).nlink === 0n ||
+          folderMountId === undefined ||
+          eligibleAfterOpen({ resolvedPath, filesystem: "local" }) !== true
+        ) {
           safeClose(dirFd);
           return Promise.resolve(DENIED);
         }
@@ -161,21 +142,10 @@ export function createLinuxDeviceFiles(
       let closed = false;
       let inFlight = 0;
       let closePromise: Promise<void> | undefined;
-      const waiters: (() => void)[] = [];
-
-      const begin = (): boolean => {
-        if (closed) return false;
-        inFlight += 1;
-        return true;
+      let finish: (() => void) | undefined;
+      const end = () => {
+        if (--inFlight === 0) finish?.();
       };
-
-      const end = (): void => {
-        inFlight -= 1;
-        if (closed && inFlight === 0) {
-          while (waiters.length > 0) waiters.pop()?.();
-        }
-      };
-
       const openPlainChild = (name: string): number | undefined => {
         if (closed || !plainChildName(name)) return undefined;
         let childFd: number | undefined;
@@ -199,79 +169,93 @@ export function createLinuxDeviceFiles(
       };
 
       const folder: OpenDeviceFolder = {
-        list(maxEntries) {
-          if (!begin()) return Promise.resolve(DENIED);
+        async list(maxEntries) {
+          if (closed || !validLimit(maxEntries, MAX_DEVICE_LIST_ENTRIES))
+            return DENIED;
+          inFlight++;
           try {
-            if (!validLimit(maxEntries, MAX_DEVICE_LIST_ENTRIES))
-              return Promise.resolve(DENIED);
-            const candidates: string[] = [];
-            let examined = 0;
-            let examinedTruncated = false;
-            let dir: ReturnType<typeof linuxDeviceFs.opendir> | undefined;
+            const dir = linuxDeviceFs.opendir(`/proc/self/fd/${dirFd}`);
+            const names: string[] = [];
+            let truncated = false;
             try {
-              dir = linuxDeviceFs.opendir(`/proc/self/fd/${dirFd}`);
-              for (;;) {
+              for (let i = 0; ; i++) {
+                if (i && i % 64 === 0) await yieldTurn();
+                if (closed) return DENIED;
                 const entry = dir.readSync();
-                if (entry === null) break;
-                if (examined >= MAX_EXAMINE_ENTRIES) {
-                  examinedTruncated = true;
+                if (!entry) break;
+                if (i === MAX_EXAMINE_ENTRIES) {
+                  truncated = true;
                   break;
                 }
-                examined += 1;
-                if (plainChildName(entry.name)) candidates.push(entry.name);
+                if (
+                  entry.isDirectory() ||
+                  entry.isSymbolicLink() ||
+                  entry.isFIFO() ||
+                  entry.isSocket() ||
+                  entry.isBlockDevice() ||
+                  entry.isCharacterDevice()
+                )
+                  continue;
+                if (plainChildName(entry.name)) names.push(entry.name);
               }
-            } catch {
-              return Promise.resolve(DENIED);
             } finally {
-              try {
-                dir?.closeSync();
-              } catch {
-                dir = undefined;
-              }
+              dir.closeSync();
             }
-            candidates.sort(codeUnitOrder);
             const value: DeviceChild<"file">[] = [];
-            let truncated = examinedTruncated;
-            for (const name of candidates) {
-              if (closed) return Promise.resolve(DENIED);
-              const childFd = openPlainChild(name);
-              if (childFd === undefined) continue;
-              safeClose(childFd);
-              if (value.length >= maxEntries) {
+            let checked = 0;
+            for (const name of names.sort()) {
+              if (++checked % 64 === 0) await yieldTurn();
+              if (closed) return DENIED;
+              const fd = openPlainChild(name);
+              if (fd === undefined) continue;
+              linuxDeviceFs.close(fd);
+              if (value.length === maxEntries) {
                 truncated = true;
                 break;
               }
               value.push({ name, value: "file" });
             }
-            return Promise.resolve({ ok: true, value, truncated });
+            return { ok: true, value, truncated };
+          } catch {
+            return DENIED;
           } finally {
             end();
           }
         },
         async read(name, maxBytes) {
-          if (!begin()) return DENIED;
+          if (closed) return DENIED;
+          inFlight++;
           let childFd: number | undefined;
           try {
             if (!validLimit(maxBytes, MAX_DEVICE_READ_BYTES)) return DENIED;
             childFd = openPlainChild(name);
             if (childFd === undefined) return DENIED;
-            const target = maxBytes + 1;
-            const chunks: Buffer[] = [];
+            const buffer = Buffer.alloc(SCAN_BYTES);
             let total = 0;
-            while (total < target) {
-              if (closed) return DENIED;
-              const size = Math.min(READ_CHUNK_BYTES, target - total);
-              const buffer = Buffer.allocUnsafe(size);
-              const count = linuxDeviceFs.readChunk(childFd, buffer, size);
-              if (count === 0) break;
-              chunks.push(count === size ? buffer : buffer.subarray(0, count));
+            while (total < SCAN_BYTES) {
+              const count = linuxDeviceFs.readChunk(
+                childFd,
+                buffer.subarray(total),
+                SCAN_BYTES - total,
+              );
+              if (!count) break;
               total += count;
-              if (total < target) await yieldTurn();
+              await yieldTurn();
+              if (closed) return DENIED;
             }
-            if (closed) return DENIED;
+            const bytes = buffer.subarray(0, total);
+            if (bytes.includes(0)) return DENIED;
+            const text = new TextDecoder("utf-8", { fatal: true }).decode(
+              bytes,
+              { stream: total === SCAN_BYTES },
+            );
+            if (classify(text).findings.length) return DENIED;
             return {
               ok: true,
-              value: { name, value: appendBytes(chunks, total, maxBytes) },
+              value: {
+                name,
+                value: new Uint8Array(bytes.subarray(0, maxBytes)),
+              },
               truncated: total > maxBytes,
             };
           } catch {
@@ -287,7 +271,7 @@ export function createLinuxDeviceFiles(
           closePromise = (async () => {
             if (inFlight > 0) {
               await new Promise<void>((resolve) => {
-                waiters.push(resolve);
+                finish = resolve;
               });
             }
             safeClose(dirFd);

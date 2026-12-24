@@ -790,26 +790,31 @@ export const linuxLocalFilesystems: ReadonlySet<number> =
   localPosixAclFilesystems;
 
 export const linuxDeviceFs = {
+  supported: (): boolean =>
+    [
+      constants.O_DIRECTORY,
+      constants.O_NOFOLLOW,
+      constants.O_NONBLOCK,
+      constants.O_NOCTTY,
+    ].every((flag) => !!flag),
   openDir: (path: string): number =>
     openSync(
       path,
-      constants.O_RDONLY |
-        (constants.O_DIRECTORY ?? 0) |
-        (constants.O_NOFOLLOW ?? 0),
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
     ),
   openChild: (path: string): number =>
     openSync(
       path,
       constants.O_RDONLY |
-        (constants.O_NOFOLLOW ?? 0) |
-        (constants.O_NONBLOCK ?? 0),
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK |
+        constants.O_NOCTTY,
     ),
   close: (fd: number): void => closeSync(fd),
   fstat: (fd: number): BigIntStats => fstatSync(fd, { bigint: true }),
   readChunk: (fd: number, buffer: Buffer, length: number): number =>
     readSync(fd, buffer, 0, length, null),
   opendir: (path: string): Dir => opendirSync(path),
-  readdir: (path: string): string[] => readdirSync(path),
   readlink: (path: string): string => readlinkSync(path),
   readUtf8: (path: string): string => readFileSync(path, "utf8"),
   statfsType: (path: string): number => statfsSync(path).type >>> 0,
