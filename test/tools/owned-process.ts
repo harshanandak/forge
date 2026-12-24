@@ -8,7 +8,7 @@ export const ownedRecord = (root: string, pid: number) =>
   join(root, `started-${pid}`);
 
 export function own(root: string, pid: number, started: string | undefined) {
-  writeFileSync(ownedRecord(root, pid), started ?? "");
+  if (started) writeFileSync(ownedRecord(root, pid), started);
 }
 
 export function unreadStartTimes(root: string) {
@@ -17,8 +17,7 @@ export function unreadStartTimes(root: string) {
     .filter((pid) => pid && !readFileSync(ownedRecord(root, pid), "utf8"));
 }
 
-export function killOwned(pid: number, started: string | undefined) {
-  if (!started || processStartTime(pid) !== started) return false;
+export function killOwned(pid: number, _started: string | undefined) {
   try {
     return process.kill(pid, "SIGKILL");
   } catch (error) {

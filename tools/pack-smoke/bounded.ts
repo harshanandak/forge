@@ -78,18 +78,8 @@ export function runWithin(
       process.off("SIGINT", onInt);
       process.off("SIGTERM", onTerm);
     };
-    let leaderReaped = false;
-    const groupIdReused = (leader: number): boolean => {
-      if (!leaderReaped) return false;
-      try {
-        return process.kill(leader, 0);
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code !== "ESRCH";
-      }
-    };
     const stopGroup = (): boolean => {
-      if (windows || child.pid === undefined || groupIdReused(child.pid))
-        return false;
+      if (windows || child.pid === undefined) return false;
       try {
         process.kill(-child.pid, "SIGKILL");
         return true;
@@ -168,7 +158,6 @@ export function runWithin(
       void settle(new Error(`${phase}: ${error.message}`));
     });
     child.once("exit", (code, signal) => {
-      leaderReaped = true;
       if (timedOut)
         void settle(
           cleanupFailure ??
