@@ -11,7 +11,12 @@ import {
   createCloudLogin,
   type CloudLoginDeps,
 } from "../../src/assembly/cloud-login.ts";
-import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
+import {
+  credentialStore,
+  openCloudFiles,
+  resolveTarget,
+} from "../../src/assembly/cloud-profile.ts";
+import { createCloudLeaseClient } from "../../src/assembly/cloud-state-client.ts";
 import { REMOTE_TUNNEL_ENV } from "../../src/assembly/remote-connect.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { ProcessPort } from "../../src/ports/process.ts";
@@ -140,6 +145,49 @@ function world() {
           tokenStdin: true,
           ...input,
         }),
+      bindingPath,
+      readsAndWrites: async (token: string): Promise<boolean> => {
+        const { origin } = JSON.parse(readFileSync(bindingPath, "utf8")) as {
+          origin: string;
+        };
+        const sent: string[] = [];
+        const holder = {
+          actor: { kind: "agent" as const, id: "a1" },
+          session: { id: "s1", device: "dev-1" },
+        };
+        const answer = (presented: string) => {
+          sent.push(presented);
+          return Promise.resolve({
+            kind: "ok" as const,
+            lease: {
+              subject: "issue:forge-1",
+              holder,
+              generation: 1,
+              expiresAt: "2026-11-11T12:00:00.000Z",
+            },
+          });
+        };
+        const client = createCloudLeaseClient({
+          key: { origin, identity, project: PROJECT },
+          credentials: credentialStore(openCloudFiles(sb.home)),
+          now: clk.now,
+          http: {
+            origin,
+            project: PROJECT,
+            leaseHolder: answer,
+            leaseWrite: answer,
+            command: () => Promise.reject(new Error("unused")),
+          },
+        });
+        await client.holder("issue:forge-1");
+        await client.claim({
+          subject: "issue:forge-1",
+          holder,
+          requestId: "req-1",
+          ttlMs: 60_000,
+        });
+        return sent.length === 2 && sent.every((used) => used === token);
+      },
       boundOrigin: (): string | undefined =>
         existsSync(bindingPath)
           ? (
@@ -151,8 +199,18 @@ function world() {
     };
   };
 
+  const savedOrigins = (): string[] => {
+    const { entries } = JSON.parse(
+      readFileSync(join(cloud, "credentials.json"), "utf8"),
+    ) as { entries: Record<string, { origin: string }> };
+    return Object.values(entries)
+      .map(({ origin }) => origin)
+      .sort();
+  };
+
   return {
     sb,
+    savedOrigins,
     running,
     killed,
     lines,
@@ -428,4 +486,130 @@ test("a reconnect that cannot stop the earlier tunnel reports it, and the next o
   } finally {
     w.sb.close();
   }
+}, 10_000);
+
+const ONE_TOKEN = tokenFor("1111111111111111");
+const TWO_TOKEN = tokenFor("2222222222222222");
+
+function twoCheckouts() {
+  const w = world();
+  const one = w.checkout("one", PROJECT_ID, {
+    readStdin: () => Promise.resolve(ONE_TOKEN),
+  });
+  const two = w.checkout("two", PROJECT_ID, {
+    readStdin: () => Promise.resolve(TWO_TOKEN),
+  });
+  return { w, one, two };
+}
+
+test("the first checkout still reads and writes after a second checkout of the same project connects", async () => {
+  const { w, one, two } = twoCheckouts();
+  try {
+    const results = [await one.connect(), await two.connect()];
+    expect(w.savedOrigins()).toEqual([
+      originOf(FIRST_PORT),
+      originOf(FIRST_PORT + 1),
+    ]);
+    expect(await one.readsAndWrites(ONE_TOKEN)).toBe(true);
+    expect(await two.readsAndWrites(TWO_TOKEN)).toBe(true);
+    results.push(await one.connect());
+    const shown = JSON.stringify([
+      results,
+      await one.service.remoteStatus({}),
+      w.lines,
+    ]);
+    expect(shown.includes("fct_")).toBe(false);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+for (const leaving of ["one", "two"] as const)
+  test(`disconnecting checkout ${leaving}, even twice, leaves the other checkout of the project working`, async () => {
+    const { w, one, two } = twoCheckouts();
+    try {
+      await one.connect();
+      await two.connect();
+      const [gone, stays, token] =
+        leaving === "one" ? [one, two, TWO_TOKEN] : [two, one, ONE_TOKEN];
+      expect(await gone.service.remoteDisconnect({})).toMatchObject({
+        status: "disconnected",
+      });
+      expect(await gone.service.remoteDisconnect({})).toMatchObject({
+        status: "not-connected",
+      });
+      expect(w.savedOrigins()).toEqual([stays.boundOrigin()!]);
+      expect(await stays.readsAndWrites(token)).toBe(true);
+      await gone.connect();
+      expect(await stays.readsAndWrites(token)).toBe(true);
+    } finally {
+      w.sb.close();
+    }
+  }, 10_000);
+
+test("a checkout that reconnects on a new port replaces only its own credential, also after its tunnel has ended", async () => {
+  const { w, one, two } = twoCheckouts();
+  try {
+    await one.connect();
+    await two.connect();
+    const { supervisorPid } = await one.connect();
+    expect(w.savedOrigins()).toEqual([
+      originOf(FIRST_PORT + 1),
+      originOf(FIRST_PORT + 2),
+    ]);
+    w.running.delete(supervisorPid!);
+    await one.connect();
+    expect(w.savedOrigins()).toEqual([
+      originOf(FIRST_PORT + 1),
+      originOf(FIRST_PORT + 3),
+    ]);
+    expect(await one.readsAndWrites(ONE_TOKEN)).toBe(true);
+    expect(await two.readsAndWrites(TWO_TOKEN)).toBe(true);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a second checkout that starts with a copy of the first one's binding does not remove its credential", async () => {
+  const { w, one, two } = twoCheckouts();
+  try {
+    await one.connect();
+    writeFileSync(two.bindingPath, readFileSync(one.bindingPath));
+    await two.connect();
+    expect(await one.readsAndWrites(ONE_TOKEN)).toBe(true);
+    expect(await two.readsAndWrites(TWO_TOKEN)).toBe(true);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a checkout whose old port now belongs to another checkout's tunnel does not remove that credential", async () => {
+  const { w, one, two } = twoCheckouts();
+  try {
+    const { supervisorPid } = await one.connect();
+    w.running.delete(supervisorPid!);
+    await two.connect({ localPort: FIRST_PORT });
+    await one.connect();
+    expect(await two.readsAndWrites(TWO_TOKEN)).toBe(true);
+    expect(await one.readsAndWrites(ONE_TOKEN)).toBe(true);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a login keeps its own tunnel target while another checkout has a credential for a different tunnel", () => {
+  const key = (origin: string, project = PROJECT) => ({
+    origin,
+    identity: PROJECT_ID,
+    project,
+  });
+  const own = key(originOf(FIRST_PORT));
+  const other = key(originOf(FIRST_PORT + 1));
+  const target = (...saved: (typeof own)[]) =>
+    resolveTarget({}, PROJECT_ID, { schema: 1, ...own }, saved);
+  expect(target(own, other)).toEqual({ origin: own.origin, project: PROJECT });
+  expect(() => target(own, key(other.origin, "another"))).toThrow(ForgeFailure);
+  expect(() => target(own, key("https://forge.example.test"))).toThrow(
+    ForgeFailure,
+  );
 }, 10_000);
