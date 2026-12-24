@@ -282,13 +282,21 @@ test("large inventory, ten updates, replay and observation have bounded commit w
   before = writes();
   expect(await (await change()).json()).toEqual(receipt);
   expect(writes()).toBe(before);
-  const empty = await start(2, rows, [], { observed: 99 });
+  const empty = await start(2, rows, [], {
+    observed: 99,
+    heldBack: 3,
+    excluded: 4,
+  });
   before = writes();
   expect(await (await empty()).json()).toMatchObject({
     generation: 2,
     observed: 99,
   });
   expect(writes() - before).toBe(2);
+  expect(db.query("SELECT heldBack,excluded FROM state").get()).toEqual({
+    heldBack: 3,
+    excluded: 4,
+  });
   expect(db.query("SELECT count(*) AS n FROM live").get()).toEqual({
     n: 15000,
   });
@@ -371,4 +379,22 @@ test("owner deletion hides a published inventory and requires bounded draining b
   expect(db.query("SELECT generation FROM state").get()).toEqual({
     generation: 2,
   });
+}, 10000);
+test("only the newest twenty receipts replay", async () => {
+  const { start, db, writes } = await session();
+  const first = await start(0, [record], [record]);
+  expect((await first()).ok).toBe(true);
+  const rest = [];
+  for (let i = 0; i < 20; i++) {
+    const commit = await start(1, [record], [], { observed: i + 2 });
+    rest.push({ commit, receipt: await (await commit()).json() });
+  }
+  expect(
+    db.query("SELECT receipt FROM uploads WHERE receipt IS NOT NULL").all(),
+  ).toHaveLength(20);
+  const before = writes();
+  expect(await (await first()).json()).toEqual({ reason: "unknown_upload" });
+  for (const { commit, receipt } of rest)
+    expect(await (await commit()).json()).toEqual(receipt);
+  expect(writes()).toBe(before);
 }, 10000);
