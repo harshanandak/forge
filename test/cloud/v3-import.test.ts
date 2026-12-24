@@ -1127,6 +1127,126 @@ const localProjection = (issueFloor: number): V3LocalProjection => {
   };
 };
 
+async function importChunk() {
+  const exposed = (await import(
+    await f.moduleUrl("../../tools/import-v3.ts", [
+      "function chunk(frames",
+      "export function chunk(frames",
+    ])
+  )) as unknown as {
+    chunk: (frames: readonly Record<string, unknown>[]) => string[];
+  };
+  return exposed.chunk;
+}
+
+const frameOfBytes = (bytes: number, fill = "x") => {
+  const room = bytes - Buffer.byteLength(canonicalJson({ body: "" }));
+  const width = Buffer.byteLength(fill);
+  const frame = {
+    body: fill.repeat(Math.floor(room / width)) + "x".repeat(room % width),
+  };
+  expect(Buffer.byteLength(canonicalJson(frame))).toBe(bytes);
+  return frame;
+};
+
+function countSerialised(frames: readonly Record<string, unknown>[]) {
+  const reads = frames.map(() => 0);
+  const counted = frames.map((frame, index) =>
+    Object.defineProperty({ ...frame }, "time", {
+      enumerable: true,
+      get: () => {
+        reads[index] = (reads[index] ?? 0) + 1;
+        return frame.time;
+      },
+    }),
+  );
+  return {
+    counted,
+    most: () => reads.reduce((most, count) => Math.max(most, count), 0),
+  };
+}
+
+const MAX_SERIALISATIONS_PER_FRAME = 2;
+
+test("import pages equal the page-by-page reference for mixed sizes and multi-byte text", async () => {
+  const chunk = await importChunk();
+  const fills = ["x", "é", "漢", "😀", '"\\\n', "\ud800"];
+  const frames = Array.from({ length: 900 }, (_value, index) => ({
+    sequence: index + 1,
+    body: fills[index % fills.length]!.repeat((index * 37) % 700),
+  }));
+  const pages = chunk(frames);
+  expect(pages.length).toBeGreaterThan(2);
+  expect(pages).toEqual(chunkImportFrames(frames));
+  expect(chunk([])).toEqual(["[]"]);
+});
+
+test("an import page fills to exactly the cap in UTF-8 bytes and splits one byte over", async () => {
+  const chunk = await importChunk();
+  const brackets = 2;
+  const comma = 1;
+  const first = frameOfBytes(100);
+  const room = PAGE_BYTES - brackets - comma - 100;
+  for (const fill of ["x", "é", "漢", "😀"]) {
+    const exact = [first, frameOfBytes(room, fill)];
+    const over = [first, frameOfBytes(room + 1, fill)];
+    expect(chunk(exact).map((page) => Buffer.byteLength(page))).toEqual([
+      PAGE_BYTES,
+    ]);
+    expect(chunk(exact)).toEqual(chunkImportFrames(exact));
+    expect(chunk(over)).toHaveLength(2);
+    expect(chunk(over)).toEqual(chunkImportFrames(over));
+  }
+});
+
+test("a single import frame fits at the cap and refuses one byte over in any position", async () => {
+  const chunk = await importChunk();
+  const largest = frameOfBytes(PAGE_BYTES - 2, "é");
+  const oversized = frameOfBytes(PAGE_BYTES - 1, "é");
+  const small = frameOfBytes(100);
+  expect(chunk([largest])).toEqual([canonicalJson([largest])]);
+  expect(chunk([small, largest, small])).toHaveLength(3);
+  for (const frames of [[oversized], [small, oversized], [oversized, small]]) {
+    expect(refusalCode(() => chunk(frames))).toBe("INPUT_INVALID");
+    expect(() => chunk(frames)).toThrow(
+      "a single import frame exceeds the page cap",
+    );
+  }
+});
+
+test("each import frame is serialised a fixed number of times however many share a page", async () => {
+  const chunk = await importChunk();
+  for (const length of [10, 100, 1000]) {
+    const { counted, most } = countSerialised(
+      Array.from({ length }, (_value, index) => ({ time: index })),
+    );
+    expect(chunk(counted)).toHaveLength(1);
+    expect(most()).toBeGreaterThan(0);
+    expect(most()).toBeLessThanOrEqual(MAX_SERIALISATIONS_PER_FRAME);
+  }
+});
+
+test("a 12,500-issue project pages every frame in order with a fixed number of serialisations", async () => {
+  const chunk = await importChunk();
+  const frames = admissionFrames(12_500, 200);
+  const { counted, most } = countSerialised(frames);
+  const pages = chunk(counted);
+  expect(most()).toBeLessThanOrEqual(MAX_SERIALISATIONS_PER_FRAME);
+  const parsed = pages.map(
+    (page) => JSON.parse(page) as Record<string, unknown>[],
+  );
+  expect(digestValue(parsed.flat())).toBe(digestValue(frames));
+  for (const [index, page] of pages.entries()) {
+    const bytes = Buffer.byteLength(page);
+    expect(bytes).toBeLessThanOrEqual(PAGE_BYTES);
+    const next = parsed[index + 1]?.[0];
+    if (next !== undefined)
+      expect(
+        bytes + 1 + Buffer.byteLength(canonicalJson(next)),
+      ).toBeGreaterThan(PAGE_BYTES);
+  }
+});
+
 test("buildFrames refuses total frames beyond transcript capacity", async () => {
   const mutated = (await import(
     await f.moduleUrl("../../tools/import-v3.ts", [
