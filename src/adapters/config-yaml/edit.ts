@@ -26,7 +26,9 @@ export function editText(
 ): { text: string; formattingLost: boolean } {
   if (edits.length === 0) return { text: original, formattingLost: false };
   const input = original.replace(/\r\n|\r/g, "\n");
-  const doc = parseDocument(input);
+  const doc = parseDocument(input, { logLevel: "error" });
+  const refuseAliases = { maxAliasCount: 0 };
+  doc.toJS(refuseAliases);
   const allowed = new Set<number>();
   const lineStarts = [0];
   for (let i = 0; i < input.length; i++)
@@ -68,7 +70,7 @@ export function editText(
       for (let n = line(start); n <= last; n++) allowed.add(n);
     }
   }
-  const jsonOf = (n: unknown) => canonicalJson(isNode(n) ? n.toJSON() : n);
+  const jsonOf = (n: unknown) => canonicalJson(isNode(n) ? n.toJS(doc) : n);
   const reuse = (previous: unknown, value: unknown): unknown => {
     if (!isNode(previous)) return doc.createNode(value);
     if (jsonOf(previous) === canonicalJson(value)) return previous;
@@ -76,7 +78,8 @@ export function editText(
       if (isMap(previous) && isObject(value)) {
         const added = new Map(Object.entries(value));
         previous.items = previous.items.filter((pair) => {
-          const key = isScalar(pair.key) ? String(pair.key.value) : "";
+          const alone = Object.assign(doc.createNode({}), { items: [pair] });
+          const key = Object.keys(alone.toJS(doc) as object).join();
           if (!added.has(key)) return false;
           pair.value = reuse(pair.value, added.get(key));
           return added.delete(key);
