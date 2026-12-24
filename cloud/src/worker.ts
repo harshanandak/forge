@@ -4,7 +4,7 @@
 // ADMIN_TOKEN secret, before the project's object is touched; the others are checked by the object.
 export { Project } from "./project.ts";
 import { writeAgentAudit } from "./agent-audit.ts";
-import { STATUS, validateUpgrade } from "./project.ts";
+import { ADMIN_ROUTES, STATUS, validateUpgrade } from "./project.ts";
 import { storageResponse } from "./storage-failure.ts";
 import { bearer, same, sha256, wellFormed } from "./tokens.ts";
 import type { Access, AuthComposition } from "./auth/compose.ts";
@@ -56,22 +56,6 @@ const MEMBER_ADMIN_ROUTES = new Set([
   "members",
   "invites/revoke",
   "members/revoke",
-]);
-const ADMIN_ROUTES = new Set([
-  "devices",
-  "revoke",
-  "status",
-  "dump",
-  "export",
-  "restore",
-  "restore/verify",
-  "upgrade",
-  "invites",
-  "members",
-  "invites/revoke",
-  "members/revoke",
-  "provision",
-  "hold",
 ]);
 
 export function isAdminRoute(route: string): boolean {
