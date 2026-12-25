@@ -3,10 +3,12 @@ import {
   beforeEach,
   expect,
   jest,
+  mock,
   setDefaultTimeout,
   spyOn,
   test,
 } from "bun:test";
+import { resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import native from "koffi";
 import { discardTerminalInput } from "../../src/adapters/process/terminal.ts";
@@ -25,6 +27,19 @@ import { dispatch } from "../../src/surface/dispatch.ts";
 import { approvalRows, done, openHarness } from "../blocks/memory/lib.ts";
 
 setDefaultTimeout(30_000);
+
+const realDiscardTerminalInput = discardTerminalInput;
+let discardOverride:
+  ((canDiscard: () => boolean) => Promise<boolean>) | undefined;
+await mock.module(
+  resolve(import.meta.dirname, "../../src/adapters/process/terminal.ts"),
+  () => ({
+    discardTerminalInput: (canDiscard: () => boolean) =>
+      discardOverride
+        ? discardOverride(canDiscard)
+        : realDiscardTerminalInput(canDiscard),
+  }),
+);
 
 const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
 let input: PassThrough;
@@ -498,4 +513,328 @@ test("a typed prompt write failure detaches its listeners exactly once", async (
   input.emit("data", "confirm owner.policy\n");
   input.emit("end");
   expect(pause).toHaveBeenCalledTimes(1);
+});
+
+async function withoutAgentEnv<T>(run: () => Promise<T>): Promise<T> {
+  const saved = [...AGENT_MARKERS, "FORGE_HARNESS"].map(
+    (key) => [key, process.env[key]] as const,
+  );
+  for (const [key] of saved) delete process.env[key];
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test.each(["yes", "reject"] as const)(
+  "a hanging host confirm settles on abort and ignores late %s",
+  async (late) => {
+    await withoutAgentEnv(async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      let live = false;
+      const started = Promise.withResolvers<void>();
+      const deferred = Promise.withResolvers<boolean>();
+      let seenSignal: AbortSignal | undefined;
+      const h = await openHarness(
+        ["memory"],
+        {},
+        {
+          terminal: {
+            tty: () => ({ stdin: live, stderr: true }),
+            confirm: (_op: string, _ask: string, signal?: AbortSignal) => {
+              seenSignal = signal;
+              started.resolve();
+              return deferred.promise;
+            },
+          },
+        },
+      );
+      let request: ReturnType<typeof dispatch> | undefined;
+      try {
+        const note = done(
+          await h.call("memory.add", { level: "device", text: "keep" }),
+        ) as { id: string };
+        const approvals = await approvalRows(h);
+        const options = localCall(h.assembly);
+        const controller = new AbortController();
+        live = true;
+        request = dispatch(
+          h.assembly.catalog,
+          "memory.forget",
+          { id: note.id },
+          { ...options, signal: controller.signal },
+        );
+        expect(await Promise.race([started.promise, request])).toBeUndefined();
+        controller.abort();
+        expect(
+          await Promise.race([request, nextTurn("pending")]),
+        ).toMatchObject({
+          ok: false,
+          error: { code: "INVOCATION_CANCELLED" },
+        });
+        expect(seenSignal?.aborted).toBe(true);
+        if (late === "yes") deferred.resolve(true);
+        else deferred.reject(new Error("late host confirm failure"));
+        await nextTurn();
+        await nextTurn();
+        expect(unhandled).toEqual([]);
+        expect(await approvalRows(h)).toEqual(approvals);
+        live = false;
+        expect(
+          done(await h.call("memory.show", { id: note.id })),
+        ).toMatchObject({
+          status: "found",
+        });
+      } finally {
+        live = false;
+        deferred.resolve(false);
+        if (request) await Promise.allSettled([request]);
+        process.off("unhandledRejection", onUnhandled);
+        await h.close();
+      }
+    });
+  },
+);
+
+test.each([
+  ["abort", "code"],
+  ["abort", "reject"],
+  ["expiry", "code"],
+  ["expiry", "reject"],
+] as const)(
+  "a hanging host code reader settles on %s and ignores late %s",
+  async (trigger, late) => {
+    await withoutAgentEnv(async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      const started = Promise.withResolvers<void>();
+      const deferred = Promise.withResolvers<string | undefined>();
+      let issuedCode = "";
+      let seenDeadline: number | undefined;
+      let seenSignal: AbortSignal | undefined;
+      const h = await openHarness(
+        [],
+        {},
+        {
+          terminal: {
+            tty: () => ({ stdin: true, stderr: true }),
+            confirm: () => Promise.resolve(false),
+            code: (
+              _ask: string,
+              code: string,
+              deadline?: number,
+              signal?: AbortSignal,
+            ) => {
+              issuedCode = code;
+              seenDeadline = deadline;
+              seenSignal = signal;
+              started.resolve();
+              return deferred.promise;
+            },
+          },
+        },
+      );
+      const clock = spyOn(performance, "now").mockReturnValue(0);
+      const schedule = spyOn(globalThis, "setTimeout");
+      const cancel = spyOn(globalThis, "clearTimeout");
+      let request: ReturnType<typeof dispatch> | undefined;
+      try {
+        const options = localCall(h.assembly);
+        const controller = new AbortController();
+        request = dispatch(
+          h.assembly.catalog,
+          "report.share",
+          { mode: "on" },
+          { ...options, signal: controller.signal },
+        );
+        expect(await Promise.race([started.promise, request])).toBeUndefined();
+        const index = schedule.mock.calls.findIndex(
+          ([, ms]) => ms === ATTENDED_CODE_LIFETIME_MS,
+        );
+        const timer = schedule.mock.results[index]?.value as
+          ReturnType<typeof setTimeout> | undefined;
+        const referenced = timer?.hasRef();
+        if (trigger === "abort") {
+          controller.abort();
+          expect(
+            await Promise.race([request, nextTurn("pending")]),
+          ).toMatchObject({
+            ok: false,
+            error: { code: "INVOCATION_CANCELLED" },
+          });
+          expect(seenSignal?.aborted).toBe(true);
+        } else {
+          expect(index).toBeGreaterThanOrEqual(0);
+          clock.mockReturnValue(ATTENDED_CODE_LIFETIME_MS);
+          const expire = schedule.mock.calls[index]?.[0] as
+            (() => void) | undefined;
+          expire?.();
+          expect(
+            await Promise.race([request, nextTurn("pending")]),
+          ).toMatchObject({
+            ok: false,
+            error: {
+              code: "APPROVAL_REQUIRED",
+              message: "The sharing challenge expired.",
+              repair: "Run `forge report share on` again to get a new code.",
+            },
+          });
+          expect(seenSignal?.aborted).toBe(false);
+        }
+        expect(seenDeadline).toBe(ATTENDED_CODE_LIFETIME_MS);
+        expect(referenced).toBe(false);
+        expect(cancel).toHaveBeenCalledWith(timer);
+        if (late === "code") deferred.resolve(issuedCode);
+        else deferred.reject(new Error("late host code failure"));
+        await nextTurn();
+        await nextTurn();
+        expect(unhandled).toEqual([]);
+        expect(await approvalRows(h)).toEqual([]);
+        expect(done(await h.call("report.sharing", {}))).toMatchObject({
+          enabled: false,
+        });
+      } finally {
+        deferred.resolve(undefined);
+        if (request) await Promise.allSettled([request]);
+        schedule.mockRestore();
+        cancel.mockRestore();
+        clock.mockRestore();
+        process.off("unhandledRejection", onUnhandled);
+        await h.close();
+      }
+    });
+  },
+);
+
+test.each(["abort", "expiry"] as const)(
+  "attended code settles on %s during pending native load and starts the next queued prompt",
+  async (trigger) => {
+    Object.assign(input, { isTTY: true });
+    const clock = spyOn(performance, "now").mockReturnValue(0);
+    const schedule = spyOn(globalThis, "setTimeout");
+    const cancel = spyOn(globalThis, "clearTimeout");
+    const flush = jest.fn(() => (process.platform === "win32" ? 1 : 0));
+    const load = fakeNativeFlush(flush);
+    const loadStarted = Promise.withResolvers<void>();
+    const firstLoad = Promise.withResolvers<void>();
+    const secondPrompted = Promise.withResolvers<void>();
+    let calls = 0;
+    discardOverride = async (canDiscard) => {
+      calls += 1;
+      if (calls === 1) {
+        loadStarted.resolve();
+        await firstLoad.promise;
+      }
+      return realDiscardTerminalInput(canDiscard);
+    };
+    const controller = new AbortController();
+    const first = readAttendedCode(
+      "First prompt",
+      "first",
+      ATTENDED_CODE_LIFETIME_MS,
+      controller.signal,
+    );
+    const index = schedule.mock.calls.findIndex(
+      ([, ms]) => ms === ATTENDED_CODE_LIFETIME_MS,
+    );
+    const timer = schedule.mock.results[index]?.value as
+      ReturnType<typeof setTimeout> | undefined;
+    const referenced = timer?.hasRef();
+    const expire = schedule.mock.calls[index]?.[0] as (() => void) | undefined;
+    afterPrompt = secondPrompted.resolve;
+    const second = readAttendedCode(
+      "Second prompt",
+      "second",
+      2 * ATTENDED_CODE_LIFETIME_MS,
+    );
+    try {
+      await loadStarted.promise;
+      if (trigger === "abort") {
+        controller.abort();
+      } else {
+        clock.mockReturnValue(ATTENDED_CODE_LIFETIME_MS);
+        expire?.();
+      }
+      expect(await Promise.race([first, nextTurn("pending")])).toBeUndefined();
+      await secondPrompted.promise;
+      expect(written.map(String)).toEqual([
+        'Second prompt\nOwner confirmation: type "second" and press Enter: ',
+      ]);
+      firstLoad.resolve();
+      await nextTurn();
+      await nextTurn();
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(written).toHaveLength(1);
+      input.write("second\n");
+      expect(await second).toBe("second");
+      expect(referenced).toBe(false);
+      expect(cancel).toHaveBeenCalledWith(timer);
+      expect(listenerCounts()).toEqual([0, 0, 0, 0]);
+    } finally {
+      firstLoad.resolve();
+      discardOverride = undefined;
+      input.destroy();
+      await Promise.allSettled([first, second]);
+      load.mockRestore();
+      schedule.mockRestore();
+      cancel.mockRestore();
+      clock.mockRestore();
+    }
+  },
+);
+
+test("two-argument host confirm and code readers still approve normally", async () => {
+  await withoutAgentEnv(async () => {
+    let live = false;
+    const h = await openHarness(
+      ["memory"],
+      {},
+      {
+        terminal: {
+          tty: () => ({ stdin: live, stderr: true }),
+          confirm: (_op: string, _ask: string) => Promise.resolve(true),
+          code: (_ask: string, code: string) => Promise.resolve(code),
+        },
+      },
+    );
+    try {
+      const note = done(
+        await h.call("memory.add", { level: "device", text: "legacy" }),
+      ) as { id: string };
+      live = true;
+      expect(
+        await dispatch(
+          h.assembly.catalog,
+          "memory.forget",
+          { id: note.id },
+          localCall(h.assembly),
+        ),
+      ).toMatchObject({ ok: true, result: { status: "forgotten" } });
+      expect(
+        await dispatch(
+          h.assembly.catalog,
+          "report.share",
+          { mode: "on" },
+          localCall(h.assembly),
+        ),
+      ).toMatchObject({ ok: true, result: { enabled: true } });
+      expect(done(await h.call("report.sharing", {}))).toMatchObject({
+        enabled: true,
+      });
+    } finally {
+      live = false;
+      await h.close();
+    }
+  });
 });
