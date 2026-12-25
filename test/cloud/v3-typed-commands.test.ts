@@ -6,6 +6,7 @@ import {
 } from "../../cloud/src/issue-request-id.ts";
 import { failed } from "../../cloud/src/issue-commands.ts";
 import { Project } from "../../cloud/src/project.ts";
+import { approverOf } from "../../cloud/src/tokens.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { ForgeError } from "../../src/generated/types.ts";
 import contextSchema from "../../schemas/context.json" with { type: "json" };
@@ -2404,6 +2405,229 @@ test(
     await fixtureIssue(f);
     await guarded(f, "owner", clm("empty-owner", grant), "");
     await oneRow(f, () => send(f, clm("named-owner", grant)));
+  },
+  timeout,
+);
+
+const utf8InvalidError = {
+  code: "INPUT_INVALID",
+  message: "body must be valid UTF-8",
+  retry: "never",
+} as const;
+
+const utf8BytesWithInvalid = (payload: unknown): Uint8Array =>
+  new TextEncoder()
+    .encode(JSON.stringify(payload))
+    .map((byte) => (byte === 0x7f ? 0xff : byte));
+
+test(
+  "every JSON-body cloud route family refuses raw 0xff UTF-8 with no writes and accepts valid non-ASCII with BOM",
+  async () => {
+    const utf8Env = {
+      ...env,
+      ADMIN_TOKEN: "admin-secret",
+      CLERK_ISSUER: "https://clerk.example",
+      FORGE_OWNER_SUBJECT: "user_owner",
+      CLERK_CLIENT_ID: "client_1",
+    };
+    const ownerApprover = await approverOf({
+      issuer: utf8Env.CLERK_ISSUER,
+      subject: utf8Env.FORGE_OWNER_SUBJECT,
+    });
+    const v3 = guardFixture(utf8Env);
+    using _v3 = v3.db;
+    expect(await v3.send("provision", {})).toMatchObject({ status: 200 });
+    const v3Issued = await v3.send("devices", {
+      device: "laptop",
+      session: "fixture",
+      ttlMs: 2 * ttlMs,
+      approver: ownerApprover,
+    });
+    expect(v3Issued.status).toBe(200);
+    const v3Token = (v3Issued.body as { value: Issued }).value.token;
+
+    const v2 = guardFixture({ ...utf8Env, FORGE_V3_PROJECTS: "" });
+    using _v2 = v2.db;
+    const v2Issued = await v2.send("devices", {
+      device: "laptop",
+      session: "fixture",
+      ttlMs: 2 * ttlMs,
+      approver: ownerApprover,
+    });
+    expect(v2Issued.status).toBe(200);
+    const v2Token = (v2Issued.body as { value: Issued }).value.token;
+
+    const v3Auth = { Authorization: `Bearer ${v3Token}` };
+    const v2Auth = { Authorization: `Bearer ${v2Token}` };
+    const mcpAuth = {
+      "X-Forge-Owner": `oauth-owner:${ownerApprover}`,
+      "X-Forge-Owner-Expires": String(expiry),
+    };
+    const bad = "bad\u007futf8";
+    const rows: readonly [
+      string,
+      Fixture,
+      string,
+      Record<string, string>,
+      unknown,
+      "command" | "serve",
+    ][] = [
+      [
+        "v3 command",
+        v3,
+        "command",
+        v3Auth,
+        {
+          op: "issue.create",
+          requestId: "utf8-cmd-v3",
+          input: { title: bad },
+          context: { actor },
+        },
+        "command",
+      ],
+      [
+        "v2 command",
+        v2,
+        "command",
+        v2Auth,
+        {
+          op: "issue.create",
+          requestId: "utf8-cmd-v2",
+          input: { title: bad },
+          context: { actor },
+        },
+        "command",
+      ],
+      [
+        "mcp command",
+        v3,
+        "mcp",
+        mcpAuth,
+        {
+          op: "issue.create",
+          requestId: "utf8-mcp",
+          input: { title: bad },
+          context: { actor },
+        },
+        "command",
+      ],
+      [
+        "feedback bucket",
+        v3,
+        "feedback-bucket",
+        mcpAuth,
+        { subject: bad },
+        "command",
+      ],
+      [
+        "v3 lease",
+        v3,
+        "claim",
+        v3Auth,
+        { subject: `issue:${bad}`, requestId: "utf8-lease-v3", holder, ttlMs },
+        "serve",
+      ],
+      [
+        "v2 lease",
+        v2,
+        "claim",
+        v2Auth,
+        { subject: `issue:${bad}`, requestId: "utf8-lease-v2", holder, ttlMs },
+        "serve",
+      ],
+      [
+        "v2 state",
+        v2,
+        "state/read",
+        v2Auth,
+        {
+          version: 1,
+          kind: "read",
+          namespace: "forge/memory",
+          operation: "memory.show",
+          policyRevision: "discover",
+          context: { actor },
+          query: { kind: "get", key: bad },
+        },
+        "command",
+      ],
+      ["v3 devices", v3, "devices", {}, { device: bad, ttlMs }, "serve"],
+      ["v2 devices", v2, "devices", {}, { device: bad, ttlMs }, "serve"],
+      ["v3 hold", v3, "hold", {}, { action: "hold", move: bad }, "serve"],
+      ["v3 publisher", v3, "publisher", v3Auth, { action: bad }, "serve"],
+      ["v3 provision", v3, "provision", {}, { identity: bad }, "serve"],
+      ["v3 export", v3, "export", {}, { identity: bad }, "serve"],
+      ["v3 promotion", v3, "promotion", v3Auth, { note: bad }, "serve"],
+      ["v3 promote", v3, "promote", v3Auth, { approval: bad }, "serve"],
+      [
+        "device login",
+        v3,
+        "loginstart",
+        {},
+        { device: bad, session: "fixture" },
+        "serve",
+      ],
+      ["portal", v3, "portallist", {}, { approver: bad }, "serve"],
+      ["invites", v3, "invites", v3Auth, { role: bad }, "serve"],
+      ["v2 restore", v2, "restore", {}, { format: bad }, "serve"],
+      ["v2 upgrade", v2, "upgrade", {}, { note: bad }, "serve"],
+    ];
+
+    for (const [label, target, route, hdrs, payload, envelope] of rows) {
+      const effects = target.observeEffects();
+      const response = await target.fetch(
+        new Request(`https://fixture.example/p/a/${route}`, {
+          method: "POST",
+          headers: hdrs,
+          body: new Blob([new Uint8Array(utf8BytesWithInvalid(payload))]),
+        }),
+      );
+      expect({ label, status: response.status }).toEqual({
+        label,
+        status: 400,
+      });
+      expect({ label, body: await response.json() }).toEqual({
+        label,
+        body:
+          envelope === "command"
+            ? failed(utf8InvalidError)
+            : { ok: false, error: utf8InvalidError },
+      });
+      expect({ label, effects: effects() }).toEqual({
+        label,
+        effects: noWrites,
+      });
+    }
+
+    const validTitle = "caf\u00e9 \ud83d\ude80";
+    const validBytes = new Uint8Array([
+      0xef,
+      0xbb,
+      0xbf,
+      ...new TextEncoder().encode(
+        JSON.stringify({
+          op: "issue.create",
+          requestId: "utf8-valid-create",
+          input: { title: validTitle },
+          context: { actor },
+        }),
+      ),
+    ]);
+    const validResponse = await v3.fetch(
+      new Request("https://fixture.example/p/a/command", {
+        method: "POST",
+        headers: v3Auth,
+        body: new Blob([validBytes]),
+      }),
+    );
+    expect(validResponse.status).toBe(200);
+    expect(await validResponse.json()).toMatchObject({
+      ok: true,
+      op: "issue.create",
+      status: "OK",
+      result: { id: "forge-1", title: validTitle, revision: 1 },
+    });
+    expect(record(v3).value).toMatchObject({ title: validTitle });
   },
   timeout,
 );
