@@ -21,7 +21,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   basename,
   dirname,
@@ -228,6 +228,38 @@ export function writePrivateFile(
   }
 }
 
+export function storeFileRevision(
+  fd: number,
+  cache?: { scratch?: Buffer },
+): string | undefined {
+  const counter = Buffer.alloc(4),
+    mode = Buffer.alloc(2);
+  const count = readSync(fd, counter, 0, 4, 24);
+  const modeCount = readSync(fd, mode, 0, 2, 18);
+  const wal = modeCount === 2 && mode[0] === 2 && mode[1] === 2;
+  if (!wal && count === 4 && modeCount === 2) return counter.toString("hex");
+  const before = fstatSync(fd, { bigint: true }),
+    size = Number(before.size);
+  if (
+    !before.isFile() ||
+    (count !== 4 && before.size >= 28n) ||
+    (modeCount !== 2 && before.size >= 20n) ||
+    (wal && !Number.isSafeInteger(size))
+  )
+    return;
+  if (!wal) return counter.subarray(0, count).toString("hex");
+  const hash = createHash("sha256"),
+    buf = ((cache ?? {}).scratch ??= Buffer.allocUnsafe(256 * 1024));
+  for (let at = 0, n: number; at < size; at += n) {
+    n = readSync(fd, buf, 0, Math.min(size - at, buf.length), at);
+    if (n <= 0) return;
+    hash.update(buf.subarray(0, n));
+  }
+  const after = fstatSync(fd, { bigint: true });
+  if (after.size !== before.size || after.mtimeNs !== before.mtimeNs) return;
+  return `${counter.subarray(0, count).toString("hex")}:${hash.digest("hex")}`;
+}
+
 export function readRawStore(path: string, copy?: string): string {
   if (copy !== undefined) {
     copyPrivateFile(path, copy);
@@ -236,9 +268,8 @@ export function readRawStore(path: string, copy?: string): string {
   const fd = openStoreFile(path, true, undefined, true, false);
   try {
     const { dev, ino } = fstatSync(fd, { bigint: true });
-    const counter = Buffer.alloc(4);
-    const count = readSync(fd, counter, 0, counter.length, 24);
-    return `${dev}:${ino}:${counter.toString("hex", 0, count)}`;
+    const r = storeFileRevision(fd);
+    return r === undefined ? `changed-${randomUUID()}` : `${dev}:${ino}:${r}`;
   } finally {
     releaseFile(fd);
   }
