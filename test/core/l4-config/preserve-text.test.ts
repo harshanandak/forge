@@ -245,3 +245,26 @@ for (const writer of ["base", "apply", "remove", "template"] as const) {
     );
   });
 }
+for (const nl of ["\n", "\r\n"])
+  test(`editing a numeric config key keeps its spelling and comments without warning (${JSON.stringify(nl)})`, () => {
+    const before = [
+      "# header",
+      "blocks:",
+      "  check:",
+      "    config:",
+      "      commands:",
+      "        # before",
+      "        1: 'old' # beside",
+      "        keep: 'stay' # outside",
+      "",
+    ].join(nl);
+    const p = open(before);
+    const warnings: string[] = [];
+    const config = createConfig({ ...p.env, warn: (m) => warnings.push(m) });
+    config.apply({
+      patch: [{ op: "set", path: "check.commands.1", value: "new" }],
+      expectRevision: config.show().revision,
+    });
+    expect(p.read()).toBe(before.replace("'old'", "'new'"));
+    expect(warnings).toEqual([]);
+  });
