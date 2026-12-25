@@ -187,6 +187,22 @@ if (config) {
     "FORGE_CLOUD_ID_PREFIX",
     (v) => rules.validateWithSchema(rules.idPrefix, v).length === 0,
   );
+  unless(
+    "FORGE_CLOUD_ID_PREFIXES",
+    (v) =>
+      v === undefined ||
+      (typeof v === "string" &&
+        v.split(",").every((pair) => {
+          const [name] = pair.split("=");
+          return (
+            rules.isAdmitted(vars, name) &&
+            rules.validateWithSchema(
+              rules.idPrefix,
+              rules.idPrefixOf(vars, name),
+            ).length === 0
+          );
+        })),
+  );
   // readOAuthConfig names the first var it refuses; a callback that is not a URL throws something else.
   unless("CLERK_REDIRECT_URI", (uri) => {
     rules.readOAuthConfig(vars, new URL(uri).origin);
