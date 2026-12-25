@@ -117,6 +117,42 @@ test.each(["counter", "lock"])(
   10000,
 );
 
+test("copy refuses a concurrent same-size closed-WAL commit with restored timestamps", async () => {
+  using f = fixture();
+  f.db.exec("PRAGMA journal_mode=WAL; UPDATE state_retention SET sequence=42");
+  f.db.close(true);
+  expect(fs.existsSync(f.path + "-wal")).toBe(false);
+  const instant = new Date("2026-01-01T00:00:00.000Z");
+  fs.utimesSync(f.path, instant, instant);
+  const before = fs.statSync(f.path, { bigint: true });
+  const beforeCounter = fs.readFileSync(f.path).readUInt32BE(24);
+  let changed = false;
+  await expect(
+    readStoreCopy(
+      f.path,
+      () => true,
+      (...paths) => {
+        const copied = runRawCopy(...paths);
+        if (changed) return copied;
+        changed = true;
+        const writer = new Database(f.path);
+        try {
+          writer.exec("UPDATE state_retention SET sequence=43");
+        } finally {
+          writer.close(true);
+        }
+        expect(fs.existsSync(f.path + "-wal")).toBe(false);
+        fs.utimesSync(f.path, instant, instant);
+        return copied;
+      },
+    ),
+  ).rejects.toBeInstanceOf(StoreRestoringError);
+  expect(changed).toBe(true);
+  const after = fs.statSync(f.path, { bigint: true });
+  expect([after.size, after.mtimeNs]).toEqual([before.size, before.mtimeNs]);
+  expect(fs.readFileSync(f.path).readUInt32BE(24)).toBe(beforeCounter);
+}, 10000);
+
 test.each([
   ["replaced", "before the baseline stamp", 1],
   ["replaced", "after the baseline stamp", 2],
