@@ -291,3 +291,30 @@ test("cold inventory reads the signed R2 restore", async () => {
   });
   expect(effects()).toEqual(noWrites);
 });
+test("configured OAuth refuses inventory before OAuth or object lookup", async () => {
+  await import("../adapters/workers-oauth/harness.ts");
+  const { createConfiguredWorker } =
+    await import("../../cloud/src/adapters/workers-oauth/compose.ts");
+  const worker = createConfiguredWorker();
+  for (const token of ["oauth", "admin"]) {
+    const response = await worker.fetch(
+      new Request("https://fixture.example/p/a/inventory", {
+        headers: { authorization: "Bearer " + token },
+      }),
+      {
+        ...env,
+        PROJECTS: {
+          idFromName: (name) => name,
+          get: () => {
+            throw new Error("Unexpected lookup");
+          },
+        },
+      },
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({
+      error: { code: "AUTH_FORBIDDEN" },
+    });
+  }
+});
