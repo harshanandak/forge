@@ -99,7 +99,15 @@ function extractBoardTiming(output: string): string[] {
   return output.match(/^BOARD_TIMING \d+ [a-zA-Z0-9 -]+$/gm) ?? [];
 }
 
-function classifyBoardTimeout(requestServerLines: readonly string[]): string {
+let boardRequests = 0;
+
+function classifyBoardTimeout(
+  serverLines: readonly string[],
+  requestId: string,
+): string {
+  const requestServerLines = serverLines.filter((line) =>
+    line.endsWith(` request ${requestId}`),
+  );
   if (!requestServerLines.some((line) => / server received /.test(line)))
     return "request never reached the server";
   if (requestServerLines.some((line) => / response headers /.test(line)))
@@ -188,14 +196,15 @@ async function wire(
   requestBody?: string,
 ) {
   const ctx = boardTrace.getStore();
-  const label = `${method} ${path.split("?")[0]}`;
-  const beforeCount = ctx ? extractBoardTiming(ctx.serverOutput()).length : 0;
+  const requestId = String((boardRequests += 1));
+  const operation = `${method} ${path.split("?")[0]}`;
+  const label = `${operation} request ${requestId}`;
   ctx?.clientEvents.push(
     `CLIENT_TIMING ${Math.round(performance.now())} start ${label}`,
   );
   const response = await fetch(origin + path, {
     method,
-    ...(headers ? { headers } : {}),
+    headers: { ...headers, "x-board-trace": requestId },
     ...(requestBody === undefined ? {} : { body: requestBody }),
     signal: AbortSignal.timeout(3000),
   }).catch((cause: unknown) => {
@@ -204,7 +213,7 @@ async function wire(
         `CLIENT_TIMING ${Math.round(performance.now())} timeout ${label}`,
       );
       const afterLines = ctx ? extractBoardTiming(ctx.serverOutput()) : [];
-      const diagnosis = classifyBoardTimeout(afterLines.slice(beforeCount));
+      const diagnosis = classifyBoardTimeout(afterLines, requestId);
       const details = ctx
         ? [
             ...ctx.clientEvents,
@@ -214,7 +223,7 @@ async function wire(
           ].join("\n")
         : "";
       throw new Error(
-        `Board ${label} timed out (${diagnosis})${details ? `\n${details}` : ""}`,
+        `Board ${operation} timed out (${diagnosis})${details ? `\n${details}` : ""}`,
         { cause },
       );
     }
@@ -1677,19 +1686,19 @@ test(
 test(
   "timeout classification separates never reached, slow server, and lost answer",
   () => {
-    expect(classifyBoardTimeout([])).toBe("request never reached the server");
-    expect(
-      classifyBoardTimeout(["BOARD_TIMING 10 device records open end"]),
-    ).toBe("request never reached the server");
-    expect(
-      classifyBoardTimeout(["BOARD_TIMING 10 server received POST"]),
-    ).toBe("server was slow");
-    expect(
-      classifyBoardTimeout([
-        "BOARD_TIMING 10 server received POST",
-        "BOARD_TIMING 20 response headers 201",
-      ]),
-    ).toBe("answer was written but not received");
+    const lines = [
+      "BOARD_TIMING 10 server received POST request 1",
+      "BOARD_TIMING 11 server received POST request 11",
+      "BOARD_TIMING 15 device records open end",
+      "BOARD_TIMING 20 response headers 201 request 11",
+    ];
+    expect(classifyBoardTimeout(lines, "2")).toBe(
+      "request never reached the server",
+    );
+    expect(classifyBoardTimeout(lines, "1")).toBe("server was slow");
+    expect(classifyBoardTimeout(lines, "11")).toBe(
+      "answer was written but not received",
+    );
   },
   timeout,
 );
@@ -1722,9 +1731,15 @@ test(
         expect(message).toContain(
           "Board POST /channels timed out (server was slow)",
         );
-        expect(message).toMatch(/CLIENT_TIMING \d+ start POST \/channels/);
-        expect(message).toMatch(/CLIENT_TIMING \d+ timeout POST \/channels/);
-        expect(message).toMatch(/BOARD_TIMING \d+ server received POST/);
+        expect(message).toMatch(
+          /CLIENT_TIMING \d+ start POST \/channels request \d+/,
+        );
+        expect(message).toMatch(
+          /CLIENT_TIMING \d+ timeout POST \/channels request \d+/,
+        );
+        expect(message).toMatch(
+          /BOARD_TIMING \d+ server received POST request \d+/,
+        );
       },
       [],
       "SIGTERM",
