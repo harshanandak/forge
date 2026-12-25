@@ -677,7 +677,7 @@ async function expectRoundTripParity(
   s: ReturnType<typeof seed>,
   bundle: V3ImportBundle,
   prefix: string,
-  inspect?: (read: RestoreRead) => void,
+  inspect?: (read: RestoreRead, revision: number) => void,
 ) {
   const key = newKey();
   const fold = guardFixture(
@@ -727,7 +727,7 @@ async function expectRoundTripParity(
     expect(record50.dependsOn).toEqual(["work-49"]);
     expect(record50.parent).toBe("work-1");
   }
-  inspect?.(read);
+  inspect?.(read, restored.entries.record.get("r50")!.revision!);
   const report = await compareV3Import({
     backup: s.backup,
     manifest: s.manifest,
@@ -1528,4 +1528,21 @@ test("import fit reloads every create across pages and refuses a damaged outcome
   expect(() => v3ImportFit(db, image, { pages })).toThrow(
     /^UNAVAILABLE: Cannot load import outcome for issue\.create$/,
   );
+});
+
+test("source digest survives import with a different hosted revision", async () => {
+  const { issueDigest } = await import("../../src/source-digest.ts");
+  const s = seed();
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "digest");
+  const { loadProjection } = await import("../../tools/import-v3.ts");
+  const local = (await loadProjection(s)).issues.find(
+    (row) => row.number === 50,
+  )!;
+  await expectRoundTripParity(s, bundle, "forge", (read, revision) => {
+    expect(revision).toBe(2);
+    expect(issueDigest({ ...local.value, revision: 1 }, "forge")).toBe(
+      issueDigest({ ...(read("record", "r50") as object), revision }, "forge"),
+    );
+  });
 });

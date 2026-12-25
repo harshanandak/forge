@@ -1,3 +1,4 @@
+import { syncedIssue } from "../src/source-digest.ts";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -38,40 +39,10 @@ const invalid = (): never => {
   });
 };
 
-const EXCLUDED_FROM_EXPECTED_RECORD = new Set([
-  "receipt",
-  "withoutReceipt",
-  "closeReason",
-  "prefix",
-]);
-
-const expectedWithoutReceipt = (value: Record<string, unknown>): string =>
-  typeof value.withoutReceipt === "string" && value.withoutReceipt !== ""
-    ? value.withoutReceipt
-    : typeof value.receipt === "string" && value.receipt !== ""
-      ? `Imported: closed with receipt ${String(value.receipt)}`
-      : "Imported: closed before Forge required close evidence";
-
 export function expectedValues(projection: V3LocalProjection) {
   const records = new Map<string, unknown>();
   for (const issue of projection.issues) {
-    const rest: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(issue.value))
-      if (!EXCLUDED_FROM_EXPECTED_RECORD.has(key)) rest[key] = entry;
-    const closed = issue.value.status === "closed";
-    const value = {
-      ...rest,
-      prefix: projection.prefix,
-      ...(closed
-        ? {
-            withoutReceipt: expectedWithoutReceipt(issue.value),
-            ...(typeof issue.value.closeReason === "string" &&
-            issue.value.closeReason !== ""
-              ? { closeReason: issue.value.closeReason }
-              : {}),
-          }
-        : {}),
-    };
+    const value = syncedIssue(issue.value, projection.prefix);
     records.set(`r${issue.number}`, value);
   }
   const comments = new Map<string, unknown>();
