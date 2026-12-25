@@ -337,7 +337,7 @@ test("v3 Project DO operations at 20 vs 5000 issues", async () => {
       );
       expect(rel.status).toBe(200);
 
-      const claimTargets = ["forge-8", "forge-10", "forge-11", "forge-13"];
+      const claimTargets = ["forge-10", "forge-11", "forge-13", "forge-14"];
       await runOpSamples(
         "issue.claim",
         size,
