@@ -7,7 +7,6 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  copyFileSync,
   readSync,
   openSync,
   closeSync,
@@ -27,6 +26,9 @@ import { withoutAuthorityBusyWait } from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import {
+  acquireFile,
+  releaseFile,
+  trackConnection,
   adoptPrivateFile,
   copyPrivateFile,
   createPrivateFile,
@@ -255,7 +257,7 @@ function enforceDeviceMode(
   if (info.uid !== uid) throw new Error(deviceRecordOpenFailure);
   if ((info.mode & 0o7777) === mode) return;
   if (verifyOnly) throw new Error(deviceRecordOpenFailure);
-  const fd = openSync(
+  const fd = acquireFile(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
@@ -271,7 +273,7 @@ function enforceDeviceMode(
     if ((fstatSync(fd).mode & 0o7777) !== mode)
       throw new Error(deviceRecordOpenFailure);
   } finally {
-    closeSync(fd);
+    releaseFile(fd);
   }
 }
 
@@ -564,14 +566,14 @@ function assertSingleLink(
 }
 
 function changeMarker(path: string): number {
-  const fd = openSync(path, "r");
+  const fd = acquireFile(path, "r");
   try {
     const counter = Buffer.alloc(4);
     if (readSync(fd, counter, 0, 4, 24) !== 4)
       throw new Error("Store change counter is unreadable");
     return counter.readUInt32BE();
   } finally {
-    closeSync(fd);
+    releaseFile(fd);
   }
 }
 
@@ -617,7 +619,8 @@ export async function loadBinding(): Promise<
         { readOnly },
       );
   }
-  return connect;
+  return (path, readOnly) =>
+    trackConnection(path, () => connect(path, readOnly));
 }
 
 function wrap(raw: Binding): SqlDatabase {
@@ -691,7 +694,7 @@ function wrap(raw: Binding): SqlDatabase {
 const superJournalTrailerMagic = Buffer.from("d9d505f920a163d7", "hex");
 
 function assertStandaloneJournal(path: string): void {
-  const fd = openSync(path, "r");
+  const fd = acquireFile(path, "r");
   try {
     const magic = Buffer.alloc(superJournalTrailerMagic.length);
     const size = fstatSync(fd).size;
@@ -703,7 +706,7 @@ function assertStandaloneJournal(path: string): void {
     )
       throw new Error("Multi-database rollback journals are refused");
   } finally {
-    closeSync(fd);
+    releaseFile(fd);
   }
 }
 
@@ -751,7 +754,7 @@ function walRevision(
         buffer,
         start,
         Math.min(size - offset, buffer.length - start),
-        null,
+        offset,
       );
       if (!count) return `changed-${++inspection.changes}`;
       if (hash) hash.update(buffer.subarray(0, count));
@@ -767,7 +770,7 @@ function walRevision(
     if (first) inspection.wal = buffer;
     return hash?.digest("hex") ?? "unchanged";
   } finally {
-    closeSync(fd);
+    releaseFile(fd);
   }
 }
 
@@ -832,7 +835,7 @@ function inspectExisting(
     pinned,
     changes: 0,
   },
-  copyFile: (from: string, to: string) => void = copyFileSync,
+  copyFile: (from: string, to: string) => void = copyPrivateFile,
 ): string {
   const before = inspectionStamp(path, inspection);
   const assertStable = () => {
@@ -1194,7 +1197,7 @@ export function createSqliteStore(
           );
         if (needsInspection) assertInspectionTarget();
         if (pinned !== undefined) {
-          closeSync(pinned);
+          releaseFile(pinned);
           pinned = undefined;
         }
         inspecting = false;
@@ -1213,11 +1216,11 @@ export function createSqliteStore(
         let ownsFence = false;
         let memoryDirectory: string | undefined;
         const syncFile = (name: string): void => {
-          const fd = openSync(name, "r+");
+          const fd = acquireFile(name, "r+");
           try {
             fsyncSync(fd);
           } finally {
-            closeSync(fd);
+            releaseFile(fd);
           }
         };
         const check = (candidate: SqlDatabase): void => {
@@ -1732,7 +1735,7 @@ export function createSqliteStore(
         };
       } catch (error) {
         release();
-        if (pinned !== undefined) closeSync(pinned);
+        if (pinned !== undefined) releaseFile(pinned);
         binding?.close();
         if (error instanceof ForgeFailure || error instanceof NewerStoreError)
           throw error;
