@@ -269,6 +269,14 @@ export function createDeviceFiles(
       throw error;
     }
   }
+  function readVerified(path: string): string {
+    const { fd } = openVerified(path, constants.O_RDONLY, DEVICE_FILE_LIMIT);
+    try {
+      return readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+  }
   function findLastNewline(fd: number, size: number): number {
     const chunk = Buffer.alloc(SCAN_CHUNK_BYTES);
     let end = size;
@@ -341,8 +349,7 @@ export function createDeviceFiles(
         if (!ready(false)) return undefined;
         const path = target(name);
         if (!present(path)) return undefined;
-        checkFile(path);
-        return readFileSync(path, "utf8");
+        return readVerified(path);
       });
     },
     write(name, text) {
@@ -374,8 +381,7 @@ export function createDeviceFiles(
           } finally {
             closeSync(fd);
           }
-          checkFile(temporary);
-          if (readFileSync(temporary, "utf8") !== text) refuse();
+          if (readVerified(temporary) !== text) refuse();
           replaceDurable(temporary, path);
         } catch (error) {
           try {
