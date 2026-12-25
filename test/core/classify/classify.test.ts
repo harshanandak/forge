@@ -489,3 +489,18 @@ test.each([
   },
   30_000,
 );
+
+test.each(
+  ["A", "AB", "ABC", "config/", "x_"].flatMap((prefix) => [
+    ["base64", prefix, Buffer.from(fakeGithubToken).toString("base64")],
+    ["hex", prefix, Buffer.from(fakeGithubToken).toString("hex")],
+  ]),
+)(
+  "a %s secret is found behind the leading text %s",
+  (_encoding, prefix, encoded) => {
+    const result = classify(`${prefix}${encoded}`);
+    expect(result.label).toBe("secret-denied");
+    expect(result.rendered).not.toContain(encoded);
+  },
+  30_000,
+);
