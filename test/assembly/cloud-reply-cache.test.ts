@@ -209,6 +209,19 @@ const userVersion = (path: string): Promise<number> =>
     }
   });
 
+const invalidationCount = (path: string): Promise<number> =>
+  withConnection(path, (db) => {
+    const statement = db.prepare(
+      "SELECT value FROM meta WHERE name = 'invalidations'",
+    );
+    try {
+      const row = statement.get() as { value?: unknown } | null | undefined;
+      return Number(row?.value);
+    } finally {
+      statement.finalize?.();
+    }
+  });
+
 const hostSecurity = () =>
   process.platform === "win32"
     ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
@@ -684,6 +697,18 @@ test("a write whose cache invalidation fails still returns the cloud reply with 
     await r.select("issue.show", { id: "forge-1" });
     await r.select("issue.list", {});
     expect(opsOf(r.net)).toEqual(["issue.show", "issue.list"]);
+    const beforeList = (await storedRows(r.cache)).find(
+      (row) => row.op === "issue.list",
+    );
+    expect(beforeList).toEqual({
+      op: "issue.list",
+      input: "{}",
+      result: JSON.stringify(PAGE),
+      fetchedAt: NOW,
+      readAt: NOW,
+    });
+    const beforeInvalidations = await invalidationCount(r.cache);
+    expect(beforeInvalidations).toBeGreaterThan(0);
     const connect = await loadBinding();
     const trigger = connect(r.cache, false);
     try {
@@ -706,6 +731,11 @@ test("a write whose cache invalidation fails still returns the cloud reply with 
     expect(write.warnings.map((warning) => warning.code)).toContain(
       "CLOUD_REPLY_CACHE_UNAVAILABLE",
     );
+    const afterList = (await storedRows(r.cache)).find(
+      (row) => row.op === "issue.list",
+    );
+    expect(afterList).toBeUndefined();
+    expect(await invalidationCount(r.cache)).toBe(beforeInvalidations + 4);
     await r.select("issue.show", { id: "forge-1" });
     expect(opsOf(r.net)).toEqual([
       "issue.show",
