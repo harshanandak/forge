@@ -99,7 +99,6 @@ test("safeErrorPayload and safeErrorLog strip messages, stacks, unsafe names, un
   try {
     safeErrorLog("project.internal_error", error, {
       route: "command",
-      project: CANARY_PROJECT,
     });
     safeErrorLog("project.internal_error", noisy);
     safeErrorLog("project.internal_error", failure);
@@ -114,7 +113,6 @@ test("safeErrorPayload and safeErrorLog strip messages, stacks, unsafe names, un
     event: "project.internal_error",
     errorName: "TypeError",
     route: "command",
-    projectHash: sha256Hex(CANARY_PROJECT),
   });
   expect(JSON.parse(lines[1]!)).toEqual({
     event: "project.internal_error",
@@ -445,12 +443,25 @@ test("Project DO catches unexpected errors and logs scrubbed JSON without canary
       new Request("https://project.internal/p/a/status", { method: "GET" }),
     );
     expect(response.status).toBe(500);
+    const projectResponse = await project.fetch(
+      new Request(`https://project.internal/p/${CANARY_PROJECT}/status`, {
+        method: "GET",
+      }),
+    );
+    expect(projectResponse.status).toBe(500);
   } finally {
     spy.mockRestore();
   }
-  expect(lines).toHaveLength(1);
+  expect(lines).toHaveLength(2);
   expect(lines[0]).not.toContain(CANARY_SECRET);
   expect(JSON.parse(lines[0]!)).toEqual({
+    event: "project.internal_error",
+    errorName: "Error",
+  });
+  expect(lines[1]).not.toContain(CANARY_SECRET);
+  expect(lines[1]).not.toContain(CANARY_PROJECT);
+  expect(lines[1]).not.toContain(sha256Hex(CANARY_PROJECT));
+  expect(JSON.parse(lines[1]!)).toEqual({
     event: "project.internal_error",
     errorName: "Error",
   });

@@ -12,6 +12,7 @@ import type {
 import type {
   PeerLookup,
   ProjectIdentity,
+  ProjectStoreOptions,
   StoreLevels,
 } from "../../assembly/levels.ts";
 import type { RetryStateClient } from "../../assembly/state-client.ts";
@@ -730,8 +731,11 @@ function projectSource(
   };
 }
 /** The caller's own project, or undefined when it has none (or, on a read, no notes yet). */
-async function ownProject(services: Services): Promise<Source | undefined> {
-  const own = await services.levels.project();
+async function ownProject(
+  services: Services,
+  options?: ProjectStoreOptions,
+): Promise<Source | undefined> {
+  const own = await services.levels.project(options);
   return own && projectSource(own.identity, own.state, false);
 }
 type Unreached =
@@ -787,7 +791,7 @@ async function sourceFor(
   if (ref.level === "device")
     return { source: deviceSource(services.state), number: ref.number };
   const own = services.levels.inProject
-    ? await ownProject(services)
+    ? await ownProject(services, { existing: true })
     : undefined;
   if (
     own &&
@@ -2423,10 +2427,18 @@ module.exports = {
         ...(hint.similarTo === undefined ? {} : { similarTo: hint.similarTo }),
       };
     }
-    const target = await writeTarget(
-      services,
-      chooseLevel(input.level, config, services),
-    );
+    const level = chooseLevel(input.level, config, services);
+    if (level === "project" && input.replaces?.length) {
+      requireProject(services);
+      if (input.replaces.length > 8)
+        fail("INPUT_INVALID", "A note can replace at most eight notes");
+      if (!(await ownProject(services, { existing: true })))
+        fail(
+          "INPUT_INVALID",
+          `Expected an earlier note in this store: ${input.replaces[0]}`,
+        );
+    }
+    const target = await writeTarget(services, level);
     // The number and the note it numbers commit together.
     return committed(() => {
       const prior = retrying(target.state).prior?.(NOTE_PREFIX);

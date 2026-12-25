@@ -276,3 +276,101 @@ test(
     expect(made).toEqual([intermediate]);
   }),
 );
+
+const user = "S-1-5-21-123";
+const stranger = "S-1-5-21-999";
+const trustedInstaller =
+  "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+const creatorOwner = ["CO", "S-1-3-0"].map((sid) => `(A;OICIIO;FA;;;${sid})`);
+const ownerRights = ["OW", "S-1-3-4"].map((sid) => `(A;OICI;FA;;;${sid})`);
+
+function folderIsSafe(
+  entries: string,
+  { owner = user, volumeRoot = false, childExists = false } = {},
+): boolean {
+  const guard = privateFileGuard({
+    sid: user,
+    owner: () => owner,
+    read: () => "",
+    protect() {},
+    inspectDirectory: (path) => ({
+      dev: 1n,
+      ino: 1n,
+      owner,
+      descriptor: `D:P(A;OICI;FA;;;${user})${entries}`,
+      realPath: path,
+      close() {},
+    }),
+  });
+  return guard.inspectDeviceDirectory!("folder").safe(volumeRoot, childExists);
+}
+
+for (const entry of [...creatorOwner, ...ownerRights])
+  test(`a folder with ${entry} is safe only for a trusted owner and no other writer`, () => {
+    for (const childExists of [false, true]) {
+      expect(folderIsSafe(entry, { childExists })).toBe(true);
+      expect(
+        folderIsSafe(entry, {
+          childExists,
+          owner: trustedInstaller,
+          volumeRoot: true,
+        }),
+      ).toBe(true);
+      for (const owner of [stranger, trustedInstaller])
+        expect(folderIsSafe(entry, { childExists, owner })).toBe(false);
+      for (const other of ["AU", "BU", "WD", stranger])
+        for (const rights of ["FA", "FW", "0x40", "0x100", "0x40000"])
+          for (const entries of [
+            `${entry}(A;;${rights};;;${other})`,
+            `(A;OICI;${rights};;;${other})${entry}`,
+          ])
+            expect(folderIsSafe(entries, { childExists })).toBe(false);
+    }
+    expect(folderIsSafe(`${entry}(A;OICIIO;FA;;;AU)`)).toBe(false);
+    expect(folderIsSafe(`${entry}(A;CI;LC;;;AU)`, { volumeRoot: true })).toBe(
+      false,
+    );
+  });
+
+for (const entry of [
+  "(A;;FA;;;CO)",
+  "(A;OICI;FA;;;CO)",
+  "(A;OICI;FA;;;S-1-3-0)",
+  "(OA;OICIIO;FA;;;CO)",
+  "(OA;OICI;FA;;;OW)",
+  "(A;OICIIO;FA;;;CG)",
+  "(A;OICIIO;FA;;;S-1-3-1)",
+  "(A;OICIIO;FA;;;OW)",
+  "(A;OICIIO;FA;;;S-1-3-4)",
+])
+  test(`a folder with ${entry} is refused before its child exists`, () => {
+    expect(folderIsSafe(entry)).toBe(false);
+  });
+
+for (const childOwner of [user, stranger])
+  test(`a child created below owner entries is ${childOwner === user ? "used" : "refused"} when owned by ${childOwner}`, () =>
+    withDirectory((work) => {
+      const child = join(work, "child");
+      const root = join(child, "device");
+      const security = privateFileGuard({
+        sid: user,
+        owner: () => user,
+        read: () => "",
+        protect() {},
+        inspectDirectory(path) {
+          const info = lstatSync(path, { bigint: true });
+          return {
+            dev: info.dev,
+            ino: info.ino,
+            owner: path === child ? childOwner : user,
+            descriptor: `D:P(A;OICI;FA;;;${user})${creatorOwner[0]}${ownerRights[0]}`,
+            realPath: path,
+            close() {},
+          };
+        },
+      });
+      const prepare = () => prepareWindowsDevicePath(root, security, false);
+      if (childOwner === user) prepare().close();
+      else expect(prepare).toThrow("Device directory unavailable");
+      expect(existsSync(root)).toBe(childOwner === user);
+    })());
