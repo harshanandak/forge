@@ -535,6 +535,72 @@ for (const mode of ["DELETE", "WAL"])
     }
   }, 30_000);
 
+for (const race of ["removed", "truncated", "short counter"])
+  test(`inspection reports a change when the WAL or counter is unstable: ${race}`, async () => {
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "forge-inspection-race-")),
+    );
+    const path = join(root, "state.sqlite");
+    writeFileSync(path, "");
+    const seed = api.connect(path, false);
+    seed.exec("PRAGMA journal_mode=WAL; CREATE TABLE identity (id TEXT)");
+    let connected = false;
+    let injected = false;
+    const lstat = nodeFs.lstatSync;
+    const read = nodeFs.readSync;
+    const stat = spyOn(nodeFs, "lstatSync").mockImplementation(((
+      name: string,
+      options?: Parameters<typeof lstat>[1],
+    ) => {
+      const file = lstat(name, options);
+      if (
+        connected &&
+        !injected &&
+        name === path + "-wal" &&
+        race !== "short counter"
+      ) {
+        injected = true;
+        if (race === "removed") seed.close();
+        else seed.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      }
+      return file;
+    }) as typeof lstat);
+    const reader = spyOn(nodeFs, "readSync").mockImplementation(((
+      fd: number,
+      buffer: Buffer,
+      offset: number,
+      length: number,
+      position: number | null,
+    ) => {
+      if (
+        connected &&
+        race === "short counter" &&
+        position === 24 &&
+        length === 4
+      ) {
+        injected = true;
+        return read(fd, buffer, offset, 3, position);
+      }
+      return read(fd, buffer, offset, length, position);
+    }) as typeof read);
+    try {
+      const result = await createSqliteStore(root, {
+        step(phase) {
+          if (phase === "connected") connected = true;
+        },
+      }).open({ path, readOnly: false, verifyExisting() {} });
+      if (result.ok) await result.handle.close();
+      expect(injected).toBe(true);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.unavailable.reason).toContain("changed");
+    } finally {
+      reader.mockRestore();
+      stat.mockRestore();
+      if (!injected || race !== "removed") seed.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
 for (const changed of [false, true])
   test(`inspection ${changed ? "refuses" : "admits"} the store after the connected hook`, async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-inspection-connected-"));
