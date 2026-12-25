@@ -2209,7 +2209,14 @@ export class Project {
       /^\/p\/(?:~|%7e)/i.test(new URL(request.url).pathname)
     )
       return refused();
-    const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
+    const segments = new URL(request.url).pathname.split("/");
+    const routeName = segments[3] ?? "";
+    const deferRowCipher =
+      request.method === "POST" &&
+      routeName === "publisher" &&
+      segments[1] === "p" &&
+      Boolean(segments[2]) &&
+      segments.length === 4;
     const revoking = request.method === "POST" && routeName === "revoke";
     if (revoking) this.#pendingRevokes++;
     this.#probe = undefined;
@@ -2225,7 +2232,7 @@ export class Project {
         const project =
           this.#ownProjects.length === 1 ? this.#ownProjects[0] : undefined;
         if (isLocalSourceProject(this.#env, project)) localSource = project;
-        await this.#loadRowCipher(this.#mintsKey(request));
+        if (!deferRowCipher) await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
         const error = storageFailure(caught) ?? caught;
@@ -2375,6 +2382,8 @@ export class Project {
           request.method === "POST"
             ? object(await bounded(request))
             : undefined;
+        if (request.method === "POST" && input?.action !== "revoke")
+          await this.#loadRowCipher(false);
         const value = db.transaction(() => {
           const approver = recheck();
           if (!approver && input?.action !== "revoke") throw forbidden;

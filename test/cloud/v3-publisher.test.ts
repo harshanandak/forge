@@ -1,8 +1,11 @@
-import { timingSafeEqual, createHash } from "node:crypto";
+import { timingSafeEqual, createHash, randomBytes } from "node:crypto";
 import { expect, test, setDefaultTimeout, spyOn } from "bun:test";
+import { installAwsKmsSigning } from "../../cloud/src/adapters/aws-kms/index.ts";
 import { ADMIN_ROUTES } from "../../cloud/src/project.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { V3_DEK } from "../../cloud/src/v3-dek.ts";
+import { bindStorageRowCipher } from "../../cloud/src/v3-rows.ts";
 import { issueV3Token } from "../../cloud/src/v3-tokens.ts";
 import { approverOf, wellFormed } from "../../cloud/src/tokens.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
@@ -12,11 +15,15 @@ if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
     value: timingSafeEqual,
   });
+installAwsKmsSigning();
 const issuer = "https://fixture.example";
 const admin = "fixture-admin";
 const create = { action: "create", source: "store-a", ttlMs: 60000 };
 const fake = "fpt_" + "a".repeat(16) + "." + "b".repeat(43);
-async function setup() {
+async function setup(
+  extra: Record<string, unknown> = {},
+  parts?: Parameters<typeof guardFixture>[2],
+) {
   const env = {
     FORGE_CLOUD_PROJECT: "a",
     FORGE_CLOUD_ID_PREFIX: "forge",
@@ -32,8 +39,9 @@ async function setup() {
           ),
       }),
     },
+    ...extra,
   };
-  const f = guardFixture(env);
+  const f = guardFixture(env, undefined, parts);
   expect((await f.send(probe, {})).status).toBe(200);
   const db = writableStore(f.storage);
   const device = async (subject: string | null) =>
@@ -55,9 +63,17 @@ async function setup() {
       ).token,
     );
   const owner = await device("owner");
-  const call = (token: string, body?: unknown, route = "publisher") =>
+  const call = (
+    token: string,
+    body?: unknown,
+    route = "publisher",
+    headers: Record<string, string> = {},
+  ) =>
     createWorker(undefined, undefined, true).fetch(
-      f.request(route, body, token ? { authorization: "Bearer " + token } : {}),
+      f.request(route, body, {
+        ...(token ? { authorization: "Bearer " + token } : {}),
+        ...headers,
+      }),
       {
         ...env,
         PROJECTS: {
@@ -392,4 +408,183 @@ test("publisher success and refusal replies always forbid caching", async () => 
       expect((await call(token, body)).headers.get("cache-control")).toBe(
         "no-store",
       );
+});
+
+function fakeKms(arn: string) {
+  let online = true;
+  const calls: string[] = [];
+  const plaintexts = new Map<string, string>();
+  const fetcher = async (input: Request) => {
+    const body = JSON.parse(await input.text()) as Record<string, unknown>;
+    const target = input.headers.get("x-amz-target") ?? "";
+    calls.push(target);
+    if (!online) return Response.json({ message: "refused" }, { status: 400 });
+    if (
+      target === "TrentService.Encrypt" &&
+      body.KeyId === arn &&
+      typeof body.Plaintext === "string"
+    ) {
+      const ciphertext = randomBytes(24).toString("base64");
+      plaintexts.set(ciphertext, body.Plaintext);
+      return Response.json({ KeyId: arn, CiphertextBlob: ciphertext });
+    }
+    const plaintext =
+      target === "TrentService.Decrypt" &&
+      body.KeyId === arn &&
+      typeof body.CiphertextBlob === "string"
+        ? plaintexts.get(body.CiphertextBlob)
+        : undefined;
+    return plaintext !== undefined
+      ? Response.json({ KeyId: arn, Plaintext: plaintext })
+      : Response.json({ message: "refused" }, { status: 400 });
+  };
+  return {
+    calls,
+    fetcher,
+    setOnline(value: boolean) {
+      online = value;
+    },
+  };
+}
+test("publisher revoke succeeds while KMS is down and login and status still fail closed", async () => {
+  const arn =
+    "arn:aws:kms:us-east-1:123456789012:key/123e4567-e89b-42d3-a456-426614174000";
+  const kms = fakeKms(arn);
+  const { f, call, device, owner, mint } = await setup(
+    {
+      CLERK_CLIENT_ID: "fixture-client",
+      DEVICE_LOGIN_HMAC_KEY: newKey(),
+      CLOUD_KEK_CURRENT: newKey(),
+      CLOUD_CUSTOMER_KEYS: JSON.stringify({ a: arn }),
+      CLOUD_KMS_ACCESS_KEY_ID: "test-access-key",
+      CLOUD_KMS_SECRET_ACCESS_KEY: "test-secret-key",
+    },
+    { kmsFetch: kms.fetcher },
+  );
+  using _db = f.db;
+  expect(
+    f.db.query<{ kek_id: string }, []>(`SELECT kek_id FROM ${V3_DEK}`).get()
+      ?.kek_id,
+  ).toBe(arn);
+  const member = await device("admin");
+  const sourceHeader = { "X-Forge-Publisher-Source": create.source };
+  const first = await mint();
+  expect((await call(first, undefined, "inventory", sourceHeader)).status).toBe(
+    200,
+  );
+  const outage = () => {
+    kms.setOnline(false);
+    f.restart();
+    bindStorageRowCipher(f.storage, undefined);
+  };
+  outage();
+  for (const response of [
+    await call(owner),
+    await call(owner, create),
+    await call(owner, { ...create, action: "rotate" }),
+    await call(admin, undefined, "status"),
+    await call("", { device: "laptop", session: "s1" }, "loginstart"),
+    await call(first, undefined, "inventory", sourceHeader),
+  ]) {
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      error: { code: "KMS_UNAVAILABLE" },
+    });
+  }
+  const beforeAdmin = kms.calls.length;
+  const revoked = await call(admin, { action: "revoke" });
+  expect(revoked.status).toBe(200);
+  expect(revoked.headers.get("cache-control")).toBe("no-store");
+  expect(await revoked.json()).toMatchObject({
+    ok: true,
+    value: { project: "a", source: create.source, generation: 2 },
+  });
+  expect(kms.calls.length).toBe(beforeAdmin);
+  expect((await call(member, { action: "revoke" })).status).toBe(403);
+  expect((await call(first, { action: "revoke" })).status).toBe(403);
+  kms.setOnline(true);
+  const refused = await call(first, undefined, "inventory", sourceHeader);
+  expect(refused.status).toBe(401);
+  expect(await refused.json()).toMatchObject({
+    ok: false,
+    error: { code: "AUTH_REVOKED" },
+  });
+  expect(await (await call(owner)).json()).toMatchObject({
+    ok: true,
+    value: { generation: 2 },
+  });
+  const second = await mint();
+  outage();
+  const beforeOwner = kms.calls.length;
+  expect((await call(owner, { action: "revoke" })).status).toBe(200);
+  expect(kms.calls.length).toBe(beforeOwner);
+  kms.setOnline(true);
+  const secondRefused = await call(
+    second,
+    undefined,
+    "inventory",
+    sourceHeader,
+  );
+  expect(secondRefused.status).toBe(401);
+  expect(await secondRefused.json()).toMatchObject({
+    ok: false,
+    error: { code: "AUTH_REVOKED" },
+  });
+});
+test("ADMIN_TOKEN can revoke on an unadmitted project while fct_ and fpt_ are refused before PROJECTS.get", async () => {
+  const { authorize } = await import("../../cloud/src/v3-publisher.ts");
+  for (const worker of await ingress()) {
+    const { f, db, owner, mint } = await setup();
+    using _db = f.db;
+    const token = await mint();
+    f.env.FORGE_CLOUD_PROJECT = "other";
+    f.restart(false);
+    let lookups = 0;
+    const workerEnv = {
+      FORGE_CLOUD_PROJECT: "other",
+      FORGE_CLOUD_ID_PREFIX: "forge",
+      ADMIN_TOKEN: admin,
+      PROJECTS: {
+        idFromName: (name: string) => name,
+        get: () => {
+          lookups++;
+          return { fetch: f.fetch };
+        },
+      },
+    };
+    const send = (method: "GET" | "POST", presented: string, body?: unknown) =>
+      worker.fetch(
+        new Request("https://fixture.example/p/a/publisher", {
+          method,
+          headers: { authorization: "Bearer " + presented },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+        workerEnv,
+      );
+    for (const method of ["GET", "POST"] as const)
+      for (const presented of [owner, unissued, token, fake]) {
+        const response = await send(
+          method,
+          presented,
+          method === "POST" ? { action: "revoke" } : undefined,
+        );
+        expect(response.status).toBe(403);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(lookups).toBe(0);
+      }
+    expect((await send("GET", admin)).status).toBe(403);
+    expect((await send("POST", admin, create)).status).toBe(403);
+    const revoked = await send("POST", admin, { action: "revoke" });
+    expect(revoked.status).toBe(200);
+    expect(revoked.headers.get("cache-control")).toBe("no-store");
+    expect(await revoked.json()).toMatchObject({
+      ok: true,
+      value: { project: "a", source: create.source, generation: 2 },
+    });
+    expect(lookups).toBe(3);
+    expect(() =>
+      authorize(db, f.seal(), "a", create.source, token, Date.now()),
+    ).toThrow("AUTH_REVOKED");
+  }
 });
