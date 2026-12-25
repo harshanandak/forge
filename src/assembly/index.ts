@@ -581,9 +581,29 @@ async function assemble(
 ): Promise<Assembly> {
   const root = resolve(options.root);
   const deviceRoot = resolve(options.deviceRoot);
+  const tty = () =>
+    options.terminal?.tty() ?? {
+      stdin: process.stdin.isTTY === true,
+      stderr: process.stderr.isTTY === true,
+    };
+  const readCode = (
+    ask: string,
+    code: string,
+    deadline: number,
+    signal: AbortSignal,
+  ) =>
+    options.terminal?.code?.(ask, code) ??
+    readAttendedCode(ask, code, deadline, signal);
   const providers = createAssemblyProviders(root, {
     ...options.providers,
     deviceRoot,
+    cloudLogin: {
+      get terminal() {
+        return tty();
+      },
+      readCode,
+      ...options.providers?.cloudLogin,
+    },
   });
   const trustState = LocalState.deviceTrust(deviceRoot);
   type TrustLease = Awaited<ReturnType<LocalState["acquire"]>>;
@@ -822,11 +842,6 @@ async function assemble(
     },
     consumeOwnerApproval,
   );
-  const tty = () =>
-    options.terminal?.tty() ?? {
-      stdin: process.stdin.isTTY === true,
-      stderr: process.stderr.isTTY === true,
-    };
   const confirm = (op: string, ask: string, signal?: AbortSignal) =>
     options.terminal?.confirm(op, escapeDisplayText(ask)) ??
     typedConfirmation(op, ask, signal);
@@ -4914,12 +4929,10 @@ async function assemble(
           };
           let proof;
           if (enablingSharing) {
-            const readCode = options.terminal?.code;
             const confirmation = await codeConfirmation(
               setting.ask,
               (text, code, deadline) =>
-                readCode?.(text, code) ??
-                readAttendedCode(text, code, deadline, configureSignal),
+                readCode(text, code, deadline, configureSignal),
             );
             checkCancellation(configureSignal);
             if (confirmation === "expired")
