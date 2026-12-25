@@ -298,6 +298,7 @@ test("v3 Project DO operations at 20 vs 5000 issues", async () => {
           { id: target, ttlSeconds: 600 },
           `renew-ext-seed-${size}-${++seq}`,
         );
+        if (c.status !== 200) throw new Error(`renew-ext-seed failed: ${c.status} ${c.text}`);
         expect(c.status).toBe(200);
         const cg = (JSON.parse(c.text) as { result: { generation: number } }).result.generation;
         const ext = await inst.measure(() =>
@@ -309,6 +310,7 @@ test("v3 Project DO operations at 20 vs 5000 issues", async () => {
             { leaseGeneration: cg },
           ),
         );
+        if (ext.value.status !== 200) throw new Error(`renew-ext failed: ${ext.value.status} ${ext.value.text}`);
         expect(ext.value.status).toBe(200);
         ext.m.responseBytes = ext.value.bytes;
         extendSamples.push(ext.m);
@@ -439,6 +441,24 @@ test("v3 Project DO operations at 20 vs 5000 issues", async () => {
       issues: 5000,
       alarmsTotal: syncCtx.f.alarms.length,
       ...aggregateMetrics([alarmNoop.m]),
+    });
+
+    const firstWriteAfterAlarm = await syncCtx.measure(() =>
+      sendCommand(
+        syncCtx,
+        "issue.comment",
+        { id: "forge-3", body: "first write after alarm" },
+        `post-alarm-${++seq}`,
+      ),
+    );
+    expect(firstWriteAfterAlarm.value.status).toBe(200);
+    firstWriteAfterAlarm.m.responseBytes = firstWriteAfterAlarm.value.bytes;
+    emitBench({
+      suite: "cloud-v3-ops",
+      op: "issue.comment.first_after_alarm",
+      issues: 5000,
+      alarmsTotal: syncCtx.f.alarms.length,
+      ...aggregateMetrics([firstWriteAfterAlarm.m]),
     });
   } finally {
     s.close();

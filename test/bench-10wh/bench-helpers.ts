@@ -495,7 +495,7 @@ export async function createInstrumentedProject(counts: {
   const issued = await f.send("devices", {
     device: "laptop",
     session: "bench",
-    ttlMs: BENCH_TTL_MS,
+    ttlMs: BENCH_TTL_MS * 24,
   });
   if (issued.status !== 200)
     throw new Error(`token issue failed: ${JSON.stringify(issued)}`);
