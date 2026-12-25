@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { writeAgentAudit } from "../../cloud/src/agent-audit.ts";
@@ -44,6 +44,16 @@ const CANARY_PROJECT = "canary-private-project-881";
 const CANARY_CUSTOM_TOOL = "canary_internal_deploy_prod_6642";
 const TEST_AUDIT_KEY = Buffer.alloc(32, 7);
 const OTHER_AUDIT_KEY = Buffer.alloc(32, 9);
+const AUDIT_KEY_PURPOSE = "forge/cloud/auth-log-pseudonym/1";
+
+function expectedProjectHash(project: string, key: Uint8Array): string {
+  const derived = createHmac("sha256", key)
+    .update(AUDIT_KEY_PURPOSE, "utf8")
+    .digest();
+  return createHmac("sha256", derived)
+    .update(JSON.stringify(["project", project]), "utf8")
+    .digest("hex");
+}
 
 function memoryDb(): { readonly db: SqlDatabase; readonly close: () => void } {
   const raw = new Database(":memory:");
@@ -97,10 +107,15 @@ test("safeErrorPayload and safeErrorLog strip messages, stacks, unsafe names, un
     lines.push(args.map(String).join(" "));
   });
   try {
-    safeErrorLog("project.internal_error", error, {
-      route: "command",
-      project: CANARY_PROJECT,
-    });
+    safeErrorLog(
+      "project.internal_error",
+      error,
+      {
+        route: "command",
+        project: CANARY_PROJECT,
+      },
+      TEST_AUDIT_KEY,
+    );
     safeErrorLog("project.internal_error", noisy);
     safeErrorLog("project.internal_error", failure);
   } finally {
@@ -109,12 +124,13 @@ test("safeErrorPayload and safeErrorLog strip messages, stacks, unsafe names, un
   const combined = lines.join("\n");
   expect(combined).not.toContain(CANARY_SECRET);
   expect(combined).not.toContain(CANARY_PROJECT);
+  expect(combined).not.toContain(sha256Hex(CANARY_PROJECT));
   expect(combined).not.toContain("secret.ts");
   expect(JSON.parse(lines[0]!)).toEqual({
     event: "project.internal_error",
     errorName: "TypeError",
     route: "command",
-    projectHash: sha256Hex(CANARY_PROJECT),
+    projectHash: expectedProjectHash(CANARY_PROJECT, TEST_AUDIT_KEY),
   });
   expect(JSON.parse(lines[1]!)).toEqual({
     event: "project.internal_error",
@@ -131,6 +147,70 @@ test("safeErrorPayload and safeErrorLog strip messages, stacks, unsafe names, un
     errorName: "UnknownError",
     code: "ECONNRESET",
   });
+}, 10_000);
+
+test("safeErrorPayload keys projectHash with the audit key, separates it from token fields and omits it without a valid key", () => {
+  const error = new TypeError(`Failed on ${CANARY_SECRET}`);
+  const first = safeErrorPayload(
+    "project.internal_error",
+    error,
+    { route: "command", project: CANARY_PROJECT },
+    TEST_AUDIT_KEY,
+  );
+  const correlated = safeErrorPayload(
+    "project.internal_error",
+    error,
+    { route: "command", project: CANARY_PROJECT },
+    TEST_AUDIT_KEY,
+  );
+  const otherKey = safeErrorPayload(
+    "project.internal_error",
+    error,
+    { route: "command", project: CANARY_PROJECT },
+    OTHER_AUDIT_KEY,
+  );
+  const expected = expectedProjectHash(CANARY_PROJECT, TEST_AUDIT_KEY);
+  expect(first).toEqual({
+    event: "project.internal_error",
+    errorName: "TypeError",
+    route: "command",
+    projectHash: expected,
+  });
+  expect(first).toEqual(correlated);
+  expect(first.projectHash).toMatch(/^[0-9a-f]{64}$/);
+  expect(first.projectHash).not.toBe(sha256Hex(CANARY_PROJECT));
+  expect(first.projectHash).not.toBe(otherKey.projectHash);
+  expect(first.projectHash).not.toBe(
+    pseudonymizeTokenAudit({ device: CANARY_PROJECT }, TEST_AUDIT_KEY)
+      .deviceHash,
+  );
+  const serialized = JSON.stringify(first);
+  expect(serialized).not.toContain(CANARY_PROJECT);
+  expect(serialized).not.toContain(sha256Hex(CANARY_PROJECT));
+  expect(serialized).not.toContain(TEST_AUDIT_KEY.toString("base64url"));
+  expect(serialized).not.toContain(TEST_AUDIT_KEY.toString("hex"));
+  const withoutKey = safeErrorPayload("project.internal_error", error, {
+    route: "command",
+    project: CANARY_PROJECT,
+  });
+  expect(withoutKey).toEqual({
+    event: "project.internal_error",
+    errorName: "TypeError",
+    route: "command",
+  });
+  expect(withoutKey).not.toHaveProperty("projectHash");
+  const shortKey = safeErrorPayload(
+    "project.internal_error",
+    error,
+    { route: "command", project: CANARY_PROJECT },
+    Buffer.alloc(31, 1),
+  );
+  expect(shortKey).toEqual({
+    event: "project.internal_error",
+    errorName: "TypeError",
+    route: "command",
+  });
+  expect(shortKey).not.toHaveProperty("projectHash");
 }, 10_000);
 
 test("pseudonymizeTokenAudit uses purpose-derived keyed HMAC, separates fields, correlates per key and omits hashes without a valid key", () => {
@@ -451,6 +531,76 @@ test("Project DO catches unexpected errors and logs scrubbed JSON without canary
   expect(lines).toHaveLength(1);
   expect(lines[0]).not.toContain(CANARY_SECRET);
   expect(JSON.parse(lines[0]!)).toEqual({
+    event: "project.internal_error",
+    errorName: "Error",
+  });
+}, 10_000);
+
+test("Project DO keys projectHash on unexpected errors with an audit key and omits it without changing the 500 when reading the key throws", async () => {
+  const boom = new Error(`Exploded on ${CANARY_SECRET}`);
+  const failingState = () =>
+    ({
+      id: { toString: () => "do-scrub-keyed-err" },
+      storage: {
+        get: () => Promise.reject(boom),
+        put: () => Promise.reject(boom),
+        delete: () => Promise.reject(boom),
+        getAlarm: () => Promise.resolve(null),
+        setAlarm: () => Promise.resolve(),
+        sql: {
+          exec: () => {
+            throw boom;
+          },
+        },
+      },
+    }) as never;
+  const encodedKey = TEST_AUDIT_KEY.toString("base64url");
+  const keyedProject = new Project(failingState(), {
+    V3_SEAL_KEY: encodedKey,
+  });
+  const throwingEnv: Record<string, unknown> = {};
+  Object.defineProperty(throwingEnv, "V3_SEAL_KEY", {
+    get() {
+      throw new Error(`Key lookup failed ${CANARY_SECRET}`);
+    },
+  });
+  const brokenKeyProject = new Project(failingState(), throwingEnv);
+  const lines: string[] = [];
+  const spy = spyOn(console, "error").mockImplementation((...args) => {
+    lines.push(args.map(String).join(" "));
+  });
+  try {
+    const keyedResponse = await keyedProject.fetch(
+      new Request(`https://project.internal/p/${CANARY_PROJECT}/status`, {
+        method: "GET",
+      }),
+    );
+    expect(keyedResponse.status).toBe(500);
+    const brokenKeyResponse = await brokenKeyProject.fetch(
+      new Request(`https://project.internal/p/${CANARY_PROJECT}/status`, {
+        method: "GET",
+      }),
+    );
+    expect(brokenKeyResponse.status).toBe(500);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(lines).toHaveLength(2);
+  const combined = lines.join("\n");
+  for (const canary of [
+    CANARY_SECRET,
+    CANARY_PROJECT,
+    sha256Hex(CANARY_PROJECT),
+    encodedKey,
+    TEST_AUDIT_KEY.toString("hex"),
+  ])
+    expect(combined).not.toContain(canary);
+  expect(JSON.parse(lines[0]!)).toEqual({
+    event: "project.internal_error",
+    errorName: "Error",
+    projectHash: expectedProjectHash(CANARY_PROJECT, TEST_AUDIT_KEY),
+  });
+  expect(JSON.parse(lines[1]!)).toEqual({
     event: "project.internal_error",
     errorName: "Error",
   });
