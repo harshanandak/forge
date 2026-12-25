@@ -68,7 +68,7 @@ test("device trust inspection admits the committed store and guards the next app
           "makePrivateTempDirectory",
         ).mockImplementation((prefix, fs) => {
           const directory = makePrivateTempDirectory(prefix, fs);
-          if (basename(prefix) === ".forge-inspect-") commit();
+          if (basename(prefix).startsWith(".forge-inspect-")) commit();
           return directory;
         });
         const { createSqliteStore } = sqlite;
