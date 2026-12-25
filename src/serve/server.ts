@@ -141,7 +141,9 @@ async function readBounded(
     throw fail(code, `body is over ${max} bytes`);
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of request as AsyncIterable<Uint8Array>) {
+  for await (const chunk of request.iterator({
+    destroyOnReturn: false,
+  }) as AsyncIterable<Uint8Array>) {
     const buffer = Buffer.from(chunk);
     size += buffer.byteLength;
     if (size > max) throw fail(code, `body is over ${max} bytes`);
