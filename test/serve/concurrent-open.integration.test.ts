@@ -61,6 +61,7 @@ test("device mints started together on a new project all succeed after its datab
     const reply = JSON.parse(out.stdout) as ResultEnvelope;
     return reply.ok ? "OK" : `${reply.error.code}: ${reply.error.message}`;
   };
+  const errors: unknown[] = [];
   try {
     mkdirSync(join(dir, "home"));
     mkdirSync(join(dir, ".forge"));
@@ -96,9 +97,17 @@ test("device mints started together on a new project all succeed after its datab
     } finally {
       holder.close();
     }
-  } finally {
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
     cleanupAttribution(dir, () =>
       rmSync(dir, { recursive: true, force: true }),
     );
+  } catch (error) {
+    errors.push(error);
   }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1)
+    throw new AggregateError(errors, "test and cleanup failed");
 }, 120_000);

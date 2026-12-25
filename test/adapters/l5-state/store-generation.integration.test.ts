@@ -61,6 +61,7 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
       readOnly: false,
     });
     if (!opened.ok) throw new Error(opened.unavailable.reason);
+    const errors: unknown[] = [];
     try {
       const owner = new StateOwner(opened.handle.value, { now: () => 1000 });
       owner.initialize();
@@ -85,11 +86,19 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
       expect(after.identity).toBe(before.identity);
       expect(after.generation).toBe(before.generation + BigInt(rounds * 2));
       expect(owner.list(namespace, "child-")).toHaveLength(rounds * 2);
-    } finally {
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
       await opened.handle.close();
       cleanupAttribution(directory, () =>
         rmSync(directory, { recursive: true, force: true }),
       );
+    } catch (error) {
+      errors.push(error);
     }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1)
+      throw new AggregateError(errors, "test and cleanup failed");
   }, 30_000);
 }
