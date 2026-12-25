@@ -11,6 +11,10 @@ export const CLOUD_REPLY_REFRESH_DISABLE_ENV =
 export const CLOUD_REPLY_REFRESH_RESPAWN_MS = 10_000;
 export const CLOUD_REPLY_REFRESH_SPAWN_META =
   "cloud_reply_refresher_spawned_at";
+export const CLOUD_REPLY_REFRESH_BASELINE_WASM_ARGS: readonly string[] = [
+  "--no-wasm-dynamic-tiering",
+  "--no-wasm-tier-up",
+];
 export const CLOUD_REPLY_REFRESH_DEVICE: RegExp = /^[^\s/\\]{1,256}$/;
 
 const recentSpawns = new Map<string, number>();
@@ -140,7 +144,10 @@ export function startCloudReplyRefresher(
     void handoff
       .start(
         executable,
-        [options.entrypoint ?? cloudReplyRefresherEntrypoint()],
+        [
+          ...CLOUD_REPLY_REFRESH_BASELINE_WASM_ARGS,
+          options.entrypoint ?? cloudReplyRefresherEntrypoint(),
+        ],
         {
           cwd: options.cwd,
           env: cloudReplyRefresherEnvironment(config, options.env),
