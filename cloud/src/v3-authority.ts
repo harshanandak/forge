@@ -57,6 +57,37 @@ export const RELEASE_REFUSALS = RENEW_REFUSALS;
 export const trackerValid = (result: unknown) =>
   validators.validateTrackerItem(result).ok;
 
+const APPLY_REFUSALS = ["INPUT_INVALID", "INPUT_CONFLICT"];
+function applyOutcomeValid(result: unknown) {
+  if (
+    !isObject(result) ||
+    !["applied,items", "applied,head,items"].includes(keysOf(result)) ||
+    ("head" in result && (!isNat(result.head) || !result.head)) ||
+    !Array.isArray(result.items) ||
+    result.applied !== result.items.length ||
+    !result.items.length ||
+    result.items.length > 100
+  )
+    return false;
+  const seen = new Set<string>();
+  for (const item of result.items) {
+    if (
+      !isObject(item) ||
+      keysOf(item) !== "digest,key,revision" ||
+      typeof item.key !== "string" ||
+      !/^r[1-9]\d*$/.test(item.key) ||
+      !isNat(Number(item.key.slice(1))) ||
+      seen.has(item.key) ||
+      !isNat(item.revision) ||
+      !item.revision ||
+      (item.digest !== null && !isDigest(item.digest))
+    )
+      return false;
+    seen.add(item.key);
+  }
+  return true;
+}
+
 function linkOutcomeValid(result: unknown): boolean {
   if (!validators.validateStateRecord(result).ok || !isObject(result))
     return false;
@@ -153,29 +184,32 @@ function outcomeFault(
   if (!isObject(outcome) || !isObject(outcome.scope)) return "outcome shape";
   const { scope, result } = outcome;
   const command = typed ?? scope.family === "command";
-  const codes = !command
-    ? REFUSALS
-    : op === "issue.renew"
-      ? RENEW_REFUSALS
-      : op === "issue.release"
-        ? RELEASE_REFUSALS
-        : op === "issue.comment"
-          ? COMMENT_REFUSALS
-          : op === "issue.link"
-            ? LINK_REFUSALS
-            : op === "issue.close"
-              ? CLOSE_REFUSALS
-              : op === "memory.add" ||
-                  op === "memory.propose-forget" ||
-                  op === "decision.propose"
-                ? MEMORY_REFUSALS
-                : op === "cloud.block-register"
-                  ? BLOCK_REFUSALS
-                  : op === "cloud.head-write"
-                    ? HEAD_REFUSALS
-                    : grant
-                      ? CLAIM_REFUSALS
-                      : UPDATE_REFUSALS;
+  const codes =
+    op === "issue.apply"
+      ? APPLY_REFUSALS
+      : !command
+        ? REFUSALS
+        : op === "issue.renew"
+          ? RENEW_REFUSALS
+          : op === "issue.release"
+            ? RELEASE_REFUSALS
+            : op === "issue.comment"
+              ? COMMENT_REFUSALS
+              : op === "issue.link"
+                ? LINK_REFUSALS
+                : op === "issue.close"
+                  ? CLOSE_REFUSALS
+                  : op === "memory.add" ||
+                      op === "memory.propose-forget" ||
+                      op === "decision.propose"
+                    ? MEMORY_REFUSALS
+                    : op === "cloud.block-register"
+                      ? BLOCK_REFUSALS
+                      : op === "cloud.head-write"
+                        ? HEAD_REFUSALS
+                        : grant
+                          ? CLAIM_REFUSALS
+                          : UPDATE_REFUSALS;
   const archived = replay && (command || outcome.status !== "ok");
   const liveKeys = result === undefined ? OUTCOME_KEYS : REFUSAL_KEYS;
   if (
@@ -214,6 +248,8 @@ function outcomeFault(
         ? undefined
         : "resume result";
   if (command && outcome.status === "ok") {
+    if (op === "issue.apply")
+      return applyOutcomeValid(result) ? undefined : "command result";
     if (op === "issue.release")
       return validators.validateItemRef(result).ok
         ? undefined
@@ -501,21 +537,24 @@ export function sealedAuthorityValid(
       resumeOutcome(outcome, time) !== undefined
     );
   const released = isObject(lease) && lease.releasedAt !== undefined;
-  const operation = released
-    ? "issue.release"
-    : outcome.status === "ok" && linkOutcomeValid(outcome.result)
-      ? "issue.link"
-      : outcome.status === "ok" && noteOutcomeValid(outcome.result)
-        ? "memory.add"
-        : outcome.status === "ok" && forgetOutcomeValid(outcome.result)
-          ? "memory.propose-forget"
-          : outcome.status === "ok" && decisionOutcomeValid(outcome.result)
-            ? "decision.propose"
-            : outcome.status === "ok" && blockOutcomeValid(outcome.result)
-              ? "cloud.block-register"
-              : outcome.status === "ok" && headOutcomeValid(outcome.result)
-                ? "cloud.head-write"
-                : undefined;
+  const operation =
+    outcome.status === "ok" && applyOutcomeValid(outcome.result)
+      ? "issue.apply"
+      : released
+        ? "issue.release"
+        : outcome.status === "ok" && linkOutcomeValid(outcome.result)
+          ? "issue.link"
+          : outcome.status === "ok" && noteOutcomeValid(outcome.result)
+            ? "memory.add"
+            : outcome.status === "ok" && forgetOutcomeValid(outcome.result)
+              ? "memory.propose-forget"
+              : outcome.status === "ok" && decisionOutcomeValid(outcome.result)
+                ? "decision.propose"
+                : outcome.status === "ok" && blockOutcomeValid(outcome.result)
+                  ? "cloud.block-register"
+                  : outcome.status === "ok" && headOutcomeValid(outcome.result)
+                    ? "cloud.head-write"
+                    : undefined;
   const grant =
     (lease !== undefined && !released) ||
     (typeof outcome.status === "string" &&
@@ -560,6 +599,7 @@ export function authorityFault(
   const release = operation === "issue.release";
   const command =
     create ||
+    operation === "issue.apply" ||
     operation === "issue.update" ||
     operation === "issue.comment" ||
     operation === "issue.link" ||

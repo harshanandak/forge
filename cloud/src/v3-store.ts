@@ -1,3 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  isPublisherGrant,
+  type TrustedPublisherGrant,
+} from "./v3-publisher.ts";
 import {
   type LaneControlGlobal,
   type LaneControlIssue,
@@ -291,6 +296,7 @@ export const V3_APPROVALS = "cloud_v3_approvals";
 export const V3_APPROVAL_BROWSER = "cloud_v3_approval_browser";
 export const HOSTED_ROUTING_TABLE = "cloud_hosted_routing";
 const priorV3Tables = [
+  "cloud_v3_publisher",
   ...tables,
   V3_TOKENS,
   V3_APPROVALS,
@@ -2605,6 +2611,26 @@ export function appendV3Frames(
 
 export { append };
 
+interface WritePolicy {
+  localSource: string | undefined;
+  publisher?: TrustedPublisherGrant;
+}
+const policy = new AsyncLocalStorage<WritePolicy>();
+export function withV3WritePolicy<T>(value: WritePolicy, run: () => T): T {
+  return policy.run(value, run);
+}
+export function checkLocalSourceWrite() {
+  const current = policy.getStore();
+  if (
+    current?.localSource &&
+    !isPublisherGrant(current.publisher, current.localSource)
+  )
+    throw fail(
+      "INPUT_CONFLICT",
+      "This project is published from its local Forge store. Make changes there.",
+    );
+}
+
 function append(
   db: SqlDatabase,
   seal: Seal,
@@ -2647,10 +2673,12 @@ function append(
     if (
       batch.some(
         (frame) => !isObject(frame) || frame.operation !== "lease.release",
-      ) &&
-      isV3Held(db, seal)
-    )
-      throw fail("INPUT_CONFLICT", "The project is held for migration");
+      )
+    ) {
+      if (isV3Held(db, seal))
+        throw fail("INPUT_CONFLICT", "The project is held for migration");
+      checkLocalSourceWrite();
+    }
     if (bodies.some((body) => Buffer.byteLength(body) > PAGE_BYTES))
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",
@@ -3575,6 +3603,7 @@ export function inboundRenewal(
   },
   now: number,
 ): LeaseRecord | undefined {
+  checkLocalSourceWrite();
   const { subject, holder, generation, ttlMs } = renew;
   const decision = decideLease(current, {
     mode: "held",

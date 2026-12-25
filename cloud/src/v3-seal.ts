@@ -532,3 +532,13 @@ export const verifyBrowserRow = (
 
 export const approvalPayloadDigest = (seal: Seal, row: ApprovalFields) =>
   digestValue(approvalParts(seal, row));
+
+const publisherParts = (seal: Seal, body: string) => [
+  "forge/v3/publisher/1",
+  seal.scope,
+  body,
+];
+export const signPublisher = (seal: Seal, body: string) =>
+  sealed(seal, publisherParts(seal, body));
+export const verifyPublisher = (seal: Seal, body: string, mac: unknown) =>
+  authentic(seal, publisherParts(seal, body), mac);

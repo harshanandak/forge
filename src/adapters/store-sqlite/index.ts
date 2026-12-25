@@ -709,6 +709,7 @@ function assertStandaloneJournal(path: string): void {
 
 type Inspection = {
   pinned: number | undefined;
+  head?: () => string;
   wal?: Buffer;
   scratch?: Buffer;
   changes: number;
@@ -771,6 +772,7 @@ function walRevision(
 }
 
 function inspectionStamp(path: string, inspection: Inspection): string {
+  const head = inspection.head?.();
   const counter = Buffer.alloc(4);
   const count =
     inspection.pinned === undefined
@@ -791,7 +793,7 @@ function inspectionStamp(path: string, inspection: Inspection): string {
       if (!file) return "missing";
       const revision =
         suffix === ""
-          ? counter.subarray(0, count).toString("hex")
+          ? (head ?? counter.subarray(0, count).toString("hex"))
           : suffix === "-wal" && file.isFile() && file.size > 0n
             ? walRevision(path + suffix, file, inspection)
             : "";
@@ -824,13 +826,13 @@ function inspectExisting(
   connect: Awaited<ReturnType<typeof loadBinding>>,
   verify: (db: SqlDatabase) => void,
   fs: DirectorySyncPort | undefined,
-  pinned: number,
+  pinned: number | undefined,
   allowCopy = true,
   inspection: Inspection = {
     pinned,
     changes: 0,
   },
-  copyOnly?: { afterCopy: (() => void) | undefined },
+  copyFile: (from: string, to: string) => void = copyFileSync,
 ): string {
   const before = inspectionStamp(path, inspection);
   const assertStable = () => {
@@ -853,7 +855,7 @@ function inspectExisting(
     try {
       const header = Buffer.alloc(100);
       if (
-        copyOnly !== undefined ||
+        pinned === undefined ||
         readSync(pinned, header, 0, header.length, 0) !== header.length ||
         header[18] !== 1 ||
         header[19] !== 1 ||
@@ -882,21 +884,20 @@ function inspectExisting(
   try {
     directory = makePrivateTempDirectory(join(tmpdir(), ".forge-inspect-"), fs);
     const copy = join(directory, "state.sqlite");
-    copyFileSync(path, copy);
-    copyOnly?.afterCopy?.();
+    copyFile(path, copy);
     adoptPrivateFile(copy, fs);
     for (const suffix of sidecars) {
       const entry = lstatSync(path + suffix, { throwIfNoEntry: false });
       if (!entry) continue;
       if (!entry.isFile())
         throw new Error("Store sidecar is not a regular file");
-      copyFileSync(path + suffix, copy + suffix);
+      copyFile(path + suffix, copy + suffix);
       adoptPrivateFile(copy + suffix, fs);
       if (suffix === "-journal") assertStandaloneJournal(copy + suffix);
     }
     assertStable();
     inspect(copy, false);
-    if (!copyOnly) assertStable();
+    if (pinned !== undefined) assertStable();
     return before;
   } catch (error) {
     failure = inspectionFailure(path, inspection, before, error);
@@ -910,38 +911,49 @@ function inspectExisting(
 export async function readStoreCopy<T>(
   file: string,
   read: (db: SqlDatabase) => T,
-  afterCopy?: () => void,
+  run: (...paths: readonly string[]) => {
+    readonly status: number | null;
+    readonly stdout: string;
+  },
+  security?: PrivateFileGuard,
 ): Promise<T> {
   const connect = await loadBinding();
   const path = realStorePath(resolve(file));
   if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
   const before = lstatSync(path, { bigint: true });
   assertSingleLink(path, before);
-  const fd = openStoreFile(path, true, undefined, true, false);
-  try {
-    const pin = fstatSync(fd, { bigint: true });
-    assertSingleLink(path, pin);
-    if (pin.dev !== before.dev || pin.ino !== before.ino)
-      throw new StoreRestoringError();
-    let result!: T;
-    inspectExisting(
-      path,
-      connect,
-      (db) => {
-        db.exec("PRAGMA query_only=ON; BEGIN");
-        result = read(db);
-      },
-      undefined,
-      fd,
-      true,
-      undefined,
-      { afterCopy },
-    );
-    if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
-    return result;
-  } finally {
-    closeSync(fd);
-  }
+  const raw = (...paths: string[]): string => {
+    const { status, stdout } = run(...paths);
+    const reply = (status === 0 ? JSON.parse(stdout) : {}) as {
+      head?: string;
+      code?: string;
+    };
+    if (reply.head === undefined)
+      throw Object.assign(new Error("Store file could not be read"), reply);
+    return reply.head;
+  };
+  let result!: T;
+  inspectExisting(
+    path,
+    connect,
+    (db) => {
+      db.exec("PRAGMA query_only=ON; BEGIN");
+      result = read(db);
+    },
+    security && securedFileOps(security),
+    undefined,
+    true,
+    { pinned: undefined, changes: 0, head: () => raw(path) },
+    raw,
+  );
+  const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (
+    existsSync(path + ".restore-lock") ||
+    current?.dev !== before.dev ||
+    current.ino !== before.ino
+  )
+    throw new StoreRestoringError();
+  return result;
 }
 
 export function createSqliteStore(

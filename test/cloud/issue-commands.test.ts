@@ -2863,6 +2863,8 @@ const OWNER_READS = new Set([
   "SELECT body FROM state_records WHERE namespace=? AND key>=? AND key<? ORDER BY key",
   "SELECT body FROM state_records WHERE namespace=? AND key>=? ORDER BY key",
   "SELECT body FROM state_leases WHERE namespace=? AND subject=?",
+  "SELECT subject,body FROM state_leases WHERE namespace=? AND subject>=? AND subject<? ORDER BY subject",
+  "SELECT subject,body FROM state_leases WHERE namespace=? AND subject>=? ORDER BY subject",
 ]);
 const readView = (db: Database, refused: string[]): SqlDatabase => {
   const deny = (what: string) => (): never => {

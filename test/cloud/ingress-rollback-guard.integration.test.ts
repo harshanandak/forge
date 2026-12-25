@@ -123,7 +123,9 @@ test("Worker ingress holds every route unavailable before any Durable Object, MC
       },
     },
   };
-  const routes: readonly (readonly [string, string, boolean])[] = [
+  const admin = "Bearer fixture-admin";
+  const publisher = `Bearer fpt_${"0".repeat(16)}.${"A".repeat(43)}`;
+  const routes: readonly (readonly [string, string, boolean, string?])[] = [
     ["POST", "/p/a/command", false],
     ["POST", "/p/a/state/read", true],
     ["POST", "/p/a/claim", false],
@@ -142,6 +144,16 @@ test("Worker ingress holds every route unavailable before any Durable Object, MC
     ["POST", "/mcp", false],
     ["POST", "/p/a/mcp", false],
     ["GET", "/.well-known/poppy.json", false],
+    ["GET", "/p/a/inventory", false, publisher],
+    ["GET", "/p/a/inventory", false, ""],
+    ["GET", "/p/a/inventory", false],
+    ["POST", "/p/a/inventory", false, publisher],
+    ["GET", "/p/unadmitted/inventory", false, publisher],
+    ["POST", "/p/a/apply", false, publisher],
+    ["POST", "/p/a/apply", false, ""],
+    ["POST", "/p/a/apply", false],
+    ["GET", "/p/a/apply", false, publisher],
+    ["POST", "/p/unadmitted/apply", false, publisher],
   ];
   const configured = createConfiguredWorker(
     () => {
@@ -171,11 +183,11 @@ test("Worker ingress holds every route unavailable before any Durable Object, MC
   ] as const) {
     const env = { ...baseEnv, [MIN_FORMAT_VAR]: minFormat };
     for (const target of entrypoints) {
-      for (const [method, path, isState] of routes) {
+      for (const [method, path, isState, authorization = admin] of routes) {
         const response = await target.fetch(
           new Request(`${ORIGIN}${path}`, {
             method,
-            headers: { Authorization: "Bearer fixture-admin" },
+            headers: authorization ? { Authorization: authorization } : {},
             ...(method === "POST" ? { body: "{}" } : {}),
           }),
           env,
