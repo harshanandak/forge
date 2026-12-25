@@ -479,3 +479,17 @@ test("a store fenced for restore stays recognisable without its path", async () 
   expect(error).toBeInstanceOf(StoreRestoringError);
   expect(error).toMatchObject({ code: "restoring" });
 }, 10000);
+
+test("a store under a cloud folder root is refused without its path", async () => {
+  using f = fixture();
+  const previous = process.env.OneDrive;
+  process.env.OneDrive = f.root;
+  using _restore = {
+    [Symbol.dispose]() {
+      if (previous === undefined) delete process.env.OneDrive;
+      else process.env.OneDrive = previous;
+    },
+  };
+  const error = await pathFreeFailure(f.root, () => f.read());
+  expect(error.message).toBe(unreadable);
+}, 10000);
