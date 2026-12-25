@@ -711,7 +711,7 @@ export async function enrollment(
     zoneId,
     assignmentGeneration,
   };
-  const fence = JSON.stringify(scope);
+  const fence = JSON.stringify({ ...scope, signingPublicKey });
   return {
     zoneId,
     challengeScope: {
