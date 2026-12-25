@@ -133,7 +133,9 @@ export function joinedLabels(labels: unknown): string[] {
 
 const ascii = (text: string) => !/[^\p{ASCII}]/u.test(text);
 
-export function repeatMatcher(part: string) {
+export function repeatMatcher(
+  part: string,
+): ((text: string) => boolean) | undefined {
   if ([...part].length < 4 || /^[a-z]+$/.test(part)) return undefined;
   const pattern = new RegExp(
     "(?<![\\p{L}\\p{N}])" + RegExp.escape(part) + "(?![\\p{L}\\p{N}])",
