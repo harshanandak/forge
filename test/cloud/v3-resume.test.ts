@@ -1,3 +1,4 @@
+import { publisher } from "../../cloud/src/v3-publisher.ts";
 import {
   createHash,
   createHmac,
@@ -1151,5 +1152,33 @@ test("a restore leaves an expired unreleased lease unchanged so its old holder i
   expect(stale.body).toMatchObject({
     ok: false,
     error: { code: "LEASE_STALE" },
+  });
+});
+
+test("inventory stays readable across promotion and resume", async () => {
+  const { f, token, approval } = await resumed();
+  using _db = f.db;
+  const grant = publisher(
+    writableStore(f.storage),
+    f.seal(),
+    "a",
+    "owner",
+    { action: "create", source: "store-a", ttlMs: 60000 },
+    Date.now(),
+  );
+  if (!grant || !("token" in grant)) throw new Error("Missing publisher");
+  const read = () =>
+    f.send("inventory", undefined, {
+      authorization: "Bearer " + grant.token,
+      "X-Forge-Publisher-Source": "store-a",
+    });
+  expect(await read()).toMatchObject({
+    status: 200,
+    body: { value: { items: [] } },
+  });
+  expect((await resume(f, token.token, approval.id)).status).toBe(200);
+  expect(await read()).toMatchObject({
+    status: 200,
+    body: { value: { items: [] } },
   });
 });

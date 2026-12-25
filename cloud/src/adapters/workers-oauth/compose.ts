@@ -314,7 +314,11 @@ export function createConfiguredWorker(
       env: Parameters<typeof worker.fetch>[1] &
         Readonly<Record<string, unknown>>,
     ) {
-      if (carriesPublisher(request)) return worker.fetch(request, env);
+      if (
+        carriesPublisher(request) ||
+        routeOf(new URL(request.url).pathname) === "inventory"
+      )
+        return worker.fetch(request, env);
       request = stripAgentHeaders(request);
       const held = ingressFormatRefusal(request, env);
       if (held) return held;

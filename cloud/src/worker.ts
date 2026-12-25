@@ -211,9 +211,33 @@ const legacyWorker = {
       env: Readonly<Record<string, unknown>>,
     ) => ClerkMcpPort | undefined,
   ): Promise<Response> {
+    const inventory = PATH.exec(new URL(request.url).pathname);
+    if (inventory?.[2] === "inventory" && !inventory[3]) {
+      const held = ingressFormatRefusal(request, env);
+      if (held) return held;
+      if (request.method !== "GET")
+        return unauthorized(request, "UNKNOWN_COMMAND", "Unknown route", 404);
+      const project = inventory[1]!;
+      if (!isAdmitted(env, project)) return refuseUnadmitted(request);
+      const token = bearer(request);
+      if (!token)
+        return unauthorized(
+          request,
+          "AUTH_REQUIRED",
+          "A bearer token is required",
+        );
+      if (!token.startsWith("fpt_") || token === env.ADMIN_TOKEN)
+        return unauthorized(
+          request,
+          "AUTH_FORBIDDEN",
+          "Publisher login required",
+          403,
+        );
+      return env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(request);
+    }
     if (carriesPublisher(request)) {
       const route = routeOf(new URL(request.url).pathname);
-      if (route === "inventory" || route === "apply")
+      if (route === "apply")
         return unauthorized(request, "UNKNOWN_COMMAND", "Unknown route", 404);
       return unauthorized(
         request,
@@ -510,7 +534,11 @@ export function createWorker(
         pilot,
         clerkMcp,
       );
-      if (routeOf(new URL(request.url).pathname) === "publisher") {
+      if (
+        ["publisher", "inventory"].includes(
+          routeOf(new URL(request.url).pathname),
+        )
+      ) {
         const response = new Response(result.body, result);
         response.headers.set("Cache-Control", "no-store");
         return response;

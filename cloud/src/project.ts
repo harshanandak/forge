@@ -1,4 +1,5 @@
-import { publisher } from "./v3-publisher.ts";
+import { inventoryPageV3 } from "./v3-inventory.ts";
+import { authorize as authorizePublisher, publisher } from "./v3-publisher.ts";
 import { reserved, refused } from "./mirror/index.ts";
 // One Durable Object per project: Forge's state owner and lease contract behind four endpoints.
 //   POST claim    { subject, holder, ttlMs, requestId }
@@ -2183,13 +2184,16 @@ export class Project {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const response = carriesPublisher(request)
-      ? Response.json(
-          failed(fail("AUTH_FORBIDDEN", "Publisher token refused").error),
-          { status: 403 },
-        )
-      : await this.#fetchProject(request);
-    if (new URL(request.url).pathname.split("/")[3] === "publisher")
+    const route = new URL(request.url).pathname.split("/")[3];
+    const response =
+      carriesPublisher(request) &&
+      !(route === "inventory" && request.method === "GET")
+        ? Response.json(
+            failed(fail("AUTH_FORBIDDEN", "Publisher token refused").error),
+            { status: 403 },
+          )
+        : await this.#fetchProject(request);
+    if (route === "publisher" || route === "inventory")
       response.headers.set("Cache-Control", "no-store");
     return response;
   }
@@ -2233,6 +2237,7 @@ export class Project {
         if (
           response.status < 400 &&
           routeName !== "publisher" &&
+          routeName !== "inventory" &&
           !readingHold &&
           !this.#v3Rearm &&
           new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
@@ -2276,6 +2281,42 @@ export class Project {
         )
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
+      }
+      if (route === "inventory") {
+        if (request.method !== "GET" || segments.length !== 4 || !pathProject)
+          throw fail("UNKNOWN_COMMAND", "Unknown inventory route");
+        const project =
+          this.#ownProjects.length === 1 ? this.#ownProjects[0] : undefined;
+        const prefix = idPrefixOf(this.#env, project);
+        if (
+          !project ||
+          !data.root ||
+          !this.#selection.selected ||
+          typeof prefix !== "string" ||
+          !prefix
+        )
+          throw fail("INPUT_CONFLICT", "A selected v3 project is required");
+        const token = bearer(request);
+        if (!token) throw fail("AUTH_REQUIRED", "A bearer token is required");
+        if (!token.startsWith("fpt_") || token === this.#env.ADMIN_TOKEN)
+          throw fail("AUTH_FORBIDDEN", "Publisher login required");
+        const db = writableStore(this.#storage);
+        const seal = this.#seal();
+        authorizePublisher(
+          db,
+          seal,
+          project,
+          request.headers.get("X-Forge-Publisher-Source") ?? "",
+          token,
+          Date.now(),
+        );
+        const value = inventoryPageV3(
+          db,
+          this.#image(db, seal),
+          prefix,
+          url.searchParams,
+        );
+        return Response.json({ ok: true, value });
       }
       if (route === "publisher" && pathProject && segments.length === 4) {
         if (!data.root) throw fail("INPUT_CONFLICT", "A v3 root is required");
