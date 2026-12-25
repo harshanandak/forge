@@ -2522,7 +2522,10 @@ async function assemble(
       }
       const current = snapshot(call, true);
       const candidates = [...current.candidates];
-      if (!call.inProject && !current.show.configured && !current.fallback) {
+      if (
+        !candidates.some(({ op }) => op === "cloud.remote-hold") &&
+        !current.fallback
+      ) {
         const required = requestedOp === "remote.hold";
         const cloud = deviceHold(call, current.show, required);
         const hold = cloud.candidates.find(
@@ -3511,6 +3514,13 @@ async function assemble(
         ) {
           if (request.op !== "cloud.remote-hold")
             refuse("INPUT_INVALID", "This operation requires a Forge project.");
+        }
+        if (
+          !mcp &&
+          request.op === "cloud.remote-hold" &&
+          !current.fallback &&
+          !current.candidates.some(({ op }) => op === request.op)
+        ) {
           current = deviceHold(call, current.show, true);
         }
         let target = current.candidates.find(
