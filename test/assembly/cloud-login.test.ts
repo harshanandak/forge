@@ -2983,3 +2983,73 @@ test("a host key change whose credential save fails tells the caller the new hos
     r.sb.close();
   }
 }, 30_000);
+
+test("login with only --origin binds the project from the matching saved tunnel login", async () => {
+  const r = rig();
+  try {
+    const tunnelOne = "https://one.trycloudflare.com";
+    const tunnelTwo = "https://two.trycloudflare.com";
+    const project = "alpha";
+    const store = credentialStore(openCloudFiles(r.sb.home), {
+      wait: () => Promise.resolve(),
+      handles: r.handles,
+    });
+    const firstSaved = entry(r.clk.now(), {
+      origin: tunnelOne,
+      project,
+      id: "aaaaaaaaaaaaaaaa",
+      token: tokenFor("aaaaaaaaaaaaaaaa", "A".repeat(43)),
+    });
+    const secondSaved = entry(r.clk.now(), {
+      origin: tunnelTwo,
+      project,
+      id: "bbbbbbbbbbbbbbbb",
+      token: tokenFor("bbbbbbbbbbbbbbbb", "B".repeat(43)),
+    });
+    await store.save(firstSaved);
+    await store.save(secondSaved);
+    const { envelope, net, exit } = await login(
+      r,
+      [() => json(startBody({ project })), pending, goodPoll(r)],
+      {},
+      { origin: tunnelOne },
+    );
+    expect(exit).toBe(0);
+    expect(envelope).toMatchObject({
+      ok: true,
+      op: "cloud.login",
+      status: "OK",
+      result: {
+        origin: tunnelOne,
+        project,
+        tokenId: "0123456789abcdef",
+      },
+    });
+    expectNoSecrets(envelope, r.lines);
+    expect(net.calls.map((c) => c.url)).toEqual([
+      `${tunnelOne}/p/${project}/loginstart`,
+      `${tunnelOne}/p/${project}/loginpoll`,
+      `${tunnelOne}/p/${project}/loginpoll`,
+    ]);
+    expect(JSON.parse(read(r.sb.binding) ?? "")).toEqual(
+      bindingFor({ origin: tunnelOne, project }),
+    );
+    const readStore = credentialStore(openCloudFiles(r.sb.home), {
+      handles: r.handles,
+    });
+    const refreshed = await resolveCredential(
+      readStore,
+      { origin: tunnelOne, identity: PROJECT_ID, project },
+      r.clk.now(),
+    );
+    expect(refreshed.token).toBe(tokenFor());
+    const sibling = await resolveCredential(
+      readStore,
+      { origin: tunnelTwo, identity: PROJECT_ID, project },
+      r.clk.now(),
+    );
+    expect(sibling.token).toBe(secondSaved.token);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
