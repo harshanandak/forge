@@ -329,11 +329,8 @@ test("an unremovable leftover folder does not fail inspection or leak paths", as
     output += String(chunk);
     return true;
   });
-  let holdFd: number | undefined;
   let restoreUnlink: (() => void) | undefined;
-  if (process.platform === "win32")
-    holdFd = nodeFs.openSync(join(locked, "state.sqlite"), "r");
-  else if (process.geteuid?.() === 0) {
+  if (process.platform === "win32" || process.geteuid?.() === 0) {
     const realUnlink = nodeFs.unlinkSync;
     const spy = spyOn(nodeFs, "unlinkSync").mockImplementation((target) => {
       if (String(target).startsWith(locked))
@@ -352,7 +349,6 @@ test("an unremovable leftover folder does not fail inspection or leak paths", as
     stdout.mockRestore();
     stderr.mockRestore();
     restoreUnlink?.();
-    if (holdFd !== undefined) nodeFs.closeSync(holdFd);
     if (process.platform !== "win32") nodeFs.chmodSync(locked, 0o700);
   }
 }, 30_000);
