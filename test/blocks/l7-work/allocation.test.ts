@@ -23,7 +23,7 @@ type Aggregates = {
   count(prefix: string): number;
   maxNumber(prefix: string): number;
 };
-const readSetLookup = "SELECT r.body FROM json_each(?) w";
+const readSetLookup = "SELECT w.key AS position, r.body FROM json_each(?) w";
 const namespace = "forge/work";
 const actor = { kind: "agent" as const, id: "allocation" };
 const globals = globalThis as Record<string, unknown>;
