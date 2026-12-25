@@ -7,6 +7,8 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  writeFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -497,4 +499,34 @@ test.skipIf(!windows)(
     }
   },
   30_000,
+);
+
+test.each(["read", "stage"])(
+  "cloud %s refuses a file replaced during its private-file check",
+  (operation) => {
+    const s = sandbox();
+    try {
+      const staging = operation === "stage";
+      if (!staging)
+        createDeviceFiles(
+          s.home,
+          hook(() => false),
+          "cloud",
+        ).write(NAME, "original");
+      const security = hook((path) => {
+        if (staging ? path.endsWith(".new") : path === s.file) {
+          renameSync(path, path + ".old");
+          writeFileSync(path, "replacement", { mode: 0o600 });
+        }
+        return false;
+      });
+      const files = createDeviceFiles(s.home, security, "cloud");
+      integrity(() =>
+        staging ? files.write(NAME, "replacement") : files.read(NAME),
+      );
+    } finally {
+      s.close();
+    }
+  },
+  20_000,
 );
