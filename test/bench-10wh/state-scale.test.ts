@@ -292,6 +292,12 @@ for (const count of [20, 500, 5000]) {
       );
       measureSync(
         "issue.board.all",
+        { area: "work", count, held: Math.min(20, count), mode: "rw" },
+        rw.counter,
+        () => workOps["issue.board"]!({ input: { limit: 20 }, services: rw.services }),
+      );
+      measureSync(
+        "issue.board.all",
         { area: "work", count, held: Math.min(20, count), mode: "ro" },
         ro.counter,
         () => workOps["issue.board"]!({ input: { limit: 20 }, services: ro.services }),
@@ -345,14 +351,18 @@ for (const count of [20, 500, 5000]) {
         },
         { warmup: 1, samples: 5 },
       );
+      const unblockedIds: string[] = [];
+      for (let i = 1; i <= count; i++) {
+        if (i % 5 !== 0 && !(i > 3 && i % 4 === 0)) unblockedIds.push(`work-${i}`);
+      }
       let cl = 0;
       measureSync(
         "issue.claim",
         { area: "work", count, mode: "rw" },
         rw.counter,
         () => {
+          const id = unblockedIds[cl % unblockedIds.length]!;
           cl += 1;
-          const id = `work-${Math.min(count, 2 + cl * 5)}`;
           return workOps["issue.claim"]!({
             input: { id, ttlSeconds: 3600 },
             services: rw.makeClaimServices(`claim-${cl}`),
@@ -366,8 +376,8 @@ for (const count of [20, 500, 5000]) {
         { area: "work", count, mode: "rw" },
         rw.counter,
         async () => {
+          const id = unblockedIds[(unblockedIds.length - 1 - x) % unblockedIds.length]!;
           x += 1;
-          const id = `work-${Math.min(count, 3 + x * 5)}`;
           return workOps["issue.close"]!({
             input: { id, withoutReceipt: "benchmark close measurement" },
             services: rw.services,

@@ -195,14 +195,26 @@ test("cli strace fsync count if available", async () => {
       ["strace.issue.comment", ["issue", "comment", "work-1", "--body", "strace"]],
     ] as const) {
       const proc = Bun.spawn(
-        ["strace", "-f", "-e", "trace=fsync,fdatasync", "node", binPath, ...args],
+        ["strace", "-f", "-y", "-e", "trace=fsync,fdatasync", "node", binPath, ...args],
         { cwd: p.dir, env, stdout: "pipe", stderr: "pipe" },
       );
       const stderr = await new Response(proc.stderr).text();
       const exitCode = await proc.exited;
-      const fsyncs = (stderr.match(/\bfsync\(/g) ?? []).length;
+      const fsyncMatches = [...stderr.matchAll(/\bfsync\(\d+<([^>]*)>\)/g)];
       const fdatasyncs = (stderr.match(/\bfdatasync\(/g) ?? []).length;
-      emitBench({ name: label, exitCode, fsyncs, fdatasyncs });
+      const byTarget: Record<string, number> = {};
+      for (const m of fsyncMatches) {
+        const raw = m[1] ?? "unknown";
+        const key = raw.split("/").slice(-2).join("/");
+        byTarget[key] = (byTarget[key] ?? 0) + 1;
+      }
+      emitBench({
+        name: label,
+        exitCode,
+        fsyncs: (stderr.match(/\bfsync\(/g) ?? []).length,
+        fdatasyncs,
+        byTarget,
+      });
     }
   } finally {
     p.cleanup();

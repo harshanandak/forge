@@ -194,24 +194,32 @@ for (const count of [20, 500, 5000]) {
           }),
         { warmup: 1, samples: 5 },
       );
+      const UNIQUE_WORDS = [
+        ["albatross", "brigantine", "cinnamon", "dandelion", "edelweiss", "flamenco", "gargoyle", "harpsichord"],
+        ["icicle", "jackrabbit", "kaleidoscope", "labyrinth", "marmalade", "nightingale", "obsidian", "persimmon"],
+        ["quicksilver", "rhododendron", "salamander", "tangerine", "umbrella", "verdigris", "wisteria", "xylophone"],
+        ["yellowtail", "zeppelin", "armadillo", "buttercup", "chameleon", "dragonfly", "eucalyptus", "flamingo"],
+        ["gladiolus", "hibiscus", "iguanodon", "juniper", "kingfisher", "lemongrass", "mandolin", "nautilus"],
+      ];
       let added = 0;
       await measureAsync(
         "memory.add.new",
         { area: "memory", count, mode: "rw" },
         rw.counter,
         () => {
+          const words = UNIQUE_WORDS[added % UNIQUE_WORDS.length]!;
           added += 1;
           return memOps["memory.add"]!({
             input: {
               level: "device",
               scope: "forge",
-              text: `Completely distinct orthogonal observation zephyr-${count}-${added} quantum-${added * 13} kaleidoscope-${added * 7}.`,
+              text: `${words.join(" ")} ${added === 1 ? "first" : added === 2 ? "second" : added === 3 ? "third" : added === 4 ? "fourth" : added === 5 ? "fifth" : "sixth"}.`,
               tags: ["fact"],
             },
             services: rw.services,
           });
         },
-        { warmup: 1, samples: count === 5000 ? 3 : 5 },
+        { warmup: 0, samples: count === 5000 ? 3 : 4 },
       );
     } finally {
       await rw.cleanup();

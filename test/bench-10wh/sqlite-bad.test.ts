@@ -211,13 +211,17 @@ test("bad: large WAL open and inspectExisting", async () => {
     }
     raw.close();
 
+    const { copyFileSync } = await import("node:fs");
     const times: number[] = [];
     let lastErr: string | undefined;
+    let measuredWalBytes = 0;
     for (let i = 0; i < 3; i++) {
+      const snapDir = mkdtempSync(join(tmpdir(), "forge-bench-walsnap-"));
+      const snapDb = join(snapDir, "state.sqlite");
       const r2 = new Database(dbPath);
       r2.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
       r2.exec(
-        "UPDATE state_records SET body = body WHERE namespace='forge/work'",
+        "UPDATE state_records SET body = body || ' ' WHERE namespace='forge/work'",
       );
       let wb = 0;
       try {
@@ -225,11 +229,12 @@ test("bad: large WAL open and inspectExisting", async () => {
       } catch {
         wb = 0;
       }
-      r2.exec("BEGIN;");
-      r2.query("SELECT COUNT(*) FROM state_records").get();
+      copyFileSync(dbPath, snapDb);
+      if (wb > 0) copyFileSync(walPath, `${snapDb}-wal`);
+      r2.close();
       const t0 = performance.now();
-      const res = await createSqliteStore(dir).open({
-        path: dbPath,
+      const res = await createSqliteStore(snapDir).open({
+        path: snapDb,
         readOnly: false,
         busyTimeoutMs: 500,
         verifyExisting: (db) => {
@@ -237,17 +242,14 @@ test("bad: large WAL open and inspectExisting", async () => {
         },
       });
       const dt = performance.now() - t0;
-      r2.exec("ROLLBACK;");
-      r2.close();
       if (!res.ok) {
         lastErr = res.unavailable.reason;
-        times.push(dt);
-        walBytes = wb;
-        continue;
+      } else {
+        await res.handle.close();
       }
-      await res.handle.close();
       times.push(dt);
-      walBytes = wb;
+      measuredWalBytes = wb;
+      rmSync(snapDir, { recursive: true, force: true });
     }
     const sorted = [...times].sort((a, b) => a - b);
     emitBench({
@@ -255,7 +257,7 @@ test("bad: large WAL open and inspectExisting", async () => {
       area: "sqlite",
       count,
       dbBytes,
-      walBytes,
+      walBytes: measuredWalBytes,
       lastErr,
       samples: sorted.length,
       minMs: Number(sorted[0]!.toFixed(3)),
@@ -284,14 +286,14 @@ test("bad: 8 concurrent writers contention", async () => {
   const script = `
     import { createSqliteStore } from ${JSON.stringify(join(process.cwd(), "src/adapters/store-sqlite/index.ts"))};
     import { StateOwner } from ${JSON.stringify(join(process.cwd(), "src/core/state/index.ts"))};
-    const dbPath = process.argv[2];
-    const wid = process.argv[3];
-    const n = Number(process.argv[4]);
+    const [dbPath, wid, nStr] = process.argv.slice(-3);
+    const n = Number(nStr);
     const opened = await createSqliteStore(${JSON.stringify(dir)}).open({ path: dbPath, readOnly: false, busyTimeoutMs: 5000 });
     if (!opened.ok) { console.log(JSON.stringify({ wid, ok: false, err: opened.unavailable.reason })); process.exit(0); }
     const owner = new StateOwner(opened.handle.value, { now: () => Date.now() });
     const lats = [];
     let errs = 0;
+    let firstErr = "";
     for (let i = 0; i < n; i++) {
       const t0 = performance.now();
       try {
@@ -299,10 +301,11 @@ test("bad: 8 concurrent writers contention", async () => {
         lats.push(performance.now() - t0);
       } catch (e) {
         errs++;
+        if (!firstErr) firstErr = String(e);
       }
     }
     await opened.handle.close();
-    console.log(JSON.stringify({ wid, ok: true, lats, errs }));
+    console.log(JSON.stringify({ wid, ok: true, lats, errs, err: firstErr || undefined }));
   `;
   const tStart = performance.now();
   const procs = Array.from({ length: writers }, (_, idx) =>
@@ -313,26 +316,32 @@ test("bad: 8 concurrent writers contention", async () => {
   );
   const outputs = await Promise.all(
     procs.map(async (p) => {
-      const out = await new Response(p.stdout).text();
-      await p.exited;
-      return out.trim();
+      const [out, err, code] = await Promise.all([
+        new Response(p.stdout).text(),
+        new Response(p.stderr).text(),
+        p.exited,
+      ]);
+      return { out: out.trim(), err: err.trim(), code };
     }),
   );
   const totalMs = performance.now() - tStart;
   const allLats: number[] = [];
   let errs = 0;
   let failedProcs = 0;
-  for (const out of outputs) {
+  let sampleErr = "";
+  for (const { out, err, code } of outputs) {
     try {
-      const parsed = JSON.parse(out) as { ok: boolean; lats?: number[]; errs?: number };
+      const parsed = JSON.parse(out) as { ok: boolean; lats?: number[]; errs?: number; err?: string };
       if (!parsed.ok) {
         failedProcs += 1;
+        if (!sampleErr) sampleErr = parsed.err ?? err.slice(0, 200);
         continue;
       }
       if (parsed.lats) allLats.push(...parsed.lats);
       errs += parsed.errs ?? 0;
     } catch {
       failedProcs += 1;
+      if (!sampleErr) sampleErr = `exit=${code} ${err.slice(0, 200)} ${out.slice(0, 100)}`;
     }
   }
   allLats.sort((a, b) => a - b);
@@ -347,6 +356,7 @@ test("bad: 8 concurrent writers contention", async () => {
     completedWrites: allLats.length,
     errors: errs,
     failedProcs,
+    sampleErr: sampleErr || undefined,
     totalMs: Number(totalMs.toFixed(3)),
     medianWriteMs: Number(p50.toFixed(3)),
     p95WriteMs: Number(p95.toFixed(3)),
