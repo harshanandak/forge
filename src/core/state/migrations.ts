@@ -293,14 +293,17 @@ export function execMigrationStatement(db: SqlDatabase, sql: string): void {
 }
 
 /** Refuses a schema whose complete applied ledger this binary cannot interpret. */
-export class NewerStoreError extends Error {
+export class NewerStoreError extends ForgeFailure {
   readonly newestKnownVersion: string;
   readonly foundVersion: string;
   constructor(newestKnownVersion: string, foundVersion: string) {
-    super(
-      `Store written by a newer Forge: newest known ${newestKnownVersion}; found ${foundVersion}`,
-    );
+    super({
+      code: "STORE_NEWER",
+      message: `This project's data was written by a newer Forge (found ${foundVersion}, this Forge knows up to ${newestKnownVersion}). Upgrade Forge, then run the command again.`,
+      retry: "never",
+    });
     this.name = "NewerStoreError";
+    this.message = `Store written by a newer Forge: newest known ${newestKnownVersion}; found ${foundVersion}`;
     this.newestKnownVersion = newestKnownVersion;
     this.foundVersion = foundVersion;
   }

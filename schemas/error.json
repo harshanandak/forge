@@ -120,6 +120,7 @@
         "PROCESS_LIMIT_EXCEEDED",
         "EFFECT_UNCERTAIN",
         "LIMIT_EXCEEDED",
+        "STORE_NEWER",
         "UNAVAILABLE",
         "INTERNAL"
       ]
