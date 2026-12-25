@@ -61,6 +61,10 @@ const TURN_ROWS = 64;
 const TURN_MAX_NON_TAIL_ROWS = 39;
 const TURN_TAIL_ROWS = Math.floor((TURN_ROWS - TURN_MAX_NON_TAIL_ROWS) / 2);
 const TURN_TAIL_BYTES = 512 * 1024;
+const MAX_APPLY_RECORD_BUCKETS = 12;
+const APPLY_OUTCOME_BUCKETS = 1;
+export const MAX_APPLY_TOUCHED_BUCKETS =
+  MAX_APPLY_RECORD_BUCKETS + APPLY_OUTCOME_BUCKETS;
 const activeStages = new WeakSet<DurableStorage>();
 
 const unverified = () =>
@@ -104,6 +108,27 @@ export function checkpointPrefixLength(lengths: readonly number[]): number {
     count++;
   }
   return count;
+}
+
+export function touchedBucketCount(
+  recordKeys: readonly string[],
+  outcomeKey: string,
+  buckets: number,
+): number {
+  return new Set([
+    bucketOf("outcome", outcomeKey, buckets),
+    ...recordKeys.map((key) => bucketOf("record", key, buckets)),
+  ]).size;
+}
+
+function isApplyCommit(body: unknown): boolean {
+  if (typeof body !== "string") return false;
+  try {
+    const frame: unknown = JSON.parse(body);
+    return isObject(frame) && frame.operation === "issue.apply";
+  } catch {
+    return false;
+  }
 }
 
 type Item = readonly [
@@ -894,9 +919,13 @@ async function checkpoint(
     (row) => String(row.sequence),
   );
   requireCheckpoint(candidates.length === candidateCount);
-  const count = checkpointPrefixLength(
+  const fitting = checkpointPrefixLength(
     candidates.map(({ bytes }) => Number(bytes)),
   );
+  const firstApply = candidates
+    .slice(0, fitting)
+    .findIndex(({ body }) => isApplyCommit(body));
+  const count = firstApply === -1 ? fitting : Math.max(1, firstApply);
   requireCheckpoint(tail === 0 || count > 0);
   const cut = root.coveredHead + count;
   const frames = candidates.slice(0, count);
