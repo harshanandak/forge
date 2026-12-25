@@ -56,11 +56,9 @@ beforeAll(
       }
       git("add", ".");
       git("commit", "-qm", "row baselines");
-      git("branch", "rows-base");
       for (const item of samples) put(item.file, item.text);
-      git("add", ".");
-      git("commit", "-qm", "comment rows");
-      observed = checkComments({ root, base: "rows-base" });
+      git("commit", "-aqm", "comment rows");
+      observed = checkComments({ root, base: "HEAD^" });
     }),
   120_000,
 );
@@ -237,7 +235,7 @@ function baseline(): string {
     execFileSync("git", args, { cwd: root, ...gitOptions });
   };
   try {
-    git("init", "-q");
+    git("init", "-q", "--template=");
     git("config", "user.name", "Fixture");
     git("config", "user.email", "fixture@example.invalid");
     mkdirSync(join(root, "src"));
@@ -310,8 +308,11 @@ for (const [name, file, text, expected] of [
     () =>
       repository((root, git, put) => {
         put(file, text);
-        git("add", ".");
-        git("commit", "-qm", "head");
+        if (file === "src/x.ts") git("commit", "-aqm", "head");
+        else {
+          git("add", ".");
+          git("commit", "-qm", "head");
+        }
         expect(checkComments({ root, base: "baseline" }).status).toBe(expected);
       }),
     30_000,
@@ -338,11 +339,10 @@ test(
       put("docs/source.txt", "// inherited\nexport {};\n");
       git("add", ".");
       git("commit", "-qm", "outside scope");
-      git("branch", "outside");
       git("mv", "docs/source.txt", "src/new.ts");
       git("commit", "-qm", "enter scope");
       expect(
-        checkComments({ root, base: "outside", roots: ["src"] }).status,
+        checkComments({ root, base: "HEAD^", roots: ["src"] }).status,
       ).toBe("FAIL");
     }),
   30_000,
@@ -381,8 +381,7 @@ test(
   () =>
     repository((root, git, put) => {
       put("src/x.ts", "export const x = 2; // actual\n");
-      git("add", ".");
-      git("commit", "-qm", "aliased head");
+      git("commit", "-aqm", "aliased head");
       const alias = join(root, "alias");
       symlinkSync(root, alias, "junction");
       try {
@@ -405,11 +404,9 @@ for (const attribute of ["", "*.ts binary\n"]) {
         put(".gitattributes", attribute);
         git("add", ".");
         git("commit", "-qm", "inline baseline");
-        git("branch", "inline");
         put("src/x.ts", "export const x = 2; // existing\n");
-        git("add", ".");
-        git("commit", "-qm", "edited code");
-        expect(checkComments({ root, base: "inline" }).violations).toEqual([
+        git("commit", "-aqm", "edited code");
+        expect(checkComments({ root, base: "HEAD^" }).violations).toEqual([
           { file: "src/x.ts", line: 1, kind: "line comment" },
         ]);
       }),
@@ -484,8 +481,7 @@ test(
   () =>
     repository((root, git, put) => {
       put("src/x.ts", "export const x = 2;\n");
-      git("add", ".");
-      git("commit", "-qm", "checked head");
+      git("commit", "-aqm", "checked head");
       put("src/x.ts", "export const x = 3; // uncommitted\n");
       expect(checkComments({ root, base: "baseline" }).status).toBe(
         "INCOMPLETE",
@@ -502,14 +498,13 @@ test(
       const blob = git("hash-object", "-w", "src/type.ts");
       git("update-index", "--add", "--cacheinfo", `120000,${blob},src/type.ts`);
       git("commit", "-qm", "symlink baseline");
-      git("branch", "type-base");
       put("src/type.ts", "export {}; // new\n");
-      git("add", ".");
+      git("-c", "core.symlinks=true", "add", "src/type.ts");
       git("commit", "-qm", "regular source");
-      expect(git("diff", "--name-status", "type-base", "HEAD")).toContain(
+      expect(git("diff", "--name-status", "HEAD^", "HEAD")).toContain(
         "T\tsrc/type.ts",
       );
-      expect(checkComments({ root, base: "type-base" }).violations).toEqual([
+      expect(checkComments({ root, base: "HEAD^" }).violations).toEqual([
         { file: "src/type.ts", line: 1, kind: "line comment" },
       ]);
     }),
@@ -521,15 +516,12 @@ test(
   () =>
     repository((root, git, put) => {
       put("src/x.ts", "const a = 1;\n// existing\nconst b = 1;\n");
-      git("add", ".");
-      git("commit", "-qm", "context baseline");
-      git("branch", "context-base");
+      git("commit", "-aqm", "context baseline");
       git("config", "diff.interHunkContext", "1");
       git("config", "color.ui", "always");
       put("src/x.ts", "const a = 2;\n// existing\nconst b = 2;\n");
-      git("add", ".");
-      git("commit", "-qm", "two edits");
-      expect(checkComments({ root, base: "context-base" })).toEqual({
+      git("commit", "-aqm", "two edits");
+      expect(checkComments({ root, base: "HEAD^" })).toEqual({
         status: "PASS",
         violations: [],
       });
