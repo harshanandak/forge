@@ -16,6 +16,8 @@ import {
   runRawCopy,
 } from "../../../src/assembly/store-copy.ts";
 
+const windowsLocksSharedMemory = process.platform === "win32";
+
 const sequence = (copy: SqlDatabase) =>
   Number(copy.get("SELECT sequence FROM state_retention")?.sequence);
 
@@ -70,7 +72,10 @@ try {
     };
     f.db.exec("BEGIN IMMEDIATE; UPDATE state_retention SET sequence=43");
     expect(rival()).toBe("SQLITE_BUSY");
-    expect(await readLocalCopy(f.path, sequence)).toBe(42);
+    const read = readLocalCopy(f.path, sequence);
+    if (windowsLocksSharedMemory && mode === "WAL")
+      await expect(read).rejects.toMatchObject({ code: "EBUSY" });
+    else expect(await read).toBe(42);
     expect(rival()).toBe("SQLITE_BUSY");
     f.db.exec("COMMIT");
     expect(rival()).toBe("written");
