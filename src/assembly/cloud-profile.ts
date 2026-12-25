@@ -18,6 +18,7 @@ import { randomBytes } from "node:crypto";
 import { entryKind, nodeConfigFiles } from "../adapters/fs/index.ts";
 import { createDeviceFiles } from "../adapters/fs/device-identity.ts";
 import {
+  isTrailingDotStoredOrigin,
   validateProject,
   validateStoredOrigin,
 } from "../adapters/http/origin.ts";
@@ -399,10 +400,55 @@ export function parseFanoutCredential(
   return { credential, grants, skipped };
 }
 
+const KEPT_HOST_KEY =
+  "The new host key was kept; run forge auth login again to finish the login.";
+function withKeptHostKey(error: unknown): ForgeFailure {
+  if (error instanceof ForgeFailure) {
+    const base = error.error.message.replace(/\.$/, "");
+    return new ForgeFailure(
+      { ...error.error, message: `${base}. ${KEPT_HOST_KEY}` },
+      error.reasonId,
+    );
+  }
+  return new ForgeFailure({
+    code: "UNAVAILABLE",
+    message: `The cloud credential could not be saved. ${KEPT_HOST_KEY}`,
+    retry: "never",
+  });
+}
+
+function validEntryOrigin(origin: string, allowTrailingDot: boolean): boolean {
+  try {
+    return validateStoredOrigin(origin) === origin;
+  } catch {
+    return allowTrailingDot && isTrailingDotStoredOrigin(origin);
+  }
+}
+
+const isAside = (entry: { readonly origin: string }): boolean =>
+  isTrailingDotStoredOrigin(entry.origin);
+const splitAside = <T extends { readonly origin: string }>(
+  map: Readonly<Record<string, T>>,
+): {
+  readonly entries: Record<string, T>;
+  readonly aside: Record<string, T>;
+} => {
+  const entries: Record<string, T> = {};
+  const aside: Record<string, T> = {};
+  for (const [key, item] of Object.entries(map))
+    if (isAside(item)) aside[key] = item;
+    else entries[key] = item;
+  return { entries, aside };
+};
+
 const projectKey = (origin: string, project: string): string =>
   `${origin}|${project}`;
 
-function parseProjectEntry(key: string, value: unknown): ProjectEntry {
+function parseProjectEntry(
+  key: string,
+  value: unknown,
+  allowTrailingDot = false,
+): ProjectEntry {
   const fields = record(value);
   if (
     fields === undefined ||
@@ -422,7 +468,7 @@ function parseProjectEntry(key: string, value: unknown): ProjectEntry {
     if (
       typeof origin !== "string" ||
       typeof project !== "string" ||
-      validateStoredOrigin(origin) !== origin ||
+      !validEntryOrigin(origin, allowTrailingDot) ||
       validateProject(project) !== project ||
       typeof device !== "string" ||
       !WIRE_DEVICE.test(device) ||
@@ -468,13 +514,17 @@ function parseProjectFile(text: string): Record<string, ProjectEntry> {
   return Object.fromEntries(
     Object.entries(entries).map(([key, entry]) => [
       key,
-      parseProjectEntry(key, entry),
+      parseProjectEntry(key, entry, true),
     ]),
   );
 }
 
 /** One stored entry, or an integrity failure; its key must be the one it is stored under. */
-function parseEntry(key: string, value: unknown): CredentialEntry {
+function parseEntry(
+  key: string,
+  value: unknown,
+  allowTrailingDot = false,
+): CredentialEntry {
   const fields = record(value);
   if (
     fields === undefined ||
@@ -507,7 +557,7 @@ function parseEntry(key: string, value: unknown): CredentialEntry {
     if (
       typeof origin !== "string" ||
       typeof project !== "string" ||
-      validateStoredOrigin(origin) !== origin ||
+      !validEntryOrigin(origin, allowTrailingDot) ||
       validateProject(project) !== project ||
       typeof identity !== "string" ||
       !PROJECT_ID_PATTERN.test(identity) ||
@@ -659,12 +709,16 @@ function parseFile(text: string): Record<string, CredentialEntry> {
     throw integrity();
   const map: Record<string, CredentialEntry> = {};
   for (const [key, entry] of Object.entries(entries))
-    map[key] = parseEntry(key, entry);
+    map[key] = parseEntry(key, entry, true);
   return map;
 }
-function serialize(map: Readonly<Record<string, CredentialEntry>>): string {
-  const entries: Record<string, CredentialEntry> = {};
-  for (const key of Object.keys(map).sort()) entries[key] = map[key]!;
+function serialize<T>(
+  map: Readonly<Record<string, T>>,
+  aside: Readonly<Record<string, T>> = {},
+): string {
+  const combined = { ...aside, ...map };
+  const entries: Record<string, T> = {};
+  for (const key of Object.keys(combined).sort()) entries[key] = combined[key]!;
   return `${JSON.stringify({ schema: 1, entries }, null, 2)}\n`;
 }
 
@@ -676,10 +730,12 @@ export function credentialStore(
   const wait =
     options.wait ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const load = (): Record<string, CredentialEntry> => {
+  const loadAll = (): Record<string, CredentialEntry> => {
     const text = files.read(CREDENTIAL_FILE);
     return text === undefined ? {} : parseFile(text);
   };
+  const load = (): Record<string, CredentialEntry> =>
+    splitAside(loadAll()).entries;
   const handleStore: ForgeHandleStore | undefined =
     options.handles === undefined || unavailableOf(options.handles)
       ? undefined
@@ -774,7 +830,7 @@ export function credentialStore(
     const text = files.read(BACKUP_FILE);
     if (text === undefined) return;
     const kept = Object.entries(parseFile(text));
-    const current = load();
+    const current = loadAll();
     const onlyCopy = kept.some(
       ([name]) => !Object.hasOwn(current, name) && !removed.includes(name),
     );
@@ -806,7 +862,7 @@ export function credentialStore(
     if (handleStore === undefined || !names.length) return;
     let used: Set<string>;
     try {
-      used = refHandles(load());
+      used = refHandles(loadAll());
     } catch {
       return;
     }
@@ -864,7 +920,11 @@ export function credentialStore(
         text === undefined
           ? undefined
           : parseProjectFile(text)[projectKey(key.origin, key.project)];
-      if (found === undefined || Date.parse(found.expiresAt) <= nowMs)
+      if (
+        found === undefined ||
+        isAside(found) ||
+        Date.parse(found.expiresAt) <= nowMs
+      )
         return undefined;
       const { origin: _origin, project: _project, ...credential } = found;
       return credential;
@@ -873,8 +933,9 @@ export function credentialStore(
       return underLock("saved", async () => {
         const previous = files.read(PROJECT_CREDENTIAL_FILE);
         if (previous === undefined && grants.length === 0) return;
-        const previousProjects =
-          previous === undefined ? {} : parseProjectFile(previous);
+        const { entries: previousProjects, aside: projectsAside } = splitAside(
+          previous === undefined ? {} : parseProjectFile(previous),
+        );
         const next: Record<string, ProjectEntry> = {};
         for (const [name, entry] of Object.entries(previousProjects))
           if (entry.origin !== origin) next[name] = entry;
@@ -890,34 +951,51 @@ export function credentialStore(
             `This device already has ${MAX_BOUND_PROJECTS} projects bound to this Forge cloud; unbind one before binding another`,
           );
         const previousCredentialsText = files.read(CREDENTIAL_FILE);
-        const previousCredentials =
-          previousCredentialsText === undefined
-            ? {}
-            : parseFile(previousCredentialsText);
-        const prepared = await prepareMigration(
-          previousCredentials,
-          next,
-          previousCredentials,
-          previousProjects,
-        );
-        if (prepared === undefined) {
-          writeProjects(previous, next);
-          return;
-        }
-        writeProjects(previous, prepared.projects);
-        const credentialsText = serialize(prepared.credentials);
+        const { entries: previousCredentials, aside: credentialsAside } =
+          splitAside(
+            previousCredentialsText === undefined
+              ? {}
+              : parseFile(previousCredentialsText),
+          );
+        const staged: string[] = [];
+        let committed = false;
         try {
-          if (
-            credentialsText !== previousCredentialsText &&
-            (previousCredentialsText !== undefined ||
-              Object.keys(prepared.credentials).length > 0)
-          )
-            persist(previousCredentialsText, prepared.credentials);
-        } catch (error) {
-          restoreProjects(previous);
-          throw error;
+          const prepared = await prepareMigration(
+            previousCredentials,
+            next,
+            previousCredentials,
+            previousProjects,
+            staged,
+          );
+          if (prepared === undefined) {
+            writeProjects(previous, next, projectsAside);
+            return;
+          }
+          writeProjects(previous, prepared.projects, projectsAside);
+          const credentialsText = serialize(
+            prepared.credentials,
+            credentialsAside,
+          );
+          try {
+            if (
+              credentialsText !== previousCredentialsText &&
+              (previousCredentialsText !== undefined ||
+                Object.keys(prepared.credentials).length > 0)
+            )
+              persist(
+                previousCredentialsText,
+                prepared.credentials,
+                credentialsAside,
+              );
+          } catch (error) {
+            restoreProjects(previous);
+            throw error;
+          }
+          committed = true;
+          await bestEffortCleanup(prepared.superseded);
+        } finally {
+          if (!committed) await dropStaged(staged);
         }
-        await bestEffortCleanup(prepared.superseded);
       });
     },
     associations(identity) {
@@ -939,7 +1017,9 @@ export function credentialStore(
         async () => {
           removal.checkActive();
           const previous = files.read(CREDENTIAL_FILE);
-          const saved = previous === undefined ? {} : parseFile(previous);
+          const { entries: saved, aside } = splitAside(
+            previous === undefined ? {} : parseFile(previous),
+          );
           const name = keyOf(key);
           const keep = removal.usedElsewhere?.() === true;
           const tokenId = keep ? undefined : saved[name]?.id;
@@ -954,7 +1034,9 @@ export function credentialStore(
           const projectHandles =
             projectsText === undefined
               ? []
-              : Object.values(parseProjectFile(projectsText))
+              : Object.values(
+                  splitAside(parseProjectFile(projectsText)).entries,
+                )
                   .filter((entry) => entry.origin === key.origin)
                   .map((entry) => credentialTokenHandle(entry.token, entry.id))
                   .filter((handle): handle is string => handle !== undefined);
@@ -963,7 +1045,7 @@ export function credentialStore(
             if (tokenId !== undefined) {
               delete saved[name];
               removal.checkActive();
-              persist(previous, saved);
+              persist(previous, saved, aside);
             }
             try {
               removal.checkActive();
@@ -993,7 +1075,7 @@ export function credentialStore(
       return underLock("removed", async () => {
         const previous = files.read(CREDENTIAL_FILE);
         if (previous === undefined) return undefined;
-        const saved = parseFile(previous);
+        const { entries: saved, aside } = splitAside(parseFile(previous));
         const names = Object.keys(saved).filter(
           (name) =>
             saved[name]?.identity === identity &&
@@ -1009,14 +1091,14 @@ export function credentialStore(
           ),
           ...(projectsText === undefined
             ? []
-            : Object.values(parseProjectFile(projectsText))
+            : Object.values(splitAside(parseProjectFile(projectsText)).entries)
                 .filter((entry) => origins.has(entry.origin))
                 .map((entry) => credentialTokenHandle(entry.token, entry.id))),
         ].filter((handle): handle is string => handle !== undefined);
         for (const name of names) delete saved[name];
         const dropped = dropProjects(origins);
         try {
-          persist(previous, saved);
+          persist(previous, saved, aside);
         } catch (error) {
           restoreProjects(dropped);
           throw error;
@@ -1050,7 +1132,9 @@ export function credentialStore(
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
-      const saved = previous === undefined ? {} : parseFile(previous);
+      const { entries: saved, aside: credentialsAside } = splitAside(
+        previous === undefined ? {} : parseFile(previous),
+      );
       const previousPinsText = files.read(HOST_PIN_FILE);
       const pins: HostPinFile =
         previousPinsText === undefined
@@ -1104,10 +1188,13 @@ export function credentialStore(
         );
       const previousProjectsText = files.read(PROJECT_CREDENTIAL_FILE);
       let previousProjects: Record<string, ProjectEntry> = {};
+      let projectsAside: Record<string, ProjectEntry> = {};
       let projectsReadable = true;
       if (previousProjectsText !== undefined) {
         try {
-          previousProjects = parseProjectFile(previousProjectsText);
+          ({ entries: previousProjects, aside: projectsAside } = splitAside(
+            parseProjectFile(previousProjectsText),
+          ));
         } catch {
           projectsReadable = false;
         }
@@ -1138,16 +1225,21 @@ export function credentialStore(
           }
         };
         const exit = guard?.();
+        let pinWritten = false;
         let persisted = false;
         let projectsWritten = false;
         let bound: ReturnType<BindingWrite> | undefined;
         try {
           exit?.verify?.();
-          if (enrollment) writeHostPins(previousPinsText, pins);
-          persist(previous, prepared?.credentials ?? next);
+          if (enrollment) pinWritten = writeHostPins(previousPinsText, pins);
+          persist(previous, prepared?.credentials ?? next, credentialsAside);
           persisted = true;
           if (prepared !== undefined && projectsReadable) {
-            writeProjects(previousProjectsText, prepared.projects);
+            writeProjects(
+              previousProjectsText,
+              prepared.projects,
+              projectsAside,
+            );
             projectsWritten = true;
           }
           bound = bind?.();
@@ -1164,8 +1256,9 @@ export function credentialStore(
           if (projectsWritten)
             tryRollback(() => restoreProjects(previousProjectsText));
           if (persisted) tryRollback(() => rollbackCredential(previous));
-          if (rollbackError !== undefined) throw rollbackError;
-          throw error;
+          const failure = rollbackError ?? error;
+          if (pinWritten) throw withKeptHostKey(failure);
+          throw failure;
         } finally {
           exit?.();
         }
@@ -1180,20 +1273,22 @@ export function credentialStore(
     });
   }
 
-  function writeHostPins(prev: string | undefined, next: HostPinFile): void {
+  function writeHostPins(prev: string | undefined, next: HostPinFile): boolean {
     const text = serializeHostPins(next);
-    if (text === prev) return;
+    if (text === prev) return false;
     if (Buffer.byteLength(text) > FILE_LIMIT) throw pinIntegrity();
     parseHostPinFile(text);
     files.write(HOST_PIN_FILE, text);
     if (files.read(HOST_PIN_FILE) !== text) throw pinIntegrity();
+    return true;
   }
 
   function writeProjects(
     previous: string | undefined,
     next: Record<string, ProjectEntry>,
+    aside: Readonly<Record<string, ProjectEntry>> = {},
   ): void {
-    const text = `${JSON.stringify({ schema: 1, entries: next }, null, 2)}\n`;
+    const text = serialize(next, aside);
     if (text === previous) return;
     if (Buffer.byteLength(text) > FILE_LIMIT) throw integrity();
     try {
@@ -1218,13 +1313,13 @@ export function credentialStore(
   function dropProjects(origins: ReadonlySet<string>): string | undefined {
     const previous = files.read(PROJECT_CREDENTIAL_FILE);
     if (previous === undefined) return undefined;
-    const entries = parseProjectFile(previous);
+    const { entries, aside } = splitAside(parseProjectFile(previous));
     const kept = Object.fromEntries(
       Object.entries(entries).filter(([, entry]) => !origins.has(entry.origin)),
     );
     if (Object.keys(kept).length === Object.keys(entries).length)
       return undefined;
-    writeProjects(previous, kept);
+    writeProjects(previous, kept, aside);
     return previous;
   }
 
@@ -1252,8 +1347,9 @@ export function credentialStore(
   function persist(
     previous: string | undefined,
     next: Record<string, CredentialEntry>,
+    aside: Readonly<Record<string, CredentialEntry>> = {},
   ): void {
-    const text = serialize(next);
+    const text = serialize(next, aside);
     if (Buffer.byteLength(text) > FILE_LIMIT) throw integrity();
     parseFile(text);
     try {

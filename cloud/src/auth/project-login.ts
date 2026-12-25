@@ -749,6 +749,7 @@ export async function enrollment(
         (await enrollment(db, env, project, projectId))?.fence !== fence
       )
         throw new Error("Device assignment changed");
+      loginStore(db, assignmentGeneration).conditionalUpdate(() => undefined);
       return {
         signingPublicKey,
         binding: signed.value.binding,
