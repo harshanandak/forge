@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { probeExecutable } from "../adapters/process/probe.ts";
 import { readStoreCopy as readCopy } from "../adapters/store-sqlite/index.ts";
+import { phase } from "./phase-probe.ts";
 import type { SqlDatabase } from "../ports/store.ts";
 import { defaultGuard } from "./sqlite-guard.ts";
 
@@ -14,10 +15,12 @@ export function runRawCopy(
     `../adapters/store-sqlite/raw-copy.${extension}`,
     import.meta.url,
   );
-  return probeExecutable(
-    process.execPath,
-    [fileURLToPath(script), ...paths],
-    rawCopyTimeoutMs,
+  return phase("read.helper", () =>
+    probeExecutable(
+      process.execPath,
+      [fileURLToPath(script), ...paths],
+      rawCopyTimeoutMs,
+    ),
   );
 }
 

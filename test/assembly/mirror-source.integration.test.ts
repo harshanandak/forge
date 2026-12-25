@@ -12,6 +12,8 @@ import {
   mirrorDelta,
 } from "../../src/assembly/mirror-source.ts";
 
+import { phase, record, takePhases } from "../../src/assembly/phase-probe.ts";
+
 const approved = { id: "local", projectId: "forge" };
 const at = "2026-01-01T00:00:00.000Z";
 const actor = { kind: "human", id: "owner" };
@@ -27,15 +29,47 @@ const issue = {
   status: "open",
 };
 
-function fixture(through = stateMigrations.length) {
-  const root = mkdtempSync(join(tmpdir(), "mirror-"));
-  const path = join(root, "store.sqlite");
-  const db = new Database(path);
-  db.exec("CREATE TABLE state_migrations(id TEXT PRIMARY KEY NOT NULL)");
+function report(label: string, total: number) {
+  const sums = new Map<string, { n: number; ms: number; each: number[] }>();
+  for (const { name, ms } of takePhases()) {
+    const sum = sums.get(name) ?? { n: 0, ms: 0, each: [] };
+    sum.n++;
+    sum.ms += ms;
+    sum.each.push(Math.round(ms));
+    sums.set(name, sum);
+  }
+  console.log(
+    "PHASE " +
+      JSON.stringify({
+        label,
+        total: Math.round(total),
+        phases: Object.fromEntries(
+          [...sums].map(([name, { n, ms, each }]) => [
+            name,
+            { n, ms: Math.round(ms), each: each.slice(0, 12) },
+          ]),
+        ),
+      }),
+  );
+}
+
+function migrate(db: Database, through: number) {
   for (const migration of stateMigrations.slice(0, through)) {
     for (const sql of migration.statements) db.exec(sql);
     db.run("INSERT INTO state_migrations VALUES(?)", [migration.id]);
   }
+}
+
+function fixture(through = stateMigrations.length, label = "other") {
+  takePhases();
+  const began = performance.now();
+  const root = mkdtempSync(join(tmpdir(), "mirror-"));
+  const path = join(root, "store.sqlite");
+  const db = phase("setup.open", () => new Database(path));
+  phase("setup.table", () =>
+    db.exec("CREATE TABLE state_migrations(id TEXT PRIMARY KEY NOT NULL)"),
+  );
+  phase("setup.migrations", () => migrate(db, through));
   if (through >= 6) db.exec("UPDATE state_retention SET sequence=42");
   const insert = db.prepare(
     "INSERT OR REPLACE INTO state_records VALUES(?,?,?,?)",
@@ -47,33 +81,48 @@ function fixture(through = stateMigrations.length) {
     revision = 1,
     updatedAt = at,
   ) {
-    insert.run(
+    const body = JSON.stringify({
       namespace,
       key,
+      value,
       revision,
-      JSON.stringify({
-        namespace,
-        key,
-        value,
-        revision,
-        updatedAt,
-        updatedBy: actor,
-      }),
-    );
+      updatedAt,
+      updatedBy: actor,
+    });
+    phase("write.put", () => insert.run(namespace, key, revision, body));
   }
   put("forge/core-project", "identity", approved);
+  record("setup.all", performance.now() - began);
+  const run = db.run.bind(db);
+  db.run = ((...args: Parameters<typeof run>) =>
+    phase("write.run", () => run(...args))) as typeof db.run;
+  const exec = db.exec.bind(db);
+  db.exec = ((...args: Parameters<typeof exec>) =>
+    phase("write.exec", () => exec(...args))) as typeof db.exec;
   return {
     db,
     path,
     root,
     put,
-    read: (project = approved) => readMirrorSource(path, project),
+    read: async (project = approved) => {
+      const start = performance.now();
+      try {
+        return await readMirrorSource(path, project);
+      } finally {
+        record("read.all", performance.now() - start);
+      }
+    },
     rows: () =>
       db.query("SELECT * FROM state_records ORDER BY namespace,key").all(),
     [Symbol.dispose]() {
-      insert.finalize();
-      db.close();
-      rmSync(root, { recursive: true, force: true });
+      phase("teardown.close", () => {
+        insert.finalize();
+        db.close();
+      });
+      phase("teardown.remove", () =>
+        rmSync(root, { recursive: true, force: true }),
+      );
+      report(label, performance.now() - began);
     },
   };
 }
@@ -131,7 +180,7 @@ test("only issue records survive a mixed snapshot and non-issues are counted as 
 }, 10000);
 
 test("mismatched approval and unknown families fail without disclosing bodies", async () => {
-  using f = fixture();
+  using f = fixture(undefined, "mismatched");
   await expect(f.read({ ...approved, id: "other" })).rejects.toThrow(
     "Project identity mismatch",
   );
@@ -182,7 +231,7 @@ test("a reader leaves records unchanged and sees only committed data during a wr
 }, 10000);
 
 test("inventory detects edits, close, delete, older restore and same revision rebuild without events", async () => {
-  using f = fixture();
+  using f = fixture(undefined, "inventory");
   const key = "issue:work-1";
   const id = work + "/" + key;
   f.put(work, key, issue);
@@ -245,8 +294,27 @@ test("16000 issues stay below 192 MiB additional resident memory at return", asy
   expect(process.memoryUsage.rss() - before).toBeLessThan(192 * 1024 * 1024);
 }, 30000);
 
+test("PROBE setup cost with separate commits and with one transaction", () => {
+  takePhases();
+  const began = performance.now();
+  for (let round = 0; round < 4; round++)
+    for (const grouped of round % 2 ? [true, false] : [false, true]) {
+      const root = mkdtempSync(join(tmpdir(), "mirror-"));
+      const db = new Database(join(root, "store.sqlite"));
+      db.exec("CREATE TABLE state_migrations(id TEXT PRIMARY KEY NOT NULL)");
+      phase(grouped ? "one-transaction" : "separate-commits", () => {
+        if (grouped)
+          db.transaction(() => migrate(db, stateMigrations.length))();
+        else migrate(db, stateMigrations.length);
+      });
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  report("setup-compare", performance.now() - began);
+}, 60000);
+
 test("a WAL commit between identity and record reads appears only in the next snapshot", async () => {
-  using f = fixture();
+  using f = fixture(undefined, "wal");
   f.db.exec("PRAGMA journal_mode=WAL");
   const commit = f.db.transaction(() => {
     f.put(work, "issue:work-1", issue);
