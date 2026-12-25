@@ -827,9 +827,10 @@ function inspectExisting(
   pinned: number,
   allowCopy = true,
   inspection: Inspection = {
-    pinned: typeof pinned === "number" ? pinned : undefined,
+    pinned,
     changes: 0,
   },
+  copyOnly?: { afterCopy: (() => void) | undefined },
 ): string {
   const before = inspectionStamp(path, inspection);
   const assertStable = () => {
@@ -852,6 +853,7 @@ function inspectExisting(
     try {
       const header = Buffer.alloc(100);
       if (
+        copyOnly !== undefined ||
         readSync(pinned, header, 0, header.length, 0) !== header.length ||
         header[18] !== 1 ||
         header[19] !== 1 ||
@@ -881,6 +883,7 @@ function inspectExisting(
     directory = makePrivateTempDirectory(join(tmpdir(), ".forge-inspect-"), fs);
     const copy = join(directory, "state.sqlite");
     copyFileSync(path, copy);
+    copyOnly?.afterCopy?.();
     adoptPrivateFile(copy, fs);
     for (const suffix of sidecars) {
       const entry = lstatSync(path + suffix, { throwIfNoEntry: false });
@@ -893,7 +896,7 @@ function inspectExisting(
     }
     assertStable();
     inspect(copy, false);
-    assertStable();
+    if (!copyOnly) assertStable();
     return before;
   } catch (error) {
     failure = inspectionFailure(path, inspection, before, error);
@@ -901,6 +904,43 @@ function inspectExisting(
   } finally {
     if (directory)
       removeDurable(directory, { recursive: true, force: true }, fs, failure);
+  }
+}
+
+export async function readStoreCopy<T>(
+  file: string,
+  read: (db: SqlDatabase) => T,
+  afterCopy?: () => void,
+): Promise<T> {
+  const connect = await loadBinding();
+  const path = realStorePath(resolve(file));
+  if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
+  const before = lstatSync(path, { bigint: true });
+  assertSingleLink(path, before);
+  const fd = openStoreFile(path, true, undefined, true, false);
+  try {
+    const pin = fstatSync(fd, { bigint: true });
+    assertSingleLink(path, pin);
+    if (pin.dev !== before.dev || pin.ino !== before.ino)
+      throw new StoreRestoringError();
+    let result!: T;
+    inspectExisting(
+      path,
+      connect,
+      (db) => {
+        db.exec("PRAGMA query_only=ON; BEGIN");
+        result = read(db);
+      },
+      undefined,
+      fd,
+      true,
+      undefined,
+      { afterCopy },
+    );
+    if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
+    return result;
+  } finally {
+    closeSync(fd);
   }
 }
 
