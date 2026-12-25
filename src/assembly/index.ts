@@ -5047,6 +5047,7 @@ async function assemble(
           target?.builtin &&
           target.blockId === "forge/memory" &&
           target.declaredOp === "memory.search" &&
+          record(request.input)?.source === "all" &&
           !request.dryRun &&
           hasCloudProjectFiles(root, stateRoot) &&
           (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
@@ -5054,10 +5055,7 @@ async function assemble(
             home,
             undefined,
             stateRoot,
-          ).kind === "bound" &&
-          record(request.input)?.level === undefined &&
-          record(request.input)?.projects === undefined &&
-          record(request.input)?.trust === undefined
+          ).kind === "bound"
         ) {
           const { combinedSearch } =
             cloudAuthorityMod ?? (await ensureCloud()).authority;

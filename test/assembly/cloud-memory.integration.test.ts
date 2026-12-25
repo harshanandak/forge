@@ -910,7 +910,7 @@ test("every local answer that shows an older project note says it is only on thi
       );
       expect(message).toContain("memory search level=project");
     }
-    expect(m.calls.map(({ op }) => op)).toEqual(["memory.search"]);
+    expect(m.calls).toEqual([]);
   }));
 
 test("local answers that show no project note carry no warning while older project notes exist", () =>
@@ -1164,7 +1164,7 @@ for (const [name, open] of [
   ["forge serve", serveHost],
 ] as const)
   test(
-    `default search pages shared and private hits through ${name}`,
+    `combined search pages shared and private hits through ${name}`,
     () =>
       pair(open, async (a, b) => {
         await added(a, { ...note, text: "harbour gull" });
@@ -1174,6 +1174,7 @@ for (const [name, open] of [
           done(
             await b.call("memory.search", {
               query: "harbour",
+              source: "all",
               limit: 1,
               ...(cursor ? { cursor } : {}),
             }),
@@ -1211,7 +1212,7 @@ test(
         await added(b, { ...note, text: "island duplicate" });
         await a.bind();
         const found = done(
-          await a.call("memory.search", { query: "island" }),
+          await a.call("memory.search", { query: "island", source: "all" }),
         ) as Found;
         expect(found.hits).toMatchObject([
           { source: "shared", id: `${PREFIX}/note-2` },
@@ -1227,11 +1228,14 @@ test(
 );
 
 test(
-  "offline default search retains labelled device hits and names the retry",
+  "offline combined search retains labelled device hits and names the retry",
   () =>
     lone(never, async (m) => {
       await added(m, { text: "private petrel", level: "device" });
-      const result = await m.call("memory.search", { query: "petrel" });
+      const result = await m.call("memory.search", {
+        query: "petrel",
+        source: "all",
+      });
       expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
       expect(result.warnings.map((w) => w.message).join(" ")).toContain(
         "Retry memory search",
@@ -1297,7 +1301,7 @@ for (const [code, message, repair] of [
   ["UNKNOWN_COMMAND", "Unsupported command.", "Upgrade the host."],
   ["INPUT_INVALID", "Invalid query.", "Correct the query."],
 ] as const) {
-  test(`default search handles thrown and returned ${code}`, async () => {
+  test(`combined search handles thrown and returned ${code}`, async () => {
     const local = () =>
       Promise.resolve({
         ok: true,
@@ -1351,7 +1355,10 @@ test(
       () => new Promise<never>(() => undefined),
       async (m) => {
         await added(m, { text: "private tern", level: "device" });
-        const result = await m.call("memory.search", { query: "tern" });
+        const result = await m.call("memory.search", {
+          query: "tern",
+          source: "all",
+        });
         expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
         expect(result.warnings.map((w) => w.message).join(" ")).toContain(
           "Retry memory search when connected.",
@@ -1481,3 +1488,32 @@ test("a shared copy made while paging never hides a local note", async () => {
     { code: "SHARED_NOTES_UNAVAILABLE" },
   ]);
 }, 5000);
+
+test("a plain search on a connected project sends nothing", () =>
+  lone(never, async (m) => {
+    await added(m, { text: "private avocet", level: "device" });
+    const found = await m.call("memory.search", { query: "avocet" });
+    expect(done(found)).toMatchObject({ hits: [{ level: "device" }] });
+    expect(m.calls).toEqual([]);
+    for (const more of [
+      { level: "device" },
+      { projects: ["other"] },
+      { trust: "owner" },
+    ])
+      expect(
+        await m.call("memory.search", {
+          query: "avocet",
+          source: "all",
+          ...more,
+        }),
+      ).toMatchObject({ ok: false, error: { code: "INPUT_INVALID" } });
+    expect(m.calls).toEqual([]);
+  }));
+
+test("a combined search needs a connected project", () =>
+  unconnected(async (m) => {
+    expect(
+      await m.call("memory.search", { query: "avocet", source: "all" }),
+    ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(m.calls).toEqual([]);
+  }));

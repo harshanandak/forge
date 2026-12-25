@@ -317,14 +317,20 @@ export async function combinedSearch(
   const {
     cursor,
     limit = 10,
+    source: _source,
     ...filters
   } = input as {
+    source?: string;
     cursor?: string;
     limit?: number;
     query: string;
     tag?: string;
     scope?: string;
   };
+  if (["level", "projects", "trust"].some((name) => input[name] !== undefined))
+    throw refused(
+      "source=all cannot be combined with level, projects or trust. Nothing was sent.",
+    );
   const [, position = "0", expected, resume] =
     /^shared:(\d+):([0-9a-f]{16})(?::(.+))?$/.exec(cursor ?? "") ?? [];
   const localOnly = cursor !== undefined && expected === undefined;

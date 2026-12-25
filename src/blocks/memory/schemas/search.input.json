@@ -2,6 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "source": {
+      "const": "all",
+      "description": "On a connected project, search the server's shared notes and this device's notes together. This sends the query to the server. Left out, only level project sends it."
+    },
     "query": {
       "type": "string",
       "minLength": 1,
