@@ -155,6 +155,7 @@ const validators = Object.fromEntries(
 export function validateWorkRecord(
   key: string,
   value: unknown,
+  legacy?: Map<string, number>,
 ): string | undefined {
   const name = key.split(":")[0]!;
   if (!Object.hasOwn(families, name)) return "WORK_VALUE_FAMILY";
@@ -163,7 +164,13 @@ export function validateWorkRecord(
   if (!isObject(value)) return "WORK_VALUE_SHAPE";
   for (const rule of family.rules ?? []) {
     const reason = rule(value, key);
-    if (reason) return reason;
+    if (!reason) continue;
+    if (
+      !legacy ||
+      !["WORK_VALUE_CLOSE_EVIDENCE", "WORK_VALUE_URL"].includes(reason)
+    )
+      return reason;
+    legacy.set(reason, (legacy.get(reason) ?? 0) + 1);
   }
   return validators[name]!(value).ok ? undefined : "WORK_VALUE_SHAPE";
 }
