@@ -4,13 +4,13 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { PROJECT_ID } from "../assembly/cloud-fixture.ts";
+import { removeQuietly } from "../spawn-budget.ts";
 import { spawnCapture } from "../spawn-capture.ts";
 import { makeDatabase } from "./support.ts";
 
@@ -96,6 +96,6 @@ test("device mints started together on a new project all succeed after its datab
       holder.close();
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeQuietly(dir);
   }
 }, 120_000);

@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
+import { removeQuietly } from "../../spawn-budget.ts";
 
 const fixture = join(
   import.meta.dirname,
@@ -86,7 +87,7 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
       expect(owner.list(namespace, "child-")).toHaveLength(rounds * 2);
     } finally {
       await opened.handle.close();
-      rmSync(directory, { recursive: true, force: true });
+      removeQuietly(directory);
     }
   }, 30_000);
 }
