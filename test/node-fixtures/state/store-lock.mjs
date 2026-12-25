@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+import {
+  createSqliteStore,
+  loadBinding,
+} from "../../../src/adapters/store-sqlite/index.ts";
+import {
+  openAuthorityLock,
+  openDeviceTrustReadGuard,
+} from "../../../src/adapters/store-sqlite/authority-lock.ts";
+
+const mode = process.argv[2];
+const root = process.cwd();
+const path =
+  mode === "trust" || mode === "trust-writer" ? "trust.sqlite.lock" : "live.db";
+const connect = await loadBinding();
+const store = (step) => createSqliteStore(root, { step });
+const insert = "INSERT INTO entries VALUES ('rival')";
+if (mode === "writer") {
+  const result = await store().open({ path, readOnly: false });
+  if (!result.ok) console.log(result.unavailable.reason);
+  else {
+    try {
+      result.handle.value.run(insert);
+      console.log("committed");
+    } catch (error) {
+      console.log(error.code);
+    } finally {
+      await result.handle.close();
+    }
+  }
+} else if (mode === "sqlite" || mode === "trust-writer") {
+  const db = connect(path, false);
+  try {
+    db.exec(
+      "PRAGMA busy_timeout=0; BEGIN IMMEDIATE; " +
+        (mode === "trust-writer" ? "CREATE TABLE entries(value TEXT); " : "") +
+        insert +
+        "; COMMIT",
+    );
+    console.log("committed");
+  } catch (error) {
+    if (error.code !== "SQLITE_BUSY" && error.errcode !== 5) throw error;
+    console.log("busy");
+  } finally {
+    db.close();
+  }
+} else {
+  const rival = () => {
+    const run = spawnSync(
+      process.execPath,
+      [
+        import.meta.filename,
+        mode === "forge"
+          ? "writer"
+          : mode === "trust"
+            ? "trust-writer"
+            : "sqlite",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  writeFileSync(path, "", { mode: 0o600 });
+  const db = connect(path, false);
+  if (mode !== "trust")
+    db.exec(
+      "CREATE TABLE entries(value TEXT); INSERT INTO entries VALUES ('original')",
+    );
+  db.close();
+  if (mode === "trust") {
+    const lock = await openAuthorityLock(root, { scope: "device-trust" });
+    const guard = await openDeviceTrustReadGuard(root);
+    const exit = lock.enter(() => {});
+    try {
+      try {
+        guard()();
+      } catch (error) {
+        assert.match(error.message, /trust|authority/i);
+      }
+      assert.equal(rival(), "busy");
+    } finally {
+      exit();
+      lock.close();
+    }
+  } else if (mode === "restore" || mode === "forge") {
+    let outcome;
+    const result = await store((step) => {
+      if (step === "fenced") outcome = rival();
+    }).open({ path, readOnly: false });
+    assert.ok(result.ok);
+    const target = result.handle.value;
+    try {
+      const image = target.exportImage();
+      let failure;
+      try {
+        target.restoreImage(
+          image,
+          () => {},
+          () => {},
+          () => {},
+        );
+      } catch (error) {
+        failure = error.message;
+      }
+      const rows = target
+        .all("SELECT value FROM entries")
+        .map((row) => row.value);
+      assert.deepEqual(
+        { outcome, rows, failure },
+        {
+          outcome:
+            mode === "forge"
+              ? "StoreRestoringError: Store is fenced for restore"
+              : "busy",
+          rows: ["original"],
+          failure: undefined,
+        },
+      );
+    } finally {
+      await result.handle.close();
+    }
+  } else {
+    const holder = connect(path, false);
+    holder.exec("BEGIN IMMEDIATE");
+    try {
+      if (mode === "verify") {
+        holder.exec("UPDATE entries SET value='pending'");
+        assert.ok(existsSync(path + "-journal"));
+      }
+      const result = await store().open({
+        path,
+        readOnly: mode === "readonly",
+        ...(mode === "verify"
+          ? { verifyExisting: (db) => db.all("SELECT * FROM entries") }
+          : {}),
+      });
+      if (result.ok) await result.handle.close();
+      assert.equal(rival(), "busy");
+    } finally {
+      holder.exec("ROLLBACK");
+      holder.close();
+    }
+  }
+}

@@ -1,6 +1,8 @@
 // Reviewed source inventory: direct launches, shell/npm entry points and local helpers.
 // Conservative guard-fixture entries retain coverage without interpreting embedded programs.
 export const nodeSensitive: Readonly<Record<string, string>> = {
+  "test/adapters/l5-state/store-lock-preservation.integration.test.ts":
+    "Checks POSIX lock retention with competing writers on Bun and Node.",
   "test/adapters/l5-state/store-copy.integration.test.ts":
     "Launches the running executable to copy synthetic stores outside the test process.",
   "test/assembly/agent-config/orientation.integration.test.ts":
