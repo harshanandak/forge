@@ -1,6 +1,7 @@
 // Device login through the project Durable Object. The engine (device-login.ts) keeps its state in
 // one private row, updated inside the object's synchronous transaction; the token it mints lives in
 // the same project database. This slice has no approve route: nothing here can approve a login.
+import { issueBinding } from "../v3-binding.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { MAX_FANOUT_PROJECTS } from "../../../src/contract/fanout.ts";
 import { isLoginSession } from "../../../src/contract/login-session.ts";
@@ -502,6 +503,7 @@ interface Admission {
   addresses: Record<string, Window>;
 }
 export interface LoginState extends ChallengeState {
+  highestGeneration?: number;
   admission?: Admission;
   previews?: Admission;
   mints?: Record<string, { id: string | null; at: number }>;
@@ -510,7 +512,10 @@ export interface LoginState extends ChallengeState {
 const EMPTY = JSON.stringify({ challenges: [], attempts: {} });
 
 /** The engine's store: one row, read, changed and written back inside one synchronous transaction. */
-export function loginStore(db: SqlDatabase): ChallengeStore {
+export function loginStore(
+  db: SqlDatabase,
+  generation?: number,
+): ChallengeStore {
   return {
     conditionalUpdate: (operation) =>
       db.transaction(() => {
@@ -520,6 +525,16 @@ export function loginStore(db: SqlDatabase): ChallengeStore {
           : undefined;
         const before = row === undefined ? EMPTY : String(row.state);
         const state = JSON.parse(before) as LoginState;
+        if (generation !== undefined) {
+          if (generation < (state.highestGeneration ?? 0))
+            throw new ForgeFailure({
+              code: "AUTH_CONFIG_UNAVAILABLE",
+              message:
+                "The directory assignment generation is older than this project's accepted generation. Restore the current assignment before login.",
+              retry: "never",
+            });
+          state.highestGeneration = generation;
+        }
         const result = operation(state);
         // A refusal changes nothing, so it writes nothing.
         const after = JSON.stringify(state);
@@ -633,6 +648,108 @@ const STATUS: Partial<Record<LoginError, number>> = {
 const reply = (status: number, body: unknown): Response =>
   Response.json(body, { status, headers: NO_STORE });
 
+export async function enrollment(
+  db: SqlDatabase,
+  env: LoginEnv,
+  project: string,
+  projectId: string | undefined,
+) {
+  if (env.FORGE_BINDING_SIGNING_KEY === undefined) return;
+  const zone = await directoryClient(env)
+    ?.projectZone?.(project)
+    .catch(() => undefined);
+  const kid = env.FORGE_BINDING_KID;
+  if (
+    !zone ||
+    typeof zone.zoneId !== "string" ||
+    !zone.zoneId.trim() ||
+    !Number.isSafeInteger(zone.assignmentGeneration) ||
+    zone.assignmentGeneration < 1 ||
+    !projectId ||
+    typeof kid !== "string" ||
+    !kid.trim() ||
+    typeof env.CLERK_REDIRECT_URI !== "string" ||
+    typeof env.FORGE_BINDING_SIGNING_KEY !== "string"
+  )
+    throw new ForgeFailure({
+      code: "AUTH_CONFIG_UNAVAILABLE",
+      message:
+        "Device binding configuration unavailable. Restore the issuer and assignment, then run forge auth login.",
+      retry: "never",
+    });
+  if (
+    !URL.canParse(env.CLERK_REDIRECT_URI) ||
+    new URL(env.CLERK_REDIRECT_URI).protocol !== "https:"
+  )
+    throw new ForgeFailure({
+      code: "AUTH_CONFIG_UNAVAILABLE",
+      message: "Restore the HTTPS login callback and run forge auth login.",
+      retry: "never",
+    });
+  const origin = new URL(env.CLERK_REDIRECT_URI).origin;
+  const { zoneId, assignmentGeneration } = zone;
+  const signingBytes = secretBytes(String(env.FORGE_BINDING_SIGNING_KEY));
+  const invalidKey = () =>
+    new ForgeFailure({
+      code: "AUTH_CONFIG_UNAVAILABLE",
+      message: "Restore a valid binding signing key before login.",
+      retry: "never",
+    });
+  if (!signingBytes) throw invalidKey();
+  const signingKey = await crypto.subtle
+    .importKey("pkcs8", signingBytes, "Ed25519", true, ["sign"])
+    .catch(() => {
+      throw invalidKey();
+    });
+  const signingPublicKey = (await crypto.subtle.exportKey("jwk", signingKey)).x;
+  const scope = {
+    issuer: origin,
+    kid,
+    origin,
+    project,
+    projectId,
+    zoneId,
+    assignmentGeneration,
+  };
+  const fence = JSON.stringify(scope);
+  return {
+    zoneId,
+    challengeScope: {
+      projectId,
+      zoneId,
+      assignmentGeneration,
+      kid,
+      signingPublicKey,
+    },
+    fence,
+    async sign(minted: LoginMint, principalId: string, deviceKeyId: string) {
+      loginStore(db, assignmentGeneration).conditionalUpdate(() => undefined);
+      const signed = await issueBinding(
+        {
+          ...scope,
+          deviceId: minted.device,
+          credentialId: minted.id,
+          principalId,
+          deviceKeyId,
+          iat: Math.floor(Date.now() / 1000),
+          exp: Math.floor(Date.parse(minted.expiresAt) / 1000),
+        },
+        signingKey,
+      );
+      if (
+        !signed.ok ||
+        (await enrollment(db, env, project, projectId))?.fence !== fence
+      )
+        throw new Error("Device assignment changed");
+      return {
+        signingPublicKey,
+        binding: signed.value.binding,
+        signature: Array.from(signed.value.signature),
+      };
+    },
+  };
+}
+
 /** Runs one login route against the project database. The caller has checked the project is provisioned. */
 export async function loginRoute(
   db: SqlDatabase,
@@ -685,6 +802,12 @@ export async function loginRoute(
   ).catch(() => {
     throw unavailable();
   });
+  if (route === "loginmint" && env.FORGE_BINDING_SIGNING_KEY !== undefined)
+    throw new ForgeFailure({
+      code: "AUTH_FORBIDDEN",
+      message: "Signed login requires device approval in this project.",
+      retry: "never",
+    });
   if (route === "loginmint")
     return mintRoute(db, env, userCodeKey, input, assertion, project, minter);
   const owner = {
@@ -692,13 +815,16 @@ export async function loginRoute(
     subject: env.FORGE_OWNER_SUBJECT,
     audience: env.CLERK_CLIENT_ID,
   };
-  const store = loginStore(db);
   const directory = directoryClient(env);
+  const scope = await enrollment(db, env, project, incarnation);
+  const store = loginStore(db, scope?.challengeScope.assignmentGeneration);
   const report: FanoutStatus[] = [];
   const login = createDeviceLogin({
     store,
     project,
-    ...(incarnation === undefined ? {} : { incarnation }),
+    ...(incarnation === undefined
+      ? {}
+      : { incarnation: scope?.fence ?? incarnation }),
     userCodeKey,
     now: () => Date.now(),
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),
@@ -713,14 +839,30 @@ export async function loginRoute(
         (member && !(await canApproveDevice(directory, project, identity)))
       )
         throw new Error("Identity may not approve devices");
+      const principalId = await approverOf(identity);
       const minted = await minter({
         device: device.label,
         session: device.session ?? null,
-        approver: await approverOf(identity),
+        approver: principalId,
       });
       if (member && !(await canApproveDevice(directory, project, identity))) {
         minted.revoke();
         throw new Error("Identity may not approve devices");
+      }
+      let binding;
+      if (scope) {
+        try {
+          if (
+            !device.deviceKeyId ||
+            device.fanout ||
+            minted.device !== device.label
+          )
+            throw new Error("Invalid device");
+          binding = await scope.sign(minted, principalId, device.deviceKeyId);
+        } catch (error) {
+          minted.revoke();
+          throw error;
+        }
       }
       const fanned =
         device.fanout === true && project === env.FORGE_CLOUD_PROJECT
@@ -737,6 +879,7 @@ export async function loginRoute(
           : { done: [], skipped: [] };
       return JSON.stringify({
         format: "forge/device-credential/1",
+        ...(binding ? { binding } : {}),
         id: minted.id,
         token: minted.token,
         device: minted.device,
@@ -766,6 +909,16 @@ export async function loginRoute(
       typeof code === "string" && DEVICE_CODE.test(code)
         ? await login.poll(code)
         : refusal("invalid_grant");
+    if (
+      scope &&
+      !result.ok &&
+      (result.error === "issuance_failed" || result.error === "access_denied")
+    )
+      return reply(STATUS[result.error] ?? 400, {
+        ...result,
+        message:
+          "Could not issue the approved device binding. Check the project assignment and run forge auth login again.",
+      });
     return reply(
       result.ok ? 200 : (STATUS[result.error] ?? 400),
       result.ok || report.length === 0
@@ -797,6 +950,19 @@ export async function loginRoute(
       message: "session must be an ASCII identifier of up to 200 characters",
       retry: "never",
     });
+  const deviceKeyId = input.deviceKeyId;
+  if (
+    scope &&
+    (input.fanout ||
+      typeof deviceKeyId !== "string" ||
+      !/^[0-9a-f]{64}$/.test(deviceKeyId))
+  )
+    throw new ForgeFailure({
+      code: "INPUT_INVALID",
+      message:
+        "Device approval requires one project and a device key. Update Forge and run forge auth login without fanout.",
+      retry: "never",
+    });
   const binding = session === undefined ? {} : { session };
   if (address === null || address === "")
     throw new ForgeFailure({
@@ -809,12 +975,14 @@ export async function loginRoute(
   try {
     const challenge = await login.start({
       label: device,
+      ...(scope && typeof deviceKeyId === "string" ? { deviceKeyId } : {}),
       ...binding,
       ...(input.fanout === true ? { fanout: true as const } : {}),
     });
     return reply(200, {
       ok: true,
       ...challenge,
+      ...(scope ? { scope: scope.challengeScope } : {}),
       verification_uri:
         project === env.FORGE_CLOUD_PROJECT
           ? "/device"
