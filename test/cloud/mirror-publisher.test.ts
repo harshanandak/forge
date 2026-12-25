@@ -5,6 +5,7 @@ import {
   Mirror,
   readMirror,
 } from "../../cloud/src/mirror/index.ts";
+import { mirrorDigest } from "../../src/mirror-digest.ts";
 import type { DurableStorage } from "../../cloud/src/store.ts";
 import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
 
@@ -90,6 +91,10 @@ function fixture(name = pin.name) {
   return { db, manage, issue, publish, env, calls, object };
 }
 const begin = {
+  base: 0,
+  changes: 2,
+  heldBack: 0,
+  excluded: 0,
   action: "begin",
   count: 2,
   digest: "a".repeat(64),
@@ -262,4 +267,311 @@ test("changing configured owner invalidates old publisher token and allows new o
     const nextToken = ((await created.json()) as { token: string }).token;
     expect((await publish(nextToken)).status).toBe(200);
   }
+}, 5000);
+
+function inventory(rows: (typeof record)[]) {
+  const hash = (s: string) =>
+    new Bun.CryptoHasher("sha256").update(s).digest("hex");
+  return hash(
+    JSON.stringify(
+      rows
+        .map((r) => [
+          r.collection,
+          r.key,
+          r.revision,
+          hash(JSON.stringify(r.body)),
+        ])
+        .sort(([ca, ka], [cb, kb]) =>
+          String(ca) < String(cb)
+            ? -1
+            : String(ca) > String(cb)
+              ? 1
+              : String(ka) < String(kb)
+                ? -1
+                : String(ka) > String(kb)
+                  ? 1
+                  : 0,
+        ),
+    ),
+  );
+}
+async function session() {
+  const f = fixture();
+  const token = await f.issue();
+  const send = (data: unknown) => f.publish(token, data);
+  const start = async (
+    base: number,
+    rows: (typeof record)[],
+    changes: unknown[],
+    overrides = {},
+  ) => {
+    const response = await send({
+      ...begin,
+      base,
+      count: rows.length,
+      digest: inventory(rows),
+      changes: changes.length,
+      ...overrides,
+    });
+    expect(response.status).toBe(200);
+    const { upload } = (await response.json()) as { upload: string };
+    for (let i = 0; i < changes.length; i += 100)
+      expect(
+        (
+          await send({
+            action: "chunk",
+            upload,
+            index: i / 100,
+            records: changes.slice(i, i + 100),
+          })
+        ).status,
+      ).toBe(200);
+    return () => send({ action: "commit", upload });
+  };
+  const writes = () =>
+    Number(
+      f.db.query<{ n: number }, []>("SELECT total_changes() AS n").get()?.n,
+    );
+  return { ...f, send, start, writes };
+}
+test("large inventory, ten updates, replay and observation have bounded commit writes", async () => {
+  const { start, writes, db } = await session();
+  const rows = Array.from({ length: 15000 }, (_, i) => ({
+    ...record,
+    key: "forge/work/issue:work-" + (i + 1),
+  }));
+  const first = await start(0, rows, rows);
+  expect(await (await first()).json()).toMatchObject({
+    generation: 1,
+    count: 15000,
+  });
+  for (const r of rows.slice(0, 10)) r.revision++;
+  const change = await start(1, rows, rows.slice(0, 10));
+  let before = writes();
+  const receipt = await (await change()).json();
+  expect(receipt).toMatchObject({ generation: 2, digest: inventory(rows) });
+  expect(writes() - before).toBe(20);
+  before = writes();
+  expect(await (await change()).json()).toEqual(receipt);
+  expect(writes()).toBe(before);
+  const empty = await start(2, rows, [], {
+    observed: 99,
+    heldBack: 3,
+    excluded: 4,
+  });
+  before = writes();
+  expect(await (await empty()).json()).toMatchObject({
+    generation: 2,
+    observed: 99,
+  });
+  expect(writes() - before).toBe(2);
+  expect(db.query("SELECT heldBack,excluded FROM state").get()).toEqual({
+    heldBack: 3,
+    excluded: 4,
+  });
+  expect(db.query("SELECT count(*) AS n FROM live").get()).toEqual({
+    n: 15000,
+  });
+}, 30000);
+test("incomplete, superseded and inconsistent uploads preserve live until verified deletion", async () => {
+  const { start, send, db } = await session();
+  const old = await start(0, [record], [record]);
+  const win = await start(0, [record], [record]);
+  expect((await win()).ok).toBe(true);
+  expect((await old()).ok).toBe(false);
+  expect(await (await send(begin)).json()).toMatchObject({
+    reason: "stale_base",
+  });
+  const deletion = {
+    collection: record.collection,
+    key: record.key,
+    revision: 2,
+    deleted: true,
+  };
+  for (const patch of [
+    { changes: 2 },
+    { digest: begin.digest },
+    { count: 1 },
+  ]) {
+    expect((await (await start(1, [], [deletion], patch))()).ok).toBe(false);
+    expect(db.query("SELECT key FROM live").all()).toEqual([
+      { key: record.key },
+    ]);
+    expect(db.query("SELECT generation FROM state").get()).toEqual({
+      generation: 1,
+    });
+  }
+  expect((await (await start(1, [], [deletion]))()).ok).toBe(true);
+  expect(db.query("SELECT * FROM live").all()).toEqual([]);
+}, 5000);
+test("rotation, expiry and owner deletion fence late commits and recreation advances generation", async () => {
+  for (const action of ["replace", "expire", "delete"]) {
+    const { start, db, manage, publish } = await session();
+    const commit = await start(0, [record], [record]);
+    if (action === "expire") db.run("UPDATE publisher SET expires=0");
+    else expect((await manage(action)).ok).toBe(true);
+    expect((await commit()).status).toBe(403);
+    if (action === "delete") {
+      const { token } = (await (await manage("create")).json()) as {
+        token: string;
+      };
+      expect((await publish(token, begin)).status).toBe(409);
+      expect((await publish(token, { ...begin, base: 1 })).ok).toBe(true);
+    }
+  }
+}, 5000);
+test("owner deletion hides a published inventory and requires bounded draining before restart", async () => {
+  const { start, db, manage, env } = await session();
+  const rows = Array.from({ length: 501 }, (_, i) => ({
+    ...record,
+    key: "forge/work/issue:work-" + (i + 1),
+  }));
+  const commit = await start(0, rows, rows);
+  expect((await commit()).ok).toBe(true);
+  expect(
+    (
+      await managePublisher(
+        env,
+        pin.name,
+        await login({ subject: "other" }),
+        "delete",
+        0,
+      )
+    ).status,
+  ).toBe(404);
+  expect(await (await manage("delete")).json()).toEqual({ pending: true });
+  expect(db.query("SELECT key FROM live").all()).toHaveLength(1);
+  expect(db.query("SELECT 1 FROM state WHERE deleted>0").all()).toHaveLength(1);
+  expect((await commit()).status).toBe(403);
+  expect((await manage("create")).ok).toBe(false);
+  expect(await (await manage("delete")).json()).toEqual({ pending: false });
+  for (const table of ["live", "records", "uploads", "chunks", "publisher"])
+    expect(db.query("SELECT * FROM " + table).all()).toHaveLength(0);
+  expect((await manage("create")).ok).toBe(true);
+  expect(db.query("SELECT generation FROM state").get()).toEqual({
+    generation: 2,
+  });
+}, 10000);
+test("only the newest twenty receipts replay", async () => {
+  const { start, db, writes } = await session();
+  const first = await start(0, [record], [record]);
+  expect((await first()).ok).toBe(true);
+  const rest = [];
+  for (let i = 0; i < 20; i++) {
+    const commit = await start(1, [record], [], { observed: i + 2 });
+    rest.push({ commit, receipt: await (await commit()).json() });
+  }
+  expect(
+    db.query("SELECT receipt FROM uploads WHERE receipt IS NOT NULL").all(),
+  ).toHaveLength(20);
+  const before = writes();
+  expect(await (await first()).json()).toEqual({ reason: "unknown_upload" });
+  for (const { commit, receipt } of rest)
+    expect(await (await commit()).json()).toEqual(receipt);
+  expect(writes()).toBe(before);
+}, 10000);
+test("changed subject or issuer cannot publish or delete", async () => {
+  for (const next of [
+    { subject: "new-person" },
+    { issuer: "https://other.example.org" },
+  ]) {
+    const { start, db, env } = await session();
+    const initial = await start(0, [record], [record]);
+    expect((await initial()).ok).toBe(true);
+    const updated = { ...record, revision: 2 };
+    const commit = await start(1, [updated], [updated]);
+    const snapshot = () => ({
+      live: db.query("SELECT * FROM live").all(),
+      state: db.query("SELECT * FROM state").all(),
+      uploads: db.query("SELECT * FROM uploads").all(),
+      records: db.query("SELECT * FROM records").all(),
+      chunks: db.query("SELECT * FROM chunks").all(),
+    });
+    const before = snapshot();
+    expect(
+      (await managePublisher(env, pin.name, await login(next), "delete", 0))
+        .status,
+    ).toBe(404);
+    expect(snapshot()).toEqual(before);
+    env.FORGE_MIRRORS = [{ ...pin, ...next }];
+    if (next.issuer) env.CLERK_ISSUER = next.issuer;
+    expect((await commit()).status).toBe(403);
+    expect(
+      (await managePublisher(env, pin.name, await login(), "delete", 0)).status,
+    ).toBe(404);
+    expect(snapshot()).toEqual(before);
+  }
+}, 5000);
+test("inventory checksum distinguishes collection and ignores input order", () => {
+  const hash = (s: string) =>
+    new Bun.CryptoHasher("sha256").update(s).digest("hex");
+  const sums = mirrorDigest(hash);
+  const a = {
+    collection: "issue",
+    key: "forge/work/issue:work-1",
+    revision: 1,
+    digest: "a".repeat(64),
+  };
+  const b = { ...a, collection: "comment" };
+  const c = {
+    collection: "note",
+    key: "forge/memory/note/100000000",
+    revision: 2,
+    digest: "b".repeat(64),
+  };
+  expect(sums.inventory([a])).not.toBe(sums.inventory([b]));
+  expect(sums.inventory([c, b, a])).toBe(sums.inventory([a, b, c]));
+}, 5000);
+test("commit removes prior staged copies immediately on delete and replace", async () => {
+  for (const mode of ["delete", "replace"] as const) {
+    const { start, db } = await session();
+    const marker = "secret-body-" + mode;
+    const rows = Array.from({ length: 250 }, (_, i) => ({
+      ...record,
+      key: "forge/work/issue:work-" + (i + 1),
+      body: { title: i === 249 ? marker : "plain" },
+    }));
+    expect((await (await start(0, rows, rows))()).ok).toBe(true);
+    const target = rows[249]!;
+    const nextRows =
+      mode === "delete"
+        ? rows.slice(0, 249)
+        : [
+            ...rows.slice(0, 249),
+            { ...target, revision: 2, body: { title: "replacement" } },
+          ];
+    const change =
+      mode === "delete"
+        ? {
+            collection: target.collection,
+            key: target.key,
+            revision: 2,
+            deleted: true,
+          }
+        : nextRows[249]!;
+    expect((await (await start(1, nextRows, [change]))()).ok).toBe(true);
+    for (const table of [
+      "live",
+      "records",
+      "chunks",
+      "uploads",
+      "state",
+      "publisher",
+    ])
+      expect(
+        JSON.stringify(db.query("SELECT * FROM " + table).all()).includes(
+          marker,
+        ),
+      ).toBe(false);
+  }
+}, 10000);
+test("begin accepts 20000 changes and count and refuses one above", async () => {
+  const { send } = await session();
+  for (const [changes, count, status] of [
+    [20000, 20000, 200],
+    [20001, 20000, 400],
+    [20000, 20001, 400],
+    [20001, 20001, 400],
+  ] as const)
+    expect((await send({ ...begin, changes, count })).status).toBe(status);
 }, 5000);
