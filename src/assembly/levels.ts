@@ -388,21 +388,18 @@ export function openLevels(options: {
     }
   }
   async function openExistingOwn(): Promise<ProjectStore | undefined> {
-    const lease = await options.projectState.acquire(false, signal);
-    let hasIdentity: boolean;
+    const reader = await options.projectState.acquire(false, signal);
+    const exists = reader.value !== undefined;
+    await reader.close();
+    if (!exists) return undefined;
+    const lease = await acquire(options.projectState);
     try {
-      const owner = lease.value;
-      options.verifyOwner?.(owner);
-      const identity = owner?.get(IDENTITY_NAMESPACE, IDENTITY_KEY)?.value;
-      if (identity !== undefined && !storeIdOf(identity))
-        refuse("UNAVAILABLE", "Forge store identity is invalid");
-      hasIdentity = storeIdOf(identity) !== undefined;
+      options.verifyOwner?.(lease.value);
+      if (!identityOf(lease.value)) return undefined;
+      return await (own ??= openOwn());
     } finally {
       await lease.close();
     }
-    if (!hasIdentity) return undefined;
-    own ??= openOwn();
-    return own;
   }
   async function openOwn(): Promise<ProjectStore | undefined> {
     options.checking?.();
