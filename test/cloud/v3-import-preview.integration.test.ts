@@ -78,6 +78,7 @@ const iso = (n: number) => new Date(f.at + n * 1000).toISOString();
 const SECRET_BODY = "placeholder-record-content";
 
 interface Seed {
+  linked?: boolean;
   issues: number;
   comments?: number;
   closed?: number;
@@ -85,7 +86,7 @@ interface Seed {
   edit?: (state: StateOwner) => void;
 }
 
-function seed({ issues, comments = 0, closed = 0, body, edit }: Seed) {
+function seed({ linked, issues, comments = 0, closed = 0, body, edit }: Seed) {
   const directory = folder();
   const backup = join(directory, "backup.sqlite");
   const db = f.database(backup);
@@ -100,6 +101,8 @@ function seed({ issues, comments = 0, closed = 0, body, edit }: Seed) {
         ...f.issueValue(`work-${n}`, `Synthetic ${n}`),
         prefix: "forge",
         body: text(n),
+        ...(linked && n % 2 === 0 ? { parent: "work-1" } : {}),
+        ...(linked && n % 4 >= 2 ? { dependsOn: ["work-1"] } : {}),
         createdAt: iso(n),
         ...(n <= closed ? { status: "closed", receipt: `receipt-${n}` } : {}),
       });
@@ -553,4 +556,10 @@ test("without --preview the tool still needs --out and still gates on the left-b
   );
   expect(accepted.code).toBe(0);
   expect(readdirSync(out).sort()).toEqual(["bundle.json", "left-behind.json"]);
+});
+
+test("preview completes for 400 issues with 200 parents and mixed dependencies", async () => {
+  const source = seed({ issues: 400, linked: true });
+  const { report } = await preview(source);
+  expect(report.blockers).toEqual([]);
 });
