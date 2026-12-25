@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
+import type { SqlRow } from "../../../src/ports/store.ts";
 
 const namespace = "io.example/rules";
 const actor = { kind: "agent" as const, id: "reader" };
@@ -312,5 +313,55 @@ test("read-set keys with unpaired surrogates match the record a direct read find
     expect(write(1).revision).toBe(1);
   } finally {
     await close();
+  }
+}, 30000);
+
+test("an absent read-set key decodes no record body and a present key decodes one", async () => {
+  const opened = await createSqliteStore(tmpdir()).open({
+    path: ":memory:",
+    readOnly: false,
+  });
+  if (!opened.ok) throw new Error(opened.unavailable.reason);
+  const db = opened.handle.value;
+  let decoded = 0;
+  const counted = (row: SqlRow): SqlRow =>
+    "body" in row
+      ? {
+          ...row,
+          get body() {
+            decoded++;
+            return row.body!;
+          },
+        }
+      : row;
+  try {
+    const owner = new StateOwner(
+      {
+        ...db,
+        all: (sql, params) => db.all(sql, params).map(counted),
+        get(sql, params) {
+          const row = db.get(sql, params);
+          return row === undefined ? undefined : counted(row);
+        },
+      },
+      { now: () => 1000 },
+    );
+    owner.initialize();
+    owner.put(namespace, "present", true, actor, { expectRevision: 0 });
+    const decodes = (
+      target: string,
+      readSet: { key: string; expectRevision: number }[],
+    ) => {
+      decoded = 0;
+      owner.put(namespace, target, true, actor, { expectRevision: 0, readSet });
+      return decoded;
+    };
+    const baseline = decodes("first", []);
+    const absent = { key: "absent", expectRevision: 0 };
+    const present = { key: "present", expectRevision: 1 };
+    expect(decodes("second", [absent])).toBe(baseline);
+    expect(decodes("third", [absent, present, absent])).toBe(baseline + 1);
+  } finally {
+    await opened.handle.close();
   }
 }, 30000);
