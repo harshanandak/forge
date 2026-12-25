@@ -1,4 +1,3 @@
-import { acquireFile, releaseFile, trackConnection } from "./descriptors.ts";
 import {
   prepareWindowsDevicePath,
   UnsafeDeviceAncestor,
@@ -27,6 +26,9 @@ import { withoutAuthorityBusyWait } from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import {
+  acquireFile,
+  releaseFile,
+  trackConnection,
   adoptPrivateFile,
   copyPrivateFile,
   createPrivateFile,

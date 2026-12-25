@@ -1,4 +1,3 @@
-import { acquireFile, releaseFile } from "./descriptors.ts";
 import { createHash } from "node:crypto";
 import {
   fstatSync,
@@ -9,6 +8,8 @@ import {
   fsyncSync,
 } from "node:fs";
 import {
+  acquireFile,
+  releaseFile,
   createPrivateFile,
   syncParentDirectory,
   type DirectorySyncPort,
