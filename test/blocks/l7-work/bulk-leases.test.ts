@@ -392,3 +392,41 @@ test("writes keep transactional lease checks after concurrent lease changes", as
     await f.close();
   }
 });
+
+test("StateOwner.leases returns ordered, namespace-scoped, prefix-filtered leases", async () => {
+  const f = await createFixture([
+    { id: "work-2", lease: { session: "s2", ttlMs: 60_000 } },
+    { id: "work-1", lease: { session: "s1", ttlMs: -5 } },
+  ]);
+  try {
+    f.owner.acquire(
+      namespace,
+      "attempt:work-1:attempt-1",
+      holderFor("att"),
+      60_000,
+      "seed-att",
+    );
+    f.owner.acquire(
+      "other/ns",
+      "issue:work-9",
+      holderFor("other"),
+      60_000,
+      "seed-other",
+    );
+    expect(f.owner.leases(namespace, "issue:").map((l) => l.subject)).toEqual([
+      "issue:work-1",
+      "issue:work-2",
+    ]);
+    expect(f.owner.leases(namespace).map((l) => l.subject)).toEqual([
+      "attempt:work-1:attempt-1",
+      "issue:work-1",
+      "issue:work-2",
+    ]);
+    expect(f.owner.leases("other/ns", "issue:").map((l) => l.subject)).toEqual([
+      "issue:work-9",
+    ]);
+    expect(() => f.owner.leases("", "issue:")).toThrow();
+  } finally {
+    await f.close();
+  }
+});

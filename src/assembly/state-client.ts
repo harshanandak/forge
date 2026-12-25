@@ -57,6 +57,7 @@ export interface LeaseStateClient extends DeletableStateClient {
   now(): number;
   formatComment(base: string, entries: readonly string[]): string;
   lease(subject: string): LeaseRecord | undefined;
+  leases?(prefix?: string): readonly LeaseRecord[];
   acquire(
     subject: string,
     durationMs: number,
@@ -257,6 +258,7 @@ export function createStateClient(options: {
       owner?.history(namespace, options) ?? [],
     events: (key?: string) => owner?.events(namespace, key) ?? [],
     lease: (subject: string) => owner?.lease(namespace, subject),
+    leases: (prefix?: string) => owner?.leases(namespace, prefix) ?? [],
     appendLandingComment(input: LandingCommentInput, options?: BatchOptions) {
       const state = writable();
       const held = fence(`issue:${input.id}`);
