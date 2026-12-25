@@ -57,7 +57,7 @@ export interface LeaseStateClient extends DeletableStateClient {
   now(): number;
   formatComment(base: string, entries: readonly string[]): string;
   lease(subject: string): LeaseRecord | undefined;
-  leases?(prefix?: string): readonly LeaseRecord[];
+  leases?(prefix?: string): readonly LeaseRecord[] | undefined;
   acquire(
     subject: string,
     durationMs: number,

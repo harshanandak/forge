@@ -694,9 +694,10 @@ function withLeaseSnapshot(
   now = state.now(),
 ): LeaseStateClient {
   if (typeof state.leases !== "function") return { ...state, now: () => now };
+  const rows = state.leases("issue:");
+  if (rows === undefined) return { ...state, now: () => now };
   const bySubject = new Map<string, ReturnType<LeaseStateClient["lease"]>>();
-  for (const entry of state.leases("issue:"))
-    bySubject.set(entry.subject, entry);
+  for (const entry of rows) bySubject.set(entry.subject, entry);
   return {
     ...state,
     now: () => now,

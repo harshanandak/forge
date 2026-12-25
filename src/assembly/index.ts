@@ -4628,12 +4628,22 @@ async function assemble(
                   continue;
                 }
                 const scan = advisoryIssues;
-                const stateClient =
+                const workMapRead =
                   namespace === "forge/work" && scope.op === scan?.op
+                    ? await loadWorkMapRead()
+                    : undefined;
+                const stateClient =
+                  workMapRead !== undefined && scan !== undefined
                     ? Object.freeze({
                         ...client,
-                        lease: (await loadWorkMapRead()).advisoryLeaseReader(
+                        lease: workMapRead.advisoryLeaseReader(
                           (subject) => client.lease(subject),
+                          () => {
+                            scan.leaseUnavailable = true;
+                          },
+                        ),
+                        leases: workMapRead.advisoryLeasesReader(
+                          (prefix) => client.leases?.(prefix) ?? [],
                           () => {
                             scan.leaseUnavailable = true;
                           },

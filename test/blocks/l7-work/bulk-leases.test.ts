@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import { createStateClient } from "../../../src/assembly/state-client.ts";
+import {
+  advisoryLeaseReader,
+  advisoryLeasesReader,
+} from "../../../src/assembly/work-map-read.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
 import type { SqlDatabase, SqlValue } from "../../../src/ports/store.ts";
 
@@ -426,6 +430,88 @@ test("StateOwner.leases returns ordered, namespace-scoped, prefix-filtered lease
       "issue:work-9",
     ]);
     expect(() => f.owner.leases("", "issue:")).toThrow();
+  } finally {
+    await f.close();
+  }
+});
+
+test("advisoryLeasesReader flags malformed leases and falls back to per-subject validation on bulk read errors", async () => {
+  const f = await createFixture([
+    { id: "work-1", lease: { session: "s1", ttlMs: 60_000 } },
+    { id: "work-2", lease: { session: "s2", ttlMs: 60_000 } },
+  ]);
+  try {
+    const base = f.makeState();
+    const badLease = {
+      ...base.lease("issue:work-2")!,
+      expiresAt: "not-a-timestamp",
+    };
+    let unavailableCalls = 0;
+    const wrappedMalformed = {
+      ...base,
+      lease: advisoryLeaseReader(
+        (subject) =>
+          subject === "issue:work-2" ? badLease : base.lease(subject),
+        () => {
+          unavailableCalls += 1;
+        },
+      ),
+      leases: advisoryLeasesReader(
+        (prefix) =>
+          (base.leases?.(prefix) ?? []).map((row) =>
+            row.subject === "issue:work-2" ? badLease : row,
+          ),
+        () => {
+          unavailableCalls += 1;
+        },
+      ),
+    };
+    const listedMalformed = f.call(
+      "issue.list",
+      { limit: 20 },
+      wrappedMalformed,
+    ) as { items: { id: string; lease?: unknown }[] };
+    expect(unavailableCalls).toBe(1);
+    expect(
+      listedMalformed.items.find((i) => i.id === "work-1")?.lease,
+    ).toBeDefined();
+    expect(
+      listedMalformed.items.find((i) => i.id === "work-2")?.lease,
+    ).toBeUndefined();
+
+    unavailableCalls = 0;
+    const wrappedThrowing = {
+      ...base,
+      lease: advisoryLeaseReader(
+        (subject) => {
+          if (subject === "issue:work-2") throw new Error("corrupt json");
+          return base.lease(subject);
+        },
+        () => {
+          unavailableCalls += 1;
+        },
+      ),
+      leases: advisoryLeasesReader(
+        () => {
+          throw new Error("corrupt json");
+        },
+        () => {
+          unavailableCalls += 1;
+        },
+      ),
+    };
+    const listedFallback = f.call(
+      "issue.list",
+      { limit: 20 },
+      wrappedThrowing,
+    ) as { items: { id: string; lease?: unknown }[] };
+    expect(unavailableCalls).toBeGreaterThanOrEqual(2);
+    expect(
+      listedFallback.items.find((i) => i.id === "work-1")?.lease,
+    ).toBeDefined();
+    expect(
+      listedFallback.items.find((i) => i.id === "work-2")?.lease,
+    ).toBeUndefined();
   } finally {
     await f.close();
   }
