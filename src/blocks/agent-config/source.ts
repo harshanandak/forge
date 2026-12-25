@@ -5,7 +5,8 @@ import {
   parseUntrustedJson,
 } from "../../contract/untrusted.ts";
 import type { ConfigCodecPort } from "../../ports/config-codec.ts";
-import { below, scanText, secretShape, type ConfigProblem } from "./secrets.ts";
+import { below, scanText, type ConfigProblem } from "./secrets.ts";
+import { secretShape } from "../../contract/secret-shape.ts";
 
 export const PIN_PATH = "bundle.pin.json";
 
