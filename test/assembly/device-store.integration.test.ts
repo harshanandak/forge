@@ -336,6 +336,7 @@ test.skipIf(!posix)(
       const target = join(f.root, "target.sqlite");
       mkdirSync(f.device, { mode: 0o700 });
       writeFileSync(target, "", { mode: 0o644 });
+      chmodSync(target, 0o644);
       symlinkSync(target, f.records);
       expectRefused(f.invoke(add), f.device);
       expect(lstatSync(f.records).isSymbolicLink()).toBe(true);

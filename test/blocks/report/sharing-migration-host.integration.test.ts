@@ -1,3 +1,4 @@
+import { attendedSession } from "../../support/attended-session.ts";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { writeFileSync } from "node:fs";
@@ -154,6 +155,7 @@ test("migration_host_preserves_primary_result_and_read_purity", async () => {
       await expect(stale!.apply(staleProof!)).rejects.toMatchObject({
         error: { code: "REVISION_CONFLICT" },
       });
+      using _session = attendedSession();
       const enabled = await cli(["report", "share", "on"]);
       expect(ok(enabled.envelope)).toEqual({ enabled: true, revision: 3 });
       expect(asks[0]).toContain("at revision 2");

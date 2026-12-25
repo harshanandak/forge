@@ -3,6 +3,7 @@ import { REPORT_UNTIL } from "../../cloud/src/report-app.ts";
 import { isAdminRoute } from "../../cloud/src/worker.ts";
 import {
   admittedProjects,
+  idPrefixOf,
   isAdmitted,
   parseV3Projects,
 } from "../../cloud/src/v3-selector.ts";
@@ -62,6 +63,22 @@ test("admittedProjects admits the parsed list, falls back only on an empty selec
     expect(admittedProjects(env)).toEqual([]);
     expect(isAdmitted(env, "alpha")).toBe(false);
   }
+});
+
+test("a listed project gets its own id prefix, others keep the shared one, and a malformed list gives none", () => {
+  const listed = {
+    FORGE_CLOUD_ID_PREFIX: "forge",
+    FORGE_CLOUD_ID_PREFIXES: "alpha=one,beta=two",
+  };
+  expect(idPrefixOf(listed, "alpha")).toBe("one");
+  expect(idPrefixOf(listed, "beta")).toBe("two");
+  expect(idPrefixOf(listed, "gamma")).toBe("forge");
+  expect(idPrefixOf(listed, undefined)).toBe("forge");
+  expect(idPrefixOf({ FORGE_CLOUD_ID_PREFIX: "forge" }, "alpha")).toBe("forge");
+  for (const bad of [7, "alpha", "alpha=one=two", "alpha=one,alpha=two"])
+    expect(
+      idPrefixOf({ ...listed, FORGE_CLOUD_ID_PREFIXES: bad }, "alpha"),
+    ).toBeUndefined();
 });
 
 test("the selector matrix keeps fresh objects on v2, serves selected v3, and fails closed after deselection", async () => {

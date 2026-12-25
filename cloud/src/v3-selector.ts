@@ -45,3 +45,17 @@ export function isAdmitted(
 ): boolean {
   return typeof name === "string" && admittedProjects(env).includes(name);
 }
+
+export function idPrefixOf(
+  env: Readonly<Record<string, unknown>>,
+  project: string | undefined,
+): unknown {
+  const listed = env.FORGE_CLOUD_ID_PREFIXES;
+  if (listed === undefined || listed === "") return env.FORGE_CLOUD_ID_PREFIX;
+  if (typeof listed !== "string") return undefined;
+  const pairs = listed.split(",").map((pair) => pair.split("="));
+  if (pairs.some((pair) => pair.length !== 2)) return undefined;
+  const own = pairs.filter(([name]) => name === project);
+  if (own.length === 0) return env.FORGE_CLOUD_ID_PREFIX;
+  return own.length === 1 ? own[0]![1] : undefined;
+}
