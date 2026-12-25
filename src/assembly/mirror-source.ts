@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { errorCode } from "../adapters/fs/durable-io.ts";
+import { probeExecutable } from "../adapters/process/probe.ts";
 import {
   readStoreCopy,
   StoreRestoringError,
@@ -9,6 +10,7 @@ import { validateWorkRecord } from "../blocks/work/validation.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
 import {
   assertStoreSchema,
+  NewerStoreError,
   stateMigrations,
 } from "../core/state/migrations.ts";
 import { parseRestoreJson } from "../core/state/restore-json.ts";
@@ -151,7 +153,13 @@ function snapshot(db: SqlDatabase, approved: Approval) {
     const family =
       row.namespace === work ? work + "/lease" : unknownFamily(row);
     const checked = validateLeaseRecord(parse(row, family));
-    if (!checked.ok || row.namespace !== work) refuse(family);
+    if (
+      !checked.ok ||
+      row.namespace !== work ||
+      checked.value.subject !== row.key ||
+      checked.value.generation !== Number(row.revision)
+    )
+      refuse(family);
     skip(family);
   }
   const eventHighWaterMark = Number(
@@ -175,6 +183,8 @@ function snapshot(db: SqlDatabase, approved: Approval) {
 function sourceFailure(error: unknown, refusal: unknown) {
   if (error instanceof StoreRestoringError)
     return new StoreRestoringError(error.message);
+  if (error instanceof NewerStoreError)
+    return new Error("Mirror source store was written by a newer Forge");
   const code = errorCode(error);
   if (error instanceof Error && error === refusal && code === undefined) {
     Reflect.deleteProperty(error, "cause");
@@ -200,14 +210,18 @@ export async function readMirrorSource(
 }> {
   let refusal: unknown;
   try {
-    return await readStoreCopy(path, (db) => {
-      try {
-        return snapshot(db, approved);
-      } catch (error) {
-        refusal = error;
-        throw error;
-      }
-    });
+    return await readStoreCopy(
+      path,
+      (db) => {
+        try {
+          return snapshot(db, approved);
+        } catch (error) {
+          refusal = error;
+          throw error;
+        }
+      },
+      probeExecutable,
+    );
   } catch (error) {
     throw sourceFailure(error, refusal);
   }
