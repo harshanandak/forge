@@ -47,6 +47,7 @@ import {
   type CloudBinding,
   type CredentialEntry,
 } from "../../src/assembly/cloud-profile.ts";
+import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
 import { localIdentityResolver } from "../../src/assembly/identity.ts";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
@@ -468,6 +469,7 @@ interface Setup {
   preparedBranch?: string;
   bind?: Partial<CloudBinding> | string | false;
   creds?: Partial<CredentialEntry> | false;
+  handles?: ForgeHandleStore;
   device?: string | false;
   steps?: fx.Step[];
   config?: string;
@@ -505,7 +507,10 @@ async function rig(o: Setup) {
         : `${JSON.stringify(fx.bindingFor(o.bind))}\n`,
     );
   if (o.credentialHome === undefined && o.creds !== false)
-    await credentialStore(openCloudFiles(s.home)).save(fx.entry(NOW, o.creds));
+    await credentialStore(
+      openCloudFiles(s.home),
+      o.handles === undefined ? {} : { handles: o.handles },
+    ).save(fx.entry(NOW, o.creds));
   await o.prepare?.(s);
   const net = fx.network(...(o.steps ?? [() => answer()]));
   const sentinel =
@@ -537,7 +542,10 @@ async function rig(o: Setup) {
       deviceRoot: s.deviceRoot,
       providers: {
         env,
-        cloudLogin: { fetch: net.fetch, now: o.now ?? (() => NOW) },
+        cloudLogin: Object.assign(
+          { fetch: net.fetch, now: o.now ?? (() => NOW) },
+          o.handles === undefined ? {} : { handles: o.handles },
+        ),
       },
       terminal,
     });
@@ -7387,3 +7395,115 @@ test("local lane asks quote caller fields and still require relayed approval", a
     },
   );
 }, 30_000);
+
+const slowAnswer =
+  (ms: number): fx.Step =>
+  async ({ init }) => {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      init.signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
+    });
+    return answer();
+  };
+
+for (const [source, config, ms, key] of [
+  ["declared", WORK, 5000, 'blocks.work.operationTimeouts["issue.show"]'],
+  [
+    "configured",
+    yaml({ operationTimeouts: { "issue.show": 50 } }),
+    50,
+    'blocks.work.operationTimeouts["issue.show"]',
+  ],
+  [
+    "runtime",
+    JSON.stringify({ ...JSON.parse(WORK), runtime: { timeoutMs: 50 } }),
+    50,
+    "runtime.timeoutMs",
+  ],
+] as const)
+  test(`the ${source} deadline aborts a slow cloud answer`, () =>
+    using({ config, steps: [slowAnswer(ms + 200)] }, async (r) => {
+      const result = await show(r);
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "INVOCATION_TIMEOUT",
+          retry: "safe",
+        },
+      });
+      if (!result.ok)
+        expect(result.error.message).toContain(`${key} (${ms / 1000} s)`);
+      expect(r.net.calls[0]!.init.signal.aborted).toBe(true);
+    }));
+
+test("a cloud write past its deadline needs reconciliation", () =>
+  using(
+    {
+      config: yaml({ operationTimeouts: { "issue.update": 50 } }),
+      steps: [live, slowAnswer(250)],
+    },
+    async (r) => {
+      const result = await edit(r, "issue.update", holding(r));
+      expect(sent(r)).toEqual(["issue.show", "issue.update"]);
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "INVOCATION_TIMEOUT",
+          retry: "reconcile_first",
+        },
+      });
+      if (!result.ok)
+        expect(result.error.message).toContain("outcome is unknown");
+    },
+  ));
+
+test("a deadline during credential lookup ends the wait and sends nothing", async () => {
+  const values = new Map<string, string>();
+  const asked = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let held = false;
+  const handles: ForgeHandleStore = {
+    backend: "memory",
+    get: async (name) => {
+      if (held) {
+        asked.resolve();
+        await gate.promise;
+      }
+      return values.get(name);
+    },
+    set: (name, value) => {
+      values.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete: (name) => {
+      values.delete(name);
+      return Promise.resolve(true);
+    },
+  };
+  await using(
+    { config: yaml({ operationTimeouts: { "issue.create": 50 } }), handles },
+    async (r) => {
+      held = true;
+      const result = await r.assembly.catalog.invoke(
+        r.request("issue.create", { title: "Made-up issue" }),
+      );
+      await asked.promise;
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "INVOCATION_TIMEOUT", retry: "never" },
+      });
+      if (!result.ok)
+        expect(result.error.message).not.toContain("outcome is unknown");
+      gate.resolve();
+      await Bun.sleep(20);
+      expect(r.net.calls).toEqual([]);
+    },
+  );
+});

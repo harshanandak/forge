@@ -3730,7 +3730,7 @@ async function assemble(
           (target?.blockId === "forge/core" &&
             target.declaredOp === "store.reinit");
         const fromCloud = async (
-          runtime: Pick<Runtime, "preflight">,
+          runtime: Pick<Runtime, "preflight" | "deadline">,
           cloudRequest = request,
           localFallback = false,
           cloudSignal = signal,

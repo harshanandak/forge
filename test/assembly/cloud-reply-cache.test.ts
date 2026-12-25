@@ -85,6 +85,7 @@ const flight = (request: InvocationRequest) => ({
   },
 });
 const runtime = {
+  deadline: () => ({ remaining: () => 5000 }),
   preflight: (
     value: InvocationRequest,
     accepted?: (valid: InvocationRequest) => void,
