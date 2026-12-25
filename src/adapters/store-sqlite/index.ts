@@ -30,6 +30,7 @@ import {
   releaseFile,
   trackConnection,
   adoptPrivateFile,
+  cleanupInspectLeftovers,
   copyPrivateFile,
   createPrivateFile,
   ensurePrivateDirectory,
@@ -880,7 +881,12 @@ function inspectExisting(
   let directory: string | undefined;
   let failure: unknown;
   try {
-    directory = makePrivateTempDirectory(join(tmpdir(), ".forge-inspect-"), fs);
+    const tempDir = tmpdir();
+    cleanupInspectLeftovers(tempDir);
+    directory = makePrivateTempDirectory(
+      join(tempDir, `.forge-inspect-${process.pid}-`),
+      fs,
+    );
     const copy = join(directory, "state.sqlite");
     copyFile(path, copy);
     adoptPrivateFile(copy, fs);
