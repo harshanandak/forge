@@ -504,3 +504,66 @@ test.each(
   },
   30_000,
 );
+
+test("normalizeForClassification preserves windows paths and regex backslashes", () => {
+  expect(normalizeForClassification(String.raw`C:\new\path`)).toBe(
+    String.raw`C:\new\path`,
+  );
+  expect(normalizeForClassification(String.raw`\"a\/b\\c\"`)).toBe(
+    String.raw`\"a\/b\\c\"`,
+  );
+}, 30_000);
+
+test("classify still detects secrets preceded by a prefix longer than 64 characters", () => {
+  const prefix = "ab-".repeat(40);
+  expect(classify(prefix + "password=" + fakeSecretValue).label).toBe(
+    "secret-denied",
+  );
+  expect(
+    classify(prefix + "https://user:" + fakeSecretValue + "@example.test")
+      .label,
+  ).toBe("secret-denied");
+  expect(classify(prefix + fakeEmail).label).toBe("secret-denied");
+}, 30_000);
+
+test("classify capture callback reports raw and decoded findings", () => {
+  const captured: Array<[string, string]> = [];
+  const wrapped = Buffer.from(fakeAwsKey, "utf8").toString("base64");
+  classify(`see ${wrapped}`, {}, (rule, value) => {
+    captured.push([rule, value]);
+  });
+  expect(captured).toContainEqual(["aws-access-key-id", fakeAwsKey]);
+}, 30_000);
+
+const keyStart = "-----BEGIN " + "PRIVATE KEY-----";
+const wideGap = " ".repeat(40);
+
+test.each([
+  [
+    "unterminated key before a complete key",
+    `${keyStart}\npretendOne\n${keyStart}\npretendTwo\n-----END PRIVATE KEY-----`,
+    "[redacted]",
+  ],
+  [
+    "80-character email local part",
+    "v".repeat(80) + "@example.test",
+    "[redacted]",
+  ],
+  [
+    "quoted password ending in a backslash",
+    'password="toy\\"',
+    'password="[redacted]"',
+  ],
+  [
+    "secret flag with 40 spaces",
+    `--secret${wideGap}toyValue`,
+    `--secret${wideGap}[redacted]`,
+  ],
+  [
+    "URL password after a long scheme",
+    "s".repeat(70) + "://user:toyValue@localhost",
+    "[redacted]localhost",
+  ],
+])("fully hides %s", (_, input, expected) => {
+  expect(classify(input).rendered).toBe(expected);
+});
