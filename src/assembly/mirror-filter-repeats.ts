@@ -125,7 +125,7 @@ export function joinedLabels(labels: unknown): string[] {
       const left: unknown = labels[i - 1];
       const right: unknown = labels[i];
       if (typeof left === "string" && typeof right === "string")
-        joined.push(left + right);
+        joined.push(left + right, left + " " + right);
     }
   }
   return joined;

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   collectStrings,
+  joinedLabels,
   extractRepeatValues,
   scanLong,
   views,
@@ -56,4 +57,8 @@ test("decoded short symbolic values survive without alphanumeric runs", () => {
     "Ab!c",
   );
   expect(extractRepeatValues("forge/named-secret", "Ab%21c")).toContain("Ab!c");
+}, 5000);
+
+test("adjacent labels supply both compact and spaced forms", () => {
+  expect(joinedLabels(["Ab", "Cd7Q"])).toEqual(["AbCd7Q", "Ab Cd7Q"]);
 }, 5000);
