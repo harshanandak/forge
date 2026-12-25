@@ -581,6 +581,11 @@ async function assemble(
 ): Promise<Assembly> {
   const root = resolve(options.root);
   const deviceRoot = resolve(options.deviceRoot);
+  const tty = () =>
+    options.terminal?.tty() ?? {
+      stdin: process.stdin.isTTY === true,
+      stderr: process.stderr.isTTY === true,
+    };
   const readCode = (
     ask: string,
     code: string,
@@ -592,7 +597,13 @@ async function assemble(
   const providers = createAssemblyProviders(root, {
     ...options.providers,
     deviceRoot,
-    cloudLogin: { readCode, ...options.providers?.cloudLogin },
+    cloudLogin: {
+      get terminal() {
+        return tty();
+      },
+      readCode,
+      ...options.providers?.cloudLogin,
+    },
   });
   const trustState = LocalState.deviceTrust(deviceRoot);
   type TrustLease = Awaited<ReturnType<LocalState["acquire"]>>;
@@ -831,11 +842,6 @@ async function assemble(
     },
     consumeOwnerApproval,
   );
-  const tty = () =>
-    options.terminal?.tty() ?? {
-      stdin: process.stdin.isTTY === true,
-      stderr: process.stderr.isTTY === true,
-    };
   const confirm = (op: string, ask: string, signal?: AbortSignal) =>
     options.terminal?.confirm(op, escapeDisplayText(ask)) ??
     typedConfirmation(op, ask, signal);

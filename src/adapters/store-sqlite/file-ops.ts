@@ -21,7 +21,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   basename,
   dirname,
@@ -126,7 +126,7 @@ export function ensurePrivateDirectory(
 }
 
 export function reservePrivateFile(path: string): void {
-  closeSync(createPrivateFile(path, "wx"));
+  releaseFile(createPrivateFile(path, "wx"));
 }
 
 export function createPrivateFile(
@@ -197,12 +197,12 @@ export function openStoreFile(
         : "r+";
   if (readOnly) {
     fs?.security?.file(path);
-    return openSync(path, flags);
+    return acquireFile(path, flags);
   }
   fs?.security?.directory(dirname(path));
   try {
     fs?.security?.file(path);
-    return openSync(path, flags);
+    return acquireFile(path, flags);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !create)
       throw error;
@@ -211,7 +211,7 @@ export function openStoreFile(
     return createPrivateFile(path, "wx", fs);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    return openSync(path, flags);
+    return acquireFile(path, flags);
   }
 }
 
@@ -228,6 +228,38 @@ export function writePrivateFile(
   }
 }
 
+export function storeFileRevision(
+  fd: number,
+  cache?: { scratch?: Buffer },
+): string | undefined {
+  const counter = Buffer.alloc(4),
+    mode = Buffer.alloc(2);
+  const count = readSync(fd, counter, 0, 4, 24);
+  const modeCount = readSync(fd, mode, 0, 2, 18);
+  const wal = modeCount === 2 && mode[0] === 2 && mode[1] === 2;
+  if (!wal && count === 4 && modeCount === 2) return counter.toString("hex");
+  const before = fstatSync(fd, { bigint: true }),
+    size = Number(before.size);
+  if (
+    !before.isFile() ||
+    (count !== 4 && before.size >= 28n) ||
+    (modeCount !== 2 && before.size >= 20n) ||
+    (wal && !Number.isSafeInteger(size))
+  )
+    return;
+  if (!wal) return counter.subarray(0, count).toString("hex");
+  const hash = createHash("sha256"),
+    buf = ((cache ?? {}).scratch ??= Buffer.allocUnsafe(256 * 1024));
+  for (let at = 0, n: number; at < size; at += n) {
+    n = readSync(fd, buf, 0, Math.min(size - at, buf.length), at);
+    if (n <= 0) return;
+    hash.update(buf.subarray(0, n));
+  }
+  const after = fstatSync(fd, { bigint: true });
+  if (after.size !== before.size || after.mtimeNs !== before.mtimeNs) return;
+  return `${counter.subarray(0, count).toString("hex")}:${hash.digest("hex")}`;
+}
+
 export function readRawStore(path: string, copy?: string): string {
   if (copy !== undefined) {
     copyPrivateFile(path, copy);
@@ -236,11 +268,10 @@ export function readRawStore(path: string, copy?: string): string {
   const fd = openStoreFile(path, true, undefined, true, false);
   try {
     const { dev, ino } = fstatSync(fd, { bigint: true });
-    const counter = Buffer.alloc(4);
-    const count = readSync(fd, counter, 0, counter.length, 24);
-    return `${dev}:${ino}:${counter.toString("hex", 0, count)}`;
+    const r = storeFileRevision(fd);
+    return r === undefined ? `changed-${randomUUID()}` : `${dev}:${ino}:${r}`;
   } finally {
-    closeSync(fd);
+    releaseFile(fd);
   }
 }
 
@@ -256,13 +287,15 @@ export function copyPrivateFile(
   to: string,
   fs?: DirectorySyncPort,
 ): void {
-  const source = openSync(from, "r");
+  const source = acquireFile(from, "r");
   try {
     const target = createPrivateFile(to, "wx", fs);
     try {
       const buffer = Buffer.alloc(65536);
+      let offset = 0;
       let count: number;
-      while ((count = readSync(source, buffer, 0, buffer.length, null)) > 0) {
+      while ((count = readSync(source, buffer, 0, buffer.length, offset)) > 0) {
+        offset += count;
         let written = 0;
         while (written < count) {
           const progress = writeSync(target, buffer, written, count - written);
@@ -274,7 +307,7 @@ export function copyPrivateFile(
       closeSync(target);
     }
   } finally {
-    closeSync(source);
+    releaseFile(source);
   }
 }
 
@@ -423,7 +456,7 @@ export function authorityFile(
     create() {
       if (locate() !== path)
         throw new Error("Authority directory changed before lock creation");
-      closeSync(createPrivateFile(path, "wx"));
+      releaseFile(createPrivateFile(path, "wx"));
     },
     pin() {
       const fd = openStoreFile(path, true, undefined, true, false);
@@ -439,8 +472,142 @@ export function authorityFile(
             return false;
           }
         },
-        close: () => closeSync(fd),
+        close: () => releaseFile(fd),
       };
     },
   };
+}
+
+type Entry = {
+  fd?: number;
+  refs: number;
+  connections: number;
+  deferred: number[];
+};
+const key = Symbol.for("@southbrick/forge/store-descriptors");
+const owner = globalThis as typeof globalThis & {
+  [key]?: {
+    files: Map<string, Entry>;
+    handles: Map<number, string>;
+    paths: Map<string, Set<Set<string>>>;
+  };
+};
+const { files, handles, paths } = (owner[key] ??= {
+  files: new Map(),
+  handles: new Map(),
+  paths: new Map(),
+});
+const windows = process.platform === "win32";
+function entry(id: string): Entry {
+  let file = files.get(id);
+  if (!file) {
+    file = { refs: 0, connections: 0, deferred: [] };
+    files.set(id, file);
+  }
+  return file;
+}
+function drain(id: string, file: Entry) {
+  if (file.connections || file.refs) return;
+  files.delete(id);
+  if (file.fd !== undefined) {
+    handles.delete(file.fd);
+    closeSync(file.fd);
+  }
+  for (const fd of file.deferred) closeSync(fd);
+}
+function retain(ids: Set<string>, id: string) {
+  if (ids.has(id)) return;
+  ids.add(id);
+  entry(id).connections++;
+}
+export function trackConnection<T extends { close(strict?: boolean): void }>(
+  path: string,
+  open: () => T,
+): T {
+  if (windows || path === ":memory:") return open();
+  const before = statSync(path, { bigint: true });
+  const db = open();
+  const ids = new Set<string>();
+  retain(ids, fileIdentity(before));
+  const active = paths.get(path) ?? new Set<Set<string>>();
+  paths.set(path, active);
+  active.add(ids);
+  const close = db.close.bind(db);
+  db.close = () => {
+    close(true);
+    if (!active.delete(ids)) return;
+    if (!active.size) paths.delete(path);
+    for (const id of ids) {
+      const file = entry(id);
+      file.connections--;
+      drain(id, file);
+    }
+  };
+  try {
+    const after = fileIdentity(statSync(path, { bigint: true }));
+    retain(ids, after);
+    if (after !== fileIdentity(before))
+      throw new Error("Store identity changed while opening; reopen required");
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const sidecar = statSync(path + suffix, {
+        bigint: true,
+        throwIfNoEntry: false,
+      });
+      if (sidecar && files.has(fileIdentity(sidecar)))
+        retain(ids, fileIdentity(sidecar));
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+export function acquireFile(
+  path: string,
+  flags: string | number = "r",
+): number {
+  if (windows) return openSync(path, flags);
+  const noFollow =
+    typeof flags === "number" && (flags & constants.O_NOFOLLOW) !== 0;
+  const stat = (noFollow ? lstatSync : statSync)(path, { bigint: true });
+  if (noFollow && stat.isSymbolicLink())
+    throw new Error("Store symbolic link refused");
+  const id = fileIdentity(stat);
+  const existing = files.get(id);
+  if (existing?.fd !== undefined) {
+    existing.refs++;
+    return existing.fd;
+  }
+  const fd = openSync(
+    path,
+    noFollow
+      ? constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+      : "r",
+  );
+  const actual = fileIdentity(fstatSync(fd, { bigint: true }));
+  const file = entry(actual);
+  if (actual !== id) {
+    file.deferred.push(fd);
+    drain(actual, file);
+    throw new Error("Store identity changed while opening; reopen required");
+  }
+  const base = path.replace(/-(wal|shm|journal)$/, "");
+  if (base !== path) for (const ids of paths.get(base) ?? []) retain(ids, id);
+  file.fd = fd;
+  file.refs++;
+  handles.set(fd, id);
+  return fd;
+}
+export function releaseFile(fd: number): void {
+  if (windows) return closeSync(fd);
+  const id = handles.get(fd);
+  if (id === undefined) {
+    const file = files.get(fileIdentity(fstatSync(fd, { bigint: true })));
+    if (file?.connections) file.deferred.push(fd);
+    else closeSync(fd);
+    return;
+  }
+  const file = entry(id);
+  file.refs--;
+  drain(id, file);
 }

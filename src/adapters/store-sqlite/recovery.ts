@@ -1,7 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  openSync,
-  closeSync,
   fstatSync,
   lstatSync,
   readSync,
@@ -10,6 +8,8 @@ import {
   fsyncSync,
 } from "node:fs";
 import {
+  acquireFile,
+  releaseFile,
   createPrivateFile,
   syncParentDirectory,
   type DirectorySyncPort,
@@ -54,11 +54,11 @@ function proof(path: string, fd: number): FileProof {
   };
 }
 export function inspectRecoveryFile(path: string): FileProof {
-  const fd = openSync(path, "r");
+  const fd = acquireFile(path, "r");
   try {
     return proof(path, fd);
   } finally {
-    closeSync(fd);
+    releaseFile(fd);
   }
 }
 function same(a: FileProof, b: FileProof): boolean {
@@ -84,9 +84,9 @@ export async function withRecoveryFence<T>(
   const opened: number[] = [];
   try {
     await harden([approved.backup.path]);
-    const source = openSync(approved.source.path, "r");
+    const source = acquireFile(approved.source.path, "r");
     opened.push(source);
-    const backup = openSync(approved.backup.path, "r");
+    const backup = acquireFile(approved.backup.path, "r");
     opened.push(backup);
     if (
       !same(proof(approved.source.path, source), approved.source) ||
@@ -152,6 +152,6 @@ export async function withRecoveryFence<T>(
       throw new Error("Recovery commit must be synchronous");
     return result;
   } finally {
-    for (const fd of opened.reverse()) closeSync(fd);
+    for (const fd of opened.reverse()) releaseFile(fd);
   }
 }
