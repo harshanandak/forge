@@ -185,7 +185,7 @@ export async function runCli(
   if (argv[0] === "help") argv = [...argv.slice(1), "--help"];
   let text = false;
   let helpRequested = false;
-  let jsonHelp = false;
+  let json = false;
   let dryRun = options.dryRun;
   let rawInput: string | undefined;
   const outputFlags = new Set<string>();
@@ -207,13 +207,13 @@ export async function runCli(
       if (token === "--text") {
         outputFlags.add("text");
         text = true;
-        jsonHelp = false;
+        json = false;
         continue;
       }
       if (token === "--json") {
         outputFlags.add("json");
         text = false;
-        jsonHelp = true;
+        json = true;
         continue;
       }
       if (token === "--help" || token === "-h") {
@@ -360,7 +360,7 @@ export async function runCli(
     if (helpRequested || op === undefined) {
       const result = help({ ...catalog, list: () => commands }, options, op);
       const response = respond(success("catalog.list", result), text);
-      return jsonHelp
+      return json
         ? response
         : {
             ...response,
@@ -453,7 +453,11 @@ export async function runCli(
     });
     const response = respond(envelope, text);
     const output = entry?.outputSchema?.["x-cli-output"];
-    if (!envelope.ok || (output !== "value" && output !== "pretty"))
+    if (
+      !envelope.ok ||
+      (output !== "value" && output !== "pretty") ||
+      (output === "value" && json)
+    )
       return response;
     const result = envelope.result;
     return {
