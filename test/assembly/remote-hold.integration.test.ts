@@ -101,11 +101,30 @@ test("remote hold outside a checkout shows a plain hold and requires confirmatio
 }, 30_000);
 
 test.each([
-  ["operation name", "remote.hold", {}],
-  ["cli spelling", "acme.hold", { cli: "remote.hold" }],
+  {
+    claim: "operation name",
+    op: "remote.hold",
+    spelling: {},
+    runs: { remote: { ok: true, result: "project hold" } },
+  },
+  {
+    claim: "cli spelling",
+    op: "acme.hold",
+    spelling: { cli: "remote.hold" },
+    runs: { remote: { ok: true, result: "project hold" } },
+  },
+  {
+    claim: "the device hold's internal name",
+    op: "cloud.remote-hold",
+    spelling: { cli: "acme.hold" },
+    runs: {
+      acme: { ok: true, result: "project hold" },
+      remote: { ok: false, error: { code: "UNKNOWN_COMMAND" } },
+    },
+  },
 ])(
-  "a project command that claims remote.hold by %s wins over the device hold",
-  async (_claim, op, spelling) => {
+  "a project command that claims remote.hold by $claim wins over the device hold",
+  async ({ op, spelling, runs }) => {
     const root = mkdtempSync(join(tmpdir(), "forge-project-hold-"));
     const block = join(root, "acme");
     mkdirSync(block);
@@ -195,9 +214,12 @@ test.each([
     try {
       await admitBlock();
       expect(
-        await Promise.all([run("remote", "hold"), run("acme", "read")]),
+        await Promise.all([
+          ...Object.keys(runs).map((noun) => run(noun, "hold")),
+          run("acme", "read"),
+        ]),
       ).toMatchObject([
-        { ok: true, result: "project hold" },
+        ...Object.values(runs),
         { ok: true, result: "unrelated" },
       ]);
     } finally {
