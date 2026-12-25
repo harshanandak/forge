@@ -201,7 +201,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "2ae32afebf6d02945453c8f9bcebfb29d35e43f201bca166612c58fd9323a4dd",
+      "d5c9142aa40f0ee3dfebef600ad18dc5c413f420a464a4e859fda6693b56e724",
     );
   } finally {
     removeQuietly(root);
@@ -212,7 +212,7 @@ test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "b28d828d11f227a657e7054b13aa3f9d1288d0a353a69701b63e38e133804d9c",
+      "8bbbc5397011f4f8582363b7bfdbe32b3966784f44b16f986bea88033d154b51",
     );
   } finally {
     removeQuietly(root);

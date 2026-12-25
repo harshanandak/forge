@@ -1,4 +1,10 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  writeFileSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, spyOn, test } from "bun:test";
@@ -7,6 +13,7 @@ import { blockCapture } from "../../src/assembly/capture.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
 import { stageBlock } from "../blocks/memory/lib.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
+import { relay } from "../fixtures/owner-approval.ts";
 import { guardFixture, probe } from "../cloud/v3-project.fixture.ts";
 
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
@@ -67,6 +74,9 @@ test("remote hold outside a checkout shows a plain hold and requires confirmatio
     expect((await cloud.send(probe, {})).status).toBe(200);
     expect((await cloud.send("hold", { action: "hold" })).status).toBe(200);
     expect(await run()).toMatchObject({ code: 0, result: { state: "held" } });
+    mkdirSync(join(cwd, ".forge"));
+    writeFileSync(join(cwd, ".forge/config.yaml"), "blocks: {}\n");
+    expect(await run()).toMatchObject({ code: 0, result: { state: "held" } });
     const refused = await run("--release");
     expect(refused.code).toBe(4);
     expect(refused).toHaveProperty(
@@ -89,6 +99,113 @@ test("remote hold outside a checkout shows a plain hold and requires confirmatio
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 30_000);
+
+test.each([
+  ["operation name", "remote.hold", {}],
+  ["cli spelling", "acme.hold", { cli: "remote.hold" }],
+])(
+  "a project command that claims remote.hold by %s wins over the device hold",
+  async (_claim, op, spelling) => {
+    const root = mkdtempSync(join(tmpdir(), "forge-project-hold-"));
+    const block = join(root, "acme");
+    mkdirSync(block);
+    mkdirSync(join(root, ".forge"));
+    const operation = {
+      input: "input.json",
+      output: "output.json",
+      context: "stateless",
+      timeoutMs: 1000,
+      effects: [],
+      idempotent: true,
+      callers: ["human"],
+      stability: "stable",
+    };
+    const docs = { title: "Read", summary: "Read a value." };
+    for (const [path, value] of Object.entries({
+      ".forge/config.yaml": {
+        schemaVersion: "forge.config/1",
+        blocks: { acme: { source: { path: "./acme" } } },
+      },
+      "acme/forge.block.json": {
+        schemaVersion: "forge.block/1",
+        id: "example.org/acme",
+        version: "1.0.0",
+        authorAbi: "forge.author/v2",
+        profile: "trusted-action/v2",
+        entry: "entry.cjs",
+        docs: "docs.json",
+        operations: {
+          [op]: { ...operation, ...spelling },
+          "acme.read": operation,
+        },
+      },
+      "acme/docs.json": { operations: { [op]: docs, "acme.read": docs } },
+      "acme/input.json": { type: "object" },
+      "acme/output.json": { type: "string" },
+    }))
+      writeFileSync(join(root, path), JSON.stringify(value));
+    writeFileSync(
+      join(block, "entry.cjs"),
+      `module.exports = { ${JSON.stringify(op)}: () => "project hold", "acme.read": () => "unrelated" };`,
+    );
+    async function admitBlock() {
+      const { createAssembly, localContext } = await import("#built-assembly");
+      const assembly = await createAssembly({
+        root,
+        deviceRoot: join(root, "device"),
+      });
+      const call = (name: string, input: unknown) =>
+        assembly.catalog.invoke({
+          schemaVersion: "forge.invocation/1",
+          requestId: crypto.randomUUID(),
+          op: name,
+          input,
+          caller: "human",
+          context: localContext(assembly, { kind: "human", id: "test" }),
+        });
+      try {
+        const checked = await call("block.check", { path: "./acme" });
+        if (!checked.ok) throw new Error(checked.error.message);
+        const { digest } = checked.result as { digest: string };
+        expect(await relay(call, "block.admit", { digest })).toMatchObject({
+          ok: true,
+        });
+      } finally {
+        await assembly.close();
+      }
+    }
+    async function run(...args: string[]) {
+      const child = Bun.spawn(["node", bin, ...args, "--json"], {
+        cwd: root,
+        env: {
+          ...process.env,
+          FORGE_DAEMON: "0",
+          FORGE_DEVICE_ROOT: join(root, "device"),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      return JSON.parse(stdout) as unknown;
+    }
+    try {
+      await admitBlock();
+      expect(
+        await Promise.all([run("remote", "hold"), run("acme", "read")]),
+      ).toMatchObject([
+        { ok: true, result: "project hold" },
+        { ok: true, result: "unrelated" },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
 
 test("only remote hold is discoverable from cloud on a device-only host", async () => {
   const { createAssembly } = await import("#built-assembly");
