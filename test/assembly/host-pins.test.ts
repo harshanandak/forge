@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   credentialStore,
   openCloudFiles,
@@ -12,6 +12,8 @@ import {
 } from "../../src/assembly/login-enrollment.ts";
 import { entry, sandbox, ORIGIN, PROJECT } from "./cloud-fixture.ts";
 import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
+
+setDefaultTimeout(5_000);
 
 const target = { origin: ORIGIN, project: PROJECT };
 const oldKey = Buffer.alloc(32, 1).toString("base64url");

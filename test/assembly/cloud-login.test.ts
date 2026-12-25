@@ -6,6 +6,8 @@ import {
 import { canonicalBinding } from "../../src/contract/scope-binding.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
@@ -2438,6 +2440,10 @@ test("pins are kept when first-login read-back fails", async () => {
     const second = await makeIssuerPair();
     const firstPub = await issuerPublicKey(first);
     let deviceKeyId = "";
+    const guard =
+      process.platform === "win32"
+        ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
+        : undefined;
     const failedFirst = await login(
       r1,
       [
@@ -2498,8 +2504,11 @@ test("pins are kept when first-login read-back fails", async () => {
       ],
       {
         security: {
-          directory() {},
+          directory(path, created) {
+            guard?.directory(path, created);
+          },
           file(path) {
+            guard?.file(path);
             if (basename(path) === "credentials.json") {
               const text = readFileSync(path, "utf8");
               if (text.includes("0123456789abcdef")) throw new Error("acl");
