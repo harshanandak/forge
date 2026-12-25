@@ -3,6 +3,8 @@
 export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/adapters/l5-state/store-lock-preservation.integration.test.ts":
     "Checks POSIX lock retention with competing writers on Bun and Node.",
+  "test/assembly/mirror-source.integration.test.ts":
+    "Uses Node filesystem and resident memory measurements for synthetic stores.",
   "test/adapters/l5-state/store-copy.integration.test.ts":
     "Launches the running executable to copy synthetic stores outside the test process.",
   "test/assembly/agent-config/orientation.integration.test.ts":
