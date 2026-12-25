@@ -2869,8 +2869,14 @@ export class StateOwner {
       if (revision !== expectRevision)
         this.#stale({ key, expectRevision }, revision);
     }
-    for (const read of readSet) {
-      const currentRevision = this.get(namespace, read.key)?.revision ?? 0;
+    if (!readSet.length) return;
+    const rows = this.#db.all(
+      `SELECT r.body FROM json_each(?) w LEFT JOIN state_records r
+       ON r.namespace=? AND r.key=w.value ORDER BY w.key`,
+      [JSON.stringify(readSet.map((read) => read.key)), namespace],
+    );
+    for (const [index, read] of readSet.entries()) {
+      const currentRevision = body<StateRecord>(rows[index])?.revision ?? 0;
       if (currentRevision !== read.expectRevision)
         throw new ForgeFailure({
           code: "REVISION_CONFLICT",

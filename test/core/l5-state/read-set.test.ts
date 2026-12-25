@@ -1,3 +1,4 @@
+import { fixture, ns, prefix } from "./record-checkpoint.fixture.ts";
 import { expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
@@ -19,8 +20,19 @@ test("read-set barrier refuses a changed dependency without accepting a write or
   const owner = new StateOwner(
     {
       ...db,
+      all(sql, params) {
+        if (
+          sql.includes("JOIN state_records") &&
+          params?.[0] === '["missing","dependency","dependency"]'
+        )
+          reads.push(locked);
+        return db.all(sql, params);
+      },
       get(sql, params) {
-        if (sql.includes("FROM state_records") && params?.[1] === "dependency")
+        if (
+          sql.includes("FROM state_records") &&
+          (params?.[1] === "dependency" || params?.[1] === "missing")
+        )
           reads.push(locked);
         return db.get(sql, params);
       },
@@ -58,7 +70,11 @@ test("read-set barrier refuses a changed dependency without accepting a write or
       const options = {
         expectRevision: 0,
         requestId: "guarded-write",
-        readSet: [{ key: dependency.key, expectRevision: dependency.revision }],
+        readSet: [
+          { key: "missing", expectRevision: 0 },
+          { key: dependency.key, expectRevision: dependency.revision },
+          { key: dependency.key, expectRevision: 2 },
+        ],
       };
       try {
         owner.put(namespace, "accepted", { enabled: true }, actor, options);
@@ -223,5 +239,57 @@ test("restore checks read-set receipts against history before their write", asyn
     await source.handle.close();
     await target.handle.close();
     await rejected.handle.close();
+  }
+}, 30000);
+
+test("target and ordered duplicate conflicts precede later malformed bodies", async () => {
+  const { owner, db, close } = await fixture();
+  try {
+    owner.initialize();
+    for (const key of ["target", "z", "a"])
+      owner.put(namespace, key, {}, actor, { expectRevision: 0 });
+    db.run("UPDATE state_records SET body=? WHERE key=?", ["{", "a"]);
+    const write = (expectRevision: number, revisions: number[]) =>
+      owner.put(namespace, "target", {}, actor, {
+        expectRevision,
+        readSet: [
+          ...revisions.map((expectRevision) => ({ key: "z", expectRevision })),
+          { key: "a", expectRevision: 1 },
+        ],
+      });
+    expect(() => write(0, [2])).toThrow(
+      "Expected revision 0; current revision is 1",
+    );
+    expect(() => write(1, [1, 3, 2])).toThrow(
+      "Read-set key z: expected revision 3; current revision is 1",
+    );
+    expect(() => write(1, [1])).toThrow(SyntaxError);
+    expect(owner.get(namespace, "target")?.revision).toBe(1);
+  } finally {
+    await close();
+  }
+}, 30000);
+
+test("absent and checkpointed keys both have live revision zero", async () => {
+  const s = await fixture();
+  try {
+    prefix(s);
+    s.owner.checkpoint(2);
+    expect(
+      s.db.get(
+        "SELECT revision FROM state_checkpoint_deleted WHERE namespace=? AND key=?",
+        [ns, "gone"],
+      ),
+    ).toBeDefined();
+    s.owner.put(ns, "target", {}, actor, {
+      expectRevision: 0,
+      readSet: ["gone", "missing", "kept"].map((key) => ({
+        key,
+        expectRevision: key === "kept" ? 1 : 0,
+      })),
+    });
+    expect(s.owner.get(ns, "target")?.revision).toBe(1);
+  } finally {
+    await s.close();
   }
 }, 30000);
