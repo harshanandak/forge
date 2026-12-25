@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { test } from "bun:test";
 import {
   mkdirSync,
@@ -110,6 +111,65 @@ test("redactText hides machine paths, with spaces too, and keeps request paths a
   assert.ok(out.includes("cloud/src/index.ts:12:3"));
   assert.ok(out.includes("GET /p/demo/mcp 200 OK"));
   assert.ok(out.includes("http://localhost:8787/fixture/ready"));
+}, 5_000);
+
+const hex = randomBytes(8).toString("hex");
+const secret = Buffer.alloc(32, 0xa5).toString("base64url");
+const FAKE_TOKENS = ["fct", "fpt"].map((kind) => `${kind}_${hex}.${secret}`);
+const fakeJwt = [`eyJ${hex}`, hex, secret].join(".");
+
+test("redactText removes a token joined to the text before it", () => {
+  for (const token of [...FAKE_TOKENS, fakeJwt])
+    for (const before of ["x", "7", "_", "-", " "])
+      assert.equal(
+        redactText(`sent${before}${token} ok`),
+        `sent${before}[REDACTED] ok`,
+      );
+}, 5_000);
+
+test("redactText removes a labelled value whose label is joined to a token", () => {
+  for (const token of [...FAKE_TOKENS, fakeJwt])
+    for (const label of ["_password=", "password=", "-secret: ", "_token="])
+      for (const value of ["fake!value", '"fake value"']) {
+        const out = redactText(`sent ${token}${label}${value} ok`);
+        assert.match(out, /^sent \[REDACTED\][:=] ?"\[REDACTED\]" ok$/);
+      }
+}, 5_000);
+
+test("redactText removes a token whole when another token is joined to it", () => {
+  const tokens = [...FAKE_TOKENS, fakeJwt];
+  for (const first of tokens)
+    for (const second of tokens) {
+      const out = redactText(`sent ${first}${second} ok`);
+      assert.ok(!out.includes(hex) && !out.includes(secret), out);
+      assert.match(out, /^sent .*\[REDACTED\] ok$/);
+    }
+}, 5_000);
+
+test("redactText removes header values when the header name is joined to other text", () => {
+  for (const before of ["x_", `${FAKE_TOKENS[0]}_`])
+    for (const header of [
+      'authorization: Digest username="fake-user", nonce="fake-nonce"',
+      "cookie: a=fake-a; b=fake-b",
+      "bearer fake-bearer-value",
+    ]) {
+      const out = redactText(`${before}${header}`);
+      assert.ok(!out.includes("fake-"), out);
+      assert.ok(!out.includes(secret), out);
+    }
+}, 5_000);
+
+test("redactText leaves ordinary log lines, ids and hashes unchanged", () => {
+  for (const line of [
+    `{"event":"project.internal_error","errorName":"TypeError","code":"AUTH_REVOKED"}`,
+    "[wrangler:err] Error: boom on durable object",
+    "[wrangler:info] GET /p/demo/mcp 200 OK (4ms)",
+    "Ready on http://localhost:8787/fixture/ready",
+    "env.PROJECT                Durable Object            local",
+    `commit ${hex}${hex} built index-${hex}.bundle.js`,
+    `device fct_${hex} publisher fpt_${hex} revoked`,
+  ])
+    assert.equal(redactText(line), line);
 }, 5_000);
 
 test("redactWorkerLogs uploads only named log files and skips state dirs and unrelated files", () => {

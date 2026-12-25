@@ -24,14 +24,9 @@ const BINDING_ROW = /\benv\.[A-Za-z0-9_]+(?=\W)/;
 const BINDING_VALUE = /(\benv\.[A-Za-z0-9_]+\s*\().*$/;
 
 const REDACTIONS = [
-  [/\bf[cp]t_[0-9a-f]{8,}\.[A-Za-z0-9_-]{8,}/gi, "[REDACTED]"],
-  [
-    /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
-    "[REDACTED]",
-  ],
-  [/\b((?:proxy-)?authorization\s*[:=]\s*)[^\r\n]+/gi, "$1[REDACTED]"],
-  [/\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]+/gi, "$1[REDACTED]"],
-  [/\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]"],
+  [/((?:proxy-)?authorization\s*[:=]\s*)[^\r\n]+/gi, "$1[REDACTED]"],
+  [/((?:set-)?cookie\s*[:=]\s*)[^\r\n]+/gi, "$1[REDACTED]"],
+  [/(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]"],
   [
     /(--var\s+[A-Z0-9_]*(?:TOKEN|SECRET|KEY)[A-Z0-9_]*\s*[:=]\s*)[^\s"',;\r\n]+/gi,
     "$1[REDACTED]",
@@ -44,6 +39,8 @@ const REDACTIONS = [
     /(["']?(?:ADMIN_TOKEN|V3_SEAL_KEY|CLOUD_KEK_[A-Z0-9_]*|DEVICE_LOGIN_HMAC_KEY|access_token|refresh_token|id_token|client_secret|code_verifier|api_key|private_key|signing_key|seal_key|encryption_key|hmac_key|secret_key|secret|token|password|authorization|cookie|set-cookie|session_id|session_token|forge_token|x-forge-token|x-api-key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&,;"'}\]\r\n]+)/gi,
     '$1"[REDACTED]"',
   ],
+  [/f[cp]t_[0-9a-f]{8,}(?:\.[A-Za-z0-9_-]{8,})+/gi, "[REDACTED]"],
+  [/eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,}){2,}/g, "[REDACTED]"],
 ];
 
 const MACHINE_PATH =

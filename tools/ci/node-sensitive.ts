@@ -3,6 +3,8 @@
 export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/assembly/agent-config/orientation.integration.test.ts":
     "Runs the packaged hook CLI and its issue commands with Node.",
+  "test/assembly/agent-config/session-start-daemon.integration.test.ts":
+    "Runs the packaged session-start hook CLI with Node against a running or absent daemon.",
   "test/adapters/l5-state/authority-lock.integration.test.ts":
     "Launches selected Node to verify authority exclusion and zero-byte lock identity.",
   "test/blocks/l7-work/lane-release.test.ts":

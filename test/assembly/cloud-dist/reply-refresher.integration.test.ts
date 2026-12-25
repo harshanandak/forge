@@ -57,17 +57,31 @@ const loopbackFetch = (
     outgoing.end();
   });
 
-function linuxStats(pid: number): { rssBytes: number; threads: number } {
+const MEMORY_LIMIT_BYTES = 100 * 1024 * 1024;
+const NO_STATS = { rssBytes: -1, peakRssBytes: -1, threads: -1 };
+
+function linuxStats(pid: number): typeof NO_STATS {
   try {
     const status = readFileSync(`/proc/${pid}/status`, "utf8");
-    const rssKb = Number(/VmRSS:\s*(\d+) kB/.exec(status)?.[1]);
+    const bytes = (field: string) => {
+      const kb = Number(
+        new RegExp(`^${field}:\\s*(\\d+) kB`, "m").exec(status)?.[1],
+      );
+      return Number.isFinite(kb) ? kb * 1024 : -1;
+    };
     return {
-      rssBytes: Number.isFinite(rssKb) ? rssKb * 1024 : -1,
+      rssBytes: bytes("VmRSS"),
+      peakRssBytes: bytes("VmHWM"),
       threads: readdirSync(`/proc/${pid}/task`).length,
     };
   } catch {
-    return { rssBytes: -1, threads: -1 };
+    return NO_STATS;
   }
+}
+
+function expectWithinMemoryLimit(stats: typeof NO_STATS): void {
+  if (stats.peakRssBytes >= 0)
+    expect(stats.peakRssBytes).toBeLessThan(MEMORY_LIMIT_BYTES);
 }
 
 function cacheBytes(path: string): number {
@@ -203,8 +217,7 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
       await wait(50);
     }
     const pid = children.at(-1)?.process.pid;
-    const stats =
-      pid === undefined ? { rssBytes: -1, threads: -1 } : linuxStats(pid);
+    const stats = pid === undefined ? NO_STATS : linuxStats(pid);
     const key = {
       origin: f.origin,
       identity: fx.PROJECT_ID,
@@ -229,13 +242,12 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     const p95 = durations[Math.floor(durations.length * 0.95)]!;
     const rowP95 = rowReads[Math.floor(rowReads.length * 0.95)]!;
     console.log(
-      `reply-refresher measurements: p95=${p95.toFixed(3)}ms cacheReadP95=${rowP95.toFixed(3)}ms rssBytes=${stats.rssBytes} threads=${stats.threads} diskBytes=${diskBytes} foregroundCloudRequestsPer100=${foregroundDuringWarmReads} backgroundCloudRequests=${background}`,
+      `reply-refresher measurements: p95=${p95.toFixed(3)}ms cacheReadP95=${rowP95.toFixed(3)}ms rssBytes=${stats.rssBytes} peakRssBytes=${stats.peakRssBytes} threads=${stats.threads} diskBytes=${diskBytes} foregroundCloudRequestsPer100=${foregroundDuringWarmReads} backgroundCloudRequests=${background}`,
     );
     expect(foregroundDuringWarmReads).toBe(0);
     expect(foreground).toBe(1);
     expect(background).toBeGreaterThan(0);
-    if (stats.rssBytes >= 0)
-      expect(stats.rssBytes).toBeLessThan(100 * 1024 * 1024);
+    expectWithinMemoryLimit(stats);
   } finally {
     await Promise.allSettled(children.map((entry) => entry.started));
     await Promise.all(
@@ -248,3 +260,39 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     await f.close();
   }
 }, 60_000);
+
+test.skipIf(process.platform !== "linux")(
+  "the memory limit refuses a process that went over it and then freed the memory",
+  async () => {
+    const node = createProcessPort().resolve("node", {
+      PATH: process.env.PATH ?? "",
+    });
+    if (node.kind !== "resolved") throw new Error("node is unavailable");
+    const child = spawn(
+      node.path,
+      [
+        "--expose-gc",
+        "-e",
+        `let held = Buffer.alloc(${MEMORY_LIMIT_BYTES}, 1); held = undefined; gc(); process.stdout.write("freed"); setInterval(() => {}, 1000);`,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    const exited = new Promise<void>((done) =>
+      child.once("exit", () => done()),
+    );
+    try {
+      await new Promise<void>((ready, failed) => {
+        child.stdout.once("data", () => ready());
+        child.once("error", failed);
+        child.once("exit", () => failed(new Error("node stopped early")));
+      });
+      const stats = linuxStats(child.pid!);
+      expect(stats.rssBytes).toBeGreaterThan(0);
+      expect(() => expectWithinMemoryLimit(stats)).toThrow();
+    } finally {
+      child.kill();
+      await exited;
+    }
+  },
+  60_000,
+);
