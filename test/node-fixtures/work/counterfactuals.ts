@@ -72,7 +72,7 @@ export const counterfactuals: readonly {
   },
   {
     file: "core/state/index.js",
-    from: "for (const [index, read] of readSet.entries()) {",
+    from: "for (const [index, read] of batch.entries()) {",
     to: "for (const [index, read] of [].entries()) {",
     journey: "dependency-race",
     evidence: "expected REVISION_CONFLICT",
