@@ -22,7 +22,6 @@ import {
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
-import { phase } from "../../assembly/phase-probe.ts";
 import { withoutAuthorityBusyWait } from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
@@ -883,12 +882,10 @@ function inspectExisting(
   let failure: unknown;
   try {
     const tempDir = tmpdir();
-    phase("read.leftovers", () => cleanupInspectLeftovers(tempDir));
-    directory = phase("read.mkdir", () =>
-      makePrivateTempDirectory(
-        join(tempDir, `.forge-inspect-${process.pid}-`),
-        fs,
-      ),
+    cleanupInspectLeftovers(tempDir);
+    directory = makePrivateTempDirectory(
+      join(tempDir, `.forge-inspect-${process.pid}-`),
+      fs,
     );
     const copy = join(directory, "state.sqlite");
     copyFile(path, copy);
@@ -903,7 +900,7 @@ function inspectExisting(
       if (suffix === "-journal") assertStandaloneJournal(copy + suffix);
     }
     assertStable();
-    phase("read.query", () => inspect(copy, false));
+    inspect(copy, false);
     if (pinned !== undefined) assertStable();
     return before;
   } catch (error) {
@@ -911,14 +908,7 @@ function inspectExisting(
     throw failure;
   } finally {
     if (directory)
-      phase("read.remove", () =>
-        removeDurable(
-          directory!,
-          { recursive: true, force: true },
-          fs,
-          failure,
-        ),
-      );
+      removeDurable(directory, { recursive: true, force: true }, fs, failure);
   }
 }
 
