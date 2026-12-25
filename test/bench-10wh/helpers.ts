@@ -402,42 +402,50 @@ export function createWorkspace(options: {
 
   const sqliteFiles = [
     ...findSqliteFiles(join(project, ".git")),
+    ...findSqliteFiles(join(project, ".forge")),
     ...findSqliteFiles(device),
   ];
-  const sqlitePath = sqliteFiles[0];
+  const uniqueSqlites = [...new Set(sqliteFiles)];
+  const findDbFor = (predicate: (r: { key: string; body: string }) => boolean): string | undefined => {
+    for (const file of uniqueSqlites) {
+      let db: Database | undefined;
+      try {
+        db = new Database(file, { readonly: true });
+        const rows = db
+          .query("SELECT key, body FROM state_records")
+          .all() as Array<{ key: string; body: string }>;
+        if (rows.some(predicate)) return file;
+      } catch {
+      } finally {
+        db?.close();
+      }
+    }
+    return undefined;
+  };
+
+  const templateId = createdIds[1] ?? createdIds[0]!;
+  const issueDbPath = findDbFor((r) => r.key === `issue:${templateId}`);
+  const memoryDbPath = findDbFor((r) => r.body.includes("Bench memory note alpha"));
+  const sqlitePath = issueDbPath ?? uniqueSqlites[0];
   if (sqlitePath === undefined) {
     throw new Error("Could not locate seeded SQLite database");
   }
 
   let lastIssueId = createdIds[createdIds.length - 1] ?? "";
-  if (options.issueCount > seedIssues || memoryCount > seedMemory) {
-    const db = new Database(sqlitePath);
+  if (options.issueCount > seedIssues) {
+    if (issueDbPath === undefined) {
+      throw new Error(`Could not find DB with issue:${templateId} among: ${uniqueSqlites.join(", ")}`);
+    }
+    const db = new Database(issueDbPath);
     try {
       const sampleRows = db
         .query("SELECT namespace, key, revision, body FROM state_records")
         .all() as Array<{ namespace: string; key: string; revision: number; body: string }>;
-      const templateId = createdIds[1] ?? createdIds[0]!;
       const templateNum = templateId.slice(templateId.lastIndexOf("-") + 1);
       const prefix = templateId.slice(0, templateId.lastIndexOf("-") + 1);
-      const issueRow = sampleRows.find((r) => r.key === `issue:${templateId}`);
-      if (!issueRow && options.issueCount > seedIssues) {
-        throw new Error(
-          `Could not find template issue:${templateId} in keys: ${sampleRows.map((r) => r.key).join(", ")}`,
-        );
-      }
+      const issueRow = sampleRows.find((r) => r.key === `issue:${templateId}`)!;
       const commentRow = sampleRows.find((r) => r.key.startsWith(`comment:${templateId}:`));
-      const depRow = sampleRows.find(
-        (r) => r.key.startsWith(`link:${templateId}:`),
-      );
-      const memoryRow = sampleRows.find(
-        (r) => r.body.includes("Bench memory note alpha"),
-      );
-      if (!memoryRow && memoryCount > seedMemory) {
-        throw new Error(
-          `Could not find template memory row in keys: ${sampleRows.map((r) => r.key).join(", ")}`,
-        );
-      }
-
+      const depRow = sampleRows.find((r) => r.key.startsWith(`link:${templateId}:`));
       const allocRows = db
         .query("SELECT namespace, key FROM state_allocation_keys")
         .all() as Array<{ namespace: string; key: string }>;
@@ -449,105 +457,123 @@ export function createWorkspace(options: {
       const insertAlloc = db.query(
         "INSERT OR IGNORE INTO state_allocation_keys (namespace, key) VALUES (?, ?)",
       );
-      const insertMem = db.query(
-        "INSERT OR REPLACE INTO state_records (namespace, key, revision, body) VALUES (?, ?, ?, ?)",
-      );
 
       db.exec("BEGIN");
       try {
-        if (issueRow && options.issueCount > seedIssues) {
-          const baseNum = Number(templateNum);
-          for (let n = seedIssues + 1; n <= options.issueCount; n += 1) {
-            const newId = `${prefix}${n}`;
-            const newKey = issueRow.key.replaceAll(templateId, newId);
-            const parsed = JSON.parse(issueRow.body) as Record<string, unknown>;
-            parsed.id = newId;
-            parsed.title = `Bench issue ${n} runtime measurement`;
-            parsed.body = `Synthetic benchmark issue ${n} with comments and dependency metadata.`;
-            if (Array.isArray(parsed.dependsOn)) {
-              parsed.dependsOn = n % 5 === 0 ? [createdIds[0]!] : [];
-            }
-            if (Array.isArray(parsed.comments)) {
-              parsed.comments =
-                n % 3 === 0
-                  ? [
-                      {
-                        id: `${newId}-c1`,
-                        body: `Comment on ${newId} verifying comment decoding cost`,
-                        author: "bench",
-                        createdAt: "2026-12-01T00:00:00.000Z",
-                      },
-                    ]
-                  : [];
-            }
-            if (typeof parsed.status === "string") {
-              parsed.status = n % 10 === 0 ? "closed" : "open";
+        const baseNum = Number(templateNum);
+        for (let n = seedIssues + 1; n <= options.issueCount; n += 1) {
+          const newId = `${prefix}${n}`;
+          const newKey = issueRow.key.replaceAll(templateId, newId);
+          const parsed = JSON.parse(issueRow.body) as Record<string, unknown>;
+          parsed.id = newId;
+          parsed.title = `Bench issue ${n} runtime measurement`;
+          parsed.body = `Synthetic benchmark issue ${n} with comments and dependency metadata.`;
+          if (Array.isArray(parsed.dependsOn)) {
+            parsed.dependsOn = n % 5 === 0 ? [createdIds[0]!] : [];
+          }
+          if (Array.isArray(parsed.comments)) {
+            parsed.comments =
+              n % 3 === 0
+                ? [
+                    {
+                      id: `${newId}-c1`,
+                      body: `Comment on ${newId} verifying comment decoding cost`,
+                      author: "bench",
+                      createdAt: "2026-12-01T00:00:00.000Z",
+                    },
+                  ]
+                : [];
+          }
+          if (typeof parsed.status === "string") {
+            parsed.status = n % 10 === 0 ? "closed" : "open";
+          }
+          insertRecord.run(
+            issueRow.namespace,
+            newKey,
+            1,
+            JSON.stringify(parsed),
+          );
+          if (templateAlloc) {
+            insertAlloc.run(
+              templateAlloc.namespace,
+              templateAlloc.key.replaceAll(templateId, newId),
+            );
+          }
+          if (commentRow && n % 3 === 0) {
+            const cKey = commentRow.key.replaceAll(templateId, newId);
+            const cBody = commentRow.body.replaceAll(templateId, newId);
+            insertRecord.run(commentRow.namespace, cKey, 1, cBody);
+          }
+          if (depRow && n % 5 === 0) {
+            const dKey = depRow.key.replaceAll(templateId, newId);
+            const dBody = depRow.body.replaceAll(templateId, newId);
+            insertRecord.run(depRow.namespace, dKey, 1, dBody);
+          }
+          lastIssueId = newId;
+        }
+        const floorAlloc = allocRows.find((a) =>
+          a.key.startsWith("allocation:") && a.key.includes("issue"),
+        );
+        if (floorAlloc) {
+          const floorRow = db
+            .query("SELECT namespace, key, revision, body FROM state_records WHERE namespace=? AND key=?")
+            .get(floorAlloc.namespace, floorAlloc.key) as
+            | { namespace: string; key: string; revision: number; body: string }
+            | null;
+          if (floorRow) {
+            const fBody = JSON.parse(floorRow.body) as Record<string, unknown>;
+            for (const k of Object.keys(fBody)) {
+              if (fBody[k] === baseNum || fBody[k] === seedIssues) {
+                fBody[k] = options.issueCount;
+              }
             }
             insertRecord.run(
-              issueRow.namespace,
-              newKey,
-              1,
-              JSON.stringify(parsed),
+              floorRow.namespace,
+              floorRow.key,
+              floorRow.revision + 1,
+              JSON.stringify(fBody),
             );
-            if (templateAlloc) {
-              insertAlloc.run(
-                templateAlloc.namespace,
-                templateAlloc.key.replaceAll(templateId, newId),
-              );
-            }
-            if (commentRow && n % 3 === 0) {
-              const cKey = commentRow.key.replaceAll(templateId, newId);
-              const cBody = commentRow.body.replaceAll(templateId, newId);
-              insertRecord.run(commentRow.namespace, cKey, 1, cBody);
-            }
-            if (depRow && n % 5 === 0) {
-              const dKey = depRow.key.replaceAll(templateId, newId);
-              const dBody = depRow.body.replaceAll(templateId, newId);
-              insertRecord.run(depRow.namespace, dKey, 1, dBody);
-            }
-            lastIssueId = newId;
-          }
-          const floorAlloc = allocRows.find((a) =>
-            a.key.startsWith("allocation:") && a.key.includes("issue"),
-          );
-          if (floorAlloc) {
-            const floorRow = db
-              .query("SELECT namespace, key, revision, body FROM state_records WHERE namespace=? AND key=?")
-              .get(floorAlloc.namespace, floorAlloc.key) as
-              | { namespace: string; key: string; revision: number; body: string }
-              | null;
-            if (floorRow) {
-              const fBody = JSON.parse(floorRow.body) as Record<string, unknown>;
-              for (const k of Object.keys(fBody)) {
-                if (fBody[k] === baseNum || fBody[k] === seedIssues) {
-                  fBody[k] = options.issueCount;
-                }
-              }
-              insertRecord.run(
-                floorRow.namespace,
-                floorRow.key,
-                floorRow.revision + 1,
-                JSON.stringify(fBody),
-              );
-            }
           }
         }
-        if (memoryRow && memoryCount > seedMemory) {
-          const idMatch = /(\d+)$/.exec(memoryRow.key);
-          const keyPrefix = idMatch
-            ? memoryRow.key.slice(0, idMatch.index)
-            : `${memoryRow.key}-`;
-          for (let m = seedMemory + 1; m <= memoryCount; m += 1) {
-            const newKey = `${keyPrefix}${m}`;
-            const parsed = JSON.parse(memoryRow.body) as Record<string, unknown>;
-            if (typeof parsed.id === "string") {
-              parsed.id = parsed.id.replace(/\d+$/, String(m));
-            }
-            if (typeof parsed.text === "string") {
-              parsed.text = `Bench memory note ${m} about ${m % 7 === 0 ? "speed latency daemon" : "architecture workflow verification"} item ${m}`;
-            }
-            insertMem.run(memoryRow.namespace, newKey, 1, JSON.stringify(parsed));
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  if (memoryCount > seedMemory) {
+    if (memoryDbPath === undefined) {
+      throw new Error(`Could not find DB with memory note among: ${uniqueSqlites.join(", ")}`);
+    }
+    const db = new Database(memoryDbPath);
+    try {
+      const sampleRows = db
+        .query("SELECT namespace, key, revision, body FROM state_records")
+        .all() as Array<{ namespace: string; key: string; revision: number; body: string }>;
+      const memoryRow = sampleRows.find((r) => r.body.includes("Bench memory note alpha"))!;
+      const insertMem = db.query(
+        "INSERT OR REPLACE INTO state_records (namespace, key, revision, body) VALUES (?, ?, ?, ?)",
+      );
+      const idMatch = /(\d+)$/.exec(memoryRow.key);
+      const keyPrefix = idMatch
+        ? memoryRow.key.slice(0, idMatch.index)
+        : `${memoryRow.key}-`;
+      db.exec("BEGIN");
+      try {
+        for (let m = seedMemory + 1; m <= memoryCount; m += 1) {
+          const newKey = `${keyPrefix}${m}`;
+          const parsed = JSON.parse(memoryRow.body) as Record<string, unknown>;
+          if (typeof parsed.id === "string") {
+            parsed.id = parsed.id.replace(/\d+$/, String(m));
           }
+          if (typeof parsed.text === "string") {
+            parsed.text = `Bench memory note ${m} about ${m % 7 === 0 ? "speed latency daemon" : "architecture workflow verification"} item ${m}`;
+          }
+          insertMem.run(memoryRow.namespace, newKey, 1, JSON.stringify(parsed));
         }
         db.exec("COMMIT");
       } catch (error) {
