@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -41,7 +42,8 @@ const found = Bun.which("node");
 if (!found) throw new Error("Node runtime required");
 const node: string = found;
 const bin = resolve("dist/bin/forge.js");
-const shortRoot = process.platform === "win32" ? tmpdir() : "/tmp";
+const shortRoot =
+  process.platform === "win32" ? tmpdir() : realpathSync("/tmp");
 const workConfig = (enabled: boolean) =>
   `schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\n    enabled: ${enabled}\n`;
 
@@ -540,7 +542,7 @@ test("integration: a daemon that cannot publish its key says so without naming t
   });
   expect(result.status).toBe(1);
   expect(result.stderr).toMatch(
-    /^forge-daemon: could not start(?: \([A-Z_]+\))?\. Check that the Forge device folder exists and is private to your account\.\n$/,
+    /^forge-daemon: could not start \((?:EISDIR|EPERM|EACCES)\)\. Check that the Forge device folder exists and is private to your account\.\n$/,
   );
   expect(result.stderr).not.toContain(root);
 }, 60_000);
