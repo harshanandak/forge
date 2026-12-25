@@ -24,7 +24,7 @@ const BINDING_ROW = /\benv\.[A-Za-z0-9_]+(?=\W)/;
 const BINDING_VALUE = /(\benv\.[A-Za-z0-9_]+\s*\().*$/;
 
 const REDACTIONS = [
-  [/\bfct_[0-9a-f]{8,}\.[A-Za-z0-9_-]{8,}/g, "[REDACTED]"],
+  [/\bf[cp]t_[0-9a-f]{8,}\.[A-Za-z0-9_-]{8,}/gi, "[REDACTED]"],
   [
     /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
     "[REDACTED]",

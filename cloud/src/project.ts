@@ -1,3 +1,4 @@
+import { publisher } from "./v3-publisher.ts";
 import { reserved, refused } from "./mirror/index.ts";
 // One Durable Object per project: Forge's state owner and lease contract behind four endpoints.
 //   POST claim    { subject, holder, ttlMs, requestId }
@@ -172,6 +173,8 @@ import {
   TOKEN_MIGRATION,
   TOKENS,
   tokenParts,
+  sha256,
+  carriesPublisher,
   bearer,
   wellFormed,
   ownedToken,
@@ -769,6 +772,7 @@ const V3_CHECKPOINT_TABLES = [
   "cloud_v3_retired_pages",
 ];
 const V3_ROOTLESS_TABLES = [
+  "cloud_v3_publisher",
   V3_TOKENS,
   V3_APPROVALS,
   V3_APPROVAL_BROWSER,
@@ -793,6 +797,7 @@ export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "members/revoke",
   "provision",
   "hold",
+  "publisher",
 ]);
 
 type RuntimeSocketState = DurableState & {
@@ -2175,6 +2180,18 @@ export class Project {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const response = carriesPublisher(request)
+      ? Response.json(
+          failed(fail("AUTH_FORBIDDEN", "Publisher token refused").error),
+          { status: 403 },
+        )
+      : await this.#fetchProject(request);
+    if (new URL(request.url).pathname.split("/")[3] === "publisher")
+      response.headers.set("Cache-Control", "no-store");
+    return response;
+  }
+
+  async #fetchProject(request: Request): Promise<Response> {
     if (
       reserved(this.#id?.name) ||
       /^\/p\/(?:~|%7e)/i.test(new URL(request.url).pathname)
@@ -2188,7 +2205,9 @@ export class Project {
       let backing: PortableBackingPages | undefined;
       const readingHold = request.method === "GET" && routeName === "hold";
       const sqlOnly =
-        readingHold || (request.method === "GET" && routeName === "devices");
+        routeName === "publisher" ||
+        readingHold ||
+        (request.method === "GET" && routeName === "devices");
       try {
         await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
@@ -2204,6 +2223,7 @@ export class Project {
         const response = await this.#serve(request);
         if (
           response.status < 400 &&
+          routeName !== "publisher" &&
           !readingHold &&
           !this.#v3Rearm &&
           new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
@@ -2247,6 +2267,48 @@ export class Project {
         )
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
+      }
+      if (route === "publisher" && pathProject && segments.length === 4) {
+        if (!data.root) throw fail("INPUT_CONFLICT", "A v3 root is required");
+        if (request.method !== "POST" && request.method !== "GET")
+          throw fail("UNKNOWN_COMMAND", "Unknown publisher method");
+        const token = bearer(request);
+        const forbidden = fail("AUTH_FORBIDDEN", "Configured owner required");
+        if (!token) throw forbidden;
+        const db = writableStore(this.#storage);
+        const seal = this.#seal();
+        const secret = this.#env.ADMIN_TOKEN;
+        let recheck: () => string | undefined;
+        if (
+          typeof secret === "string" &&
+          secret &&
+          same(await sha256(secret), await sha256(token))
+        ) {
+          recheck = () => undefined;
+        } else {
+          const parts = await tokenParts(token);
+          const { approver } = authorizeV3Token(db, seal, parts, Date.now());
+          if (!approver || !(await this.#isConfiguredOwner(approver)))
+            throw forbidden;
+          recheck = () => {
+            if (
+              authorizeV3Token(db, seal, parts, Date.now()).approver !==
+              approver
+            )
+              throw forbidden;
+            return approver;
+          };
+        }
+        const input =
+          request.method === "POST"
+            ? object(await bounded(request))
+            : undefined;
+        const value = db.transaction(() => {
+          const approver = recheck();
+          if (!approver && input?.action !== "revoke") throw forbidden;
+          return publisher(db, seal, pathProject, approver, input, Date.now());
+        });
+        return Response.json({ ok: true, value });
       }
       if (route === "sync") return await this.#sync(request, url);
       if (data.root || data.stage) {
