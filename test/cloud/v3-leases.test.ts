@@ -527,7 +527,7 @@ test(
           "SELECT name FROM sqlite_schema WHERE name GLOB 'state_*' OR name GLOB 'domain_cloud_*'",
         )
         .all(),
-    ).toEqual([]);
+    ).toEqual([{ name: "domain_cloud_pragma" }]);
   },
   timeout,
 );

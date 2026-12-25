@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { GUARD_MARKER_READ, GUARD_TABLE_PROBE } from "./format-guard-reads.ts";
 import {
   afterEach,
   beforeEach,
@@ -768,12 +769,17 @@ row(
     const key = String(f.env.V3_SEAL_KEY);
     const id = f.context.id;
     const seen = statements(f);
+    const guardProbe = [
+      GUARD_TABLE_PROBE,
+      GUARD_MARKER_READ,
+      ROOT_OR_STAGE_PROBE,
+    ];
     Reflect.deleteProperty(f.env, "V3_SEAL_KEY");
     await refuses(f, () => post(f, create, t), 503, "UNAVAILABLE");
-    expect(seen).toEqual([ROOT_OR_STAGE_PROBE]);
+    expect(seen).toEqual(guardProbe);
     Reflect.set(f.env, "V3_SEAL_KEY", "short");
     await refuses(f, () => post(f, create, t), 503, "UNAVAILABLE");
-    expect(seen).toEqual([ROOT_OR_STAGE_PROBE, ROOT_OR_STAGE_PROBE]);
+    expect(seen).toEqual([...guardProbe, ...guardProbe]);
     for (const bad of [undefined, "short"]) {
       if (bad === undefined) Reflect.deleteProperty(f.env, "V3_SEAL_KEY");
       else Reflect.set(f.env, "V3_SEAL_KEY", bad);
@@ -787,7 +793,10 @@ row(
     expect(
       seen
         .filter((statement) => statement !== ROOT_OR_STAGE_PROBE)
-        .every((statement) => statement === TABLE_PROBE),
+        .every(
+          (statement) =>
+            statement === TABLE_PROBE || statement === GUARD_MARKER_READ,
+        ),
     ).toBe(true);
     Reflect.set(f.context, "id", id);
     f.restart();
@@ -819,7 +828,11 @@ for (const state of ["warm", "cold"]) {
         warnings: [],
       });
       expect(effects()).toEqual(noWrites);
-      expect(seen).toEqual([ROOT_OR_STAGE_PROBE]);
+      expect(seen).toEqual([
+        GUARD_TABLE_PROBE,
+        GUARD_MARKER_READ,
+        ROOT_OR_STAGE_PROBE,
+      ]);
     },
   );
 }

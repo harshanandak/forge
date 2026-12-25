@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { expect, setSystemTime, test } from "bun:test";
 import { Project } from "../../cloud/src/project.ts";
+import { GUARD_MARKER_READ, GUARD_TABLE_PROBE } from "./format-guard-reads.ts";
 import { TABLE_PROBE } from "../../cloud/src/store.ts";
 import {
   ringOf,
@@ -265,8 +266,13 @@ for (const [label, setup] of configs)
           expect(JSON.stringify(response)).not.toContain(setup.key);
         expect(statements).toEqual(
           route === "status"
-            ? [ROOT_OR_STAGE_PROBE, TABLE_PROBE]
-            : [ROOT_OR_STAGE_PROBE],
+            ? [
+                GUARD_TABLE_PROBE,
+                GUARD_MARKER_READ,
+                ROOT_OR_STAGE_PROBE,
+                TABLE_PROBE,
+              ]
+            : [GUARD_TABLE_PROBE, GUARD_MARKER_READ, ROOT_OR_STAGE_PROBE],
         );
       }
       expect(effects()).toEqual(noWrites);
