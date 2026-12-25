@@ -19,6 +19,14 @@ test("read-set barrier refuses a changed dependency without accepting a write or
   const owner = new StateOwner(
     {
       ...db,
+      all(sql, params) {
+        if (
+          sql.includes("JOIN state_records") &&
+          params?.[0] === '["dependency"]'
+        )
+          reads.push(locked);
+        return db.all(sql, params);
+      },
       get(sql, params) {
         if (sql.includes("FROM state_records") && params?.[1] === "dependency")
           reads.push(locked);
