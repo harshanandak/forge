@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -352,6 +353,7 @@ test("setup init fails closed on secrets, private keys, wrong device context, dr
 test("setup check refuses a planted trust record inside an unhardened device folder", () => {
   using f = fixture();
   mkdirSync(f.deviceRoot, { recursive: true, mode: 0o755 });
+  chmodSync(f.deviceRoot, 0o755);
   writeFileSync(
     join(f.deviceRoot, "agent-config-trust.json"),
     JSON.stringify({
