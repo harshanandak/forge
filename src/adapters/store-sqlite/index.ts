@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { withoutAuthorityBusyWait } from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
@@ -707,24 +707,108 @@ function assertStandaloneJournal(path: string): void {
   }
 }
 
-function inspectionStamp(path: string): string {
+type Inspection = {
+  pinned: number | undefined;
+  wal?: Buffer;
+  scratch?: Buffer;
+  changes: number;
+};
+
+function walRevision(
+  path: string,
+  file: BigIntStats,
+  inspection: Inspection,
+): string {
+  let fd: number;
+  try {
+    fd = openStoreFile(path, true, undefined, true, false);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return `changed-${++inspection.changes}`;
+    throw error;
+  }
+  try {
+    const current = fstatSync(fd, { bigint: true });
+    if (
+      !current.isFile() ||
+      current.dev !== file.dev ||
+      current.ino !== file.ino ||
+      current.size !== file.size
+    )
+      return `changed-${++inspection.changes}`;
+    const size = Number(file.size);
+    const hash = size > 8 * 1024 * 1024 ? createHash("sha256") : undefined;
+    const first = !hash && !inspection.wal;
+    const buffer = first
+      ? Buffer.allocUnsafe(size)
+      : (inspection.scratch ??= Buffer.allocUnsafe(256 * 1024));
+    let offset = 0;
+    while (offset < size) {
+      const start = first ? offset : 0;
+      const count = readSync(
+        fd,
+        buffer,
+        start,
+        Math.min(size - offset, buffer.length - start),
+        null,
+      );
+      if (!count) return `changed-${++inspection.changes}`;
+      if (hash) hash.update(buffer.subarray(0, count));
+      else if (
+        !first &&
+        !buffer
+          .subarray(0, count)
+          .equals(inspection.wal!.subarray(offset, offset + count))
+      )
+        return `changed-${++inspection.changes}`;
+      offset += count;
+    }
+    if (first) inspection.wal = buffer;
+    return hash?.digest("hex") ?? "unchanged";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function inspectionStamp(path: string, inspection: Inspection): string {
+  const counter = Buffer.alloc(4);
+  const count =
+    inspection.pinned === undefined
+      ? 0
+      : readSync(inspection.pinned, counter, 0, counter.length, 24);
+  if (
+    inspection.pinned !== undefined &&
+    count !== counter.length &&
+    fstatSync(inspection.pinned).size >= 28
+  )
+    return `changed-${++inspection.changes}`;
   return ["", "-journal", "-wal"]
     .map((suffix) => {
       const file = lstatSync(path + suffix, {
         bigint: true,
         throwIfNoEntry: false,
       });
-      return file
-        ? [file.dev, file.ino, file.size, file.mtimeNs].join(":")
-        : "missing";
+      if (!file) return "missing";
+      const revision =
+        suffix === ""
+          ? counter.subarray(0, count).toString("hex")
+          : suffix === "-wal" && file.isFile() && file.size > 0n
+            ? walRevision(path + suffix, file, inspection)
+            : "";
+      return [file.dev, file.ino, file.size, file.mtimeNs, revision].join(":");
     })
     .join("|");
 }
 
-function inspectionFailure(path: string, before: string, error: unknown) {
+function inspectionFailure(
+  path: string,
+  inspection: Inspection,
+  before: string,
+  error: unknown,
+) {
   if (error instanceof StoreRestoringError) return error;
   try {
-    if (inspectionStamp(path) !== before)
+    if (inspectionStamp(path, inspection) !== before)
       return new StoreRestoringError(
         "Store changed during inspection; reopen required",
         { cause: error },
@@ -742,10 +826,14 @@ function inspectExisting(
   fs: DirectorySyncPort | undefined,
   pinned: number,
   allowCopy = true,
+  inspection: Inspection = {
+    pinned: typeof pinned === "number" ? pinned : undefined,
+    changes: 0,
+  },
 ): string {
-  const before = inspectionStamp(path);
+  const before = inspectionStamp(path, inspection);
   const assertStable = () => {
-    if (inspectionStamp(path) !== before)
+    if (inspectionStamp(path, inspection) !== before)
       throw new StoreRestoringError(
         "Store changed during inspection; reopen required",
       );
@@ -776,7 +864,7 @@ function inspectExisting(
       return true;
     } catch (error) {
       if (error instanceof ForgeFailure || error instanceof NewerStoreError)
-        throw inspectionFailure(path, before, error);
+        throw inspectionFailure(path, inspection, before, error);
       return false;
     }
   };
@@ -808,7 +896,7 @@ function inspectExisting(
     assertStable();
     return before;
   } catch (error) {
-    failure = inspectionFailure(path, before, error);
+    failure = inspectionFailure(path, inspection, before, error);
     throw failure;
   } finally {
     if (directory)
@@ -933,6 +1021,7 @@ export function createSqliteStore(
           !options.initializing &&
           verify;
         inspecting = Boolean(needsInspection);
+        const inspection = { pinned, changes: 0 };
         let inspected: string | undefined;
         let revalidated = false;
         const assertInspectionTarget = (baseline = inspected): number => {
@@ -952,7 +1041,10 @@ export function createSqliteStore(
             throw new StoreRestoringError(
               "Store identity changed before opening; reopen required",
             );
-          if (baseline !== undefined && inspectionStamp(path) !== baseline) {
+          if (
+            baseline !== undefined &&
+            inspectionStamp(path, inspection) !== baseline
+          ) {
             const changed = new StoreRestoringError(
               "Store changed after inspection; reopen required",
             );
@@ -965,6 +1057,7 @@ export function createSqliteStore(
                 hooks.fs,
                 pinned,
                 false,
+                inspection,
               );
               revalidated = true;
             } catch (error) {
@@ -985,7 +1078,7 @@ export function createSqliteStore(
         let beforeGuard: string | undefined;
         if (needsInspection && options.guard) {
           assertInspectionTarget();
-          beforeGuard = inspectionStamp(path);
+          beforeGuard = inspectionStamp(path, inspection);
         }
         const enterInspection = () => {
           try {
@@ -993,7 +1086,7 @@ export function createSqliteStore(
           } catch (error) {
             throw beforeGuard === undefined
               ? error
-              : inspectionFailure(path, beforeGuard, error);
+              : inspectionFailure(path, inspection, beforeGuard, error);
           }
         };
         const exit = enterInspection();
@@ -1007,6 +1100,8 @@ export function createSqliteStore(
               verify,
               hooks.fs,
               target,
+              true,
+              inspection,
             );
           exit?.verify?.();
           assertInspectionTarget();
