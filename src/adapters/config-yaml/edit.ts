@@ -1,4 +1,5 @@
 import { isMap, isNode, isScalar, parseDocument } from "./yaml.ts";
+import { canonicalJson, isObject } from "../../core/config/pointer.ts";
 import type { ConfigTextEdit } from "../../ports/config-codec.ts";
 
 /** Protected lines must survive in order, including repeated lines and their endings. */
@@ -25,7 +26,9 @@ export function editText(
 ): { text: string; formattingLost: boolean } {
   if (edits.length === 0) return { text: original, formattingLost: false };
   const input = original.replace(/\r\n|\r/g, "\n");
-  const doc = parseDocument(input);
+  const doc = parseDocument(input, { logLevel: "error" });
+  const refuseAliases = { maxAliasCount: 0 };
+  doc.toJS(refuseAliases);
   const allowed = new Set<number>();
   const lineStarts = [0];
   for (let i = 0; i < input.length; i++)
@@ -67,6 +70,49 @@ export function editText(
       for (let n = line(start); n <= last; n++) allowed.add(n);
     }
   }
+  const jsonOf = (n: unknown) => canonicalJson(isNode(n) ? n.toJS(doc) : n);
+  const reuse = (previous: unknown, value: unknown): unknown => {
+    if (!isNode(previous)) return doc.createNode(value);
+    if (jsonOf(previous) === canonicalJson(value)) return previous;
+    if ("items" in previous && previous.items.length > 0) {
+      if (isMap(previous) && isObject(value)) {
+        const added = new Map(Object.entries(value));
+        previous.items = previous.items.filter((pair) => {
+          const alone = Object.assign(doc.createNode({}), { items: [pair] });
+          const key = Object.keys(alone.toJS(doc) as object).join();
+          if (!added.has(key)) return false;
+          pair.value = reuse(pair.value, added.get(key));
+          return added.delete(key);
+        });
+        for (const [k, v] of added) previous.items.push(doc.createPair(k, v));
+        return previous;
+      }
+      if (!isMap(previous) && Array.isArray(value)) {
+        const items = previous.items;
+        const unused: (string | undefined)[] = items.map(jsonOf);
+        let next = 0;
+        previous.items = value.map((item: unknown) => {
+          const wanted = canonicalJson(item);
+          const ahead = unused.indexOf(wanted, next);
+          const at = ahead < 0 ? unused.indexOf(wanted) : ahead;
+          if (at < 0) return doc.createNode(item);
+          unused[at] = undefined;
+          next = at + 1;
+          return items[at];
+        });
+        return previous;
+      }
+    }
+    const node = doc.createNode(value);
+    if (previous.comment !== undefined) node.comment = previous.comment;
+    if (previous.commentBefore !== undefined)
+      node.commentBefore = previous.commentBefore;
+    if (previous.spaceBefore !== undefined)
+      node.spaceBefore = previous.spaceBefore;
+    if (isScalar(previous) && isScalar(node) && previous.type !== undefined)
+      node.type = previous.type;
+    return node;
+  };
   for (const edit of edits) {
     const previous = doc.getIn(edit.from ?? edit.path, true);
     if (edit.from) doc.deleteIn(edit.from);
@@ -74,21 +120,7 @@ export function editText(
       doc.deleteIn(edit.path);
       continue;
     }
-    const node =
-      edit.from &&
-      isNode(previous) &&
-      JSON.stringify(previous.toJSON()) === JSON.stringify(edit.value)
-        ? previous
-        : doc.createNode(edit.value);
-    if (isNode(previous)) {
-      if (previous.comment !== undefined) node.comment = previous.comment;
-      if (previous.commentBefore !== undefined)
-        node.commentBefore = previous.commentBefore;
-      if (previous.spaceBefore !== undefined)
-        node.spaceBefore = previous.spaceBefore;
-      if (isScalar(previous) && isScalar(node) && previous.type !== undefined)
-        node.type = previous.type;
-    }
+    const node = reuse(previous, edit.value);
     // A bare `check:` is a scalar null, so replace scalar ancestors before setIn.
     for (let n = 1; n < edit.path.length; n++) {
       const path = edit.path.slice(0, n),

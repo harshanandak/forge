@@ -497,6 +497,47 @@ describe("template lifecycle", () => {
     expect(failure?.message).toContain("/config/blocks/work/use");
   });
 
+  function shownCustomBlock(custom: Record<string, unknown>) {
+    const p = project();
+    writeFileSync(
+      join(p.root, "custom.json"),
+      JSON.stringify({
+        schemaVersion: "forge.template/1",
+        id: "fixture/custom",
+        version: "1.0.0",
+        summary: "fixture",
+        config: { blocks: { custom } },
+      }),
+    );
+    return p.templates.show({ template: "custom.json" });
+  }
+
+  test.each(["C:/outside", "/outside", "~/outside"])(
+    "a template block with the absolute use %s is refused at its use",
+    (use) => {
+      const failure = failureOf(() => shownCustomBlock({ use }));
+      expect(failure?.code).toBe("INPUT_INVALID");
+      expect(failure?.message).toBe(
+        "custom.json is not a forge.template/1 document: /config/blocks/custom/use must be a path relative to the project, like ./blocks/custom",
+      );
+    },
+  );
+
+  test("a template block with a relative use becomes a path source", () => {
+    const shown = shownCustomBlock({ use: "./blocks/custom" });
+    expect(shown.template?.config.blocks?.custom).toEqual({
+      source: { path: "./blocks/custom" },
+    });
+  });
+
+  test("a template block with no use and no source is refused at its source", () => {
+    const failure = failureOf(() => shownCustomBlock({}));
+    expect(failure?.code).toBe("INPUT_INVALID");
+    expect(failure?.message).toBe(
+      'custom.json is not a forge.template/1 document: /config/blocks/custom/source missing required property "source"',
+    );
+  });
+
   test("inline and project-file imports record the template id for list and removal", () => {
     const inline = project();
     const fromFile = project();
