@@ -541,16 +541,31 @@ export async function selectCloud(
     const signal = deps.signal
       ? AbortSignal.any([deps.signal, deadline])
       : deadline;
+    const expired = new Promise<never>((_resolve, reject) => {
+      deadline.addEventListener(
+        "abort",
+        () => reject(deadline.reason as Error),
+        { once: true },
+      );
+    });
+    const http = createCloudHttp({
+      origin,
+      project,
+      ...(fetch ? { fetch } : {}),
+      ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
+    });
+    let sent = false;
     const client = createCloudLeaseClient({
       key: { origin, identity, project },
       credentials,
       now: clockNow,
-      http: createCloudHttp({
-        origin,
-        project,
-        ...(fetch ? { fetch } : {}),
-        ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
-      }),
+      http: {
+        ...http,
+        command: (...args) => {
+          sent = true;
+          return http.command(...args);
+        },
+      },
       signal,
     });
     const { leaseGeneration: _generation, ...withoutGeneration } =
@@ -559,21 +574,24 @@ export async function selectCloud(
     const startedAt = clockNow();
     let result: Record<string, unknown> | undefined;
     try {
-      result = await client.command(
-        {
-          requestId: request.requestId,
-          op: declared,
-          input: memory ? memory.input : request.input,
-          ...(request.dryRun === true ? { dryRun: true } : {}),
-          context: {
-            ...(isMemory || isDispatch(blockId, declared)
-              ? withoutGeneration
-              : request.context),
-            device: { id: device },
+      result = await Promise.race([
+        client.command(
+          {
+            requestId: request.requestId,
+            op: declared,
+            input: memory ? memory.input : request.input,
+            ...(request.dryRun === true ? { dryRun: true } : {}),
+            context: {
+              ...(isMemory || isDispatch(blockId, declared)
+                ? withoutGeneration
+                : request.context),
+              device: { id: device },
+            },
           },
-        },
-        valid,
-      );
+          valid,
+        ),
+        expired,
+      ]);
       budget.remaining();
     } catch (error) {
       if (
@@ -585,20 +603,22 @@ export async function selectCloud(
         )
       )
         throw error;
-      const unknown = unknownCloudRetry(declared) === "reconcile_first";
-      return failureEnvelope(
-        request,
-        new ForgeFailure({
+      const retry = sent ? unknownCloudRetry(declared) : "never";
+      return {
+        ok: false,
+        op: request.op,
+        status: "FAIL",
+        error: {
           code: "INVOCATION_TIMEOUT",
-          retry: "never",
+          retry,
           message:
             budget.message() +
-            (unknown
+            (retry === "reconcile_first"
               ? " The outcome is unknown. Reconcile before retrying."
               : ""),
-        }),
-        unknown,
-      );
+        },
+        warnings: [],
+      };
     }
     if (cacheable && session !== undefined) {
       session.store(
