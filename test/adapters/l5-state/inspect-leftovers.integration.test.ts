@@ -31,7 +31,9 @@ function useTemp(path: string) {
 }
 
 function storeFixture(mode: "DELETE" | "WAL") {
-  const root = nodeFs.mkdtempSync(join(tmpdir(), "forge-inspect-leftovers-"));
+  const root = nodeFs.realpathSync.native(
+    nodeFs.mkdtempSync(join(tmpdir(), "forge-inspect-leftovers-")),
+  );
   const temp = join(root, "tmp");
   const storeDir = join(root, "store");
   nodeFs.mkdirSync(temp);
@@ -82,7 +84,7 @@ function makeLeftover(
   chmodZero = false,
 ): string {
   const folder = join(temp, name);
-  nodeFs.mkdirSync(folder);
+  nodeFs.mkdirSync(folder, { mode: 0o700 });
   for (const file of files) {
     const target = join(folder, file);
     nodeFs.writeFileSync(target, "not a sqlite database");
@@ -265,6 +267,29 @@ test("cleanup keeps live, young, linked, unexpected, non-matching, and recent le
   ])
     expect(nodeFs.existsSync(kept)).toBe(true);
 }, 30_000);
+
+test.skipIf(process.platform === "win32").each([
+  ["temp folder others can rename in", 0o777, 0o700, true],
+  ["sticky temp folder", 0o1777, 0o700, false],
+  ["leftover others can write to", 0o700, 0o777, true],
+] as const)(
+  "cleanup trusts only paths other users cannot replace: %s",
+  async (_name, tempMode, folderMode, kept) => {
+    using f = storeFixture("DELETE");
+    using _temp = useTemp(f.temp);
+    const leftover = makeLeftover(
+      f.temp,
+      `.forge-inspect-${await deadPid()}-${randomUUID()}`,
+      ["state.sqlite"],
+      2 * HOUR_MS,
+    );
+    nodeFs.chmodSync(leftover, folderMode);
+    nodeFs.chmodSync(f.temp, tempMode);
+    expect(await readCopySequence(f.path)).toBe(42);
+    expect(nodeFs.existsSync(join(leftover, "state.sqlite"))).toBe(kept);
+  },
+  30_000,
+);
 
 test("readStoreCopy removes an old-style leftover older than 24 hours", async () => {
   using f = storeFixture("DELETE");

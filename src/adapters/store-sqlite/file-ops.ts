@@ -417,16 +417,28 @@ function isDeadProcess(pid: number): boolean {
   }
 }
 
+function onlyOwnerCanReplaceEntries(root: string, uid: bigint): boolean {
+  for (let path = root; ; path = dirname(path)) {
+    const info = lstatSync(path, { bigint: true });
+    if (!info.isDirectory() || (info.uid !== uid && info.uid !== 0n))
+      return false;
+    if ((info.mode & 0o022n) !== 0n && (info.mode & 0o1000n) === 0n)
+      return false;
+    if (dirname(path) === path) return true;
+  }
+}
+
 export function cleanupInspectLeftovers(tempDir: string): void {
-  const root = resolve(tempDir);
-  if (cleanedInspectRoots.has(root)) return;
-  cleanedInspectRoots.add(root);
+  const requested = resolve(tempDir);
+  if (cleanedInspectRoots.has(requested)) return;
+  cleanedInspectRoots.add(requested);
   const uid = process.geteuid ? BigInt(process.geteuid()) : undefined;
   const now = BigInt(Date.now()) * 1_000_000n;
   const ownedDir = (path: string) => {
     const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (!stat?.isDirectory() || stat.isSymbolicLink()) return;
-    return uid === undefined || stat.uid === uid ? stat : undefined;
+    if (uid === undefined) return stat;
+    return stat.uid === uid && (stat.mode & 0o022n) === 0n ? stat : undefined;
   };
   const sweep = (candidate: string, pid?: number): void => {
     const stat = ownedDir(candidate);
@@ -451,8 +463,11 @@ export function cleanupInspectLeftovers(tempDir: string): void {
     for (const file of files) unlinkSync(file);
     rmdirSync(candidate);
   };
+  let root: string;
   let entries: string[];
   try {
+    root = canonicalPath(requested);
+    if (uid !== undefined && !onlyOwnerCanReplaceEntries(root, uid)) return;
     entries = readdirSync(root);
   } catch {
     return;
