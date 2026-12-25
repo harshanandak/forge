@@ -78,6 +78,8 @@ try {
 test("a store replaced during the read is refused", async () => {
   using f = fixture();
   using other = fixture();
+  f.db.close(true);
+  other.db.close(true);
   await expect(
     readStoreCopy(f.path, () => fs.renameSync(other.path, f.path), runRawCopy),
   ).rejects.toBeInstanceOf(StoreRestoringError);
@@ -124,6 +126,8 @@ test.each([
   async (change, _, at) => {
     using f = fixture();
     using other = fixture();
+    f.db.close(true);
+    other.db.close(true);
     let calls = 0;
     await expect(
       readStoreCopy(
