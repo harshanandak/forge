@@ -36,6 +36,7 @@ import {
   BUCKET_FILL_BYTES,
   bucketCountOf,
   bucketOf,
+  COLLECTIONS,
   COMMIT_FORMAT,
   observeV3Work,
   PAGE_BYTES,
@@ -51,6 +52,7 @@ import {
   VALUE_CACHE_BYTES_MAX,
   type Frame,
   type PortableBackingPages,
+  type V3Image,
 } from "../../cloud/src/v3-store.ts";
 import {
   canonicalJson,
@@ -196,6 +198,19 @@ function seedBatchedRecords(
   }
   return frames;
 }
+
+function cacheValuesInTranscriptOrder(image: V3Image) {
+  image.valueCacheMaxBytes = Infinity;
+  const stored = COLLECTIONS.flatMap((collection) =>
+    [...image.entries[collection]].flatMap(([key, slot]) =>
+      "sequence" in slot && slot.sequence !== undefined
+        ? [{ collection, key, sequence: slot.sequence }]
+        : [],
+    ),
+  ).sort((a, b) => a.sequence - b.sequence);
+  for (const { collection, key } of stored) image.load(collection, key);
+}
+
 function writeSeedCheckpoint(
   target: Fixture,
   buckets: number,
@@ -211,6 +226,7 @@ function writeSeedCheckpoint(
   const { bodies, count } = packTranscriptFrames(frames);
   const image = recoverPortableTranscript(db, bodies, refuseAdmit);
   expect(image.head).toBe(count);
+  cacheValuesInTranscriptOrder(image);
   const items = inventory(image, new Map());
   const packed = pack(items, buckets);
   const allPages = new Map(packed);
@@ -878,7 +894,7 @@ test(
       1,
       maxRecordNumber(keys256) + 1,
     );
-    const initialFrames = seedBatchedRecords(keys256, 60_000, 2);
+    const initialFrames = seedBatchedRecords(keys256, 64_000, 2);
     const seeded = writeSeedCheckpoint(source, 128, initialFrames);
     expect(seeded.snapshotBytes).toBeGreaterThan(14 * MiB);
     expect(seeded.snapshotBytes).toBeLessThan(16 * MiB);
@@ -902,10 +918,10 @@ test(
     sourceImage = recovered(sourceDb, source.seal());
     expect(bucketCountOf(sourceImage.root)).toBe(256);
 
-    const growSlice = spreadKeys(84, 256, maxRecordNumber(skewBucketKeys) + 1);
+    const growSlice = spreadKeys(56, 256, maxRecordNumber(skewBucketKeys) + 1);
     for (let start = 0; start < growSlice.length; start += 8) {
       const batch = growSlice.slice(start, start + 8);
-      const batchFrames = seedBatchedRecords(batch, 55_000, 2).map(
+      const batchFrames = seedBatchedRecords(batch, 64_000, 2).map(
         (frame, index) => ({
           ...frame,
           time: BASE_TIME + 1000 + start + index,
@@ -974,20 +990,14 @@ test(
       id: "c".repeat(64),
     });
     using _tamperedDb = tamperedTarget.db;
-    const tamperedExport = exportV3Stream(
-      sourceDb,
-      source.seal(),
-      "20mib-roundtrip",
-      Project.admitLeaseRequest,
-    );
-    const iter = tamperedExport.pages[Symbol.iterator]();
+    const iter = exported.pages[Symbol.iterator]();
     const firstPage = nextPortablePage(iter);
     const secondPage = nextPortablePage(iter);
     restoreV3Page(
       writableStore(tamperedTarget.storage),
       tamperedTarget.seal(),
-      pagePayload(0, firstPage, tamperedExport.manifest),
-      tamperedExport.pin,
+      pagePayload(0, firstPage, exported.manifest),
+      exported.pin,
       false,
       Project.admitLeaseRequest,
     );
@@ -998,7 +1008,7 @@ test(
         pagePayload(
           1,
           { id: secondPage.id, body: `${secondPage.body} ` },
-          tamperedExport.manifest,
+          exported.manifest,
         ),
         null,
         false,
