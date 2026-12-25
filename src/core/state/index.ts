@@ -2120,13 +2120,20 @@ export class StateOwner {
     namespaceValid(namespace);
     wellFormedText(prefix, "Lease prefix");
     const upper = upperBound(prefix);
-    return this.#db
-      .all(
-        `SELECT body FROM state_leases WHERE namespace=? AND subject>=?${upper === undefined ? "" : " AND subject<?"} ORDER BY subject`,
-        upper === undefined ? [namespace, prefix] : [namespace, prefix, upper],
-      )
-      .map((row) => body<LeaseRecord>(row)!)
-      .filter((lease) => lease.subject.startsWith(prefix));
+    const rows: LeaseRecord[] = [];
+    for (const row of this.#db.all(
+      `SELECT subject,body FROM state_leases WHERE namespace=? AND subject>=?${upper === undefined ? "" : " AND subject<?"} ORDER BY subject`,
+      upper === undefined ? [namespace, prefix] : [namespace, prefix, upper],
+    )) {
+      if (typeof row.subject !== "string")
+        invalid("Stored lease subject mismatch");
+      if (!row.subject.startsWith(prefix)) continue;
+      const lease = body<LeaseRecord>(row);
+      if (lease === undefined || lease.subject !== row.subject)
+        invalid("Stored lease subject mismatch");
+      rows.push(lease);
+    }
+    return rows;
   }
   #now(): number {
     const now = this.#clock.now();

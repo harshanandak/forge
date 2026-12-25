@@ -191,6 +191,7 @@ async function createFixture(
     return copy;
   };
   return {
+    db: opened.handle.value,
     owner,
     queries,
     getNow: () => clock,
@@ -514,5 +515,56 @@ test("advisoryLeasesReader flags malformed leases and falls back to per-subject 
     ).toBeUndefined();
   } finally {
     await f.close();
+  }
+});
+
+test("StateOwner.leases rejects stored rows whose body subject disagrees with the row subject", async () => {
+  for (const mismatchedSubject of ["other:work-9", "issue:work-2"]) {
+    const f = await createFixture([
+      { id: "work-1", lease: { session: "s1", ttlMs: 60_000 } },
+      { id: "work-2", lease: { session: "s2", ttlMs: 60_000 } },
+    ]);
+    try {
+      const original = f.owner.lease(namespace, "issue:work-1")!;
+      f.db.run(
+        "UPDATE state_leases SET body=? WHERE namespace=? AND subject=?",
+        [
+          JSON.stringify({ ...original, subject: mismatchedSubject }),
+          namespace,
+          "issue:work-1",
+        ],
+      );
+      expect(() => f.owner.leases(namespace, "issue:")).toThrow(
+        /subject mismatch/i,
+      );
+
+      let unavailableCalls = 0;
+      const base = f.makeState();
+      const wrapped = {
+        ...base,
+        lease: advisoryLeaseReader(
+          (subject) => base.lease(subject),
+          () => {
+            unavailableCalls += 1;
+          },
+        ),
+        leases: advisoryLeasesReader(
+          (prefix) => base.leases?.(prefix) ?? [],
+          () => {
+            unavailableCalls += 1;
+          },
+        ),
+      };
+      const listed = f.call("issue.list", { limit: 20 }, wrapped) as {
+        items: { id: string; lease?: unknown }[];
+      };
+      expect(unavailableCalls).toBeGreaterThanOrEqual(2);
+      expect(
+        listed.items.find((i) => i.id === "work-1")?.lease,
+      ).toBeUndefined();
+      expect(listed.items.find((i) => i.id === "work-2")?.lease).toBeDefined();
+    } finally {
+      await f.close();
+    }
   }
 });
