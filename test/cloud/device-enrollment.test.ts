@@ -74,6 +74,16 @@ async function flow(
           }
         : {}),
     };
+    const replaceKey = async () => {
+      const next = (await crypto.subtle.generateKey("Ed25519", true, [
+        "sign",
+        "verify",
+      ])) as CryptoKeyPair;
+      const pkcs8 = await crypto.subtle.exportKey("pkcs8", next.privateKey);
+      env.FORGE_BINDING_SIGNING_KEY = btoa(
+        String.fromCharCode(...new Uint8Array(pkcs8)),
+      );
+    };
     let revoked = false;
     const expiresAt = new Date(Date.now() + 3600000).toISOString();
     const login = async (
@@ -239,11 +249,13 @@ async function flow(
     expect(chosen.status).toBe(302);
     if (move === "approval" || move === "return") relocate();
     if (move === "return") assign(zoneId);
+    if (move === "rekey-approval") await replaceKey();
     const callback = await browser(
       chosen.headers.get("location")!.slice(origin.length),
       cookieOf(chosen),
     );
     if (move === "poll") relocate();
+    if (move === "rekey-poll") await replaceKey();
     const result = await login("loginpoll", { device_code: start.device_code });
     if (move) {
       expect(result.credential).toBeUndefined();
@@ -292,6 +304,12 @@ for (const org of ["personal", "work"]) {
   for (const step of ["approval", "return", "poll", "mint"])
     test(org + " assignment changes at " + step, () => flow(org, step), 10000);
 }
+for (const step of ["approval", "poll"])
+  test(
+    "a signing key replaced under the same key id is refused at " + step,
+    () => flow("personal", "rekey-" + step),
+    10000,
+  );
 test(
   "unconfigured issuer preserves legacy approval",
   () => flow("personal", "", false),
