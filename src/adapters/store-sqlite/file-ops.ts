@@ -1,4 +1,4 @@
-import {acquireFile,releaseFile} from "./descriptors.ts";
+import { acquireFile, releaseFile } from "./descriptors.ts";
 import {
   lstatSync,
   type BigIntStats,
@@ -262,7 +262,7 @@ export function copyPrivateFile(
     const target = createPrivateFile(to, "wx", fs);
     try {
       const buffer = Buffer.alloc(65536);
-      let offset=0;
+      let offset = 0;
       let count: number;
       while ((count = readSync(source, buffer, 0, buffer.length, offset)) > 0) {
         offset += count;

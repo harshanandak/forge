@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import {
+  fstatSync,
+  statSync,
+  readdirSync,
+  linkSync,
+  renameSync,
+  unlinkSync,
+  existsSync,
+  writeFileSync,
+} from "node:fs";
 import {
   createSqliteStore,
   loadBinding,
 } from "../../../src/adapters/store-sqlite/index.ts";
 import {
+  withoutAuthorityBusyWait,
   openAuthorityLock,
   openDeviceTrustReadGuard,
 } from "../../../src/adapters/store-sqlite/authority-lock.ts";
@@ -93,13 +103,50 @@ if (mode === "hold" || mode === "hold-journal") {
       "CREATE TABLE entries(value TEXT); INSERT INTO entries VALUES ('original')",
     );
   db.close();
-  if (mode === "trust") {
+  if (["statement", "failed", "link", "replaced"].includes(mode)) {
+    const original = statSync(path, { bigint: true });
+    const descriptors = () =>
+      readdirSync("/dev/fd").filter((name) => {
+        try {
+          const info = fstatSync(Number(name), { bigint: true });
+          return info.dev === original.dev && info.ino === original.ino;
+        } catch (error) {
+          if (error.code !== "EBADF") throw error;
+          return false;
+        }
+      });
+    const holder = connect(path, false);
+    holder.exec("BEGIN IMMEDIATE");
+    assert.ok(descriptors().length);
+    const statement = holder.prepare("SELECT * FROM entries");
+    statement.get();
+    if (mode === "link") linkSync(path, "alias");
+    const reopened = await store((step) => {
+      if (step === "connected" && mode === "failed")
+        throw new Error("injected open failure");
+      if (step === "opening" && mode === "replaced") {
+        renameSync(path, "prior");
+        writeFileSync(path, "", { mode: 0o600 });
+      }
+    }).open({ path, readOnly: true });
+    if (mode === "replaced") renameSync("prior", path);
+    if (mode === "link") unlinkSync("alias");
+    if (reopened.ok) await reopened.handle.close();
+    assert.equal(reopened.ok, mode === "statement");
+    if (mode === "failed")
+      assert.match(reopened.unavailable.reason, /injected open failure/);
+    assert.equal(rival(), "busy");
+    holder.close();
+    assert.equal(descriptors().length, 0);
+    assert.throws(() => statement.get());
+    assert.equal(rival(), "committed");
+  } else if (mode === "trust") {
     const lock = await openAuthorityLock(root, { scope: "device-trust" });
     const guard = await openDeviceTrustReadGuard(root);
     const exit = lock.enter(() => {});
     try {
       try {
-        guard()();
+        withoutAuthorityBusyWait(guard)();
       } catch (error) {
         assert.match(error.message, /trust|authority/i);
       }

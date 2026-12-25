@@ -1,4 +1,4 @@
-import {acquireFile,releaseFile,trackConnection} from "./descriptors.ts";
+import { acquireFile, releaseFile, trackConnection } from "./descriptors.ts";
 import {
   prepareWindowsDevicePath,
   UnsafeDeviceAncestor,
@@ -617,7 +617,8 @@ export async function loadBinding(): Promise<
         { readOnly },
       );
   }
-  return (path,readOnly)=>trackConnection(path,()=>connect(path,readOnly));
+  return (path, readOnly) =>
+    trackConnection(path, () => connect(path, readOnly));
 }
 
 function wrap(raw: Binding): SqlDatabase {

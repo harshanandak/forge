@@ -7,6 +7,10 @@ import { tmpdir } from "node:os";
 for (const runtime of [process.execPath, Bun.which("node")!])
   for (const mode of [
     "plain",
+    "statement",
+    "failed",
+    "link",
+    "replaced",
     "verify",
     "readonly",
     "restore",

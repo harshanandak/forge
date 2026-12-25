@@ -1,4 +1,4 @@
-import {acquireFile,releaseFile} from "./descriptors.ts";
+import { acquireFile, releaseFile } from "./descriptors.ts";
 import { createHash } from "node:crypto";
 import {
   fstatSync,
