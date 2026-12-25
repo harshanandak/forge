@@ -689,7 +689,7 @@ test("a checkpoint and a cold recovery give the state the apply left", async () 
   const after = p.image();
   expect(after.root.coveredHead).toBe(2);
   expect(digestImageProjection(after)).toBe(expected);
-  expect(p.record(1)).toEqual(record!);
+  expect(p.record(1)).toEqual(record);
   for (const field of ["head", "eventWatermark", "recordFloor"] as const)
     expect(after[field]).toBe(before[field]);
   expect((await p.apply(put(5, 2, { title: "Again" }))).status).toBe(200);
