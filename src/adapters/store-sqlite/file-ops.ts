@@ -228,6 +228,22 @@ export function writePrivateFile(
   }
 }
 
+export function readRawStore(path: string, copy?: string): string {
+  if (copy !== undefined) {
+    copyPrivateFile(path, copy);
+    return "";
+  }
+  const fd = openStoreFile(path, true, undefined, true, false);
+  try {
+    const { dev, ino } = fstatSync(fd, { bigint: true });
+    const counter = Buffer.alloc(4);
+    const count = readSync(fd, counter, 0, counter.length, 24);
+    return `${dev}:${ino}:${counter.toString("hex", 0, count)}`;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** SQLite must create VACUUM output itself; its containing directory is private until this adopts it. */
 export function adoptPrivateFile(path: string, fs?: DirectorySyncPort): void {
   fs?.security?.file(path);
