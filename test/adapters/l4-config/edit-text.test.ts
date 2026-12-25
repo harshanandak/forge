@@ -259,3 +259,87 @@ for (const name of ["? [ k ]\n  ", "? { k: 1 }\n  ", "null", "1", "true"])
       value: { a: value },
     });
   });
+for (const [written, key] of [
+  ["1", "1"],
+  ["true", "true"],
+  ["false", "false"],
+  ["null", ""],
+] as const)
+  for (const nl of ["\n", "\r\n"]) {
+    test(`changing a ${written} key keeps its spelling, quotes and comments (${JSON.stringify(nl)})`, () => {
+      const before =
+        `# header\na:\n  # before\n  ${written}: 'old' # beside\n  keep: 'stay' # outside\n`.replaceAll(
+          "\n",
+          nl,
+        );
+      expect(codec.edit!(before, [{ path: ["a", key], value: "new" }])).toEqual(
+        {
+          text: before.replace("'old'", "'new'"),
+          formattingLost: false,
+        },
+      );
+    });
+    test(`deleting a ${written} key removes it and keeps sibling comments (${JSON.stringify(nl)})`, () => {
+      const before =
+        `# header\na:\n  ${written}: 'old' # beside\n  # before keep\n  keep: 'stay' # outside\n`.replaceAll(
+          "\n",
+          nl,
+        );
+      expect(codec.edit!(before, [{ path: ["a", key] }])).toEqual({
+        text: before.replace(`  ${written}: 'old' # beside${nl}`, ""),
+        formattingLost: false,
+      });
+    });
+    test(`renaming a ${written} key moves its quotes and inline comment (${JSON.stringify(nl)})`, () => {
+      const before =
+        `# header\na:\n  ${written}: 'old' # beside\n  # before keep\n  keep: 'stay' # outside\n`.replaceAll(
+          "\n",
+          nl,
+        );
+      expect(
+        codec.edit!(before, [
+          { from: ["a", key], path: ["a", "renamed"], value: "new" },
+        ]),
+      ).toEqual({
+        text:
+          before.replace(`  ${written}: 'old' # beside${nl}`, "") +
+          `  renamed: 'new' # beside${nl}`,
+        formattingLost: false,
+      });
+    });
+  }
+for (const nl of ["\n", "\r\n"])
+  test(`nested path through a number key keeps ancestor spelling and comments (${JSON.stringify(nl)})`, () => {
+    const before =
+      "# header\n1:\n  # before\n  true: 'old' # beside\n  keep: 'stay' # outside\n".replaceAll(
+        "\n",
+        nl,
+      );
+    expect(
+      codec.edit!(before, [{ path: ["1", "true"], value: "new" }]),
+    ).toEqual({
+      text: before.replace("'old'", "'new'"),
+      formattingLost: false,
+    });
+  });
+test("a new numeric entry with no existing match is written as text", () => {
+  const before = "# header\n1:\n  keep: 'stay' # outside\n";
+  expect(codec.edit!(before, [{ path: ["1", "2"], value: "added" }])).toEqual({
+    text: `${before}  "2": added\n`,
+    formattingLost: false,
+  });
+});
+test("ambiguous entries that decode to the same name keep exact-key lookup", () => {
+  const before = '# header\na:\n  1: first # num\n  "1": second # text\n';
+  expect(codec.edit!(before, [{ path: ["a", "1"], value: "new" }])).toEqual({
+    text: '# header\na:\n  1: first # num\n  "1": new # text\n',
+    formattingLost: false,
+  });
+});
+test("sequence index inside a number key works alongside non-text map lookup", () => {
+  const before = "# header\n1:\n  - 2: 'old' # beside\n  - keep # outside\n";
+  expect(codec.edit!(before, [{ path: ["1", 0, "2"], value: "new" }])).toEqual({
+    text: before.replace("'old'", "'new'"),
+    formattingLost: false,
+  });
+});
