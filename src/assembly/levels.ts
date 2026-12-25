@@ -9,8 +9,12 @@ import type {
   Caller,
   Warning,
 } from "../generated/types.ts";
-import type { ExtendedStateClient } from "../ports/state.ts";
-import type { AsyncStoreLevels } from "../ports/state.ts";
+import type {
+  AsyncStoreLevels,
+  ExtendedStateClient,
+  ProjectStoreOptions,
+} from "../ports/state.ts";
+export type { ProjectStoreOptions } from "../ports/state.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
 import { refuse } from "../core/trust/index.ts";
 import { createStateClient } from "./state-client.ts";
@@ -81,7 +85,7 @@ export interface StoreLevels {
    * records the project on the device; a reading one never creates a store and gets undefined when
    * the project has no identity yet.
    */
-  project(): Promise<ProjectStore | undefined>;
+  project(options?: ProjectStoreOptions): Promise<ProjectStore | undefined>;
   /** Another project on this device, read-only. */
   peer(ref: string): Promise<PeerLookup>;
 }
@@ -97,8 +101,8 @@ export function createAsyncLevels(levels: StoreLevels): AsyncStoreLevels {
       return levels.defaultScope;
     },
     ...(levels.warnings === undefined ? {} : { warnings: levels.warnings }),
-    async project() {
-      const project = await levels.project();
+    async project(options?: ProjectStoreOptions) {
+      const project = await levels.project(options);
       return project === undefined
         ? undefined
         : {
@@ -383,6 +387,23 @@ export function openLevels(options: {
       }
     }
   }
+  async function openExistingOwn(): Promise<ProjectStore | undefined> {
+    const lease = await options.projectState.acquire(false, signal);
+    let hasIdentity: boolean;
+    try {
+      const owner = lease.value;
+      options.verifyOwner?.(owner);
+      const identity = owner?.get(IDENTITY_NAMESPACE, IDENTITY_KEY)?.value;
+      if (identity !== undefined && !storeIdOf(identity))
+        refuse("UNAVAILABLE", "Forge store identity is invalid");
+      hasIdentity = storeIdOf(identity) !== undefined;
+    } finally {
+      await lease.close();
+    }
+    if (!hasIdentity) return undefined;
+    own ??= openOwn();
+    return own;
+  }
   async function openOwn(): Promise<ProjectStore | undefined> {
     options.checking?.();
     const lease = await acquire(options.projectState);
@@ -525,9 +546,11 @@ export function openLevels(options: {
         : undefined;
       return scope ?? (defaultScope || undefined);
     },
-    project() {
+    project(projectOptions?: ProjectStoreOptions) {
       if (!options.servesProject) return Promise.resolve(undefined);
-      own ??= openOwn();
+      if (own) return own;
+      if (projectOptions?.existing && options.write) return openExistingOwn();
+      own = openOwn();
       return own;
     },
     async peer(ref: string): Promise<PeerLookup> {

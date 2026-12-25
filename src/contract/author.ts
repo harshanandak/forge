@@ -25,6 +25,7 @@ export type {
   DeletableStateClient,
   ExtendedStateClient,
   HistoryOptions,
+  ProjectStoreOptions,
   PutOptions,
   RangeOptions,
   StateClient,

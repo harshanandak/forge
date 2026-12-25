@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
 import {
+  createAsyncLevels,
   openLevels,
   requireRegisteredStore,
 } from "../../src/assembly/levels.ts";
@@ -330,6 +331,31 @@ test("registration of a moved database does not resolve its previously recorded 
     });
   } finally {
     spy.mockRestore();
+    await opened.close();
+    await f.close();
+  }
+}, 30_000);
+
+test("existing-only project lookup does not mint or block a later write in the same call", async () => {
+  const f = await fixture(true);
+  const opened = f.open(f.root);
+  const asyncLevels = createAsyncLevels(opened.levels);
+  try {
+    expect(await opened.levels.project({ existing: true })).toBeUndefined();
+    expect(await asyncLevels.project({ existing: true })).toBeUndefined();
+    expect(existsSync(f.path)).toBe(false);
+    expect(f.owner.list(registry)).toEqual([]);
+    const minted = await asyncLevels.project();
+    expect(minted).toBeDefined();
+    expect(existsSync(f.path)).toBe(true);
+    expect(f.owner.list(registry)).toHaveLength(1);
+    expect((await opened.levels.project({ existing: true }))?.identity).toEqual(
+      minted?.identity,
+    );
+    expect((await asyncLevels.project({ existing: true }))?.identity).toEqual(
+      minted?.identity,
+    );
+  } finally {
     await opened.close();
     await f.close();
   }
