@@ -20,7 +20,8 @@ export function validateOrigin(origin: string): string {
     url.protocol !== "https:" ||
     url.username !== "" ||
     url.password !== "" ||
-    url.origin !== origin
+    url.origin !== origin ||
+    url.hostname.endsWith(".")
   )
     throw invalid(
       "origin must be an HTTPS origin with no credentials, path, query or fragment",
@@ -76,7 +77,8 @@ function parseStoredOrigin(origin: string): URL {
     (url.protocol !== "https:" && url.protocol !== "http:") ||
     url.username !== "" ||
     url.password !== "" ||
-    url.origin !== origin
+    url.origin !== origin ||
+    url.hostname.endsWith(".")
   )
     throw invalid(
       "origin must be an HTTP or HTTPS origin with no credentials, path, query or fragment",
