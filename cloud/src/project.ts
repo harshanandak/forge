@@ -1281,7 +1281,7 @@ export class Project {
         try {
           await rewrapDeks(db, wrap, this.#dekCache, scope);
         } catch (error) {
-          this.#logError("project.dek_rewrap_failed", error, scope.project);
+          safeErrorLog("project.dek_rewrap_failed", error);
         }
       const dek = await activeDek(db, wrap, this.#dekCache, scope, Date.now());
       bindStorageRowCipher(this.#storage, rowCipherOf(scope, dek));
@@ -1319,22 +1319,7 @@ export class Project {
   }
 
   #auditKey(): Buffer | undefined {
-    try {
-      return sealKeys(this.#env.V3_SEAL_KEY)?.[0].bytes;
-    } catch {
-      return undefined;
-    }
-  }
-
-  #logError(event: string, error: unknown, project?: string): void {
-    const resolved =
-      this.#ownProjects.length === 1 ? this.#ownProjects[0] : project;
-    safeErrorLog(
-      event,
-      error,
-      resolved === undefined ? undefined : { project: resolved },
-      this.#auditKey(),
-    );
+    return sealKeys(this.#env.V3_SEAL_KEY)?.[0].bytes;
   }
 
   #image(db: SqlDatabase, seal: Seal): V3Image {
@@ -2281,18 +2266,16 @@ export class Project {
   }
 
   async #serve(request: Request): Promise<Response> {
-    let errorProject: string | undefined;
     try {
       const url = new URL(request.url);
       const segments = url.pathname.split("/");
-      const pathProject = segments[1] === "p" ? segments[2] : undefined;
-      errorProject = pathProject;
       const route = segments[3] ?? "";
       const subroute =
         segments[4] === undefined ? route : `${route}/${segments[4]}`;
       const data = this.#v3Data();
       if ((data.root || data.stage) && !this.#selection.selected)
         this.#closeSockets("restored");
+      const pathProject = segments[1] === "p" ? segments[2] : undefined;
       if (
         pathProject !== undefined &&
         this.#ownProjects.length > 0 &&
@@ -3620,7 +3603,7 @@ export class Project {
       const error = storageFailure(caught, reconcile) ?? caught;
       await discard(request);
       if (!(error instanceof ForgeFailure)) {
-        this.#logError("project.internal_error", error, errorProject);
+        safeErrorLog("project.internal_error", error);
         return Response.json(
           {
             ok: false,
@@ -4121,11 +4104,7 @@ export class Project {
               Math.min(Date.now() + RETENTION_MS, token.expiresAt),
             );
           } catch (error) {
-            this.#logError(
-              "project.maintenance_alarm_failed",
-              error,
-              commandProject(request),
-            );
+            safeErrorLog("project.maintenance_alarm_failed", error);
           }
       }
     } catch (caught) {

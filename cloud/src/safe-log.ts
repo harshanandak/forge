@@ -28,34 +28,23 @@ function safeErrorCode(error: unknown): string | undefined {
 export function safeErrorPayload(
   event: string,
   error: unknown,
-  extra?: { readonly route?: string; readonly project?: string },
-  key?: Uint8Array,
+  extra?: { readonly route?: string },
 ): Readonly<Record<string, string>> {
   const code = safeErrorCode(error);
-  const derived =
-    extra?.project !== undefined && extra.project !== ""
-      ? deriveAuditKey(key)
-      : undefined;
-  const projectHash =
-    derived !== undefined && extra?.project !== undefined
-      ? pseudonymizeField(derived, "project", extra.project)
-      : undefined;
   return {
     event,
     errorName: safeErrorName(error),
     ...(code === undefined ? {} : { code }),
     ...(extra?.route === undefined ? {} : { route: extra.route }),
-    ...(projectHash === undefined ? {} : { projectHash }),
   };
 }
 
 export function safeErrorLog(
   event: string,
   error: unknown,
-  extra?: { readonly route?: string; readonly project?: string },
-  key?: Uint8Array,
+  extra?: { readonly route?: string },
 ): void {
-  console.error(JSON.stringify(safeErrorPayload(event, error, extra, key)));
+  console.error(JSON.stringify(safeErrorPayload(event, error, extra)));
 }
 
 export interface PseudonymizedTokenAudit {
