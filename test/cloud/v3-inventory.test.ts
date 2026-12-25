@@ -1,4 +1,4 @@
-import { expect, test, mock } from "bun:test";
+import { expect, test, mock, setDefaultTimeout } from "bun:test";
 import { timingSafeEqual } from "node:crypto";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { publisher } from "../../cloud/src/v3-publisher.ts";
@@ -13,6 +13,7 @@ import {
   portableUpload,
 } from "./v3-project.fixture.ts";
 
+setDefaultTimeout(5000);
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
     value: timingSafeEqual,
