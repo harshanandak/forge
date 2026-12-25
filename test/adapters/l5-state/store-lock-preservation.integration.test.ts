@@ -17,6 +17,7 @@ for (const runtime of [process.execPath, Bun.which("node")!])
     "held",
     "journal",
     "forge",
+    "sidecar",
     "trust",
   ])
     test.skipIf(process.platform === "win32")(

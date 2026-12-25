@@ -517,6 +517,14 @@ export function trackConnection<T extends { close(strict?: boolean): void }>(
     retain(ids, after);
     if (after !== fileIdentity(before))
       throw new Error("Store identity changed while opening; reopen required");
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const sidecar = statSync(path + suffix, {
+        bigint: true,
+        throwIfNoEntry: false,
+      });
+      if (sidecar && files.has(fileIdentity(sidecar)))
+        retain(ids, fileIdentity(sidecar));
+    }
     return db;
   } catch (error) {
     db.close();

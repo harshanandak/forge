@@ -20,6 +20,11 @@ import {
   openDeviceTrustReadGuard,
 } from "../../../src/adapters/store-sqlite/authority-lock.ts";
 
+import {
+  acquireFile,
+  releaseFile,
+} from "../../../src/adapters/store-sqlite/file-ops.ts";
+
 const mode = process.argv[2];
 const root = process.cwd();
 const path =
@@ -139,6 +144,17 @@ if (mode === "hold" || mode === "hold-journal") {
     holder.close();
     assert.equal(descriptors().length, 0);
     assert.throws(() => statement.get());
+    assert.equal(rival(), "committed");
+  } else if (mode === "sidecar") {
+    const first = connect(path, false);
+    first.exec("PRAGMA journal_mode=WAL; INSERT INTO entries VALUES ('wal')");
+    releaseFile(acquireFile(path + "-shm"));
+    const second = connect(path, false);
+    second.exec("BEGIN IMMEDIATE");
+    first.close();
+    assert.equal(rival(), "busy");
+    second.exec("ROLLBACK");
+    second.close();
     assert.equal(rival(), "committed");
   } else if (mode === "trust") {
     const lock = await openAuthorityLock(root, { scope: "device-trust" });
