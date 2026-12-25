@@ -1,6 +1,6 @@
 import { tokenFor } from "../assembly/cloud-fixture.ts";
 import { timingSafeEqual } from "node:crypto";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Directory } from "../../cloud/src/adapters/workers-oauth/directory.ts";
 import {
@@ -22,6 +22,8 @@ import {
 } from "../../src/contract/scope-binding.ts";
 import { browserStorage } from "./browser-storage.fixture.ts";
 import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
+
+setDefaultTimeout(5_000);
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {

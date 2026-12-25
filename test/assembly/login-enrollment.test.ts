@@ -1,10 +1,12 @@
 import { canonicalBinding } from "../../src/contract/scope-binding.ts";
-import { test, expect } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   checkStartPin,
   deviceKeys,
   verifyLogin,
 } from "../../src/assembly/login-enrollment.ts";
+
+setDefaultTimeout(5_000);
 const target = { origin: "https://host.example", project: "alpha" };
 const scope = {
   projectId: "incarnation",
