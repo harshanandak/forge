@@ -2523,7 +2523,7 @@ async function assemble(
       const current = snapshot(call, true);
       const candidates = [...current.candidates];
       if (
-        !candidates.some(({ op }) => op === "cloud.remote-hold") &&
+        !candidates.some((entry) => cliOperation(entry) === "remote.hold") &&
         !current.fallback
       ) {
         const required = requestedOp === "remote.hold";
