@@ -2116,6 +2116,18 @@ export class StateOwner {
       ),
     );
   }
+  leases(namespace: string, prefix = ""): readonly LeaseRecord[] {
+    namespaceValid(namespace);
+    wellFormedText(prefix, "Lease prefix");
+    const upper = upperBound(prefix);
+    return this.#db
+      .all(
+        `SELECT body FROM state_leases WHERE namespace=? AND subject>=?${upper === undefined ? "" : " AND subject<?"} ORDER BY subject`,
+        upper === undefined ? [namespace, prefix] : [namespace, prefix, upper],
+      )
+      .map((row) => body<LeaseRecord>(row)!)
+      .filter((lease) => lease.subject.startsWith(prefix));
+  }
   #now(): number {
     const now = this.#clock.now();
     if (!Number.isFinite(now)) invalid("Invalid owner clock");
