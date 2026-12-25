@@ -293,3 +293,24 @@ test("absent and checkpointed keys both have live revision zero", async () => {
     await s.close();
   }
 }, 30000);
+
+test("read-set keys with unpaired surrogates match the record a direct read finds", async () => {
+  const { owner, close } = await fixture();
+  try {
+    owner.initialize();
+    owner.put(namespace, "\ufffd", {}, actor, { expectRevision: 0 });
+    const key = "\ud800";
+    expect(owner.get(namespace, key)?.revision).toBe(1);
+    const write = (expectRevision: number) =>
+      owner.put(namespace, "target", {}, actor, {
+        expectRevision: 0,
+        readSet: [{ key, expectRevision }],
+      });
+    expect(() => write(0)).toThrow(
+      "expected revision 0; current revision is 1",
+    );
+    expect(write(1).revision).toBe(1);
+  } finally {
+    await close();
+  }
+}, 30000);

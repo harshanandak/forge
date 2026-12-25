@@ -2873,7 +2873,10 @@ export class StateOwner {
     const rows = this.#db.all(
       `SELECT r.body FROM json_each(?) w LEFT JOIN state_records r
        ON r.namespace=? AND r.key=w.value ORDER BY w.key`,
-      [JSON.stringify(readSet.map((read) => read.key)), namespace],
+      [
+        JSON.stringify(readSet.map((read) => read.key.toWellFormed())),
+        namespace,
+      ],
     );
     for (const [index, read] of readSet.entries()) {
       const currentRevision = body<StateRecord>(rows[index])?.revision ?? 0;
