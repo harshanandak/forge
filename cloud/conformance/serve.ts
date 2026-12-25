@@ -354,6 +354,62 @@ function refusedUpload(token: string): Promise<string> {
   });
 }
 
+function refusedChunkedUpload(token: string): Promise<string> {
+  return new Promise((resolveReply, reject) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    const chunk = Buffer.alloc(64 * 1024, 0x78);
+    const frame = Buffer.concat([
+      Buffer.from(`${chunk.byteLength.toString(16)}\r\n`, "ascii"),
+      chunk,
+      Buffer.from("\r\n", "ascii"),
+    ]);
+    let raw = "";
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const stopTimer = () => {
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    socket.setTimeout(20_000, () => {
+      stopTimer();
+      socket.destroy(new Error("refused chunked upload got no answer"));
+    });
+    socket.pause();
+    socket.on("data", (data: Buffer) => {
+      raw += data.toString();
+    });
+    socket.once("error", (error) => {
+      stopTimer();
+      reject(error);
+    });
+    socket.once("close", () => {
+      stopTimer();
+      resolveReply(raw);
+    });
+    socket.once("connect", () => {
+      socket.write(
+        `POST /p/${project}/restore HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\nauthorization: Bearer ${token}\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n`,
+      );
+      let sent = 0;
+      timer = setInterval(() => {
+        if (socket.destroyed) {
+          stopTimer();
+          return;
+        }
+        if (sent === 37) {
+          stopTimer();
+          socket.write("0\r\n\r\n");
+          socket.resume();
+          return;
+        }
+        sent += 1;
+        socket.write(frame);
+      }, 10);
+    });
+  });
+}
+
 async function disconnectDuringRefusal(
   child: ChildProcess,
   token: string,
@@ -860,6 +916,9 @@ async function main(): Promise<void> {
     const oversized = await refusedUpload(adminToken);
     assert.match(oversized, /^HTTP\/1\.1 413 /);
     assert.match(oversized, /"RESTORE_TOO_LARGE"/);
+    const oversizedChunked = await refusedChunkedUpload(adminToken);
+    assert.match(oversizedChunked, /^HTTP\/1\.1 413 /);
+    assert.match(oversizedChunked, /"RESTORE_TOO_LARGE"/);
     await disconnectDuringRefusal(child, adminToken);
     const exported = await request("export", {
       token: adminToken,
