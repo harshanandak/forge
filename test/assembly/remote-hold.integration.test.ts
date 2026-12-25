@@ -1,4 +1,10 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  writeFileSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, spyOn, test } from "bun:test";
@@ -66,6 +72,9 @@ test("remote hold outside a checkout shows a plain hold and requires confirmatio
   try {
     expect((await cloud.send(probe, {})).status).toBe(200);
     expect((await cloud.send("hold", { action: "hold" })).status).toBe(200);
+    expect(await run()).toMatchObject({ code: 0, result: { state: "held" } });
+    mkdirSync(join(cwd, ".forge"));
+    writeFileSync(join(cwd, ".forge/config.yaml"), "blocks: {}\n");
     expect(await run()).toMatchObject({ code: 0, result: { state: "held" } });
     const refused = await run("--release");
     expect(refused.code).toBe(4);
