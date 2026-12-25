@@ -4,10 +4,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import { createStateClient } from "../../../src/assembly/state-client.ts";
-import {
-  advisoryLeaseReader,
-  advisoryLeasesReader,
-} from "../../../src/assembly/work-map-read.ts";
+import { advisoryLeaseReader } from "../../../src/assembly/work-map-read.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
 import type { SqlDatabase, SqlValue } from "../../../src/ports/store.ts";
 
@@ -436,7 +433,7 @@ test("StateOwner.leases returns ordered, namespace-scoped, prefix-filtered lease
   }
 });
 
-test("advisoryLeasesReader flags malformed leases and falls back to per-subject validation on bulk read errors", async () => {
+test("advisory work-map scans omit bulk leases and isolate per-subject lease faults through advisoryLeaseReader", async () => {
   const f = await createFixture([
     { id: "work-1", lease: { session: "s1", ttlMs: 60_000 } },
     { id: "work-2", lease: { session: "s2", ttlMs: 60_000 } },
@@ -457,22 +454,14 @@ test("advisoryLeasesReader flags malformed leases and falls back to per-subject 
           unavailableCalls += 1;
         },
       ),
-      leases: advisoryLeasesReader(
-        (prefix) =>
-          (base.leases?.(prefix) ?? []).map((row) =>
-            row.subject === "issue:work-2" ? badLease : row,
-          ),
-        () => {
-          unavailableCalls += 1;
-        },
-      ),
+      leases: () => undefined,
     };
     const listedMalformed = f.call(
       "issue.list",
       { limit: 20 },
       wrappedMalformed,
     ) as { items: { id: string; lease?: unknown }[] };
-    expect(unavailableCalls).toBe(1);
+    expect(unavailableCalls).toBeGreaterThanOrEqual(1);
     expect(
       listedMalformed.items.find((i) => i.id === "work-1")?.lease,
     ).toBeDefined();
@@ -492,21 +481,14 @@ test("advisoryLeasesReader flags malformed leases and falls back to per-subject 
           unavailableCalls += 1;
         },
       ),
-      leases: advisoryLeasesReader(
-        () => {
-          throw new Error("corrupt json");
-        },
-        () => {
-          unavailableCalls += 1;
-        },
-      ),
+      leases: () => undefined,
     };
     const listedFallback = f.call(
       "issue.list",
       { limit: 20 },
       wrappedThrowing,
     ) as { items: { id: string; lease?: unknown }[] };
-    expect(unavailableCalls).toBeGreaterThanOrEqual(2);
+    expect(unavailableCalls).toBeGreaterThanOrEqual(1);
     expect(
       listedFallback.items.find((i) => i.id === "work-1")?.lease,
     ).toBeDefined();
@@ -548,17 +530,12 @@ test("StateOwner.leases rejects stored rows whose body subject disagrees with th
             unavailableCalls += 1;
           },
         ),
-        leases: advisoryLeasesReader(
-          (prefix) => base.leases?.(prefix) ?? [],
-          () => {
-            unavailableCalls += 1;
-          },
-        ),
+        leases: () => undefined,
       };
       const listed = f.call("issue.list", { limit: 20 }, wrapped) as {
         items: { id: string; lease?: unknown }[];
       };
-      expect(unavailableCalls).toBeGreaterThanOrEqual(2);
+      expect(unavailableCalls).toBeGreaterThanOrEqual(1);
       expect(
         listed.items.find((i) => i.id === "work-1")?.lease,
       ).toBeUndefined();

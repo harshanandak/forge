@@ -118,31 +118,6 @@ export function advisoryLeaseReader(
   };
 }
 
-export function advisoryLeasesReader(
-  read: (prefix?: string) => readonly LeaseRecord[],
-  unavailable: () => void,
-): (prefix?: string) => readonly LeaseRecord[] | undefined {
-  return (prefix) => {
-    let rows: readonly LeaseRecord[];
-    try {
-      rows = read(prefix);
-    } catch {
-      unavailable();
-      return undefined;
-    }
-    const valid: LeaseRecord[] = [];
-    for (const lease of rows) {
-      if (
-        validateLeaseRecord(lease).ok &&
-        (prefix === undefined || lease.subject.startsWith(prefix))
-      )
-        valid.push(lease);
-      else unavailable();
-    }
-    return valid;
-  };
-}
-
 function generatedPolicy(text: string, instance: string) {
   const decoded = yamlConfigCodec.decode(text, DEFAULT_PARSE_LIMITS);
   if (!decoded.ok || !isObject(decoded.value))
