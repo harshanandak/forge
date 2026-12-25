@@ -435,8 +435,17 @@ export interface AssemblyOptions {
   /** The terminal a person types on; left out, the process's own stdin and stderr. */
   readonly terminal?: {
     readonly tty: () => { readonly stdin: boolean; readonly stderr: boolean };
-    readonly confirm: (op: string, ask: string) => Promise<boolean>;
-    readonly code?: (ask: string, code: string) => Promise<string | undefined>;
+    readonly confirm: (
+      op: string,
+      ask: string,
+      signal?: AbortSignal,
+    ) => Promise<boolean>;
+    readonly code?: (
+      ask: string,
+      code: string,
+      deadline?: number,
+      signal?: AbortSignal,
+    ) => Promise<string | undefined>;
   };
 }
 export interface UnavailableBlock {
@@ -591,9 +600,12 @@ async function assemble(
     code: string,
     deadline: number,
     signal: AbortSignal,
-  ) =>
-    options.terminal?.code?.(ask, code) ??
-    readAttendedCode(ask, code, deadline, signal);
+  ) => {
+    const host = options.terminal?.code;
+    return host === undefined
+      ? readAttendedCode(ask, code, deadline, signal)
+      : awaitPrompt(() => host(ask, code, deadline, signal), signal, deadline);
+  };
   const providers = createAssemblyProviders(root, {
     ...options.providers,
     deviceRoot,
@@ -842,9 +854,15 @@ async function assemble(
     },
     consumeOwnerApproval,
   );
-  const confirm = (op: string, ask: string, signal?: AbortSignal) =>
-    options.terminal?.confirm(op, escapeDisplayText(ask)) ??
-    typedConfirmation(op, ask, signal);
+  const confirm = (op: string, ask: string, signal?: AbortSignal) => {
+    const host = options.terminal?.confirm;
+    return host === undefined
+      ? typedConfirmation(op, ask, signal)
+      : awaitPrompt(
+          () => host(op, escapeDisplayText(ask), signal),
+          signal,
+        ).then((confirmed) => confirmed === true);
+  };
   async function openApproval(
     request: Parameters<Assembly["catalog"]["invoke"]>[0],
     privateFailure = false,
@@ -5554,6 +5572,50 @@ function terminalPrompt<T>(
     signal?.addEventListener("abort", cancel, { once: true });
   });
 }
+function awaitPrompt<T>(
+  start: () => Promise<T>,
+  signal?: AbortSignal,
+  deadline?: number,
+): Promise<T | undefined> {
+  const ended = () =>
+    signal?.aborted === true ||
+    (deadline !== undefined && !(performance.now() < deadline));
+  if (ended()) return Promise.resolve(undefined);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      settled = true;
+      signal?.removeEventListener("abort", stop);
+      if (timer !== undefined) clearTimeout(timer);
+    };
+    const stop = () => {
+      if (settled) return;
+      cleanup();
+      resolve(undefined);
+    };
+    const arm = () => {
+      if (settled || deadline === undefined) return;
+      const remaining = deadline - performance.now();
+      if (!(remaining > 0)) stop();
+      else timer = setTimeout(arm, Math.ceil(remaining)).unref();
+    };
+    signal?.addEventListener("abort", stop, { once: true });
+    arm();
+    Promise.try(start).then(
+      (value) => {
+        if (settled) return;
+        cleanup();
+        resolve(ended() ? undefined : value);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        cleanup();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
 export function readAttendedCode(
   ask: string,
   code: string,
@@ -5576,7 +5638,12 @@ export function readAttendedCode(
     if (!canRead()) return;
     const stdin = process.stdin;
     stdin.pause();
-    if (stdin.isTTY && !(await discardTerminalInput(canRead))) return;
+    if (
+      stdin.isTTY &&
+      (await awaitPrompt(() => discardTerminalInput(canRead), promptSignal)) !==
+        true
+    )
+      return;
     if (!canRead()) return;
     if (stdin.readableLength > 0) stdin.read(stdin.readableLength);
     return terminalReply(
