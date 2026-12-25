@@ -754,7 +754,7 @@ function walRevision(
         buffer,
         start,
         Math.min(size - offset, buffer.length - start),
-        null,
+        offset,
       );
       if (!count) return `changed-${++inspection.changes}`;
       if (hash) hash.update(buffer.subarray(0, count));
