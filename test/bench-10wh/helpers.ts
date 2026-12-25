@@ -362,6 +362,10 @@ export function createWorkspace(options: {
 
   const memoryCount = options.memoryCount ?? 5;
   const seedMemory = Math.min(memoryCount, 2);
+  const seedMemoryTexts = [
+    "Bench memory note alpha about daemon IPC speed startup latency and cache behavior",
+    "Architecture observation omega regarding repository detection and file probing",
+  ];
   for (let i = 1; i <= seedMemory; i += 1) {
     forgeJson([
       "memory",
@@ -369,7 +373,7 @@ export function createWorkspace(options: {
       "--input",
       JSON.stringify({
         level: "project",
-        text: `Bench memory note ${i} about daemon IPC startup latency and cache behavior`,
+        text: seedMemoryTexts[i - 1] ?? `Distinct memory record ${i}`,
       }),
     ]);
   }
@@ -407,7 +411,7 @@ export function createWorkspace(options: {
         (r) => r.key !== issueRow?.key && r.key.includes(templateId) && r.body.includes(createdIds[0]!),
       );
       const memoryRow = sampleRows.find(
-        (r) => r.body.includes("Bench memory note 1"),
+        (r) => r.body.includes("Bench memory note alpha"),
       );
 
       const allocRows = db
