@@ -95,6 +95,28 @@ export function validateStoredOrigin(origin: string): string {
   return origin;
 }
 
+export function isTrailingDotStoredOrigin(origin: string): boolean {
+  if (!URL.canParse(origin)) return false;
+  const url = new URL(origin);
+  if (
+    (url.protocol !== "https:" && url.protocol !== "http:") ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.origin !== origin ||
+    !url.hostname.endsWith(".")
+  )
+    return false;
+  const trimmed = new URL(origin);
+  trimmed.hostname = url.hostname.slice(0, -1);
+  if (trimmed.hostname === url.hostname || trimmed.hostname.endsWith("."))
+    return false;
+  try {
+    return validateStoredOrigin(trimmed.origin) === trimmed.origin;
+  } catch {
+    return false;
+  }
+}
+
 export function validateRemoteOrigin(origin: string, insecure = false): string {
   const url = parseStoredOrigin(origin);
   if (url.protocol === "https:" || insecure) return origin;

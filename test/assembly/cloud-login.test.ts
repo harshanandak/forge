@@ -20,6 +20,7 @@ import {
   validateStoredOrigin,
 } from "../../src/adapters/http/origin.ts";
 import {
+  CREDENTIAL_FILE,
   credentialStore,
   HOST_PIN_FILE,
   openCloudFiles,
@@ -1566,6 +1567,7 @@ async function signedLogin(
     browser?: DesktopLauncher | undefined;
     readCode?: CloudLoginDeps["readCode"];
     beforeAnswer?: () => void;
+    security?: CloudLoginDeps["security"];
   } = {},
 ) {
   const origin = options.origin ?? ORIGIN;
@@ -1638,6 +1640,7 @@ async function signedLogin(
     ],
     {
       ...(options.browser ? { browser: options.browser } : {}),
+      ...(options.security ? { security: options.security } : {}),
       terminal: { stdin: true, stderr: true },
       readCode: options.readCode ?? ((_ask, code) => Promise.resolve(code)),
       ...(options.agent
@@ -2930,3 +2933,53 @@ test("a saved host key replaced while waiting is refused with the new code", asy
     r.sb.close();
   }
 }, 5_000);
+
+test("a host key change whose credential save fails tells the caller the new host key was kept and succeeds on plain retry", async () => {
+  const r = rig();
+  try {
+    const { second, code } = await changedHost(r);
+    const secondPub = await issuerPublicKey(second);
+    const guard =
+      process.platform === "win32"
+        ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
+        : undefined;
+    let failedOnce = false;
+    const failed = await signedLogin(r, second, {
+      acceptHostChange: code,
+      security: {
+        directory(path, created) {
+          guard?.directory(path, created);
+        },
+        file(path) {
+          guard?.file(path);
+          if (
+            !failedOnce &&
+            basename(path) === CREDENTIAL_FILE &&
+            readFileSync(path, "utf8").includes(secondPub)
+          ) {
+            failedOnce = true;
+            throw new Error("acl");
+          }
+        },
+      },
+    });
+    expect(failedOnce).toBe(true);
+    expect(failed.exit).not.toBe(0);
+    const message = failure(failed.envelope).message;
+    expect(message).toContain("new host key was kept");
+    expect(message).toContain("forge auth login");
+    const pinsPath = join(r.sb.home, ".forge", "cloud", HOST_PIN_FILE);
+    expect(readFileSync(pinsPath, "utf8")).toContain(secondPub);
+    expect(readFileSync(r.sb.credentials, "utf8")).not.toContain(secondPub);
+    const withOldCode = await signedLogin(r, second, {
+      acceptHostChange: code,
+    });
+    expect(withOldCode.exit).not.toBe(0);
+    const retried = await signedLogin(r, second);
+    expect(retried.exit).toBe(0);
+    expect(readFileSync(r.sb.credentials, "utf8")).toContain(secondPub);
+    expect(readFileSync(pinsPath, "utf8")).toContain(secondPub);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
