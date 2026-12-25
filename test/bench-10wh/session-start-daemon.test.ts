@@ -303,7 +303,7 @@ async function benchmarkScale(issueCount: number) {
     try {
       const counted = await runNode(
         root,
-        [bin, "--hook", "hook.session-start", "--json"],
+        [bin, "--hook", "hook.session-start"],
         hookEnv(base, device, home, { FORGE_SESSION: "bench-session" }),
         payload,
       );
@@ -373,7 +373,6 @@ async function benchmarkScale(issueCount: number) {
         bin,
         "--hook",
         "hook.session-start",
-        "--json",
       ],
       env,
       payload,
@@ -424,7 +423,7 @@ async function benchmarkScale(issueCount: number) {
   expect(outputs.absent).toBe(outputs.off);
   const probed = await runNode(
     root,
-    [bin, "--hook", "hook.session-start", "--json"],
+    [bin, "--hook", "hook.session-start"],
     hookEnv(base, device, home, {
       FORGE_SESSION: "bench-session",
       FORGE_DAEMON_PROBE_LOG: probeLog,
