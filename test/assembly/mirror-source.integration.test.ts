@@ -378,7 +378,7 @@ test("filtered snapshot emits only closed issue fields and omits all forbidden r
     actualFiles: ["SRC_ACT_FILE_MARK"],
     filesAt: "c".repeat(40),
     closeReason: "SRC_CLOSE_REASON_MARK",
-    prefix: "SRC_PREFIX_MARK",
+    prefix: "src-prefix-mark",
     parent: "work-2",
     dependsOn: ["work-2"],
   });
@@ -433,7 +433,7 @@ test("filtered snapshot emits only closed issue fields and omits all forbidden r
     "SRC_EXP_FILE_MARK",
     "SRC_ACT_FILE_MARK",
     "SRC_CLOSE_REASON_MARK",
-    "SRC_PREFIX_MARK",
+    "src-prefix-mark",
     "SRC_COMMENT_MARK",
     "SRC_LINK_MARK",
     "SRC_NOTE_MARK",
