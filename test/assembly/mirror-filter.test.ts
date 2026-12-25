@@ -16,6 +16,21 @@ const issue = "forge/work/issue:work-1";
 const comment = "forge/work/comment:work-1:1";
 const link = "forge/work/link:work-1:1";
 const note = "forge/memory/note/000000001";
+const stamp = "2026-01-01T00:00:00Z";
+function fullIssue(
+  id: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id,
+    title: "issue " + id,
+    status: "open",
+    labels: [],
+    dependsOn: [],
+    createdAt: stamp,
+    ...overrides,
+  };
+}
 function snapshot(entries: [string, Record<string, unknown>][]) {
   const records = new Map<string, MirrorRecord>();
   for (const [key, value] of entries) {
@@ -135,6 +150,7 @@ test("size applies across fields and scanner failures never disclose input", () 
     tooLong: 1,
     suspicious: 1,
     dependent: 0,
+    invalid: 0,
   });
   expect(result.report.byFamily.get("note")).toBe(1);
   const held = filterMirrorSource(snapshot([[issue, { title: marker }]]));
@@ -158,23 +174,37 @@ test("a newly suspicious closed issue deletes its prior public version and depen
     [note, { text: "See work-1: private title" }],
     [
       issue,
-      { title: "private title", status: "closed", close: { reason: "done" } },
+      fullIssue("work-1", {
+        title: "private title",
+        status: "closed",
+        close: { reason: "done" },
+      }),
     ],
-    ["forge/work/issue:work-2", { dependsOn: ["work-1"] }],
+    ["forge/work/issue:work-2", fullIssue("work-2", { dependsOn: ["work-1"] })],
   ];
   const before = filterMirrorSource(snapshot(entries));
-  expect(before.records.size).toBe(6);
+  expect([...before.records.keys()]).toEqual([
+    issue,
+    "forge/work/issue:work-2",
+  ]);
   const after = filterMirrorSource(
     snapshot([
       ...entries,
-      [issue, { title: "private title", body: marker, status: "closed" }],
+      [
+        issue,
+        fullIssue("work-1", {
+          title: "private title",
+          body: marker,
+          status: "closed",
+        }),
+      ],
     ]),
   );
   expect(after.report.byReason.dependent).toBe(4);
   expect([...after.records.keys()]).toEqual(["forge/work/issue:work-2"]);
   expect(mirrorDelta(before.inventory, after.inventory)).toEqual({
     upserts: [],
-    deletions: entries.slice(0, 5).map(([key]) => key),
+    deletions: [issue],
   });
   expect(before.inventory.get(issue)?.digest).not.toBe("source");
   expect(before.digest).toBe(
@@ -222,8 +252,14 @@ test("zero false alarms across 3000 technical tracker records", () => {
     );
   }
   const result = filterMirrorSource(snapshot(entries));
-  expect(result.report.byReason.suspicious).toBe(0);
-  expect(result.records.size).toBe(3000);
+  expect(result.report.byReason).toEqual({
+    repeated: 0,
+    tooLong: 0,
+    suspicious: 0,
+    dependent: 0,
+    invalid: 0,
+  });
+  expect(result.records.size).toBe(1000);
 }, 30000);
 
 test("only distinctive held text propagates while short matches still undergo scanning", () => {
@@ -236,12 +272,13 @@ test("only distinctive held text propagates while short matches still undergo sc
     ]),
     (text) => text === "flag",
   );
-  expect([...result.records.keys()]).toEqual([note]);
+  expect([...result.records.keys()]).toEqual([]);
   expect(result.report.byReason).toEqual({
     repeated: 0,
     suspicious: 2,
     dependent: 1,
     tooLong: 0,
+    invalid: 0,
   });
   expect(
     JSON.stringify(result.report, (_, v: unknown) =>
@@ -253,7 +290,7 @@ test("only distinctive held text propagates while short matches still undergo sc
 test("short values propagate before their source without matching inside words", () => {
   const word = ["ca", "r7"].join("");
   const entries: [string, Record<string, unknown>][] = [
-    [issue, { title: word }],
+    [issue, fullIssue("work-1", { title: word })],
     [comment, { body: "update" }],
     [link, { url: "https://example.org" }],
     ["forge/work/lease/issue:work-1", { subject: "issue:work-1" }],
@@ -268,7 +305,7 @@ test("short values propagate before their source without matching inside words",
     ],
   ];
   const before = filterMirrorSource(snapshot(entries));
-  expect(before.records.size).toBe(entries.length);
+  expect([...before.records.keys()]).toEqual([issue]);
   const after = filterMirrorSource(
     snapshot([
       ...entries,
@@ -276,10 +313,10 @@ test("short values propagate before their source without matching inside words",
     ]),
   );
   expect(after.report.byReason.repeated).toBe(6);
-  expect(after.records.size).toBe(1);
-  expect(mirrorDelta(before.inventory, after.inventory).deletions).toEqual(
-    entries.slice(0, -1).map(([key]) => key),
-  );
+  expect(after.records.size).toBe(0);
+  expect(mirrorDelta(before.inventory, after.inventory).deletions).toEqual([
+    issue,
+  ]);
   expect(
     JSON.stringify(after.report, (_, v: unknown) =>
       v instanceof Map ? [...v] : v,
@@ -321,16 +358,17 @@ test("all detectors omit plain words and short digit-free values from whole-word
       ["red+fern", true, 0],
       ["red+oak", false, 1],
     ] as const) {
-      const longer = "forge/memory/note/000000002";
+      const safeIssue = "forge/work/issue:work-2";
+      const longer = "forge/work/issue:work-3";
       const result = filterMirrorSource(
         snapshot([
           [issue, { body: prefix + word }],
-          [note, { text: "(" + word + ")" }],
-          [longer, { text: word + "land" }],
+          [safeIssue, fullIssue("work-2", { title: "(" + word + ")" })],
+          [longer, fullIssue("work-3", { title: word + "land" })],
         ]),
       );
       expect(result.records.has(issue)).toBe(false);
-      expect(result.records.has(note)).toBe(!spread);
+      expect(result.records.has(safeIssue)).toBe(!spread);
       expect(result.records.has(longer)).toBe(true);
       expect(result.report.byDetector.get(detector)).toEqual({
         detected: 1,
@@ -365,12 +403,12 @@ test("labelled values spread after trimming punctuation, separators and auth sch
     ],
     ["Authorization: Token myTok3n999 (staging)", "myTok3n999", "staging"],
   ] as const) {
-    const other = "forge/memory/note/000000002";
+    const other = "forge/work/issue:work-2";
     const result = filterMirrorSource(
       snapshot([
         [issue, { body: source }],
         [note, { text: repeat }],
-        [other, { text: safe }],
+        [other, fullIssue("work-2", { title: safe })],
       ]),
     );
     expect(result.records.has(issue)).toBe(false);
@@ -411,16 +449,17 @@ test("tooLong records still collect repeat values across overlapping windows", (
 
 test("joined neighbouring fields hold their own record without spreading bogus values", () => {
   const bogus = "meadowupdatedAt";
+  const safeIssue = "forge/work/issue:work-2";
   const result = filterMirrorSource(
     snapshot([
       [issue, { body: "password=meadow" }],
-      [note, { text: bogus }],
+      [safeIssue, fullIssue("work-2", { title: bogus })],
       ["forge/memory/note/000000002", { title: "gh", body: "p_" + tail }],
     ]),
   );
   expect(result.records.has(issue)).toBe(false);
   expect(result.records.has("forge/memory/note/000000002")).toBe(false);
-  expect(result.records.has(note)).toBe(true);
+  expect(result.records.has(safeIssue)).toBe(true);
 }, 5000);
 
 test("repeats match case-insensitively when containing a digit or length at least eight", () => {
@@ -475,34 +514,36 @@ test("values found only after base64 decoding spread to repeats", () => {
 }, 5000);
 
 test("comments and links whose issue is absent are held", () => {
+  const safeIssue = "forge/work/issue:work-2";
   const result = filterMirrorSource(
     snapshot([
       ["forge/work/comment:work-99:1", { body: "orphan comment" }],
       ["forge/work/link:work-99:1", { url: "https://example.org" }],
-      [note, { text: "unrelated" }],
+      [safeIssue, fullIssue("work-2", { title: "unrelated" })],
     ]),
   );
   expect(result.records.has("forge/work/comment:work-99:1")).toBe(false);
   expect(result.records.has("forge/work/link:work-99:1")).toBe(false);
-  expect(result.records.has(note)).toBe(true);
+  expect(result.records.has(safeIssue)).toBe(true);
   expect(result.report.byReason.dependent).toBe(2);
 }, 5000);
 
 test("a two-step chain of dependent private text is held", () => {
   const stepOne = "alpha private phrase";
   const stepTwo = "beta follow-up phrase";
+  const safeIssue = "forge/work/issue:work-2";
   const result = filterMirrorSource(
     snapshot([
       [issue, { title: stepOne, body: marker }],
       [note, { title: stepTwo, body: "mentions " + stepOne }],
       ["forge/memory/note/000000002", { text: "mentions " + stepTwo }],
-      ["forge/memory/note/000000003", { text: "unrelated" }],
+      [safeIssue, fullIssue("work-2", { title: "unrelated" })],
     ]),
   );
   expect(result.records.has(issue)).toBe(false);
   expect(result.records.has(note)).toBe(false);
   expect(result.records.has("forge/memory/note/000000002")).toBe(false);
-  expect(result.records.has("forge/memory/note/000000003")).toBe(true);
+  expect(result.records.has(safeIssue)).toBe(true);
   expect(result.report.byReason.dependent).toBe(2);
 }, 5000);
 
@@ -521,14 +562,15 @@ test("missing or mismatched inventory is refused", () => {
 }, 5000);
 
 test("derived repeat values shorter than four characters are not spread", () => {
+  const safeIssue = "forge/work/issue:work-2";
   const result = filterMirrorSource(
     snapshot([
       [issue, { body: "token=v2,Zk39xQ81" }],
-      [note, { text: "we shipped v2 today" }],
+      [safeIssue, fullIssue("work-2", { title: "we shipped v2 today" })],
     ]),
   );
   expect(result.records.has(issue)).toBe(false);
-  expect(result.records.has(note)).toBe(true);
+  expect(result.records.has(safeIssue)).toBe(true);
 }, 5000);
 
 test("raw short captured values with a digit still spread", () => {
@@ -580,26 +622,32 @@ test("run-based repeat extraction covers punctuation, quotes, json escapes and s
     ["tokens=v1,realToken9988", "realToken9988", "v1"],
     ["postgres://user:p%40ss1234@db.example.org/app", "p@ss1234", "example"],
   ] as const) {
-    const other = "forge/memory/note/000000002";
+    const other = "forge/work/issue:work-2";
     const result = filterMirrorSource(
       snapshot([
         [issue, { body: source }],
         [note, { text: repeat }],
-        [other, { text: safe }],
+        [other, fullIssue("work-2", { title: safe })],
       ]),
     );
     expect(result.records.has(issue), source).toBe(false);
     expect(result.records.has(note), source + " -> " + repeat).toBe(false);
     expect(result.records.has(other), source + " safe " + safe).toBe(true);
   }
+  const safeIssue = "forge/work/issue:work-2";
   const skipped = filterMirrorSource(
     snapshot([
       [issue, { body: "tokens=work-123,2026-12-25,1234567,realTok9988" }],
-      [note, { text: "see work-123 on 2026-12-25 build 1234567" }],
+      [
+        safeIssue,
+        fullIssue("work-2", {
+          title: "see work-123 on 2026-12-25 build 1234567",
+        }),
+      ],
     ]),
   );
   expect(skipped.records.has(issue)).toBe(false);
-  expect(skipped.records.has(note)).toBe(true);
+  expect(skipped.records.has(safeIssue)).toBe(true);
 }, 5000);
 
 test("window scanning crosses the 100k boundary and reads beyond it", () => {
@@ -689,13 +737,283 @@ test("policy digest includes filter version, detector rules and secret shape pol
     DETECTOR_RULES,
     secretShapePolicy,
   ]);
-  const value = { value: { title: "ok" }, updatedAt: "2026-01-01T00:00:00Z" };
+  const projected = fullIssue("work-1", { title: "ok" });
+  const value = { value: projected, updatedAt: stamp };
   const recordDigest = hash([expectedPolicy, value]);
   const expectedDigest = hash([
     expectedPolicy,
     [[issue, { revision: 1, digest: recordDigest }]],
   ]);
-  const result = filterMirrorSource(snapshot([[issue, { title: "ok" }]]));
+  const result = filterMirrorSource(snapshot([[issue, projected]]));
   expect(result.inventory.get(issue)?.digest).toBe(recordDigest);
   expect(result.digest).toBe(expectedDigest);
+}, 5000);
+
+test("only the closed allowed issue fields survive at every depth", () => {
+  const labels = ["bug", "cli"];
+  const dependsOn = ["work-2"];
+  const withParent = fullIssue("work-1", {
+    title: "clean title",
+    labels,
+    parent: "work-3",
+    dependsOn,
+    body: "FORBID_BODY_MARK",
+    kind: "task",
+    receipt: "FORBID_RECEIPT_MARK",
+    withoutReceipt: "FORBID_WITHOUT_RECEIPT_MARK",
+    expectedFiles: ["FORBID_EXPECTED_FILE_MARK"],
+    actualFiles: ["FORBID_ACTUAL_FILE_MARK"],
+    filesAt: "a".repeat(40),
+    lease: { holder: { id: "FORBID_LEASE_MARK" } },
+    revision: 9,
+    mode: "exclusive",
+    slots: 2,
+    attempts: [{ id: "FORBID_ATTEMPT_MARK" }],
+    selection: { reason: "FORBID_SELECTION_MARK" },
+    participants: [{ id: "FORBID_PARTICIPANT_MARK" }],
+    prefix: "FORBID_PREFIX_MARK",
+    closeReason: "FORBID_CLOSE_REASON_MARK",
+    updatedAt: "2026-01-02T00:00:00Z",
+    invented: "FORBID_INVENTED_MARK",
+    extraNested: { deep: "FORBID_DEEP_MARK" },
+  });
+  const withoutParent = fullIssue("work-2", {
+    title: "no parent",
+    invented: "FORBID_INVENTED_2",
+  });
+  const result = filterMirrorSource(
+    snapshot([
+      [issue, withParent],
+      ["forge/work/issue:work-2", withoutParent],
+    ]),
+  );
+  const first = result.records.get(issue);
+  expect(first).toBeDefined();
+  expect(Object.keys(first!).sort()).toEqual(["updatedAt", "value"]);
+  const firstVal = (first as { value: Record<string, unknown> }).value;
+  expect(Object.keys(firstVal).sort()).toEqual([
+    "createdAt",
+    "dependsOn",
+    "id",
+    "labels",
+    "parent",
+    "status",
+    "title",
+  ]);
+  expect(firstVal).toEqual({
+    id: "work-1",
+    title: "clean title",
+    status: "open",
+    labels: ["bug", "cli"],
+    parent: "work-3",
+    dependsOn: ["work-2"],
+    createdAt: stamp,
+  });
+  labels.push("mutated");
+  dependsOn.push("work-9");
+  expect(firstVal.labels).toEqual(["bug", "cli"]);
+  expect(firstVal.dependsOn).toEqual(["work-2"]);
+  const second = result.records.get("forge/work/issue:work-2");
+  expect(second).toBeDefined();
+  const secondVal = (second as { value: Record<string, unknown> }).value;
+  expect(Object.keys(secondVal).sort()).toEqual([
+    "createdAt",
+    "dependsOn",
+    "id",
+    "labels",
+    "status",
+    "title",
+  ]);
+}, 5000);
+
+test("comments, notes, decisions, links and leases yield nothing in output", () => {
+  const result = filterMirrorSource(
+    snapshot([
+      [issue, fullIssue("work-1")],
+      [comment, { id: "work-1", body: "plain comment" }],
+      [link, { id: "work-1", relation: "source", url: "https://example.org" }],
+      ["forge/work/lease/issue:work-1", { subject: "issue:work-1" }],
+      [note, { text: "plain note" }],
+      [
+        "forge/memory/decision/000000001",
+        { id: "D1", title: "plain decision", text: "yes", status: "adopted" },
+      ],
+    ]),
+  );
+  expect([...result.records.keys()]).toEqual([issue]);
+  expect([...result.inventory.keys()]).toEqual([issue]);
+}, 5000);
+
+test("made-up secrets in title, label or body hold the issue and repeated body secrets hold titles", () => {
+  const repeatedSecret = "xk9mP2qR7vL4";
+  const result = filterMirrorSource(
+    snapshot([
+      [issue, fullIssue("work-1", { title: marker })],
+      ["forge/work/issue:work-2", fullIssue("work-2", { labels: [marker] })],
+      [
+        "forge/work/issue:work-3",
+        fullIssue("work-3", { body: "password=" + repeatedSecret }),
+      ],
+      [
+        "forge/work/issue:work-4",
+        fullIssue("work-4", { title: "check " + repeatedSecret }),
+      ],
+      [
+        "forge/work/issue:work-5",
+        fullIssue("work-5", { title: "unrelated issue" }),
+      ],
+    ]),
+  );
+  expect([...result.records.keys()]).toEqual(["forge/work/issue:work-5"]);
+  const serialized = JSON.stringify([...result.records.entries()]);
+  expect(serialized).not.toContain(marker);
+  expect(serialized).not.toContain(repeatedSecret);
+  expect(result.report.byReason.repeated).toBe(1);
+}, 5000);
+
+test("export JSON contains none of the forbidden field markers", () => {
+  const markers = [
+    "M_BODY_111",
+    "M_KIND_222",
+    "M_RECEIPT_333",
+    "M_WITHOUT_RECEIPT_444",
+    "M_EXP_FILE_555",
+    "M_ACT_FILE_666",
+    "M_CLOSE_REASON_777",
+    "M_PREFIX_888",
+    "M_LEASE_999",
+    "M_ATTEMPT_112",
+    "M_SELECTION_113",
+    "M_PARTICIPANT_114",
+    "M_INVENTED_115",
+    "M_COMMENT_116",
+    "M_NOTE_117",
+    "M_DECISION_118",
+    "M_LINK_URL_119",
+    "M_UPDATED_BY_120",
+  ];
+  const result = filterMirrorSource(
+    snapshot([
+      [
+        issue,
+        fullIssue("work-1", {
+          title: "clean",
+          body: "M_BODY_111",
+          kind: "M_KIND_222",
+          receipt: "M_RECEIPT_333",
+          withoutReceipt: "M_WITHOUT_RECEIPT_444",
+          expectedFiles: ["M_EXP_FILE_555"],
+          actualFiles: ["M_ACT_FILE_666"],
+          filesAt: "b".repeat(40),
+          closeReason: "M_CLOSE_REASON_777",
+          prefix: "M_PREFIX_888",
+          lease: { holder: "M_LEASE_999" },
+          attempts: [{ label: "M_ATTEMPT_112" }],
+          selection: { reason: "M_SELECTION_113" },
+          participants: [{ holder: "M_PARTICIPANT_114" }],
+          invented: "M_INVENTED_115",
+          updatedBy: { id: "M_UPDATED_BY_120" },
+        }),
+      ],
+      [comment, { id: "work-1", body: "M_COMMENT_116" }],
+      [note, { text: "M_NOTE_117" }],
+      [
+        "forge/memory/decision/000000001",
+        { id: "D1", title: "M_DECISION_118", text: "M_DECISION_118" },
+      ],
+      [
+        link,
+        { id: "work-1", relation: "source", url: "https://M_LINK_URL_119.org" },
+      ],
+    ]),
+  );
+  const exported = JSON.stringify({
+    records: [...result.records.entries()],
+    inventory: [...result.inventory.entries()],
+    report: result.report,
+  });
+  for (const forbidden of markers) expect(exported).not.toContain(forbidden);
+}, 5000);
+
+test("allowed fields with wrong type or shape hold the record", () => {
+  const cases: Record<string, unknown>[] = [
+    fullIssue("work-2"),
+    fullIssue("work-1", { title: "" }),
+    fullIssue("work-1", { title: "x".repeat(501) }),
+    fullIssue("work-1", { title: 42 }),
+    fullIssue("work-1", { status: "pending" }),
+    fullIssue("work-1", { labels: "bug" }),
+    fullIssue("work-1", { labels: [""] }),
+    fullIssue("work-1", { labels: ["dup", "dup"] }),
+    fullIssue("work-1", { labels: [123] }),
+    fullIssue("work-1", { dependsOn: "work-2" }),
+    fullIssue("work-1", { dependsOn: ["https://example.org"] }),
+    fullIssue("work-1", { dependsOn: ["work-2", "work-2"] }),
+    fullIssue("work-1", { parent: "https://example.org" }),
+    fullIssue("work-1", { parent: 99 }),
+    fullIssue("work-1", { createdAt: "not-a-date" }),
+  ];
+  for (const bad of cases) {
+    const result = filterMirrorSource(snapshot([[issue, bad]]));
+    expect(result.records.size).toBe(0);
+    expect(result.report.byReason).toEqual({
+      repeated: 0,
+      tooLong: 0,
+      suspicious: 0,
+      dependent: 0,
+      invalid: 1,
+    });
+  }
+  const badUpdated = snapshot([[issue, fullIssue("work-1")]]);
+  badUpdated.records.set(issue, {
+    value: fullIssue("work-1"),
+    updatedAt: "not-a-date",
+  });
+  const updatedResult = filterMirrorSource(badUpdated);
+  expect(updatedResult.records.size).toBe(0);
+  expect(updatedResult.report.byReason).toEqual({
+    repeated: 0,
+    tooLong: 0,
+    suspicious: 0,
+    dependent: 0,
+    invalid: 1,
+  });
+}, 5000);
+
+test("a link to a held issue reveals only its id", () => {
+  const result = filterMirrorSource(
+    snapshot([
+      [
+        issue,
+        fullIssue("work-1", {
+          title: "secret parent title text",
+          body: marker,
+        }),
+      ],
+      [
+        "forge/work/issue:work-2",
+        fullIssue("work-2", {
+          title: "child task",
+          parent: "work-1",
+          dependsOn: ["work-1"],
+        }),
+      ],
+    ]),
+  );
+  expect([...result.records.keys()]).toEqual(["forge/work/issue:work-2"]);
+  expect(result.records.get("forge/work/issue:work-2")).toEqual({
+    updatedAt: stamp,
+    value: {
+      id: "work-2",
+      title: "child task",
+      status: "open",
+      labels: [],
+      parent: "work-1",
+      dependsOn: ["work-1"],
+      createdAt: stamp,
+    },
+  });
+  const serialized = JSON.stringify([...result.records.entries()]);
+  expect(serialized).not.toContain("secret parent title text");
+  expect(serialized).not.toContain(marker);
 }, 5000);

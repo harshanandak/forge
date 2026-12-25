@@ -364,3 +364,81 @@ test("legacy close evidence cannot mask a malformed issue", async () => {
     "Invalid mirror family forge/work/issue",
   );
 }, 10000);
+
+test("filtered snapshot emits only closed issue fields and omits all forbidden records and markers", async () => {
+  using f = fixture();
+  f.put(work, "issue:work-1", {
+    ...issue,
+    status: "closed",
+    kind: "task",
+    body: "SRC_BODY_MARK",
+    receipt: "SRC_RECEIPT_MARK",
+    withoutReceipt: "SRC_WITHOUT_RECEIPT_MARK",
+    expectedFiles: ["SRC_EXP_FILE_MARK"],
+    actualFiles: ["SRC_ACT_FILE_MARK"],
+    filesAt: "c".repeat(40),
+    closeReason: "SRC_CLOSE_REASON_MARK",
+    prefix: "SRC_PREFIX_MARK",
+    parent: "work-2",
+    dependsOn: ["work-2"],
+  });
+  f.put(work, "comment:work-1:1", {
+    id: issue.id,
+    body: "SRC_COMMENT_MARK",
+  });
+  f.put(work, "link:work-1:1", {
+    id: issue.id,
+    relation: "source",
+    url: "https://SRC_LINK_MARK.org",
+  });
+  f.put(memory, "note/000000001", { ...note, text: "SRC_NOTE_MARK" });
+  f.put(memory, "decision/000000001", {
+    id: "D1",
+    number: 1,
+    title: "SRC_DECISION_MARK",
+    text: "SRC_DECISION_MARK",
+    status: "adopted",
+  });
+  f.db.run("INSERT INTO state_leases VALUES(?,?,?,?)", [
+    work,
+    "issue:work-1",
+    1,
+    JSON.stringify({
+      subject: "issue:work-1",
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      generation: 1,
+      holder: { actor, session: { id: "SRC_SESSION_MARK" } },
+    }),
+  ]);
+  const snapshot = await f.read();
+  const filtered = filterMirrorSource(snapshot);
+  expect([...filtered.records.keys()]).toEqual([work + "/issue:work-1"]);
+  expect(filtered.records.get(work + "/issue:work-1")).toEqual({
+    updatedAt: at,
+    value: {
+      id: "work-1",
+      title: "first",
+      status: "closed",
+      labels: [],
+      parent: "work-2",
+      dependsOn: ["work-2"],
+      createdAt: at,
+    },
+  });
+  const exported = JSON.stringify([...filtered.records.entries()]);
+  for (const forbidden of [
+    "SRC_BODY_MARK",
+    "SRC_RECEIPT_MARK",
+    "SRC_WITHOUT_RECEIPT_MARK",
+    "SRC_EXP_FILE_MARK",
+    "SRC_ACT_FILE_MARK",
+    "SRC_CLOSE_REASON_MARK",
+    "SRC_PREFIX_MARK",
+    "SRC_COMMENT_MARK",
+    "SRC_LINK_MARK",
+    "SRC_NOTE_MARK",
+    "SRC_DECISION_MARK",
+    "SRC_SESSION_MARK",
+  ])
+    expect(exported).not.toContain(forbidden);
+}, 10000);
