@@ -150,10 +150,17 @@ for (const ecosystem of ["pnpm", "npm"]) {
   );
   const catalog = cli(["catalog", "list", "--full"]);
   assert.deepEqual([...new Set(catalog.map(({ blockId }) => blockId))].sort(), [
+    "forge/cloud",
     "forge/memory",
     "forge/report",
     undefined,
   ]);
+  assert.deepEqual(
+    catalog
+      .filter(({ blockId }) => blockId === "forge/cloud")
+      .map(({ op }) => op),
+    ["cloud.remote-hold"],
+  );
   assert.deepEqual(
     catalog
       .filter(({ blockId }) => blockId === "forge/report")
