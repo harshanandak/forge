@@ -231,6 +231,23 @@ test("bench large repo file count impact on project detection", async () => {
     extraRootFiles: 500,
     extraNestedFiles: 500,
   });
+  const { mkdirSync: mkDir, writeFileSync: wf } = await import("node:fs");
+  for (const ws of [smallWs, bigWs]) {
+    wf(
+      join(ws.project, "package.json"),
+      JSON.stringify({
+        name: "bench-app",
+        packageManager: "npm@10.0.0",
+        scripts: { test: "node -e 0", build: "node -e 0", lint: "node -e 0" },
+      }),
+    );
+    wf(join(ws.project, "Makefile"), "test:\n\tnode -e 0\n");
+    wf(join(ws.project, "tsconfig.json"), "{}\n");
+    mkDir(join(ws.project, ".github/workflows"), { recursive: true });
+    wf(join(ws.project, ".github/workflows/ci.yml"), "name: CI\non: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n");
+    mkDir(join(ws.project, "docs/adr"), { recursive: true });
+    wf(join(ws.project, "docs/adr/0001-init.md"), "# ADR 1\n");
+  }
   try {
     const measure = (ws: typeof smallWs) => {
       const env = { ...ws.env, FORGE_DAEMON: "0" };

@@ -105,6 +105,8 @@ test("bench 20 vs 5000 issues cold and warm daemon", async () => {
       large5000Issues500Mem: large,
     });
     expect(verifyLarge.exitCode).toBe(0);
+    expect(verifiedLarge.listTruncated).toBe(true);
+    expect(verifiedLarge.listCount).toBe(5);
   } finally {
     wsSmall.dispose();
     wsLarge.dispose();

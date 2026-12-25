@@ -2,12 +2,12 @@ import { expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:net";
-import { daemonEndpoint } from "../../src/assembly/daemon-protocol.ts";
 import {
   UNBUNDLED_DIST,
   createWorkspace,
   emitBench,
   prepareBundledPackage,
+  resolveDaemonEndpoint,
   roundSamples,
   runAsync,
   runSync,
@@ -134,59 +134,6 @@ test("bench writes bypassing daemon and stale daemon states", async () => {
     const coldEnv = { ...ws.env, FORGE_DAEMON: "0" };
     const warmEnv = { ...ws.env, FORGE_DAEMON: "1" };
 
-    const absentSamples: number[] = [];
-    for (let i = 0; i < 5; i += 1) {
-      const endpoint = daemonEndpoint(ws.device);
-      rmSync(endpoint.keyPath, { force: true });
-      rmSync(`${endpoint.keyPath}.launch`, { force: true });
-      if (process.platform !== "win32") rmSync(endpoint.address, { force: true });
-      const res = runSync(
-        "node",
-        [bundled.forgeBin, "issue", "show", ws.sampleIssueId],
-        { cwd: ws.project, env: warmEnv },
-      );
-      absentSamples.push(res.ms);
-      await Bun.sleep(100);
-    }
-
-    const endpoint = daemonEndpoint(ws.device);
-    const staleKeySamples: number[] = [];
-    for (let i = 0; i < 5; i += 1) {
-      rmSync(endpoint.address, { force: true });
-      rmSync(`${endpoint.keyPath}.launch`, { force: true });
-      writeFileSync(endpoint.keyPath, "a".repeat(64), { mode: 0o600 });
-      const res = runSync(
-        "node",
-        [bundled.forgeBin, "issue", "show", ws.sampleIssueId],
-        { cwd: ws.project, env: warmEnv },
-      );
-      staleKeySamples.push(res.ms);
-    }
-    rmSync(endpoint.keyPath, { force: true });
-    rmSync(`${endpoint.keyPath}.launch`, { force: true });
-
-    let staleSocketStats: unknown = null;
-    if (process.platform !== "win32") {
-      const staleSockSamples: number[] = [];
-      for (let i = 0; i < 5; i += 1) {
-        rmSync(endpoint.address, { force: true });
-        rmSync(`${endpoint.keyPath}.launch`, { force: true });
-        const srv = createServer();
-        await new Promise<void>((res) => srv.listen(endpoint.address, res));
-        await new Promise<void>((res) => srv.close(() => res()));
-        writeFileSync(endpoint.keyPath, "b".repeat(64), { mode: 0o600 });
-        const res = runSync(
-          "node",
-          [bundled.forgeBin, "issue", "show", ws.sampleIssueId],
-          { cwd: ws.project, env: warmEnv },
-        );
-        staleSockSamples.push(res.ms);
-      }
-      staleSocketStats = summarize(staleSockSamples);
-      rmSync(endpoint.address, { force: true });
-      rmSync(endpoint.keyPath, { force: true });
-    }
-
     const daemon = await startDaemon(bundled.daemonBin, warmEnv, ws.project);
     let writeResults: Record<string, unknown>;
     try {
@@ -265,6 +212,58 @@ test("bench writes bypassing daemon and stale daemon states", async () => {
       ]);
     } finally {
       await daemon.stop();
+    }
+
+    const endpoint = resolveDaemonEndpoint(bundled.daemonBin, ws.device);
+    const absentSamples: number[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      rmSync(endpoint.keyPath, { force: true });
+      rmSync(`${endpoint.keyPath}.launch`, { force: true });
+      if (process.platform !== "win32") rmSync(endpoint.address, { force: true });
+      const res = runSync(
+        "node",
+        [bundled.forgeBin, "issue", "show", ws.sampleIssueId],
+        { cwd: ws.project, env: warmEnv },
+      );
+      absentSamples.push(res.ms);
+      await Bun.sleep(100);
+    }
+
+    const staleKeySamples: number[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      if (process.platform !== "win32") rmSync(endpoint.address, { force: true });
+      rmSync(`${endpoint.keyPath}.launch`, { force: true });
+      writeFileSync(endpoint.keyPath, "a".repeat(64), { mode: 0o600 });
+      const res = runSync(
+        "node",
+        [bundled.forgeBin, "issue", "show", ws.sampleIssueId],
+        { cwd: ws.project, env: warmEnv },
+      );
+      staleKeySamples.push(res.ms);
+    }
+    rmSync(endpoint.keyPath, { force: true });
+    rmSync(`${endpoint.keyPath}.launch`, { force: true });
+
+    let staleSocketStats: unknown = null;
+    if (process.platform !== "win32") {
+      const staleSockSamples: number[] = [];
+      for (let i = 0; i < 5; i += 1) {
+        rmSync(endpoint.address, { force: true });
+        rmSync(`${endpoint.keyPath}.launch`, { force: true });
+        const srv = createServer();
+        await new Promise<void>((res) => srv.listen(endpoint.address, res));
+        await new Promise<void>((res) => srv.close(() => res()));
+        writeFileSync(endpoint.keyPath, "b".repeat(64), { mode: 0o600 });
+        const res = runSync(
+          "node",
+          [bundled.forgeBin, "issue", "show", ws.sampleIssueId],
+          { cwd: ws.project, env: warmEnv },
+        );
+        staleSockSamples.push(res.ms);
+      }
+      staleSocketStats = summarize(staleSockSamples);
+      rmSync(endpoint.address, { force: true });
+      rmSync(endpoint.keyPath, { force: true });
     }
 
     emitBench("writes-and-stale", {

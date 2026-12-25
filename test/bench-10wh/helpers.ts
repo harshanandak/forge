@@ -20,11 +20,33 @@ import {
   totalmem,
 } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { bundleCli } from "../../tools/bundle-cli.ts";
-import { daemonEndpoint } from "../../src/assembly/daemon-protocol.ts";
 
 export const REPO_ROOT = resolve(import.meta.dirname, "../..");
 export const UNBUNDLED_DIST = join(REPO_ROOT, "dist");
+
+export function resolveDaemonEndpoint(
+  daemonBin: string,
+  deviceRoot: string,
+): { readonly address: string; readonly keyPath: string } {
+  const protocolPath = resolve(daemonBin, "../../src/assembly/daemon-protocol.js");
+  const protocolUrl = pathToFileURL(protocolPath).href;
+  const res = spawnSync(
+    "node",
+    [
+      "--input-type=module",
+      "-e",
+      `import { daemonEndpoint } from ${JSON.stringify(protocolUrl)}; console.log(JSON.stringify(daemonEndpoint(process.argv[1])));`,
+      deviceRoot,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  if (res.status !== 0) {
+    throw new Error(`resolveDaemonEndpoint failed: ${res.stderr}`);
+  }
+  return JSON.parse(res.stdout.trim()) as { address: string; keyPath: string };
+}
 
 export interface StatSummary {
   readonly n: number;
@@ -397,22 +419,24 @@ export function createWorkspace(options: {
       const templateId = createdIds[1] ?? createdIds[0]!;
       const templateNum = templateId.slice(templateId.lastIndexOf("-") + 1);
       const prefix = templateId.slice(0, templateId.lastIndexOf("-") + 1);
-      const issueRow = sampleRows.find(
-        (r) =>
-          (r.key.endsWith(`/${templateId}`) ||
-            r.key === templateId ||
-            r.body.includes(`"id":"${templateId}"`)) &&
-          !r.body.includes("First comment"),
-      );
-      const commentRow = sampleRows.find(
-        (r) => r.key.includes(templateId) && r.key !== issueRow?.key && r.body.includes("First comment"),
-      );
+      const issueRow = sampleRows.find((r) => r.key === `issue:${templateId}`);
+      if (!issueRow && options.issueCount > seedIssues) {
+        throw new Error(
+          `Could not find template issue:${templateId} in keys: ${sampleRows.map((r) => r.key).join(", ")}`,
+        );
+      }
+      const commentRow = sampleRows.find((r) => r.key.startsWith(`comment:${templateId}:`));
       const depRow = sampleRows.find(
-        (r) => r.key !== issueRow?.key && r.key.includes(templateId) && r.body.includes(createdIds[0]!),
+        (r) => r.key.startsWith(`link:${templateId}:`),
       );
       const memoryRow = sampleRows.find(
         (r) => r.body.includes("Bench memory note alpha"),
       );
+      if (!memoryRow && memoryCount > seedMemory) {
+        throw new Error(
+          `Could not find template memory row in keys: ${sampleRows.map((r) => r.key).join(", ")}`,
+        );
+      }
 
       const allocRows = db
         .query("SELECT namespace, key FROM state_allocation_keys")
@@ -563,7 +587,7 @@ export async function startDaemon(
   env: Record<string, string>,
   cwd: string,
 ): Promise<RunningDaemon> {
-  const endpoint = daemonEndpoint(env.FORGE_DEVICE_ROOT!);
+  const endpoint = resolveDaemonEndpoint(daemonBin, env.FORGE_DEVICE_ROOT!);
   const child = spawn("node", [daemonBin], {
     cwd,
     env: { ...env },
@@ -601,7 +625,10 @@ export async function startDaemon(
     await Bun.sleep(25);
   }
   child.kill();
-  throw new Error(`daemon did not publish key within 10s: ${stderr}`);
+  const keys = existsSync(env.FORGE_DEVICE_ROOT!)
+    ? readdirSync(env.FORGE_DEVICE_ROOT!).join(",")
+    : "missing";
+  throw new Error(`daemon did not publish ${endpoint.keyPath} within 10s (dir: ${keys}): ${stderr}`);
 }
 
 export function writeRecorderScript(dir: string): string {
