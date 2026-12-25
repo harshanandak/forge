@@ -1,3 +1,4 @@
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { isProjectName } from "./project-name.ts";
 
 export interface V3ProjectList {
@@ -58,4 +59,18 @@ export function idPrefixOf(
   const own = pairs.filter(([name]) => name === project);
   if (own.length === 0) return env.FORGE_CLOUD_ID_PREFIX;
   return own.length === 1 ? own[0]![1] : undefined;
+}
+
+export function isLocalSourceProject(
+  env: Readonly<Record<string, unknown>>,
+  project: string | undefined,
+): boolean {
+  const parsed = parseV3Projects(env.FORGE_LOCAL_SOURCE_PROJECTS);
+  if (parsed.reason || (parsed.names.length && !project))
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: "Cannot resolve FORGE_LOCAL_SOURCE_PROJECTS",
+      retry: "never",
+    });
+  return project !== undefined && parsed.names.includes(project);
 }

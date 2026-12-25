@@ -44,6 +44,13 @@ function read(db: SqlDatabase, seal: Seal) {
 function scope({ project, source, generation, expiresAt }: Row) {
   return { project, source, generation, expiresAt };
 }
+const grants = new WeakSet<TrustedPublisherGrant>();
+export function isPublisherGrant(
+  grant: TrustedPublisherGrant | undefined,
+  project: string,
+): boolean {
+  return grant !== undefined && grants.has(grant) && grant.project === project;
+}
 export function authorize(
   db: SqlDatabase,
   seal: Seal,
@@ -62,7 +69,9 @@ export function authorize(
   if (row.project !== project || row.source !== source) deny("AUTH_FORBIDDEN");
   if (row.revokedAt !== null) deny("AUTH_REVOKED");
   if (!(now < row.expiresAt)) deny("AUTH_EXPIRED");
-  return scope(row) as TrustedPublisherGrant;
+  const grant = Object.freeze(scope(row)) as TrustedPublisherGrant;
+  grants.add(grant);
+  return grant;
 }
 export function publisher(
   db: SqlDatabase,

@@ -251,6 +251,7 @@ import {
   idPrefixOf,
   isAdmitted,
   parseV3Projects,
+  isLocalSourceProject,
 } from "./v3-selector.ts";
 import {
   changedFrameText,
@@ -269,6 +270,8 @@ import {
 } from "./v3-push.ts";
 import {
   appendV3Frames,
+  withV3WritePolicy,
+  checkLocalSourceWrite,
   hasV2Data,
   hasV3Root,
   leaseV3,
@@ -2202,6 +2205,7 @@ export class Project {
     if (revoking) this.#pendingRevokes++;
     this.#probe = undefined;
     try {
+      let localSource: string | undefined;
       let backing: PortableBackingPages | undefined;
       const readingHold = request.method === "GET" && routeName === "hold";
       const sqlOnly =
@@ -2209,6 +2213,9 @@ export class Project {
         readingHold ||
         (request.method === "GET" && routeName === "devices");
       try {
+        const project =
+          this.#ownProjects.length === 1 ? this.#ownProjects[0] : undefined;
+        if (isLocalSourceProject(this.#env, project)) localSource = project;
         await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
@@ -2220,7 +2227,9 @@ export class Project {
         });
       }
       return await portableContext.run(backing, async () => {
-        const response = await this.#serve(request);
+        const response = await withV3WritePolicy({ localSource }, () =>
+          this.#serve(request),
+        );
         if (
           response.status < 400 &&
           routeName !== "publisher" &&
@@ -3839,7 +3848,11 @@ export class Project {
       } catch {
         throw fail("INPUT_INVALID", "body must be JSON");
       }
-      if (!isMcpOp(op)) throw fail("UNKNOWN_COMMAND", "No such MCP command");
+      if (!isMcpOp(op)) {
+        if (op === "issue.link" || op === "issue.renew")
+          checkLocalSourceWrite();
+        throw fail("UNKNOWN_COMMAND", "No such MCP command");
+      }
       const now = this.#clock();
       tokenLive(expiresAt, now);
       const rate = this.#commandRateLimit.take(
