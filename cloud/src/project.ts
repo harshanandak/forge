@@ -552,7 +552,6 @@ async function bounded(
   request: Request,
   max = MAX_BODY,
   code = "INPUT_INVALID",
-  strictUtf8 = false,
 ): Promise<string> {
   const tooBig = (): ForgeFailure => fail(code, `body is over ${max} bytes`);
   if (Number(request.headers.get("content-length")) > max) throw tooBig();
@@ -576,7 +575,7 @@ async function bounded(
   }
   const bytes = await new Blob(chunks).arrayBuffer();
   try {
-    return new TextDecoder("utf-8", { fatal: strictUtf8 }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     throw fail("INPUT_INVALID", "body must be valid UTF-8");
   }
@@ -607,8 +606,7 @@ export async function validateUpgrade(request: Request): Promise<void> {
     );
   if (
     request.method === "POST" &&
-    Object.keys(object(await bounded(request, 64, "INPUT_INVALID", true)))
-      .length !== 0
+    Object.keys(object(await bounded(request, 64))).length !== 0
   )
     throw fail("INPUT_INVALID", "Upgrade body must be an empty JSON object");
 }
@@ -2326,7 +2324,7 @@ export class Project {
               "This project is not published from a local Forge store",
             );
           const input = object(
-            await bounded(request, PAGE_BYTES, "BATCH_TOO_LARGE", true),
+            await bounded(request, PAGE_BYTES, "BATCH_TOO_LARGE"),
           );
           const image = this.#image(db, seal);
           const head = image.head;
@@ -2594,7 +2592,7 @@ export class Project {
         this.#hasV3Root()
       ) {
         const projectIdentity = exportIdentityOf(
-          await bounded(request, EXPORT_BODY_MAX, "INPUT_INVALID", true),
+          await bounded(request, EXPORT_BODY_MAX),
         );
         const exported = exportV3(
           writableStore(this.#storage),
@@ -2717,7 +2715,6 @@ export class Project {
           request,
           2 * 1024 * 1024,
           "RESTORE_TOO_LARGE",
-          true,
         );
         const legacy = await this.#v2Data(db);
         this.#v3Root = this.#v3Image = undefined;
@@ -3665,12 +3662,7 @@ export class Project {
       );
       if (route.kind === "commit")
         this.#requireRole(stateRole, "write", "Viewer role is read-only");
-      const body = await bounded(
-        request,
-        MAX_COMMAND_BODY,
-        "INPUT_INVALID",
-        true,
-      );
+      const body = await bounded(request, MAX_COMMAND_BODY);
       // Recheck after the stream; no writable owner is opened by admission.
       const token = authorizeToken(db, parts, Date.now(), this.#auditKey());
       const input = parseStateInput(body);
