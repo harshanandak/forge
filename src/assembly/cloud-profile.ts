@@ -800,6 +800,24 @@ export function credentialStore(
     }
   }
 
+  async function dropStaged(names: readonly string[]): Promise<void> {
+    if (handleStore === undefined || !names.length) return;
+    let used: Set<string>;
+    try {
+      used = refHandles(load());
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (used.has(name)) continue;
+      try {
+        await handleStore.delete(name);
+      } catch {
+        continue;
+      }
+    }
+  }
+
   /** Never held while waiting for approval: taken only to merge one verified entry. */
   async function lock(checkActive?: () => void): Promise<{ release(): void }> {
     for (let attempt = 1; ; attempt++) {
@@ -1152,7 +1170,7 @@ export function credentialStore(
           await bestEffortCleanup(prepared.superseded);
         return bound;
       } finally {
-        if (!committed && staged.length) await bestEffortCleanup(staged);
+        if (!committed) await dropStaged(staged);
       }
     });
   }

@@ -3,6 +3,7 @@ import {
   credentialStore,
   openCloudFiles,
   HOST_PIN_FILE,
+  BACKUP_FILE,
   CREDENTIAL_FILE,
 } from "../../src/assembly/cloud-profile.ts";
 import {
@@ -153,3 +154,47 @@ test("accepted host key survives bind failure and failed credential rollback", a
     sb.close();
   }
 });
+test.each([{ rollbackFails: true }, { rollbackFails: false }])(
+  "a failed save keeps only recoverable credentials when rollbackFails is $rollbackFails",
+  async ({ rollbackFails }) => {
+    const sb = sandbox({});
+    try {
+      const files = openCloudFiles(sb.home);
+      const { handles, data } = memory();
+      const saved = entry(1800000000000);
+      await credentialStore(files).save(saved);
+      const previous = files.read(CREDENTIAL_FILE)!;
+      let bound = false;
+      const store = credentialStore(
+        {
+          ...files,
+          write(name, text) {
+            if (rollbackFails && bound && name === CREDENTIAL_FILE)
+              throw new Error("rollback");
+            files.write(name, text);
+          },
+        },
+        { handles },
+      );
+      await expect(
+        store.save(signed(oldKey), () => {
+          bound = true;
+          throw new Error("bind");
+        }),
+      ).rejects.toThrow(
+        rollbackFails ? "private backup" : "could not be saved",
+      );
+      expect(bound).toBe(true);
+      const current = files.read(CREDENTIAL_FILE)!;
+      expect(files.read(BACKUP_FILE)).toBe(
+        rollbackFails ? previous : undefined,
+      );
+      expect(current === previous).toBe(!rollbackFails);
+      expect(data.size).toBe(rollbackFails ? 1 : 0);
+      for (const name of data.keys())
+        expect(current).toContain(name.split("/").at(-1)!);
+    } finally {
+      sb.close();
+    }
+  },
+);
