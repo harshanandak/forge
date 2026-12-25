@@ -306,7 +306,10 @@ test("a changed host key asks for the typed code on the assembly's own terminal"
   writeFileSync(pinFile, saved, { mode: 0o600 });
   const tty = [process.stdin, process.stderr].map((stream) => {
     const before = Object.getOwnPropertyDescriptor(stream, "isTTY");
-    Object.defineProperty(stream, "isTTY", { configurable: true, value: true });
+    Object.defineProperty(stream, "isTTY", {
+      configurable: true,
+      value: false,
+    });
     return () => {
       if (before) Object.defineProperty(stream, "isTTY", before);
       else Reflect.deleteProperty(stream, "isTTY");
