@@ -250,6 +250,21 @@ test("a row read again just after it cooled is confirmed before it expires", asy
   await f.finish();
 });
 
+test("a row read between its last look and its expiry is refetched as it expires", async () => {
+  const f = engine();
+  await f.clock.runUntil(2_400);
+  const confirmed = f.row.fetchedAt - NOW;
+  expect(confirmed).toBe(2_000);
+  f.clock.at(3_800, () => {
+    f.row.readAt = f.clock.now();
+  });
+  await f.clock.runUntil(4_100);
+  expect(f.cycles).toContain(3_750);
+  expect(f.fetches.at(-1)).toBe(confirmed + CLOUD_REPLY_FRESH_MS);
+  expect(f.age()).toBeLessThan(CLOUD_REPLY_FRESH_MS);
+  await f.finish();
+});
+
 test("the idle exit still comes 30 s after the last read", async () => {
   const f = engine();
   f.clock.at(4_300, () => {

@@ -404,6 +404,7 @@ export function createCloudReplyRefresher(options: {
     const dueTimes = [...stamps.values()].flatMap((stamp) => [
       stamp + CLOUD_REPLY_REFRESH_AFTER_MS,
       stamp + CLOUD_REPLY_REFRESH_LAST_LOOK_MS,
+      stamp + CLOUD_REPLY_FRESH_MS,
     ]);
     return Math.min(...dueTimes.filter((dueAt) => dueAt > at));
   }
