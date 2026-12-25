@@ -40,6 +40,7 @@ import {
   renameDurable,
   writePrivateFile,
   securedFileOps,
+  storeFileRevision,
   syncParentDirectory,
   type DirectorySyncPort,
 } from "./file-ops.ts";
@@ -775,18 +776,12 @@ function walRevision(
 }
 
 function inspectionStamp(path: string, inspection: Inspection): string {
-  const head = inspection.head?.();
-  const counter = Buffer.alloc(4);
-  const count =
-    inspection.pinned === undefined
-      ? 0
-      : readSync(inspection.pinned, counter, 0, counter.length, 24);
-  if (
-    inspection.pinned !== undefined &&
-    count !== counter.length &&
-    fstatSync(inspection.pinned).size >= 28
-  )
-    return `changed-${++inspection.changes}`;
+  const head =
+    inspection.head?.() ??
+    (inspection.pinned === undefined
+      ? ""
+      : storeFileRevision(inspection.pinned, inspection));
+  if (head === undefined) return `changed-${++inspection.changes}`;
   return ["", "-journal", "-wal"]
     .map((suffix) => {
       const file = lstatSync(path + suffix, {
@@ -796,7 +791,7 @@ function inspectionStamp(path: string, inspection: Inspection): string {
       if (!file) return "missing";
       const revision =
         suffix === ""
-          ? (head ?? counter.subarray(0, count).toString("hex"))
+          ? head
           : suffix === "-wal" && file.isFile() && file.size > 0n
             ? walRevision(path + suffix, file, inspection)
             : "";
