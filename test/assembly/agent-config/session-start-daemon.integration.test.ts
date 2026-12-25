@@ -23,9 +23,6 @@ type HookReply = {
   readonly result: { readonly decision: string; readonly message: string };
 };
 
-const parseReply = (stdout: string): HookReply =>
-  JSON.parse(stdout) as HookReply;
-
 const built = (path: string) =>
   new URL(`../../../dist/src/assembly/${path}`, import.meta.url).href;
 const protocol = (await import(built("daemon-protocol.js"))) as Protocol;
@@ -37,12 +34,13 @@ const { daemonLaunchMarkerPath } = (await import(
   built("daemon-files.js")
 )) as Files;
 
-const found = Bun.which("node");
-if (!found) throw new Error("Node runtime required");
-const node: string = found;
+const node = Bun.which("node");
+if (!node) throw new Error("Node runtime required");
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 const shortRoot =
   process.platform === "win32" ? tmpdir() : realpathSync("/tmp");
+const parseReply = (stdout: string): HookReply =>
+  JSON.parse(stdout) as HookReply;
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -53,28 +51,27 @@ function hookEnv(
   base: string,
   device: string,
   home: string,
-  extra: Readonly<Record<string, string | undefined>> = {},
-): Record<string, string> {
+  extra: Readonly<Record<string, string>> = {},
+) {
   const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(process.env))
-    if (value !== undefined) env[name] = value;
+  for (const [k, v] of Object.entries(process.env))
+    if (v !== undefined) env[k] = v;
   delete env.FORGE_DAEMON;
-  Object.assign(env, {
-    HOME: home,
-    USERPROFILE: home,
-    FORGE_HOME: join(base, "f"),
-    FORGE_DEVICE_ROOT: device,
-    FORGE_SESSION: "",
-    FORGE_HARNESS: "",
-    CLAUDE_CODE_SESSION_ID: "",
-    CODEX_SESSION_ID: "",
-    CODEX_THREAD_ID: "",
-  });
-  for (const [name, value] of Object.entries(extra)) {
-    if (value === undefined) delete env[name];
-    else env[name] = value;
-  }
-  return env;
+  return Object.assign(
+    env,
+    {
+      HOME: home,
+      USERPROFILE: home,
+      FORGE_HOME: join(base, "f"),
+      FORGE_DEVICE_ROOT: device,
+      FORGE_SESSION: "",
+      FORGE_HARNESS: "",
+      CLAUDE_CODE_SESSION_ID: "",
+      CODEX_SESSION_ID: "",
+      CODEX_THREAD_ID: "",
+    },
+    extra,
+  );
 }
 
 async function runForge(
@@ -82,8 +79,8 @@ async function runForge(
   args: readonly string[],
   env: Record<string, string>,
   stdin?: string,
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const child = Bun.spawn([node, bin, ...args], {
+) {
+  const child = Bun.spawn([node!, bin, ...args], {
     cwd,
     env,
     stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
@@ -99,17 +96,16 @@ async function runForge(
   return { stdout, stderr, exitCode };
 }
 
-function stampBase(device: string, root: string, session: string): string {
-  const hash = createHash("sha256")
-    .update(JSON.stringify([root, session]))
-    .digest("hex");
-  return join(device, "orientation", hash);
-}
-
-function readStampFiles(device: string, root: string, session: string) {
-  const base = stampBase(device, root, session);
-  const read = (path: string) =>
-    existsSync(path) ? readFileSync(path, "utf8") : undefined;
+function readStamps(device: string, root: string, session: string) {
+  const base = join(
+    device,
+    "orientation",
+    createHash("sha256")
+      .update(JSON.stringify([root, session]))
+      .digest("hex"),
+  );
+  const read = (p: string) =>
+    existsSync(p) ? readFileSync(p, "utf8") : undefined;
   return {
     ready: read(base),
     preflight: read(base + ".preflight"),
@@ -146,36 +142,46 @@ async function createFixture() {
       },
     }),
   );
-  const coldEnv = hookEnv(base, device, home, {
+  const setupEnv = hookEnv(base, device, home, {
     FORGE_DAEMON: "0",
     FORGE_SESSION: "setup",
   });
-  const initDevice = await runForge(
-    root,
-    [
-      "memory",
-      "add",
-      "--input",
-      JSON.stringify({ text: "test device", level: "device" }),
-      "--json",
-    ],
-    coldEnv,
-  );
-  expect(initDevice.exitCode, initDevice.stderr + initDevice.stdout).toBe(0);
-  const create = async (title: string) => {
-    const out = await runForge(
-      root,
-      ["issue", "create", "--input", JSON.stringify({ title }), "--json"],
-      coldEnv,
-    );
-    expect(out.exitCode, out.stderr + out.stdout).toBe(0);
-    return (JSON.parse(out.stdout) as { result: { id: string } }).result.id;
+  const run = async (args: readonly string[], expectOk = true) => {
+    const out = await runForge(root, args, setupEnv);
+    if (expectOk) expect(out.exitCode, out.stderr + out.stdout).toBe(0);
+    return JSON.parse(out.stdout) as {
+      ok: boolean;
+      result: unknown;
+      error?: { code: string; message?: string };
+    };
   };
-  const firstId = await create("First ready issue");
-  const secondId = await create("Second ready issue");
-  const proposed = await runForge(
-    root,
-    [
+  await run([
+    "memory",
+    "add",
+    "--input",
+    JSON.stringify({ text: "test device", level: "device" }),
+    "--json",
+  ]);
+  const firstId = (
+    (
+      await run([
+        "issue",
+        "create",
+        "--input",
+        JSON.stringify({ title: "First ready issue" }),
+        "--json",
+      ])
+    ).result as { id: string }
+  ).id;
+  await run([
+    "issue",
+    "create",
+    "--input",
+    JSON.stringify({ title: "Second ready issue" }),
+    "--json",
+  ]);
+  const dec = (
+    await run([
       "decision",
       "propose",
       "--input",
@@ -184,16 +190,13 @@ async function createFixture() {
         text: "Reuse running daemon",
       }),
       "--json",
-    ],
-    coldEnv,
-  );
-  expect(proposed.exitCode, proposed.stderr + proposed.stdout).toBe(0);
-  const dec = (
-    JSON.parse(proposed.stdout) as { result: { id: string; revision: number } }
-  ).result;
+    ])
+  ).result as {
+    id: string;
+    revision: number;
+  };
   const claim = { by: "owner", quote: "yes" };
-  const challenge = await runForge(
-    root,
+  const challenge = await run(
     [
       "decision",
       "adopt",
@@ -205,38 +208,35 @@ async function createFixture() {
       }),
       "--json",
     ],
-    coldEnv,
+    false,
   );
   const approval = approvalReply(
-    JSON.parse(challenge.stdout) as {
-      ok: boolean;
-      result: unknown;
-      error?: { code: string; message?: string };
-    },
+    challenge,
     { harness: "fixture", thread: "fixture" },
     claim.quote,
   );
-  const adopted = await runForge(
-    root,
-    [
-      "decision",
-      "adopt",
-      "--input",
-      JSON.stringify({
-        id: dec.id,
-        expectRevision: dec.revision,
-        approval,
-      }),
-      "--json",
-    ],
-    coldEnv,
-  );
-  expect(adopted.exitCode, adopted.stderr + adopted.stdout).toBe(0);
-  return { base, root, device, home, firstId, secondId };
+  await run([
+    "decision",
+    "adopt",
+    "--input",
+    JSON.stringify({ id: dec.id, expectRevision: dec.revision, approval }),
+    "--json",
+  ]);
+  const start = (
+    session: string,
+    extra: Readonly<Record<string, string>> = {},
+  ) =>
+    runForge(
+      root,
+      ["--hook", "hook.session-start"],
+      hookEnv(base, device, home, { FORGE_SESSION: session, ...extra }),
+      JSON.stringify({ cwd: root, session_id: session }),
+    );
+  return { base, root, device, home, firstId, start };
 }
 
 test("integration: session-start reuses an already-running daemon with identical output, stamps, and session identity", async () => {
-  const { base, root, device, home, firstId } = await createFixture();
+  const { base, root, device, home, firstId, start } = await createFixture();
   const key = randomBytes(32);
   const { address, keyPath } = protocol.daemonEndpoint(device);
   const engine = createForgeEngine();
@@ -258,17 +258,11 @@ test("integration: session-start reuses an already-running daemon with identical
     await engine.close();
   });
 
-  const payload = JSON.stringify({ cwd: root, session_id: "sess-unclaimed" });
-  const warm = await runForge(
-    root,
-    ["--hook", "hook.session-start"],
-    hookEnv(base, device, home, { FORGE_SESSION: "sess-unclaimed" }),
-    payload,
-  );
+  const warm = await start("sess-unclaimed");
   expect(warm.exitCode, warm.stderr + warm.stdout).toBe(0);
   const warmReply = parseReply(warm.stdout);
   expect(warmReply.ok).toBe(true);
-  const warmStamps = readStampFiles(device, root, "sess-unclaimed");
+  const warmStamps = readStamps(device, root, "sess-unclaimed");
   expect(warmStamps.ready).toBe("ready");
   expect(warmStamps.preflight).toBeDefined();
   expect(warmStamps.decisions).toBeDefined();
@@ -284,20 +278,11 @@ test("integration: session-start reuses an already-running daemon with identical
   expect(argvs).toContain("issue ready --limit 5 --json");
 
   calls.length = 0;
-  const cold = await runForge(
-    root,
-    ["--hook", "hook.session-start"],
-    hookEnv(base, device, home, {
-      FORGE_SESSION: "sess-unclaimed",
-      FORGE_DAEMON: "0",
-    }),
-    payload,
-  );
+  const cold = await start("sess-unclaimed", { FORGE_DAEMON: "0" });
   expect(cold.exitCode, cold.stderr + cold.stdout).toBe(0);
-  const coldReply = parseReply(cold.stdout);
   expect(calls.length).toBe(0);
-  expect(warmReply.result).toEqual(coldReply.result);
-  expect(readStampFiles(device, root, "sess-unclaimed")).toEqual(warmStamps);
+  expect(warmReply.result).toEqual(parseReply(cold.stdout).result);
+  expect(readStamps(device, root, "sess-unclaimed")).toEqual(warmStamps);
 
   const claimed = await runForge(
     root,
@@ -308,36 +293,16 @@ test("integration: session-start reuses an already-running daemon with identical
     }),
   );
   expect(claimed.exitCode, claimed.stderr + claimed.stdout).toBe(0);
-
-  const claimedPayload = JSON.stringify({
-    cwd: root,
-    session_id: "sess-claimed",
-  });
-  const warmClaimed = await runForge(
-    root,
-    ["--hook", "hook.session-start"],
-    hookEnv(base, device, home, { FORGE_SESSION: "sess-claimed" }),
-    claimedPayload,
-  );
+  const warmClaimed = await start("sess-claimed");
   expect(warmClaimed.exitCode, warmClaimed.stderr + warmClaimed.stdout).toBe(0);
-  expect(calls.length).toBeGreaterThanOrEqual(4);
-  for (const call of calls) {
-    expect(call.env.FORGE_SESSION).toBe("sess-claimed");
-  }
+  expect(calls.length).toBeGreaterThanOrEqual(5);
+  expect(calls.every((c) => c.env.FORGE_SESSION === "sess-claimed")).toBe(true);
   expect(
     calls.some((c) => c.argv.join(" ") === `issue orient ${firstId} --json`),
   ).toBe(true);
 
   calls.length = 0;
-  const coldClaimed = await runForge(
-    root,
-    ["--hook", "hook.session-start"],
-    hookEnv(base, device, home, {
-      FORGE_SESSION: "sess-claimed",
-      FORGE_DAEMON: "0",
-    }),
-    claimedPayload,
-  );
+  const coldClaimed = await start("sess-claimed", { FORGE_DAEMON: "0" });
   expect(coldClaimed.exitCode, coldClaimed.stderr + coldClaimed.stdout).toBe(0);
   expect(calls.length).toBe(0);
   expect(parseReply(warmClaimed.stdout).result).toEqual(
@@ -346,37 +311,20 @@ test("integration: session-start reuses an already-running daemon with identical
 }, 120_000);
 
 test("integration: session-start falls back to cold execution and never launches a daemon when absent", async () => {
-  const { base, root, device, home } = await createFixture();
+  const { base, device, start } = await createFixture();
   const { keyPath } = protocol.daemonEndpoint(device);
   const probeLog = join(base, "daemon-probes.log");
   const recorder =
     'import{appendFileSync}from"node:fs";if((process.argv[1]??"").includes("forge-daemon"))appendFileSync(process.env.FORGE_DAEMON_PROBE_LOG??"","x");';
-  const payload = JSON.stringify({ cwd: root, session_id: "sess-absent" });
-
-  const absent = await runForge(
-    root,
-    ["--hook", "hook.session-start"],
-    hookEnv(base, device, home, {
-      FORGE_SESSION: "sess-absent",
-      FORGE_DAEMON_PROBE_LOG: probeLog,
-      NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(recorder)}`,
-    }),
-    payload,
-  );
+  const absent = await start("sess-absent", {
+    FORGE_DAEMON_PROBE_LOG: probeLog,
+    NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(recorder)}`,
+  });
   expect(absent.exitCode, absent.stderr + absent.stdout).toBe(0);
   await Bun.sleep(250);
   expect(existsSync(probeLog)).toBe(false);
   expect(existsSync(daemonLaunchMarkerPath(keyPath))).toBe(false);
-
-  const cold = await runForge(
-    root,
-    ["--hook", "hook.session-start"],
-    hookEnv(base, device, home, {
-      FORGE_SESSION: "sess-absent",
-      FORGE_DAEMON: "0",
-    }),
-    payload,
-  );
+  const cold = await start("sess-absent", { FORGE_DAEMON: "0" });
   expect(cold.exitCode, cold.stderr + cold.stdout).toBe(0);
   expect(parseReply(absent.stdout).result).toEqual(
     parseReply(cold.stdout).result,
@@ -384,7 +332,7 @@ test("integration: session-start falls back to cold execution and never launches
 }, 120_000);
 
 test("integration: session-start falls back cleanly when a running daemon declines every call", async () => {
-  const { base, root, device, home } = await createFixture();
+  const { device, start } = await createFixture();
   const key = randomBytes(32);
   const { address, keyPath } = protocol.daemonEndpoint(device);
   let declined = 0;
@@ -402,25 +350,10 @@ test("integration: session-start falls back cleanly when a running daemon declin
   publishDaemonKey(keyPath, key);
   cleanups.push(() => server.close());
 
-  const payload = JSON.stringify({ cwd: root, session_id: "sess-decline" });
-  const result = await runForge(
-    root,
-    ["--hook", "hook.session-start"],
-    hookEnv(base, device, home, { FORGE_SESSION: "sess-decline" }),
-    payload,
-  );
+  const result = await start("sess-decline");
   expect(result.exitCode, result.stderr + result.stdout).toBe(0);
   expect(declined).toBeGreaterThanOrEqual(3);
-
-  const cold = await runForge(
-    root,
-    ["--hook", "hook.session-start"],
-    hookEnv(base, device, home, {
-      FORGE_SESSION: "sess-decline",
-      FORGE_DAEMON: "0",
-    }),
-    payload,
-  );
+  const cold = await start("sess-decline", { FORGE_DAEMON: "0" });
   expect(cold.exitCode, cold.stderr + cold.stdout).toBe(0);
   expect(parseReply(result.stdout).result).toEqual(
     parseReply(cold.stdout).result,
