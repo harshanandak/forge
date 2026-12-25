@@ -3,13 +3,20 @@ import { expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import type { SqlDatabase } from "../../../src/ports/store.ts";
 import type { FilesystemProbe } from "../../../src/adapters/store-sqlite/filesystem.ts";
 import {
   createSqliteStore,
   readStoreCopy,
   StoreRestoringError,
 } from "../../../src/adapters/store-sqlite/index.ts";
-import { runRawCopy } from "../../../src/assembly/store-copy.ts";
+import {
+  readStoreCopy as readLocalCopy,
+  runRawCopy,
+} from "../../../src/assembly/store-copy.ts";
+
+const sequence = (copy: SqlDatabase) =>
+  Number(copy.get("SELECT sequence FROM state_retention")?.sequence);
 
 function fixture() {
   const root = fs.mkdtempSync(join(tmpdir(), "store-copy-"));
@@ -21,13 +28,7 @@ function fixture() {
     db,
     path,
     root,
-    read: () =>
-      readStoreCopy(
-        path,
-        (copy) =>
-          Number(copy.get("SELECT sequence FROM state_retention")?.sequence),
-        runRawCopy,
-      ),
+    read: () => readStoreCopy(path, sequence, runRawCopy),
     [Symbol.dispose]() {
       db.close(true);
       fs.rmSync(root, { recursive: true, force: true });
@@ -45,7 +46,7 @@ test("a WAL store opens after its last connection closes", async () => {
   expect(await f.read()).toBe(43);
 }, 10000);
 
-test.skipIf(process.platform === "win32").each(["DELETE", "WAL"])(
+test.each(["DELETE", "WAL"])(
   "a read keeps this process's open %s transaction locked against another process",
   async (mode) => {
     using f = fixture();
@@ -68,14 +69,44 @@ try {
     };
     f.db.exec("BEGIN IMMEDIATE; UPDATE state_retention SET sequence=43");
     expect(rival()).toBe("SQLITE_BUSY");
-    expect(await f.read()).toBe(42);
+    expect(await readLocalCopy(f.path, sequence)).toBe(42);
     expect(rival()).toBe("SQLITE_BUSY");
     f.db.exec("COMMIT");
     expect(rival()).toBe("written");
-    expect(await f.read()).toBe(143);
+    expect(await readLocalCopy(f.path, sequence)).toBe(143);
   },
   20000,
 );
+
+test.skipIf(process.platform !== "win32")(
+  "a Windows read starts no helper process",
+  async () => {
+    using f = fixture();
+    const runtime = process.execPath;
+    using _runtime = {
+      [Symbol.dispose]() {
+        process.execPath = runtime;
+      },
+    };
+    process.execPath = join(f.root, "absent.exe");
+    expect(await readLocalCopy(f.path, sequence)).toBe(42);
+  },
+  10000,
+);
+
+test("a refused read leaves the store free to rename and delete", async () => {
+  using f = fixture();
+  await expect(
+    readLocalCopy(f.path, () => {
+      throw new Error("refused by the reader");
+    }),
+  ).rejects.toThrow("refused by the reader");
+  f.db.close(true);
+  const moved = join(f.root, "moved.sqlite");
+  fs.renameSync(f.path, moved);
+  fs.rmSync(moved);
+  expect(fs.readdirSync(f.root)).toEqual([]);
+}, 10000);
 
 test("a store replaced during the read is refused", async () => {
   using f = fixture();
