@@ -110,6 +110,7 @@ const enabled: ConfigDocument = {
   },
 };
 const discovery = new Set(discoveryOperations.map(({ op }) => op));
+const everyProject = new Set(["cloud.remote-hold"]);
 const profiles = [
   {
     name: "default",
@@ -123,7 +124,9 @@ const profiles = [
 for (const { name, config, owners } of profiles) {
   test(`the ${name} profile publishes the registry CLI and MCP identities`, async () => {
     const selected = operations.filter(
-      (op) => "blockId" in op && owners.includes(op.blockId),
+      (op) =>
+        "blockId" in op &&
+        (owners.includes(op.blockId) || everyProject.has(op.declaredOp)),
     );
     const expected: Identities = {
       cli: selected.flatMap(({ cli }) => (cli === null ? [] : [cli])).sort(),

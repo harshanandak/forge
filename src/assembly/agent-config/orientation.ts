@@ -203,6 +203,7 @@ function createCliRunner(
   session: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  options?: { readonly daemon?: "0" | "existing"; readonly device?: string },
 ) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
@@ -210,7 +211,9 @@ function createCliRunner(
     ),
   );
   env.FORGE_SESSION = session;
-  env.FORGE_DAEMON = "0";
+  if (options?.device !== undefined) env.FORGE_DEVICE_ROOT = options.device;
+  env.FORGE_DAEMON =
+    process.env.FORGE_DAEMON === "0" ? "0" : (options?.daemon ?? "0");
   const cli = process.argv[1];
   if (!cli || !isAbsolute(cli)) throw new Error("Missing Forge CLI entrypoint");
   const port = createProcessPort({
@@ -371,8 +374,16 @@ export async function readPreflight(
   };
 }
 
-async function orient(root: string, session: string, signal?: AbortSignal) {
-  const command = createCliRunner(root, session, 10000, signal);
+async function orient(
+  root: string,
+  device: string,
+  session: string,
+  signal?: AbortSignal,
+) {
+  const command = createCliRunner(root, session, 10000, signal, {
+    daemon: "existing",
+    device,
+  });
   const operations = await readOperations(command);
   const nouns = operations
     .filter(
@@ -496,7 +507,7 @@ export async function sessionStart(
     if (entryIdentity(preflightFile)) removeDurable(preflightFile);
     if (entryIdentity(decisionsFile)) removeDurable(decisionsFile);
     if (entryIdentity(shownFile)) removeDurable(shownFile);
-    const { body, preflight } = await orient(target, session, signal);
+    const { body, preflight } = await orient(target, device, session, signal);
     signal?.throwIfAborted();
     ensurePrivateDirectory(dirname(file));
     if (preflight?.snapshotRev) {

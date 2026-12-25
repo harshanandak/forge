@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { readStoreCopy } from "../adapters/store-sqlite/index.ts";
+import { errorCode } from "../adapters/fs/durable-io.ts";
+import { StoreRestoringError } from "../adapters/store-sqlite/index.ts";
 import { workFamilyDeclarations } from "../blocks/work/state-families.ts";
 import { validateWorkRecord } from "../blocks/work/validation.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
 import {
   assertStoreSchema,
+  NewerStoreError,
   stateMigrations,
 } from "../core/state/migrations.ts";
 import { parseRestoreJson } from "../core/state/restore-json.ts";
@@ -13,6 +15,7 @@ import {
   validateStateRecord,
 } from "../generated/validators.ts";
 import type { SqlDatabase, SqlRow } from "../ports/store.ts";
+import { readStoreCopy } from "./store-copy.ts";
 
 export type MirrorRecord = {
   value: Record<string, unknown>;
@@ -147,7 +150,13 @@ function snapshot(db: SqlDatabase, approved: Approval) {
     const family =
       row.namespace === work ? work + "/lease" : unknownFamily(row);
     const checked = validateLeaseRecord(parse(row, family));
-    if (!checked.ok || row.namespace !== work) refuse(family);
+    if (
+      !checked.ok ||
+      row.namespace !== work ||
+      checked.value.subject !== row.key ||
+      checked.value.generation !== Number(row.revision)
+    )
+      refuse(family);
     skip(family);
   }
   const eventHighWaterMark = Number(
@@ -168,6 +177,23 @@ function snapshot(db: SqlDatabase, approved: Approval) {
   };
 }
 
+function sourceFailure(error: unknown, refusal: unknown) {
+  if (error instanceof StoreRestoringError)
+    return new StoreRestoringError(error.message);
+  if (error instanceof NewerStoreError)
+    return new Error("Mirror source store was written by a newer Forge");
+  const code = errorCode(error);
+  if (error instanceof Error && error === refusal && code === undefined) {
+    Reflect.deleteProperty(error, "cause");
+    return error;
+  }
+  const message =
+    "Mirror source store could not be read; check that it is a readable store file";
+  return code && /^[A-Z][A-Z0-9_]*$/.test(code)
+    ? Object.assign(new Error(`${message} (${code})`), { code })
+    : new Error(message);
+}
+
 export async function readMirrorSource(
   path: string,
   approved: Approval,
@@ -179,7 +205,19 @@ export async function readMirrorSource(
   eventHighWaterMark: number;
   sourceDigest: string;
 }> {
-  return readStoreCopy(path, (db) => snapshot(db, approved));
+  let refusal: unknown;
+  try {
+    return await readStoreCopy(path, (db) => {
+      try {
+        return snapshot(db, approved);
+      } catch (error) {
+        refusal = error;
+        throw error;
+      }
+    });
+  } catch (error) {
+    throw sourceFailure(error, refusal);
+  }
 }
 
 export function mirrorDelta(

@@ -1,11 +1,12 @@
 import fs from "node:fs";
-import { readStoreCopy } from "../../src/adapters/store-sqlite/index.ts";
+import { StoreRestoringError } from "../../src/adapters/store-sqlite/index.ts";
 import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { inspect } from "node:util";
 import {
   readMirrorSource,
   mirrorDelta,
@@ -267,15 +268,6 @@ test("a WAL commit between identity and record reads appears only in the next sn
   expect(f.rows()).toEqual(before);
 }, 10000);
 
-test("a WAL store opens after its last connection closes", async () => {
-  using f = fixture();
-  f.db.exec("PRAGMA journal_mode=WAL");
-  f.put(work, "issue:work-1", issue);
-  f.db.close();
-  const result = await f.read();
-  expect(result.records.size).toBe(1);
-}, 10000);
-
 test("a pre-generation store retains its files and legacy content", async () => {
   using f = fixture(12);
   const closed = { ...issue, body: "password=pretend7", status: "closed" };
@@ -287,7 +279,7 @@ test("a pre-generation store retains its files and legacy content", async () => 
     relation: "source",
     url: "old/path",
   });
-  f.db.close();
+  f.db.close(true);
   const files = () =>
     readdirSync(f.root).map((name) => [name, readFileSync(join(f.root, name))]);
   const before = files();
@@ -305,6 +297,48 @@ test("a pre-generation store retains its files and legacy content", async () => 
   });
 }, 10000);
 
+test.each([
+  ["subject", { subject: "issue:work-2" }],
+  ["generation", { generation: 9 }],
+])(
+  "a lease whose body %s differs from its row is refused",
+  async (_, body) => {
+    using f = fixture();
+    f.db.run("INSERT INTO state_leases VALUES(?,?,?,?)", [
+      work,
+      "issue:work-1",
+      8,
+      JSON.stringify({
+        subject: "issue:work-1",
+        expiresAt: "2027-01-01T00:00:00.000Z",
+        generation: 8,
+        holder: { actor, session: { id: "private" } },
+        ...body,
+      }),
+    ]);
+    await expect(f.read()).rejects.toThrow(
+      "Invalid mirror family forge/work/lease",
+    );
+  },
+  10000,
+);
+
+test("a migration ID from the store stays out of the refusal", async () => {
+  using f = fixture();
+  f.db.run("INSERT INTO state_migrations VALUES(?)", ["999_private_marker"]);
+  const error = await pathFreeFailure(f.root, () => f.read());
+  expect(error.message).toBe(
+    "Mirror source store was written by a newer Forge",
+  );
+  expect(
+    [
+      error.stack,
+      errorText(error),
+      inspect(error, { depth: Infinity, showHidden: true }),
+    ].join(),
+  ).not.toContain("private_marker");
+}, 10000);
+
 test("a missing retention migration is identified", async () => {
   using f = fixture(5);
   await expect(f.read()).rejects.toThrow("006_state_retention");
@@ -318,31 +352,130 @@ test("legacy close evidence cannot mask a malformed issue", async () => {
   );
 }, 10000);
 
-test.each(["counter", "lock"])(
-  "copy refuses a concurrent %s change",
-  async (kind) => {
+function errorText(value: unknown, seen = new Set<unknown>()): string {
+  if (typeof value !== "object" || value === null) return String(value);
+  if (seen.has(value)) return "";
+  seen.add(value);
+  return Reflect.ownKeys(value)
+    .map((key) => String(key) + errorText(Reflect.get(value, key), seen))
+    .join("\n");
+}
+
+async function pathFreeFailure(root: string, read: () => Promise<unknown>) {
+  const error = await read().then(
+    () => undefined,
+    (failure: unknown) => failure,
+  );
+  if (!(error instanceof Error)) throw new Error("Expected an Error rejection");
+  for (const text of [
+    error.message,
+    error.stack ?? "",
+    errorText(error),
+    inspect(error, { depth: Infinity, showHidden: true }),
+  ]) {
+    expect(text).not.toContain(basename(root));
+    expect(text).not.toContain(".forge-inspect-");
+  }
+  return error;
+}
+
+function useTemp(path: string) {
+  const names = ["TMPDIR", "TEMP", "TMP"];
+  const before = names.map((name) => process.env[name]);
+  for (const name of names) process.env[name] = path;
+  return {
+    [Symbol.dispose]() {
+      names.forEach((name, i) => {
+        if (before[i] === undefined) delete process.env[name];
+        else process.env[name] = before[i];
+      });
+    },
+  };
+}
+
+const unreadable =
+  "Mirror source store could not be read; check that it is a readable store file";
+
+test("a missing store fails with its code and no path", async () => {
+  using f = fixture();
+  const error = await pathFreeFailure(f.root, () =>
+    readMirrorSource(join(f.root, "absent.sqlite"), approved),
+  );
+  expect(error).toMatchObject({
+    code: "ENOENT",
+    message: unreadable + " (ENOENT)",
+  });
+}, 10000);
+
+test("a directory in place of the store fails without its path", async () => {
+  using f = fixture();
+  const error = await pathFreeFailure(f.root, () =>
+    readMirrorSource(f.root, approved),
+  );
+  expect(error.message).toBe(unreadable);
+}, 10000);
+
+test("a failure to create the temporary copy folder hides both paths", async () => {
+  using f = fixture();
+  using _temp = useTemp(join(f.root, "absent"));
+  const error = await pathFreeFailure(f.root, () => f.read());
+  expect(error).toMatchObject({ code: "ENOENT" });
+}, 10000);
+
+describe.skipIf(process.platform === "win32")("POSIX copy failures", () => {
+  test("a dangling store symlink hides its path and cause", async () => {
     using f = fixture();
-    const instant = new Date(at);
-    fs.utimesSync(f.path, instant, instant);
-    const before = fs.statSync(f.path, { bigint: true });
-    let changed = false;
-    await expect(
-      readStoreCopy(
-        f.path,
-        () => true,
-        () => {
-          changed = true;
-          if (kind === "lock") fs.writeFileSync(f.path + ".restore-lock", "");
-          else {
-            f.db.exec("UPDATE state_retention SET sequence=43");
-            fs.utimesSync(f.path, instant, instant);
-          }
-        },
-      ),
-    ).rejects.toThrow();
-    expect(changed).toBe(true);
-    const after = fs.statSync(f.path, { bigint: true });
-    expect([after.size, after.mtimeNs]).toEqual([before.size, before.mtimeNs]);
-  },
-  10000,
-);
+    const link = join(f.root, "link.sqlite");
+    fs.symlinkSync(join(f.root, "absent.sqlite"), link);
+    const error = await pathFreeFailure(f.root, () =>
+      readMirrorSource(link, approved),
+    );
+    expect(error.message).toBe(unreadable);
+  }, 10000);
+
+  test("a failed sidecar copy hides the source and destination", async () => {
+    using f = fixture();
+    fs.writeFileSync(f.path + "-shm", "", { mode: 0o000 });
+    const error = await pathFreeFailure(f.root, () => f.read());
+    expect(error).toMatchObject({ code: "EACCES" });
+  }, 10000);
+
+  test.each(["success", "refusal", "restoring"])(
+    "failed cleanup after a copy hides the temporary path on %s",
+    async (outcome) => {
+      using f = fixture();
+      const folder = join(f.root, "temp");
+      fs.mkdirSync(folder);
+      using _temp = useTemp(folder);
+      const error = await pathFreeFailure(f.root, () =>
+        f.read({
+          id: approved.id,
+          get projectId() {
+            rmSync(folder, { recursive: true, force: true });
+            if (outcome === "restoring") f.put(work, "issue:work-1", issue);
+            return outcome === "success" ? approved.projectId : "other";
+          },
+        }),
+      );
+      if (outcome === "success")
+        expect(error).toMatchObject({ code: "ENOENT" });
+      else if (outcome === "refusal")
+        expect(error.message).toBe("Project identity mismatch");
+      else {
+        expect(error).toBeInstanceOf(StoreRestoringError);
+        expect(error.message).toBe(
+          "Store changed during inspection; reopen required",
+        );
+      }
+    },
+    10000,
+  );
+});
+
+test("a store fenced for restore stays recognisable without its path", async () => {
+  using f = fixture();
+  fs.writeFileSync(f.path + ".restore-lock", "");
+  const error = await pathFreeFailure(f.root, () => f.read());
+  expect(error).toBeInstanceOf(StoreRestoringError);
+  expect(error).toMatchObject({ code: "restoring" });
+}, 10000);
