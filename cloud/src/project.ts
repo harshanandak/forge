@@ -1,3 +1,4 @@
+import { applyV3 } from "./v3-apply.ts";
 import { inventoryPageV3 } from "./v3-inventory.ts";
 import { authorize as authorizePublisher, publisher } from "./v3-publisher.ts";
 import { reserved, refused } from "./mirror/index.ts";
@@ -278,6 +279,7 @@ import {
   leaseV3,
   PROVISIONED,
   provisionV3,
+  PAGE_BYTES,
   publishV3,
   readV3GlobalControl,
   readV3Root,
@@ -394,6 +396,8 @@ export const STATUS: Record<string, number> = {
   QUOTA_EXHAUSTED: 503,
   RATE_LIMITED: 429,
   STORAGE_LIMIT_EXCEEDED: 503,
+  BATCH_TOO_LARGE: 413,
+  ISSUE_TOO_LARGE: 413,
   INPUT_CONFLICT: 409,
   WRONG_SCOPE: 403,
   APPROVAL_REQUIRED: 409,
@@ -2187,13 +2191,14 @@ export class Project {
     const route = new URL(request.url).pathname.split("/")[3];
     const response =
       carriesPublisher(request) &&
-      !(route === "inventory" && request.method === "GET")
+      !(route === "inventory" && request.method === "GET") &&
+      !(route === "apply" && request.method === "POST")
         ? Response.json(
             failed(fail("AUTH_FORBIDDEN", "Publisher token refused").error),
             { status: 403 },
           )
         : await this.#fetchProject(request);
-    if (route === "publisher" || route === "inventory")
+    if (route === "publisher" || route === "inventory" || route === "apply")
       response.headers.set("Cache-Control", "no-store");
     return response;
   }
@@ -2282,9 +2287,10 @@ export class Project {
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
       }
-      if (route === "inventory") {
-        if (request.method !== "GET" || segments.length !== 4 || !pathProject)
-          throw fail("UNKNOWN_COMMAND", "Unknown inventory route");
+      if (route === "inventory" || route === "apply") {
+        const method = route === "apply" ? "POST" : "GET";
+        if (request.method !== method || segments.length !== 4 || !pathProject)
+          throw fail("UNKNOWN_COMMAND", `Unknown ${route} route`);
         const project =
           this.#ownProjects.length === 1 ? this.#ownProjects[0] : undefined;
         const prefix = idPrefixOf(this.#env, project);
@@ -2302,14 +2308,30 @@ export class Project {
           throw fail("AUTH_FORBIDDEN", "Publisher login required");
         const db = writableStore(this.#storage);
         const seal = this.#seal();
-        authorizePublisher(
-          db,
-          seal,
-          project,
-          request.headers.get("X-Forge-Publisher-Source") ?? "",
-          token,
-          Date.now(),
-        );
+        const source = request.headers.get("X-Forge-Publisher-Source") ?? "";
+        const authorize = () =>
+          authorizePublisher(db, seal, project, source, token, Date.now());
+        authorize();
+        if (route === "apply") {
+          if (!isLocalSourceProject(this.#env, project))
+            throw fail(
+              "INPUT_CONFLICT",
+              "This project is not published from a local Forge store",
+            );
+          const input = object(
+            await bounded(request, PAGE_BYTES, "BATCH_TOO_LARGE", true),
+          );
+          const image = this.#image(db, seal);
+          const head = image.head;
+          const now = this.#clock();
+          const host = { project, source, prefix, now, authorize };
+          try {
+            const value = applyV3(db, seal, image, input, host);
+            return Response.json({ ok: true, value: settled(value) });
+          } finally {
+            if (image.head !== head) await this.#afterCommit(image, head);
+          }
+        }
         const value = inventoryPageV3(
           db,
           this.#image(db, seal),

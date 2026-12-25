@@ -316,7 +316,7 @@ export function createConfiguredWorker(
     ) {
       if (
         carriesPublisher(request) ||
-        routeOf(new URL(request.url).pathname) === "inventory"
+        ["inventory", "apply"].includes(routeOf(new URL(request.url).pathname))
       )
         return worker.fetch(request, env);
       request = stripAgentHeaders(request);

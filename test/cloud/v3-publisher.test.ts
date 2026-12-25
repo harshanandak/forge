@@ -91,8 +91,8 @@ test("publisher never reaches device, MCP or admin routes", async () => {
     "mcp",
   ]))
     expect((await call(fake, {}, route)).status, route).toBe(403);
-  for (const route of ["inventory", "apply"])
-    expect((await call(fake, {}, route)).status).toBe(404);
+  expect((await call(fake, {}, "inventory")).status).toBe(404);
+  expect((await call(fake, {}, "apply")).status).toBe(401);
 });
 test("only configured owner mints on a restored project and admin only revokes", async () => {
   const { call, f, device, mint, owner } = await setup();

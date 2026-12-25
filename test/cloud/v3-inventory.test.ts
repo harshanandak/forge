@@ -359,14 +359,20 @@ test("cold inventory reads the signed R2 restore", async () => {
   });
   expect(effects()).toEqual(noWrites);
 });
-test("configured OAuth refuses inventory before OAuth or object lookup", async () => {
+test("configured OAuth refuses inventory and apply before OAuth or object lookup", async () => {
   await import("../adapters/workers-oauth/harness.ts");
   const { createConfiguredWorker } =
     await import("../../cloud/src/adapters/workers-oauth/compose.ts");
   const worker = createConfiguredWorker();
-  for (const token of ["oauth", "admin"]) {
+  for (const [method, route, token] of [
+    ["GET", "inventory", "oauth"],
+    ["GET", "inventory", "admin"],
+    ["POST", "apply", "oauth"],
+    ["POST", "apply", "admin"],
+  ] as const) {
     const response = await worker.fetch(
-      new Request("https://fixture.example/p/a/inventory", {
+      new Request("https://fixture.example/p/a/" + route, {
+        method,
         headers: { authorization: "Bearer " + token },
       }),
       {
