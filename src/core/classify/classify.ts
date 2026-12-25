@@ -20,6 +20,7 @@ export interface ClassifyOptions {
 }
 
 export interface ClassifyResult {
+  readonly hasNonPiiFinding: boolean;
   readonly label: ClassificationLabel;
   readonly findings: readonly ClassifyFinding[];
   readonly rendered: string;
@@ -157,7 +158,6 @@ function decodeBase64Url(blob: string): string | undefined {
     .replaceAll("-", "+")
     .replaceAll("_", "/")
     .replace(/=+$/, "");
-  if (normalized.length % 4 === 1) return undefined;
   const bytes: number[] = [];
   let buffer = 0;
   let bits = 0;
@@ -174,9 +174,8 @@ function decodeBase64Url(blob: string): string | undefined {
 }
 
 function decodeHexLossy(blob: string): string | undefined {
-  if (blob.length % 2 !== 0) return undefined;
   const bytes: number[] = [];
-  for (let index = 0; index < blob.length; index += 2) {
+  for (let index = 0; index + 1 < blob.length; index += 2) {
     const byte = Number.parseInt(blob.slice(index, index + 2), 16);
     if (Number.isNaN(byte)) return undefined;
     bytes.push(byte);
@@ -185,11 +184,7 @@ function decodeHexLossy(blob: string): string | undefined {
 }
 
 function isHexCandidate(blob: string): boolean {
-  return (
-    blob.length >= MIN_ENCODED_LENGTH &&
-    blob.length % 2 === 0 &&
-    HEX_BLOB.test(blob)
-  );
+  return blob.length >= MIN_ENCODED_LENGTH && HEX_BLOB.test(blob);
 }
 
 interface FragmentToken {
@@ -449,6 +444,9 @@ export function classify(
   collectRuleFindings(normalized, COMPILED_RULES, raw);
   collectDenylistFindings(normalized, denylist, raw);
   collectEncodedFindings(normalized, denylist, raw);
+  const hasNonPiiFinding = raw.some(
+    ({ rule }) => rule !== "pii/EMAIL_ADDRESS" && rule !== "pii/PHONE_NUMBER",
+  );
   const merged = mergeFindings(raw);
   const declaredLabel: ClassificationLabel =
     options.declaredLabel ?? DEFAULT_CLASSIFICATION_LABEL;
@@ -460,6 +458,7 @@ export function classify(
     declaredLabel === "secret-denied" ||
     !atOrBelowClassification(declaredLabel, ceiling);
   return {
+    hasNonPiiFinding,
     label,
     findings: merged.map((finding) => ({
       rule: finding.rule,
