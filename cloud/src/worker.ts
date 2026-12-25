@@ -213,6 +213,8 @@ const legacyWorker = {
   ): Promise<Response> {
     const inventory = PATH.exec(new URL(request.url).pathname);
     if (inventory?.[2] === "inventory" && !inventory[3]) {
+      const held = ingressFormatRefusal(request, env);
+      if (held) return held;
       if (request.method !== "GET")
         return unauthorized(request, "UNKNOWN_COMMAND", "Unknown route", 404);
       const project = inventory[1]!;
