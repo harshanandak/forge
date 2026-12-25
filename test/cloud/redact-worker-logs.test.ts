@@ -172,6 +172,93 @@ test("redactText leaves ordinary log lines, ids and hashes unchanged", () => {
     assert.equal(redactText(line), line);
 }, 5_000);
 
+test("redactText removes labelled secrets joined to a bearer token", () => {
+  const exact = redactText("Bearer aaaaaaaaaaaa_password=abc!rest");
+  assert.ok(!exact.includes("aaaaaaaaaaaa"), exact);
+  assert.ok(!exact.includes("abc"), exact);
+  assert.ok(!exact.includes("rest"), exact);
+  assert.ok(exact.includes("[REDACTED]"), exact);
+
+  const joinedCases = [
+    "Bearer aaaaaaaaaaaa_password=abc!rest",
+    "Bearer aaaaaaaaaaaapassword=abc!rest",
+    "Bearer aaaaaaaaaaaa_token:abc!rest",
+    "Bearer aaaaaaaaaaaa-secret: abc!rest",
+    'Bearer aaaaaaaaaaaa_x-api-key="abc def!rest"',
+    'Bearer aaaaaaaaaaaa_client_secret: "abc def!rest"',
+    "Bearer aaaaaaaaaaaa_ADMIN_TOKEN='abc def!rest'",
+    'Bearer aaaaaaaaaaaa_CLOUD_KEK_V1 = "abc!rest"',
+    "Bearer aaaaaaaaaaaa_x-forge-token=abc!rest",
+    "Bearer aaaaaaaaaaaa_session_token:abc!rest",
+  ];
+  for (const input of joinedCases) {
+    const out = redactText(`sent ${input} ok`);
+    for (const fragment of ["aaaaaaaaaaaa", "abc", "def", "rest"])
+      assert.ok(!out.includes(fragment), `${input} -> ${out}`);
+    assert.ok(out.startsWith("sent Bearer "), `${input} -> ${out}`);
+    assert.ok(out.endsWith(" ok"), `${input} -> ${out}`);
+  }
+
+  for (const headerJoined of [
+    "Bearer aaaaaaaaaaaa_authorization=abc!rest",
+    "Bearer aaaaaaaaaaaa_set-cookie:abc!rest",
+  ]) {
+    const out = redactText(`sent ${headerJoined} ok`);
+    for (const fragment of ["aaaaaaaaaaaa", "abc", "rest"])
+      assert.ok(!out.includes(fragment), `${headerJoined} -> ${out}`);
+    assert.ok(out.startsWith("sent Bearer "), `${headerJoined} -> ${out}`);
+    assert.ok(out.includes("[REDACTED]"), `${headerJoined} -> ${out}`);
+  }
+
+  for (const reverse of [
+    "token=Bearer aaaaaaaaaaaa1234 ok",
+    "x-forge-token: Bearer aaaaaaaaaaaa1234 ok",
+    "--var FORGE_TOKEN=Bearer aaaaaaaaaaaa1234 ok",
+  ]) {
+    const out = redactText(reverse);
+    assert.ok(!out.includes("aaaaaaaaaaaa1234"), `${reverse} -> ${out}`);
+    assert.ok(out.endsWith(" ok"), `${reverse} -> ${out}`);
+  }
+}, 5_000);
+
+test("redactText still redacts ordinary bearer tokens including padding and trailing text", () => {
+  assert.equal(redactText("Bearer fakebearervalue01"), "Bearer [REDACTED]");
+  assert.equal(
+    redactText("Bearer ZmFrZS1iZWFyZXItdG9rZW4="),
+    "Bearer [REDACTED]",
+  );
+  assert.equal(
+    redactText("Bearer ZmFrZS1iZWFyZXItdG9rZW4=="),
+    "Bearer [REDACTED]",
+  );
+  assert.equal(
+    redactText("sent Bearer ZmFrZS1iZWFyZXItdG9rZW4== after token"),
+    "sent Bearer [REDACTED] after token",
+  );
+  assert.equal(
+    redactText('{"msg":"Bearer ZmFrZS1iZWFyZXItdG9rZW4==","status":"ok"}'),
+    '{"msg":"Bearer [REDACTED]","status":"ok"}',
+  );
+}, 5_000);
+
+test("redactText leaves ordinary bearer-adjacent log lines unchanged", () => {
+  for (const line of [
+    "Bearer short",
+    "bearer ok",
+    "[wrangler:info] POST /p/demo/events 201 Created (12ms)",
+    "worker ready status=200 retries=0",
+    "user bearer_count=42 elapsed=15ms",
+  ])
+    assert.equal(redactText(line), line);
+}, 5_000);
+
+test("redactText finishes on a long line without a match", () => {
+  const longPlain = "a".repeat(100_000);
+  assert.equal(redactText(longPlain), longPlain);
+  const longBearerPrefix = "bearer short ".repeat(8_000);
+  assert.equal(redactText(longBearerPrefix), longBearerPrefix);
+}, 5_000);
+
 test("redactWorkerLogs uploads only named log files and skips state dirs and unrelated files", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-redact-"));
   try {
