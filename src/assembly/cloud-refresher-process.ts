@@ -32,17 +32,19 @@ import { cloudReplyCacheSecurity } from "./cloud-replica.ts";
 import { CLOUD_REPLY_CACHED_READS } from "./cloud-reply-reads.ts";
 import {
   CLOUD_REPLY_REFRESH_ACTOR,
-  CLOUD_REPLY_REFRESH_CYCLE_MS,
   CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS,
   CLOUD_REPLY_REFRESH_HOT_LIMIT,
   CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
   CLOUD_REPLY_REFRESH_IDLE_MS,
   cloudReplyChangedTargets,
+  cloudReplyRefreshPauseMs,
   cloudReplyResyncTargets,
   createCloudReplyRefreshCapacity,
+  createCloudReplyRefreshPause,
   createCloudReplyRefresher,
   validCloudReplyResult,
   type CloudReplyRefreshCapacity,
+  type CloudReplyRefreshWait,
   type CloudReplyRefresher,
 } from "./cloud-refresher.ts";
 import {
@@ -163,8 +165,13 @@ export function readCloudReplyRefresherConfig(
 }
 
 const CLOUD_REPLY_REFRESH_STAMP_MS = CLOUD_REPLY_REFRESH_RESPAWN_MS / 2;
-const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+const sleep: CloudReplyRefreshWait = (ms, signal) =>
+  new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => clearTimeout(timer), {
+      once: true,
+    });
+  });
 const swallow = (): void => {};
 const closeQuietly = (cache: ReplyCache): void => {
   try {
@@ -222,7 +229,7 @@ export async function runCloudReplyRefresherProcess(
   env: Readonly<Record<string, string | undefined>> = process.env,
   options: {
     readonly now?: () => number;
-    readonly wait?: (ms: number) => Promise<void>;
+    readonly wait?: CloudReplyRefreshWait;
     readonly fetch?: CloudFetch;
     readonly socketFactory?: SyncSocketFactoryPort;
     readonly syncTimers?: SyncSocketTimers;
@@ -235,6 +242,7 @@ export async function runCloudReplyRefresherProcess(
   const config: ParsedCloudReplyRefresherConfig = parsed;
   const now = options.now ?? Date.now;
   const wait = options.wait ?? sleep;
+  const supervisor = createCloudReplyRefreshPause(wait);
   const initialKeys: ReplyCacheKey[] = config.projects.map((project) => ({
     origin: config.origin,
     identity: project.identity,
@@ -354,17 +362,10 @@ export async function runCloudReplyRefresherProcess(
           ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
         }),
       });
-      let stopped = false;
-      let wake!: () => void;
-      const waking = new Promise<void>((resolve) => {
-        wake = resolve;
-      });
-      const controlledWait = (ms: number): Promise<void> =>
-        stopped ? Promise.resolve() : Promise.race([wait(ms), waking]);
       const refresher = createCloudReplyRefresher({
         cache,
         now,
-        wait: controlledWait,
+        wait,
         fatal: authRefresherFailure,
         capacity,
         fetch: async (row, input) =>
@@ -436,15 +437,12 @@ export async function runCloudReplyRefresherProcess(
         refresher,
         sync,
         running,
-        stop: () => {
-          stopped = true;
-          refresher.stop();
-          wake();
-        },
+        stop: () => refresher.stop(),
         settled: false,
       };
       void running.then(() => {
         active.settled = true;
+        supervisor.end();
       });
       runtime.active = active;
       return "started";
@@ -596,6 +594,21 @@ export async function runCloudReplyRefresherProcess(
     }
   }
 
+  async function waitForNextScan(): Promise<void> {
+    const served = [...runtimes.values()];
+    if (served.some((runtime) => runtime.active?.settled === true)) return;
+    const at = now();
+    const stampTimes = served
+      .filter((runtime) => runtime.active !== undefined)
+      .map(
+        (runtime) => (runtime.stampedAt ?? at) + CLOUD_REPLY_REFRESH_STAMP_MS,
+      );
+    const retryTimes = [...retryAt.values()].filter((dueAt) => dueAt > at);
+    await supervisor.pause(
+      cloudReplyRefreshPauseMs(at, [...stampTimes, ...retryTimes]),
+    );
+  }
+
   let scanFailed = false;
   try {
     for (;;) {
@@ -605,7 +618,7 @@ export async function runCloudReplyRefresherProcess(
         ![...runtimes.values()].some((runtime) => runtime.active !== undefined)
       )
         break;
-      await wait(CLOUD_REPLY_REFRESH_CYCLE_MS);
+      await waitForNextScan();
     }
   } catch {
     scanFailed = true;
