@@ -1,3 +1,4 @@
+import { attendedSession } from "../support/attended-session.ts";
 import { open as openReportAssembly } from "../blocks/report/fixtures.ts";
 import { cliOperation } from "../../src/contract/mcp.ts";
 import {
@@ -5891,6 +5892,7 @@ for (const point of ["approval", "registration"] as const)
           return Promise.resolve(true);
         });
         try {
+          using _session = attendedSession();
           const result = await assembly.catalog.invoke(
             r.request(
               RECOVER,
