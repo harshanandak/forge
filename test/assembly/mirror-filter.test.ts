@@ -4,7 +4,10 @@ import {
   filterMirrorSource,
   MIRROR_FILTER_VERSION,
 } from "../../src/assembly/mirror-filter.ts";
-import type { MirrorRecord } from "../../src/assembly/mirror-source.ts";
+import {
+  mirrorDelta,
+  type MirrorRecord,
+} from "../../src/assembly/mirror-source.ts";
 import { secretShapePolicy } from "../../src/blocks/agent-config/secrets.ts";
 import { MAX_CLASSIFY_INPUT_LENGTH } from "../../src/core/classify/classify.ts";
 import { DETECTOR_RULES } from "../../src/core/classify/rules.ts";
@@ -230,6 +233,7 @@ test("allowed fields with wrong type or shape hold the record", () => {
     const result = filterMirrorSource(snapshot([[issue, bad]]));
     expect(result.records.size).toBe(0);
     expect(result.report.byReason).toEqual({
+      held: 0,
       repeated: 0,
       tooLong: 0,
       suspicious: 0,
@@ -326,3 +330,81 @@ test("a link to a held issue reveals only its id", () => {
   expect(serialized).not.toContain("secret parent title text");
   expect(serialized).not.toContain(marker);
 }, 5000);
+
+test("a body secret repeated only in another body leaves the second issue uploadable", () => {
+  const secret = "xk9mP2qR7vL4";
+  const second = "forge/work/issue:work-2";
+  const result = filterMirrorSource(
+    snapshot([
+      [issue, fullIssue("work-1", { body: "password=" + secret })],
+      [second, fullIssue("work-2", { body: "check " + secret })],
+    ]),
+  );
+  expect([...result.records.keys()]).toEqual([second]);
+  expect(result.report.byReason.suspicious).toBe(1);
+  expect(result.report.byReason.repeated).toBe(0);
+}, 5000);
+
+for (const digit of ["7", "123"])
+  test(`a ${digit.length}-digit secret holds its source and is omitted from repeat searches`, () => {
+    const result = filterMirrorSource(
+      snapshot([
+        [issue, fullIssue("work-1", { body: "password=" + digit })],
+        [
+          "forge/work/issue:work-2",
+          fullIssue("work-2", { title: "step " + digit }),
+        ],
+        ["forge/work/issue:work-3", fullIssue("work-3", { labels: [digit] })],
+      ]),
+    );
+    expect(result.records.size).toBe(2);
+    expect(result.report.byReason.suspicious).toBe(1);
+    expect(
+      result.report.byDetector.get("forge/named-secret")?.omitted,
+    ).toBeGreaterThan(0);
+  }, 5000);
+
+test("a newly held issue is deleted by mirrorDelta and its non-sensitive id stays in parent and dependsOn", () => {
+  const child = "forge/work/issue:work-2";
+  const source = snapshot([
+    [issue, fullIssue("work-1")],
+    [child, fullIssue("work-2", { parent: "work-1", dependsOn: ["work-1"] })],
+  ]);
+  const previous = filterMirrorSource(source);
+  const next = filterMirrorSource(source, undefined, new Set(["work-1"]));
+  expect(mirrorDelta(previous.inventory, next.inventory)).toEqual({
+    deletions: [issue],
+    upserts: [],
+  });
+  expect(next.report.byReason.held).toBe(1);
+  expect(next.records.get(child)?.value).toMatchObject({
+    parent: "work-1",
+    dependsOn: ["work-1"],
+  });
+}, 5000);
+
+test("explicitly held bodies still supply repeat values for uploaded titles", () => {
+  const secret = "xk9mP2qR7vL4";
+  const source = snapshot([
+    [issue, fullIssue("work-1", { body: "password=" + secret })],
+    [
+      "forge/work/issue:work-2",
+      fullIssue("work-2", { title: "check " + secret }),
+    ],
+  ]);
+  const next = filterMirrorSource(source, undefined, new Set(["work-1"]));
+  expect(next.report.byReason.held).toBe(1);
+  expect(next.report.byReason.repeated).toBe(1);
+  expect(next.records.size).toBe(0);
+}, 5000);
+
+for (const [id, reason] of [
+  ["work-1\n", "Malformed"],
+  ["work-9", "Unknown"],
+] as const)
+  test(`${reason} hold ids stop filtering`, () => {
+    const source = snapshot([[issue, fullIssue("work-1")]]);
+    expect(() => filterMirrorSource(source, undefined, new Set([id]))).toThrow(
+      reason + " mirror hold issue id",
+    );
+  }, 5000);

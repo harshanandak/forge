@@ -17,7 +17,7 @@ import {
 } from "./mirror-filter-repeats.ts";
 import type { MirrorInventory, MirrorRecord } from "./mirror-source.ts";
 
-export const MIRROR_FILTER_VERSION = 8;
+export const MIRROR_FILTER_VERSION = 9;
 const ISSUE_KEY_PREFIX = "forge/work/issue:";
 const ISSUE_ID = /^work-\d+$/;
 const ISSUE_KEY = /^forge\/work\/issue:work-\d+$/;
@@ -30,7 +30,7 @@ type Source = {
   records: ReadonlyMap<string, MirrorRecord>;
   sourceInventory: MirrorInventory;
 };
-type Reason = "suspicious" | "tooLong" | "repeated" | "invalid";
+type Reason = "held" | "suspicious" | "tooLong" | "repeated" | "invalid";
 type ExtraScan = (text: string) => boolean;
 
 const exact = (pattern: RegExp, value: string) =>
@@ -148,7 +148,11 @@ function familyOf(key: string): "issue" {
   return "issue";
 }
 
-function filter(source: Source, extra?: ExtraScan) {
+function filter(
+  source: Source,
+  extra: ExtraScan | undefined,
+  held: ReadonlySet<string>,
+) {
   const records = new Map<string, MirrorRecord>();
   const inventory = new Map<string, { revision: number; digest: string }>();
   const byFamily = new Map<string, number>();
@@ -167,6 +171,7 @@ function filter(source: Source, extra?: ExtraScan) {
     return entry;
   };
   const byReason: Record<Reason, number> = {
+    held: 0,
     repeated: 0,
     suspicious: 0,
     tooLong: 0,
@@ -197,8 +202,11 @@ function filter(source: Source, extra?: ExtraScan) {
       },
       extra,
     );
-    if (reason) {
-      hold(key, reason);
+    const exclusion = held.has(key.slice(ISSUE_KEY_PREFIX.length))
+      ? "held"
+      : reason;
+    if (exclusion) {
+      hold(key, exclusion);
       if (reason === "suspicious" && !detected.size) detected.add("other");
       for (const rule of detected) counts(rule).detected++;
     }
@@ -207,6 +215,7 @@ function filter(source: Source, extra?: ExtraScan) {
   for (const [rule, parts] of secrets)
     for (const part of parts) {
       if (
+        [...part].length < 4 ||
         /^\p{L}+$/u.test(part) ||
         (!/\d/u.test(part) && [...part].length < 8)
       ) {
@@ -223,11 +232,16 @@ function filter(source: Source, extra?: ExtraScan) {
           lower: part.toLowerCase(),
         });
     }
-  if (patterns.size)
-    for (const [key, record] of source.records) {
-      if (localKeys.has(key)) continue;
-      const strings = [key];
-      collectStrings(record, [], [], strings);
+  for (const [key, value] of source.records) {
+    if (localKeys.has(key)) continue;
+    const projected = projectIssue(key, value);
+    if (!projected) {
+      hold(key, "invalid");
+      continue;
+    }
+    if (patterns.size) {
+      const strings: string[] = [];
+      collectStrings(projected, [], strings, []);
       const texts = strings.flatMap(views);
       const lowerTexts = texts.map((t) => t.toLowerCase());
       for (const [rule, parts] of secrets) {
@@ -246,13 +260,7 @@ function filter(source: Source, extra?: ExtraScan) {
           break;
         }
       }
-    }
-  for (const [key, value] of source.records) {
-    if (localKeys.has(key)) continue;
-    const projected = projectIssue(key, value);
-    if (!projected) {
-      hold(key, "invalid");
-      continue;
+      if (localKeys.has(key)) continue;
     }
     const stamp = source.sourceInventory.get(key)!;
     records.set(key, projected);
@@ -276,6 +284,7 @@ function filter(source: Source, extra?: ExtraScan) {
 export function filterMirrorSource(
   source: Source,
   extra?: ExtraScan,
+  held: ReadonlySet<string> = new Set(),
 ): {
   records: ReadonlyMap<string, MirrorRecord>;
   inventory: MirrorInventory;
@@ -289,8 +298,13 @@ export function filterMirrorSource(
     >;
   };
 } {
+  for (const id of held) {
+    if (!isIssueId(id)) throw new Error("Malformed mirror hold issue id");
+    if (!source.records.has(ISSUE_KEY_PREFIX + id))
+      throw new Error("Unknown mirror hold issue id");
+  }
   try {
-    return filter(source, extra);
+    return filter(source, extra, held);
   } catch {
     throw new Error("Mirror filtering failed");
   }
