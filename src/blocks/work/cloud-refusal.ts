@@ -1,5 +1,7 @@
 const reasonOperations = {
   "receipt.delivery_mismatch": ["issue.close"],
+  "receipt.pr_open": ["issue.close"],
+  "receipt.pr_closed_unmerged": ["issue.close"],
   "store.unregistered_table": [
     "issue.claim",
     "issue.close",
@@ -31,6 +33,10 @@ export function checkedCloudRefusalReason(
   op: string,
 ): CloudRefusalReasonId | undefined {
   if (!isCloudRefusalReasonId(id)) return undefined;
+  const expected =
+    id === "receipt.pr_open" || id === "receipt.pr_closed_unmerged"
+      ? "INPUT_CONFLICT"
+      : "INPUT_INVALID";
   const ops: readonly string[] = reasonOperations[id];
-  return code === "INPUT_INVALID" && ops.includes(op) ? id : undefined;
+  return code === expected && ops.includes(op) ? id : undefined;
 }

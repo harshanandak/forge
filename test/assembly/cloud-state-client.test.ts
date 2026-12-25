@@ -961,6 +961,61 @@ for (const [name, op, code, reasonId, message, expectedExit] of [
     );
   }, 10_000);
 
+for (const [name, op, code, reasonId, input, message] of [
+  [
+    "open PR close",
+    "issue.close",
+    "INPUT_CONFLICT",
+    "receipt.pr_open",
+    { id: "forge-1", pr: 490 },
+    "Pull request #490 is not merged (it is open)",
+  ],
+  [
+    "closed-unmerged PR close",
+    "issue.close",
+    "INPUT_CONFLICT",
+    "receipt.pr_closed_unmerged",
+    { id: "forge-1", pr: 490 },
+    "Pull request #490 is not merged (it was closed without merging)",
+  ],
+  [
+    "open PR reason on wrong op",
+    "issue.show",
+    "INPUT_CONFLICT",
+    "receipt.pr_open",
+    { id: "forge-1" },
+    "The request conflicts with current cloud state.",
+  ],
+  [
+    "open PR reason on wrong code",
+    "issue.close",
+    "INPUT_INVALID",
+    "receipt.pr_open",
+    { id: "forge-1", pr: 490 },
+    invalidMessage,
+  ],
+] as const)
+  test(`unmerged PR refusal (${name}) uses only the checked local message`, async () => {
+    const { client, bodies } = wired(
+      JSON.stringify({
+        ok: false,
+        status: "FAIL",
+        error: { code, message: hostile, retry: "never", reasonId },
+        warnings: [],
+      }),
+      code === "INPUT_CONFLICT" ? 409 : 400,
+    );
+    const failed = await failureOf(() =>
+      client.command({ ...cmd, op, input }, () => true),
+    );
+    expect(bodies).toHaveLength(1);
+    expect(failed.error).toEqual({
+      code,
+      message,
+      retry: "never",
+    });
+  }, 10_000);
+
 /** The six characters backslash, u, 0, 0, 6, 6 followed by "ct_": a JSON escape of the first letter of the token prefix. */
 const ESCAPED_FCT = String.raw`\u0066ct_`;
 const escaped = (value: unknown) =>
