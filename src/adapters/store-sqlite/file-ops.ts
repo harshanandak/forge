@@ -18,6 +18,7 @@ import {
   rmdirSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -391,6 +392,79 @@ export function makePrivateTempDirectory(
   } catch (error) {
     removeDurable(path, { recursive: true, force: true }, fs, error);
     throw error;
+  }
+}
+
+const INSPECT_LEFTOVER_NAME =
+  /^\.forge-inspect-(?:([1-9]\d*)-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const INSPECT_LEFTOVER_FILES = new Set([
+  "state.sqlite",
+  "state.sqlite-journal",
+  "state.sqlite-wal",
+  "state.sqlite-shm",
+]);
+const PID_LEFTOVER_AGE_NS = 3_600_000_000_000n;
+const LEGACY_LEFTOVER_AGE_NS = 86_400_000_000_000n;
+const cleanedInspectRoots = new Set<string>();
+
+function isDeadProcess(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+export function cleanupInspectLeftovers(tempDir: string): void {
+  const root = resolve(tempDir);
+  if (cleanedInspectRoots.has(root)) return;
+  cleanedInspectRoots.add(root);
+  const uid = process.geteuid ? BigInt(process.geteuid()) : undefined;
+  const now = BigInt(Date.now()) * 1_000_000n;
+  const ownedDir = (path: string) => {
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!stat?.isDirectory() || stat.isSymbolicLink()) return;
+    return uid === undefined || stat.uid === uid ? stat : undefined;
+  };
+  const sweep = (candidate: string, pid?: number): void => {
+    const stat = ownedDir(candidate);
+    if (!stat || (pid !== undefined && !isDeadProcess(pid))) return;
+    let newest = stat.mtimeNs;
+    const files: string[] = [];
+    for (const name of readdirSync(candidate)) {
+      if (!INSPECT_LEFTOVER_FILES.has(name)) return;
+      const file = join(candidate, name);
+      const info = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      if (!info?.isFile() || info.isSymbolicLink() || info.nlink !== 1n) return;
+      if (uid !== undefined && info.uid !== uid) return;
+      if (info.mtimeNs > newest) newest = info.mtimeNs;
+      files.push(file);
+    }
+    const age =
+      pid === undefined ? LEGACY_LEFTOVER_AGE_NS : PID_LEFTOVER_AGE_NS;
+    if (now - newest <= age) return;
+    const after = ownedDir(candidate);
+    if (!after || after.dev !== stat.dev || after.ino !== stat.ino) return;
+    if (after.mtimeNs !== stat.mtimeNs) return;
+    for (const file of files) unlinkSync(file);
+    rmdirSync(candidate);
+  };
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const match = INSPECT_LEFTOVER_NAME.exec(entry);
+    if (!match) continue;
+    try {
+      sweep(join(root, entry), match[1] ? Number(match[1]) : undefined);
+    } catch {
+      continue;
+    }
   }
 }
 
