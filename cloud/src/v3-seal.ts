@@ -542,3 +542,8 @@ export const signPublisher = (seal: Seal, body: string) =>
   sealed(seal, publisherParts(seal, body));
 export const verifyPublisher = (seal: Seal, body: string, mac: unknown) =>
   authentic(seal, publisherParts(seal, body), mac);
+
+export const signRestoreGroup = (seal: Seal, body: string) =>
+  sealed(seal, ["forge/v3/restore-group/1", seal.scope, body]);
+export const verifyRestoreGroup = (seal: Seal, body: string, mac: unknown) =>
+  authentic(seal, ["forge/v3/restore-group/1", seal.scope, body], mac);

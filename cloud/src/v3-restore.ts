@@ -31,6 +31,8 @@ import {
 import {
   authenticateManifest,
   isVerifiedManifest,
+  signRestoreGroup,
+  verifyRestoreGroup,
   type Manifest,
   type Seal,
   type VerifiedManifest,
@@ -665,6 +667,119 @@ export function restoreV3Object(
   });
 }
 
+const GROUP_SIZE = 64;
+const GROUP_PURPOSE = "forge/v3/restore-group/1";
+const GROUP_BYTES = 32 * 1024;
+const isGroupAnchor = (page: number) =>
+  page === 1 || (page > 0 && page % GROUP_SIZE === 0);
+
+function sealRestoreGroup(
+  seal: Seal,
+  project: string,
+  pin: unknown,
+  page: number,
+  manifest: VerifiedManifest,
+) {
+  check(typeof pin === "string");
+  const group = Math.floor(page / GROUP_SIZE);
+  const start = group ? group * GROUP_SIZE : 1;
+  const payload = {
+    purpose: GROUP_PURPOSE,
+    project,
+    pin,
+    group,
+    total: manifest.members.length,
+    members: manifest.members
+      .slice(start, (group + 1) * GROUP_SIZE)
+      .map(({ id, bytes, hash }, i) => ({ page: start + i, id, bytes, hash })),
+  };
+  return canonicalJson({
+    ...payload,
+    mac: signRestoreGroup(seal, canonicalJson(payload)),
+  });
+}
+
+function fastRestoreMember(
+  db: SqlDatabase,
+  seal: Seal,
+  project: string,
+  page: number,
+  id: string,
+  pin: string | null,
+) {
+  const idMatch = /^(directory|snapshot|transcript):(0|[1-9][0-9]*)$/.exec(id);
+  check(idMatch !== null && page < ROSTER_PAGES);
+  const [kind, ord] = [idMatch[1], Number(idMatch[2])];
+  let b = kind === "snapshot" ? page - ord : 0;
+  if (kind === "directory" && ord === page && page < DIRECTORY_PAGES)
+    b = DIRECTORY_PAGES;
+  if (kind === "transcript" && (page - ord) % 2 === 0) b = (page - ord) / 2;
+  check(b >= 1 && b <= DIRECTORY_PAGES && (b & (b - 1)) === 0);
+  check(kind !== "snapshot" || ord < b);
+  const group = Math.floor(page / GROUP_SIZE);
+  const start = group ? group * GROUP_SIZE : 1;
+  const at = (i: number) =>
+    i < b
+      ? `directory:${i}`
+      : i < 2 * b
+        ? `snapshot:${i - b}`
+        : `transcript:${i - 2 * b}`;
+  const [prevId, anchorId] = [at(page - 1), at(start)];
+  const rows = db.all(
+    `SELECT id, CASE WHEN id=? THEN manifest END AS manifest, CASE WHEN id='directory:0' THEN pin END AS pin FROM ${STAGE} WHERE id IN (?, ?, ?, 'directory:0')`,
+    [anchorId, id, prevId, anchorId],
+  );
+  const byId = (k: string) => rows.find((r) => r.id === k);
+  if (byId(id) !== undefined) return undefined;
+  const stagePin = byId("directory:0")?.pin;
+  const anchor = byId(anchorId);
+  check(
+    typeof stagePin === "string" &&
+      byId(prevId) !== undefined &&
+      anchor !== undefined &&
+      (pin === null || pin === stagePin),
+  );
+  const raw = anchor.manifest;
+  if (raw === null) return undefined;
+  check(
+    typeof raw === "string" &&
+      Buffer.byteLength(raw) <= GROUP_BYTES &&
+      withinRestoreBudget(raw),
+  );
+  const value = parse(raw);
+  check(isObject(value) && Object.keys(value).length === 7);
+  const { mac, ...payload } = value;
+  const { total, members } = payload;
+  check(
+    typeof mac === "string" &&
+      payload.purpose === GROUP_PURPOSE &&
+      payload.project === project &&
+      payload.pin === stagePin &&
+      payload.group === group &&
+      isNat(total) &&
+      total >= MIN_MEMBERS &&
+      total <= ROSTER_PAGES &&
+      Array.isArray(members) &&
+      members.length > 0 &&
+      members.length === Math.min(total, (group + 1) * GROUP_SIZE) - start &&
+      verifyRestoreGroup(seal, canonicalJson(payload), mac),
+  );
+  if (page === total - 1) return undefined;
+  const m: unknown = members[page - start];
+  check(
+    page >= start &&
+      page < total &&
+      isObject(m) &&
+      Object.keys(m).length === 4 &&
+      m.page === page &&
+      m.id === id &&
+      isNat(m.bytes) &&
+      m.bytes <= PAGE_BYTES &&
+      isDigest(m.hash),
+  );
+  return { id: m.id, bytes: m.bytes, hash: m.hash };
+}
+
 export function restoreV3Page(
   db: SqlDatabase,
   seal: Seal,
@@ -696,7 +811,23 @@ export function restoreV3Page(
       "RESTORE_TARGET_NOT_EMPTY",
     );
     const table = restored ? PAGES : STAGE;
-    const staged = hasV3Restore(db)
+    const hasStage = hasV3Restore(db);
+    if (!restored && hasStage && page > 1 && !isGroupAnchor(page)) {
+      const member = fastRestoreMember(db, seal, project, page, id, pin);
+      if (member !== undefined) {
+        check(matches(body, member));
+        db.run(`INSERT INTO ${STAGE} VALUES (?, ?, ?, ?, ?, ?)`, [
+          id,
+          sealBody(db, "page", id, body),
+          request,
+          null,
+          pin,
+          0,
+        ]);
+        return { page, verified: false };
+      }
+    }
+    const staged = hasStage
       ? db.all(`SELECT id, request, manifest, pin, verified FROM ${STAGE}`)
       : [];
     const first = staged.find((row) => row.id === "directory:0");
@@ -817,11 +948,15 @@ export function restoreV3Page(
       db.exec(
         `CREATE TABLE ${STAGE} (id TEXT PRIMARY KEY, body TEXT NOT NULL, request TEXT NOT NULL, manifest TEXT, pin TEXT, verified INTEGER NOT NULL) WITHOUT ROWID`,
       );
+    const anchorRecord =
+      !verified && isGroupAnchor(page) && page + 1 < manifest.members.length - 1
+        ? sealRestoreGroup(seal, project, first?.pin, page, manifest)
+        : null;
     db.run(`INSERT INTO ${STAGE} VALUES (?, ?, ?, ?, ?, ?)`, [
       id,
       sealBody(db, "page", id, body),
       request,
-      page === 0 ? canonicalJson(input.manifest) : null,
+      page === 0 ? canonicalJson(input.manifest) : anchorRecord,
       pin,
       Number(verified),
     ]);
