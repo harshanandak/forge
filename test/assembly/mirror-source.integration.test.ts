@@ -32,10 +32,12 @@ function fixture(through = stateMigrations.length) {
   const path = join(root, "store.sqlite");
   const db = new Database(path);
   db.exec("CREATE TABLE state_migrations(id TEXT PRIMARY KEY NOT NULL)");
-  for (const migration of stateMigrations.slice(0, through)) {
-    for (const sql of migration.statements) db.exec(sql);
-    db.run("INSERT INTO state_migrations VALUES(?)", [migration.id]);
-  }
+  db.transaction(() => {
+    for (const migration of stateMigrations.slice(0, through)) {
+      for (const sql of migration.statements) db.exec(sql);
+      db.run("INSERT INTO state_migrations VALUES(?)", [migration.id]);
+    }
+  })();
   if (through >= 6) db.exec("UPDATE state_retention SET sequence=42");
   const insert = db.prepare(
     "INSERT OR REPLACE INTO state_records VALUES(?,?,?,?)",
