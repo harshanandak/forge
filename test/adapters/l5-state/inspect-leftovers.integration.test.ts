@@ -36,7 +36,7 @@ function storeFixture(mode: "DELETE" | "WAL") {
   );
   const temp = join(root, "tmp");
   const storeDir = join(root, "store");
-  nodeFs.mkdirSync(temp);
+  nodeFs.mkdirSync(temp, { mode: 0o700 });
   nodeFs.mkdirSync(storeDir);
   const path = join(storeDir, "state.sqlite");
   const seed = mode === "WAL" ? join(root, "seed.sqlite") : path;
