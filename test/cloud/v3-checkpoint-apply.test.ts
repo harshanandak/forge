@@ -216,15 +216,13 @@ async function openProject() {
       backing = { r2Key, manifestHash, pages, pins };
     },
     async crashAfterStaging() {
-      const { sync } = f.storage;
       f.storage.sync = () => {
         stopped = true;
         return Promise.resolve();
       };
       await expect(turn()).rejects.toThrow("project stopped");
       stopped = false;
-      if (sync === undefined) delete f.storage.sync;
-      else f.storage.sync = sync;
+      delete f.storage.sync;
       expect(
         f.db
           .query<{ name: string }, []>(
