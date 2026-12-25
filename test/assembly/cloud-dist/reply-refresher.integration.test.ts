@@ -130,6 +130,7 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     const node = createProcessPort().resolve("node", env);
     if (node.kind !== "resolved") throw new Error("node is unavailable");
     const runtime = {
+      deadline: () => ({ remaining: () => 5000 }),
       preflight: (request: InvocationRequest) => ({
         request,
         context: { variant: "project" },

@@ -405,6 +405,59 @@ export class Runtime {
     return { request, block, operation, config, context: bound.context };
   }
 
+  deadline(
+    operation: Preflight["operation"],
+    clock: ClockPort = this.#options.clock ?? { now: () => Date.now() },
+    expiry: number = Infinity,
+  ): ReturnType<typeof invocationDeadline> & {
+    readonly preparationTimeoutMs: number;
+    message(started?: boolean): string;
+  } {
+    const budget = invocationDeadline(
+      {
+        declared: operation.declaration.timeoutMs,
+        configured:
+          this.#catalog.config.blocks[operation.instance]?.operationTimeouts?.[
+            operation.declaredOp
+          ],
+        host: this.#catalog.config.runtime?.timeoutMs,
+        embedding: this.#limits.timeoutMs,
+      },
+      clock,
+      expiry,
+    );
+    const preparationTimeoutMs = Math.min(
+      this.#catalog.config.runtime?.timeoutMs ?? TIMEOUT_BOUNDS.maximum,
+      this.#limits.timeoutMs ?? TIMEOUT_BOUNDS.maximum,
+    );
+    const message = (handlerDeadlineStarted = true) => {
+      const host = this.#catalog.config.runtime?.timeoutMs;
+      const embedding = this.#limits.timeoutMs;
+      const value = handlerDeadlineStarted
+        ? budget.timeoutMs
+        : preparationTimeoutMs;
+      if (!handlerDeadlineStarted && host !== value && embedding !== value)
+        return formatConfigProblem(
+          `blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"]`,
+          "Invocation host preparation deadline expired: configured operation and command timeouts add up to more than Node's largest supported timer (2147483647 ms, about 24.8 days)",
+          `lower blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"] or blocks.${operation.instance}.config.timeoutMs`,
+        );
+      const key =
+        host === value
+          ? "runtime.timeoutMs"
+          : embedding === value
+            ? "RuntimeOptions.limits.timeoutMs"
+            : `blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"]`;
+      return formatConfigProblem(
+        key,
+        `Invocation ${handlerDeadlineStarted ? "operation" : "host preparation"} deadline expired: ${key} (${value / 1000} s)`,
+        `increase ${key} to more than ${value / 1000} s`,
+        embedding === value ? "embedding host" : ".forge/config.yaml",
+      );
+    };
+    return { ...budget, preparationTimeoutMs, message };
+  }
+
   /** Parsed values from embeddings are trusted objects; outside text uses invokeText. */
   async invoke(
     value: unknown,
@@ -453,47 +506,9 @@ export class Runtime {
         this.#options.services === undefined
       )
         refuse("PROVIDER_MISSING", "bound clients need a service provider");
-      const budget = invocationDeadline(
-        {
-          declared: declaration.timeoutMs,
-          configured:
-            this.#catalog.config.blocks[operation.instance]
-              ?.operationTimeouts?.[operation.declaredOp],
-          host: this.#catalog.config.runtime?.timeoutMs,
-          embedding: this.#limits.timeoutMs,
-        },
-        clock,
-        expiry,
-      );
-      const preparationTimeoutMs = Math.min(
-        this.#catalog.config.runtime?.timeoutMs ?? TIMEOUT_BOUNDS.maximum,
-        this.#limits.timeoutMs ?? TIMEOUT_BOUNDS.maximum,
-      );
-      timeoutMessage = () => {
-        const host = this.#catalog.config.runtime?.timeoutMs;
-        const embedding = this.#limits.timeoutMs;
-        const value = handlerDeadlineStarted
-          ? budget.timeoutMs
-          : preparationTimeoutMs;
-        if (!handlerDeadlineStarted && host !== value && embedding !== value)
-          return formatConfigProblem(
-            `blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"]`,
-            "Invocation host preparation deadline expired: configured operation and command timeouts add up to more than Node's largest supported timer (2147483647 ms, about 24.8 days)",
-            `lower blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"] or blocks.${operation.instance}.config.timeoutMs`,
-          );
-        const key =
-          host === value
-            ? "runtime.timeoutMs"
-            : embedding === value
-              ? "RuntimeOptions.limits.timeoutMs"
-              : `blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"]`;
-        return formatConfigProblem(
-          key,
-          `Invocation ${handlerDeadlineStarted ? "operation" : "host preparation"} deadline expired: ${key} (${value / 1000} s)`,
-          `increase ${key} to more than ${value / 1000} s`,
-          embedding === value ? "embedding host" : ".forge/config.yaml",
-        );
-      };
+      const budget = this.deadline(operation, clock, expiry);
+      const { preparationTimeoutMs } = budget;
+      timeoutMessage = () => budget.message(handlerDeadlineStarted);
       invocation = new InvocationServices(
         Math.min(clock.now() + preparationTimeoutMs, expiry),
         () => {
