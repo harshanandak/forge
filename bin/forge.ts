@@ -33,12 +33,9 @@ async function main(): Promise<void> {
     }
     argv = [...substituted.argv];
   }
+  const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
-  if (
-    process.env.FORGE_DAEMON !== "0" &&
-    argv[0] !== "--mcp" &&
-    argv[0] !== "--hook"
-  ) {
+  if (daemonMode !== "0" && argv[0] !== "--mcp" && argv[0] !== "--hook") {
     const { daemonCliCall } = await import("../src/assembly/daemon-client.ts");
     const outcome = await daemonCliCall(argv, process.env, process.cwd());
     if (outcome.kind === "done") {
@@ -50,7 +47,7 @@ async function main(): Promise<void> {
       process.exitCode = outcome.exitCode;
       return;
     }
-    launch = outcome.kind === "absent";
+    launch = outcome.kind === "absent" && daemonMode !== "existing";
   }
   // A command is a short, allocation-heavy start-up. Letting V8 grow its young generation to 16 MB
   // costs about 6 MB of resident memory for no speed a one-shot process can use; growth stays at
