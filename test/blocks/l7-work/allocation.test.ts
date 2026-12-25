@@ -23,7 +23,6 @@ type Aggregates = {
   count(prefix: string): number;
   maxNumber(prefix: string): number;
 };
-const readSetLookup = "SELECT w.key AS position, r.body FROM json_each(?) w";
 const namespace = "forge/work";
 const actor = { kind: "agent" as const, id: "allocation" };
 const globals = globalThis as Record<string, unknown>;
@@ -64,10 +63,8 @@ async function fixture() {
   }
   const db: SqlDatabase = {
     ...real,
-    all(sql, params) {
-      const kind = sql.startsWith(readSetLookup) ? "point" : "allocation";
-      return real.all(sql, params).map((row) => counted(row, kind));
-    },
+    all: (sql, params) =>
+      real.all(sql, params).map((row) => counted(row, "allocation")),
     get(sql, params) {
       const row = real.get(sql, params);
       return row === undefined ? undefined : counted(row, "point");

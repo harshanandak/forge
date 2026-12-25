@@ -316,7 +316,7 @@ test("read-set keys with unpaired surrogates match the record a direct read find
   }
 }, 30000);
 
-test("an absent read-set key decodes no record body and a present key decodes one", async () => {
+test("absent and present read-set keys decode no record body", async () => {
   const opened = await createSqliteStore(tmpdir()).open({
     path: ":memory:",
     readOnly: false,
@@ -360,7 +360,52 @@ test("an absent read-set key decodes no record body and a present key decodes on
     const absent = { key: "absent", expectRevision: 0 };
     const present = { key: "present", expectRevision: 1 };
     expect(decodes("second", [absent])).toBe(baseline);
-    expect(decodes("third", [absent, present, absent])).toBe(baseline + 1);
+    expect(decodes("third", [absent, present, absent])).toBe(baseline);
+  } finally {
+    await opened.handle.close();
+  }
+}, 30000);
+
+test("a large read set is checked in batches and stops at its first conflict", async () => {
+  const opened = await createSqliteStore(tmpdir()).open({
+    path: ":memory:",
+    readOnly: false,
+  });
+  if (!opened.ok) throw new Error(opened.unavailable.reason);
+  const db = opened.handle.value;
+  const batches: number[] = [];
+  try {
+    const owner = new StateOwner(
+      {
+        ...db,
+        all(sql, params) {
+          const rows = db.all(sql, params);
+          if (sql.includes("json_each(?) w")) batches.push(rows.length);
+          return rows;
+        },
+      },
+      { now: () => 1000 },
+    );
+    owner.initialize();
+    const readSet = Array.from({ length: 600 }, (_, n) => ({
+      key: `row/${n}`,
+      expectRevision: 1,
+    }));
+    for (const { key } of readSet)
+      owner.put(namespace, key, true, actor, { expectRevision: 0 });
+    batches.length = 0;
+    owner.put(namespace, "target", true, actor, { expectRevision: 0, readSet });
+    expect(batches).toEqual([256, 256, 88]);
+    batches.length = 0;
+    expect(() =>
+      owner.put(namespace, "refused", true, actor, {
+        expectRevision: 0,
+        readSet: readSet.map((read, n) =>
+          n === 300 || n === 599 ? { ...read, expectRevision: 2 } : read,
+        ),
+      }),
+    ).toThrow("Read-set key row/300: expected revision 2");
+    expect(batches).toEqual([256, 256]);
   } finally {
     await opened.handle.close();
   }
