@@ -1493,3 +1493,39 @@ for (const prefix of ["forge", "work"]) {
     expect(results).toEqual(expected);
   }, 10_000);
 }
+
+test("import fit reloads every create across pages and refuses a damaged outcome digest", () => {
+  const issues = 400;
+  const links = Object.fromEntries(
+    Array.from({ length: issues }, (_, index) => [
+      index + 1,
+      {
+        dependsOn: index % 4 >= 2 ? ["work-1"] : [],
+        ...(index % 2 ? { parent: "work-1" } : {}),
+      },
+    ]),
+  );
+  const frames = admissionFrames(issues, 2048, 2048, links).slice(0, issues);
+  const { pages } = bundleForFrames(frames, issues);
+  expect(pages.length).toBeGreaterThan(1);
+  const host = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key: newKey() },
+  );
+  using _db = host.db;
+  const db = writableStore(host.storage);
+  const image = recoverPortableTranscript(db, pages, refuseAdmit);
+  image.values.clear();
+  image.valueCacheBytes = 0;
+  const outcomes = image.entries.outcome;
+  expect(outcomes.size).toBe(issues);
+  expect(v3ImportFit(db, image, { pages }).chosen).toBeDefined();
+  for (const key of outcomes.keys())
+    expect(readV3Value(db, image, "outcome", key)?.outcome.id).toBe(key);
+  const [key, slot] = [...outcomes].at(-1)!;
+  if (!("digest" in slot)) throw new Error("Expected a digest pointer");
+  outcomes.set(key, { ...slot, digest: digestBytes("damaged") });
+  expect(() => v3ImportFit(db, image, { pages })).toThrow(
+    /^UNAVAILABLE: Cannot load import outcome for issue\.create$/,
+  );
+});
