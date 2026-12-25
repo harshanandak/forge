@@ -245,6 +245,7 @@ import {
 } from "./v3-seal.ts";
 import {
   admittedProjects,
+  idPrefixOf,
   isAdmitted,
   parseV3Projects,
 } from "./v3-selector.ts";
@@ -963,6 +964,11 @@ export class Project {
     this.#id = ctx.id;
     this.#selection = v3SelectionOf(this.#env, ctx.id);
     this.#ownProjects = ownProjectsOf(this.#env, ctx.id);
+    if (this.#env.FORGE_CLOUD_ID_PREFIXES !== undefined)
+      this.#env = {
+        ...this.#env,
+        FORGE_CLOUD_ID_PREFIX: idPrefixOf(this.#env, this.#ownProjects[0]),
+      };
     this.#sockets = ctx.sockets ?? runtimeSockets(ctx);
     this.#socketPair =
       ctx.socketPair ??

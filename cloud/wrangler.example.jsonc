@@ -31,6 +31,9 @@
     // Issue reads (command issue.show) need FORGE_CLOUD_ID_PREFIX, the issue id prefix as in <prefix>-<n>:
     // lowercase letters, digits and hyphens, at most 32 characters. Without it issue.show answers 503.
     "FORGE_CLOUD_ID_PREFIX": "<id-prefix>",
+    // Optional: when one Worker serves several projects, give a project its own prefix as project=prefix, comma-separated.
+    // A project not listed uses FORGE_CLOUD_ID_PREFIX.
+    // "FORGE_CLOUD_ID_PREFIXES": "<project>=<prefix>",
     // Optional v3 checkpoint growth past 32 buckets (one-way: export a backup pin first; older code cannot read a grown image):
     // "FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX": "512",
     // Optional in-binary ingress format floor (defense in depth; preflight and every Worker entry point refuse when the binary's WORKER_FORMAT_VERSION is older):

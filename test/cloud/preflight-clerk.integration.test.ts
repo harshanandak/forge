@@ -149,6 +149,21 @@ test("preflight refuses a non-https poppy browser session endpoint locally", () 
   }
 }, 30_000);
 
+test("preflight refuses an unadmitted project or invalid prefix in the id prefix list", () => {
+  const good = runPreflight(
+    { FORGE_CLOUD_ID_PREFIXES: "ci-project=side" },
+    BASE_SECRETS,
+  );
+  expect(good.output).not.toContain("Refused");
+  expect(good.status).toBe(0);
+  for (const bad of ["unknown=side", "ci-project=Not Valid", "ci-project"]) {
+    const run = runPreflight({ FORGE_CLOUD_ID_PREFIXES: bad }, BASE_SECRETS);
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain("var FORGE_CLOUD_ID_PREFIXES is");
+    expect(run.calls).toBe("");
+  }
+}, 30_000);
+
 function mergePolicyFor(
   project: string,
   repositoryId = 42,
