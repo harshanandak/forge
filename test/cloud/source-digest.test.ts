@@ -19,7 +19,8 @@ const issue = {
 };
 
 test("each synced field and project prefix affect SHA-256, unlike revision and key order", async () => {
-  const { issueDigest } = await import("../../src/source-digest.ts");
+  const { issueDigest } =
+    await import("../../src/blocks/work/v3-issue-digest.ts");
   const digest = issueDigest(issue, "forge");
   expect(digest).toBe(digestValue({ ...issue, prefix: "forge" }));
   for (const [key, value] of Object.entries(issue)) {
@@ -47,7 +48,8 @@ test("each synced field and project prefix affect SHA-256, unlike revision and k
 });
 
 test("closed evidence precedence and optional close reason", async () => {
-  const { syncedIssue } = await import("../../src/source-digest.ts");
+  const { syncedIssue } =
+    await import("../../src/blocks/work/v3-issue-digest.ts");
   const { closeReason, withoutReceipt, ...base } = issue;
   for (const [evidence, expected] of [
     [{ receipt: "R", withoutReceipt }, withoutReceipt],
@@ -66,14 +68,16 @@ test("closed evidence precedence and optional close reason", async () => {
 });
 
 test("uploaded stub differs from full issue", async () => {
-  const { issueDigest } = await import("../../src/source-digest.ts");
+  const { issueDigest } =
+    await import("../../src/blocks/work/v3-issue-digest.ts");
   expect(
     issueDigest({ ...issue, title: "[redacted]", body: "" }, "forge"),
   ).not.toBe(issueDigest(issue, "forge"));
 });
 
 test("unknown and mistyped fields fail without issue text", async () => {
-  const { issueDigest } = await import("../../src/source-digest.ts");
+  const { issueDigest } =
+    await import("../../src/blocks/work/v3-issue-digest.ts");
   for (const bad of [
     { private: "sensitive" },
     { body: 42 },
@@ -85,4 +89,28 @@ test("unknown and mistyped fields fail without issue text", async () => {
     expect(() => issueDigest({ ...issue, ...bad }, "forge")).toThrow(
       /^Invalid synced issue$/,
     );
+});
+
+test("undefined optional body is absent from the digest", async () => {
+  const { issueDigest } =
+    await import("../../src/blocks/work/v3-issue-digest.ts");
+  const { body: _body, ...rest } = issue;
+  expect(issueDigest({ ...rest, body: undefined }, "forge")).toBe(
+    issueDigest(rest, "forge"),
+  );
+});
+
+test("explicit update fields in the issue value affect the digest", async () => {
+  const { issueDigest } =
+    await import("../../src/blocks/work/v3-issue-digest.ts");
+  for (const field of [
+    { updatedAt: issue.createdAt },
+    { updatedBy: { kind: "agent", id: "fixture" } },
+  ])
+    expect(issueDigest({ ...issue, ...field }, "forge")).not.toBe(
+      issueDigest(issue, "forge"),
+    );
+  expect(() =>
+    issueDigest({ ...issue, updatedBy: { kind: "agent", id: 1 } }, "forge"),
+  ).toThrow(/^Invalid synced issue$/);
 });

@@ -1,4 +1,4 @@
-import { syncedIssue } from "../src/source-digest.ts";
+import { syncedIssue } from "../src/blocks/work/v3-issue-digest.ts";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";

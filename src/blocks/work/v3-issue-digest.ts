@@ -1,4 +1,4 @@
-import { digestValue, isObject } from "./core/config/pointer.ts";
+import { digestValue, isObject } from "../../core/config/pointer.ts";
 
 const strings = new Set([
   "id",
@@ -6,6 +6,7 @@ const strings = new Set([
   "body",
   "parent",
   "createdAt",
+  "updatedAt",
   "filesAt",
   "prefix",
   "receipt",
@@ -22,6 +23,13 @@ const excluded = new Set([
 ]);
 
 function validField(key: string, value: unknown): boolean {
+  if (key === "updatedBy")
+    return (
+      isObject(value) &&
+      Object.keys(value).length === 2 &&
+      (value.kind === "agent" || value.kind === "human") &&
+      typeof value.id === "string"
+    );
   if (strings.has(key)) return typeof value === "string";
   if (lists.has(key))
     return (
@@ -38,6 +46,15 @@ function validField(key: string, value: unknown): boolean {
   return key === "revision" && Number.isSafeInteger(value);
 }
 
+const required = new Set([
+  "id",
+  "title",
+  "status",
+  "labels",
+  "dependsOn",
+  "createdAt",
+]);
+
 export function syncedIssue(
   value: unknown,
   prefix: string,
@@ -46,13 +63,20 @@ export function syncedIssue(
     !isObject(value) ||
     typeof prefix !== "string" ||
     !prefix ||
-    !["id", "title", "status", "labels", "dependsOn", "createdAt"].every(
-      (key) => Object.hasOwn(value, key),
-    )
+    ![...required].every((key) => Object.hasOwn(value, key))
   )
     throw new Error("Invalid synced issue");
   const result: Record<string, unknown> = { prefix };
   for (const [key, entry] of Object.entries(value)) {
+    if (
+      entry === undefined &&
+      (lists.has(key) ||
+        strings.has(key) ||
+        key === "kind" ||
+        key === "updatedBy") &&
+      !required.has(key)
+    )
+      continue;
     if (!validField(key, entry)) throw new Error("Invalid synced issue");
     if (!excluded.has(key)) result[key] = entry;
   }
