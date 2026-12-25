@@ -34,7 +34,7 @@ test("signed answers allow 60 seconds of issue skew without extending expiry", a
   ).toString("base64url");
   const start = { ...scope, kid: "first", signingPublicKey };
   const now = 1800000000;
-  async function answer(offset: number, exp = now + 3600) {
+  async function answer(offset: number, exp = now + 3600, current = keys) {
     const binding = {
       issuer: target.origin,
       ...target,
@@ -64,10 +64,11 @@ test("signed answers allow 60 seconds of issue skew without extending expiry", a
       expiresAt: new Date(exp * 1000).toISOString(),
       binding: { binding, signature, signingPublicKey },
     });
-    return verifyLogin(text, start, target, keys, now * 1000, undefined);
+    return verifyLogin(text, start, target, current, now * 1000, undefined);
   }
   expect((await answer(1)).enrollment).toBeDefined();
   expect((await answer(60)).enrollment).toBeDefined();
+  await expect(answer(0, now + 3600, deviceKeys())).rejects.toThrow();
   await expect(answer(61)).rejects.toThrow();
   await expect(answer(-60, now)).rejects.toThrow();
 });

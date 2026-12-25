@@ -1,5 +1,7 @@
 /** What a finished login reports. It never holds the token. */
 export interface CloudLoginResult {
+  readonly fingerprint?: string;
+  readonly warning?: string;
   readonly origin: string;
   readonly project: string;
   readonly device: string;

@@ -45,6 +45,10 @@ export interface PinCheckResult {
   readonly generation?: number;
 }
 
+export const PERSON_REQUIRED =
+  "A person must review and accept this change in their own terminal.";
+const KEY_CHANGED_DURING_LOGIN =
+  "The host's signing key changed between login start and approval.";
 const KEY_PATTERN = /^[\w-]{43}$/;
 const CODE_PATTERN = /^[0-9a-f]{64}$/;
 const ENROLLMENT_KEYS = ["signingPublicKey", "binding", "signature"];
@@ -126,7 +130,9 @@ export function checkPin(
   next: PinCandidate | undefined,
   target: PinTarget,
   acceptHostChange?: string,
+  attended = false,
 ): PinCheckResult {
+  if (acceptHostChange !== undefined && !attended) refuse(PERSON_REQUIRED);
   if (acceptHostChange !== undefined && !CODE_PATTERN.test(acceptHostChange))
     refuse(
       "--accept-host-change must be a 64-character lowercase hexadecimal confirmation code.",
@@ -220,6 +226,7 @@ export function checkPin(
       : { oldGeneration: pinnedProject.assignmentGeneration }),
     newGeneration: next.assignmentGeneration,
   });
+  if (!attended) refuse(`${reasons.join(" ")} ${PERSON_REQUIRED}`);
   if (acceptHostChange !== code)
     refuse(
       `${reasons.join(" ")} Confirm with the host owner, then run forge auth login --accept-host-change ${code} to accept it.`,
@@ -246,9 +253,10 @@ export function checkStartPin(
   scope: unknown,
   target: PinTarget,
   acceptHostChange?: string,
+  attended = false,
 ): PinCheckResult {
   if (scope === undefined)
-    return checkPin(pin, undefined, target, acceptHostChange);
+    return checkPin(pin, undefined, target, acceptHostChange, attended);
   if (!isObj(scope)) refuse();
   return checkPin(
     pin,
@@ -267,6 +275,7 @@ export function checkStartPin(
     },
     target,
     acceptHostChange,
+    attended,
   );
 }
 
@@ -302,6 +311,7 @@ export async function verifyLogin(
   now: number,
   pin: HostPin | undefined,
   acceptHostChange?: string,
+  attended = false,
 ): Promise<{
   text: string;
   enrollment?: Enrollment;
@@ -312,19 +322,19 @@ export async function verifyLogin(
     value = JSON.parse(text) as Record<string, unknown>;
   } catch {
     if (scope === undefined && pin?.signingPublicKey === undefined) {
-      checkPin(pin, undefined, target, acceptHostChange);
+      checkPin(pin, undefined, target, acceptHostChange, attended);
       return { text };
     }
     return refuse();
   }
   const unsigned = scope === undefined && pin?.signingPublicKey === undefined;
   if (unsigned && (!value || value.binding === undefined)) {
-    checkPin(pin, undefined, target, acceptHostChange);
+    checkPin(pin, undefined, target, acceptHostChange, attended);
     return { text };
   }
   try {
     if (value.binding === undefined)
-      checkPin(pin, undefined, target, acceptHostChange);
+      checkPin(pin, undefined, target, acceptHostChange, attended);
     const { binding, signature, signingPublicKey } = storedEnrollment(
       value.binding,
     );
@@ -332,13 +342,7 @@ export async function verifyLogin(
       signingPublicKey?: unknown;
     };
     if (!expected) return refuse();
-    if (
-      typeof expected.signingPublicKey !== "string" ||
-      expected.signingPublicKey !== signingPublicKey
-    )
-      refuse(
-        "The host's signing key changed between login start and approval.",
-      );
+    const keyChanged = expected.signingPublicKey !== signingPublicKey;
     const raw = Buffer.from(signingPublicKey, "base64url");
     const key = await crypto.subtle.importKey("raw", raw, "Ed25519", false, [
       "verify",
@@ -363,18 +367,30 @@ export async function verifyLogin(
       binding.exp <= seconds ||
       binding.exp !== Math.floor(Date.parse(String(value.expiresAt)) / 1000)
     )
-      return refuse();
+      return refuse(keyChanged ? KEY_CHANGED_DURING_LOGIN : undefined);
+    const candidate = {
+      signingPublicKey,
+      projectId: binding.projectId,
+      zoneId: binding.zoneId,
+      assignmentGeneration: binding.assignmentGeneration,
+      kid: binding.kid,
+    };
+    if (keyChanged) {
+      try {
+        checkPin(pin, candidate, target, undefined, attended);
+      } catch (error) {
+        if (error instanceof ForgeFailure)
+          refuse(`${KEY_CHANGED_DURING_LOGIN} ${error.error.message}`);
+        throw error;
+      }
+      refuse(KEY_CHANGED_DURING_LOGIN);
+    }
     const pinCheck = checkPin(
       pin,
-      {
-        signingPublicKey,
-        projectId: binding.projectId,
-        zoneId: binding.zoneId,
-        assignmentGeneration: binding.assignmentGeneration,
-        kid: binding.kid,
-      },
+      candidate,
       target,
       acceptHostChange,
+      attended,
     );
     delete value.binding;
     return {
