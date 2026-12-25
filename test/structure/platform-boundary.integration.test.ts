@@ -170,3 +170,16 @@ test("masking keeps line numbers and blanks only comments and string contents", 
   expect(maskSource(text, true)).not.toContain("p");
   expect(maskSource(text, true)).toContain("${b}");
 }, 30_000);
+
+test("src starts no worker threads because store locks are kept per thread", () => {
+  const files = readRepoFiles(
+    listRepoFiles().filter((path) => /^src\/.*\.[cm]?[jt]s$/.test(path)),
+  );
+  expect(
+    files
+      .filter(({ text }) =>
+        /["'](?:node:)?worker_threads["']|\bnew\s+Worker\s*\(/.test(text),
+      )
+      .map(({ path }) => path),
+  ).toEqual([]);
+}, 30_000);

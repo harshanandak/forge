@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import {
   createSqliteStore,
@@ -17,7 +17,30 @@ const path =
 const connect = await loadBinding();
 const store = (step) => createSqliteStore(root, { step });
 const insert = "INSERT INTO entries VALUES ('rival')";
-if (mode === "writer") {
+function waitFor(file) {
+  const start = performance.now();
+  while (!existsSync(file)) {
+    assert.ok(performance.now() - start < 3000, file);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+}
+if (mode === "hold" || mode === "hold-journal") {
+  const db = connect(path, false);
+  try {
+    if (mode === "hold") db.exec("PRAGMA journal_mode=MEMORY");
+    db.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE; " + insert);
+    writeFileSync("ready", "");
+    waitFor("release");
+    db.exec("COMMIT");
+    writeFileSync("committed", "");
+  } catch (error) {
+    if (error.code !== "SQLITE_BUSY" && error.errcode !== 5) throw error;
+    writeFileSync("busy", "");
+  } finally {
+    db.close();
+    writeFileSync("done", "");
+  }
+} else if (mode === "writer") {
   const result = await store().open({ path, readOnly: false });
   if (!result.ok) console.log(result.unavailable.reason);
   else {
@@ -85,10 +108,24 @@ if (mode === "writer") {
       exit();
       lock.close();
     }
-  } else if (mode === "restore" || mode === "forge") {
+  } else if (["restore", "forge", "held", "journal"].includes(mode)) {
     let outcome;
     const result = await store((step) => {
-      if (step === "fenced") outcome = rival();
+      if (step === "fenced" && (mode === "held" || mode === "journal")) {
+        spawn(
+          process.execPath,
+          [import.meta.filename, mode === "held" ? "hold" : "hold-journal"],
+          { stdio: "inherit" },
+        );
+        const start = performance.now();
+        while (!existsSync("ready") && !existsSync("done")) {
+          assert.ok(performance.now() - start < 3000);
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        }
+        outcome = existsSync("busy") ? "busy" : "pending";
+      } else if (step === "fenced") outcome = rival();
+      if (step === "renamed" && outcome === "pending")
+        writeFileSync("release", "");
     }).open({ path, readOnly: false });
     assert.ok(result.ok);
     const target = result.handle.value;
@@ -104,6 +141,11 @@ if (mode === "writer") {
         );
       } catch (error) {
         failure = error.message;
+      }
+      if (outcome === "pending") {
+        writeFileSync("release", "");
+        waitFor("done");
+        if (existsSync("committed")) outcome = "committed";
       }
       const rows = target
         .all("SELECT value FROM entries")

@@ -10,6 +10,8 @@ for (const runtime of [process.execPath, Bun.which("node")!])
     "verify",
     "readonly",
     "restore",
+    "held",
+    "journal",
     "forge",
     "trust",
   ])
