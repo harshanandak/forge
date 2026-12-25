@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -125,6 +125,10 @@ async function createFixture() {
   const home = join(base, "h");
   mkdirSync(join(root, ".forge"), { recursive: true });
   mkdirSync(home, { recursive: true });
+  writeFileSync(
+    join(root, ".forge", "project.json"),
+    JSON.stringify({ schema: 1, id: randomUUID(), name: "daemon-hook-proj" }),
+  );
   writeFileSync(
     join(root, ".forge", "config.yaml"),
     JSON.stringify({
