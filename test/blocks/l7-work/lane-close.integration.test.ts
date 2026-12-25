@@ -369,6 +369,58 @@ test("lane close discards an ignored worktree tree natively within its close bud
   expect(registry().some((row) => row.issue === id)).toBe(false);
 }, 30000);
 
+test.each([
+  ["skip-worktree", "--skip-worktree", "--no-skip-worktree"],
+  ["assume-unchanged", "--assume-unchanged", "--no-assume-unchanged"],
+] as const)(
+  "lane close refuses a %s file with hidden edits even with --discard-ignored until cleared",
+  async (name, setFlag, clearFlag) => {
+    const file = `${name}-tracked.txt`;
+    const { id, lane } = await closeFixture(file),
+      proof = await receipt(),
+      laneDirectory = String(lane.worktree),
+      tracked = join(laneDirectory, file);
+    git(["update-index", setFlag, "--", file], laneDirectory);
+    writeFileSync(tracked, "hidden local edit\n");
+    expect(
+      git(["status", "--porcelain", "--untracked-files=all"], laneDirectory),
+    ).toBe("");
+    const expectedMessage = `Clear assume-unchanged or skip-worktree flags before closing the lane: ${file}`;
+    for (const extra of [
+      { receipt: proof },
+      { receipt: proof, discardIgnored: true },
+    ]) {
+      const refused = close(id, extra);
+      expect(refused.ok, JSON.stringify(refused)).toBe(false);
+      expect(refused.error?.code).toBe("INPUT_CONFLICT");
+      expect(refused.error?.message).toBe(expectedMessage);
+      expect(readFileSync(tracked, "utf8")).toBe("hidden local edit\n");
+      expect(existsSync(laneDirectory)).toBe(true);
+      expect(git(["branch", "--list", String(lane.branch)])).toContain(
+        String(lane.branch),
+      );
+      expect((await call("issue.show", { id })).result.status).toBe("open");
+      expect((await call("issue.comments", { id })).result.records).toEqual([]);
+      expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
+        false,
+      );
+    }
+    git(["update-index", clearFlag, "--", file], laneDirectory);
+    git(["checkout", "--", file], laneDirectory);
+    const closed = close(id, { receipt: proof });
+    expect(closed.ok, JSON.stringify(closed)).toBe(true);
+    expect(closed.result).toMatchObject({
+      issue: id,
+      status: "closed",
+      removed: true,
+    });
+    expect(existsSync(laneDirectory)).toBe(false);
+    expect(git(["branch", "--list", String(lane.branch)])).toBe("");
+    expect((await call("issue.show", { id })).result.status).toBe("closed");
+  },
+  30000,
+);
+
 async function receipt() {
   const result = await call("check.run", { checks: ["acceptance"] });
   expect(result.ok, JSON.stringify(result)).toBe(true);

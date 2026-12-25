@@ -119,6 +119,9 @@ async function fixture(seedLink = true, pullUrl = url) {
     localHead: "",
     retained: "",
     ignored: "",
+    indexEntries: "",
+    truncateIndex: false,
+    lsFilesLimits: [] as number[],
     trash: "/project/.worktrees/.discard-lane-000000",
     sweepLeftover: false,
     sweepMilliseconds: -1,
@@ -215,7 +218,11 @@ async function fixture(seedLink = true, pullUrl = url) {
       run: (
         _executable: unknown,
         args: string[],
-        options?: { signal?: AbortSignal; capture?: unknown },
+        options?: {
+          signal?: AbortSignal;
+          capture?: unknown;
+          maxOutputBytes?: number;
+        },
       ) => {
         let stdout = "",
           stderr = "",
@@ -285,6 +292,10 @@ async function fixture(seedLink = true, pullUrl = url) {
         } else if (args[0] === "-C") {
           stdout = flags.leftover ? "true\n.worktrees/lane/\n" : "true\n\n";
           if (!flags.present) exitCode = 1;
+        } else if (args[0] === "ls-files") {
+          if (options?.maxOutputBytes !== undefined)
+            flags.lsFilesLimits.push(options.maxOutputBytes);
+          stdout = flags.indexEntries;
         } else if (args[0] === "status" && args.includes("--ignored"))
           stdout = flags.ignored;
         else if (args[0] === "worktree") {
@@ -322,7 +333,7 @@ async function fixture(seedLink = true, pullUrl = url) {
           stderr,
           signal: null,
           timedOut: false,
-          truncated: false,
+          truncated: flags.truncateIndex && args[0] === "ls-files",
           ...(options?.capture
             ? {
                 outputEvidence: {
@@ -775,6 +786,78 @@ test("a protected ignored path still refuses lane close without --discard-ignore
     expect(f.flags.calls.some((args) => args[0] === "laneDiscard")).toBe(false);
     expect(f.flags.present).toBe(true);
     expect(f.flags.branch).toBe(true);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("hidden index flags refuse before ignored files, cap the list at five paths and use the index output limit", async () => {
+  const f = await fixture();
+  try {
+    f.flags.indexEntries =
+      "H ok.txt\0S a.txt\0h b.txt\0S c.txt\0h d.txt\0S e.txt\0h f.txt\0S g.txt\0";
+    f.flags.ignored = "!! keep.env\0";
+    const error = await refusal(() => f.close());
+    expect(error.code).toBe("INPUT_CONFLICT");
+    expect(error.message).toBe(
+      "Clear assume-unchanged or skip-worktree flags before closing the lane: a.txt, b.txt, c.txt, d.txt, e.txt and 2 more",
+    );
+    expect(f.flags.lsFilesLimits).toEqual([33554432]);
+    expect(
+      f.flags.calls.some(
+        (args) => args[0] === "status" && args.includes("--ignored"),
+      ),
+    ).toBe(false);
+    expect(f.flags.present).toBe(true);
+    expect(f.flags.branch).toBe(true);
+    expect(f.comments()).toEqual([]);
+    expect(
+      (f.owner.get(namespace, `issue:${id}`)?.value as { status: string })
+        .status,
+    ).toBe("open");
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("an oversized ls-files reply refuses lane close instead of skipping the hidden-flags check", async () => {
+  const f = await fixture();
+  try {
+    f.flags.truncateIndex = true;
+    const error = await refusal(() => f.close());
+    expect(error.code).toBe("UNAVAILABLE");
+    expect(f.flags.lsFilesLimits).toEqual([33554432]);
+    expect(f.flags.present).toBe(true);
+    expect(f.flags.branch).toBe(true);
+    expect(f.comments()).toEqual([]);
+    expect(
+      (f.owner.get(namespace, `issue:${id}`)?.value as { status: string })
+        .status,
+    ).toBe("open");
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a hidden index flag added before removal refuses on the second clean check", async () => {
+  const f = await fixture();
+  try {
+    f.flags.beforeLandingComment = () => {
+      f.flags.indexEntries = "S late.txt\0";
+    };
+    const error = await refusal(() => f.close());
+    expect(error.code).toBe("INPUT_CONFLICT");
+    expect(error.message).toBe(
+      "Clear assume-unchanged or skip-worktree flags before closing the lane: late.txt",
+    );
+    expect(f.flags.lsFilesLimits).toEqual([33554432, 33554432]);
+    expect(f.flags.present).toBe(true);
+    expect(
+      f.flags.calls.some(
+        (args) => args[0] === "worktree" && args[1] === "remove",
+      ),
+    ).toBe(false);
+    expect(f.flags.calls.some((args) => args[0] === "laneDiscard")).toBe(false);
   } finally {
     await f.dispose();
   }
