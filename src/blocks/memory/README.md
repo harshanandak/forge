@@ -6,4 +6,4 @@ Use `forge memory propose-forget <id> --source shared` to mark the shared note a
 
 Default search reads up to 50 shared matches in server order, then the device and older project notes in local relevance order. Each hit has a source of `shared`, `device` or `local`. Identical project ids and text count once. Different texts with the same id remain separate, and so does a local note with a pending proposal. Pass `next` as `cursor` with unchanged filters. If the shared matches changed in between, the search asks you to start again. The server has no cursor past its first 50 matches. Narrow the query when warned. A trust or projects filter uses local stores only.
 
-If the server cannot answer, search returns local hits with a warning. Restart the search after reconnecting. Use level device for a search that sends no request.
+If the server cannot answer, search returns local hits with a warning. Later pages of that search stay local; search again without a cursor after reconnecting. Use level device for a search that sends no request.

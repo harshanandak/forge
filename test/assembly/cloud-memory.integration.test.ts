@@ -1421,3 +1421,63 @@ test("a local note with a pending proposal is kept beside its shared copy", asyn
     { source: "local", pendingProposal: true },
   ]);
 }, 5000);
+
+test("a shared copy made while paging never hides a local note", async () => {
+  const notes = [sharedHit(1, "gull"), sharedHit(2, "tern")];
+  const cursors = ["a".repeat(16) + ":0:1", "a".repeat(16) + ":0:2"];
+  let shared: object[] = [];
+  let online = true;
+  let asked = 0;
+  const find = async (cursor?: string) =>
+    combinedSearch(
+      { query: "sea", limit: 1, ...(cursor === undefined ? {} : { cursor }) },
+      () => {
+        asked++;
+        return online
+          ? Promise.resolve(answered({ hits: shared, truncated: false }))
+          : Promise.reject(
+              new ForgeFailure({
+                code: "UNAVAILABLE",
+                message: "offline",
+                retry: "safe",
+              }),
+            );
+      },
+      (input, show) => {
+        if (show)
+          return Promise.resolve(
+            answered({ note: notes.find(({ id }) => id === input.id) }),
+          );
+        const at = cursors.indexOf(String(input.cursor)) + 1;
+        const hit = notes[at];
+        const next = at + 1 < notes.length ? cursors[at] : undefined;
+        return Promise.resolve(
+          answered({
+            hits: hit ? [{ id: hit.id, level: "project" }] : [],
+            truncated: next !== undefined,
+            ...(next === undefined ? {} : { next }),
+          }),
+        );
+      },
+    );
+  const page = async (cursor?: string) =>
+    done(await find(cursor)) as Found & { next?: string };
+  const first = await page();
+  expect(first.hits).toMatchObject([{ id: notes[0]!.id }]);
+  const second = await page(first.next);
+  expect(second.hits).toMatchObject([{ id: notes[1]!.id }]);
+  expect(second.next).toBeUndefined();
+  shared = [notes[1]!];
+  await expect(find(first.next)).rejects.toThrow("Search again");
+  online = false;
+  expect((await page(first.next)).hits).toMatchObject([{ id: notes[1]!.id }]);
+  const offline = await page();
+  online = true;
+  asked = 0;
+  const resumed = await find(offline.next);
+  expect((done(resumed) as Found).hits).toMatchObject([{ id: notes[1]!.id }]);
+  expect(asked).toBe(0);
+  expect(resumed.warnings).toMatchObject([
+    { code: "SHARED_NOTES_UNAVAILABLE" },
+  ]);
+}, 5000);

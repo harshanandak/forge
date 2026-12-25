@@ -325,14 +325,16 @@ export async function combinedSearch(
     tag?: string;
     scope?: string;
   };
-  const continuation = cursor?.startsWith("shared:") === true;
-  const localCursor = continuation ? undefined : cursor;
-  const [, position = "0", expected] = continuation ? cursor.split(":") : [];
+  const [, position = "0", expected, resume] =
+    /^shared:(\d+):([0-9a-f]{16})(?::(.+))?$/.exec(cursor ?? "") ?? [];
+  const localOnly = cursor !== undefined && expected === undefined;
+  const localCursor = localOnly ? cursor : resume;
   const offset = Number(position);
   let remote: ResultEnvelope | undefined;
   let problem: ForgeError | undefined;
   try {
-    remote = await shared({ ...filters, level: "project", limit: 50 });
+    if (!localOnly)
+      remote = await shared({ ...filters, level: "project", limit: 50 });
     if (remote?.ok === false) problem = remote.error;
   } catch (error) {
     if (!(error instanceof ForgeFailure)) throw error;
@@ -360,15 +362,14 @@ export async function combinedSearch(
     )
     .digest("hex")
     .slice(0, 16);
-  if (continuation && page && expected !== matches)
+  if (expected !== undefined && page && expected !== matches)
     throw new ForgeFailure({
       code: "INPUT_INVALID",
       message:
         "The shared matches or the filters changed since this cursor was made. Search again without a cursor.",
       retry: "never",
     });
-  const first =
-    localCursor === undefined ? available.slice(offset, offset + limit) : [];
+  const first = available.slice(offset, offset + limit);
   const room = limit - first.length;
   let answer = await local({
     ...filters,
@@ -426,7 +427,9 @@ export async function combinedSearch(
       code: "SHARED_NOTES_UNAVAILABLE",
       message: [
         "Shared notes are missing.",
-        problem?.message,
+        localOnly
+          ? "Search again without a cursor to include them."
+          : problem?.message,
         problem?.repair ?? (problem && steps[problem.code]),
       ]
         .filter(Boolean)
@@ -440,12 +443,13 @@ export async function combinedSearch(
         "Only the first 50 shared matches are available. Narrow the search to see more.",
     });
   const end = offset + first.length;
-  const next =
-    localCursor === undefined &&
-    (end < available.length ||
-      (room === 0 && (data.truncated || onDevice.length > 0)))
-      ? `shared:${end}:${matches}`
-      : data.next;
+  const bound = `shared:${end}:${matches}`;
+  const next = !page
+    ? data.next
+    : end < available.length ||
+        (room === 0 && (data.truncated || onDevice.length > 0))
+      ? bound
+      : data.next && `${bound}:${data.next}`;
   const hits = [
     ...first.map((hit) => ({ ...hit, source: "shared" })),
     ...onDevice.slice(0, room),
