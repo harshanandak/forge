@@ -1,3 +1,4 @@
+import {acquireFile,releaseFile} from "./descriptors.ts";
 import {
   lstatSync,
   type BigIntStats,
@@ -126,7 +127,7 @@ export function ensurePrivateDirectory(
 }
 
 export function reservePrivateFile(path: string): void {
-  closeSync(createPrivateFile(path, "wx"));
+  releaseFile(createPrivateFile(path, "wx"));
 }
 
 export function createPrivateFile(
@@ -197,12 +198,12 @@ export function openStoreFile(
         : "r+";
   if (readOnly) {
     fs?.security?.file(path);
-    return openSync(path, flags);
+    return acquireFile(path, flags);
   }
   fs?.security?.directory(dirname(path));
   try {
     fs?.security?.file(path);
-    return openSync(path, flags);
+    return acquireFile(path, flags);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !create)
       throw error;
@@ -211,7 +212,7 @@ export function openStoreFile(
     return createPrivateFile(path, "wx", fs);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    return openSync(path, flags);
+    return acquireFile(path, flags);
   }
 }
 
@@ -240,7 +241,7 @@ export function readRawStore(path: string, copy?: string): string {
     const count = readSync(fd, counter, 0, counter.length, 24);
     return `${dev}:${ino}:${counter.toString("hex", 0, count)}`;
   } finally {
-    closeSync(fd);
+    releaseFile(fd);
   }
 }
 
@@ -256,13 +257,15 @@ export function copyPrivateFile(
   to: string,
   fs?: DirectorySyncPort,
 ): void {
-  const source = openSync(from, "r");
+  const source = acquireFile(from, "r");
   try {
     const target = createPrivateFile(to, "wx", fs);
     try {
       const buffer = Buffer.alloc(65536);
+      let offset=0;
       let count: number;
-      while ((count = readSync(source, buffer, 0, buffer.length, null)) > 0) {
+      while ((count = readSync(source, buffer, 0, buffer.length, offset)) > 0) {
+        offset += count;
         let written = 0;
         while (written < count) {
           const progress = writeSync(target, buffer, written, count - written);
@@ -274,7 +277,7 @@ export function copyPrivateFile(
       closeSync(target);
     }
   } finally {
-    closeSync(source);
+    releaseFile(source);
   }
 }
 
@@ -423,7 +426,7 @@ export function authorityFile(
     create() {
       if (locate() !== path)
         throw new Error("Authority directory changed before lock creation");
-      closeSync(createPrivateFile(path, "wx"));
+      releaseFile(createPrivateFile(path, "wx"));
     },
     pin() {
       const fd = openStoreFile(path, true, undefined, true, false);
@@ -439,7 +442,7 @@ export function authorityFile(
             return false;
           }
         },
-        close: () => closeSync(fd),
+        close: () => releaseFile(fd),
       };
     },
   };
