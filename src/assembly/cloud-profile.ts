@@ -1544,11 +1544,22 @@ export function removeBinding(root: string, expected: Uint8Array): void {
 
 /** The origin and project a login targets, or a refusal when it would change an established binding. */
 export function resolveTarget(
-  input: { readonly origin?: string; readonly project?: string },
+  given: { readonly origin?: string; readonly project?: string },
   identity: string,
   binding: CloudBinding | undefined,
   associations: readonly CredentialKey[],
 ): { readonly origin: string; readonly project: string } {
+  const matches =
+    binding === undefined &&
+    given.origin !== undefined &&
+    given.project === undefined
+      ? associations.filter(
+          (a) => a.identity === identity && a.origin === given.origin,
+        )
+      : [];
+  const matched = matches.length === 1 ? matches[0] : undefined;
+  const input =
+    matched === undefined ? given : { ...given, project: matched.project };
   const { origin = "", project = "" } = binding ?? input;
   const pairs = new Map(
     associations

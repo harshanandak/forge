@@ -868,6 +868,112 @@ test("a missing binding with a saved association repairs only toward that associ
   ).toBe("INPUT_CONFLICT");
 }, 10_000);
 
+test("a missing binding with only --origin infers the project from a unique saved match", () => {
+  const tunnelOne = "https://one.trycloudflare.com";
+  const tunnelTwo = "https://two.trycloudflare.com";
+  const tunnelThree = "https://three.trycloudflare.com";
+  const tunnelSaved = [key(tunnelOne), key(tunnelTwo)];
+  expect(
+    resolveTarget({ origin: tunnelOne }, PROJECT_ID, undefined, tunnelSaved),
+  ).toEqual({
+    origin: tunnelOne,
+    project: PROJECT,
+  });
+  expect(() =>
+    resolveTarget({ origin: tunnelThree }, PROJECT_ID, undefined, tunnelSaved),
+  ).toThrow(
+    "The saved cloud credentials and the binding name different servers or projects",
+  );
+  expect(
+    codeOf(() =>
+      resolveTarget(
+        { origin: tunnelThree },
+        PROJECT_ID,
+        undefined,
+        tunnelSaved,
+      ),
+    ),
+  ).toBe("INPUT_CONFLICT");
+  const sameOriginDifferentProjects = [
+    key(tunnelOne, PROJECT),
+    key(tunnelOne, "other"),
+  ];
+  expect(() =>
+    resolveTarget(
+      { origin: tunnelOne },
+      PROJECT_ID,
+      undefined,
+      sameOriginDifferentProjects,
+    ),
+  ).toThrow(
+    "The saved cloud credentials and the binding name different servers or projects",
+  );
+  expect(
+    codeOf(() =>
+      resolveTarget(
+        { origin: tunnelOne },
+        PROJECT_ID,
+        undefined,
+        sameOriginDifferentProjects,
+      ),
+    ),
+  ).toBe("INPUT_CONFLICT");
+  const tunnelAndFixed = [key(tunnelOne), key(ORIGIN)];
+  expect(
+    codeOf(() =>
+      resolveTarget(
+        { origin: tunnelOne, project: PROJECT },
+        PROJECT_ID,
+        undefined,
+        tunnelAndFixed,
+      ),
+    ),
+  ).toBe("INPUT_CONFLICT");
+  expect(() =>
+    resolveTarget({ origin: tunnelOne }, PROJECT_ID, undefined, tunnelAndFixed),
+  ).toThrow(
+    "This project is already bound to another Forge cloud origin or project",
+  );
+  expect(
+    codeOf(() =>
+      resolveTarget(
+        { origin: tunnelOne },
+        PROJECT_ID,
+        undefined,
+        tunnelAndFixed,
+      ),
+    ),
+  ).toBe("INPUT_CONFLICT");
+  expect(
+    resolveTarget(
+      { origin: tunnelOne },
+      PROJECT_ID,
+      bindingFor({ origin: tunnelOne }),
+      tunnelSaved,
+    ),
+  ).toEqual({
+    origin: tunnelOne,
+    project: PROJECT,
+  });
+  expect(
+    codeOf(() =>
+      resolveTarget(
+        { origin: tunnelTwo },
+        PROJECT_ID,
+        bindingFor({ origin: tunnelOne }),
+        [key(tunnelOne), key(tunnelTwo, "other")],
+      ),
+    ),
+  ).toBe("INPUT_CONFLICT");
+  expect(
+    codeOf(() =>
+      resolveTarget({ origin: tunnelOne }, PROJECT_ID, bindingFor(), [
+        key(ORIGIN),
+      ]),
+    ),
+  ).toBe("INPUT_CONFLICT");
+}, 10_000);
+
 test("the credential directory is created only when a credential is saved", async () => {
   const s = sandbox();
   try {
