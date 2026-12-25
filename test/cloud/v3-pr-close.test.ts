@@ -457,7 +457,7 @@ test("a newest delivery for another PR refuses delivery mismatch before any GitH
   }
 });
 
-test("an open unmerged PR refuses UNAVAILABLE unrecorded like v2 and a retry after merge succeeds", async () => {
+test("an open unmerged PR refuses INPUT_CONFLICT unrecorded like v2 and a retry after merge succeeds", async () => {
   const backend = await ready();
   using _db = backend.f.db;
   const double = github({ prState: "open" });
@@ -466,8 +466,8 @@ test("an open unmerged PR refuses UNAVAILABLE unrecorded like v2 and a retry aft
     const call = close("open-close");
     const refused = await backend.run(call);
     expect([refused.status, errorOf(refused)?.code]).toEqual([
-      503,
-      "UNAVAILABLE",
+      409,
+      "INPUT_CONFLICT",
     ]);
     expect(commitCount(backend.f)).toBe(before);
     double.state.prState = "merged";
@@ -478,6 +478,41 @@ test("an open unmerged PR refuses UNAVAILABLE unrecorded like v2 and a retry aft
     double.restore();
   }
 });
+
+for (const [prState, detail, reasonId] of [
+  ["open", "it is open", "receipt.pr_open"],
+  ["closed", "it was closed without merging", "receipt.pr_closed_unmerged"],
+] as const)
+  test(`issue.close with a ${prState} unmerged PR refuses INPUT_CONFLICT with no state change or receipt`, async () => {
+    const backend = await ready();
+    using _db = backend.f.db;
+    const beforeShow = resultOf(await backend.run(show("show-before")));
+    const beforeCommits = commitCount(backend.f);
+    const double = github({ prState });
+    try {
+      const reply = await backend.run(close(`unmerged-${prState}`));
+      expect(reply.status).toBe(409);
+      expect(errorOf(reply) as Json).toEqual({
+        code: "INPUT_CONFLICT",
+        message: `Pull request #490 is not merged (${detail})`,
+        retry: "never",
+        reasonId,
+      });
+      expect(commitCount(backend.f)).toBe(beforeCommits);
+      const afterShow = resultOf(await backend.run(show("show-after")));
+      expect(afterShow).toMatchObject({
+        id: "forge-1",
+        status: "open",
+        revision: beforeShow.revision,
+      });
+      expect(afterShow).not.toHaveProperty("receipt");
+      const db = writableStore(backend.f.storage);
+      const image = recovered(db, backend.f.seal());
+      expect(readV3Value(db, image, "evidence", "work-1")).toBeUndefined();
+    } finally {
+      double.restore();
+    }
+  });
 
 test("a merged PR closes with a deterministic receipt id, the v2 show shape and byte-identical replay", async () => {
   const backend = await ready();

@@ -1431,6 +1431,12 @@ function appended(
 const CALL_WINDOW = 30 * 3600_000;
 /** Release reads the whole index to check flags: 32 MiB covers about 750,000 tracked files. */
 const RELEASE_INDEX_OUTPUT_BYTES = 33554432;
+const HIDDEN_INDEX_FLAG = /^[a-zS]/;
+const hiddenIndexPaths = (output: string) =>
+  output
+    .split("\0")
+    .filter((entry) => HIDDEN_INDEX_FLAG.test(entry))
+    .map((entry) => entry.slice(2));
 function callBudget(state: LeaseStateClient, ids: Ids, given: string) {
   let id = ids.stored(given);
   const visited = new Set<string>();
@@ -5965,17 +5971,15 @@ const operations: Operations<WorkOperations> = {
       )
         fail("INPUT_CONFLICT", "Lane checkout is unavailable");
       if (
-        (
+        hiddenIndexPaths(
           await run(
             ["ls-files", "-v", "-z"],
             worktree,
             undefined,
             RELEASE_INDEX_OUTPUT_BYTES,
             "Too many tracked files to verify flags; release the lane by hand",
-          )
-        )
-          .split("\0")
-          .some((entry) => /^[a-zS]/.test(entry))
+          ),
+        ).length
       )
         fail(
           "INPUT_CONFLICT",
@@ -6089,6 +6093,7 @@ const operations: Operations<WorkOperations> = {
       removing?: string,
       capture = false,
       stdin?: string,
+      maxOutputBytes = MERGE_FILE_OUTPUT_LIMIT,
     ) => {
       const remaining = deadline - clock();
       if (remaining <= 0)
@@ -6101,9 +6106,9 @@ const operations: Operations<WorkOperations> = {
         env: capture ? { ...env, GIT_NO_LAZY_FETCH: "1" } : env,
         signal,
         timeoutMs: Math.min(20000, remaining),
-        maxOutputBytes: MERGE_FILE_OUTPUT_LIMIT,
+        maxOutputBytes,
         ...(capture
-          ? { capture: { headBytes: MERGE_FILE_OUTPUT_LIMIT, tailBytes: 0 } }
+          ? { capture: { headBytes: maxOutputBytes, tailBytes: 0 } }
           : {}),
         ...(stdin === undefined ? {} : { stdin }),
         ...(removing ? { leaveDirectory: removing } : {}),
@@ -6121,8 +6126,17 @@ const operations: Operations<WorkOperations> = {
       cwd = checkout,
       github = false,
       optional = false,
+      maxOutputBytes = MERGE_FILE_OUTPUT_LIMIT,
     ) => {
-      const result = await execute(args, cwd, github);
+      const result = await execute(
+        args,
+        cwd,
+        github,
+        undefined,
+        false,
+        undefined,
+        maxOutputBytes,
+      );
       if (result.exitCode !== 0) {
         if (optional) return "";
         refuse(
@@ -6395,6 +6409,20 @@ const operations: Operations<WorkOperations> = {
           )
         )
           refuse("INPUT_CONFLICT", "Lane checkout is not clean");
+        const hidden = hiddenIndexPaths(
+          await run(
+            ["ls-files", "-v", "-z"],
+            worktree,
+            false,
+            false,
+            RELEASE_INDEX_OUTPUT_BYTES,
+          ),
+        );
+        if (hidden.length)
+          refuse(
+            "INPUT_CONFLICT",
+            `Clear assume-unchanged or skip-worktree flags before closing the lane: ${hidden.slice(0, 5).join(", ")}${hidden.length > 5 ? ` and ${hidden.length - 5} more` : ""}`,
+          );
         ignored = (
           await run(
             [

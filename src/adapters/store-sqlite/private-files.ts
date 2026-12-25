@@ -7,6 +7,8 @@ const SYSTEM = "S-1-5-18";
 const TRUSTED_INSTALLER =
   "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 const AUTHENTICATED_USERS = "S-1-5-11";
+const CREATOR_OWNER = "S-1-3-0";
+const OWNER_RIGHTS = "S-1-3-4";
 const DIRECTORY_READ_EXECUTE = 0xa01200a9;
 const ADD_SUBDIRECTORY = 0x4;
 
@@ -127,10 +129,12 @@ function safeDeviceAncestor(
       )
         return true;
       const inheritance: readonly string[] = flags.match(/../g) ?? [];
-      if (
-        inheritance.includes("IO") &&
-        (childExists || !inheritance.includes("CI"))
-      )
+      const inheritOnly = inheritance.includes("IO");
+      if (inheritOnly && (childExists || !inheritance.includes("CI")))
+        return true;
+      if (inheritOnly && (trustee === "CO" || trustee === CREATOR_OWNER))
+        return true;
+      if (!inheritOnly && (trustee === "OW" || trustee === OWNER_RIGHTS))
         return true;
       const allowVolumeRootSubdirectoryCreation =
         volumeRoot &&
