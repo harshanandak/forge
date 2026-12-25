@@ -1,5 +1,5 @@
 import { tokenFor } from "../assembly/cloud-fixture.ts";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Directory } from "../../cloud/src/adapters/workers-oauth/directory.ts";
@@ -229,7 +229,13 @@ async function flow(
     const page = await (
       await browser("/device", cookie, { csrf, code: String(start.user_code) })
     ).text();
-    if (signed) expect(page).toContain(zoneId);
+    if (signed) {
+      expect(page).toContain(zoneId);
+      const raw = await crypto.subtle.exportKey("raw", keys.publicKey);
+      expect(page).toContain(
+        createHash("sha256").update(new Uint8Array(raw)).digest("hex"),
+      );
+    }
     const ticket = /name="ticket" value="([^"]+)"/.exec(page)![1]!;
     const challenge = /name="challenge" value="([^"]+)"/.exec(page)![1]!;
     const chosen = await browser("/device/approve", cookie, {

@@ -1,3 +1,4 @@
+import { attendedTerminal } from "./approval.ts";
 import {
   checkStartPin,
   deviceKeys,
@@ -71,6 +72,7 @@ export interface CloudLoginDeps {
   readonly deviceRoot: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly fetch?: CloudFetch;
+  readonly terminal?: { readonly stdin: boolean; readonly stderr: boolean };
   readonly browser?: DesktopLauncher;
   readonly platform?: NodeJS.Platform;
   readonly now?: () => number;
@@ -286,6 +288,16 @@ async function login(
     bindSession?: boolean;
     acceptHostChange?: string;
   };
+  const attended = attendedTerminal(
+    deps.env,
+    deps.terminal?.stdin ?? process.stdin.isTTY === true,
+    deps.terminal?.stderr ?? process.stderr.isTTY === true,
+  );
+  if (given.acceptHostChange !== undefined && !attended)
+    throw failed(
+      "A person must review and accept this change in their own terminal.",
+      "INPUT_INVALID",
+    );
   const session =
     given.bindSession === true ? sessionIdentity(deps.env, "") : undefined;
   if (session === "")
@@ -346,13 +358,25 @@ async function login(
   );
   if (started.kind === "refused") throw refusalFailure(started.error);
   const { challenge } = started;
-  checkStartPin(hostPin, challenge.scope, target, given.acceptHostChange);
+  const { fingerprint, firstTrust } = checkStartPin(
+    hostPin,
+    challenge.scope,
+    target,
+    given.acceptHostChange,
+    attended,
+  );
   const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
   const progress =
     deps.progress ??
     ((line: string) =>
       process.stderr.write(`${line}
 `));
+  const warning = `Warning: ${target.origin} does not sign logins. A changed host cannot be detected.`;
+  if (!fingerprint) progress(warning);
+  else if (firstTrust)
+    progress(
+      `First contact with ${target.origin}. Signing key SHA-256 fingerprint: ${fingerprint}. Confirm it with the host owner before approval.`,
+    );
   const link = `${target.origin}/p/${encodeURIComponent(target.project)}/device?code=${encodeURIComponent(challenge.userCode)}`;
   const expiresAt = new Date(deadline).toISOString();
   progress(
@@ -363,7 +387,7 @@ async function login(
   );
   progress(`Waiting for approval. The CLI stops waiting by ${expiresAt}.`);
   progress(
-    `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt })}`,
+    `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt, fingerprint })}`,
   );
   await openBrowser(deps, link);
   const response = await pollForCredential(
@@ -471,6 +495,7 @@ async function login(
     origin: target.origin,
     project: target.project,
     device: wire,
+    ...(fingerprint ? { fingerprint } : { warning }),
     tokenId: credential.id,
     expiresAt: credential.expiresAt,
     binding,

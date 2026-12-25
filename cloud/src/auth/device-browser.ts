@@ -585,7 +585,7 @@ export async function deviceRoute(
   if ("refused" in shown)
     return result(shown.refused === "invalid_code" ? 400 : 429, shown.refused);
   const consent = scope
-    ? ` I approve project <code>${escapeHtml(project)}</code> in organisation <code>${escapeHtml(scope.zoneId)}</code>.`
+    ? ` I approve project <code>${escapeHtml(project)}</code> in organisation <code>${escapeHtml(scope.zoneId)}</code>. Signing key SHA-256 fingerprint: <code>${await scope.fingerprint()}</code>.`
     : "";
   const confirmation =
     '<label class="check"><input type="checkbox" name="confirm" value="yes" required> I started this login myself, and this code matches the one in my terminal.' +

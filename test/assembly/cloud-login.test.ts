@@ -221,7 +221,8 @@ test("a login prints the code and verification URL, saves the credential private
       code: USER_CODE,
       expiresAt,
     });
-    expect(r.lines.slice(0, 3)).toEqual([
+    expect(r.lines.slice(0, 4)).toEqual([
+      `Warning: ${ORIGIN} does not sign logins. A changed host cannot be detected.`,
       `Open this link on any device where you can sign in as the project owner: ${link}`,
       `Code: ${USER_CODE} (check that the approval page shows this code)`,
       `Waiting for approval. The CLI stops waiting by ${expiresAt}.`,
@@ -1559,6 +1560,7 @@ async function signedLogin(
     signature?: number[];
     signingPublicKey?: string;
     acceptHostChange?: string | undefined;
+    agent?: boolean;
     startSigningPublicKey?: string | undefined;
     browser?: DesktopLauncher | undefined;
   } = {},
@@ -1630,7 +1632,13 @@ async function signedLogin(
         );
       },
     ],
-    options.browser ? { browser: options.browser } : {},
+    {
+      ...(options.browser ? { browser: options.browser } : {}),
+      terminal: { stdin: true, stderr: true },
+      ...(options.agent
+        ? { env: { FORGE_AGENT: "example", FORGE_DEVICE_ID: "dev-1" } }
+        : {}),
+    },
     input,
   );
 }
@@ -2103,6 +2111,8 @@ test("checkPin refuses dropped signing, changed key, changed projectId or zoneId
           prevPin,
           { ...next, zoneId: "z2", assignmentGeneration: 3 },
           INPUT,
+          undefined,
+          true,
         );
         return "";
       } catch (error) {
@@ -2664,3 +2674,74 @@ test("remove with usedElsewhere keeps both the shared credential and host-pins.j
     r.sb.close();
   }
 }, 30_000);
+
+test("only a person at a terminal can confirm a changed host before network access", async () => {
+  const r = rig();
+  try {
+    const first = await makeIssuerPair();
+    const second = await makeIssuerPair();
+    expect((await signedLogin(r, first)).exit).toBe(0);
+    const agent = await signedLogin(r, second, { agent: true });
+    const message = failure(agent.envelope).message;
+    expect(message).toContain("own terminal");
+    expect(message).toContain(keyFingerprint(await issuerPublicKey(first)));
+    expect(message).toContain(keyFingerprint(await issuerPublicKey(second)));
+    expect(message).not.toContain("--accept-host-change");
+    const person = await signedLogin(r, second);
+    const code = /--accept-host-change ([0-9a-f]{64})/.exec(
+      failure(person.envelope).message,
+    )?.[1];
+    expect(code).toBeDefined();
+    expect(message).not.toContain(code!);
+    const denied = await signedLogin(r, second, {
+      agent: true,
+      acceptHostChange: code,
+    });
+    expect(denied.net.calls).toHaveLength(0);
+    const piped = await login(
+      r,
+      [],
+      { terminal: { stdin: false, stderr: true } },
+      { ...INPUT, acceptHostChange: code },
+    );
+    expect(piped.net.calls).toHaveLength(0);
+  } finally {
+    r.sb.close();
+  }
+}, 5_000);
+
+test("first contact reports the fingerprint before approval and in both JSON results", async () => {
+  const r = rig();
+  try {
+    const pair = await makeIssuerPair();
+    const fingerprint = keyFingerprint(await issuerPublicKey(pair));
+    const result = await signedLogin(r, pair, { agent: true });
+    expect(r.lines[0]).toContain(fingerprint);
+    expect(r.lines[0]).toContain(ORIGIN);
+    const line = r.lines.find((value) => value.startsWith(PENDING_PREFIX))!;
+    expect(JSON.parse(line.slice(PENDING_PREFIX.length))).toMatchObject({
+      fingerprint,
+    });
+    expect(result.envelope).toMatchObject({
+      ok: true,
+      result: { fingerprint },
+    });
+  } finally {
+    r.sb.close();
+  }
+}, 5_000);
+
+test("unsigned first contact warns before approval and in the result", async () => {
+  const r = rig();
+  try {
+    const result = await login(r, [() => json(startBody()), goodPoll(r)]);
+    expect(r.lines[0]).toContain("does not sign logins");
+    expect(r.lines[0]).toContain("cannot be detected");
+    expect(result.envelope).toMatchObject({
+      ok: true,
+      result: { warning: r.lines[0] },
+    });
+  } finally {
+    r.sb.close();
+  }
+}, 5_000);

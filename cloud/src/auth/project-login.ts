@@ -714,6 +714,14 @@ export async function enrollment(
   const fence = JSON.stringify(scope);
   return {
     zoneId,
+    async fingerprint() {
+      const raw = signingPublicKey && secretBytes(signingPublicKey);
+      if (!raw) throw invalidKey();
+      const hash = await crypto.subtle.digest("SHA-256", raw);
+      return Array.from(new Uint8Array(hash), (b) =>
+        b.toString(16).padStart(2, "0"),
+      ).join("");
+    },
     challengeScope: {
       projectId,
       zoneId,

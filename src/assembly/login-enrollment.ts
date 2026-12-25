@@ -126,6 +126,7 @@ export function checkPin(
   next: PinCandidate | undefined,
   target: PinTarget,
   acceptHostChange?: string,
+  attended = false,
 ): PinCheckResult {
   if (acceptHostChange !== undefined && !CODE_PATTERN.test(acceptHostChange))
     refuse(
@@ -220,6 +221,10 @@ export function checkPin(
       : { oldGeneration: pinnedProject.assignmentGeneration }),
     newGeneration: next.assignmentGeneration,
   });
+  if (!attended && acceptHostChange !== code)
+    refuse(
+      `${reasons.join(" ")} A person must review and accept this change in their own terminal.`,
+    );
   if (acceptHostChange !== code)
     refuse(
       `${reasons.join(" ")} Confirm with the host owner, then run forge auth login --accept-host-change ${code} to accept it.`,
@@ -246,6 +251,7 @@ export function checkStartPin(
   scope: unknown,
   target: PinTarget,
   acceptHostChange?: string,
+  attended = false,
 ): PinCheckResult {
   if (scope === undefined)
     return checkPin(pin, undefined, target, acceptHostChange);
@@ -267,6 +273,7 @@ export function checkStartPin(
     },
     target,
     acceptHostChange,
+    attended,
   );
 }
 
