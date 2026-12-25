@@ -1319,8 +1319,11 @@ test("a cached cloud read starts one hidden refresher without blocking the read 
     expect(starts).toHaveLength(1);
     const [executable, argv, options] = starts[0]!;
     expect(executable.path).toBe(process.execPath);
-    expect(argv).toHaveLength(1);
-    expect(argv[0]).toMatch(/cloud-reply-refresher\.ts$/);
+    expect(argv).toEqual([
+      "--no-wasm-dynamic-tiering",
+      "--no-wasm-tier-up",
+      expect.stringMatching(/cloud-reply-refresher\.ts$/),
+    ]);
     const encoded = options.env[CLOUD_REPLY_REFRESH_ENV];
     expect(encoded).toBeDefined();
     expect(encoded).not.toContain(TOKEN);
