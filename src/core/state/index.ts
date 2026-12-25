@@ -2922,7 +2922,9 @@ export class StateOwner {
       const found = new Map(
         rows.map((row) => [
           Number(row.position),
-          typeof row.revision === "number" ? row.revision : undefined,
+          typeof row.revision === "bigint" || typeof row.revision === "number"
+            ? Number(row.revision)
+            : undefined,
         ]),
       );
       for (const [index, read] of batch.entries()) {
