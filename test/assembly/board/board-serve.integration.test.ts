@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import type { ConformanceReport } from "@vercel/board/conformance";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -87,6 +88,25 @@ function fixture() {
   return { root, token, env, argv };
 }
 
+interface BoardTraceContext {
+  serverOutput(): string;
+  readonly clientEvents: string[];
+}
+
+const boardTrace = new AsyncLocalStorage<BoardTraceContext>();
+
+function extractBoardTiming(output: string): string[] {
+  return output.match(/^BOARD_TIMING \d+ [a-zA-Z0-9 -]+$/gm) ?? [];
+}
+
+function classifyBoardTimeout(requestServerLines: readonly string[]): string {
+  if (!requestServerLines.some((line) => / server received /.test(line)))
+    return "request never reached the server";
+  if (requestServerLines.some((line) => / response headers /.test(line)))
+    return "answer was written but not received";
+  return "server was slow";
+}
+
 async function withBoard(
   run: (origin: string, setup: ReturnType<typeof fixture>) => Promise<void>,
   args: string[] = [],
@@ -94,7 +114,7 @@ async function withBoard(
   checkFiles = expectOnlyConfig,
   reuse?: ReturnType<typeof fixture>,
   preload?: string,
-  timing = false,
+  timing = true,
 ) {
   const setup = reuse ?? fixture();
   const { root, token, env, argv } = setup;
@@ -133,13 +153,21 @@ async function withBoard(
         .replaceAll(root, "[checkout path]"),
     ).toMatch(/^http:\/\//);
     try {
-      await run(ready!.result!.origin, setup);
+      await boardTrace.run(
+        { serverOutput: () => output, clientEvents: [] },
+        () => run(ready!.result!.origin, setup),
+      );
     } catch (cause) {
-      if (!timing) throw cause;
-      const trace = output.match(/^BOARD_TIMING \d+ [a-zA-Z0-9 -]+$/gm);
-      throw new Error(trace?.join("\n") ?? "No Board timing markers", {
-        cause,
-      });
+      if (
+        !timing ||
+        (cause instanceof Error && /^Board .+ timed out \(/.test(cause.message))
+      )
+        throw cause;
+      const trace = extractBoardTiming(output);
+      throw new Error(
+        trace.length > 0 ? trace.join("\n") : "No Board timing markers",
+        { cause },
+      );
     }
     checkFiles(root);
     return ready!.result!.origin;
@@ -159,18 +187,45 @@ async function wire(
   method = "GET",
   requestBody?: string,
 ) {
+  const ctx = boardTrace.getStore();
+  const label = `${method} ${path.split("?")[0]}`;
+  const beforeCount = ctx ? extractBoardTiming(ctx.serverOutput()).length : 0;
+  ctx?.clientEvents.push(
+    `CLIENT_TIMING ${Math.round(performance.now())} start ${label}`,
+  );
   const response = await fetch(origin + path, {
     method,
     ...(headers ? { headers } : {}),
     ...(requestBody === undefined ? {} : { body: requestBody }),
     signal: AbortSignal.timeout(3000),
   }).catch((cause: unknown) => {
-    if (cause instanceof Error && cause.name === "TimeoutError")
-      throw new Error(`Board ${method} ${path.split("?")[0]} timed out`, {
-        cause,
-      });
+    if (cause instanceof Error && cause.name === "TimeoutError") {
+      ctx?.clientEvents.push(
+        `CLIENT_TIMING ${Math.round(performance.now())} timeout ${label}`,
+      );
+      const afterLines = ctx ? extractBoardTiming(ctx.serverOutput()) : [];
+      const diagnosis = classifyBoardTimeout(afterLines.slice(beforeCount));
+      const details = ctx
+        ? [
+            ...ctx.clientEvents,
+            ...(afterLines.length > 0
+              ? afterLines
+              : ["No Board timing markers"]),
+          ].join("\n")
+        : "";
+      throw new Error(
+        `Board ${label} timed out (${diagnosis})${details ? `\n${details}` : ""}`,
+        { cause },
+      );
+    }
+    ctx?.clientEvents.push(
+      `CLIENT_TIMING ${Math.round(performance.now())} error ${label}`,
+    );
     throw cause;
   });
+  ctx?.clientEvents.push(
+    `CLIENT_TIMING ${Math.round(performance.now())} end ${label} ${response.status}`,
+  );
   const body: unknown = await response.json();
   return { status: response.status, body };
 }
@@ -1615,6 +1670,68 @@ test(
     await expect(wire(origin, "/")).rejects.toMatchObject({
       code: "ECONNREFUSED",
     });
+  },
+  timeout,
+);
+
+test(
+  "timeout classification separates never reached, slow server, and lost answer",
+  () => {
+    expect(classifyBoardTimeout([])).toBe("request never reached the server");
+    expect(
+      classifyBoardTimeout(["BOARD_TIMING 10 device records open end"]),
+    ).toBe("request never reached the server");
+    expect(
+      classifyBoardTimeout(["BOARD_TIMING 10 server received POST"]),
+    ).toBe("server was slow");
+    expect(
+      classifyBoardTimeout([
+        "BOARD_TIMING 10 server received POST",
+        "BOARD_TIMING 20 response headers 201",
+      ]),
+    ).toBe("answer was written but not received");
+  },
+  timeout,
+);
+
+test(
+  "a stalled POST reports server was slow with client and server timing markers",
+  () => {
+    const stall = `import { registerHooks } from "node:module";
+      registerHooks({
+        load(url, context, next) {
+          const loaded = next(url, context);
+          if (!url.endsWith("/state-families.js")) return loaded;
+          return {
+            ...loaded,
+            source: "await new Promise((resolve) => setTimeout(resolve, 3500).unref());\\n" + loaded.source,
+          };
+        },
+      });`;
+    const preload = `data:text/javascript,${encodeURIComponent(stall)}`;
+    return withBoard(
+      async (origin, { token }) => {
+        let caught: unknown;
+        try {
+          await channelRequest(origin, token, "slow");
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        const message = (caught as Error).message;
+        expect(message).toContain(
+          "Board POST /channels timed out (server was slow)",
+        );
+        expect(message).toMatch(/CLIENT_TIMING \d+ start POST \/channels/);
+        expect(message).toMatch(/CLIENT_TIMING \d+ timeout POST \/channels/);
+        expect(message).toMatch(/BOARD_TIMING \d+ server received POST/);
+      },
+      [],
+      "SIGTERM",
+      () => {},
+      undefined,
+      preload,
+    );
   },
   timeout,
 );
