@@ -322,6 +322,13 @@ for (const nl of ["\n", "\r\n"])
       formattingLost: false,
     });
   });
+test("renaming onto an existing entry reports the comment it loses", () => {
+  expect(
+    codec.edit!("a:\n  1: old\n  2: kept # target\n", [
+      { from: ["a", "1"], path: ["a", "2"], value: "new" },
+    ]),
+  ).toEqual({ text: "a:\n  2: new\n", formattingLost: true });
+});
 test("a new numeric entry with no existing match is written as text", () => {
   const before = "# header\n1:\n  keep: 'stay' # outside\n";
   expect(codec.edit!(before, [{ path: ["1", "2"], value: "added" }])).toEqual({

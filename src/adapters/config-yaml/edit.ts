@@ -77,10 +77,8 @@ export function editText(
     return resolved;
   };
   // Capture ranges before mutation; deleting a pair includes its key and inline comment.
-  for (const raw of edits.flatMap((e) =>
-    e.from ? [e.from, e.path] : [e.path],
-  )) {
-    const path = resolvePath(raw);
+  for (const edit of edits) {
+    const path = resolvePath(edit.from ?? edit.path);
     const node = doc.getIn(path, true);
     const parent = doc.getIn(path.slice(0, -1), true);
     const key = path.at(-1);
