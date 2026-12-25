@@ -1,19 +1,22 @@
 import { expect, test, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  closeSync,
   constants,
   renameSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   createLinuxDeviceFiles,
   linuxDeviceFiles,
@@ -27,8 +30,30 @@ import type { OpenDeviceFolder } from "../../../src/ports/device-files.ts";
 const DENIED = { ok: false, reason: "denied" } as const;
 const ALLOW = () => true;
 
-function openFdCount(): number {
-  return readdirSync("/proc/self/fd").length;
+function descriptorTarget(fd: string): string | undefined {
+  try {
+    return readlinkSync(join("/proc/self/fd", fd)).replace(/ \(deleted\)$/, "");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function openFdCountAt(folders: readonly string[]): number {
+  return readdirSync("/proc/self/fd").filter((fd) => {
+    const target = descriptorTarget(fd);
+    return target !== undefined && folders.includes(target);
+  }).length;
+}
+
+function openFdCount(dir: string): number {
+  const parents: string[] = [];
+  for (let at = dir; at !== "/";) parents.push((at = dirname(at)));
+  const inside = readdirSync("/proc/self/fd").filter((fd) => {
+    const target = descriptorTarget(fd);
+    return target === dir || target?.startsWith(dir + "/");
+  }).length;
+  return inside + openFdCountAt(parents);
 }
 
 async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
@@ -60,11 +85,39 @@ if (process.platform !== "linux") {
     });
   }, 10_000);
 } else {
-  async function expectDenied(run: () => Promise<unknown>) {
-    const before = openFdCount();
+  async function expectDenied(dir: string, run: () => Promise<unknown>) {
+    const before = openFdCount(dir);
     expect(await run()).toEqual(DENIED);
-    expect(openFdCount()).toBe(before);
+    expect(openFdCount(dir)).toBe(before);
   }
+
+  test("descriptor counts follow the folder and its parents and ignore unrelated closes", async () => {
+    await withTempDir((dir) => {
+      const unrelated = openSync("/dev/null", "r");
+      const opened: number[] = [];
+      try {
+        const before = openFdCount(dir);
+        closeSync(unrelated);
+        expect(openFdCount(dir)).toBe(before);
+
+        const folder = join(dir, "folder");
+        mkdirSync(folder);
+        writeFileSync(join(folder, "file"), "text");
+        for (const path of ["/", dirname(dir), dir, folder, folder + "/file"])
+          opened.push(openSync(path, "r"));
+        expect(openFdCount(dir)).toBe(before + 5);
+        renameSync(folder, join(dir, "renamed"));
+        expect(openFdCount(dir)).toBe(before + 5);
+        rmSync(dir, { recursive: true });
+        expect(openFdCount(dir)).toBe(before + 5);
+        for (const fd of opened.splice(0)) closeSync(fd);
+        expect(openFdCount(dir)).toBe(before);
+      } finally {
+        for (const fd of opened) closeSync(fd);
+      }
+      return Promise.resolve();
+    });
+  }, 10_000);
 
   test("missing required flags prevent even the probe open", () => {
     const open = spyOn(linuxDeviceFs, "openDir");
@@ -76,12 +129,12 @@ if (process.platform !== "linux") {
         "O_NOCTTY",
       ] as const) {
         const saved = constants[key];
-        const before = openFdCount();
+        const before = openFdCountAt(["/"]);
         try {
           Reflect.deleteProperty(constants, key);
           expect(linuxDeviceFiles().supported).toBe(false);
           expect(open).not.toHaveBeenCalled();
-          expect(openFdCount()).toBe(before);
+          expect(openFdCountAt(["/"])).toBe(before);
         } finally {
           Reflect.set(constants, key, saved);
         }
@@ -101,9 +154,9 @@ if (process.platform !== "linux") {
           })
           .mockReturnValueOnce("wrong");
         for (let i = 0; i < 2; i++) {
-          const before = openFdCount();
+          const before = openFdCountAt(["/"]);
           expect(linuxDeviceFiles().supported).toBe(false);
-          expect(openFdCount()).toBe(before);
+          expect(openFdCountAt(["/"])).toBe(before);
         }
       } finally {
         probe.mockRestore();
@@ -134,13 +187,13 @@ if (process.platform !== "linux") {
         },
       );
       try {
-        const before = openFdCount();
+        const before = openFdCount(dir);
         expect(await folder.list(10)).toEqual({
           ok: true,
           value: [{ name: "plain", value: "file" }],
           truncated: false,
         });
-        expect(openFdCount()).toBe(before);
+        expect(openFdCount(dir)).toBe(before);
       } finally {
         open.mockRestore();
       }
@@ -199,7 +252,7 @@ if (process.platform !== "linux") {
           },
         );
         try {
-          await expectDenied(() => folder.read("sample", 10));
+          await expectDenied(dir, () => folder.read("sample", 10));
         } finally {
           fault.mockRestore();
         }
@@ -215,7 +268,7 @@ if (process.platform !== "linux") {
         },
       );
       try {
-        await expectDenied(() => folder.list(1));
+        await expectDenied(dir, () => folder.list(1));
       } finally {
         open.mockRestore();
       }
@@ -233,7 +286,7 @@ if (process.platform !== "linux") {
     await withTempDir(async (base) => {
       const adapter = linuxDeviceFiles();
       if (!adapter.supported) throw Error("expected Linux adapter");
-      const before = openFdCount();
+      const before = openFdCount(base);
 
       const real = join(base, "real");
       const nested = join(real, "nested");
@@ -250,20 +303,24 @@ if (process.platform !== "linux") {
       symlinkSync(join(target, "secret.txt"), join(real, "child-link.txt"));
       mkdirSync(swap);
 
-      await expectDenied(() => adapter.openChosenFolder(linkFolder, ALLOW));
+      await expectDenied(base, () =>
+        adapter.openChosenFolder(linkFolder, ALLOW),
+      );
       expect(
         await adapter.openChosenFolder(join(linkMiddle, "nested"), ALLOW),
       ).toEqual(DENIED);
 
       rmSync(swap, { recursive: true, force: true });
       symlinkSync(target, swap);
-      await expectDenied(() => adapter.openChosenFolder(swap, ALLOW));
+      await expectDenied(base, () => adapter.openChosenFolder(swap, ALLOW));
 
       const opened = await adapter.openChosenFolder(real, ALLOW);
       expect(opened.ok).toBe(true);
       if (!opened.ok) throw Error("expected open");
       try {
-        await expectDenied(() => opened.folder.read("child-link.txt", 64));
+        await expectDenied(base, () =>
+          opened.folder.read("child-link.txt", 64),
+        );
         expect(await opened.folder.list(10)).toEqual({
           ok: true,
           value: [{ name: "ok.txt", value: "file" }],
@@ -272,7 +329,7 @@ if (process.platform !== "linux") {
       } finally {
         await opened.folder.close();
       }
-      expect(openFdCount()).toBe(before);
+      expect(openFdCount(base)).toBe(before);
     });
   }, 10_000);
 
@@ -302,7 +359,7 @@ if (process.platform !== "linux") {
         writeFileSync(join(folder, "alpha.txt"), "a");
         writeFileSync(join(folder, "mid.txt"), "m");
 
-        const before = openFdCount();
+        const before = openFdCount(base);
         const opened = await adapter.openChosenFolder(folder, ALLOW);
         expect(opened.ok).toBe(true);
         if (!opened.ok) throw Error("expected open");
@@ -315,7 +372,7 @@ if (process.platform !== "linux") {
             "credentials.json",
             "missing.txt",
           ]) {
-            await expectDenied(() => opened.folder.read(name, 1024));
+            await expectDenied(base, () => opened.folder.read(name, 1024));
           }
 
           expect(await opened.folder.list(10)).toEqual({
@@ -339,7 +396,7 @@ if (process.platform !== "linux") {
         } finally {
           await opened.folder.close();
         }
-        expect(openFdCount()).toBe(before);
+        expect(openFdCount(base)).toBe(before);
       } finally {
         await closeSocket();
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -351,7 +408,7 @@ if (process.platform !== "linux") {
     await withTempDir(async (base) => {
       const adapter = linuxDeviceFiles();
       if (!adapter.supported) throw Error("expected Linux adapter");
-      const before = openFdCount();
+      const before = openFdCount(base);
 
       const folder = join(base, "folder");
       mkdirSync(folder);
@@ -370,7 +427,7 @@ if (process.platform !== "linux") {
           Infinity,
           MAX_DEVICE_READ_BYTES + 1,
         ])
-          await expectDenied(() => opened.folder.read("exact.bin", bad));
+          await expectDenied(base, () => opened.folder.read("exact.bin", bad));
         for (const bad of [
           0,
           -1,
@@ -379,7 +436,7 @@ if (process.platform !== "linux") {
           Infinity,
           MAX_DEVICE_LIST_ENTRIES + 1,
         ])
-          await expectDenied(() => opened.folder.list(bad));
+          await expectDenied(base, () => opened.folder.list(bad));
 
         expect(await opened.folder.read("exact.bin", 4)).toEqual({
           ok: true,
@@ -394,7 +451,7 @@ if (process.platform !== "linux") {
       } finally {
         await opened.folder.close();
       }
-      expect(openFdCount()).toBe(before);
+      expect(openFdCount(base)).toBe(before);
     });
   }, 10_000);
 
@@ -402,7 +459,7 @@ if (process.platform !== "linux") {
     await withTempDir(async (base) => {
       const adapter = linuxDeviceFiles();
       if (!adapter.supported) throw Error("expected Linux adapter");
-      const before = openFdCount();
+      const before = openFdCount(base);
 
       const folder = join(base, "folder");
       mkdirSync(folder);
@@ -416,14 +473,14 @@ if (process.platform !== "linux") {
       ).toEqual(DENIED);
       expect(seen.length).toBe(1);
       expect(seen[0]?.resolvedPath).toBe(folder);
-      expect(openFdCount()).toBe(before);
+      expect(openFdCount(base)).toBe(before);
 
       expect(
         await adapter.openChosenFolder(folder, () => {
           throw new Error("boom");
         }),
       ).toEqual(DENIED);
-      expect(openFdCount()).toBe(before);
+      expect(openFdCount(base)).toBe(before);
 
       expect(
         await adapter.openChosenFolder(
@@ -431,7 +488,7 @@ if (process.platform !== "linux") {
           (() => "yes") as unknown as () => boolean,
         ),
       ).toEqual(DENIED);
-      expect(openFdCount()).toBe(before);
+      expect(openFdCount(base)).toBe(before);
     });
   }, 10_000);
 
@@ -439,7 +496,7 @@ if (process.platform !== "linux") {
     await withTempDir(async (base) => {
       const adapter = linuxDeviceFiles();
       if (!adapter.supported) throw Error("expected Linux adapter");
-      const before = openFdCount();
+      const before = openFdCount(base);
 
       const folder = join(base, "folder");
       mkdirSync(folder);
@@ -457,9 +514,9 @@ if (process.platform !== "linux") {
 
       expect(readResult).toEqual(DENIED);
 
-      await expectDenied(() => opened.folder.read("big.bin", size));
-      await expectDenied(() => opened.folder.list(10));
-      expect(openFdCount()).toBe(before);
+      await expectDenied(base, () => opened.folder.read("big.bin", size));
+      await expectDenied(base, () => opened.folder.list(10));
+      expect(openFdCount(base)).toBe(before);
     });
   }, 10_000);
 
@@ -473,7 +530,7 @@ if (process.platform !== "linux") {
         },
       });
       if (!adapter.supported) throw Error("expected Linux adapter");
-      const before = openFdCount();
+      const before = openFdCount(base);
 
       const folder = join(base, "folder");
       mkdirSync(folder);
@@ -483,7 +540,7 @@ if (process.platform !== "linux") {
       expect(opened.ok).toBe(true);
       if (!opened.ok) throw Error("expected open");
       try {
-        await expectDenied(() => opened.folder.read("file.txt", 64));
+        await expectDenied(base, () => opened.folder.read("file.txt", 64));
         expect(await opened.folder.list(10)).toEqual({
           ok: true,
           value: [],
@@ -492,7 +549,7 @@ if (process.platform !== "linux") {
       } finally {
         await opened.folder.close();
       }
-      expect(openFdCount()).toBe(before);
+      expect(openFdCount(base)).toBe(before);
     });
   }, 10_000);
 
@@ -529,7 +586,7 @@ if (process.platform !== "linux") {
         Buffer.from([0xe2, 0x82]),
       ]) {
         writeFileSync(join(dir, "sample"), data);
-        await expectDenied(() => folder.read("sample", 1));
+        await expectDenied(dir, () => folder.read("sample", 1));
       }
     });
   }, 15000);
@@ -553,7 +610,7 @@ if (process.platform !== "linux") {
       }
       writeFileSync(join(dir, "locked"), "private", { mode: 0 });
       if (process.getuid?.() !== 0)
-        await expectDenied(() => folder.read("locked", 32));
+        await expectDenied(dir, () => folder.read("locked", 32));
       mkdirSync(join(dir, "nested"));
       writeFileSync(join(dir, "nested", "child"), "text");
       for (const name of [
@@ -561,7 +618,7 @@ if (process.platform !== "linux") {
         "..",
         "../" + dir.split("/").at(-1) + "/sample",
       ])
-        await expectDenied(() => folder.read(name, 10));
+        await expectDenied(dir, () => folder.read(name, 10));
     });
   }, 15000);
 
@@ -584,13 +641,15 @@ if (process.platform !== "linux") {
         dir + "\0",
         "/" + dir,
       ]) {
-        await expectDenied(() => adapter.openChosenFolder(path, allow));
+        const before = openFdCountAt(["/proc"]);
+        await expectDenied(dir, () => adapter.openChosenFolder(path, allow));
+        expect(openFdCountAt(["/proc"])).toBe(before);
       }
       const link = spyOn(linuxDeviceFs, "readlink").mockReturnValue(
         dir + "-changed",
       );
       try {
-        await expectDenied(() => adapter.openChosenFolder(dir, allow));
+        await expectDenied(dir, () => adapter.openChosenFolder(dir, allow));
       } finally {
         link.mockRestore();
       }
@@ -599,7 +658,7 @@ if (process.platform !== "linux") {
         Object.assign(stat(fd), { nlink: 0n }),
       );
       try {
-        await expectDenied(() => adapter.openChosenFolder(dir, allow));
+        await expectDenied(dir, () => adapter.openChosenFolder(dir, allow));
       } finally {
         deleted.mockRestore();
       }
@@ -621,12 +680,12 @@ if (process.platform !== "linux") {
         });
         if (!adapter.supported) throw Error("unsupported");
         if (missingFolder)
-          await expectDenied(() => adapter.openChosenFolder(dir, ALLOW));
+          await expectDenied(dir, () => adapter.openChosenFolder(dir, ALLOW));
         else {
           const opened = await adapter.openChosenFolder(dir, ALLOW);
           if (!opened.ok) throw Error("expected open");
           try {
-            await expectDenied(() => opened.folder.read("file", 8));
+            await expectDenied(dir, () => opened.folder.read("file", 8));
           } finally {
             await opened.folder.close();
           }
@@ -653,11 +712,11 @@ if (process.platform !== "linux") {
       } finally {
         child.mockRestore();
       }
-      const before = openFdCount();
+      const before = openFdCount(dir);
       const listing = folder.list(1);
       await folder.close();
       expect(await listing).toEqual(DENIED);
-      expect(openFdCount()).toBe(before - 1);
+      expect(openFdCount(dir)).toBe(before - 1);
     });
   }, 15000);
 
