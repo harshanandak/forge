@@ -86,7 +86,7 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
   ),
   gitleaksRule(
     "private-key",
-    "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----|$)",
+    "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----(?:(?!-----BEGIN)[\\s\\S])*?(?:-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----|$)",
   ),
   gitleaksRule("slack-token", "\\b(xox[baprs]-[0-9A-Za-z-]{10,48})\\b", [1]),
   gitleaksRule(
@@ -100,7 +100,7 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
   ),
   gitleaksRule(
     "url-password",
-    "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@",
+    "[A-Za-z][A-Za-z0-9+.-]{0,64}://[^\\s/@:]+:[^\\s/@]+@",
   ),
   gitleaksRule(
     "generic-credential",
@@ -116,12 +116,12 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
   ),
   forgeRule(
     "forge/named-secret",
-    "(?i)\\b[\\w-]*(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
+    "(?i)(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*(?:[\"'']((?:\\\\.|[^\"'\\\\]){2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
     [1, 2],
   ),
   forgeRule(
     "forge/flag-secret",
-    "(?i)(?<![\\w-])--?[\\w-]*(?:secret|token|password|passwd|api[_-]?key|credential|auth|pat)[\\w-]*\\s*(?:[:=]\\s*|\\s+)[\"']?([^\\s\"',;]{2,})",
+    "(?i)(?<![\\w-])--?[\\w-]{0,64}(?:secret|token|password|passwd|api[_-]?key|credential|auth|pat)[\\w-]{0,64}\\s{0,16}(?:[:=]\\s{0,16}|\\s{1,16})[\"']?([^\\s\"',;]{2,})",
     [1],
   ),
   forgeRule("forge/bearer-token", "(?i)\\bBearer\\s+([^\\s\"',;]{2,})", [1]),
@@ -132,7 +132,7 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
   ),
   forgeRule(
     "forge/authorization-header",
-    "(?i)\\b(?:proxy-)?authorization\\s*[:=]\\s*([^\\r\\n]{2,})",
+    "(?i)\\b(?:proxy-)?authorization[\"'']?\\s*[:=]\\s*([^\\r\\n]{2,})",
     [1],
   ),
 ];
@@ -140,7 +140,7 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
 export const PII_RULES: readonly DetectorRuleDefinition[] = [
   piiRule(
     "pii/EMAIL_ADDRESS",
-    "[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.[A-Za-z]{2,}",
+    "[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]{1,64}@[\\p{L}\\p{N}-]{1,63}(?:\\.[\\p{L}\\p{N}-]{1,63})*\\.[A-Za-z]{2,63}",
   ),
   piiRule(
     "pii/PHONE_NUMBER",

@@ -279,13 +279,15 @@ function scanDecodedText(
   decoded: string,
   denylist: readonly string[],
   allowEncodedRescan: boolean,
+  values?: (rule: string, value: string) => void,
 ): ClassificationLabel | undefined {
   const normalizedDecoded = normalizeForClassification(decoded);
   const inner: RawFinding[] = [];
   collectRuleFindings(normalizedDecoded, COMPILED_RULES, inner);
   collectDenylistFindings(normalizedDecoded, denylist, inner);
+  capture(normalizedDecoded, inner, values);
   if (allowEncodedRescan)
-    collectEncodedFindings(normalizedDecoded, denylist, inner, false);
+    collectEncodedFindings(normalizedDecoded, denylist, inner, false, values);
   return joinFloors(inner);
 }
 
@@ -295,12 +297,18 @@ function scanAlignments(
   alignments: number,
   denylist: readonly string[],
   allowEncodedRescan: boolean,
+  values?: (rule: string, value: string) => void,
 ): ClassificationLabel | undefined {
   let floor: ClassificationLabel | undefined;
   for (let skipped = 0; skipped < alignments; skipped += 1) {
     const decoded = decode(encoded.slice(skipped));
     if (decoded === undefined) continue;
-    const found = scanDecodedText(decoded, denylist, allowEncodedRescan);
+    const found = scanDecodedText(
+      decoded,
+      denylist,
+      allowEncodedRescan,
+      values,
+    );
     if (found === undefined) continue;
     floor = floor === undefined ? found : joinClassifications(floor, found);
   }
@@ -312,6 +320,7 @@ function collectEncodedFindings(
   denylist: readonly string[],
   into: RawFinding[],
   allowEncodedRescan: boolean,
+  values?: (rule: string, value: string) => void,
 ): void {
   for (const match of text.matchAll(HEX_RUN)) {
     const floor = scanAlignments(
@@ -320,6 +329,7 @@ function collectEncodedFindings(
       HEX_ALIGNMENTS,
       denylist,
       allowEncodedRescan,
+      values,
     );
     if (floor === undefined) continue;
     into.push({
@@ -345,6 +355,7 @@ function collectEncodedFindings(
       BASE64_ALIGNMENTS,
       denylist,
       allowEncodedRescan,
+      values,
     );
     if (floor === undefined) continue;
     into.push({ rule: "encoded/base64", start, end, floor });
@@ -403,9 +414,27 @@ function renderForCeiling(
   return rendered + text.slice(cursor);
 }
 
+function capture(
+  text: string,
+  raw: RawFinding[],
+  values?: (rule: string, value: string) => void,
+) {
+  if (!values) return;
+  for (const { start, end, rule } of raw) {
+    const part = text.slice(start, end);
+    values(
+      rule,
+      rule === "url-password"
+        ? part.slice(part.indexOf(":", part.indexOf("//") + 2) + 1, -1)
+        : part,
+    );
+  }
+}
+
 export function classify(
   text: string,
   options: ClassifyOptions = {},
+  values?: (rule: string, value: string) => void,
 ): ClassifyResult {
   if (text.length > MAX_CLASSIFY_INPUT_LENGTH) {
     throw new RangeError(
@@ -422,7 +451,8 @@ export function classify(
   const raw: RawFinding[] = [];
   collectRuleFindings(normalized, COMPILED_RULES, raw);
   collectDenylistFindings(normalized, denylist, raw);
-  collectEncodedFindings(normalized, denylist, raw, true);
+  capture(normalized, raw, values);
+  collectEncodedFindings(normalized, denylist, raw, true, values);
   const hasNonPiiFinding = raw.some(
     ({ rule }) => rule !== "pii/EMAIL_ADDRESS" && rule !== "pii/PHONE_NUMBER",
   );

@@ -132,3 +132,121 @@ test("the classification schema declares the label enum and the egress ceiling",
     Object.keys(schema.$defs.ProjectClassification?.properties ?? {}),
   ).toContain("egressCeiling");
 }, 30_000);
+
+test("patterns avoid unbounded backtracking prefixes", () => {
+  const byId = new Map(DETECTOR_RULES.map((rule) => [rule.id, rule.source]));
+  expect(byId.get("forge/named-secret")).not.toContain("\\b[\\w-]*");
+  expect(byId.get("url-password")).toContain("{0,64}");
+  expect(byId.get("pii/EMAIL_ADDRESS")).toContain("{1,64}");
+  expect(byId.get("forge/flag-secret")).toContain("{0,64}");
+  expect(byId.get("private-key")).toContain("(?!");
+  expect(byId.get("private-key")).toContain("|$)");
+}, 30_000);
+
+test("email rule finds second address after separators including plus", () => {
+  const emailDef = DETECTOR_RULES.find((r) => r.id === "pii/EMAIL_ADDRESS")!;
+  const pattern = compileRule(emailDef, "g").pattern;
+  for (const input of [
+    "a@b.com+x@c.org",
+    "from=alice@example.com&to=bob@example.org",
+    "mailto:alice@example.com?cc=bob@example.org",
+    "https://api.test/alice@example.com/bob@example.org",
+  ]) {
+    const matches = [...input.matchAll(pattern)].map((m) => m[0]);
+    expect(matches.length, input).toBe(2);
+  }
+  expect([..."a@b.com+x@c.org".matchAll(pattern)].map((m) => m[0])).toEqual([
+    "a@b.com",
+    "+x@c.org",
+  ]);
+}, 30_000);
+
+test("email rule stays linear on unbroken text without an at sign", () => {
+  const emailDef = DETECTOR_RULES.find((r) => r.id === "pii/EMAIL_ADDRESS")!;
+  const pattern = compileRule(emailDef, "g").pattern;
+  let warmed = 0;
+  for (const _ of "warmup".matchAll(pattern)) warmed += 1;
+  expect(warmed).toBe(0);
+  const small = "a".repeat(16_000);
+  const large = "a".repeat(64_000);
+  const t0 = performance.now();
+  const smallMatches = [...small.matchAll(pattern)];
+  const smallMs = Math.max(performance.now() - t0, 1);
+  const t1 = performance.now();
+  const largeMatches = [...large.matchAll(pattern)];
+  const largeMs = performance.now() - t1;
+  expect(smallMatches).toEqual([]);
+  expect(largeMatches).toEqual([]);
+  expect(largeMs / smallMs).toBeLessThan(8);
+}, 30_000);
+
+test("every detector rule stays linear up to 100k chars on adversarial inputs", () => {
+  const begin = "-----BE" + "GIN";
+  const key = "PRIVATE " + "KEY";
+  const samples = (size: number) => [
+    "ab-".repeat(Math.floor(size / 3)),
+    "--secret" + " ".repeat(size) + '"',
+    "--" + "secret".repeat(Math.floor(size / 6)),
+    `${begin} ${key}-----\n`.repeat(Math.floor(size / 28)),
+  ];
+  const half = samples(50_000);
+  const full = samples(100_000);
+  for (const def of DETECTOR_RULES) {
+    const re = compileRule(def, "gd").pattern;
+    for (let i = 0; i < half.length; i++) {
+      let count = 0;
+      for (const _ of "warmup".matchAll(re)) count += 1;
+      const t0 = performance.now();
+      for (const _ of half[i]!.matchAll(re)) count += 1;
+      const halfMs = Math.max(performance.now() - t0, 1);
+      const t1 = performance.now();
+      for (const _ of full[i]!.matchAll(re)) count += 1;
+      const fullMs = performance.now() - t1;
+      expect(count).toBeGreaterThanOrEqual(0);
+      expect(fullMs, `${def.id} sample ${i}`).toBeLessThan(
+        Math.max(halfMs * 6, 150),
+      );
+    }
+  }
+}, 30_000);
+
+test("url-password and email rules keep matching across prefixes", () => {
+  const byId = new Map(DETECTOR_RULES.map((rule) => [rule.id, rule]));
+  const urlRule = compileRule(byId.get("url-password")!).pattern;
+  const emailRule = compileRule(byId.get("pii/EMAIL_ADDRESS")!).pattern;
+  const oldUrl = /\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/;
+  const oldEmail =
+    /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[A-Za-z]{2,}/u;
+  const prefixes = [
+    "",
+    " ",
+    "a",
+    "Z",
+    "1",
+    ".",
+    "-",
+    "+",
+    "_",
+    '"',
+    "'",
+    "(",
+    "[",
+    "{",
+    "<",
+    "1.",
+    "-a",
+    "1_",
+  ];
+  const url = "https://user:pa55word@h.example.org/x";
+  const email = "ada@example.test";
+  expect(urlRule.test("1." + url)).toBe(true);
+  expect(urlRule.test("-" + url)).toBe(true);
+  for (const prefix of prefixes) {
+    if (oldUrl.test(prefix + url)) {
+      expect(urlRule.test(prefix + url), `url ${prefix}`).toBe(true);
+    }
+    if (oldEmail.test(prefix + email)) {
+      expect(emailRule.test(prefix + email), `email ${prefix}`).toBe(true);
+    }
+  }
+}, 30_000);

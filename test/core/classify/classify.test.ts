@@ -504,3 +504,46 @@ test.each(
   },
   30_000,
 );
+
+test("normalizeForClassification preserves windows paths and regex backslashes", () => {
+  expect(normalizeForClassification(String.raw`C:\new\path`)).toBe(
+    String.raw`C:\new\path`,
+  );
+  expect(normalizeForClassification(String.raw`\"a\/b\\c\"`)).toBe(
+    String.raw`\"a\/b\\c\"`,
+  );
+}, 30_000);
+
+test("classify still detects secrets preceded by a prefix longer than 64 characters", () => {
+  const prefix = "ab-".repeat(40);
+  expect(classify(prefix + "password=" + fakeSecretValue).label).toBe(
+    "secret-denied",
+  );
+  expect(
+    classify(prefix + "https://user:" + fakeSecretValue + "@example.test")
+      .label,
+  ).toBe("secret-denied");
+  expect(classify(prefix + fakeEmail).label).toBe("secret-denied");
+}, 30_000);
+
+test("classify scales linearly on repeated hyphenated prefixes", () => {
+  const small = "ab-".repeat(2500);
+  const large = "ab-".repeat(10000);
+  classify("warmup");
+  const t0 = performance.now();
+  classify(small);
+  const smallMs = Math.max(performance.now() - t0, 0.5);
+  const t1 = performance.now();
+  classify(large);
+  const largeMs = performance.now() - t1;
+  expect(largeMs / smallMs).toBeLessThan(12);
+}, 30_000);
+
+test("classify capture callback reports raw and decoded findings", () => {
+  const captured: Array<[string, string]> = [];
+  const wrapped = Buffer.from(fakeAwsKey, "utf8").toString("base64");
+  classify(`see ${wrapped}`, {}, (rule, value) => {
+    captured.push([rule, value]);
+  });
+  expect(captured).toContainEqual(["aws-access-key-id", fakeAwsKey]);
+}, 30_000);
