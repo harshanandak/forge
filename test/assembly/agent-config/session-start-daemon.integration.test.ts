@@ -124,7 +124,6 @@ async function createFixture() {
   const device = join(base, "d");
   const home = join(base, "h");
   mkdirSync(join(root, ".forge"), { recursive: true });
-  mkdirSync(device, { recursive: true });
   mkdirSync(home, { recursive: true });
   writeFileSync(
     join(root, ".forge", "config.yaml"),
@@ -147,6 +146,18 @@ async function createFixture() {
     FORGE_DAEMON: "0",
     FORGE_SESSION: "setup",
   });
+  const initDevice = await runForge(
+    root,
+    [
+      "memory",
+      "add",
+      "--input",
+      JSON.stringify({ text: "test device", level: "device" }),
+      "--json",
+    ],
+    coldEnv,
+  );
+  expect(initDevice.exitCode, initDevice.stderr + initDevice.stdout).toBe(0);
   const create = async (title: string) => {
     const out = await runForge(
       root,
@@ -246,7 +257,7 @@ test("integration: session-start reuses an already-running daemon with identical
   const payload = JSON.stringify({ cwd: root, session_id: "sess-unclaimed" });
   const warm = await runForge(
     root,
-    ["--hook", "hook.session-start", "--json"],
+    ["--hook", "hook.session-start"],
     hookEnv(base, device, home, { FORGE_SESSION: "sess-unclaimed" }),
     payload,
   );
@@ -271,7 +282,7 @@ test("integration: session-start reuses an already-running daemon with identical
   calls.length = 0;
   const cold = await runForge(
     root,
-    ["--hook", "hook.session-start", "--json"],
+    ["--hook", "hook.session-start"],
     hookEnv(base, device, home, {
       FORGE_SESSION: "sess-unclaimed",
       FORGE_DAEMON: "0",
@@ -300,7 +311,7 @@ test("integration: session-start reuses an already-running daemon with identical
   });
   const warmClaimed = await runForge(
     root,
-    ["--hook", "hook.session-start", "--json"],
+    ["--hook", "hook.session-start"],
     hookEnv(base, device, home, { FORGE_SESSION: "sess-claimed" }),
     claimedPayload,
   );
@@ -316,7 +327,7 @@ test("integration: session-start reuses an already-running daemon with identical
   calls.length = 0;
   const coldClaimed = await runForge(
     root,
-    ["--hook", "hook.session-start", "--json"],
+    ["--hook", "hook.session-start"],
     hookEnv(base, device, home, {
       FORGE_SESSION: "sess-claimed",
       FORGE_DAEMON: "0",
@@ -340,7 +351,7 @@ test("integration: session-start falls back to cold execution and never launches
 
   const absent = await runForge(
     root,
-    ["--hook", "hook.session-start", "--json"],
+    ["--hook", "hook.session-start"],
     hookEnv(base, device, home, {
       FORGE_SESSION: "sess-absent",
       FORGE_DAEMON_PROBE_LOG: probeLog,
@@ -355,7 +366,7 @@ test("integration: session-start falls back to cold execution and never launches
 
   const cold = await runForge(
     root,
-    ["--hook", "hook.session-start", "--json"],
+    ["--hook", "hook.session-start"],
     hookEnv(base, device, home, {
       FORGE_SESSION: "sess-absent",
       FORGE_DAEMON: "0",
@@ -390,7 +401,7 @@ test("integration: session-start falls back cleanly when a running daemon declin
   const payload = JSON.stringify({ cwd: root, session_id: "sess-decline" });
   const result = await runForge(
     root,
-    ["--hook", "hook.session-start", "--json"],
+    ["--hook", "hook.session-start"],
     hookEnv(base, device, home, { FORGE_SESSION: "sess-decline" }),
     payload,
   );
@@ -399,7 +410,7 @@ test("integration: session-start falls back cleanly when a running daemon declin
 
   const cold = await runForge(
     root,
-    ["--hook", "hook.session-start", "--json"],
+    ["--hook", "hook.session-start"],
     hookEnv(base, device, home, {
       FORGE_SESSION: "sess-decline",
       FORGE_DAEMON: "0",
