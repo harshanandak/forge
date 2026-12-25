@@ -2374,7 +2374,7 @@ if (
     );
 
     await journey(
-      "journey-v3 4: a pr close answers INPUT_INVALID receipt.delivery_mismatch with the CLOSE_DELIVERY_INVALID message",
+      "journey-v3 4: a pr close without GitHub settings answers UNAVAILABLE",
       async () => {
         const callerA = a!;
         const callerB = b!;
@@ -2399,15 +2399,10 @@ if (
           input: { id: made.id, pr: 490 },
           context: asHolder(callerA, grant.generation),
         });
-        typedFail(reply, 400, "INPUT_INVALID");
+        typedFail(reply, 503, "UNAVAILABLE");
         assert.equal(
           reply.body.error?.message,
-          "Newest delivery must name the admitted repository and PR",
-        );
-        assert.equal(
-          (reply.body.error as { readonly reasonId?: string } | undefined)
-            ?.reasonId,
-          "receipt.delivery_mismatch",
+          "Server merge policy is missing or invalid",
         );
         assert.equal((await journeyShow(callerB, made.id)).status, "open");
       },

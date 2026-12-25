@@ -1015,3 +1015,121 @@ test("non-bootstrap project B uses its own repository slug for delivery policy a
     double.restore();
   }
 });
+
+for (const kind of ["v2", "v3"] as const) {
+  for (const [label, withLink, mutate] of [
+    [
+      "missing GITHUB_REPOSITORY, no link",
+      false,
+      (e: Record<string, unknown>) => {
+        delete e.GITHUB_REPOSITORY;
+      },
+    ],
+    [
+      "missing GITHUB_REPOSITORY, with link",
+      true,
+      (e: Record<string, unknown>) => {
+        delete e.GITHUB_REPOSITORY;
+      },
+    ],
+    [
+      "missing GITHUB_MERGE_POLICY, no link",
+      false,
+      (e: Record<string, unknown>) => {
+        delete e.GITHUB_MERGE_POLICY;
+      },
+    ],
+    [
+      "missing GITHUB_MERGE_POLICY, with link",
+      true,
+      (e: Record<string, unknown>) => {
+        delete e.GITHUB_MERGE_POLICY;
+      },
+    ],
+    [
+      "disagreeing GITHUB_REPOSITORY_ID, no link",
+      false,
+      (e: Record<string, unknown>) => {
+        e.GITHUB_REPOSITORY_ID = "99";
+      },
+    ],
+    [
+      "disagreeing GITHUB_REPOSITORY_ID, with mismatched link",
+      true,
+      (e: Record<string, unknown>) => {
+        e.GITHUB_REPOSITORY_ID = "99";
+      },
+    ],
+  ] as const)
+    test(`${kind} PR close refuses misconfigured settings with UNAVAILABLE: ${label}`, async () => {
+      const backend = await ready(kind, 0);
+      using _db = backend.f.db;
+      if (withLink)
+        expect(
+          (
+            await backend.run(
+              link(
+                "link-1",
+                label.includes("mismatched")
+                  ? "https://github.com/acme/forge/pull/491"
+                  : pullUrl,
+              ),
+            )
+          ).status,
+        ).toBe(200);
+      mutate(backend.f.env);
+      const double = github();
+      try {
+        const before = kind === "v3" ? commitCount(backend.f) : 0;
+        const reply = await backend.run(close("misconfigured-close"));
+        expect(reply.status).toBe(503);
+        expect(errorOf(reply)).toMatchObject({
+          code: "UNAVAILABLE",
+          message: "Server merge policy is missing or invalid",
+        });
+        expect(double.state.calls).toEqual([]);
+        if (kind === "v3") expect(commitCount(backend.f)).toBe(before);
+      } finally {
+        double.restore();
+      }
+    });
+
+  test(`${kind} PR close keeps INPUT_INVALID when settings are valid and no link exists, and checks auth and lease first when settings are missing`, async () => {
+    const backend = await ready(kind, 0);
+    using _db = backend.f.db;
+    const double = github();
+    try {
+      const noLink = await backend.run(close("valid-settings-no-link"));
+      expect(noLink.status).toBe(400);
+      expect(errorOf(noLink)).toMatchObject({
+        code: "INPUT_INVALID",
+        message: "Newest delivery must name the admitted repository and PR",
+        reasonId: "receipt.delivery_mismatch",
+      });
+      expect(double.state.calls).toEqual([]);
+
+      delete backend.f.env.GITHUB_MERGE_POLICY;
+      delete backend.f.env.GITHUB_REPOSITORY;
+      expect((await backend.run(release("release-before-close"))).status).toBe(
+        200,
+      );
+      const stale = await backend.run(close("stale-lease-no-settings"));
+      expect([stale.status, errorOf(stale)?.code]).toEqual([
+        409,
+        "LEASE_STALE",
+      ]);
+
+      expect(
+        (await backend.f.send("revoke", { id: backend.token.id })).status,
+      ).toBe(200);
+      const revoked = await backend.run(close("revoked-no-settings"));
+      expect([revoked.status, errorOf(revoked)?.code]).toEqual([
+        401,
+        "AUTH_REVOKED",
+      ]);
+      expect(double.state.calls).toEqual([]);
+    } finally {
+      double.restore();
+    }
+  });
+}
