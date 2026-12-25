@@ -746,10 +746,14 @@ export async function enrollment(
       );
       if (
         !signed.ok ||
-        (await enrollment(db, env, project, projectId))?.fence !== fence
+        (await enrollment(db, env, project, projectId))?.fence !== fence ||
+        loginStore(db).conditionalUpdate(
+          (state) =>
+            assignmentGeneration <
+            ((state as LoginState).highestGeneration ?? 0),
+        )
       )
         throw new Error("Device assignment changed");
-      loginStore(db, assignmentGeneration).conditionalUpdate(() => undefined);
       return {
         signingPublicKey,
         binding: signed.value.binding,

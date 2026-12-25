@@ -2943,6 +2943,7 @@ test("a host key change whose credential save fails tells the caller the new hos
       process.platform === "win32"
         ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
         : undefined;
+    let failedOnce = false;
     const failed = await signedLogin(r, second, {
       acceptHostChange: code,
       security: {
@@ -2952,13 +2953,17 @@ test("a host key change whose credential save fails tells the caller the new hos
         file(path) {
           guard?.file(path);
           if (
+            !failedOnce &&
             basename(path) === CREDENTIAL_FILE &&
             readFileSync(path, "utf8").includes(secondPub)
-          )
+          ) {
+            failedOnce = true;
             throw new Error("acl");
+          }
         },
       },
     });
+    expect(failedOnce).toBe(true);
     expect(failed.exit).not.toBe(0);
     const message = failure(failed.envelope).message;
     expect(message).toContain("new host key was kept");

@@ -835,31 +835,32 @@ test("sign refuses a binding when a newer assignment generation is accepted duri
       cookieOf(chosen),
     );
     expect(callback.status).toBe(200);
-    const polled = (await (
-      await loginRoute(
-        db,
-        env,
-        "loginpoll",
-        { device_code: start.device_code },
-        address,
-        "alpha",
-        () => {
-          minted = true;
-          return Promise.resolve({
-            device: "laptop",
-            id: "0123456789abcdef",
-            token: tokenFor(),
-            expiresAt,
-            revoke: () => {
-              revoked = true;
-            },
-          });
-        },
-        null,
-        "root",
-      )
-    ).json()) as Record<string, unknown>;
+    const polledResponse = await loginRoute(
+      db,
+      env,
+      "loginpoll",
+      { device_code: start.device_code },
+      address,
+      "alpha",
+      () => {
+        minted = true;
+        return Promise.resolve({
+          device: "laptop",
+          id: "0123456789abcdef",
+          token: tokenFor(),
+          expiresAt,
+          revoke: () => {
+            revoked = true;
+          },
+        });
+      },
+      null,
+      "root",
+    );
+    expect(polledResponse.status).toBe(500);
+    const polled = (await polledResponse.json()) as Record<string, unknown>;
     expect(injected).toBe(true);
+    expect(polled).toMatchObject({ ok: false, error: "issuance_failed" });
     expect(polled.credential).toBeUndefined();
     expect(revoked).toBe(true);
   } finally {
