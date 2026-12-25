@@ -604,7 +604,11 @@ async function assemble(
     const host = options.terminal?.code;
     return host === undefined
       ? readAttendedCode(ask, code, deadline, signal)
-      : awaitPrompt(() => host(ask, code, deadline, signal), signal, deadline);
+      : awaitPrompt(
+          () => host.call(options.terminal, ask, code, deadline, signal),
+          signal,
+          deadline,
+        );
   };
   const providers = createAssemblyProviders(root, {
     ...options.providers,
@@ -859,7 +863,7 @@ async function assemble(
     return host === undefined
       ? typedConfirmation(op, ask, signal)
       : awaitPrompt(
-          () => host(op, escapeDisplayText(ask), signal),
+          () => host.call(options.terminal, op, escapeDisplayText(ask), signal),
           signal,
         ).then((confirmed) => confirmed === true);
   };
