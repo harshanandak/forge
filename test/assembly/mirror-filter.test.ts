@@ -501,3 +501,24 @@ test("expanded ellipses still allow inspection of the next field", () => {
   );
   expect(reached).toBe(true);
 }, 5000);
+
+test.each([
+  ["Bearer", "AbCd7Q", "AbCd7Q"],
+  ["Basic", Buffer.from("user:Ab!c").toString("base64"), "Ab!c"],
+  ["--token", "AbCd7Q", "AbCd7Q"],
+] as const)(
+  "a %s credential across labels holds a repeated title",
+  (prefix, value, title) => {
+    expect(
+      pair({ labels: [prefix, value] }, { title }).report.byReason.repeated,
+    ).toBe(1);
+  },
+  5000,
+);
+
+test("a password with a space holds adjacent labels", () => {
+  expect(
+    pair({ body: 'password="Ab Cd7Q"' }, { labels: ["Ab", "Cd7Q"] }).report
+      .byReason.repeated,
+  ).toBe(1);
+}, 5000);
