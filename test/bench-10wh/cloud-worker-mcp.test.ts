@@ -57,15 +57,20 @@ test("worker, /mcp, directory and foreign-token DO round trips", async () => {
           fetch: async (req: Request) => {
             directoryDoHops += 1;
             const path = new URL(req.url).pathname;
-            if (useMemberRoles && path.includes("member-roles")) {
-              return Response.json({
-                ok: true,
-                value: {
-                  roles: Object.fromEntries(
-                    admitted.split(",").map((p) => [p, "member"]),
-                  ),
-                },
-              });
+            if (path.includes("member-roles")) {
+              if (useMemberRoles)
+                return Response.json({
+                  ok: true,
+                  value: {
+                    roles: Object.fromEntries(
+                      admitted.split(",").map((p) => [p, "member"]),
+                    ),
+                  },
+                });
+              return Response.json(
+                { ok: false, error: { code: "UNKNOWN_COMMAND" } },
+                { status: 404 },
+              );
             }
             return Response.json({ ok: true, value: { active: true, role: "member" } });
           },
@@ -232,6 +237,13 @@ test("worker, /mcp, directory and foreign-token DO round trips", async () => {
       method: "tools/call",
       params: { name: "issue_show", arguments: { project: "a", id: "forge-1" } },
     }, multiEnv);
+    const multiFallbackEnv = makeEnv(twentyProjects, "user_owner", false);
+    await callMcp("unified.member.20_projects.no_roles_batch", UNIFIED, memberToken, {
+      jsonrpc: "2.0",
+      id: 13,
+      method: "tools/call",
+      params: { name: "issue_show", arguments: { project: "a", id: "forge-1" } },
+    }, multiFallbackEnv);
 
     const foreignToken = `fct_${"0".repeat(16)}.${"A".repeat(43)}`;
     const foreignSamples: OpMetrics[] = [];

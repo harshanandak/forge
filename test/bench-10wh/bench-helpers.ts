@@ -403,7 +403,7 @@ export function writeSeededProject(
   while (
     buckets < 64 &&
     [...projectionPages.values()].some(
-      (body) => Buffer.byteLength(body) > PAGE_BYTES,
+      (body) => Buffer.byteLength(body) > PAGE_BYTES / 2,
     )
   ) {
     buckets *= 2;

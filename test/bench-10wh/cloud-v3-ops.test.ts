@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   aggregateMetrics,
@@ -12,6 +13,11 @@ import { fakeSyncSocket } from "../cloud/v3-project.fixture.ts";
 import { syncEpoch } from "../../cloud/src/v3-push.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { readV3Root } from "../../cloud/src/v3-store.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: timingSafeEqual,
+  });
 
 setDefaultTimeout(30_000);
 
@@ -36,11 +42,13 @@ async function runOpSamples(
 ) {
   for (let w = 0; w < warmup; w++) {
     const r = await fn(-1 - w);
+    if (r.status !== 200) throw new Error(`${label} warmup ${w} failed: ${r.status} ${r.text}`);
     expect(r.status).toBe(200);
   }
   const collected: OpMetrics[] = [];
   for (let i = 0; i < samples; i++) {
     const { value, m } = await inst.measure(() => fn(i));
+    if (value.status !== 200) throw new Error(`${label} sample ${i} failed: ${value.status} ${value.text}`);
     expect(value.status).toBe(200);
     m.responseBytes = value.bytes;
     collected.push(m);
@@ -75,6 +83,8 @@ test("v3 Project DO operations at 20 vs 5000 issues", async () => {
       const cs = await s.measure(() =>
         sendCommand(s, "issue.show", { id: "forge-1" }, `cold-s-${++seq}`),
       );
+      if (cs.value.status !== 200)
+        throw new Error(`cold-s failed: ${cs.value.status} ${cs.value.text}`);
       expect(cs.value.status).toBe(200);
       cs.m.responseBytes = cs.value.bytes;
       coldSmall.push(cs.m);
@@ -83,6 +93,8 @@ test("v3 Project DO operations at 20 vs 5000 issues", async () => {
       const cl = await l.measure(() =>
         sendCommand(l, "issue.show", { id: "forge-1" }, `cold-l-${++seq}`),
       );
+      if (cl.value.status !== 200)
+        throw new Error(`cold-l failed: ${cl.value.status} ${cl.value.text}`);
       expect(cl.value.status).toBe(200);
       cl.m.responseBytes = cl.value.bytes;
       coldLarge.push(cl.m);
@@ -98,6 +110,25 @@ test("v3 Project DO operations at 20 vs 5000 issues", async () => {
       op: "cold_do_start.issue_show",
       issues: 5000,
       ...aggregateMetrics(coldLarge),
+    });
+
+    l.restart();
+    const coldList = await l.measure(() =>
+      sendCommand(
+        l,
+        "issue.list",
+        { limit: 50, order: "updated" },
+        `cold-list-l-${++seq}`,
+      ),
+    );
+    if (coldList.value.status !== 200)
+      throw new Error(`cold-list-l failed: ${coldList.value.status} ${coldList.value.text}`);
+    coldList.m.responseBytes = coldList.value.bytes;
+    emitBench({
+      suite: "cloud-v3-ops",
+      op: "cold_do_start.issue_list_updated_50",
+      issues: 5000,
+      ...aggregateMetrics([coldList.m]),
     });
 
     for (const [size, inst] of [
