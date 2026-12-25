@@ -52,6 +52,10 @@ interface Env extends LoginEnv {
 
 const PATH = new RegExp(`^/p/(${PROJECT_NAME})/([a-z]+)(?:/([a-z]+))?$`);
 const LEASE_ROUTES = new Set(["claim", "renew", "release", "holder", "sync"]);
+const PUBLISHER_METHODS: ReadonlyMap<string, string> = new Map([
+  ["inventory", "GET"],
+  ["apply", "POST"],
+]);
 const NOT_ADMITTED: [string, string, number] = [
   "AUTH_FORBIDDEN",
   "Commands are for a device token on the admitted project",
@@ -211,14 +215,20 @@ const legacyWorker = {
       env: Readonly<Record<string, unknown>>,
     ) => ClerkMcpPort | undefined,
   ): Promise<Response> {
-    const inventory = PATH.exec(new URL(request.url).pathname);
-    if (inventory?.[2] === "inventory" && !inventory[3]) {
+    const publishing = PATH.exec(new URL(request.url).pathname);
+    const method = PUBLISHER_METHODS.get(publishing?.[2] ?? "");
+    if (publishing && method && !publishing[3]) {
       const held = ingressFormatRefusal(request, env);
       if (held) return held;
-      if (request.method !== "GET")
+      if (request.method !== method)
         return unauthorized(request, "UNKNOWN_COMMAND", "Unknown route", 404);
-      const project = inventory[1]!;
-      if (!isAdmitted(env, project)) return refuseUnadmitted(request);
+      const project = publishing[1]!;
+      if (
+        !isAdmitted(env, project) ||
+        request.headers.has("X-Forge-Owner") ||
+        request.headers.has("X-Forge-Owner-Expires")
+      )
+        return refuseUnadmitted(request);
       const token = bearer(request);
       if (!token)
         return unauthorized(
@@ -233,19 +243,21 @@ const legacyWorker = {
           "Publisher login required",
           403,
         );
-      return env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(request);
+      try {
+        return await env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(
+          stripAgentHeaders(request),
+        );
+      } catch (error) {
+        return storageResponse(error, false, "safe", STATUS)!;
+      }
     }
-    if (carriesPublisher(request)) {
-      const route = routeOf(new URL(request.url).pathname);
-      if (route === "apply")
-        return unauthorized(request, "UNKNOWN_COMMAND", "Unknown route", 404);
+    if (carriesPublisher(request))
       return unauthorized(
         request,
         "AUTH_FORBIDDEN",
         "Publisher token refused",
         403,
       );
-    }
     request = stripAgentHeaders(request);
     if (
       request.headers.has(MINT_HEADER) ||
@@ -535,7 +547,7 @@ export function createWorker(
         clerkMcp,
       );
       if (
-        ["publisher", "inventory"].includes(
+        ["publisher", "inventory", "apply"].includes(
           routeOf(new URL(request.url).pathname),
         )
       ) {

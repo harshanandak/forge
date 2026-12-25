@@ -149,6 +149,11 @@ test("Worker ingress holds every route unavailable before any Durable Object, MC
     ["GET", "/p/a/inventory", false],
     ["POST", "/p/a/inventory", false, publisher],
     ["GET", "/p/unadmitted/inventory", false, publisher],
+    ["POST", "/p/a/apply", false, publisher],
+    ["POST", "/p/a/apply", false, ""],
+    ["POST", "/p/a/apply", false],
+    ["GET", "/p/a/apply", false, publisher],
+    ["POST", "/p/unadmitted/apply", false, publisher],
   ];
   const configured = createConfiguredWorker(
     () => {
