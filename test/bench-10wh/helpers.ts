@@ -424,7 +424,10 @@ export function createWorkspace(options: {
   };
 
   const templateId = createdIds[1] ?? createdIds[0]!;
-  const issueDbPath = findDbFor((r) => r.key === `issue:${templateId}`);
+  const templateNum = templateId.slice(templateId.lastIndexOf("-") + 1);
+  const templateWorkId = `work-${templateNum}`;
+  const displayPrefix = templateId.slice(0, templateId.lastIndexOf("-") + 1);
+  const issueDbPath = findDbFor((r) => r.key === `issue:${templateWorkId}`);
   const memoryDbPath = findDbFor((r) => r.body.includes("Bench memory note alpha"));
   const sqlitePath = issueDbPath ?? uniqueSqlites[0];
   if (sqlitePath === undefined) {
@@ -434,22 +437,20 @@ export function createWorkspace(options: {
   let lastIssueId = createdIds[createdIds.length - 1] ?? "";
   if (options.issueCount > seedIssues) {
     if (issueDbPath === undefined) {
-      throw new Error(`Could not find DB with issue:${templateId} among: ${uniqueSqlites.join(", ")}`);
+      throw new Error(`Could not find DB with issue:${templateWorkId} among: ${uniqueSqlites.join(", ")}`);
     }
     const db = new Database(issueDbPath);
     try {
       const sampleRows = db
         .query("SELECT namespace, key, revision, body FROM state_records")
         .all() as Array<{ namespace: string; key: string; revision: number; body: string }>;
-      const templateNum = templateId.slice(templateId.lastIndexOf("-") + 1);
-      const prefix = templateId.slice(0, templateId.lastIndexOf("-") + 1);
-      const issueRow = sampleRows.find((r) => r.key === `issue:${templateId}`)!;
-      const commentRow = sampleRows.find((r) => r.key.startsWith(`comment:${templateId}:`));
-      const depRow = sampleRows.find((r) => r.key.startsWith(`link:${templateId}:`));
+      const issueRow = sampleRows.find((r) => r.key === `issue:${templateWorkId}`)!;
+      const commentRow = sampleRows.find((r) => r.key.startsWith(`comment:${templateWorkId}:`));
+      const depRow = sampleRows.find((r) => r.key.startsWith(`link:${templateWorkId}:`));
       const allocRows = db
         .query("SELECT namespace, key FROM state_allocation_keys")
         .all() as Array<{ namespace: string; key: string }>;
-      const templateAlloc = allocRows.find((a) => a.key.includes(templateId));
+      const templateAlloc = allocRows.find((a) => a.key.includes(templateWorkId));
 
       const insertRecord = db.query(
         "INSERT OR REPLACE INTO state_records (namespace, key, revision, body) VALUES (?, ?, ?, ?)",
@@ -461,23 +462,25 @@ export function createWorkspace(options: {
       db.exec("BEGIN");
       try {
         const baseNum = Number(templateNum);
+        const firstWorkId = `work-${createdIds[0]!.slice(createdIds[0]!.lastIndexOf("-") + 1)}`;
         for (let n = seedIssues + 1; n <= options.issueCount; n += 1) {
-          const newId = `${prefix}${n}`;
-          const newKey = issueRow.key.replaceAll(templateId, newId);
+          const newWorkId = `work-${n}`;
+          const newDisplayId = `${displayPrefix}${n}`;
+          const newKey = issueRow.key.replaceAll(templateWorkId, newWorkId);
           const parsed = JSON.parse(issueRow.body) as Record<string, unknown>;
-          parsed.id = newId;
+          parsed.id = newWorkId;
           parsed.title = `Bench issue ${n} runtime measurement`;
           parsed.body = `Synthetic benchmark issue ${n} with comments and dependency metadata.`;
           if (Array.isArray(parsed.dependsOn)) {
-            parsed.dependsOn = n % 5 === 0 ? [createdIds[0]!] : [];
+            parsed.dependsOn = n % 5 === 0 ? [firstWorkId] : [];
           }
           if (Array.isArray(parsed.comments)) {
             parsed.comments =
               n % 3 === 0
                 ? [
                     {
-                      id: `${newId}-c1`,
-                      body: `Comment on ${newId} verifying comment decoding cost`,
+                      id: `${newWorkId}-c1`,
+                      body: `Comment on ${newWorkId} verifying comment decoding cost`,
                       author: "bench",
                       createdAt: "2026-12-01T00:00:00.000Z",
                     },
@@ -496,20 +499,20 @@ export function createWorkspace(options: {
           if (templateAlloc) {
             insertAlloc.run(
               templateAlloc.namespace,
-              templateAlloc.key.replaceAll(templateId, newId),
+              templateAlloc.key.replaceAll(templateWorkId, newWorkId),
             );
           }
           if (commentRow && n % 3 === 0) {
-            const cKey = commentRow.key.replaceAll(templateId, newId);
-            const cBody = commentRow.body.replaceAll(templateId, newId);
+            const cKey = commentRow.key.replaceAll(templateWorkId, newWorkId);
+            const cBody = commentRow.body.replaceAll(templateWorkId, newWorkId);
             insertRecord.run(commentRow.namespace, cKey, 1, cBody);
           }
           if (depRow && n % 5 === 0) {
-            const dKey = depRow.key.replaceAll(templateId, newId);
-            const dBody = depRow.body.replaceAll(templateId, newId);
+            const dKey = depRow.key.replaceAll(templateWorkId, newWorkId);
+            const dBody = depRow.body.replaceAll(templateWorkId, newWorkId);
             insertRecord.run(depRow.namespace, dKey, 1, dBody);
           }
-          lastIssueId = newId;
+          lastIssueId = newDisplayId;
         }
         const floorAlloc = allocRows.find((a) =>
           a.key.startsWith("allocation:") && a.key.includes("issue"),
