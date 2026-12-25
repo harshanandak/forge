@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { blockCapture } from "../../../src/assembly/capture.ts";
+import { openCloudFiles } from "../../../src/assembly/cloud-profile.ts";
 import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
 import {
   createAssembly,
@@ -295,15 +296,13 @@ test("a changed host key asks for the typed code on the assembly's own terminal"
       },
     },
   });
-  const cloud = join(open.home, ".forge", "cloud");
-  mkdirSync(cloud, { recursive: true, mode: 0o700 });
-  const pinFile = join(cloud, "host-pins.json");
+  const pinFile = join(open.home, ".forge", "cloud", "host-pins.json");
   const saved = JSON.stringify({
     schema: 1,
     hosts: { [ORIGIN]: pins.old },
     projects: {},
   });
-  writeFileSync(pinFile, saved, { mode: 0o600 });
+  openCloudFiles(open.home).write("host-pins.json", saved);
   const tty = [process.stdin, process.stderr].map((stream) => {
     const before = Object.getOwnPropertyDescriptor(stream, "isTTY");
     Object.defineProperty(stream, "isTTY", {
@@ -327,13 +326,13 @@ test("a changed host key asks for the typed code on the assembly's own terminal"
         newGeneration: scope.assignmentGeneration,
       }),
     });
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain(signingKeyFingerprint(pins.old));
-    expect(asked[0]).toContain(signingKeyFingerprint(pins.next));
     expect(envelope).toMatchObject({
       ok: false,
       error: { code: "APPROVAL_REQUIRED" },
     });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain(signingKeyFingerprint(pins.old));
+    expect(asked[0]).toContain(signingKeyFingerprint(pins.next));
     expect(open.net.calls).toHaveLength(1);
     expect(readFileSync(pinFile, "utf8")).toBe(saved);
   } finally {
