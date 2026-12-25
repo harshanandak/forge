@@ -3,6 +3,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import {
   isValidHostId,
   validBinding,
+  verifyBindingSignature,
   type BindingV1,
 } from "../contract/scope-binding.ts";
 
@@ -292,4 +293,102 @@ export function storedEnrollment(
   )
     return fail();
   return value as unknown as Enrollment;
+}
+export async function verifyLogin(
+  text: string,
+  scope: unknown,
+  target: PinTarget,
+  keys: ReturnType<typeof deviceKeys>,
+  now: number,
+  pin: HostPin | undefined,
+  acceptHostChange?: string,
+): Promise<{
+  text: string;
+  enrollment?: Enrollment;
+  pinCheck?: PinCheckResult;
+}> {
+  let value: Record<string, unknown>;
+  try {
+    value = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    if (scope === undefined && pin?.signingPublicKey === undefined) {
+      checkPin(pin, undefined, target, acceptHostChange);
+      return { text };
+    }
+    return refuse();
+  }
+  const unsigned = scope === undefined && pin?.signingPublicKey === undefined;
+  if (unsigned && (!value || value.binding === undefined)) {
+    checkPin(pin, undefined, target, acceptHostChange);
+    return { text };
+  }
+  try {
+    if (value.binding === undefined)
+      checkPin(pin, undefined, target, acceptHostChange);
+    const { binding, signature, signingPublicKey } = storedEnrollment(
+      value.binding,
+    );
+    const expected = scope as Partial<BindingV1> & {
+      signingPublicKey?: unknown;
+    };
+    if (!expected) return refuse();
+    if (
+      typeof expected.signingPublicKey !== "string" ||
+      expected.signingPublicKey !== signingPublicKey
+    )
+      refuse(
+        "The host's signing key changed between login start and approval.",
+      );
+    const raw = Buffer.from(signingPublicKey, "base64url");
+    const key = await crypto.subtle.importKey("raw", raw, "Ed25519", false, [
+      "verify",
+    ]);
+    const verified = await verifyBindingSignature(
+      { binding, signature: Uint8Array.from(signature) },
+      new Map([[target.origin, new Map([[expected.kid!, key]])]]),
+    );
+    const seconds = Math.floor(now / 1000);
+    if (
+      !verified ||
+      !target.origin.startsWith("https://") ||
+      binding.origin !== target.origin ||
+      binding.project !== target.project ||
+      binding.projectId !== expected.projectId ||
+      binding.zoneId !== expected.zoneId ||
+      binding.assignmentGeneration !== expected.assignmentGeneration ||
+      binding.deviceId !== value.device ||
+      binding.credentialId !== value.id ||
+      binding.deviceKeyId !== keys.deviceKeyId ||
+      binding.iat > seconds + 60 ||
+      binding.exp <= seconds ||
+      binding.exp !== Math.floor(Date.parse(String(value.expiresAt)) / 1000)
+    )
+      return refuse();
+    const pinCheck = checkPin(
+      pin,
+      {
+        signingPublicKey,
+        projectId: binding.projectId,
+        zoneId: binding.zoneId,
+        assignmentGeneration: binding.assignmentGeneration,
+        kid: binding.kid,
+      },
+      target,
+      acceptHostChange,
+    );
+    delete value.binding;
+    return {
+      text: JSON.stringify(value),
+      enrollment: {
+        binding,
+        signature,
+        signingPublicKey,
+        privateKey: keys.privateKey,
+      },
+      pinCheck,
+    };
+  } catch (error) {
+    if (error instanceof ForgeFailure) throw error;
+    return refuse();
+  }
 }
