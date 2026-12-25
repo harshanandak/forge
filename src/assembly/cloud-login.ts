@@ -1,8 +1,13 @@
-import { attendedTerminal } from "./approval.ts";
+import {
+  attendedSession,
+  codeConfirmation,
+  type TerminalSession,
+} from "./approval.ts";
 import {
   checkStartPin,
   deviceKeys,
   isChangingTunnelHost,
+  PERSON_REQUIRED,
   verifyLogin,
   type PinCheckResult,
 } from "./login-enrollment.ts";
@@ -72,7 +77,13 @@ export interface CloudLoginDeps {
   readonly deviceRoot: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly fetch?: CloudFetch;
-  readonly terminal?: { readonly stdin: boolean; readonly stderr: boolean };
+  readonly terminal?: NonNullable<TerminalSession["terminal"]>;
+  readonly readCode?: (
+    ask: string,
+    code: string,
+    deadline: number,
+    signal: AbortSignal,
+  ) => Promise<string | undefined>;
   readonly browser?: DesktopLauncher;
   readonly platform?: NodeJS.Platform;
   readonly now?: () => number;
@@ -269,6 +280,33 @@ async function openBrowser(deps: CloudLoginDeps, url: string): Promise<void> {
   }
 }
 
+async function confirmHostChange(
+  deps: CloudLoginDeps,
+  origin: string,
+  change: PinCheckResult,
+): Promise<void> {
+  const organization = change.acceptedOrgMove
+    ? ` Organization: old=${change.previousZoneId}, new=${change.zoneId}.`
+    : "";
+  const answer = await codeConfirmation(
+    `Trust a changed host at ${origin}? Signing key fingerprint: old=${change.previousFingerprint}, new=${change.fingerprint}.${organization} Confirm this with the host owner first.`,
+    (ask, code, deadline) =>
+      deps.readCode?.(ask, code, deadline, deps.signal) ??
+      Promise.resolve(undefined),
+  );
+  if (deps.signal.aborted) throw cancelled();
+  if (answer !== "confirmed")
+    throw new ForgeFailure({
+      code: "APPROVAL_REQUIRED",
+      message:
+        answer === "expired"
+          ? "The typed code expired. The host change was not accepted."
+          : "The code was not typed exactly. The host change was not accepted.",
+      retry: "never",
+      repair: "Run the same forge auth login command again to get a new code.",
+    });
+}
+
 async function login(
   deps: CloudLoginDeps,
   input: unknown,
@@ -288,16 +326,9 @@ async function login(
     bindSession?: boolean;
     acceptHostChange?: string;
   };
-  const attended = attendedTerminal(
-    deps.env,
-    deps.terminal?.stdin ?? process.stdin.isTTY === true,
-    deps.terminal?.stderr ?? process.stderr.isTTY === true,
-  );
+  const attended = attendedSession(deps);
   if (given.acceptHostChange !== undefined && !attended)
-    throw failed(
-      "A person must review and accept this change in their own terminal.",
-      "INPUT_INVALID",
-    );
+    throw failed(PERSON_REQUIRED, "INPUT_INVALID");
   const session =
     given.bindSession === true ? sessionIdentity(deps.env, "") : undefined;
   if (session === "")
@@ -358,14 +389,17 @@ async function login(
   );
   if (started.kind === "refused") throw refusalFailure(started.error);
   const { challenge } = started;
-  const { fingerprint, firstTrust } = checkStartPin(
+  const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
+  const startPin = checkStartPin(
     hostPin,
     challenge.scope,
     target,
     given.acceptHostChange,
     attended,
   );
-  const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
+  if (startPin.acceptedRotation || startPin.acceptedOrgMove)
+    await confirmHostChange(deps, target.origin, startPin);
+  const { fingerprint, firstTrust } = startPin;
   const progress =
     deps.progress ??
     ((line: string) =>
@@ -387,7 +421,7 @@ async function login(
   );
   progress(`Waiting for approval. The CLI stops waiting by ${expiresAt}.`);
   progress(
-    `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt, fingerprint })}`,
+    `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt, ...(fingerprint ? { fingerprint } : { warning }) })}`,
   );
   await openBrowser(deps, link);
   const response = await pollForCredential(
@@ -406,6 +440,7 @@ async function login(
     now,
     store.hostPin?.(target),
     given.acceptHostChange,
+    attended,
   );
   const { credential, grants, skipped } = fanout
     ? parseFanoutCredential(text, wire, now, target.project, session)
@@ -448,6 +483,7 @@ async function login(
       (result) => {
         finalPinCheck = result;
       },
+      attended,
     );
   } finally {
     authority.close();

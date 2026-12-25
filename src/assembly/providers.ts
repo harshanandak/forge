@@ -205,6 +205,7 @@ export interface ProviderOptions {
     Pick<
       CloudLoginDeps,
       | "fetch"
+      | "readCode"
       | "now"
       | "wait"
       | "progress"

@@ -97,11 +97,13 @@ export interface CredentialStore {
     acceptHostChange?: string,
     replacing?: boolean,
     onPinCheck?: (result: PinCheckResult) => void,
+    attended?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   replace(
     entry: CredentialEntry,
     bind: BindingWrite,
     guard?: Guard,
+    attended?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   remove(
     key: CredentialKey,
@@ -911,8 +913,8 @@ export function credentialStore(
         .map(({ identity, project }) => ({ origin, identity, project }));
     },
     save,
-    replace: (entry, bind, guard) =>
-      save(entry, bind, guard, undefined, undefined, true),
+    replace: (entry, bind, guard, attended) =>
+      save(entry, bind, guard, undefined, undefined, true, undefined, attended),
     async remove(key, removal) {
       return underLock(
         "removed",
@@ -1016,6 +1018,7 @@ export function credentialStore(
     acceptHostChange?: string,
     replacing?: boolean,
     onPinCheck?: (result: PinCheckResult) => void,
+    attended?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
     entry: CredentialEntry,
@@ -1025,6 +1028,7 @@ export function credentialStore(
     acceptHostChange?: string,
     replacing = false,
     onPinCheck?: (result: PinCheckResult) => void,
+    attended = false,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
@@ -1043,6 +1047,7 @@ export function credentialStore(
         },
         entry,
         acceptHostChange,
+        attended,
       );
       if (enrollment) {
         const { projectId, zoneId, assignmentGeneration } = enrollment.binding;

@@ -15,7 +15,15 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { blockCapture } from "../../../src/assembly/capture.ts";
 import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
-import { createAssembly, type Assembly } from "../../../src/assembly/index.ts";
+import {
+  createAssembly,
+  type Assembly,
+  type AssemblyOptions,
+} from "../../../src/assembly/index.ts";
+import {
+  hostChangeCode,
+  signingKeyFingerprint,
+} from "../../../src/assembly/login-enrollment.ts";
 import { runCli } from "../../../src/surface/cli.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import type {
@@ -80,6 +88,7 @@ async function openCloud(
     renames?: readonly string[];
     healthCheck?: (origin: string, signal: AbortSignal) => Promise<boolean>;
     readTokenFile?: (path: string) => string;
+    terminal?: AssemblyOptions["terminal"];
   } = {},
 ): Promise<Open> {
   const work = mkdtempSync(join(tmpdir(), "forge-cloud-block-"));
@@ -130,6 +139,7 @@ async function openCloud(
   const assembly = await createAssembly({
     root,
     deviceRoot,
+    ...(options.terminal === undefined ? {} : { terminal: options.terminal }),
     providers: {
       env: {
         HOME: home,
@@ -261,6 +271,72 @@ test("a person's login runs through the catalog: code printed, credential saved,
   expect(text).not.toContain("fct_");
   expect(text).not.toContain(SECRET);
 }, 60_000);
+
+test("a changed host key asks for the typed code on the assembly's own terminal", async () => {
+  const pins = {
+    old: Buffer.alloc(32, 1).toString("base64url"),
+    next: Buffer.alloc(32, 2).toString("base64url"),
+  };
+  const scope = {
+    projectId: "incarnation",
+    zoneId: "org",
+    assignmentGeneration: 1,
+    kid: "first",
+    signingPublicKey: pins.next,
+  };
+  const asked: string[] = [];
+  open = await openCloud([() => json(startBody({ scope }))], {
+    terminal: {
+      tty: () => ({ stdin: true, stderr: true }),
+      confirm: () => Promise.resolve(false),
+      code: (ask) => {
+        asked.push(ask);
+        return Promise.resolve("0000-0000");
+      },
+    },
+  });
+  const cloud = join(open.home, ".forge", "cloud");
+  mkdirSync(cloud, { recursive: true, mode: 0o700 });
+  const pinFile = join(cloud, "host-pins.json");
+  const saved = JSON.stringify({
+    schema: 1,
+    hosts: { [ORIGIN]: pins.old },
+    projects: {},
+  });
+  writeFileSync(pinFile, saved, { mode: 0o600 });
+  const tty = [process.stdin, process.stderr].map((stream) => {
+    const before = Object.getOwnPropertyDescriptor(stream, "isTTY");
+    Object.defineProperty(stream, "isTTY", { configurable: true, value: true });
+    return () => {
+      if (before) Object.defineProperty(stream, "isTTY", before);
+      else Reflect.deleteProperty(stream, "isTTY");
+    };
+  });
+  try {
+    const envelope = await call(open, {
+      ...INPUT,
+      acceptHostChange: hostChangeCode({
+        ...INPUT,
+        oldKeyFingerprint: signingKeyFingerprint(pins.old),
+        newKeyFingerprint: signingKeyFingerprint(pins.next),
+        newProjectId: scope.projectId,
+        newZoneId: scope.zoneId,
+        newGeneration: scope.assignmentGeneration,
+      }),
+    });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain(signingKeyFingerprint(pins.old));
+    expect(asked[0]).toContain(signingKeyFingerprint(pins.next));
+    expect(envelope).toMatchObject({
+      ok: false,
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    expect(open.net.calls).toHaveLength(1);
+    expect(readFileSync(pinFile, "utf8")).toBe(saved);
+  } finally {
+    for (const restore of tty) restore();
+  }
+}, 30_000);
 
 test("cloud.logout is declared for a person only, runs through the catalog and unbinds the checkout", async () => {
   open = await openCloud(login);

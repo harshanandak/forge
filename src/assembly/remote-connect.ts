@@ -45,6 +45,7 @@ import {
   resolveTarget,
   writeTunnelBinding,
 } from "./cloud-profile.ts";
+import { attendedSession, type TerminalSession } from "./approval.ts";
 import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
 import { migrateCloudToServe } from "./remote-migrate.ts";
 import { migrationLocalSwitchFailure } from "./remote-migrate-local.ts";
@@ -151,6 +152,7 @@ export interface RemoteDeps {
   readonly home: string | undefined;
   readonly deviceRoot: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly terminal?: NonNullable<TerminalSession["terminal"]>;
   readonly signal: AbortSignal;
   readonly fetch?: CloudFetch;
   readonly now?: () => number;
@@ -1520,6 +1522,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
             openedEarlier &&
             old === earlier &&
             !heldElsewhere(deps, old, earlier),
+          undefined,
+          false,
+          undefined,
+          attendedSession(deps),
         );
       } finally {
         authority.close();
@@ -1862,6 +1868,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           },
           () => writeTunnelBinding(deps.root, { schema: 1, ...target }, true),
           () => authority.enter(checkSource),
+          attendedSession(deps),
         )
         .catch(localFailure);
       removeMigrationJournal(deps.root);

@@ -4,7 +4,7 @@ import {
   verifyLogin,
 } from "../../src/assembly/login-enrollment.ts";
 import { canonicalBinding } from "../../src/contract/scope-binding.ts";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
@@ -220,6 +220,7 @@ test("a login prints the code and verification URL, saves the credential private
       url: link,
       code: USER_CODE,
       expiresAt,
+      warning: `Warning: ${ORIGIN} does not sign logins. A changed host cannot be detected.`,
     });
     expect(r.lines.slice(0, 4)).toEqual([
       `Warning: ${ORIGIN} does not sign logins. A changed host cannot be detected.`,
@@ -1563,6 +1564,8 @@ async function signedLogin(
     agent?: boolean;
     startSigningPublicKey?: string | undefined;
     browser?: DesktopLauncher | undefined;
+    readCode?: CloudLoginDeps["readCode"];
+    beforeAnswer?: () => void;
   } = {},
 ) {
   const origin = options.origin ?? ORIGIN;
@@ -1596,6 +1599,7 @@ async function signedLogin(
         );
       },
       async () => {
+        options.beforeAnswer?.();
         const now = Math.floor(r.clk.now() / 1000);
         const credExpiresAt = new Date(
           r.clk.now() + 30 * 86_400_000,
@@ -1635,6 +1639,7 @@ async function signedLogin(
     {
       ...(options.browser ? { browser: options.browser } : {}),
       terminal: { stdin: true, stderr: true },
+      readCode: options.readCode ?? ((_ask, code) => Promise.resolve(code)),
       ...(options.agent
         ? { env: { FORGE_AGENT: "example", FORGE_DEVICE_ID: "dev-1" } }
         : {}),
@@ -2127,6 +2132,7 @@ test("checkPin refuses dropped signing, changed key, changed projectId or zoneId
       { ...next, zoneId: "z2", assignmentGeneration: 4 },
       INPUT,
       code,
+      true,
     ),
   ).toThrow();
   expect(() =>
@@ -2135,6 +2141,7 @@ test("checkPin refuses dropped signing, changed key, changed projectId or zoneId
       { ...next, zoneId: "z2", assignmentGeneration: 3 },
       INPUT,
       code,
+      true,
     ),
   ).toThrow();
   expect(() =>
@@ -2143,6 +2150,7 @@ test("checkPin refuses dropped signing, changed key, changed projectId or zoneId
       { ...next, projectId: "p2", zoneId: "z2", assignmentGeneration: 3 },
       INPUT,
       code,
+      true,
     ),
   ).toThrow();
 }, 30_000);
@@ -2741,6 +2749,183 @@ test("unsigned first contact warns before approval and in the result", async () 
       ok: true,
       result: { warning: r.lines[0] },
     });
+  } finally {
+    r.sb.close();
+  }
+}, 5_000);
+
+async function changedHost(r: Rig) {
+  const first = await makeIssuerPair();
+  const second = await makeIssuerPair();
+  expect((await signedLogin(r, first)).exit).toBe(0);
+  const refused = await signedLogin(r, second);
+  const code = acceptCode(failure(refused.envelope).message);
+  expect(code).toBeDefined();
+  r.lines.length = 0;
+  return { first, second, code: code! };
+}
+const acceptCode = (message: string) =>
+  /--accept-host-change ([0-9a-f]{64})/.exec(message)?.[1];
+const trustFiles = (r: Rig) => ({
+  ...snapshot(r.sb),
+  pins: read(join(r.sb.home, ".forge", "cloud", HOST_PIN_FILE)),
+  tokens: [...r.secrets],
+});
+
+test("a typed code showing the host and both fingerprints saves a changed key before the browser opens", async () => {
+  const r = rig();
+  try {
+    const { first, second, code } = await changedHost(r);
+    const asked: string[] = [];
+    const accepted = await signedLogin(r, second, {
+      acceptHostChange: code,
+      readCode: (ask, typed) => {
+        expect(r.lines).toEqual([]);
+        asked.push(ask);
+        return Promise.resolve(typed);
+      },
+    });
+    expect(accepted.exit).toBe(0);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain(ORIGIN);
+    expect(asked[0]).toContain(keyFingerprint(await issuerPublicKey(first)));
+    expect(asked[0]).toContain(keyFingerprint(await issuerPublicKey(second)));
+    expect(trustFiles(r).pins).toContain(await issuerPublicKey(second));
+  } finally {
+    r.sb.close();
+  }
+}, 5_000);
+
+const REFUSED_ANSWERS: Record<string, CloudLoginDeps["readCode"]> = {
+  "a wrong code": () => Promise.resolve("0000-0000"),
+  "an empty answer": () => Promise.resolve(""),
+  "a closed terminal": () => Promise.resolve(undefined),
+  "a late right code": (_ask, code, deadline) => {
+    const clockSpy = spyOn(performance, "now").mockReturnValue(deadline);
+    queueMicrotask(() => queueMicrotask(() => clockSpy.mockRestore()));
+    return Promise.resolve(code);
+  },
+};
+for (const [name, readCode] of Object.entries(REFUSED_ANSWERS))
+  test(`${name} refuses a changed host key and leaves every saved file unchanged`, async () => {
+    const r = rig();
+    try {
+      const { second, code } = await changedHost(r);
+      const before = trustFiles(r);
+      expect(before.pins).not.toBeNull();
+      expect(before.credentials).not.toBeNull();
+      const refused = await signedLogin(r, second, {
+        acceptHostChange: code,
+        readCode,
+      });
+      expect(failure(refused.envelope).code).toBe("APPROVAL_REQUIRED");
+      expect(refused.net.calls).toHaveLength(1);
+      expect(r.lines).toEqual([]);
+      expect(trustFiles(r)).toEqual(before);
+    } finally {
+      r.sb.close();
+    }
+  }, 5_000);
+
+test("a changed host key is refused when no terminal reader is supplied", async () => {
+  const r = rig();
+  try {
+    const { first, second, code } = await changedHost(r);
+    const before = trustFiles(r);
+    const scope = {
+      projectId: "incarnation",
+      zoneId: "org",
+      assignmentGeneration: 1,
+      kid: "first",
+      signingPublicKey: await issuerPublicKey(second),
+    };
+    const refused = await login(
+      r,
+      [() => json(startBody({ scope }))],
+      { terminal: { stdin: true, stderr: true } },
+      { ...INPUT, acceptHostChange: code },
+    );
+    expect(failure(refused.envelope).code).toBe("APPROVAL_REQUIRED");
+    expect(trustFiles(r)).toEqual(before);
+    expect(before.pins).toContain(await issuerPublicKey(first));
+  } finally {
+    r.sb.close();
+  }
+}, 5_000);
+
+test("checkPin refuses an exact accepted change when no person is attending", async () => {
+  const first = await issuerPublicKey(await makeIssuerPair());
+  const second = await issuerPublicKey(await makeIssuerPair());
+  const next = {
+    signingPublicKey: second,
+    projectId: "p1",
+    zoneId: "z1",
+    assignmentGeneration: 1,
+  };
+  const pin = { signingPublicKey: first };
+  const refusal = (attended: boolean, accept?: string) => {
+    try {
+      checkPin(pin, next, INPUT, accept, attended);
+    } catch (error) {
+      if (error instanceof ForgeFailure) return error.error.message;
+      throw error;
+    }
+    return undefined;
+  };
+  const code = acceptCode(refusal(true)!);
+  expect(code).toBeDefined();
+  expect(refusal(true, code)).toBeUndefined();
+  expect(refusal(false, code)).toContain("own terminal");
+  expect(() => checkPin(pin, next, INPUT, code)).toThrow("own terminal");
+}, 5_000);
+
+test("a host key that changes again before the answer is refused with the new code", async () => {
+  const r = rig();
+  try {
+    const { second, code } = await changedHost(r);
+    const third = await makeIssuerPair();
+    const before = trustFiles(r);
+    const refused = await signedLogin(r, third, {
+      acceptHostChange: code,
+      startSigningPublicKey: await issuerPublicKey(second),
+    });
+    const { message } = failure(refused.envelope);
+    expect(message).toContain("changed between login start and approval");
+    expect(message).toContain(keyFingerprint(await issuerPublicKey(third)));
+    const fresh = acceptCode(message);
+    expect(fresh).toBeDefined();
+    expect(fresh).not.toBe(code);
+    expect(trustFiles(r)).toEqual(before);
+    expect(
+      (await signedLogin(r, third, { acceptHostChange: fresh })).exit,
+    ).toBe(0);
+  } finally {
+    r.sb.close();
+  }
+}, 5_000);
+
+test("a saved host key replaced while waiting is refused with the new code", async () => {
+  const r = rig();
+  try {
+    const { second, code } = await changedHost(r);
+    const third = await issuerPublicKey(await makeIssuerPair());
+    const pins = join(r.sb.home, ".forge", "cloud", HOST_PIN_FILE);
+    let replaced = trustFiles(r);
+    const refused = await signedLogin(r, second, {
+      acceptHostChange: code,
+      beforeAnswer: () => {
+        const saved = JSON.parse(readFileSync(pins, "utf8")) as {
+          hosts: Record<string, string>;
+        };
+        saved.hosts[ORIGIN] = third;
+        writeFileSync(pins, JSON.stringify(saved));
+        replaced = trustFiles(r);
+      },
+    });
+    const fresh = acceptCode(failure(refused.envelope).message);
+    expect(fresh).toBeDefined();
+    expect(fresh).not.toBe(code);
+    expect(trustFiles(r)).toEqual(replaced);
   } finally {
     r.sb.close();
   }

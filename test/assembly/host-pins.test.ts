@@ -144,11 +144,53 @@ test("accepted host key survives bind failure and failed credential rollback", a
         undefined,
         undefined,
         code,
+        false,
+        undefined,
+        true,
       ),
     ).rejects.toThrow();
     expect(bound).toBe(true);
     expect(rollback).toBe(true);
     expect(store.hostPin?.(target)?.signingPublicKey).toBe(newKey);
+  } finally {
+    sb.close();
+  }
+});
+test("saving an accepted host key without a person attending changes no file", async () => {
+  const sb = sandbox({});
+  try {
+    const files = openCloudFiles(sb.home);
+    const store = credentialStore(files, { handles: memory().handles });
+    await store.save(signed(oldKey));
+    const saved = () => [
+      files.read(HOST_PIN_FILE),
+      files.read(CREDENTIAL_FILE),
+    ];
+    const before = saved();
+    const code = hostChangeCode({
+      ...target,
+      oldKeyFingerprint: signingKeyFingerprint(oldKey),
+      newKeyFingerprint: signingKeyFingerprint(newKey),
+      oldProjectId: "incarnation",
+      newProjectId: "incarnation",
+      oldZoneId: "org",
+      newZoneId: "org",
+      oldGeneration: 1,
+      newGeneration: 1,
+    });
+    await expect(
+      store.save(
+        signed(newKey),
+        () => "created",
+        undefined,
+        undefined,
+        code,
+        false,
+        undefined,
+        false,
+      ),
+    ).rejects.toThrow("own terminal");
+    expect(saved()).toEqual(before);
   } finally {
     sb.close();
   }

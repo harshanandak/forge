@@ -581,9 +581,18 @@ async function assemble(
 ): Promise<Assembly> {
   const root = resolve(options.root);
   const deviceRoot = resolve(options.deviceRoot);
+  const readCode = (
+    ask: string,
+    code: string,
+    deadline: number,
+    signal: AbortSignal,
+  ) =>
+    options.terminal?.code?.(ask, code) ??
+    readAttendedCode(ask, code, deadline, signal);
   const providers = createAssemblyProviders(root, {
     ...options.providers,
     deviceRoot,
+    cloudLogin: { readCode, ...options.providers?.cloudLogin },
   });
   const trustState = LocalState.deviceTrust(deviceRoot);
   type TrustLease = Awaited<ReturnType<LocalState["acquire"]>>;
@@ -4898,12 +4907,10 @@ async function assemble(
           };
           let proof;
           if (enablingSharing) {
-            const readCode = options.terminal?.code;
             const confirmation = await codeConfirmation(
               setting.ask,
               (text, code, deadline) =>
-                readCode?.(text, code) ??
-                readAttendedCode(text, code, deadline, configureSignal),
+                readCode(text, code, deadline, configureSignal),
             );
             checkCancellation(configureSignal);
             if (confirmation === "expired")
