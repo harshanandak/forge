@@ -86,7 +86,7 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
   ),
   gitleaksRule(
     "private-key",
-    "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----",
+    "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----|$)",
   ),
   gitleaksRule("slack-token", "\\b(xox[baprs]-[0-9A-Za-z-]{10,48})\\b", [1]),
   gitleaksRule(

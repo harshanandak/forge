@@ -427,3 +427,80 @@ test("a decoded layer joining two nested encoded floors is secret-denied", () =>
   expect(result.label).toBe("secret-denied");
   expect(result.rendered).toBe("payload [redacted] arrived");
 }, 30_000);
+
+test.each([
+  ["base64", Buffer.from(fakeGithubToken + "!!").toString("base64") + "Z"],
+  ["hex", Buffer.from(fakeGithubToken).toString("hex") + "a"],
+])(
+  "a trailing partial byte cannot hide a %s secret",
+  (encoding, text) => {
+    const result = classify(text);
+    expect(result.label).toBe("secret-denied");
+    expect(result.rendered).toBe("[redacted]");
+    expect(result.findings[0]?.rule).toBe(`encoded/${encoding}`);
+  },
+  30_000,
+);
+
+const keyHeader = "-----BEGIN " + "RSA PRIVATE KEY-----";
+
+test("an unfinished private key is masked through the last byte", () => {
+  const result = classify("before\n" + keyHeader + "\n" + "abCD".repeat(12));
+  expect(result.rendered).toBe("before\n[redacted]");
+  expect(result.label).toBe("secret-denied");
+}, 30_000);
+
+test("repeated unfinished headers at the input limit", () => {
+  const text = (keyHeader + "\n")
+    .repeat(4000)
+    .slice(0, MAX_CLASSIFY_INPUT_LENGTH);
+  const start = performance.now();
+  const result = classify(text);
+  console.log("classify repeated headers ms", performance.now() - start);
+  expect(result.findings[0]?.rule).toBe("private-key");
+}, 30_000);
+
+test("a longer email preserves the presence of an overlapping secret", () => {
+  const result = classify(fakeGithubToken + "@example.test");
+  expect(result.findings.map(({ rule }) => rule)).toEqual([
+    "pii/EMAIL_ADDRESS",
+  ]);
+  expect(result).toMatchObject({ hasNonPiiFinding: true });
+}, 30_000);
+
+test.each([fakeEmail, fakePhone])(
+  "contact information alone has no non-PII finding",
+  (text) => {
+    expect(classify(text)).toMatchObject({ hasNonPiiFinding: false });
+  },
+  30_000,
+);
+
+test.each([
+  "The quick brown fox jumps over the lazy dog.",
+  "abcdef01".repeat(5),
+  "abcdef01".repeat(5) + "a",
+  "123e4567-e89b-12d3-a456-426614174000",
+  "sha512-" + Buffer.alloc(64, 173).toString("base64"),
+])(
+  "ordinary prose and identifiers remain clean: %s",
+  (text) => {
+    expect(classify(text).findings).toEqual([]);
+  },
+  30_000,
+);
+
+test.each(
+  ["A", "AB", "ABC", "config/", "x_"].flatMap((prefix) => [
+    ["base64", prefix, Buffer.from(fakeGithubToken).toString("base64")],
+    ["hex", prefix, Buffer.from(fakeGithubToken).toString("hex")],
+  ]),
+)(
+  "a %s secret is found behind the leading text %s",
+  (_encoding, prefix, encoded) => {
+    const result = classify(`${prefix}${encoded}`);
+    expect(result.label).toBe("secret-denied");
+    expect(result.rendered).not.toContain(encoded);
+  },
+  30_000,
+);
