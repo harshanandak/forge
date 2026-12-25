@@ -314,6 +314,8 @@ export function createConfiguredWorker(
       env: Parameters<typeof worker.fetch>[1] &
         Readonly<Record<string, unknown>>,
     ) {
+      if (bearer(request)?.startsWith("fpt_"))
+        return worker.fetch(request, env);
       request = stripAgentHeaders(request);
       const held = ingressFormatRefusal(request, env);
       if (held) return held;
@@ -530,6 +532,8 @@ export function createDefaultWorker(
       request: Request,
       env: Parameters<typeof pilotWorker.fetch>[1],
     ): Promise<Response> {
+      if (bearer(request)?.startsWith("fpt_"))
+        return pilotWorker.fetch(request, env);
       request = stripAgentHeaders(request);
       const held = ingressFormatRefusal(request, env);
       if (held) return held;

@@ -1,3 +1,4 @@
+import { publisher } from "./v3-publisher.ts";
 import { reserved, refused } from "./mirror/index.ts";
 // One Durable Object per project: Forge's state owner and lease contract behind four endpoints.
 //   POST claim    { subject, holder, ttlMs, requestId }
@@ -172,6 +173,7 @@ import {
   TOKEN_MIGRATION,
   TOKENS,
   tokenParts,
+  sha256,
   bearer,
   wellFormed,
   ownedToken,
@@ -793,6 +795,7 @@ export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "members/revoke",
   "provision",
   "hold",
+  "publisher",
 ]);
 
 type RuntimeSocketState = DurableState & {
@@ -2247,6 +2250,50 @@ export class Project {
         )
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
+      }
+      if (route === "publisher" && pathProject && segments.length === 4) {
+        if (!data.root) throw fail("INPUT_CONFLICT", "A v3 root is required");
+        if (request.method !== "POST" && request.method !== "GET")
+          throw fail("UNKNOWN_COMMAND", "Unknown publisher method");
+        const token = bearer(request);
+        const forbidden = fail("AUTH_FORBIDDEN", "Configured owner required");
+        if (!token || token.startsWith("fpt_")) throw forbidden;
+        const input =
+          request.method === "POST"
+            ? object(await bounded(request))
+            : undefined;
+        const db = writableStore(this.#storage);
+        const seal = this.#seal();
+        const secret = this.#env.ADMIN_TOKEN;
+        let recheck: () => string | undefined;
+        if (
+          typeof secret === "string" &&
+          secret &&
+          same(await sha256(secret), await sha256(token))
+        ) {
+          if (input?.action !== "revoke") throw forbidden;
+          recheck = () => undefined;
+        } else {
+          const parts = await tokenParts(token);
+          const { approver } = authorizeV3Token(db, seal, parts, Date.now());
+          if (!approver || !(await this.#isConfiguredOwner(approver)))
+            throw forbidden;
+          recheck = () => {
+            if (
+              authorizeV3Token(db, seal, parts, Date.now()).approver !==
+              approver
+            )
+              throw forbidden;
+            return approver;
+          };
+        }
+        const value = db.transaction(() =>
+          publisher(db, seal, pathProject, recheck(), input, Date.now()),
+        );
+        return Response.json(
+          { ok: true, value },
+          { headers: { "Cache-Control": "no-store" } },
+        );
       }
       if (route === "sync") return await this.#sync(request, url);
       if (data.root || data.stage) {
