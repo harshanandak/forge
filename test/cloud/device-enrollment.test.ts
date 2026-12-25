@@ -690,3 +690,179 @@ test("project refuses restored directory generation", () =>
 test("signed login refuses loginmint", () => flow("personal", "mint-route"));
 test("malformed signing key gives safe configuration failure", () =>
   flow("personal", "bad-key"));
+
+test("sign refuses a binding when a newer assignment generation is accepted during its final check", async () => {
+  const database = new Database(":memory:");
+  try {
+    const { storage } = browserStorage(database);
+    const db = writableStore(storage);
+    initializeLoginTables(db);
+    for (const sql of DIRECTORY_SCHEMA) db.run(sql);
+    const directory = new Directory({ storage });
+    bindOrgProject(db, createOrg(db, "personal", 1).orgId, "alpha", 2);
+    const keys = (await crypto.subtle.generateKey("Ed25519", true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const baseEnv = {
+      FORGE_CLOUD_PROJECT: "alpha",
+      FORGE_V3_PROJECTS: "alpha",
+      CLERK_ISSUER: "https://clerk.example",
+      CLERK_CLIENT_ID: "client",
+      FORGE_OWNER_SUBJECT: "user_Owner1",
+      CLERK_REDIRECT_URI: origin + "/callback",
+      DEVICE_LOGIN_HMAC_KEY: "A".repeat(43),
+      FORGE_BINDING_SIGNING_KEY: btoa(
+        String.fromCharCode(
+          ...new Uint8Array(
+            await crypto.subtle.exportKey("pkcs8", keys.privateKey),
+          ),
+        ),
+      ),
+      FORGE_BINDING_KID: "key",
+    };
+    const directEnv = {
+      ...baseEnv,
+      DIRECTORY: { idFromName: (name: string) => name, get: () => directory },
+    };
+    let minted = false;
+    let injected = false;
+    let revoked = false;
+    const wrappedDirectory = {
+      async fetch(request: Request) {
+        const response = await directory.fetch(request);
+        if (
+          minted &&
+          !injected &&
+          new URL(request.url).pathname === "/project-zone"
+        ) {
+          injected = true;
+          bindOrgProject(db, createOrg(db, "other", 3).orgId, "alpha", 4);
+          const newerStart = await loginRoute(
+            db,
+            directEnv,
+            "loginstart",
+            { device: "other-laptop", deviceKeyId },
+            address,
+            "alpha",
+            () => Promise.reject(new Error("unused")),
+            null,
+            "root",
+          );
+          expect(newerStart.status).toBe(200);
+        }
+        return response;
+      },
+    };
+    const env = {
+      ...baseEnv,
+      DIRECTORY: {
+        idFromName: (name: string) => name,
+        get: () => wrappedDirectory,
+      },
+    };
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+    const start = (await (
+      await loginRoute(
+        db,
+        env,
+        "loginstart",
+        { device: "laptop", session: "session", deviceKeyId },
+        address,
+        "alpha",
+        () => Promise.reject(new Error("unused")),
+        null,
+        "root",
+      )
+    ).json()) as Record<string, unknown>;
+    expect(start.ok).toBe(true);
+    const browser = (
+      path: string,
+      cookie = "",
+      form?: Record<string, string>,
+    ) =>
+      deviceRoute(
+        db,
+        env,
+        new Request(origin + path, {
+          method: form ? "POST" : "GET",
+          headers: { cookie, origin, "CF-Connecting-IP": address },
+        }),
+        "alpha",
+        {
+          upstream: {
+            begin: (state) =>
+              Promise.resolve(origin + "/callback?code=proof&state=" + state),
+            verify: async (_, now) =>
+              testIdentityVerifier(
+                new Map([
+                  [
+                    "proof",
+                    {
+                      issuer: env.CLERK_ISSUER,
+                      subject: env.FORGE_OWNER_SUBJECT,
+                      audience: "client",
+                      expiresAt: now + 60_000,
+                      authenticatedAt: now,
+                    },
+                  ],
+                ]),
+              ).verify("proof", "client", now),
+          },
+          redemption: { claimOnce: () => Promise.resolve(true) },
+        },
+        new URLSearchParams(form).toString(),
+        "root",
+      );
+    const cookieOf = (response: Response) =>
+      response.headers.get("set-cookie")!.split(";")[0]!;
+    const cookie = cookieOf(await browser("/device"));
+    const csrf = cookie.split("=")[1]!;
+    const page = await (
+      await browser("/device", cookie, { csrf, code: String(start.user_code) })
+    ).text();
+    const ticket = /name="ticket" value="([^"]+)"/.exec(page)![1]!;
+    const challenge = /name="challenge" value="([^"]+)"/.exec(page)![1]!;
+    const chosen = await browser("/device/approve", cookie, {
+      ticket,
+      challenge,
+      csrf,
+      confirm: "yes",
+    });
+    expect(chosen.status).toBe(302);
+    const callback = await browser(
+      chosen.headers.get("location")!.slice(origin.length),
+      cookieOf(chosen),
+    );
+    expect(callback.status).toBe(200);
+    const polled = (await (
+      await loginRoute(
+        db,
+        env,
+        "loginpoll",
+        { device_code: start.device_code },
+        address,
+        "alpha",
+        () => {
+          minted = true;
+          return Promise.resolve({
+            device: "laptop",
+            id: "0123456789abcdef",
+            token: tokenFor(),
+            expiresAt,
+            revoke: () => {
+              revoked = true;
+            },
+          });
+        },
+        null,
+        "root",
+      )
+    ).json()) as Record<string, unknown>;
+    expect(injected).toBe(true);
+    expect(polled.credential).toBeUndefined();
+    expect(revoked).toBe(true);
+  } finally {
+    database.close();
+  }
+}, 10_000);

@@ -1637,3 +1637,208 @@ test("logout still removes the credential when the handle store is locked", asyn
     s.close();
   }
 }, 20_000);
+
+test("a legacy trailing-dot entry in credentials.json is set aside while other entries stay readable and preserved on write", async () => {
+  const s = sandbox();
+  try {
+    const files = openCloudFiles(s.home);
+    const valid = entry(NOW);
+    const trailingOrigin = `${OTHER_ORIGIN}.`;
+    const trailing = entry(NOW, {
+      origin: trailingOrigin,
+      identity: OTHER_PROJECT_ID,
+      project: PROJECT,
+      id: "bbbbbbbbbbbbbbbb",
+      token: tokenFor("bbbbbbbbbbbbbbbb", "T".repeat(43)),
+    });
+    const trailingKey = `${trailingOrigin}|${OTHER_PROJECT_ID}|${PROJECT}`;
+    files.write(
+      CREDENTIAL_FILE,
+      `${JSON.stringify(
+        {
+          schema: 1,
+          entries: {
+            [`${ORIGIN}|${PROJECT_ID}|${PROJECT}`]: valid,
+            [trailingKey]: trailing,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const store = credentialStore(files, { wait: noWait });
+    expect(store.lookup(KEY, NOW)?.id).toBe(valid.id);
+    expect(
+      store.lookup(
+        {
+          origin: trailingOrigin,
+          identity: OTHER_PROJECT_ID,
+          project: PROJECT,
+        },
+        NOW,
+      ),
+    ).toBeUndefined();
+    expect(
+      store.lookup(
+        { origin: OTHER_ORIGIN, identity: OTHER_PROJECT_ID, project: PROJECT },
+        NOW,
+      ),
+    ).toBeUndefined();
+    expect(store.associations(OTHER_PROJECT_ID)).toEqual([]);
+    expect(store.boundForOrigin(trailingOrigin)).toEqual([]);
+    expect(store.boundForOrigin(OTHER_ORIGIN)).toEqual([]);
+    const thirdId = "33333333-3333-4333-8333-333333333333";
+    const fresh = entry(NOW, {
+      origin: OTHER_ORIGIN,
+      identity: thirdId,
+      project: "fresh",
+      id: "cccccccccccccccc",
+      token: tokenFor("cccccccccccccccc", "C".repeat(43)),
+    });
+    await store.save(fresh);
+    const afterSave = JSON.parse(fileText(s.credentials)) as {
+      entries: Record<string, unknown>;
+    };
+    expect(afterSave.entries[trailingKey]).toEqual(trailing);
+    expect(store.lookup(KEY, NOW)?.id).toBe(valid.id);
+    expect(
+      store.lookup(
+        { origin: OTHER_ORIGIN, identity: thirdId, project: "fresh" },
+        NOW,
+      )?.id,
+    ).toBe(fresh.id);
+    expect(await asyncCodeOf(() => store.save(trailing))).toBe(
+      "ACCOUNT_INTEGRITY",
+    );
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a trailing-dot credential entry with any other invalid field still fails the whole file", () => {
+  const s = sandbox();
+  try {
+    const files = openCloudFiles(s.home);
+    const valid = entry(NOW);
+    const badEntries: Record<string, Record<string, unknown>>[] = [
+      {
+        [`${OTHER_ORIGIN}.|${OTHER_PROJECT_ID}|${PROJECT}`]: {
+          ...entry(NOW, {
+            origin: `${OTHER_ORIGIN}.`,
+            identity: OTHER_PROJECT_ID,
+            token: "not-a-token",
+          }),
+        },
+      },
+      {
+        [`http://public.example.test.|${OTHER_PROJECT_ID}|${PROJECT}`]: {
+          ...entry(NOW, {
+            origin: "http://public.example.test.",
+            identity: OTHER_PROJECT_ID,
+          }),
+        },
+      },
+      {
+        [`${OTHER_ORIGIN}..|${OTHER_PROJECT_ID}|${PROJECT}`]: {
+          ...entry(NOW, {
+            origin: `${OTHER_ORIGIN}..`,
+            identity: OTHER_PROJECT_ID,
+          }),
+        },
+      },
+      {
+        [`${OTHER_ORIGIN}.|${OTHER_PROJECT_ID}|${PROJECT}`]: {
+          ...entry(NOW, {
+            origin: `${OTHER_ORIGIN}.`,
+            identity: OTHER_PROJECT_ID,
+          }),
+          extra: true,
+        },
+      },
+    ];
+    const store = credentialStore(files, { wait: noWait });
+    for (const bad of badEntries) {
+      files.write(
+        CREDENTIAL_FILE,
+        JSON.stringify({
+          schema: 1,
+          entries: {
+            [`${ORIGIN}|${PROJECT_ID}|${PROJECT}`]: valid,
+            ...bad,
+          },
+        }),
+      );
+      expect(codeOf(() => store.lookup(KEY, NOW))).toBe("ACCOUNT_INTEGRITY");
+    }
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a legacy trailing-dot entry in project-credentials.json is set aside while other grants stay readable and preserved on write", async () => {
+  const s = sandbox();
+  try {
+    const files = openCloudFiles(s.home);
+    const trailingOrigin = `${OTHER_ORIGIN}.`;
+    const beta = {
+      origin: ORIGIN,
+      project: "beta",
+      device: "dev-1",
+      id: "bbbbbbbbbbbbbbbb",
+      token: tokenFor("bbbbbbbbbbbbbbbb", BETA_SECRET),
+      expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+    };
+    const trailing = {
+      origin: trailingOrigin,
+      project: "gamma",
+      device: "dev-1",
+      id: "cccccccccccccccc",
+      token: tokenFor("cccccccccccccccc", GAMMA_SECRET),
+      expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+    };
+    const trailingKey = `${trailingOrigin}|gamma`;
+    files.write(
+      PROJECT_CREDENTIAL_FILE,
+      `${JSON.stringify(
+        {
+          schema: 1,
+          entries: {
+            [`${ORIGIN}|beta`]: beta,
+            [trailingKey]: trailing,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const store = credentialStore(files, { wait: noWait });
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "beta" }, NOW)?.id,
+    ).toBe(beta.id);
+    expect(
+      store.lookupProject({ origin: trailingOrigin, project: "gamma" }, NOW),
+    ).toBeUndefined();
+    expect(
+      store.lookupProject({ origin: OTHER_ORIGIN, project: "gamma" }, NOW),
+    ).toBeUndefined();
+    await store.saveProjects(ORIGIN, [
+      {
+        project: "delta",
+        device: "dev-1",
+        id: "dddddddddddddddd",
+        token: tokenFor("dddddddddddddddd", "D".repeat(43)),
+        expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+      },
+    ]);
+    const path = join(dirname(s.credentials), PROJECT_CREDENTIAL_FILE);
+    const afterWrite = JSON.parse(fileText(path)) as {
+      entries: Record<string, unknown>;
+    };
+    expect(afterWrite.entries[trailingKey]).toEqual(trailing);
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "delta" }, NOW)?.id,
+    ).toBe("dddddddddddddddd");
+  } finally {
+    s.close();
+  }
+}, 20_000);
