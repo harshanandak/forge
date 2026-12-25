@@ -10,6 +10,8 @@ import type {
 } from "../generated/types.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
 
+import { CLOUD_REPLY_FRESH_MS } from "./cloud-reply-reads.ts";
+
 export const MEMORY_BLOCK = "forge/memory";
 export type OpenLocalState = () => Promise<OwnedHandle<StateOwner | undefined>>;
 
@@ -311,8 +313,12 @@ export async function localNoteWarnings(
 
 export async function combinedSearch(
   input: Json,
-  shared: (query: Json) => Promise<ResultEnvelope | undefined>,
+  shared: (
+    query: Json,
+    signal: AbortSignal,
+  ) => Promise<ResultEnvelope | undefined>,
   local: (query: Json, show?: boolean) => Promise<ResultEnvelope>,
+  signal?: AbortSignal,
 ): Promise<ResultEnvelope> {
   const {
     cursor,
@@ -339,8 +345,30 @@ export async function combinedSearch(
   let remote: ResultEnvelope | undefined;
   let problem: ForgeError | undefined;
   try {
-    if (!localOnly)
-      remote = await shared({ ...filters, level: "project", limit: 50 });
+    if (!localOnly) {
+      const window = AbortSignal.timeout(CLOUD_REPLY_FRESH_MS);
+      const read = signal ? AbortSignal.any([signal, window]) : window;
+      read.throwIfAborted();
+      const expired = new Promise<never>((_, reject) => {
+        read.addEventListener(
+          "abort",
+          () =>
+            reject(
+              new ForgeFailure({
+                code: "UNAVAILABLE",
+                message:
+                  "The server could not answer. Retry memory search when connected.",
+                retry: "safe",
+              }),
+            ),
+          { once: true },
+        );
+      });
+      remote = await Promise.race([
+        expired,
+        shared({ ...filters, level: "project", limit: 50 }, read),
+      ]);
+    }
     if (remote?.ok === false) problem = remote.error;
   } catch (error) {
     if (!(error instanceof ForgeFailure)) throw error;
@@ -433,6 +461,9 @@ export async function combinedSearch(
       code: "SHARED_NOTES_UNAVAILABLE",
       message: [
         "Shared notes are missing.",
+        expected !== undefined && resume === undefined
+          ? "Device search restarted. Notes already shown may appear again."
+          : undefined,
         localOnly
           ? "Search again without a cursor to include them."
           : problem?.message,

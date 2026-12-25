@@ -3704,6 +3704,7 @@ async function assemble(
           runtime: Pick<Runtime, "preflight">,
           cloudRequest = request,
           localFallback = false,
+          cloudSignal = signal,
         ) => {
           if (!cloudNeeded) return undefined;
           const { selectCloud } =
@@ -3717,7 +3718,7 @@ async function assemble(
               scope: ownContext,
               env: options.providers?.env ?? process.env,
               cloud: options.providers?.cloudLogin,
-              ...(signal === undefined ? {} : { signal }),
+              ...(cloudSignal === undefined ? {} : { signal: cloudSignal }),
               localState: () => projectState.acquire(false, signal),
               coordinate: async (flight, project) =>
                 (await loadLaneCoordinator()).coordinateLane(
@@ -5066,22 +5067,45 @@ async function assemble(
               c.blockId === "forge/memory" &&
               c.declaredOp === "memory.show",
           )?.op;
-          result = await combinedSearch(
-            request.input as Record<string, unknown>,
-            (input) => fromCloud(runtime, { ...request, input }, true),
-            (input, read) =>
-              runtime.invoke(
-                {
-                  ...request,
-                  op: read ? (show ?? request.op) : request.op,
-                  input,
-                },
-                signal === undefined ? undefined : { signal },
-              ),
+          const { block, operation } = current.catalog.resolve(request.op);
+          const deadline = invocationDeadline(
+            {
+              declared: target.declaration.timeoutMs,
+              configured:
+                current.document.blocks[operation.instance]
+                  ?.operationTimeouts?.[operation.declaredOp],
+              host: current.document.runtime?.timeoutMs,
+              embedding: undefined,
+            },
+            { now: Date.now },
           );
-          checkCancellation(signal);
+          const timeout = AbortSignal.timeout(deadline.remaining());
+          const searchSignal = signal
+            ? AbortSignal.any([signal, timeout])
+            : timeout;
+          try {
+            result = await combinedSearch(
+              request.input as Record<string, unknown>,
+              (input, readSignal) =>
+                fromCloud(runtime, { ...request, input }, true, readSignal),
+              (input, read) =>
+                runtime.invoke(
+                  {
+                    ...request,
+                    op: read ? (show ?? request.op) : request.op,
+                    input,
+                  },
+                  { signal: searchSignal },
+                ),
+              searchSignal,
+            );
+          } finally {
+            checkCancellation(signal);
+            if (timeout.aborted)
+              refuse("INVOCATION_TIMEOUT", "Invocation deadline exceeded");
+            deadline.remaining();
+          }
           if (result.ok) {
-            const { block, operation } = current.catalog.resolve(request.op);
             if (!block.validate(operation.declaration.output, result.result))
               refuse(
                 "OUTPUT_INVALID",

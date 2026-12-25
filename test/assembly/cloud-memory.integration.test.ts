@@ -202,24 +202,30 @@ async function serveHost(): Promise<Host> {
   };
 }
 
-const CONFIG = JSON.stringify({
-  schemaVersion: "forge.config/1",
-  blocks: {
-    memory: {
-      source: { builtin: "forge/memory" },
-      config: { levels: { human: "nearest", agent: "project" } },
+const memoryConfig = (searchMs?: number) =>
+  JSON.stringify({
+    schemaVersion: "forge.config/1",
+    blocks: {
+      memory: {
+        source: { builtin: "forge/memory" },
+        operationTimeouts:
+          searchMs === undefined ? undefined : { "memory.search": searchMs },
+        config: { levels: { human: "nearest", agent: "project" } },
+      },
+      cloud: { source: { builtin: "forge/cloud" } },
     },
-    cloud: { source: { builtin: "forge/cloud" } },
-  },
-});
+  });
+
+const CONFIG = memoryConfig();
 
 async function machine(
   device: string,
   target: { project: string; fetch: CloudFetch },
   token: { id: string; token: string },
+  searchMs?: number,
 ) {
   const s = fx.sandbox();
-  writeFileSync(join(s.root, ".forge", "config.yaml"), CONFIG);
+  writeFileSync(join(s.root, ".forge", "config.yaml"), memoryConfig(searchMs));
   const bind = async () => {
     writeFileSync(
       s.binding,
@@ -1355,10 +1361,12 @@ test(
       () => new Promise<never>(() => undefined),
       async (m) => {
         await added(m, { text: "private tern", level: "device" });
+        const start = performance.now();
         const result = await m.call("memory.search", {
           query: "tern",
           source: "all",
         });
+        expect(performance.now() - start).toBeLessThan(2500);
         expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
         expect(result.warnings.map((w) => w.message).join(" ")).toContain(
           "Retry memory search when connected.",
@@ -1517,3 +1525,65 @@ test("a combined search needs a connected project", () =>
     ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
     expect(m.calls).toEqual([]);
   }));
+
+test("a stalled credential lookup releases device results", async () => {
+  const start = performance.now();
+  const result = await combinedSearch(
+    { query: "tern" },
+    async () => {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      return undefined;
+    },
+    () =>
+      Promise.resolve(
+        answered({ hits: [{ level: "device" }], truncated: false }),
+      ),
+  );
+  expect(performance.now() - start).toBeLessThan(2500);
+  expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
+}, 5000);
+
+test("shared paging warns when device search restarts", async () => {
+  const hit = sharedHit(1, "tern");
+  const local = () =>
+    Promise.resolve(answered({ hits: [hit], truncated: false }));
+  const first = done(
+    await combinedSearch(
+      { query: "tern", limit: 1 },
+      () =>
+        Promise.resolve(
+          answered({ hits: [hit, sharedHit(2, "tern")], truncated: false }),
+        ),
+      local,
+    ),
+  ) as { next: string };
+  const second = await combinedSearch(
+    { query: "tern", cursor: first.next },
+    () => Promise.resolve(undefined),
+    local,
+  );
+  expect(done(second)).toMatchObject({ hits: [{ id: hit.id }] });
+  expect(second.warnings[0]?.message).toContain("Device search restarted");
+}, 5000);
+
+test("combined search charges shared time to the configured deadline", async () => {
+  const m = await machine(
+    "laptop",
+    { project: "a", fetch: () => new Promise<never>(() => undefined) },
+    fx.entry(Date.now()),
+    300,
+  );
+  try {
+    await m.bind();
+    const result = await m.call("memory.search", {
+      query: "tern",
+      source: "all",
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "INVOCATION_TIMEOUT" },
+    });
+  } finally {
+    await m.close();
+  }
+}, 5000);
