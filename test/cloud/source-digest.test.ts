@@ -1,5 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { digestValue } from "../../src/core/config/pointer.ts";
+
+setDefaultTimeout(5000);
 
 const issue = {
   id: "work-1",
