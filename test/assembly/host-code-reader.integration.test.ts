@@ -143,3 +143,53 @@ test("a two-argument host code reader still approves with its own receiver", asy
     });
   });
 });
+
+test.each([
+  ["an error after the deadline reads as expired", true, new Error("late")],
+  ["an error without text still settles", false, Object.create(null)],
+] as const)("host code reader: %s", async (_name, expired, failure) => {
+  await withoutAgentEnv(async () => {
+    const started = Promise.withResolvers<void>();
+    const deferred = Promise.withResolvers<string | undefined>();
+    using f = reportFixture(undefined, {
+      tty: () => ({ stdin: true, stderr: true }),
+      confirm: () => Promise.resolve(false),
+      code: () => {
+        started.resolve();
+        return deferred.promise;
+      },
+    });
+    await f.withAssembly(async ({ assembly, options }) => {
+      const clock = spyOn(performance, "now").mockReturnValue(0);
+      try {
+        const request = dispatch(
+          assembly.catalog,
+          "report.share",
+          { mode: "on" },
+          options,
+        );
+        await started.promise;
+        if (expired) clock.mockReturnValue(ATTENDED_CODE_LIFETIME_MS);
+        deferred.reject(failure);
+        const outcome = await Promise.race([
+          request.catch(() => "rejected"),
+          Bun.sleep(2_000).then(() => "pending"),
+        ]);
+        expect(outcome).not.toBe("pending");
+        if (expired)
+          expect(outcome).toMatchObject({
+            ok: false,
+            error: {
+              code: "APPROVAL_REQUIRED",
+              message: "The sharing challenge expired.",
+            },
+          });
+      } finally {
+        clock.mockRestore();
+      }
+      expect(
+        done(await dispatch(assembly.catalog, "report.sharing", {}, options)),
+      ).toMatchObject({ enabled: false });
+    });
+  });
+});

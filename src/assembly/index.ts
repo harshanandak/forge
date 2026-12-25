@@ -5585,7 +5585,7 @@ function awaitPrompt<T>(
     signal?.aborted === true ||
     (deadline !== undefined && !(performance.now() < deadline));
   if (ended()) return Promise.resolve(undefined);
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => {
@@ -5606,16 +5606,17 @@ function awaitPrompt<T>(
     };
     signal?.addEventListener("abort", stop, { once: true });
     arm();
-    Promise.try(start).then(
+    const answer = Promise.try(start);
+    answer.then(
       (value) => {
         if (settled) return;
         cleanup();
         resolve(ended() ? undefined : value);
       },
-      (error: unknown) => {
+      () => {
         if (settled) return;
         cleanup();
-        reject(error instanceof Error ? error : new Error(String(error)));
+        resolve(ended() ? undefined : answer);
       },
     );
   });
