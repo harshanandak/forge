@@ -2518,6 +2518,7 @@ module.exports = {
     services,
   }: {
     input: {
+      source?: "all";
       query: string;
       level?: Level;
       projects?: readonly string[];
@@ -2530,6 +2531,8 @@ module.exports = {
     config?: MemoryConfig;
     services: Services;
   }) => {
+    if (input.source !== undefined)
+      fail("UNAVAILABLE", "Connect this project before using source=all.");
     // Inside a project a search covers that project and the device. Another project is searched
     // only when the caller names it, and its notes come back read-only.
     if (input.level === "device" && (input.projects?.length ?? 0) > 0)

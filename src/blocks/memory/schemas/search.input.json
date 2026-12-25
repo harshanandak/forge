@@ -2,6 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "source": {
+      "const": "all",
+      "description": "On a connected project, search the server's shared notes and this device's notes together. This sends the query to the server. Left out, only level project sends it."
+    },
     "query": {
       "type": "string",
       "minLength": 1,
@@ -39,7 +43,7 @@
     },
     "cursor": {
       "type": "string",
-      "pattern": "^[0-9a-f]{16}:(?:[0-9]{1,9}|x)(?:\\.(?:[0-9]{1,9}|x)){0,9}:[0-9]{1,9}$",
+      "pattern": "^(?:shared:(?:[0-9]|[1-4][0-9]|50):[0-9a-f]{16}|(?:shared:(?:[0-9]|[1-4][0-9]|50):[0-9a-f]{16}:)?[0-9a-f]{16}:(?:[0-9]{1,9}|x)(?:\\.(?:[0-9]{1,9}|x)){0,9}:[0-9]{1,9})$",
       "maxLength": 128,
       "description": "Continue from the previous result: its next value, with the same level and projects."
     }

@@ -8,6 +8,7 @@
       "items": {
         "type": "object",
         "properties": {
+          "source": { "enum": ["device", "local", "shared"] },
           "id": {
             "$ref": "defs.json#/$defs/NoteId"
           },
@@ -65,9 +66,10 @@
         "required": ["id", "level", "origin", "score", "tags", "updatedAt"]
       }
     },
+    "combined": { "const": true },
     "connected": {
       "const": true,
-      "description": "Present when the server of a connected project answered. Hits then carry the full text and no revision, trust or snippet, and there are no totals."
+      "description": "Present when the server of a connected project answered. In project-only searches hits carry the full text and no revision, trust or snippet, and there are no totals."
     },
     "matched": {
       "type": "integer",
@@ -79,11 +81,11 @@
     },
     "truncated": {
       "type": "boolean",
-      "description": "More notes or matches follow; pass next as cursor to read them. A connected result has no next: raise limit or narrow the query."
+      "description": "More notes or matches follow; pass next as cursor to read them. A project-only connected result has no next: raise limit or narrow the query."
     },
     "next": {
       "type": "string",
-      "pattern": "^[0-9a-f]{16}:(?:[0-9]{1,9}|x)(?:\\.(?:[0-9]{1,9}|x)){0,9}:[0-9]{1,9}$",
+      "pattern": "^(?:shared:(?:[0-9]|[1-4][0-9]|50):[0-9a-f]{16}|(?:shared:(?:[0-9]|[1-4][0-9]|50):[0-9a-f]{16}:)?[0-9a-f]{16}:(?:[0-9]{1,9}|x)(?:\\.(?:[0-9]{1,9}|x)){0,9}:[0-9]{1,9})$",
       "maxLength": 128
     },
     "unreachable": {
@@ -96,18 +98,33 @@
   },
   "additionalProperties": false,
   "required": ["hits", "truncated"],
-  "if": { "required": ["connected"] },
+  "if": { "required": ["combined"] },
   "then": {
     "properties": {
       "hits": {
-        "items": { "required": ["text", "kind", "links", "createdAt"] }
+        "items": {
+          "required": ["source"],
+          "if": { "properties": { "source": { "const": "shared" } } },
+          "then": { "required": ["text", "kind", "links", "createdAt"] },
+          "else": { "required": ["revision", "trust", "snippet"] }
+        }
       }
     }
   },
   "else": {
-    "properties": {
-      "hits": { "items": { "required": ["revision", "trust", "snippet"] } }
+    "if": { "required": ["connected"] },
+    "then": {
+      "properties": {
+        "hits": {
+          "items": { "required": ["text", "kind", "links", "createdAt"] }
+        }
+      }
     },
-    "required": ["matched", "scanned"]
+    "else": {
+      "properties": {
+        "hits": { "items": { "required": ["revision", "trust", "snippet"] } }
+      },
+      "required": ["matched", "scanned"]
+    }
   }
 }

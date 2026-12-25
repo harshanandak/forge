@@ -1,8 +1,13 @@
+import { createHash } from "node:crypto";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isObject } from "../core/config/pointer.ts";
 import type { StateOwner } from "../core/state/index.ts";
-import type { Warning } from "../generated/types.ts";
+import type {
+  ForgeError,
+  ResultEnvelope,
+  Warning,
+} from "../generated/types.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
 
 export const MEMORY_BLOCK = "forge/memory";
@@ -302,4 +307,167 @@ export async function localNoteWarnings(
       },
     ];
   }
+}
+
+export async function combinedSearch(
+  input: Json,
+  shared: (query: Json) => Promise<ResultEnvelope | undefined>,
+  local: (query: Json, show?: boolean) => Promise<ResultEnvelope>,
+): Promise<ResultEnvelope> {
+  const {
+    cursor,
+    limit = 10,
+    source: _source,
+    ...filters
+  } = input as {
+    source?: string;
+    cursor?: string;
+    limit?: number;
+    query: string;
+    tag?: string;
+    scope?: string;
+  };
+  if (["level", "projects", "trust"].some((name) => input[name] !== undefined))
+    throw refused(
+      "source=all cannot be combined with level, projects or trust. Nothing was sent.",
+    );
+  const [, position = "0", expected, resume] =
+    /^shared:(\d+):([0-9a-f]{16})(?::(.+))?$/.exec(cursor ?? "") ?? [];
+  const localOnly = cursor !== undefined && expected === undefined;
+  const localCursor = localOnly ? cursor : resume;
+  const offset = Number(position);
+  let remote: ResultEnvelope | undefined;
+  let problem: ForgeError | undefined;
+  try {
+    if (!localOnly)
+      remote = await shared({ ...filters, level: "project", limit: 50 });
+    if (remote?.ok === false) problem = remote.error;
+  } catch (error) {
+    if (!(error instanceof ForgeFailure)) throw error;
+    problem = error.error;
+  }
+  if (
+    problem &&
+    ["INPUT_INVALID", "INVOCATION_CANCELLED"].includes(problem.code)
+  ) {
+    if (remote?.ok === false) return remote;
+    throw new ForgeFailure(problem);
+  }
+  const page = remote?.ok
+    ? (remote.result as { hits: Json[]; truncated: boolean })
+    : undefined;
+  const available = page?.hits ?? [];
+  const matches = createHash("sha256")
+    .update(
+      JSON.stringify([
+        filters.query,
+        filters.tag,
+        filters.scope,
+        available.map((hit) => [hit.id, (hit.text as Json).text]),
+      ]),
+    )
+    .digest("hex")
+    .slice(0, 16);
+  if (expected !== undefined && page && expected !== matches)
+    throw new ForgeFailure({
+      code: "INPUT_INVALID",
+      message:
+        "The shared matches or the filters changed since this cursor was made. Search again without a cursor.",
+      retry: "never",
+    });
+  const first = available.slice(offset, offset + limit);
+  const room = limit - first.length;
+  let answer = await local({
+    ...filters,
+    limit: Math.max(1, room),
+    ...(localCursor === undefined ? {} : { cursor: localCursor }),
+  });
+  if (!answer.ok) return answer;
+  let data = answer.result as {
+    hits: Json[];
+    next?: string;
+    truncated: boolean;
+  };
+  const onDevice: Json[] = [];
+  for (;;) {
+    const before = onDevice.length;
+    for (const hit of data.hits) {
+      const other = available.find((item) => item.id === hit.id);
+      if (other !== undefined && hit.pendingProposal === undefined) {
+        const shown = await local({ id: hit.id }, true);
+        const note = shown.ok
+          ? (shown.result as { note?: Json }).note
+          : undefined;
+        if (note && (note.text as Json).text === (other.text as Json).text)
+          continue;
+      }
+      onDevice.push({
+        ...hit,
+        source: hit.level === "device" ? "device" : "local",
+      });
+    }
+    if (
+      !data.next ||
+      onDevice.length >= Math.max(1, room) ||
+      onDevice.length - before === data.hits.length
+    )
+      break;
+    answer = await local({
+      ...filters,
+      limit: Math.max(1, room) - onDevice.length,
+      cursor: data.next,
+    });
+    if (!answer.ok) return answer;
+    data = answer.result as typeof data;
+  }
+  const warnings = [...answer.warnings];
+  if (!page) {
+    const steps: Record<string, string> = {
+      AUTH_EXPIRED: "Run forge auth login again.",
+      AUTH_INVALID: "Run forge auth login again.",
+      AUTH_FORBIDDEN: "Ask the project owner for access.",
+      UNKNOWN_COMMAND:
+        "Ask the host administrator to enable shared note search.",
+    };
+    warnings.push({
+      code: "SHARED_NOTES_UNAVAILABLE",
+      message: [
+        "Shared notes are missing.",
+        localOnly
+          ? "Search again without a cursor to include them."
+          : problem?.message,
+        problem?.repair ?? (problem && steps[problem.code]),
+      ]
+        .filter(Boolean)
+        .join(" "),
+    });
+  }
+  if (page?.truncated)
+    warnings.push({
+      code: "SHARED_NOTES_TRUNCATED",
+      message:
+        "Only the first 50 shared matches are available. Narrow the search to see more.",
+    });
+  const end = offset + first.length;
+  const bound = `shared:${end}:${matches}`;
+  const next = !page
+    ? data.next
+    : end < available.length ||
+        (room === 0 && (data.truncated || onDevice.length > 0))
+      ? bound
+      : data.next && `${bound}:${data.next}`;
+  const hits = [
+    ...first.map((hit) => ({ ...hit, source: "shared" })),
+    ...onDevice.slice(0, room),
+  ];
+  const result = page
+    ? {
+        combined: true,
+        connected: true,
+        hits,
+        truncated: next !== undefined || page.truncated,
+        ...(next === undefined ? {} : { next }),
+      }
+    : { ...data, hits };
+  return { ...answer, result, warnings };
 }
