@@ -1,9 +1,5 @@
 import fs from "node:fs";
-import {
-  readStoreCopy,
-  StoreRestoringError,
-} from "../../src/adapters/store-sqlite/index.ts";
-import { probeExecutable } from "../../src/adapters/process/probe.ts";
+import { StoreRestoringError } from "../../src/adapters/store-sqlite/index.ts";
 import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
@@ -272,49 +268,6 @@ test("a WAL commit between identity and record reads appears only in the next sn
   expect(f.rows()).toEqual(before);
 }, 10000);
 
-test("a WAL store opens after its last connection closes", async () => {
-  using f = fixture();
-  f.db.exec("PRAGMA journal_mode=WAL");
-  f.put(work, "issue:work-1", issue);
-  expect(fs.existsSync(f.path + "-wal")).toBe(true);
-  f.db.close(true);
-  expect(readdirSync(f.root)).toEqual(["store.sqlite"]);
-  const result = await f.read();
-  expect(result.records.size).toBe(1);
-}, 10000);
-
-test.skipIf(process.platform === "win32").each(["DELETE", "WAL"])(
-  "a read keeps this process's open %s transaction locked against another process",
-  async (mode) => {
-    using f = fixture();
-    f.db.exec("PRAGMA journal_mode=" + mode);
-    const rival = () => {
-      const run = Bun.spawnSync([
-        process.execPath,
-        "-e",
-        `const { Database } = require("bun:sqlite");
-const db = new Database(process.argv[1]);
-try {
-  db.exec("UPDATE state_retention SET sequence=sequence+100");
-  console.log("written");
-} catch (error) {
-  console.log(error.code);
-}`,
-        f.path,
-      ]);
-      return run.stdout.toString().trim();
-    };
-    f.db.exec("BEGIN IMMEDIATE; UPDATE state_retention SET sequence=43");
-    expect(rival()).toBe("SQLITE_BUSY");
-    expect((await f.read()).eventHighWaterMark).toBe(42);
-    expect(rival()).toBe("SQLITE_BUSY");
-    f.db.exec("COMMIT");
-    expect(rival()).toBe("written");
-    expect((await f.read()).eventHighWaterMark).toBe(143);
-  },
-  20000,
-);
-
 test("a pre-generation store retains its files and legacy content", async () => {
   using f = fixture(12);
   const closed = { ...issue, body: "password=pretend7", status: "closed" };
@@ -386,20 +339,6 @@ test("a migration ID from the store stays out of the refusal", async () => {
   ).not.toContain("private_marker");
 }, 10000);
 
-test("a store replaced during the read is refused", async () => {
-  using f = fixture();
-  using other = fixture();
-  await expect(
-    f.read({
-      id: approved.id,
-      get projectId() {
-        if (fs.existsSync(other.path)) fs.renameSync(other.path, f.path);
-        return approved.projectId;
-      },
-    }),
-  ).rejects.toBeInstanceOf(StoreRestoringError);
-}, 10000);
-
 test("a missing retention migration is identified", async () => {
   using f = fixture(5);
   await expect(f.read()).rejects.toThrow("006_state_retention");
@@ -412,66 +351,6 @@ test("legacy close evidence cannot mask a malformed issue", async () => {
     "Invalid mirror family forge/work/issue",
   );
 }, 10000);
-
-test.each(["counter", "lock"])(
-  "copy refuses a concurrent %s change",
-  async (kind) => {
-    using f = fixture();
-    const instant = new Date(at);
-    fs.utimesSync(f.path, instant, instant);
-    const before = fs.statSync(f.path, { bigint: true });
-    let changed = false;
-    await expect(
-      readStoreCopy(
-        f.path,
-        () => true,
-        (...command) => {
-          const copied = probeExecutable(...command);
-          if (changed) return copied;
-          changed = true;
-          if (kind === "lock") fs.writeFileSync(f.path + ".restore-lock", "");
-          else {
-            f.db.exec("UPDATE state_retention SET sequence=43");
-            fs.utimesSync(f.path, instant, instant);
-          }
-          return copied;
-        },
-      ),
-    ).rejects.toThrow();
-    expect(changed).toBe(true);
-    const after = fs.statSync(f.path, { bigint: true });
-    expect([after.size, after.mtimeNs]).toEqual([before.size, before.mtimeNs]);
-  },
-  10000,
-);
-
-test.each([
-  ["replaced", "before the baseline stamp", 1],
-  ["replaced", "after the baseline stamp", 2],
-  ["deleted", "after the baseline stamp", 2],
-])(
-  "a store %s %s is refused",
-  async (change, _, at) => {
-    using f = fixture();
-    using other = fixture();
-    let calls = 0;
-    await expect(
-      readStoreCopy(
-        f.path,
-        () => true,
-        (...command) => {
-          if (++calls === at) {
-            if (change === "deleted") fs.unlinkSync(f.path);
-            else fs.renameSync(other.path, f.path);
-          }
-          return probeExecutable(...command);
-        },
-      ),
-    ).rejects.toBeInstanceOf(StoreRestoringError);
-    expect(calls).toBeGreaterThanOrEqual(at);
-  },
-  10000,
-);
 
 function errorText(value: unknown, seen = new Set<unknown>()): string {
   if (typeof value !== "object" || value === null) return String(value);

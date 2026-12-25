@@ -21,7 +21,7 @@ import {
   type Stats,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { withoutAuthorityBusyWait } from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
@@ -911,27 +911,19 @@ function inspectExisting(
 export async function readStoreCopy<T>(
   file: string,
   read: (db: SqlDatabase) => T,
-  run: (
-    executable: string,
-    args: readonly string[],
-    timeoutMs: number,
-  ) => { readonly status: number | null; readonly stdout: string },
+  run: (...paths: readonly string[]) => {
+    readonly status: number | null;
+    readonly stdout: string;
+  },
+  security?: PrivateFileGuard,
 ): Promise<T> {
   const connect = await loadBinding();
   const path = realStorePath(resolve(file));
   if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
   const before = lstatSync(path, { bigint: true });
   assertSingleLink(path, before);
-  const extension = import.meta.url.endsWith(".ts") ? "ts" : "js";
-  const script = fileURLToPath(
-    new URL(`./raw-copy.${extension}`, import.meta.url),
-  );
   const raw = (...paths: string[]): string => {
-    const { status, stdout } = run(
-      process.execPath,
-      [script, ...paths],
-      120_000,
-    );
+    const { status, stdout } = run(...paths);
     const reply = (status === 0 ? JSON.parse(stdout) : {}) as {
       head?: string;
       code?: string;
@@ -948,7 +940,7 @@ export async function readStoreCopy<T>(
       db.exec("PRAGMA query_only=ON; BEGIN");
       result = read(db);
     },
-    undefined,
+    security && securedFileOps(security),
     undefined,
     true,
     { pinned: undefined, changes: 0, head: () => raw(path) },

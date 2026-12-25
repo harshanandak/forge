@@ -729,3 +729,59 @@ test("integration: FORGE_DAEMON=0 runs in-process without launching a daemon", a
   await Bun.sleep(250);
   expect(existsSync(probe.probeLog)).toBe(false);
 }, 120_000);
+
+test("integration: FORGE_DAEMON=existing reuses a running daemon and never launches one when absent", async () => {
+  const { root, device, project } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const { address, keyPath } = protocol.daemonEndpoint(device);
+  const probe = daemonProbe(root, device);
+  const absent = runCatalog(alpha, { ...probe.env, FORGE_DAEMON: "existing" });
+  expect(absent.error).toBeUndefined();
+  expect(absent.status, absent.stderr).toBe(0);
+  expect(absent.stdout).toContain('"ok":true');
+  await Bun.sleep(250);
+  expect(existsSync(probe.probeLog)).toBe(false);
+  expect(existsSync(daemonLaunchMarkerPath(keyPath))).toBe(false);
+
+  const seen: string[][] = [];
+  const server = await startDaemonServer({
+    address,
+    key,
+    engine: {
+      run(call) {
+        seen.push([...call.argv]);
+        return Promise.resolve({
+          v: 1,
+          kind: "done",
+          exitCode: 0,
+          stdout: "reused-daemon\n",
+        });
+      },
+    },
+    onIdle: () => undefined,
+  });
+  publishDaemonKey(keyPath, key);
+  cleanups.push(() => server.close());
+
+  const child = Bun.spawn([node, bin, "issue", "list", "--json"], {
+    cwd: alpha,
+    env: withoutDaemonEnv({
+      FORGE_DEVICE_ROOT: device,
+      FORGE_DAEMON: "existing",
+    }),
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
+  });
+  const [stdout, stderr, status] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  expect({ stdout, stderr, status }).toEqual({
+    stdout: "reused-daemon\n",
+    stderr: "",
+    status: 0,
+  });
+  expect(seen).toEqual([["issue", "list", "--json"]]);
+}, 120_000);

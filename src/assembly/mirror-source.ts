@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
 import { errorCode } from "../adapters/fs/durable-io.ts";
-import { probeExecutable } from "../adapters/process/probe.ts";
-import {
-  readStoreCopy,
-  StoreRestoringError,
-} from "../adapters/store-sqlite/index.ts";
+import { StoreRestoringError } from "../adapters/store-sqlite/index.ts";
 import { workFamilyDeclarations } from "../blocks/work/state-families.ts";
 import { validateWorkRecord } from "../blocks/work/validation.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
@@ -19,6 +15,7 @@ import {
   validateStateRecord,
 } from "../generated/validators.ts";
 import type { SqlDatabase, SqlRow } from "../ports/store.ts";
+import { readStoreCopy } from "./store-copy.ts";
 
 export type MirrorRecord = {
   value: Record<string, unknown>;
@@ -210,18 +207,14 @@ export async function readMirrorSource(
 }> {
   let refusal: unknown;
   try {
-    return await readStoreCopy(
-      path,
-      (db) => {
-        try {
-          return snapshot(db, approved);
-        } catch (error) {
-          refusal = error;
-          throw error;
-        }
-      },
-      probeExecutable,
-    );
+    return await readStoreCopy(path, (db) => {
+      try {
+        return snapshot(db, approved);
+      } catch (error) {
+        refusal = error;
+        throw error;
+      }
+    });
   } catch (error) {
     throw sourceFailure(error, refusal);
   }

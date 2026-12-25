@@ -1,3 +1,6 @@
+import { applyV3 } from "./v3-apply.ts";
+import { inventoryPageV3 } from "./v3-inventory.ts";
+import { authorize as authorizePublisher, publisher } from "./v3-publisher.ts";
 import { reserved, refused } from "./mirror/index.ts";
 // One Durable Object per project: Forge's state owner and lease contract behind four endpoints.
 //   POST claim    { subject, holder, ttlMs, requestId }
@@ -172,6 +175,8 @@ import {
   TOKEN_MIGRATION,
   TOKENS,
   tokenParts,
+  sha256,
+  carriesPublisher,
   bearer,
   wellFormed,
   ownedToken,
@@ -248,6 +253,7 @@ import {
   idPrefixOf,
   isAdmitted,
   parseV3Projects,
+  isLocalSourceProject,
 } from "./v3-selector.ts";
 import {
   changedFrameText,
@@ -266,11 +272,14 @@ import {
 } from "./v3-push.ts";
 import {
   appendV3Frames,
+  withV3WritePolicy,
+  checkLocalSourceWrite,
   hasV2Data,
   hasV3Root,
   leaseV3,
   PROVISIONED,
   provisionV3,
+  PAGE_BYTES,
   publishV3,
   readV3GlobalControl,
   readV3Root,
@@ -387,6 +396,8 @@ export const STATUS: Record<string, number> = {
   QUOTA_EXHAUSTED: 503,
   RATE_LIMITED: 429,
   STORAGE_LIMIT_EXCEEDED: 503,
+  BATCH_TOO_LARGE: 413,
+  ISSUE_TOO_LARGE: 413,
   INPUT_CONFLICT: 409,
   WRONG_SCOPE: 403,
   APPROVAL_REQUIRED: 409,
@@ -769,6 +780,7 @@ const V3_CHECKPOINT_TABLES = [
   "cloud_v3_retired_pages",
 ];
 const V3_ROOTLESS_TABLES = [
+  "cloud_v3_publisher",
   V3_TOKENS,
   V3_APPROVALS,
   V3_APPROVAL_BROWSER,
@@ -793,6 +805,7 @@ export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "members/revoke",
   "provision",
   "hold",
+  "publisher",
 ]);
 
 type RuntimeSocketState = DurableState & {
@@ -2175,6 +2188,22 @@ export class Project {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const route = new URL(request.url).pathname.split("/")[3];
+    const response =
+      carriesPublisher(request) &&
+      !(route === "inventory" && request.method === "GET") &&
+      !(route === "apply" && request.method === "POST")
+        ? Response.json(
+            failed(fail("AUTH_FORBIDDEN", "Publisher token refused").error),
+            { status: 403 },
+          )
+        : await this.#fetchProject(request);
+    if (route === "publisher" || route === "inventory" || route === "apply")
+      response.headers.set("Cache-Control", "no-store");
+    return response;
+  }
+
+  async #fetchProject(request: Request): Promise<Response> {
     if (
       reserved(this.#id?.name) ||
       /^\/p\/(?:~|%7e)/i.test(new URL(request.url).pathname)
@@ -2185,11 +2214,17 @@ export class Project {
     if (revoking) this.#pendingRevokes++;
     this.#probe = undefined;
     try {
+      let localSource: string | undefined;
       let backing: PortableBackingPages | undefined;
       const readingHold = request.method === "GET" && routeName === "hold";
       const sqlOnly =
-        readingHold || (request.method === "GET" && routeName === "devices");
+        routeName === "publisher" ||
+        readingHold ||
+        (request.method === "GET" && routeName === "devices");
       try {
+        const project =
+          this.#ownProjects.length === 1 ? this.#ownProjects[0] : undefined;
+        if (isLocalSourceProject(this.#env, project)) localSource = project;
         await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
@@ -2201,9 +2236,13 @@ export class Project {
         });
       }
       return await portableContext.run(backing, async () => {
-        const response = await this.#serve(request);
+        const response = await withV3WritePolicy({ localSource }, () =>
+          this.#serve(request),
+        );
         if (
           response.status < 400 &&
+          routeName !== "publisher" &&
+          routeName !== "inventory" &&
           !readingHold &&
           !this.#v3Rearm &&
           new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
@@ -2247,6 +2286,101 @@ export class Project {
         )
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
+      }
+      if (route === "inventory" || route === "apply") {
+        const method = route === "apply" ? "POST" : "GET";
+        if (request.method !== method || segments.length !== 4 || !pathProject)
+          throw fail("UNKNOWN_COMMAND", `Unknown ${route} route`);
+        const project =
+          this.#ownProjects.length === 1 ? this.#ownProjects[0] : undefined;
+        const prefix = idPrefixOf(this.#env, project);
+        if (
+          !project ||
+          !data.root ||
+          !this.#selection.selected ||
+          typeof prefix !== "string" ||
+          !prefix
+        )
+          throw fail("INPUT_CONFLICT", "A selected v3 project is required");
+        const token = bearer(request);
+        if (!token) throw fail("AUTH_REQUIRED", "A bearer token is required");
+        if (!token.startsWith("fpt_") || token === this.#env.ADMIN_TOKEN)
+          throw fail("AUTH_FORBIDDEN", "Publisher login required");
+        const db = writableStore(this.#storage);
+        const seal = this.#seal();
+        const source = request.headers.get("X-Forge-Publisher-Source") ?? "";
+        const authorize = () =>
+          authorizePublisher(db, seal, project, source, token, Date.now());
+        authorize();
+        if (route === "apply") {
+          if (!isLocalSourceProject(this.#env, project))
+            throw fail(
+              "INPUT_CONFLICT",
+              "This project is not published from a local Forge store",
+            );
+          const input = object(
+            await bounded(request, PAGE_BYTES, "BATCH_TOO_LARGE", true),
+          );
+          const image = this.#image(db, seal);
+          const head = image.head;
+          const now = this.#clock();
+          const host = { project, source, prefix, now, authorize };
+          try {
+            const value = applyV3(db, seal, image, input, host);
+            return Response.json({ ok: true, value: settled(value) });
+          } finally {
+            if (image.head !== head) await this.#afterCommit(image, head);
+          }
+        }
+        const value = inventoryPageV3(
+          db,
+          this.#image(db, seal),
+          prefix,
+          url.searchParams,
+        );
+        return Response.json({ ok: true, value });
+      }
+      if (route === "publisher" && pathProject && segments.length === 4) {
+        if (!data.root) throw fail("INPUT_CONFLICT", "A v3 root is required");
+        if (request.method !== "POST" && request.method !== "GET")
+          throw fail("UNKNOWN_COMMAND", "Unknown publisher method");
+        const token = bearer(request);
+        const forbidden = fail("AUTH_FORBIDDEN", "Configured owner required");
+        if (!token) throw forbidden;
+        const db = writableStore(this.#storage);
+        const seal = this.#seal();
+        const secret = this.#env.ADMIN_TOKEN;
+        let recheck: () => string | undefined;
+        if (
+          typeof secret === "string" &&
+          secret &&
+          same(await sha256(secret), await sha256(token))
+        ) {
+          recheck = () => undefined;
+        } else {
+          const parts = await tokenParts(token);
+          const { approver } = authorizeV3Token(db, seal, parts, Date.now());
+          if (!approver || !(await this.#isConfiguredOwner(approver)))
+            throw forbidden;
+          recheck = () => {
+            if (
+              authorizeV3Token(db, seal, parts, Date.now()).approver !==
+              approver
+            )
+              throw forbidden;
+            return approver;
+          };
+        }
+        const input =
+          request.method === "POST"
+            ? object(await bounded(request))
+            : undefined;
+        const value = db.transaction(() => {
+          const approver = recheck();
+          if (!approver && input?.action !== "revoke") throw forbidden;
+          return publisher(db, seal, pathProject, approver, input, Date.now());
+        });
+        return Response.json({ ok: true, value });
       }
       if (route === "sync") return await this.#sync(request, url);
       if (data.root || data.stage) {
@@ -3777,7 +3911,11 @@ export class Project {
       } catch {
         throw fail("INPUT_INVALID", "body must be JSON");
       }
-      if (!isMcpOp(op)) throw fail("UNKNOWN_COMMAND", "No such MCP command");
+      if (!isMcpOp(op)) {
+        if (op === "issue.link" || op === "issue.renew")
+          checkLocalSourceWrite();
+        throw fail("UNKNOWN_COMMAND", "No such MCP command");
+      }
       const now = this.#clock();
       tokenLive(expiresAt, now);
       const rate = this.#commandRateLimit.take(

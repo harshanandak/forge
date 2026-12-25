@@ -689,6 +689,24 @@ function live(state: LeaseStateClient, id: string) {
   const lease = unreleased(state, id);
   return lease && Date.parse(lease.expiresAt) > state.now() ? lease : undefined;
 }
+function withLeaseSnapshot(
+  state: LeaseStateClient,
+  now = state.now(),
+): LeaseStateClient {
+  if (typeof state.leases !== "function") return { ...state, now: () => now };
+  const rows = state.leases("issue:");
+  if (rows === undefined) return { ...state, now: () => now };
+  const bySubject = new Map<string, ReturnType<LeaseStateClient["lease"]>>();
+  for (const entry of rows) bySubject.set(entry.subject, entry);
+  return {
+    ...state,
+    now: () => now,
+    lease: (subject) =>
+      subject.startsWith("issue:")
+        ? bySubject.get(subject)
+        : state.lease(subject),
+  };
+}
 const cleanupKey = (id: string) => `cleanup:${id}`;
 function cleanupHeld(state: LeaseStateClient, id: string): string | undefined {
   const value = state.get(cleanupKey(id))?.value as
@@ -1137,7 +1155,10 @@ function board(services: unknown, input: BoardInput, config: unknown) {
   const now = state.now(),
     ids = idsFor(state, config),
     records = state.list("issue:");
-  const snapshot = { ...state, now: () => now };
+  const snapshot =
+    !input.id && records.length > 0
+      ? withLeaseSnapshot(state, now)
+      : { ...state, now: () => now };
   const graph = dependencyGraph(state, records),
     reverse = new Map<string, { id: string }[]>();
   for (const record of records) {
@@ -1159,7 +1180,7 @@ function board(services: unknown, input: BoardInput, config: unknown) {
       return (
         input.id ||
         (value.status === "open" &&
-          holder(state, value.id).holder !== undefined)
+          holder(snapshot, value.id).holder !== undefined)
       );
     })
     .map((record) => {
@@ -1203,14 +1224,14 @@ function board(services: unknown, input: BoardInput, config: unknown) {
   const page = ordered.slice(offset, offset + (input.limit ?? 100));
   const items = page.map(({ record, id }) => {
     const value = stored(record),
-      lease = unreleased(state, id);
+      lease = unreleased(snapshot, id);
     const checkpoint = recoveryOf(state, id);
     const pr = deliveryLinks(state, id).at(-1);
     const notReadyBecause = readiness(snapshot, graph, value, ids);
     return {
       id: ids.shown(id),
       title: value.title,
-      ...holder(state, id),
+      ...holder(snapshot, id),
       ...(lease
         ? {
             leaseState: live(snapshot, id) ? "live" : "stale",
@@ -1274,12 +1295,16 @@ function rank(order: readonly string[], value: Stored): number {
   return at === -1 ? order.length : at;
 }
 function list(
-  state: LeaseStateClient,
+  rawState: LeaseStateClient,
   input: WorkListInput,
   mode?: "ready" | "blocked" | "stale",
   config?: WorkConfig,
 ): { items: readonly TrackerItem[]; truncated: boolean } {
-  let records = state.list("issue:");
+  let records = rawState.list("issue:");
+  const state =
+    records.length > 0
+      ? withLeaseSnapshot(rawState)
+      : { ...rawState, now: () => rawState.now() };
   const graph = dependencyGraph(state, records);
   const ids = idsFor(state, config);
   const parent =

@@ -264,6 +264,7 @@ export function checkLeaseRecord(lease: LeaseRecord): void {
 /** The longest stored floor text accepted: the wrapper of a two-field value is well under this. */
 const FLOOR_TEXT_MAX = 4096;
 const EVENT_RESERVE_BYTES = 1048576;
+const READ_SET_BATCH = 256;
 /** The stored floor's number; any value that is not the exact floor shape is refused, never read as zero. */
 export function floorNumber(value: unknown, prefix: string): number {
   const number = allocationFloorNumber(value, prefix);
@@ -2116,6 +2117,25 @@ export class StateOwner {
       ),
     );
   }
+  leases(namespace: string, prefix = ""): readonly LeaseRecord[] {
+    namespaceValid(namespace);
+    wellFormedText(prefix, "Lease prefix");
+    const upper = upperBound(prefix);
+    const rows: LeaseRecord[] = [];
+    for (const row of this.#db.all(
+      `SELECT subject,body FROM state_leases WHERE namespace=? AND subject>=?${upper === undefined ? "" : " AND subject<?"} ORDER BY subject`,
+      upper === undefined ? [namespace, prefix] : [namespace, prefix, upper],
+    )) {
+      if (typeof row.subject !== "string")
+        invalid("Stored lease subject mismatch");
+      if (!row.subject.startsWith(prefix)) continue;
+      const lease = body<LeaseRecord>(row);
+      if (lease === undefined || lease.subject !== row.subject)
+        invalid("Stored lease subject mismatch");
+      rows.push(lease);
+    }
+    return rows;
+  }
   #now(): number {
     const now = this.#clock.now();
     if (!Number.isFinite(now)) invalid("Invalid owner clock");
@@ -2869,15 +2889,38 @@ export class StateOwner {
       if (revision !== expectRevision)
         this.#stale({ key, expectRevision }, revision);
     }
-    for (const read of readSet) {
-      const currentRevision = this.get(namespace, read.key)?.revision ?? 0;
-      if (currentRevision !== read.expectRevision)
-        throw new ForgeFailure({
-          code: "REVISION_CONFLICT",
-          message: `Read-set key ${read.key}: expected revision ${read.expectRevision}; current revision is ${currentRevision}`,
-          retry: "reconcile_first",
-          currentRevision,
-        });
+    for (let from = 0; from < readSet.length; from += READ_SET_BATCH) {
+      const batch = readSet.slice(from, from + READ_SET_BATCH);
+      const rows = this.#db.all(
+        `SELECT w.key AS position, CASE WHEN json_valid(r.body)
+           THEN json_extract(r.body,'$.revision') END AS revision
+         FROM json_each(?) w
+         CROSS JOIN state_records r ON r.namespace=? AND r.key=w.value`,
+        [
+          JSON.stringify(batch.map((read) => read.key.toWellFormed())),
+          namespace,
+        ],
+      );
+      const found = new Map(
+        rows.map((row) => [
+          Number(row.position),
+          typeof row.revision === "bigint" || typeof row.revision === "number"
+            ? Number(row.revision)
+            : undefined,
+        ]),
+      );
+      for (const [index, read] of batch.entries()) {
+        const currentRevision = found.has(index)
+          ? (found.get(index) ?? this.get(namespace, read.key)?.revision ?? 0)
+          : 0;
+        if (currentRevision !== read.expectRevision)
+          throw new ForgeFailure({
+            code: "REVISION_CONFLICT",
+            message: `Read-set key ${read.key}: expected revision ${read.expectRevision}; current revision is ${currentRevision}`,
+            retry: "reconcile_first",
+            currentRevision,
+          });
+      }
     }
   }
 

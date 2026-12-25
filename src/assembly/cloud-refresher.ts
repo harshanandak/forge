@@ -18,6 +18,10 @@ export const CLOUD_REPLY_REFRESH_REQUESTS_PER_CYCLE: number = 1;
 export const CLOUD_REPLY_REFRESH_IDLE_MS: number = 30_000;
 export const CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS: number = 2_000;
 export const CLOUD_REPLY_REFRESH_SAFETY_MS: number = 60_000;
+export const CLOUD_REPLY_REFRESH_LONGEST_WAIT_MS: number =
+  CLOUD_REPLY_REFRESH_AFTER_MS;
+export const CLOUD_REPLY_REFRESH_LAST_LOOK_MS: number =
+  CLOUD_REPLY_FRESH_MS - CLOUD_REPLY_REFRESH_CYCLE_MS;
 export const CLOUD_REPLY_REFRESH_ACTOR: string = "cloud-reply-refresher";
 
 export interface CloudReplyRefreshTarget {
@@ -40,6 +44,47 @@ export interface CloudReplyRefresher {
   settle(): Promise<void>;
   stop(): void;
   run(): Promise<void>;
+}
+
+export type CloudReplyRefreshWait = (
+  ms: number,
+  signal?: AbortSignal,
+) => Promise<void>;
+
+export function createCloudReplyRefreshPause(wait: CloudReplyRefreshWait): {
+  pause(ms: number): Promise<void>;
+  end(): void;
+} {
+  const waiting = new Set<() => void>();
+  return {
+    async pause(ms) {
+      const timer = new AbortController();
+      let finish!: () => void;
+      const ended = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      waiting.add(finish);
+      try {
+        await Promise.race([wait(ms, timer.signal), ended]);
+      } finally {
+        waiting.delete(finish);
+        timer.abort();
+      }
+    },
+    end() {
+      for (const finish of [...waiting]) finish();
+    },
+  };
+}
+
+export function cloudReplyRefreshPauseMs(
+  at: number,
+  dueTimes: readonly number[],
+): number {
+  return Math.max(
+    CLOUD_REPLY_REFRESH_CYCLE_MS,
+    Math.min(CLOUD_REPLY_REFRESH_LONGEST_WAIT_MS, Math.min(...dueTimes) - at),
+  );
 }
 
 export interface CloudReplyRefreshCapacity {
@@ -197,7 +242,7 @@ export function createCloudReplyRefresher(options: {
   readonly cache: RefreshCache;
   readonly fetch: CloudReplyRefreshFetch;
   readonly now: () => number;
-  readonly wait: (ms: number) => Promise<void>;
+  readonly wait: CloudReplyRefreshWait;
   readonly fatal?: (error: unknown) => boolean;
   readonly capacity?: CloudReplyRefreshCapacity;
 }): CloudReplyRefresher {
@@ -205,6 +250,8 @@ export function createCloudReplyRefresher(options: {
   const capacity = options.capacity ?? createCloudReplyRefreshCapacity();
   const keyOf = (op: string, input: string) => `${op}\0${input}`;
   const noop = (): void => {};
+  const paced = createCloudReplyRefreshPause(options.wait);
+  const quiet = createCloudReplyRefreshPause(options.wait);
   let chain: Promise<void> = Promise.resolve();
   type Request = { target: CloudReplyRefreshTarget; refreshed: boolean };
   const forced = new Map<string, Request>();
@@ -250,12 +297,14 @@ export function createCloudReplyRefresher(options: {
     if (!isLive) return;
     sequence += 1;
     changes.push({ sequence, at: now(), issues });
+    quiet.end();
   }
 
   function live(open: boolean): void {
     isLive = open;
     changes = [];
     changed();
+    quiet.end();
   }
 
   function confirmCurrent(
@@ -345,10 +394,25 @@ export function createCloudReplyRefresher(options: {
     return written;
   }
 
+  function nextDueAt(hotRows: readonly ReplyCacheRow[]): number {
+    const at = now();
+    const stamps = new Map(
+      hotRows.map((row) => [keyOf(row.op, row.input), row.fetchedAt]),
+    );
+    for (const [key, { stamp }] of known)
+      stamps.set(key, Math.max(stamp, stamps.get(key) ?? stamp));
+    const dueTimes = [...stamps.values()].flatMap((stamp) => [
+      stamp + CLOUD_REPLY_REFRESH_AFTER_MS,
+      stamp + CLOUD_REPLY_REFRESH_LAST_LOOK_MS,
+      stamp + CLOUD_REPLY_FRESH_MS,
+    ]);
+    return Math.min(...dueTimes.filter((dueAt) => dueAt > at));
+  }
+
   async function cycleOnce(
     targets: readonly CloudReplyRefreshTarget[] = [],
     requests?: ReadonlyMap<string, Request>,
-  ): Promise<void> {
+  ): Promise<number> {
     const at = now();
     const forcedKeys = new Set(
       targets.map((target) => keyOf(target.op, target.input)),
@@ -378,34 +442,40 @@ export function createCloudReplyRefresher(options: {
     ];
     const seen = new Set<string>();
     let requested = 0;
+    let unfinished = false;
     for (const row of rows) {
       const key = keyOf(row.op, row.input);
       if (seen.has(key) || !CLOUD_REPLY_CACHED_READS.includes(row.op)) continue;
       seen.add(key);
-      if (requested >= CLOUD_REPLY_REFRESH_REQUESTS_PER_CYCLE) continue;
       if (
         !forcedKeys.has(key) &&
         (confirmed.has(key) ||
           at - row.fetchedAt < CLOUD_REPLY_REFRESH_AFTER_MS)
       )
         continue;
+      if (requested >= CLOUD_REPLY_REFRESH_REQUESTS_PER_CYCLE) {
+        unfinished = true;
+        continue;
+      }
       requested += 1;
       const request = requests?.get(key);
       const refreshed = await refresh(row, hotKeys.has(key));
       if (request) request.refreshed = refreshed;
+      if (!refreshed) unfinished = true;
     }
+    return unfinished ? now() : nextDueAt(hotRows);
   }
 
-  function enqueueCycle(operation: () => Promise<void>): Promise<void> {
+  function enqueueCycle<T>(operation: () => Promise<T>): Promise<T> {
     const run = chain.then(operation);
     chain = run.then(noop, noop);
     return run;
   }
 
-  function cycle(
+  async function cycle(
     targets: readonly CloudReplyRefreshTarget[] = [],
   ): Promise<void> {
-    return enqueueCycle(() => cycleOnce(targets));
+    await enqueueCycle(() => cycleOnce(targets));
   }
 
   function admit(key: string, request: Request): boolean {
@@ -447,7 +517,7 @@ export function createCloudReplyRefresher(options: {
 
   async function waitForcedTurn(): Promise<void> {
     const at = now();
-    if (at < nextForcedAt) await options.wait(nextForcedAt - at);
+    if (at < nextForcedAt && !stopped) await paced.pause(nextForcedAt - at);
     nextForcedAt = Math.max(now(), nextForcedAt) + CLOUD_REPLY_REFRESH_CYCLE_MS;
   }
 
@@ -527,6 +597,28 @@ export function createCloudReplyRefresher(options: {
     await chain;
   }
 
+  async function waitForNextCycle(
+    dueAt: number,
+    lastRead: number,
+  ): Promise<void> {
+    if (stopped) return;
+    const at = now();
+    const changedAt = changes.at(-1)?.at ?? Number.NEGATIVE_INFINITY;
+    const settled = at - changedAt >= CLOUD_REPLY_REFRESH_AFTER_MS;
+    const ms =
+      isLive && settled
+        ? cloudReplyRefreshPauseMs(at, [
+            dueAt,
+            lastRead + CLOUD_REPLY_REFRESH_IDLE_MS,
+          ])
+        : CLOUD_REPLY_REFRESH_CYCLE_MS;
+    if (ms <= CLOUD_REPLY_REFRESH_CYCLE_MS) return paced.pause(ms);
+    await quiet.pause(ms);
+    const left = at + ms - now();
+    if (!stopped && left > 0)
+      await paced.pause(Math.min(left, CLOUD_REPLY_REFRESH_CYCLE_MS));
+  }
+
   async function run(): Promise<void> {
     for (;;) {
       if (stopped) return;
@@ -538,20 +630,23 @@ export function createCloudReplyRefresher(options: {
         idleFor >= CLOUD_REPLY_REFRESH_IDLE_MS
       )
         return;
+      let dueAt: number;
       try {
-        await cycle();
+        dueAt = await enqueueCycle(() => cycleOnce());
       } catch (error) {
         if (options.fatal?.(error) === true) throw error;
-        await options.wait(CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS);
+        if (!stopped) await paced.pause(CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS);
         continue;
       }
-      await options.wait(CLOUD_REPLY_REFRESH_CYCLE_MS);
+      await waitForNextCycle(dueAt, lastRead);
     }
   }
 
   function stop(): void {
     stopped = true;
     signalStop();
+    quiet.end();
+    paced.end();
     wake?.();
   }
 

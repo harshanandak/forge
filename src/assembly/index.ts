@@ -4638,6 +4638,7 @@ async function assemble(
                             scan.leaseUnavailable = true;
                           },
                         ),
+                        leases: () => undefined,
                       })
                     : client;
                 const traced =
