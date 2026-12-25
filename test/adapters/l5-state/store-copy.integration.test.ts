@@ -1,9 +1,11 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import type { FilesystemProbe } from "../../../src/adapters/store-sqlite/filesystem.ts";
 import {
+  createSqliteStore,
   readStoreCopy,
   StoreRestoringError,
 } from "../../../src/adapters/store-sqlite/index.ts";
@@ -253,3 +255,126 @@ test.each(["directory created", "file state.sqlite", "file state.sqlite-wal"])(
   },
   10000,
 );
+
+function useEnv(name: string, value: string) {
+  const previous = process.env[name];
+  process.env[name] = value;
+  return {
+    [Symbol.dispose]() {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    },
+  };
+}
+
+test("a restore completing between the lock check and identity check is refused", async () => {
+  using f = fixture();
+  using other = fixture();
+  f.db.close(true);
+  other.db.close(true);
+  let restored = false;
+  await expect(
+    readStoreCopy(f.path, () => true, runRawCopy, undefined, {
+      step(name) {
+        if (name !== "restore-lock-checked") return;
+        const lock = f.path + ".restore-lock";
+        fs.writeFileSync(lock, "");
+        fs.renameSync(other.path, f.path);
+        fs.unlinkSync(lock);
+        restored = true;
+      },
+    }),
+  ).rejects.toBeInstanceOf(StoreRestoringError);
+  expect(restored).toBe(true);
+}, 10000);
+
+test("a source under a cloud root gets the same refusal as open", async () => {
+  using f = fixture();
+  using _env = useEnv("OneDrive", f.root);
+  const opened = await createSqliteStore(f.root).open({
+    path: f.path,
+    readOnly: true,
+  });
+  if (opened.ok) {
+    await opened.handle.close();
+    throw new Error("Expected open refusal");
+  }
+  let runs = 0;
+  let read = false;
+  const error = await readStoreCopy(
+    f.path,
+    () => {
+      read = true;
+      return 1;
+    },
+    (...paths) => {
+      runs++;
+      return runRawCopy(...paths);
+    },
+  ).then(
+    () => undefined,
+    (failure: unknown) => failure,
+  );
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).toBe(opened.unavailable.reason);
+  expect(String(error)).toContain("cloud");
+  expect(runs).toBe(0);
+  expect(read).toBe(false);
+}, 10000);
+
+test("a source on a network filesystem gets the same refusal as open", async () => {
+  using f = fixture();
+  const probed: string[] = [];
+  const filesystem: FilesystemProbe = {
+    platform: "linux",
+    statfs(parent) {
+      probed.push(parent);
+      return { type: 0x6969 };
+    },
+    realpath: () => "Z:\\state",
+  };
+  const opened = await createSqliteStore(f.root, { filesystem }).open({
+    path: f.path,
+    readOnly: true,
+  });
+  if (opened.ok) {
+    await opened.handle.close();
+    throw new Error("Expected open refusal");
+  }
+  probed.length = 0;
+  let runs = 0;
+  let read = false;
+  const error = await readStoreCopy(
+    f.path,
+    () => {
+      read = true;
+      return 1;
+    },
+    (...paths) => {
+      runs++;
+      return runRawCopy(...paths);
+    },
+    undefined,
+    { filesystem },
+  ).then(
+    () => undefined,
+    (failure: unknown) => failure,
+  );
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).toBe(opened.unavailable.reason);
+  expect(String(error)).toContain("network");
+  expect(probed).toEqual([fs.realpathSync(f.root)]);
+  expect(runs).toBe(0);
+  expect(read).toBe(false);
+}, 10000);
+
+test("a normal local source reads cleanly with no filesystem warning", async () => {
+  using f = fixture();
+  const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    expect(await f.read()).toBe(42);
+    expect(stderr).not.toHaveBeenCalled();
+  } finally {
+    stderr.mockRestore();
+  }
+}, 10000);

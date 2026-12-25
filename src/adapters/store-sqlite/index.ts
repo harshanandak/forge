@@ -906,6 +906,40 @@ function inspectExisting(
   }
 }
 
+function assertStoreFilesystem(
+  path: string,
+  filesystem?: FilesystemProbe,
+  basePath?: string,
+  deviceRecords = false,
+): void {
+  assertFilesystem(
+    {
+      path,
+      platform: process.platform,
+      ...(path === ":memory:"
+        ? {}
+        : probeFilesystem(dirname(path), filesystem, deviceRecords)),
+      cloudRoots: [
+        process.env.OneDrive,
+        process.env.OneDriveConsumer,
+        process.env.OneDriveCommercial,
+        process.env.Dropbox,
+      ]
+        .filter((value): value is string => Boolean(value))
+        .map((root) =>
+          realStorePath(basePath ? resolve(basePath, root) : resolve(root)),
+        ),
+    },
+    (message) => {
+      process.stderr.write(
+        deviceRecords
+          ? "Device record store filesystem warning; use a private local device directory\n"
+          : message,
+      );
+    },
+  );
+}
+
 export async function readStoreCopy<T>(
   file: string,
   read: (db: SqlDatabase) => T,
@@ -914,9 +948,11 @@ export async function readStoreCopy<T>(
     readonly stdout: string;
   },
   security?: PrivateFileGuard,
+  hooks: Pick<RestoreHooks, "filesystem" | "step"> = {},
 ): Promise<T> {
-  const connect = await loadBinding();
   const path = realStorePath(resolve(file));
+  assertStoreFilesystem(path, hooks.filesystem);
+  const connect = await loadBinding();
   if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
   const before = lstatSync(path, { bigint: true });
   assertSingleLink(path, before);
@@ -944,12 +980,10 @@ export async function readStoreCopy<T>(
     { pinned: undefined, changes: 0, head: () => raw(path) },
     raw,
   );
+  if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
+  hooks.step?.("restore-lock-checked");
   const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  if (
-    existsSync(path + ".restore-lock") ||
-    current?.dev !== before.dev ||
-    current.ino !== before.ino
-  )
+  if (current?.dev !== before.dev || current.ino !== before.ino)
     throw new StoreRestoringError();
   return result;
 }
@@ -983,34 +1017,7 @@ export function createSqliteStore(
           deviceRecords || options.path === ":memory:"
             ? options.path
             : realStorePath(resolve(basePath, options.path));
-        assertFilesystem(
-          {
-            path,
-            platform: process.platform,
-            ...(path === ":memory:"
-              ? {}
-              : probeFilesystem(
-                  dirname(path),
-                  hooks.filesystem,
-                  deviceRecords,
-                )),
-            cloudRoots: [
-              process.env.OneDrive,
-              process.env.OneDriveConsumer,
-              process.env.OneDriveCommercial,
-              process.env.Dropbox,
-            ]
-              .filter((value): value is string => Boolean(value))
-              .map((root) => realStorePath(resolve(basePath, root))),
-          },
-          (message) => {
-            process.stderr.write(
-              deviceRecords
-                ? "Device record store filesystem warning; use a private local device directory\n"
-                : message,
-            );
-          },
-        );
+        assertStoreFilesystem(path, hooks.filesystem, basePath, deviceRecords);
         const fencePath = `${path}.restore-lock`;
         const assertUnfenced = (): void => {
           if (path !== ":memory:" && existsSync(fencePath))
