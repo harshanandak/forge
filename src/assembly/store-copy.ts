@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { probeExecutable } from "../adapters/process/probe.ts";
+import { rawStoreReply } from "../adapters/store-sqlite/file-ops.ts";
 import { readStoreCopy as readCopy } from "../adapters/store-sqlite/index.ts";
 import type { SqlDatabase } from "../ports/store.ts";
 import { defaultGuard } from "./sqlite-guard.ts";
@@ -21,14 +22,16 @@ export function runRawCopy(
   );
 }
 
+const readRawHere = (path: string, copy?: string) => ({
+  status: 0,
+  stdout: rawStoreReply(path, copy),
+});
+
 export function readStoreCopy<T>(
   file: string,
   read: (db: SqlDatabase) => T,
 ): Promise<T> {
-  return readCopy(
-    file,
-    read,
-    runRawCopy,
-    process.platform === "win32" ? defaultGuard : undefined,
-  );
+  return process.platform === "win32"
+    ? readCopy(file, read, readRawHere, defaultGuard)
+    : readCopy(file, read, runRawCopy);
 }

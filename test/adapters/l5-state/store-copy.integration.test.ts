@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
 import type { FilesystemProbe } from "../../../src/adapters/store-sqlite/filesystem.ts";
+import { rawStoreReply } from "../../../src/adapters/store-sqlite/file-ops.ts";
 import {
   createSqliteStore,
   readStoreCopy,
@@ -106,6 +107,23 @@ test("a refused read leaves the store free to rename and delete", async () => {
   fs.renameSync(f.path, moved);
   fs.rmSync(moved);
   expect(fs.readdirSync(f.root)).toEqual([]);
+}, 10000);
+
+test("the helper and the direct read give the same replies", () => {
+  using f = fixture();
+  const absent = join(f.root, "absent.sqlite");
+  const cases: [path: string, ...copy: string[]][] = [
+    [f.path],
+    [absent],
+    [absent, join(f.root, "copy.sqlite")],
+    [f.path, join(f.root, "absent", "copy.sqlite")],
+    [f.path, f.path],
+  ];
+  for (const [path, ...copy] of cases)
+    expect(runRawCopy(path, ...copy)).toMatchObject({
+      status: 0,
+      stdout: rawStoreReply(path, copy[0]),
+    });
 }, 10000);
 
 test("a store replaced during the read is refused", async () => {

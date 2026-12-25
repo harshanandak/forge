@@ -261,7 +261,7 @@ export function storeFileRevision(
   return `${counter.subarray(0, count).toString("hex")}:${hash.digest("hex")}`;
 }
 
-export function readRawStore(path: string, copy?: string): string {
+function readRawStore(path: string, copy?: string): string {
   if (copy !== undefined) {
     copyPrivateFile(path, copy);
     return "";
@@ -273,6 +273,17 @@ export function readRawStore(path: string, copy?: string): string {
     return r === undefined ? `changed-${randomUUID()}` : `${dev}:${ino}:${r}`;
   } finally {
     releaseFile(fd);
+  }
+}
+
+export function rawStoreReply(path: string, copy?: string): string {
+  try {
+    return JSON.stringify({ head: readRawStore(path, copy) });
+  } catch (error) {
+    const code = String((error as NodeJS.ErrnoException).code);
+    return JSON.stringify(
+      copy === undefined && code === "ENOENT" ? { head: "missing" } : { code },
+    );
   }
 }
 
