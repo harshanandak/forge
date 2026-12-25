@@ -136,7 +136,7 @@ for (const [label, mutate, sentences] of [
     (m) => {
       m.operations["hello.say"].timeoutMs = "1000";
     },
-    ['operations.hello.say.timeoutMs must be integer; received "1000"'],
+    ["operations.hello.say.timeoutMs must be integer; received text"],
   ],
 ]) {
   const manifest = JSON.parse(original);

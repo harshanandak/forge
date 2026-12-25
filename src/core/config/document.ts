@@ -2,6 +2,7 @@
 // whole before anything is written: the forge.config/1 schema (unknown keys are refused there) and,
 // where the catalog supplies it, each instance's own configSchema against its resolved config.
 import { ForgeFailure } from "../../contract/failure.ts";
+import { shownPlace } from "../../contract/input-error.ts";
 import {
   jsonEqual,
   type JsonSchema,
@@ -105,15 +106,16 @@ export function fillSources(
 }
 
 function invalid(
-  problems: ReadonlyArray<{ pointer: string; message: string }>,
+  found: ReadonlyArray<{ pointer: string; message: string }>,
 ): ForgeFailure {
+  const problems = found.slice(0, 16).map(shownPlace);
   const [first] = problems;
   const error: ForgeError = {
     code: "INPUT_INVALID",
     message:
       `the planned ${CONFIG_FILE} is not valid: ${first?.pointer || "/"} ${first?.message ?? ""}`.trim(),
     retry: "never",
-    observed: problems.slice(0, 16),
+    observed: problems,
     ...(first?.pointer === undefined || first.pointer === ""
       ? {}
       : { pointer: first.pointer }),

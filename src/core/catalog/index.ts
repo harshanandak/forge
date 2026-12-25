@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import type { BorrowedHandle } from "../../ports/lifetime.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { inputError } from "../../contract/input-error.ts";
+import { shownName } from "../../contract/shown-input.ts";
 import { SCHEMA_BASE } from "../../contract/documents.ts";
 import { bundleSchema } from "../../contract/schema-bundle.ts";
 import {
@@ -749,7 +750,7 @@ export class Catalog {
       ? this.#composition.composition.operations.get(op)
       : undefined;
     if (operation === undefined)
-      refuse("UNKNOWN_COMMAND", `unknown operation ${op}`);
+      refuse("UNKNOWN_COMMAND", `unknown operation ${shownName(op)}`);
     const block = this.#blocks.get(operation.instance);
     if (block === undefined)
       refuse("PROVIDER_MISSING", "missing captured block");

@@ -12,6 +12,7 @@ import { nounCollisions, parseOperationName } from "./naming.ts";
 import { operationTimeoutProblems } from "./operation-timeouts.ts";
 import { escapePointer } from "./schema.ts";
 import { formatConfigProblem } from "./input-error.ts";
+import { shownName } from "./shown-input.ts";
 import {
   interfaceSatisfies,
   parseInterfaceRef,
@@ -59,6 +60,7 @@ export function bindingProblems(
     const slots = (manifest.requires ?? []).map((required) => required.slot);
     return Object.keys(instance.bind ?? {})
       .filter((key) => !slots.includes(key))
+      .map(shownName)
       .map((key) => ({
         code: "INPUT_INVALID",
         pointer: `/blocks/${escapePointer(name)}/bind/${escapePointer(key)}`,

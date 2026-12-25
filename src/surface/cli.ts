@@ -2,6 +2,7 @@ import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
 import { propertyFromFlag } from "../contract/naming.ts";
+import { shownName } from "../contract/shown-input.ts";
 import { pointerFragment } from "../contract/schema.ts";
 import type { SurfaceCatalog } from "./catalog.ts";
 import {
@@ -406,7 +407,7 @@ export async function runCli(
       const direct = entries.some(
         (c) => c.op === op && c.declaration.cli !== undefined,
       );
-      const message = `Unknown operation: ${op}`;
+      const message = `Unknown operation: ${shownName(op)}`;
       const result = direct
         ? failure("UNKNOWN_COMMAND", message)
         : await dispatch(

@@ -4,6 +4,7 @@ import type {
   ForgeError,
 } from "../generated/types.ts";
 import { formatConfigProblem } from "./input-error.ts";
+import { shownName } from "./shown-input.ts";
 import { nameDistance } from "./distance.ts";
 
 /** Catalogs and planned edits validate the same bound, pre-rename operation names. */
@@ -35,12 +36,12 @@ export function operationTimeoutProblems(
       const listed = ranked.slice(0, 3).map(({ op }) => op);
       const remaining = declared.length - listed.length;
       const declarations = `${listed.join(", ") || "none"}${remaining > 0 ? `, and ${remaining} more` : ""}`;
-      const fix = `${closest.length ? `did you mean ${closest.join(" or ")}? ` : ""}replace ${JSON.stringify(key)} with an operation declared by this bound block before local renames (${declarations}), or remove this override`;
+      const fix = `${closest.length ? `did you mean ${closest.join(" or ")}? ` : ""}replace ${JSON.stringify(shownName(key))} with an operation declared by this bound block before local renames (${declarations}), or remove this override`;
       errors.push({
         code: "INPUT_INVALID",
         message: formatConfigProblem(
-          `blocks.${name}.operationTimeouts[${JSON.stringify(key)}]`,
-          `operation ${JSON.stringify(key)} is not declared by bound block ${JSON.stringify(manifest.id)} (the operation is unknown or its block is not bound to this instance)`,
+          `blocks.${name}.operationTimeouts[${JSON.stringify(shownName(key))}]`,
+          `operation ${JSON.stringify(shownName(key))} is not declared by bound block ${JSON.stringify(manifest.id)} (the operation is unknown or its block is not bound to this instance)`,
           fix,
         ),
         retry: "never",

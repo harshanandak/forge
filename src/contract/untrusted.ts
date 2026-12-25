@@ -94,7 +94,7 @@ export function parseUntrustedJson(
       ok: false,
       error: {
         code: "INPUT_INVALID",
-        message: `input is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+        message: `input is not valid JSON: ${(error instanceof Error ? error.message : String(error)).replace(/"[\s\S]*"/, "[redacted]")}`,
         retry: "never",
       },
     };

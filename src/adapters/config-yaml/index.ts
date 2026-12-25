@@ -3,6 +3,7 @@
 // values, and enforces the parse budgets before and after parsing.
 import { parseDocument, stringify } from "./yaml.ts";
 import { editText } from "./edit.ts";
+import { shownText } from "../../contract/shown-input.ts";
 import type { ForgeError, ParseLimits } from "../../generated/types.ts";
 import type {
   ConfigCodecPort,
@@ -97,8 +98,14 @@ export const yamlConfigCodec: ConfigCodecPort = {
     });
     const [problem] = [...document.errors, ...document.warnings];
     if (problem !== undefined) {
+      const line = problem.linePos?.[0].line ?? 0;
+      const quoted = text.split("\n").slice(Math.max(0, line - 2), line);
+      const [reason = ""] = problem.message.split(/:?\n/);
+      const safe =
+        line > 0 &&
+        quoted.every((source) => shownText(source, true) === source);
       return refuse(
-        `config is not valid strict YAML: ${problem.message.trim()}`,
+        `config is not valid strict YAML: ${safe ? problem.message.trim() : shownText(reason, true)}`,
       );
     }
     let value: unknown;

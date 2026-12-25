@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import { closestNames, SchemaRegistry } from "../contract/schema.ts";
 import { inputError } from "../contract/input-error.ts";
+import { shownName } from "../contract/shown-input.ts";
 import {
   INTENT_ID_PATTERN,
   INTENT_INVALID_MESSAGE,
@@ -286,7 +287,7 @@ async function dispatchRaw(
       (entry) => entry.op === op && entry.declaration.effects.length > 0,
     )
   )
-    return failure("UNKNOWN_COMMAND", `Unknown operation: ${op}`);
+    return failure("UNKNOWN_COMMAND", `Unknown operation: ${shownName(op)}`);
   const builtin = discoveryOperations.find(
     (entry) => entry.op === op && entry.op.startsWith("catalog."),
   );
@@ -362,7 +363,10 @@ async function dispatchRaw(
       (c) => c.op === name,
     );
     return entry === undefined
-      ? failure("UNKNOWN_COMMAND", `Unknown operation: ${String(name)}`)
+      ? failure(
+          "UNKNOWN_COMMAND",
+          `Unknown operation: ${shownName(String(name))}`,
+        )
       : success(op, publicEntry(entry));
   }
   if (op === "catalog.call") {
@@ -443,7 +447,7 @@ async function dispatchRaw(
       warnings: [],
     };
   if (options.readOnly && declaration && declaration.effects.length > 0)
-    return failure("UNKNOWN_COMMAND", `Unknown operation: ${op}`);
+    return failure("UNKNOWN_COMMAND", `Unknown operation: ${shownName(op)}`);
   if (
     entry === undefined ||
     !(
@@ -453,7 +457,7 @@ async function dispatchRaw(
   ) {
     const error = catalog.diagnose?.(op);
     if (error) return { ok: false, op, status: "FAIL", error, warnings: [] };
-    const message = `Unknown operation: ${op}`;
+    const message = `Unknown operation: ${shownName(op)}`;
     const result = failure(
       "UNKNOWN_COMMAND",
       message,

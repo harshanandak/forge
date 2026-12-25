@@ -38,7 +38,10 @@ for (const [docs, sentences] of [
     ],
   ],
   [{ operations: {} }, ['docs.json: operations["hello.say"] is required']],
-  [{ operations: [] }, ["docs.json: operations must be object; received []"]],
+  [
+    { operations: [] },
+    ["docs.json: operations must be object; received array"],
+  ],
   [
     { "hello.say": { description: "Hello" } },
     ["docs.json: operations is required"],

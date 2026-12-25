@@ -298,7 +298,7 @@ test("all failing fields, nested references, array paths and escaped names retai
   ]);
   expect(error.message).toContain("missing is required");
   expect(error.message).toContain(
-    'a/b[0].count must be integer; received "many"',
+    "a/b[0].count must be integer; received text",
   );
   expect(error.message).toContain(
     'Unknown field "a/b[0].cout"; did you mean "count"?',

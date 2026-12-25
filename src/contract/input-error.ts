@@ -1,6 +1,14 @@
 import type { ForgeError, OperationDocs } from "../generated/types.ts";
 import type { SchemaObject, SchemaProblem } from "./schema.ts";
 import { renderExample } from "./example.ts";
+import { shownName, shownValue } from "./shown-input.ts";
+
+function pointerNames(pointer: string): string[] {
+  return pointer
+    .split("/")
+    .slice(1)
+    .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
+}
 
 export function formatConfigProblem(
   path: string,
@@ -20,18 +28,17 @@ export function formatProblem(
   source?: string,
 ): string {
   if (source === undefined && arguments.length > 1) {
-    const segments = problem.pointer
-      .split("/")
-      .slice(1)
-      .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
+    const names = pointerNames(problem.pointer);
     let received = value;
-    for (const segment of segments)
+    for (const segment of names)
       received =
         typeof received === "object" && received !== null
           ? (received as Readonly<Record<string, unknown>>)[segment]
           : undefined;
+    problem = shownPlace(problem);
+    const segments = pointerNames(problem.pointer);
     const path = [prefix, ...segments].filter(Boolean).join(".") || "/";
-    const actual = JSON.stringify(received) ?? "missing";
+    const actual = shownValue(received, names);
     const message =
       problem.keyword === "type"
         ? problem.message.replace(/, got .*/, () => `, got ${actual}`)
@@ -54,22 +61,18 @@ export function formatProblem(
     return formatConfigProblem(path, message, fix, file);
   }
   const field =
-    problem.pointer
-      .split("/")
-      .slice(1)
-      .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"))
-      .reduce(
-        (name, part) =>
-          /^\d+$/.test(part)
-            ? `${name}[${part}]`
-            : source !== undefined && !/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(part)
-              ? `${name}[${JSON.stringify(part)}]`
-              : `${name}${name ? "." : ""}${part}`,
-        "",
-      ) || "input";
+    pointerNames(problem.pointer).reduce(
+      (name, part) =>
+        /^\d+$/.test(part)
+          ? `${name}[${part}]`
+          : source !== undefined && !/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(part)
+            ? `${name}[${JSON.stringify(part)}]`
+            : `${name}${name ? "." : ""}${part}`,
+      "",
+    ) || "input";
   if (problem.keyword === "required") return `${field} is required`;
   if (problem.keyword === "type")
-    return `${field} must be ${problem.expected === "string" ? "text" : (problem.expected ?? "a valid value")}; received ${problem.received ?? "missing"}`;
+    return `${field} must be ${problem.expected === "string" ? "text" : (problem.expected ?? "a valid value")}; received ${receivedSummary(problem)}`;
   if (
     problem.keyword === "additionalProperties" &&
     problem.message === "contains an unknown property"
@@ -96,6 +99,43 @@ function safeReceived(received: string | undefined): string {
   return "[redacted]";
 }
 
+function receivedSummary({ message, received }: SchemaProblem): string {
+  const shown = safeReceived(received);
+  const type = /, got ([a-z]+)$/.exec(message)?.[1];
+  return type !== undefined &&
+    (received === undefined || shown === "[redacted]")
+    ? type === "string"
+      ? "text"
+      : type
+    : shown;
+}
+
+export function shownPlace<
+  T extends {
+    readonly pointer: string;
+    readonly message: string;
+    readonly expected?: string;
+  },
+>(problem: T): T {
+  let { message } = problem;
+  let hidden = false;
+  const parts = pointerNames(problem.pointer).map((name) => {
+    const shown = shownName(name);
+    if (shown !== name) {
+      hidden = true;
+      message = message.replaceAll(name, () => shown);
+    }
+    return shown.replaceAll("~", "~0").replaceAll("/", "~1");
+  });
+  if (!hidden) return problem;
+  return {
+    ...problem,
+    pointer: ["", ...parts].join("/"),
+    message,
+    ...(problem.expected === problem.message ? { expected: message } : {}),
+  };
+}
+
 /** The validator owns the facts; every transport renders the same diagnostics and docs example. */
 export function inputError(
   op: string,
@@ -105,7 +145,8 @@ export function inputError(
   positions: readonly string[] = [],
   source?: string,
 ): ForgeError {
-  const fields = problems.map((problem) => ({
+  const shown = problems.map(shownPlace);
+  const fields = shown.map((problem) => ({
     pointer: problem.pointer,
     keyword: problem.keyword,
     message: problem.message,
@@ -129,7 +170,7 @@ export function inputError(
       : renderExample(op, docs, schema, positions);
   return {
     code: "INPUT_INVALID",
-    message: `Invalid input for ${op}:\n${problems.map((problem) => (source === undefined ? formatProblem(problem) : `${source}: ${formatProblem(problem, undefined, undefined, undefined, source)}`)).join("\n")}${call === undefined ? "" : `\nExample: ${call}`}`,
+    message: `Invalid input for ${op}:\n${shown.map((problem) => (source === undefined ? formatProblem(problem) : `${source}: ${formatProblem(problem, undefined, undefined, undefined, source)}`)).join("\n")}${call === undefined ? "" : `\nExample: ${call}`}`,
     retry: "never",
     observed: {
       problems: fields,
