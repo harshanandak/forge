@@ -53,6 +53,7 @@ export type CloudFetch = (
 ) => Promise<Response>;
 
 export interface LoginChallenge {
+  readonly scope?: unknown;
   readonly deviceCode: string;
   readonly userCode: string;
   readonly expiresIn: number;
@@ -140,6 +141,7 @@ export interface CloudHttp {
     signal?: AbortSignal,
     session?: string,
     fanout?: boolean,
+    deviceKeyId?: string,
   ): Promise<StartResult>;
   loginPoll(deviceCode: string, signal?: AbortSignal): Promise<PollResult>;
   leaseWrite(
@@ -677,13 +679,14 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       state<State.StateReadResult>(token, body, signal),
     stateCommit: (token, body, signal) =>
       state<State.StateCommitResult>(token, body, signal),
-    async loginStart(device, signal, session, fanout) {
+    async loginStart(device, signal, session, fanout, deviceKeyId) {
       const body = await post(
         "loginstart",
         {
           device,
           ...(session === undefined ? {} : { session }),
           ...(fanout === true ? { fanout } : {}),
+          ...(deviceKeyId ? { deviceKeyId } : {}),
         },
         signal,
       );
@@ -712,6 +715,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       return {
         kind: "started",
         challenge: {
+          ...(body.scope === undefined ? {} : { scope: body.scope }),
           deviceCode: challenge.deviceCode,
           userCode: challenge.userCode,
           expiresIn: challenge.expiresIn,

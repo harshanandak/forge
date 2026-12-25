@@ -24,6 +24,7 @@ import {
 import {
   browserAttempt,
   importLoginKey,
+  enrollment,
   loginConfigGap,
   loginStore,
   spend,
@@ -315,7 +316,6 @@ export async function deviceRoute(
   ).catch(() => {
     throw unavailable("DEVICE_LOGIN_HMAC_KEY");
   });
-  const store = loginStore(db);
   const form = new URLSearchParams(body);
   const callback = isDeviceCallback(request);
   const needsClerk = callback || decided !== undefined;
@@ -328,10 +328,16 @@ export async function deviceRoute(
   // proof of a person: same-zone Workers must be trusted or blocked at ingress, and no other header stands in.
   const address = request.headers.get("CF-Connecting-IP");
   if (needsClerk && (address === null || address === "")) throw noAddress();
+  const scope = await enrollment(db, env, project, incarnation);
+  const store = loginStore(db, scope?.challengeScope.assignmentGeneration);
+  const scopedHash = (value: string) =>
+    sha256(scope ? JSON.stringify([scope.fence, value]) : value);
   const login = createDeviceLogin({
     store,
     project,
-    ...(incarnation === undefined ? {} : { incarnation }),
+    ...(incarnation === undefined
+      ? {}
+      : { incarnation: scope?.fence ?? incarnation }),
     userCodeKey,
     now: () => Date.now(),
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),
@@ -344,7 +350,7 @@ export async function deviceRoute(
     const jar = cookieOf(request, bindName(stateHash));
     const [who, bound] = await Promise.all([
       sha256(address!),
-      sha256(jar ?? ""),
+      scopedHash(jar ?? ""),
     ]);
     const now = Date.now();
     // One step, no await: check the state, its live row and its own browser's cookie, and only then use
@@ -458,11 +464,11 @@ export async function deviceRoute(
     const [who, ticketHash, jarHash, csrfHash, stateHash, bindHash] =
       await Promise.all([
         sha256(address!),
-        sha256(`${action}:${form.get("ticket") ?? ""}`),
+        scopedHash(`${action}:${form.get("ticket") ?? ""}`),
         sha256(jar ?? ""),
         sha256(csrf ?? ""),
         sha256(state),
-        sha256(bind),
+        scopedHash(bind),
       ]);
     const trusted =
       request.headers.get("Origin") === url.origin &&
@@ -540,8 +546,8 @@ export async function deviceRoute(
   const [who, hash, approveHash, denyHash] = await Promise.all([
     sha256(address),
     USER_CODE.test(code) ? userCodeHash(userCodeKey, code) : "",
-    sha256(`approve:${tickets.approve}`),
-    sha256(`deny:${tickets.deny}`),
+    scopedHash(`approve:${tickets.approve}`),
+    scopedHash(`deny:${tickets.deny}`),
   ]);
   const now = Date.now();
   const shown = store.conditionalUpdate((base) => {
@@ -578,8 +584,13 @@ export async function deviceRoute(
   if (shown.refused === "code_busy") return result(409, "code_busy");
   if ("refused" in shown)
     return result(shown.refused === "invalid_code" ? 400 : 429, shown.refused);
+  const consent = scope
+    ? ` I approve project <code>${escapeHtml(project)}</code> in organisation <code>${escapeHtml(scope.zoneId)}</code>.`
+    : "";
   const confirmation =
-    '<label class="check"><input type="checkbox" name="confirm" value="yes" required> I started this login myself, and this code matches the one in my terminal.</label>';
+    '<label class="check"><input type="checkbox" name="confirm" value="yes" required> I started this login myself, and this code matches the one in my terminal.' +
+    consent +
+    "</label>";
   const choice = (action: "approve" | "deny") =>
     `<form method="post" action="${base}/device/${action}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="ticket" value="${tickets[action]}"><input type="hidden" name="challenge" value="${escapeHtml(hash)}">${action === "approve" ? confirmation : ""}<button class="${action === "approve" ? "primary" : "secondary"}" type="submit">${action === "approve" ? "Approve" : "Deny"}</button></form>`;
   const session =

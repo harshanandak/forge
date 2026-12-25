@@ -8,6 +8,7 @@ import { storageFailure } from "../storage-failure.ts";
 
 export interface DeviceInfo {
   readonly label: string;
+  readonly deviceKeyId?: string;
   readonly session?: string;
   readonly fanout?: true;
 }
@@ -137,6 +138,7 @@ const isPlainIdentity = (value: unknown): value is IdentityClaims => {
 
 const copyDevice = (info: DeviceInfo): DeviceInfo => ({
   label: info.label,
+  ...(info.deviceKeyId === undefined ? {} : { deviceKeyId: info.deviceKeyId }),
   ...(typeof info.session === "string" ? { session: info.session } : {}),
   ...(info.fanout === true ? { fanout: true as const } : {}),
 });
@@ -156,7 +158,12 @@ const challengeTupleOf = (
         record.id,
         record.deviceHash,
         record.userHash,
-        record.deviceInfo.label,
+        record.deviceInfo.deviceKeyId === undefined
+          ? record.deviceInfo.label
+          : JSON.stringify([
+              record.deviceInfo.label,
+              record.deviceInfo.deviceKeyId,
+            ]),
         typeof record.deviceInfo.session === "string"
           ? record.deviceInfo.session
           : null,
