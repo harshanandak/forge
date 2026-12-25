@@ -3,7 +3,11 @@ import { timingSafeEqual } from "node:crypto";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { publisher } from "../../cloud/src/v3-publisher.ts";
 import { writableStore } from "../../cloud/src/store.ts";
-import { issueDigest } from "../../src/blocks/work/v3-issue-digest.ts";
+import {
+  SYNC_FIELDS,
+  syncFields,
+  syncFieldsDigest,
+} from "../../src/blocks/work/v3-issue-digest.ts";
 import {
   guardFixture,
   noWrites,
@@ -182,11 +186,74 @@ for (const limit of [4, 500])
           ? { deleted: true, revision: 10 }
           : {
               revision: Number.MAX_SAFE_INTEGER,
-              digest: issueDigest({ ...issue(n), revision: 2 }, "forge"),
+              digest: syncFieldsDigest({ ...issue(n), revision: 2 }, "forge"),
             }),
       })),
     );
   });
+
+const full = {
+  ...issue(1),
+  labels: ["cloud"],
+  dependsOn: ["work-2"],
+  parent: "work-3",
+  updatedAt: "2026-01-02",
+};
+test("only synced fields change the inventory digest", async () => {
+  const { inventoryPageV3 } = await import("../../cloud/src/v3-inventory.ts");
+  const { db, f } = await setup();
+  using _db = f.db;
+  const image = recovered(db, f.seal());
+  const digestOf = (value: object) => {
+    image.entries.record.set("r1", { value, revision: 1 });
+    const { items } = inventoryPageV3(
+      db,
+      image,
+      "forge",
+      new URLSearchParams(),
+    );
+    return (items[0] as { digest: string }).digest;
+  };
+  const digest = digestOf(full);
+  expect(digest).toBe(syncFieldsDigest(syncFields(full, "forge"), "forge"));
+  for (const hosted of [
+    { body: "One description" },
+    { body: "Another description" },
+    { kind: "bug" },
+    { updatedBy: { kind: "human", id: "someone" } },
+    { expectedFiles: ["a"], actualFiles: ["b"], filesAt: "2026-01-03" },
+  ])
+    expect(digestOf({ ...full, ...hosted })).toBe(digest);
+  const { parent: _parent, ...orphan } = full;
+  for (const changed of [
+    { ...full, id: "work-9" },
+    { ...full, title: "other" },
+    { ...full, status: "closed" },
+    { ...full, labels: [] },
+    { ...full, dependsOn: [] },
+    orphan,
+    { ...full, createdAt: "2026-01-04" },
+    { ...full, updatedAt: "2026-01-04" },
+  ])
+    expect(digestOf(changed)).not.toBe(digest);
+  expect(syncFieldsDigest(full, "other")).not.toBe(digest);
+});
+test("synced fields leave out close text and everything not listed", () => {
+  const closed = {
+    ...full,
+    status: "closed",
+    body: "private",
+    closeReason: "private",
+    withoutReceipt: "private",
+  };
+  const sent = syncFields(closed, "forge");
+  expect(Object.keys(sent)).toEqual([...SYNC_FIELDS]);
+  expect(JSON.stringify(sent)).not.toContain("private");
+  expect(syncFieldsDigest(sent, "forge")).toBe(
+    syncFieldsDigest(closed, "forge"),
+  );
+  expect(() => syncFields({ ...full, title: 1 }, "forge")).toThrow();
+});
 
 test("commits invalidate the HTTP cursor and malformed continuations fail closed", async () => {
   const { f, call } = await setup();

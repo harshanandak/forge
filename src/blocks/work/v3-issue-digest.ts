@@ -94,3 +94,31 @@ export function syncedIssue(
 export function issueDigest(value: unknown, prefix: string): string {
   return digestValue(syncedIssue(value, prefix));
 }
+
+export const SYNC_FIELDS = [
+  "id",
+  "title",
+  "status",
+  "labels",
+  "dependsOn",
+  "parent",
+  "createdAt",
+  "updatedAt",
+] as const;
+
+export function syncFields(
+  value: unknown,
+  prefix: string,
+): Record<string, unknown> {
+  const synced = syncedIssue(value, prefix);
+  return Object.fromEntries(
+    SYNC_FIELDS.filter((key) => Object.hasOwn(synced, key)).map((key) => [
+      key,
+      synced[key],
+    ]),
+  );
+}
+
+export function syncFieldsDigest(value: unknown, prefix: string): string {
+  return digestValue({ ...syncFields(value, prefix), prefix });
+}

@@ -1,4 +1,4 @@
-import { issueDigest } from "../../src/blocks/work/v3-issue-digest.ts";
+import { syncFieldsDigest } from "../../src/blocks/work/v3-issue-digest.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -81,7 +81,7 @@ export function inventoryPageV3(
     if ("deleted" in slot) return { ...identity, deleted: true };
     return {
       ...identity,
-      digest: issueDigest(readV3Value(db, image, "record", key), prefix),
+      digest: syncFieldsDigest(readV3Value(db, image, "record", key), prefix),
     };
   });
   return {
