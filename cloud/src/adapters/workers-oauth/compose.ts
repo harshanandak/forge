@@ -40,7 +40,7 @@ import {
   REGISTRATION_LIMITS,
 } from "./registration.ts";
 import { clerkUpstream, productionOptions } from "./production.ts";
-import { bearer, sha256, wellFormed } from "../../tokens.ts";
+import { carriesPublisher, bearer, sha256, wellFormed } from "../../tokens.ts";
 import { durableRedemption, type RedemptionNamespace } from "./redemption.ts";
 import { isLoginRoute } from "../../auth/project-login.ts";
 import {
@@ -314,8 +314,7 @@ export function createConfiguredWorker(
       env: Parameters<typeof worker.fetch>[1] &
         Readonly<Record<string, unknown>>,
     ) {
-      if (bearer(request)?.startsWith("fpt_"))
-        return worker.fetch(request, env);
+      if (carriesPublisher(request)) return worker.fetch(request, env);
       request = stripAgentHeaders(request);
       const held = ingressFormatRefusal(request, env);
       if (held) return held;
@@ -532,8 +531,7 @@ export function createDefaultWorker(
       request: Request,
       env: Parameters<typeof pilotWorker.fetch>[1],
     ): Promise<Response> {
-      if (bearer(request)?.startsWith("fpt_"))
-        return pilotWorker.fetch(request, env);
+      if (carriesPublisher(request)) return pilotWorker.fetch(request, env);
       request = stripAgentHeaders(request);
       const held = ingressFormatRefusal(request, env);
       if (held) return held;

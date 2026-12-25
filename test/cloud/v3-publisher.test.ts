@@ -193,3 +193,203 @@ test("configured OAuth ingress refuses publishers before OAuth lookup", async ()
   );
   expect(response.status).toBe(403);
 });
+
+const unissued = "fct_" + fake.slice(4);
+const ingress = async () => {
+  await import("../adapters/workers-oauth/harness.ts");
+  const { createDefaultWorker, createConfiguredWorker } =
+    await import("../../cloud/src/adapters/workers-oauth/compose.ts");
+  return [createDefaultWorker(), createConfiguredWorker()];
+};
+const unreachable = {
+  FORGE_CLOUD_PROJECT: "a",
+  PROJECTS: {
+    idFromName: (name: string) => name,
+    get: () => {
+      throw new Error("unexpected object lookup");
+    },
+  },
+};
+for (const method of ["GET", "POST"]) {
+  test(
+    method + " publisher rejects unadmitted devices before object lookup",
+    async () => {
+      for (const worker of await ingress()) {
+        const response = await worker.fetch(
+          new Request("https://fixture.example/p/other/publisher", {
+            method,
+            headers: { authorization: "Bearer " + unissued },
+          }),
+          unreachable,
+        );
+        expect(response.status).toBe(403);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+      }
+    },
+  );
+  test(
+    method + " both ingress paths isolate publisher credentials",
+    async () => {
+      for (const worker of await ingress())
+        for (const path of [
+          ...[
+            ...ADMIN_ROUTES,
+            "command",
+            "state/read",
+            "state/commit",
+            "claim",
+            "renew",
+            "release",
+            "holder",
+            "sync",
+            "mcp",
+          ].map((route) => "/p/a/" + route),
+          "/mcp",
+          "/authorize",
+          "/oauth/token",
+          "/register",
+          "/.well-known/oauth-authorization-server",
+          "/.well-known/oauth-protected-resource",
+        ]) {
+          const response = await worker.fetch(
+            new Request("https://fixture.example" + path, {
+              method,
+              headers: { authorization: "Bearer  " + fake },
+            }),
+            unreachable,
+          );
+          expect(response.status, path).toBe(403);
+        }
+    },
+  );
+}
+for (const header of [
+  "Bearer " + fake.toUpperCase(),
+  "Bearer  " + fake,
+  "Bearer\t" + fake,
+  "Bearer other, Bearer " + fake,
+  "x," + fake,
+  fake,
+])
+  test("publisher credential boundary " + header.slice(0, 12), async () => {
+    const { carriesPublisher } = await import("../../cloud/src/tokens.ts");
+    const req = (authorization: string) =>
+      new Request(issuer, { headers: { authorization } });
+    expect(carriesPublisher(req(header))).toBe(true);
+    expect(carriesPublisher(req("Bearer eyJabc.xyzfpt_123.abc"))).toBe(false);
+    for (const worker of await ingress())
+      expect((await worker.fetch(req(header), unreachable)).status).toBe(403);
+  });
+test("authentication precedes parsing and ignores forged owner headers", async () => {
+  const { f, device } = await setup();
+  using _db = f.db;
+  for (const key of [unissued, await device("admin")]) {
+    const response = await f.fetch(
+      new Request(issuer + "/p/a/publisher", {
+        method: "POST",
+        headers: { authorization: "Bearer " + key, "X-Forge-Owner": "owner" },
+        body: "{",
+      }),
+    );
+    expect([401, 403]).toContain(response.status);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  }
+});
+test("publisher revocation bypasses unavailable R2", async () => {
+  const { f, db, mint, call } = await setup();
+  using _db = f.db;
+  await mint();
+  const { publishPortableBacking, portableRosterPins, readV3Root } =
+    await import("../../cloud/src/v3-store.ts");
+  const { canonicalJson, digestValue } =
+    await import("../../src/core/config/pointer.ts");
+  const root = readV3Root(db, f.seal());
+  publishPortableBacking(
+    db,
+    canonicalJson(root),
+    "fixture",
+    digestValue(root),
+    portableRosterPins(root),
+  );
+  let reads = 0;
+  f.env.FORGE_V3_PORTABLE_R2 = {
+    get: () => {
+      reads++;
+      return Promise.resolve(null);
+    },
+    put: () => Promise.resolve(),
+  };
+  f.restart();
+  expect((await call(admin, { action: "revoke" })).status).toBe(200);
+  expect(reads).toBe(0);
+});
+test("bare publisher credentials are redacted", async () => {
+  const { redactText } =
+    await import("../../cloud/scripts/redact-worker-logs.mjs");
+  expect(redactText(fake)).toBe("[REDACTED]");
+});
+test("publisher-only target refuses restore and provisioning, copied and deleted rows fail closed", async () => {
+  const { f, db, mint } = await setup();
+  using _db = f.db;
+  const token = await mint();
+  const target = guardFixture({
+    FORGE_CLOUD_PROJECT: "a",
+    FORGE_CLOUD_ID_PREFIX: "forge",
+  });
+  using _target = target.db;
+  const other = writableStore(target.storage);
+  const row = db.get("SELECT body,mac FROM cloud_v3_publisher")!;
+  other.exec(
+    "CREATE TABLE cloud_v3_publisher(id INTEGER PRIMARY KEY,body TEXT,mac TEXT)",
+  );
+  other.run("INSERT INTO cloud_v3_publisher VALUES(1,?,?)", [
+    row.body!,
+    row.mac!,
+  ]);
+  const { authorize } = await import("../../cloud/src/v3-publisher.ts");
+  expect(() =>
+    authorize(other, target.seal(), "a", create.source, token, Date.now()),
+  ).toThrow("UNAVAILABLE");
+  db.run("DELETE FROM cloud_v3_publisher");
+  expect(() =>
+    authorize(db, f.seal(), "a", create.source, token, Date.now()),
+  ).toThrow("UNAVAILABLE");
+  expect(
+    await target.send("restore", {
+      page: 0,
+      id: "directory:0",
+      body: "[]",
+      manifest: {},
+    }),
+  ).toMatchObject({
+    status: 409,
+    body: { error: { code: "RESTORE_TARGET_NOT_EMPTY" } },
+  });
+  expect((await target.send("provision", {})).status).toBe(503);
+});
+test("rotation re-signs a previous-key publisher before key retirement", async () => {
+  const { f, db, mint, device, call } = await setup();
+  using _db = f.db;
+  await mint();
+  f.env.V3_SEAL_KEY_PREVIOUS = f.env.V3_SEAL_KEY;
+  f.env.V3_SEAL_KEY = newKey();
+  const owner = await device("owner");
+  const reply = await call(owner, { ...create, action: "rotate" });
+  expect(reply.status).toBe(200);
+  const { value } = (await reply.json()) as { value: { token: string } };
+  delete f.env.V3_SEAL_KEY_PREVIOUS;
+  const { authorize } = await import("../../cloud/src/v3-publisher.ts");
+  expect(
+    authorize(db, f.seal(), "a", create.source, value.token, Date.now())
+      .generation,
+  ).toBe(2);
+});
+test("publisher success and refusal replies always forbid caching", async () => {
+  const { f, owner, call } = await setup();
+  using _db = f.db;
+  for (const token of ["", fake, admin, unissued, owner])
+    for (const body of [undefined, create, { action: "unknown" }])
+      expect((await call(token, body)).headers.get("cache-control")).toBe(
+        "no-store",
+      );
+});

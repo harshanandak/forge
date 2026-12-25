@@ -174,6 +174,7 @@ import {
   TOKENS,
   tokenParts,
   sha256,
+  carriesPublisher,
   bearer,
   wellFormed,
   ownedToken,
@@ -771,6 +772,7 @@ const V3_CHECKPOINT_TABLES = [
   "cloud_v3_retired_pages",
 ];
 const V3_ROOTLESS_TABLES = [
+  "cloud_v3_publisher",
   V3_TOKENS,
   V3_APPROVALS,
   V3_APPROVAL_BROWSER,
@@ -2178,6 +2180,18 @@ export class Project {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const response = carriesPublisher(request)
+      ? Response.json(
+          failed(fail("AUTH_FORBIDDEN", "Publisher token refused").error),
+          { status: 403 },
+        )
+      : await this.#fetchProject(request);
+    if (new URL(request.url).pathname.split("/")[3] === "publisher")
+      response.headers.set("Cache-Control", "no-store");
+    return response;
+  }
+
+  async #fetchProject(request: Request): Promise<Response> {
     if (
       reserved(this.#id?.name) ||
       /^\/p\/(?:~|%7e)/i.test(new URL(request.url).pathname)
@@ -2191,7 +2205,9 @@ export class Project {
       let backing: PortableBackingPages | undefined;
       const readingHold = request.method === "GET" && routeName === "hold";
       const sqlOnly =
-        readingHold || (request.method === "GET" && routeName === "devices");
+        routeName === "publisher" ||
+        readingHold ||
+        (request.method === "GET" && routeName === "devices");
       try {
         await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
@@ -2207,6 +2223,7 @@ export class Project {
         const response = await this.#serve(request);
         if (
           response.status < 400 &&
+          routeName !== "publisher" &&
           !readingHold &&
           !this.#v3Rearm &&
           new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
@@ -2257,11 +2274,7 @@ export class Project {
           throw fail("UNKNOWN_COMMAND", "Unknown publisher method");
         const token = bearer(request);
         const forbidden = fail("AUTH_FORBIDDEN", "Configured owner required");
-        if (!token || token.startsWith("fpt_")) throw forbidden;
-        const input =
-          request.method === "POST"
-            ? object(await bounded(request))
-            : undefined;
+        if (!token) throw forbidden;
         const db = writableStore(this.#storage);
         const seal = this.#seal();
         const secret = this.#env.ADMIN_TOKEN;
@@ -2271,7 +2284,6 @@ export class Project {
           secret &&
           same(await sha256(secret), await sha256(token))
         ) {
-          if (input?.action !== "revoke") throw forbidden;
           recheck = () => undefined;
         } else {
           const parts = await tokenParts(token);
@@ -2287,13 +2299,16 @@ export class Project {
             return approver;
           };
         }
-        const value = db.transaction(() =>
-          publisher(db, seal, pathProject, recheck(), input, Date.now()),
-        );
-        return Response.json(
-          { ok: true, value },
-          { headers: { "Cache-Control": "no-store" } },
-        );
+        const input =
+          request.method === "POST"
+            ? object(await bounded(request))
+            : undefined;
+        const value = db.transaction(() => {
+          const approver = recheck();
+          if (!approver && input?.action !== "revoke") throw forbidden;
+          return publisher(db, seal, pathProject, approver, input, Date.now());
+        });
+        return Response.json({ ok: true, value });
       }
       if (route === "sync") return await this.#sync(request, url);
       if (data.root || data.stage) {

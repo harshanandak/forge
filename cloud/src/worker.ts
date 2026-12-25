@@ -6,7 +6,13 @@ export { Project } from "./project.ts";
 import { writeAgentAudit } from "./agent-audit.ts";
 import { ADMIN_ROUTES, STATUS, validateUpgrade } from "./project.ts";
 import { storageResponse } from "./storage-failure.ts";
-import { bearer, same, sha256, wellFormed } from "./tokens.ts";
+import {
+  carriesPublisher,
+  bearer,
+  same,
+  sha256,
+  wellFormed,
+} from "./tokens.ts";
 import type { Access, AuthComposition } from "./auth/compose.ts";
 import { configUnavailable, isOAuthRoute } from "./auth/compose.ts";
 import {
@@ -52,6 +58,7 @@ const NOT_ADMITTED: [string, string, number] = [
   403,
 ];
 const MEMBER_ADMIN_ROUTES = new Set([
+  "publisher",
   "invites",
   "members",
   "invites/revoke",
@@ -204,7 +211,7 @@ const legacyWorker = {
       env: Readonly<Record<string, unknown>>,
     ) => ClerkMcpPort | undefined,
   ): Promise<Response> {
-    if (bearer(request)?.startsWith("fpt_")) {
+    if (carriesPublisher(request)) {
       const route = routeOf(new URL(request.url).pathname);
       if (route === "inventory" || route === "apply")
         return unauthorized(request, "UNKNOWN_COMMAND", "Unknown route", 404);
@@ -396,7 +403,6 @@ const legacyWorker = {
       return refuseUnadmitted(request);
     if (
       isAdminRoute(routeName) &&
-      !(routeName === "publisher" && wellFormed(presented)) &&
       !memberAdminDevice &&
       !(await isAdmin(presented, env.ADMIN_TOKEN))
     ) {
