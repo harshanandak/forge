@@ -165,12 +165,12 @@ test.skipIf(process.platform !== "linux")(
         ok: true,
         result: { files: ["sample"], truncated: false },
       });
-      substituted = last;
-      expect(await run("read", { name: "sample" })).toEqual(denied);
-      substituted = undefined;
       replay = true;
       expect((await run("list")).ok).toBe(false);
       replay = false;
+      substituted = last;
+      expect(await run("read", { name: "sample" })).toEqual(denied);
+      substituted = undefined;
       expect(await run("read", { name: "sample" })).toMatchObject({
         ok: true,
         result: { text: content },

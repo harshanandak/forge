@@ -87,7 +87,8 @@ export async function deviceCall(
     warnings: [],
     result,
   });
-  if (!deviceCommands.some((entry) => entry.op === op)) return denied;
+  const command = deviceCommands.find((entry) => entry.op === op);
+  if (!command) return denied;
   const id = randomUUID();
   let held: ReturnType<typeof files.lock> | undefined;
   try {
@@ -97,12 +98,8 @@ export async function deviceCall(
     if (!/^\d{10} \d{13}$/.test(value)) return denied;
     const count = Number(value.slice(0, 10));
     if (!foreground || request.caller !== "human") {
-      files.write(
-        counter,
-        String(Math.min(count + 1, 9999999999)).padStart(10, "0") +
-          " " +
-          Date.now(),
-      );
+      const next = String(Math.min(count + 1, 9999999999)).padStart(10, "0");
+      files.write(counter, next + " " + Date.now());
       return denied;
     }
     if (!files.appendAudit) return denied;
@@ -120,15 +117,10 @@ export async function deviceCall(
         return denied;
       const path = "path" in input ? input.path : undefined;
       const name = "name" in input ? input.name : undefined;
-      const key =
-        op === "device.choose"
-          ? "path"
-          : op === "device.read"
-            ? "name"
-            : undefined;
+      const args = command.declaration.args ?? [];
       if (
-        Object.keys(input).length !== (key ? 1 : 0) ||
-        (key && !Object.hasOwn(input, key))
+        Object.keys(input).length !== args.length ||
+        args.some((key) => !Object.hasOwn(input, key))
       )
         return denied;
       const identity = {
@@ -231,13 +223,8 @@ export async function deviceCall(
     const result = await perform().catch(() => denied);
     try {
       held ??= files.lock();
-      files.appendAudit(
-        JSON.stringify({
-          kind: "result",
-          id,
-          outcome: result.ok ? "allowed" : "refused",
-        }),
-      );
+      const outcome = result.ok ? "allowed" : "refused";
+      files.appendAudit(JSON.stringify({ kind: "result", id, outcome }));
       return result;
     } catch {
       if (result.ok && op === "device.forget")
@@ -249,13 +236,9 @@ export async function deviceCall(
         try {
           forget(files);
         } catch {
-          return {
-            ...denied,
-            error: {
-              ...denied.error,
-              message: "A folder may still be chosen. Run forge device forget.",
-            },
-          };
+          const message =
+            "A folder may still be chosen. Run forge device forget.";
+          return { ...denied, error: { ...denied.error, message } };
         }
       }
       return denied;
