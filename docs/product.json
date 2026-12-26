@@ -181,6 +181,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "block.revoke",
+          "cli": "forge block revoke",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "block.enroll",
           "cli": "forge block enroll",
           "mcp": { "exposure": "human-only" }

@@ -397,15 +397,18 @@ test("block.dev reports the same invalid docs error as block.check", async () =>
         context,
       );
       if (check.ok) throw new Error("Invalid docs passed block.check");
-      const dev = (
-        await runBlockDev(
-          root,
-          { path, watch: false },
-          { catalog: assembly.catalog },
-        )
-      ).events[0]!;
-      expect(dev.error?.code).toEqual(check.error?.code);
-      expect(dev.error?.message).toEqual(check.error?.message);
+      for (const run of [{}, { op: "sample.run", input: { name: "Ada" } }]) {
+        const dev = (
+          await runBlockDev(
+            root,
+            { path, watch: false, ...run },
+            { catalog: assembly.catalog, approve: allowApproval },
+          )
+        ).events[0]!;
+        expect(dev.error?.code).toEqual(check.error?.code);
+        expect(dev.error?.message).toEqual(check.error?.message);
+        expect(dev.result).toBeUndefined();
+      }
       expect(existsSync(join(root, ".forge", "config.yaml"))).toBe(false);
     } finally {
       await assembly.close();

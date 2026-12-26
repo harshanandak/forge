@@ -9,6 +9,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { captureBlock, type CapturedBlock } from "../core/catalog/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { ForgeError } from "../generated/types.ts";
+import { checkBlockDocs } from "./block-docs.ts";
 import { blockCapture, resolveConfiguredBlock, sourceFor } from "./capture.ts";
 import { dispatch } from "../surface/dispatch.ts";
 import type { SurfaceCatalog } from "../surface/catalog.ts";
@@ -209,7 +210,11 @@ export async function runBlockDev(
         watcher = watchDirectory(folder, changed).on("error", folderChanged);
         reattach = false;
       }
-      if (input.op !== undefined) captured = captureBlock(folder, blockCapture);
+      if (input.op !== undefined) {
+        captured = captureBlock(folder, blockCapture);
+        const { docs, operations } = captured.manifest;
+        checkBlockDocs(captured.text(docs), Object.keys(operations), docs);
+      }
       const digest = captured?.digest ?? (await check());
       if (dedupe && !lastFailed && digest === lastDigest) return;
       lastDigest = digest;
