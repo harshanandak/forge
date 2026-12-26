@@ -437,6 +437,20 @@ for (const mode of ["auto-act", "auto-clean", "auto-review-missing"])
     expect(f.roles()).toHaveLength(mode === "auto-clean" ? 2 : 4);
   });
 
+test("auto routes a P0-only review to a fixer responsible for that severity", () => {
+  const f = autoFixture("auto-p0");
+  change(f, ["tools/changed.ts"]);
+  const result = f.auto();
+  expect(f.roles()).toEqual(["tester", "reviewer", "fixer", "tester"]);
+  const report = String(result.lines[1]!.reply);
+  const finding = readFileSync(report, "utf8").split("\n")[1]!;
+  expect(finding).toStartWith("P0:");
+  const prompt = f.attempts()[2]!.prompt;
+  expect(prompt).toContain(report.replaceAll("\\", "/"));
+  expect(prompt.split("\n").find((line) => line.includes(report.replaceAll("\\", "/")))).toContain(finding.split(":")[0]!);
+  expect(result.lines.at(-1)?.outcome).toBe("ready");
+});
+
 test("auto hands reviewer findings to the final tester before accepting PASS", () => {
   const f = autoFixture("auto-handoff");
   change(f, ["tools/changed.ts"]);
