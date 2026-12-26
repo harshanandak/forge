@@ -1,8 +1,6 @@
-import { chmodSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createCloneFiles } from "../adapters/fs/clone-files.ts";
 import { realpath } from "../adapters/fs/index.ts";
+import { addMissingLine } from "../adapters/fs/missing-line.ts";
 import { nearestCheckoutRoot } from "../adapters/vcs-git/index.ts";
 import type { Warning } from "../generated/types.ts";
 import type { ProcessPort } from "../ports/process.ts";
@@ -10,39 +8,16 @@ import { localGitEnv } from "./local-git.ts";
 
 const STORE = ".forge/state.sqlite";
 const STORE_FILES = ["", "-journal", "-wal", "-shm"].map((end) => STORE + end);
-const EXCLUDE = "info/exclude";
 const RETRY_WAITS_MS = [50, 50, 100];
-
-function addRule(common: string, rule: string): void {
-  const files = createCloneFiles({
-    projectRoot: common,
-    gitDirectory: common,
-    commonDirectory: common,
-    read: true,
-    write: true,
-    signal: new AbortController().signal,
-  });
-  const before = files.read(EXCLUDE, 1_048_576, "common") ?? null;
-  if (before?.split(/\r?\n/).includes(rule)) return;
-  const path = join(common, EXCLUDE);
-  const mode = before === null ? 0o600 : statSync(path).mode & 0o777;
-  if ((mode & 0o200) === 0) throw new Error("The exclude file is read-only");
-  const gap = !before || before.endsWith("\n") ? "" : "\n";
-  files.write(EXCLUDE, `${before ?? ""}${gap}${rule}\n`, {
-    area: "common",
-    expected: before,
-  });
-  chmodSync(path, mode);
-}
 
 async function addRuleWhenFree(common: string, rule: string): Promise<void> {
   for (const wait of RETRY_WAITS_MS)
     try {
-      return addRule(common, rule);
+      return addMissingLine(common, "info/exclude", rule);
     } catch {
       await sleep(wait);
     }
-  addRule(common, rule);
+  addMissingLine(common, "info/exclude", rule);
 }
 
 export async function excludeStore(

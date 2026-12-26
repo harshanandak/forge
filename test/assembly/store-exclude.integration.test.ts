@@ -23,12 +23,7 @@ import type { ResultEnvelope } from "../../src/generated/types.ts";
 setDefaultTimeout(60_000);
 
 const bin = resolve("dist/bin/forge.js");
-const supervision = {
-  cleanupTimeoutMs: 2_000,
-  pollIntervalMs: 20,
-  drainTimeoutMs: 1_000,
-  maxConcurrent: 1,
-};
+const excluder = resolve("test/fixtures/exclude-store.ts");
 const windows = process.platform === "win32";
 const rule = "/.forge/state.sqlite*";
 const sidecars = ["-journal", "-wal", "-shm"];
@@ -68,8 +63,8 @@ function fixture(folder = "", repository = true) {
     mkdirSync(join(top, ".git/info"), { recursive: true });
     writeFileSync(exclude, "");
   }
-  async function call(args: string[], cwd = root) {
-    const child = spawn("node", [bin, ...args], {
+  async function run(program: string, args: string[], cwd: string) {
+    const child = spawn(program, args, {
       cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -83,8 +78,10 @@ function fixture(folder = "", repository = true) {
       child.on("error", fail);
       child.on("close", done);
     });
-    return JSON.parse(stdout) as ResultEnvelope;
+    return stdout;
   }
+  const call = async (args: string[], cwd = root) =>
+    JSON.parse(await run("node", [bin, ...args], cwd)) as ResultEnvelope;
   function noticed(result: ResultEnvelope) {
     expect(result).toMatchObject({ ok: true });
     return result.warnings.filter(({ code }) =>
@@ -124,13 +121,8 @@ function fixture(folder = "", repository = true) {
         db.close();
       }
     },
-    async exclusion() {
-      const { excludeStore } =
-        await import("../../src/assembly/store-exclude.ts");
-      const { createProcessPort } =
-        await import("../../src/adapters/process/index.ts");
-      return excludeStore(root, createProcessPort({ supervision }), env);
-    },
+    exclusion: async () =>
+      (await run(process.execPath, [excluder, root], resolve("."))).trim(),
     [Symbol.dispose]: () => rmSync(work, { recursive: true, force: true }),
   };
 }
@@ -244,10 +236,11 @@ test("a rule that a .gitignore overrides warns and is not added twice", async ()
   expect(f.rules()).toEqual([rule]);
 });
 
-test("two first writes at once leave one valid exclude file and no warning", async () => {
+test("two processes at once leave one valid exclude file and no warning", async () => {
   using f = fixture();
   writeFileSync(f.exclude, "*.log");
-  expect(await Promise.all([f.write(), f.write()])).toEqual([[], []]);
+  const outcomes = await Promise.all([f.exclusion(), f.exclusion()]);
+  expect(outcomes).toEqual(["none", "none"]);
   expect(readFileSync(f.exclude, "utf8")).toBe(`*.log\n${rule}\n`);
 });
 
@@ -272,14 +265,14 @@ test("a linked exclude file is not followed and the write succeeds with one warn
 test("a project outside Git gets no rule and no warning", async () => {
   using f = fixture("", false);
   expect(await f.write()).toEqual([]);
-  expect(await f.exclusion()).toBeUndefined();
+  expect(await f.exclusion()).toBe("none");
   expect(existsSync(join(f.top, ".git"))).toBe(false);
 });
 
 test("a bare repository gets no rule and no warning", async () => {
   using f = fixture();
   f.git("config", "core.bare", "true");
-  expect(await f.exclusion()).toBeUndefined();
+  expect(await f.exclusion()).toBe("none");
   expect(readFileSync(f.exclude, "utf8")).toBe("");
 });
 
@@ -287,5 +280,5 @@ test("Git metadata that cannot be read gives one warning instead of a failure", 
   using f = fixture();
   rmSync(join(f.top, ".git"), { recursive: true });
   writeFileSync(join(f.top, ".git"), "gitdir: missing\n");
-  expect(await f.exclusion()).toMatchObject({ code: "STORE_NOT_IGNORED" });
+  expect(await f.exclusion()).toBe("STORE_NOT_IGNORED");
 });
