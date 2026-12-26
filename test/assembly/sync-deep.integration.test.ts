@@ -130,7 +130,7 @@ test("deep sync", async () => {
         "--session",
         c.env.FORGE_SESSION,
         "--ttl-ms",
-        "7200000",
+        c === b && process.env["AREA"] === "expire" ? "3000" : "7200000",
       );
       if (typeof minted["token"] !== "string")
         throw new Error("Missing device credential");
@@ -158,6 +158,37 @@ test("deep sync", async () => {
         ),
       );
     const area = process.env["AREA"] ?? "race";
+    if (area === "skew") {
+      for (const hours of [-48, 48]) {
+        const hook = join(dir, "clock.cjs");
+        writeFileSync(
+          hook,
+          `const Real=Date;global.Date=class extends Real{static now(){return Real.now()+${hours * 3600000}}constructor(...a){super(...(a.length?a:[global.Date.now()]))}}`,
+        );
+        const env: NodeJS.ProcessEnv = b.env;
+        env["NODE_OPTIONS"] = "--require=" + hook;
+        const reply = await b.run([
+          "issue",
+          "create",
+          "--title",
+          "clock" + hours,
+        ]);
+        delete env["NODE_OPTIONS"];
+        const rows = (await a.issue("list"))["items"] as { title: string }[];
+        console.log(
+          hours,
+          reply.ok ? "ok" : reply.error.code,
+          rows.filter((x) => x.title === "clock" + hours).length,
+        );
+      }
+    }
+    if (area === "expire") {
+      await Bun.sleep(3200);
+      const denied = await b.run(["issue", "create", "--title", "expired"]);
+      console.log("expired", denied.ok ? "ok" : denied.error.code);
+      expect(denied.ok).toBe(false);
+      expect((await a.issue("list"))["items"]).toHaveLength(1);
+    }
     if (area === "dep") {
       const target = await create(b, "target");
       await a.issue("claim", { id });
