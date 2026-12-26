@@ -185,6 +185,38 @@ export function entryKind(
   }
 }
 
+function checkedListing<T>(
+  root: string,
+  path: string,
+  links: FinalLink,
+  read: (target: string) => T,
+): T {
+  const target = resolveIn(root, path, links);
+  const before = lstatSync(target, { bigint: true });
+  const changed = () => escape(path, "directory changed during listing");
+  if (!before.isDirectory()) throw changed();
+  function verify() {
+    try {
+      const current = resolveIn(root, path, links);
+      const after = lstatSync(current, { bigint: true });
+      if (
+        current !== target ||
+        !after.isDirectory() ||
+        before.dev !== after.dev ||
+        (before.ino !== 0n && after.ino !== 0n && !sameFile(before, after))
+      )
+        throw changed();
+    } catch {
+      throw changed();
+    }
+  }
+  try {
+    return read(target);
+  } finally {
+    verify();
+  }
+}
+
 export interface BoundedDirectoryEntries {
   readonly names: readonly string[];
   readonly truncated: boolean;
@@ -199,8 +231,8 @@ export function listBoundedEntries(
   const names: string[] = [];
   let truncated = false;
   let error: string | undefined;
-  try {
-    const opened = opendirSync(resolveIn(root, path, "refuse-all"));
+  function read(target: string) {
+    const opened = opendirSync(target);
     try {
       for (;;) {
         const item = opened.readSync();
@@ -214,8 +246,12 @@ export function listBoundedEntries(
     } finally {
       opened.closeSync();
     }
+  }
+  try {
+    checkedListing(root, path, "refuse-all", read);
   } catch (cause) {
     error = errorCode(cause) ?? "REFUSED";
+    if (error === "REFUSED") return { names: [], truncated: false, error };
   }
   return {
     names: names.sort(),
@@ -544,9 +580,7 @@ export function nodeConfigFiles(
       }
     },
     list(dir, maxEntries) {
-      try {
-        const links = options.strict ? "refuse-all" : "follow";
-        const target = resolveIn(root, dir, links);
+      function read(target: string) {
         if (maxEntries === undefined) return readdirSync(target).sort();
         const entries: string[] = [];
         const opened = opendirSync(target);
@@ -565,6 +599,10 @@ export function nodeConfigFiles(
         } finally {
           opened.closeSync();
         }
+      }
+      try {
+        const links = options.strict ? "refuse-all" : "follow";
+        return checkedListing(root, dir, links, read);
       } catch (error) {
         if (errorCode(error) === "ENOENT") return [];
         throw error;
