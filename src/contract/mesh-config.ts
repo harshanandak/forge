@@ -76,7 +76,7 @@ function publicKey(value: unknown) {
         .trim()
         .replaceAll("\n", "") === pem.replace(/[\r\n]/g, "")
     )
-      return value;
+      return pem;
   } catch {
     return invalidMeshConfig();
   }

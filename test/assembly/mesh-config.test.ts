@@ -77,6 +77,21 @@ for (const role of ["hub", "worker"])
     },
     5000,
   );
+test("a second write replaces the saved config", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  writeMeshNodeConfig(dir, { ...config, role: "worker" });
+  expect(readMeshNodeConfig(dir).role).toBe("worker");
+}, 5000);
+test("a key with spaces around it still resolves", () => {
+  const dir = deviceDir();
+  const publicKeyPem = `  ${peerPem}  `;
+  writeMeshNodeConfig(dir, { ...config, peers: [{ ...peer, publicKeyPem }] });
+  expect(
+    resolvePinnedPeer(readMeshNodeConfig(dir), "other")?.publicKey
+      .asymmetricKeyType,
+  ).toBe("ed25519");
+}, 5000);
 test(
   "disabled config resolves no peer",
   () =>
@@ -186,7 +201,7 @@ for (const kind of ["symlink", "directory", "oversize", "json", "shape"])
       const dir = deviceDir();
       writeMeshNodeConfig(dir, config);
       const path = join(dir, "mesh-node.json");
-      unlinkSync(path);
+      if (kind === "directory" || kind === "symlink") unlinkSync(path);
       if (kind === "directory") mkdirSync(path);
       else if (kind === "symlink") symlinkSync(root, path, "junction");
       else
