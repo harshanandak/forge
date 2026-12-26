@@ -6285,7 +6285,8 @@ const operations: Operations<WorkOperations> = {
             .filter((line) => /^hostname\s/i.test(line));
           const resolved = lines.length === 1 ? lines[0]!.slice(8).trim() : "";
           return validHost.test(resolved)
-            ? resolved.toLowerCase() + pin.slice(host.length)
+            ? resolved.toLowerCase().replace(/^ssh\.github\.com$/, "github.com") +
+                pin.slice(host.length)
             : pin;
         } catch {
           return pin;

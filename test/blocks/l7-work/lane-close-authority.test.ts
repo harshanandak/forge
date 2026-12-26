@@ -1642,6 +1642,18 @@ test("SSH alias closes against the resolved PR repository", async () => {
   }
 }, 30000);
 
+for (const host of ["github.com", "github-work"])
+  test(`SSH over port 443 closes against github.com for ${host}`, async () => {
+    const f = await fixture();
+    try {
+      f.flags.origin = `git@${host}:example/repo.git`;
+      f.flags.hostname = "ssh.github.com";
+      expect(await f.close()).toMatchObject({ removed: true });
+    } finally {
+      await f.dispose();
+    }
+  }, 30000);
+
 test("SSH alias pointing elsewhere refuses cleanup", async () => {
   const f = await fixture();
   try {
