@@ -534,12 +534,9 @@ test("integration: a 1,200-note device restores page by page and is searched ins
     );
   }
   const agent = { caller: "agent" as const };
+  const query = words.slice(0, 45).join(" ");
   const found = done(
-    await h.call(
-      "memory.search",
-      { query: words.slice(0, 45).join(" "), limit: 5 },
-      agent,
-    ),
+    await h.call("memory.search", { query, limit: 5 }, agent),
   ) as { hits: unknown[]; scanned: number; next?: string };
   expect(found.hits).toHaveLength(5);
   expect(found.scanned).toBe(1000);
@@ -548,7 +545,7 @@ test("integration: a 1,200-note device restores page by page and is searched ins
     await h.call(
       "memory.search",
       {
-        query: "topic3",
+        query,
         limit: 5,
         cursor: `${found.next!.split(":")[0]}:201:0`,
       },

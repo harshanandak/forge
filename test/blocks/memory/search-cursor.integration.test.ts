@@ -16,7 +16,7 @@ interface Page {
 const agent = { caller: "agent" } as const;
 const DEVICE_NOTES = 5;
 const REFUSAL =
-  "This cursor belongs to a search over other levels or projects; repeat that search's level and projects";
+  "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor";
 
 async function project(name: string, deviceRoot?: string): Promise<Harness> {
   const harness = await openHarness(
@@ -95,20 +95,68 @@ test("integration: a fresh search after the walk finds the first project note", 
   expect(ids(await search(h, { limit: 50 }))).toContain(note);
 });
 
-test("integration: an older cursor works for a project with notes and is refused for one that was empty", async () => {
-  const { h, device } = await emptyProject();
+test("integration: a cursor from an older build is refused whether or not the project has notes", async () => {
+  const { h } = await emptyProject();
   const old = oldCursor(["device"], `${DEVICE_NOTES + 1}:2`);
   await refused(h, { cursor: old });
   const note = await add(h, "heron nest in the project", "project");
   await refused(h, { cursor: old });
   const prefix = note.slice(0, note.lastIndexOf("/"));
-  const whole = ids(await search(h, { limit: 50 }));
-  const page = await search(h, {
+  await refused(h, {
     cursor: oldCursor(["device", prefix], `${DEVICE_NOTES + 1}.2:2`),
-    limit: 50,
   });
-  expect(ids(page)).toEqual(whole.slice(2));
-  expect(whole).toHaveLength(device.length + 1);
+});
+
+const FILTERS = { scope: "alpha", tag: "fact", trust: "unreviewed" } as const;
+for (const [name, changed] of [
+  ["query", { query: "sighting" }],
+  ["scope", { scope: "beta" }],
+  ["tag", { tag: "rule" }],
+  ["trust", { trust: "owner" }],
+] as const)
+  test(`integration: a cursor is refused when the ${name} changes, is dropped or is added`, async () => {
+    const h = await project("alpha");
+    for (let index = 0; index < DEVICE_NOTES; index += 1)
+      done(
+        await h.call(
+          "memory.add",
+          {
+            text: `heron sighting ${index}`,
+            level: "device",
+            scope: "alpha",
+            tags: ["fact"],
+          },
+          agent,
+        ),
+      );
+    const filtered = await search(h, FILTERS);
+    const plain = await search(h);
+    expect(filtered.next).toBeDefined();
+    expect(plain.next).toBeDefined();
+    await refused(h, { ...FILTERS, ...changed, cursor: filtered.next });
+    await refused(h, { ...changed, cursor: plain.next });
+    if (name !== "query") {
+      const { [name]: _dropped, ...kept } = FILTERS;
+      await refused(h, { ...kept, cursor: filtered.next });
+    }
+    const rest = await search(h, {
+      ...FILTERS,
+      cursor: filtered.next,
+      limit: 50,
+    });
+    expect(new Set([...ids(filtered), ...ids(rest)]).size).toBe(DEVICE_NOTES);
+    expect(rest.next).toBeUndefined();
+  });
+
+test("integration: spellings that search for the same terms share a cursor", async () => {
+  const { h, first } = await emptyProject();
+  const same = await search(h, { cursor: first.next });
+  const respelled = await search(h, {
+    query: "The HERONS",
+    cursor: first.next,
+  });
+  expect(ids(respelled)).toEqual(ids(same));
+  expect(same.hits).toHaveLength(2);
 });
 
 test("integration: an empty project's cursor is refused when altered or used for other levels or another project", async () => {

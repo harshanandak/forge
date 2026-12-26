@@ -46,9 +46,13 @@ function summarize(result: SearchResult) {
   };
 }
 
-const deviceCursor = (cursor: string) =>
+const deviceCursor = (
+  cursor: string,
+  wanted: readonly string[],
+  scope: string | null = null,
+) =>
   `${createHash("sha256")
-    .update(JSON.stringify([null, "device"]))
+    .update(JSON.stringify([null, wanted, scope, null, null, "device"]))
     .digest("hex")
     .slice(0, 16)}:${cursor}`;
 
@@ -210,7 +214,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 8,
     scanned: 10,
     truncated: true,
-    next: deviceCursor("13:3"),
+    next: deviceCursor("13:3", ["forge", "search"]),
   });
 
   const p1 = await search({
@@ -239,7 +243,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: deviceCursor("13:2"),
+    next: deviceCursor("13:2", ["forge", "search"], "forge"),
   });
 
   const p2 = await search({
@@ -261,7 +265,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: deviceCursor("13:4"),
+    next: deviceCursor("13:4", ["forge", "search"], "forge"),
   });
 
   const p3 = await search({
@@ -291,7 +295,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: deviceCursor("13:6"),
+    next: deviceCursor("13:6", ["forge", "search"], "forge"),
   });
 
   expect(
@@ -488,7 +492,7 @@ test("memory.search skips non-query term entries and avoids redundant replacer r
       query: "nonexistenttermxyz",
       scope: "forge",
       limit: 5,
-      cursor: deviceCursor("1201:5"),
+      cursor: deviceCursor("1201:5", ["nonexistenttermxyz"], "forge"),
     },
     services,
   })) as SearchResult;
@@ -534,7 +538,11 @@ test("memory.search still hides a scored note replaced by a newer out-of-window 
 
   resetCounts(state.counts);
   const oldWindow = (await entry["memory.search"]!({
-    input: { query: "rareneedle", scope: "forge", cursor: deviceCursor("6:0") },
+    input: {
+      query: "rareneedle",
+      scope: "forge",
+      cursor: deviceCursor("6:0", ["rareneedle"], "forge"),
+    },
     services,
   })) as SearchResult;
   expect(oldWindow.hits).toEqual([]);
