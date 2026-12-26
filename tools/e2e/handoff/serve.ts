@@ -36,11 +36,10 @@ const MAX_COMMAND_BYTES = 512 * 1024;
 const STATE_FILE = "project.json";
 const DATABASE_FILE = "project.sqlite";
 const PRINCIPAL_PATTERN = /^[!-~]{1,200}$/;
-const TOOL_OPS = new Map(
-  [...MCP_TOOLS, ...MEMORY_TOOLS, ...BLOCK_TOOLS].map((tool) => [
-    tool.name,
-    tool.op,
-  ]),
+const TOOLS = [...MCP_TOOLS, ...MEMORY_TOOLS, ...BLOCK_TOOLS];
+const TOOL_OPS = new Map(TOOLS.map((tool) => [tool.name, tool.op]));
+const READ_OPS = new Set(
+  TOOLS.filter((tool) => tool.annotations.readOnlyHint).map((tool) => tool.op),
 );
 
 export interface HandoffServeOptions {
@@ -481,6 +480,7 @@ async function command(project: Project, text: string): Promise<Response> {
       body: mcpCommandBody(op, input, parsed.principal, requestId),
     }),
   );
+  if (!READ_OPS.has(op)) await project.alarm();
   return resolved.kind === "keyed"
     ? explainIntentConflict(forwarded)
     : forwarded;
@@ -520,10 +520,9 @@ export async function startHandoffServer(
           return refusal(405, "INPUT_INVALID", "POST is required");
         const text = await readBody(request);
         if (text instanceof Response) return text;
-        if (pathname === "/inspect") return inspect(project, text);
-        const response = await command(project, text);
-        await project.alarm();
-        return response;
+        return pathname === "/inspect"
+          ? inspect(project, text)
+          : command(project, text);
       },
       error() {
         return refusal(500, "INTERNAL", "Server error");

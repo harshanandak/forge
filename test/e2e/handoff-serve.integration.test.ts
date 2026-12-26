@@ -1,4 +1,5 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import {
   mkdtempSync,
   readFileSync,
@@ -363,6 +364,30 @@ test("handoff checkpoints comment history and reads it after restart", async () 
       await command(server, "issue_comment", { id, body: "After restart" }),
     );
   } finally {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("handoff reads leave the database alone when maintenance is due", async () => {
+  const dir = stateDir("reads");
+  const server = await startHandoffServer({ stateDir: dir });
+  const watcher = new Database(join(dir, "project.sqlite"), { readonly: true });
+  const version = () => watcher.query("PRAGMA data_version").get();
+  try {
+    const { id } = resultOf<Created>(
+      await command(server, "issue_create", { title: "Idle" }),
+    );
+    setSystemTime(new Date(Date.now() + 120_000));
+    const before = version();
+    resultOf(await command(server, "issue_show", { id }));
+    resultOf(await command(server, "issue_list", {}));
+    expect(version()).toEqual(before);
+    resultOf(await command(server, "issue_comment", { id, body: "Write" }));
+    expect(version()).not.toEqual(before);
+  } finally {
+    setSystemTime();
+    watcher.close();
     await server.close();
     rmSync(dir, { recursive: true, force: true });
   }
