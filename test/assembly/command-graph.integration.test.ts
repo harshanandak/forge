@@ -486,11 +486,11 @@ function expandedSchema(schema: Record<string, unknown>) {
 test.each([
   [
     "legacy",
-    "e8cea51bc0a845feab89d77ecd0a6d4dfa841d5c6b44644467f8c86390642566",
+    "c05aec34aeb7a517486faea8c184a4545f9341ca37268f67d9c84467d1a732b9",
   ],
   [
     "compact",
-    "25d39c88b56b6c4321ed9dbe9d8c107849d428b36dab1f9b21970ab63ab56d7b",
+    "090d845f22d3ab8be0d35b999edbfc9563974f95efca258b93de85b0b0129800",
   ],
 ] as const)(
   "inlining preserves every %s tool, field, required list, enum and limit",
@@ -520,6 +520,7 @@ test.each([
 const SHIPPED_MCP_TOOL_NAMES = [
   "block_add",
   "block_check",
+  "block_new",
   "catalog_call",
   "catalog_describe",
   "catalog_list",

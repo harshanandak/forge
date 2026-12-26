@@ -153,7 +153,7 @@ test("block.new rejects invalid block ids and malformed operation names", () => 
     expectFailureCode(
       () =>
         createBlockScaffold(root, {
-          path: join(tmpdir(), "forge-block-outside-abs"),
+          path: join(tmpdir(), "sample-block-outside"),
         }),
       "INPUT_INVALID",
     );
