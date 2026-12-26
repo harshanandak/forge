@@ -1,3 +1,4 @@
+import { framesSettled } from "../../cloud/src/binding-socket.ts";
 import { clerkMcpRoute } from "../../cloud/src/clerk-mcp.ts";
 import { test, expect, setDefaultTimeout } from "bun:test";
 import { fixture, probe } from "./v3-project.fixture.ts";
@@ -223,6 +224,17 @@ for (const org of ["personal", "work"])
         }
       }
       const stale = await proof(await challenge());
+      const upgrade = await f.fetch(
+        f.request("sync", undefined, {
+          ...(await proof(await challenge())),
+          upgrade: "websocket",
+        }),
+      );
+      expect(upgrade.status).toBe(101);
+      const socket = f.socketHub.open()[0]!;
+      f.project().webSocketMessage(socket, "ping");
+      await framesSettled(socket);
+      expect(socket.sent).toEqual(["pong"]);
       bindOrgProject(
         db,
         createOrg(db, org === "work" ? "personal" : "work", 3).orgId,
@@ -231,6 +243,10 @@ for (const org of ["personal", "work"])
       );
       await denied(stale);
       bindOrgProject(db, zone, "a", 5);
+      f.project().webSocketMessage(socket, "ping");
+      await framesSettled(socket);
+      expect(socket.sent).toEqual(["pong"]);
+      expect(socket.readyState).toBe(3);
       await denied(stale);
     } finally {
       f.db.close();

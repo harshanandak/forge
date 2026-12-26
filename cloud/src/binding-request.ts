@@ -1,3 +1,4 @@
+import { rememberUpgrade } from "./binding-socket.ts";
 import { grantMcp, checkMcp, refusal as refuse } from "./binding-mcp.ts";
 import {
   verifyBindingSignature,
@@ -170,17 +171,13 @@ export async function bindingRequest(
       },
     });
     if (!result.ok) return refuse();
-    if (route === "bindingrpc")
-      return grantMcp(
-        owner,
-        rpcOwner,
-        async () =>
-          Boolean(await context.member(project, binding.principalId)) &&
-          (await enrollment(db, env, project, projectId))?.fence ===
-            scope.fence &&
-          Date.now() < binding.exp * 1000 &&
-          live(),
-      );
+    const current = async () =>
+      Boolean(await context.member(project, binding.principalId)) &&
+      (await enrollment(db, env, project, projectId))?.fence === scope.fence &&
+      Date.now() < binding.exp * 1000 &&
+      live();
+    if (route === "bindingrpc") return grantMcp(owner, rpcOwner, current);
+    if (route === "sync") rememberUpgrade(request, current);
     return undefined;
   } catch {
     return refuse();

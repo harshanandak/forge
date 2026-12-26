@@ -1,3 +1,4 @@
+import { attachBinding, needsBinding, checkedFrame } from "./binding-socket.ts";
 import { bindingRequest } from "./binding-request.ts";
 import { applyV3 } from "./v3-apply.ts";
 import { inventoryPageV3 } from "./v3-inventory.ts";
@@ -1902,6 +1903,7 @@ export class Project {
       epoch: syncEpoch(image.root),
       helloed: false,
     };
+    attachBinding(request, server);
     this.#sockets.accept(server, [tag]);
     server.serializeAttachment(attachment);
     this.#syncAttachments.set(server, attachment);
@@ -1957,12 +1959,14 @@ export class Project {
     for (const [socket, pending] of this.#pendingFrames) {
       this.#pendingFrames.delete(socket);
       if (socket.readyState !== 1) continue;
-      if (pending.push && this.#liveAttachment(socket))
-        this.#send(socket, pending.push);
+      const push = pending.push;
+      if (push && needsBinding(this.#env, this.#ownProjects))
+        void checkedFrame(socket, () => this.#send(socket, push));
+      else if (push && this.#liveAttachment(socket)) this.#send(socket, push);
       if (socket.readyState === 1 && pending.hello !== undefined)
-        this.webSocketMessage(socket, pending.hello);
+        void this.webSocketMessage(socket, pending.hello);
       if (socket.readyState === 1 && pending.ping)
-        this.webSocketMessage(socket, "ping");
+        void this.webSocketMessage(socket, "ping");
     }
   }
 
@@ -2003,6 +2007,11 @@ export class Project {
             ? text
             : syncPositionFrame("resync", epoch, image.head);
       }
+      return;
+    }
+    if (needsBinding(this.#env, this.#ownProjects)) {
+      for (const socket of open)
+        void checkedFrame(socket, () => this.#send(socket, text));
       return;
     }
     const live: { socket: DurableSocket; attachment: SyncAttachment }[] = [];
@@ -2086,6 +2095,14 @@ export class Project {
   }
 
   webSocketMessage(socket: DurableSocket, message: unknown): void {
+    if (needsBinding(this.#env, this.#ownProjects))
+      return void checkedFrame(socket, () =>
+        this.#receiveFrame(socket, message),
+      );
+    this.#receiveFrame(socket, message);
+  }
+
+  #receiveFrame(socket: DurableSocket, message: unknown): void {
     if (reserved(this.#id?.name)) return;
     if (this.#pendingRevokes > 0) {
       const pending = this.#pendingFor(socket);
