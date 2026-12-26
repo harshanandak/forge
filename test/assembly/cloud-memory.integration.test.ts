@@ -29,6 +29,7 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
+import { collectStableDecisions } from "../../src/assembly/project-preflight.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { runCli } from "../../src/surface/cli.ts";
@@ -226,7 +227,10 @@ async function machine(
   decisions?: object,
 ) {
   const s = fx.sandbox();
-  writeFileSync(join(s.root, ".forge", "config.yaml"), memoryConfig(searchMs, decisions));
+  writeFileSync(
+    join(s.root, ".forge", "config.yaml"),
+    memoryConfig(searchMs, decisions),
+  );
   const bind = async (now = Date.now()) => {
     writeFileSync(
       s.binding,
@@ -1634,28 +1638,52 @@ for (const [name, open] of [
           text: "Second decision",
         }),
       ).toMatchObject({ id: "ADR-002" });
-      expect(await cli(b, "list", { ...projectLevel, after: 1 })).toMatchObject({
-        decisions: [{ id: "ADR-002", text: { text: "Second decision" } }],
-      });
-    }));
+      expect(await cli(b, "list", { ...projectLevel, after: 1 })).toMatchObject(
+        {
+          decisions: [{ id: "ADR-002", text: { text: "Second decision" } }],
+        },
+      );
+    }),
+  );
 
 test("local decisions remain readable offline and only explicit project proposals can leave", async () => {
-  const m = await machine("laptop", { project: "a", fetch: never }, fx.entry(Date.now()), undefined, { idPattern: "ADR-NNN" });
+  const m = await machine(
+    "laptop",
+    { project: "a", fetch: never },
+    fx.entry(Date.now()),
+    undefined,
+    { idPattern: "ADR-NNN" },
+  );
   try {
-    expect(done(await m.call("decision.propose", proposal))).toMatchObject({ id: "ADR-001" });
+    expect(done(await m.call("decision.propose", proposal))).toMatchObject({
+      id: "ADR-001",
+    });
     const local = await m.call("decision.list", {});
     expect(done(local)).toMatchObject({ decisions: [{ id: "ADR-001" }] });
     expect(local.warnings).toEqual([]);
     await m.bind();
+    for (const status of ["adopted", "superseded"] as const)
+      expect(
+        await collectStableDecisions(
+          "decision.list",
+          async (op, input) => done(await m.call(op, input as object)),
+          status,
+        ),
+      ).toEqual([]);
     for (const input of [{}, { level: "device" }]) {
       const listed = await m.call("decision.list", input);
       expect(done(listed)).toEqual(done(local));
       expect(JSON.stringify(listed.warnings)).toContain("level=project");
-      const refused = await m.call("decision.propose", { ...proposal, ...input });
+      const refused = await m.call("decision.propose", {
+        ...proposal,
+        ...input,
+      });
       expect(refused.ok).toBe(false);
       expect(JSON.stringify(refused)).toContain("level=project");
     }
-    expect(JSON.stringify(await m.call("decision.adopt", { id: "ADR-001" }))).toContain("not supported yet for shared decisions");
+    expect(
+      JSON.stringify(await m.call("decision.adopt", { id: "ADR-001" })),
+    ).toContain("not supported yet for shared decisions");
     expect(m.calls).toEqual([]);
   } finally {
     await m.close();
@@ -1663,23 +1691,33 @@ test("local decisions remain readable offline and only explicit project proposal
 });
 
 for (const decisions of [{ idPattern: "D-NNN" }, { highest: 5 }, { count: 1 }])
-  test("incompatible decision numbering sends nothing " + JSON.stringify(decisions), async () => {
-    const m = await machine("laptop", { project: "a", fetch: never }, fx.entry(Date.now()), undefined, decisions);
-    try {
-      await m.bind();
-      for (const [op, input] of [
-        ["decision.propose", { ...proposal, ...projectLevel }],
-        ["decision.list", projectLevel],
-      ] as const) {
-        const result = await m.call(op, input);
-        expect(result.ok).toBe(false);
-        expect(JSON.stringify(result)).toContain("ADR-NNN");
+  test(
+    "incompatible decision numbering sends nothing " +
+      JSON.stringify(decisions),
+    async () => {
+      const m = await machine(
+        "laptop",
+        { project: "a", fetch: never },
+        fx.entry(Date.now()),
+        undefined,
+        decisions,
+      );
+      try {
+        await m.bind();
+        for (const [op, input] of [
+          ["decision.propose", { ...proposal, ...projectLevel }],
+          ["decision.list", projectLevel],
+        ] as const) {
+          const result = await m.call(op, input);
+          expect(result.ok).toBe(false);
+          expect(JSON.stringify(result)).toContain("ADR-NNN");
+        }
+        expect(m.calls).toEqual([]);
+      } finally {
+        await m.close();
       }
-      expect(m.calls).toEqual([]);
-    } finally {
-      await m.close();
-    }
-  });
+    },
+  );
 
 test("unreachable and expired decision reads never return empty success", () =>
   lone(never, async (m) => {

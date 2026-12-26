@@ -2,6 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "level": {
+      "enum": ["device", "project"],
+      "description": "On a connected project, explicitly choose project to share this decision. Device proposals are unsupported."
+    },
     "title": {
       "type": "string",
       "minLength": 1,

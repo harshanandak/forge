@@ -17,6 +17,19 @@ export type OpenLocalState = () => Promise<OwnedHandle<StateOwner | undefined>>;
 
 type Json = Record<string, unknown>;
 const SERVED: Readonly<Record<string, readonly string[]>> = {
+  "decision.list": ["level", "status", "after"],
+  "decision.propose": [
+    "level",
+    "title",
+    "text",
+    "consequences",
+    "premises",
+    "assumptions",
+    "evidence",
+    "rejectedAlternatives",
+    "revisitTrigger",
+    "rawTrail",
+  ],
   "memory.show": ["id", "source"],
   "memory.propose-forget": ["id", "source", "withdraw"],
   "memory.add": [
@@ -58,7 +71,16 @@ export function memoryRoute(
     input.source === "shared"
   )
     return "cloud";
-  if (declared === "memory.search")
+  if (declared === "decision.adopt")
+    return refused("Adoption is not supported yet for shared decisions.");
+  if (declared === "decision.propose")
+    return level === "project"
+      ? "cloud"
+      : refused(
+          "Use level=project to share a decision on this connected project. Nothing was sent or saved.",
+          "LEVEL_REQUIRED",
+        );
+  if (declared === "memory.search" || declared === "decision.list")
     return level === "project" ? "cloud" : "local";
   if (declared !== "memory.add" || level === "device") return "local";
   if (id !== undefined)
@@ -122,6 +144,71 @@ export function memoryCall(
   const own = `project/${project.id}/`;
   const { level: _level, ...search } = input as Json;
   admitFields(declared, input as Json, config, `${own}note-`);
+  if (declared === "decision.list" || declared === "decision.propose") {
+    const format = isObject(config) ? config.decisions : undefined;
+    if (
+      isObject(format) &&
+      ((format.idPattern ?? "ADR-NNN") !== "ADR-NNN" ||
+        (format.highest ?? 0) !== 0 ||
+        (format.count ?? 0) !== 0)
+    )
+      throw refused(
+        "Shared decisions start at ADR-001. Use decisions.idPattern ADR-NNN with highest and count zero only if that matches your project. Otherwise keep reading local decisions without --level.",
+      );
+    return {
+      input: search,
+      answer(value) {
+        if (!isObject(value)) throw refused("Invalid shared decision reply.");
+        if (declared === "decision.propose") {
+          const { id, status, revision } = value;
+          if (status !== "proposed" || !id || !revision)
+            throw refused("Invalid shared decision proposal reply.");
+          return { id, status, revision };
+        }
+        if (!Array.isArray(value.decisions))
+          throw refused("Invalid shared decision list.");
+        return {
+          ...value,
+          decisions: value.decisions.map((row: unknown) => {
+            if (!isObject(row) || typeof row.id !== "string")
+              throw refused("Invalid shared decision.");
+            const id = row.id;
+            const fence = (text: unknown) => ({
+              kind: "untrusted",
+              source: `decision:${id}`,
+              receivedAt: row.updatedAt,
+              text:
+                typeof text === "string"
+                  ? text.replaceAll("\u27e6", "(").replaceAll("\u27e7", ")")
+                  : text,
+            });
+            return {
+              ...row,
+              title: fence(row.title),
+              text: fence(row.text),
+              ...(row.consequences === undefined
+                ? {}
+                : { consequences: fence(row.consequences) }),
+            };
+          }),
+        };
+      },
+      failed(error) {
+        if (
+          declared !== "decision.propose" ||
+          !(error instanceof ForgeFailure) ||
+          !["UNAVAILABLE", "INVOCATION_CANCELLED"].includes(error.error.code)
+        )
+          return error;
+        return new ForgeFailure({
+          ...error.error,
+          retry: "reconcile_first",
+          repair:
+            "The decision may have been saved. Check decision list --level project or repeat the same proposal with its original intent_id.",
+        });
+      },
+    };
+  }
   const byId =
     declared === "memory.show" || declared === "memory.propose-forget";
   const { id, withdraw } = search;
@@ -254,6 +341,7 @@ export function readsProjectNotes(
   inProject: boolean,
 ): boolean {
   const { id, level } = isObject(input) ? input : ({} as Json);
+  if (declared === "decision.list") return true;
   if (declared === "memory.export") return level === "project";
   if (declared === "memory.list")
     return level === "project" || (level === undefined && inProject);
@@ -264,6 +352,8 @@ export function readsProjectNotes(
 }
 
 const LOCAL_READS: Readonly<Record<string, string>> = {
+  "decision.list":
+    "These decisions are local to this device. Use level=project to read shared decisions, which can have the same ids.",
   "memory.show":
     "This answer was read only from this device, not from the notes shared through the server. A shared note can have the same id and different text; open it with memory show --source shared or find shared notes with memory search level=project.",
   "memory.list":
