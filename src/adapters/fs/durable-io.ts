@@ -819,3 +819,36 @@ export const linuxDeviceFs = {
   readUtf8: (path: string): string => readFileSync(path, "utf8"),
   statfsType: (path: string): number => statfsSync(path).type >>> 0,
 };
+
+export function privateNames(root: string): string[] {
+  return readdirSync(root);
+}
+
+export function readSameBytes(path: string, info: BigIntStats): Uint8Array {
+  const fd = openSync(
+    path,
+    constants.O_RDONLY |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    if (!sameFile(info, fstatSync(fd, { bigint: true }))) throw conflict();
+    return Uint8Array.from(readFileSync(fd));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export async function stagePrivateBytes<T>(
+  path: string,
+  write: (fd: number, held: BigIntStats) => Promise<T>,
+): Promise<T> {
+  const fd = createPrivateFile(path, false);
+  try {
+    const result = await write(fd, fstatSync(fd, { bigint: true }));
+    fsyncSync(fd);
+    return result;
+  } finally {
+    closeSync(fd);
+  }
+}

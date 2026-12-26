@@ -1,0 +1,194 @@
+import { randomUUID } from "node:crypto";
+import { dirname, join, resolve } from "node:path";
+import {
+  BlobError,
+  checkedBody,
+  checkKey,
+  receiveBlob,
+  type ArtifactStore,
+} from "../../../ports/artifact-store.ts";
+import {
+  createPrivateDirectory,
+  stagePrivateBytes,
+  readSameBytes,
+  privateNames,
+  entryIdentity,
+  errorCode,
+  publishExclusive,
+  removeDurable,
+  sameFile,
+  untrustedFileReason,
+  writeAllSync,
+} from "../durable-io.ts";
+
+function unavailable(): never {
+  throw new BlobError("BLOB_UNAVAILABLE");
+}
+
+function directory(
+  root: string,
+): NonNullable<ReturnType<typeof entryIdentity>> {
+  const parent = dirname(root);
+  if (parent !== root) directory(parent);
+  const info = entryIdentity(root);
+  if (!info?.isDirectory()) unavailable();
+  return info;
+}
+
+function privateFolder(root: string) {
+  directory(dirname(root));
+  if (!entryIdentity(root)) {
+    try {
+      createPrivateDirectory(root);
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
+    }
+  }
+  const info = directory(root);
+  if (
+    process.platform !== "win32" &&
+    (info.uid !== BigInt(process.getuid?.() ?? -1) ||
+      (info.mode & 0o077n) !== 0n)
+  )
+    unavailable();
+  return info;
+}
+
+const stageName =
+  /^\.stage-([1-9]\d{0,9})-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+function singleEntry(
+  path: string,
+  info: NonNullable<ReturnType<typeof entryIdentity>>,
+) {
+  if (info.nlink === 1n) return true;
+  if (info.nlink !== 2n) return false;
+  const root = dirname(path);
+  for (const name of privateNames(root)) {
+    if (!stageName.test(name)) continue;
+    const stage = entryIdentity(join(root, name));
+    if (stage && sameFile(stage, info)) return true;
+  }
+  const current = entryIdentity(path);
+  return current?.nlink === 1n && sameFile(current, info);
+}
+
+function recover(root: string) {
+  for (const name of privateNames(root)) {
+    const match = stageName.exec(name);
+    if (!match) continue;
+    try {
+      process.kill(Number(match[1]), 0);
+      continue;
+    } catch (error) {
+      if (errorCode(error) !== "ESRCH") continue;
+    }
+    const path = join(root, name);
+    const info = entryIdentity(path);
+    if (!info?.isFile() || untrustedFileReason(path)) continue;
+    try {
+      removeDurable(path);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+  }
+}
+
+function trusted(path: string) {
+  const info = entryIdentity(path);
+  if (!info) throw new BlobError("BLOB_MISSING");
+  if (
+    !info.isFile() ||
+    !singleEntry(path, info) ||
+    untrustedFileReason(path) ||
+    (process.platform !== "win32" && (info.mode & 0o077n) !== 0n)
+  )
+    unavailable();
+  return info;
+}
+
+function read(path: string) {
+  const info = trusted(path);
+  return readSameBytes(path, info);
+}
+
+export function folderArtifactStore(folder: string): ArtifactStore {
+  const root = resolve(folder);
+  async function access<T>(
+    key: string,
+    operation: (path: string, verify: () => void) => T | Promise<T>,
+  ): Promise<T> {
+    checkKey(key);
+    try {
+      const info = privateFolder(root);
+      const verify = () => {
+        if (!sameFile(info, directory(root))) unavailable();
+      };
+      recover(root);
+      return await operation(join(root, key), verify);
+    } catch (error) {
+      if (error instanceof BlobError) throw error;
+      unavailable();
+    }
+  }
+  return {
+    put(key, input, options) {
+      return access(key, async (path, verify) => {
+        const stage = join(root, `.stage-${process.pid}-${randomUUID()}`);
+        let held: ReturnType<typeof entryIdentity>;
+        function verifyStage() {
+          verify();
+          const current = entryIdentity(stage);
+          if (!held || !current || !sameFile(current, held)) unavailable();
+        }
+        try {
+          const result = await stagePrivateBytes(stage, (fd, identity) => {
+            held = identity;
+            return receiveBlob(input, options, (chunk) => {
+              try {
+                writeAllSync(fd, chunk);
+              } catch {
+                unavailable();
+              }
+            });
+          });
+          verifyStage();
+          if (options.signal?.aborted)
+            throw new BlobError("BLOB_UPLOAD_INTERRUPTED");
+          try {
+            publishExclusive(stage, path);
+            return { ...result, created: true };
+          } catch (error) {
+            if (errorCode(error) !== "EEXIST") throw error;
+            checkedBody(read(path), options);
+            return { ...result, created: false };
+          }
+        } finally {
+          if (held) {
+            verifyStage();
+            removeDurable(stage);
+          }
+        }
+      });
+    },
+    get(key, options) {
+      return access(key, (path) => checkedBody(read(path), options));
+    },
+    delete(key) {
+      return access(key, (path) => {
+        try {
+          trusted(path);
+          removeDurable(path);
+          return true;
+        } catch (error) {
+          if (
+            errorCode(error) === "ENOENT" ||
+            errorCode(error) === "BLOB_MISSING"
+          )
+            return false;
+          throw error;
+        }
+      });
+    },
+  };
+}
