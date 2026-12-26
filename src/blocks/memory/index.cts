@@ -1873,7 +1873,40 @@ async function decide(
   return { results };
 }
 
+async function listProjects({
+  input = {},
+  services: { levels },
+}: {
+  input?: { limit?: number; cursor?: string };
+  services: Services;
+}) {
+  const all = await levels.projects();
+  const key = ({ name, id }: { name: string; id: string }) => `${name}!${id}`;
+  all.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+  const start = all.findIndex((project) => key(project) > (input.cursor ?? ""));
+  if (start < 0) return { projects: [] };
+  const end = start + (input.limit ?? 8);
+  const current = (await levels.project())?.identity.id;
+  const projects = [];
+  for (let i = start; i < Math.min(end, all.length); i++) {
+    const { id, name } = all[i]!;
+    const duplicate = all[i - 1]?.name === name || all[i + 1]?.name === name;
+    const peer = await levels.peer(id, true);
+    projects.push({
+      id,
+      name,
+      current: id === current,
+      reachable: peer.status === "found",
+      ...(duplicate && {
+        hint: "Multiple projects share this name. Use the project id.",
+      }),
+    });
+  }
+  return { projects, ...(end < all.length && { next: key(all[end - 1]!) }) };
+}
+
 module.exports = {
+  "memory.projects": listProjects,
   "memory.scope": ({
     config = {},
     services,

@@ -201,7 +201,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "7db8677741efaca859317d17cfcf00b24a9e0057e0b53460c81bbebedd962f03",
+      "eb21a57ea673ffc9c471ad5e539bc136fddb1d0d5a45fcc92fecd6a0df559f63",
     );
   } finally {
     removeQuietly(root);
@@ -211,9 +211,13 @@ test("root text help lists the four core nouns before Experimental", () => {
 test("root JSON help preserves the full catalog contract apart from block code digests", () => {
   const { root, cli } = project(boardConfig);
   try {
-    expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "2bee9a31ec96e8e431de987c8dfc7407b368925729b70ced7c1c464a2af07eb3",
-    );
+    const digest = /"sha256:[0-9a-f]{64}"/g;
+    const help = cli(["--help", "--json"]);
+    expect(help).toMatch(digest);
+    expect(
+      sha(help.replace(digest, '"sha256:block"')),
+      "Full JSON help contract",
+    ).toBe("ace4704bf93b3dcd5cd8addcb074c0dd4e0f92a1708f38fc7efaa8b962efe457");
   } finally {
     removeQuietly(root);
   }
@@ -486,7 +490,7 @@ function expandedSchema(schema: Record<string, unknown>) {
 test.each([
   [
     "legacy",
-    "c395fb3f7f477974475e74ae341fd47a9bf1579a03053572463260110d144fbf",
+    "ec9653a633d743e10bf1273c3562311d21bedc231d6d0eaa4ae7f9abf068f539",
   ],
   [
     "compact",
@@ -538,6 +542,7 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "memory_forget",
   "memory_list",
   "memory_move",
+  "memory_projects",
   "memory_proposals",
   "memory_propose-forget",
   "memory_reject",
@@ -655,7 +660,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "abf036b7f632ae7f089e090da453387875c451c96e48505a32f6b01a817db7bf",
+      "ebc56a8ff501f088bef7bea59ee629b500bc04321130608ddce211c494db83f5",
     );
 
     const listed = (json: string) =>
