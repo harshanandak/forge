@@ -161,6 +161,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to run the built remote hold command outside a checkout.",
   "test/assembly/remote-ssh.integration.test.ts":
     "Launches selected Node for the built serve and remote commands over real OpenSSH.",
+  "test/assembly/two-client-sync.integration.test.ts":
+    "Launches selected Node for the loopback host and two isolated CLI clients.",
   "test/assembly/report-sender-launch.integration.test.ts":
     "Verifies sender runtime environment filtering and Windows job admission.",
   "test/assembly/shared-store/shared-store.integration.test.ts":
