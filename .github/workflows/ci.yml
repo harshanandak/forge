@@ -82,11 +82,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
-        run: |
-          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && ! "$BEFORE" =~ ^0+$ ]] &&
-             gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$BEFORE" --jq '.workflow_runs[].head_sha' | grep -Fx "$BEFORE"; then
-            echo "verified=$BEFORE" >> "$GITHUB_OUTPUT"
-          fi
+        run: bun tools/ci/green-base.ts >> "$GITHUB_OUTPUT"
       - id: diff
         env:
           VERIFIED_BEFORE: ${{ steps.predecessor.outputs.verified }}
@@ -96,7 +92,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           if [[ "$EVENT" == push ]]; then
-            export BASE_SHA="${{ github.event.before }}" HEAD_SHA="$CI_BUILD_SHA"
+            export BASE_SHA="${VERIFIED_BEFORE:-${{ github.event.before }}}" HEAD_SHA="$CI_BUILD_SHA"
             COMMENT_GUARD_PATHS+=" tools/check-admit.ts test/structure/fixtures/no-comments-break.patch"
             COMMENT_GUARD_PATHS+=" src/adapters/process src/adapters/runner-output src/blocks/check src/core/config src/contract"
             COMMENT_GUARD_PATHS+=" tools/gen schemas src/core/catalog src/core/state src/core/trust"
