@@ -197,6 +197,7 @@ Record and search scoped notes, review proposed changes, and adopt decisions.
 - `forge/memory` / `memory.accept` · CLI `forge memory accept` · MCP tool `memory_accept`
 - `forge/memory` / `memory.add` · CLI `forge memory add` · MCP tool `memory_add`
 - `forge/memory` / `memory.attach` · CLI `forge memory attach` · MCP tool `memory_attach`
+- `forge/memory` / `memory.diff` · CLI `forge memory diff` · MCP tool `memory_diff`
 - `forge/memory` / `memory.export` · CLI `forge memory export` · MCP tool `memory_export`
 - `forge/memory` / `memory.forget` · CLI `forge memory forget` · MCP tool `memory_forget`
 - `forge/memory` / `memory.list` · CLI `forge memory list` · MCP tool `memory_list`

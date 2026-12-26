@@ -907,6 +907,12 @@
         },
         {
           "blockId": "forge/memory",
+          "declaredOp": "memory.diff",
+          "cli": "forge memory diff",
+          "mcp": { "exposure": "tool", "name": "memory_diff" }
+        },
+        {
+          "blockId": "forge/memory",
           "declaredOp": "memory.propose-forget",
           "cli": "forge memory propose-forget",
           "mcp": { "exposure": "tool", "name": "memory_propose-forget" }
