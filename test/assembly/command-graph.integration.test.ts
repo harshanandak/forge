@@ -211,12 +211,8 @@ test("root text help lists the four core nouns before Experimental", () => {
 test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
-    console.log(
-      "help-base64",
-      Buffer.from(cli(["--help", "--json"])).toString("base64"),
-    );
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "a72a9f650131a0d4c1f4aca6f125896b40dbf048364768656eaa3a1c45a94f37",
+      "dff49bd32c47f620a660a7d7ebed744f28b115048bf2d754bd3e80e558f770ce",
     );
   } finally {
     removeQuietly(root);

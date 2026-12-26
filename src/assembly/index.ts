@@ -1243,9 +1243,13 @@ async function assemble(
   function commandsFor(
     candidates: readonly McpCandidate[],
     declaredOp: string,
+    include?: (entry: McpCandidate) => boolean,
   ): readonly string[] {
     return candidates
-      .filter((entry) => entry.declaredOp === declaredOp)
+      .filter(
+        (entry) =>
+          entry.declaredOp === declaredOp && (!include || include(entry)),
+      )
       .map((entry) => `forge ${cliWords(cliOperation(entry))!.join(" ")}`);
   }
 
@@ -4478,14 +4482,11 @@ async function assemble(
         ];
         const instanceCommands = (instance: string) => (declaredOp: string) =>
           commandsFor(
-            current.candidates.filter(
-              (entry) =>
-                entry.builtin &&
-                entry.declaredOp === declaredOp &&
-                current.catalog.resolve(entry.op).operation.instance ===
-                  instance,
-            ),
+            current.candidates,
             declaredOp,
+            (entry) =>
+              entry.builtin === true &&
+              current.catalog.resolve(entry.op).operation.instance === instance,
           );
         let replayedIntent = false;
         const runtime = runtimeFor(runtimeCatalog, {
