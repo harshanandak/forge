@@ -1,1 +1,0 @@
-- Mesh telemetry should account for cgroup CPU quotas when reporting CPU pressure in Linux containers.
