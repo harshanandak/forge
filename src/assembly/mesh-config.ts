@@ -1,8 +1,8 @@
-import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import {
   errorCode,
+  inspect as pathInfo,
   readPrivateText,
   writePrivateTextAtomic,
 } from "../adapters/fs/durable-io.ts";
@@ -25,13 +25,13 @@ const windowsGuard = (verifyOnly: boolean) =>
     verifyOnly,
   });
 function inspect(path: string) {
-  const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  const entry = pathInfo(path);
   if (entry && (!entry.isFile() || entry.size > BigInt(limit)))
     invalidMeshConfig();
   return entry;
 }
 function checkDeviceDirectory(deviceRoot: string, created = false): void {
-  const entry = lstatSync(deviceRoot, { bigint: true, throwIfNoEntry: false });
+  const entry = pathInfo(deviceRoot);
   if (!entry || entry.isSymbolicLink() || !entry.isDirectory())
     invalidMeshConfig();
   if (process.platform === "win32") {
@@ -74,10 +74,7 @@ export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
   const text = JSON.stringify(validateMeshNodeConfig(raw));
   if (Buffer.byteLength(text) > limit) invalidMeshConfig();
   try {
-    const existing = lstatSync(deviceRoot, {
-      bigint: true,
-      throwIfNoEntry: false,
-    });
+    const existing = pathInfo(deviceRoot);
     if (existing) checkDeviceDirectory(deviceRoot);
     else {
       ensurePrivateDirectory(deviceRoot);

@@ -180,7 +180,7 @@ const linuxFilesystem = {
   tmpfs: 0x01021994,
 };
 const localPosixAclFilesystems = new Set(Object.values(linuxFilesystem));
-const inspect = (path: string): BigIntStats | undefined =>
+export const inspect = (path: string): BigIntStats | undefined =>
   lstatSync(path, { bigint: true, throwIfNoEntry: false });
 interface NamespaceIo {
   rename: typeof renameSync;
