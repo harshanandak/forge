@@ -212,15 +212,15 @@ test("a revoke between the two auth checks stops the v3 handler", async () => {
   }
 }, 30_000);
 
-test("revoked, expired, wrong-secret and malformed bridge tokens keep cloud parity codes", async () => {
+test("revoked, expired, wrong-secret and malformed bridge tokens return their expected codes", async () => {
   const h = await harness();
   try {
     const device = await adminDevice(h);
     const malformed = await command(h, "junk", createCall("v3-bad-1"));
-    expect(malformed.status).toBe(403);
+    expect(malformed.status).toBe(401);
     expect(
       ((await malformed.json()) as { error: { code: string } }).error.code,
-    ).toBe("AUTH_FORBIDDEN");
+    ).toBe("AUTH_INVALID");
     const [id, secret] = device.token.split(".") as [string, string];
     const wrong = `${secret.startsWith("A") ? "B" : "A"}${secret.slice(1)}`;
     const wrongSecret = await command(

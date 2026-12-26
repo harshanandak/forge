@@ -308,7 +308,7 @@ test("refused bearer cases match on present and missing projects before the hand
     const calls = h.mcpHandlerCalls();
     const cases: readonly (readonly [string | undefined, number])[] = [
       [undefined, 401],
-      ["not-a-device-token", 403],
+      ["not-a-device-token", 401],
       [wrong, 401],
       [revoked.token, 401],
       [other.token, 401],

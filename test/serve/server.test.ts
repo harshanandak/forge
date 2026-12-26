@@ -7,7 +7,11 @@ import {
 import { connect as netConnect } from "node:net";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
-import { ADMIN_ROUTES } from "../../src/serve/router.ts";
+import {
+  ADMIN_ROUTES,
+  DIRECTORY_ROUTES,
+  LEASE_ROUTES,
+} from "../../src/serve/router.ts";
 import { Registry } from "../../src/serve/registry.ts";
 import {
   createServeServer,
@@ -50,6 +54,7 @@ const echoHandler =
   };
 
 async function harness(options?: {
+  opens?: string[];
   handler?: ServeHandler;
   tokens?: DeviceTokenIssuer;
   testV3?: boolean;
@@ -68,10 +73,33 @@ async function harness(options?: {
   const projects = new ProjectStore(registry, "/data", opener.open, (db) =>
     (db as TestDatabase).close(),
   );
+  const open = projects.open.bind(projects);
+  projects.open = (id) => {
+    options?.opens?.push(id);
+    return open(id);
+  };
+  const unused = (): never => {
+    throw new Error("Unexpected sync operation");
+  };
   const calls: ServeCall[] = [];
   const server = createServeServer({
     registry,
     projects,
+    ...(options?.opens === undefined
+      ? {}
+      : {
+          sync: {
+            info: () => undefined,
+            catchUp: unused,
+            tokenState: unused,
+            touch: unused,
+            sweep: () => 0,
+            rotateEpoch: unused,
+            onPush: () => () => undefined,
+            onRevoke: () => () => undefined,
+          },
+          sockets: { handleUpgrade: unused, close: () => Promise.resolve() },
+        }),
     handler: options?.handler ?? echoHandler(calls),
     ...(options?.tokens === undefined ? {} : { tokens: options.tokens }),
     ...(options?.testV3 === undefined ? {} : { testV3: options.testV3 }),
@@ -163,19 +191,93 @@ test("unknown, login and oauth routes refuse as unknown commands", async () => {
   }
 }, 30_000);
 
-test("command auth asymmetry holds for missing, malformed and unknown tokens", async () => {
+test("project routes check bearer credentials before opening the store", async () => {
+  const opens: string[] = [];
+  const h = await harness({ opens, testV3: true });
+  const probe = (route: string, project: string, token?: string) =>
+    new Promise<{
+      status: number;
+      body: string;
+      headers: IncomingMessage["headers"];
+    }>((resolve, reject) => {
+      const upgrade = route === "sync";
+      const request = httpRequest(
+        h.url + "/p/" + project + "/" + route,
+        {
+          method: upgrade ? "GET" : "POST",
+          headers: {
+            ...(upgrade ? { connection: "upgrade", upgrade: "websocket" } : {}),
+            ...(token === undefined
+              ? {}
+              : { authorization: `Bearer ${token}` }),
+          },
+        },
+        (response) => {
+          let body = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => {
+            body += chunk;
+          });
+          response.on("end", () => {
+            const { date: _date, ...headers } = response.headers;
+            resolve({ status: response.statusCode ?? 0, body, headers });
+          });
+        },
+      );
+      request.on("error", reject);
+      request.end();
+    });
+  try {
+    opens.length = 0;
+    const refusal = await probe("command", "proj");
+    expect(refusal.status).toBe(401);
+    expect(opens).toEqual([]);
+    const unknown = `fct_${"0".repeat(16)}.${"A".repeat(43)}`;
+    for (const route of [
+      "command",
+      "mcp",
+      "state/read",
+      "state/commit",
+      "test-v3",
+      ...ADMIN_ROUTES,
+      ...DIRECTORY_ROUTES,
+      ...LEASE_ROUTES,
+    ]) {
+      for (const project of ["proj", "ghost"]) {
+        opens.length = 0;
+        for (const token of [undefined, "junk"]) {
+          expect(await probe(route, project, token)).toEqual(refusal);
+          expect(opens).toEqual([]);
+        }
+        expect(await probe(route, project, unknown)).toEqual(refusal);
+      }
+      expect((await probe(route, "ghost", h.adminToken)).status).toBe(404);
+      const token =
+        ADMIN_ROUTES.has(route) || route === "test-v3"
+          ? h.adminToken
+          : h.deviceToken;
+      expect((await probe(route, "proj", token)).status).toBe(
+        route === "sync" ? 409 : 200,
+      );
+    }
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("command auth is uniform for missing, malformed and unknown tokens", async () => {
   const h = await harness();
   try {
     const missing = await post(h.url, "/p/proj/command");
     expect(missing.status).toBe(401);
     expect(
       ((await missing.json()) as { error: { code: string } }).error.code,
-    ).toBe("AUTH_REQUIRED");
+    ).toBe("AUTH_INVALID");
     const malformed = await post(h.url, "/p/proj/command", { token: "junk" });
-    expect(malformed.status).toBe(403);
+    expect(malformed.status).toBe(401);
     expect(
       ((await malformed.json()) as { error: { code: string } }).error.code,
-    ).toBe("AUTH_FORBIDDEN");
+    ).toBe("AUTH_INVALID");
     const unknown = await post(h.url, "/p/proj/command", {
       token: `fct_${"0".repeat(16)}.${"A".repeat(43)}`,
     });
@@ -196,7 +298,7 @@ test("admin routes require the admin bearer and reject device tokens as invalid"
     expect(missing.status).toBe(401);
     expect(
       ((await missing.json()) as { error: { code: string } }).error.code,
-    ).toBe("AUTH_REQUIRED");
+    ).toBe("AUTH_INVALID");
     const device = await post(h.url, "/p/proj/status", {
       token: h.deviceToken,
     });
@@ -278,21 +380,23 @@ test("state refusals use the state failure envelope", async () => {
   try {
     const response = await post(h.url, "/p/proj/state/read");
     expect(response.status).toBe(401);
-    const body = (await response.json()) as {
-      status: string;
-      error: { code: string };
-      warnings: unknown[];
-    };
-    expect(body.status).toBe("FAIL");
-    expect(body.error.code).toBe("AUTH_REQUIRED");
-    expect(body.warnings).toEqual([]);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: {
+        code: "AUTH_INVALID",
+        message: "Token is not valid",
+        retry: "never",
+      },
+    });
     const bogus = await post(h.url, "/p/proj/state/bogus", {
       token: h.deviceToken,
     });
     expect(bogus.status).toBe(404);
-    expect(
-      ((await bogus.json()) as { error: { code: string } }).error.code,
-    ).toBe("UNKNOWN_COMMAND");
+    expect(await bogus.json()).toMatchObject({
+      status: "FAIL",
+      error: { code: "UNKNOWN_COMMAND" },
+      warnings: [],
+    });
   } finally {
     await h.close();
   }
@@ -456,11 +560,11 @@ test("test-v3 routes need both the flag and the admin bearer", async () => {
   }
 }, 30_000);
 
-test("unregistered projects refuse as not found without a handler call", async () => {
+test("unregistered projects refuse admin requests as not found without a handler call", async () => {
   const h = await harness();
   try {
     const response = await post(h.url, "/p/ghost/command", {
-      token: h.deviceToken,
+      token: h.adminToken,
     });
     expect(response.status).toBe(404);
     expect(
@@ -489,7 +593,7 @@ test("shutdown checkpoints every open project database", async () => {
   ).toBeTrue();
 }, 30_000);
 
-test("malformed bearer headers on command and state are forbidden not required", async () => {
+test("malformed bearer headers on command and state return the same refusal", async () => {
   const h = await harness();
   try {
     for (const path of ["/p/proj/command", "/p/proj/state/read"]) {
@@ -497,10 +601,10 @@ test("malformed bearer headers on command and state are forbidden not required",
         const response = await post(h.url, path, {
           headers: { authorization },
         });
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(401);
         expect(
           ((await response.json()) as { error: { code: string } }).error.code,
-        ).toBe("AUTH_FORBIDDEN");
+        ).toBe("AUTH_INVALID");
       }
     }
     expect(h.calls).toHaveLength(0);
