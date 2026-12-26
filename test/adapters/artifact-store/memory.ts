@@ -1,5 +1,7 @@
 import {
-  BlobError,batchStat,checkRead,
+  BlobError,
+  batchStat,
+  checkRead,
   checkedBody,
   checkKey,
   receiveBlob,
@@ -20,13 +22,20 @@ export function memory() {
       else files.set(key, Buffer.concat(parts));
       return { ...result, created: !existing };
     },
-    async stat(key){checkKey(key);const body=files.get(key);return Promise.resolve(body?{key,size:body.length}:undefined);},
-batchStat(keys){return batchStat(keys,store.stat);},
+    async stat(key) {
+      checkKey(key);
+      const body = files.get(key);
+      return Promise.resolve(body ? { key, size: body.length } : undefined);
+    },
+    batchStat(keys) {
+      return batchStat(keys, store.stat);
+    },
     async get(key, options) {
       checkKey(key);
       const body = files.get(key);
       if (!body) throw new BlobError("BLOB_MISSING");
-      checkRead(body.length,options);return Promise.resolve(checkedBody(Uint8Array.from(body), options));
+      checkRead(body.length, options);
+      return Promise.resolve(checkedBody(Uint8Array.from(body), options));
     },
     async delete(key) {
       checkKey(key);
