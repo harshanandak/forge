@@ -362,7 +362,9 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(checkV1).toMatchObject({
     ok: false,
     status: "FAIL",
-    result: { digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) as string },
+    result: {
+      digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) as string,
+    },
   });
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
   f.config(
