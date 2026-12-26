@@ -18,9 +18,7 @@ const ONE_HOUR_MS = 60 * 60 * 1000;
 const VALID_DIGEST = `sha256:${"a".repeat(64)}`;
 const KNOWN_RULES = ["rule.alpha", "rule.beta", "rule.hard"] as const;
 
-function makeCooldown(
-  overrides: Partial<PolicyCooldown> = {},
-): PolicyCooldown {
+function makeCooldown(overrides: Partial<PolicyCooldown> = {}): PolicyCooldown {
   return {
     id: "cd-1",
     scope: "rule.alpha",
@@ -355,14 +353,27 @@ test("malformed record for another scope still denies evaluation", () => {
     scope: "rule.alpha",
     now: STARTED_AT,
     knownRules: KNOWN_RULES,
-    cooldowns: [makeCooldown(), { ...makeCooldown({ scope: "rule.beta" }), id: "" }],
+    cooldowns: [
+      makeCooldown(),
+      { ...makeCooldown({ scope: "rule.beta" }), id: "" },
+    ],
   });
   expect(result.decision).toBe("deny");
   expect(result.code).toBe(INPUT_INVALID);
 });
 
 test("invalid duration strings fail with INPUT_INVALID and retry never", () => {
-  for (const raw of ["", "0s", "-5m", "1.5h", "05m", "10w", " 5m", "5m ", "99999999999999999999ms"]) {
+  for (const raw of [
+    "",
+    "0s",
+    "-5m",
+    "1.5h",
+    "05m",
+    "10w",
+    " 5m",
+    "5m ",
+    "99999999999999999999ms",
+  ]) {
     let caught: unknown;
     try {
       parseCooldownDurationMs(raw);
