@@ -201,9 +201,12 @@ test("setup init pins profile and Ed25519 key, refuses cross-profile rebind, and
     .export({ type: "pkcs8", format: "pem" })
     .toString();
 
-  expect(f.cli(["setup", "check", "--json"]).envelope).toMatchObject({
-    ok: true,
-    result: { trust: { state: "uninitialized" } },
+  expect(f.cli(["setup", "check", "--json"])).toMatchObject({
+    exitCode: 0,
+    envelope: {
+      ok: true,
+      result: { trust: { state: "uninitialized" } },
+    },
   });
 
   const declined = await f.runHandler("setup.init", { publicKey: pubPem });
@@ -231,10 +234,10 @@ test("setup init pins profile and Ed25519 key, refuses cross-profile rebind, and
 
   const afterInit = f.cli(["setup", "check", "--json"]).envelope;
   expect(afterInit).toMatchObject({
-    ok: true,
+    ok: false,
     result: { trust: { state: "untrusted_bundle" } },
   });
-  if (!afterInit.ok) return;
+  expect(afterInit.result).toBeDefined();
   const digest = (afterInit.result as { digest: string }).digest;
   f.config(
     PIN_PATH,
@@ -242,12 +245,38 @@ test("setup init pins profile and Ed25519 key, refuses cross-profile rebind, and
   );
 
   expect(f.cli(["setup", "check", "--json"]).envelope).toMatchObject({
-    ok: true,
+    ok: false,
     result: {
       trust: { state: "trusted", source: "signed-pin", revision: 1 },
     },
   });
 
+  f.write(join(f.home, ".claude/AGENTS.md"), "Local edits.");
+  f.write(join(f.home, ".claude/CLAUDE.md"), "@AGENTS.md\n");
+  expect(f.cli(["setup", "check", "--json"])).toMatchObject({
+    exitCode: 0,
+    envelope: {
+      ok: true,
+      result: {
+        files: expect.arrayContaining([
+          expect.objectContaining({ state: "different" }),
+        ]) as unknown[],
+      },
+    },
+  });
+  rmSync(join(f.home, ".claude/AGENTS.md"));
+  mkdirSync(join(f.home, ".claude/AGENTS.md"));
+  expect(f.cli(["setup", "check", "--json"])).toMatchObject({
+    exitCode: 1,
+    envelope: {
+      ok: false,
+      result: {
+        files: expect.arrayContaining([
+          expect.objectContaining({ state: "unreadable" }),
+        ]) as unknown[],
+      },
+    },
+  });
   const workRoot = join(f.work, "work-config");
   f.write(
     join(workRoot, ".forge/config.yaml"),
@@ -279,7 +308,7 @@ test("setup init pins profile and Ed25519 key, refuses cross-profile rebind, and
   expect(
     f.cli(["setup", "check", "--json"], { cwd: workRoot }).envelope,
   ).toMatchObject({
-    ok: true,
+    ok: false,
     result: { trust: { state: "scope_mismatch" } },
   });
 });
@@ -425,7 +454,7 @@ test("setup trust advances monotonic revision, refuses replays and mid-approval 
   });
 
   expect(f.cli(["setup", "check", "--json"]).envelope).toMatchObject({
-    ok: true,
+    ok: false,
     result: {
       trust: { state: "trusted", source: "local-pin", revision: 1 },
     },
@@ -433,7 +462,7 @@ test("setup trust advances monotonic revision, refuses replays and mid-approval 
 
   f.config("instructions/shared/behavior.md", "Edited after trust.\n");
   expect(f.cli(["setup", "check", "--json"]).envelope).toMatchObject({
-    ok: true,
+    ok: false,
     result: { trust: { state: "digest_mismatch" } },
   });
 
@@ -475,7 +504,7 @@ test("setup trust advances monotonic revision, refuses replays and mid-approval 
   });
 
   expect(f.cli(["setup", "check", "--json"]).envelope).toMatchObject({
-    ok: true,
+    ok: false,
     result: {
       trust: { state: "trusted", source: "local-pin", revision: 1_000_000_000 },
     },
