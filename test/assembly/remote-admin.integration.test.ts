@@ -22,6 +22,7 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     FORGE_CLOUD_PROJECT: "a",
     FORGE_CLOUD_ID_PREFIX: "forge",
   });
+  let fault = "";
   let deny = false,
     redirect = false,
     race = false;
@@ -45,11 +46,16 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
           },
           { status: 403 },
         );
+      if (path.endsWith("/revoke") && fault) {
+        if (fault === "stall") await Bun.sleep(9000);
+        return Response.json({ ok: true, value: {} });
+      }
       const res = await cloud.fetch(req);
       if (path.endsWith("/devices") && res.ok) {
         const data = (await res.clone().json()) as { value: { token: string } };
         secrets.push(data.value.token);
-        if (race) writeFileSync(join(cwd, "race"), "untouched");
+        if (fault === "lost") return new Response(secrets.join(" "));
+        if (race) writeFileSync(join(cwd, fault || "race"), "untouched");
       }
       return res;
     },
@@ -121,10 +127,9 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       result: { released: [] },
     });
     deny = true;
-    for (const result of [
-      await provision("other"),
-      await run("revoke", "--id", id),
-    ])
+    const refused = await provision("other");
+    expect(refused.error.message).not.toContain("may have been created");
+    for (const result of [refused, await run("revoke", "--id", id)])
       expect(result.code).not.toBe(0);
     expect(calls.slice(2)).toEqual(["/p/a/devices", "/p/a/revoke"]);
     deny = false;
@@ -137,6 +142,32 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     expect(failed.error.message).toContain(secrets[2]!.slice(4, 20));
     expect(calls.slice(-2)).toEqual(["/p/a/devices", "/p/a/revoke"]);
     expect(readFileSync(join(cwd, "race"), "utf8") === "untouched").toBe(true);
+    expect(failed.error.message).toContain("It was revoked.");
+    expect((await run("revoke", "--id", id)).code).toBe(0);
+    fault = "lost";
+    const lost = await provision(fault);
+    fault = "empty";
+    const direct = await run("revoke", "--id", id);
+    const empty = await provision(fault);
+    const emptyId = secrets.at(-1)!.slice(4, 20);
+    fault = "stall";
+    const start = Date.now();
+    const stalled = await provision(fault);
+    expect({
+      bounded: Date.now() - start < 8000,
+      stalled: stalled.error.message,
+      direct: direct.code !== 0,
+      empty: empty.error.message,
+      lost: lost.error.message,
+    }).toEqual({
+      bounded: true,
+      stalled: expect.stringContaining(secrets.at(-1)!.slice(4, 20)),
+      direct: true,
+      empty: expect.stringMatching(new RegExp(emptyId + ".*Revoke it by id")),
+      lost: expect.stringMatching(
+        /may have been created.*device.*remote revoke/,
+      ),
+    });
   } finally {
     server.stop(true);
     rmSync(cwd, { recursive: true, force: true });

@@ -12,12 +12,7 @@ import {
 } from "../adapters/store-sqlite/private-files.ts";
 import { readSecretFile, type RemoteDeps } from "./remote-connect.ts";
 import { writeToken } from "./private-token.ts";
-import {
-  request,
-  object,
-  conflict,
-  unavailable,
-} from "./remote-migrate-protocol.ts";
+import { object, conflict, unavailable } from "./remote-migrate-protocol.ts";
 
 export async function remoteAdmin(
   route: "devices" | "revoke",
@@ -61,20 +56,25 @@ export async function remoteAdmin(
     throw invalid("Invalid admin arguments.");
   const bad = () => unavailable("Invalid admin response.");
   async function send(action: string, body: object) {
-    const endpoint = { origin, project, adminToken };
     const http = (deps.fetch as typeof fetch | undefined) ?? fetch;
-    const payload = JSON.stringify(body);
-    const { signal } = deps;
-    const reply = await request(
-      endpoint,
-      http,
+    const limit = AbortSignal.timeout(action === route ? 50000 : 5000);
+    const signal = deps.signal ? AbortSignal.any([deps.signal, limit]) : limit;
+    const response = await http(`${origin}/p/${project}/${action}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        "content-type": "application/json",
+      },
+      redirect: "manual",
       signal,
-      action,
-      "POST",
-      payload,
-    ).catch(() => undefined);
-    const result = object(reply);
-    if (!result)
+      body: JSON.stringify(body),
+    }).catch(() => undefined);
+    const result = object(await response?.json().catch(() => undefined));
+    if (action === "devices" && !result)
+      throw unavailable(
+        "A token may have been created. Check GET /p/<project>/devices for the device and session, then run forge remote revoke with --id.",
+      );
+    if (!response?.ok || !result)
       throw unavailable("Admin request failed. Check host and credential.");
     const value = object(result.value);
     if (result.ok !== true || result.error !== undefined || !value) throw bad();
@@ -82,16 +82,23 @@ export async function remoteAdmin(
   }
   const validId = (id: unknown): id is string =>
     typeof id === "string" && /^[0-9a-f]{16}$/.test(id) && !unsafe(id);
-  if (route === "revoke") {
-    const id = field("id");
-    if (!validId(id)) throw invalid("Provide a device token id.");
-    const { released = [] } = await send(route, { id });
+  async function revoke(id: string) {
+    const { device, expiresAt, released = [] } = await send("revoke", { id });
     if (
+      typeof device !== "string" ||
+      !device.trim() ||
+      typeof expiresAt !== "string" ||
+      !Number.isFinite(Date.parse(expiresAt)) ||
       !Array.isArray(released) ||
       released.some((s) => typeof s !== "string" || unsafe(s))
     )
       throw bad();
     return { released };
+  }
+  if (route === "revoke") {
+    const id = field("id");
+    if (!validId(id)) throw invalid("Provide a device token id.");
+    return revoke(id);
   }
   const out = field("out"),
     device = field("device");
@@ -123,7 +130,7 @@ export async function remoteAdmin(
     writeToken(deps.root, out, Buffer.from(token + "\n")).release();
     return { id, expiresAt, path };
   } catch {
-    const revoked = await send("revoke", { id }).then(
+    const revoked = await revoke(id).then(
       () => true,
       () => false,
     );
