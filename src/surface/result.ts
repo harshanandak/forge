@@ -48,11 +48,9 @@ export function displayEnvelope(envelope: ResultEnvelope): ResultEnvelope {
     /\bforge (?:--help|[a-z][\w-]* [a-z][\w-]*)\b/.test(message) ||
     (typeof hint === "object" && hint.command);
   const next =
-    envelope.error.retry === "reconcile_first"
-      ? "Check whether the change took effect before running the command again."
-      : envelope.error.retry === "safe"
-        ? "Run the same forge command again."
-        : undefined;
+    envelope.error.retry === "safe"
+      ? "Run the same forge command again."
+      : undefined;
   return {
     ...envelope,
     error: {

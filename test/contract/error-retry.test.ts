@@ -366,7 +366,7 @@ test("every declared operation checks refused input, missing context and uncerta
     }
 }, 10000);
 
-test("a refusal without advice says whether to run the command again", () => {
+test("only a refusal that is safe to repeat says to run the command again", () => {
   const repair = (retry: "safe" | "reconcile_first" | "never") => {
     const result = displayEnvelope(
       failureEnvelope(
@@ -379,9 +379,7 @@ test("a refusal without advice says whether to run the command again", () => {
     return result.error.repair;
   };
   expect(repair("safe")).toBe("Run the same forge command again.");
-  expect(repair("reconcile_first")).toBe(
-    "Check whether the change took effect before running the command again.",
-  );
+  expect(repair("reconcile_first")).toBeUndefined();
   expect(repair("never")).toBeUndefined();
 }, 5000);
 
