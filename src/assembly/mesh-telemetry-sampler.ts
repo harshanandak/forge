@@ -1,5 +1,5 @@
 import { cpus } from "node:os";
-import { diskSpace } from "../adapters/fs/disk-space.ts";
+import { diskSpace } from "../adapters/fs/project-files.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { Metrics } from "../contract/mesh-telemetry.ts";
