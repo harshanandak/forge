@@ -577,9 +577,26 @@ test("local commands approve the first device on a running server, list and revo
           Buffer.from("forge/serve/device/v1:" + deviceCode),
           pair.privateKey,
         ).toString("base64url");
-        expect((await post({ ...fields, deviceCode, signature })).status).toBe(
-          200,
+        const issuedReply = await post({ ...fields, deviceCode, signature });
+        expect(issuedReply.status).toBe(200);
+        const { value } = (await issuedReply.json()) as {
+          value: { token: string };
+        };
+        const Client = WebSocket as unknown as new (
+          url: string,
+          options: { headers: Record<string, string> },
+        ) => WebSocket;
+        const socket = new Client(
+          base.replace("http:", "ws:") + "/p/proj/sync",
+          { headers: { authorization: "Bearer " + value.token } },
         );
+        const closed = new Promise<number>(
+          (resolve) => (socket.onclose = (event) => resolve(event.code)),
+        );
+        await new Promise<void>((resolve, reject) => {
+          socket.onopen = () => resolve();
+          socket.onerror = () => reject(new Error("socket failed"));
+        });
         const issued = await list();
         expect(issued.pending).toEqual([]);
         expect(issued.devices).toHaveLength(1);
@@ -587,10 +604,65 @@ test("local commands approve the first device on a running server, list and revo
           ...args,
           id: issued.devices[0]!.id,
         });
+        socket.send("ping");
+        expect(await closed).toBe(4401);
         expect((await list()).devices[0]!.revokedAt).toBeNumber();
+        expect(
+          await codeOf(() =>
+            invoke("serve.device-mint", {
+              ...args,
+              device: "other",
+              session: "two",
+              ttlMs: 60000,
+            }),
+          ),
+        ).toBe("AUTH_FORBIDDEN");
       } finally {
         controller.abort();
         await started;
+      }
+    });
+  } finally {
+    if (previous === undefined) delete process.env.FORGE_BINDING_PROJECTS;
+    else process.env.FORGE_BINDING_PROJECTS = previous;
+  }
+}, 30000);
+
+test("serve refuses untracked directories before listening or creating another project", async () => {
+  const previous = process.env.FORGE_BINDING_PROJECTS;
+  process.env.FORGE_BINDING_PROJECTS = "fresh,old";
+  try {
+    await withTempDir(async (dataDir) => {
+      await invoke("serve.init", { dataDir });
+      for (const project of ["fresh", "old"])
+        await invoke("serve.register", { dataDir, project });
+      const db = makeDatabase(join(dataDir, "old.sqlite"));
+      try {
+        db.exec(
+          "CREATE TABLE domain_cloud_orgs (id TEXT); INSERT INTO domain_cloud_orgs VALUES ('existing')",
+        );
+        const snapshot = () => [
+          db.all("SELECT * FROM sqlite_schema"),
+          db.all("SELECT * FROM domain_cloud_orgs"),
+        ];
+        const before = snapshot();
+        const controller = new AbortController();
+        const cancel = setTimeout(() => controller.abort(), 1500);
+        try {
+          await expect(
+            invoke(
+              "serve.start",
+              { dataDir, port: await freePort() },
+              { signal: controller.signal },
+            ),
+          ).rejects.toThrow("generation tracking");
+        } finally {
+          clearTimeout(cancel);
+        }
+        expect(snapshot()).toEqual(before);
+        expect(existsSync(join(dataDir, "fresh.sqlite"))).toBeFalse();
+      } finally {
+        db.close();
       }
     });
   } finally {

@@ -1856,3 +1856,9 @@ export function standaloneDevices(db: SqlDatabase, seal: string) {
       )
     : [];
 }
+
+export {
+  initializeServeDirectory,
+  serveTrackingReady,
+} from "./auth/directory.ts";
+export { needsBinding } from "./binding-socket.ts";

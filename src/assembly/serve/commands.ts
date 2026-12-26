@@ -397,6 +397,14 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const project = requireProjectName(stringArg(args, "project"));
       if (meta.registry.project(project) === undefined)
         refuse("INPUT_INVALID", "Project is not registered");
+      if (
+        process.env.FORGE_BINDING_PROJECTS !== undefined &&
+        (await import("#serve-bridge")).needsBinding(process.env, [project])
+      )
+        refuse(
+          "AUTH_FORBIDDEN",
+          "Use forge serve device approve on the server for binding-enabled projects.",
+        );
       const stores = await projectStores(meta);
       let result:
         | { id: string; token: string; device: string; expiresAt: number }
@@ -483,6 +491,26 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let host: V3Host;
       let server: ReturnType<typeof createServeServer>;
       try {
+        if (process.env.FORGE_BINDING_PROJECTS !== undefined) {
+          const bridge = await import("#serve-bridge");
+          const selected = meta.registry
+            .projects()
+            .filter((row) => bridge.needsBinding(process.env, [row.projectId]));
+          const connect = await loadBinding();
+          for (const row of selected) {
+            if (!existsSync(row.path)) continue;
+            const db = wrapBinding(connect(row.path, true));
+            try {
+              bridge.serveTrackingReady(db);
+            } finally {
+              db.close();
+            }
+          }
+          for (const row of selected) {
+            const { db } = await stores.open(row.projectId);
+            bridge.initializeServeDirectory(db, true);
+          }
+        }
         host = await createServeV3Host({ env: process.env });
         server = createServeServer({
           registry: meta.registry,

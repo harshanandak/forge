@@ -152,3 +152,12 @@ export declare function standaloneDevices(
   expiresAt: number;
   revokedAt: number | null;
 }[];
+export declare function initializeServeDirectory(
+  db: SqlDatabase,
+  tracking: boolean,
+): void;
+export declare function serveTrackingReady(db: SqlDatabase): boolean;
+export declare function needsBinding(
+  env: Readonly<Record<string, unknown>>,
+  projects: readonly string[],
+): boolean;
