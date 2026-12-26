@@ -95,6 +95,7 @@ export function renderHelp(
   op?: string,
   coreNouns?: readonly string[],
   rootDescription?: string,
+  note?: string,
 ): string {
   const lines = [
     ...(op === undefined && rootDescription !== undefined
@@ -156,7 +157,12 @@ export function renderHelp(
       }
       lines.push("");
     }
-    if (entries.length === 0) lines.push("  No matching commands.", "");
+    if (entries.length === 0)
+      lines.push(
+        "  No matching commands.",
+        ...(note === undefined ? [] : [`  ${note}`]),
+        "",
+      );
     else if (!op.endsWith("."))
       lines.push(
         "Use existing records and files in examples; read current ids and revisions first.",

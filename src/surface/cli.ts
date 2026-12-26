@@ -354,11 +354,31 @@ export async function runCli(
         ...(source.diagnose === undefined
           ? {}
           : { diagnose: (name: string) => source.diagnose!(name) }),
+        ...(source.disabledBlockHint === undefined
+          ? {}
+          : {
+              disabledBlockHint: (noun: string) =>
+                source.disabledBlockHint!(noun),
+            }),
       };
     }
     if (helpRequested || op === undefined) {
       const result = help({ ...catalog, list: () => commands }, options, op);
-      const response = respond(success("catalog.list", result), text);
+      const noun = op?.split(".")[0];
+      const note =
+        noun === undefined ||
+        result.operations.length > 0 ||
+        commands.some((command) => command.op.split(".")[0] === noun)
+          ? undefined
+          : catalog.disabledBlockHint?.(noun);
+      const response = respond(
+        {
+          ...success("catalog.list", result),
+          warnings:
+            note === undefined ? [] : [{ code: "UNAVAILABLE", message: note }],
+        },
+        text,
+      );
       return json
         ? response
         : {
@@ -368,6 +388,7 @@ export async function runCli(
               op,
               coreHelpNouns,
               rootHelpDescription,
+              note,
             ),
           };
     }

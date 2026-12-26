@@ -2455,6 +2455,33 @@ async function assemble(
         return undefined;
       }
     },
+    disabledBlockHint(noun) {
+      try {
+        const { show, document } = snapshot(callScope());
+        if (!show.valid) return undefined;
+        const enabled = new Set(
+          Object.values(document.blocks).flatMap(({ enabled, source }) =>
+            enabled !== false && "builtin" in source ? [source.builtin] : [],
+          ),
+        );
+        const builtin = Object.keys(firstPartyBlocks).find(
+          (id) =>
+            !enabled.has(id) &&
+            Object.entries(
+              readDeclaredManifest(root, { builtin: id })?.operations ?? {},
+            ).some(([op, declaration]) =>
+              [op, cliOperation({ op, declaration })].some(
+                (path) => path.split(".")[0] === noun,
+              ),
+            ),
+        );
+        return builtin === undefined
+          ? undefined
+          : `Enable the ${builtin} block in .forge/config.yaml to use ${noun}.`;
+      } catch {
+        return undefined;
+      }
+    },
     unavailable: () => snapshot(callScope()).unavailable,
     diagnose(op) {
       const parsed = parseOperationName(op);
