@@ -121,6 +121,9 @@ for (const [scenario, expected] of [
   ["linked project on a disk at 95 percent", "failed"],
   ["missing device uses its nearest existing parent", "failed"],
   ["failed lookup leaves disk unfinished", "not finished"],
+  ["macOS data volume is full without a matching path prefix", "failed"],
+  ["zero usable blocks leave disk unfinished", "not finished"],
+  ["nonfinite block counts leave disk unfinished", "not finished"],
   ["hung lookup leaves disk unfinished", "not finished"],
 ] as const) {
   test.skipIf(process.platform === "win32")(
@@ -145,11 +148,21 @@ for (const [scenario, expected] of [
         );
         const project = scenario.startsWith("linked project") ? link : base;
         const device =
-          project === link
+          project === link || scenario.startsWith("macOS")
             ? base
             : scenario.startsWith("missing")
               ? join(link, "missing", "device")
               : link;
+        const stub = `
+          const disk = require("node:fs");
+          disk.statfsSync = path => {
+            if (process.env.CASE.startsWith("zero")) return {blocks:0,bfree:0,bavail:0};
+            if (process.env.CASE.startsWith("nonfinite")) return {blocks:100,bfree:10,bavail:Infinity};
+            return process.env.CASE.startsWith("macOS") || disk.realpathSync.native(path) === process.env.FULL
+              ? {blocks:1000,bfree:59,bavail:59}
+              : {blocks:100,bfree:90,bavail:90};
+          };
+        `;
         const port: ProcessPort = {
           capability: "forge.process/v1",
           resolve: (path) => ({ kind: "resolved", path }),
@@ -158,17 +171,17 @@ for (const [scenario, expected] of [
             const timedOut = lookup && scenario.startsWith("hung");
             const child =
               lookup && !timedOut
-                ? spawnSync("node", args, {
+                ? spawnSync("node", ["-e", stub + args[1], ...args.slice(2)], {
                     encoding: "utf8",
                     timeout: opts.timeoutMs,
-                    env: opts.env,
+                    env: { ...opts.env, CASE: scenario, FULL: full },
                     cwd: opts.cwd,
                   })
                 : undefined;
             return Promise.resolve({
               stdout: path.endsWith("/df")
                 ? "Filesystem 1024-blocks Used Available Capacity Mounted on\nroot 100 10 90 10% /\nvolume 100 95 5 95% " +
-                  full
+                  (scenario.startsWith("macOS") ? "/System/Volumes/Data" : full)
                 : (child?.stdout ?? ""),
               stderr: "",
               exitCode: child ? child.status : 0,
@@ -179,7 +192,12 @@ for (const [scenario, expected] of [
             });
           },
         };
-        const result = await doctor(port, project, device);
+        const result = await doctor(
+          port,
+          project,
+          device,
+          scenario.startsWith("macOS") ? "darwin" : process.platform,
+        );
         expect(result.result).toMatchObject({
           checks: { disk: { status: expected } },
         });

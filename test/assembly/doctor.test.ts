@@ -176,13 +176,13 @@ test("unknown usage on the project mount leaves only disk unfinished", async () 
     },
   });
 });
-test("malformed mount rows leave both readings unfinished", async () => {
+test("malformed mount rows leave only filesystems unfinished", async () => {
   const r = await probe({ extra: "invalid 50% /elsewhere" });
   expect(r.code).toBe(2);
   expect(r.value.result).toMatchObject({
     checks: {
       filesystems: { status: "not finished" },
-      disk: { status: "not finished" },
+      disk: { status: "pass" },
     },
   });
 });
