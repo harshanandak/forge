@@ -15,6 +15,7 @@ const echo = candidate("sample.run");
 async function connect(
   era: string,
   handlers: ReturnType<typeof createMcpHandlers>,
+  blocked?: Promise<void>,
 ) {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -23,7 +24,14 @@ async function connect(
     serverName: clientInfo.name,
     serverVersion: clientInfo.version,
     input: Readable.toWeb(input),
-    output: Writable.toWeb(output),
+    output: blocked
+      ? new WritableStream<Uint8Array>({
+          async write(chunk) {
+            if (chunk.length > 1024) await blocked;
+            if (!output.writableEnded) output.write(chunk);
+          },
+        })
+      : Writable.toWeb(output),
   });
   if (!opened.ok) throw new Error(opened.unavailable.reason);
   const lines = createInterface({ input: output });
@@ -76,6 +84,7 @@ async function connect(
     expect(initialized).toHaveProperty("result");
     if (!modern) send("notifications/initialized");
     return {
+      ping: () => request("ping"),
       rpc,
       reply,
       cancel,
@@ -90,6 +99,62 @@ async function connect(
 }
 
 for (const era of ["2025-11-25", "2026-07-28"]) {
+  for (const finish of ["drain", "close"]) {
+    test(`MCP ${era} handles cancellation and ${finish} under output pressure`, async () => {
+      const gate = Promise.withResolvers<void>();
+      const aborted = Promise.withResolvers<void>();
+      const payload = "界".repeat(200_000);
+      let answered = 0;
+      const wire = await connect(
+        era,
+        {
+          listTools: () => [],
+          callTool: async (name, _, signal) => {
+            if (name === "wait") {
+              signal?.addEventListener("abort", () => aborted.resolve());
+              await aborted.promise;
+              signal?.throwIfAborted();
+            }
+            answered++;
+            return {
+              ok: true,
+              op: name,
+              status: "OK",
+              result: payload,
+              warnings: [],
+            };
+          },
+        },
+        gate.promise,
+      );
+      try {
+        const held = wire.call("wait", {});
+        const ids = [];
+        for (let i = 0; i < 12; i++) {
+          ids.push(wire.call("large", {}));
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        const ping = wire.ping();
+        wire.cancel(held);
+        await aborted.promise;
+        expect(answered).toBe(1);
+        if (finish === "drain") {
+          gate.resolve();
+          await wire.reply(ids.shift()!);
+          await wire.reply(ping);
+          for (const id of ids)
+            expect(await wire.reply(id)).toHaveProperty(
+              "result.structuredContent.result",
+              payload,
+            );
+        }
+      } finally {
+        await wire.close();
+        gate.resolve();
+      }
+    }, 10_000);
+  }
+
   for (const via of ["sample_run", "catalog_call"]) {
     test(`MCP ${era} ${via} aborts only its own runtime, closes services and suppresses the reply`, async () => {
       const started = Promise.withResolvers<AbortSignal>();

@@ -231,6 +231,88 @@ function registerSkills(server: Server, provider: SkillResourceProvider): void {
   );
 }
 
+function limitOutput(transport: StdioServerTransport, output: Writable) {
+  const deliver = transport.onmessage!;
+  const close = transport.onclose!;
+  const send = transport.send.bind(transport);
+  type Message = Parameters<typeof deliver>[0];
+  const queue: { message: Message; bytes: number }[] = [];
+  let queued = 0;
+  let scheduled = false;
+  let waiting = 0;
+  let stopped = false;
+  let drain: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+
+  function pump() {
+    scheduled = false;
+    if (stopped || drain) return;
+    const next = queue.shift();
+    if (!next) return;
+    queued -= next.bytes;
+    scheduled = true;
+    deliver(next.message);
+    setImmediate(pump);
+  }
+
+  transport.onmessage = (message) => {
+    if (stopped) return;
+    if ("method" in message && message.method === "notifications/cancelled") {
+      const id = message.params?.requestId;
+      const index = queue.findIndex(
+        ({ message: m }) => "id" in m && m.id === id,
+      );
+      if (index >= 0) {
+        queued -= queue.splice(index, 1)[0]!.bytes;
+        return;
+      }
+    }
+    if (
+      !("method" in message) ||
+      !("id" in message) ||
+      (drain && message.method === "ping")
+    )
+      return deliver(message);
+    if (!scheduled && !drain && !queue.length) {
+      scheduled = true;
+      deliver(message);
+      setImmediate(pump);
+      return;
+    }
+    const bytes = Buffer.byteLength(JSON.stringify(message));
+    queued += bytes;
+    if (queued > 16 * 1024 * 1024) return void transport.close();
+    queue.push({ message, bytes });
+  };
+  transport.send = async (message) => {
+    if (drain) {
+      if (++waiting > 1024) return transport.close();
+      while (drain) await drain.promise;
+      waiting--;
+    }
+    if (stopped) return;
+    const sent = send(message);
+    if (output.writableNeedDrain) {
+      drain = Promise.withResolvers<void>();
+      output.once("drain", resume);
+    }
+    return sent;
+  };
+  function resume() {
+    drain?.resolve();
+    drain = undefined;
+    if (!scheduled && !stopped) queueMicrotask(pump);
+  }
+  transport.onclose = () => {
+    stopped = true;
+    queue.length = 0;
+    output.off("drain", resume);
+    if (drain) output.destroy();
+    resume();
+    close();
+  };
+  output.once("close", () => void transport.close());
+}
+
 /** SDK owns framing, negotiation, era-specific wire codecs and connection cleanup. */
 export function createMcpTransport(
   bind?: (uri: string | undefined, reason: string) => void,
@@ -260,7 +342,9 @@ export function createMcpTransport(
           }
         };
         const input = Readable.fromWeb(options.input);
-        const output = Writable.fromWeb(options.output);
+        const output = Writable.fromWeb(options.output, {
+          highWaterMark: 1024 * 1024,
+        });
         const transport = new StdioServerTransport(input, output);
         const pending = new Map<string | number, () => Promise<void>>();
         const send = transport.send.bind(transport);
@@ -399,6 +483,7 @@ export function createMcpTransport(
           },
           { transport },
         );
+        limitOutput(transport, output);
         let closed = false;
         return Promise.resolve({
           ok: true,
