@@ -17,6 +17,10 @@ import type {
 } from "../../assembly/levels.ts";
 import type { RetryStateClient } from "../../assembly/state-client.ts";
 import type {
+  MemorySearchIndex,
+  FtsHit,
+} from "../../ports/memory-search-index.ts";
+import type {
   DocSyncEnvironment,
   DocSyncProcess,
   PrEvidence,
@@ -57,6 +61,7 @@ interface Services {
   readonly crypto: { randomUUID(): string; sha256(text: string): string };
   readonly process?: DocSyncProcess;
   readonly environment?: DocSyncEnvironment;
+  readonly searchIndex?: MemorySearchIndex;
 }
 interface Untrusted {
   kind: "untrusted";
@@ -71,6 +76,7 @@ interface Version {
   readonly approval?: Approval & { readonly at: string };
 }
 interface NoteValue {
+  readonly validTo?: string;
   readonly text: string;
   readonly createdAt?: string;
   readonly createdAtApprox?: true;
@@ -1225,13 +1231,16 @@ function contentTime(
   return changed;
 }
 const CONTRACTION_ENDING = /(?<=\p{L})['’][a-z](?![\p{L}\p{N}])/gu;
+const TERM_TOKEN = /[\p{L}\p{N}][\p{L}\p{N}+#]*/gu;
 function terms(text: string): string[] {
-  return text
+  const out: string[] = [];
+  for (const match of text
     .normalize("NFKC")
     .toLowerCase()
     .replace(CONTRACTION_ENDING, "")
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((term) => term.length > 0 && !STOPWORDS.has(term));
+    .matchAll(TERM_TOKEN))
+    if (!STOPWORDS.has(match[0])) out.push(match[0]);
+  return out;
 }
 function stem(term: string): string {
   return term.length > 3 && term.endsWith("s") ? term.slice(0, -1) : term;
@@ -1277,6 +1286,104 @@ function scoreDocuments<T extends DocumentTerms>(
     })
     .filter((entry) => entry.score > 0);
 }
+async function ftsQuerySources(
+  searchIndex: MemorySearchIndex,
+  sources: readonly Source[],
+  bounds: readonly number[],
+  rawTerms: readonly string[],
+  limit: number,
+  offset: number,
+) {
+  const read = (source: Source, after: number, limit: number) => {
+    const page = notePage(source, { after, limit, descending: false });
+    const docs = page
+      .filter((n) => n.value.deleted !== true)
+      .map((n) => ({
+        number: n.number,
+        text: n.value.text,
+        tags: n.value.tags,
+        ...(n.value.proposal === undefined
+          ? {}
+          : {
+              proposalText: n.value.proposal.text,
+              proposalTags: n.value.proposal.tags,
+            }),
+      }));
+    return {
+      docs,
+      lastNumber: page.at(-1)?.number ?? after,
+      done: page.length < limit,
+    };
+  };
+  const pinned: number[] = [];
+  const records: Note[][] = [];
+  let scanned = 0;
+  const matches = new Map<string, FtsHit>();
+  let hasMore = false;
+  for (let index = 0; index < sources.length; index += 1) {
+    const source = sources[index]!;
+    const bound = bounds[index]!;
+    if (bound === -1) {
+      pinned.push(-1);
+      records.push([]);
+      continue;
+    }
+    const req = {
+      terms: rawTerms,
+      limit,
+      offset,
+      ...(bound > 0 ? { maxNumberExclusive: bound } : {}),
+    };
+    let outcome = await searchIndex.query(source.prefix, req);
+    if (outcome.status === "stale") {
+      if (
+        !(await searchIndex.sync(source.prefix, (a, l) => read(source, a, l)))
+      )
+        return undefined;
+      outcome = await searchIndex.query(source.prefix, req);
+    }
+    if (outcome.status !== "ok") return undefined;
+    scanned += outcome.scanned;
+    hasMore ||= outcome.hasMore;
+    pinned.push(
+      bound !== 0 ? bound : outcome.maxNumber > 0 ? outcome.maxNumber + 1 : -1,
+    );
+    const live: Note[] = [];
+    let purged = false;
+    const numbers = outcome.hits.map((hit) => hit.number);
+    const first = Math.min(...numbers);
+    const last = Math.max(...numbers);
+    const range =
+      numbers.length > 1 && last - first + 1 === numbers.length
+        ? new Map(
+            notePage(source, {
+              after: first - 1,
+              limit: numbers.length,
+              descending: false,
+            }).map((note) => [note.number, note.record]),
+          )
+        : undefined;
+    for (const hit of outcome.hits) {
+      const record = range
+        ? range.get(hit.number)
+        : source.state.get(noteKey(hit.number));
+      if (!record) continue;
+      const note = noteOf(source, record);
+      if (note.value.deleted === true) {
+        if (!purged) {
+          purged = true;
+          await searchIndex.purge(source.prefix);
+        }
+        continue;
+      }
+      matches.set(note.id, hit);
+      live.push(note);
+    }
+    records.push(live);
+  }
+  return { records, scanned, matches, pinned, hasMore };
+}
+
 function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
   const { id, value } = noteOf(source, record);
   const tag = ownerTag(value.tags, config);
@@ -2710,17 +2817,22 @@ module.exports = {
       else if (!sources.some((source) => source.prefix === other.prefix))
         sources.push(other);
     }
-    const wanted = [...new Set(terms(input.query).map(stem))];
+    const rawTerms = [...new Set(terms(input.query))];
+    const wanted = [...new Set(rawTerms.map(stem))];
     // Each source keeps its own bound: a page looks at the newest notes of each source below its
     // bound, and the sources share one window of SEARCH_WINDOW records. The cursor continues inside
     // the window (skip) and then on to each source's next older window, so every note can be
     // reached; a source with nothing older is marked x.
-    const digestOf = (covered: readonly Source[], ownEmpty: boolean) =>
+    const digestOf = (
+      covered: readonly Source[],
+      ownEmpty: boolean,
+      useIndex: boolean,
+    ) =>
       services.crypto
         .sha256(
           JSON.stringify([
             input.level ?? null,
-            wanted,
+            useIndex ? { rawTerms } : wanted,
             input.scope ?? null,
             input.tag ?? null,
             input.trust ?? null,
@@ -2739,13 +2851,14 @@ module.exports = {
         )
         .slice(0, 16);
     let ownEmpty = wantsOwn && !own;
-    let cursorDigest = digestOf(sources, ownEmpty);
+    const indexed = input.cursor?.endsWith("i") === true;
+    let cursorDigest = digestOf(sources, ownEmpty, indexed);
     const cursorMismatch =
       "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor";
     const parts = input.cursor === undefined ? [] : input.cursor.split(":");
     if (own && input.cursor !== undefined && parts[0] !== cursorDigest) {
       const withoutOwn = sources.filter((source) => source !== own);
-      const emptyAtStart = digestOf(withoutOwn, true);
+      const emptyAtStart = digestOf(withoutOwn, true, indexed);
       if (parts[0] === emptyAtStart) {
         sources = withoutOwn;
         ownEmpty = true;
@@ -2758,7 +2871,15 @@ module.exports = {
     )
       fail("INPUT_INVALID", cursorMismatch);
     const boundText = parts[1] ?? "";
-    const [skipText, deadline] = (parts[2] ?? "0").split("~");
+    const [skipText, deadline] = (parts[2] ?? "0")
+      .replace(/i$/u, "")
+      .split("~");
+    let expires = deadline === undefined ? Infinity : Number(deadline);
+    if (Date.now() >= expires)
+      fail(
+        "INPUT_INVALID",
+        "A note expired. Restart the search without a cursor.",
+      );
     const bounds =
       input.cursor === undefined
         ? sources.map(() => 0)
@@ -2771,10 +2892,31 @@ module.exports = {
       1,
       Math.floor(SEARCH_WINDOW / Math.max(1, sources.length)),
     );
+    const indexDigest = indexed
+      ? cursorDigest
+      : digestOf(sources, ownEmpty, true);
+    const batch = Math.floor(skip / SEARCH_WINDOW);
+    const fts =
+      (input.cursor === undefined || indexed) &&
+      services.searchIndex !== undefined &&
+      rawTerms.length > 0 &&
+      sources.some((source) => source.state.namespaceRevision?.() !== 0)
+        ? await ftsQuerySources(
+            services.searchIndex,
+            sources,
+            bounds,
+            rawTerms,
+            window,
+            batch * window,
+          )
+        : undefined;
+    if (fts) cursorDigest = indexDigest;
+    if (indexed && !fts) fail("INPUT_INVALID", cursorMismatch);
     const pages = sources.map((source, index) => {
       const bound = bounds[index]!;
-      const records =
-        bound === -1
+      const records = fts
+        ? fts.records[index]!
+        : bound === -1
           ? []
           : notePage(source, {
               ...(bound === 0 ? {} : { before: bound }),
@@ -2786,17 +2928,12 @@ module.exports = {
         index,
         bound,
         records,
-        older: records.length === window,
+        older: !fts && records.length === window,
       };
     });
     const wantedSet = new Set(wanted);
     const nowMs = Date.now();
-    if (deadline !== undefined && nowMs >= Number(deadline))
-      fail(
-        "INPUT_INVALID",
-        "A note expired. Restart the search without a cursor.",
-      );
-    let expires = Infinity;
+    const pendingNotices = new Set<Note>();
     const candidates: {
       note: Note;
       source: Source;
@@ -2824,12 +2961,31 @@ module.exports = {
             if (end && Date.parse(end) > nowMs)
               expires = Math.min(expires, Date.parse(end));
           }
-        const live = eligible(accepted);
-        const pending = proposal !== undefined && eligible(proposal);
+        const hit = fts?.matches.get(original.id);
+        const live =
+          eligible(accepted) &&
+          hit?.current !== false &&
+          (input.trust === undefined ||
+            input.trust === trustOf(original.record, accepted));
+        const pending =
+          proposal !== undefined &&
+          eligible(proposal) &&
+          hit?.pending !== false &&
+          (input.trust === undefined || input.trust === "unreviewed");
         if (!live && !pending) continue;
         let note = original;
-        if (!pending && proposal !== undefined)
-          note = { ...original, value: accepted };
+        let served: { text: string; trust: Trust } | undefined;
+        if (live && proposal !== undefined) {
+          if (hit && eligible(proposal))
+            served = {
+              text: accepted.text,
+              trust: trustOf(original.record, accepted),
+            };
+          else if (!pending || hit) {
+            note = { ...original, value: accepted };
+            pendingNotices.add(note);
+          }
+        }
         if (!live && proposal) {
           const { scope: _scope, validTo: _expiry, ...base } = accepted;
           note = {
@@ -2847,7 +3003,7 @@ module.exports = {
           };
         }
         if (input.trust !== undefined) {
-          const served = searchText(note, wanted);
+          served ??= searchText(note, wanted);
           if (served.trust !== input.trust) continue;
           candidates.push({
             note,
@@ -2857,11 +3013,16 @@ module.exports = {
           });
           continue;
         }
-        candidates.push({ note, source: page.source, order: page.index });
+        candidates.push({
+          note,
+          source: page.source,
+          order: page.index,
+          ...(served ? { served } : {}),
+        });
       }
     }
     const documents =
-      wanted.length === 0
+      (fts && input.scope === undefined) || wanted.length === 0
         ? []
         : candidates.map((candidate) => ({
             ...candidate,
@@ -2882,7 +3043,25 @@ module.exports = {
       }
       return time;
     };
-    const scored = scoreDocuments(documents, wanted).sort((a, b) => {
+    const scopedScores =
+      fts && input.scope !== undefined
+        ? new Map(
+            scoreDocuments(documents, wanted).map(({ document, score }) => [
+              document.note,
+              score,
+            ]),
+          )
+        : undefined;
+    const scored = (
+      fts
+        ? candidates.map((document) => ({
+            document,
+            score: scopedScores
+              ? (scopedScores.get(document.note) ?? 0)
+              : fts.matches.get(document.note.id)!.score,
+          }))
+        : scoreDocuments(documents, wanted)
+    ).sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       const byTime = createdTime(b.document) - createdTime(a.document);
       if (byTime !== 0) return byTime;
@@ -2903,7 +3082,7 @@ module.exports = {
       }
       if (!targets.length) continue;
       const replacements =
-        page.bound === 0
+        page.bound === 0 && !fts
           ? indexNotes(page.records)
           : readReplacements(page.source, targets, page.records);
       for (const target of targets) {
@@ -2916,31 +3095,37 @@ module.exports = {
     // just above its newest note then, so notes written during the walk are never in a later page
     // and ranks below the bound cannot shift under it.
     const pinned = pages.map((page) => {
+      if (fts) return fts.pinned[page.index]!;
       if (page.bound !== 0) return page.bound;
       const first = page.records[0];
       return first ? first.number + 1 : -1;
     });
     const encode = (values: readonly number[], at: number) =>
-      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}${at > 0 && Number.isFinite(expires) ? `~${expires}` : ""}`;
+      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}${Number.isFinite(expires) ? `~${expires}` : ""}${fts ? "i" : ""}`;
     const olderBounds = pages.map((page) => {
+      if (fts) return -1;
       const oldest = page.records[page.records.length - 1];
       return page.older && oldest ? oldest.number : -1;
     });
+    const localSkip = fts ? skip - batch * SEARCH_WINDOW : skip;
     const next =
-      skip + limit < scored.length
+      localSkip + limit < scored.length
         ? encode(pinned, skip + limit)
-        : olderBounds.some((bound) => bound !== -1)
-          ? encode(olderBounds, 0)
-          : undefined;
+        : fts?.hasMore
+          ? encode(pinned, (batch + 1) * SEARCH_WINDOW)
+          : olderBounds.some((bound) => bound !== -1)
+            ? encode(olderBounds, 0)
+            : undefined;
     const visible = (entry: (typeof scored)[number]) =>
       !hidden.has(entry.document.note);
-    const hits = scored.slice(skip, skip + limit).filter(visible);
+    const hits = scored.slice(localSkip, localSkip + limit).filter(visible);
     const result = {
       hits: hits.map(({ document, score }) => {
         const { note, source } = document;
         const served = document.served ?? searchText(note, wanted);
         return {
           ...row(source, note),
+          ...(pendingNotices.has(note) ? { pendingProposal: true } : {}),
           score: Math.round(score * 1000) / 1000,
           trust: served.trust,
           snippet: fence(
@@ -2951,15 +3136,22 @@ module.exports = {
         };
       }),
       matched: scored.filter(visible).length,
-      scanned: candidates.length,
+      scanned: fts?.scanned ?? candidates.length,
       ...(unreachable.length === 0 ? {} : { unreachable }),
       truncated: next !== undefined,
       ...(next === undefined ? {} : { next }),
     };
-    if (cursorDigest === digestOf(sources, ownEmpty) && Date.now() < expires)
+    if (
+      cursorDigest === digestOf(sources, ownEmpty, !!fts) &&
+      Date.now() < expires
+    )
       return result;
     if (input.cursor !== undefined) fail("INPUT_INVALID", cursorMismatch);
     if (attempt === 0) return search({ input, config, services }, 1);
+    if (attempt === 1 && services.searchIndex) {
+      const { searchIndex: _index, ...plain } = services;
+      return search({ input, config, services: plain }, 2);
+    }
     fail("UNAVAILABLE", "Notes changed during search. Search again.");
   },
 
@@ -3225,6 +3417,7 @@ module.exports = {
         expectRevision: input.expectRevision ?? existing.revision,
       },
     );
+    await services.searchIndex?.purge(source.prefix);
     return { status: "forgotten" as const, id: qualified(input.id) };
   },
 
@@ -3461,6 +3654,7 @@ module.exports = {
               } else if (tombstones.length > 1)
                 source.state.putMany(tombstones);
               retired = tombstones.length;
+              if (retired > 0) await services.searchIndex?.purge(source.prefix);
             } catch (error) {
               if (!conflict(error)) throw error;
               // Reconcile every destination again through single-note moves after a failed batch.
@@ -3667,6 +3861,7 @@ module.exports = {
       { ...TOMBSTONE, movedTo: to },
       { expectRevision: existing.revision },
     );
+    await services.searchIndex?.purge(source.prefix);
     return {
       status: "moved" as const,
       id: qualified(input.id),
