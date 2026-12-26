@@ -1643,6 +1643,12 @@ for (const [name, open] of [
           decisions: [{ id: "ADR-002", text: { text: "Second decision" } }],
         },
       );
+      const before = [a.calls.length, b.calls.length];
+      const filter = { ...projectLevel, status: "superseded" };
+      const empty = { decisions: [], truncated: false };
+      expect(await cli(a, "list", filter)).toEqual(empty);
+      expect(await mcp(b, "decision.list", filter)).toEqual(empty);
+      expect([a.calls.length, b.calls.length]).toEqual(before);
     }),
   );
 
@@ -1673,6 +1679,9 @@ test("local decisions remain readable offline and only explicit project proposal
     for (const input of [{}, { level: "device" }]) {
       const listed = await m.call("decision.list", input);
       expect(done(listed)).toEqual(done(local));
+      expect(
+        done(await m.call("decision.list", { ...input, status: "superseded" })),
+      ).toEqual({ decisions: [], truncated: false });
       expect(JSON.stringify(listed.warnings)).toContain("level=project");
       const refused = await m.call("decision.propose", {
         ...proposal,
