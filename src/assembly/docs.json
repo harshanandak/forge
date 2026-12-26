@@ -22,7 +22,7 @@
     },
     "project.status": {
       "title": "Show project status",
-      "summary": "Read project initialization, config validity, storage mode and custom-block readiness without modifying files or calling the network.",
+      "summary": "Show setup, config validity, storage and custom-block readiness offline.",
       "examples": [{ "command": "forge status" }]
     },
     "owner.policy": {

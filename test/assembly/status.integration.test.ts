@@ -242,3 +242,10 @@ test("forge status surfaces real errors when manifest, cloud binding, block chec
     repo.close();
   }
 });
+
+test("status stays in the foreground with global options", async () => {
+  const { isStatusCommand } = await import("../../src/assembly/up-command.ts");
+  expect(isStatusCommand(["--project", "dir", "status"])).toBe(true);
+  expect(isStatusCommand(["project.status", "--watch"])).toBe(true);
+  expect(isStatusCommand(["--input", "status", "other"])).toBe(false);
+}, 5000);
