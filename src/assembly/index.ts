@@ -2961,6 +2961,7 @@ async function assemble(
               beforeProjectWrite,
               undefined,
               openProjectAuthority,
+              noteUpgrade,
             );
             recovery.validateCreate();
             const ask = (path: string) =>

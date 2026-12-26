@@ -84,7 +84,8 @@ test("a paused first writer opens the winner and both records survive", async ()
     f.state(async () => {
       if (paused) return;
       paused = true;
-      await write(f.state(), "winner");
+      await write(f.state(undefined, true), "winner");
+      expect(f.warnings).toEqual(["STORE_DURABILITY"]);
       expect(
         readdirSync(f.folder).some((name) =>
           name.startsWith("state.sqlite.reinit-"),
