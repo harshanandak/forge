@@ -40,6 +40,9 @@
           "scope": {
             "$ref": "defs.json#/$defs/Scope"
           },
+          "validTo": {
+            "$ref": "defs.json#/$defs/ValidTo"
+          },
           "tags": {
             "$ref": "defs.json#/$defs/Tags"
           },

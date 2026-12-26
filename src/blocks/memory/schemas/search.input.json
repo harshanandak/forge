@@ -35,6 +35,10 @@
       "$ref": "defs.json#/$defs/Trust",
       "description": "Only hits whose served text has this review tier. Filtering happens before limit and paging."
     },
+    "includeExpired": {
+      "type": "boolean",
+      "description": "Include softly superseded notes whose validTo has passed. Default false."
+    },
     "limit": {
       "type": "integer",
       "minimum": 1,
