@@ -209,3 +209,57 @@ test("memory blame input schema requires scope and rejects unknown fields", () =
   expect(blameIn({})).not.toEqual([]);
   expect(blameIn({ scope: "alpha", extra: 1 })).not.toEqual([]);
 });
+
+test("a pending proposal cannot take credit for accepted text before or after compaction", async () => {
+  const { device, call, setActor, setCompacted } = setupHistory();
+  const id = "device/note-1";
+  device.state.put(
+    "note/000000001",
+    {
+      text: "accepted",
+      scope: "alpha",
+      tags: ["rule"],
+      links: [],
+      previous: [],
+    },
+    { expectRevision: 0 },
+  );
+  setActor({ kind: "agent", id: "proposer" });
+  await call("memory.add", { id, text: "pending", expectRevision: 1 });
+  expect(await call("memory.blame", { scope: "alpha" })).toMatchObject({
+    entries: [{ id, revision: 1, actor: { id: "agent-one" } }],
+  });
+  setCompacted(true);
+  const result = await call("memory.blame", { scope: "alpha" });
+  expect(result).toMatchObject({
+    entries: [{ id, revision: 1, unavailable: true, compacted: true }],
+  });
+  expect(JSON.stringify(result)).not.toContain("proposer");
+});
+
+test("a compacted move with a later metadata edit never credits the metadata writer", async () => {
+  const { call, setActor, setCompacted } = setupHistory({ withProject: true });
+  const { id } = await call("memory.add", {
+    level: "device",
+    scope: "alpha",
+    text: "first",
+    tags: ["fact"],
+  });
+  await call("memory.add", { id, text: "second", expectRevision: 1 });
+  const { to } = await call("memory.move", {
+    id,
+    to: "project",
+    expectRevision: 2,
+  });
+  setActor({ kind: "agent", id: "metadata-writer" });
+  await call("memory.propose-forget", { id: to, expectRevision: 1 });
+  setCompacted(true);
+  const result = await call("memory.blame", { scope: "alpha" });
+  expect(result).toMatchObject({
+    entries: [{ id: to, unavailable: true, compacted: true }],
+  });
+  expect(JSON.stringify(result)).not.toContain("metadata-writer");
+  expect(
+    blockSchema("memory", "blame.output.json")(structuredClone(result)),
+  ).toEqual([]);
+});

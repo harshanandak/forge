@@ -23,9 +23,14 @@
             "additionalProperties": false
           },
           "movedFrom": { "$ref": "defs.json#/$defs/NoteId" },
+          "unavailable": { "const": true },
           "compacted": { "const": true }
         },
-        "required": ["id", "scope", "revision"],
+        "required": ["id", "scope"],
+        "anyOf": [
+          { "required": ["revision"] },
+          { "required": ["unavailable"] }
+        ],
         "additionalProperties": false
       }
     },

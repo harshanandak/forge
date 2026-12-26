@@ -332,93 +332,36 @@ function blameNote(source: HistorySource, note: HistoryNote) {
     scope: value.scope!,
     ...(value.from === undefined ? {} : { movedFrom: value.from }),
   };
-  if (value.from !== undefined) {
-    let before: number | undefined;
-    let scanned = 0;
-    let match: StateEvent | undefined;
-    try {
-      while (scanned < 500) {
-        const page = source.state.history({
-          key: record.key,
-          limit: 100,
-          ...(before === undefined ? {} : { before }),
-        });
-        if (!page.length) break;
-        let stop = false;
-        for (const event of page) {
-          scanned += 1;
-          const snap = eventValue(event);
-          if (
-            snap?.deleted === true ||
-            snap?.text !== value.text ||
-            scanned >= 500
-          ) {
-            if (snap?.deleted !== true && snap?.text === value.text)
-              match = event;
-            stop = true;
-            break;
-          }
-          match = event;
-        }
-        if (stop || page.length < 100) break;
-        before = page.at(-1)!.revision;
-      }
-    } catch (error) {
-      if (!isCheckpointRequired(error)) throw error;
-      return {
-        compacted: true,
-        row: {
-          ...base,
-          revision: record.revision,
-          at: value.textAt ?? record.updatedAt,
-          actor: actorOf(record.updatedBy),
-          compacted: true as const,
-        },
-      };
-    }
-    return {
-      compacted: false,
-      row: match
-        ? {
-            ...base,
-            revision: match.revision,
-            at: match.at,
-            actor: actorOf(match.actor),
-          }
-        : {
-            ...base,
-            revision: record.revision,
-            at: value.textAt ?? record.updatedAt,
-            actor: actorOf(record.updatedBy),
-          },
-    };
-  }
+  const moved = value.from !== undefined;
   const target = value.textRevision ?? record.revision;
+  let compacted = false;
   let event: StateEvent | undefined;
   try {
-    event = source.state.history({
-      key: record.key,
-      before: target + 1,
-      limit: 1,
-    })[0];
+    if (moved) {
+      const page = source.state.history({ key: record.key, limit: 501 });
+      for (const candidate of page) {
+        const snap = eventValue(candidate);
+        if (snap?.text !== value.text || snap.deleted) break;
+        event = candidate;
+      }
+      if (event && event.revision > 1 && event === page.at(-1))
+        event = undefined;
+    } else {
+      const hit = source.state.history({
+        key: record.key,
+        before: target + 1,
+        limit: 1,
+      })[0];
+      if (hit?.revision === target && eventValue(hit)?.text === value.text)
+        event = hit;
+    }
   } catch (error) {
     if (!isCheckpointRequired(error)) throw error;
-    const known = target === record.revision;
-    const at = known ? (value.textAt ?? record.updatedAt) : value.textAt;
-    return {
-      compacted: true,
-      row: {
-        ...base,
-        revision: target,
-        ...(at === undefined ? {} : { at }),
-        ...(known ? { actor: actorOf(record.updatedBy) } : {}),
-        compacted: true as const,
-      },
-    };
+    compacted = true;
   }
-  if (event?.revision === target)
+  if (event)
     return {
-      compacted: false,
+      compacted,
       row: {
         ...base,
         revision: event.revision,
@@ -426,15 +369,27 @@ function blameNote(source: HistorySource, note: HistoryNote) {
         actor: actorOf(event.actor),
       },
     };
-  const known = target === record.revision;
-  const at = known ? (value.textAt ?? record.updatedAt) : value.textAt;
+  const known = moved ? record.revision === 1 : target === record.revision;
   return {
-    compacted: false,
+    compacted,
     row: {
       ...base,
-      revision: target,
-      ...(at === undefined ? {} : { at }),
-      ...(known ? { actor: actorOf(record.updatedBy) } : {}),
+      ...(compacted ? { compacted: true } : {}),
+      ...(known
+        ? {
+            revision: record.revision,
+            actor: actorOf(record.updatedBy),
+            at: record.updatedAt,
+          }
+        : {
+            unavailable: true,
+            ...(moved
+              ? {}
+              : {
+                  revision: target,
+                  ...(value.textAt ? { at: value.textAt } : {}),
+                }),
+          }),
     },
   };
 }
