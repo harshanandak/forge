@@ -354,3 +354,43 @@ test("integration: searching a peer project stores the sidecar under the caller 
     existsSync(memoryFtsPath(caller.deviceRoot, `project/${projectId}`)),
   ).toBe(true);
 }, 60_000);
+
+test("integration: an indexed match on accepted text still says a pending edit is waiting", async () => {
+  const h = await harness();
+  const added = done(
+    await h.call(
+      "memory.add",
+      { level: "device", text: "accepted quartz", tags: ["rule"] },
+      agent,
+    ),
+  ) as { id: string };
+  const id = added.id;
+  done(
+    await h.call(
+      "memory.accept",
+      {
+        items: [{ id, revision: 1, text: "accepted quartz" }],
+        approval: ownerApproval,
+      },
+      agent,
+    ),
+  );
+  done(
+    await h.call(
+      "memory.add",
+      { id, expectRevision: 2, text: "pending topaz" },
+      agent,
+    ),
+  );
+  const search = async (query: string) =>
+    (
+      done(await h.call("memory.search", { query }, agent)) as {
+        hits: { snippet: { text: string }; pendingProposal?: true }[];
+      }
+    ).hits;
+  const [quartz] = await search("quartz");
+  expect(quartz?.pendingProposal).toBe(true);
+  expect(JSON.stringify(quartz)).not.toContain("topaz");
+  const sidecar = memoryFtsPath(h.deviceRoot, "device");
+  expect(existsSync(sidecar)).toBe(true);
+}, 60_000);

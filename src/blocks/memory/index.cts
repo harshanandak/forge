@@ -2835,8 +2835,15 @@ module.exports = {
           (input.trust === undefined || input.trust === "unreviewed");
         if (!live && !pending) continue;
         let note = original;
-        if ((!pending || hit) && live && proposal !== undefined)
-          note = { ...original, value: accepted };
+        let served: { text: string; trust: Trust } | undefined;
+        if (live && proposal !== undefined) {
+          if (hit && eligible(proposal))
+            served = {
+              text: accepted.text,
+              trust: trustOf(original.record, accepted),
+            };
+          else if (!pending || hit) note = { ...original, value: accepted };
+        }
         if (!live && proposal) {
           const { scope: _scope, validTo: _expiry, ...base } = accepted;
           note = {
@@ -2854,7 +2861,7 @@ module.exports = {
           };
         }
         if (input.trust !== undefined) {
-          const served = searchText(note, wanted);
+          served ??= searchText(note, wanted);
           if (served.trust !== input.trust) continue;
           candidates.push({
             note,
@@ -2864,7 +2871,12 @@ module.exports = {
           });
           continue;
         }
-        candidates.push({ note, source: page.source, order: page.index });
+        candidates.push({
+          note,
+          source: page.source,
+          order: page.index,
+          ...(served ? { served } : {}),
+        });
       }
     }
     const documents =
