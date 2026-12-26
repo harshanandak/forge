@@ -28,7 +28,7 @@ const BUILTINS = new Set(
 );
 const TOKEN_PATTERN = new RegExp(
   [
-    /\b(?:DurableObject(?:State)?|WebSocketPair|acceptWebSocket)\b/,
+    /\b(?:DurableObject\w*|WebSocketPair|acceptWebSocket)\b/,
     /\b(?:ctx|state)\s*\??\.\s*storage\b/,
     /\{[^{}]*\bstorage\b[^{}]*\}\s*=\s*(?:ctx|state)\b/,
     /\bctx\s*\??\.\s*waitUntil\b/,
@@ -363,6 +363,7 @@ test("portable node built-ins and dependency-guarded src imports are not rule 1 
 }, 30_000);
 
 for (const text of [
+  "let storage: DurableObjectStorage",
   'globalThis["WebSocketPair"]',
   'globalThis["WebSocket" + "Pair"]',
   'ctx["stor" + "age"]',
