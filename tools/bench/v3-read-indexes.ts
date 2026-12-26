@@ -241,7 +241,7 @@ for (const [count, descBytes] of [
   [20_000, 0],
 ] as const) {
   const fx = makeIssueImage(count, now, descBytes);
-  const uncached = { ...fx.image, stale: true } as unknown as V3Image;
+  const uncached: V3Image = { ...fx.image, stale: true };
   try {
     Bun.gc(true);
     const h0 = process.memoryUsage().heapUsed;
@@ -316,7 +316,7 @@ for (const [notes, extraBytes] of [
   [10_000, 2048],
 ] as const) {
   const fx = makeMemoryImage(notes, 2000, extraBytes);
-  const uncached = { ...fx.image, stale: true } as unknown as V3Image;
+  const uncached: V3Image = { ...fx.image, stale: true };
   try {
     Bun.gc(true);
     const h0 = process.memoryUsage().heapUsed;
