@@ -1,5 +1,7 @@
 import { test, expect, setDefaultTimeout } from "bun:test";
 import {
+  chmodSync,
+  linkSync,
   mkdirSync,
   renameSync,
   mkdtempSync,
@@ -90,3 +92,48 @@ test("cleanup failure preserves first upload error", async () => {
     f.close();
   }
 });
+test("missing reads leave the folder absent", async () => {
+  const f = fixture();
+  try {
+    const store = folderArtifactStore(join(f.root, "absent"));
+    const key = randomUUID();
+    expect(await store.stat(key)).toBeUndefined();
+    await expect(store.get(key, { maxBytes: 1 })).rejects.toThrow(
+      "BLOB_MISSING",
+    );
+    expect(await store.delete(key)).toBe(false);
+    expect(f.names()).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+test("external hardlinks cannot masquerade as stored bytes", async () => {
+  const f = fixture();
+  try {
+    const key = randomUUID();
+    const path = join(f.root, key);
+    writeFileSync(path, "x", { mode: 0o600 });
+    linkSync(path, join(f.root, "other"));
+    await expect(f.store.stat(key)).rejects.toThrow("BLOB_UNAVAILABLE");
+  } finally {
+    f.close();
+  }
+});
+test.skipIf(process.platform === "win32")(
+  "public file and folder modes are refused",
+  async () => {
+    const f = fixture();
+    try {
+      const key = randomUUID();
+      const path = join(f.root, key);
+      writeFileSync(path, "x");
+      chmodSync(path, 0o644);
+      await expect(f.store.stat(key)).rejects.toThrow("BLOB_UNAVAILABLE");
+      chmodSync(path, 0o600);
+      chmodSync(f.root, 0o755);
+      await expect(f.store.stat(key)).rejects.toThrow("BLOB_UNAVAILABLE");
+    } finally {
+      f.close();
+    }
+  },
+);

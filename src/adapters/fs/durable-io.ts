@@ -863,10 +863,14 @@ export async function stagePrivateBytes<T>(
     failed = true;
     throw error;
   } finally {
-    try {
-      closeSync(fd);
-    } catch (error) {
-      if (!failed) throw error;
-    }
+    finishUpload(failed, () => closeSync(fd));
+  }
+}
+
+export function finishUpload(failed: boolean, cleanup: () => void): void {
+  try {
+    cleanup();
+  } catch (error) {
+    if (!failed) throw error;
   }
 }

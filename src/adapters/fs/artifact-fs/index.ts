@@ -11,6 +11,7 @@ import {
   type ArtifactStore,
 } from "../../../ports/artifact-store.ts";
 import {
+  finishUpload,
   createPrivateDirectory,
   stagePrivateBytes,
   readSameBytes,
@@ -99,10 +100,15 @@ export function folderArtifactStore(folder: string): ArtifactStore {
   const root = resolve(folder);
   async function access<T>(
     key: string,
+    missing: (() => T) | undefined,
     operation: (path: string, verify: () => void) => T | Promise<T>,
   ): Promise<T> {
     checkKey(key);
     try {
+      if (missing) {
+        directory(dirname(root));
+        if (!entryIdentity(root)) return missing();
+      }
       const info = privateFolder(root);
       const verify = () => {
         if (!sameFile(info, directory(root))) unavailable();
@@ -115,22 +121,26 @@ export function folderArtifactStore(folder: string): ArtifactStore {
     }
   }
   const stat: ArtifactStore["stat"] = (key) =>
-    access(key, (path) => {
-      try {
-        return { key, size: Number(trusted(path).size) };
-      } catch (error) {
-        if (error instanceof BlobError && error.code === "BLOB_MISSING")
-          return undefined;
-        throw error;
-      }
-    });
+    access(
+      key,
+      () => undefined,
+      (path) => {
+        try {
+          return { key, size: Number(trusted(path).size) };
+        } catch (error) {
+          if (error instanceof BlobError && error.code === "BLOB_MISSING")
+            return undefined;
+          throw error;
+        }
+      },
+    );
   return {
     stat,
     batchStat(keys) {
       return batchStat(keys, stat);
     },
     put(key, input, options) {
-      return access(key, async (path, verify) => {
+      return access(key, undefined, async (path, verify) => {
         const stage = join(root, `.stage-${process.pid}-${randomUUID()}`);
         let held: ReturnType<typeof entryIdentity>;
         function verifyStage() {
@@ -168,34 +178,42 @@ export function folderArtifactStore(folder: string): ArtifactStore {
           throw error;
         } finally {
           if (held) {
-            try {
+            finishUpload(failed, () => {
               verifyStage();
               removeDurable(stage);
-            } catch (error) {
-              if (!failed) throw error;
-            }
+            });
           }
         }
       });
     },
     get(key, options) {
-      return access(key, (path) => checkedBody(read(path, options), options));
+      return access(
+        key,
+        () => {
+          throw new BlobError("BLOB_MISSING");
+        },
+        (path) => checkedBody(read(path, options), options),
+      );
     },
     delete(key) {
-      return access(key, (path) => {
-        try {
-          trusted(path);
-          removeDurable(path);
-          return true;
-        } catch (error) {
-          if (
-            errorCode(error) === "ENOENT" ||
-            errorCode(error) === "BLOB_MISSING"
-          )
-            return false;
-          throw error;
-        }
-      });
+      return access(
+        key,
+        () => false,
+        (path) => {
+          try {
+            trusted(path);
+            removeDurable(path);
+            return true;
+          } catch (error) {
+            if (
+              errorCode(error) === "ENOENT" ||
+              errorCode(error) === "BLOB_MISSING"
+            )
+              return false;
+            throw error;
+          }
+        },
+      );
     },
   };
 }
