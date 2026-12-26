@@ -392,10 +392,18 @@ test.skipIf(process.platform !== "linux")(
 
 import { createDeviceFiles } from "../../src/adapters/fs/device-identity.ts";
 import { localSeat } from "../../src/adapters/fs/device-session.ts";
-import { createForgeEngine } from "../../src/assembly/engine.ts";
+import {
+  createForgeEngine,
+  engineWorkspaceKey,
+} from "../../src/assembly/engine.ts";
 import { attendedTerminal } from "../../src/assembly/approval.ts";
 import { chmodSync, symlinkSync, readdirSync } from "node:fs";
 test("foreground flags and dotted operations decline before daemon assembly", async () => {
+  const env = { HOME: "/home/test" };
+  const key = (extra: Record<string, string>) =>
+    engineWorkspaceKey("/project", "/home/test/.forge", { ...env, ...extra });
+  expect(key({ FORGE_DEVICE_ROOT: "/home/test/.forge" })).not.toBe(key({}));
+  expect(key({ FORGE_DEVICE_ROOT: "  " })).toBe(key({}));
   const engine = createForgeEngine();
   expect(
     await engine.run({

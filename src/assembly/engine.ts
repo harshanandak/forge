@@ -1,3 +1,4 @@
+import { deviceRootOverride } from "../adapters/fs/private-location.ts";
 import { accessRoot, countRefusal } from "./device.ts";
 import { deviceOperation } from "./device-command.ts";
 import { Writable } from "node:stream";
@@ -130,6 +131,7 @@ export function engineWorkspaceKey(
   return JSON.stringify([
     root,
     deviceRoot,
+    deviceRootOverride(env),
     checkoutLayout(root),
     assemblyEnvironment(env),
   ]);
