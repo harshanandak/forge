@@ -1509,7 +1509,6 @@ export function createCloneFilesLease(
   return { service: access.service, close: access.close };
 }
 
-/** The ordered paths and missing markers are framed separately from exact file bytes. */
 export function trackedFileIdentities(
   options: CloneFilesOptions,
   paths: readonly string[],
@@ -1532,6 +1531,7 @@ export function trackedFileIdentities(
   );
 }
 
+/** The ordered paths and missing markers are framed separately from exact file bytes. */
 export function digestCloneFiles(
   options: CloneFilesOptions,
   paths: readonly string[],
