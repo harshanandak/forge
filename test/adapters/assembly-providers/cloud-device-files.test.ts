@@ -560,3 +560,25 @@ test("a relative device root becomes absolute when no home is set", () => {
   );
   expect(homeOrDeviceRoot({})).toBeUndefined();
 });
+
+test("accounts recover a live PID only when a comparable process start time changed", () => {
+  const s = sandbox();
+  let started: string | undefined = "linux-starttime-v1:100";
+  const files = createDeviceFiles(s.home, undefined, "accounts", () => started);
+  try {
+    const original = files.lock();
+    expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+    started = undefined;
+    expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+    started = "linux-starttime-v1:101";
+    const replacement = files.lock();
+    original.release();
+    expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+    replacement.release();
+    const legacy = createDeviceFiles(s.home).lock();
+    expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+    legacy.release();
+  } finally {
+    s.close();
+  }
+}, 5_000);
