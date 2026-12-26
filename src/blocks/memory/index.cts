@@ -1277,6 +1277,7 @@ function checkNewNote(
   const tokens = new Set(words(value.text));
   const wanted = new Set(terms(value.text).map(stem));
   const replacements: Replacements = new Map();
+  const overlaps = new Set<Note>();
   const documents: (DocumentTerms & { note: Note })[] = [];
   const readSet: { key: string; expectRevision: number }[] = [];
   let after = 0;
@@ -1295,14 +1296,13 @@ function checkNewNote(
       for (const candidate of [old, old.proposal]) {
         if (candidate === undefined || candidate.scope !== value.scope)
           continue;
-        if (
-          foldedText(candidate.text) === folded ||
-          wordOverlap(tokens, new Set(words(candidate.text)))
-        )
+        if (foldedText(candidate.text) === folded)
           fail(
             "INPUT_INVALID",
             `Note ${note.id} says the same thing; revise it with id and expectRevision instead.`,
           );
+        if (wordOverlap(tokens, new Set(words(candidate.text))))
+          overlaps.add(note);
         texts.push(candidate.text, ...candidate.tags);
       }
       if (texts.length)
@@ -1313,7 +1313,7 @@ function checkNewNote(
     after = last.number;
   }
   const threshold = config.conflictThreshold ?? DEFAULT_CONFLICT_THRESHOLD;
-  const conflicts = scoreDocuments(documents, wanted)
+  const topics = scoreDocuments(documents, wanted)
     .filter(
       ({ document, score }) =>
         score > threshold &&
@@ -1325,6 +1325,7 @@ function checkNewNote(
     )
     .slice(0, CONFLICT_MATCHES)
     .map(({ document }) => document.note);
+  const conflicts = [...new Set([...topics, ...overlaps])];
   if (!conflicts.length) return readSet;
   const acknowledged = new Set(
     [...(input.replaces ?? []), ...(input.coexistsWith ?? [])].map((id) =>
