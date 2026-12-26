@@ -1,6 +1,6 @@
 import {
   requireLocalApproval,
-  linkApproval,
+  InvalidDeviceCode,
   hasApproval,
 } from "./serve-device-login.ts";
 import { needsBinding } from "./binding-socket.ts";
@@ -105,6 +105,7 @@ import {
   authenticV3Token,
   authorizeV3Token,
   issueV3Token,
+  checkTokenCapacity,
   revokeV3Token,
   revokeV3TokensByApprover,
   tokenInventoryReadOnly,
@@ -1628,8 +1629,9 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       const input = object(body);
       if (tracking) delete input.approver;
       const fields = deviceFields(input);
-      let approval: string | undefined;
+      let approval: ((token: string) => void) | undefined;
       if (tracking) {
+        if (input.deviceCode === undefined) checkTokenCapacity(db, seal, now);
         const refusal = await requireLocalApproval(
           db,
           call.seal,
@@ -1637,19 +1639,36 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           input,
           now,
         );
-        if (typeof refusal !== "string") return refusal;
+        if (typeof refusal !== "function") return refusal;
         approval = refusal;
       }
-      ensureRoot(db, seal, state);
-      const value = await issueV3Token(
-        db,
-        seal,
-        fields,
-        now,
-        fields.approver ?? null,
-      );
-      if (approval) linkApproval(db, call.seal, String(value.id), approval);
-      return { status: 200, body: { ok: true, value } };
+      if (!approval) ensureRoot(db, seal, state);
+      try {
+        const value = await issueV3Token(
+          db,
+          seal,
+          fields,
+          now,
+          fields.approver ?? null,
+          approval
+            ? (id) => {
+                approval(id);
+                ensureRoot(db, seal, state);
+              }
+            : undefined,
+        );
+        return { status: 200, body: { ok: true, value } };
+      } catch (error) {
+        if (error instanceof InvalidDeviceCode)
+          return {
+            status: 403,
+            body: {
+              ok: false,
+              error: { code: "DEVICE_CODE_INVALID", message: error.message },
+            },
+          };
+        throw error;
+      }
     }
     if (route === "revoke") {
       const input = object(body);

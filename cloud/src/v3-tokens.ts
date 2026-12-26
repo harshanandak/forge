@@ -325,12 +325,22 @@ const requiredApprover = (value: unknown) => {
   return value;
 };
 
+export function checkTokenCapacity(db: SqlDatabase, seal: Seal, now: number) {
+  const plan = tokenRetentionPlan(db, seal, now);
+  if (plan.kept >= MAX_TOKENS)
+    throw fail(
+      "STORAGE_LIMIT_EXCEEDED",
+      "This project keeps at most 64 device tokens. A row can be removed during a later issue only when both its expiry and any revoke are at least 7 days old.",
+    );
+}
+
 export async function issueV3Token(
   db: SqlDatabase,
   seal: Seal,
   input: DeviceInput,
   now: number,
   approver: string | null = null,
+  prepare?: (id: string) => void,
 ): Promise<Record<string, unknown>> {
   const approverDigest = approver === null ? null : requiredApprover(approver);
   if (input.ttlMs > V3_MAX_TTL_MS)
@@ -363,13 +373,9 @@ export async function issueV3Token(
     approver: approverDigest,
   };
   db.transaction(() => {
+    prepare?.(id);
     readV3Root(db, seal);
-    const plan = tokenRetentionPlan(db, seal, now);
-    if (plan.kept >= MAX_TOKENS)
-      throw fail(
-        "STORAGE_LIMIT_EXCEEDED",
-        "This project keeps at most 64 device tokens. A row can be removed during a later issue only when both its expiry and any revoke are at least 7 days old.",
-      );
+    checkTokenCapacity(db, seal, now);
     purgeExpiredTokens(db, seal, now);
     if (!openTokenTable(db)) db.exec(CREATE);
     db.run(

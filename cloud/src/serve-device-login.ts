@@ -131,13 +131,14 @@ const refusal = {
 const denied = { status: 403, body: refusal };
 const digest = (data: string | Buffer) =>
   createHash("sha256").update(data).digest("hex");
+export class InvalidDeviceCode extends Error {}
 export async function requireLocalApproval(
   db: SqlDatabase,
   seal: string,
   project: string,
   input: Record<string, unknown>,
   now: number,
-): Promise<ServeReply | string> {
+): Promise<ServeReply | ((token: string) => void)> {
   const {
     device,
     session,
@@ -196,20 +197,22 @@ export async function requireLocalApproval(
       )
     )
       return denied;
-    return update(db, seal, (state) => {
-      const row: ChallengeRecord | undefined = state.challenges.find(
-        (r) => r.deviceHash === digest(deviceCode),
-      );
-      if (
-        !row ||
-        row.deviceInfo.label !== label ||
-        row.deviceInfo.deviceKeyId !== deviceKeyId ||
-        row.deviceInfo.session !== session
-      )
-        return denied;
-      if (!consumeDeviceApproval(row, now, kind)) return denied;
-      return row.id!;
-    });
+    return (token: string) =>
+      update(db, seal, (state) => {
+        const row: ChallengeRecord | undefined = state.challenges.find(
+          (r) => r.deviceHash === digest(deviceCode),
+        );
+        if (
+          !row ||
+          row.deviceInfo.label !== label ||
+          row.deviceInfo.deviceKeyId !== deviceKeyId ||
+          row.deviceInfo.session !== session
+        )
+          throw new InvalidDeviceCode("Invalid or expired device code");
+        if (!consumeDeviceApproval(row, now, kind))
+          throw new InvalidDeviceCode("Invalid or expired device code");
+        linkApproval(db, seal, token, row.id!);
+      });
   }
   const login = createDeviceLogin({
     project,

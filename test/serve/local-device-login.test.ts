@@ -50,6 +50,7 @@ function fixture(enabled = true) {
   };
   return {
     db,
+    host,
     post,
     start,
     async [Symbol.asyncDispose]() {
@@ -212,4 +213,27 @@ test("approval displays and retains all request labels and lifetime", async () =
       String(f.db.get("SELECT data FROM serve_approval_details")?.data),
     ),
   ).toEqual(result);
+});
+
+test("failed token storage rolls back approval and root preparation for retry", async () => {
+  await using f = fixture();
+  const claim = await f.start();
+  local.approve(f.db, seal, local.pending(f.db, seal, 1000)[0]!.id, 1000);
+  f.db.exec("CREATE TABLE serve_token_approvals(broken TEXT)");
+  await expect(f.post(claim)).rejects.toThrow();
+  f.db.exec("DROP TABLE serve_token_approvals");
+  expect(f.host.sync.info(f.db, seal)).toBeUndefined();
+  expect((await f.post(claim)).status).toBe(200);
+});
+test("token capacity refuses a start before creating a request", async () => {
+  await using f = fixture();
+  for (let i = 0; i < 64; i++)
+    await f.host.tokens.issue(
+      f.db,
+      seal,
+      { device: "d" + i, session: "s", ttlMs: 60000 },
+      1000,
+    );
+  await expect(f.start()).rejects.toThrow("64 device tokens");
+  expect(local.pending(f.db, seal, 1000)).toEqual([]);
 });
