@@ -1,3 +1,4 @@
+import { stampFormat } from "./format-guard.ts";
 import { checkedDepInput } from "./issue-dep.ts";
 import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
@@ -847,7 +848,7 @@ const commands: Readonly<Record<string, Command>> = {
     },
   },
   "issue.dep": {
-    refusalCodes: ["NOT_FOUND"],
+    refusalCodes: [],
     write(state) {
       const { image, call, prefix, now } = state;
       store.countWork(image, "decisions.typed");
@@ -1247,10 +1248,11 @@ export function commandV3(
         ...(refusal && { basis: refusal.basis }),
       },
     ],
-    call.snapshotRev !== undefined
-      ? (txDb, txImage, incarnation) =>
-          assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev!)
-      : undefined,
+    (txDb, txImage, incarnation) => {
+      if (call.snapshotRev !== undefined)
+        assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev);
+      if (op === "issue.dep" && !refusal) stampFormat(txDb, 3);
+    },
   );
   store.publishV3(image);
   if (refusal) throw replyFailure(settled(refusal.error));

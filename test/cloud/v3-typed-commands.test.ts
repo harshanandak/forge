@@ -1,3 +1,4 @@
+import { checkStoredFormat } from "../../cloud/src/format-guard.ts";
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import {
@@ -19,6 +20,9 @@ import {
   changedCommandReply,
   expectTypedReply,
   guardFixture,
+  fakeSyncSocket,
+  portableOf,
+  portableUpload,
   noWrites,
   probe,
   readOnlyReply,
@@ -2727,3 +2731,96 @@ test(
   },
   timeout,
 );
+
+for (const scenario of ["commit", "rollback", "restore", "refused"] as const)
+  test(
+    `dependency format on ${scenario}`,
+    async () => {
+      const f = guardFixture(env);
+      using _db = f.db;
+      await provision(f);
+      await send(f, create);
+      await send(f, create, "tablet");
+      await rawClaim(f);
+      const marker = () => checkStoredFormat(f.storage, 3);
+      expect(marker()).toEqual({ ok: true, requiredVersion: 2 });
+      const dep = {
+        ...update,
+        op: "issue.dep",
+        requestId: "dep",
+        input: {
+          id: scenario === "refused" ? "forge-9" : "forge-1",
+          target: "forge-2",
+          action: "add",
+          expectRevision: 1,
+        },
+      };
+      const before = frames(f);
+      if (scenario === "refused") {
+        refused(await send(f, dep), 404, "NOT_FOUND");
+        expect(frames(f)).toEqual(before);
+        expect(marker()).toEqual({ ok: true, requiredVersion: 2 });
+        return;
+      }
+      if (scenario === "rollback") {
+        f.db.run(
+          "CREATE TRIGGER abort_dep AFTER INSERT ON cloud_v3_commits WHEN (SELECT value FROM domain_cloud_pragma WHERE name='min_reader_version')=3 BEGIN SELECT RAISE(ABORT,'abort dep'); END",
+        );
+        const reply = await send(f, dep).catch(() => undefined);
+        expect(reply?.status).not.toBe(200);
+        expect(frames(f)).toEqual(before);
+        expect(marker()).toEqual({ ok: true, requiredVersion: 2 });
+        return;
+      }
+      const first = await send(f, dep);
+      expect(first.status).toBe(200);
+      expect(await send(f, dep)).toEqual(first);
+      expect(frames(f)).toHaveLength(before.length + 1);
+      expect(frames(f).at(-1)?.operation).toBe("issue.dep");
+      if (scenario === "restore") {
+        let more = true;
+        while (more) {
+          const reply = await f.send(`${probe}/checkpoint`, {});
+          expect(reply.status).toBe(200);
+          more = (reply.body as { value: { more: boolean } }).value.more;
+        }
+        const portable = portableOf(f);
+        const target = guardFixture(env);
+        using _target = target.db;
+        const upload = portableUpload(target, portable);
+        for (const page of portable.pages.keys())
+          expect((await upload(page)).status).toBe(200);
+        expect(checkStoredFormat(target.storage, 3)).toEqual({
+          ok: true,
+          requiredVersion: 3,
+        });
+        return;
+      }
+      expect(marker()).toEqual({ ok: true, requiredVersion: 3 });
+      const { checkServeFormat } =
+        await import("../../cloud/src/serve-bridge.ts");
+      expect(() => checkServeFormat(f.storage, 2)).toThrow(
+        "Cloud Worker binary is older than the project storage format version",
+      );
+      const old = new Project({ ...f.context, formatVersion: 2 }, f.env);
+      const reply = await old.fetch(f.request("status"));
+      expect(reply.status).toBe(503);
+      expect(await reply.json()).toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          message:
+            "Cloud Worker binary is older than the project storage format version",
+          retry: "safe",
+        },
+      });
+      const socket = fakeSyncSocket();
+      old.webSocketMessage(socket, "ping");
+      expect(socket.closes).toEqual([
+        { code: 4411, reason: "storage format too new" },
+      ]);
+      const effects = f.observeEffects();
+      await old.alarm();
+      expect(effects()).toEqual(noWrites);
+    },
+    timeout,
+  );
