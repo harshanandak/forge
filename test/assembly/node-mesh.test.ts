@@ -253,12 +253,12 @@ test("a middle channel forwarding the nonce cannot borrow the real peer proof", 
   await expect(run(route("tailscale"))).rejects.toMatchObject(identity);
   expect(events).toEqual(["tailscale", "proof", "close"]);
 });
-test("abort releases a hanging credential callback exactly once", async () => {
+test("abort releases a pending credential callback exactly once", async () => {
   const { controller, events, route } = fixture();
   await expect(
     openMesh(target, [route("tailscale")], controller.signal, () => {
       controller.abort(new Error("stop"));
-      return new Promise(() => {});
+      return Promise.resolve("too late");
     }),
   ).rejects.toThrow("stop");
   expect(events).toEqual(["tailscale", "proof", "close"]);
@@ -412,4 +412,91 @@ meshContract((peer, key) => {
   channel.prove = (nonce) =>
     Promise.resolve(signMeshProof(channel, peer.role, key, nonce));
   return route("tailscale");
+});
+
+for (const fault of ["type", "length"])
+  test("rejects a valid signature with invalid proof " + fault, async () => {
+    const { channel, route, run } = fixture();
+    channel.prove = async (nonce) => {
+      const bytes = answer(nonce);
+      return fault === "type"
+        ? new Uint8ClampedArray(bytes)
+        : Object.defineProperty(bytes, "length", { value: 63 });
+    };
+    await expect(run(route("tailscale"))).rejects.toMatchObject(identity);
+  });
+
+test("non-string binding fails before proof", async () => {
+  const { channel, events, route, run } = fixture();
+  Object.assign(channel, { binding: { trim: () => "session" } });
+  await expect(run(route("tailscale"))).rejects.toMatchObject(identity);
+  expect(events).toEqual(["tailscale", "close"]);
+});
+
+test("connect cancellation prevents fallback to a ready route", async () => {
+  const { controller, route, run, events } = fixture();
+  const first = route("lan-mdns");
+  first.connect = async () => {
+    controller.abort(new Error("cancel connect"));
+    throw new Error("offline");
+  };
+  await expect(run(first, route("tailscale"))).rejects.toThrow(
+    "cancel connect",
+  );
+  expect(events).toEqual([]);
+});
+
+test("discard closes a connected channel when cancellation wins before delivery", async () => {
+  const { channel, controller, route, run, events } = fixture();
+  const first = route("lan-mdns");
+  first.connect = async () => {
+    queueMicrotask(() =>
+      queueMicrotask(() => controller.abort(new Error("discard"))),
+    );
+    return channel;
+  };
+  await expect(run(first)).rejects.toThrow("discard");
+  expect(events).toEqual(["close"]);
+});
+
+test("abort between credential scheduling and invocation prevents release", async () => {
+  const { channel, controller, route, run, events } = fixture();
+  channel.prove = async (nonce) => {
+    queueMicrotask(() =>
+      queueMicrotask(() =>
+        queueMicrotask(() =>
+          queueMicrotask(() => controller.abort(new Error("scheduled"))),
+        ),
+      ),
+    );
+    return answer(nonce);
+  };
+  await expect(run(route("tailscale"))).rejects.toThrow("scheduled");
+  expect(events).toEqual(["tailscale", "close"]);
+});
+
+for (const fault of ["nonce length", "blank binding", "role", "key type"])
+  test("signMeshProof rejects invalid " + fault, () => {
+    const key =
+      fault === "key type"
+        ? generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey
+        : privateKey;
+    expect(() =>
+      signMeshProof(
+        { binding: fault === "blank binding" ? " " : "session" },
+        (fault === "role" ? "relay" : "worker") as typeof target.role,
+        key,
+        new Uint8Array(fault === "nonce length" ? 31 : 32),
+      ),
+    ).toThrow("Invalid mesh proof inputs");
+  });
+test("abort releases a hanging credential callback exactly once", async () => {
+  const { controller, events, route } = fixture();
+  await expect(
+    openMesh(target, [route("tailscale")], controller.signal, () => {
+      controller.abort(new Error("stop"));
+      return new Promise(() => {});
+    }),
+  ).rejects.toThrow("stop");
+  expect(events).toEqual(["tailscale", "proof", "close"]);
 });
