@@ -1,3 +1,7 @@
+import {
+  deviceRootOverride,
+  privateLocation,
+} from "../adapters/fs/private-location.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -709,6 +713,7 @@ async function assemble(
   const senderHook = options.reportSender;
   const internalSender = senderHook && { ...senderHook, disabled: true };
   const { suppressors, home } = assemblyEnvironment(env);
+  const location = privateLocation(env);
   const senderDisabled =
     tracker !== undefined ||
     senderHook?.disabled === true ||
@@ -821,7 +826,11 @@ async function assemble(
     tracker ??
     (() => {
       if (cloudAuthorityMod !== undefined) {
-        cloudAuthorityMod.refuseUnsupportedProjectWrite(root, home, stateRoot);
+        cloudAuthorityMod.refuseUnsupportedProjectWrite(
+          root,
+          location,
+          stateRoot,
+        );
         return;
       }
       if (hasCloudProjectFiles(root, stateRoot))
@@ -829,7 +838,12 @@ async function assemble(
     });
   const missingStore = (path: string) =>
     cloudAuthorityMod !== undefined
-      ? cloudAuthorityMod.boundMissingStoreRemedy(root, home, path, stateRoot)
+      ? cloudAuthorityMod.boundMissingStoreRemedy(
+          root,
+          location,
+          path,
+          stateRoot,
+        )
       : undefined;
   const openProjectAuthority = () =>
     openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared);
@@ -3332,8 +3346,12 @@ async function assemble(
             if (!current.show.valid)
               throw new ForgeFailure(configError(current.show.problems));
             const cloudBound =
-              cloudBindingMod?.cloudBinding(root, home, undefined, stateRoot)
-                .kind === "bound";
+              cloudBindingMod?.cloudBinding(
+                root,
+                location,
+                undefined,
+                stateRoot,
+              ).kind === "bound";
             const { reconcileBlocks } = await loadBlockReconcile();
             const { approvedStorage } = await loadBlockEnroll();
             const storageApproved = await approvedStorage(
@@ -3968,7 +3986,7 @@ async function assemble(
             hasCloudProjectFiles(root, stateRoot) &&
             (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
               root,
-              home,
+              location,
               undefined,
               stateRoot,
             ).kind === "bound"
@@ -4216,7 +4234,7 @@ async function assemble(
                 hasCloudProjectFiles(root, stateRoot) &&
                 (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
                   root,
-                  home,
+                  location,
                   undefined,
                   stateRoot,
                 ).kind === "bound",
@@ -5174,7 +5192,7 @@ async function assemble(
                 hasCloudProjectFiles(root, stateRoot) &&
                 (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
                   root,
-                  home,
+                  location,
                   undefined,
                   stateRoot,
                 ).kind === "bound",
@@ -5210,7 +5228,7 @@ async function assemble(
           hasCloudProjectFiles(root, stateRoot) &&
           (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
             root,
-            home,
+            location,
             undefined,
             stateRoot,
           ).kind === "bound"
@@ -5820,7 +5838,7 @@ export async function withLocalCommandAssembly<T>(
   const root = process.cwd();
   const assembly = await createAssembly({
     root,
-    deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),
+    deviceRoot: deviceRootOverride(process.env) ?? join(homedir(), ".forge"),
     singleFlight,
   });
   try {

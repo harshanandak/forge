@@ -1,3 +1,14 @@
+import { createHash } from "node:crypto";
+import {
+  deviceRootOverride,
+  privateLocation,
+  privateRoot,
+} from "../../src/adapters/fs/private-location.ts";
+import {
+  replyCachePath,
+  replyCacheRefresherLockPath,
+  replyCacheOriginRefresherLockPath,
+} from "../../src/adapters/store-sqlite/reply-cache.ts";
 import { cloudReplyRefresherEnvironment } from "../../src/assembly/cloud-refresher-launch.ts";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -5,6 +16,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,13 +25,19 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { freePort } from "../serve/support.ts";
 import { spawnCapture } from "../spawn-capture.ts";
 import { killOwned, processStartTime } from "../tools/owned-process.ts";
-import { PROJECT_ID } from "./cloud-fixture.ts";
+import {
+  credentialStore,
+  openCloudFiles,
+} from "../../src/assembly/cloud-profile.ts";
+import { daemonDeviceRoot } from "../../src/assembly/daemon-protocol.ts";
+import { tunnelEnvironment } from "../../src/assembly/remote-connect.ts";
+import { entry, PROJECT_ID } from "./cloud-fixture.ts";
 import { until } from "./remote-ssh-host.fixture.ts";
 
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
@@ -47,8 +65,8 @@ function profile(dir: string, name: string, blocks: string[]) {
     PATH: process.env.PATH,
     SystemRoot: process.env.SystemRoot,
     HOME: home,
-    USERPROFILE: join(dir, name + "-profile"),
-    FORGE_HOME: join(dir, name + "-forge"),
+    USERPROFILE: home,
+    FORGE_HOME: name === "alpha" ? undefined : join(dir, name + "-forge"),
     FORGE_DEVICE_ROOT: join(dir, name + "-device"),
     FORGE_DEVICE_ID: name,
     FORGE_SESSION: name,
@@ -149,7 +167,7 @@ async function observeRefresh(
     );
     const child = refresher(b.cwd);
     if (!child) throw new Error("B refresher exited");
-    const folder = join(b.home, ".forge", "cache", "cloud");
+    const folder = join(b.env.FORGE_DEVICE_ROOT, "cache", "cloud");
     const files = readdirSync(folder).filter((file) =>
       file.endsWith(".sqlite"),
     );
@@ -222,7 +240,7 @@ async function observeDelivery(
       () => events.some((line) => line.includes(" hello ")),
       4500,
     );
-    const folder = join(b.home, ".forge", "cache", "cloud");
+    const folder = join(b.env.FORGE_DEVICE_ROOT, "cache", "cloud");
     const files = readdirSync(folder).filter((file) =>
       file.endsWith(".sqlite"),
     );
@@ -296,6 +314,49 @@ test("two isolated CLI clients share issues and project memory through a restart
     ] as const;
     const port = await freePort();
     const origin = "http://127.0.0.1:" + port;
+    const fake = entry(Date.now(), {
+      origin,
+      project,
+      device: "alpha",
+      localDevice: "alpha",
+    });
+    const decoy = join(a.home, ".forge");
+    await credentialStore(openCloudFiles(a.home)).save(fake);
+    const cache = join(decoy, "cache", "cloud");
+    mkdirSync(cache, { recursive: true });
+    for (const file of [
+      replyCachePath(a.home, fake),
+      replyCacheRefresherLockPath(a.home, fake),
+      replyCacheOriginRefresherLockPath(a.home, origin),
+    ])
+      writeFileSync(file, "untouched");
+    const snapshot = () =>
+      readdirSync(a.home, { recursive: true, withFileTypes: true })
+        .map((file) => {
+          const path = join(file.parentPath, file.name);
+          return [
+            path,
+            file.isDirectory()
+              ? null
+              : createHash("sha256").update(readFileSync(path)).digest("hex"),
+          ];
+        })
+        .sort();
+    const before = snapshot();
+    const observer = join(dir, "observe.cjs");
+    const leak = join(dir, "leak");
+    writeFileSync(
+      observer,
+      `
+      const { Server } = require("node:http");
+      const emit = Server.prototype.emit;
+      Server.prototype.emit = function(event, ...args) {
+        if (["request", "upgrade"].includes(event) && args[0].headers.authorization === "Bearer " + ${JSON.stringify(fake.token)})
+          require("node:fs").writeFileSync(${JSON.stringify(leak)}, "sent");
+        return emit.call(this, event, ...args);
+      };
+    `,
+    );
     const data = ["--data-dir", join(dir, "data")];
     const admin = (...args: string[]) => h.call(["serve", ...args, ...data]);
     const initialized = await admin("init");
@@ -303,7 +364,16 @@ test("two isolated CLI clients share issues and project memory through a restart
     async function start() {
       host = spawn(
         "node",
-        [bin, "serve", "start", ...data, "--port", String(port)],
+        [
+          "--require",
+          observer,
+          bin,
+          "serve",
+          "start",
+          ...data,
+          "--port",
+          String(port),
+        ],
         { cwd: h.cwd, env: h.env, stdio: "ignore", windowsHide: true },
       );
       await until(
@@ -339,6 +409,15 @@ test("two isolated CLI clients share issues and project memory through a restart
         minted["token"],
       );
     }
+    expect(snapshot()).toEqual(before);
+    const connectedRoot = a.env.FORGE_DEVICE_ROOT;
+    a.env.FORGE_DEVICE_ROOT = join(dir, "empty-device");
+    const refused = await a.run(["issue", "list"]);
+    expect(refused.ok ? "" : refused.error.message).toContain(
+      "FORGE_DEVICE_ROOT",
+    );
+    expect(readdirSync(join(a.cwd, ".forge"))).not.toContain("state.sqlite");
+    a.env.FORGE_DEVICE_ROOT = connectedRoot;
     async function exchange(writer: typeof a, reader: typeof b, title: string) {
       const created = await writer.issue("create", { title, kind: "task" });
       const id = String(created["id"]);
@@ -439,6 +518,9 @@ test("two isolated CLI clients share issues and project memory through a restart
         expect(response.status).toBe(200);
       });
     }
+    await a.call(["remote", "disconnect"]);
+    expect(snapshot()).toEqual(before);
+    expect(readdirSync(dir)).not.toContain("leak");
   } finally {
     await stop();
     rmSync(dir, { recursive: true, force: true });
@@ -475,3 +557,144 @@ test("detached refresher keeps both roots outside the decoy home", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 5000);
+
+test("session-start forwarding the default device root preserves all private paths", () => {
+  const HOME = resolve("synthetic-home");
+  const location = privateLocation({
+    HOME,
+    FORGE_DEVICE_ROOT: join(HOME, ".forge"),
+  })!;
+  const key = entry(Date.now());
+  expect(privateRoot(location)).toBe(privateRoot(HOME));
+  expect(replyCachePath(location, key)).toBe(replyCachePath(HOME, key));
+  expect(replyCacheRefresherLockPath(location, key)).toBe(
+    replyCacheRefresherLockPath(HOME, key),
+  );
+  expect(replyCacheOriginRefresherLockPath(location, key.origin)).toBe(
+    replyCacheOriginRefresherLockPath(HOME, key.origin),
+  );
+}, 1000);
+
+test("unset, empty, and whitespace-only FORGE_DEVICE_ROOT fall back to the default device root and never write into the project folder", () => {
+  const cases = [
+    { label: "unset", value: undefined, custom: false },
+    { label: "empty", value: "", custom: false },
+    { label: "spaces", value: "   \t ", custom: false },
+    { label: "real", value: "device", custom: true },
+  ] as const;
+  const key = entry(Date.now());
+  for (const item of cases) {
+    const dir = mkdtempSync(join(tmpdir(), `forge-device-root-${item.label}-`));
+    const home = join(dir, "home");
+    const forgeHome = join(dir, "forge-home");
+    const xdgConfigHome = join(dir, "xdg-config");
+    const projectDir = join(dir, "project");
+    const deviceDir = join(dir, "device");
+    mkdirSync(home, { mode: 0o700 });
+    mkdirSync(forgeHome, { mode: 0o700 });
+    mkdirSync(xdgConfigHome, { mode: 0o700 });
+    mkdirSync(projectDir, { mode: 0o700 });
+    const value = item.custom ? deviceDir : item.value;
+    const env: Record<string, string | undefined> = {
+      HOME: home,
+      USERPROFILE: home,
+      FORGE_HOME: forgeHome,
+      XDG_CONFIG_HOME: xdgConfigHome,
+      ...(value === undefined ? {} : { FORGE_DEVICE_ROOT: value }),
+    };
+    const expectedPrivate = item.custom
+      ? { deviceRoot: resolve(deviceDir) }
+      : home;
+    const expectedRoot = item.custom
+      ? resolve(deviceDir)
+      : join(home, ".forge");
+    const savedCwd = process.cwd();
+    const savedEnv = new Map<string, string | undefined>();
+    for (const name of [
+      "HOME",
+      "USERPROFILE",
+      "FORGE_HOME",
+      "FORGE_DEVICE_ROOT",
+      "XDG_CONFIG_HOME",
+    ]) {
+      savedEnv.set(name, process.env[name]);
+      const next = env[name];
+      if (next === undefined) delete process.env[name];
+      else process.env[name] = next;
+    }
+    try {
+      process.chdir(projectDir);
+      expect(deviceRootOverride(env)).toBe(item.custom ? deviceDir : undefined);
+      const location = privateLocation(env)!;
+      expect(location).toEqual(expectedPrivate);
+      expect(privateRoot(location)).toBe(expectedRoot);
+      openCloudFiles(location).write("probe.json", "{}");
+      expect(existsSync(join(expectedRoot, "cloud", "probe.json"))).toBe(true);
+      expect(replyCachePath(location, key)).toBe(
+        replyCachePath(expectedPrivate, key),
+      );
+      expect(replyCacheRefresherLockPath(location, key)).toBe(
+        replyCacheRefresherLockPath(expectedPrivate, key),
+      );
+      expect(replyCacheOriginRefresherLockPath(location, key.origin)).toBe(
+        replyCacheOriginRefresherLockPath(expectedPrivate, key.origin),
+      );
+      expect(daemonDeviceRoot(env)).toBe(
+        item.custom ? expectedRoot : join(homedir(), ".forge"),
+      );
+      const refresherEnv = cloudReplyRefresherEnvironment(
+        { origin: key.origin, home, device: "dev", projects: [] },
+        env,
+      );
+      expect(refresherEnv.FORGE_DEVICE_ROOT).toBe(
+        item.custom ? resolve(deviceDir) : undefined,
+      );
+      const tunnelEnv = tunnelEnvironment(
+        {
+          transport: "ssh",
+          destination: "user@example.test",
+          sshPort: 22,
+          localPort: 18787,
+          servePort: 8787,
+          home,
+          cwd: projectDir,
+        },
+        env,
+      );
+      expect(tunnelEnv.FORGE_DEVICE_ROOT).toBe(
+        item.custom ? resolve(deviceDir) : undefined,
+      );
+      if (item.label === "empty" || item.label === "spaces") {
+        expect(
+          tunnelEnvironment(
+            {
+              transport: "ssh",
+              destination: "user@example.test",
+              sshPort: 22,
+              localPort: 18787,
+              servePort: 8787,
+              home,
+              cwd: projectDir,
+            },
+            { ...env, FORGE_DEVICE_ROOT: undefined, forge_device_root: value },
+            "win32",
+          ).FORGE_DEVICE_ROOT,
+        ).toBeUndefined();
+      }
+      expect(readdirSync(projectDir)).toEqual([]);
+      expect(deviceRootOverride({ FORGE_DEVICE_ROOT: "rel-device" })).toBe(
+        "rel-device",
+      );
+      expect(
+        privateLocation({ HOME: home, FORGE_DEVICE_ROOT: "rel-device" }),
+      ).toEqual({ deviceRoot: resolve("rel-device") });
+    } finally {
+      process.chdir(savedCwd);
+      for (const [name, previous] of savedEnv) {
+        if (previous === undefined) delete process.env[name];
+        else process.env[name] = previous;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}, 10_000);

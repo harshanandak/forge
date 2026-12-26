@@ -14,8 +14,12 @@ import {
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createDeviceFiles } from "../../../src/adapters/fs/device-identity.ts";
+import {
+  deviceRootOverride,
+  homeOrDeviceRoot,
+} from "../../../src/adapters/fs/private-location.ts";
 import { windowsPrivateFiles } from "../../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../../src/adapters/store-sqlite/private-files.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
@@ -530,3 +534,29 @@ test.each(["read", "stage"])(
   },
   20_000,
 );
+
+test("a chosen device root is created with its missing parent folders", () => {
+  const s = sandbox();
+  try {
+    const deviceRoot = join(s.home, "missing", "nested", "device");
+    const cloud = createDeviceFiles({ deviceRoot }, host(), "cloud");
+    cloud.write(NAME, "a");
+    expect(cloud.read(NAME)).toBe("a");
+    expect(existsSync(join(deviceRoot, "cloud", NAME))).toBe(true);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("the device root variable ignores letter case on Windows only", () => {
+  const lower = { forge_device_root: "device" };
+  expect(deviceRootOverride(lower, "win32")).toBe("device");
+  expect(deviceRootOverride(lower, "linux")).toBeUndefined();
+});
+
+test("a relative device root becomes absolute when no home is set", () => {
+  expect(homeOrDeviceRoot({ FORGE_DEVICE_ROOT: "device" })).toBe(
+    resolve("device"),
+  );
+  expect(homeOrDeviceRoot({})).toBeUndefined();
+});

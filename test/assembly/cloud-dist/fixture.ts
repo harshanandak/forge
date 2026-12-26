@@ -305,7 +305,7 @@ export async function cloudRig(
         s.binding,
         `${JSON.stringify(fx.bindingFor({ origin }))}\n`,
       );
-      await credentialStore(openCloudFiles(s.home)).save(
+      await credentialStore(openCloudFiles({ deviceRoot: s.deviceRoot })).save(
         fx.entry(Date.now(), { origin }),
       );
     }
@@ -428,7 +428,7 @@ export async function cloudRig(
           expect(out.stdout + out.stderr).not.toContain(canary);
         const leaked = filesUnder(s.dir).filter(
           (path) =>
-            path !== s.credentials &&
+            path !== join(s.deviceRoot, "cloud", "credentials.json") &&
             canaries.some((canary) =>
               readFileSync(path, "utf8").includes(canary),
             ),
@@ -436,10 +436,11 @@ export async function cloudRig(
         expect(leaked).toEqual([]);
       },
       profile: () =>
-        [s.binding, s.credentials].map((path) =>
-          existsSync(path)
-            ? createHash("sha256").update(readFileSync(path)).digest("hex")
-            : null,
+        [s.binding, join(s.deviceRoot, "cloud", "credentials.json")].map(
+          (path) =>
+            existsSync(path)
+              ? createHash("sha256").update(readFileSync(path)).digest("hex")
+              : null,
         ),
       async close() {
         try {
