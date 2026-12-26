@@ -1,3 +1,11 @@
+import { readFile } from "node:fs/promises";
+import { verifyAuditChain } from "../../blocks/policy/audit-chain.ts";
+import {
+  verifyTeamPolicy,
+  evaluateTeamPolicy,
+  type TeamPolicyRole,
+  type TeamPolicyAnchor,
+} from "../../core/team-policy/index.ts";
 import { parseCooldownDurationMs } from "../../blocks/policy/cooldown.ts";
 import { policyCooldowns } from "../../blocks/policy/store.ts";
 import { bindContext } from "../../contract/context.ts";
@@ -104,7 +112,82 @@ const handler =
     };
   };
 
+function audit(text: string) {
+  const rows: unknown = text.startsWith("[")
+    ? JSON.parse(text)
+    : text
+      ? text.split("\n").map((line): unknown => JSON.parse(line))
+      : [];
+  if (!Array.isArray(rows)) refuse("VERIFY_FAILED", "Expected an audit array.");
+  const result = verifyAuditChain(rows);
+  if (!result.valid)
+    refuse("VERIFY_FAILED", `Entry ${result.firstBrokenSeq}: ${result.reason}`);
+  return result;
+}
+
+async function team(text: string, args: Record<string, unknown>) {
+  const {
+    anchor,
+    previousEpoch = 0,
+    checkRole,
+    checkAction,
+    namespace,
+    file: _file,
+    ...usage
+  } = args;
+  const pinnedAnchor = JSON.parse(
+    await readFile(anchor as string, "utf8"),
+  ) as TeamPolicyAnchor;
+  const policy = verifyTeamPolicy(JSON.parse(text), { pinnedAnchor });
+  if (policy.epoch < Number(previousEpoch))
+    refuse("POLICY_EPOCH_ROLLBACK", "Epoch rollback.");
+  const result = { valid: true, epoch: policy.epoch };
+  if (!namespace && Object.keys(usage).length)
+    refuse("INPUT_INVALID", "Quota usage requires a namespace.");
+  if (!checkAction && !checkRole && !namespace) return result;
+  if (!checkAction || !checkRole)
+    refuse("INPUT_INVALID", "Supply both role and action.");
+  const quota = {
+    namespace: namespace as string,
+    usedBytes: 0,
+    usedRecords: 0,
+    dailyWrites: 0,
+    deltaBytes: 0,
+    deltaRecords: 0,
+    ...usage,
+  };
+  const check = evaluateTeamPolicy(policy, {
+    role: checkRole as TeamPolicyRole,
+    action: checkAction as string,
+    ...(namespace ? { quota } : {}),
+  });
+  return { ...result, check };
+}
+
+const verify: ForegroundHandler = async ({ op, input, context }, target) => {
+  const bound = bindContext(target.declaration, context);
+  if (!bound.ok) throw new ForgeFailure(bound.error);
+  if (validateWithSchema(target.inputSchema, input, "redacted").length)
+    refuse("INPUT_INVALID", "Invalid verification arguments.");
+  const args = input as Record<string, unknown>;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true })
+      .decode(await readFile(args.file as string))
+      .trim();
+    const result =
+      target.declaredOp === "policy.audit-verify"
+        ? audit(text)
+        : await team(text, args);
+    return { ok: true, op, status: "OK", result, warnings: [] };
+  } catch (error) {
+    if (error instanceof ForgeFailure) throw error;
+    refuse("VERIFY_FAILED", "Cannot read or parse verification input.");
+  }
+};
+
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
+  ["policy.team-verify", verify],
+  ["policy.audit-verify", verify],
   [
     "policy.cool",
     handler("cool", (store, args, actor) =>

@@ -1206,8 +1206,8 @@
     },
     {
       "id": "forge.policy",
-      "title": "Policy cooldown commands",
-      "summary": "Forge records cooldowns, but no Forge rule reads them yet.",
+      "title": "Policy commands",
+      "summary": "Record cooldowns or verify local team policies and audit logs without changing access.",
       "status": "beta",
       "docs": ["src/blocks/policy/docs.json"],
       "operations": [
@@ -1227,6 +1227,18 @@
           "blockId": "forge/policy",
           "declaredOp": "policy.show",
           "cli": "forge policy show",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/policy",
+          "declaredOp": "policy.team-verify",
+          "cli": "forge policy team-verify",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/policy",
+          "declaredOp": "policy.audit-verify",
+          "cli": "forge policy audit-verify",
           "mcp": { "exposure": "human-only" }
         }
       ],

@@ -11,6 +11,14 @@
     "policy.show": {
       "title": "Show policy cooldowns",
       "summary": "List active and recorded policy cooldowns for this project. Forge records cooldowns, but no Forge rule reads them yet."
+    },
+    "policy.team-verify": {
+      "title": "Verify a team policy",
+      "summary": "Supply a separately trusted quorum JSON file with --anchor. Check a role and action with optional namespace usage and deltas, defaulting to zero."
+    },
+    "policy.audit-verify": {
+      "title": "Verify an audit log",
+      "summary": "Check a JSON array or NDJSON log. Compare the head hash with a saved value to detect tail removal."
     }
   }
 }
