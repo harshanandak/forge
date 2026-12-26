@@ -104,15 +104,15 @@ export class StateUnavailable extends ForgeFailure {
   }
 }
 
-function assertReadable(db: SqlDatabase, project: string | undefined): void {
+function assertReadable(db: SqlDatabase): void {
   try {
     assertStoreCompatible(db);
   } catch (error) {
     if (error instanceof NewerStoreError) throw error;
     throw new StateUnavailable({
       kind: "unavailable",
-      reason: `${project === undefined ? "" : `Project ${project}: `}${String(error)}`,
-      remedy: "Use a supported runtime and a readable local store path",
+      reason: "Forge's stored data opened, but could not be read",
+      remedy: "Restore the store from a backup, then run the command again",
     });
   }
 }
@@ -575,7 +575,7 @@ export class LocalState {
         ? (await pendingFamilies).localEvidenceFamilies
         : [];
       signal?.throwIfAborted();
-      if (!write) assertReadable(result.handle.value, this.#projectRoot);
+      if (!write) assertReadable(result.handle.value);
       const owner = new StateOwner(result.handle.value, clock, families);
       if (
         write &&

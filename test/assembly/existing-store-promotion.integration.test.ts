@@ -262,3 +262,33 @@ test.each([
   },
   30_000,
 );
+
+test("a store whose migration table is damaged is refused without naming the project folder", async () => {
+  await using({}, async (r) => {
+    done(await r.call("issue.create", { title: "seed", kind: "task" }));
+    await r.assembly.close();
+    const path = STORE(r.s);
+    const db = new Database(path);
+    db.exec("ALTER TABLE state_migrations RENAME COLUMN id TO other");
+    db.close();
+    const assembly = await r.open();
+    try {
+      const result = await dispatch(
+        assembly.catalog,
+        "issue.list",
+        {},
+        { caller: "human", context: localContext(assembly, human) },
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE" },
+      });
+      expect(JSON.stringify(result)).toContain("could not be read");
+      expect(JSON.stringify(result)).not.toContain(
+        JSON.stringify(join(path, "..", "..")).slice(1, -1),
+      );
+    } finally {
+      await assembly.close();
+    }
+  });
+}, 30_000);
