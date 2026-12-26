@@ -15,14 +15,18 @@ type Result =
 const limit = 1048576;
 const ipv4 = /(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/;
 const ipv6 = /::|(?:[a-f\d]{1,4}:){7}[a-f\d]{1,4}/i;
-const domain =
-  /\b[\w-]+\.(?:ts\.net|local|lan|internal|home|com|org|net|io|dev|test|example|invalid)\b/i;
+const domain = /[\p{L}\p{M}\p{N}_-]\.\p{L}/u;
+const forgeNames = new Set(["doctor.check", "check.runtime.version"]);
 
 function normalize(text: string) {
   return text.normalize("NFKC").replace(/\\+/g, "/").toLowerCase();
 }
 
-export function redactDoctorReport(report: unknown, facts: LocalFacts): Result {
+export function redactDoctorReport(
+  report: unknown,
+  facts: LocalFacts,
+  allowedNames: ReadonlySet<string> = forgeNames,
+): Result {
   try {
     let remaining = limit;
     function charge(size: number) {
@@ -38,10 +42,13 @@ export function redactDoctorReport(report: unknown, facts: LocalFacts): Result {
       if (text.length > 8192) throw Error();
       const normalized = normalize(text);
       return (
-        secretShape(text) !== undefined ||
-        ipv4.test(text) ||
-        ipv6.test(text) ||
-        domain.test(text) ||
+        [text, normalized].some(
+          (form) =>
+            secretShape(form) !== undefined ||
+            ipv4.test(form) ||
+            ipv6.test(form) ||
+            (domain.test(form) && !allowedNames.has(text)),
+        ) ||
         labels.some((label) => normalized.includes(label)) ||
         (redactReport(text, []).includes("[redacted]") && text.trim() !== "")
       );
@@ -84,7 +91,7 @@ export function redactDoctorReport(report: unknown, facts: LocalFacts): Result {
           items.push(visit(descriptor.value, confidential));
         } else {
           charge(1);
-          let name = clean(key);
+          let name = clean(key, confidential);
           while (Object.hasOwn(entries, name)) name += "#";
           entries[name] = visit(
             descriptor.value,
@@ -100,7 +107,7 @@ export function redactDoctorReport(report: unknown, facts: LocalFacts): Result {
     remaining = limit;
     const text = JSON.stringify(masks.size ? visit(report) : initial);
     if (text.length > limit) throw Error();
-    let residual = Boolean(secretShape(text));
+    let residual = Boolean(secretShape(text) || secretShape(normalize(text)));
     JSON.parse(text, (_key: string, value: unknown) => {
       if (sensitive(_key) || (typeof value === "string" && sensitive(value)))
         residual = true;

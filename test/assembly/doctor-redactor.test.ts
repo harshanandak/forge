@@ -94,3 +94,11 @@ test("credential objects hide nested keys through arrays", () =>
   expect(share({ credentials: [{ "short-private-value": true }] })).toBe(
     '{"credentials":[{"[hidden-1]":"[hidden-2]"}]}',
   ));
+test("both scans allow only complete supplied names", () =>
+  expect(
+    redactDoctorReport(
+      ["issue.create", "host.issue.create", "ISSUE.CREATE"],
+      facts,
+      new Set(["issue.create"]),
+    ),
+  ).toEqual({ ok: true, text: '["issue.create","[hidden-1]","[hidden-2]"]' }));
