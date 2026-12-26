@@ -357,6 +357,7 @@ const DEVICE_MEMORY: BlockInstance = {
 };
 const DEVICE_MEMORY_OPS = new Set([
   "memory.scope",
+  "memory.projects",
   "memory.rules",
   "memory.attach",
   "memory.search",
