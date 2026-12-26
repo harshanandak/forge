@@ -639,7 +639,9 @@ test("unset, empty, and whitespace-only FORGE_DEVICE_ROOT fall back to the defau
       expect(replyCacheOriginRefresherLockPath(location, key.origin)).toBe(
         replyCacheOriginRefresherLockPath(expectedPrivate, key.origin),
       );
-      expect(daemonDeviceRoot(env)).toBe(expectedRoot);
+      expect(daemonDeviceRoot(env)).toBe(
+        item.custom ? expectedRoot : join(homedir(), ".forge"),
+      );
       const refresherEnv = cloudReplyRefresherEnvironment(
         { origin: key.origin, home, device: "dev", projects: [] },
         env,
