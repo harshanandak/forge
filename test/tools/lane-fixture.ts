@@ -9,8 +9,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectTemp } from "../support/project-temp.ts";
 import { cleanupAttribution } from "./cleanup-attribution.ts";
 
 // Keep immutable Git seeds outside the per-test roots removed by afterEach.
@@ -31,7 +31,7 @@ export class RepositoryFixtures<T> {
 
   save(key: string, root: string, details: T) {
     const directory = realpathSync.native(
-      mkdtempSync(join(tmpdir(), "forge-lane-seed-")),
+      mkdtempSync(join(projectTemp(), "forge-lane-seed-")),
     );
     this.seeds.set(key, { directory, original: root, details });
     this.copy(root, directory);

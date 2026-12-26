@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectTemp } from "../support/project-temp.ts";
 import { Database } from "bun:sqlite";
 import { afterEach } from "bun:test";
 import { StateOwner } from "../../src/core/state/index.ts";
@@ -131,7 +131,7 @@ export function source(
   edit?: (db: SqlDatabase, state: StateOwner) => void,
   migrations?: readonly Migration[],
 ) {
-  const directory = mkdtempSync(join(tmpdir(), "forge-synthetic-import-"));
+  const directory = mkdtempSync(join(projectTemp(), "forge-synthetic-import-"));
   resources.push(() => rmSync(directory, { recursive: true }));
   const path = join(directory, "standalone.sqlite");
   const db = database(path),

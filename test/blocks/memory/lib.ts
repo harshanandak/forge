@@ -7,9 +7,9 @@ import {
 } from "../../fixtures/owner-approval.mjs";
 
 import {
-  cpSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
 import {
   createAssembly,
@@ -168,21 +168,46 @@ export async function decisionItems(
   );
 }
 
+interface StagedBlockCache {
+  readonly files: readonly { readonly rel: string; readonly bytes: Buffer }[];
+  readonly entryCjs: string;
+}
+const stagedBlockCache = new Map<BlockName, StagedBlockCache>();
+function loadStagedBlock(name: BlockName): StagedBlockCache {
+  const cached = stagedBlockCache.get(name);
+  if (cached !== undefined) return cached;
+  const sourceRoot = join(repo, "src/blocks", name);
+  const files: { rel: string; bytes: Buffer }[] = [];
+  const walk = (dir: string, prefix: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full, rel);
+      else if (entry.isFile() && !entry.name.endsWith(".cts"))
+        files.push({ rel, bytes: readFileSync(full) });
+    }
+  };
+  walk(sourceRoot, "");
+  const source = readFileSync(join(sourceRoot, "index.cts"), "utf8");
+  const built: StagedBlockCache = {
+    files,
+    entryCjs: inlineRequires(transpiler.transformSync(source)),
+  };
+  stagedBlockCache.set(name, built);
+  return built;
+}
+
 /** Copy a block and emit its entry the way the build does, so the block runs as captured bytes. */
 export function stageBlock(name: BlockName, into: string): string {
   const target = join(into, name);
-  cpSync(join(repo, "src/blocks", name), target, {
-    recursive: true,
-    filter: (path) => !path.endsWith(".cts"),
-  });
-  const source = readFileSync(
-    join(repo, "src/blocks", name, "index.cts"),
-    "utf8",
-  );
-  writeFileSync(
-    join(target, "index.cjs"),
-    inlineRequires(transpiler.transformSync(source)),
-  );
+  const cached = loadStagedBlock(name);
+  mkdirSync(target, { recursive: true });
+  for (const file of cached.files) {
+    const dest = join(target, file.rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, file.bytes);
+  }
+  writeFileSync(join(target, "index.cjs"), cached.entryCjs);
   return target;
 }
 
@@ -388,11 +413,16 @@ export async function openHarness(
       const grant = { digest, effects: place.grants ?? effects[name] };
       done(await relay(call, "config.grant", grant));
     }
-    for (const [path, value] of Object.entries(settings)) {
+    const settingEntries = Object.entries(settings);
+    if (settingEntries.length > 0) {
       const shown = done(await call("config.show", {})) as { revision: string };
       done(
         await call("config.apply", {
-          patch: [{ op: "set", path: path, value: value }],
+          patch: settingEntries.map(([path, value]) => ({
+            op: "set",
+            path,
+            value,
+          })),
           expectRevision: shown.revision,
         }),
       );

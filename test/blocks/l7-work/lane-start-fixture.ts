@@ -2,8 +2,10 @@ import {
   laneBin as bin,
   laneCli,
   laneCommands,
+  laneDeviceRoot,
   laneGit,
   laneRepository,
+  removeLaneDeviceRoot,
 } from "./lane-repository-fixture.ts";
 import { expect } from "bun:test";
 import { childStdoutSync } from "./child-stdout-fixture.ts";
@@ -14,9 +16,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { nodeDeviceIdentity } from "../../../src/adapters/fs/device-identity.ts";
 import { delimiter, join, resolve } from "node:path";
+import { projectTemp } from "../../support/project-temp.ts";
 
 export let root: string;
 export let repo: string;
@@ -75,7 +77,7 @@ export function helper(args: string[]) {
       env: {
         ...process.env,
         PATH: join(root, "bin") + delimiter + process.env.PATH,
-        FORGE_DEVICE_ROOT: join(root, "device"),
+        FORGE_DEVICE_ROOT: laneDeviceRoot(root),
         FORGE_DEVICE_ID: device,
         FORGE_SESSION: "lane-acceptance",
       },
@@ -118,14 +120,14 @@ export async function setup() {
   commands = undefined;
   sequence = 0;
   if (open !== undefined) await (await open).dispose();
-  root = realpathSync(mkdtempSync(join(tmpdir(), "forge-lane-cli-")));
+  root = realpathSync(mkdtempSync(join(projectTemp(), "forge-lane-cli-")));
   ({ repo, origin } = laneRepository(root, brief, { max: 1, checkExit: 0 }));
   writeFileSync(
     join(root, "bin/forge"),
     `#!/bin/sh\nexec node "${bin.replaceAll("\\", "/")}" "$@"\n`,
   );
   chmodSync(join(root, "bin/forge"), 0o755);
-  device = nodeDeviceIdentity(join(root, "device")).acquire();
+  device = nodeDeviceIdentity(laneDeviceRoot(root)).acquire();
 }
 export async function teardown() {
   const open = commands;
@@ -134,6 +136,9 @@ export async function teardown() {
   try {
     if (open !== undefined) await (await open).dispose();
   } finally {
-    if (root !== undefined) rmSync(root, { recursive: true, force: true });
+    if (root !== undefined) {
+      removeLaneDeviceRoot(root);
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 }

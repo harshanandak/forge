@@ -15,8 +15,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { projectTemp } from "../../support/project-temp.ts";
 import {
   copyLaneTemplate,
   laneCli,
@@ -172,7 +172,7 @@ beforeAll(async () => {
 }, 30000);
 afterAll(() => template.teardown(), 30000);
 beforeEach(async () => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), "forge-attempt-close-")));
+  root = realpathSync(mkdtempSync(join(projectTemp(), "forge-attempt-close-")));
   copyLaneTemplate(await template.setup(), root);
   repo = join(root, "project");
   head = baseHead;

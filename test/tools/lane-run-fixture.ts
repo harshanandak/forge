@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { projectTemp } from "../support/project-temp.ts";
 import { pathToFileURL } from "node:url";
 import { laneRun, runClaude, runCodex } from "../../tools/lane-run.ts";
 import { scriptFixture } from "../script-fixture.ts";
@@ -187,7 +188,7 @@ export function laneRunFixtures() {
   function sharedClaudeDirectory(fixtureRoot: string) {
     if (sharedClaude) return sharedClaude;
     const dir = realpathSync.native(
-      mkdtempSync(join(tmpdir(), "forge-lane-exe-")),
+      mkdtempSync(join(projectTemp(), "forge-lane-exe-")),
     );
     try {
       const compile = spawnSync(
@@ -221,7 +222,7 @@ export function laneRunFixtures() {
   }
   function fixture(trustedPolicy = `values:\n  lanes:\n${tiers}`) {
     const root = realpathSync.native(
-      mkdtempSync(join(tmpdir(), "forge-lane-run-")),
+      mkdtempSync(join(projectTemp(), "forge-lane-run-")),
     );
     roots.push(root);
     const main = join(root, "main"),
@@ -249,7 +250,12 @@ export function laneRunFixtures() {
     const pathKey =
       Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
     env[pathKey] = bin + delimiter + (env[pathKey] ?? "");
-    env.FORGE_DEVICE_ROOT = join(root, "device");
+    const deviceBase =
+      projectTemp() === tmpdir()
+        ? root
+        : realpathSync.native(mkdtempSync(join(tmpdir(), "forge-lane-dev-")));
+    if (deviceBase !== root) roots.push(deviceBase);
+    env.FORGE_DEVICE_ROOT = join(deviceBase, "device");
     env.LANE_FIXTURE = root;
     const forge = join(root, "fake-forge.mjs"),
       codex = join(root, "fake-codex.mjs");

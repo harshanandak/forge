@@ -12,8 +12,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { projectTemp } from "../../support/project-temp.ts";
 import { boundLaneRead } from "../../../src/blocks/work/bound-lane.ts";
 import {
   laneCommands,
@@ -44,7 +44,7 @@ type Reply = {
 
 async function fixture(pullUrl = "https://github.com/example/project/pull/42") {
   const root = realpathSync(
-    mkdtempSync(join(tmpdir(), "forge-verified-close-")),
+    mkdtempSync(join(projectTemp(), "forge-verified-close-")),
   );
   const { repo, origin } = laneRepository(root, brief, {
     max: 4,

@@ -8,8 +8,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectTemp } from "../../support/project-temp.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import {
@@ -19,6 +19,7 @@ import {
   laneBin,
   laneCli,
   laneCommands,
+  laneDeviceRoot,
   laneGit,
   laneRepository,
   laneTemplate,
@@ -60,7 +61,9 @@ for (const mode of [
   "cross-type replacement",
 ] as const)
   test(`local CLI overlap: ${mode}`, async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-overlap-")));
+    const root = realpathSync(
+      mkdtempSync(join(projectTemp(), "forge-overlap-")),
+    );
     let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
     try {
       copyLaneTemplate(await plain.setup(), root);
@@ -131,7 +134,7 @@ for (const mode of [
         )) as typeof import("../../../src/adapters/process/containment.ts");
         const options = {
           root: repo,
-          deviceRoot: join(root, "device"),
+          deviceRoot: laneDeviceRoot(root),
           singleFlight: true,
         };
         const host = await createAssembly(options);
@@ -438,7 +441,7 @@ test("the later concurrent one-shot CLI claim reports overlap before lane start"
           env: {
             ...process.env,
             ...device,
-            FORGE_DEVICE_ROOT: join(root, "device"),
+            FORGE_DEVICE_ROOT: laneDeviceRoot(root),
             FORGE_SESSION: session,
           },
           timeout: 15_000,

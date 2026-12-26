@@ -17,10 +17,14 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { copySeededRoot } from "../../seed-copy.ts";
-import { laneCommands } from "./lane-repository-fixture.ts";
+import { projectTemp } from "../../support/project-temp.ts";
+import {
+  laneCommands,
+  laneDeviceRoot,
+  removeLaneDeviceRoot,
+} from "./lane-repository-fixture.ts";
 
 type Lane = {
   issue: string;
@@ -58,7 +62,7 @@ function call(
       timeout: 20000,
       env: {
         ...process.env,
-        FORGE_DEVICE_ROOT: join(root, "device"),
+        FORGE_DEVICE_ROOT: laneDeviceRoot(root),
         FORGE_SESSION: session,
         FORGE_DEVICE_ID: "lane-fixture",
       },
@@ -114,7 +118,7 @@ function refused(code: string, input: object, session = "B") {
   expect(snapshot()).toEqual(before);
 }
 beforeAll(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), "forge-attempt-lanes-")));
+  root = realpathSync(mkdtempSync(join(projectTemp(), "forge-attempt-lanes-")));
   template = root;
   repo = join(root, "project");
   const origin = join(root, "origin.git");
@@ -151,7 +155,7 @@ beforeAll(() => {
 }, 30000);
 afterAll(() => rmSync(template, { recursive: true, force: true }), 30000);
 beforeEach(async () => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), "forge-attempt-lanes-")));
+  root = realpathSync(mkdtempSync(join(projectTemp(), "forge-attempt-lanes-")));
   copySeededRoot(template, root);
   repo = join(root, "project");
   commands = await laneCommands(root, repo);
@@ -162,7 +166,10 @@ beforeEach(async () => {
     await commands.good("attempt.reserve", { id }, session);
 }, 30000);
 afterEach(() => {
-  const clean = () => rmSync(root, { recursive: true, force: true });
+  const clean = () => {
+    removeLaneDeviceRoot(root);
+    rmSync(root, { recursive: true, force: true });
+  };
   return Promise.resolve(commands?.dispose()).finally(clean);
 }, 30000);
 

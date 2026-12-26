@@ -11,8 +11,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { projectTemp } from "../support/project-temp.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 
@@ -22,7 +22,7 @@ test
   .each([false, true])(
   "same-source builds share their load path; memory growth=%p",
   (growth) => {
-    const folder = mkdtempSync(join(tmpdir(), "forge-speed-proof-"));
+    const folder = mkdtempSync(join(projectTemp(), "forge-speed-proof-"));
     try {
       const trace = join(folder, "loads.jsonl");
       const output = join(folder, "samples.json");
@@ -146,7 +146,7 @@ test
   .each(["missing", "failed"])(
   "%s base measurement exits incomplete",
   (base) => {
-    const folder = mkdtempSync(join(tmpdir(), "forge-speed-incomplete-"));
+    const folder = mkdtempSync(join(projectTemp(), "forge-speed-incomplete-"));
     try {
       const summary = join(folder, "summary.md");
       cpSync(join(root, "tools/bench"), join(folder, "tools/bench"), {

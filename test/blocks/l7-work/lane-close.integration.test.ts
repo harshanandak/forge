@@ -37,15 +37,15 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
+import { projectTemp } from "../../support/project-temp.ts";
 
 beforeAll(setup, 30000);
 afterAll(teardown, 30000);
 
 test("hosted lane close records CI Gate evidence and frees the cap without changing a failed receipt", async () => {
   const sandbox = realpathSync(
-    mkdtempSync(join(tmpdir(), "forge-hosted-close-")),
+    mkdtempSync(join(projectTemp(), "forge-hosted-close-")),
   );
   let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
   try {

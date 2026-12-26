@@ -10,9 +10,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { copySeededRoot } from "../../seed-copy.ts";
+import { projectTemp } from "../../support/project-temp.ts";
 import { acceptanceTable } from "./lane-brief-fixture.ts";
 import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
 
@@ -57,6 +58,23 @@ export const laneBin = fileURLToPath(
   new URL("../../../dist/bin/forge.js", import.meta.url),
 );
 
+const laneDeviceRoots = new Map<string, string>();
+export function laneDeviceRoot(root: string): string {
+  const existing = laneDeviceRoots.get(root);
+  if (existing !== undefined) return existing;
+  if (projectTemp() === tmpdir()) return join(root, "device");
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "forge-lane-dev-")));
+  const dir = join(base, "device");
+  laneDeviceRoots.set(root, dir);
+  return dir;
+}
+export function removeLaneDeviceRoot(root: string): void {
+  const dir = laneDeviceRoots.get(root);
+  if (dir === undefined) return;
+  laneDeviceRoots.delete(root);
+  rmSync(dirname(dir), { recursive: true, force: true });
+}
+
 export function laneCli(
   root: string,
   cwd: string,
@@ -72,7 +90,7 @@ export function laneCli(
     env: {
       ...process.env,
       ...env,
-      FORGE_DEVICE_ROOT: join(root, "device"),
+      FORGE_DEVICE_ROOT: laneDeviceRoot(root),
       FORGE_SESSION: session,
     },
     timeout: 20000,
@@ -204,7 +222,7 @@ export async function laneCommands(
   const { runCli } = (await import(
     built("surface/cli")
   )) as typeof import("../../../src/surface/cli.ts");
-  const deviceRoot = join(root, "device");
+  const deviceRoot = laneDeviceRoot(root);
   const env = {
     PATH: "",
     ...process.env,
@@ -262,9 +280,9 @@ export async function laneCommands(
   let closing: Promise<void> | undefined;
   const dispose = () => {
     controller.abort();
-    return (closing ??= Promise.allSettled(active).then(() =>
-      assembly.close(),
-    ));
+    return (closing ??= Promise.allSettled(active)
+      .then(() => assembly.close())
+      .finally(() => removeLaneDeviceRoot(root)));
   };
   return { call, cli, good, dispose };
 }
@@ -284,7 +302,9 @@ async function withAdvisoryRoot(
   prepare: (root: string) => void | Promise<void>,
   use: (commands: Commands, repo: string, root: string) => Promise<void>,
 ) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-advisory-")));
+  const root = realpathSync(
+    mkdtempSync(join(projectTemp(), "forge-advisory-")),
+  );
   let commands: Commands | undefined;
   try {
     await prepare(root);
@@ -295,6 +315,7 @@ async function withAdvisoryRoot(
     try {
       await commands?.dispose();
     } finally {
+      removeLaneDeviceRoot(root);
       rmSync(root, { recursive: true, force: true });
     }
   }
@@ -315,7 +336,7 @@ export function laneTemplate(build: (root: string) => void | Promise<void>) {
   let ready: Promise<string> | undefined;
   function create(): Promise<string> {
     const root = realpathSync(
-      mkdtempSync(join(tmpdir(), "forge-lane-template-")),
+      mkdtempSync(join(projectTemp(), "forge-lane-template-")),
     );
     return Promise.resolve()
       .then(() => build(root))

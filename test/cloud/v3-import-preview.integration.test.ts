@@ -8,8 +8,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectTemp } from "../support/project-temp.ts";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -68,7 +68,7 @@ afterEach(() => {
     });
 });
 const folder = () => {
-  const directory = mkdtempSync(join(tmpdir(), "forge-import-preview-"));
+  const directory = mkdtempSync(join(projectTemp(), "forge-import-preview-"));
   directories.push(directory);
   return directory;
 };

@@ -6,8 +6,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { projectTemp } from "../support/project-temp.ts";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
@@ -94,7 +94,7 @@ interface SeedEdit {
 
 function seed(edit: SeedEdit = {}) {
   const count = edit.count ?? 300;
-  const directory = mkdtempSync(join(tmpdir(), "forge-v3-import-seed-"));
+  const directory = mkdtempSync(join(projectTemp(), "forge-v3-import-seed-"));
   const path = join(directory, "standalone.sqlite");
   const db = f.database(path);
   const state = f.owner(db);
@@ -237,7 +237,9 @@ function seed(edit: SeedEdit = {}) {
 }
 
 function outDir(label: string) {
-  const directory = mkdtempSync(join(tmpdir(), `forge-v3-import-${label}-`));
+  const directory = mkdtempSync(
+    join(projectTemp(), `forge-v3-import-${label}-`),
+  );
   rmSync(directory, { recursive: true, force: true });
   return directory;
 }
