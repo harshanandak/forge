@@ -18,6 +18,7 @@ type Options = {
   env: Record<string, string>;
   probeTcp?: typeof probeTcp;
   teardownMs?: number;
+  onStartupError?: (error: Error) => void;
   onCloseError?: (error: Error) => void;
 };
 function destinationParts(destination: string) {
@@ -61,7 +62,9 @@ async function boundedProbe(
   ms: number,
 ) {
   if (parent.aborted || !(ms > 0)) return false;
-  const signal = AbortSignal.any([parent, AbortSignal.timeout(clampMs(ms))]);
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), clampMs(ms));
+  const signal = AbortSignal.any([parent, timeout.signal]);
   const stopped = Promise.withResolvers<boolean>();
   const stop = () => stopped.resolve(false);
   signal.addEventListener("abort", stop, { once: true });
@@ -73,6 +76,7 @@ async function boundedProbe(
   } catch {
     return false;
   } finally {
+    clearTimeout(timer);
     signal.removeEventListener("abort", stop);
   }
 }
@@ -118,6 +122,7 @@ export function meshSsh(options: Options): TransportAdapter | undefined {
       if (binary?.kind !== "resolved") return;
       const tunnel = new AbortController();
       const signal = AbortSignal.any([parent, tunnel.signal]);
+      let failure = "SSH readiness timeout";
       const child = process
         .run(binary, args, {
           cwd,
@@ -127,8 +132,19 @@ export function meshSsh(options: Options): TransportAdapter | undefined {
           maxOutputBytes: 65536,
         })
         .then(
-          (result) => result.supervision?.confirmed !== false,
-          () => false,
+          (result) => {
+            if (!signal.aborted)
+              failure = result.timedOut
+                ? "SSH process timed out"
+                : result.exitCode === null
+                  ? "SSH stopped before readiness"
+                  : `SSH exited before readiness (exit ${result.exitCode})`;
+            return result.supervision?.confirmed !== false;
+          },
+          () => {
+            if (!signal.aborted) failure = "SSH process failed to start";
+            return false;
+          },
         )
         .finally(() => tunnel.abort());
       let session: MeshChannel | undefined;
@@ -170,6 +186,7 @@ export function meshSsh(options: Options): TransportAdapter | undefined {
             )
           ) {
             signal.throwIfAborted();
+            failure = "SSH session establishment failed";
             session = await connectMeshTcp(
               "127.0.0.1",
               localPort,
@@ -183,7 +200,11 @@ export function meshSsh(options: Options): TransportAdapter | undefined {
         }
         throw new Error("SSH readiness timeout");
       } catch {
-        await close();
+        try {
+          if (!parent.aborted) options.onStartupError?.(new Error(failure));
+        } finally {
+          await close();
+        }
         parent.throwIfAborted();
         return;
       }

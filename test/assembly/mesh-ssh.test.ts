@@ -203,3 +203,71 @@ test("unconfirmed ssh teardown on close triggers onCloseError instead of silentl
   await expect(Promise.resolve(channel.close())).rejects.toThrow("unconfirmed");
   expect(error?.message).toContain("unconfirmed");
 });
+test("early SSH exit reports only safe startup details even if teardown fails", async () => {
+  const errors: string[] = [];
+  const adapter = route({
+    process: fake(() =>
+      Promise.resolve({
+        ...exit,
+        stderr: "user@host private detail",
+        supervision: {
+          mode: "supervised",
+          backend: "process-group",
+          supervisorPid: 1,
+          stoppedPids: [],
+          confirmed: false,
+          supervisorResidentBytes: 0,
+        },
+      }),
+    ),
+    probeTcp: () => new Promise(() => {}),
+    onStartupError: (error) => {
+      errors.push(error.message);
+    },
+    onCloseError: (error) => {
+      errors.push(error.message);
+    },
+  });
+  await expect(adapter.connect(target, signal)).rejects.toThrow("unconfirmed");
+  expect(errors).toEqual([
+    "SSH exited before readiness (exit 255)",
+    "SSH teardown unconfirmed",
+  ]);
+});
+test("completed probe cancels its deadline", async () => {
+  let aborted = false;
+  const adapter = route({
+    probeTcp: (_, __, probeSignal) => {
+      probeSignal.addEventListener("abort", () => {
+        aborted = true;
+      });
+      return Promise.resolve(true);
+    },
+  });
+  expect(await adapter.probe(target, 20, signal)).toBe(true);
+  await Bun.sleep(60);
+  expect(aborted).toBe(false);
+});
+test("abort during handshake closes the loopback socket", async () => {
+  const control = new AbortController();
+  const closed = Promise.withResolvers<void>();
+  const listener = createServer((socket) => {
+    socket.once("close", () => closed.resolve());
+    socket.on("error", () => undefined);
+    socket.once("data", () => control.abort());
+  });
+  await new Promise<void>((resolve) =>
+    listener.listen(0, "127.0.0.1", resolve),
+  );
+  try {
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("No listener");
+    await expect(
+      route({ localPort: address.port }).connect(target, control.signal),
+    ).rejects.toThrow();
+    expect(control.signal.aborted).toBe(true);
+    await closed.promise;
+  } finally {
+    listener.close();
+  }
+});
