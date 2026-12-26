@@ -7,7 +7,7 @@ setDefaultTimeout(30_000);
 
 test("memory blame attributes current text past metadata writes, hides other scopes and skips forgotten notes", async () => {
   const { call, setTime, setActor, writes } = setupHistory();
-  const validateOut = blockSchema("memory", "blame.output.json", ["defs.json"]);
+  const validateOut = blockSchema("memory", "blame.output.json");
   setTime(day(1));
   setActor({ kind: "agent", id: "initial-agent" });
   const note = (await call("memory.add", {
@@ -56,7 +56,7 @@ test("memory blame attributes current text past metadata writes, hides other sco
     }[];
     truncated: boolean;
   };
-  expect(validateOut(blamed)).toEqual([]);
+  expect(validateOut(structuredClone(blamed))).toEqual([]);
   expect(blamed.scope).toBe("alpha");
   expect(blamed.truncated).toBe(false);
   expect(blamed.entries).toEqual([
@@ -204,7 +204,7 @@ test("memory blame pages without gaps or repeats across device and project store
 });
 
 test("memory blame input schema requires scope and rejects unknown fields", () => {
-  const blameIn = blockSchema("memory", "blame.input.json", ["defs.json"]);
+  const blameIn = blockSchema("memory", "blame.input.json");
   expect(blameIn({ scope: "alpha" })).toEqual([]);
   expect(blameIn({})).not.toEqual([]);
   expect(blameIn({ scope: "alpha", extra: 1 })).not.toEqual([]);
