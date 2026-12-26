@@ -3006,7 +3006,7 @@ async function assemble(
               beforeProjectWrite,
               undefined,
               openProjectAuthority,
-              undefined,
+              noteUpgrade,
               keepStoreOutOfGit(noteUpgrade),
             );
             recovery.validateCreate();
