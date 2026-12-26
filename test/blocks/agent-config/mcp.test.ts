@@ -382,3 +382,63 @@ test("no servers means nothing to write", () => {
     variables: [],
   });
 });
+
+for (const [command, secretBlock, flags] of [
+  [
+    "doppler",
+    DOPPLER,
+    [
+      "--project",
+      "agents",
+      "--config",
+      "dev_personal",
+      "--only-secrets",
+      "DOCS_VALUE",
+    ],
+  ],
+  ["deadbolt", DEADBOLT, ["--env", "DOCS_VALUE=deadbolt://personal/docs"]],
+] as const) {
+  const docs = { command: "files", env: { DOCS_VALUE: DOCS_REF } };
+  test(`${command} renders exact stdio entries across harnesses`, () => {
+    const args = ["run", ...flags, "--", "files"];
+    const entry = { command, args };
+    const login = command === "doppler";
+    const result = rendered({ docs }, { secretBlock });
+    expect(
+      JSON.stringify(result.rendered.map(({ servers }) => servers["docs"])),
+    ).toBe(
+      JSON.stringify([
+        { type: "stdio", ...entry },
+        login ? { ...entry, env_vars: ["DOPPLER_TOKEN"] } : entry,
+        { type: "local", command: [command, ...args] },
+        entry,
+        entry,
+        login
+          ? { ...entry, env: { DOPPLER_TOKEN: "${DOPPLER_TOKEN}" } }
+          : entry,
+      ]),
+    );
+    expect(result.unsupported).toEqual(["t3"]);
+  });
+  test(`${command} refuses secret arguments`, () => {
+    expect(
+      refusals({ docs: { ...docs, args: [DOCS_REF] } }, { secretBlock }),
+    ).toEqual([["SECRET_IN_ARGUMENT", "/mcpServers/docs/args/0"]]);
+  });
+  test(`${command} refuses a mismatched reference`, () => {
+    expect(
+      refusals(
+        { docs },
+        { secretBlock, variables: { DOCS_VALUE: "secret://personal/other" } },
+      ),
+    ).toEqual([["SECRET_UNDECLARED", "/mcpServers/docs/env/DOCS_VALUE"]]);
+  });
+}
+test("Deadbolt requires experimental opt-in", () => {
+  expect(() =>
+    render(
+      { docs: { command: "files", env: VARIABLES } },
+      { secretBlock: "{ provider: deadbolt }" },
+    ),
+  ).toThrow(/experimental/);
+});

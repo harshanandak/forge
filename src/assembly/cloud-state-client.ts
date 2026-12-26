@@ -18,6 +18,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
   isCloudRefusalReasonId,
+  laneRefusalMessages,
   type CloudRefusalReasonId,
 } from "../blocks/work/cloud-refusal.ts";
 import type {
@@ -76,6 +77,7 @@ const UNAVAILABLE = "The Forge cloud gave no usable answer.";
 
 const reasonMessages: Readonly<Record<CloudRefusalReasonId, string>> =
   Object.freeze({
+    ...laneRefusalMessages,
     "receipt.delivery_mismatch":
       "Add or correct the newest delivers link so it points to the pull request being closed in the admitted repository.",
     "receipt.pr_open": "Pull request is not merged (it is open)",
@@ -183,7 +185,7 @@ function cloudExchange(
       reasonId?: CloudRefusalReasonId;
       retryAfter?: number;
     } & RefusalDetails;
-    const storage = storageRefusal(bad.code, bad.storage);
+    const storage = storageRefusal(bad.code, bad.storage, bad.storageMessage);
     if (storage) throw new Refusal(storage);
     const { code, reasonId, retryAfter } = bad;
     const pr =
@@ -279,6 +281,7 @@ export function createCloudLeaseClient(
         op: call.op,
         input: call.input,
         context: contextFor(call.context, device),
+        ...(call.replayOnly ? { replayOnly: true as const } : {}),
         ...(call.dryRun === undefined ? {} : { dryRun: call.dryRun }),
         ...(call.closeRevision === undefined
           ? {}

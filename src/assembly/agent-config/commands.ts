@@ -182,35 +182,42 @@ async function requireApproval(
     );
 }
 
-function check(root: string, deviceRoot: string): object {
+function check(root: string, deviceRoot: string) {
   const { files, bundle, instructions, mcp } = loadAndRender(root);
+  const trust = readDeviceTrust(deviceRoot);
+  const applied = readAppliedState(deviceRoot);
+  const pinBytes = files.get(PIN_PATH);
   const state = verifyBundleTrust({
-    trust: readDeviceTrust(deviceRoot),
+    trust,
     profile: bundle.manifest.profile.name,
     bundleDigest: bundle.bundleDigest,
-    pinBytes: files.get(PIN_PATH),
-    appliedRevision: readAppliedState(deviceRoot)?.revision,
+    pinBytes,
+    appliedRevision: applied?.revision,
   });
   return {
-    profile: bundle.manifest.profile.name,
-    digest: bundle.bundleDigest,
-    files: instructions.files.map((file) => ({
-      agent: file.harness,
-      path: file.path,
-      owns: file.owns,
-      state: installedState(file),
-    })),
-    servers: mcp.rendered.map(({ harness, path, servers }) => ({
-      agent: harness,
-      path,
-      names: Object.keys(servers),
-    })),
-    skills: bundle.skills.map(({ name }) => name),
-    variables: mcp.variables,
-    unsupported: mcp.unsupported,
-    trust: state.ok
-      ? { state: "trusted", source: state.source, revision: state.revision }
-      : { state: state.code.toLowerCase(), message: state.message },
+    report: {
+      profile: bundle.manifest.profile.name,
+      digest: bundle.bundleDigest,
+      files: instructions.files.map((file) => ({
+        agent: file.harness,
+        path: file.path,
+        owns: file.owns,
+        state: installedState(file),
+      })),
+      servers: mcp.rendered.map(({ harness, path, servers }) => ({
+        agent: harness,
+        path,
+        names: Object.keys(servers),
+      })),
+      skills: bundle.skills.map(({ name }) => name),
+      variables: mcp.variables,
+      unsupported: mcp.unsupported,
+      trust: state.ok
+        ? { state: "trusted", source: state.source, revision: state.revision }
+        : { state: state.code.toLowerCase(), message: state.message },
+    },
+    configured:
+      trust !== undefined || applied !== undefined || pinBytes !== undefined,
   };
 }
 
@@ -938,7 +945,7 @@ function migrate(
   _root: string,
   _deviceRoot: string,
   args: Record<string, unknown>,
-): object {
+) {
   if (args.dryRun !== false) {
     const harnesses = Array.isArray(args.harnesses)
       ? args.harnesses.filter(
@@ -1168,16 +1175,26 @@ async function push(
   return { commit, committed, pushed: true };
 }
 
-type Execute = (
+type Execute<T extends object> = (
   root: string,
   deviceRoot: string,
   args: Record<string, unknown>,
   approve: AttendedApproval,
   signal?: AbortSignal,
-) => Promise<object> | object;
+) => Promise<T> | T;
 
 const handler =
-  (execute: Execute): ForegroundHandler =>
+  <T extends object>(
+    execute: Execute<T>,
+    outcome?: (value: T) =>
+      | {
+          status: "FAIL" | "INCOMPLETE";
+          code: string;
+          message: string;
+        }
+      | undefined,
+    unwrap?: (value: T) => object,
+  ): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, paths, signal) => {
     const bound = bindContext(target.declaration, context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
@@ -1193,13 +1210,24 @@ const handler =
     signal?.throwIfAborted();
     const approve =
       paths.attendedApproval ?? (() => Promise.resolve(undefined));
-    const result = await execute(
+    const value = await execute(
       paths.root,
       paths.deviceRoot,
       input as Record<string, unknown>,
       approve,
       signal,
     );
+    const result = unwrap ? unwrap(value) : value;
+    const problem = outcome?.(value);
+    if (problem)
+      return {
+        ok: false,
+        op,
+        status: problem.status,
+        result,
+        warnings: [],
+        error: { code: problem.code, message: problem.message, retry: "never" },
+      };
     return { ok: true, op, status: "OK", result, warnings: [] };
   };
 
@@ -1211,7 +1239,25 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     "hook.pre-tool-use",
     handler((root, device, input) => preToolUse(root, device, input)),
   ],
-  ["setup.check", handler((root, deviceRoot) => check(root, deviceRoot))],
+  [
+    "setup.check",
+    handler(
+      check,
+      ({ report, configured }) =>
+        report.files.some((file) => file.state === "unreadable") ||
+        (configured &&
+          (report.trust.state !== "trusted" ||
+            report.files.some((file) => file.state === "missing")))
+          ? {
+              status: "FAIL",
+              code: "SETUP_CHECK_FAILED",
+              message:
+                "Inspect result.trust and result.files. Verify the bundle and restore missing or unreadable files.",
+            }
+          : undefined,
+      ({ report }) => report,
+    ),
+  ],
   ["setup.route", handler(route)],
   ["setup.init", handler(init)],
   ["setup.trust", handler(trust)],
@@ -1229,6 +1275,19 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   ["setup.push", handler(push)],
   ["setup.rollback", handler(rollback)],
-  ["setup.migrate", handler(migrate)],
+  [
+    "setup.migrate",
+    handler(migrate, (audit) =>
+      audit.truncated ||
+      audit.sources.some((source) => source.state === "incomplete")
+        ? {
+            status: "INCOMPLETE",
+            code: "MIGRATION_SCAN_INCOMPLETE",
+            message:
+              "The memory scan was incomplete. Inspect result.sources and result.truncated before importing.",
+          }
+        : undefined,
+    ),
+  ],
   ["setup.backup-delete", handler(backupDelete)],
 ]);

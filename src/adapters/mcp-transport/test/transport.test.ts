@@ -9,7 +9,15 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
     const output = new TransformStream<Uint8Array, Uint8Array>();
     const writer = input.writable.getWriter();
     const reader = output.readable.getReader();
+    let confirmations = 0;
     const opened = await createMcpTransport().open({
+      takeConfirmation: (result) =>
+        result.ok
+          ? () => {
+              confirmations++;
+              return Promise.resolve();
+            }
+          : undefined,
       handlers: createMcpHandlers(fakeCatalog()),
       serverName: "fixture",
       serverVersion: "1.0.0",
@@ -106,6 +114,7 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
       ).toMatchObject({
         result: { isError: true, structuredContent: { ok: false } },
       });
+      expect(confirmations).toBe(1);
     } finally {
       await reader.cancel();
       await opened.handle.close();

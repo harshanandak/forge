@@ -49,6 +49,37 @@ const snippets = {
       return lock;
     };`,
   "/store-sqlite/index.js": `
+    const timed = (step, run) => {
+      globalThis.boardTiming(step + " start");
+      try { return run(); }
+      finally { globalThis.boardTiming(step + " end"); }
+    };
+    const devices = new WeakSet();
+    const originalBinding = loadBinding;
+    loadBinding = async () => {
+      const connect = await originalBinding();
+      return (path, readOnly) => {
+        const db = connect(path, readOnly);
+        if (readOnly) return db;
+        const device = path.endsWith("records.sqlite");
+        const label = device ? "device" : "project";
+        const exec = db.exec.bind(db);
+        db.exec = (sql) => sql === "COMMIT"
+          ? timed(label + " commit", () => exec(sql))
+          : exec(sql);
+        if (device) {
+          devices.add(db);
+          const close = db.close.bind(db);
+          db.close = () => timed("device close", close);
+        }
+        return db;
+      };
+    };
+    const originalTransaction = transactionWithGeneration;
+    transactionWithGeneration = (db, ...args) => {
+      const run = () => originalTransaction(db, ...args);
+      return devices.has(db) ? timed("device transaction", run) : run();
+    };
     const originalStore = createSqliteStore;
     createSqliteStore = (...args) => {
       const store = originalStore(...args);

@@ -124,8 +124,30 @@ function publishing<T>(
 }
 
 function trimmedSchema(schema: SchemaObject, output: boolean): SchemaObject {
-  const trim = (value: unknown): unknown => {
+  const single = new Set<string>();
+  const seen = new Set<string>();
+  const definitions = new Map(Object.entries(schema.$defs ?? {}));
+  let inlining = false;
+  let tooDeep = false;
+  const trim = (value: unknown, depth = 0): unknown => {
     if (!isObject(value)) return value;
+    if (inlining && depth > 32) {
+      tooDeep = true;
+      return value;
+    }
+    const ref = value.$ref;
+    if (typeof ref === "string" && ref.startsWith("#/$defs/")) {
+      const name = ref.slice("#/$defs/".length);
+      if (inlining) {
+        if (single.has(name)) return trim(definitions.get(name), depth + 1);
+      } else {
+        if (seen.has(name)) single.delete(name);
+        else if (Object.keys(value).length === 1 && definitions.has(name))
+          single.add(name);
+        seen.add(name);
+      }
+    }
+    const visit = (child: unknown) => trim(child, depth + 1);
     return Object.fromEntries(
       Object.entries(value)
         .filter(
@@ -134,21 +156,30 @@ function trimmedSchema(schema: SchemaObject, output: boolean): SchemaObject {
         .map(([key, child]) => [
           key,
           DIRECT_SUBSCHEMAS.has(key)
-            ? trim(child)
+            ? visit(child)
             : COMPOSITIONS.has(key) && Array.isArray(child)
-              ? child.map(trim)
+              ? child.map(visit)
               : MAPS.has(key) && isObject(child)
                 ? Object.fromEntries(
-                    Object.entries(child).map(([name, entry]) => [
-                      name,
-                      trim(entry),
-                    ]),
+                    Object.entries(child)
+                      .filter(
+                        ([name]) =>
+                          !inlining || key !== "$defs" || !single.has(name),
+                      )
+                      .map(([name, entry]) => [name, visit(entry)]),
                   )
                 : child,
         ]),
     );
   };
-  return trim(schema) as SchemaObject;
+  const original = trim(schema) as SchemaObject;
+  if (single.size === 0) return original;
+  inlining = true;
+  const compact = trim(schema) as SchemaObject;
+  if (tooDeep) return original;
+  if (single.size !== definitions.size) return compact;
+  const { $defs, ...root } = compact;
+  return root;
 }
 
 function project(

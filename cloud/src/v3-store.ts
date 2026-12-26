@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { dropV3ReadCaches } from "./v3-read-cache.ts";
 import {
   isPublisherGrant,
   type TrustedPublisherGrant,
@@ -578,7 +579,7 @@ const failStorage = (message: string, observed: StorageRefusalDetails) =>
   new ForgeFailure({
     code: "STORAGE_LIMIT_EXCEEDED",
     message,
-    retry: "never",
+    retry: observed.dimension === "leases" ? "reconcile_first" : "never",
     observed,
   });
 const unavailable = () => fail("UNAVAILABLE", "Cloud v3 root is unavailable");
@@ -850,6 +851,7 @@ export function releaseV3ImageMemory(image: V3Image): void {
   image.values.clear();
   image.valueCacheBytes = 0;
   for (const collection of COLLECTIONS) image.entries[collection].clear();
+  dropV3ReadCaches(image);
 }
 
 export type VerifiedDirectories =
@@ -3210,7 +3212,10 @@ export function admissionRefusal(
         ? `${dimension} ${total} of ${limit}`
         : `${dimension} ${groupedBytes(total)} of ${groupedBytes(limit)} bytes`;
   return {
-    message: `This project's history is full: ${named}. Ordinary writes are refused to keep room to release leases, stop lanes and restore.`,
+    message:
+      dimension === "leases"
+        ? `Too many live claims (limit ${limit}). Release one with forge issue release <id> and retry.`
+        : `This project's history is full: ${named}. Ordinary writes are refused to keep room to release leases, stop lanes and restore.`,
     observed: {
       dimension,
       usedBytes: total,
