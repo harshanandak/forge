@@ -54,6 +54,8 @@ test("inactive bundled operations and nouns name the import that enables them", 
       ...unknown,
       error: {
         ...unknown.error,
+        repair:
+          "Run forge --help to list commands and find help for this operation.",
         disposition: { retry: "unsafe" as const },
         hint: "Enable the forge/work block in .forge/config.yaml to use issue.",
       },
@@ -189,6 +191,8 @@ test("hidden operations stay unknown and typos retain their exact suggestions", 
     ...typo,
     error: {
       ...typo.error,
+      repair:
+        "Run forge --help to list commands and find help for this operation.",
       disposition: { retry: "unsafe" as const },
       hint: "Run forge --help to list commands.",
     },

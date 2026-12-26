@@ -42,17 +42,25 @@ function displayMessage<T extends { readonly message: string }>(value: T): T {
 export function displayEnvelope(envelope: ResultEnvelope): ResultEnvelope {
   const warnings = envelope.warnings.map(displayMessage);
   if (envelope.ok) return { ...envelope, warnings };
+  const { repair, message, hint } = envelope.error;
+  const guided =
+    repair?.trim() ||
+    /\bforge (?:--help|[a-z][\w-]* [a-z][\w-]*)\b/.test(message) ||
+    (typeof hint === "object" && hint.command);
   return {
     ...envelope,
     error: {
       ...displayMessage(envelope.error),
-      repair:
-        envelope.error.repair?.trim() ||
-        (envelope.error.retry === "reconcile_first"
-          ? "Check whether the change took effect before retrying. Run forge --help to find available commands."
-          : envelope.error.retry === "safe"
-            ? "Run the same forge command again."
-            : "Run forge --help to list commands and find help for this operation."),
+      ...(guided
+        ? {}
+        : {
+            repair:
+              envelope.error.retry === "reconcile_first"
+                ? "Check whether the change took effect before retrying. Run forge --help to find available commands."
+                : envelope.error.retry === "safe"
+                  ? "Run the same forge command again."
+                  : "Run forge --help to list commands and find help for this operation.",
+          }),
       disposition: {
         retry: envelope.error.retry === "safe" ? "safe" : "unsafe",
       },

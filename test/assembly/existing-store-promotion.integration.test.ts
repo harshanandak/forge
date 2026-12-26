@@ -108,6 +108,8 @@ test("writing to a store with an unknown migration id returns STORE_NEWER withou
           code: "STORE_NEWER",
           message: `This project's data was written by a newer Forge (found 999_future, this Forge knows up to ${newestKnown}). Upgrade Forge, then run the command again.`,
           retry: "never",
+          repair:
+            "Run forge --help to list commands and find help for this operation.",
           disposition: { retry: "unsafe" },
         },
         warnings: [],
@@ -179,6 +181,8 @@ test.each([
             code: "STORE_NEWER",
             message: `This project's data was written by a newer Forge (${versions}). Upgrade Forge, then run the command again.`,
             retry: "never",
+            repair:
+              "Run forge --help to list commands and find help for this operation.",
             disposition: { retry: "unsafe" },
           },
           warnings: [],

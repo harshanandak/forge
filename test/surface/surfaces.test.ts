@@ -136,7 +136,12 @@ test("unadmitted operations stay out of discovery but named calls reach admissio
   const catalog = fakeCatalog([entry], refusal);
   const displayed = {
     ...refusal,
-    error: { ...refusal.error, disposition: { retry: "unsafe" as const } },
+    error: {
+      ...refusal.error,
+      repair:
+        "Run forge --help to list commands and find help for this operation.",
+      disposition: { retry: "unsafe" as const },
+    },
   };
   expect((await runCli(catalog, ["--help"])).stdout).not.toContain(entry.op);
   expect((await runCli(catalog, ["catalog.list"])).stdout).not.toContain(
@@ -329,7 +334,12 @@ test("05538ad7: failures retain their full envelope and contract exit, batches s
     });
     const displayed = {
       ...answer,
-      error: { ...answer.error, disposition: { retry: "unsafe" as const } },
+      error: {
+        ...answer.error,
+        repair:
+          "Run forge --help to list commands and find help for this operation.",
+        disposition: { retry: "unsafe" as const },
+      },
     };
     expect(JSON.parse(cli.stdout)).toEqual(displayed);
     expect(hook.envelope).toEqual(displayed);

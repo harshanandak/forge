@@ -958,11 +958,13 @@ for (const [name, op, code, reasonId, message, expectedExit] of [
         code,
         message,
         retry: "never",
+        repair:
+          "Run forge --help to list commands and find help for this operation.",
         disposition: { retry: "unsafe" },
       },
     });
     expect(text.stdout).toBe(
-      `ok: false\nop: ${op}\nstatus: FAIL\nerror:\n  code: ${code}\n  message: ${message}\n  retry: never\n  disposition:\n    retry: unsafe\nwarnings:\n\n`,
+      `ok: false\nop: ${op}\nstatus: FAIL\nerror:\n  code: ${code}\n  message: ${message}\n  retry: never\n  repair: Run forge --help to list commands and find help for this operation.\n  disposition:\n    retry: unsafe\nwarnings:\n\n`,
     );
   }, 10_000);
 

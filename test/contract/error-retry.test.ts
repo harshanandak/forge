@@ -392,6 +392,21 @@ test("every refusal has a next command with or without an operation", () => {
   expect(retryable.error.repair).toBe("Run the same forge command again.");
 }, 5000);
 
+test("a command in the message needs no competing repair", () => {
+  const result = displayEnvelope({
+    ok: false,
+    status: "FAIL",
+    error: {
+      code: "UNKNOWN_COMMAND",
+      message: "Run forge template import delivery.",
+      retry: "never",
+    },
+    warnings: [],
+  });
+  if (result.ok) throw Error("expected refusal");
+  expect(result.error.repair).toBeUndefined();
+}, 1000);
+
 test("missing generation must be supplied before a held operation", () => {
   const result = decideLease(undefined, {
     subject: "issue:work-1",

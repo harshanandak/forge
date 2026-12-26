@@ -4757,6 +4757,8 @@ for (const [source, noun, ids] of [
           ...localRefusal(heldBy("0007"), 0),
           message:
             "Another holder has the lease. Read the lease state to reconcile before retrying.",
+          repair:
+            "Check whether the change took effect before retrying. Run forge --help to find available commands.",
           disposition: { retry: "unsafe" as const },
         };
         expect(want.code).toBe("LEASE_HELD");
