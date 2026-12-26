@@ -1,6 +1,7 @@
 {
   "type": "object",
   "properties": {
+    "next": { "type": "string", "minLength": 1, "maxLength": 256 },
     "items": {
       "type": "array",
       "items": {
@@ -9,7 +10,7 @@
     },
     "truncated": {
       "type": "boolean",
-      "description": "More items matched than were returned; narrow the filters to read a complete list."
+      "description": "More items matched than were returned; pass next as after with the same filters to continue."
     }
   },
   "required": ["items", "truncated"],
