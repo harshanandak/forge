@@ -2,8 +2,7 @@
   "type": "object",
   "properties": {
     "scope": { "type": "string", "pattern": "^[a-z][a-z0-9._:/-]{0,127}$" },
-    "for": { "type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h|d)$" },
-    "diffDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+    "for": { "type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h|d)$" }
   },
   "required": ["scope", "for"],
   "additionalProperties": false

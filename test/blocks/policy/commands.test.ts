@@ -31,21 +31,24 @@ function withTempProject(
     stateRoot: string;
     manifestRoot: string;
     deviceRoot: string;
+    projectId: string;
   }) => Promise<void>,
 ): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "forge-policy-cmd-"));
   const deviceRoot = join(root, "device");
   const forgeDir = join(root, ".forge");
+  const projectId = randomUUID();
   mkdirSync(forgeDir, { recursive: true });
   writeFileSync(
     join(forgeDir, "project.json"),
-    JSON.stringify({ schema: 1, id: randomUUID() }),
+    JSON.stringify({ schema: 1, id: projectId }),
   );
   return run({
     root,
     stateRoot: root,
     manifestRoot: root,
     deviceRoot,
+    projectId,
   }).finally(() => {
     rmSync(root, { recursive: true, force: true });
   });
@@ -102,9 +105,11 @@ function memoryApprovalState(): Pick<DeletableStateClient, "put"> {
   };
 }
 
-test("policy.cool refuses with APPROVAL_REQUIRED when attended approval is absent", async () => {
+test("policy.cool names the project, rule, and duration in the approval prompt and refuses when absent", async () => {
   await withTempProject(async (paths) => {
     const cool = foreground.get("policy.cool")!;
+    let seenAsk: string | undefined;
+    let seenDisplayAsk: string | undefined;
     let caught: unknown;
     try {
       await cool(
@@ -113,15 +118,59 @@ test("policy.cool refuses with APPROVAL_REQUIRED when attended approval is absen
           for: "30m",
         }),
         makeTarget("policy.cool"),
-        { ...paths, attendedApproval: () => Promise.resolve(undefined) },
+        {
+          ...paths,
+          attendedApproval: (ask, displayAsk) => {
+            seenAsk = ask;
+            seenDisplayAsk = displayAsk;
+            return Promise.resolve(undefined);
+          },
+        },
       );
     } catch (error) {
       caught = error;
     }
+    expect(seenAsk).toContain("rule.alpha");
+    expect(seenAsk).toContain("30m");
+    expect(seenAsk).toContain(paths.projectId);
+    expect(seenDisplayAsk).toContain("rule.alpha");
+    expect(seenDisplayAsk).toContain("30m");
+    expect(seenDisplayAsk).toContain(paths.projectId);
     expect(caught).toMatchObject({
       error: { code: "APPROVAL_REQUIRED", retry: "never" },
     });
     expect(existsSync(join(paths.deviceRoot, "records.sqlite"))).toBe(false);
+  });
+});
+
+test("policy.cool rejects caller-supplied diffDigest before asking for approval", async () => {
+  await withTempProject(async (paths) => {
+    const cool = foreground.get("policy.cool")!;
+    let asked = false;
+    let caught: unknown;
+    try {
+      await cool(
+        makeRequest("policy.cool", paths.root, {
+          scope: "rule.alpha",
+          for: "30m",
+          diffDigest: `sha256:${"a".repeat(64)}`,
+        }),
+        makeTarget("policy.cool"),
+        {
+          ...paths,
+          attendedApproval: () => {
+            asked = true;
+            return Promise.resolve(undefined);
+          },
+        },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(asked).toBe(false);
+    expect(caught).toMatchObject({
+      error: { code: INPUT_INVALID, retry: "never" },
+    });
   });
 });
 
