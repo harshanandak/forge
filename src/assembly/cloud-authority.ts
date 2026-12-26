@@ -695,7 +695,7 @@ export async function selectCloud(
               "INPUT_INVALID",
             ].includes(error.error.code)))
       )
-        await pending.clear("unconfirmed");
+        await pending.clear(issueWrite && sent ? undefined : "unconfirmed");
       if (
         !(deadline.aborted && signal.reason === deadline.reason) &&
         !(
