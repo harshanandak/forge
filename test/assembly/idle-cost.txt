@@ -1,0 +1,34 @@
+forge-2643 | 2026-12-26 | 30c2879a85dc4d36581572f19a824bc6ce6e674d
+Shared boxes.dev Linux x86_64, four CPUs, 8 GB, Node 24.22.3, Bun 1.4.4.
+Run from the repository root with root and cloud dependencies installed.
+The commands below use the packaged versions of the temporary probes.
+
+flock /tmp/forge-heavy.lock bun run build
+for suite in assembly cloud; do
+  d=$(mktemp -d)
+  mkdir "$d/home" "$d/profile" "$d/forge" "$d/device"
+  HOME="$d/home" USERPROFILE="$d/profile" FORGE_HOME="$d/forge" FORGE_DEVICE_ROOT="$d/device" FORGE_IDLE_COST=1 flock /tmp/forge-heavy.lock bun test "test/$suite/idle-cost.integration.test.ts"
+  rm -rf "$d"
+done
+
+Serve, one minute per row. CPU includes instrumentation. Counts cover prepared
+statement executions classified by SQL prefix, Timeout callbacks, ws ping
+and ws send calls. RSS is in MiB. Zero HTTP requests during idle windows.
+clients  CPU_ms  starting_RSS  delta_RSS  reads  writes  timers  pings  sends
+1         15.4       93.9        +0.3       40     0       4      2      6
+4         80.9       95.5        -3.7      154     0       4      8     24
+16       167.0       90.4        -0.7      610     0       4     32     96
+
+Writer returned at 427 ms. Cache visibility in ms from writer invocation
+682 713 672 672 692 723 723 692 693 693 704 695 707 717 717 717
+One fetch per observer, 18 HTTP requests total. Observer clock held fixed
+to keep refreshers active. This measures connected sockets.
+
+Local Worker fixture, 60 seconds per row, distinct devices, fixed clock.
+clients  CPU_ms  starting_RSS_MiB  rows_read  write_attempts  alarms_added  sends
+1         76.6       65.1             0            0              0          0
+4         13.4       58.9             0            0              0          0
+16        30.1       61.5             0            0              0          0
+Commit returned in 4.95 ms with one additional message on each socket.
+Fixture CPU includes the test runner. No real alarm scheduling, hibernation,
+hosted billing or network latency can be inferred.
