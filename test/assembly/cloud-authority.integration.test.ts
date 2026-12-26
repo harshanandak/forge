@@ -6485,15 +6485,19 @@ test.each(acceptance)(
               ).toEqual([]);
               break;
             case "Bound decision writers":
-              await check("decision.propose", {
-                title: "decision",
-                text: "evidence",
-              });
+              await check(
+                "decision.propose",
+                { title: "decision", text: "evidence" },
+                "LEVEL_REQUIRED",
+                [],
+                "Use level=project to share a decision on this connected project. Nothing was sent or saved.",
+              );
               await check(
                 "decision.adopt",
                 { id: decision.id },
-                "UNAVAILABLE",
+                "INPUT_INVALID",
                 ["trust.sqlite"],
+                "Adoption is not supported yet for shared decisions.",
               );
               break;
             case "Custom project writer":

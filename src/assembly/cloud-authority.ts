@@ -390,6 +390,14 @@ export async function selectCloud(
   const memory = isMemory
     ? memoryCall(declared, request.input, flight.config, bound)
     : undefined;
+  if (memory?.emptyDecisionPage)
+    return {
+      ok: true,
+      op: request.op,
+      status: "OK",
+      result: { decisions: [], truncated: false },
+      warnings: [],
+    };
   let device: string | undefined;
   try {
     device =
@@ -636,18 +644,19 @@ export async function selectCloud(
       op: request.op,
       status: "OK",
       result: memory ? memory.answer(result) : result,
-      warnings: memory
-        ? declared === "memory.show"
-          ? [
-              {
-                code: "MEMORY_SHARED",
-                message:
-                  "This is the shared note. Omit --source shared to read the copy on this device.",
-              },
-              ...(await localNoteWarnings(deps.localState)),
-            ]
-          : await localNoteWarnings(deps.localState)
-        : cacheWarnings,
+      warnings:
+        memory && !declared.startsWith("decision.")
+          ? declared === "memory.show"
+            ? [
+                {
+                  code: "MEMORY_SHARED",
+                  message:
+                    "This is the shared note. Omit --source shared to read the copy on this device.",
+                },
+                ...(await localNoteWarnings(deps.localState)),
+              ]
+            : await localNoteWarnings(deps.localState)
+          : cacheWarnings,
     };
   } catch (error) {
     if (!(error instanceof CloudCommandFailure))
