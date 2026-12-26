@@ -289,7 +289,9 @@ const handler =
     const dataDir = serveDataDir(args);
     const listing = op === "serve.device-list";
     if (
-      (listing || op === "serve.device-approve") &&
+      (listing ||
+        op === "serve.device-approve" ||
+        op === "serve.device-deny") &&
       !existsSync(join(dataDir, "serve-meta.sqlite"))
     )
       refuse("INPUT_INVALID", "Run forge serve init first");
@@ -366,7 +368,7 @@ const offlineHandler =
     return { ok: true, op, status: "OK", result, warnings };
   };
 
-const deviceAdmin = (approve: boolean) =>
+const deviceAdmin = (approve: boolean | "deny") =>
   handler(async (meta, args) => {
     requireInitialized(meta);
     const project = requireProjectName(stringArg(args, "project"));
@@ -395,7 +397,12 @@ const deviceAdmin = (approve: boolean) =>
       if (!request)
         refuse("INPUT_INVALID", "No matching pending device request");
       process.stderr.write(JSON.stringify(request) + "\n");
-      return bridge.approve(db, seal, id, Date.now());
+      return (approve === "deny" ? bridge.deny : bridge.approve)(
+        db,
+        seal,
+        id,
+        Date.now(),
+      );
     } finally {
       await stores.closeAll();
     }
@@ -489,6 +496,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   ["serve.device-list", deviceAdmin(false)],
   ["serve.device-approve", deviceAdmin(true)],
+  ["serve.device-deny", deviceAdmin("deny")],
   [
     "serve.device-revoke",
     handler(async (meta, args, _signal, warnings) => {

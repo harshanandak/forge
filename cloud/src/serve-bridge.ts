@@ -1874,7 +1874,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
   };
 }
 
-export { pending, approve } from "./serve-device-login.ts";
+export { pending, approve, deny } from "./serve-device-login.ts";
 export function standaloneDevices(db: SqlDatabase, seal: string) {
   return hasV3Root(db)
     ? tokenInventoryReadOnly(savepointTransactions(db), sealFor(seal)).map(

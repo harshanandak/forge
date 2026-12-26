@@ -123,6 +123,19 @@
           }
         }
       ]
+    },
+    "serve.device-deny": {
+      "title": "Deny a pending device request",
+      "summary": "Remove the exact pending request immediately. Each project allows 16 starts per minute.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project",
+            "id": "0123456789abcdef"
+          }
+        }
+      ]
     }
   }
 }

@@ -126,6 +126,18 @@
       "idempotent": true,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "serve.device-deny": {
+      "cli": "serve.device.deny",
+      "input": "schemas/device-revoke-input.json",
+      "output": "schemas/device-deny-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
     }
   },
   "docs": "docs.json"

@@ -72,6 +72,17 @@ export function pending(db: SqlDatabase, seal: string, now: number) {
     .challenges.filter((r) => r.status === "pending" && r.expiresAt > now)
     .map(details);
 }
+export function deny(db: SqlDatabase, seal: string, id: string, now: number) {
+  return update(db, seal, (state) => {
+    const index = state.challenges.findIndex(
+      (row) => row.id === id && row.status === "pending" && row.expiresAt > now,
+    );
+    if (index < 0)
+      throw fail("INPUT_INVALID", "No matching pending device request");
+    state.challenges.splice(index, 1);
+    return { denied: id };
+  });
+}
 export function approve(
   db: SqlDatabase,
   seal: string,
@@ -189,7 +200,19 @@ export async function requireLocalApproval(
     now: () => now,
     maxLiveChallenges: 16,
     random: (n) => crypto.getRandomValues(new Uint8Array(n)),
-    store: { conditionalUpdate: (fn) => update(db, seal, fn) },
+    store: {
+      conditionalUpdate: (fn) =>
+        update(db, seal, (state: ChallengeState & { starts?: number[] }) => {
+          const starts = (state.starts ?? []).filter(
+            (time) => time > now - 60000,
+          );
+          if (starts.length >= 16)
+            throw new DeviceLoginFailure("capacity_exceeded");
+          const result = fn(state);
+          if (result === true) state.starts = [...starts, now];
+          return result;
+        }),
+    },
     userCodeKey: await crypto.subtle.importKey(
       "raw",
       new TextEncoder().encode(mac(seal, "challenge")),

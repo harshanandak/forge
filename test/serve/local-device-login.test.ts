@@ -151,3 +151,15 @@ test("enabling approval refuses older bearer tokens and live sync sessions", asy
     await host.close();
   }
 });
+
+test("denial frees a slot but cannot reset the sliding minute start limit", async () => {
+  await using f = fixture();
+  for (let i = 0; i < 16; i++) await f.start();
+  const id = local.pending(f.db, seal, 1000)[0]!.id;
+  expect(local.deny(f.db, seal, id, 1000)).toEqual({ denied: id });
+  expect(local.pending(f.db, seal, 1000)).toHaveLength(15);
+  expect((await f.post(fields, 60999)).status).toBe(429);
+  expect((await f.post(fields, 61000)).status).toBe(403);
+  expect(local.pending(f.db, seal, 61000)).toHaveLength(16);
+  expect(() => local.deny(f.db, seal, id, 61000)).toThrow();
+});

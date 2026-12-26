@@ -163,3 +163,10 @@ export declare function needsBinding(
   env: Readonly<Record<string, unknown>>,
   projects: readonly string[],
 ): boolean;
+
+export declare function deny(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  now: number,
+): { denied: string };
