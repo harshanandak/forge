@@ -1,5 +1,6 @@
 import type { SqlDatabase } from "../../ports/store.ts";
 import { checkpointTables } from "./checkpoint.ts";
+import { escapeDisplayText } from "../../contract/display-text.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import type { ForgeError } from "../../generated/types.ts";
 import { STORE_GENERATION_MIGRATION_ID } from "./generation.ts";
@@ -293,18 +294,33 @@ export function execMigrationStatement(db: SqlDatabase, sql: string): void {
   }
 }
 
+const NEWEST_SCHEMA_VERSION = 0;
+
+function shownMigrationId(id: string): string {
+  const head = /^.{0,100}/su.exec(id)![0];
+  return `${escapeDisplayText(head, "fragment")}${head.length < id.length ? "…" : ""}`;
+}
+
 /** Refuses a schema whose complete applied ledger this binary cannot interpret. */
 export class NewerStoreError extends Error {
   readonly error: ForgeError;
   readonly newestKnownVersion: string;
   readonly foundVersion: string;
-  constructor(newestKnownVersion: string, foundVersion: string) {
+  constructor(
+    newestKnownVersion: string,
+    foundVersion: string,
+    foundSchema?: number,
+  ) {
     super(
       `Store written by a newer Forge: newest known ${newestKnownVersion}; found ${foundVersion}`,
     );
+    const versions =
+      foundSchema === undefined
+        ? `found ${shownMigrationId(foundVersion)}, this Forge knows up to ${newestKnownVersion}`
+        : `found schema ${foundSchema}, this Forge reads schema ${NEWEST_SCHEMA_VERSION}`;
     this.error = {
       code: "STORE_NEWER",
-      message: `This project's data was written by a newer Forge (found ${foundVersion}, this Forge knows up to ${newestKnownVersion}). Upgrade Forge, then run the command again.`,
+      message: `This project's data was written by a newer Forge (${versions}). Upgrade Forge, then run the command again.`,
       retry: "never",
     };
     this.name = "NewerStoreError";
@@ -329,8 +345,12 @@ function compatibilityCheck(
     const schemaVersion = Number(
       db.get("PRAGMA user_version")?.user_version ?? 0,
     );
-    if (schemaVersion > 0)
-      throw new NewerStoreError(newestKnown, `schema:${schemaVersion}`);
+    if (schemaVersion > NEWEST_SCHEMA_VERSION)
+      throw new NewerStoreError(
+        newestKnown,
+        `schema:${schemaVersion}`,
+        schemaVersion,
+      );
     if (
       db.get(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='state_migrations'",
