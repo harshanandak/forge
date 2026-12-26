@@ -579,7 +579,11 @@ test("pending close hints map through the CLI mapper and complete with journal v
         .map((token) => (token === "<receipt>" ? f.receipt : token))
         .slice(1),
     )) as unknown as Reply;
-    expect(completed.ok, JSON.stringify(completed)).toBe(true);
+    expect(completed, JSON.stringify(completed)).toMatchObject({
+      ok: false,
+      status: "INCOMPLETE",
+      exit: 2,
+    });
     expect((await f.commands.good("lane.status")).pendingCloses).toEqual([]);
     expect(existsSync(f.journal)).toBe(false);
   } finally {

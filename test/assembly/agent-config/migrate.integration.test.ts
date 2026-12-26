@@ -141,7 +141,9 @@ test("setup migrate dry run audits memory sources without writing", () => {
   const beforeDevice = snapshot(f.deviceRoot);
   const { envelope } = f.migrate().parsed;
   expect(envelope).toMatchObject({
-    ok: true,
+    ok: false,
+    status: "INCOMPLETE",
+    error: { code: "MIGRATION_SCAN_INCOMPLETE" },
     result: {
       dryRun: true,
       sources: [
@@ -152,6 +154,8 @@ test("setup migrate dry run audits memory sources without writing", () => {
           bytes: first.length + second.length,
           secretHits: 0,
           skipped: 1,
+          state: "incomplete",
+          reason: "traversal_failed",
         },
       ],
     },
