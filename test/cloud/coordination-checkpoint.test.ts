@@ -1,3 +1,4 @@
+import { transactionalKv } from "../../cloud/conformance/storage.ts";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { domain, Project } from "../../cloud/src/project.ts";
@@ -68,12 +69,8 @@ function cloud(
             ),
       }),
     },
-    transactionSync: (work) => s.db.transaction(work),
+    ...transactionalKv(values, (work) => s.db.transaction(work)),
     get: (key) => Promise.resolve(values.get(key)),
-    put: (key, value) => {
-      values.set(key, value);
-      return Promise.resolve();
-    },
     delete: (key) => Promise.resolve(values.delete(key)),
   };
   const db = writableStore(storage);

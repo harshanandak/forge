@@ -540,6 +540,14 @@ function storageState(db: SqlDatabase): HostState {
       },
     },
     transactionSync: (body) => wrapped.transaction(body),
+    kv: {
+      put(key, value) {
+        wrapped.run(
+          `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
+          [key, jsonText(value)],
+        );
+      },
+    },
     get(key) {
       const row = wrapped.get(`SELECT value FROM ${KV_TABLE} WHERE key=?`, [
         key,
@@ -551,11 +559,7 @@ function storageState(db: SqlDatabase): HostState {
       try {
         if (value === undefined)
           wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
-        else
-          wrapped.run(
-            `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
-            [key, jsonText(value)],
-          );
+        else storage.kv.put(key, value);
       } catch (error) {
         return Promise.reject(
           error instanceof Error ? error : new Error(String(error)),

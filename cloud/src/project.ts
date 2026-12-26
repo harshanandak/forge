@@ -3759,10 +3759,6 @@ export class Project {
         token?.expiresAt ??
           Number(request.headers.get("X-Forge-Owner-Expires")),
       );
-      if (owner !== null && !this.#provisioned) {
-        this.#provisioned = true;
-        await this.#storage.put(PROVISIONED, true);
-      }
       return Response.json({ ok: true, value });
     } catch (caught) {
       const reconcile =
@@ -4395,6 +4391,7 @@ export class Project {
         expiresAt,
       ),
       checkExpiry,
+      principal[0] === "owner" && !this.#provisioned,
       requireArm,
       expiresAt,
     );
@@ -4467,6 +4464,7 @@ export class Project {
   #lease(
     command: LeaseCommand,
     checkExpiry: () => void,
+    provision: boolean,
     requireArm: () => void,
     expiresAt?: number,
   ): LeaseRecord {
@@ -4484,6 +4482,10 @@ export class Project {
       if (Date.now() >= Number(prior.created_at) + RETENTION_MS)
         expiredReplay(prior.outcome !== "ok");
       if (prior.fingerprint !== fingerprint) throw requestConflict();
+      if (provision) {
+        this.#storage.kv.put(PROVISIONED, true);
+        this.#provisioned = true;
+      }
       return replayLease(
         command,
         prior.outcome,
@@ -4494,8 +4496,20 @@ export class Project {
       );
     }
     requireArm();
-    const commit = <T>(work: () => T) =>
-      withDenialCapacity(this.#open().db, expiresAt, checkExpiry, work);
+    const commit = <T>(work: () => T) => {
+      const result = withDenialCapacity(
+        this.#open().db,
+        expiresAt,
+        checkExpiry,
+        () => {
+          const value = work();
+          if (provision) this.#storage.kv.put(PROVISIONED, true);
+          return value;
+        },
+      );
+      if (provision) this.#provisioned = true;
+      return result;
+    };
     try {
       // The change and its receipt commit together: if the receipt insert fails, the change rolls
       // back, so a retry after the 500 starts from the state the caller last saw.
