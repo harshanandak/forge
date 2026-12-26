@@ -96,7 +96,11 @@ for (const kv of [false, true]) {
       f.values.set(key, value);
     };
     if (kv) Object.assign(f.storage, { kv: { put } });
-    else f.storage.put = async (key, value) => put(key, value);
+    else
+      f.storage.put = (key, value) => {
+        put(key, value);
+        return Promise.resolve();
+      };
     f.restart(false);
     expect((await f.send("claim", input, owner)).status).toBe(200);
     expect(f.values.get(PROVISIONED)).toBe(true);
@@ -107,11 +111,12 @@ for (const kv of [false, true]) {
   }, 30_000);
 }
 
-test("a rejected pending marker put leaves provisioning unset", async () => {
+test("a rejected marker put leaves provisioning unset until the same request is sent again", async () => {
   const f = guardFixture();
-  const put = f.storage.put;
+  const put = f.storage.put.bind(f.storage);
+  let broken = true;
   f.storage.put = (key, value) =>
-    key === PROVISIONED
+    key === PROVISIONED && broken
       ? Promise.reject(new Error("provisioning failed"))
       : put(key, value);
   f.restart(false);
@@ -120,11 +125,14 @@ test("a rejected pending marker put leaves provisioning unset", async () => {
   expect((await f.send("status")).body).toMatchObject({
     value: { initialized: false },
   });
+  broken = false;
+  expect((await f.send("claim", input, owner)).status).toBe(200);
+  expect(f.values.get(PROVISIONED)).toBe(true);
 }, 30_000);
 
 test("a rollback after the marker write leaves the project uninitialized", async () => {
   const f = guardFixture();
-  const transaction = f.storage.transactionSync;
+  const transaction = f.storage.transactionSync.bind(f.storage);
   Object.assign(f.storage, {
     kv: { put: (key: string, value: unknown) => f.values.set(key, value) },
   });

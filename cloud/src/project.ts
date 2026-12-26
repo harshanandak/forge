@@ -4472,6 +4472,7 @@ export class Project {
       if (Date.now() >= Number(prior.created_at) + RETENTION_MS)
         expiredReplay(prior.outcome !== "ok");
       if (prior.fingerprint !== fingerprint) throw requestConflict();
+      if (provision()) this.#provisioned = true;
       return replayLease(
         command,
         prior.outcome,
