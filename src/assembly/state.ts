@@ -107,10 +107,14 @@ function backUpDeviceStore(db: SqlDatabase, to: string): UpgradeBackup {
   try {
     return (db as UpgradeStore).backupBeside(to);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const code = (error as { code?: unknown } | null)?.code;
+    const reason =
+      typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
+        ? ` (${code})`
+        : "";
     throw new ForgeFailure({
       code: "UNAVAILABLE",
-      message: `This write must first upgrade the device store, but Forge could not back it up (${reason.slice(0, 500)}). Nothing was changed. Free some disk space or fix access to the device folder, then run the command again.`,
+      message: `This write must first upgrade the device store, but Forge could not back it up${reason}. Nothing was changed. Free some disk space or fix access to the device folder, then run the command again.`,
       retry: "safe",
     });
   }
