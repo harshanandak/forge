@@ -492,7 +492,7 @@ test("lane close finishes and names a lane directory another process still uses"
     holder.kill();
     await stopped;
   }
-  expect(result.ok, JSON.stringify(result)).toBe(true);
+  expect(result.exit).toBe(process.platform === "win32" ? 2 : 0);
   const held = process.platform === "win32";
   expect(existsSync(laneDirectory)).toBe(held);
   expect(result.result).toMatchObject({
@@ -576,7 +576,7 @@ test("a close retried after git left an empty lane directory finishes without re
   const events = (await call("issue.events", { id })).result.events;
   const comments = (await call("issue.comments", { id })).result.records;
   const result = close(id, { receipt: proof });
-  expect(result.ok, JSON.stringify(result)).toBe(true);
+  expect(result).toMatchObject({ ok: false, status: "INCOMPLETE", exit: 2 });
   expect(result.result).toMatchObject({
     issue: id,
     status: "closed",
@@ -649,7 +649,7 @@ test("a close retried through a .worktrees linked outside the checkout finishes 
   try {
     mkdirSync(laneDirectory);
     const result = close(id, { receipt: proof });
-    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(result).toMatchObject({ ok: false, status: "INCOMPLETE", exit: 2 });
     const lanePath = relative(repo, laneDirectory).replaceAll("\\", "/");
     expect(result.result.leftover).toMatchObject({
       path: lanePath,

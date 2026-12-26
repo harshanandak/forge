@@ -26,9 +26,18 @@ import {
   type Touch,
 } from "./v3-record-transitions.ts";
 import { minted } from "./v3-refusals.ts";
+import {
+  type BoundedImageCache,
+  canUseReadCache,
+  createBoundedImageCache,
+  type ReadImageStamp,
+  readStampOf,
+  sameReadStamp,
+  UTF8_ENCODER,
+} from "./v3-read-cache.ts";
 import * as store from "./v3-store.ts";
 
-const encoder = new TextEncoder();
+const encoder = UTF8_ENCODER;
 
 function touches(db: SqlDatabase, image: store.V3Image): Map<string, Touch> {
   if (image.touched) return image.touched;
@@ -182,23 +191,37 @@ export function commentsV3(
 }
 
 interface IssueSlotIndex {
-  readonly head: number;
-  readonly size: number;
+  readonly stamp: ReadImageStamp;
   readonly byIssue: ReadonlyMap<string, readonly number[]>;
   readonly invalid: ReadonlySet<string>;
 }
 
-const commentIndexes = new WeakMap<store.V3Image, IssueSlotIndex>();
-const linkIndexes = new WeakMap<store.V3Image, IssueSlotIndex>();
+const SLOT_CACHE_BUDGET_BYTES = 1 * 1024 * 1024;
+const commentIndexes = createBoundedImageCache<IssueSlotIndex>(
+  SLOT_CACHE_BUDGET_BYTES,
+  true,
+);
+const linkIndexes = createBoundedImageCache<IssueSlotIndex>(
+  SLOT_CACHE_BUDGET_BYTES,
+  true,
+);
+
+function slotIndexBytes(index: IssueSlotIndex): number {
+  let bytes = 128 + index.byIssue.size * 96 + index.invalid.size * 48;
+  for (const [issue, list] of index.byIssue)
+    bytes += issue.length * 2 + list.length * 8;
+  for (const issue of index.invalid) bytes += issue.length * 2;
+  return bytes;
+}
 
 function buildSlotIndex(
-  entries: ReadonlyMap<string, unknown>,
-  head: number,
+  image: store.V3Image,
+  collection: "comment" | "link",
   tag: "c" | "l",
 ): IssueSlotIndex {
   const byIssue = new Map<string, number[]>();
   const invalid = new Set<string>();
-  for (const key of entries.keys()) {
+  for (const key of image.entries[collection].keys()) {
     if (!key.startsWith(tag)) continue;
     const dot = key.indexOf(".");
     if (dot <= 1) continue;
@@ -214,24 +237,25 @@ function buildSlotIndex(
     else list.push(n);
   }
   for (const list of byIssue.values()) list.sort((a, b) => a - b);
-  return { head, size: entries.size, byIssue, invalid };
+  return {
+    stamp: readStampOf(image, [collection]),
+    byIssue,
+    invalid,
+  };
 }
 
 function indexedNumbers(
-  cache: WeakMap<store.V3Image, IssueSlotIndex>,
+  cache: BoundedImageCache<IssueSlotIndex>,
   image: store.V3Image,
-  entries: ReadonlyMap<string, unknown>,
+  collection: "comment" | "link",
   tag: "c" | "l",
   number: string,
 ): readonly number[] {
-  let index = cache.get(image);
-  if (
-    index === undefined ||
-    index.head !== image.head ||
-    index.size !== entries.size
-  ) {
-    index = buildSlotIndex(entries, image.head, tag);
-    cache.set(image, index);
+  const cacheable = canUseReadCache(image);
+  let index = cacheable ? cache.get(image) : undefined;
+  if (index === undefined || !sameReadStamp(index.stamp, image, [collection])) {
+    index = buildSlotIndex(image, collection, tag);
+    if (cacheable) cache.set(image, index, slotIndexBytes(index));
   }
   if (index.invalid.has(number)) throw store.unavailable();
   return index.byIssue.get(number) ?? [];
@@ -241,13 +265,7 @@ function commentNumbers(
   image: store.V3Image,
   number: string,
 ): readonly number[] {
-  return indexedNumbers(
-    commentIndexes,
-    image,
-    image.entries.comment,
-    "c",
-    number,
-  );
+  return indexedNumbers(commentIndexes, image, "comment", "c", number);
 }
 
 function loadComment(
@@ -275,13 +293,7 @@ function linkSlot(key: string, value: unknown): LinkSlot {
 
 function linkSlots(image: store.V3Image, id: string) {
   const number = id.slice(5);
-  const numbers = indexedNumbers(
-    linkIndexes,
-    image,
-    image.entries.link,
-    "l",
-    number,
-  );
+  const numbers = indexedNumbers(linkIndexes, image, "link", "l", number);
   return numbers.map((n) => {
     const key = `l${number}.${n}`;
     return {

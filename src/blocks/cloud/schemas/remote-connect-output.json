@@ -22,6 +22,7 @@
       "enum": ["direct", "ssh", "cloudflared", "tailscale"]
     },
     "supervisorPid": { "type": "integer" },
+    "tunnelsLeft": { "type": "integer", "minimum": 1 },
     "guidance": { "type": "string" },
     "tailscaleAddress": { "type": "string" }
   }
