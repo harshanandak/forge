@@ -389,6 +389,14 @@ mcp:
   expose: [issue, check]
 ```
 
+Preview user settings with `forge mcp install --client cursor` or
+`forge mcp install --client t3-code`. Repeat with `--apply` to write.
+Use `--replace` only to overwrite a customized Forge entry. Save that entry
+first if you want to restore it. Only strict JSON with unique keys is accepted.
+Close the client before applying so it cannot overwrite the change. Restart
+Cursor or start a new T3 Code session. To undo, remove `mcpServers.forge`
+from the displayed file or restore the previous entry.
+
 Configure your MCP client to start `forge --mcp` as a stdio server from the
 project folder.
 

@@ -3176,6 +3176,21 @@ async function assemble(
             }
             return { ...success(request.op, output), warnings: call.warnings };
           }
+          if (request.op === "mcp.install") {
+            const { installMcp } = await import("./mcp-install.ts");
+            try {
+              return success(request.op, installMcp(input, process.env));
+            } catch (error) {
+              throw new ForgeFailure({
+                code: "MCP_INSTALL_FAILED",
+                message:
+                  error instanceof Error
+                    ? error.message
+                    : "Cannot install Forge",
+                retry: "never",
+              });
+            }
+          }
           if (request.op === "skills.sync") {
             await ensureTrust(false);
             const show = call.config.show();
