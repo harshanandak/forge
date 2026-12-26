@@ -15,6 +15,7 @@ type Entry = {
   created: number;
   expires: number;
   shared?: boolean;
+  retainUnknown?: boolean;
 };
 
 async function locked<T>(
@@ -56,11 +57,12 @@ export async function pendingWrite(
   now: number,
   warnings: Warning[],
   signal?: AbortSignal,
+  retainUnknown = false,
 ): Promise<
   | {
       requestId: string;
       recovered: boolean;
-      clear(outcome?: "unconfirmed"): Promise<void>;
+      clear(outcome?: "unconfirmed" | "delivered"): Promise<void>;
     }
   | undefined
 > {
@@ -86,12 +88,13 @@ export async function pendingWrite(
           old.tokenId !== credential.id ||
           old.context !== context)
       ) {
-        remove(entries, old.requestId);
+        if (!retainUnknown) remove(entries, old.requestId);
         throw new ForgeFailure({
           code: "INPUT_CONFLICT",
           retry: "reconcile_first",
-          message:
-            "An unconfirmed write expired or the login or actor changed. Check the shared list before running this command again.",
+          message: retainUnknown
+            ? "The earlier write outcome is unknown because recovery expired or the login changed. Check forge issue list or forge issue comments --id <id> before using a new intent_id."
+            : "An unconfirmed write expired or the login or actor changed. Check the shared list before running this command again.",
         });
       }
       if (old && !old.shared) {
@@ -101,7 +104,7 @@ export async function pendingWrite(
       if (!old) {
         if (entries.length >= 128) {
           const oldest = entries
-            .filter((e) => e.expires <= now)
+            .filter((e) => e.expires <= now && e.retainUnknown === false)
             .sort((a, b) => a.created - b.created)[0];
           if (!oldest) {
             unavailable();
@@ -115,6 +118,7 @@ export async function pendingWrite(
           context,
           tokenId: credential.id,
           created: now,
+          retainUnknown,
           expires: Math.min(
             now + REPLAY_WINDOW_MS,
             Date.parse(credential.expiresAt),
@@ -128,18 +132,26 @@ export async function pendingWrite(
         recovered: !!old,
         async clear(outcome) {
           try {
-            await locked(files, signal, (rows) => {
-              if (
-                outcome === "unconfirmed" &&
-                rows.some(
-                  (e) => e.key === key && e.requestId === id && e.shared,
+            await locked(
+              files,
+              outcome === "delivered" ? undefined : signal,
+              (rows) => {
+                if (
+                  outcome === "unconfirmed" &&
+                  rows.some(
+                    (e) => e.key === key && e.requestId === id && e.shared,
+                  )
                 )
-              )
-                return;
-              remove(rows, id);
-            });
+                  return;
+                remove(rows, id);
+              },
+            );
           } catch {
-            unavailable();
+            if (outcome === "delivered")
+              process.stderr.write(
+                "WRITE_RECOVERY_OFF: The write succeeded, but Forge couldn't clear its recovery record. Repeating the same command may return this result instead of writing again. Use a new intent_id to make a deliberate second copy.\n",
+              );
+            else unavailable();
           }
         },
       };

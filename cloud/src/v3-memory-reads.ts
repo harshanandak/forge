@@ -11,7 +11,94 @@ import {
   type DecisionValue,
   type NoteValue,
 } from "./v3-memory.ts";
+import {
+  canUseReadCache,
+  createBoundedImageCache,
+  type ReadImageStamp,
+  readStampOf,
+  sameReadStamp,
+} from "./v3-read-cache.ts";
 import * as store from "./v3-store.ts";
+
+const MEMORY_KEY_CACHE_BUDGET_BYTES = 2 * 1024 * 1024;
+const MEMORY_COLLECTIONS = ["memory"] as const;
+interface NumberedKey {
+  readonly number: number;
+  readonly key: string;
+}
+interface MemoryKeyIndex {
+  readonly stamp: ReadImageStamp;
+  noteKeysDesc?: readonly NumberedKey[];
+  decisionKeysAsc?: readonly NumberedKey[];
+}
+const memoryKeyIndexes = createBoundedImageCache<MemoryKeyIndex>(
+  MEMORY_KEY_CACHE_BUDGET_BYTES,
+  true,
+);
+
+function cachedMemoryKeys(
+  image: store.V3Image,
+  slot: "noteKeysDesc" | "decisionKeysAsc",
+  build: () => readonly NumberedKey[],
+): readonly NumberedKey[] {
+  const cacheable = canUseReadCache(image);
+  let index = cacheable ? memoryKeyIndexes.get(image) : undefined;
+  if (
+    index === undefined ||
+    !sameReadStamp(index.stamp, image, MEMORY_COLLECTIONS)
+  )
+    index = { stamp: readStampOf(image, MEMORY_COLLECTIONS) };
+  const hit = index[slot];
+  if (hit !== undefined) return hit;
+  const built = build();
+  index[slot] = built;
+  if (cacheable && memoryKeyIndexes.get(image) !== index)
+    memoryKeyIndexes.set(image, index, 128 + image.entries.memory.size * 80);
+  return built;
+}
+
+const noteKeysDescOf = (image: store.V3Image) =>
+  cachedMemoryKeys(image, "noteKeysDesc", () => {
+    const keys: NumberedKey[] = [];
+    for (const key of image.entries.memory.keys()) {
+      if (!key.startsWith("note-")) continue;
+      const number = noteNumber(key);
+      if (number === undefined) throw store.unavailable();
+      keys.push({ number, key });
+    }
+    return keys.sort((a, b) => b.number - a.number);
+  });
+
+const decisionKeysAscOf = (image: store.V3Image) =>
+  cachedMemoryKeys(image, "decisionKeysAsc", () => {
+    const keys: NumberedKey[] = [];
+    for (const key of image.entries.memory.keys()) {
+      if (!key.startsWith("decision-")) continue;
+      const number = Number(key.slice("decision-".length));
+      if (
+        !Number.isSafeInteger(number) ||
+        number < 1 ||
+        key !== `decision-${number}`
+      )
+        throw store.unavailable();
+      keys.push({ number, key });
+    }
+    return keys.sort((a, b) => a.number - b.number);
+  });
+
+function firstMatch(
+  keys: readonly NumberedKey[],
+  pred: (number: number) => boolean,
+): number {
+  let low = 0;
+  let high = keys.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (pred(keys[mid]!.number)) high = mid;
+    else low = mid + 1;
+  }
+  return low;
+}
 
 const noteNumber = (id: string): number | undefined => {
   const match =
@@ -21,18 +108,121 @@ const noteNumber = (id: string): number | undefined => {
   return Number.isSafeInteger(number) && number >= 1 ? number : undefined;
 };
 
-function notes(db: SqlDatabase, image: store.V3Image): NoteValue[] {
-  const out: NoteValue[] = [];
+const MEMORY_INDEX_CACHE_BUDGET_BYTES = 8 * 1024 * 1024;
+interface IndexedNoteMeta {
+  readonly key: string;
+  readonly scope: string | undefined;
+  readonly tags: readonly string[];
+}
+interface MemorySearchIndex {
+  readonly stamp: ReadImageStamp;
+  readonly entries: readonly IndexedNoteMeta[];
+  readonly postings: ReadonlyMap<string, Int32Array>;
+}
+
+const memorySearchIndexes = createBoundedImageCache<MemorySearchIndex>(
+  MEMORY_INDEX_CACHE_BUDGET_BYTES,
+  true,
+);
+function indexFieldBigrams(
+  text: string,
+  seen: Set<string>,
+  lists: Map<string, number[]>,
+  docIndex: number,
+): void {
+  const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u);
+  for (const word of words) {
+    if (word.length < 2) continue;
+    for (let j = 0; j + 1 < word.length; j++) {
+      const gram = word.slice(j, j + 2);
+      if (seen.has(gram)) continue;
+      seen.add(gram);
+      const list = lists.get(gram);
+      if (list === undefined) lists.set(gram, [docIndex]);
+      else list.push(docIndex);
+    }
+  }
+}
+
+function readCheckedNote(
+  db: SqlDatabase,
+  image: store.V3Image,
+  key: string,
+): NoteValue {
+  const value = store.readV3Value(db, image, "memory", key);
+  if (value === undefined || !isObject(value) || !memorySlotValid(key, value))
+    throw store.unavailable();
+  return value as unknown as NoteValue;
+}
+
+function buildMemorySearchIndex(
+  db: SqlDatabase,
+  image: store.V3Image,
+): { readonly index: MemorySearchIndex; readonly bytes: number } {
+  const raw: { key: string; note: NoteValue; number: number }[] = [];
   for (const key of image.entries.memory.keys()) {
     if (!key.startsWith("note-")) continue;
-    const value = store.readV3Value(db, image, "memory", key);
-    if (value === undefined || !isObject(value) || !memorySlotValid(key, value))
-      throw store.unavailable();
-    out.push(value as unknown as NoteValue);
+    const note = readCheckedNote(db, image, key);
+    raw.push({ key, note, number: noteNumber(note.id) ?? 0 });
   }
-  if (out.length > MAX_SCAN_ROWS)
+  if (raw.length > MAX_SCAN_ROWS)
     throw fail("UNAVAILABLE", "Memory search is over its read budget");
-  return out;
+  raw.sort((a, b) => b.number - a.number);
+  const entries: IndexedNoteMeta[] = [];
+  const lists = new Map<string, number[]>();
+  const seen = new Set<string>();
+  let entryBytes = 256 + raw.length * 144;
+  for (let i = 0; i < raw.length; i++) {
+    const { key, note } = raw[i]!;
+    entries.push({ key, scope: note.scope, tags: note.tags });
+    entryBytes += key.length * 2 + (note.scope?.length ?? 0) * 2;
+    seen.clear();
+    indexFieldBigrams(note.text, seen, lists, i);
+    if (note.scope !== undefined) indexFieldBigrams(note.scope, seen, lists, i);
+    for (const tag of note.tags) {
+      entryBytes += 32 + tag.length * 2;
+      indexFieldBigrams(tag, seen, lists, i);
+    }
+  }
+  const postings = new Map<string, Int32Array>();
+  let postingBytes = lists.size * 96;
+  for (const [gram, indices] of lists) {
+    const packed = Int32Array.from(indices);
+    postings.set(gram, packed);
+    postingBytes += packed.byteLength;
+  }
+  return {
+    index: { stamp: readStampOf(image, MEMORY_COLLECTIONS), entries, postings },
+    bytes: entryBytes + postingBytes,
+  };
+}
+
+function memorySearchIndex(
+  db: SqlDatabase,
+  image: store.V3Image,
+): MemorySearchIndex {
+  const cacheable = canUseReadCache(image);
+  const existing = cacheable ? memorySearchIndexes.get(image) : undefined;
+  if (
+    existing !== undefined &&
+    sameReadStamp(existing.stamp, image, MEMORY_COLLECTIONS)
+  )
+    return existing;
+  const { index, bytes } = buildMemorySearchIndex(db, image);
+  if (cacheable) memorySearchIndexes.set(image, index, bytes);
+  return index;
+}
+
+export function memorySearchIndexCacheStats(): {
+  readonly bytes: number;
+  readonly count: number;
+  readonly budgetBytes: number;
+} {
+  return {
+    bytes: memorySearchIndexes.bytes(),
+    count: memorySearchIndexes.count(),
+    budgetBytes: MEMORY_INDEX_CACHE_BUDGET_BYTES,
+  };
 }
 
 const terms = (query: string): string[] => [
@@ -43,6 +233,13 @@ const terms = (query: string): string[] => [
       .filter((term) => term.length > 1),
   ),
 ];
+
+function noteMatchesTerm(note: NoteValue, term: string): boolean {
+  if (note.text.toLowerCase().includes(term)) return true;
+  if (note.scope !== undefined && note.scope.toLowerCase().includes(term))
+    return true;
+  return note.tags.some((t) => t.toLowerCase().includes(term));
+}
 
 export function searchV3Notes(
   db: SqlDatabase,
@@ -71,29 +268,47 @@ export function searchV3Notes(
   const wanted = terms(query);
   const scope = input.scope;
   const tag = input.tag;
-  const hits = notes(db, image)
-    .filter(
-      (note) =>
-        (scope === undefined || note.scope === scope) &&
-        (tag === undefined || note.tags.includes(tag)),
-    )
-    .map((note) => {
-      const haystack = [note.text, note.scope ?? "", ...note.tags]
-        .join(" ")
-        .toLowerCase();
-      const score = wanted.filter((term) => haystack.includes(term)).length;
-      return { note, score };
-    })
-    .filter(({ score }) => score > 0)
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        (noteNumber(b.note.id) ?? 0) - (noteNumber(a.note.id) ?? 0),
-    );
-  const page = hits.slice(0, limit);
+  const index = memorySearchIndex(db, image);
+  const scores = new Map<number, number>();
+  const loaded = new Map<number, NoteValue>();
+  const loadNote = (idx: number): NoteValue => {
+    let note = loaded.get(idx);
+    if (note === undefined) {
+      note = readCheckedNote(db, image, index.entries[idx]!.key);
+      loaded.set(idx, note);
+    }
+    return note;
+  };
+  for (const term of wanted) {
+    let best: Int32Array | undefined;
+    for (let j = 0; j + 1 < term.length; j++) {
+      const list = index.postings.get(term.slice(j, j + 2));
+      if (list === undefined) {
+        best = undefined;
+        break;
+      }
+      if (best === undefined || list.length < best.length) best = list;
+    }
+    if (best === undefined) continue;
+    for (let k = 0; k < best.length; k++) {
+      const idx = best[k]!;
+      const entry = index.entries[idx]!;
+      if (
+        (scope !== undefined && entry.scope !== scope) ||
+        (tag !== undefined && !entry.tags.includes(tag))
+      )
+        continue;
+      if (!noteMatchesTerm(loadNote(idx), term)) continue;
+      scores.set(idx, (scores.get(idx) ?? 0) + 1);
+    }
+  }
+  const ranked = [...scores.entries()].sort(
+    (a, b) => b[1] - a[1] || a[0] - b[0],
+  );
+  const page = ranked.slice(0, limit);
   const result = {
-    hits: page.map(({ note, score }) => ({ ...note, score })),
-    truncated: hits.length > limit,
+    hits: page.map(([idx, score]) => ({ ...loadNote(idx), score })),
+    truncated: ranked.length > limit,
   };
   if (
     new TextEncoder().encode(JSON.stringify(result)).length >
@@ -175,19 +390,17 @@ export function listV3Notes(
     )
   )
     throw fail("INPUT_INVALID", "Invalid memory list input");
-  const keys: { readonly number: number; readonly key: string }[] = [];
-  for (const key of image.entries.memory.keys()) {
-    if (!key.startsWith("note-")) continue;
-    const number = noteNumber(key);
-    if (number === undefined) throw store.unavailable();
-    if (cursor === undefined || number < cursor) keys.push({ number, key });
-  }
-  keys.sort((a, b) => b.number - a.number);
+  const allKeys = noteKeysDescOf(image);
+  const start =
+    cursor === undefined ? 0 : firstMatch(allKeys, (n) => n < cursor);
+  const remaining = allKeys.length - start;
+  const end = start + Math.min(remaining, MAX_SCAN_ROWS);
   const page: NoteValue[] = [];
   let bytes = 64;
   let resume: number | undefined;
   let truncated = false;
-  for (const row of keys.slice(0, MAX_SCAN_ROWS)) {
+  for (let i = start; i < end; i++) {
+    const row = allKeys[i]!;
     const value = store.readV3Value(db, image, "memory", row.key);
     if (
       value === undefined ||
@@ -217,7 +430,7 @@ export function listV3Notes(
     bytes += size;
     resume = row.number;
   }
-  if (keys.length > MAX_SCAN_ROWS) truncated = true;
+  if (remaining > MAX_SCAN_ROWS) truncated = true;
   const result = {
     truncated,
     ...(truncated && resume !== undefined ? { next: `n:${resume}` } : {}),
@@ -259,24 +472,17 @@ export function listV3Decisions(
     )
   )
     throw fail("INPUT_INVALID", "Invalid decision list input");
-  const keys: { readonly number: number; readonly key: string }[] = [];
-  for (const key of image.entries.memory.keys()) {
-    if (!key.startsWith("decision-")) continue;
-    const number = Number(key.slice("decision-".length));
-    if (
-      !Number.isSafeInteger(number) ||
-      number < 1 ||
-      key !== `decision-${number}`
-    )
-      throw store.unavailable();
-    if (newest ? after === 0 || number < after : number > after)
-      keys.push({ number, key });
-  }
-  keys.sort((a, b) => (newest ? b.number - a.number : a.number - b.number));
+  const allKeys = decisionKeysAscOf(image);
   const page: DecisionValue[] = [];
   let bytes = 64;
   let truncated = false;
-  for (const { key } of keys) {
+  const step = newest ? -1 : 1;
+  const start = newest
+    ? (after === 0 ? allKeys.length : firstMatch(allKeys, (n) => n >= after)) -
+      1
+    : firstMatch(allKeys, (n) => n > after);
+  for (let i = start; newest ? i >= 0 : i < allKeys.length; i += step) {
+    const { key } = allKeys[i]!;
     if (page.length >= limit) {
       truncated = true;
       break;

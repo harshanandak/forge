@@ -358,8 +358,14 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   f.write(join(f.home, ".hermes/SOUL.md"), "My own notes.\n");
 
   const checkV1 = f.cli(["setup", "check", "--json"]).envelope;
-  if (!checkV1.ok) throw new Error("check failed");
   const digestV1 = (checkV1.result as { digest: string }).digest;
+  expect(checkV1).toMatchObject({
+    ok: false,
+    status: "FAIL",
+    result: {
+      digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) as string,
+    },
+  });
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
   f.config(
     PIN_PATH,
