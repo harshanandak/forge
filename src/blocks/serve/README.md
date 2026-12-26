@@ -35,6 +35,10 @@ holds the token can use it. A copied token gives full access until it
 expires or is revoked. Revoke exposed tokens before disabling approval,
 since unexpired older tokens can work again.
 
+This isn't safe on a server reachable from the internet, because requests
+after issuance aren't checked against the device key. Keep the server on a
+private network until every request is checked.
+
 To turn approval off, run
 `forge serve binding disable --data-dir /srv/forge-serve --project my-project`
 locally and restart the server. The stored opt-out overrides the environment.
