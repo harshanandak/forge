@@ -1,3 +1,5 @@
+import { doctor } from "../../src/assembly/doctor.ts";
+import type { ProcessPort } from "../../src/ports/process.ts";
 import { withCliOwnerApproval } from "../fixtures/owner-approval.mjs";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 
@@ -5,6 +7,8 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   readFileSync,
+  symlinkSync,
+  realpathSync,
   writeFileSync,
   statSync,
   mkdtempSync,
@@ -111,3 +115,78 @@ test("doctor preserves every initialized project and device file byte for byte",
     rmSync(sandbox, { recursive: true, force: true });
   }
 }, 30000);
+
+for (const [scenario, expected] of [
+  ["linked device on a disk at 95 percent", "failed"],
+  ["linked project on a disk at 95 percent", "failed"],
+  ["missing device uses its nearest existing parent", "failed"],
+  ["failed lookup leaves disk unfinished", "not finished"],
+  ["hung lookup leaves disk unfinished", "not finished"],
+] as const) {
+  test.skipIf(process.platform === "win32")(
+    scenario,
+    async () => {
+      const base = realpathSync(
+        mkdtempSync(
+          join(
+            process.platform === "linux" ? "/var/tmp" : tmpdir(),
+            "doctor-links-",
+          ),
+        ),
+      );
+      try {
+        const full = join(base, "full");
+        const link = join(base, "link");
+        mkdirSync(full);
+        symlinkSync(
+          scenario.startsWith("failed") ? join(base, "dangling") : full,
+          link,
+          "dir",
+        );
+        const project = scenario.startsWith("linked project") ? link : base;
+        const device =
+          project === link
+            ? base
+            : scenario.startsWith("missing")
+              ? join(link, "missing", "device")
+              : link;
+        const port: ProcessPort = {
+          capability: "forge.process/v1",
+          resolve: (path) => ({ kind: "resolved", path }),
+          run({ path }, args, opts) {
+            const lookup = args[0] === "-e";
+            const timedOut = lookup && scenario.startsWith("hung");
+            const child =
+              lookup && !timedOut
+                ? spawnSync("node", args, {
+                    encoding: "utf8",
+                    timeout: opts.timeoutMs,
+                    env: opts.env,
+                    cwd: opts.cwd,
+                  })
+                : undefined;
+            return Promise.resolve({
+              stdout: path.endsWith("/df")
+                ? "Filesystem 1024-blocks Used Available Capacity Mounted on\nroot 100 10 90 10% /\nvolume 100 95 5 95% " +
+                  full
+                : (child?.stdout ?? ""),
+              stderr: "",
+              exitCode: child ? child.status : 0,
+              timedOut,
+              signal: null,
+              truncated: false,
+              durationMs: 0,
+            });
+          },
+        };
+        const result = await doctor(port, project, device);
+        expect(result.result).toMatchObject({
+          checks: { disk: { status: expected } },
+        });
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+    10000,
+  );
+}

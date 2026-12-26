@@ -30,20 +30,23 @@ async function probe(
   const port: ProcessPort = {
     capability: "forge.process/v1",
     resolve: (path) => ({ kind: "resolved", path }),
-    run({ path }, _args, opts) {
+    run({ path }, args, opts) {
       calls.push(opts);
       time += options.elapsed ?? 0;
-      const stdout = path.endsWith("/df")
-        ? "Filesystem 1024-blocks Used Available Capacity Mounted on\nfs 100 90 10 94% /\ndev 100 95 5 " +
-          (options.used === "-" ? "-" : (options.used ?? 94) + "%") +
-          " /device\n" +
-          (options.extra ?? "")
-        : path.endsWith("/cat")
-          ? "oom_kill " + (options.kills ?? "0")
-          : path.endsWith("/ps")
-            ? (options.ps ??
-              "123 1 00:42 node /app/bin/forge.js check --secret private")
-            : (options.reply ?? reply);
+      const stdout =
+        args[0] === "-e"
+          ? JSON.stringify(["/project", "/device"])
+          : path.endsWith("/df")
+            ? "Filesystem 1024-blocks Used Available Capacity Mounted on\nfs 100 90 10 94% /\ndev 100 95 5 " +
+              (options.used === "-" ? "-" : (options.used ?? 94) + "%") +
+              " /device\n" +
+              (options.extra ?? "")
+            : path.endsWith("/cat")
+              ? "oom_kill " + (options.kills ?? "0")
+              : path.endsWith("/ps")
+                ? (options.ps ??
+                  "123 1 00:42 node /app/bin/forge.js check --secret private")
+                : (options.reply ?? reply);
       return Promise.resolve({
         stdout,
         stderr: "",
@@ -118,7 +121,7 @@ test("unsupported readings are neutral", async () => {
 });
 test("each supervised call is limited to four seconds", async () => {
   expect((await probe()).calls.map((c) => c.timeoutMs)).toEqual([
-    4000, 4000, 4000, 4000,
+    4000, 4000, 4000, 4000, 4000,
   ]);
 });
 test("twenty seconds stops further launches", async () => {
