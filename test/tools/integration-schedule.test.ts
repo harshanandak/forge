@@ -58,6 +58,7 @@ test.each(["test:integration", "test:changed"])(
       ["assembly/shared-store", "shared-store"],
       ["tools", "lane"],
       ["tools", "cli-speed"],
+      ["structure", "team-boundary"],
     ];
     const paths = files.map(
       ([folder, name]) => `test/${folder}/${name}.integration.test.ts`,
@@ -99,3 +100,14 @@ test.each(["test:integration", "test:changed"])(
   },
   30_000,
 );
+
+test("structure runs the public compile once after parallel guards", () => {
+  const pkg = JSON.parse(readFileSync(resolve("package.json"), "utf8")) as {
+    scripts: Record<string, string>;
+  };
+  const path = "test/structure/team-boundary.integration.test.ts";
+  const groups = pkg.scripts["test:structure"]!.split(" && ");
+  expect(groups).toHaveLength(2);
+  expect(new Bun.Glob(groups[0]!.split("'")[1]!).match(path)).toBe(true);
+  expect(groups[1]).toBe(`bun test --timeout 30000 ${path}`);
+}, 1000);
