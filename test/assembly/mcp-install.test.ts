@@ -22,6 +22,23 @@ for (const client of ["cursor", "t3-code"]) {
       expect(existsSync(path)).toBe(false);
       expect(run(true).action).toBe("installed");
       expect(run(true).action).toBe("unchanged");
+      const other = '{"other":{"args":["}",","]},"n":9007199254740993}';
+      for (const prior of [other, '{"mcpServers":' + other + "}"]) {
+        writeFileSync(path, prior);
+        const installed = run(true);
+        const written = readFileSync(path, "utf8");
+        const addition =
+          prior === other
+            ? { mcpServers: { forge: installed.entry } }
+            : { forge: installed.entry };
+        const undo = written.replace(
+          "," + JSON.stringify(addition).slice(1, -1),
+          "",
+        );
+        expect(undo).toBe(prior);
+        writeFileSync(path, undo);
+        expect(run().action).toBe("preview");
+      }
       const original = {
         z: true,
         mcpServers: {
@@ -35,7 +52,7 @@ for (const client of ["cursor", "t3-code"]) {
       expect(() => run(true)).toThrow("replace");
       expect(readFileSync(path, "utf8")).toBe(before);
       expect(JSON.stringify(run(true, true))).not.toContain("private-value");
-      const after = JSON.parse(readFileSync(path, "utf8"));
+      const after = JSON.parse(readFileSync(path, "utf8")) as typeof original;
       after.mcpServers.forge = original.mcpServers.forge;
       expect(JSON.stringify(after, null, "\t")).toBe(before);
       expect(readFileSync(path, "utf8").startsWith('{\n\t"z"')).toBe(true);
