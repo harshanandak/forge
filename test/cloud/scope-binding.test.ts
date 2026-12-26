@@ -183,3 +183,34 @@ test("fresh enrolled proof grants the bound scope once and rejects replay", asyn
     code: "BINDING_REPLAY",
   });
 });
+
+test("only outstanding server challenges for this exact enrollment work once", async () => {
+  const { BindingChallenges } =
+    await import("../../cloud/src/binding-challenges.ts");
+  let now = 1000;
+  const store = new BindingChallenges(() => now);
+  const nonce = store.issue(binding);
+  expect(await store.consumeOnce("invented", binding)).toBe(false);
+  for (const change of [
+    { deviceId: "other" },
+    { deviceKeyId: "other" },
+    { assignmentGeneration: 4 },
+    { credentialId: "other" },
+  ])
+    expect(await store.consumeOnce(nonce, { ...binding, ...change })).toBe(
+      false,
+    );
+  expect(await new BindingChallenges().consumeOnce(nonce, binding)).toBe(false);
+  expect(
+    await Promise.all([
+      store.consumeOnce(nonce, binding),
+      store.consumeOnce(nonce, binding),
+    ]),
+  ).toEqual([true, false]);
+  const expired = store.issue(binding);
+  now += 30000;
+  expect(await store.consumeOnce(expired, binding)).toBe(false);
+  const oldest = store.issue(binding);
+  for (let i = 0; i < 1024; i++) store.issue(binding);
+  expect(await store.consumeOnce(oldest, binding)).toBe(false);
+});
