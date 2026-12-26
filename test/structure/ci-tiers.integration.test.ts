@@ -1052,6 +1052,8 @@ const expectedJobs: [string, string, Record<string, string>][] = [
 ];
 
 const conditionInputs: Record<string, string> = {
+  "github.event.action": "ACTION",
+  "github.event.changes.base.ref.from": "FROM",
   "github.event_name": "EVENT",
   "needs.changes.outputs.tier": "TIER",
   "needs.changes.outputs.scope": "SCOPE",
@@ -1273,3 +1275,21 @@ test("cloud conformance redacts and uploads worker logs on failure and cancellat
     assert.ok(!names.includes("Upload worker logs"));
   }
 }, 1_000);
+
+test("title and description edits leave pending, failed and missing CI Gate results alone", () => {
+  const metadata =
+    "github.event.action == 'edited' && github.event.changes.base.ref.from == ''";
+  assert.equal(
+    gate.name,
+    "${{ " + metadata + " && 'Edited PR title' || 'CI Gate' }}",
+  );
+  assert.equal(gate.steps[1]?.if, metadata);
+  assert.equal(gate.steps[1]?.run, jobs["pr-title"]!.steps[0]!.run);
+  assert.equal(gateStep.if, jobs.changes!.if);
+  assert.ok(jobs.changes!.if);
+  for (const field of ["title", "body", "base"]) {
+    const event = { ACTION: "edited", FROM: field === "base" ? "parent" : "" };
+    assert.equal(selects(jobs.changes!.if, event), field === "base");
+    assert.equal(selects(metadata, event), field !== "base");
+  }
+}, 1000);

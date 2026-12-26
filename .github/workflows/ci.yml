@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
+  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || (github.event.action == 'edited' && github.event.changes.base.ref.from == '') && format('ci-edit-{0}', github.run_id) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 env:
@@ -52,6 +52,7 @@ jobs:
   # Add ci:main-jobs to a ready PR to run the non-macOS main matrices and Windows Speed.
   changes:
     name: Changes
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != ''
     permissions:
       contents: read
       actions: read
@@ -174,7 +175,7 @@ jobs:
     steps:
       - env:
           TITLE: ${{ github.event.pull_request.title }}
-        run: |
+        run: &check-title |
           pattern='^(feat|fix|docs|chore|refactor|test|ci|build|perf|revert)(\([a-z0-9._/-]+\))?!?: .+'
           if ! printf '%s' "$TITLE" | grep -qE "$pattern"; then
             echo "::error::PR title must be a conventional commit title (for example 'fix: handle a moved head'); it becomes the squash-merge title and changelog line."
@@ -928,7 +929,7 @@ jobs:
           if-no-files-found: error
 
   ci-gate:
-    name: CI Gate
+    name: ${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Edited PR title' || 'CI Gate' }}
     if: always()
     needs:
       [
@@ -954,7 +955,8 @@ jobs:
       ]
     runs-on: ubuntu-latest
     steps:
-      - env:
+      - if: github.event.action != 'edited' || github.event.changes.base.ref.from != ''
+        env:
           EVENT: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft }}
           TIER: ${{ needs.changes.outputs.tier }}
@@ -1091,3 +1093,7 @@ jobs:
           require "native-packages" "$NATIVE_PACKAGES" "$packages"
           require "comment-guard" "$COMMENT_GUARD" "$admission"
           [ "$ok" = "1" ]
+      - if: github.event.action == 'edited' && github.event.changes.base.ref.from == ''
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: *check-title

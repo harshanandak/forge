@@ -10,10 +10,20 @@ and failed or cancelled required jobs fail the gate.
 | Ready documentation pull request | Changes, PR title, Structure guards, lint, formatting and typecheck.                                                                 |
 | Ready code pull request          | The documentation checks plus both Linux Node 24 shards and Linux Speed. No macOS job, package build or packed test.                 |
 | Merge group                      | The ready code checks except PR title. Changes reads the merge group's base and head.                                                |
-| Push to main                     | Every check except macOS jobs, package builds and packed tests.                                                                      |
+| Push to main                     | All usual main checks, with conditional Windows comment admission.                                                                   |
 | Nightly Mac run (20:30 UTC)      | The three macOS Node 24 source shards and the macOS native client. No package build.                                                 |
 | Package run (01:00, 13:00 UTC)   | Pack artifact, Serve conformance, six packed test jobs and five native packages. It builds nothing if a run passed on main's commit. |
 | Full run, started by hand        | Every job in `tools/ci/full-tier.ts`: the push checks, the macOS jobs and the packages. A release accepts only this run.             |
+
+Title and description edits run only Edited PR title in a separate concurrency
+group. They publish no CI Gate. Changing the base branch still runs CI.
+Require Edited PR title through repository policy only if it is also arranged
+to report on every required event.
+
+On main, Changes skips Windows comment admission only after confirming successful
+main push CI for the exact previous tip and finding no guard inputs changed
+between that tip and the pushed commit. Missing history, a dropped run or an
+unavailable API keeps admission enabled. Manual full runs always include it.
 
 Changes selects four Windows Node 24 source shards for ready code pull requests
 and merge groups unless every changed path is on the Linux-only allowlist and
