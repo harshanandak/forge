@@ -8,6 +8,7 @@ import {
 import {
   assertStoreCompatible,
   assertStoreSchema,
+  NewerStoreError,
   type StoreUpgrade,
 } from "../core/state/migrations.ts";
 import {
@@ -100,6 +101,19 @@ export class StateUnavailable extends ForgeFailure {
       retry: "never",
     });
     this.unavailable = unavailable;
+  }
+}
+
+function assertReadable(db: SqlDatabase, project: string | undefined): void {
+  try {
+    assertStoreCompatible(db);
+  } catch (error) {
+    if (error instanceof NewerStoreError) throw error;
+    throw new StateUnavailable({
+      kind: "unavailable",
+      reason: `${project === undefined ? "" : `Project ${project}: `}${String(error)}`,
+      remedy: "Use a supported runtime and a readable local store path",
+    });
   }
 }
 
@@ -561,7 +575,7 @@ export class LocalState {
         ? (await pendingFamilies).localEvidenceFamilies
         : [];
       signal?.throwIfAborted();
-      if (!write) assertStoreCompatible(result.handle.value);
+      if (!write) assertReadable(result.handle.value, this.#projectRoot);
       const owner = new StateOwner(result.handle.value, clock, families);
       if (
         write &&
