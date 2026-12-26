@@ -1510,6 +1510,28 @@ export function createCloneFilesLease(
 }
 
 /** The ordered paths and missing markers are framed separately from exact file bytes. */
+export function trackedFileIdentities(
+  options: CloneFilesOptions,
+  paths: readonly string[],
+): Record<string, string> {
+  if (!options.read)
+    failure("EFFECT_UNDECLARED", "File identities require files:read");
+  return Object.fromEntries(
+    paths.map((path) => {
+      active(options);
+      if (path.includes("\uFFFD") || path.split("/").includes(".."))
+        failure("INPUT_CONFLICT", "Cannot resolve tracked Git path");
+      const stat = lstatSync(join(options.projectRoot, path), {
+        bigint: true,
+        throwIfNoEntry: false,
+      });
+      if (!stat) return [path, "missing"];
+      if (stat.isDirectory()) return [path, "directory"];
+      return [path, `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`];
+    }),
+  );
+}
+
 export function digestCloneFiles(
   options: CloneFilesOptions,
   paths: readonly string[],
