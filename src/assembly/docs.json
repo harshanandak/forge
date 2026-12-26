@@ -57,7 +57,7 @@
     },
     "block.dev": {
       "title": "Develop a local block",
-      "summary": "Watch a local block directory and re-run block.check on changes. Dev mode keeps no state, writes no admission record, grants no effects, and asks for owner approval once before running block code with your permissions.",
+      "summary": "Recheck a block on save. Running an operation requires owner approval.",
       "examples": [{ "input": { "path": "./my-block", "watch": false } }]
     },
     "block.reconcile": {

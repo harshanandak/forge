@@ -1,11 +1,11 @@
-import { realpathSync, watch, type FSWatcher } from "node:fs";
+import { watchDirectory } from "../adapters/fs/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { captureBlock, type CapturedBlock } from "../core/catalog/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { ForgeError } from "../generated/types.ts";
-import { blockCapture, resolveBlock, sourceFor } from "./capture.ts";
+import { blockCapture, resolveConfiguredBlock, sourceFor } from "./capture.ts";
 
 const MAX_EVENTS = 20;
 
@@ -38,7 +38,7 @@ export interface BlockDevResult {
 export interface BlockDevHooks {
   readonly signal?: AbortSignal;
   readonly onEvent?: (event: BlockDevEvent) => void;
-  readonly onWatcher?: (watcher: FSWatcher) => void;
+  readonly onWatcher?: (watcher: ReturnType<typeof watchDirectory>) => void;
   readonly approve?: (
     folder: string,
     ask: string,
@@ -125,18 +125,12 @@ export async function runBlockDev(
   input: BlockDevInput,
   hooks: BlockDevHooks = {},
 ): Promise<BlockDevResult> {
-  const folder = resolveBlock(root, sourceFor(input.path));
-  let resolved = folder;
-  try {
-    resolved = realpathSync.native(folder);
-  } catch {
-    resolved = folder;
-  }
+  const folder = resolveConfiguredBlock(root, sourceFor(input.path));
   if (input.op !== undefined) {
     const ask = (f: (text: string) => string) =>
-      `Run block code in ${f(resolved)} with your own permissions, now and after each change, for operation ${f(input.op!)}. Dev mode keeps no state and writes no admission record.`;
+      `Run block code in ${f(folder)} with your own permissions, now and after each change, for operation ${f(input.op!)}. Dev mode keeps no state and writes no admission record.`;
     if (hooks.approve === undefined) refuse("APPROVAL_REQUIRED", ask(String));
-    await hooks.approve(resolved, ask(String), ask(quoteDisplayText));
+    await hooks.approve(folder, ask(String), ask(quoteDisplayText));
   }
   const debounceMs = input.debounceMs ?? 150;
   const maxReloads = input.maxReloads;
@@ -145,7 +139,7 @@ export async function runBlockDev(
   let lastFailed = false;
   let reloads = 0;
   let stopped = false;
-  let watcher: FSWatcher | undefined;
+  let watcher: ReturnType<typeof watchDirectory> | undefined;
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let inflight: Promise<void> = Promise.resolve();
   let inflightController: AbortController | undefined;
@@ -235,7 +229,7 @@ export async function runBlockDev(
   try {
     await runCycle(false);
     if (input.watch === false || stopped) return buildResult();
-    watcher = watch(folder, { recursive: true }, () => {
+    watcher = watchDirectory(folder, () => {
       if (stopped) return;
       if (debounce !== undefined) clearTimeout(debounce);
       debounce = setTimeout(() => {

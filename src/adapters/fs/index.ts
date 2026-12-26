@@ -24,6 +24,8 @@ import {
   rmdirSync,
   rmSync,
   unlinkSync,
+  type FSWatcher,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -813,3 +815,6 @@ export function writeNewDirectoryFiles(
     rollback: () => removeCreated(createdFiles, createdDirs),
   };
 }
+
+export const watchDirectory = (path: string, change: () => void): FSWatcher =>
+  watch(path, { recursive: true }, change);
