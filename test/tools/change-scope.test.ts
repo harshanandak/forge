@@ -331,3 +331,24 @@ test("non-Markdown documentation selects subsystems without changing the legacy 
     native_packages: false,
   });
 }, 1_000);
+
+test("main compares the entire push only after successful predecessor CI", () => {
+  const push = { ...diff, EVENT: "push", VERIFIED_BEFORE: diff.BASE_SHA };
+  const select = (paths: string[] | null) =>
+    classifyChange(push, (before, head) => {
+      expect([before, head]).toEqual([diff.BASE_SHA, diff.HEAD_SHA]);
+      return paths;
+    }).comment_guard;
+  expect(select(["docs/a.md", "src/index.ts"])).toBe(false);
+  expect(select(["tools/checks/a.ts", "docs/b.md"])).toBe(true);
+  expect(select(null)).toBe(true);
+  for (const override of [
+    { BASE_SHA: "" },
+    { BASE_SHA: "0".repeat(40), VERIFIED_BEFORE: "0".repeat(40) },
+    { VERIFIED_BEFORE: "" },
+    { VERIFIED_BEFORE: "c".repeat(40) },
+  ])
+    expect(
+      classifyChange({ ...push, ...override }, () => []).comment_guard,
+    ).toBe(true);
+}, 1000);

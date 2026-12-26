@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
+  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || (github.event.action == 'edited' && github.event.changes.base.ref.from == '') && format('ci-edit-{0}', github.run_id) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 env:
@@ -52,6 +52,10 @@ jobs:
   # Add ci:main-jobs to a ready PR to run the non-macOS main matrices and Windows Speed.
   changes:
     name: Changes
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != ''
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     outputs:
       scope: ${{ steps.diff.outputs.scope }}
@@ -73,13 +77,31 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - id: predecessor
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && ! "$BEFORE" =~ ^0+$ ]] &&
+             gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$BEFORE" --jq '.workflow_runs[].head_sha' | grep -Fx "$BEFORE"; then
+            echo "verified=$BEFORE" >> "$GITHUB_OUTPUT"
+          fi
       - id: diff
         env:
+          VERIFIED_BEFORE: ${{ steps.predecessor.outputs.verified }}
           EVENT: ${{ github.event_name }}
           SCHEDULED_RUN: ${{ inputs.run }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
+          if [[ "$EVENT" == push ]]; then
+            export BASE_SHA="${{ github.event.before }}" HEAD_SHA="$CI_BUILD_SHA"
+            COMMENT_GUARD_PATHS+=" tools/check-admit.ts test/structure/fixtures/no-comments-break.patch"
+            COMMENT_GUARD_PATHS+=" src/adapters/process src/adapters/runner-output src/blocks/check src/core/config src/contract"
+            COMMENT_GUARD_PATHS+=" tools/gen schemas src/core/catalog src/core/state src/core/trust"
+            COMMENT_GUARD_PATHS+=" src/assembly/docs.json src/assembly/block-docs.ts src/generated"
+          fi
           bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"
       - id: manifest-precheck
         if: github.event_name == 'pull_request'
@@ -154,7 +176,7 @@ jobs:
     steps:
       - env:
           TITLE: ${{ github.event.pull_request.title }}
-        run: |
+        run: &check-title |
           pattern='^(feat|fix|docs|chore|refactor|test|ci|build|perf|revert)(\([a-z0-9._/-]+\))?!?: .+'
           if ! printf '%s' "$TITLE" | grep -qE "$pattern"; then
             echo "::error::PR title must be a conventional commit title (for example 'fix: handle a moved head'); it becomes the squash-merge title and changelog line."
@@ -908,7 +930,7 @@ jobs:
           if-no-files-found: error
 
   ci-gate:
-    name: CI Gate
+    name: ${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Edited PR title' || 'CI Gate' }}
     if: always()
     needs:
       [
@@ -934,7 +956,8 @@ jobs:
       ]
     runs-on: ubuntu-latest
     steps:
-      - env:
+      - if: github.event.action != 'edited' || github.event.changes.base.ref.from != ''
+        env:
           EVENT: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft }}
           TIER: ${{ needs.changes.outputs.tier }}
@@ -1009,7 +1032,9 @@ jobs:
               ;;
             merge_group::merge) ;;
             push::main|workflow_dispatch::full)
-              require "full tier selections" "$WINDOWS_CHANGED:$GUARD_CHANGED:$NATIVE_CHANGED" "true:true:true"
+              expected_guard=true
+              if [ "$EVENT:$GUARD_CHANGED" = push:false ]; then expected_guard=false; fi
+              require "full tier selections" "$WINDOWS_CHANGED:$GUARD_CHANGED:$NATIVE_CHANGED" "true:$expected_guard:true"
               require "full tier subsystem selections" "$CLOUD_CHANGED:$TEAM_CHANGED" "true:true"
               ;;
             schedule::mac|schedule::packages)
@@ -1069,3 +1094,7 @@ jobs:
           require "native-packages" "$NATIVE_PACKAGES" "$packages"
           require "comment-guard" "$COMMENT_GUARD" "$admission"
           [ "$ok" = "1" ]
+      - if: github.event.action == 'edited' && github.event.changes.base.ref.from == ''
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: *check-title
