@@ -14,6 +14,10 @@ import {
   type RefusalDetails,
 } from "../adapters/http/index.ts";
 import { isCloudDeliveryPolicy } from "../blocks/work/cloud-delivery-policy.ts";
+import {
+  INTENT_CONFLICT_MESSAGE,
+  INTENT_EXPIRED_MESSAGE,
+} from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
@@ -78,6 +82,8 @@ const UNAVAILABLE = "The Forge cloud gave no usable answer.";
 const reasonMessages: Readonly<Record<CloudRefusalReasonId, string>> =
   Object.freeze({
     ...laneRefusalMessages,
+    "intent.conflict": INTENT_CONFLICT_MESSAGE,
+    "intent.expired": INTENT_EXPIRED_MESSAGE,
     "receipt.delivery_mismatch":
       "Add or correct the newest delivers link so it points to the pull request being closed in the admitted repository.",
     "receipt.pr_open": "Pull request is not merged (it is open)",
