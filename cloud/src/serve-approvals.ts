@@ -145,13 +145,20 @@ const safe = (s: string) =>
         .map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"))
         .join(""),
   );
-function details({ status: _status, ...request }: Entry) {
-  return Object.fromEntries(
-    Object.entries(request).map(([key, value]) => [
-      key,
-      typeof value === "string" ? safe(value) : value,
-    ]),
-  ) as ApprovalRequest;
+function details(r: ApprovalRequest) {
+  return {
+    id: safe(r.id),
+    device: safe(r.device),
+    fingerprint: safe(r.fingerprint),
+    name: safe(r.name),
+    requester: safe(r.requester),
+    session: safe(r.session),
+    agent: r.agent === null ? null : safe(r.agent),
+    harness: r.harness === null ? null : safe(r.harness),
+    ttlMs: r.ttlMs,
+    project: safe(r.project),
+    expiresAt: r.expiresAt,
+  };
 }
 export function pending(db: SqlDatabase, seal: string, now: number) {
   return Array.from(read(db, seal).values())
