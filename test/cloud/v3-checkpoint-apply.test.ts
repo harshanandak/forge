@@ -158,10 +158,6 @@ async function openProject() {
       .all();
   const directories = () =>
     read().root.pages.filter(({ kind }) => kind === "directory").length;
-  for (let grown = 0; grown < 8 && directories() < BUCKETS; grown++)
-    await turn(BUCKETS);
-  expect(directories()).toBe(BUCKETS);
-
   const schemaTables = () =>
     f.db
       .query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_schema")
@@ -179,6 +175,13 @@ async function openProject() {
       changes() - before.changes + Math.abs(schemaTables() - before.tables);
     return cursor;
   };
+  for (let grown = 0; grown < 8 && directories() < BUCKETS; grown++) {
+    rowWrites = 0;
+    await turn(BUCKETS);
+    expect(rowWrites).toBeLessThanOrEqual(ROW_WRITE_LIMIT);
+  }
+  expect(directories()).toBe(BUCKETS);
+
   const measuredTurn = async () => {
     rowWrites = 0;
     const result = await turn();
