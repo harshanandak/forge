@@ -14,6 +14,7 @@ type Entry = {
   context: string;
   created: number;
   expires: number;
+  shared?: boolean;
 };
 
 async function locked<T>(files: DeviceFiles, run: (entries: Entry[]) => T) {
@@ -49,8 +50,14 @@ export async function pendingWrite(
   requestId: string,
   now: number,
   warnings: Warning[],
+  signal?: AbortSignal,
 ): Promise<
-  { requestId: string; recovered: boolean; clear(): Promise<void> } | undefined
+  | {
+      requestId: string;
+      recovered: boolean;
+      clear(outcome?: "unconfirmed"): Promise<void>;
+    }
+  | undefined
 > {
   const key = hash(scope);
   const context = hash(actor);
@@ -66,6 +73,7 @@ export async function pendingWrite(
   };
   try {
     return await locked(files, (entries) => {
+      if (signal?.aborted) return undefined;
       const old = entries.find((e) => e.key === key);
       if (
         old &&
@@ -81,6 +89,10 @@ export async function pendingWrite(
           message:
             "An unconfirmed write expired or the login or actor changed. Check the shared list before running this command again.",
         });
+      }
+      if (old && !old.shared) {
+        old.shared = true;
+        files.write(file, JSON.stringify(entries));
       }
       if (!old) {
         if (entries.length >= 128) {
@@ -104,9 +116,18 @@ export async function pendingWrite(
       return {
         requestId: id,
         recovered: !!old,
-        async clear() {
+        async clear(outcome) {
           try {
-            await locked(files, (rows) => remove(rows, id));
+            await locked(files, (rows) => {
+              if (
+                outcome === "unconfirmed" &&
+                rows.some(
+                  (e) => e.key === key && e.requestId === id && e.shared,
+                )
+              )
+                return;
+              remove(rows, id);
+            });
           } catch {
             unavailable();
           }

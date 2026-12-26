@@ -19,6 +19,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import type { CloudFetch } from "../../src/adapters/http/index.ts";
 import { combinedSearch } from "../../src/assembly/cloud-memory.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -233,6 +234,7 @@ async function machine(
   searchMs?: number,
   decisions?: object,
   writeMs?: number,
+  handles?: ForgeHandleStore,
 ) {
   const s = fx.sandbox();
   writeFileSync(
@@ -244,7 +246,10 @@ async function machine(
       s.binding,
       JSON.stringify(fx.bindingFor({ project: target.project })),
     );
-    await credentialStore(openCloudFiles(s.home)).save(
+    await credentialStore(
+      openCloudFiles(s.home),
+      handles ? { handles } : {},
+    ).save(
       fx.entry(now, {
         project: target.project,
         device,
@@ -280,7 +285,7 @@ async function machine(
             readTokenFile: () => fx.tokenFor(),
           },
           {
-            handles: {
+            handles: handles ?? {
               kind: "unavailable",
               reason: "no store in this test",
               remedy: "none",
@@ -1985,3 +1990,89 @@ for (const [name, open] of [
     }
   });
 }
+
+test("overlapping refusal preserves recovery after a lost note reply", () => {
+  const started = Promise.withResolvers<void>();
+  const refuse = Promise.withResolvers<void>();
+  let calls = 0;
+  return pair(
+    serveHost,
+    async (a, b) => {
+      const first = a.call("memory.add", { ...note, text: "overlap" });
+      await started.promise;
+      const lost = await a.call("memory.add", { ...note, text: "overlap" });
+      refuse.resolve();
+      expect(await first).toMatchObject({ error: { code: "RATE_LIMITED" } });
+      expect(lost).toMatchObject({ error: { code: "UNAVAILABLE" } });
+      done(await a.call("memory.add", { ...note, text: "overlap" }));
+      expect((await search(b, "overlap")).hits).toHaveLength(1);
+    },
+    (fetch) => async (url, init) => {
+      const call = ++calls;
+      if (call === 1) {
+        started.resolve();
+        await refuse.promise;
+        return Response.json(
+          {
+            ok: false,
+            status: "FAIL",
+            warnings: [],
+            error: {
+              code: "RATE_LIMITED",
+              message: "slow down",
+              retry: "safe",
+            },
+          },
+          { status: 429 },
+        );
+      }
+      const reply = await fetch(url, init);
+      if (call === 2) throw new Error("lost");
+      return reply;
+    },
+  );
+});
+
+test("slow write credential lookup times out before sending or recording", async () => {
+  const values = new Map<string, string>();
+  let slow = false;
+  const handles: ForgeHandleStore = {
+    backend: "memory",
+    async get(name) {
+      if (slow) await new Promise((resolve) => setTimeout(resolve, 1000));
+      return values.get(name);
+    },
+    set(name, value) {
+      values.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete(name) {
+      values.delete(name);
+      return Promise.resolve(true);
+    },
+  };
+  const m = await machine(
+    "laptop",
+    { project: "a", fetch: () => Promise.reject(new Error("unexpected send")) },
+    fx.entry(Date.now()),
+    undefined,
+    undefined,
+    100,
+    handles,
+  );
+  try {
+    await m.bind();
+    slow = true;
+    const start = performance.now();
+    const result = await m.call("memory.add", note);
+    expect(result).toMatchObject({
+      error: { code: "INVOCATION_TIMEOUT", retry: "never" },
+    });
+    expect(performance.now() - start).toBeLessThan(750);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    expect(m.calls).toHaveLength(0);
+    expect(openCloudFiles(m.home).read("pending-writes.json")).toBeUndefined();
+  } finally {
+    await m.close();
+  }
+});

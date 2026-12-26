@@ -558,46 +558,63 @@ export async function selectCloud(
       ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
     });
     const key = { origin, identity, project };
-    const credential =
-      memory &&
-      (declared === "memory.add" || declared === "decision.propose") &&
-      !request.dryRun &&
-      !isIntentRequest(request.requestId)
-        ? await resolveCredential(credentials, key, clockNow())
-        : undefined;
-    signal.throwIfAborted();
-    const pending = credential
-      ? await pendingWrite(
-          openCloudFiles(home, security),
-          [key, declared, request.input],
-          request.context,
-          credential,
-          request.requestId,
-          clockNow(),
-          cacheWarnings,
-        )
-      : undefined;
-    let sent = false;
-    const client = createCloudLeaseClient({
-      key: { origin, identity, project },
-      credentials: credential ? { lookup: () => credential } : credentials,
-      now: clockNow,
-      http: {
-        ...http,
-        command: (...args) => {
-          signal.throwIfAborted();
-          sent = true;
-          return http.command(...args);
-        },
-      },
-      signal,
-    });
     const { leaseGeneration: _generation, ...withoutGeneration } =
       request.context;
     const invalidations = session === undefined ? -1 : session.invalidations();
     const startedAt = clockNow();
     let result: Record<string, unknown> | undefined;
+    let sent = false;
+    let pending: Awaited<ReturnType<typeof pendingWrite>>;
+    const expired = new Promise<never>((_resolve, reject) => {
+      deadline.throwIfAborted();
+      deadline.addEventListener(
+        "abort",
+        () => reject(deadline.reason as Error),
+        { once: true },
+      );
+    });
     try {
+      const credential =
+        memory &&
+        (declared === "memory.add" || declared === "decision.propose") &&
+        !request.dryRun &&
+        !isIntentRequest(request.requestId)
+          ? await Promise.race([
+              resolveCredential(credentials, key, clockNow()),
+              expired,
+            ])
+          : undefined;
+      signal.throwIfAborted();
+      pending = credential
+        ? await Promise.race([
+            pendingWrite(
+              openCloudFiles(home, security),
+              [key, declared, request.input],
+              request.context,
+              credential,
+              request.requestId,
+              clockNow(),
+              cacheWarnings,
+              signal,
+            ),
+            expired,
+          ])
+        : undefined;
+      const client = createCloudLeaseClient({
+        key: { origin, identity, project },
+        credentials: credential ? { lookup: () => credential } : credentials,
+        now: clockNow,
+        http: {
+          ...http,
+          command: (...args) => {
+            signal.throwIfAborted();
+            budget.remaining();
+            sent = true;
+            return http.command(...args);
+          },
+        },
+        signal,
+      });
       result = await Promise.race([
         client.command(
           {
@@ -614,14 +631,7 @@ export async function selectCloud(
           },
           valid,
         ),
-        new Promise<never>((_resolve, reject) => {
-          deadline.throwIfAborted();
-          deadline.addEventListener(
-            "abort",
-            () => reject(deadline.reason as Error),
-            { once: true },
-          );
-        }),
+        expired,
       ]);
       budget.remaining();
     } catch (error) {
@@ -639,18 +649,17 @@ export async function selectCloud(
               "INPUT_INVALID",
             ].includes(error.error.code)))
       )
-        await pending.clear();
+        await pending.clear("unconfirmed");
       if (
         !(deadline.aborted && signal.reason === deadline.reason) &&
         !(
-          result !== undefined &&
           error instanceof ForgeFailure &&
           error.error.code === "INVOCATION_TIMEOUT"
         )
       )
         throw error;
       const retry = sent ? unknownCloudRetry(declared) : "never";
-      throw new ForgeFailure({
+      const timeout = new ForgeFailure({
         code: "INVOCATION_TIMEOUT",
         retry,
         message:
@@ -659,6 +668,12 @@ export async function selectCloud(
             ? " The outcome is unknown. Reconcile before retrying."
             : ""),
       });
+      if (!sent && memory)
+        return {
+          ...failureEnvelope(request, timeout),
+          warnings: cacheWarnings,
+        };
+      throw timeout;
     }
     await pending?.clear();
     if (pending?.recovered)

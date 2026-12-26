@@ -53,4 +53,4 @@ test("private pending writes survive reopening before send and ignore a late con
   } finally {
     s.close();
   }
-});
+}, 5000);
