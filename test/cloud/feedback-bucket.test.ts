@@ -29,16 +29,36 @@ test("the feedback-bucket DO route counts in project storage and separates subje
     FORGE_CLOUD_PROJECT: "a",
     FORGE_CLOUD_ID_PREFIX: "forge",
     ADMIN_TOKEN: newKey(),
+    DIRECTORY: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: (request: Request) =>
+          Promise.resolve(
+            Response.json({
+              ok: true,
+              value: {
+                active: true,
+                role:
+                  new URL(request.url).searchParams.get("approver") ===
+                  "fixture"
+                    ? "member"
+                    : "viewer",
+              },
+            }),
+          ),
+      }),
+    },
   });
-  const send = (subject: string) =>
+  const send = (subject: string, approver = "fixture") =>
     f.send(
       "feedback-bucket",
       { subject },
       {
-        "X-Forge-Owner": "oauth-owner:fixture",
+        "X-Forge-Owner": `oauth-owner:${approver}`,
         "X-Forge-Owner-Expires": String(Date.now() + 60_000),
       },
     );
+  expect((await send("user_one", "viewer")).status).toBe(403);
   for (let index = 0; index < FEEDBACK_BUCKET_CAP; index += 1) {
     const reply = await send("user_one");
     expect(reply.status).toBe(200);

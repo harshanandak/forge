@@ -5,7 +5,7 @@ import { writeAgentAudit } from "../agent-audit.ts";
 import { approverOf, same, sha256, type OwnedDevice } from "../tokens.ts";
 import { escapeHtml, page } from "../web/shell.ts";
 import type { DeviceBrowserOptions } from "./device-browser.ts";
-import { memberAllowed } from "./directory.ts";
+import { memberAllowed, type DirectoryIdentity } from "./directory.ts";
 import {
   cookieOf,
   inviteHeaders,
@@ -35,13 +35,17 @@ export interface WebLoginDevices {
   listProjects(
     approver: string,
     now: number,
+    identity: DirectoryIdentity,
   ): Promise<readonly PortalProject[]>;
   revokeIn(
     project: string,
     id: string,
     approver: string,
   ): Promise<PortalRevokeStatus>;
-  revokeAll(approver: string): Promise<readonly PortalRevokeOutcome[]>;
+  revokeAll(
+    approver: string,
+    identity: DirectoryIdentity,
+  ): Promise<readonly PortalRevokeOutcome[]>;
 }
 
 export const WEB_LOGIN_STATE_PREFIX = "forge-login.";
@@ -365,7 +369,7 @@ export async function webLoginRoute(
     if (url.pathname === "/portal/revoke-all") {
       const form = new URLSearchParams(body);
       if (form.get("confirm") !== "yes") return refusal(400, "invalid_request");
-      const outcomes = await devices.revokeAll(approver);
+      const outcomes = await devices.revokeAll(approver, session);
       const status =
         outcomes.length === 0 ||
         outcomes.some((outcome) => outcome.status === "revoked")
@@ -389,7 +393,7 @@ export async function webLoginRoute(
       200,
       portalHome(
         session.subject,
-        await devices.listProjects(approver, Date.now()),
+        await devices.listProjects(approver, Date.now(), session),
       ),
     );
   }

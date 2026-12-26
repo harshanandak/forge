@@ -1,5 +1,6 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { v3WriteNames } from "../../../cloud/src/v3-commands.ts";
 import { Project } from "../../../cloud/src/project.ts";
 import { Directory } from "../../../cloud/src/adapters/workers-oauth/directory.ts";
 import {
@@ -290,6 +291,43 @@ test("Cloud DO enforces 5-role RBAC across writes, leases, and member/invite adm
       viewerWrite.status,
       f.jsonOf(viewerWrite.text).error?.code,
     ]).toEqual([403, "AUTH_FORBIDDEN"]);
+
+    const writes = [
+      "cloud.block-register",
+      "cloud.head-write",
+      "memory.add",
+      "memory.propose-forget",
+      "decision.propose",
+      "issue.comment",
+      "issue.link",
+      "issue.close",
+      "issue.create",
+      "issue.claim",
+      "issue.renew",
+      "issue.release",
+      "issue.update",
+    ];
+    expect([...v3WriteNames].sort()).toEqual([...writes].sort());
+    for (const op of writes) {
+      const viewerWrite = await f.send("/p/p/command", {
+        token: viewer.token,
+        json: {
+          requestId: "rbac-viewer-write-" + op,
+          op,
+          input: { title: "Denied" },
+          context: {
+            actor: { kind: "human", id: "viewer" },
+            session: { id: "sess-user_ViewerRole" },
+            leaseGeneration: 1,
+          },
+        },
+      });
+      expect([
+        op,
+        viewerWrite.status,
+        f.jsonOf(viewerWrite.text).error?.code,
+      ]).toEqual([op, 403, "AUTH_FORBIDDEN"]);
+    }
 
     const viewerClaim = await f.send("/p/p/claim", {
       token: viewer.token,
