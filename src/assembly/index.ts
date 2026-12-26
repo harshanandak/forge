@@ -2482,6 +2482,25 @@ async function assemble(
         return undefined;
       }
     },
+    declaresOperation(op) {
+      if (op === REPORT_OP) return true;
+      const builtins = Object.keys(firstPartyBlocks).map((builtin) => ({
+        source: { builtin },
+        rename: undefined,
+      }));
+      const configured = Object.values(
+        snapshot(callScope()).document.blocks,
+      ).flatMap(({ source, rename }) =>
+        "builtin" in source ? [{ source, rename }] : [],
+      );
+      return [...builtins, ...configured].some(({ source, rename }) => {
+        const manifest = readDeclaredManifest(root, source);
+        return (
+          manifest !== undefined &&
+          declaredCommands(manifest, rename, true).includes(op)
+        );
+      });
+    },
     unavailable: () => snapshot(callScope()).unavailable,
     diagnose(op) {
       const parsed = parseOperationName(op);

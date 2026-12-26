@@ -483,7 +483,9 @@ async function dispatchRaw(
     if (error)
       return {
         ok: false,
-        ...(entry === undefined ? {} : { op }),
+        ...(entry !== undefined || catalog.declaresOperation?.(op)
+          ? { op }
+          : {}),
         status: "FAIL",
         error,
         warnings: [],

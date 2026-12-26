@@ -170,3 +170,25 @@ test("an unreadable report owner refuses without returning the typed verb", asyn
     expect(reply.stdout).not.toContain(WORD);
   });
 });
+
+test("a registered operation of a broken block keeps its name in the refusal", async () => {
+  using f = reportFixture();
+  const source = { builtin: "forge/check" };
+  const config = { commands: { test: "tool && other" } };
+  for (const [block, op] of [
+    [{ source, config }, "check.run"],
+    [{ source, config, rename: { check: "verify" } }, "verify.run"],
+  ] as const) {
+    f.configure({ check: block });
+    await f.withAssembly(async ({ cli }) => {
+      expect((await cli(op.split("."))).envelope).toMatchObject({
+        ok: false,
+        op,
+        error: { code: "INPUT_INVALID" },
+      });
+      const unknown = await cli([op.split(".")[0]!, WORD]);
+      expect(unknown.envelope).not.toHaveProperty("op");
+      expect(unknown.stdout).not.toContain(WORD);
+    });
+  }
+});
